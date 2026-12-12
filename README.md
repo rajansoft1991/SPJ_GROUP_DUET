@@ -61,6 +61,8 @@ All demo users share the password in the `DemoPassword` constant in [`backend/in
 | `hr@spj.local` | HR manager at one branch | SPJ Traders, Bhiwandi warehouse only: employees, attendance and leave (marks, approves, cancels), but never sees pay or payroll |
 | `payroll@spj.local` | Payroll manager at SPJ Traders | Payroll runs, payslips and the payroll rules at every branch; sees and edits employees' pay, reads attendance and leave, cannot add employees |
 | `production@spj.local` | Production manager at SPJ Engineering, Nashik plant only | Bills of materials, production orders (draft, complete, cancel, print), reads items and the stock ledger; cannot see payroll |
+| `cashier@spj.local` | Cashier at SPJ Retail, Andheri store only | Opens and closes their own cash session, bills at the counter and prints receipts; cannot cancel a bill |
+| `storemanager@spj.local` | Store manager for all of SPJ Retail | Every cash session and counter sale, cancels bills, closes any session, reads items, the stock ledger and the sales reports |
 
 Demo roles and users added in a later version are created on the next start of the API, even when the database was seeded before. So are the demo branch addresses, customers, suppliers and items (and the items' purchase prices and reorder levels), but only where a branch has no address, a company has no customers, suppliers or items yet, or an item has no purchase price or reorder level. SPJ Traders also gets approved opening stock at its three branches, and two drafts by the Bhiwandi storekeeper (a transfer to Pune and a damage write-off), if it has no stock documents yet. It also gets three journal vouchers at head office (two approved, one draft) if it has none. Documents approved before Finance existed get their journal entries on that start too. Nothing else in an existing database is changed.
 
@@ -259,6 +261,16 @@ Under **Manufacturing**: **Bills of materials** and **Production orders**. SPJ E
 
 Every change, completion, cancellation and print is written to the audit log (filter **Manufacturing**). Try it as `production@spj.local` (Nashik plant only).
 
+## Point of sale
+
+Under **Point of sale**: **POS sales** and **Cash sessions**. SPJ Retail has the module turned on, with six everyday goods (`RTL001` to `RTL006`) in stock at the Andheri and Thane stores.
+
+- **Cash sessions:** a cashier opens a session at a store with the cash in the drawer, and bills in it until they close it. One open session per cashier per store. Closing asks for the cash counted; the screen shows the cash expected (opening cash plus cash sales) and the difference. A shortage or excess is posted to **5910 Cash short and excess** against Cash. The cashier closes their own session; a store manager (Approve) can close anyone's.
+- **Bill at the counter:** scan or type an item code, or search by name; the price shown includes GST and the stock at the store. Change the quantity, price or discount per line. The total is rounded to the rupee. Pay by **cash, UPI, card or a split**; for cash, enter what the customer handed over and the screen shows the change. Saving numbers the bill (`AND/POS/2627/00001`), takes the goods out of stock at average cost and posts one entry: Cash for the cash part, **1120 Card and UPI receipts to settle** for UPI and card, Sales, CGST and SGST worked back out of the GST-inclusive prices, round off, and cost of goods sold against Inventory. A double click or a retry never saves the bill twice.
+- **POS sales:** every bill with search, dates, store and status filters, and the paid total. A bill can be cancelled, with a reason, only while its session is open; the goods go back and the entry is reversed. The 80 mm receipt prints with a GST summary by rate, and prints are counted.
+
+Counter sales are always B2C sales inside the store's state; for a GST invoice in a business's name, make a sales invoice instead. They appear in GSTR-1 (B2C small and the documents issued) and GSTR-3B. Every open, close, bill, cancellation and print is written to the audit log (filter **Point of sale**). Try it as `cashier@spj.local` and `storemanager@spj.local`.
+
 ## Layout of the code
 
 ```
@@ -277,9 +289,10 @@ backend/
   internal/ledger/         the chart of accounts, the journal entries documents and payments post, year-end closing and the period lock
   internal/hr/             HR and payroll API: employees, attendance, leave, payroll rules, runs and payslips; calc.go works out a payslip
   internal/manufacturing/  manufacturing API: bills of materials and production orders
+  internal/pos/            point-of-sale API: cash sessions and counter sales
   internal/finance/        finance API: accounts, account ledger, journal vouchers, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns, CSV export
-  internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance, orders, HR and payroll, manufacturing (with row-level security)
-  internal/seed/           demo group, companies, roles, users (including HR, payroll and production managers), customers, suppliers, items, opening stock and journal vouchers
+  internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance, orders, HR and payroll, manufacturing, point of sale (with row-level security)
+  internal/seed/           demo group, companies, roles, users (including HR, payroll and production managers, a cashier and a store manager), customers, suppliers, items, opening stock and journal vouchers
 frontend/src/
   app/                     routes: (auth) pages, select-company, c/[companyId]/…
   components/shell/        sidebar, horizontal menu, top bar, switchers, customizer, palette
@@ -294,10 +307,11 @@ frontend/src/
   components/hr/           employees, attendance (day and month), leave requests, balances and types
   components/payroll/      payroll runs, run detail, payslips and the printable payslip, payroll rules
   components/manufacturing/ bills of materials; production order list, form, detail and print
+  components/pos/          cash sessions, the billing screen, counter sale list and detail, the 80 mm receipt
   components/finance/      chart of accounts, account ledger, journals, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns
-  lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, orders.ts, inventory.ts, finance.ts, reports.ts, hr.ts, manufacturing.ts
+  lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, orders.ts, inventory.ts, finance.ts, reports.ts, hr.ts, manufacturing.ts, pos.ts
 scripts/dev-db.ps1         local PostgreSQL cluster
 ```
 
-Sales invoices, quotations, sales orders, customers, purchase orders, purchase bills, suppliers, the four inventory screens, the sales, purchase and inventory reports, journal entries, the chart of accounts, payments and receipts, bank reconciliation, year-end closing, the financial statements, GST returns, the HR and payroll screens and the manufacturing screens have their real screens. POS still uses the shared page frame for now; it gets its real screens in a later phase.
+Sales invoices, quotations, sales orders, customers, purchase orders, purchase bills, suppliers, the four inventory screens, the sales, purchase and inventory reports, journal entries, the chart of accounts, payments and receipts, bank reconciliation, year-end closing, the financial statements, GST returns, the HR and payroll screens, the manufacturing screens and the point-of-sale screens have their real screens.
 # SPJ_GROUP_DUET

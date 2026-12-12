@@ -41,6 +41,8 @@ const (
 	SourceReceipt    = "purchase.goods_receipt"
 	SourcePayroll    = "payroll.run"
 	SourceProduction = "manufacturing.production_order"
+	SourcePOSSale    = "pos.sale"
+	SourcePOSSession = "pos.session"
 )
 
 // Group is a fixed heading of the chart of accounts.
@@ -116,6 +118,8 @@ const (
 	KeyTDSPayable        = "tds_payable"
 	KeySalaryAdvances    = "salary_advances"
 	KeyOverheadsAbsorbed = "overheads_absorbed"
+	KeyPOSClearing       = "pos_clearing"
+	KeyCashDifferences   = "cash_differences"
 )
 
 // PartyType of the control accounts whose lines carry a customer or supplier.
@@ -136,6 +140,7 @@ type chartAccount struct{ code, name, group, key string }
 var StandardChart = []chartAccount{
 	{"1100", "Cash in hand", "cash_bank", KeyCash},
 	{"1110", "Bank account", "cash_bank", KeyBank},
+	{"1120", "Card and UPI receipts to settle", "cash_bank", KeyPOSClearing},
 	{"1200", "Trade receivables", "receivables", KeyReceivables},
 	{"1300", "Stock in hand", "stock", KeyInventory},
 	{"1400", "Input CGST", "tax_assets", KeyInputCGST},
@@ -175,6 +180,7 @@ var StandardChart = []chartAccount{
 	{"5230", "Office and administration", "indirect_expenses", ""},
 	{"5240", "Employer PF and ESI contributions", "indirect_expenses", KeyEmployerContrib},
 	{"5900", "Round off", "indirect_expenses", KeyRoundOff},
+	{"5910", "Cash short and excess", "indirect_expenses", KeyCashDifferences},
 }
 
 // EnsureChart adds the standard accounts a company does not have yet. Accounts are matched by
@@ -485,6 +491,70 @@ func Production(ctx context.Context, tx pgx.Tx, orderID, userID uuid.UUID) error
 	return post(ctx, tx, e, userID)
 }
 
+// POSSale posts a counter sale: the cash kept goes to Cash in hand and the UPI and card amounts to
+// Card and UPI receipts to settle (cleared when the bank credits them); sales, output GST and
+// round off are credited; the cost of the goods moves from Stock in hand to Cost of goods sold.
+func POSSale(ctx context.Context, tx pgx.Tx, saleID, userID uuid.UUID) error {
+	var e entry
+	var cgst, sgst, roundOff, cash, digital, goods, services, cost int64
+	err := tx.QueryRow(ctx, `
+		SELECT d.company_id, d.branch_id, d.sale_no, d.sale_date,
+		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.round_off * 100)::bigint,
+		       (d.cash * 100)::bigint, ((d.upi + d.card) * 100)::bigint,
+		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'service'), 0) * 100)::bigint,
+		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'service'), 0) * 100)::bigint,
+		       (SELECT (COALESCE(-sum(m.value), 0) * 100)::bigint FROM stock_moves m
+		         WHERE m.doc_type = 'pos.sale' AND m.doc_id = d.id AND NOT m.reversal)
+		  FROM pos_sales d
+		  JOIN pos_sale_lines l ON l.sale_id = d.id
+		  LEFT JOIN items i ON i.id = l.item_id
+		 WHERE d.id = $1
+		 GROUP BY d.id`, saleID).
+		Scan(&e.company, &e.branch, &e.number, &e.date, &cgst, &sgst, &roundOff, &cash, &digital, &goods, &services, &cost)
+	if err != nil {
+		return err
+	}
+	b := e.branch
+	e.source, e.sourceID = SourcePOSSale, saleID
+	e.narration = "Counter sale " + e.number
+	e.lines = []line{
+		dr(KeyCash, b, cash),
+		dr(KeyPOSClearing, b, digital),
+		cr(KeySalesGoods, b, goods),
+		cr(KeySalesServices, b, services),
+		cr(KeyOutputCGST, b, cgst),
+		cr(KeyOutputSGST, b, sgst),
+		cr(KeyRoundOff, b, roundOff),
+		dr(KeyCOGS, b, cost),
+		cr(KeyInventory, b, cost),
+	}
+	return post(ctx, tx, e, userID)
+}
+
+// POSSessionClose posts the difference found when a cash session is closed: cash short is an
+// expense taken out of Cash in hand, cash over is put into it. A session that balances posts nothing.
+func POSSessionClose(ctx context.Context, tx pgx.Tx, sessionID, userID uuid.UUID) error {
+	var e entry
+	var diff int64
+	err := tx.QueryRow(ctx, `
+		SELECT company_id, branch_id, session_no, (closed_at AT TIME ZONE 'Asia/Kolkata')::date, (difference * 100)::bigint
+		  FROM pos_sessions WHERE id = $1 AND status = 'closed'`, sessionID).
+		Scan(&e.company, &e.branch, &e.number, &e.date, &diff)
+	if err != nil || diff == 0 {
+		return err
+	}
+	b := e.branch
+	e.source, e.sourceID = SourcePOSSession, sessionID
+	if diff < 0 {
+		e.narration = "Cash short at closing of session " + e.number
+		e.lines = []line{dr(KeyCashDifferences, b, -diff), cr(KeyCash, b, -diff)}
+	} else {
+		e.narration = "Cash over at closing of session " + e.number
+		e.lines = []line{dr(KeyCash, b, diff), cr(KeyCashDifferences, b, diff)}
+	}
+	return post(ctx, tx, e, userID)
+}
+
 // PayrollRun posts an approved payroll run: gross salaries and the employer's PF and ESI are
 // expenses; the net pay is owed to the employees, PF, ESI, professional tax and TDS (employee and
 // employer shares) are owed to the authorities, and other deductions recover salary advances.
@@ -783,6 +853,10 @@ func Post(ctx context.Context, tx pgx.Tx, source string, docID, userID uuid.UUID
 		return GoodsReceipt(ctx, tx, docID, userID)
 	case SourceProduction:
 		return Production(ctx, tx, docID, userID)
+	case SourcePOSSale:
+		return POSSale(ctx, tx, docID, userID)
+	case SourcePOSSession:
+		return POSSessionClose(ctx, tx, docID, userID)
 	}
 	return fmt.Errorf("ledger: unknown source %q", source)
 }

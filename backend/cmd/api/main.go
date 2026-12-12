@@ -28,6 +28,7 @@ import (
 	"spjerp/internal/manufacturing"
 	"spjerp/internal/notes"
 	"spjerp/internal/orders"
+	"spjerp/internal/pos"
 	"spjerp/internal/purchase"
 	"spjerp/internal/receipts"
 	"spjerp/internal/reports"
@@ -95,6 +96,7 @@ func run() error {
 	inventoryH := inventory.NewHandler(pool)
 	hrH := hr.NewHandler(pool)
 	manufacturingH := manufacturing.NewHandler(pool)
+	posH := pos.NewHandler(pool)
 	financeH := finance.NewHandler(pool)
 	reportsH := reports.NewHandler(pool)
 	ordersH := orders.NewHandler(pool)
@@ -146,6 +148,7 @@ func run() error {
 					inventoryH.Routes(r)
 					hrH.Routes(r)
 					manufacturingH.Routes(r)
+					posH.Routes(r)
 					financeH.Routes(r)
 					reportsH.Routes(r)
 					ordersH.Routes(r)

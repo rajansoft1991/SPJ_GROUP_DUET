@@ -55,7 +55,9 @@ export type Source =
   | "purchase.debit_note"
   | "purchase.goods_receipt"
   | "payroll.run"
-  | "manufacturing.production_order";
+  | "manufacturing.production_order"
+  | "pos.sale"
+  | "pos.session";
 
 export const SOURCE_LABEL: Record<Source, string> = {
   manual: "Journal voucher",
@@ -70,6 +72,8 @@ export const SOURCE_LABEL: Record<Source, string> = {
   "purchase.goods_receipt": "Goods receipt",
   "payroll.run": "Payroll run",
   "manufacturing.production_order": "Production order",
+  "pos.sale": "Counter sale",
+  "pos.session": "Cash session",
 };
 
 /** Where the document that posted an entry opens. */
@@ -85,6 +89,8 @@ export const SOURCE_PATH: Record<Exclude<Source, "manual">, (id: string) => stri
   "purchase.goods_receipt": (id) => `purchase/receipts/${id}`,
   "payroll.run": (id) => `payroll/runs/${id}`,
   "manufacturing.production_order": (id) => `manufacturing/production/${id}`,
+  "pos.sale": (id) => `pos/sales/${id}`,
+  "pos.session": (id) => `pos/sessions/${id}`,
 };
 
 export type LedgerRow = {

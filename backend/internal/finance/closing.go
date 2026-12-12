@@ -166,6 +166,7 @@ func closingDrafts(q *req, tx pgx.Tx, start, end time.Time) ([]closingDraft, err
 		{"purchase.goods_receipt", "Goods receipts", "purchase/receipts", `SELECT count(*) FROM goods_receipts WHERE status = 'draft' AND deleted_at IS NULL AND receipt_date BETWEEN $1 AND $2`},
 		{"payroll.run", "Payroll runs", "payroll/runs", `SELECT count(*) FROM payroll_runs WHERE status = 'draft' AND pay_date BETWEEN $1 AND $2`},
 		{"manufacturing.production_order", "Production orders", "manufacturing/production", `SELECT count(*) FROM production_orders WHERE status = 'draft' AND order_date BETWEEN $1 AND $2`},
+		{"pos.session", "Open cash sessions", "pos/sessions", `SELECT count(*) FROM pos_sessions WHERE status = 'open' AND session_date BETWEEN $1 AND $2`},
 		{"finance.payment", "Payments and receipts", "finance/payments", `SELECT count(*) FROM payments WHERE status = 'draft' AND deleted_at IS NULL AND payment_date BETWEEN $1 AND $2`},
 	}
 	out := []closingDraft{}

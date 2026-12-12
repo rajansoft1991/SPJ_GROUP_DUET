@@ -31,6 +31,7 @@ export const docPath: Record<DocType, (id: string) => string> = {
   "purchase.debit_note": (id) => `purchase/debit-notes/${id}`,
   "purchase.goods_receipt": (id) => `purchase/receipts/${id}`,
   "manufacturing.production_order": (id) => `manufacturing/production/${id}`,
+  "pos.sale": (id) => `pos/sales/${id}`,
 };
 
 /** The resource whose View opens a movement's document. */
@@ -43,4 +44,5 @@ export const docResource: Record<DocType, string> = {
   "purchase.debit_note": "purchase.debit_note",
   "purchase.goods_receipt": "purchase.goods_receipt",
   "manufacturing.production_order": "manufacturing.production_order",
+  "pos.sale": "pos.sale",
 };
