@@ -33,6 +33,9 @@ func (h *Handler) groupRoutes(r chi.Router) {
 		r.Post("/companies", h.createCompany)
 		r.Put("/companies/{targetID}/types", h.saveCompanyTypes)
 		r.Put("/companies/{targetID}/status", h.setCompanyStatus)
+		r.Get("/companies/{targetID}/branches", h.groupBranches)
+		r.Post("/companies/{targetID}/branches", h.groupAddBranch)
+		r.Put("/companies/{targetID}/branches/{branchID}", h.groupEditBranch)
 	})
 }
 
@@ -112,6 +115,15 @@ type companyOut struct {
 	Branches  int           `json:"branches"`
 	Types     []companyType `json:"types"`
 	Modules   []string      `json:"modules"`
+	Locations []location    `json:"locations"`
+}
+
+// location is a branch of a company, as the group tree shows it.
+type location struct {
+	ID       uuid.UUID `json:"id"`
+	Name     string    `json:"name"`
+	Kind     string    `json:"kind"`
+	IsActive bool      `json:"isActive"`
 }
 
 func (h *Handler) modules(q *req) ([]moduleOpt, error) {
@@ -254,7 +266,7 @@ func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	companies, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*companyOut, error) {
-		c := &companyOut{Types: []companyType{}}
+		c := &companyOut{Types: []companyType{}, Locations: []location{}}
 		return c, row.Scan(&c.ID, &c.Code, &c.ShortName, &c.LegalName, &c.TaxID, &c.Status, &c.Branches, &c.Modules)
 	})
 	if err != nil {
@@ -287,6 +299,31 @@ func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows.Close()
+	rows, err = h.pool.Query(q.ctx, `
+		SELECT b.company_id, b.id, b.name, b.kind, b.is_active
+		  FROM branches b JOIN companies c ON c.id = b.company_id WHERE c.group_id = $1
+		 ORDER BY b.is_active DESC, (b.kind = 'head_office') DESC, b.name`, gid)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	for rows.Next() {
+		var cid uuid.UUID
+		var l location
+		if err := rows.Scan(&cid, &l.ID, &l.Name, &l.Kind, &l.IsActive); err != nil {
+			rows.Close()
+			httpx.Internal(w, r, err)
+			return
+		}
+		if c := byCompany[cid]; c != nil {
+			c.Locations = append(c.Locations, l)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
 
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"group":      group,
@@ -867,4 +904,43 @@ func (h *Handler) setCompanyStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	h.engine.BumpEpoch()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- Locations of any company of the group ----
+
+// forCompany loads the request for a group administrator and points it at the company in the URL,
+// so the branch handlers work on that company and record their changes against it.
+func (h *Handler) forCompany(w http.ResponseWriter, r *http.Request, act authz.Action) (*req, bool) {
+	q, ok := h.groupLoad(w, r, act)
+	if !ok {
+		return nil, false
+	}
+	id, _, ok := h.companyInGroup(w, r, q)
+	if !ok {
+		return nil, false
+	}
+	t := *q
+	t.company = id
+	return &t, true
+}
+
+func (h *Handler) groupBranches(w http.ResponseWriter, r *http.Request) {
+	q, ok := h.forCompany(w, r, authz.View)
+	if !ok {
+		return
+	}
+	can := q.actor.can(q.nodes.group, "admin.company", authz.Edit)
+	h.writeBranches(w, r, q, can, can)
+}
+
+func (h *Handler) groupAddBranch(w http.ResponseWriter, r *http.Request) {
+	if q, ok := h.forCompany(w, r, authz.Edit); ok {
+		h.addBranch(w, r, q)
+	}
+}
+
+func (h *Handler) groupEditBranch(w http.ResponseWriter, r *http.Request) {
+	if q, ok := h.forCompany(w, r, authz.Edit); ok {
+		h.editBranch(w, r, q)
+	}
 }

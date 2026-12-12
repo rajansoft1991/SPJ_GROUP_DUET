@@ -153,6 +153,7 @@ export type GroupCompany = {
   branches: number;
   types: { id: string; name: string; primary: boolean }[];
   modules: string[];
+  locations: { id: string; name: string; kind: BranchKind; isActive: boolean }[];
 };
 export type GroupSetup = {
   group: { id: string; code: string; name: string };
