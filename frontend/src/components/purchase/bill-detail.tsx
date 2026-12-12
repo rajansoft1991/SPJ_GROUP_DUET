@@ -172,6 +172,16 @@ function Detail({ bill: b }: { bill: Bill }) {
               />
               <Row label="Received at" value={b.branch.name} />
               <Row label="Line of business" value={b.businessType.name} />
+              {b.receipt && (
+                <Row
+                  label="Goods receipt"
+                  value={
+                    <Link href={href(`purchase/receipts/${b.receipt.id}`)} className="text-primary hover:underline">
+                      {b.receipt.number ?? "Draft"}
+                    </Link>
+                  }
+                />
+              )}
               {b.reference && <Row label="Reference" value={b.reference} />}
             </dl>
           </div>
@@ -195,7 +205,10 @@ function Detail({ bill: b }: { bill: Bill }) {
                     <td className="px-4 py-3 text-muted-foreground tabular-nums">{i + 1}</td>
                     <td className="px-2 py-3">
                       <div>{l.description}</div>
-                      <div className="text-[0.75rem] text-muted-foreground">HSN/SAC {l.hsn}</div>
+                      <div className="text-[0.75rem] text-muted-foreground">
+                        HSN/SAC {l.hsn}
+                        {l.receiptLineNo != null && ` · line ${l.receiptLineNo} of the goods receipt`}
+                      </div>
                     </td>
                     <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums">
                       {trimZeros(l.quantity)} {l.unit}

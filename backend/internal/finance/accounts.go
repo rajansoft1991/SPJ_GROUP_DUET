@@ -336,6 +336,7 @@ var sourceLabels = map[string]string{
 	ledger.SourceManual: "Journal voucher", ledger.SourceSales: "Sales invoice", ledger.SourcePurchase: "Purchase bill",
 	ledger.SourceAdjustment: "Stock adjustment", ledger.SourceTransfer: "Stock transfer",
 	ledger.SourcePayment: "Payment or receipt", ledger.SourceClosing: "Year-end closing",
+	ledger.SourceCreditNote: "Credit note", ledger.SourceDebitNote: "Debit note", ledger.SourceReceipt: "Goods receipt",
 }
 
 // ---- Account ledger ----

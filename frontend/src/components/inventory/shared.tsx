@@ -27,6 +27,9 @@ export const docPath: Record<DocType, (id: string) => string> = {
   "purchase.bill": (id) => `purchase/bills/${id}`,
   "inventory.stock_adjustment": (id) => `inventory/adjustments/${id}`,
   "inventory.stock_transfer": (id) => `inventory/transfers/${id}`,
+  "sales.credit_note": (id) => `sales/credit-notes/${id}`,
+  "purchase.debit_note": (id) => `purchase/debit-notes/${id}`,
+  "purchase.goods_receipt": (id) => `purchase/receipts/${id}`,
 };
 
 /** The resource whose View opens a movement's document. */
@@ -35,4 +38,7 @@ export const docResource: Record<DocType, string> = {
   "purchase.bill": "purchase.bill",
   "inventory.stock_adjustment": "inventory.stock_adjustment",
   "inventory.stock_transfer": "inventory.stock_transfer",
+  "sales.credit_note": "sales.credit_note",
+  "purchase.debit_note": "purchase.debit_note",
+  "purchase.goods_receipt": "purchase.goods_receipt",
 };

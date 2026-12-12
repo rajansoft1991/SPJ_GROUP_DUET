@@ -137,6 +137,16 @@ Under **Sales**: **Quotations** and **Sales orders**. Under **Purchase**: **Purc
 
 Every change is written to the audit log.
 
+## Goods receipts
+
+Under **Purchase**: **Goods receipts** (GRN). A goods receipt records goods that arrived against an approved purchase order, before or without the supplier's bill. It follows the same draft, approve and cancel flow, permissions per action and branch (`purchase.goods_receipt`), row-level security, safe resubmits and stale-edit checks as other documents.
+
+- **Starting one.** Use *Receive goods* on an approved purchase order, or pick the order on the *New* screen. Enter what came in on each goods line, with the supplier's challan number and date and the vehicle number if you have them. Services on the order are not received. An order can be received in parts, over several receipts, until every goods line has come in.
+- **What approval does.** It numbers the receipt per branch and financial year (`BHW/GRN/2627/0001`), brings the goods into stock at the receiving branch at the order rate after discount, and posts *Stock in hand* against *Goods received, not billed* (a new liability account, 2110). Cancelling it reverses both.
+- **The bill.** Use *Make bill* on an approved receipt and enter the supplier's invoice number and date. A draft purchase bill is made with what is not yet billed, at the order prices and GST, linked line by line to the receipt. Change the prices to match the invoice and approve it. A billed line moves no stock again; the bill clears *Goods received, not billed* at the receipt value, and any price difference adjusts the stock value. A receipt can be billed in parts, and a bill can never take more than was received.
+- **Rules.** An order billed straight away cannot also be received, and an order with goods receipts is billed from the receipts, not from the order. A receipt with a bill (even a draft) cannot be cancelled; cancel or delete the bill first. An approved order with receipts cannot be cancelled.
+- **List and print.** Tabs for All, Drafts, Approved, Not fully billed and Cancelled, with the value received but not yet billed. Print is an A4 goods receipt note with Received by and Checked by boxes.
+
 ## Credit notes and debit notes
 
 Under **Sales**: **Credit notes**, made against an approved sales invoice. Under **Purchase**: **Debit notes**, made against an approved purchase bill. They follow the same draft, approve and cancel flow, permissions, row-level security, safe resubmits and stale-edit checks as the documents they correct.
@@ -155,7 +165,7 @@ Sales and purchase reports do not take notes off their totals yet.
 Under **Inventory** in each company: **Items**, **Stock transfers**, **Stock adjustments** and **Stock ledger**. Stock is kept per branch: each branch is a location.
 
 - **Items.** Goods carry stock; services (SAC codes, which start with 99) do not. Each item has a unit (a GST unit code such as NOS or KGS), sale and purchase prices, a GST rate and a reorder level. Once an item has stock movements, its kind and unit are fixed. The list shows stock on hand, at the working branch or over every branch you can see, and a Low stock filter. Export gives a CSV.
-- **Stock follows the documents.** Approving a purchase bill brings its goods into the receiving branch; approving a sales invoice takes them out of the issuing branch; cancelling either puts the stock back. This happens in the same database transaction as the approval, so stock and documents never disagree. Lines without an item, and services, move no stock.
+- **Stock follows the documents.** Approving a goods receipt, or a purchase bill not made from one, brings its goods into the receiving branch; approving a sales invoice takes them out of the issuing branch; cancelling either puts the stock back. This happens in the same database transaction as the approval, so stock and documents never disagree. Lines without an item, and services, move no stock.
 - **The ledger is never edited.** Every movement is a row; cancelling a document adds the opposite rows, dated like the original and marked as reversals. Invoices and bills approved before inventory existed were added to the ledger when it was created.
 - **Stock adjustments** change one branch's stock: opening stock, a physical count, damage, expiry, loss or other. Lines add or remove quantities, at a rate that defaults to the purchase price.
 - **Stock transfers** move goods from one branch to another in the same state, printed as a delivery challan (original for the consignee, duplicate for the transporter, triplicate for the consignor). A transfer to another state is refused: under GST that is a supply and needs a tax invoice. A branch at either end of a transfer can see it.

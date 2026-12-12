@@ -81,6 +81,8 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 			}
 			if c, err := converted(q, tx, k, id); err != nil {
 				return err
+			} else if c != nil && c.Type == "goods_receipt" {
+				return conflict("received", fmt.Sprintf("The goods of this %s came in on %s. Make the bill from the goods receipt.", k.label, c.describe()))
 			} else if c != nil {
 				return conflict("converted", fmt.Sprintf("This %s already became %s.", k.label, c.describe()))
 			}

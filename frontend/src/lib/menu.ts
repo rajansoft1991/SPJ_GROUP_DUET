@@ -1,6 +1,6 @@
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
-  CreditCard, Factory, FileText, FolderTree, Hammer, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Package, Receipt,
+  CreditCard, Factory, FileText, FolderTree, Hammer, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Package, PackageCheck, Receipt,
   ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Truck, Undo2, UserRound, Users,
   Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
@@ -44,6 +44,7 @@ export const MENU: MenuGroup[] = [
     key: "purchase", title: "Purchase", module: "purchase", icon: ShoppingBag,
     items: [
       { title: "Purchase orders", path: "purchase/orders", resource: "purchase.order", icon: ClipboardList, description: "Orders placed with suppliers." },
+      { title: "Goods receipts", path: "purchase/receipts", resource: "purchase.goods_receipt", icon: PackageCheck, description: "Goods received against purchase orders." },
       { title: "Purchase bills", path: "purchase/bills", resource: "purchase.bill", icon: Receipt, description: "Supplier bills to book and pay." },
       { title: "Debit notes", path: "purchase/debit-notes", resource: "purchase.debit_note", icon: Undo2, description: "Purchase returns and price cuts after a bill." },
       { title: "Suppliers", path: "purchase/suppliers", resource: "purchase.supplier", icon: Truck, description: "Supplier master with payment terms." },

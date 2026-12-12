@@ -2,6 +2,7 @@ package purchase
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -30,6 +31,15 @@ type lineView struct {
 	SGST        string     `json:"sgst"`
 	IGST        string     `json:"igst"`
 	Total       string     `json:"total"`
+	// The goods receipt line this line bills, on a bill made from a receipt.
+	ReceiptLineNo *int `json:"receiptLineNo,omitempty"`
+}
+
+// receiptRef is the goods receipt a bill was made from.
+type receiptRef struct {
+	ID     uuid.UUID `json:"id"`
+	Number *string   `json:"number"`
+	Date   string    `json:"date"`
 }
 
 type ref struct {
@@ -57,6 +67,7 @@ type billView struct {
 	Reference           string              `json:"reference"`
 	Notes               string              `json:"notes"`
 	Lines               []lineView          `json:"lines"`
+	Receipt             *receiptRef         `json:"receipt"`
 	Subtotal            string              `json:"subtotal"`
 	CGST                string              `json:"cgst"`
 	SGST                string              `json:"sgst"`
@@ -117,9 +128,17 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 			return nil, err
 		}
 	}
+	var rr receiptRef
+	switch err := tx.QueryRow(q.ctx, `SELECT g.id, g.receipt_no, to_char(g.receipt_date, 'YYYY-MM-DD')
+		FROM purchase_bills p JOIN goods_receipts g ON g.id = p.receipt_id WHERE p.id = $1`, id).Scan(&rr.ID, &rr.Number, &rr.Date); {
+	case err == nil:
+		v.Receipt = &rr
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, err
+	}
 	rows, err := tx.Query(q.ctx, `
 		SELECT item_id, description, hsn_code, quantity::text, unit, rate::text, discount_pct::text, taxable::text,
-		       gst_rate::text, cgst::text, sgst::text, igst::text, total::text
+		       gst_rate::text, cgst::text, sgst::text, igst::text, total::text, receipt_line_no
 		  FROM purchase_bill_lines WHERE bill_id = $1 ORDER BY line_no`, id)
 	if err != nil {
 		return nil, err
@@ -127,7 +146,7 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 	v.Lines, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (lineView, error) {
 		var l lineView
 		err := row.Scan(&l.ItemID, &l.Description, &l.HSN, &l.Quantity, &l.Unit, &l.Rate, &l.DiscountPct, &l.Taxable,
-			&l.GSTRate, &l.CGST, &l.SGST, &l.IGST, &l.Total)
+			&l.GSTRate, &l.CGST, &l.SGST, &l.IGST, &l.Total, &l.ReceiptLineNo)
 		return l, err
 	})
 	if err != nil {

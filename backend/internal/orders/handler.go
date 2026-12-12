@@ -49,6 +49,7 @@ var (
 const (
 	resInvoice = "sales.invoice"
 	resBill    = "purchase.bill"
+	resReceipt = "purchase.goods_receipt"
 )
 
 type Handler struct {

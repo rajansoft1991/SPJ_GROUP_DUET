@@ -136,7 +136,7 @@ export type OrderLine = {
   total: string;
 };
 
-export type DocLink = { type: "quotation" | "sales_order" | "sales_invoice" | "purchase_bill"; id: string; number: string | null; status: string };
+export type DocLink = { type: "quotation" | "sales_order" | "sales_invoice" | "purchase_bill" | "goods_receipt"; id: string; number: string | null; status: string };
 
 export type Order = {
   id: string;
@@ -164,6 +164,8 @@ export type Order = {
   total: string;
   source: DocLink | null;
   convertedTo: DocLink | null;
+  /** Goods receipts against a purchase order. */
+  receipts?: DocLink[];
   version: number;
   createdBy: string;
   createdAt: string;
@@ -174,7 +176,7 @@ export type Order = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
-  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; convert: boolean };
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; convert: boolean; receive?: boolean };
 };
 
 export type OrderPrint = {
@@ -216,6 +218,8 @@ export function linkHref(l: DocLink) {
       return `sales/orders/${l.id}`;
     case "sales_invoice":
       return `sales/invoices/${l.id}`;
+    case "goods_receipt":
+      return `purchase/receipts/${l.id}`;
     default:
       return `purchase/bills/${l.id}`;
   }
@@ -226,4 +230,5 @@ export const LINK_NOUN: Record<DocLink["type"], string> = {
   sales_order: "sales order",
   sales_invoice: "sales invoice",
   purchase_bill: "purchase bill",
+  goods_receipt: "goods receipt",
 };

@@ -44,7 +44,16 @@ export type AccountsResponse = {
 };
 
 export type Source =
-  "manual" | "sales.invoice" | "purchase.bill" | "inventory.stock_adjustment" | "inventory.stock_transfer" | "finance.payment" | "finance.closing";
+  | "manual"
+  | "sales.invoice"
+  | "purchase.bill"
+  | "inventory.stock_adjustment"
+  | "inventory.stock_transfer"
+  | "finance.payment"
+  | "finance.closing"
+  | "sales.credit_note"
+  | "purchase.debit_note"
+  | "purchase.goods_receipt";
 
 export const SOURCE_LABEL: Record<Source, string> = {
   manual: "Journal voucher",
@@ -54,6 +63,9 @@ export const SOURCE_LABEL: Record<Source, string> = {
   "inventory.stock_transfer": "Stock transfer",
   "finance.payment": "Payment or receipt",
   "finance.closing": "Year-end closing",
+  "sales.credit_note": "Credit note",
+  "purchase.debit_note": "Debit note",
+  "purchase.goods_receipt": "Goods receipt",
 };
 
 /** Where the document that posted an entry opens. */
@@ -64,6 +76,9 @@ export const SOURCE_PATH: Record<Exclude<Source, "manual">, (id: string) => stri
   "inventory.stock_transfer": (id) => `inventory/transfers/${id}`,
   "finance.payment": (id) => `finance/payments/${id}`,
   "finance.closing": () => "finance/closing",
+  "sales.credit_note": (id) => `sales/credit-notes/${id}`,
+  "purchase.debit_note": (id) => `purchase/debit-notes/${id}`,
+  "purchase.goods_receipt": (id) => `purchase/receipts/${id}`,
 };
 
 export type LedgerRow = {

@@ -275,6 +275,7 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 		{"sales.invoice", "Sales invoices", "sales/invoices", "sales_invoices WHERE"},
 		{"sales.credit_note", "Credit notes", "sales/credit-notes", "notes WHERE kind = 'credit_note' AND"},
 		{"purchase.order", "Purchase orders", "purchase/orders", "orders WHERE kind = 'purchase_order' AND"},
+		{"purchase.goods_receipt", "Goods receipts", "purchase/receipts", "goods_receipts WHERE"},
 		{"purchase.bill", "Purchase bills", "purchase/bills", "purchase_bills WHERE"},
 		{"purchase.debit_note", "Debit notes", "purchase/debit-notes", "notes WHERE kind = 'debit_note' AND"},
 		{"finance.payment", "Payments and receipts", "finance/payments", "payments WHERE"},

@@ -20,39 +20,45 @@ import (
 
 // link points to another document: the quotation a sales order came from, or what an order became.
 type link struct {
-	Type   string    `json:"type"` // sales_order | sales_invoice | purchase_bill | quotation
+	Type   string    `json:"type"` // sales_order | sales_invoice | purchase_bill | goods_receipt | quotation
 	ID     uuid.UUID `json:"id"`
 	Number *string   `json:"number"`
 	Status string    `json:"status"`
 }
 
 func (l *link) describe() string {
-	name := map[string]string{"sales_order": "sales order", "sales_invoice": "sales invoice", "purchase_bill": "purchase bill"}[l.Type]
+	name := map[string]string{"sales_order": "sales order", "sales_invoice": "sales invoice", "purchase_bill": "purchase bill",
+		"goods_receipt": "goods receipt"}[l.Type]
 	if l.Number != nil {
 		return name + " " + *l.Number
 	}
 	return "a draft " + name
 }
 
-// convertedSQL finds the live document an order became, per kind.
-func convertedSQL(k *kind) (typ, sql string) {
+// convertedSQL finds the live document an order became, per kind. A purchase order becomes either a
+// bill straight away or one or more goods receipts; a bill made straight from it comes first.
+func convertedSQL(k *kind) string {
 	switch k {
 	case quotation:
-		return "sales_order", `SELECT id, order_no, status FROM orders WHERE source_id = $1 AND kind = 'sales_order'
+		return `SELECT 'sales_order', id, order_no, status FROM orders WHERE source_id = $1 AND kind = 'sales_order'
 			AND deleted_at IS NULL AND status <> 'cancelled' ORDER BY created_at DESC LIMIT 1`
 	case salesOrder:
-		return "sales_invoice", `SELECT id, invoice_no, status FROM sales_invoices WHERE order_id = $1
+		return `SELECT 'sales_invoice', id, invoice_no, status FROM sales_invoices WHERE order_id = $1
 			AND deleted_at IS NULL AND status <> 'cancelled' ORDER BY created_at DESC LIMIT 1`
 	}
-	return "purchase_bill", `SELECT id, bill_no, status FROM purchase_bills WHERE order_id = $1
-		AND deleted_at IS NULL AND status <> 'cancelled' ORDER BY created_at DESC LIMIT 1`
+	return `SELECT typ, id, no, status FROM (
+		SELECT 'purchase_bill' AS typ, id, bill_no AS no, status, 1 AS pref, created_at FROM purchase_bills
+		 WHERE order_id = $1 AND deleted_at IS NULL AND status <> 'cancelled'
+		UNION ALL
+		SELECT 'goods_receipt', id, receipt_no, status, 2, created_at FROM goods_receipts
+		 WHERE order_id = $1 AND deleted_at IS NULL AND status <> 'cancelled') x
+		ORDER BY pref, created_at DESC LIMIT 1`
 }
 
 // converted returns the live (not cancelled, not deleted) document the order became, if any.
 func converted(q *req, tx pgx.Tx, k *kind, id uuid.UUID) (*link, error) {
-	typ, sql := convertedSQL(k)
-	l := &link{Type: typ}
-	err := tx.QueryRow(q.ctx, sql, id).Scan(&l.ID, &l.Number, &l.Status)
+	l := &link{}
+	err := tx.QueryRow(q.ctx, convertedSQL(k), id).Scan(&l.Type, &l.ID, &l.Number, &l.Status)
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}
@@ -123,6 +129,7 @@ type orderView struct {
 	Total         string          `json:"total"`
 	Source        *link           `json:"source"`
 	ConvertedTo   *link           `json:"convertedTo"`
+	Receipts      []link          `json:"receipts,omitempty"`
 	Version       int             `json:"version"`
 	CreatedBy     string          `json:"createdBy"`
 	CreatedAt     time.Time       `json:"createdAt"`
@@ -197,6 +204,28 @@ func (h *Handler) load(q *req, tx pgx.Tx, k *kind, id uuid.UUID) (*orderView, er
 		"edit": draft && at(authz.Edit), "delete": draft && at(authz.Delete), "approve": draft && at(authz.Approve),
 		"cancel": open && at(authz.Delete), "print": at(authz.Print),
 		"convert": open && q.perms.CanAt(targetResource(k), authz.Create, v.Branch.ID),
+	}
+	// A purchase order can also be received in parts, until every goods line has come in.
+	if k == purchaseOrder {
+		v.Receipts = []link{}
+		rows, err := tx.Query(q.ctx, `SELECT 'goods_receipt', id, receipt_no, status FROM goods_receipts
+			WHERE order_id = $1 AND deleted_at IS NULL ORDER BY created_at`, id)
+		if err != nil {
+			return nil, err
+		}
+		if v.Receipts, err = pgx.CollectRows(rows, pgx.RowToStructByPos[link]); err != nil {
+			return nil, err
+		}
+		var left bool
+		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM order_lines l JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+			WHERE l.order_id = $1 AND l.quantity > COALESCE((SELECT sum(gl.quantity) FROM goods_receipts g
+			  JOIN goods_receipt_lines gl ON gl.receipt_id = g.id
+			 WHERE g.order_id = $1 AND gl.order_line_no = l.line_no AND g.status = 'posted' AND g.deleted_at IS NULL), 0))`, id).
+			Scan(&left); err != nil {
+			return nil, err
+		}
+		v.Can["receive"] = posted && left && (v.ConvertedTo == nil || v.ConvertedTo.Type == "goods_receipt") &&
+			q.perms.CanAt(resReceipt, authz.Create, v.Branch.ID)
 	}
 	return v, nil
 }
@@ -323,7 +352,8 @@ func convertedExpr(k *kind) string {
 	case salesOrder:
 		return `EXISTS (SELECT 1 FROM sales_invoices c WHERE c.order_id = o.id AND c.deleted_at IS NULL AND c.status <> 'cancelled')`
 	}
-	return `EXISTS (SELECT 1 FROM purchase_bills c WHERE c.order_id = o.id AND c.deleted_at IS NULL AND c.status <> 'cancelled')`
+	return `(EXISTS (SELECT 1 FROM purchase_bills c WHERE c.order_id = o.id AND c.deleted_at IS NULL AND c.status <> 'cancelled')
+		OR EXISTS (SELECT 1 FROM goods_receipts c WHERE c.order_id = o.id AND c.deleted_at IS NULL AND c.status <> 'cancelled'))`
 }
 
 // statusWhere narrows to a status tab; $6 is the status.

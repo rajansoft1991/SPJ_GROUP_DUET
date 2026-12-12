@@ -88,6 +88,8 @@ export type BillLine = {
   sgst: string;
   igst: string;
   total: string;
+  /** Set on a line billed from a goods receipt: its line on the receipt. */
+  receiptLineNo?: number;
 };
 
 export type Bill = {
@@ -109,6 +111,8 @@ export type Bill = {
   reference: string;
   notes: string;
   lines: BillLine[];
+  /** The goods receipt the bill was made from, if any. */
+  receipt: { id: string; number: string | null; date: string } | null;
   subtotal: string;
   cgst: string;
   sgst: string;

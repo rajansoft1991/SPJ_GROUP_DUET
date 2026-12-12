@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowRight, Ban, CheckCircle2, Pencil, Printer, Trash2 } from "lucide-react";
+import { ArrowRight, Ban, CheckCircle2, PackageCheck, Pencil, Printer, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
@@ -112,6 +112,7 @@ function Detail({ k, o }: { k: OrderKind; o: Order }) {
   const intra = o.supplyType === "intra";
   const gst = (parseFixed(o.cgst, 2) ?? BigInt(0)) + (parseFixed(o.sgst, 2) ?? BigInt(0)) + (parseFixed(o.igst, 2) ?? BigInt(0));
   const title = o.number ?? `Draft ${k.noun}`;
+  const liveReceipts = (o.receipts ?? []).filter((r) => r.status !== "cancelled");
 
   return (
     <>
@@ -120,7 +121,9 @@ function Detail({ k, o }: { k: OrderKind; o: Order }) {
         description={
           <span className="flex flex-wrap items-center gap-2">
             <StatusBadge status={o.status} />
-            {o.convertedTo && <Badge tone="success">{LINK_NOUN[o.convertedTo.type]} made</Badge>}
+            {o.convertedTo && (
+              <Badge tone="success">{o.convertedTo.type === "goods_receipt" ? "Goods received" : `${LINK_NOUN[o.convertedTo.type]} made`}</Badge>
+            )}
             <span>
               {c.name} · ₹{formatAmount(o.total)}
             </span>
@@ -159,6 +162,12 @@ function Detail({ k, o }: { k: OrderKind; o: Order }) {
                 Approve
               </Button>
             )}
+            {o.can.receive && (
+              <Link href={href(`purchase/receipts/new?order=${o.id}`)} className={buttonClass(o.can.convert ? "outline" : "primary")}>
+                <PackageCheck />
+                Receive goods
+              </Link>
+            )}
             {o.can.convert && (
               <Button onClick={() => (purchase ? setDialog("convert") : convert.mutate())} loading={!purchase && convert.isPending}>
                 <ArrowRight />
@@ -179,7 +188,20 @@ function Detail({ k, o }: { k: OrderKind; o: Order }) {
           This draft has no number yet. Someone who can approve {k.title.toLowerCase()} at {o.branch.name} needs to approve it.
         </Alert>
       )}
-      {o.convertedTo && (
+      {liveReceipts.length > 0 && (
+        <Alert className="mb-6" title={`Goods received on ${liveReceipts.length === 1 ? "1 goods receipt" : `${liveReceipts.length} goods receipts`}`}>
+          {liveReceipts.map((r, i) => (
+            <span key={r.id}>
+              {i > 0 && ", "}
+              <Link href={href(linkHref(r))} className="text-primary hover:underline">
+                {r.number ?? "draft"}
+              </Link>
+            </span>
+          ))}
+          . Make the supplier&apos;s bill from a goods receipt, not from this order.
+        </Alert>
+      )}
+      {o.convertedTo && o.convertedTo.type !== "goods_receipt" && (
         <Alert className="mb-6" title={`Turned into ${LINK_NOUN[o.convertedTo.type]} ${o.convertedTo.number ?? "(draft)"}`}>
           <Link href={href(linkHref(o.convertedTo))} className="text-primary hover:underline">
             Open the {LINK_NOUN[o.convertedTo.type]}
