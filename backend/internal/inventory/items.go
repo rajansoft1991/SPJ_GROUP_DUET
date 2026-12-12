@@ -3,6 +3,7 @@ package inventory
 import (
 	"bytes"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
 
@@ -25,22 +27,23 @@ import (
 // already recorded is in that unit.
 
 type item struct {
-	ID            uuid.UUID  `json:"id"`
-	Code          string     `json:"code"`
-	Name          string     `json:"name"`
-	Kind          string     `json:"kind"`
-	HSN           string     `json:"hsn"`
-	Unit          string     `json:"unit"`
-	SalePrice     string     `json:"salePrice"`
-	PurchasePrice string     `json:"purchasePrice"`
-	GSTRate       string     `json:"gstRate"`
-	ReorderLevel  string     `json:"reorderLevel"`
-	IsActive      bool       `json:"isActive"`
-	OnHand        *string    `json:"onHand"` // nil for services
-	Low           bool       `json:"low"`    // at or below the reorder level
-	Moved         bool       `json:"moved"`  // has stock movements: kind and unit are fixed
-	CreatedAt     time.Time  `json:"createdAt"`
-	UpdatedAt     *time.Time `json:"updatedAt"`
+	ID            uuid.UUID         `json:"id"`
+	Code          string            `json:"code"`
+	Name          string            `json:"name"`
+	Kind          string            `json:"kind"`
+	HSN           string            `json:"hsn"`
+	Unit          string            `json:"unit"`
+	SalePrice     string            `json:"salePrice"`
+	PurchasePrice string            `json:"purchasePrice"`
+	GSTRate       string            `json:"gstRate"`
+	ReorderLevel  string            `json:"reorderLevel"`
+	BranchLevels  map[string]string `json:"branchLevels"` // branch id: level, where a branch overrides the item's level
+	IsActive      bool              `json:"isActive"`
+	OnHand        *string           `json:"onHand"` // nil for services
+	Low           bool              `json:"low"`    // at or below the reorder level at a branch in view
+	Moved         bool              `json:"moved"`  // has stock movements: kind and unit are fixed
+	CreatedAt     time.Time         `json:"createdAt"`
+	UpdatedAt     *time.Time        `json:"updatedAt"`
 }
 
 // Units offered by the item form: the GST unit quantity codes most used, plus JOB for services.
@@ -57,24 +60,33 @@ var units = []struct {
 }
 
 // itemFilter: $1 search, $2 kind, $3 status, $4 working branch, $5 low stock only.
-const itemFrom = `
+var itemFrom = `
 	FROM items i
 	LEFT JOIN LATERAL (SELECT sum(m.qty) AS q, count(*) AS n FROM stock_moves m
 	                    WHERE m.item_id = i.id AND ($4::uuid IS NULL OR m.branch_id = $4)) s ON true
 	WHERE ($1 = '' OR i.name ILIKE '%' || $1 || '%' OR i.code ILIKE $1 || '%' OR i.hsn_code LIKE $1 || '%')
 	  AND ($2 = '' OR i.kind = $2)
 	  AND ($3 = 'all' OR i.is_active = ($3 <> 'inactive'))
-	  AND (NOT $5 OR (i.kind = 'goods' AND i.reorder_level > 0 AND COALESCE(s.q, 0) <= i.reorder_level))`
+	  AND (NOT $5 OR ` + itemLow + `)`
 
-const itemCols = `i.id, i.code, i.name, i.kind, i.hsn_code, i.unit, i.sale_price::text, i.purchase_price::text, i.gst_rate::text,
-	i.reorder_level::text, i.is_active, COALESCE(s.q, 0)::text, i.kind = 'goods' AND i.reorder_level > 0 AND COALESCE(s.q, 0) <= i.reorder_level,
+// itemLow: the item is at or below its reorder level at the working branch, or at any branch in
+// view when there is none.
+var itemLow = `(i.kind = 'goods' AND cardinality(` + stock.LowBranches("i.id", "i.reorder_level",
+	`CASE WHEN $4::uuid IS NULL THEN `+stock.ViewBranches+` ELSE ARRAY[$4::uuid] END`, stock.OnHandAt("i.id")) + `) > 0)`
+
+var itemCols = `i.id, i.code, i.name, i.kind, i.hsn_code, i.unit, i.sale_price::text, i.purchase_price::text, i.gst_rate::text,
+	i.reorder_level::text, COALESCE((SELECT jsonb_object_agg(bl.branch_id::text, bl.reorder_level::text) FROM item_branch_levels bl WHERE bl.item_id = i.id), '{}'::jsonb),
+	i.is_active, COALESCE(s.q, 0)::text, ` + itemLow + `,
 	EXISTS (SELECT 1 FROM stock_moves x WHERE x.item_id = i.id), i.created_at, i.updated_at`
 
 func scanItem(row pgx.CollectableRow) (item, error) {
 	var it item
 	var onHand string
+	var levels []byte
 	err := row.Scan(&it.ID, &it.Code, &it.Name, &it.Kind, &it.HSN, &it.Unit, &it.SalePrice, &it.PurchasePrice, &it.GSTRate,
-		&it.ReorderLevel, &it.IsActive, &onHand, &it.Low, &it.Moved, &it.CreatedAt, &it.UpdatedAt)
+		&it.ReorderLevel, &levels, &it.IsActive, &onHand, &it.Low, &it.Moved, &it.CreatedAt, &it.UpdatedAt)
+	it.BranchLevels = map[string]string{}
+	_ = json.Unmarshal(levels, &it.BranchLevels)
 	if it.Kind == "goods" {
 		it.OnHand = &onHand
 	}
@@ -159,12 +171,16 @@ type itemInput struct {
 	PurchasePrice tax.Dec `json:"purchasePrice"`
 	GSTRate       tax.Dec `json:"gstRate"`
 	ReorderLevel  tax.Dec `json:"reorderLevel"`
-	IsActive      *bool   `json:"isActive"`
+	// BranchLevels overrides the reorder level at some branches: branch id to level, where 0 means
+	// not watched there. Branches left out use the item's level. nil leaves the overrides as they are.
+	BranchLevels map[string]tax.Dec `json:"branchLevels"`
+	IsActive     *bool              `json:"isActive"`
 }
 
 type parsedItem struct {
 	in                        itemInput
 	sale, purchase, gst, rorl int64
+	levels                    map[uuid.UUID]int64 // nil: leave the branch overrides as they are
 }
 
 var (
@@ -223,7 +239,91 @@ func (in *itemInput) check() (*parsedItem, map[string]string) {
 	if in.Kind == "service" {
 		p.rorl = 0
 	}
+	if in.BranchLevels != nil {
+		p.levels = map[uuid.UUID]int64{}
+		for k, v := range in.BranchLevels {
+			b, err := uuid.Parse(k)
+			if err != nil {
+				f["branchLevels"] = "A branch in the reorder levels is not valid."
+				continue
+			}
+			if strings.TrimSpace(string(v)) == "" { // blank: use the item's level
+				continue
+			}
+			n, err := tax.ParseFixed(string(v), tax.ScaleQty)
+			if err != nil || n < 0 {
+				f["branchLevels."+k] = "Enter a quantity, up to 3 decimals."
+				continue
+			}
+			if in.Kind == "goods" {
+				p.levels[b] = n
+			}
+		}
+	}
 	return p, f
+}
+
+// saveLevels replaces the item's branch reorder levels with p.levels, which must name branches the
+// user can see in the company. Overrides at branches the user cannot see are kept. It returns the levels as text for the audit log, or nil when nothing changed.
+func (q *req) saveLevels(tx pgx.Tx, item uuid.UUID, p *parsedItem) (map[string]any, error) {
+	if p.levels == nil {
+		return nil, nil
+	}
+	names := map[uuid.UUID]string{}
+	var seen []uuid.UUID
+	for _, b := range q.perms.Company.Branches {
+		names[b.ID] = b.Name
+		seen = append(seen, b.ID)
+	}
+	for b := range p.levels {
+		if _, ok := names[b]; !ok {
+			return nil, invalid(map[string]string{"branchLevels": "A branch in the reorder levels is not one of this company's branches."})
+		}
+	}
+	before := map[string]string{}
+	rows, err := tx.Query(q.ctx, `SELECT branch_id, reorder_level::text FROM item_branch_levels WHERE item_id = $1 AND branch_id = ANY($2)`, item, seen)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var b uuid.UUID
+		var l string
+		if err := rows.Scan(&b, &l); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		before[names[b]] = l
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	after := map[string]string{}
+	if _, err := tx.Exec(q.ctx, `DELETE FROM item_branch_levels WHERE item_id = $1 AND branch_id = ANY($2)`, item, seen); err != nil {
+		return nil, err
+	}
+	for b, n := range p.levels {
+		l := tax.FormatFixed(n, tax.ScaleQty)
+		if _, err := tx.Exec(q.ctx, `INSERT INTO item_branch_levels (company_id, item_id, branch_id, reorder_level) VALUES ($1, $2, $3, $4::numeric)`,
+			q.company, item, b, l); err != nil {
+			return nil, err
+		}
+		var back string // as the database keeps it, so unchanged levels compare equal
+		if err := tx.QueryRow(q.ctx, `SELECT $1::numeric(18,3)::text`, l).Scan(&back); err != nil {
+			return nil, err
+		}
+		after[names[b]] = back
+	}
+	same := len(before) == len(after)
+	for k, v := range after {
+		if before[k] != v {
+			same = false
+		}
+	}
+	if same {
+		return nil, nil
+	}
+	return map[string]any{"from": before, "to": after}, nil
 }
 
 func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
@@ -261,7 +361,15 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 			tax.FormatFixed(p.gst, tax.ScalePct), tax.FormatFixed(p.rorl, tax.ScaleQty), q.p.UserID); err != nil {
 			return err
 		}
-		q.audit(tx, "inventory.item_created", "item", id.String(), map[string]any{"item": p.in.Name, "code": code, "kind": p.in.Kind})
+		details := map[string]any{"item": p.in.Name, "code": code, "kind": p.in.Kind}
+		levels, err := q.saveLevels(tx, id, p)
+		if err != nil {
+			return err
+		}
+		if levels != nil {
+			details["branchLevels"] = levels["to"]
+		}
+		q.audit(tx, "inventory.item_created", "item", id.String(), details)
 		return nil
 	})
 	var pgErr *pgconn.PgError
@@ -295,14 +403,14 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	err := h.companyTx(q, resItem, authz.Edit, func(tx pgx.Tx) error {
 		var old struct {
-			name, kind, unit, sale, purchase, gst string
-			active, moved                         bool
+			name, kind, unit, sale, purchase, gst, rorl string
+			active, moved                               bool
 		}
 		if err := tx.QueryRow(q.ctx, `
-			SELECT name, kind, unit, sale_price::text, purchase_price::text, gst_rate::text, is_active,
+			SELECT name, kind, unit, sale_price::text, purchase_price::text, gst_rate::text, reorder_level::text, is_active,
 			       EXISTS (SELECT 1 FROM stock_moves m WHERE m.item_id = items.id)
 			  FROM items WHERE id = $1 FOR UPDATE`, id).
-			Scan(&old.name, &old.kind, &old.unit, &old.sale, &old.purchase, &old.gst, &old.active, &old.moved); err != nil {
+			Scan(&old.name, &old.kind, &old.unit, &old.sale, &old.purchase, &old.gst, &old.rorl, &old.active, &old.moved); err != nil {
 			return err
 		}
 		if old.moved && old.kind != p.in.Kind {
@@ -338,6 +446,16 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 		}
 		if old.active != active {
 			details["active"] = active
+		}
+		if old.rorl != tax.FormatFixed(p.rorl, tax.ScaleQty) {
+			details["reorderLevel"] = map[string]string{"from": old.rorl, "to": tax.FormatFixed(p.rorl, tax.ScaleQty)}
+		}
+		levels, err := q.saveLevels(tx, id, p)
+		if err != nil {
+			return err
+		}
+		if levels != nil {
+			details["branchLevels"] = levels
 		}
 		q.audit(tx, "inventory.item_updated", "item", id.String(), details)
 		return nil

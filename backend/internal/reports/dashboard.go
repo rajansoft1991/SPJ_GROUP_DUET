@@ -10,6 +10,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
+	stockpkg "spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
 
@@ -68,6 +69,7 @@ type dashItem struct {
 	Code    string    `json:"code"`
 	Name    string    `json:"name"`
 	Unit    string    `json:"unit"`
+	Branch  string    `json:"branch"`
 	OnHand  string    `json:"onHand"`
 	Reorder string    `json:"reorder"`
 }
@@ -239,20 +241,27 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 		out["cash"] = cash
 	}
 
-	// Goods at or below their reorder level, over the branches in view.
+	// Goods at or below their reorder level at a branch in view.
 	var stock dashStock
 	ok, err = h.dashTx(q, "inventory.item", authz.View, func(tx pgx.Tx) error {
+		// One row for each item and branch where the item is at or below the level that applies.
+		lvl := stockpkg.Applies("l.reorder_level", "i.reorder_level", "s.q")
 		low := `
-			SELECT i.id, i.code, i.name, i.unit, COALESCE(sum(m.qty), 0) AS on_hand, i.reorder_level
-			  FROM items i LEFT JOIN stock_moves m ON m.item_id = i.id
-			 WHERE i.kind = 'goods' AND i.is_active AND i.reorder_level > 0
-			 GROUP BY i.id HAVING COALESCE(sum(m.qty), 0) <= i.reorder_level`
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM (`+low+`) x`).Scan(&stock.Count); err != nil {
+			SELECT i.id, i.code, i.name, i.unit, b.name AS branch, COALESCE(s.q, 0) AS on_hand, ` + lvl + ` AS lvl
+			  FROM items i
+			 CROSS JOIN unnest(` + stockpkg.ViewBranches + `) AS vb(id)
+			  JOIN branches b ON b.id = vb.id
+			  LEFT JOIN item_branch_levels l ON l.item_id = i.id AND l.branch_id = vb.id
+			  LEFT JOIN LATERAL (SELECT sum(m.qty) AS q FROM stock_moves m WHERE m.item_id = i.id AND m.branch_id = vb.id) s ON true
+			 WHERE i.kind = 'goods' AND i.is_active
+			   AND ` + lvl + ` > 0
+			   AND COALESCE(s.q, 0) <= ` + lvl
+		if err := tx.QueryRow(q.ctx, `SELECT count(DISTINCT id) FROM (`+low+`) x`).Scan(&stock.Count); err != nil {
 			return err
 		}
 		rows, err := tx.Query(q.ctx, `
-			SELECT id, code, name, unit, on_hand::numeric(18,3)::text, reorder_level::text FROM (`+low+`) x
-			 ORDER BY on_hand / reorder_level, name LIMIT 8`)
+			SELECT id, code, name, unit, branch, on_hand::numeric(18,3)::text, lvl::text FROM (`+low+`) x
+			 ORDER BY on_hand / lvl, name, branch LIMIT 8`)
 		if err != nil {
 			return err
 		}

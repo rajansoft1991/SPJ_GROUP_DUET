@@ -222,8 +222,18 @@ function StockOnHand() {
                         {data.branches.length > 1 &&
                           data.branches.map((b) => {
                             const q = s.byBranch[b.id];
+                            const low = s.lowAt.includes(b.id);
                             return (
-                              <TD key={b.id} className={cn("text-right tabular-nums", !q && "text-muted-foreground", isNegative(q) && "font-medium text-destructive")}>
+                              <TD
+                                key={b.id}
+                                title={low ? `At or below the reorder level at ${b.name}` : undefined}
+                                className={cn(
+                                  "text-right tabular-nums",
+                                  !q && "text-muted-foreground",
+                                  low && "font-medium text-warning",
+                                  isNegative(q) && "font-medium text-destructive",
+                                )}
+                              >
                                 {q ? formatQty(q) : "—"}
                               </TD>
                             );
@@ -247,7 +257,8 @@ function StockOnHand() {
         </Loaded>
       </Card>
       <p className="mt-3 text-[0.8125rem] text-muted-foreground">
-        Stock is valued at each item&apos;s current purchase price. Low means at or below the item&apos;s reorder level, over the branches shown. Sales invoices
+        Stock is valued at weighted average cost. Low means at or below the reorder level at one of the branches shown: the branch&apos;s own level if
+        the item sets one, otherwise the item&apos;s level wherever the branch has held the item. Sales invoices
         can take stock below zero; count it and approve a stock adjustment to correct it.
       </p>
     </>

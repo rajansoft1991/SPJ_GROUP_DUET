@@ -29,7 +29,8 @@ var docTypeLabel = map[string]string{
 }
 
 // stockCTE builds one row per goods item over the given branches: $1 search, $2 as-of date, $3 branch ids.
-const stockCTE = `
+// low_at lists the branches where the item is at or below the reorder level that applies there.
+var stockCTE = `
 	WITH s AS (
 	  SELECT item_id, branch_id, sum(qty) AS q, sum(COALESCE(value, 0)) AS val FROM stock_moves
 	   WHERE ($2 = '' OR move_date <= $2::date) AND branch_id = ANY($3)
@@ -43,10 +44,13 @@ const stockCTE = `
 	    FROM items i LEFT JOIN s ON s.item_id = i.id
 	   WHERE i.kind = 'goods' AND ($1 = '' OR i.name ILIKE '%' || $1 || '%' OR i.code ILIKE $1 || '%' OR i.hsn_code LIKE $1 || '%')
 	   GROUP BY i.id),
+	w AS (
+	  SELECT r.*, ` + stock.LowBranches("r.id", "r.reorder_level", "$3::uuid[]", "(r.by_branch->>lb.id::text)::numeric") + ` AS low_at
+	    FROM r WHERE r.is_active OR r.total <> 0),
 	v AS (
-	  SELECT r.*, r.cost AS value, CASE WHEN r.total > 0 THEN round(r.cost / r.total, 2) END AS avg_cost,
-	         r.reorder_level > 0 AND r.total <= r.reorder_level AS low
-	    FROM r WHERE r.is_active OR r.total <> 0)`
+	  SELECT w.*, w.cost AS value, CASE WHEN w.total > 0 THEN round(w.cost / w.total, 2) END AS avg_cost,
+	         cardinality(w.low_at) > 0 AS low
+	    FROM w)`
 
 var stockFilters = map[string]string{"": "true", "instock": "v.total > 0", "low": "v.low", "negative": "v.neg"}
 
@@ -62,6 +66,7 @@ type stockRow struct {
 	Total         string            `json:"total"`
 	Value         string            `json:"value"`
 	Low           bool              `json:"low"`
+	LowAt         []string          `json:"lowAt"` // branches where it is at or below the reorder level
 	Negative      bool              `json:"negative"`
 }
 
@@ -89,7 +94,7 @@ func readStockQuery(r *http.Request) (stockQuery, map[string]string) {
 
 func (h *Handler) stockRows(q *req, tx pgx.Tx, f stockQuery, ids []uuid.UUID, limit, offset int) ([]stockRow, error) {
 	rows, err := tx.Query(q.ctx, stockCTE+`
-		SELECT v.id, v.code, v.name, v.unit, v.reorder_level::text, v.purchase_price::text, v.by_branch, v.total::text, v.value::text, v.avg_cost::text, v.low, v.neg
+		SELECT v.id, v.code, v.name, v.unit, v.reorder_level::text, v.purchase_price::text, v.by_branch, v.total::text, v.value::text, v.avg_cost::text, v.low, v.low_at::text[], v.neg
 		  FROM v WHERE `+stockFilters[f.filter]+` ORDER BY v.name LIMIT $4 OFFSET $5`, f.search, f.asOf, ids, limit, offset)
 	if err != nil {
 		return nil, err
@@ -97,7 +102,7 @@ func (h *Handler) stockRows(q *req, tx pgx.Tx, f stockQuery, ids []uuid.UUID, li
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (stockRow, error) {
 		var s stockRow
 		var by []byte
-		err := row.Scan(&s.ID, &s.Code, &s.Name, &s.Unit, &s.ReorderLevel, &s.PurchasePrice, &by, &s.Total, &s.Value, &s.AverageCost, &s.Low, &s.Negative)
+		err := row.Scan(&s.ID, &s.Code, &s.Name, &s.Unit, &s.ReorderLevel, &s.PurchasePrice, &by, &s.Total, &s.Value, &s.AverageCost, &s.Low, &s.LowAt, &s.Negative)
 		_ = json.Unmarshal(by, &s.ByBranch)
 		return s, err
 	})
