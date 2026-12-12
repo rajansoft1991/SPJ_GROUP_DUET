@@ -118,6 +118,11 @@ var (
 			{"purchase.supplier", []string{"VIEW", "READ", "CREATE", "EDIT"}}, {"inventory.item", []string{"VIEW", "READ"}}}},
 		{"INVENTORY_MANAGER", "Inventory Manager", "Items, stock levels, and approval of stock adjustments and transfers.", false, []permDef{
 			{"inventory.*", nil}, {"reports.inventory", readOnly}}},
+		{"HR_MANAGER", "HR Manager", "Employees, attendance and leave. Does not see salaries.", false, []permDef{
+			{"hr.*", nil}}},
+		{"PAYROLL_MANAGER", "Payroll Manager", "Salaries, payroll runs and payslips, with employees and attendance to read.", false, []permDef{
+			{"payroll.*", nil}, {"hr.employee", []string{"VIEW", "READ", "EDIT", "DOWNLOAD"}},
+			{"hr.attendance", []string{"VIEW", "READ"}}, {"hr.leave", []string{"VIEW", "READ"}}}},
 	}
 
 	users = []userDef{
@@ -128,6 +133,8 @@ var (
 		{"store@spj.local", "Suresh Patil", false, false, []grantDef{{"STOREKEEPER", "branch", "SPJT/BHW"}}},
 		{"neha@spj.local", "Neha Joshi", false, true, []grantDef{{"FINANCE_VIEWER", "company", "SPJE"}}},
 		{"priya@spj.local", "Priya Nair", false, false, []grantDef{{"COMPANY_ADMIN", "company", "SPJT"}}},
+		{"hr@spj.local", "Kiran Rao", false, false, []grantDef{{"HR_MANAGER", "branch", "SPJT/BHW"}}},
+		{"payroll@spj.local", "Farhan Sheikh", false, false, []grantDef{{"PAYROLL_MANAGER", "company", "SPJT"}}},
 		{"arjun@spj.local", "Arjun Mehta", false, false, []grantDef{{"SALES_MANAGER", "branch", "SPJT/PUN"}}},
 		{"kavita@spj.local", "Kavita Rao", false, false, []grantDef{{"PURCHASE_MANAGER", "company", "SPJT"}}},
 		{"vikram@spj.local", "Vikram Singh", false, false, []grantDef{{"PURCHASE_EXECUTIVE", "branch", "SPJT/BHW"}}},

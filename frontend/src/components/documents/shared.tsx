@@ -15,7 +15,7 @@ import { PageHeader, type Crumb } from "@/components/shell/page-header";
 
 // Pieces every document module (sales, purchase) draws its pages with.
 
-export const MODULE_LABEL: Record<DocumentModule, string> = { sales: "Sales", purchase: "Purchase", inventory: "Inventory", finance: "Finance", reports: "Reports" };
+export const MODULE_LABEL: Record<DocumentModule, string> = { sales: "Sales", purchase: "Purchase", inventory: "Inventory", finance: "Finance", reports: "Reports", hr: "HR", payroll: "Payroll" };
 
 /** Frame of every page of a document module: needs the module and View on the resource, here or at some branch. */
 export function ModulePage({

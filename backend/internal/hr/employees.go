@@ -1,0 +1,506 @@
+package hr
+
+import (
+	"bytes"
+	"encoding/csv"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/httpx"
+	"spjerp/internal/tax"
+)
+
+// Employees belong to a branch. An employee who has left keeps their record, with a leaving date;
+// payroll runs after that month leave them out.
+
+type salary struct {
+	Basic   string `json:"basic"`
+	HRA     string `json:"hra"`
+	Special string `json:"special"`
+	Gross   string `json:"gross"`
+	PF      bool   `json:"pf"`
+	ESI     bool   `json:"esi"`
+	PT      bool   `json:"pt"`
+	TDS     string `json:"tds"`
+}
+
+type employee struct {
+	ID          uuid.UUID  `json:"id"`
+	Code        string     `json:"code"`
+	Name        string     `json:"name"`
+	BranchID    uuid.UUID  `json:"branchId"`
+	Branch      string     `json:"branch"`
+	Designation string     `json:"designation"`
+	Department  string     `json:"department"`
+	Phone       string     `json:"phone"`
+	Email       string     `json:"email"`
+	Joining     string     `json:"joiningDate"`
+	Leaving     *string    `json:"leavingDate"`
+	Active      bool       `json:"active"` // no leaving date, or one still ahead
+	PAN         string     `json:"pan"`
+	UAN         string     `json:"uan"`
+	ESINo       string     `json:"esiNo"`
+	BankName    string     `json:"bankName"`
+	BankAccount string     `json:"bankAccount"`
+	IFSC        string     `json:"ifsc"`
+	Salary      *salary    `json:"salary"` // nil for users who may not see pay
+	CreatedAt   time.Time  `json:"createdAt"`
+	UpdatedAt   *time.Time `json:"updatedAt"`
+}
+
+const employeeCols = `e.id, e.code, e.name, e.branch_id, b.name, e.designation, e.department, e.phone, e.email,
+	e.joining_date, e.leaving_date, e.pan, e.uan, e.esi_no, e.bank_name, e.bank_account, e.ifsc,
+	e.basic::text, e.hra::text, e.special::text, (e.basic + e.hra + e.special)::text, e.pf_applicable, e.esi_applicable,
+	e.pt_applicable, e.monthly_tds::text, e.created_at, e.updated_at`
+
+func scanEmployee(sees bool) func(pgx.CollectableRow) (employee, error) {
+	return func(row pgx.CollectableRow) (employee, error) {
+		var e employee
+		var s salary
+		var joining time.Time
+		var leaving *time.Time
+		err := row.Scan(&e.ID, &e.Code, &e.Name, &e.BranchID, &e.Branch, &e.Designation, &e.Department, &e.Phone, &e.Email,
+			&joining, &leaving, &e.PAN, &e.UAN, &e.ESINo, &e.BankName, &e.BankAccount, &e.IFSC,
+			&s.Basic, &s.HRA, &s.Special, &s.Gross, &s.PF, &s.ESI, &s.PT, &s.TDS, &e.CreatedAt, &e.UpdatedAt)
+		e.Joining = joining.Format(tax.DateLayout)
+		if leaving != nil {
+			l := leaving.Format(tax.DateLayout)
+			e.Leaving = &l
+		}
+		e.Active = leaving == nil || !leaving.Before(tax.Today())
+		if sees {
+			e.Salary = &s
+		}
+		return e, err
+	}
+}
+
+// employeeFilter: $1 search, $2 status (active | left | all), $3 branch or null.
+const employeeFrom = `
+	FROM employees e JOIN branches b ON b.id = e.branch_id
+	WHERE ($1 = '' OR e.name ILIKE '%' || $1 || '%' OR e.code ILIKE $1 || '%' OR e.designation ILIKE '%' || $1 || '%'
+	       OR e.department ILIKE '%' || $1 || '%' OR e.phone LIKE '%' || $1 || '%')
+	  AND ($2 = 'all' OR (e.leaving_date IS NULL OR e.leaving_date >= current_date) = ($2 = 'active'))
+	  AND ($3::uuid IS NULL OR e.branch_id = $3)`
+
+func (h *Handler) listEmployees(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	v := r.URL.Query()
+	search := strings.TrimSpace(v.Get("q"))
+	if len(search) > 80 {
+		search = search[:80]
+	}
+	status := v.Get("status")
+	if status != "left" && status != "all" {
+		status = "active"
+	}
+	page, _ := strconv.Atoi(v.Get("page"))
+	page = max(page, 1)
+	const size = 50
+	args := []any{search, status, q.pickBranch(v.Get("branch"))}
+	var list []employee
+	var total int
+	var departments []string
+	err := h.tx(q, resEmployee, authz.View, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) `+employeeFrom, args...).Scan(&total); err != nil {
+			return err
+		}
+		rows, err := tx.Query(q.ctx, `SELECT `+employeeCols+employeeFrom+` ORDER BY e.name LIMIT $4 OFFSET $5`,
+			append(args, size, (page-1)*size)...)
+		if err != nil {
+			return err
+		}
+		if list, err = pgx.CollectRows(rows, scanEmployee(q.seesSalary())); err != nil {
+			return err
+		}
+		rows, err = tx.Query(q.ctx, `SELECT DISTINCT department FROM employees WHERE department <> '' ORDER BY 1`)
+		if err != nil {
+			return err
+		}
+		departments, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	view, err := h.branches(q, resEmployee, authz.View)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	create, err := h.branches(q, resEmployee, authz.Create)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	edit, err := h.branches(q, resEmployee, authz.Edit)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"employees": list, "total": total, "page": page, "pageSize": size, "departments": departments,
+		"branches": view, "createBranches": create, "editBranches": edit,
+		"can": map[string]bool{
+			"create":     len(create) > 0,
+			"edit":       len(edit) > 0,
+			"download":   anywhere(q.scope, resEmployee, authz.Download),
+			"seeSalary":  q.seesSalary(),
+			"editSalary": q.editsSalary(),
+		},
+	})
+}
+
+func (h *Handler) getEmployee(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	id, ok := urlID(w, r, "employeeID")
+	if !ok {
+		return
+	}
+	var e employee
+	err := h.tx(q, resEmployee, authz.Read, func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `SELECT `+employeeCols+` FROM employees e JOIN branches b ON b.id = e.branch_id WHERE e.id = $1`, id)
+		if err != nil {
+			return err
+		}
+		e, err = pgx.CollectExactlyOneRow(rows, scanEmployee(q.seesSalary()))
+		return err
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, e)
+}
+
+type salaryInput struct {
+	Basic   tax.Dec `json:"basic"`
+	HRA     tax.Dec `json:"hra"`
+	Special tax.Dec `json:"special"`
+	PF      bool    `json:"pf"`
+	ESI     bool    `json:"esi"`
+	PT      bool    `json:"pt"`
+	TDS     tax.Dec `json:"tds"`
+}
+
+type employeeInput struct {
+	Code        string       `json:"code"`
+	Name        string       `json:"name"`
+	BranchID    string       `json:"branchId"`
+	Designation string       `json:"designation"`
+	Department  string       `json:"department"`
+	Phone       string       `json:"phone"`
+	Email       string       `json:"email"`
+	Joining     string       `json:"joiningDate"`
+	Leaving     string       `json:"leavingDate"`
+	PAN         string       `json:"pan"`
+	UAN         string       `json:"uan"`
+	ESINo       string       `json:"esiNo"`
+	BankName    string       `json:"bankName"`
+	BankAccount string       `json:"bankAccount"`
+	IFSC        string       `json:"ifsc"`
+	Salary      *salaryInput `json:"salary"` // nil leaves pay as it is
+}
+
+type parsedEmployee struct {
+	in                       employeeInput
+	branch                   uuid.UUID
+	joining                  time.Time
+	leaving                  *time.Time
+	basic, hra, special, tds int64
+	pf, esi, pt              bool
+	setSalary                bool
+}
+
+var (
+	empCode   = regexp.MustCompile(`^[A-Z0-9][A-Z0-9-]{0,19}$`)
+	panRe     = regexp.MustCompile(`^[A-Z]{5}[0-9]{4}[A-Z]$`)
+	ifscRe    = regexp.MustCompile(`^[A-Z]{4}0[A-Z0-9]{6}$`)
+	digitsRe  = regexp.MustCompile(`^[0-9]+$`)
+	phoneRe   = regexp.MustCompile(`^\+?[0-9 -]{7,15}$`)
+	emailRe   = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+	accountRe = regexp.MustCompile(`^[0-9]{6,18}$`)
+)
+
+func (in *employeeInput) check() (*parsedEmployee, map[string]string) {
+	t := strings.TrimSpace
+	up := func(s string) string { return strings.ToUpper(t(s)) }
+	in.Code, in.Name, in.Designation, in.Department = up(in.Code), t(in.Name), t(in.Designation), t(in.Department)
+	in.Phone, in.Email, in.PAN, in.UAN, in.ESINo = t(in.Phone), strings.ToLower(t(in.Email)), up(in.PAN), t(in.UAN), t(in.ESINo)
+	in.BankName, in.BankAccount, in.IFSC = t(in.BankName), t(in.BankAccount), up(in.IFSC)
+	p := &parsedEmployee{in: *in}
+	bad := map[string]string{}
+	if in.Code != "" && !empCode.MatchString(in.Code) {
+		bad["code"] = "Use up to 20 capital letters, digits or dashes, or leave it blank for the next number."
+	}
+	if in.Name == "" || len(in.Name) > 120 {
+		bad["name"] = "Enter the employee's name."
+	}
+	if id, err := uuid.Parse(in.BranchID); err != nil {
+		bad["branchId"] = "Choose a branch."
+	} else {
+		p.branch = id
+	}
+	for field, v := range map[string]string{"designation": in.Designation, "department": in.Department, "bankName": in.BankName} {
+		if len(v) > 80 {
+			bad[field] = "Use at most 80 characters."
+		}
+	}
+	if in.Phone != "" && !phoneRe.MatchString(in.Phone) {
+		bad["phone"] = "Enter a phone number."
+	}
+	if in.Email != "" && (!emailRe.MatchString(in.Email) || len(in.Email) > 120) {
+		bad["email"] = "Enter an email address."
+	}
+	if d, ok := parseDate(in.Joining); !ok {
+		bad["joiningDate"] = "Enter the joining date."
+	} else {
+		p.joining = d
+	}
+	if in.Leaving != "" {
+		if d, ok := parseDate(in.Leaving); !ok {
+			bad["leavingDate"] = "Enter a date, or leave it blank."
+		} else if d.Before(p.joining) {
+			bad["leavingDate"] = "The leaving date cannot be before the joining date."
+		} else {
+			p.leaving = &d
+		}
+	}
+	if in.PAN != "" && !panRe.MatchString(in.PAN) {
+		bad["pan"] = "A PAN has 10 characters, like ABCDE1234F."
+	}
+	if in.UAN != "" && (len(in.UAN) != 12 || !digitsRe.MatchString(in.UAN)) {
+		bad["uan"] = "A UAN has 12 digits."
+	}
+	if in.ESINo != "" && (len(in.ESINo) != 10 && len(in.ESINo) != 17 || !digitsRe.MatchString(in.ESINo)) {
+		bad["esiNo"] = "An ESI number has 10 or 17 digits."
+	}
+	if in.BankAccount != "" && !accountRe.MatchString(in.BankAccount) {
+		bad["bankAccount"] = "Enter the account number, 6 to 18 digits."
+	}
+	if in.IFSC != "" && !ifscRe.MatchString(in.IFSC) {
+		bad["ifsc"] = "An IFSC has 11 characters, like SBIN0001234."
+	}
+	if s := in.Salary; s != nil {
+		p.setSalary = true
+		p.basic = money(s.Basic, "salary.basic", bad)
+		p.hra = money(s.HRA, "salary.hra", bad)
+		p.special = money(s.Special, "salary.special", bad)
+		p.tds = money(s.TDS, "salary.tds", bad)
+		p.pf, p.esi, p.pt = s.PF, s.ESI, s.PT
+		if p.tds > p.basic+p.hra+p.special && p.tds > 0 {
+			bad["salary.tds"] = "Monthly TDS cannot be more than the monthly gross."
+		}
+	}
+	return p, bad
+}
+
+func (h *Handler) createEmployee(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	var in employeeInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	p, bad := in.check()
+	if len(bad) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", bad)
+		return
+	}
+	if !q.allowedAt(resEmployee, authz.Create, p.branch) {
+		httpx.Fail(w, http.StatusForbidden, "forbidden", "You may not add employees at this branch.")
+		return
+	}
+	if p.setSalary && !q.editsSalary() {
+		p.setSalary, p.basic, p.hra, p.special, p.tds = false, 0, 0, 0, 0
+	}
+	if !p.setSalary { // a new employee is under PF, ESI and PT unless set otherwise
+		p.pf, p.esi, p.pt = true, true, true
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	err = h.tx(q, resEmployee, authz.Create, func(tx pgx.Tx) error {
+		if err := checkBranch(q, tx, p.branch); err != nil {
+			return err
+		}
+		if p.in.Code == "" {
+			code, err := nextCode(q, tx)
+			if err != nil {
+				return err
+			}
+			p.in.Code = code
+		}
+		_, err := tx.Exec(q.ctx, `
+			INSERT INTO employees (id, company_id, branch_id, code, name, designation, department, phone, email, joining_date,
+			  leaving_date, pan, uan, esi_no, bank_name, bank_account, ifsc, basic, hra, special, pf_applicable, esi_applicable,
+			  pt_applicable, monthly_tds, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::numeric, $19::numeric,
+			  $20::numeric, $21, $22, $23, $24::numeric, $25)`,
+			id, q.company, p.branch, p.in.Code, p.in.Name, p.in.Designation, p.in.Department, p.in.Phone, p.in.Email, p.joining,
+			p.leaving, p.in.PAN, p.in.UAN, p.in.ESINo, p.in.BankName, p.in.BankAccount, p.in.IFSC,
+			tax.Money(p.basic), tax.Money(p.hra), tax.Money(p.special), p.pf, p.esi, p.pt, tax.Money(p.tds), q.p.UserID)
+		if err != nil {
+			return duplicateCode(err)
+		}
+		q.audit(tx, "hr.employee_created", "employee", id.String(), map[string]any{
+			"code": p.in.Code, "name": p.in.Name, "salarySet": p.setSalary})
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "code": p.in.Code})
+}
+
+func (h *Handler) updateEmployee(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	id, ok := urlID(w, r, "employeeID")
+	if !ok {
+		return
+	}
+	var in employeeInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	p, bad := in.check()
+	if p.in.Code == "" {
+		bad["code"] = "Enter the employee code."
+	}
+	if len(bad) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", bad)
+		return
+	}
+	if p.setSalary && !q.editsSalary() {
+		p.setSalary = false
+	}
+	err := h.tx(q, resEmployee, authz.Edit, func(tx pgx.Tx) error {
+		var oldBranch uuid.UUID
+		var oldCode, oldName, oldBasic, oldHRA, oldSpecial, oldTDS string
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, code, name, basic::text, hra::text, special::text, monthly_tds::text
+			FROM employees WHERE id = $1 FOR UPDATE`, id).Scan(&oldBranch, &oldCode, &oldName, &oldBasic, &oldHRA, &oldSpecial, &oldTDS); err != nil {
+			return err
+		}
+		if !q.allowedAt(resEmployee, authz.Edit, oldBranch) || !q.allowedAt(resEmployee, authz.Edit, p.branch) {
+			return forbidden("You may not move employees to or from this branch.")
+		}
+		if err := checkBranch(q, tx, p.branch); err != nil {
+			return err
+		}
+		_, err := tx.Exec(q.ctx, `
+			UPDATE employees SET branch_id = $2, code = $3, name = $4, designation = $5, department = $6, phone = $7, email = $8,
+			  joining_date = $9, leaving_date = $10, pan = $11, uan = $12, esi_no = $13, bank_name = $14, bank_account = $15, ifsc = $16,
+			  basic = CASE WHEN $17 THEN $18::numeric ELSE basic END, hra = CASE WHEN $17 THEN $19::numeric ELSE hra END,
+			  special = CASE WHEN $17 THEN $20::numeric ELSE special END,
+			  pf_applicable = CASE WHEN $17 THEN $21 ELSE pf_applicable END, esi_applicable = CASE WHEN $17 THEN $22 ELSE esi_applicable END,
+			  pt_applicable = CASE WHEN $17 THEN $23 ELSE pt_applicable END, monthly_tds = CASE WHEN $17 THEN $24::numeric ELSE monthly_tds END,
+			  updated_by = $25, updated_at = now()
+			WHERE id = $1`,
+			id, p.branch, p.in.Code, p.in.Name, p.in.Designation, p.in.Department, p.in.Phone, p.in.Email, p.joining, p.leaving,
+			p.in.PAN, p.in.UAN, p.in.ESINo, p.in.BankName, p.in.BankAccount, p.in.IFSC, p.setSalary,
+			tax.Money(p.basic), tax.Money(p.hra), tax.Money(p.special), p.pf, p.esi, p.pt, tax.Money(p.tds), q.p.UserID)
+		if err != nil {
+			return duplicateCode(err)
+		}
+		details := map[string]any{"code": p.in.Code, "name": p.in.Name}
+		if oldBranch != p.branch {
+			details["branchMoved"] = true
+		}
+		if p.setSalary && (oldBasic != tax.Money(p.basic) || oldHRA != tax.Money(p.hra) || oldSpecial != tax.Money(p.special) || oldTDS != tax.Money(p.tds)) {
+			details["salaryChanged"] = true // amounts stay out of the audit log, which more people can read
+		}
+		q.audit(tx, "hr.employee_updated", "employee", id.String(), details)
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"id": id})
+}
+
+func checkBranch(q *req, tx pgx.Tx, branch uuid.UUID) error {
+	var active bool
+	err := tx.QueryRow(q.ctx, `SELECT is_active FROM branches WHERE id = $1 AND company_id = $2`, branch, q.company).Scan(&active)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !active) {
+		return invalid(map[string]string{"branchId": "Choose an open branch of this company."})
+	}
+	return err
+}
+
+// nextCode is EMP followed by one more than the highest number used so far, at least 4 digits.
+func nextCode(q *req, tx pgx.Tx) (string, error) {
+	var n int64
+	err := tx.QueryRow(q.ctx, `SELECT COALESCE(max(substring(code FROM '^EMP([0-9]{1,9})$')::bigint), 0) FROM employees`).Scan(&n)
+	return fmt.Sprintf("EMP%04d", n+1), err
+}
+
+func duplicateCode(err error) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "23505" {
+		return invalid(map[string]string{"code": "Another employee has this code."})
+	}
+	return err
+}
+
+func (h *Handler) exportEmployees(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	var list []employee
+	err := h.tx(q, resEmployee, authz.Download, func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `SELECT `+employeeCols+employeeFrom+` ORDER BY e.name`, "", "all", q.pickBranch(r.URL.Query().Get("branch")))
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, scanEmployee(q.seesSalary()))
+		return err
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	var buf bytes.Buffer
+	c := csv.NewWriter(&buf)
+	head := []string{"Code", "Name", "Branch", "Designation", "Department", "Phone", "Email", "Joining date", "Leaving date", "PAN", "UAN", "ESI number"}
+	if q.seesSalary() {
+		head = append(head, "Basic", "HRA", "Special allowance", "Monthly gross", "PF", "ESI", "Professional tax", "Monthly TDS")
+	}
+	_ = c.Write(head)
+	yn := func(b bool) string {
+		if b {
+			return "Yes"
+		}
+		return "No"
+	}
+	for _, e := range list {
+		leaving := ""
+		if e.Leaving != nil {
+			leaving = *e.Leaving
+		}
+		row := []string{e.Code, e.Name, e.Branch, e.Designation, e.Department, e.Phone, e.Email, e.Joining, leaving, e.PAN, e.UAN, e.ESINo}
+		if s := e.Salary; s != nil {
+			row = append(row, s.Basic, s.HRA, s.Special, s.Gross, yn(s.PF), yn(s.ESI), yn(s.PT), s.TDS)
+		}
+		for i := range row {
+			row[i] = tax.SafeCell(row[i])
+		}
+		_ = c.Write(row)
+	}
+	c.Flush()
+	q.audit(h.pool, "hr.employees_exported", "employee", "", map[string]any{"rows": len(list)})
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="employees.csv"`)
+	_, _ = w.Write(buf.Bytes())
+}
