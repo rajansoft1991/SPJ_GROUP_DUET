@@ -11,6 +11,8 @@ export type SummaryRow = {
   unit?: string;
   quantity?: string;
   documents: number;
+  /** Credit or debit notes in the row; their amounts are already taken off. */
+  notes: number;
   taxable: string;
   tax: string;
   total: string;
@@ -24,6 +26,10 @@ export type Summary = {
   groupings: string[];
   rows: SummaryRow[];
   documents: number;
+  notes: number;
+  /** What the notes took off, with GST: a positive amount. */
+  notesTotal: string;
+  noteLabel: string;
   taxable: string;
   tax: string;
   total: string;

@@ -26,7 +26,7 @@ const COPY: Record<SummaryKind, { title: string; resource: string; description: 
   sales: {
     title: "Sales reports",
     resource: "reports.sales",
-    description: "Approved sales invoices, added up by customer, item, branch, type of business or month. Drafts and cancelled invoices are left out.",
+    description: "Approved sales invoices less approved credit notes, added up by customer, item, branch, type of business or month. A note counts on its own date. Drafts and cancelled documents are left out.",
     party: "customer",
     docs: "Invoices",
     docPath: "sales/invoices",
@@ -35,7 +35,7 @@ const COPY: Record<SummaryKind, { title: string; resource: string; description: 
   purchase: {
     title: "Purchase reports",
     resource: "reports.purchase",
-    description: "Approved purchase bills, added up by supplier, item, branch, type of business or month. Drafts and cancelled bills are left out.",
+    description: "Approved purchase bills less approved debit notes, added up by supplier, item, branch, type of business or month. A note counts on its own date. Drafts and cancelled documents are left out.",
     party: "supplier",
     docs: "Bills",
     docPath: "purchase/bills",
@@ -93,10 +93,11 @@ export function SummaryReportView({ kind }: { kind: SummaryKind }) {
           const subtitle = `From ${formatDate(r.from)} to ${formatDate(r.to)} · ${branchName}`;
           return (
             <>
-              <div className="mb-6 grid gap-3 sm:grid-cols-3">
+              <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <Figure label={copy.docs} value={String(r.documents)} />
-                <Figure label="Taxable value" value={`₹${formatAmount(r.taxable)}`} />
-                <Figure label={kind === "sales" ? "Invoiced, with GST" : "Billed, with GST"} value={`₹${formatAmount(r.total)}`} />
+                <Figure label={r.noteLabel} value={`₹${formatAmount(r.notesTotal)}`} note={`${r.notes} ${r.notes === 1 ? "note" : "notes"}, taken off`} />
+                <Figure label="Net taxable value" value={`₹${formatAmount(r.taxable)}`} />
+                <Figure label={kind === "sales" ? "Net sales, with GST" : "Net purchases, with GST"} value={`₹${formatAmount(r.total)}`} />
               </div>
               <Card className={cn("overflow-hidden", res.isPlaceholderData && "opacity-60 transition-opacity")}>
                 <div className="border-b px-5 py-4">
@@ -107,7 +108,7 @@ export function SummaryReportView({ kind }: { kind: SummaryKind }) {
               </Card>
               {r.groupBy === "item" && (
                 <p className="mt-3 text-[0.8125rem] text-muted-foreground">
-                  Item rows add up the lines of each {kind === "sales" ? "invoice" : "bill"}; the total below them is of the documents, so it includes their rupee round-off.
+                  Item rows add up the lines of each {kind === "sales" ? "invoice" : "bill"}, less the lines of the notes (a note for a price difference takes off value, not quantity); the total below them is of the documents, so it includes their rupee round-off.
                 </p>
               )}
               <PrintCopy title={title} subtitle={subtitle}>
@@ -121,11 +122,12 @@ export function SummaryReportView({ kind }: { kind: SummaryKind }) {
   );
 }
 
-function Figure({ label, value }: { label: string; value: string }) {
+function Figure({ label, value, note }: { label: string; value: string; note?: string }) {
   return (
     <Card className="p-4">
       <p className="text-[0.8125rem] text-muted-foreground">{label}</p>
       <p className="mt-1 text-xl font-semibold tabular-nums">{value}</p>
+      {note && <p className="text-[0.75rem] text-muted-foreground">{note}</p>}
     </Card>
   );
 }
@@ -152,6 +154,7 @@ function SummaryTable({ r, kind, data, print = false }: { r: Summary; kind: Summ
             <th className={cn(thCls, "pl-5")}>{GROUP_LABELS[r.groupBy] ?? r.groupBy}</th>
             {byItem && <th className={cn(thCls, "text-right")}>Quantity</th>}
             <th className={cn(thCls, "text-right")}>{copy.docs}</th>
+            <th className={cn(thCls, "text-right")}>Notes</th>
             <th className={cn(thCls, "text-right")}>Taxable value</th>
             <th className={cn(thCls, "text-right")}>GST</th>
             <th className={cn(thCls, "pr-5 text-right")}>Total</th>
@@ -178,6 +181,7 @@ function SummaryTable({ r, kind, data, print = false }: { r: Summary; kind: Summ
                   </td>
                 )}
                 <td className={numCls}>{row.documents}</td>
+                <td className={cn(numCls, !row.notes && "text-muted-foreground")}>{row.notes || "—"}</td>
                 <td className={numCls}>{formatAmount(row.taxable)}</td>
                 <td className={numCls}>{formatAmount(row.tax)}</td>
                 <td className={cn(numCls, "pr-5 font-medium")}>{formatAmount(row.total)}</td>
@@ -190,6 +194,7 @@ function SummaryTable({ r, kind, data, print = false }: { r: Summary; kind: Summ
             <td className="py-2.5 pl-5 pr-3">Total</td>
             {byItem && <td />}
             <td className={numCls}>{r.documents}</td>
+            <td className={numCls}>{r.notes}</td>
             <td className={numCls}>{formatAmount(r.taxable)}</td>
             <td className={numCls}>{formatAmount(r.tax)}</td>
             <td className={cn(numCls, "pr-5")}>{formatAmount(r.total)}</td>

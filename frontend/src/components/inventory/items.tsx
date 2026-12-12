@@ -178,7 +178,11 @@ export function ItemsView() {
                               )}
                               <span className="text-muted-foreground"> {it.unit}</span>
                               {it.low && (
-                                <div className="mt-1"><Badge tone="warning">Reorder at {formatQty(it.reorderLevel)}</Badge></div>
+                                <div className="mt-1">
+                                  <Badge tone="warning">
+                                    {branchId ? `Reorder at ${formatQty(it.branchLevels[branchId] ?? it.reorderLevel)}` : "Low at a branch"}
+                                  </Badge>
+                                </div>
                               )}
                             </>
                           )}
@@ -222,6 +226,8 @@ function ItemDialog({
   onClose: () => void;
 }) {
   const { call, refresh } = useInventoryCall();
+  const { perms } = useCompany();
+  const branches = perms.company.branches;
   const [code, setCode] = useState(item?.code ?? "");
   const [name, setName] = useState(item?.name ?? "");
   const [kind, setKind] = useState<ItemKind>(item?.kind ?? "goods");
@@ -231,12 +237,27 @@ function ItemDialog({
   const [purchasePrice, setPurchasePrice] = useState(item?.purchasePrice ?? "");
   const [gstRate, setGstRate] = useState(item?.gstRate ?? "18.00");
   const [reorderLevel, setReorderLevel] = useState(item ? trimZeros(item.reorderLevel) : "0");
+  // Blank: the branch uses the item's level.
+  const [levels, setLevels] = useState<Record<string, string>>(() =>
+    Object.fromEntries(branches.map((b) => [b.id, item?.branchLevels?.[b.id] !== undefined ? trimZeros(item.branchLevels[b.id]) : ""])),
+  );
   const [isActive, setIsActive] = useState(item?.isActive ?? true);
   const fixed = !!item?.moved;
 
   const save = useMutation({
     mutationFn: () => {
-      const body = { name, kind, hsn, unit, salePrice, purchasePrice, gstRate, reorderLevel: kind === "goods" ? reorderLevel : "0" };
+      const goods = kind === "goods";
+      const body = {
+        name,
+        kind,
+        hsn,
+        unit,
+        salePrice,
+        purchasePrice,
+        gstRate,
+        reorderLevel: goods ? reorderLevel : "0",
+        branchLevels: goods ? Object.fromEntries(branches.map((b) => [b.id, levels[b.id]?.trim() ?? ""])) : {},
+      };
       return item
         ? call<void>(`items/${item.id}`, "PUT", { ...body, isActive }).then(() => ({ code: item.code }))
         : call<{ id: string; code: string }>("items", "POST", { ...body, code });
@@ -248,7 +269,18 @@ function ItemDialog({
     },
   });
   const errors = fieldErrors(save.error);
-  const general = formError(save.error, ["code", "name", "kind", "hsn", "unit", "salePrice", "purchasePrice", "gstRate", "reorderLevel"]);
+  const general = formError(save.error, [
+    "code",
+    "name",
+    "kind",
+    "hsn",
+    "unit",
+    "salePrice",
+    "purchasePrice",
+    "gstRate",
+    "reorderLevel",
+    ...branches.map((b) => `branchLevels.${b.id}`),
+  ]);
 
   return (
     <FormDialog
@@ -395,6 +427,29 @@ function ItemDialog({
             </Field>
           )}
         </div>
+        {kind === "goods" && branches.length > 1 && (
+          <fieldset className="space-y-3 rounded-lg border p-3">
+            <legend className="px-1 text-sm font-medium">Reorder level by branch</legend>
+            <p className="text-[0.8125rem] text-muted-foreground">
+              Leave a branch blank to use the level above wherever it has held this item. Enter 0 to stop watching stock at a branch.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {branches.map((b) => (
+                <Field key={b.id} label={b.name} htmlFor={`it-level-${b.id}`} error={errors[`branchLevels.${b.id}`]}>
+                  <Input
+                    id={`it-level-${b.id}`}
+                    inputMode="decimal"
+                    className="text-right tabular-nums"
+                    placeholder={trimZeros(reorderLevel || "0")}
+                    value={levels[b.id] ?? ""}
+                    aria-invalid={!!errors[`branchLevels.${b.id}`]}
+                    onChange={(e) => setLevels((l) => ({ ...l, [b.id]: e.target.value }))}
+                  />
+                </Field>
+              ))}
+            </div>
+          </fieldset>
+        )}
         {item && (
           <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
             <div>

@@ -24,7 +24,7 @@ type Dashboard = {
   receivables?: Due;
   payables?: Due;
   cash?: { total: string; accounts: { id: string; code: string; name: string; balance: string }[] };
-  stock?: { count: number; below: { id: string; code: string; name: string; unit: string; onHand: string; reorder: string }[] };
+  stock?: { count: number; below: { id: string; code: string; name: string; unit: string; branch: string; onHand: string; reorder: string }[] };
   waiting: { key: string; label: string; path: string; count: number }[];
 };
 
@@ -161,7 +161,7 @@ export function BusinessFigures() {
           <Card>
             <CardHeader
               title="Stock to reorder"
-              description={d.stock.count ? `${d.stock.count} items at or below their reorder level` : undefined}
+              description={d.stock.count ? `${d.stock.count} ${d.stock.count === 1 ? "item" : "items"} at or below the reorder level at a branch` : undefined}
               action={d.stock.count > 0 ? <Badge tone="warning">{d.stock.count}</Badge> : undefined}
             />
             <CardBody>
@@ -173,11 +173,11 @@ export function BusinessFigures() {
               ) : (
                 <ul className="space-y-2 text-sm">
                   {d.stock.below.map((i) => (
-                    <li key={i.id} className="flex items-start justify-between gap-3">
+                    <li key={`${i.id}-${i.branch}`} className="flex items-start justify-between gap-3">
                       <span className="min-w-0">
                         <span className="block truncate font-medium">{i.name}</span>
                         <span className="text-[0.75rem] text-muted-foreground">
-                          {i.code} · reorder at {trimZeros(i.reorder)} {i.unit}
+                          {i.code} · {i.branch} · reorder at {trimZeros(i.reorder)} {i.unit}
                         </span>
                       </span>
                       <span className={cn("whitespace-nowrap tabular-nums", big(i.onHand) <= BigInt(0) && "font-medium text-destructive")}>

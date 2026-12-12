@@ -19,6 +19,8 @@ export type Item = {
   purchasePrice: string;
   gstRate: string;
   reorderLevel: string;
+  /** Branch id to reorder level, where a branch overrides the item's level (0: not watched there). */
+  branchLevels: Record<string, string>;
   isActive: boolean;
   /** Stock over the branches the user may see (or the working branch); null for services. */
   onHand: string | null;
@@ -60,6 +62,8 @@ export type StockRow = {
   total: string;
   value: string;
   low: boolean;
+  /** Branches where it is at or below the reorder level that applies there. */
+  lowAt: string[];
   negative: boolean;
 };
 
