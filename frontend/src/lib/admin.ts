@@ -3,6 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { api } from "./api";
+import type { EInvoiceSecret, EInvoiceSettings } from "./einvoice";
 import type { Action, Branch, BranchKind, TypePath } from "./types";
 import { useCompany } from "@/components/shell/context";
 
@@ -107,7 +108,7 @@ export type MatrixModule = { code: string; name: string; enabled: boolean; resou
 export type RoleDetail = { role: RoleRow; modules: MatrixModule[] };
 
 export type Address = { line1: string; line2: string; city: string; state: string; postalCode: string };
-export type BranchRow = { id: string; code: string; name: string; kind: BranchKind; address: Address; isActive: boolean; users: number };
+export type BranchRow = { id: string; code: string; name: string; kind: BranchKind; address: Address; gstin: string; isActive: boolean; users: number };
 export type BranchesResponse = { branches: BranchRow[]; canCreate: boolean; canEdit: boolean };
 
 export type ModuleRow = { code: string; name: string; enabled: boolean; inherited: boolean; override: boolean | null; sources: string[] };
@@ -131,6 +132,7 @@ export type CompanySettings = {
   };
   types: TypePath[];
   modules: ModuleRow[];
+  einvoice: { settings: EInvoiceSettings; secrets: { clientSecret: EInvoiceSecret; password: EInvoiceSecret } };
   canEdit: boolean;
   canManageModules: boolean;
 };

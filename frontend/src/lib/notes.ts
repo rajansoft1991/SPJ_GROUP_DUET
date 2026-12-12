@@ -1,5 +1,6 @@
 "use client";
 
+import type { EInvoicePrint } from "./einvoice";
 import { useModuleCall, useModuleQuery, type Address, type DocumentStatus } from "./documents";
 
 export * from "./documents";
@@ -146,6 +147,7 @@ export type NotePrint = {
   note: Note;
   company: { legalName: string; gstin: string; address: Record<string, string> };
   branch: { name: string; address: Record<string, string>; stateCode: string; state: string };
+  einvoice?: EInvoicePrint | null;
 };
 
 export type DocOption = { id: string; number: string; date: string; party: string; branch: string; total: string };

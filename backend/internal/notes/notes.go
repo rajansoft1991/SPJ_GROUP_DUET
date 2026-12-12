@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/stock"
@@ -523,6 +524,13 @@ func (h *Handler) cancel(k *kind) http.HandlerFunc {
 			}
 			if s.status != "posted" {
 				return conflict("not_posted", "Only approved "+k.label+"s can be cancelled. A draft can be deleted.")
+			}
+			if k.resource == einvoice.DocCreditNote {
+				if irn, err := einvoice.Active(q.ctx, tx, einvoice.DocCreditNote, id); err != nil {
+					return err
+				} else if irn != "" {
+					return conflict("einvoice_active", "This credit note has an e-invoice on the GST portal. Cancel the e-invoice first, within 24 hours of generating it.")
+				}
 			}
 			// Lock the document too, as approval does.
 			if _, err := tx.Exec(q.ctx, `SELECT 1 FROM `+k.docTable+` WHERE id = $1 FOR UPDATE`, s.docID); err != nil {

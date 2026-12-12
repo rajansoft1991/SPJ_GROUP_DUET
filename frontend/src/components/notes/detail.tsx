@@ -26,6 +26,7 @@ import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmDialog, FormDialog, Textarea } from "@/components/ui/controls";
 import { Alert, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field } from "@/components/ui/form";
+import { EInvoiceCard } from "@/components/einvoice/panel";
 import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
 import { addressText, fieldErrors, formatDate, Loaded, moduleLabel, NotePage, StatusBadge } from "./shared";
@@ -270,6 +271,7 @@ function Detail({ k, n }: { k: NoteKind; n: Note }) {
         </Card>
 
         <div className="space-y-6">
+          {k.key === "credit_note" && n.status !== "draft" && <EInvoiceCard kind="credit-note" docId={n.id} />}
           {n.status === "posted" && (
             <Card className="h-fit">
               <CardHeader title="What it changed" />

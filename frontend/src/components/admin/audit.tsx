@@ -87,6 +87,12 @@ function describe(e: AuditEntry): string {
       return "Updated the company details";
     case "settings.costing_method_changed":
       return `Changed stock costing from ${COSTING_LABEL[str(d.from) as CostingMethod] ?? str(d.from)} to ${COSTING_LABEL[str(d.to) as CostingMethod] ?? str(d.to)}`;
+    case "settings.einvoice_saved":
+      return d.enabled ? `Set e-invoicing on in ${str(d.mode)} mode, from ${str(d.appliesFrom)}` : "Set e-invoicing off";
+    case "sales.einvoice_generated":
+      return `Got ${str(d.mode) === "sandbox" ? "a sandbox " : "an "}IRN for ${str(d.kind)} ${str(d.number)} (ack ${str(d.ackNo)})`;
+    case "sales.einvoice_cancelled":
+      return `Cancelled the e-invoice of ${str(d.kind)} ${str(d.number)}: ${str(d.reason)}, ${str(d.remark)}`;
     case "settings.modules_saved": {
       const changes = Object.entries((d.changes as Record<string, string>) ?? {})
         .map(([m, v]) => `${m} ${v}`)

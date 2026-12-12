@@ -20,6 +20,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/config"
 	"spjerp/internal/db"
+	"spjerp/internal/einvoice"
 	"spjerp/internal/finance"
 	"spjerp/internal/hr"
 	"spjerp/internal/httpx"
@@ -102,6 +103,7 @@ func run() error {
 	ordersH := orders.NewHandler(pool)
 	notesH := notes.NewHandler(pool)
 	receiptsH := receipts.NewHandler(pool)
+	einvoiceH := einvoice.NewHandler(pool)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, middleware.RealIP, httpx.Logger, middleware.Recoverer,
@@ -154,6 +156,7 @@ func run() error {
 					ordersH.Routes(r)
 					notesH.Routes(r)
 					receiptsH.Routes(r)
+					einvoiceH.Routes(r)
 				})
 			})
 		})

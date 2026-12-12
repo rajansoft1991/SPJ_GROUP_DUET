@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/stock"
@@ -524,6 +525,11 @@ func (h *Handler) cancelInvoice(w http.ResponseWriter, r *http.Request) {
 		if s.status != "posted" {
 			return conflict("not_posted", "Only approved invoices can be cancelled. A draft can be deleted.")
 		}
+		if irn, err := einvoice.Active(q.ctx, tx, einvoice.DocInvoice, id); err != nil {
+			return err
+		} else if irn != "" {
+			return conflict("einvoice_active", "This invoice has an e-invoice on the GST portal. Cancel the e-invoice first, within 24 hours of generating it; after that, issue a credit note instead.")
+		}
 		if paid, err := ledger.Settled(q.ctx, tx, id); err != nil {
 			return err
 		} else if len(paid) > 0 {
@@ -738,6 +744,7 @@ func (h *Handler) printInvoice(w http.ResponseWriter, r *http.Request) {
 	}
 	q := begin(r)
 	var v *invoiceView
+	var einv *einvoice.Printed
 	var company struct {
 		LegalName string          `json:"legalName"`
 		GSTIN     string          `json:"gstin"`
@@ -759,7 +766,7 @@ func (h *Handler) printInvoice(w http.ResponseWriter, r *http.Request) {
 		}
 		var state string
 		if err := tx.QueryRow(q.ctx, `
-			SELECT c.legal_name, COALESCE(c.tax_id, ''), c.base_currency,
+			SELECT c.legal_name, COALESCE(NULLIF(b.gstin, ''), c.tax_id, ''), c.base_currency,
 			       COALESCE((SELECT h.address FROM branches h WHERE h.company_id = c.id AND h.kind = 'head_office' AND h.is_active LIMIT 1), '{}'),
 			       b.name, COALESCE(b.address, '{}'), COALESCE(b.address->>'state', '')
 			  FROM companies c JOIN branches b ON b.company_id = c.id WHERE c.id = $1 AND b.id = $2`, q.company, v.Branch.ID).
@@ -768,13 +775,14 @@ func (h *Handler) printInvoice(w http.ResponseWriter, r *http.Request) {
 		}
 		branch.StateCode = tax.StateCodeOf(state)
 		branch.State = tax.StateName(branch.StateCode)
-		return nil
+		einv, err = einvoice.ForPrint(q.ctx, tx, einvoice.DocInvoice, id)
+		return err
 	})
 	if err != nil {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"invoice": v, "company": company, "branch": branch})
+	httpx.JSON(w, http.StatusOK, map[string]any{"invoice": v, "company": company, "branch": branch, "einvoice": einv})
 }
 
 // recordPrint counts a printed copy of an approved invoice, just before the browser prints it.

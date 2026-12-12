@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/tax"
 )
@@ -163,6 +164,7 @@ func (h *Handler) print(k *kind) http.HandlerFunc {
 		}
 		q := begin(r)
 		var v *noteView
+		var einv *einvoice.Printed
 		var company struct {
 			LegalName string          `json:"legalName"`
 			GSTIN     string          `json:"gstin"`
@@ -183,7 +185,7 @@ func (h *Handler) print(k *kind) http.HandlerFunc {
 			}
 			var state string
 			if err := tx.QueryRow(q.ctx, `
-				SELECT c.legal_name, COALESCE(c.tax_id, ''),
+				SELECT c.legal_name, COALESCE(NULLIF(b.gstin, ''), c.tax_id, ''),
 				       COALESCE((SELECT h.address FROM branches h WHERE h.company_id = c.id AND h.kind = 'head_office' AND h.is_active LIMIT 1), '{}'),
 				       b.name, COALESCE(b.address, '{}'), COALESCE(b.address->>'state', '')
 				  FROM companies c JOIN branches b ON b.company_id = c.id WHERE c.id = $1 AND b.id = $2`, q.company, v.Branch.ID).
@@ -196,13 +198,16 @@ func (h *Handler) print(k *kind) http.HandlerFunc {
 				return err
 			}
 			q.audit(tx, k.resource+"_printed", id.String(), map[string]any{"number": v.Number})
-			return nil
+			if k.resource == einvoice.DocCreditNote {
+				einv, err = einvoice.ForPrint(q.ctx, tx, einvoice.DocCreditNote, id)
+			}
+			return err
 		})
 		if err != nil {
 			fail(w, r, err)
 			return
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"note": v, "company": company, "branch": branch})
+		httpx.JSON(w, http.StatusOK, map[string]any{"note": v, "company": company, "branch": branch, "einvoice": einv})
 	}
 }
 

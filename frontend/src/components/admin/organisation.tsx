@@ -7,6 +7,7 @@ import { MapPin, Pencil, Plus, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { useAdmin, useAdminCall, type Address, type BranchesResponse, type BranchRow, type CompanySettings, type CostingMethod, type ModuleRow, COSTING_LABEL } from "@/lib/admin";
 import { errorMessage } from "@/lib/api";
+import { MODE_LABEL, type EInvoiceMode, type EInvoiceSecret, type EInvoiceSettings } from "@/lib/einvoice";
 import { STATES } from "@/lib/documents";
 import { BRANCH_KIND_LABEL, type BranchKind } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -111,12 +112,13 @@ export function BranchDialog({
   const [name, setName] = useState(branch?.name ?? "");
   const [kind, setKind] = useState<BranchKind>(branch?.kind ?? "branch");
   const [address, setAddress] = useState<Address>({ ...emptyAddress, ...branch?.address });
+  const [gstin, setGstin] = useState(branch?.gstin ?? "");
   const [isActive, setIsActive] = useState(branch?.isActive ?? true);
   const save = useMutation({
     mutationFn: () =>
       branch
-        ? call(`${base}/${branch.id}`, "PUT", { name, kind, address, isActive })
-        : call(base, "POST", { code, name, kind, address }),
+        ? call(`${base}/${branch.id}`, "PUT", { name, kind, address, gstin, isActive })
+        : call(base, "POST", { code, name, kind, address, gstin }),
     onSuccess: () => {
       toast.success(branch ? `${name} saved.` : `${name} added.`);
       refresh(true); // the branch picker in the top bar lists branches too
@@ -124,7 +126,7 @@ export function BranchDialog({
     },
   });
   const errors = fieldErrors(save.error);
-  const general = formError(save.error, ["code", "name", "kind", "isActive", "address.line1", "address.line2", "address.city", "address.state", "address.postalCode"]);
+  const general = formError(save.error, ["code", "name", "kind", "isActive", "address.line1", "address.line2", "address.city", "address.state", "address.postalCode", "gstin"]);
   const addr = (k: keyof Address) => (e: React.ChangeEvent<HTMLInputElement>) => setAddress((a) => ({ ...a, [k]: e.target.value }));
 
   return (
@@ -201,6 +203,21 @@ export function BranchDialog({
             <Input id="br-pin" inputMode="numeric" value={address.postalCode} onChange={addr("postalCode")} />
           </Field>
         </div>
+        <Field
+          label="GSTIN of this location (optional)"
+          htmlFor="br-gstin"
+          error={errors.gstin}
+          hint="Only when this state has its own GST registration. Left empty, invoices use the company's GSTIN."
+        >
+          <Input
+            id="br-gstin"
+            className="font-mono uppercase"
+            maxLength={15}
+            value={gstin}
+            aria-invalid={!!errors.gstin}
+            onChange={(e) => setGstin(e.target.value.toUpperCase().trim())}
+          />
+        </Field>
         {branch && (
           <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
             <div>
@@ -226,13 +243,14 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 export function CompanyView() {
   const settings = useAdmin<CompanySettings>("company");
   return (
-    <AdminPage resource="admin.company" title="Company settings" description="Legal details, stock costing, and which modules this company uses.">
+    <AdminPage resource="admin.company" title="Company settings" description="Legal details, stock costing, e-invoicing, and which modules this company uses.">
       <Loaded query={settings} rows={8}>
         {(s) => (
           <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
             <div className="space-y-6">
               <DetailsCard key={JSON.stringify(s.company)} s={s} />
               <CostingCard key={s.company.costingMethod} s={s} />
+              <EInvoiceSettingsCard key={JSON.stringify(s.einvoice.settings)} s={s} />
               <TypesCard s={s} />
             </div>
             <ModulesCard s={s} />
@@ -392,6 +410,122 @@ function CostingCard({ s }: { s: CompanySettings }) {
           <p className="mt-2">The receipt batches are dropped, and each item carries on at the average of the stock it has now.</p>
         )}
       </ConfirmDialog>
+    </Card>
+  );
+}
+
+function EInvoiceSettingsCard({ s }: { s: CompanySettings }) {
+  const cur = s.einvoice.settings;
+  const secrets = s.einvoice.secrets;
+  const { call, refresh } = useAdminCall();
+  const [form, setForm] = useState<EInvoiceSettings>({ ...cur, appliesFrom: cur.appliesFrom ?? "" });
+  const set = <K extends keyof EInvoiceSettings>(k: K, v: EInvoiceSettings[K]) => setForm((f) => ({ ...f, [k]: v }));
+  const dirty = JSON.stringify({ ...cur, appliesFrom: cur.appliesFrom ?? "" }) !== JSON.stringify(form);
+  const save = useMutation({
+    mutationFn: () => call("company/einvoice", "PUT", { ...form, appliesFrom: form.appliesFrom || null }),
+    onSuccess: () => {
+      toast.success(form.enabled ? `E-invoicing is on, in ${MODE_LABEL[form.mode].toLowerCase()} mode.` : "E-invoicing settings saved.");
+      refresh(true);
+    },
+  });
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, ["enabled", "appliesFrom", "mode", "provider", "apiUrl", "clientId", "username"]);
+  const ro = !s.canEdit;
+  const text = (k: "provider" | "apiUrl" | "clientId" | "username") => (e: React.ChangeEvent<HTMLInputElement>) => set(k, e.target.value);
+
+  return (
+    <Card>
+      <CardHeader
+        title="E-invoicing"
+        description="IRN and signed QR from the GST portal for B2B and export invoices and credit notes."
+        action={cur.enabled ? <Badge tone={cur.mode === "sandbox" ? "warning" : "success"}>{MODE_LABEL[cur.mode]}</Badge> : <Badge>Off</Badge>}
+      />
+      <CardBody>
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate();
+          }}
+        >
+          {general && <Alert tone="error">{general}</Alert>}
+          <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
+            <div>
+              <label htmlFor="ei-on" className="text-sm font-medium">
+                Report invoices for an IRN
+              </label>
+              <p className="text-[0.8125rem] text-muted-foreground">Needed once the company&apos;s turnover crosses the government&apos;s e-invoice limit.</p>
+            </div>
+            <Switch id="ei-on" disabled={ro} checked={form.enabled} onCheckedChange={(v) => set("enabled", v)} />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Applies to documents dated from" htmlFor="ei-from" error={errors.appliesFrom}>
+              <Input id="ei-from" type="date" disabled={ro} value={form.appliesFrom ?? ""} onChange={(e) => set("appliesFrom", e.target.value)} />
+            </Field>
+            <Field label="Mode" htmlFor="ei-mode" error={errors.mode}>
+              <Select id="ei-mode" disabled={ro} value={form.mode} onChange={(e) => set("mode", e.target.value as EInvoiceMode)}>
+                {(Object.keys(MODE_LABEL) as EInvoiceMode[]).map((m) => (
+                  <option key={m} value={m}>
+                    {MODE_LABEL[m]}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </div>
+          {form.mode === "sandbox" ? (
+            <Alert title="Sandbox mode">
+              Nothing goes to the GST portal. The IRN, acknowledgement and QR are made here so you can try the whole flow; prints say they are
+              not valid.
+            </Alert>
+          ) : (
+            <>
+              <Alert title="Live mode needs a GSP connection">
+                Enter the details your GSP (GST Suvidha Provider) gave you. The secret and password are never stored here: they are read from
+                the server&apos;s settings under the names below.
+              </Alert>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="GSP name" htmlFor="ei-provider" error={errors.provider}>
+                  <Input id="ei-provider" disabled={ro} maxLength={80} value={form.provider} onChange={text("provider")} />
+                </Field>
+                <Field label="API address" htmlFor="ei-url" error={errors.apiUrl}>
+                  <Input id="ei-url" disabled={ro} type="url" placeholder="https://" value={form.apiUrl} onChange={text("apiUrl")} />
+                </Field>
+                <Field label="Client id" htmlFor="ei-client" error={errors.clientId}>
+                  <Input id="ei-client" disabled={ro} maxLength={120} value={form.clientId} onChange={text("clientId")} />
+                </Field>
+                <Field label="E-invoice user name" htmlFor="ei-user" error={errors.username}>
+                  <Input id="ei-user" disabled={ro} maxLength={80} value={form.username} onChange={text("username")} />
+                </Field>
+              </div>
+              <ul className="space-y-1.5 text-[0.8125rem]">
+                {[
+                  ["Client secret", secrets.clientSecret],
+                  ["E-invoice password", secrets.password],
+                ].map(([label, sec]) => {
+                  const x = sec as EInvoiceSecret;
+                  return (
+                    <li key={x.name} className="flex flex-wrap items-center gap-2">
+                      <span className="text-muted-foreground">{label as string}:</span>
+                      <code>{x.name}</code>
+                      <Badge tone={x.set ? "success" : "danger"}>{x.set ? "Set on the server" : "Not set"}</Badge>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
+          {s.canEdit && dirty && (
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="ghost" onClick={() => setForm({ ...cur, appliesFrom: cur.appliesFrom ?? "" })}>
+                Discard
+              </Button>
+              <Button type="submit" loading={save.isPending}>
+                Save
+              </Button>
+            </div>
+          )}
+        </form>
+      </CardBody>
     </Card>
   );
 }
