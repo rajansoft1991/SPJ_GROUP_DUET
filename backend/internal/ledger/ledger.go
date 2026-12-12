@@ -399,7 +399,8 @@ func ReverseEntry(ctx context.Context, tx pgx.Tx, orig, userID uuid.UUID) error 
 }
 
 // SalesInvoice posts an approved invoice: the customer owes the total; sales, output GST and round
-// off are credited; the cost of the goods moves from Stock in hand to Cost of goods sold.
+// off are credited; the cost of the goods moves from Stock in hand to Cost of goods sold, at the
+// weighted average cost the stock ledger took them out at (so stock is moved before this posts).
 func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID) error {
 	var e entry
 	var customerID uuid.UUID
@@ -410,7 +411,8 @@ func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID) e
 		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint, (d.total * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'service'), 0) * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'service'), 0) * 100)::bigint,
-		       (COALESCE(sum(round(l.quantity * i.purchase_price, 2)) FILTER (WHERE i.kind = 'goods'), 0) * 100)::bigint
+		       (SELECT (COALESCE(-sum(m.value), 0) * 100)::bigint FROM stock_moves m
+		         WHERE m.doc_type = 'sales.invoice' AND m.doc_id = d.id AND NOT m.reversal)
 		  FROM sales_invoices d
 		  JOIN sales_invoice_lines l ON l.invoice_id = d.id
 		  LEFT JOIN items i ON i.id = l.item_id
@@ -514,7 +516,7 @@ func PurchaseBill(ctx context.Context, tx pgx.Tx, billID, userID uuid.UUID) erro
 
 // CreditNote posts an approved credit note, the mirror of the invoice it reduces: sales, output
 // GST and round off are debited and the customer owes the total less. Returned goods go back to
-// Stock in hand at the cost the invoice took them out at.
+// Stock in hand at the cost the stock ledger brought them back at: what the invoice took them out at.
 func CreditNote(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID) error {
 	var e entry
 	var customerID uuid.UUID
@@ -525,7 +527,8 @@ func CreditNote(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID) error 
 		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint, (d.total * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'service'), 0) * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'service'), 0) * 100)::bigint,
-		       (COALESCE(sum(round(l.quantity * i.purchase_price, 2)) FILTER (WHERE i.kind = 'goods' AND d.reason = 'return'), 0) * 100)::bigint
+		       (SELECT (COALESCE(sum(m.value), 0) * 100)::bigint FROM stock_moves m
+		         WHERE m.doc_type = 'sales.credit_note' AND m.doc_id = d.id AND NOT m.reversal)
 		  FROM notes d
 		  JOIN sales_invoices inv ON inv.id = d.invoice_id
 		  JOIN note_lines l ON l.note_id = d.id

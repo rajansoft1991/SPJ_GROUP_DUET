@@ -42,7 +42,7 @@ export function InventoryReportView() {
     <ReportsPage
       resource="reports.inventory"
       title="Inventory reports"
-      description="Goods only, read from the stock ledger and valued at each item's current purchase price, as the stock screens are."
+      description="Goods only, read from the stock ledger and valued at weighted average cost, as the stock screens and the accounts are."
       crumbs={[{ label: "Inventory reports" }]}
     >
       <Segmented<InventoryView>
@@ -152,7 +152,7 @@ function MovementTable({ r, ledger, branch, print = false }: { r: MovementReport
             <th className={cn(thCls, "text-right")}>In</th>
             <th className={cn(thCls, "text-right")}>Out</th>
             <th className={cn(thCls, "text-right")}>Closing</th>
-            <th className={cn(thCls, "text-right")}>Purchase price</th>
+            <th className={cn(thCls, "text-right")}>Avg cost</th>
             <th className={cn(thCls, "pr-5 text-right")}>Closing value</th>
           </tr>
         </thead>
@@ -227,7 +227,7 @@ function Ageing({ query }: { query: URLSearchParams }) {
                 <AgeingTable r={r} />
               </Card>
               <p className="mt-3 text-[0.8125rem] text-muted-foreground">
-                First in, first out: the stock on hand at each branch is matched to its latest receipts (bills, opening stock, counts and transfers in), and aged from their dates. Values are at today&apos;s purchase price.
+                First in, first out: the stock on hand at each branch is matched to its latest receipts (bills, opening stock, counts and transfers in), and aged from their dates. Values are at the average cost of the stock on hand.
               </p>
               <PrintCopy title={TITLES.ageing} subtitle={subtitle}>
                 <AgeingTable r={r} print />

@@ -53,6 +53,8 @@ export type StockRow = {
   unit: string;
   reorderLevel: string;
   purchasePrice: string;
+  /** Value ÷ quantity at weighted average cost; null when nothing is on hand. */
+  averageCost: string | null;
   /** On hand by branch id; a branch without movements is missing. */
   byBranch: Record<string, string>;
   total: string;
@@ -93,8 +95,12 @@ export type Move = {
   branch: { id: string; code: string; name: string };
   item: { id: string; code: string; name: string; unit: string };
   narration: string;
+  /** Zero for a change of value only, such as a bill priced differently from its goods receipt. */
   qty: string;
+  /** Cost per unit. */
   rate: string;
+  /** At cost: positive in, negative out. */
+  value: string;
   /** Running balance, when the ledger is for one item. */
   balance: string | null;
   reversal: boolean;
@@ -113,6 +119,7 @@ export type LedgerResponse = {
     purchasePrice: string;
     opening: string;
     closing: string;
+    closingValue: string;
     in: string;
     out: string;
   } | null;
