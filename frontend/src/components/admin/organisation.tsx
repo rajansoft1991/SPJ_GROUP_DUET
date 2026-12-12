@@ -94,7 +94,18 @@ export function BranchesView() {
 
 const emptyAddress: Address = { line1: "", line2: "", city: "", state: "", postalCode: "" };
 
-function BranchDialog({ branch, onClose }: { branch: BranchRow | null; onClose: () => void }) {
+/** Adds or edits a location. base is the admin path of the list: this company's, or another company's in the group setup. */
+export function BranchDialog({
+  branch,
+  onClose,
+  base = "branches",
+  company,
+}: {
+  branch: BranchRow | null;
+  onClose: () => void;
+  base?: string;
+  company?: string;
+}) {
   const { call, refresh } = useAdminCall();
   const [code, setCode] = useState(branch?.code ?? "");
   const [name, setName] = useState(branch?.name ?? "");
@@ -104,8 +115,8 @@ function BranchDialog({ branch, onClose }: { branch: BranchRow | null; onClose: 
   const save = useMutation({
     mutationFn: () =>
       branch
-        ? call(`branches/${branch.id}`, "PUT", { name, kind, address, isActive })
-        : call("branches", "POST", { code, name, kind, address }),
+        ? call(`${base}/${branch.id}`, "PUT", { name, kind, address, isActive })
+        : call(base, "POST", { code, name, kind, address }),
     onSuccess: () => {
       toast.success(branch ? `${name} saved.` : `${name} added.`);
       refresh(true); // the branch picker in the top bar lists branches too
@@ -120,7 +131,7 @@ function BranchDialog({ branch, onClose }: { branch: BranchRow | null; onClose: 
     <FormDialog
       open
       onOpenChange={(o) => !o && onClose()}
-      title={branch ? `Edit ${branch.name}` : "Add a location"}
+      title={branch ? `Edit ${branch.name}` : company ? `Add a location to ${company}` : "Add a location"}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>

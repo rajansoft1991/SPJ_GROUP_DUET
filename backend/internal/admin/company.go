@@ -48,6 +48,11 @@ func (h *Handler) listBranches(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.writeBranches(w, r, q, q.scope.Perms.Can("admin.branch", authz.Create), q.scope.Perms.Can("admin.branch", authz.Edit))
+}
+
+// writeBranches lists the locations of q.company. The group setup calls it for any company of the group.
+func (h *Handler) writeBranches(w http.ResponseWriter, r *http.Request, q *req, canCreate, canEdit bool) {
 	rows, err := h.pool.Query(q.ctx, `
 		SELECT b.id, b.code, b.name, b.kind, COALESCE(b.address, '{}'), b.is_active,
 		       (SELECT count(DISTINCT ra.user_id) FROM role_assignments ra WHERE ra.branch_id = b.id)
@@ -72,8 +77,8 @@ func (h *Handler) listBranches(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"branches":  list,
-		"canCreate": q.scope.Perms.Can("admin.branch", authz.Create),
-		"canEdit":   q.scope.Perms.Can("admin.branch", authz.Edit),
+		"canCreate": canCreate,
+		"canEdit":   canEdit,
 	})
 }
 
@@ -124,16 +129,21 @@ func (h *Handler) branchConflict(q *req, kind string, except uuid.UUID) (bool, e
 }
 
 func (h *Handler) createBranch(w http.ResponseWriter, r *http.Request) {
+	q, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	h.addBranch(w, r, q)
+}
+
+// addBranch adds a location to q.company.
+func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 	var in branchInput
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
 	if f := in.check(true); len(f) > 0 {
 		invalid(w, f)
-		return
-	}
-	q, ok := h.load(w, r)
-	if !ok {
 		return
 	}
 	if clash, err := h.branchConflict(q, in.Kind, uuid.Nil); err != nil || clash {
@@ -173,6 +183,15 @@ func (h *Handler) createBranch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) updateBranch(w http.ResponseWriter, r *http.Request) {
+	q, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	h.editBranch(w, r, q)
+}
+
+// editBranch changes a location of q.company.
+func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 	bid, ok := urlID(w, r, "branchID")
 	if !ok {
 		return
@@ -183,10 +202,6 @@ func (h *Handler) updateBranch(w http.ResponseWriter, r *http.Request) {
 	}
 	if f := in.check(false); len(f) > 0 {
 		invalid(w, f)
-		return
-	}
-	q, ok := h.load(w, r)
-	if !ok {
 		return
 	}
 	var oldName, oldKind string

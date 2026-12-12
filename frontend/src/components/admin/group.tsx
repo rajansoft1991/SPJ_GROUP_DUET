@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Building2, FolderTree, Lock, Pencil, Plus, Trash2 } from "lucide-react";
+import { Building2, FolderTree, Lock, MapPin, Network, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import {
   useAdmin,
@@ -14,7 +14,11 @@ import {
   type GroupSubCategory,
   type GroupType,
   type NodeLevel,
+  type BranchesResponse,
+  type BranchRow,
 } from "@/lib/admin";
+import { BRANCH_KIND_LABEL } from "@/lib/types";
+import { BranchDialog } from "./organisation";
 import { errorMessage } from "@/lib/api";
 import { STATES } from "@/lib/documents";
 import { cn } from "@/lib/utils";
@@ -28,18 +32,18 @@ import { AdminPage, fieldErrors, formError, Loaded, Segmented } from "./shared";
 const LEVEL_WORD: Record<NodeLevel, string> = { category: "business category", subCategory: "sub-category", type: "type of business" };
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-type Tab = "tree" | "companies";
+type Tab = "whole" | "tree" | "companies";
 
 /** The group's tree of business categories, sub-categories and types, and its companies. Group administrators only. */
 export function GroupView() {
   const { perms } = useCompany();
-  const [tab, setTab] = useState<Tab>("tree");
+  const [tab, setTab] = useState<Tab>("whole");
   const setup = useAdmin<GroupSetup>("group/", perms.groupAdmin);
   return (
     <AdminPage
       resource="admin.company"
       title="Group setup"
-      description="Business categories, sub-categories and types of business decide which modules a company gets. Companies are added here."
+      description="The group's six levels: business categories, sub-categories, types of business, companies (each under one or more types) and their locations. Every level is added and changed here."
     >
       {!perms.groupAdmin ? (
         <Card className="mx-auto max-w-lg">
@@ -55,11 +59,12 @@ export function GroupView() {
                 value={tab}
                 onChange={setTab}
                 options={[
+                  { value: "whole", label: "Whole tree" },
                   { value: "tree", label: "Categories and types", count: d.categories.length },
                   { value: "companies", label: "Companies", count: d.companies.length },
                 ]}
               />
-              {tab === "tree" ? <TreeView d={d} /> : <CompaniesView d={d} />}
+              {tab === "whole" ? <WholeTree d={d} onTab={setTab} /> : tab === "tree" ? <TreeView d={d} /> : <CompaniesView d={d} />}
             </div>
           )}
         </Loaded>
@@ -452,11 +457,190 @@ function allTypes(d: GroupSetup) {
   return d.categories.flatMap((c) => c.subCategories.flatMap((s) => s.types.map((t) => ({ ...t, path: `${c.name} › ${s.name}` }))));
 }
 
+
+/** All six levels at once: group, categories, sub-categories, types, the companies under each type, and their locations. */
+function WholeTree({ d, onTab }: { d: GroupSetup; onTab: (t: Tab) => void }) {
+  const [locationsOf, setLocationsOf] = useState<GroupCompany | null>(null);
+  const companiesOf = (typeId: string) => d.companies.filter((c) => c.types.some((t) => t.id === typeId));
+  const untyped = d.companies.filter((c) => c.types.length === 0);
+  return (
+    <Card>
+      <CardHeader
+        title={d.group.name}
+        description="Group of companies. A company with more than one type of business appears under each of them."
+        action={
+          d.canEdit && (
+            <div className="flex gap-1">
+              <Button variant="ghost" size="sm" onClick={() => onTab("tree")}>
+                Edit categories and types
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => onTab("companies")}>
+                Edit companies
+              </Button>
+            </div>
+          )
+        }
+      />
+      <CardBody className="pt-0">
+        {d.categories.length === 0 && <EmptyState icon={<Network />} title="No business categories yet" />}
+        <ul className="space-y-3">
+          {d.categories.map((cat) => (
+            <li key={cat.id}>
+              <TreeLabel level="Business category" name={cat.name} />
+              <ul className="ml-3 mt-2 space-y-2 border-l pl-4">
+                {cat.subCategories.length === 0 && <li className="text-sm text-muted-foreground">No sub-categories yet.</li>}
+                {cat.subCategories.map((sub) => (
+                  <li key={sub.id}>
+                    <TreeLabel level="Sub-category" name={sub.name} />
+                    <ul className="ml-3 mt-2 space-y-2 border-l pl-4">
+                      {sub.types.length === 0 && <li className="text-sm text-muted-foreground">No types of business yet.</li>}
+                      {sub.types.map((t) => {
+                        const list = companiesOf(t.id);
+                        return (
+                          <li key={t.id}>
+                            <TreeLabel level="Type of business" name={t.name} />
+                            <ul className="ml-3 mt-2 space-y-2 border-l pl-4">
+                              {list.length === 0 && <li className="text-sm text-muted-foreground">No companies yet.</li>}
+                              {list.map((c) => (
+                                <TreeCompany key={c.id} c={c} shared={c.types.length > 1} onLocations={d.canEdit ? () => setLocationsOf(c) : undefined} />
+                              ))}
+                            </ul>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
+        </ul>
+        {untyped.length > 0 && (
+          <div className="mt-4 space-y-2">
+            <p className="text-sm text-muted-foreground">Companies without a type of business:</p>
+            <ul className="space-y-2">
+              {untyped.map((c) => (
+                <TreeCompany key={c.id} c={c} shared={false} onLocations={d.canEdit ? () => setLocationsOf(c) : undefined} />
+              ))}
+            </ul>
+          </div>
+        )}
+      </CardBody>
+      {locationsOf && <LocationsDialog company={locationsOf} onClose={() => setLocationsOf(null)} />}
+    </Card>
+  );
+}
+
+function TreeLabel({ level, name }: { level: string; name: string }) {
+  return (
+    <div className="flex flex-wrap items-baseline gap-2">
+      <span className="text-sm font-medium">{name}</span>
+      <span className="text-[0.75rem] text-muted-foreground">{level}</span>
+    </div>
+  );
+}
+
+function TreeCompany({ c, shared, onLocations }: { c: GroupCompany; shared: boolean; onLocations?: () => void }) {
+  return (
+    <li className="rounded-lg border px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Building2 className="size-4 text-muted-foreground" />
+          <span className={cn("text-sm font-medium", c.status === "inactive" && "text-muted-foreground")}>{c.shortName}</span>
+          <span className="text-[0.75rem] text-muted-foreground">Company</span>
+          {shared && <Badge tone="primary">{c.types.length} types</Badge>}
+          {c.status === "inactive" && <Badge tone="outline">Closed</Badge>}
+        </div>
+        {onLocations && (
+          <Button variant="ghost" size="sm" onClick={onLocations}>
+            <MapPin />
+            Locations
+          </Button>
+        )}
+      </div>
+      <ul className="mt-2 flex flex-wrap gap-1.5">
+        {c.locations.length === 0 && <li className="text-[0.8125rem] text-muted-foreground">No locations yet.</li>}
+        {c.locations.map((l) => (
+          <li key={l.id}>
+            <Badge tone={!l.isActive ? "outline" : l.kind === "head_office" ? "primary" : "neutral"}>
+              {l.name} · {BRANCH_KIND_LABEL[l.kind]}
+              {!l.isActive && " · closed"}
+            </Badge>
+          </li>
+        ))}
+      </ul>
+    </li>
+  );
+}
+
+/** The locations of any company of the group: head office, branches, plants, warehouses, stores. */
+function LocationsDialog({ company, onClose }: { company: GroupCompany; onClose: () => void }) {
+  const base = `group/companies/${company.id}/branches`;
+  const list = useAdmin<BranchesResponse>(base);
+  const [editing, setEditing] = useState<BranchRow | "new" | null>(null);
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Locations of ${company.shortName}`}
+      className="max-w-2xl"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Close
+          </Button>
+          {list.data?.canCreate && (
+            <Button onClick={() => setEditing("new")}>
+              <Plus />
+              Add location
+            </Button>
+          )}
+        </>
+      }
+    >
+      <Loaded query={list} rows={3}>
+        {(data) =>
+          data.branches.length === 0 ? (
+            <EmptyState icon={<MapPin />} title="No locations yet" />
+          ) : (
+            <ul className="divide-y rounded-lg border">
+              {data.branches.map((b) => (
+                <li key={b.id} className={cn("flex items-start justify-between gap-3 px-3 py-2", !b.isActive && "text-muted-foreground")}>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <span className="font-medium">{b.name}</span>
+                      <code className="text-[0.75rem] text-muted-foreground">{b.code}</code>
+                      <Badge tone={b.kind === "head_office" ? "primary" : "neutral"}>{BRANCH_KIND_LABEL[b.kind]}</Badge>
+                      {!b.isActive && <Badge tone="outline">Closed</Badge>}
+                    </div>
+                    <div className="text-[0.8125rem] text-muted-foreground">
+                      {[b.address.line1, b.address.city, b.address.state].filter(Boolean).join(", ") || "No address yet"}
+                    </div>
+                  </div>
+                  {data.canEdit && (
+                    <Button variant="ghost" size="icon-sm" aria-label={`Edit ${b.name}`} onClick={() => setEditing(b)}>
+                      <Pencil className="text-muted-foreground" />
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )
+        }
+      </Loaded>
+      {editing && (
+        <BranchDialog branch={editing === "new" ? null : editing} base={base} company={company.shortName} onClose={() => setEditing(null)} />
+      )}
+    </FormDialog>
+  );
+}
+
 function CompaniesView({ d }: { d: GroupSetup }) {
   const { call, refresh } = useAdminCall();
   const [adding, setAdding] = useState(false);
   const [typesOf, setTypesOf] = useState<GroupCompany | null>(null);
   const [closing, setClosing] = useState<GroupCompany | null>(null);
+  const [locationsOf, setLocationsOf] = useState<GroupCompany | null>(null);
   const status = useMutation({
     mutationFn: ({ c, to }: { c: GroupCompany; to: "active" | "inactive" }) => call(`group/companies/${c.id}/status`, "PUT", { status: to }),
     onSuccess: (_, { c, to }) => {
@@ -487,7 +671,7 @@ function CompaniesView({ d }: { d: GroupSetup }) {
               <TH>Modules</TH>
               <TH className="text-right">Locations</TH>
               <TH>Status</TH>
-              <TH className="w-40">
+              <TH className="w-56">
                 <span className="sr-only">Actions</span>
               </TH>
             </tr>
@@ -524,6 +708,9 @@ function CompaniesView({ d }: { d: GroupSetup }) {
                       <Button variant="ghost" size="sm" onClick={() => setTypesOf(c)}>
                         Types
                       </Button>
+                      <Button variant="ghost" size="sm" onClick={() => setLocationsOf(c)}>
+                        Locations
+                      </Button>
                       {c.status === "active" ? (
                         c.id !== d.current && (
                           <Button variant="ghost" size="sm" onClick={() => setClosing(c)}>
@@ -544,11 +731,13 @@ function CompaniesView({ d }: { d: GroupSetup }) {
         </Table>
       </Card>
       <p className="text-[0.8125rem] text-muted-foreground">
-        Branches, users and the rest of a company&apos;s settings are managed after switching to that company. A new company gets a head office; its
-        chart of accounts and document numbering start the first time they are used.
+        Locations (head office, branches, plants, warehouses, stores) can be added and changed here for any company. Users and the rest of a
+        company&apos;s settings are managed after switching to that company. A new company gets a head office; its chart of accounts and document
+        numbering start the first time they are used.
       </p>
       {adding && <CompanyDialog d={d} onClose={() => setAdding(false)} />}
       {typesOf && <TypesDialog d={d} company={typesOf} onClose={() => setTypesOf(null)} />}
+      {locationsOf && <LocationsDialog company={locationsOf} onClose={() => setLocationsOf(null)} />}
       {closing && (
         <ConfirmDialog
           open
