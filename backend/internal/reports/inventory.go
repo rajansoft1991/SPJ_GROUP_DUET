@@ -113,7 +113,7 @@ func value(qty, price int64) int64 { return tax.MulDiv(qty, price, 1, 1000) }
 func loadMovement(q *req, tx pgx.Tx, s invQuery) (movementReport, error) {
 	out := movementReport{From: s.from.Format(tax.DateLayout), To: s.to.Format(tax.DateLayout), Rows: []movementRow{}}
 	rows, err := tx.Query(q.ctx, `
-		SELECT i.id, i.code, i.name, i.unit, i.purchase_price::text,
+		SELECT i.id, i.code, i.name, i.unit, COALESCE(sum(m.value), 0)::text,
 		       COALESCE(sum(m.qty) FILTER (WHERE m.move_date < $2), 0)::text,
 		       COALESCE(sum(m.qty) FILTER (WHERE m.move_date >= $2 AND m.qty > 0 AND `+notReversed+`), 0)::text,
 		       COALESCE(-sum(m.qty) FILTER (WHERE m.move_date >= $2 AND m.qty < 0 AND `+notReversed+`), 0)::text,
@@ -121,7 +121,7 @@ func loadMovement(q *req, tx pgx.Tx, s invQuery) (movementReport, error) {
 		  FROM items i
 		  LEFT JOIN stock_moves m ON m.item_id = i.id AND m.move_date <= $3 AND ($4::uuid IS NULL OR m.branch_id = $4)
 		 WHERE i.company_id = $1 AND i.kind = 'goods'
-		 GROUP BY i.id, i.code, i.name, i.unit, i.purchase_price
+		 GROUP BY i.id, i.code, i.name, i.unit
 		HAVING count(m.id) > 0
 		 ORDER BY i.name`, q.company, s.from, s.to, s.branch)
 	if err != nil {
@@ -131,15 +131,21 @@ func loadMovement(q *req, tx pgx.Tx, s invQuery) (movementReport, error) {
 	var total int64
 	for rows.Next() {
 		var row movementRow
-		if err := rows.Scan(&row.ItemID, &row.Code, &row.Name, &row.Unit, &row.Price, &row.Opening, &row.Inward, &row.Outward, &row.Closing); err != nil {
+		var closingValue string
+		if err := rows.Scan(&row.ItemID, &row.Code, &row.Name, &row.Unit, &closingValue, &row.Opening, &row.Inward, &row.Outward, &row.Closing); err != nil {
 			return out, err
 		}
 		closing, err1 := signedFixed(row.Closing, scaleQty)
-		price, err2 := signedFixed(row.Price, 2)
+		v, err2 := signedFixed(closingValue, 2)
 		if err1 != nil || err2 != nil {
-			return out, fmt.Errorf("item %s: bad quantity or price", row.Code)
+			return out, fmt.Errorf("item %s: bad quantity or value", row.Code)
 		}
-		v := value(closing, price)
+		// The price shown is the average cost of the closing stock.
+		if closing > 0 {
+			row.Price = tax.Money(tax.MulDiv(v, 1000, 1, closing))
+		} else {
+			row.Price = "0.00"
+		}
 		row.Value, row.closingQ = tax.Money(v), closing
 		total += v
 		out.Rows = append(out.Rows, row)
@@ -153,40 +159,46 @@ func loadAgeing(q *req, tx pgx.Tx, s invQuery) (ageingReport, error) {
 	type key struct{ item, branch uuid.UUID }
 	onHand := map[key]int64{}
 	items := map[uuid.UUID]*ageingRow{}
-	prices := map[uuid.UUID]int64{}
+	prices := map[uuid.UUID]int64{}  // average cost per unit of the stock on hand
+	held := map[uuid.UUID][2]int64{} // quantity and value on hand, for that average
 
 	rows, err := tx.Query(q.ctx, `
-		SELECT m.item_id, m.branch_id, i.code, i.name, i.unit, i.purchase_price::text, sum(m.qty)::text
+		SELECT m.item_id, m.branch_id, i.code, i.name, i.unit, COALESCE(sum(m.value), 0)::text, sum(m.qty)::text
 		  FROM stock_moves m
 		  JOIN items i ON i.id = m.item_id
 		 WHERE m.company_id = $1 AND m.move_date <= $2 AND ($3::uuid IS NULL OR m.branch_id = $3)
-		 GROUP BY m.item_id, m.branch_id, i.code, i.name, i.unit, i.purchase_price
+		 GROUP BY m.item_id, m.branch_id, i.code, i.name, i.unit
 		HAVING sum(m.qty) > 0`, q.company, s.to, s.branch)
 	if err != nil {
 		return out, err
 	}
 	for rows.Next() {
 		var k key
-		var code, name, unit, price, qty string
-		if err := rows.Scan(&k.item, &k.branch, &code, &name, &unit, &price, &qty); err != nil {
+		var code, name, unit, val, qty string
+		if err := rows.Scan(&k.item, &k.branch, &code, &name, &unit, &val, &qty); err != nil {
 			rows.Close()
 			return out, err
 		}
 		n, err1 := signedFixed(qty, scaleQty)
-		p, err2 := signedFixed(price, 2)
+		v, err2 := signedFixed(val, 2)
 		if err1 != nil || err2 != nil {
 			rows.Close()
-			return out, fmt.Errorf("item %s: bad quantity or price", code)
+			return out, fmt.Errorf("item %s: bad quantity or value", code)
 		}
 		onHand[k] = n
-		prices[k.item] = p
+		h := held[k.item]
+		held[k.item] = [2]int64{h[0] + n, h[1] + v}
 		if items[k.item] == nil {
-			items[k.item] = &ageingRow{ItemID: k.item, Code: code, Name: name, Unit: unit, Price: price, bands: make([]int64, len(ageLabels))}
+			items[k.item] = &ageingRow{ItemID: k.item, Code: code, Name: name, Unit: unit, bands: make([]int64, len(ageLabels))}
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return out, err
+	}
+	for id, h := range held {
+		prices[id] = tax.MulDiv(h[1], 1000, 1, h[0])
+		items[id].Price = tax.Money(prices[id])
 	}
 
 	// Receipts, latest first, matched against what is on hand at each branch.
