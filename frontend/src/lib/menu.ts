@@ -1,6 +1,6 @@
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
-  CreditCard, Factory, FileText, Hammer, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Package, Receipt,
+  CreditCard, Factory, FileText, FolderTree, Hammer, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Package, Receipt,
   ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Truck, Undo2, UserRound, Users,
   Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
@@ -15,6 +15,8 @@ export type MenuItem = {
   resource: string;
   icon: LucideIcon;
   description: string;
+  /** Shown only to group administrators. */
+  groupOnly?: boolean;
 };
 
 export type MenuGroup = {
@@ -108,6 +110,7 @@ export const MENU: MenuGroup[] = [
   {
     key: "admin", title: "Administration", module: "admin", icon: Settings,
     items: [
+      { title: "Group setup", path: "admin/group", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Business categories, types of business, companies and their modules." },
       { title: "Company settings", path: "admin/company", resource: "admin.company", icon: Building2, description: "Legal details, numbering and defaults." },
       { title: "Branches", path: "admin/branches", resource: "admin.branch", icon: MapPin, description: "Branches, plants, warehouses and stores." },
       { title: "Users and access", path: "admin/users", resource: "admin.user", icon: Users, description: "Who can sign in, and their grants here." },
@@ -124,7 +127,9 @@ export function visibleMenu(p: PermissionsResponse | undefined): MenuGroup[] {
     .map((g) => ({
       ...g,
       // Administration is company-wide only: a grant limited to one branch never opens it.
-      items: g.items.filter((i) => (g.module === "admin" ? !!p.permissions[i.resource]?.includes("VIEW") : can(p, i.resource, "VIEW"))),
+      items: g.items.filter((i) =>
+        i.groupOnly ? p.groupAdmin : g.module === "admin" ? !!p.permissions[i.resource]?.includes("VIEW") : can(p, i.resource, "VIEW"),
+      ),
     }))
     .filter((g) => g.items.length > 0);
 }

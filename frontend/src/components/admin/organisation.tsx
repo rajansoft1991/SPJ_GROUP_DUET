@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { MapPin, Pencil, Plus, Undo2 } from "lucide-react";
@@ -9,7 +10,8 @@ import { errorMessage } from "@/lib/api";
 import { STATES } from "@/lib/documents";
 import { BRANCH_KIND_LABEL, type BranchKind } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
+import { useCompany } from "@/components/shell/context";
 import { EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
@@ -321,9 +323,20 @@ function DetailsCard({ s }: { s: CompanySettings }) {
 }
 
 function TypesCard({ s }: { s: CompanySettings }) {
+  const { perms, href } = useCompany();
   return (
     <Card>
-      <CardHeader title="Types of business" description="Set by the group. They decide which modules are on by default." />
+      <CardHeader
+        title="Types of business"
+        description="Set by the group. They decide which modules are on by default."
+        action={
+          perms.groupAdmin && (
+            <Link href={href("admin/group")} className={buttonClass("ghost", "sm")}>
+              Group setup
+            </Link>
+          )
+        }
+      />
       <CardBody>
         <ul className="space-y-2">
           {s.types.map((t) => (

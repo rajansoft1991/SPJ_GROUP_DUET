@@ -77,6 +77,7 @@ Under **Administration** in each company. It needs the permission for the whole 
 
 | Screen | What it does |
 |---|---|
+| Group setup | Group admins only (Meera Shah in the demo). The group's business categories, sub-categories and types of business: add, rename, reorder, delete empty ones, and set their modules (a category's default list, which a sub-category or type can add to or take from). Companies of the group: add a company with its types of business and a head office, change a company's types, close or reopen a company. |
 | Users and access | Everyone with access to the company, including grants made higher up (group, category, type). Invite a user with a first role, add or remove roles, add exceptions (allow or deny one action on one screen, with a reason and an end date), send a reset link or a new invitation, and turn sign-in off or on. Each user page shows their combined access. |
 | Roles | Standard, group and company roles. The permission matrix ticks actions per screen. A company admin can create roles for their company, starting from an existing one. |
 | Branches | Add locations, edit them, close them. One head office per company. |
@@ -90,6 +91,7 @@ The rule everywhere is **admin of that level**:
 - Nobody can change their own access.
 - Turning sign-in off, and switching modules, apply to every company, so they need a group admin.
 - A super admin can do everything.
+- Only a super admin can create a new group; there is no screen for it yet, as SPJ Group is the only group.
 
 Every change is written to the audit log. Changes take effect on the user's next request; no sign-out is needed.
 

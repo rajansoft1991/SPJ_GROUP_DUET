@@ -130,6 +130,40 @@ export type CompanySettings = {
   canManageModules: boolean;
 };
 
+export type GroupModule = { code: string; name: string };
+export type GroupType = {
+  id: string;
+  code: string;
+  name: string;
+  sortOrder: number;
+  /** Changes to the sub-category's list: true adds, false removes. */
+  modules: Record<string, boolean>;
+  enabled: string[];
+  companies: number;
+};
+export type GroupSubCategory = { id: string; code: string; name: string; sortOrder: number; modules: Record<string, boolean>; types: GroupType[] };
+export type GroupCategory = { id: string; code: string; name: string; sortOrder: number; modules: string[]; subCategories: GroupSubCategory[] };
+export type GroupCompany = {
+  id: string;
+  code: string;
+  shortName: string;
+  legalName: string;
+  taxId: string | null;
+  status: "active" | "inactive";
+  branches: number;
+  types: { id: string; name: string; primary: boolean }[];
+  modules: string[];
+};
+export type GroupSetup = {
+  group: { id: string; code: string; name: string };
+  categories: GroupCategory[];
+  companies: GroupCompany[];
+  modules: GroupModule[];
+  canEdit: boolean;
+  current: string;
+};
+export type NodeLevel = "category" | "subCategory" | "type";
+
 export type AuditEntry = {
   id: number;
   at: string;

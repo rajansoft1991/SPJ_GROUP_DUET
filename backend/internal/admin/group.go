@@ -1,0 +1,870 @@
+package admin
+
+// Group setup: the group's business categories, sub-categories and types of business, their
+// module lists, and the companies of the group with their types. These used to come only from
+// the seed. Every route here needs the admin.company permission held at the group itself
+// (Group Admin, or a Super Admin): a company administrator cannot see the other companies.
+
+import (
+	"errors"
+	"net/http"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/db"
+	"spjerp/internal/httpx"
+)
+
+func (h *Handler) groupRoutes(r chi.Router) {
+	r.Route("/group", func(r chi.Router) {
+		r.Get("/", h.getGroup)
+		r.Put("/", h.renameGroup)
+		r.Post("/nodes", h.createNode)
+		r.Put("/nodes/{level}/{nodeID}", h.updateNode)
+		r.Delete("/nodes/{level}/{nodeID}", h.deleteNode)
+		r.Put("/nodes/{level}/{nodeID}/modules", h.saveNodeModules)
+		r.Post("/companies", h.createCompany)
+		r.Put("/companies/{targetID}/types", h.saveCompanyTypes)
+		r.Put("/companies/{targetID}/status", h.setCompanyStatus)
+	})
+}
+
+var nodeCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,29}$`)
+
+// nodeTable describes the three editable levels of the tree.
+var nodeTable = map[string]struct{ table, parent, modules, label string }{
+	"category":    {"business_categories", "group_id", "business_category_modules", "category"},
+	"subCategory": {"business_sub_categories", "category_id", "business_sub_category_modules", "sub-category"},
+	"type":        {"business_types", "sub_category_id", "business_type_modules", "type of business"},
+}
+
+// groupLoad loads the request and checks the group-level right: view to read, edit to change.
+func (h *Handler) groupLoad(w http.ResponseWriter, r *http.Request, act authz.Action) (*req, bool) {
+	q, ok := h.load(w, r)
+	if !ok {
+		return nil, false
+	}
+	if !q.actor.can(q.nodes.group, "admin.company", act) {
+		if act == authz.View {
+			forbidden(w, "Only group administrators can see the group setup.")
+		} else {
+			forbidden(w, "Only group administrators can change the group setup.")
+		}
+		return nil, false
+	}
+	return q, true
+}
+
+type moduleOpt struct {
+	ID   int16  `json:"-"`
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+type typeOut struct {
+	ID        uuid.UUID       `json:"id"`
+	Code      string          `json:"code"`
+	Name      string          `json:"name"`
+	SortOrder int             `json:"sortOrder"`
+	Modules   map[string]bool `json:"modules"` // changes to the sub-category's list
+	Enabled   []string        `json:"enabled"` // the resulting list
+	Companies int             `json:"companies"`
+}
+
+type subOut struct {
+	ID        uuid.UUID       `json:"id"`
+	Code      string          `json:"code"`
+	Name      string          `json:"name"`
+	SortOrder int             `json:"sortOrder"`
+	Modules   map[string]bool `json:"modules"` // changes to the category's list
+	Types     []*typeOut      `json:"types"`
+}
+
+type catOut struct {
+	ID            uuid.UUID `json:"id"`
+	Code          string    `json:"code"`
+	Name          string    `json:"name"`
+	SortOrder     int       `json:"sortOrder"`
+	Modules       []string  `json:"modules"` // the default list
+	SubCategories []*subOut `json:"subCategories"`
+}
+
+type companyType struct {
+	ID      uuid.UUID `json:"id"`
+	Name    string    `json:"name"`
+	Primary bool      `json:"primary"`
+}
+
+type companyOut struct {
+	ID        uuid.UUID     `json:"id"`
+	Code      string        `json:"code"`
+	ShortName string        `json:"shortName"`
+	LegalName string        `json:"legalName"`
+	TaxID     *string       `json:"taxId"`
+	Status    string        `json:"status"`
+	Branches  int           `json:"branches"`
+	Types     []companyType `json:"types"`
+	Modules   []string      `json:"modules"`
+}
+
+func (h *Handler) modules(q *req) ([]moduleOpt, error) {
+	rows, err := h.pool.Query(q.ctx, `SELECT id, code, name FROM modules ORDER BY sort_order, id`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (moduleOpt, error) {
+		var m moduleOpt
+		return m, row.Scan(&m.ID, &m.Code, &m.Name)
+	})
+}
+
+func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request) {
+	q, ok := h.groupLoad(w, r, authz.View)
+	if !ok {
+		return
+	}
+	gid := q.nodes.group.ID
+	mods, err := h.modules(q)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	var group struct {
+		ID   uuid.UUID `json:"id"`
+		Code string    `json:"code"`
+		Name string    `json:"name"`
+	}
+	if err := h.pool.QueryRow(q.ctx, `SELECT id, code, name FROM company_groups WHERE id = $1`, gid).Scan(&group.ID, &group.Code, &group.Name); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+
+	cats := []*catOut{}
+	catByID := map[uuid.UUID]*catOut{}
+	subByID := map[uuid.UUID]*subOut{}
+	typeByID := map[uuid.UUID]*typeOut{}
+	err = func() error {
+		rows, err := h.pool.Query(q.ctx, `
+			SELECT k.id, k.code, k.name, k.sort_order,
+			       COALESCE((SELECT array_agg(m.code ORDER BY m.sort_order) FROM business_category_modules km JOIN modules m ON m.id = km.module_id WHERE km.category_id = k.id), '{}')
+			  FROM business_categories k WHERE k.group_id = $1 ORDER BY k.sort_order, k.name`, gid)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			c := &catOut{SubCategories: []*subOut{}}
+			if err := rows.Scan(&c.ID, &c.Code, &c.Name, &c.SortOrder, &c.Modules); err != nil {
+				rows.Close()
+				return err
+			}
+			cats = append(cats, c)
+			catByID[c.ID] = c
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows, err = h.pool.Query(q.ctx, `
+			SELECT s.id, s.category_id, s.code, s.name, s.sort_order
+			  FROM business_sub_categories s JOIN business_categories k ON k.id = s.category_id
+			 WHERE k.group_id = $1 ORDER BY s.sort_order, s.name`, gid)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			s := &subOut{Modules: map[string]bool{}, Types: []*typeOut{}}
+			var parent uuid.UUID
+			if err := rows.Scan(&s.ID, &parent, &s.Code, &s.Name, &s.SortOrder); err != nil {
+				rows.Close()
+				return err
+			}
+			catByID[parent].SubCategories = append(catByID[parent].SubCategories, s)
+			subByID[s.ID] = s
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows, err = h.pool.Query(q.ctx, `
+			SELECT t.id, t.sub_category_id, t.code, t.name, t.sort_order,
+			       (SELECT count(*) FROM company_business_types cbt WHERE cbt.business_type_id = t.id),
+			       COALESCE((SELECT array_agg(m.code ORDER BY m.sort_order) FROM business_type_enabled_modules e JOIN modules m ON m.id = e.module_id WHERE e.business_type_id = t.id), '{}')
+			  FROM business_types t JOIN business_sub_categories s ON s.id = t.sub_category_id JOIN business_categories k ON k.id = s.category_id
+			 WHERE k.group_id = $1 ORDER BY t.sort_order, t.name`, gid)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			t := &typeOut{Modules: map[string]bool{}}
+			var parent uuid.UUID
+			if err := rows.Scan(&t.ID, &parent, &t.Code, &t.Name, &t.SortOrder, &t.Companies, &t.Enabled); err != nil {
+				rows.Close()
+				return err
+			}
+			subByID[parent].Types = append(subByID[parent].Types, t)
+			typeByID[t.ID] = t
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows, err = h.pool.Query(q.ctx, `
+			SELECT 's', sm.sub_category_id, m.code, sm.enabled FROM business_sub_category_modules sm JOIN modules m ON m.id = sm.module_id
+			UNION ALL
+			SELECT 't', tm.business_type_id, m.code, tm.enabled FROM business_type_modules tm JOIN modules m ON m.id = tm.module_id`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var kind, code string
+			var id uuid.UUID
+			var on bool
+			if err := rows.Scan(&kind, &id, &code, &on); err != nil {
+				rows.Close()
+				return err
+			}
+			if kind == "s" && subByID[id] != nil {
+				subByID[id].Modules[code] = on
+			} else if kind == "t" && typeByID[id] != nil {
+				typeByID[id].Modules[code] = on
+			}
+		}
+		rows.Close()
+		return rows.Err()
+	}()
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+
+	rows, err := h.pool.Query(q.ctx, `
+		SELECT c.id, c.code, c.short_name, c.legal_name, c.tax_id, c.status,
+		       (SELECT count(*) FROM branches b WHERE b.company_id = c.id),
+		       COALESCE((SELECT array_agg(m.code ORDER BY m.sort_order) FROM company_enabled_modules e JOIN modules m ON m.id = e.module_id WHERE e.company_id = c.id), '{}')
+		  FROM companies c WHERE c.group_id = $1 ORDER BY c.status, c.short_name`, gid)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	companies, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*companyOut, error) {
+		c := &companyOut{Types: []companyType{}}
+		return c, row.Scan(&c.ID, &c.Code, &c.ShortName, &c.LegalName, &c.TaxID, &c.Status, &c.Branches, &c.Modules)
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	byCompany := map[uuid.UUID]*companyOut{}
+	for _, c := range companies {
+		byCompany[c.ID] = c
+	}
+	rows, err = h.pool.Query(q.ctx, `
+		SELECT cbt.company_id, t.id, t.name, cbt.is_primary
+		  FROM company_business_types cbt JOIN business_types t ON t.id = cbt.business_type_id
+		  JOIN companies c ON c.id = cbt.company_id WHERE c.group_id = $1
+		 ORDER BY cbt.is_primary DESC, t.name`, gid)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	for rows.Next() {
+		var cid uuid.UUID
+		var t companyType
+		if err := rows.Scan(&cid, &t.ID, &t.Name, &t.Primary); err != nil {
+			rows.Close()
+			httpx.Internal(w, r, err)
+			return
+		}
+		if c := byCompany[cid]; c != nil {
+			c.Types = append(c.Types, t)
+		}
+	}
+	rows.Close()
+
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"group":      group,
+		"categories": cats,
+		"companies":  companies,
+		"modules":    mods,
+		"canEdit":    q.actor.can(q.nodes.group, "admin.company", authz.Edit),
+		"current":    q.company,
+	})
+}
+
+func (h *Handler) renameGroup(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name string `json:"name"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q, ok := h.groupLoad(w, r, authz.Edit)
+	if !ok {
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if len(in.Name) < 2 || len(in.Name) > 80 {
+		invalid(w, map[string]string{"name": "Use 2 to 80 characters."})
+		return
+	}
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx, `UPDATE company_groups SET name = $2 WHERE id = $1`, q.nodes.group.ID, in.Name); err != nil {
+			return err
+		}
+		q.audit(tx, "group.renamed", "group", q.nodes.group.ID.String(), map[string]any{"name": in.Name})
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// nodeInGroup checks that a category, sub-category or type belongs to the request's group.
+func (h *Handler) nodeInGroup(q *req, level string, id uuid.UUID) (bool, error) {
+	var sql string
+	switch level {
+	case "category":
+		sql = `SELECT EXISTS (SELECT 1 FROM business_categories WHERE id = $1 AND group_id = $2)`
+	case "subCategory":
+		sql = `SELECT EXISTS (SELECT 1 FROM business_sub_categories s JOIN business_categories k ON k.id = s.category_id WHERE s.id = $1 AND k.group_id = $2)`
+	case "type":
+		sql = `SELECT EXISTS (SELECT 1 FROM business_types t JOIN business_sub_categories s ON s.id = t.sub_category_id
+		                      JOIN business_categories k ON k.id = s.category_id WHERE t.id = $1 AND k.group_id = $2)`
+	default:
+		return false, nil
+	}
+	var ok bool
+	err := h.pool.QueryRow(q.ctx, sql, id, q.nodes.group.ID).Scan(&ok)
+	return ok, err
+}
+
+type nodeInput struct {
+	Level     string     `json:"level"`
+	ParentID  *uuid.UUID `json:"parentId"`
+	Code      string     `json:"code"`
+	Name      string     `json:"name"`
+	SortOrder int        `json:"sortOrder"`
+}
+
+func (in *nodeInput) check(creating bool) map[string]string {
+	in.Code, in.Name = strings.ToUpper(strings.TrimSpace(in.Code)), strings.TrimSpace(in.Name)
+	f := map[string]string{}
+	if creating && !nodeCode.MatchString(in.Code) {
+		f["code"] = "Use 2 to 30 capital letters, digits or underscores, starting with a letter."
+	}
+	if len(in.Name) < 2 || len(in.Name) > 80 {
+		f["name"] = "Use 2 to 80 characters."
+	}
+	if in.SortOrder < 0 || in.SortOrder > 9999 {
+		f["sortOrder"] = "Use a number from 0 to 9999."
+	}
+	return f
+}
+
+func isUnique(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+func (h *Handler) createNode(w http.ResponseWriter, r *http.Request) {
+	var in nodeInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q, ok := h.groupLoad(w, r, authz.Edit)
+	if !ok {
+		return
+	}
+	t, known := nodeTable[in.Level]
+	if !known {
+		invalid(w, map[string]string{"level": "Choose category, sub-category or type of business."})
+		return
+	}
+	f := in.check(true)
+	parent := q.nodes.group.ID
+	if in.Level != "category" {
+		parentLevel := map[string]string{"subCategory": "category", "type": "subCategory"}[in.Level]
+		if in.ParentID == nil {
+			f["parentId"] = "Choose where it belongs."
+		} else if ok, err := h.nodeInGroup(q, parentLevel, *in.ParentID); err != nil {
+			httpx.Internal(w, r, err)
+			return
+		} else if !ok {
+			f["parentId"] = "Choose where it belongs."
+		} else {
+			parent = *in.ParentID
+		}
+	}
+	if len(f) > 0 {
+		invalid(w, f)
+		return
+	}
+	id := uuid.Must(uuid.NewV7())
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO `+t.table+` (id, `+t.parent+`, code, name, sort_order) VALUES ($1, $2, $3, $4, $5)`,
+			id, parent, in.Code, in.Name, in.SortOrder); err != nil {
+			return err
+		}
+		q.audit(tx, "group.node_created", in.Level, id.String(), map[string]any{"code": in.Code, "name": in.Name})
+		return nil
+	})
+	if isUnique(err) {
+		invalid(w, map[string]string{"code": "This code is already used here."})
+		return
+	}
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (h *Handler) nodeFromURL(w http.ResponseWriter, r *http.Request, q *req) (string, uuid.UUID, bool) {
+	level := chi.URLParam(r, "level")
+	id, ok := urlID(w, r, "nodeID")
+	if !ok {
+		return "", uuid.Nil, false
+	}
+	found, err := h.nodeInGroup(q, level, id)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return "", uuid.Nil, false
+	}
+	if !found {
+		httpx.Fail(w, http.StatusNotFound, "not_found", "Not found.")
+		return "", uuid.Nil, false
+	}
+	return level, id, true
+}
+
+func (h *Handler) updateNode(w http.ResponseWriter, r *http.Request) {
+	var in nodeInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q, ok := h.groupLoad(w, r, authz.Edit)
+	if !ok {
+		return
+	}
+	level, id, ok := h.nodeFromURL(w, r, q)
+	if !ok {
+		return
+	}
+	if f := in.check(false); len(f) > 0 {
+		invalid(w, f)
+		return
+	}
+	t := nodeTable[level]
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx, `UPDATE `+t.table+` SET name = $2, sort_order = $3 WHERE id = $1`, id, in.Name, in.SortOrder); err != nil {
+			return err
+		}
+		q.audit(tx, "group.node_updated", level, id.String(), map[string]any{"name": in.Name, "sortOrder": in.SortOrder})
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteNode removes an empty category, sub-category or type: one with nothing under it, no
+// company using it, and no role or grant tied to it.
+func (h *Handler) deleteNode(w http.ResponseWriter, r *http.Request) {
+	q, ok := h.groupLoad(w, r, authz.Edit)
+	if !ok {
+		return
+	}
+	level, id, ok := h.nodeFromURL(w, r, q)
+	if !ok {
+		return
+	}
+	t := nodeTable[level]
+	col := levelColumn[level]
+	var children, companies, uses int
+	var childSQL string
+	switch level {
+	case "category":
+		childSQL = `SELECT count(*) FROM business_sub_categories WHERE category_id = $1`
+	case "subCategory":
+		childSQL = `SELECT count(*) FROM business_types WHERE sub_category_id = $1`
+	default:
+		childSQL = `SELECT count(*) FROM company_business_types WHERE business_type_id = $1`
+	}
+	if err := h.pool.QueryRow(q.ctx, childSQL, id).Scan(&children); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if level == "type" {
+		companies, children = children, 0
+	}
+	if err := h.pool.QueryRow(q.ctx,
+		`SELECT (SELECT count(*) FROM role_assignments WHERE `+col+` = $1) + (SELECT count(*) FROM roles WHERE `+col+` = $1)`, id).Scan(&uses); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	switch {
+	case children > 0:
+		httpx.Fail(w, http.StatusConflict, "in_use", "Move or delete what is under it first.")
+		return
+	case companies > 0:
+		httpx.Fail(w, http.StatusConflict, "in_use", "Companies use this type of business. Change their types first.")
+		return
+	case uses > 0:
+		httpx.Fail(w, http.StatusConflict, "in_use", "Roles or grants are tied to it. Remove them first.")
+		return
+	}
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx, `DELETE FROM `+t.table+` WHERE id = $1`, id); err != nil {
+			return err
+		}
+		q.audit(tx, "group.node_deleted", level, id.String(), nil)
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// saveNodeModules sets a category's default list (true = in the list), or a sub-category's or
+// type's changes to the list above it (true = add, false = remove, null = follow the level above).
+func (h *Handler) saveNodeModules(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Modules map[string]*bool `json:"modules"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q, ok := h.groupLoad(w, r, authz.Edit)
+	if !ok {
+		return
+	}
+	level, id, ok := h.nodeFromURL(w, r, q)
+	if !ok {
+		return
+	}
+	mods, err := h.modules(q)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	ids := map[string]int16{}
+	for _, m := range mods {
+		ids[m.Code] = m.ID
+	}
+	for code, v := range in.Modules {
+		if _, ok := ids[code]; !ok {
+			invalid(w, map[string]string{"modules": "Unknown module " + code + "."})
+			return
+		}
+		if code == "admin" && v != nil && !*v {
+			invalid(w, map[string]string{"modules": "Administration cannot be switched off."})
+			return
+		}
+	}
+	t := nodeTable[level]
+	keyCol := map[string]string{"category": "category_id", "subCategory": "sub_category_id", "type": "business_type_id"}[level]
+	changes := map[string]any{}
+	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		codes := make([]string, 0, len(in.Modules))
+		for c := range in.Modules {
+			codes = append(codes, c)
+		}
+		sort.Strings(codes)
+		for _, code := range codes {
+			v := in.Modules[code]
+			if level == "category" {
+				if v != nil && *v {
+					_, err = tx.Exec(q.ctx, `INSERT INTO business_category_modules (category_id, module_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, id, ids[code])
+					changes[code] = "in list"
+				} else {
+					_, err = tx.Exec(q.ctx, `DELETE FROM business_category_modules WHERE category_id = $1 AND module_id = $2`, id, ids[code])
+					changes[code] = "not in list"
+				}
+			} else if v == nil {
+				_, err = tx.Exec(q.ctx, `DELETE FROM `+t.modules+` WHERE `+keyCol+` = $1 AND module_id = $2`, id, ids[code])
+				changes[code] = "follows level above"
+			} else {
+				_, err = tx.Exec(q.ctx, `INSERT INTO `+t.modules+` (`+keyCol+`, module_id, enabled) VALUES ($1, $2, $3)
+					ON CONFLICT (`+keyCol+`, module_id) DO UPDATE SET enabled = EXCLUDED.enabled`, id, ids[code], *v)
+				changes[code] = map[bool]string{true: "added", false: "removed"}[*v]
+			}
+			if err != nil {
+				return err
+			}
+		}
+		q.audit(tx, "group.modules_saved", level, id.String(), map[string]any{"changes": changes})
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- Companies of the group ----
+
+var companyCode = regexp.MustCompile(`^[A-Z0-9]{2,10}$`)
+
+type companyTypesInput struct {
+	TypeIDs []uuid.UUID `json:"typeIds"`
+	Primary uuid.UUID   `json:"primaryTypeId"`
+}
+
+func (h *Handler) checkTypes(q *req, in companyTypesInput, f map[string]string) error {
+	if len(in.TypeIDs) == 0 {
+		f["typeIds"] = "Choose at least one type of business."
+		return nil
+	}
+	seen := map[uuid.UUID]bool{}
+	hasPrimary := false
+	for _, t := range in.TypeIDs {
+		if seen[t] {
+			f["typeIds"] = "A type of business is listed twice."
+			return nil
+		}
+		seen[t] = true
+		ok, err := h.nodeInGroup(q, "type", t)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			f["typeIds"] = "Choose types of business from this group."
+			return nil
+		}
+		hasPrimary = hasPrimary || t == in.Primary
+	}
+	if !hasPrimary {
+		f["primaryTypeId"] = "Choose which type is the main one."
+	}
+	return nil
+}
+
+func writeTypes(q *req, tx pgx.Tx, company uuid.UUID, in companyTypesInput) error {
+	if _, err := tx.Exec(q.ctx, `DELETE FROM company_business_types WHERE company_id = $1 AND NOT (business_type_id = ANY($2))`, company, in.TypeIDs); err != nil {
+		return err
+	}
+	// Clear the primary flag first, so the one-primary index never sees two.
+	if _, err := tx.Exec(q.ctx, `UPDATE company_business_types SET is_primary = false WHERE company_id = $1`, company); err != nil {
+		return err
+	}
+	for _, t := range in.TypeIDs {
+		if _, err := tx.Exec(q.ctx, `
+			INSERT INTO company_business_types (company_id, business_type_id, is_primary) VALUES ($1, $2, $3)
+			ON CONFLICT (company_id, business_type_id) DO UPDATE SET is_primary = EXCLUDED.is_primary`, company, t, t == in.Primary); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		companyTypesInput
+		Code            string `json:"code"`
+		LegalName       string `json:"legalName"`
+		ShortName       string `json:"shortName"`
+		TaxID           string `json:"taxId"`
+		FiscalYearStart int    `json:"fiscalYearStart"`
+		HeadOffice      struct {
+			Code  string `json:"code"`
+			Name  string `json:"name"`
+			State string `json:"state"`
+			City  string `json:"city"`
+		} `json:"headOffice"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q, ok := h.groupLoad(w, r, authz.Edit)
+	if !ok {
+		return
+	}
+	in.Code = strings.ToUpper(strings.TrimSpace(in.Code))
+	in.LegalName, in.ShortName = strings.TrimSpace(in.LegalName), strings.TrimSpace(in.ShortName)
+	in.TaxID = strings.ToUpper(strings.TrimSpace(in.TaxID))
+	ho := &in.HeadOffice
+	ho.Code, ho.Name = strings.ToUpper(strings.TrimSpace(ho.Code)), strings.TrimSpace(ho.Name)
+	ho.State, ho.City = strings.TrimSpace(ho.State), strings.TrimSpace(ho.City)
+	if ho.Code == "" {
+		ho.Code = "HO"
+	}
+	f := map[string]string{}
+	if !companyCode.MatchString(in.Code) {
+		f["code"] = "Use 2 to 10 capital letters or digits."
+	}
+	if len(in.LegalName) < 2 || len(in.LegalName) > 160 {
+		f["legalName"] = "Use 2 to 160 characters."
+	}
+	if len(in.ShortName) < 2 || len(in.ShortName) > 40 {
+		f["shortName"] = "Use 2 to 40 characters."
+	}
+	if in.TaxID != "" && !taxID.MatchString(in.TaxID) {
+		f["taxId"] = "Use 5 to 20 capital letters or digits, or leave it empty."
+	}
+	if in.FiscalYearStart < 1 || in.FiscalYearStart > 12 {
+		f["fiscalYearStart"] = "Choose a month."
+	}
+	if !branchCode.MatchString(ho.Code) {
+		f["headOffice.code"] = "Use 2 to 10 capital letters or digits."
+	}
+	if len(ho.Name) < 2 || len(ho.Name) > 80 {
+		f["headOffice.name"] = "Use 2 to 80 characters."
+	}
+	if len(ho.State) > 120 || len(ho.City) > 120 {
+		f["headOffice.state"] = "Keep it under 120 characters."
+	}
+	if err := h.checkTypes(q, in.companyTypesInput, f); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if len(f) > 0 {
+		invalid(w, f)
+		return
+	}
+	var taxID *string
+	if in.TaxID != "" {
+		taxID = &in.TaxID
+	}
+	id, branchID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx, `
+			INSERT INTO companies (id, group_id, code, legal_name, short_name, tax_id, base_currency, fiscal_year_start)
+			VALUES ($1, $2, $3, $4, $5, $6, 'INR', $7)`,
+			id, q.nodes.group.ID, in.Code, in.LegalName, in.ShortName, taxID, in.FiscalYearStart); err != nil {
+			return err
+		}
+		if err := writeTypes(q, tx, id, in.companyTypesInput); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO branches (id, company_id, code, name, kind, address) VALUES ($1, $2, $3, $4, 'head_office', $5)`,
+			branchID, id, ho.Code, ho.Name, address{City: ho.City, State: ho.State}); err != nil {
+			return err
+		}
+		q.audit(tx, "group.company_created", "company", id.String(), map[string]any{"code": in.Code, "company": in.ShortName})
+		return nil
+	})
+	if isUnique(err) {
+		invalid(w, map[string]string{"code": "Another company in the group has this code."})
+		return
+	}
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (h *Handler) companyInGroup(w http.ResponseWriter, r *http.Request, q *req) (uuid.UUID, string, bool) {
+	id, ok := urlID(w, r, "targetID")
+	if !ok {
+		return uuid.Nil, "", false
+	}
+	var name string
+	err := h.pool.QueryRow(q.ctx, `SELECT short_name FROM companies WHERE id = $1 AND group_id = $2`, id, q.nodes.group.ID).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		httpx.Fail(w, http.StatusNotFound, "not_found", "Not found.")
+		return uuid.Nil, "", false
+	}
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return uuid.Nil, "", false
+	}
+	return id, name, true
+}
+
+func (h *Handler) saveCompanyTypes(w http.ResponseWriter, r *http.Request) {
+	var in companyTypesInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q, ok := h.groupLoad(w, r, authz.Edit)
+	if !ok {
+		return
+	}
+	id, name, ok := h.companyInGroup(w, r, q)
+	if !ok {
+		return
+	}
+	f := map[string]string{}
+	if err := h.checkTypes(q, in, f); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if len(f) > 0 {
+		invalid(w, f)
+		return
+	}
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if err := writeTypes(q, tx, id, in); err != nil {
+			return err
+		}
+		q.audit(tx, "group.company_types_saved", "company", id.String(), map[string]any{"company": name, "types": len(in.TypeIDs)})
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// setCompanyStatus closes or reopens a company. A closed company keeps its records but drops
+// out of the company switcher. The company being worked in cannot be closed from inside it.
+func (h *Handler) setCompanyStatus(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Status string `json:"status"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q, ok := h.groupLoad(w, r, authz.Edit)
+	if !ok {
+		return
+	}
+	id, name, ok := h.companyInGroup(w, r, q)
+	if !ok {
+		return
+	}
+	if in.Status != "active" && in.Status != "inactive" {
+		invalid(w, map[string]string{"status": "Choose active or inactive."})
+		return
+	}
+	if id == q.company && in.Status == "inactive" {
+		invalid(w, map[string]string{"status": "Switch to another company before closing this one."})
+		return
+	}
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx, `UPDATE companies SET status = $2 WHERE id = $1`, id, in.Status); err != nil {
+			return err
+		}
+		q.audit(tx, "group.company_status", "company", id.String(), map[string]any{"company": name, "status": in.Status})
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	w.WriteHeader(http.StatusNoContent)
+}

@@ -106,6 +106,7 @@ type PermissionSet struct {
 	Company      Company
 	Version      string
 	SuperAdmin   bool
+	GroupAdmin   bool // holds admin.company at the group itself: may open the group setup
 	Modules      []string
 	Grants       map[string]Action               // company-wide
 	BranchGrants map[uuid.UUID]map[string]Action // limited to one branch
@@ -153,6 +154,7 @@ func (p *PermissionSet) View() map[string]any {
 		"company":           p.Company,
 		"version":           p.Version,
 		"superAdmin":        p.SuperAdmin,
+		"groupAdmin":        p.GroupAdmin,
 		"modules":           p.Modules,
 		"permissions":       perms,
 		"branchPermissions": branchPerms,
