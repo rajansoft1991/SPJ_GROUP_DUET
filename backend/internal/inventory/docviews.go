@@ -26,6 +26,8 @@ type docLineView struct {
 	Quantity string    `json:"quantity"`
 	Rate     string    `json:"rate"`
 	Value    string    `json:"value"`
+	GSTRate  *string   `json:"gstRate"` // transfers to another state, once approved
+	IGST     string    `json:"igst"`
 	Note     string    `json:"note"`
 	OnHand   *string   `json:"onHand"` // drafts: stock at the (sending) branch now
 }
@@ -56,12 +58,18 @@ type docView struct {
 	CancelledAt  *time.Time    `json:"cancelledAt"`
 	CancelReason *string       `json:"cancelReason"`
 	// Transfers: in transit until the receiving branch confirms the goods arrived.
-	InTransit    bool            `json:"inTransit"`
-	ReceivedDate *string         `json:"receivedDate"`
-	ReceivedBy   *string         `json:"receivedBy"`
-	ReceivedAt   *time.Time      `json:"receivedAt"`
-	ReceiptNote  *string         `json:"receiptNote"`
-	Can          map[string]bool `json:"can"`
+	InTransit    bool       `json:"inTransit"`
+	ReceivedDate *string    `json:"receivedDate"`
+	ReceivedBy   *string    `json:"receivedBy"`
+	ReceivedAt   *time.Time `json:"receivedAt"`
+	ReceiptNote  *string    `json:"receiptNote"`
+	// Transfers to another state: a tax invoice between the two registrations, with integrated tax.
+	SupplyType string          `json:"supplyType"`
+	IGST       string          `json:"igst"`
+	Total      string          `json:"total"`
+	FromGSTIN  string          `json:"fromGstin"`
+	ToGSTIN    string          `json:"toGstin"`
+	Can        map[string]bool `json:"can"`
 }
 
 func (d *docs) load(q *req, tx pgx.Tx, id uuid.UUID) (*docView, error) {
@@ -75,7 +83,8 @@ func (d *docs) load(q *req, tx pgx.Tx, id uuid.UUID) (*docView, error) {
 		       x.print_count, x.version, cu.full_name, x.created_at, uu.full_name, x.updated_at,
 		       pu.full_name, x.posted_at, xu.full_name, x.cancelled_at, x.cancel_reason,
 		       x.needs_receipt AND x.status = 'posted' AND x.received_at IS NULL,
-		       to_char(x.received_date, 'YYYY-MM-DD'), ru.full_name, x.received_at, x.receipt_note
+		       to_char(x.received_date, 'YYYY-MM-DD'), ru.full_name, x.received_at, x.receipt_note,
+		       x.supply_type, x.igst::text, COALESCE(x.from_gstin, ''), COALESCE(x.to_gstin, '')
 		  FROM stock_docs x
 		  JOIN branches b       ON b.id = x.branch_id
 		  LEFT JOIN branches tb ON tb.id = x.to_branch_id
@@ -88,9 +97,16 @@ func (d *docs) load(q *req, tx pgx.Tx, id uuid.UUID) (*docView, error) {
 		Scan(&v.ID, &v.Kind, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &toID, &toCode, &toName, &v.Date,
 			&v.Reason, &v.Reference, &v.Notes, &v.Value, &v.PrintCount, &v.Version, &v.CreatedBy, &v.CreatedAt,
 			&v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason,
-			&v.InTransit, &v.ReceivedDate, &v.ReceivedBy, &v.ReceivedAt, &v.ReceiptNote)
+			&v.InTransit, &v.ReceivedDate, &v.ReceivedBy, &v.ReceivedAt, &v.ReceiptNote,
+			&v.SupplyType, &v.IGST, &v.FromGSTIN, &v.ToGSTIN)
 	if err != nil {
 		return nil, err
+	}
+	v.Total = v.Value
+	if gross, err := tax.ParseFixed(v.Value, tax.ScaleMoney); err == nil {
+		if t, err := tax.ParseFixed(v.IGST, tax.ScaleMoney); err == nil {
+			v.Total = tax.Money(gross + t)
+		}
 	}
 	if toID != nil {
 		v.ToBranch = &ref{ID: *toID, Code: *toCode, Name: *toName}
@@ -99,14 +115,15 @@ func (d *docs) load(q *req, tx pgx.Tx, id uuid.UUID) (*docView, error) {
 		v.ReasonLabel = stock.Reasons[*v.Reason]
 	}
 	rows, err := tx.Query(q.ctx, `
-		SELECT l.item_id, i.code, i.name, i.hsn_code, i.unit, l.qty::text, l.rate::text, l.value::text, COALESCE(l.note, '')
+		SELECT l.item_id, i.code, i.name, COALESCE(l.hsn_code, i.hsn_code), i.unit, l.qty::text, l.rate::text, l.value::text,
+		       l.gst_rate::text, l.igst::text, COALESCE(l.note, '')
 		  FROM stock_doc_lines l JOIN items i ON i.id = l.item_id WHERE l.doc_id = $1 ORDER BY l.line_no`, id)
 	if err != nil {
 		return nil, err
 	}
 	v.Lines, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (docLineView, error) {
 		var l docLineView
-		err := row.Scan(&l.ItemID, &l.Code, &l.Name, &l.HSN, &l.Unit, &l.Quantity, &l.Rate, &l.Value, &l.Note)
+		err := row.Scan(&l.ItemID, &l.Code, &l.Name, &l.HSN, &l.Unit, &l.Quantity, &l.Rate, &l.Value, &l.GSTRate, &l.IGST, &l.Note)
 		return l, err
 	})
 	if err != nil {
@@ -437,6 +454,7 @@ func (d *docs) options(w http.ResponseWriter, r *http.Request) {
 		Code      string    `json:"code"`
 		Name      string    `json:"name"`
 		StateCode string    `json:"stateCode"`
+		HasGSTIN  bool      `json:"hasGstin"`
 		CanCreate bool      `json:"canCreate"`
 		CanEdit   bool      `json:"canEdit"`
 	}
@@ -450,7 +468,7 @@ func (d *docs) options(w http.ResponseWriter, r *http.Request) {
 		if !b.Active {
 			continue
 		}
-		o := branchOpt{ID: b.ID, Code: b.Code, Name: b.Name, StateCode: b.StateCode,
+		o := branchOpt{ID: b.ID, Code: b.Code, Name: b.Name, StateCode: b.StateCode, HasGSTIN: b.GSTIN != "",
 			CanCreate: q.perms.CanAt(d.k.resource, authz.Create, b.ID), CanEdit: q.perms.CanAt(d.k.resource, authz.Edit, b.ID)}
 		if o.CanCreate || o.CanEdit {
 			branches = append(branches, o)

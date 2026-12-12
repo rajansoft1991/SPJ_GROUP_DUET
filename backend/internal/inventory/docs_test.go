@@ -65,20 +65,25 @@ func TestParseDocument(t *testing.T) {
 	}
 }
 
-func TestSameState(t *testing.T) {
-	mum := branchInfo{Name: "Mumbai", StateCode: "27", Active: true}
-	pun := branchInfo{Name: "Pune", StateCode: "27", Active: true}
-	blr := branchInfo{Name: "Bengaluru", StateCode: "29", Active: true}
-	if err := sameState(mum, pun); err != nil {
-		t.Errorf("same state: %v", err)
+func TestTransferRoute(t *testing.T) {
+	ran := branchInfo{Name: "Ranchi", StateCode: "20", GSTIN: "20AAACS7788K1Z3", Active: true}
+	jam := branchInfo{Name: "Jamshedpur", StateCode: "20", GSTIN: "20AAACS7788K1Z3", Active: true}
+	pat := branchInfo{Name: "Patna", StateCode: "10", GSTIN: "10AAACS7788K1Z9", Active: true}
+	if inter, err := transferRoute(ran, jam); err != nil || inter {
+		t.Errorf("same state: %v %v", inter, err)
 	}
-	if err := sameState(mum, blr); err == nil {
-		t.Error("a transfer to another state must be refused")
+	if inter, err := transferRoute(ran, pat); err != nil || !inter {
+		t.Errorf("another state with GSTINs is a tax invoice: %v %v", inter, err)
 	}
-	if err := sameState(mum, branchInfo{Name: "New", Active: true}); err == nil {
+	noGSTIN := pat
+	noGSTIN.GSTIN = ""
+	if _, err := transferRoute(ran, noGSTIN); err == nil {
+		t.Error("another state without a GSTIN must be refused")
+	}
+	if _, err := transferRoute(ran, branchInfo{Name: "New", Active: true}); err == nil {
 		t.Error("a branch without a state must be refused")
 	}
-	if err := sameState(mum, branchInfo{Name: "Closed", StateCode: "27"}); err == nil {
+	if _, err := transferRoute(ran, branchInfo{Name: "Closed", StateCode: "20"}); err == nil {
 		t.Error("a closed branch must be refused")
 	}
 }

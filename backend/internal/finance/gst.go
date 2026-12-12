@@ -262,19 +262,20 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 	if err := h.pool.QueryRow(q.ctx, `SELECT COALESCE(tax_id, '') FROM companies WHERE id = $1`, q.company).Scan(&companyGSTIN); err != nil {
 		return g, nil, err
 	}
-	rows, err := h.pool.Query(q.ctx, `SELECT id, name, COALESCE(address->>'state', '') FROM branches WHERE company_id = $1
+	rows, err := h.pool.Query(q.ctx, `SELECT id, name, COALESCE(address->>'state', ''), COALESCE(gstin, '') FROM branches WHERE company_id = $1
 		ORDER BY (kind = 'head_office') DESC, name`, q.company)
 	if err != nil {
 		return g, nil, err
 	}
 	type br struct {
-		id          uuid.UUID
-		name, state string
+		id                 uuid.UUID
+		name, state, gstin string
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (br, error) {
 		var b br
-		err := row.Scan(&b.id, &b.name, &b.state)
+		err := row.Scan(&b.id, &b.name, &b.state, &b.gstin)
 		b.state = tax.BranchState(b.state, companyGSTIN)
+		b.gstin = tax.BranchGSTIN(b.state, b.gstin, companyGSTIN)
 		return b, err
 	})
 	if err != nil {
@@ -288,13 +289,12 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 		}
 		i, ok := idx[b.state]
 		if !ok {
-			gstin := ""
-			if strings.HasPrefix(companyGSTIN, b.state) {
-				gstin = companyGSTIN
-			}
-			states = append(states, gstState{Code: b.state, Name: tax.StateName(b.state), GSTIN: gstin})
+			states = append(states, gstState{Code: b.state, Name: tax.StateName(b.state)})
 			i = len(states) - 1
 			idx[b.state] = i
+		}
+		if states[i].GSTIN == "" { // the registration in the state: the first branch there that has one
+			states[i].GSTIN = b.gstin
 		}
 		states[i].Branches = append(states[i].Branches, b.name)
 	}
@@ -349,6 +349,17 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		  FROM notes n JOIN note_lines l ON l.note_id = n.id JOIN sales_invoices i ON i.id = n.invoice_id
 		 WHERE n.kind = 'credit_note' AND n.status = 'posted' AND n.deleted_at IS NULL AND n.note_date BETWEEN $1 AND $2
 		   AND n.branch_id = ANY($3)
+		UNION ALL
+		SELECT d.id, d.doc_no, d.doc_date, COALESCE(d.to_gstin, ''), tb.name,
+		       left(COALESCE(d.to_gstin, ''), 2), left(COALESCE(d.to_gstin, ''), 2), true,
+		       ((d.igst + (SELECT sum(x.value) FROM stock_doc_lines x WHERE x.doc_id = d.id)) * 100)::bigint, false,
+		       false, '', d.doc_date, 0::bigint,
+		       COALESCE(l.hsn_code, ''), it.unit, (abs(l.qty) * 1000)::bigint, (COALESCE(l.gst_rate, 0) * 100)::bigint,
+		       (l.value * 100)::bigint, (l.igst * 100)::bigint, 0::bigint, 0::bigint
+		  FROM stock_docs d JOIN stock_doc_lines l ON l.doc_id = d.id JOIN items it ON it.id = l.item_id
+		  JOIN branches tb ON tb.id = d.to_branch_id
+		 WHERE d.kind = 'transfer' AND d.supply_type = 'inter' AND d.status = 'posted' AND d.deleted_at IS NULL
+		   AND d.doc_date BETWEEN $1 AND $2 AND d.branch_id = ANY($3)
 		 ORDER BY 3, 2, 15`
 	if !sales {
 		sql = `
@@ -368,6 +379,17 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		  FROM notes n JOIN note_lines l ON l.note_id = n.id JOIN purchase_bills i ON i.id = n.bill_id
 		 WHERE n.kind = 'debit_note' AND n.status = 'posted' AND n.deleted_at IS NULL AND n.note_date BETWEEN $1 AND $2
 		   AND n.branch_id = ANY($3)
+		UNION ALL
+		SELECT d.id, d.doc_no, d.received_date, COALESCE(d.from_gstin, ''), fb.name,
+		       left(COALESCE(d.from_gstin, ''), 2), left(COALESCE(d.to_gstin, ''), 2), true,
+		       ((d.igst + (SELECT sum(x.value) FROM stock_doc_lines x WHERE x.doc_id = d.id)) * 100)::bigint, false,
+		       false, '', d.received_date, 0::bigint,
+		       COALESCE(l.hsn_code, ''), it.unit, (abs(l.qty) * 1000)::bigint, (COALESCE(l.gst_rate, 0) * 100)::bigint,
+		       (l.value * 100)::bigint, (l.igst * 100)::bigint, 0::bigint, 0::bigint
+		  FROM stock_docs d JOIN stock_doc_lines l ON l.doc_id = d.id JOIN items it ON it.id = l.item_id
+		  JOIN branches fb ON fb.id = d.branch_id
+		 WHERE d.kind = 'transfer' AND d.supply_type = 'inter' AND d.status = 'posted' AND d.deleted_at IS NULL
+		   AND d.received_at IS NOT NULL AND d.received_date BETWEEN $1 AND $2 AND d.to_branch_id = ANY($3)
 		 ORDER BY 3, 2, 15`
 	}
 	rows, err := tx.Query(q.ctx, sql, g.from, g.to, g.branches)
@@ -747,6 +769,10 @@ func documentsIssued(q *req, tx pgx.Tx, g gstQuery) ([]docRow, error) {
 		SELECT 'Credit note', note_no, status FROM notes
 		 WHERE kind = 'credit_note' AND status IN ('posted','cancelled') AND note_no IS NOT NULL AND deleted_at IS NULL
 		   AND note_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
+		UNION ALL
+		SELECT 'Invoices for outward supply', doc_no, status FROM stock_docs
+		 WHERE kind = 'transfer' AND supply_type = 'inter' AND status IN ('posted','cancelled') AND doc_no IS NOT NULL
+		   AND deleted_at IS NULL AND doc_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
 		ORDER BY 1 DESC, 2`, g.from, g.to, g.branches)
 	if err != nil {
 		return nil, err

@@ -813,20 +813,22 @@ func reasonLabel(r string) string {
 // Transfer posts an approved stock transfer at its value: Stock in hand leaves the sending branch,
 // each side against the inter-branch account, which nets to zero for the company. A transfer with a
 // receipt step reaches the receiving branch as Goods in transit until TransferReceipt; an older one
-// reaches its Stock in hand at once.
+// reaches its Stock in hand at once. A transfer to another state is a supply on a tax invoice: the
+// sending branch owes integrated tax on it and the receiving branch carries it, with the goods, until
+// it takes the credit on receipt.
 func Transfer(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID) error {
 	var e entry
 	var to uuid.UUID
 	var fromName, toName string
-	var value int64
+	var value, igst int64
 	var needsReceipt bool
 	err := tx.QueryRow(ctx, `
 		SELECT d.company_id, d.branch_id, d.to_branch_id, d.doc_no, d.doc_date, fb.name, tb.name,
-		       (COALESCE(sum(l.value), 0) * 100)::bigint, d.needs_receipt
+		       (COALESCE(sum(l.value), 0) * 100)::bigint, d.needs_receipt, (COALESCE(sum(l.igst), 0) * 100)::bigint
 		  FROM stock_docs d JOIN stock_doc_lines l ON l.doc_id = d.id
 		  JOIN branches fb ON fb.id = d.branch_id JOIN branches tb ON tb.id = d.to_branch_id
 		 WHERE d.id = $1 AND d.kind = 'transfer'
-		 GROUP BY d.id, fb.name, tb.name`, docID).Scan(&e.company, &e.branch, &to, &e.number, &e.date, &fromName, &toName, &value, &needsReceipt)
+		 GROUP BY d.id, fb.name, tb.name`, docID).Scan(&e.company, &e.branch, &to, &e.number, &e.date, &fromName, &toName, &value, &needsReceipt, &igst)
 	if err != nil {
 		return err
 	}
@@ -838,30 +840,32 @@ func Transfer(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID) error {
 		arrives = KeyGoodsInTransit
 	}
 	e.lines = []line{
-		dr(KeyBranchTransfers, e.branch, value), cr(KeyInventory, e.branch, value),
-		dr(arrives, to, value), cr(KeyBranchTransfers, to, value),
+		dr(KeyBranchTransfers, e.branch, value+igst), cr(KeyInventory, e.branch, value), cr(KeyOutputIGST, e.branch, igst),
+		dr(arrives, to, value+igst), cr(KeyBranchTransfers, to, value+igst),
 	}
 	return post(ctx, tx, e, userID)
 }
 
 // TransferReceipt posts the receiving branch confirming a transfer arrived: its goods move from Goods
-// in transit to Stock in hand, on the date of receipt.
+// in transit to Stock in hand, on the date of receipt, and the integrated tax of a transfer from another
+// state becomes input credit.
 func TransferReceipt(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID) error {
 	var e entry
 	var fromName string
-	var value int64
+	var value, igst int64
 	err := tx.QueryRow(ctx, `
-		SELECT d.company_id, d.to_branch_id, d.doc_no, d.received_date, fb.name, (COALESCE(sum(l.value), 0) * 100)::bigint
+		SELECT d.company_id, d.to_branch_id, d.doc_no, d.received_date, fb.name, (COALESCE(sum(l.value), 0) * 100)::bigint,
+		       (COALESCE(sum(l.igst), 0) * 100)::bigint
 		  FROM stock_docs d JOIN stock_doc_lines l ON l.doc_id = d.id
 		  JOIN branches fb ON fb.id = d.branch_id
 		 WHERE d.id = $1 AND d.kind = 'transfer' AND d.needs_receipt AND d.received_date IS NOT NULL
-		 GROUP BY d.id, fb.name`, docID).Scan(&e.company, &e.branch, &e.number, &e.date, &fromName, &value)
+		 GROUP BY d.id, fb.name`, docID).Scan(&e.company, &e.branch, &e.number, &e.date, &fromName, &value, &igst)
 	if err != nil {
 		return err
 	}
 	e.source, e.sourceID = SourceTransferReceipt, docID
 	e.narration = fmt.Sprintf("Stock transfer %s from %s received", e.number, fromName)
-	e.lines = []line{dr(KeyInventory, e.branch, value), cr(KeyGoodsInTransit, e.branch, value)}
+	e.lines = []line{dr(KeyInventory, e.branch, value), dr(KeyInputIGST, e.branch, igst), cr(KeyGoodsInTransit, e.branch, value+igst)}
 	return post(ctx, tx, e, userID)
 }
 

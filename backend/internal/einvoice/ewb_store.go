@@ -257,19 +257,25 @@ func loadEWBDoc(ctx context.Context, tx pgx.Tx, docType string, id uuid.UUID) (*
 		}
 	} else {
 		var toBranch uuid.UUID
-		d.doc.DocType, d.doc.SubSupply, d.doc.Intra = EWBTypeChallan, SubOwnUse, true
-		if err := tx.QueryRow(ctx, `SELECT s.doc_no, s.doc_date, s.status, s.branch_id, s.to_branch_id
+		var inter bool
+		if err := tx.QueryRow(ctx, `SELECT s.doc_no, s.doc_date, s.status, s.branch_id, s.to_branch_id, s.supply_type = 'inter'
 		  FROM stock_docs s WHERE s.id = $1 AND s.kind = 'transfer' AND s.deleted_at IS NULL`, id).
-			Scan(&number, &d.date, &d.status, &d.branch, &toBranch); err != nil {
+			Scan(&number, &d.date, &d.status, &d.branch, &toBranch, &inter); err != nil {
 			return nil, err
+		}
+		// Within a state goods move on a delivery challan for own use; to another state they are a
+		// supply on a tax invoice with integrated tax.
+		d.doc.DocType, d.doc.SubSupply, d.doc.Intra = EWBTypeChallan, SubOwnUse, true
+		if inter {
+			d.doc.DocType, d.doc.SubSupply, d.doc.Intra = EWBTypeInvoice, SubSupply, false
 		}
 		to, _, err := branchParty(ctx, tx, toBranch)
 		if err != nil {
 			return nil, err
 		}
 		d.doc.To = to
-		rows, err := tx.Query(ctx, `SELECT it.name, it.hsn_code, it.kind = 'service', abs(l.qty)::text, it.unit, l.rate::text,
-		       abs(l.value)::text, '0', '0', '0', '0', abs(l.value)::text
+		rows, err := tx.Query(ctx, `SELECT it.name, COALESCE(l.hsn_code, it.hsn_code), it.kind = 'service', abs(l.qty)::text, it.unit, l.rate::text,
+		       abs(l.value)::text, COALESCE(l.gst_rate, 0)::text, '0', '0', l.igst::text, (abs(l.value) + l.igst)::text
 		  FROM stock_doc_lines l JOIN items it ON it.id = l.item_id WHERE l.doc_id = $1 ORDER BY l.line_no`, id)
 		if err != nil {
 			return nil, err
@@ -282,11 +288,13 @@ func loadEWBDoc(ctx context.Context, tx pgx.Tx, docType string, id uuid.UUID) (*
 		}); err != nil {
 			return nil, err
 		}
+		var taxable, igst int64
 		for _, l := range d.doc.Lines {
-			d.value += fixed(l.Taxable, tax.ScaleMoney)
+			taxable += fixed(l.Taxable, tax.ScaleMoney)
+			igst += fixed(l.IGST, tax.ScaleMoney)
 		}
-		v := tax.Money(d.value)
-		d.doc.Taxable, d.doc.CGST, d.doc.SGST, d.doc.IGST, d.doc.Other, d.doc.Total = v, "0", "0", "0", "0", v
+		d.value = taxable + igst
+		d.doc.Taxable, d.doc.CGST, d.doc.SGST, d.doc.IGST, d.doc.Other, d.doc.Total = tax.Money(taxable), "0", "0", tax.Money(igst), "0", tax.Money(d.value)
 	}
 	if number != nil {
 		d.doc.Number = *number

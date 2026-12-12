@@ -212,6 +212,9 @@ export type StockDocLine = {
   quantity: string;
   rate: string;
   value: string;
+  /** Transfers to another state, once approved: the item's GST rate and the integrated tax on the line. */
+  gstRate: string | null;
+  igst: string;
   note: string;
   /** Drafts: stock at the (sending) branch now. */
   onHand: string | null;
@@ -248,6 +251,13 @@ export type StockDoc = {
   receivedBy: string | null;
   receivedAt: string | null;
   receiptNote: string | null;
+  /** Transfers: "inter" is a tax invoice to a branch in another state, with integrated tax. */
+  supplyType: "intra" | "inter";
+  igst: string;
+  /** Value plus integrated tax. */
+  total: string;
+  fromGstin: string;
+  toGstin: string;
   can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; receive: boolean };
 };
 
@@ -261,7 +271,7 @@ export type StockDocPrint = {
   ewaybill?: EWayBillPrint | null;
 };
 
-export type DocBranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean };
+export type DocBranchOption = { id: string; code: string; name: string; stateCode: string; hasGstin: boolean; canCreate: boolean; canEdit: boolean };
 
 export type StockDocOptions = {
   branches: DocBranchOption[];

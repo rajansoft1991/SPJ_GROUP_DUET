@@ -143,6 +143,8 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
   const from = options.branches.find((b) => b.id === branchId);
   const to = options.toBranches?.find((b) => b.id === toBranchId);
   const otherState = transfer && !!from && !!to && from.stateCode !== to.stateCode;
+  /** A branch in the transfer has no GSTIN for its state, which a tax invoice to another state needs. */
+  const missingGstin = otherState ? [from, to].find((b) => !b.hasGstin) : undefined;
   const canApprove = can(perms, k.resource, "APPROVE", branchId || null);
   const opening = reason === "opening";
 
@@ -245,7 +247,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
           title={transfer ? "Where the goods go" : "What changes"}
           description={
             transfer
-              ? "Both branches must be in the same state: goods sent to another state are a supply under GST and need a tax invoice."
+              ? "Within a state the goods go on a delivery challan. To a branch in another state they go on a tax invoice with integrated tax at each item's GST rate, which needs the GSTIN of both branches."
               : "Lines that add stock raise the branch's stock; lines that remove it lower it, on approval."
           }
         />
@@ -274,9 +276,19 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
             <Field
               label="To branch"
               htmlFor="sd-to"
-              error={errors.toBranchId ?? (otherState ? `${to?.name} is in ${stateName(to?.stateCode ?? "")}; a transfer stays within ${stateName(from?.stateCode ?? "")}.` : undefined)}
+              error={
+                errors.toBranchId ??
+                (missingGstin
+                  ? `Set the ${stateName(missingGstin.stateCode)} GSTIN of ${missingGstin.name} in Administration › Branches first: goods sent to another state go on a tax invoice.`
+                  : undefined)
+              }
+              hint={
+                otherState && !missingGstin
+                  ? `${to?.name} is in ${stateName(to?.stateCode ?? "")}: on approval this becomes a tax invoice with IGST, which ${to?.name} takes as input credit when it receives the goods.`
+                  : undefined
+              }
             >
-              <Select id="sd-to" required value={toBranchId} aria-invalid={!!errors.toBranchId || otherState} onChange={(e) => setToBranchId(e.target.value)}>
+              <Select id="sd-to" required value={toBranchId} aria-invalid={!!errors.toBranchId || !!missingGstin} onChange={(e) => setToBranchId(e.target.value)}>
                 <option value="" disabled>
                   Choose…
                 </option>
@@ -507,7 +519,12 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
               <span className="font-semibold">{transfer ? "Value sent" : "Net value"}</span>
               <span className={cn("text-xl font-semibold tabular-nums", total < BigInt(0) && "text-destructive")}>{rupees(total)}</span>
             </div>
-            {transfer && from && to && !otherState && (
+            {transfer && from && to && (
+              <p className="text-[0.75rem] text-muted-foreground">
+                {otherState ? "IGST at each item's rate is added on approval." : "Delivery challan, no tax."}
+              </p>
+            )}
+            {transfer && from && to && (
               <p className="flex flex-wrap items-center gap-1.5 text-[0.75rem] text-muted-foreground">
                 {from.name} <ArrowRight className="size-3" /> {to.name}
               </p>

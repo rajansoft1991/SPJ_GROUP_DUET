@@ -70,6 +70,18 @@ func BranchState(addressState, companyGSTIN string) string {
 	return ""
 }
 
+// BranchGSTIN is the GST registration a branch in the state uses: its own GSTIN, or the company's
+// when that is the registration for the state; "" when the state has none on record.
+func BranchGSTIN(state, branchGSTIN, companyGSTIN string) string {
+	for _, g := range []string{branchGSTIN, companyGSTIN} {
+		g = strings.ToUpper(strings.TrimSpace(g))
+		if state != "" && len(g) == 15 && strings.HasPrefix(g, state) {
+			return g
+		}
+	}
+	return ""
+}
+
 // GSTINPattern is the shape of a GST identification number: state, PAN, entity, Z, check character.
 var GSTINPattern = regexp.MustCompile(`^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$`)
 
