@@ -185,6 +185,26 @@ Under **Sales → E-invoices**, and on each approved invoice and credit note. E-
 4. The secret and password set on the server, never in the app or the repository, as environment variables named after the company code: `EINVOICE_<CODE>_CLIENT_SECRET` and `EINVOICE_<CODE>_PASSWORD` (for SPJT: `EINVOICE_SPJT_CLIENT_SECRET`). The settings screen shows whether each one is set.
 5. The connection to the chosen GSP's API. Each GSP signs requests in its own way, so this is added once the GSP is chosen (`backend/internal/einvoice/provider.go`); until then Live mode stops with a message and Sandbox keeps working.
 
+## E-way bills
+
+Under **Sales → E-way bills**, and on each approved sales invoice and stock transfer. An e-way bill is the permit from the e-way bill portal that goods need before they move, when they are worth more than the limit.
+
+- **Switching it on.** An admin sets it under *Admin → Company settings → E-way bills*: on or off, the limit (₹50,000 by default; some states differ) and the mode. **Sandbox** (the default) answers inside the app, without the portal: the number and validity are test values and every screen and print says so. **Live** is for real e-way bills through a GSP (see below). Each change is recorded in the audit log.
+- **What it covers.** Approved sales invoices (document type tax invoice; exports as sub-type export) and stock transfers between branches (delivery challan, for own use). Only goods count: services and HSN codes starting 99 are left out, so an invoice of services alone needs none, and a mixed invoice counts only its goods towards the limit. Above the limit an e-way bill is needed; below it, one can still be made.
+- **Checks.** The panel builds the portal's JSON and lists anything it would refuse: a missing or invalid GSTIN (a receiving branch also needs one), a GSTIN from another state, a missing address or 6-digit PIN code, a missing HSN code, or a document number the portal does not accept. The JSON can be downloaded.
+- **Make e-way bill** (needs approve rights on invoices or transfers at that branch) asks for Part B: the mode (road, rail, air, ship), the distance, and by road the vehicle number and type (regular or over-dimensional cargo), or by rail, air or ship the receipt or bill number and date. By road the vehicle can be left to the transporter by giving the transporter's id. A different delivery address can be given, and an export needs the port or place in India the goods go to. Validity is one day per 200 km (20 km for over-dimensional cargo), the first day running to midnight of the next day, counted from when the vehicle is given. The number, validity and vehicle go on the invoice print and the delivery challan.
+- **Changing the vehicle** on the way (breakdown, transhipment, other) is kept as a list on the e-way bill; giving the first vehicle starts the validity.
+- **Cancelling.** The portal takes a cancellation within 24 hours of making it, with a reason and a remark (needs delete rights). While an e-way bill stands, the invoice or transfer itself cannot be cancelled. After cancelling, a new e-way bill can be made for the same document.
+- **The E-way bills list** shows every document above the limit and every document with an e-way bill, with its status (not made, made, refused, cancelled), expired and vehicle-pending marks, filters by document kind and branch, and search by number, party, e-way bill number or vehicle.
+
+**To go live**, the company needs:
+
+1. Its GSTIN on the company (and on any branch with its own registration), with complete branch and customer addresses and PIN codes.
+2. Registration for the e-way bill API on the e-way bill portal, and a GSP (GST Suvidha Provider) for it, which gives an API address, a client id, a client secret, and an e-way bill user name and password.
+3. The API address, client id and user name entered in *E-way bills* with the mode set to Live.
+4. The secret and password set on the server, never in the app or the repository, as environment variables named after the company code: `EWAYBILL_<CODE>_CLIENT_SECRET` and `EWAYBILL_<CODE>_PASSWORD` (for SPJT: `EWAYBILL_SPJT_CLIENT_SECRET`). The settings screen shows whether each one is set.
+5. The connection to the chosen GSP's API, added once the GSP is chosen (`backend/internal/einvoice/ewb_provider.go`); until then Live mode stops with a message and Sandbox keeps working.
+
 ## Inventory
 
 Under **Inventory** in each company: **Items**, **Stock transfers**, **Stock adjustments** and **Stock ledger**. Stock is kept per branch: each branch is a location.
@@ -311,7 +331,7 @@ backend/
   internal/hr/             HR and payroll API: employees, attendance, leave, payroll rules, runs and payslips; calc.go works out a payslip
   internal/manufacturing/  manufacturing API: bills of materials and production orders
   internal/pos/            point-of-sale API: cash sessions and counter sales
-  internal/einvoice/       e-invoicing: the portal's JSON and its checks, IRN, sandbox and GSP providers, settings and the e-invoice API
+  internal/einvoice/       e-invoicing and e-way bills: the portals' JSON and checks, IRN, e-way bill validity, sandbox and GSP providers, settings and their APIs
   internal/finance/        finance API: accounts, account ledger, journal vouchers, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns, CSV export
   internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance, orders, HR and payroll, manufacturing, point of sale, e-invoicing (with row-level security)
   internal/seed/           demo group, companies, roles, users (including HR, payroll and production managers, a cashier and a store manager), customers, suppliers, items, opening stock and journal vouchers

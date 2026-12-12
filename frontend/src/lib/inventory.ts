@@ -1,6 +1,7 @@
 "use client";
 
 import { formatAmount, useModuleCall, useModuleQuery, type DocumentStatus, type State } from "./documents";
+import type { EWayBillPrint } from "./ewaybill";
 
 export * from "./documents";
 
@@ -247,6 +248,7 @@ export type StockDocPrint = {
   company: { legalName: string; gstin: string; address: Record<string, string> };
   branch: PrintBranch;
   toBranch: PrintBranch | null;
+  ewaybill?: EWayBillPrint | null;
 };
 
 export type DocBranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean };

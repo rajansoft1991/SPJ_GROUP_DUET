@@ -135,13 +135,18 @@ func For(s Settings, fiscalStart int) Provider {
 
 // SecretNames are the environment variables that hold a company's GSP secrets.
 func SecretNames(companyCode string) (clientSecret, password string) {
-	c := strings.ToUpper(strings.Map(func(r rune) rune {
+	c := envCode(companyCode)
+	return "EINVOICE_" + c + "_CLIENT_SECRET", "EINVOICE_" + c + "_PASSWORD"
+}
+
+// envCode writes a company code as it goes into an environment variable's name.
+func envCode(companyCode string) string {
+	return strings.ToUpper(strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
 			return r
 		}
 		return '_'
 	}, companyCode))
-	return "EINVOICE_" + c + "_CLIENT_SECRET", "EINVOICE_" + c + "_PASSWORD"
 }
 
 // SecretsSet says which of the company's GSP secrets the server has.

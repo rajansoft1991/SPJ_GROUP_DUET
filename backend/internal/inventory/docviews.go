@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -165,6 +166,7 @@ func (d *docs) print(w http.ResponseWriter, r *http.Request) {
 	}
 	var from printBranch
 	var to *printBranch
+	var ewb *einvoice.PrintedEWB
 	err := d.h.tx(q, d.k.resource, authz.Print, func(tx pgx.Tx) (err error) {
 		if v, err = d.load(q, tx, id); err != nil {
 			return err
@@ -197,13 +199,16 @@ func (d *docs) print(w http.ResponseWriter, r *http.Request) {
 			}
 			to = &b
 		}
-		return nil
+		if d.k.resource == einvoice.DocTransfer {
+			ewb, err = einvoice.EWBForPrint(q.ctx, tx, einvoice.DocTransfer, id)
+		}
+		return err
 	})
 	if err != nil {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"doc": v, "company": company, "branch": from, "toBranch": to})
+	httpx.JSON(w, http.StatusOK, map[string]any{"doc": v, "company": company, "branch": from, "toBranch": to, "ewaybill": ewb})
 }
 
 // recordPrint counts a printed copy of an approved document, just before the browser prints it.

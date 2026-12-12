@@ -93,6 +93,17 @@ function describe(e: AuditEntry): string {
       return `Got ${str(d.mode) === "sandbox" ? "a sandbox " : "an "}IRN for ${str(d.kind)} ${str(d.number)} (ack ${str(d.ackNo)})`;
     case "sales.einvoice_cancelled":
       return `Cancelled the e-invoice of ${str(d.kind)} ${str(d.number)}: ${str(d.reason)}, ${str(d.remark)}`;
+    case "settings.ewaybill_saved":
+      return d.enabled ? `Set e-way bills on in ${str(d.mode)} mode, above ₹${str(d.threshold)}` : "Set e-way bills off";
+    case "sales.ewaybill_generated":
+    case "inventory.ewaybill_generated":
+      return `Made ${str(d.mode) === "sandbox" ? "sandbox " : ""}e-way bill ${str(d.ewbNo)} for ${str(d.kind)} ${str(d.number)}${d.vehicleNo ? `, vehicle ${str(d.vehicleNo)}` : ""}`;
+    case "sales.ewaybill_vehicle_updated":
+    case "inventory.ewaybill_vehicle_updated":
+      return `Changed the vehicle on e-way bill ${str(d.ewbNo)} (${str(d.kind)} ${str(d.number)}) to ${str(d.vehicleNo) || str(d.transMode)}: ${str(d.reason)}`;
+    case "sales.ewaybill_cancelled":
+    case "inventory.ewaybill_cancelled":
+      return `Cancelled e-way bill ${str(d.ewbNo)} of ${str(d.kind)} ${str(d.number)}: ${str(d.reason)}, ${str(d.remark)}`;
     case "settings.modules_saved": {
       const changes = Object.entries((d.changes as Record<string, string>) ?? {})
         .map(([m, v]) => `${m} ${v}`)

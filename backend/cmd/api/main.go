@@ -157,6 +157,7 @@ func run() error {
 					notesH.Routes(r)
 					receiptsH.Routes(r)
 					einvoiceH.Routes(r)
+					einvoiceH.EWBRoutes(r)
 				})
 			})
 		})

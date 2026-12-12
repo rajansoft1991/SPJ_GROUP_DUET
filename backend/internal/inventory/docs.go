@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/stock"
@@ -637,6 +638,13 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "posted" {
 			return conflict("not_posted", fmt.Sprintf("Only approved %s can be cancelled. A draft can be deleted.", d.plural()))
+		}
+		if d.k.resource == einvoice.DocTransfer {
+			if ewb, err := einvoice.ActiveEWB(q.ctx, tx, einvoice.DocTransfer, id); err != nil {
+				return err
+			} else if ewb != "" {
+				return conflict("ewaybill_active", "This transfer has e-way bill "+ewb+" on the portal. Cancel the e-way bill first, within 24 hours of making it.")
+			}
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE stock_docs SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(),
 			cancel_reason = $3, version = version + 1 WHERE id = $1`, id, q.p.UserID, in.Reason); err != nil {

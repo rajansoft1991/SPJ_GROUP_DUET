@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { useAdmin, useAdminCall, type Address, type BranchesResponse, type BranchRow, type CompanySettings, type CostingMethod, type ModuleRow, COSTING_LABEL } from "@/lib/admin";
 import { errorMessage } from "@/lib/api";
 import { MODE_LABEL, type EInvoiceMode, type EInvoiceSecret, type EInvoiceSettings } from "@/lib/einvoice";
+import { EWB_MODE_LABEL, type EWayBillMode, type EWayBillSettings } from "@/lib/ewaybill";
 import { STATES } from "@/lib/documents";
 import { BRANCH_KIND_LABEL, type BranchKind } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -251,6 +252,7 @@ export function CompanyView() {
               <DetailsCard key={JSON.stringify(s.company)} s={s} />
               <CostingCard key={s.company.costingMethod} s={s} />
               <EInvoiceSettingsCard key={JSON.stringify(s.einvoice.settings)} s={s} />
+              <EWayBillSettingsCard key={JSON.stringify(s.ewaybill.settings)} s={s} />
               <TypesCard s={s} />
             </div>
             <ModulesCard s={s} />
@@ -517,6 +519,121 @@ function EInvoiceSettingsCard({ s }: { s: CompanySettings }) {
           {s.canEdit && dirty && (
             <div className="flex justify-end gap-2">
               <Button type="button" variant="ghost" onClick={() => setForm({ ...cur, appliesFrom: cur.appliesFrom ?? "" })}>
+                Discard
+              </Button>
+              <Button type="submit" loading={save.isPending}>
+                Save
+              </Button>
+            </div>
+          )}
+        </form>
+      </CardBody>
+    </Card>
+  );
+}
+
+function EWayBillSettingsCard({ s }: { s: CompanySettings }) {
+  const cur = s.ewaybill.settings;
+  const secrets = s.ewaybill.secrets;
+  const { call, refresh } = useAdminCall();
+  const [form, setForm] = useState<EWayBillSettings>(cur);
+  const set = <K extends keyof EWayBillSettings>(k: K, v: EWayBillSettings[K]) => setForm((f) => ({ ...f, [k]: v }));
+  const dirty = JSON.stringify(cur) !== JSON.stringify(form);
+  const save = useMutation({
+    mutationFn: () => call("company/ewaybill", "PUT", form),
+    onSuccess: () => {
+      toast.success(form.enabled ? `E-way bills are on, in ${EWB_MODE_LABEL[form.mode].toLowerCase()} mode.` : "E-way bill settings saved.");
+      refresh(true);
+    },
+  });
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, ["enabled", "threshold", "mode", "provider", "apiUrl", "clientId", "username"]);
+  const ro = !s.canEdit;
+  const text = (k: "provider" | "apiUrl" | "clientId" | "username" | "threshold") => (e: React.ChangeEvent<HTMLInputElement>) => set(k, e.target.value);
+
+  return (
+    <Card>
+      <CardHeader
+        title="E-way bills"
+        description="E-way bill numbers from the e-way bill portal for invoices and stock transfers that move goods above the limit."
+        action={cur.enabled ? <Badge tone={cur.mode === "sandbox" ? "warning" : "success"}>{EWB_MODE_LABEL[cur.mode]}</Badge> : <Badge>Off</Badge>}
+      />
+      <CardBody>
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate();
+          }}
+        >
+          {general && <Alert tone="error">{general}</Alert>}
+          <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
+            <div>
+              <label htmlFor="ewb-on" className="text-sm font-medium">
+                Make e-way bills
+              </label>
+              <p className="text-[0.8125rem] text-muted-foreground">Approved invoices and transfers then show an e-way bill panel.</p>
+            </div>
+            <Switch id="ewb-on" disabled={ro} checked={form.enabled} onCheckedChange={(v) => set("enabled", v)} />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Needed above (₹)" htmlFor="ewb-limit" error={errors.threshold} hint="Goods value; ₹50,000 in most states.">
+              <Input id="ewb-limit" inputMode="decimal" disabled={ro} value={form.threshold} onChange={text("threshold")} />
+            </Field>
+            <Field label="Mode" htmlFor="ewb-mode-set" error={errors.mode}>
+              <Select id="ewb-mode-set" disabled={ro} value={form.mode} onChange={(e) => set("mode", e.target.value as EWayBillMode)}>
+                {(Object.keys(EWB_MODE_LABEL) as EWayBillMode[]).map((m) => (
+                  <option key={m} value={m}>
+                    {EWB_MODE_LABEL[m]}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </div>
+          {form.mode === "sandbox" ? (
+            <Alert title="Sandbox mode">
+              Nothing goes to the e-way bill portal. Numbers and validity are made here so you can try the whole flow; prints say they are not
+              valid.
+            </Alert>
+          ) : (
+            <>
+              <Alert title="Live mode needs a GSP connection">
+                Enter the details your GSP gave you for the e-way bill API. The secret and password are read from the server&apos;s settings under
+                the names below, never stored here.
+              </Alert>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="GSP name" htmlFor="ewb-provider" error={errors.provider}>
+                  <Input id="ewb-provider" disabled={ro} maxLength={80} value={form.provider} onChange={text("provider")} />
+                </Field>
+                <Field label="API address" htmlFor="ewb-url" error={errors.apiUrl}>
+                  <Input id="ewb-url" disabled={ro} type="url" placeholder="https://" value={form.apiUrl} onChange={text("apiUrl")} />
+                </Field>
+                <Field label="Client id" htmlFor="ewb-client" error={errors.clientId}>
+                  <Input id="ewb-client" disabled={ro} maxLength={120} value={form.clientId} onChange={text("clientId")} />
+                </Field>
+                <Field label="E-way bill user name" htmlFor="ewb-user" error={errors.username}>
+                  <Input id="ewb-user" disabled={ro} maxLength={80} value={form.username} onChange={text("username")} />
+                </Field>
+              </div>
+              <ul className="space-y-1.5 text-[0.8125rem]">
+                {(
+                  [
+                    ["Client secret", secrets.clientSecret],
+                    ["E-way bill password", secrets.password],
+                  ] as const
+                ).map(([label, x]) => (
+                  <li key={x.name} className="flex flex-wrap items-center gap-2">
+                    <span className="text-muted-foreground">{label}:</span>
+                    <code>{x.name}</code>
+                    <Badge tone={x.set ? "success" : "danger"}>{x.set ? "Set on the server" : "Not set"}</Badge>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {s.canEdit && dirty && (
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="ghost" onClick={() => setForm(cur)}>
                 Discard
               </Button>
               <Button type="submit" loading={save.isPending}>

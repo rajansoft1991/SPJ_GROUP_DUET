@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { EWayBillPrintBlock } from "@/components/ewaybill/print-block";
 import { useState, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useMutation } from "@tanstack/react-query";
@@ -113,6 +114,7 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
             {posted && copy > 0 && <p className="mt-0.5 text-[8pt] text-neutral-600">{transfer ? challanCopy(copy) : copy === 1 ? "Original" : `Copy ${copy}`}</p>}
           </div>
         </header>
+        {d.ewaybill && <EWayBillPrintBlock e={d.ewaybill} />}
 
         <section className="grid grid-cols-2 border-b border-neutral-300">
           {transfer ? (

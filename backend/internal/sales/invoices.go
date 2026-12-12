@@ -530,6 +530,11 @@ func (h *Handler) cancelInvoice(w http.ResponseWriter, r *http.Request) {
 		} else if irn != "" {
 			return conflict("einvoice_active", "This invoice has an e-invoice on the GST portal. Cancel the e-invoice first, within 24 hours of generating it; after that, issue a credit note instead.")
 		}
+		if ewb, err := einvoice.ActiveEWB(q.ctx, tx, einvoice.DocInvoice, id); err != nil {
+			return err
+		} else if ewb != "" {
+			return conflict("ewaybill_active", "This invoice has e-way bill "+ewb+" on the portal. Cancel the e-way bill first, within 24 hours of making it.")
+		}
 		if paid, err := ledger.Settled(q.ctx, tx, id); err != nil {
 			return err
 		} else if len(paid) > 0 {
@@ -745,6 +750,7 @@ func (h *Handler) printInvoice(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	var v *invoiceView
 	var einv *einvoice.Printed
+	var ewb *einvoice.PrintedEWB
 	var company struct {
 		LegalName string          `json:"legalName"`
 		GSTIN     string          `json:"gstin"`
@@ -776,13 +782,17 @@ func (h *Handler) printInvoice(w http.ResponseWriter, r *http.Request) {
 		branch.StateCode = tax.StateCodeOf(state)
 		branch.State = tax.StateName(branch.StateCode)
 		einv, err = einvoice.ForPrint(q.ctx, tx, einvoice.DocInvoice, id)
+		if err != nil {
+			return err
+		}
+		ewb, err = einvoice.EWBForPrint(q.ctx, tx, einvoice.DocInvoice, id)
 		return err
 	})
 	if err != nil {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"invoice": v, "company": company, "branch": branch, "einvoice": einv})
+	httpx.JSON(w, http.StatusOK, map[string]any{"invoice": v, "company": company, "branch": branch, "einvoice": einv, "ewaybill": ewb})
 }
 
 // recordPrint counts a printed copy of an approved invoice, just before the browser prints it.

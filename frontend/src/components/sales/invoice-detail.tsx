@@ -18,6 +18,7 @@ import { PageHeader } from "@/components/shell/page-header";
 import { PaymentsCard, PaymentStatusBadge } from "@/components/documents/payments-card";
 import { DocNotesCard } from "@/components/notes/doc-card";
 import { EInvoiceCard } from "@/components/einvoice/panel";
+import { EWayBillCard } from "@/components/ewaybill/panel";
 import { fieldErrors, formatDate, Loaded, SalesPage, StatusBadge } from "./shared";
 
 export function InvoiceDetailView({ invoiceId }: { invoiceId: string }) {
@@ -258,6 +259,7 @@ function Detail({ inv }: { inv: Invoice }) {
             />
           )}
           {inv.status !== "draft" && <EInvoiceCard kind="invoice" docId={inv.id} />}
+          {inv.status !== "draft" && <EWayBillCard kind="invoice" docId={inv.id} />}
           {inv.status === "posted" && <DocNotesCard kind="credit_note" docId={inv.id} canMake={inv.can.note} />}
           <Card className="h-fit">
             <CardHeader title="History" />
