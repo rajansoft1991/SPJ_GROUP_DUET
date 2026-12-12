@@ -1,0 +1,221 @@
+# SPJ ERP
+
+Multi-company ERP for SPJ Group: one sign-in, many companies, access by role down to company, module, action and branch.
+
+| Part | Stack | Folder |
+|---|---|---|
+| API | Go 1.27, chi, pgx, goose migrations, argon2id, JWT cookies | `backend/` |
+| Web | Next.js 16 (App Router, Cache Components), React 19, Tailwind v4, TanStack Query | `frontend/` |
+| Database | PostgreSQL 17 | dev cluster in `.dev/` (not committed) |
+
+The organisation model is **Group → Business category → Sub-category → Type of business → Company → Branch**. A company can have several types of business (one primary); its modules are the union of what its types enable, plus company-level additions.
+
+## Run it locally
+
+You need Go 1.27+, Node 22+, and the PostgreSQL 17 binaries (the script defaults to `D:\PostgreSQL-17\pgsql\bin`; pass `-PgBin` or set `PG_BIN` to use another folder).
+
+**1. Database.** It runs as a separate cluster on port **5433**, so it never touches a PostgreSQL server you already run on 5432.
+
+```powershell
+.\scripts\dev-db.ps1 init     # first time: creates the cluster, the spj_erp database and backend\.env
+.\scripts\dev-db.ps1 start    # later runs
+.\scripts\dev-db.ps1 status
+.\scripts\dev-db.ps1 stop
+```
+
+**2. API** on the port in `HTTP_ADDR` (default `:8080`; this machine's `backend\.env` uses `:8081`, because another project holds 8080). It applies migrations at start and, in development, seeds demo data.
+
+```powershell
+cd backend
+go build -o bin\api.exe .\cmd\api
+.\bin\api.exe
+```
+
+**3. Web** on http://localhost:3000. It forwards `/api/*` to the API (`API_URL`, default `http://localhost:8080`; set it in `frontend\.env.local` when the API runs on another port, as it does here with `API_URL=http://localhost:8081`).
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+If port 3000 is taken, Next picks the next free port. Then set `APP_BASE_URL` in `backend\.env` to that address, so password-reset and invitation links in emails point to the right place. In development those emails are written to the API log instead of being sent.
+
+## Demo logins
+
+All demo users share the password in the `DemoPassword` constant in [`backend/internal/seed/seed.go`](backend/internal/seed/seed.go). They exist only when `SEED_DEMO=true` and `APP_ENV=development`.
+
+| Email | Who | What they can open |
+|---|---|---|
+| `admin@spj.local` | Super admin | Everything, in all 5 companies |
+| `group.admin@spj.local` | Group admin | All companies of SPJ Group |
+| `ravi@spj.local` | Accountant at SPJ Traders, Sales manager for the Retail type | SPJ Traders: journal vouchers, the chart of accounts and the financial statements (makes and approves vouchers, cannot cancel them). SPJ Retail: sales. Different modules and actions in each |
+| `auditor@spj.local` | Auditor on the International trade sub-category | SPJ Traders (through its Export type), read-only |
+| `store@spj.local` | Storekeeper at one branch | SPJ Traders, Bhiwandi warehouse only: items, stock and its own drafts of adjustments and transfers, which it cannot approve |
+| `neha@spj.local` | Finance viewer at SPJ Engineering | Must set a new password at first sign-in |
+| `priya@spj.local` | Company admin at SPJ Traders | Administration of SPJ Traders only, not group-wide |
+| `arjun@spj.local` | Sales manager at one branch | SPJ Traders, Pune branch only: its invoices, and nothing at other branches |
+| `kavita@spj.local` | Purchase manager at SPJ Traders | Purchase bills and suppliers at every branch: book, approve, cancel, print, export |
+| `vikram@spj.local` | Purchase executive at one branch | SPJ Traders, Bhiwandi warehouse only: books and edits bills and suppliers, cannot approve, cancel or export |
+| `deepak@spj.local` | Inventory manager at SPJ Traders | Items, stock and the stock ledger at every branch; approves, cancels and prints stock adjustments and transfers |
+
+Demo roles and users added in a later version are created on the next start of the API, even when the database was seeded before. So are the demo branch addresses, customers, suppliers and items (and the items' purchase prices and reorder levels), but only where a branch has no address, a company has no customers, suppliers or items yet, or an item has no purchase price or reorder level. SPJ Traders also gets approved opening stock at its three branches, and two drafts by the Bhiwandi storekeeper (a transfer to Pune and a damage write-off), if it has no stock documents yet. It also gets three journal vouchers at head office (two approved, one draft) if it has none. Documents approved before Finance existed get their journal entries on that start too. Nothing else in an existing database is changed.
+
+## The interface
+
+- **Menu layout:** a vertical sidebar (expanded, or collapsed to icons with flyout menus) or a horizontal menu bar with drop-down menus. Switch it from the palette icon in the top bar, the user menu (Appearance), or Ctrl+K.
+- **Theme:** light, dark or system, eight accent colours, comfortable or compact density, and four corner styles. A script in `<head>` applies them before the first paint, so there is no flash. They are saved in the browser and to the user's account, so they follow the user to other devices.
+- **Top bar:** company switcher (grouped by category and type), branch picker, search and command palette (Ctrl+K), theme, notifications, and the user menu.
+- **Permissions:** the menu shows only modules switched on for the company and pages the user can View. Page buttons (New, Import, Export, Print) appear only for allowed actions, at the selected branch. Every module page shows a "Your access" panel.
+- **Account:** profile, password change with live policy checks, signed-in devices (sign out any of them), and appearance.
+- **Sign-in pages:** sign in, forgot password, reset password (also used for invitations), and a forced password change.
+- Works on phones: the menu becomes a drawer, and the branch picker moves into it.
+
+## Administration
+
+Under **Administration** in each company. It needs the permission for the whole company; a role limited to one branch never opens it.
+
+| Screen | What it does |
+|---|---|
+| Users and access | Everyone with access to the company, including grants made higher up (group, category, type). Invite a user with a first role, add or remove roles, add exceptions (allow or deny one action on one screen, with a reason and an end date), send a reset link or a new invitation, and turn sign-in off or on. Each user page shows their combined access. |
+| Roles | Standard, group and company roles. The permission matrix ticks actions per screen. A company admin can create roles for their company, starting from an existing one. |
+| Branches | Add locations, edit them, close them. One head office per company. |
+| Company settings | Legal details, GSTIN, financial year. Modules follow the company's types of business; a group admin can switch one on or off for the company. |
+| Audit log | Changes to access and settings, and the sign-ins of people who work in the company, in plain words. Filter by kind, search, load older entries. |
+
+The rule everywhere is **admin of that level**:
+
+- You can change access only at places you administer: the place itself or anything above it.
+- You can give a role only if you hold every permission in it at that place. The matrix greys out what you cannot add.
+- Nobody can change their own access.
+- Turning sign-in off, and switching modules, apply to every company, so they need a group admin.
+- A super admin can do everything.
+
+Every change is written to the audit log. Changes take effect on the user's next request; no sign-out is needed.
+
+## Sales invoices
+
+Under **Sales** in each company: **Sales invoices** and **Customers**.
+
+- **Draft, approve, cancel.** A new invoice is a draft without a number. Approving it gives the next number of the issuing branch's series for the financial year, like `PUN/2627/0001`, with no gaps or repeats even when two people approve at once. An approved invoice cannot be edited or deleted, only cancelled with a reason; the number stays used. A draft can be deleted.
+- **GST.** The branch's state and the place of supply decide the tax: the same state gives CGST and SGST, another state or an export gives IGST. The place of supply follows the customer's state, and a registered customer's GSTIN fixes it. Amounts are worked out in whole paise, the same way in the browser and on the server, and the total is rounded to the rupee with a round-off line. A branch needs its state set in Administration › Branches before it can invoice.
+- **Form.** Pick a customer (or add one on the spot) and items by searching. The due date follows the customer's credit days. Totals and the amount in words update as you type. "Save and approve" does both in one go for people who can approve.
+- **List.** Tabs by status with counts, search by number, customer, GSTIN or reference, a date range, a branch filter, sortable columns, and the approved value of what is shown. The filters stay in the address, so Back returns to the same list. Export downloads the filtered list as CSV.
+- **Print.** An A4 tax invoice with the company, the bill-to party, HSN/SAC codes, tax per line, totals and the amount in words. Drafts and cancelled invoices print with a watermark. Printing an approved invoice is counted, and the count is shown on the invoice.
+- **Permissions, per action and branch.** View, Read, Create, Edit, Delete (also used to cancel), Approve, Print and Download each need the permission at the invoice's branch. A user whose role covers one branch sees only that branch's invoices; the database itself enforces this with row-level security, not only the API.
+- **Safety.** A form submitted twice creates one invoice (an `Idempotency-Key` header). Two people editing the same draft cannot overwrite each other: the second save is refused and asks to reload.
+
+Every change, approval, cancellation, print and export is written to the audit log (filter **Sales**).
+
+To try the limits, sign in as `ravi@spj.local` (can draft invoices at SPJ Traders until the end of 2026 but not approve them) and `arjun@spj.local` (sales manager at the Pune branch only).
+
+## Purchase bills
+
+Under **Purchase** in each company: **Purchase bills** and **Suppliers**. A purchase bill records an invoice a supplier sent you. It follows the same rules as a sales invoice, with these differences:
+
+- **Draft, approve, cancel.** Our bill number is given on approval, from the receiving branch's purchase series for the financial year, like `BHW/PB/2627/0001`. An approved bill can only be cancelled with a reason; a draft can be deleted.
+- **Each supplier invoice is booked once.** The supplier's invoice number and date are required. A second live bill for the same supplier, invoice number and financial year is refused, naming the bill that already has it, even when that bill is at a branch you cannot see (a unique index in the database enforces it). After a cancellation the invoice can be booked again, for example when the supplier sends a revised one.
+- **GST.** The supplier's state and the place of supply decide the tax: the same state gives CGST and SGST, otherwise IGST. The place of supply defaults to the receiving branch's state. An unregistered or foreign supplier cannot charge GST, so its lines stay at 0%.
+- **Reverse charge.** Tick it when you pay the GST to the government instead of the supplier (goods transport, legal services, imported services and so on). The GST is worked out and recorded, but left out of what is payable to the supplier; the form, detail and voucher show it as a separate line.
+- **Dates.** Bill date is when it is booked; the due date runs from the supplier's invoice date by the supplier's credit days. The list shows what is still owed on each bill, overdue unpaid bills in red, and an Overdue filter that leaves out bills already paid.
+- **Form, list, print.** The form picks suppliers and items by search, with each item's purchase price as the rate, and can add a supplier on the spot. The list searches by bill number, supplier, the supplier's invoice number, GSTIN or reference. Export gives the columns an input-credit reconciliation needs. Print is an A4 purchase voucher with signature boxes; approved copies are counted.
+- **Permissions and safety** work as for sales invoices: every action is checked at the bill's branch, the database limits a branch-only user to that branch's bills, a repeated submit creates one bill, and stale edits are refused.
+
+Every change is written to the audit log (filter **Purchase**). Try it as `kavita@spj.local` (purchase manager) and `vikram@spj.local` (can book bills at the Bhiwandi warehouse but not approve them).
+
+## Inventory
+
+Under **Inventory** in each company: **Items**, **Stock transfers**, **Stock adjustments** and **Stock ledger**. Stock is kept per branch: each branch is a location.
+
+- **Items.** Goods carry stock; services (SAC codes, which start with 99) do not. Each item has a unit (a GST unit code such as NOS or KGS), sale and purchase prices, a GST rate and a reorder level. Once an item has stock movements, its kind and unit are fixed. The list shows stock on hand, at the working branch or over every branch you can see, and a Low stock filter. Export gives a CSV.
+- **Stock follows the documents.** Approving a purchase bill brings its goods into the receiving branch; approving a sales invoice takes them out of the issuing branch; cancelling either puts the stock back. This happens in the same database transaction as the approval, so stock and documents never disagree. Lines without an item, and services, move no stock.
+- **The ledger is never edited.** Every movement is a row; cancelling a document adds the opposite rows, dated like the original and marked as reversals. Invoices and bills approved before inventory existed were added to the ledger when it was created.
+- **Stock adjustments** change one branch's stock: opening stock, a physical count, damage, expiry, loss or other. Lines add or remove quantities, at a rate that defaults to the purchase price.
+- **Stock transfers** move goods from one branch to another in the same state, printed as a delivery challan (original for the consignee, duplicate for the transporter, triplicate for the consignor). A transfer to another state is refused: under GST that is a supply and needs a tax invoice. A branch at either end of a transfer can see it.
+- **Lifecycle.** Adjustments and transfers are drafts until approved. Approval gives the next number of the branch's series for the financial year (`BHW/SA/2627/0001`, `BHW/ST/2627/0001`), and refuses to take a branch below zero, naming each item that is short. Sales invoices can take stock below zero; the stock screens show it in red until an adjustment corrects it. Approved documents can only be cancelled, with a reason; drafts can be deleted.
+- **Stock ledger.** *Stock on hand* shows each goods item by branch, as of any date, valued at its current purchase price, with In stock, Low and Below zero filters. *Movements* lists every movement with links to the invoice, bill, adjustment or transfer behind it; choose an item to see the opening balance, ins and outs, closing balance and a running balance. Both export to CSV.
+- **Permissions and safety** work as for sales and purchase: each action is checked at the document's branch, the database limits a branch-only user to that branch's stock and documents, a repeated submit creates one document, and stale edits are refused.
+
+Every change, approval, cancellation, print and export is written to the audit log (filter **Inventory**). Try it as `deepak@spj.local` (inventory manager) and `store@spj.local` (drafts at the Bhiwandi warehouse, cannot approve).
+
+## Finance
+
+Under **Finance** in each company: **Journal entries**, **Chart of accounts**, **Payments and receipts**, **Bank reconciliation** and **Year-end closing**. Under **Reports**: **Financial statements** and **GST returns**. The books are double entry: every entry's debits equal its credits.
+
+- **Chart of accounts.** Each company starts with a standard chart in 15 fixed groups: assets, liabilities, capital, income and expenses, with GST input and output accounts and the accounts the postings below use. Those are marked with a lock: their group is fixed and they cannot be closed. You can add accounts, rename them, change their code and group, and close them. A closed account keeps its history but takes no new journal lines. The list shows each account's debits, credits and balance as of any date, for one branch or all of them, and exports to CSV.
+- **Documents post themselves.** Approving a document writes its journal entry in the same database transaction; cancelling it marks the entry cancelled and adds a reversal dated like the original:
+
+  | Document | Debit | Credit |
+  |---|---|---|
+  | Sales invoice | Trade receivables (the customer), Cost of goods sold | Sales of goods or services, output GST, round off, Stock in hand |
+  | Purchase bill | Stock in hand (goods), purchased services and expenses, input GST, round off | Trade payables (the supplier); under reverse charge, GST payable under reverse charge too |
+  | Stock adjustment | Stock in hand when stock is added | Opening balances, stock differences or stock losses, by reason (the other way round when stock is removed) |
+  | Stock transfer | Stock in hand at the receiving branch, Inter-branch stock transfers at the sending branch | Stock in hand at the sending branch, Inter-branch stock transfers at the receiving branch |
+
+  Goods come in at the bill's taxable value and go out at the item's purchase price on the day the invoice is approved; that cost is fixed in the entry. The stock screens value stock at today's purchase price, so the two can differ when prices change. Each branch's books balance on their own; the inter-branch account nets to zero over the company. Documents approved before Finance existed were posted when it was installed.
+- **Journal vouchers** are for everything else: capital, loans, expenses, depreciation, corrections. A voucher is for one branch, with a narration and 2 to 100 lines, each a debit or a credit. Lines on Trade receivables or Trade payables name the customer or supplier, so each party's balance can be read from the ledger. Stock in hand is not offered: only stock documents move it. Vouchers are drafts until approved; approval gives the next number of the branch's series for the financial year (`HO/JV/2627/0001`), and a voucher dated in the future waits until that day. An approved voucher can only be cancelled, with a reason, which posts its reversal; a draft can be deleted. The entries that documents post open read-only, with a link to the document: to change one, cancel the document.
+- **Account ledger.** Open an account to see every posting over a period: opening balance, each entry with its narration, party and branch, a running balance and the closing balance. Receivables and payables can be narrowed to one customer or supplier. Export gives a CSV.
+- **Financial statements**, read straight from the ledger, for the company or one branch: the *trial balance* as of a date; *profit and loss* for a period (revenue, cost of sales, gross profit, other income, operating expenses, net profit); and the *balance sheet* as of a date. The balance sheet shows the profit or loss since the last closed year as one line under capital; closed years' profit sits in Reserves and surplus. The profit and loss of any period leaves closing entries out, so a closed year still shows its own figures. Each statement prints and exports to CSV, and every account links to its ledger for the same dates.
+- **Permissions and safety** work as for the other modules: each action is checked at the entry's branch, the database limits a branch-only user to that branch's lines, a repeated submit creates one voucher, and stale edits are refused.
+
+Every change, approval, cancellation, print and export is written to the audit log (filter **Finance**). The demo gives SPJ Traders two approved vouchers (the partners' capital paid into the bank, and furniture bought from it) and a draft for the month's rent. Try it as `ravi@spj.local` (accountant: creates and approves vouchers, cannot cancel them) and `priya@spj.local` (company admin).
+
+### Payments and receipts
+
+A **receipt** records money a customer paid; a **payment** records money paid to a supplier. Each is for one branch and one party, through a cash or bank account, by cash, cheque, bank transfer, UPI or card (a cheque needs its number, a transfer or UPI its reference).
+
+- **Settling invoices and bills.** A receipt is allocated to the customer's approved invoices at its branch, a payment to the supplier's approved bills, never for more than is still owed. Anything not allocated stays as an advance on the party's account and can be allocated later. Invoices and bills show what has been paid, what is still owed and a status (unpaid, partly paid, paid), list the receipts or payments that settled them, and link to *Record a receipt* or *Record a payment* with everything filled in. Their lists show what is still owed in total.
+- **Posting.** Approval gives the next number of the branch's series for the financial year (`HO/RV/2627/0001` for receipts, `HO/PV/2627/0001` for payments) and posts: a receipt debits the cash or bank account and credits Trade receivables (the customer); a payment debits Trade payables (the supplier) and credits the account. Allocations are checked again under lock when it is approved, so two receipts cannot settle the same rupee.
+- **Lifecycle.** Drafts can be edited or deleted. An approved receipt or payment can be re-allocated (with a version check) or cancelled with a reason, which reverses its entry and puts the invoices and bills back to owing. An invoice or bill that has receipts or payments against it cannot be cancelled until they are cancelled, and the refusal names them. Approved ones print as a receipt or payment voucher.
+
+### Bank reconciliation
+
+For one bank account over every branch, up to a statement date. Tick the lines the bank statement shows and mark them cleared on the day the bank shows them; a line cannot clear before its own date. What is left explains the gap: *balance as per books*, less receipts not yet in the bank, plus payments not yet in the bank, gives what the statement should show. Type the statement's closing balance to see the difference, and save it to keep a record of each reconciliation. The *Cleared* view lists what was cleared and when, and can be marked not cleared again. A cancelled entry and its reversal are hidden unless one of them was cleared. Export gives the statement as CSV. Reconciliation covers the whole account, so it needs the right for the whole company, not only some branches.
+
+### Year-end closing
+
+Closing a financial year posts one entry per branch, dated its last day (`HO/YE/2526`), that takes every income and expense account to zero and moves the net profit or loss to Reserves and surplus. The screen shows the profit each branch would move first. Years close in order, only once they have ended, and only when no draft invoice, bill, stock document, voucher, receipt or payment is dated in them; the screen links to each kind of draft that is in the way.
+
+Once a year is closed its books are **locked**: nothing dated on or before its last day can be approved or cancelled, whether invoice, bill, stock document, voucher or payment. The latest closed year can be reopened with a reason by someone allowed to (company admins in the demo), which reverses its closing entries and opens its dates again; it can then be closed once more. Closing and reopening need the right for the whole company.
+
+### GST returns
+
+**GSTR-1** and **GSTR-3B** for a month and a state of registration, worked out from the approved sales invoices and purchase bills of every branch in that state. They are prepared to check and key in on the GST portal, not filed from here.
+
+- **GSTR-1:** B2B invoices by rate (4A); B2C large, inter-state invoices to unregistered buyers above ₹1,00,000 (5); exports (6A); B2C small by place of supply and rate (7); nil-rated supplies (8); the HSN summary, B2B and B2C apart (12); and the invoice numbers issued, cancelled ones counted (13).
+- **GSTR-3B:** outward supplies and reverse-charge inward supplies (3.1); inter-state supplies to unregistered persons (3.2); input tax credit, reverse charge and other (4); exempt and nil-rated inward supplies (5); and the payment of tax (6.1). Credit is set off in the order the law sets: integrated tax credit is used up first, against integrated tax and then central and state tax, and central and state tax credit are never used for each other. Reverse-charge tax is always paid in cash.
+- Each return exports to CSV, table by table. Credit notes, debit notes and amendments are not issued in this system yet, so those tables are empty. Input tax credit is taken in the month a bill is booked, without a check against GSTR-2B, and credit brought forward from earlier months is not known, so check both before filing.
+
+## Layout of the code
+
+```
+backend/
+  cmd/api/                 entry point: config, migrations, seed, routes
+  internal/auth/           sessions, cookies, password flows, policy
+  internal/authz/          permission engine (6 grant levels, cache, middleware)
+  internal/admin/          admin API: users, grants, exceptions, roles, branches, company, audit
+  internal/tax/            GST states and rates, money arithmetic in paise, financial years (shared by sales and purchase)
+  internal/sales/          sales API: invoices, customers, CSV export
+  internal/purchase/       purchase API: bills, suppliers, CSV export
+  internal/stock/          writes the stock ledger when documents are approved or cancelled
+  internal/inventory/      inventory API: items, stock on hand, ledger, adjustments, transfers, CSV export
+  internal/ledger/         the chart of accounts, the journal entries documents and payments post, year-end closing and the period lock
+  internal/finance/        finance API: accounts, account ledger, journal vouchers, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns, CSV export
+  internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance (with row-level security)
+  internal/seed/           demo group, companies, roles, users, customers, suppliers, items, opening stock and journal vouchers
+frontend/src/
+  app/                     routes: (auth) pages, select-company, c/[companyId]/…
+  components/shell/        sidebar, horizontal menu, top bar, switchers, customizer, palette
+  components/views/        dashboard, module page frame, account
+  components/admin/        the administration screens
+  components/documents/    what the document modules share: page frame, status badge, pager, search box
+  components/sales/        invoice list, form, detail and print; customers
+  components/purchase/     bill list, form, detail and print; suppliers
+  components/inventory/    items; stock on hand and movements; adjustment and transfer list, form, detail and print
+  components/finance/      chart of accounts, account ledger, journals, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns
+  lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, inventory.ts, finance.ts
+scripts/dev-db.ps1         local PostgreSQL cluster
+```
+
+Sales invoices, customers, purchase bills, suppliers, the four inventory screens, journal entries, the chart of accounts, payments and receipts, bank reconciliation, year-end closing, the financial statements and GST returns have their real screens. The other module screens (quotations, purchase orders and so on) use one shared page frame for now; each gets its real list and form in a later phase.
+# SPJ_GROUP_DUET
