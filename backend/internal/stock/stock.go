@@ -4,8 +4,9 @@
 // the original, marked as a reversal.
 //
 // Only lines that name an item of kind "goods" move stock; services and free-typed lines do not.
-// Moves are written from the document's own lines, never read back from the ledger, so a user
-// who cannot see one end of a transfer still reverses both ends.
+// Every move carries its value at cost (see cost.go): goods coming in at what they cost, goods
+// going out at the weighted average cost of what the branch holds. A cancellation reverses the
+// exact values first written, so the stock ledger and the accounts always agree.
 package stock
 
 import (
@@ -39,99 +40,177 @@ var Reasons = map[string]string{
 // ReasonOrder lists the reasons in the order a form offers them.
 var ReasonOrder = []string{"count", "damage", "expiry", "loss", "opening", "other"}
 
-func sign(cancelled bool) int {
-	if cancelled {
-		return -1
-	}
-	return 1
-}
-
-// SalesInvoice takes the goods of an approved invoice out of its branch; cancelled puts them back.
+// SalesInvoice takes the goods of an approved invoice out of its branch at their average cost;
+// cancelled puts them back at the same value.
 func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID, cancelled bool) error {
-	_, err := tx.Exec(ctx, `
-		INSERT INTO stock_moves (company_id, branch_id, item_id, move_date, doc_type, doc_id, doc_no, line_no, qty, rate, narration, reversal, created_by)
-		SELECT d.company_id, d.branch_id, l.item_id, d.invoice_date, $2, d.id, d.invoice_no, l.line_no,
-		       -$3::int * l.quantity, round(l.taxable / l.quantity, 2), COALESCE(d.customer->>'name', ''), $4::boolean, $5
+	if cancelled {
+		return reverse(ctx, tx, DocSales, invoiceID, userID)
+	}
+	moves, err := collect(ctx, tx, `
+		SELECT d.company_id, d.branch_id, l.item_id, d.invoice_date, d.invoice_no, l.line_no,
+		       -(l.quantity * 1000)::bigint, COALESCE(d.customer->>'name', ''), `+atCost+`, 0::bigint, 0::bigint, 0::bigint
 		  FROM sales_invoices d
 		  JOIN sales_invoice_lines l ON l.invoice_id = d.id
 		  JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
-		 WHERE d.id = $1`, invoiceID, DocSales, sign(cancelled), cancelled, userID)
+		 WHERE d.id = $1 ORDER BY l.line_no`, invoiceID)
+	if err != nil {
+		return err
+	}
+	_, err = write(ctx, tx, DocSales, invoiceID, userID, moves)
 	return err
 }
 
-// PurchaseBill brings the goods of an approved bill into the receiving branch; cancelled takes them out.
-// Lines billed from a goods receipt came into stock with the receipt and are left out.
+// PurchaseBill brings the goods of an approved bill into the receiving branch at their taxable
+// value; cancelled takes them out at the same value. Lines billed from a goods receipt came into
+// stock with the receipt: only a difference between the bill's price and the receipt's moves,
+// as a change of value with no quantity.
 func PurchaseBill(ctx context.Context, tx pgx.Tx, billID, userID uuid.UUID, cancelled bool) error {
-	_, err := tx.Exec(ctx, `
-		INSERT INTO stock_moves (company_id, branch_id, item_id, move_date, doc_type, doc_id, doc_no, line_no, qty, rate, narration, reversal, created_by)
-		SELECT d.company_id, d.branch_id, l.item_id, d.bill_date, $2, d.id, d.bill_no, l.line_no,
-		       $3::int * l.quantity, round(l.taxable / l.quantity, 2), COALESCE(d.supplier->>'name', ''), $4::boolean, $5
+	if cancelled {
+		return reverse(ctx, tx, DocPurchase, billID, userID)
+	}
+	moves, err := collect(ctx, tx, `
+		SELECT d.company_id, d.branch_id, l.item_id, d.bill_date, d.bill_no, l.line_no,
+		       CASE WHEN g.line_no IS NULL THEN (l.quantity * 1000)::bigint ELSE 0 END,
+		       COALESCE(d.supplier->>'name', '') || CASE WHEN g.line_no IS NULL THEN '' ELSE ': price difference' END,
+		       `+fixed+`, ((l.taxable - COALESCE(round(l.quantity * g.rate, 2), 0)) * 100)::bigint, 0::bigint, 0::bigint
 		  FROM purchase_bills d
-		  JOIN purchase_bill_lines l ON l.bill_id = d.id AND l.receipt_line_no IS NULL
+		  JOIN purchase_bill_lines l ON l.bill_id = d.id
 		  JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
-		 WHERE d.id = $1`, billID, DocPurchase, sign(cancelled), cancelled, userID)
+		  LEFT JOIN goods_receipt_lines g ON g.receipt_id = d.receipt_id AND g.line_no = l.receipt_line_no
+		 WHERE d.id = $1 AND (g.line_no IS NULL OR l.taxable <> round(l.quantity * g.rate, 2))
+		 ORDER BY l.line_no`, billID)
+	if err != nil {
+		return err
+	}
+	_, err = write(ctx, tx, DocPurchase, billID, userID, moves)
 	return err
 }
 
 // GoodsReceipt brings the goods of an approved receipt into its branch at the order's rate;
-// cancelled takes them out again.
+// cancelled takes them out again at the same value.
 func GoodsReceipt(ctx context.Context, tx pgx.Tx, receiptID, userID uuid.UUID, cancelled bool) error {
-	_, err := tx.Exec(ctx, `
-		INSERT INTO stock_moves (company_id, branch_id, item_id, move_date, doc_type, doc_id, doc_no, line_no, qty, rate, narration, reversal, created_by)
-		SELECT d.company_id, d.branch_id, l.item_id, d.receipt_date, $2, d.id, d.receipt_no, l.line_no,
-		       $3::int * l.quantity, l.rate, COALESCE(d.supplier->>'name', ''), $4::boolean, $5
+	if cancelled {
+		return reverse(ctx, tx, DocReceipt, receiptID, userID)
+	}
+	moves, err := collect(ctx, tx, `
+		SELECT d.company_id, d.branch_id, l.item_id, d.receipt_date, d.receipt_no, l.line_no,
+		       (l.quantity * 1000)::bigint, COALESCE(d.supplier->>'name', ''), `+fixed+`, (l.value * 100)::bigint, 0::bigint, 0::bigint
 		  FROM goods_receipts d
 		  JOIN goods_receipt_lines l ON l.receipt_id = d.id
 		  JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
-		 WHERE d.id = $1`, receiptID, DocReceipt, sign(cancelled), cancelled, userID)
+		 WHERE d.id = $1 ORDER BY l.line_no`, receiptID)
+	if err != nil {
+		return err
+	}
+	_, err = write(ctx, tx, DocReceipt, receiptID, userID, moves)
 	return err
 }
 
-// Note moves the goods of an approved credit note (customer return: back into the branch) or debit
-// note (return to the supplier: out of the branch). Notes for a price difference move nothing.
-// cancelled undoes it.
+// Note moves the goods of an approved credit note or debit note; cancelled undoes it.
+//   - A credit note for returned goods brings them back at the cost the invoice took them out at.
+//     A credit note for a price difference moves nothing: the cost of the goods sold stands.
+//   - A debit note for returned goods takes them out at the value the note gives back; one for a
+//     price difference lowers the stock's value by it, with no quantity.
 func Note(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID, cancelled bool) error {
-	_, err := tx.Exec(ctx, `
-		INSERT INTO stock_moves (company_id, branch_id, item_id, move_date, doc_type, doc_id, doc_no, line_no, qty, rate, narration, reversal, created_by)
-		SELECT d.company_id, d.branch_id, l.item_id, d.note_date,
-		       CASE d.kind WHEN 'credit_note' THEN $2 ELSE $3 END, d.id, d.note_no, l.line_no,
-		       $4::int * CASE d.kind WHEN 'credit_note' THEN 1 ELSE -1 END * l.quantity, round(l.taxable / l.quantity, 2),
-		       'Return: ' || COALESCE(d.party->>'name', ''), $5::boolean, $6
+	var kind string
+	if err := tx.QueryRow(ctx, `SELECT kind FROM notes WHERE id = $1`, noteID).Scan(&kind); err != nil {
+		return err
+	}
+	docType := DocDebitNote
+	if kind == "credit_note" {
+		docType = DocCreditNote
+	}
+	if cancelled {
+		return reverse(ctx, tx, docType, noteID, userID)
+	}
+	moves, err := collect(ctx, tx, `
+		SELECT d.company_id, d.branch_id, l.item_id, d.note_date, d.note_no, l.line_no,
+		       CASE WHEN d.reason <> 'return' THEN 0 WHEN d.kind = 'credit_note' THEN (l.quantity * 1000)::bigint
+		            ELSE -(l.quantity * 1000)::bigint END,
+		       CASE WHEN d.reason = 'return' THEN 'Return: ' ELSE 'Price difference: ' END || COALESCE(d.party->>'name', ''),
+		       CASE d.kind WHEN 'credit_note' THEN `+returnIn+` ELSE `+fixed+` END,
+		       CASE d.kind WHEN 'credit_note' THEN 0 ELSE -(l.taxable * 100)::bigint END,
+		       COALESCE(-(sm.qty * 1000)::bigint, 0), COALESCE(-(sm.value * 100)::bigint, 0)
 		  FROM notes d
 		  JOIN note_lines l ON l.note_id = d.id
 		  JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
-		 WHERE d.id = $1 AND d.reason = 'return'`, noteID, DocCreditNote, DocDebitNote, sign(cancelled), cancelled, userID)
+		  LEFT JOIN LATERAL (
+		        SELECT sum(m.qty) AS qty, sum(m.value) AS value FROM stock_moves m
+		         WHERE d.kind = 'credit_note' AND m.doc_type = '`+DocSales+`' AND m.doc_id = d.invoice_id
+		           AND m.line_no = l.doc_line_no AND NOT m.reversal AND m.value IS NOT NULL) sm ON true
+		 WHERE d.id = $1 AND (d.reason = 'return' OR d.kind = 'debit_note')
+		 ORDER BY l.line_no`, noteID)
+	if err != nil {
+		return err
+	}
+	_, err = write(ctx, tx, docType, noteID, userID, moves)
 	return err
 }
 
 // Adjustment applies the lines of an approved stock adjustment at its branch; cancelled undoes them.
+// Stock added comes in at the line's value, or at the average cost when the line has none; stock
+// removed leaves at the average cost, which is written back to the line so the accounts post it.
 func Adjustment(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID, cancelled bool) error {
-	_, err := tx.Exec(ctx, `
-		INSERT INTO stock_moves (company_id, branch_id, item_id, move_date, doc_type, doc_id, doc_no, line_no, qty, rate, narration, reversal, created_by)
-		SELECT d.company_id, d.branch_id, l.item_id, d.doc_date, $2, d.id, d.doc_no, l.line_no,
-		       $3::int * l.qty, l.rate,
+	if cancelled {
+		return reverse(ctx, tx, DocAdjustment, docID, userID)
+	}
+	moves, err := collect(ctx, tx, `
+		SELECT d.company_id, d.branch_id, l.item_id, d.doc_date, d.doc_no, l.line_no, (l.qty * 1000)::bigint,
 		       COALESCE(NULLIF(l.note, ''), CASE d.reason WHEN 'opening' THEN 'Opening stock' WHEN 'count' THEN 'Physical count difference'
 		         WHEN 'damage' THEN 'Damaged or spoiled' WHEN 'expiry' THEN 'Expired' WHEN 'loss' THEN 'Lost or stolen' ELSE 'Adjustment' END),
-		       $4::boolean, $5
+		       CASE WHEN l.qty < 0 THEN `+atCost+` WHEN l.value = 0 THEN `+atCost+` ELSE `+fixed+` END,
+		       (l.value * 100)::bigint, 0::bigint, 0::bigint
 		  FROM stock_docs d JOIN stock_doc_lines l ON l.doc_id = d.id
-		 WHERE d.id = $1 AND d.kind = 'adjustment'`, docID, DocAdjustment, sign(cancelled), cancelled, userID)
-	return err
+		 WHERE d.id = $1 AND d.kind = 'adjustment' ORDER BY l.line_no`, docID)
+	if err != nil {
+		return err
+	}
+	written, err := write(ctx, tx, DocAdjustment, docID, userID, moves)
+	if err != nil {
+		return err
+	}
+	return priceLines(ctx, tx, docID, written)
 }
 
-// Transfer moves the lines of an approved transfer out of the sending branch and into the
-// receiving one, on the transfer's date; cancelled moves them back.
+// Transfer moves the lines of an approved transfer out of the sending branch at its average cost
+// and into the receiving one at the same value, on the transfer's date. The cost is written back
+// to the lines, so the accounts post it and a cancellation can reverse both ends: a user who
+// cannot see the receiving branch still undoes its moves. cancelled moves the goods back.
 func Transfer(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID, cancelled bool) error {
-	_, err := tx.Exec(ctx, `
-		INSERT INTO stock_moves (company_id, branch_id, item_id, move_date, doc_type, doc_id, doc_no, line_no, qty, rate, narration, reversal, created_by)
-		SELECT d.company_id, x.branch_id, l.item_id, d.doc_date, $2, d.id, d.doc_no, l.line_no,
-		       $3::int * x.dir * l.qty, l.rate, x.narration, $4::boolean, $5
+	q := `
+		SELECT d.company_id, x.branch_id, l.item_id, d.doc_date, d.doc_no, l.line_no,
+		       $2::int * x.dir * (l.qty * 1000)::bigint, x.narration, x.how, $2::int * x.dir * (l.value * 100)::bigint, 0::bigint, 0::bigint
 		  FROM stock_docs d
 		  JOIN stock_doc_lines l ON l.doc_id = d.id
 		  JOIN branches fb ON fb.id = d.branch_id
 		  JOIN branches tb ON tb.id = d.to_branch_id
-		 CROSS JOIN LATERAL (VALUES (d.branch_id, -1, 'To ' || tb.name), (d.to_branch_id, 1, 'From ' || fb.name)) AS x(branch_id, dir, narration)
-		 WHERE d.id = $1 AND d.kind = 'transfer'`, docID, DocTransfer, sign(cancelled), cancelled, userID)
-	return err
+		 CROSS JOIN LATERAL (VALUES (d.branch_id, -1, 'To ' || tb.name, $3::int, 1),
+		                            (d.to_branch_id, 1, 'From ' || fb.name, $4::int, 2)) AS x(branch_id, dir, narration, how, ord)
+		 WHERE d.id = $1 AND d.kind = 'transfer'
+		 ORDER BY l.line_no, x.ord`
+	if cancelled {
+		moves, err := collect(ctx, tx, q, docID, -1, int(howFixed), int(howFixed))
+		if err != nil {
+			return err
+		}
+		_, err = writeMoves(ctx, tx, DocTransfer, docID, userID, moves, true)
+		return err
+	}
+	moves, err := collect(ctx, tx, q, docID, 1, int(howAtCost), int(howPairIn))
+	if err != nil {
+		return err
+	}
+	written, err := write(ctx, tx, DocTransfer, docID, userID, moves)
+	if err != nil {
+		return err
+	}
+	var out []Move
+	for _, m := range written {
+		if m.Qty < 0 { // the sending end carries the cost; the line stays positive
+			out = append(out, Move{LineNo: m.LineNo, Qty: -m.Qty, Value: -m.Value, how: howAtCost})
+		}
+	}
+	return priceLines(ctx, tx, docID, out)
 }
 
 // OnHand returns the stock of the items at a branch, in thousandths of their unit, counting every

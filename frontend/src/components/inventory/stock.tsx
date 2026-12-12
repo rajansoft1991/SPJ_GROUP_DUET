@@ -127,7 +127,7 @@ function StockOnHand() {
         />
         {list.data && (
           <p className="text-sm text-muted-foreground">
-            Value at purchase price{workingBranch ? ` at ${workingBranch}` : ""}
+            Value at average cost{workingBranch ? ` at ${workingBranch}` : ""}
             {get("asOf") ? ` on ${formatDate(get("asOf"))}` : ""}:{" "}
             <span className="font-semibold tabular-nums text-foreground">₹{formatAmount(list.data.value)}</span>
           </p>
@@ -198,6 +198,7 @@ function StockOnHand() {
                           </TH>
                         ))}
                       <TH className="text-right">{data.branches.length > 1 ? "Total" : "On hand"}</TH>
+                      <TH className="text-right">Avg cost</TH>
                       <TH className="text-right">Value</TH>
                       <TH>
                         <span className="sr-only">Flags</span>
@@ -230,6 +231,7 @@ function StockOnHand() {
                         <TD className={cn("text-right font-medium tabular-nums", isNegative(s.total) && "text-destructive")}>
                           {formatQty(s.total)} <span className="font-normal text-muted-foreground">{s.unit}</span>
                         </TD>
+                        <TD className="text-right tabular-nums text-muted-foreground">{s.averageCost ? formatAmount(s.averageCost) : "—"}</TD>
                         <TD className="text-right tabular-nums">{formatAmount(s.value)}</TD>
                         <TD>
                           {s.negative ? <Badge tone="danger">Below zero</Badge> : s.low ? <Badge tone="warning">Low</Badge> : null}
@@ -351,7 +353,7 @@ function Movements() {
           <Figure label={get("from") ? `Opening on ${formatDate(get("from"))}` : "Opening"} value={summary.opening} unit={unit} />
           <Figure label="In" value={summary.in} unit={unit} icon={<ArrowDownLeft className="size-4 text-success" />} />
           <Figure label="Out" value={summary.out} unit={unit} icon={<ArrowUpRight className="size-4 text-destructive" />} />
-          <Figure label={get("to") ? `Closing on ${formatDate(get("to"))}` : "Closing"} value={summary.closing} unit={unit} strong />
+          <Figure label={get("to") ? `Closing on ${formatDate(get("to"))}` : "Closing"} value={summary.closing} unit={unit} strong note={`₹${formatAmount(summary.closingValue)} at cost`} />
         </div>
       )}
 
@@ -373,7 +375,8 @@ function Movements() {
                     <TH>Details</TH>
                     <TH className="text-right">In</TH>
                     <TH className="text-right">Out</TH>
-                    <TH className="text-right">Rate</TH>
+                    <TH className="text-right">Cost</TH>
+                    <TH className="text-right">Value</TH>
                     {data.summary && <TH className="text-right">Balance</TH>}
                   </tr>
                 </THead>
@@ -381,6 +384,7 @@ function Movements() {
                   {data.items.map((m) => {
                     const out = m.qty.startsWith("-");
                     const qty = out ? m.qty.slice(1) : m.qty;
+                    const valueOnly = Number(m.qty) === 0;
                     const open = can(perms, docResource[m.docType], "VIEW", branchId);
                     return (
                       <TR key={m.id} className={cn(m.reversal && "text-muted-foreground")}>
@@ -410,9 +414,10 @@ function Movements() {
                         )}
                         <TD className="text-[0.8125rem]">{m.branch.name}</TD>
                         <TD className="text-[0.8125rem]">{m.reversal ? `Reversal: ${m.narration}` : m.narration}</TD>
-                        <TD className="text-right tabular-nums text-success">{out ? "" : formatQty(qty)}</TD>
+                        <TD className="text-right tabular-nums text-success">{out || valueOnly ? "" : formatQty(qty)}</TD>
                         <TD className="text-right tabular-nums text-destructive">{out ? formatQty(qty) : ""}</TD>
                         <TD className="text-right tabular-nums text-muted-foreground">{Number(m.rate) ? formatAmount(m.rate) : "—"}</TD>
+                        <TD className={cn("text-right tabular-nums", isNegative(m.value) && "text-destructive")}>{formatAmount(m.value)}</TD>
                         {data.summary && (
                           <TD className={cn("text-right font-medium tabular-nums", isNegative(m.balance) && "text-destructive")}>{formatQty(m.balance)}</TD>
                         )}
@@ -433,7 +438,21 @@ function Movements() {
   );
 }
 
-function Figure({ label, value, unit, icon, strong }: { label: string; value: string; unit: string; icon?: React.ReactNode; strong?: boolean }) {
+function Figure({
+  label,
+  value,
+  unit,
+  icon,
+  strong,
+  note,
+}: {
+  label: string;
+  value: string;
+  unit: string;
+  icon?: React.ReactNode;
+  strong?: boolean;
+  note?: string;
+}) {
   return (
     <div className="bg-card px-4 py-3">
       <p className="flex items-center gap-1.5 text-[0.75rem] font-medium uppercase tracking-wide text-muted-foreground">
@@ -443,6 +462,7 @@ function Figure({ label, value, unit, icon, strong }: { label: string; value: st
       <p className={cn("mt-1 tabular-nums", strong ? "text-lg font-semibold" : "text-base font-medium", isNegative(value) && "text-destructive")}>
         {formatQty(value)} <span className="text-[0.8125rem] font-normal text-muted-foreground">{unit}</span>
       </p>
+      {note && <p className="text-[0.75rem] tabular-nums text-muted-foreground">{note}</p>}
     </div>
   );
 }

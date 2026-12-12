@@ -31,6 +31,7 @@ import (
 	"spjerp/internal/reports"
 	"spjerp/internal/sales"
 	"spjerp/internal/seed"
+	"spjerp/internal/stock"
 )
 
 func main() {
@@ -61,6 +62,10 @@ func run() error {
 		return err
 	}
 	defer pool.Close()
+	// Stock moves written before costing existed get their value at weighted average cost.
+	if err := stock.Backfill(ctx, pool); err != nil {
+		return err
+	}
 	if cfg.SeedDemo {
 		if err := seed.Demo(ctx, pool); err != nil {
 			return err

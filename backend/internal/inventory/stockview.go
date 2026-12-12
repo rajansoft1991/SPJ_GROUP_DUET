@@ -19,8 +19,8 @@ import (
 	"spjerp/internal/tax"
 )
 
-// Stock on hand is the sum of the ledger per item and branch. It is valued at the item's current
-// purchase price: a simple, explainable figure until costing arrives with Finance.
+// Stock on hand is the sum of the ledger per item and branch, and its value is the sum of the moves'
+// values at weighted average cost, the same figure as Stock in hand in the accounts.
 
 var docTypeLabel = map[string]string{
 	stock.DocSales: "Sales invoice", stock.DocPurchase: "Purchase bill",
@@ -31,19 +31,20 @@ var docTypeLabel = map[string]string{
 // stockCTE builds one row per goods item over the given branches: $1 search, $2 as-of date, $3 branch ids.
 const stockCTE = `
 	WITH s AS (
-	  SELECT item_id, branch_id, sum(qty) AS q FROM stock_moves
+	  SELECT item_id, branch_id, sum(qty) AS q, sum(COALESCE(value, 0)) AS val FROM stock_moves
 	   WHERE ($2 = '' OR move_date <= $2::date) AND branch_id = ANY($3)
 	   GROUP BY item_id, branch_id),
 	r AS (
 	  SELECT i.id, i.code, i.name, i.unit, i.reorder_level, i.purchase_price, i.is_active,
 	         COALESCE(jsonb_object_agg(s.branch_id::text, s.q::text) FILTER (WHERE s.branch_id IS NOT NULL), '{}'::jsonb) AS by_branch,
 	         COALESCE(sum(s.q), 0) AS total,
+	         COALESCE(sum(s.val), 0) AS cost,
 	         COALESCE(bool_or(s.q < 0), false) AS neg
 	    FROM items i LEFT JOIN s ON s.item_id = i.id
 	   WHERE i.kind = 'goods' AND ($1 = '' OR i.name ILIKE '%' || $1 || '%' OR i.code ILIKE $1 || '%' OR i.hsn_code LIKE $1 || '%')
 	   GROUP BY i.id),
 	v AS (
-	  SELECT r.*, round(GREATEST(r.total, 0) * r.purchase_price, 2) AS value,
+	  SELECT r.*, r.cost AS value, CASE WHEN r.total > 0 THEN round(r.cost / r.total, 2) END AS avg_cost,
 	         r.reorder_level > 0 AND r.total <= r.reorder_level AS low
 	    FROM r WHERE r.is_active OR r.total <> 0)`
 
@@ -56,6 +57,7 @@ type stockRow struct {
 	Unit          string            `json:"unit"`
 	ReorderLevel  string            `json:"reorderLevel"`
 	PurchasePrice string            `json:"purchasePrice"`
+	AverageCost   *string           `json:"averageCost"` // value ÷ quantity; none when nothing is on hand
 	ByBranch      map[string]string `json:"byBranch"`
 	Total         string            `json:"total"`
 	Value         string            `json:"value"`
@@ -87,7 +89,7 @@ func readStockQuery(r *http.Request) (stockQuery, map[string]string) {
 
 func (h *Handler) stockRows(q *req, tx pgx.Tx, f stockQuery, ids []uuid.UUID, limit, offset int) ([]stockRow, error) {
 	rows, err := tx.Query(q.ctx, stockCTE+`
-		SELECT v.id, v.code, v.name, v.unit, v.reorder_level::text, v.purchase_price::text, v.by_branch, v.total::text, v.value::text, v.low, v.neg
+		SELECT v.id, v.code, v.name, v.unit, v.reorder_level::text, v.purchase_price::text, v.by_branch, v.total::text, v.value::text, v.avg_cost::text, v.low, v.neg
 		  FROM v WHERE `+stockFilters[f.filter]+` ORDER BY v.name LIMIT $4 OFFSET $5`, f.search, f.asOf, ids, limit, offset)
 	if err != nil {
 		return nil, err
@@ -95,7 +97,7 @@ func (h *Handler) stockRows(q *req, tx pgx.Tx, f stockQuery, ids []uuid.UUID, li
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (stockRow, error) {
 		var s stockRow
 		var by []byte
-		err := row.Scan(&s.ID, &s.Code, &s.Name, &s.Unit, &s.ReorderLevel, &s.PurchasePrice, &by, &s.Total, &s.Value, &s.Low, &s.Negative)
+		err := row.Scan(&s.ID, &s.Code, &s.Name, &s.Unit, &s.ReorderLevel, &s.PurchasePrice, &by, &s.Total, &s.Value, &s.AverageCost, &s.Low, &s.Negative)
 		_ = json.Unmarshal(by, &s.ByBranch)
 		return s, err
 	})
@@ -158,7 +160,7 @@ func (h *Handler) exportStock(w http.ResponseWriter, r *http.Request) {
 	for _, b := range branches {
 		header = append(header, b.Name)
 	}
-	header = append(header, "Total", "Purchase price", "Value", "Reorder level", "Flag")
+	header = append(header, "Total", "Average cost", "Value", "Reorder level", "Flag")
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 	cw := csv.NewWriter(&buf)
@@ -189,7 +191,11 @@ func (h *Handler) exportStock(w http.ResponseWriter, r *http.Request) {
 			} else if s.Low {
 				flag = "At or below reorder level"
 			}
-			_ = cw.Write(append(rec, s.Total, s.PurchasePrice, s.Value, s.ReorderLevel, flag))
+			avg := ""
+			if s.AverageCost != nil {
+				avg = *s.AverageCost
+			}
+			_ = cw.Write(append(rec, s.Total, avg, s.Value, s.ReorderLevel, flag))
 			n++
 		}
 		q.audit(tx, "inventory.stock_exported", "stock", "", map[string]any{"rows": n, "asOf": asOf})
@@ -270,7 +276,8 @@ type moveRow struct {
 	Item      itemRef   `json:"item"`
 	Narration string    `json:"narration"`
 	Qty       string    `json:"qty"`
-	Rate      string    `json:"rate"`
+	Rate      string    `json:"rate"`  // cost per unit
+	Value     string    `json:"value"` // at cost, + in, - out
 	Balance   *string   `json:"balance"`
 	Reversal  bool      `json:"reversal"`
 }
@@ -291,7 +298,7 @@ const ledgerSQL = `
 	    FROM stock_moves m
 	   WHERE ($1::uuid IS NULL OR m.item_id = $1) AND m.branch_id = ANY($2) AND ($5 = '' OR m.move_date <= $5::date))
 	SELECT f.id, to_char(f.move_date, 'YYYY-MM-DD'), f.doc_type, f.doc_id, f.doc_no, b.id, b.code, b.name,
-	       i.id, i.code, i.name, i.unit, f.narration, f.qty::text, f.rate::text, f.run::text, f.reversal
+	       i.id, i.code, i.name, i.unit, f.narration, f.qty::text, f.rate::text, COALESCE(f.value, 0)::text, f.run::text, f.reversal
 	  FROM f JOIN branches b ON b.id = f.branch_id JOIN items i ON i.id = f.item_id
 	 WHERE ($3 = '' OR f.doc_type = $3) AND ($4 = '' OR f.move_date >= $4::date)`
 
@@ -300,7 +307,7 @@ func scanMove(withBalance bool) func(pgx.CollectableRow) (moveRow, error) {
 		var m moveRow
 		var run string
 		err := row.Scan(&m.ID, &m.Date, &m.DocType, &m.DocID, &m.DocNo, &m.Branch.ID, &m.Branch.Code, &m.Branch.Name,
-			&m.Item.ID, &m.Item.Code, &m.Item.Name, &m.Item.Unit, &m.Narration, &m.Qty, &m.Rate, &run, &m.Reversal)
+			&m.Item.ID, &m.Item.Code, &m.Item.Name, &m.Item.Unit, &m.Narration, &m.Qty, &m.Rate, &m.Value, &run, &m.Reversal)
 		if withBalance {
 			m.Balance = &run
 		}
@@ -355,18 +362,18 @@ func (h *Handler) ledger(w http.ResponseWriter, r *http.Request) {
 			*f.item).Scan(&it.ID, &it.Code, &it.Name, &it.Unit, &kind, &reorder, &price); err != nil {
 			return err
 		}
-		var opening, closing, in, out string
+		var opening, closing, in, out, closingValue string
 		if err := tx.QueryRow(q.ctx, `
 			SELECT COALESCE(sum(qty) FILTER (WHERE $3 <> '' AND move_date < $3::date), 0)::text,
-			       COALESCE(sum(qty), 0)::text,
+			       COALESCE(sum(qty), 0)::text, COALESCE(sum(value), 0)::text,
 			       COALESCE(sum(qty) FILTER (WHERE qty > 0 AND ($3 = '' OR move_date >= $3::date) AND ($5 = '' OR doc_type = $5)), 0)::text,
 			       COALESCE(-sum(qty) FILTER (WHERE qty < 0 AND ($3 = '' OR move_date >= $3::date) AND ($5 = '' OR doc_type = $5)), 0)::text
 			  FROM stock_moves WHERE item_id = $1 AND branch_id = ANY($2) AND ($4 = '' OR move_date <= $4::date)`,
-			*f.item, ids, f.from, f.to, f.docType).Scan(&opening, &closing, &in, &out); err != nil {
+			*f.item, ids, f.from, f.to, f.docType).Scan(&opening, &closing, &closingValue, &in, &out); err != nil {
 			return err
 		}
 		summary = map[string]any{"item": it, "kind": kind, "reorderLevel": reorder, "purchasePrice": price,
-			"opening": opening, "closing": closing, "in": in, "out": out}
+			"opening": opening, "closing": closing, "closingValue": closingValue, "in": in, "out": out}
 		return nil
 	})
 	if err != nil {
@@ -391,7 +398,7 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	header := []string{"Date", "Document", "Type", "Branch", "Item code", "Item", "Unit", "Narration", "In", "Out", "Rate"}
+	header := []string{"Date", "Document", "Type", "Branch", "Item code", "Item", "Unit", "Narration", "In", "Out", "Cost rate", "Value"}
 	if f.item != nil {
 		header = append(header, "Balance")
 	}
@@ -414,13 +421,15 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 			in, out := m.Qty, ""
 			if strings.HasPrefix(m.Qty, "-") {
 				in, out = "", strings.TrimPrefix(m.Qty, "-")
+			} else if isZero(m.Qty) {
+				in = "" // a change of value only
 			}
 			typ := docTypeLabel[m.DocType]
 			if m.Reversal {
 				typ += " (cancelled)"
 			}
 			rec := []string{m.Date, tax.SafeCell(m.DocNo), typ, m.Branch.Name, tax.SafeCell(m.Item.Code), tax.SafeCell(m.Item.Name), m.Item.Unit,
-				tax.SafeCell(m.Narration), in, out, m.Rate}
+				tax.SafeCell(m.Narration), in, out, m.Rate, m.Value}
 			if m.Balance != nil {
 				rec = append(rec, *m.Balance)
 			}
@@ -437,3 +446,6 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 	cw.Flush()
 	sendCSV(w, fmt.Sprintf("stock-ledger-%s.csv", tax.Today().Format("20060102")), buf.Bytes())
 }
+
+// isZero reports whether a decimal quantity is zero, such as "0.000".
+func isZero(v string) bool { return strings.Trim(v, "0.") == "" }
