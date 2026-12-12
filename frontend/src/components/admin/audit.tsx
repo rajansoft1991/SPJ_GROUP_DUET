@@ -2,7 +2,7 @@
 
 import { useDeferredValue, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Banknote, ChevronDown, Factory, Globe, IdCard, KeyRound, Landmark, Package, Receipt, ReceiptText, ScrollText, Search, Settings, ShieldCheck, UserCog } from "lucide-react";
+import { Banknote, ChevronDown, Factory, Globe, IdCard, KeyRound, Landmark, Package, Receipt, ReceiptText, ScrollText, Search, Settings, ShieldCheck, Store, UserCog } from "lucide-react";
 import { api } from "@/lib/api";
 import type { AuditEntry, AuditResponse } from "@/lib/admin";
 import { formatAmount } from "@/lib/documents";
@@ -14,9 +14,9 @@ import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { AdminPage, Loaded, Segmented } from "./shared";
 
-type Kind = "" | "auth" | "access" | "role" | "settings" | "sales" | "purchase" | "inventory" | "finance" | "hr" | "payroll" | "manufacturing";
+type Kind = "" | "auth" | "access" | "role" | "settings" | "sales" | "purchase" | "inventory" | "finance" | "hr" | "payroll" | "manufacturing" | "pos";
 
-const KIND_ICON = { auth: KeyRound, access: UserCog, role: ShieldCheck, settings: Settings, sales: Receipt, purchase: ReceiptText, inventory: Package, finance: Landmark, hr: IdCard, payroll: Banknote, manufacturing: Factory } as const;
+const KIND_ICON = { auth: KeyRound, access: UserCog, role: ShieldCheck, settings: Settings, sales: Receipt, purchase: ReceiptText, inventory: Package, finance: Landmark, hr: IdCard, payroll: Banknote, manufacturing: Factory, pos: Store } as const;
 
 const str = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : "");
 
@@ -213,6 +213,16 @@ function describe(e: AuditEntry): string {
       return `Printed a payslip${Number(d.copy) > 1 ? ` (copy ${str(d.copy)})` : ""}`;
     case "payroll.settings_saved":
       return "Changed the payroll rules (PF, ESI and professional tax)";
+    case "pos.session_opened":
+      return `Opened cash session ${str(d.number)} with ₹${formatAmount(str(d.openingCash))} in the drawer`;
+    case "pos.session_closed":
+      return `Closed cash session ${str(d.number)}${Number(d.difference) === 0 ? ", drawer matched" : ` with a difference of ₹${formatAmount(str(d.difference))}`}`;
+    case "pos.sale_created":
+      return `Billed ${str(d.number)} at the counter for ₹${formatAmount(str(d.total))}`;
+    case "pos.sale_cancelled":
+      return `Cancelled counter bill ${str(d.number)}: ${str(d.reason)}`;
+    case "pos.sale_printed":
+      return `Printed the receipt of ${str(d.number)}${Number(d.copy) > 1 ? ` (copy ${str(d.copy)})` : ""}`;
     case "manufacturing.bom_created":
       return `Added bill of materials ${str(d.code)} (${str(d.name)})`;
     case "manufacturing.bom_updated":
@@ -256,7 +266,7 @@ function describe(e: AuditEntry): string {
   }
 }
 
-const isWarning = (a: string) => ["auth.login_failed", "auth.refresh_token_reuse", "auth.password_reset_throttled", "access.user_disabled", "role.deleted", "sales.invoice_cancelled", "purchase.bill_cancelled", "inventory.stock_adjustment_cancelled", "inventory.stock_transfer_cancelled", "finance.journal_cancelled", "payroll.run_cancelled", "manufacturing.production_order_cancelled"].includes(a);
+const isWarning = (a: string) => ["auth.login_failed", "auth.refresh_token_reuse", "auth.password_reset_throttled", "access.user_disabled", "role.deleted", "sales.invoice_cancelled", "purchase.bill_cancelled", "inventory.stock_adjustment_cancelled", "inventory.stock_transfer_cancelled", "finance.journal_cancelled", "payroll.run_cancelled", "manufacturing.production_order_cancelled", "pos.sale_cancelled"].includes(a);
 
 export function AuditView() {
   const { companyId } = useCompany();
@@ -302,6 +312,7 @@ export function AuditView() {
               { value: "hr", label: "HR" },
               { value: "payroll", label: "Payroll" },
               { value: "manufacturing", label: "Manufacturing" },
+              { value: "pos", label: "Point of sale" },
             ]}
           />
           <div className="relative lg:w-80">

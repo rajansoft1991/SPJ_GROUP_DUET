@@ -125,6 +125,12 @@ var (
 			{"hr.attendance", []string{"VIEW", "READ"}}, {"hr.leave", []string{"VIEW", "READ"}}}},
 		{"PRODUCTION_MANAGER", "Production Manager", "Bills of materials and production orders, with items and stock to read.", false, []permDef{
 			{"manufacturing.*", nil}, {"inventory.item", []string{"VIEW", "READ"}}, {"inventory.stock_ledger", []string{"VIEW", "READ"}}}},
+		{"CASHIER", "Cashier", "Bills at the counter in their own cash session, and closes it.", false, []permDef{
+			{"pos.sale", []string{"VIEW", "READ", "CREATE", "PRINT"}}, {"pos.session", []string{"VIEW", "READ", "CREATE", "EDIT"}},
+			{"inventory.item", []string{"VIEW", "READ"}}}},
+		{"STORE_MANAGER", "Store Manager", "Runs the counters: every cash session and sale, cancellations and closing any session.", false, []permDef{
+			{"pos.*", nil}, {"inventory.item", []string{"VIEW", "READ"}}, {"inventory.stock_ledger", []string{"VIEW", "READ"}},
+			{"reports.sales", readOnly}}},
 	}
 
 	users = []userDef{
@@ -142,6 +148,8 @@ var (
 		{"vikram@spj.local", "Vikram Singh", false, false, []grantDef{{"PURCHASE_EXECUTIVE", "branch", "SPJT/BHW"}}},
 		{"deepak@spj.local", "Deepak Verma", false, false, []grantDef{{"INVENTORY_MANAGER", "company", "SPJT"}}},
 		{"production@spj.local", "Sanjay Kulkarni", false, false, []grantDef{{"PRODUCTION_MANAGER", "branch", "SPJE/NSK"}}},
+		{"cashier@spj.local", "Pooja Shah", false, false, []grantDef{{"CASHIER", "branch", "SPJR/AND"}}},
+		{"storemanager@spj.local", "Imran Ansari", false, false, []grantDef{{"STORE_MANAGER", "company", "SPJR"}}},
 	}
 
 	levelColumn = map[string]string{
@@ -190,6 +198,9 @@ func demoDocuments(ctx context.Context, pool *pgxpool.Pool) error {
 		return err
 	}
 	if err := demoManufacturing(ctx, pool); err != nil {
+		return err
+	}
+	if err := demoPOS(ctx, pool); err != nil {
 		return err
 	}
 	return demoFinance(ctx, pool)

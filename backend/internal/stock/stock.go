@@ -26,6 +26,7 @@ const (
 	DocDebitNote  = "purchase.debit_note"
 	DocReceipt    = "purchase.goods_receipt"
 	DocProduction = "manufacturing.production_order"
+	DocPOSSale    = "pos.sale"
 )
 
 // Reasons of a stock adjustment, with the words shown to people.
@@ -58,6 +59,27 @@ func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID, c
 		return err
 	}
 	_, err = write(ctx, tx, DocSales, invoiceID, userID, moves)
+	return err
+}
+
+// POSSale takes the goods of a counter sale out of its store at their average cost; cancelled puts
+// them back at the same value.
+func POSSale(ctx context.Context, tx pgx.Tx, saleID, userID uuid.UUID, cancelled bool) error {
+	if cancelled {
+		return reverse(ctx, tx, DocPOSSale, saleID, userID)
+	}
+	moves, err := collect(ctx, tx, `
+		SELECT d.company_id, d.branch_id, l.item_id, d.sale_date, d.sale_no, l.line_no,
+		       -(l.quantity * 1000)::bigint, CASE WHEN d.customer_name = '' THEN 'Counter sale' ELSE d.customer_name END,
+		       `+atCost+`, 0::bigint, 0::bigint, 0::bigint
+		  FROM pos_sales d
+		  JOIN pos_sale_lines l ON l.sale_id = d.id
+		  JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		 WHERE d.id = $1 ORDER BY l.line_no`, saleID)
+	if err != nil {
+		return err
+	}
+	_, err = write(ctx, tx, DocPOSSale, saleID, userID, moves)
 	return err
 }
 
