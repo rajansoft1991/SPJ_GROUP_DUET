@@ -157,6 +157,7 @@ func (h *Handler) listItems(w http.ResponseWriter, r *http.Request) {
 			"create":   anywhere(q.scope, resItem, authz.Create),
 			"edit":     anywhere(q.scope, resItem, authz.Edit),
 			"download": anywhere(q.scope, resItem, authz.Download),
+			"import":   anywhere(q.scope, resItem, authz.Import) && anywhere(q.scope, resItem, authz.Create),
 		},
 	})
 }

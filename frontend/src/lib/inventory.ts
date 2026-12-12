@@ -44,7 +44,7 @@ export type ItemsResponse = {
   stockAt: string | null;
   units: Unit[];
   gstRates: string[];
-  can: { create: boolean; edit: boolean; download: boolean };
+  can: { create: boolean; edit: boolean; download: boolean; import?: boolean };
 };
 
 export type StockBranch = { id: string; code: string; name: string; stateCode: string };
