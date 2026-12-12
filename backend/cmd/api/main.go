@@ -25,6 +25,7 @@ import (
 	"spjerp/internal/inventory"
 	"spjerp/internal/ledger"
 	"spjerp/internal/purchase"
+	"spjerp/internal/reports"
 	"spjerp/internal/sales"
 	"spjerp/internal/seed"
 )
@@ -83,6 +84,7 @@ func run() error {
 	purchaseH := purchase.NewHandler(pool)
 	inventoryH := inventory.NewHandler(pool)
 	financeH := finance.NewHandler(pool)
+	reportsH := reports.NewHandler(pool)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, middleware.RealIP, httpx.Logger, middleware.Recoverer,
@@ -128,6 +130,7 @@ func run() error {
 					purchaseH.Routes(r)
 					inventoryH.Routes(r)
 					financeH.Routes(r)
+					reportsH.Routes(r)
 				})
 			})
 		})
