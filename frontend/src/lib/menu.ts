@@ -38,6 +38,7 @@ export const MENU: MenuGroup[] = [
       { title: "Sales invoices", path: "sales/invoices", resource: "sales.invoice", icon: Receipt, description: "Tax invoices raised to customers." },
       { title: "Credit notes", path: "sales/credit-notes", resource: "sales.credit_note", icon: Undo2, description: "Sales returns and price cuts after an invoice." },
       { title: "E-invoices", path: "sales/einvoices", resource: "sales.invoice", icon: FileCheck2, description: "IRNs from the GST portal for B2B invoices and credit notes." },
+      { title: "E-way bills", path: "sales/ewaybills", resource: "sales.invoice", icon: Truck, description: "E-way bills for invoices and stock transfers that move goods." },
       { title: "Customers", path: "sales/customers", resource: "sales.customer", icon: Users, description: "Customer master with credit terms." },
     ],
   },

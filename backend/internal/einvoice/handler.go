@@ -33,9 +33,11 @@ type Handler struct {
 	pool *pgxpool.Pool
 	// provider picks how the portal is reached; tests may replace it.
 	provider func(Settings, int) Provider
+	// ewb picks how the e-way bill portal is reached; tests may replace it.
+	ewb func(EWBSettings) EWBProvider
 }
 
-func NewHandler(pool *pgxpool.Pool) *Handler { return &Handler{pool: pool, provider: For} }
+func NewHandler(pool *pgxpool.Pool) *Handler { return &Handler{pool: pool, provider: For, ewb: ForEWB} }
 
 // Routes mounts /sales/einvoices inside /c/{companyID}.
 //
@@ -118,6 +120,7 @@ type clientError struct {
 	code    string
 	message string
 	extra   map[string]any
+	fields  map[string]string
 }
 
 func (e *clientError) Error() string { return e.message }
@@ -134,6 +137,10 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ce *clientError
 	switch {
 	case errors.As(err, &ce):
+		if ce.fields != nil {
+			httpx.FailFields(w, ce.status, ce.code, ce.message, ce.fields)
+			return
+		}
 		if ce.extra != nil {
 			body := map[string]any{"code": ce.code, "message": ce.message, "status": ce.status}
 			for k, v := range ce.extra {

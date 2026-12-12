@@ -341,8 +341,12 @@ func (h *Handler) getCompany(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var einv einvoice.Settings
+	var ewb einvoice.EWBSettings
 	if err := db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, nil, func(tx pgx.Tx) (err error) {
-		einv, err = einvoice.LoadSettings(q.ctx, tx, q.company)
+		if einv, err = einvoice.LoadSettings(q.ctx, tx, q.company); err != nil {
+			return err
+		}
+		ewb, err = einvoice.LoadEWBSettings(q.ctx, tx, q.company)
 		return err
 	}); err != nil {
 		httpx.Internal(w, r, err)
@@ -350,6 +354,8 @@ func (h *Handler) getCompany(w http.ResponseWriter, r *http.Request) {
 	}
 	secretName, passwordName := einvoice.SecretNames(c.Code)
 	hasSecret, hasPassword := einvoice.SecretsSet(c.Code)
+	ewbSecretName, ewbPasswordName := einvoice.EWBSecretNames(c.Code)
+	ewbHasSecret, ewbHasPassword := einvoice.EWBSecretsSet(c.Code)
 
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"einvoice": map[string]any{
@@ -357,6 +363,13 @@ func (h *Handler) getCompany(w http.ResponseWriter, r *http.Request) {
 			"secrets": map[string]any{
 				"clientSecret": map[string]any{"name": secretName, "set": hasSecret},
 				"password":     map[string]any{"name": passwordName, "set": hasPassword},
+			},
+		},
+		"ewaybill": map[string]any{
+			"settings": ewb,
+			"secrets": map[string]any{
+				"clientSecret": map[string]any{"name": ewbSecretName, "set": ewbHasSecret},
+				"password":     map[string]any{"name": ewbPasswordName, "set": ewbHasPassword},
 			},
 		},
 		"company":          c,
@@ -481,6 +494,41 @@ func (h *Handler) saveEInvoice(w http.ResponseWriter, r *http.Request) {
 		q.audit(tx, "settings.einvoice_saved", "company", q.company.String(), map[string]any{
 			"enabled": in.Enabled, "mode": in.Mode, "appliesFrom": in.AppliesFrom, "provider": in.Provider,
 			"wasEnabled": before.Enabled, "wasMode": before.Mode})
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// saveEWayBill stores the company's e-way bill settings. As with e-invoicing, secrets stay in the
+// server's environment.
+func (h *Handler) saveEWayBill(w http.ResponseWriter, r *http.Request) {
+	var in einvoice.EWBSettings
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	if f := in.Check(); len(f) > 0 {
+		invalid(w, f)
+		return
+	}
+	q, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	err := db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, nil, func(tx pgx.Tx) error {
+		before, err := einvoice.LoadEWBSettings(q.ctx, tx, q.company)
+		if err != nil {
+			return err
+		}
+		if err := einvoice.SaveEWBSettings(q.ctx, tx, q.company, q.p.UserID, in); err != nil {
+			return err
+		}
+		q.audit(tx, "settings.ewaybill_saved", "company", q.company.String(), map[string]any{
+			"enabled": in.Enabled, "mode": in.Mode, "threshold": in.Threshold, "provider": in.Provider,
+			"wasEnabled": before.Enabled, "wasMode": before.Mode, "wasThreshold": before.Threshold})
 		return nil
 	})
 	if err != nil {

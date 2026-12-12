@@ -54,6 +54,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(need("admin.company", authz.Edit)).Put("/company/modules", h.saveModules)
 		r.With(need("admin.company", authz.Edit)).Put("/company/costing", h.saveCosting)
 		r.With(need("admin.company", authz.Edit)).Put("/company/einvoice", h.saveEInvoice)
+		r.With(need("admin.company", authz.Edit)).Put("/company/ewaybill", h.saveEWayBill)
 
 		r.With(need("admin.audit", authz.View)).Get("/audit", h.listAudit)
 

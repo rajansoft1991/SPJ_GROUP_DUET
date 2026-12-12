@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { EWayBillCard } from "@/components/ewaybill/panel";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
@@ -233,6 +234,7 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
         </Card>
 
         <div className="space-y-6">
+          {transfer && d.status !== "draft" && <EWayBillCard kind="transfer" docId={d.id} />}
           <Card className="h-fit">
             <CardHeader title="History" />
             <CardBody>

@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { api } from "./api";
 import type { EInvoiceSecret, EInvoiceSettings } from "./einvoice";
+import type { EWayBillSettings } from "./ewaybill";
 import type { Action, Branch, BranchKind, TypePath } from "./types";
 import { useCompany } from "@/components/shell/context";
 
@@ -133,6 +134,7 @@ export type CompanySettings = {
   types: TypePath[];
   modules: ModuleRow[];
   einvoice: { settings: EInvoiceSettings; secrets: { clientSecret: EInvoiceSecret; password: EInvoiceSecret } };
+  ewaybill: { settings: EWayBillSettings; secrets: { clientSecret: EInvoiceSecret; password: EInvoiceSecret } };
   canEdit: boolean;
   canManageModules: boolean;
 };

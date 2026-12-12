@@ -1,6 +1,7 @@
 "use client";
 
 import { EInvoicePrintBlock } from "@/components/einvoice/print-block";
+import { EWayBillPrintBlock } from "@/components/ewaybill/print-block";
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -112,6 +113,7 @@ function PaperInvoice({ d, copy }: { d: PrintResponse; copy: number }) {
           </div>
         </header>
         {d.einvoice && <EInvoicePrintBlock e={d.einvoice} />}
+        {d.ewaybill && <EWayBillPrintBlock e={d.ewaybill} />}
 
         <section className="grid grid-cols-2 border-b border-neutral-300">
           <div className="border-r border-neutral-300 py-2 pr-3">
