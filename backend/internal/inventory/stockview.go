@@ -26,6 +26,7 @@ var docTypeLabel = map[string]string{
 	stock.DocSales: "Sales invoice", stock.DocPurchase: "Purchase bill",
 	stock.DocAdjustment: "Stock adjustment", stock.DocTransfer: "Stock transfer",
 	stock.DocCreditNote: "Credit note", stock.DocDebitNote: "Debit note", stock.DocReceipt: "Goods receipt",
+	stock.DocProduction: "Production order",
 }
 
 // stockCTE builds one row per goods item over the given branches: $1 search, $2 as-of date, $3 branch ids.

@@ -40,6 +40,7 @@ const (
 	SourceDebitNote  = "purchase.debit_note"
 	SourceReceipt    = "purchase.goods_receipt"
 	SourcePayroll    = "payroll.run"
+	SourceProduction = "manufacturing.production_order"
 )
 
 // Group is a fixed heading of the chart of accounts.
@@ -83,37 +84,38 @@ func DebitNature(nature string) bool { return nature == "asset" || nature == "ex
 
 // System keys of the accounts postings use.
 const (
-	KeyCash             = "cash"
-	KeyBank             = "bank"
-	KeyReceivables      = "receivables"
-	KeyInventory        = "inventory"
-	KeyInputCGST        = "input_cgst"
-	KeyInputSGST        = "input_sgst"
-	KeyInputIGST        = "input_igst"
-	KeyBranchTransfers  = "branch_transfers"
-	KeyOpening          = "opening"
-	KeyPayables         = "payables"
-	KeyGoodsNotBilled   = "goods_not_billed"
-	KeyOutputCGST       = "output_cgst"
-	KeyOutputSGST       = "output_sgst"
-	KeyOutputIGST       = "output_igst"
-	KeyRCMPayable       = "rcm_payable"
-	KeySalesGoods       = "sales_goods"
-	KeySalesServices    = "sales_services"
-	KeyCOGS             = "cogs"
-	KeyStockDifferences = "stock_differences"
-	KeyStockLosses      = "stock_losses"
-	KeyPurchaseExpenses = "purchase_expenses"
-	KeyRoundOff         = "round_off"
-	KeyRetained         = "retained_earnings"
-	KeySalaries         = "salaries"
-	KeyEmployerContrib  = "employer_contributions"
-	KeySalariesPayable  = "salaries_payable"
-	KeyPFPayable        = "pf_payable"
-	KeyESIPayable       = "esi_payable"
-	KeyPTPayable        = "pt_payable"
-	KeyTDSPayable       = "tds_payable"
-	KeySalaryAdvances   = "salary_advances"
+	KeyCash              = "cash"
+	KeyBank              = "bank"
+	KeyReceivables       = "receivables"
+	KeyInventory         = "inventory"
+	KeyInputCGST         = "input_cgst"
+	KeyInputSGST         = "input_sgst"
+	KeyInputIGST         = "input_igst"
+	KeyBranchTransfers   = "branch_transfers"
+	KeyOpening           = "opening"
+	KeyPayables          = "payables"
+	KeyGoodsNotBilled    = "goods_not_billed"
+	KeyOutputCGST        = "output_cgst"
+	KeyOutputSGST        = "output_sgst"
+	KeyOutputIGST        = "output_igst"
+	KeyRCMPayable        = "rcm_payable"
+	KeySalesGoods        = "sales_goods"
+	KeySalesServices     = "sales_services"
+	KeyCOGS              = "cogs"
+	KeyStockDifferences  = "stock_differences"
+	KeyStockLosses       = "stock_losses"
+	KeyPurchaseExpenses  = "purchase_expenses"
+	KeyRoundOff          = "round_off"
+	KeyRetained          = "retained_earnings"
+	KeySalaries          = "salaries"
+	KeyEmployerContrib   = "employer_contributions"
+	KeySalariesPayable   = "salaries_payable"
+	KeyPFPayable         = "pf_payable"
+	KeyESIPayable        = "esi_payable"
+	KeyPTPayable         = "pt_payable"
+	KeyTDSPayable        = "tds_payable"
+	KeySalaryAdvances    = "salary_advances"
+	KeyOverheadsAbsorbed = "overheads_absorbed"
 )
 
 // PartyType of the control accounts whose lines carry a customer or supplier.
@@ -165,6 +167,7 @@ var StandardChart = []chartAccount{
 	{"5000", "Cost of goods sold", "direct_expenses", KeyCOGS},
 	{"5010", "Stock differences", "direct_expenses", KeyStockDifferences},
 	{"5020", "Stock losses", "direct_expenses", KeyStockLosses},
+	{"5030", "Production overheads absorbed", "direct_expenses", KeyOverheadsAbsorbed},
 	{"5100", "Purchased services and expenses", "indirect_expenses", KeyPurchaseExpenses},
 	{"5200", "Rent", "indirect_expenses", ""},
 	{"5210", "Salaries and wages", "indirect_expenses", KeySalaries},
@@ -451,6 +454,33 @@ func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID) e
 		cr(KeyRoundOff, b, roundOff),
 		dr(KeyCOGS, b, cost),
 		cr(KeyInventory, b, cost),
+	}
+	return post(ctx, tx, e, userID)
+}
+
+// Production posts a completed production order: the finished goods come into Stock in hand at
+// their cost, the components leave it at theirs, and the overhead added to the cost is credited to
+// Production overheads absorbed, against the expenses (wages, power) already booked.
+func Production(ctx context.Context, tx pgx.Tx, orderID, userID uuid.UUID) error {
+	var e entry
+	var item string
+	var total, material, overhead int64
+	err := tx.QueryRow(ctx, `
+		SELECT d.company_id, d.branch_id, d.order_no, d.order_date, i.name,
+		       (d.total_cost * 100)::bigint, (d.material_cost * 100)::bigint
+		  FROM production_orders d JOIN items i ON i.id = d.item_id
+		 WHERE d.id = $1`, orderID).Scan(&e.company, &e.branch, &e.number, &e.date, &item, &total, &material)
+	if err != nil {
+		return err
+	}
+	overhead = total - material
+	b := e.branch
+	e.source, e.sourceID = SourceProduction, orderID
+	e.narration = fmt.Sprintf("Production order %s: %s", e.number, item)
+	e.lines = []line{
+		{key: KeyInventory, branch: b, debit: total, narration: "Finished goods made"},
+		{key: KeyInventory, branch: b, credit: material, narration: "Components used"},
+		cr(KeyOverheadsAbsorbed, b, overhead),
 	}
 	return post(ctx, tx, e, userID)
 }
@@ -751,6 +781,8 @@ func Post(ctx context.Context, tx pgx.Tx, source string, docID, userID uuid.UUID
 		return DebitNote(ctx, tx, docID, userID)
 	case SourceReceipt:
 		return GoodsReceipt(ctx, tx, docID, userID)
+	case SourceProduction:
+		return Production(ctx, tx, docID, userID)
 	}
 	return fmt.Errorf("ledger: unknown source %q", source)
 }

@@ -123,6 +123,8 @@ var (
 		{"PAYROLL_MANAGER", "Payroll Manager", "Salaries, payroll runs and payslips, with employees and attendance to read.", false, []permDef{
 			{"payroll.*", nil}, {"hr.employee", []string{"VIEW", "READ", "EDIT", "DOWNLOAD"}},
 			{"hr.attendance", []string{"VIEW", "READ"}}, {"hr.leave", []string{"VIEW", "READ"}}}},
+		{"PRODUCTION_MANAGER", "Production Manager", "Bills of materials and production orders, with items and stock to read.", false, []permDef{
+			{"manufacturing.*", nil}, {"inventory.item", []string{"VIEW", "READ"}}, {"inventory.stock_ledger", []string{"VIEW", "READ"}}}},
 	}
 
 	users = []userDef{
@@ -139,6 +141,7 @@ var (
 		{"kavita@spj.local", "Kavita Rao", false, false, []grantDef{{"PURCHASE_MANAGER", "company", "SPJT"}}},
 		{"vikram@spj.local", "Vikram Singh", false, false, []grantDef{{"PURCHASE_EXECUTIVE", "branch", "SPJT/BHW"}}},
 		{"deepak@spj.local", "Deepak Verma", false, false, []grantDef{{"INVENTORY_MANAGER", "company", "SPJT"}}},
+		{"production@spj.local", "Sanjay Kulkarni", false, false, []grantDef{{"PRODUCTION_MANAGER", "branch", "SPJE/NSK"}}},
 	}
 
 	levelColumn = map[string]string{
@@ -184,6 +187,9 @@ func demoDocuments(ctx context.Context, pool *pgxpool.Pool) error {
 		return err
 	}
 	if err := demoInventory(ctx, pool); err != nil {
+		return err
+	}
+	if err := demoManufacturing(ctx, pool); err != nil {
 		return err
 	}
 	return demoFinance(ctx, pool)

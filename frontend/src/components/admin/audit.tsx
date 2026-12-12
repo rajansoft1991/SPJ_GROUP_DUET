@@ -2,7 +2,7 @@
 
 import { useDeferredValue, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Banknote, ChevronDown, Globe, IdCard, KeyRound, Landmark, Package, Receipt, ReceiptText, ScrollText, Search, Settings, ShieldCheck, UserCog } from "lucide-react";
+import { Banknote, ChevronDown, Factory, Globe, IdCard, KeyRound, Landmark, Package, Receipt, ReceiptText, ScrollText, Search, Settings, ShieldCheck, UserCog } from "lucide-react";
 import { api } from "@/lib/api";
 import type { AuditEntry, AuditResponse } from "@/lib/admin";
 import { formatAmount } from "@/lib/documents";
@@ -14,9 +14,9 @@ import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { AdminPage, Loaded, Segmented } from "./shared";
 
-type Kind = "" | "auth" | "access" | "role" | "settings" | "sales" | "purchase" | "inventory" | "finance" | "hr" | "payroll";
+type Kind = "" | "auth" | "access" | "role" | "settings" | "sales" | "purchase" | "inventory" | "finance" | "hr" | "payroll" | "manufacturing";
 
-const KIND_ICON = { auth: KeyRound, access: UserCog, role: ShieldCheck, settings: Settings, sales: Receipt, purchase: ReceiptText, inventory: Package, finance: Landmark, hr: IdCard, payroll: Banknote } as const;
+const KIND_ICON = { auth: KeyRound, access: UserCog, role: ShieldCheck, settings: Settings, sales: Receipt, purchase: ReceiptText, inventory: Package, finance: Landmark, hr: IdCard, payroll: Banknote, manufacturing: Factory } as const;
 
 const str = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : "");
 
@@ -213,6 +213,24 @@ function describe(e: AuditEntry): string {
       return `Printed a payslip${Number(d.copy) > 1 ? ` (copy ${str(d.copy)})` : ""}`;
     case "payroll.settings_saved":
       return "Changed the payroll rules (PF, ESI and professional tax)";
+    case "manufacturing.bom_created":
+      return `Added bill of materials ${str(d.code)} (${str(d.name)})`;
+    case "manufacturing.bom_updated":
+      return `Changed bill of materials ${str(d.code)} (${str(d.name)})`;
+    case "manufacturing.bom_deleted":
+      return `Deleted bill of materials ${str(d.code)}`;
+    case "manufacturing.production_order_created":
+      return `Drafted a production order for ${str(d.qty)} with ${str(d.components)} component${d.components === 1 ? "" : "s"}`;
+    case "manufacturing.production_order_updated":
+      return `Edited a draft production order (${str(d.qty)} to make)`;
+    case "manufacturing.production_order_deleted":
+      return "Deleted a draft production order";
+    case "manufacturing.production_order_completed":
+      return `Completed production order ${str(d.number)} at a cost of ₹${formatAmount(str(d.cost))}`;
+    case "manufacturing.production_order_cancelled":
+      return `Cancelled production order ${str(d.number)}: ${str(d.reason)}`;
+    case "manufacturing.production_order_printed":
+      return `Printed a production order${Number(d.copy) > 1 ? ` (copy ${str(d.copy)})` : ""}`;
     default: {
       const m = /^inventory\.stock_(adjustment|transfer)_(created|updated|approved|cancelled|deleted|printed)$/.exec(e.action);
       if (m) {
@@ -238,7 +256,7 @@ function describe(e: AuditEntry): string {
   }
 }
 
-const isWarning = (a: string) => ["auth.login_failed", "auth.refresh_token_reuse", "auth.password_reset_throttled", "access.user_disabled", "role.deleted", "sales.invoice_cancelled", "purchase.bill_cancelled", "inventory.stock_adjustment_cancelled", "inventory.stock_transfer_cancelled", "finance.journal_cancelled", "payroll.run_cancelled"].includes(a);
+const isWarning = (a: string) => ["auth.login_failed", "auth.refresh_token_reuse", "auth.password_reset_throttled", "access.user_disabled", "role.deleted", "sales.invoice_cancelled", "purchase.bill_cancelled", "inventory.stock_adjustment_cancelled", "inventory.stock_transfer_cancelled", "finance.journal_cancelled", "payroll.run_cancelled", "manufacturing.production_order_cancelled"].includes(a);
 
 export function AuditView() {
   const { companyId } = useCompany();
@@ -283,6 +301,7 @@ export function AuditView() {
               { value: "finance", label: "Finance" },
               { value: "hr", label: "HR" },
               { value: "payroll", label: "Payroll" },
+              { value: "manufacturing", label: "Manufacturing" },
             ]}
           />
           <div className="relative lg:w-80">

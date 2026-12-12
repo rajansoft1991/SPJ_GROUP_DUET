@@ -22,7 +22,7 @@ export const PAYMENT_STATUS_LABEL: Record<Exclude<PaymentStatus, "">, string> = 
 /** An approved receipt or payment, as shown on the invoice or bill it settles. */
 export type Settlement = { id: string; number: string; date: string; mode: "transfer" | "upi" | "cheque" | "cash" | "card"; amount: string };
 
-export type DocumentModule = "sales" | "purchase" | "inventory" | "finance" | "reports" | "hr" | "payroll";
+export type DocumentModule = "sales" | "purchase" | "inventory" | "finance" | "reports" | "hr" | "payroll" | "manufacturing";
 
 export type State = { code: string; name: string };
 
@@ -90,7 +90,7 @@ export function formatFixed(v: bigint, scale: number) {
   return neg ? `-${out}` : out;
 }
 
-function mulDiv(a: bigint, b: bigint, c: bigint, d: bigint) {
+export function mulDiv(a: bigint, b: bigint, c: bigint, d: bigint) {
   const n = a * b * c;
   let q = n / d;
   const r = n % d;

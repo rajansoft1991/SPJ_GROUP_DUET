@@ -88,7 +88,8 @@ export type DocType =
   | "inventory.stock_transfer"
   | "sales.credit_note"
   | "purchase.debit_note"
-  | "purchase.goods_receipt";
+  | "purchase.goods_receipt"
+  | "manufacturing.production_order";
 
 export type Move = {
   id: string;
