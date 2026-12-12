@@ -1,0 +1,183 @@
+package orders
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/httpx"
+	"spjerp/internal/tax"
+)
+
+// Converting copies an approved order, its party, prices and tax, into a new draft of the next
+// document: quotation → sales order, sales order → sales invoice, purchase order → purchase bill.
+// The draft is then checked, edited if needed and approved on its own screen. An order becomes
+// one live document at a time; if that document is deleted or cancelled, the order can be
+// converted again.
+
+var supplierInvoicePattern = regexp.MustCompile(`^[A-Z0-9/-]{1,16}$`)
+
+type convertInput struct {
+	SupplierInvoiceNo   string `json:"supplierInvoiceNo"`
+	SupplierInvoiceDate string `json:"supplierInvoiceDate"`
+}
+
+func (h *Handler) convert(k *kind) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := urlID(w, r)
+		if !ok {
+			return
+		}
+		var in convertInput
+		if !httpx.Decode(w, r, &in) {
+			return
+		}
+		today := tax.Today()
+		var invNo string
+		var invDate time.Time
+		if k == purchaseOrder {
+			f := map[string]string{}
+			invNo = strings.ToUpper(strings.Join(strings.Fields(in.SupplierInvoiceNo), ""))
+			if invNo == "" {
+				f["supplierInvoiceNo"] = "Enter the number printed on the supplier's invoice."
+			} else if !supplierInvoicePattern.MatchString(invNo) {
+				f["supplierInvoiceNo"] = "Use up to 16 letters, digits, / or -, as on the supplier's invoice."
+			}
+			var err error
+			if invDate, err = time.Parse(tax.DateLayout, in.SupplierInvoiceDate); err != nil {
+				f["supplierInvoiceDate"] = "Enter the date of the supplier's invoice."
+			} else if invDate.After(today) {
+				f["supplierInvoiceDate"] = "A supplier's invoice cannot be dated in the future."
+			} else if today.Sub(invDate) > 3*366*24*time.Hour {
+				f["supplierInvoiceDate"] = "Use a date within the last three years."
+			}
+			if len(f) > 0 {
+				httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
+				return
+			}
+		}
+		q := begin(r)
+		newID, err := uuid.NewV7()
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		var target link
+		err = h.tx(q, k.resource, authz.Read, func(tx pgx.Tx) error {
+			s, err := lockOrder(q, tx, k, id)
+			if err != nil {
+				return err
+			}
+			if s.status != "posted" {
+				return conflict("not_posted", "Approve the "+k.label+" first.")
+			}
+			if c, err := converted(q, tx, k, id); err != nil {
+				return err
+			} else if c != nil {
+				return conflict("converted", fmt.Sprintf("This %s already became %s.", k.label, c.describe()))
+			}
+			res := targetResource(k)
+			if !q.perms.CanAt(res, authz.Create, s.branch) {
+				return forbidden(fmt.Sprintf("You cannot create %s at %s.", map[string]string{
+					salesOrder.resource: "sales orders", resInvoice: "sales invoices", resBill: "purchase bills"}[res], s.branchNm))
+			}
+			var partyID uuid.UUID
+			if err := tx.QueryRow(q.ctx, `SELECT COALESCE(customer_id, supplier_id) FROM orders WHERE id = $1`, id).Scan(&partyID); err != nil {
+				return err
+			}
+			p, err := h.loadParty(q, tx, k, partyID)
+			if err != nil {
+				return err
+			}
+			if !p.isActive {
+				return conflict("party_inactive", p.Name+" is marked inactive. Make it active again before converting.")
+			}
+			target.ID, target.Status = newID, "draft"
+			switch k {
+			case quotation:
+				target.Type = "sales_order"
+				err = h.toSalesOrder(q, tx, id, newID, today)
+			case salesOrder:
+				target.Type = "sales_invoice"
+				err = h.toInvoice(q, tx, id, newID, today, today.AddDate(0, 0, p.CreditDays))
+			default:
+				target.Type = "purchase_bill"
+				var startMonth int
+				if err := tx.QueryRow(q.ctx, `SELECT fiscal_year_start FROM companies WHERE id = $1`, q.company).Scan(&startMonth); err != nil {
+					return err
+				}
+				due := invDate.AddDate(0, 0, p.CreditDays)
+				err = h.toBill(q, tx, id, newID, today, invNo, invDate, tax.FiscalYear(invDate, startMonth), due)
+			}
+			if err != nil {
+				return err
+			}
+			q.audit(tx, k.resource+"_converted", id.String(), map[string]any{"number": s.number, "to": target.Type, "toId": newID})
+			return nil
+		})
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "purchase_bills_supplier_invoice" {
+			err = invalid(map[string]string{"supplierInvoiceNo": fmt.Sprintf("Invoice %s from this supplier is already recorded as a bill.", invNo)})
+		}
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		httpx.JSON(w, http.StatusCreated, target)
+	}
+}
+
+const amountCols = `subtotal, cgst, sgst, igst, round_off, total`
+
+const lineCols = `company_id, item_id, description, hsn_code, quantity, unit, rate, discount_pct, taxable, gst_rate, cgst, sgst, igst, total`
+
+func (h *Handler) toSalesOrder(q *req, tx pgx.Tx, from, to uuid.UUID, today time.Time) error {
+	if _, err := tx.Exec(q.ctx, `
+		INSERT INTO orders (id, company_id, branch_id, business_type_id, kind, order_date, until_date, customer_id, party,
+		       place_of_supply, supply_type, reference, notes, `+amountCols+`, source_id, created_by)
+		SELECT $2, company_id, branch_id, business_type_id, 'sales_order', $3, $3, customer_id, party,
+		       place_of_supply, supply_type, reference, notes, `+amountCols+`, id, $4
+		  FROM orders WHERE id = $1`, from, to, today, q.p.UserID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(q.ctx, `INSERT INTO order_lines (order_id, line_no, `+lineCols+`)
+		SELECT $2, line_no, `+lineCols+` FROM order_lines WHERE order_id = $1`, from, to)
+	return err
+}
+
+func (h *Handler) toInvoice(q *req, tx pgx.Tx, from, to uuid.UUID, today, due time.Time) error {
+	if _, err := tx.Exec(q.ctx, `
+		INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_date, due_date, customer_id, customer,
+		       place_of_supply, supply_type, reference, notes, `+amountCols+`, order_id, created_by)
+		SELECT $2, company_id, branch_id, business_type_id, $3, $4, customer_id, party,
+		       place_of_supply, supply_type, COALESCE(reference, order_no), notes, `+amountCols+`, id, $5
+		  FROM orders WHERE id = $1`, from, to, today, due, q.p.UserID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(q.ctx, `INSERT INTO sales_invoice_lines (invoice_id, line_no, `+lineCols+`)
+		SELECT $2, line_no, `+lineCols+` FROM order_lines WHERE order_id = $1`, from, to)
+	return err
+}
+
+func (h *Handler) toBill(q *req, tx pgx.Tx, from, to uuid.UUID, today time.Time, invNo string, invDate time.Time, invFY string, due time.Time) error {
+	if _, err := tx.Exec(q.ctx, `
+		INSERT INTO purchase_bills (id, company_id, branch_id, business_type_id, bill_date, supplier_id, supplier,
+		       supplier_invoice_no, supplier_invoice_date, supplier_invoice_fy, due_date, place_of_supply, supply_type,
+		       reverse_charge, reference, notes, `+amountCols+`, order_id, created_by)
+		SELECT $2, company_id, branch_id, business_type_id, $3, supplier_id, party, $4, $5, $6, $7, place_of_supply, supply_type,
+		       reverse_charge, order_no, notes, `+amountCols+`, id, $8
+		  FROM orders WHERE id = $1`, from, to, today, invNo, invDate, invFY, due, q.p.UserID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(q.ctx, `INSERT INTO purchase_bill_lines (bill_id, line_no, `+lineCols+`)
+		SELECT $2, line_no, `+lineCols+` FROM order_lines WHERE order_id = $1`, from, to)
+	return err
+}

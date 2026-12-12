@@ -123,6 +123,18 @@ Under **Purchase** in each company: **Purchase bills** and **Suppliers**. A purc
 
 Every change is written to the audit log (filter **Purchase**). Try it as `kavita@spj.local` (purchase manager) and `vikram@spj.local` (can book bills at the Bhiwandi warehouse but not approve them).
 
+## Quotations and orders
+
+Under **Sales**: **Quotations** and **Sales orders**. Under **Purchase**: **Purchase orders**. They work like invoices and bills (draft, approve, cancel with a reason, the same GST rules, permissions per action and branch, row-level security, safe resubmits and stale edits refused), with these differences:
+
+- **The chain.** An approved quotation becomes a sales order with one button, an approved sales order becomes a sales invoice, and an approved purchase order becomes a purchase bill (asking for the supplier's invoice number and date). The new document is a draft with the same party and lines, linked back to the order, for you to check and approve. Making one needs the right to create that document.
+- **One at a time.** While the document made from an order is live, the order shows as *Done* with a link to it, cannot be turned again and cannot be cancelled. Deleting or cancelling that document opens the order again.
+- **Numbers and dates.** Approval numbers them per branch and financial year: `PUN/QT/2627/0001`, `PUN/SO/2627/0001`, `BHW/PO/2627/0001`. A quotation has a *Valid until* date, a sales order a *Delivery by* date and a purchase order an *Expected by* date. A sales invoice made from an order is due after the customer's credit days.
+- **Purchase orders** follow the purchase bill's tax rules: the place of supply is the receiving branch's state, the supplier's state decides CGST and SGST or IGST, reverse charge can be switched on, and an unregistered supplier without reverse charge charges no GST.
+- **Lists** have All, Drafts, Open (approved, not yet turned), Done and Cancelled tabs, show the value of open orders, search, filter by date and branch, and export to CSV. Each prints on A4, marked as a quotation or order and not a tax invoice.
+
+Every change is written to the audit log.
+
 ## Inventory
 
 Under **Inventory** in each company: **Items**, **Stock transfers**, **Stock adjustments** and **Stock ledger**. Stock is kept per branch: each branch is a location.
@@ -186,6 +198,14 @@ Once a year is closed its books are **locked**: nothing dated on or before its l
 - **GSTR-3B:** outward supplies and reverse-charge inward supplies (3.1); inter-state supplies to unregistered persons (3.2); input tax credit, reverse charge and other (4); exempt and nil-rated inward supplies (5); and the payment of tax (6.1). Credit is set off in the order the law sets: integrated tax credit is used up first, against integrated tax and then central and state tax, and central and state tax credit are never used for each other. Reverse-charge tax is always paid in cash.
 - Each return exports to CSV, table by table. Credit notes, debit notes and amendments are not issued in this system yet, so those tables are empty. Input tax credit is taken in the month a bill is booked, without a check against GSTR-2B, and credit brought forward from earlier months is not known, so check both before filing.
 
+## Reports
+
+Under **Reports**: **Sales reports**, **Purchase reports** and **Inventory reports**, worked out from approved documents only.
+
+- **Sales and purchase reports** total the taxable value, GST and amount for a period, broken down by customer or supplier, item, branch, line of business or month. They export to CSV.
+- **Inventory reports:** *Stock movement* gives each item's opening stock, ins, outs and closing stock for a period by branch; *Stock ageing* splits the stock on hand into bands by how long ago it came in (0 to 30 days up to over 180 days). Both export to CSV.
+- A user sees only the branches their role covers, as on the document screens.
+
 ## Layout of the code
 
 ```
@@ -197,11 +217,13 @@ backend/
   internal/tax/            GST states and rates, money arithmetic in paise, financial years (shared by sales and purchase)
   internal/sales/          sales API: invoices, customers, CSV export
   internal/purchase/       purchase API: bills, suppliers, CSV export
+  internal/orders/         quotations, sales orders and purchase orders, and turning them into the next document
+  internal/reports/        sales, purchase and inventory reports
   internal/stock/          writes the stock ledger when documents are approved or cancelled
   internal/inventory/      inventory API: items, stock on hand, ledger, adjustments, transfers, CSV export
   internal/ledger/         the chart of accounts, the journal entries documents and payments post, year-end closing and the period lock
   internal/finance/        finance API: accounts, account ledger, journal vouchers, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns, CSV export
-  internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance (with row-level security)
+  internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance, orders (with row-level security)
   internal/seed/           demo group, companies, roles, users, customers, suppliers, items, opening stock and journal vouchers
 frontend/src/
   app/                     routes: (auth) pages, select-company, c/[companyId]/…
@@ -211,11 +233,13 @@ frontend/src/
   components/documents/    what the document modules share: page frame, status badge, pager, search box
   components/sales/        invoice list, form, detail and print; customers
   components/purchase/     bill list, form, detail and print; suppliers
+  components/orders/       one list, form, detail and print for quotations, sales orders and purchase orders
+  components/reports/      sales, purchase and inventory reports
   components/inventory/    items; stock on hand and movements; adjustment and transfer list, form, detail and print
   components/finance/      chart of accounts, account ledger, journals, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns
-  lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, inventory.ts, finance.ts
+  lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, orders.ts, inventory.ts, finance.ts, reports.ts
 scripts/dev-db.ps1         local PostgreSQL cluster
 ```
 
-Sales invoices, customers, purchase bills, suppliers, the four inventory screens, journal entries, the chart of accounts, payments and receipts, bank reconciliation, year-end closing, the financial statements and GST returns have their real screens. The other module screens (quotations, purchase orders and so on) use one shared page frame for now; each gets its real list and form in a later phase.
+Sales invoices, quotations, sales orders, customers, purchase orders, purchase bills, suppliers, the four inventory screens, the sales, purchase and inventory reports, journal entries, the chart of accounts, payments and receipts, bank reconciliation, year-end closing, the financial statements and GST returns have their real screens. The other module screens (HR, payroll, manufacturing and POS) use one shared page frame for now; each gets its real list and form in a later phase.
 # SPJ_GROUP_DUET
