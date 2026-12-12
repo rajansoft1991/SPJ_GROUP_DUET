@@ -1,0 +1,320 @@
+"use client";
+
+import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { Pencil, Plus, Search, Users } from "lucide-react";
+import { toast } from "sonner";
+import { formatAmount, STATES, stateName, useSales, useSalesCall, type Address, type Customer, type CustomersResponse } from "@/lib/sales";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from "@/components/ui/controls";
+import { Alert, Badge, Card } from "@/components/ui/display";
+import { Field, Input } from "@/components/ui/form";
+import { fieldErrors, formError, Loaded, Pager, SalesPage, Segmented, useDebounced } from "./shared";
+
+type StatusFilter = "active" | "inactive" | "all";
+
+export function CustomersView() {
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState<StatusFilter>("active");
+  const [page, setPage] = useState(1);
+  const q = useDebounced(search.trim());
+  const params = new URLSearchParams({ q, status, page: String(page) });
+  const list = useSales<CustomersResponse>(`customers?${params}`, { keepPrevious: true });
+  const [editing, setEditing] = useState<Customer | "new" | null>(null);
+
+  return (
+    <SalesPage
+      resource="sales.customer"
+      title="Customers"
+      description="Who you bill. The state of a customer decides whether an invoice carries CGST and SGST or IGST."
+      actions={
+        list.data?.canCreate && (
+          <Button onClick={() => setEditing("new")}>
+            <Plus />
+            Add customer
+          </Button>
+        )
+      }
+    >
+      <Card className="overflow-hidden">
+        <div className="flex flex-col gap-3 border-b p-4 sm:flex-row sm:items-center">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              aria-label="Search customers"
+              placeholder="Search by name, code, GSTIN or phone…"
+              className="h-9 pl-9"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+            />
+          </div>
+          <Segmented
+            label="Status"
+            value={status}
+            onChange={(v) => {
+              setStatus(v);
+              setPage(1);
+            }}
+            options={[
+              { value: "active", label: "Active" },
+              { value: "inactive", label: "Inactive" },
+              { value: "all", label: "All" },
+            ]}
+          />
+        </div>
+        <Loaded query={list}>
+          {(data) =>
+            data.items.length === 0 ? (
+              <EmptyState icon={<Users />} title={q ? "No customer matches your search" : "No customers here yet"}>
+                {!q && data.canCreate && "Add your first customer to start raising invoices."}
+              </EmptyState>
+            ) : (
+              <div className={cn(list.isPlaceholderData && "opacity-60 transition-opacity")}>
+                <Table>
+                  <THead>
+                    <tr>
+                      <TH>Customer</TH>
+                      <TH>GSTIN</TH>
+                      <TH>State</TH>
+                      <TH className="text-right">Credit</TH>
+                      <TH className="text-right">Approved invoices</TH>
+                      <TH>Status</TH>
+                      <TH className="w-12">
+                        <span className="sr-only">Edit</span>
+                      </TH>
+                    </tr>
+                  </THead>
+                  <tbody>
+                    {data.items.map((c) => (
+                      <TR key={c.id} className={cn(!c.isActive && "text-muted-foreground")}>
+                        <TD>
+                          <div className="font-medium">{c.name}</div>
+                          <div className="text-[0.75rem] text-muted-foreground">
+                            <code>{c.code}</code>
+                            {c.address.city && ` · ${c.address.city}`}
+                            {c.phone && ` · ${c.phone}`}
+                          </div>
+                        </TD>
+                        <TD>
+                          {c.gstin ? <code className="text-[0.8125rem]">{c.gstin}</code> : <Badge tone="neutral">Unregistered</Badge>}
+                        </TD>
+                        <TD className="text-[0.8125rem]">{c.state}</TD>
+                        <TD className="text-right tabular-nums">{c.creditDays ? `${c.creditDays} days` : "Cash"}</TD>
+                        <TD className="text-right tabular-nums">
+                          {c.invoices > 0 ? (
+                            <>
+                              <div>₹{formatAmount(c.billed)}</div>
+                              <div className="text-[0.75rem] text-muted-foreground">
+                                {c.invoices} invoice{c.invoices === 1 ? "" : "s"}
+                              </div>
+                            </>
+                          ) : (
+                            "—"
+                          )}
+                        </TD>
+                        <TD>
+                          <Badge tone={c.isActive ? "success" : "outline"}>{c.isActive ? "Active" : "Inactive"}</Badge>
+                        </TD>
+                        <TD>
+                          {data.canEdit && (
+                            <Button variant="ghost" size="icon-sm" aria-label={`Edit ${c.name}`} onClick={() => setEditing(c)}>
+                              <Pencil className="text-muted-foreground" />
+                            </Button>
+                          )}
+                        </TD>
+                      </TR>
+                    ))}
+                  </tbody>
+                </Table>
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
+              </div>
+            )
+          }
+        </Loaded>
+      </Card>
+      {editing && <CustomerDialog customer={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+    </SalesPage>
+  );
+}
+
+export type PickedCustomer = Pick<Customer, "id" | "code" | "name" | "gstin" | "stateCode" | "state" | "address" | "email" | "phone" | "creditDays">;
+
+const emptyAddress: Address = { line1: "", line2: "", city: "", postalCode: "" };
+const GSTIN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+
+export function CustomerDialog({
+  customer,
+  onClose,
+  onSaved,
+}: {
+  customer: Customer | null;
+  onClose: () => void;
+  onSaved?: (c: PickedCustomer) => void;
+}) {
+  const { call, refresh } = useSalesCall();
+  const [code, setCode] = useState(customer?.code ?? "");
+  const [name, setName] = useState(customer?.name ?? "");
+  const [gstin, setGstin] = useState(customer?.gstin ?? "");
+  const [stateCode, setStateCode] = useState(customer?.stateCode ?? "");
+  const [address, setAddress] = useState<Address>({ ...emptyAddress, ...customer?.address });
+  const [email, setEmail] = useState(customer?.email ?? "");
+  const [phone, setPhone] = useState(customer?.phone ?? "");
+  const [creditDays, setCreditDays] = useState(String(customer?.creditDays ?? 30));
+  const [isActive, setIsActive] = useState(customer?.isActive ?? true);
+
+  const save = useMutation({
+    mutationFn: () => {
+      const body = { name, gstin, stateCode, address, email, phone, creditDays: Number(creditDays) || 0 };
+      return customer
+        ? call<void>(`customers/${customer.id}`, "PUT", { ...body, isActive }).then(() => ({ id: customer.id }))
+        : call<{ id: string }>("customers", "POST", { ...body, code });
+    },
+    onSuccess: ({ id }) => {
+      toast.success(customer ? `${name} saved.` : `${name} added.`);
+      refresh();
+      onSaved?.({ id, code: customer?.code ?? code, name, gstin, stateCode, state: stateName(stateCode), address, email, phone, creditDays: Number(creditDays) || 0 });
+      onClose();
+    },
+  });
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, [
+    "code", "name", "gstin", "stateCode", "email", "phone", "creditDays", "address.line1", "address.line2", "address.city", "address.postalCode",
+  ]);
+  const addr = (k: keyof Address) => (e: React.ChangeEvent<HTMLInputElement>) => setAddress((a) => ({ ...a, [k]: e.target.value }));
+  const gstinState = GSTIN.test(gstin) ? gstin.slice(0, 2) : null;
+
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={customer ? `Edit ${customer.name}` : "Add a customer"}
+      className="max-w-xl"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button form="customer-form" type="submit" loading={save.isPending}>
+            {customer ? "Save" : "Add customer"}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="customer-form"
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        {general && <Alert tone="error">{general}</Alert>}
+        <div className="grid gap-4 sm:grid-cols-[9rem_minmax(0,1fr)]">
+          <Field label="Code" htmlFor="cu-code" error={errors.code} hint={customer ? "Fixed" : "Blank for the next number"}>
+            <Input
+              id="cu-code"
+              className="font-mono uppercase"
+              maxLength={20}
+              disabled={!!customer}
+              placeholder="C0008"
+              value={code}
+              aria-invalid={!!errors.code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+            />
+          </Field>
+          <Field label="Name" htmlFor="cu-name" error={errors.name}>
+            <Input id="cu-name" required maxLength={120} autoFocus value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="GSTIN" htmlFor="cu-gstin" error={errors.gstin} hint="Leave blank for an unregistered buyer.">
+            <Input
+              id="cu-gstin"
+              className="font-mono uppercase"
+              maxLength={15}
+              placeholder="27AABCS1234F1Z5"
+              value={gstin}
+              aria-invalid={!!errors.gstin}
+              onChange={(e) => {
+                const v = e.target.value.toUpperCase().replace(/\s/g, "");
+                setGstin(v);
+                if (GSTIN.test(v) && stateName(v.slice(0, 2))) setStateCode(v.slice(0, 2));
+              }}
+            />
+          </Field>
+          <Field
+            label="State"
+            htmlFor="cu-state"
+            error={errors.stateCode}
+            hint={gstinState ? "Taken from the GSTIN." : "Of the billing address."}
+          >
+            <Select
+              id="cu-state"
+              required
+              value={stateCode}
+              disabled={!!gstinState}
+              aria-invalid={!!errors.stateCode}
+              onChange={(e) => setStateCode(e.target.value)}
+            >
+              <option value="" disabled>
+                Choose…
+              </option>
+              {STATES.map((s) => (
+                <option key={s.code} value={s.code}>
+                  {s.code} · {s.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+        <Field label="Billing address" htmlFor="cu-line1" error={errors["address.line1"]}>
+          <Input id="cu-line1" placeholder="Building and street" maxLength={120} value={address.line1} onChange={addr("line1")} />
+        </Field>
+        <Input aria-label="Address line 2" placeholder="Area or landmark (optional)" maxLength={120} value={address.line2} onChange={addr("line2")} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="City" htmlFor="cu-city" error={errors["address.city"]}>
+            <Input id="cu-city" maxLength={120} value={address.city} onChange={addr("city")} />
+          </Field>
+          <Field label="PIN code" htmlFor="cu-pin" error={errors["address.postalCode"]}>
+            <Input id="cu-pin" maxLength={10} value={address.postalCode} onChange={addr("postalCode")} />
+          </Field>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem]">
+          <Field label="Email" htmlFor="cu-email" error={errors.email}>
+            <Input id="cu-email" type="email" maxLength={120} value={email} aria-invalid={!!errors.email} onChange={(e) => setEmail(e.target.value)} />
+          </Field>
+          <Field label="Phone" htmlFor="cu-phone" error={errors.phone}>
+            <Input id="cu-phone" type="tel" maxLength={20} value={phone} aria-invalid={!!errors.phone} onChange={(e) => setPhone(e.target.value)} />
+          </Field>
+          <Field label="Credit days" htmlFor="cu-credit" error={errors.creditDays}>
+            <Input
+              id="cu-credit"
+              type="number"
+              min={0}
+              max={365}
+              value={creditDays}
+              aria-invalid={!!errors.creditDays}
+              onChange={(e) => setCreditDays(e.target.value)}
+            />
+          </Field>
+        </div>
+        {customer && (
+          <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
+            <div>
+              <label htmlFor="cu-active" className="text-sm font-medium">
+                Active
+              </label>
+              <p className="text-[0.8125rem] text-muted-foreground">An inactive customer keeps their invoices but cannot be billed again.</p>
+            </div>
+            <Switch id="cu-active" checked={isActive} onCheckedChange={setIsActive} />
+          </div>
+        )}
+      </form>
+    </FormDialog>
+  );
+}

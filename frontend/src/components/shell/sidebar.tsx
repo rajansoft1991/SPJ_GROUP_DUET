@@ -1,0 +1,81 @@
+"use client";
+
+import Link from "next/link";
+import { ChevronsLeft, ChevronsRight } from "lucide-react";
+import { usePreferences } from "@/lib/preferences";
+import { cn } from "@/lib/utils";
+import { SheetContent, Sheet, Tooltip } from "@/components/ui/overlay";
+import { BranchPicker } from "./branch-picker";
+import { useCompany, useShell } from "./context";
+import { Logo } from "./logo";
+import { NavTree } from "./nav-tree";
+
+export const SIDEBAR_WIDTH = "lg:pl-64";
+export const SIDEBAR_WIDTH_COLLAPSED = "lg:pl-[4.5rem]";
+
+/** Vertical navigation for desktop. Collapses to an icon rail; the choice is saved in preferences. */
+export function Sidebar() {
+  const { prefs, update } = usePreferences();
+  const { href } = useCompany();
+  const collapsed = prefs.sidebarCollapsed;
+
+  return (
+    <aside
+      className={cn(
+        "fixed inset-y-0 left-0 z-30 hidden flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-200 ease-out lg:flex",
+        collapsed ? "w-[4.5rem]" : "w-64",
+      )}
+      aria-label="Main navigation"
+    >
+      <div className={cn("flex h-14 shrink-0 items-center border-b border-sidebar-border", collapsed ? "justify-center" : "px-4")}>
+        <Link href={href("dashboard")} className="min-w-0 rounded-md" aria-label="SPJ ERP home">
+          <Logo collapsed={collapsed} />
+        </Link>
+      </div>
+
+      <nav className={cn("scrollbar-thin flex-1 overflow-y-auto overflow-x-hidden py-4", collapsed ? "px-3" : "px-3")}>
+        <NavTree collapsed={collapsed} />
+      </nav>
+
+      <div className="shrink-0 border-t border-sidebar-border p-3">
+        <Tooltip content="Expand sidebar" disabled={!collapsed}>
+          <button
+            type="button"
+            onClick={() => update({ sidebarCollapsed: !collapsed })}
+            className={cn(
+              "flex h-9 w-full items-center gap-3 rounded-md px-2.5 text-sm text-muted-foreground transition-colors hover:bg-hover hover:text-foreground",
+              collapsed && "justify-center px-0",
+            )}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          >
+            {collapsed ? <ChevronsRight className="size-[1.125rem]" /> : <ChevronsLeft className="size-[1.125rem]" />}
+            {!collapsed && <span>Collapse</span>}
+          </button>
+        </Tooltip>
+      </div>
+    </aside>
+  );
+}
+
+/** The same navigation in a drawer, for phones and tablets (any menu layout). */
+export function MobileNav() {
+  const { mobileNavOpen, setMobileNavOpen } = useShell();
+  const { href } = useCompany();
+  return (
+    <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
+      <SheetContent side="left" title="Navigation" hideHeader className="max-w-[18rem] bg-sidebar">
+        <div className="flex h-14 shrink-0 items-center border-b border-sidebar-border px-4">
+          <Link href={href("dashboard")} onClick={() => setMobileNavOpen(false)}>
+            <Logo />
+          </Link>
+        </div>
+        <div className="border-b border-sidebar-border p-3 md:hidden">
+          <BranchPicker className="w-full max-w-none" />
+        </div>
+        <nav className="scrollbar-thin flex-1 overflow-y-auto px-3 py-4">
+          <NavTree onNavigate={() => setMobileNavOpen(false)} />
+        </nav>
+      </SheetContent>
+    </Sheet>
+  );
+}

@@ -1,0 +1,180 @@
+"use client";
+
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback } from "react";
+import { api } from "./api";
+import type { Action, Branch, BranchKind, TypePath } from "./types";
+import { useCompany } from "@/components/shell/context";
+
+// Types of the /c/{companyId}/admin API.
+
+export type Level = "group" | "category" | "subCategory" | "type" | "company" | "branch";
+
+export const LEVEL_NAME: Record<Level, string> = {
+  group: "Whole group",
+  category: "Business category",
+  subCategory: "Sub-category",
+  type: "Type of business",
+  company: "Company",
+  branch: "Branch",
+};
+
+export type AdminGrant = {
+  id: string;
+  roleId: string;
+  role: string;
+  level: Level;
+  targetId: string;
+  at: string;
+  path: string;
+  validFrom: string;
+  validTo: string | null;
+  active: boolean;
+  grantedBy: string | null;
+  grantedAt: string;
+  canRevoke: boolean;
+};
+
+export type AdminUser = {
+  id: string;
+  email: string;
+  fullName: string;
+  status: "active" | "locked" | "disabled";
+  superAdmin: boolean;
+  mustChangePassword: boolean;
+  invitePending: boolean;
+  lastLoginAt: string | null;
+  createdAt: string;
+  overrides: number;
+  self: boolean;
+  grants: AdminGrant[];
+};
+
+export type UsersResponse = { users: AdminUser[]; canInvite: boolean; canEdit: boolean; canManageStatus: boolean };
+
+export type Override = {
+  resource: string;
+  resourceName: string;
+  module: string;
+  action: Action;
+  effect: "allow" | "deny";
+  reason: string;
+  expiresOn: string | null;
+  grantedBy: string | null;
+  grantedAt: string;
+};
+
+export type Effective = {
+  modules: string[];
+  permissions: Record<string, Action[]>;
+  branchPermissions: Record<string, Record<string, Action[]>>;
+  branches: Branch[];
+  allBranches: boolean;
+};
+
+export type UserDetail = {
+  user: AdminUser;
+  overrides: Override[];
+  effective: Effective | null;
+  canEdit: boolean;
+  canManageStatus: boolean;
+};
+
+export type GrantTarget = { level: Level; id: string; name: string; path: string; allowed: boolean };
+export type RoleOption = { id: string; name: string; description: string; scope: RoleScope; allowedAt: string[] };
+export type GrantOptions = { targets: GrantTarget[]; roles: RoleOption[] };
+
+export type RoleScope = "template" | "group" | "company";
+
+export type RoleRow = {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  system: boolean;
+  scope: RoleScope;
+  permissions: number;
+  users: number;
+  canEdit: boolean;
+  canDelete: boolean;
+  readOnlyReason?: string;
+};
+
+export type RolesResponse = { roles: RoleRow[]; canCreate: boolean };
+
+export type MatrixResource = { code: string; name: string; supported: Action[]; granted: Action[]; grantable: Action[] };
+export type MatrixModule = { code: string; name: string; enabled: boolean; resources: MatrixResource[] };
+export type RoleDetail = { role: RoleRow; modules: MatrixModule[] };
+
+export type Address = { line1: string; line2: string; city: string; state: string; postalCode: string };
+export type BranchRow = { id: string; code: string; name: string; kind: BranchKind; address: Address; isActive: boolean; users: number };
+export type BranchesResponse = { branches: BranchRow[]; canCreate: boolean; canEdit: boolean };
+
+export type ModuleRow = { code: string; name: string; enabled: boolean; inherited: boolean; override: boolean | null; sources: string[] };
+export type CompanySettings = {
+  company: {
+    id: string;
+    code: string;
+    legalName: string;
+    shortName: string;
+    taxId: string | null;
+    currency: string;
+    fiscalYearStart: number;
+    status: string;
+    group: string;
+    createdAt: string;
+  };
+  types: TypePath[];
+  modules: ModuleRow[];
+  canEdit: boolean;
+  canManageModules: boolean;
+};
+
+export type AuditEntry = {
+  id: number;
+  at: string;
+  action: string;
+  entity: string | null;
+  entityId: string | null;
+  ip: string | null;
+  userAgent: string | null;
+  details: Record<string, unknown>;
+  userName: string | null;
+  userEmail: string | null;
+};
+export type AuditResponse = { entries: AuditEntry[]; nextBefore: number | null };
+
+export const targetKey = (t: { level: Level; id: string }) => `${t.level}:${t.id}`;
+
+/** Reads one admin endpoint of the current company. */
+export function useAdmin<T>(path: string, enabled = true) {
+  const { companyId } = useCompany();
+  return useQuery({
+    queryKey: ["admin", companyId, path],
+    queryFn: ({ signal }) => api<T>(`/c/${companyId}/admin/${path}`, { signal }),
+    enabled,
+  });
+}
+
+/** Calls an admin endpoint of the current company and, on success, refreshes what it changes. */
+export function useAdminCall() {
+  const { companyId } = useCompany();
+  const qc = useQueryClient();
+  const call = useCallback(
+    <T,>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown) =>
+      api<T>(`/c/${companyId}/admin/${path}`, { method, body }),
+    [companyId],
+  );
+  /** Admin lists, plus the signed-in user's own view when the change can affect it. */
+  const refresh = useCallback(
+    (alsoSession = false) => {
+      qc.invalidateQueries({ queryKey: ["admin", companyId] });
+      if (alsoSession) {
+        qc.invalidateQueries({ queryKey: ["permissions", companyId] });
+        qc.invalidateQueries({ queryKey: ["me"] });
+      }
+    },
+    [qc, companyId],
+  );
+  return { call, refresh };
+}

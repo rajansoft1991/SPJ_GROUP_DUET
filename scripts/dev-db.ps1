@@ -1,0 +1,83 @@
+<#
+  Local development PostgreSQL for SPJ ERP.
+
+  Runs a separate PostgreSQL cluster in .dev\pgdata on port 5433, using an
+  existing PostgreSQL 17 install. It never touches any other server.
+
+  Usage:
+    .\scripts\dev-db.ps1 init     # create cluster + database + backend\.env (safe to re-run)
+    .\scripts\dev-db.ps1 start
+    .\scripts\dev-db.ps1 stop
+    .\scripts\dev-db.ps1 status
+#>
+param(
+  [Parameter(Position = 0)][ValidateSet('init', 'start', 'stop', 'status')][string]$Command = 'status',
+  [string]$PgBin = $(if ($env:PG_BIN) { $env:PG_BIN } else { 'D:\PostgreSQL-17\pgsql\bin' }),
+  [int]$Port = 5433
+)
+
+$ErrorActionPreference = 'Stop'
+$root    = Split-Path -Parent $PSScriptRoot
+$devDir  = Join-Path $root '.dev'
+$dataDir = Join-Path $devDir 'pgdata'
+$logFile = Join-Path $devDir 'postgres.log'
+$pwFile  = Join-Path $devDir 'pg-password.txt'
+$envFile = Join-Path $root 'backend\.env'
+
+function Invoke-Pg([string]$exe, [string[]]$pgArgs) {
+  & (Join-Path $PgBin $exe) @pgArgs
+  if ($LASTEXITCODE -ne 0) { throw "$exe failed with exit code $LASTEXITCODE" }
+}
+
+function New-Secret([int]$bytes = 24) {
+  $b = New-Object byte[] $bytes
+  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+  return ([Convert]::ToBase64String($b) -replace '[+/=]', '')
+}
+
+function Test-Running {
+  & (Join-Path $PgBin 'pg_ctl.exe') -D $dataDir status *> $null
+  return ($LASTEXITCODE -eq 0)
+}
+
+# pg_ctl's server process inherits console handles, which keeps a calling
+# shell waiting forever. Start it hidden and detached, and wait for pg_ctl only.
+function Start-Cluster {
+  if (Test-Running) { Write-Host "Already running on port $Port"; return }
+  $p = Start-Process -FilePath (Join-Path $PgBin 'pg_ctl.exe') `
+        -ArgumentList @('-D', "`"$dataDir`"", '-l', "`"$logFile`"", '-w', 'start') `
+        -WindowStyle Hidden -PassThru
+  $p.WaitForExit()
+  if (-not (Test-Running)) { throw "PostgreSQL did not start; see $logFile" }
+  Write-Host "Dev database running on localhost:$Port"
+}
+
+switch ($Command) {
+  'init' {
+    New-Item -ItemType Directory -Force $devDir | Out-Null
+    if (-not (Test-Path (Join-Path $dataDir 'PG_VERSION'))) {
+      Set-Content -Path $pwFile -Value (New-Secret) -NoNewline -Encoding ascii
+      Invoke-Pg 'initdb.exe' @('-D', $dataDir, '-U', 'postgres', '--auth=scram-sha-256', "--pwfile=$pwFile", '-E', 'UTF8', '--locale=C')
+      Add-Content -Path (Join-Path $dataDir 'postgresql.conf') -Value "`nport = $Port`nlisten_addresses = 'localhost'`n"
+    }
+    $pw = (Get-Content $pwFile -Raw).Trim()
+    Start-Cluster
+
+    $env:PGPASSWORD = $pw
+    $exists = & (Join-Path $PgBin 'psql.exe') -h localhost -p $Port -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'spj_erp'"
+    if ($exists -ne '1') { Invoke-Pg 'psql.exe' @('-h', 'localhost', '-p', "$Port", '-U', 'postgres', '-c', 'CREATE DATABASE spj_erp;') }
+    Remove-Item Env:\PGPASSWORD
+
+    if (-not (Test-Path $envFile)) {
+      $example = Get-Content (Join-Path $root 'backend\.env.example') -Raw
+      $example = $example -replace 'DATABASE_URL=.*', "DATABASE_URL=postgres://postgres:$pw@localhost:$Port/spj_erp?sslmode=disable"
+      $example = $example -replace 'JWT_SECRET=.*', "JWT_SECRET=$(New-Secret 48)"
+      Set-Content -Path $envFile -Value $example -Encoding utf8
+      Write-Host "Wrote backend\.env"
+    }
+    Write-Host "Dev database ready: localhost:$Port, database spj_erp."
+  }
+  'start'  { Start-Cluster }
+  'stop'   { Invoke-Pg 'pg_ctl.exe' @('-D', $dataDir, '-m', 'fast', 'stop') }
+  'status' { & (Join-Path $PgBin 'pg_ctl.exe') -D $dataDir status }
+}

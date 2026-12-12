@@ -1,0 +1,444 @@
+package admin
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/db"
+	"spjerp/internal/httpx"
+)
+
+// ---- Branches and locations ----
+
+type address struct {
+	Line1      string `json:"line1"`
+	Line2      string `json:"line2"`
+	City       string `json:"city"`
+	State      string `json:"state"`
+	PostalCode string `json:"postalCode"`
+}
+
+type branchRow struct {
+	ID       uuid.UUID `json:"id"`
+	Code     string    `json:"code"`
+	Name     string    `json:"name"`
+	Kind     string    `json:"kind"`
+	Address  address   `json:"address"`
+	IsActive bool      `json:"isActive"`
+	Users    int       `json:"users"` // people with a grant limited to this branch
+}
+
+var (
+	branchCode  = regexp.MustCompile(`^[A-Z0-9]{2,10}$`)
+	branchKinds = map[string]bool{"head_office": true, "branch": true, "plant": true, "warehouse": true, "store": true, "office": true}
+)
+
+func (h *Handler) listBranches(w http.ResponseWriter, r *http.Request) {
+	q, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	rows, err := h.pool.Query(q.ctx, `
+		SELECT b.id, b.code, b.name, b.kind, COALESCE(b.address, '{}'), b.is_active,
+		       (SELECT count(DISTINCT ra.user_id) FROM role_assignments ra WHERE ra.branch_id = b.id)
+		  FROM branches b WHERE b.company_id = $1
+		 ORDER BY b.is_active DESC, (b.kind = 'head_office') DESC, b.name`, q.company)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (branchRow, error) {
+		var b branchRow
+		var addr []byte
+		if err := row.Scan(&b.ID, &b.Code, &b.Name, &b.Kind, &addr, &b.IsActive, &b.Users); err != nil {
+			return b, err
+		}
+		_ = json.Unmarshal(addr, &b.Address)
+		return b, nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"branches":  list,
+		"canCreate": q.scope.Perms.Can("admin.branch", authz.Create),
+		"canEdit":   q.scope.Perms.Can("admin.branch", authz.Edit),
+	})
+}
+
+type branchInput struct {
+	Code     string  `json:"code"`
+	Name     string  `json:"name"`
+	Kind     string  `json:"kind"`
+	Address  address `json:"address"`
+	IsActive *bool   `json:"isActive"`
+}
+
+func (in *branchInput) check(creating bool) map[string]string {
+	in.Code, in.Name = strings.ToUpper(strings.TrimSpace(in.Code)), strings.TrimSpace(in.Name)
+	a := &in.Address
+	a.Line1, a.Line2, a.City = strings.TrimSpace(a.Line1), strings.TrimSpace(a.Line2), strings.TrimSpace(a.City)
+	a.State, a.PostalCode = strings.TrimSpace(a.State), strings.TrimSpace(a.PostalCode)
+	f := map[string]string{}
+	if creating && !branchCode.MatchString(in.Code) {
+		f["code"] = "Use 2 to 10 capital letters or digits."
+	}
+	if len(in.Name) < 2 || len(in.Name) > 80 {
+		f["name"] = "Use 2 to 80 characters."
+	}
+	if !branchKinds[in.Kind] {
+		f["kind"] = "Choose a kind of location."
+	}
+	for k, v := range map[string]string{"address.line1": a.Line1, "address.line2": a.Line2, "address.city": a.City, "address.state": a.State} {
+		if len(v) > 120 {
+			f[k] = "Keep it under 120 characters."
+		}
+	}
+	if len(a.PostalCode) > 12 {
+		f["address.postalCode"] = "Keep it under 12 characters."
+	}
+	return f
+}
+
+// branchConflict reports a second head office, which the company may not have.
+func (h *Handler) branchConflict(q *req, kind string, except uuid.UUID) (bool, error) {
+	if kind != "head_office" {
+		return false, nil
+	}
+	var n int
+	err := h.pool.QueryRow(q.ctx,
+		`SELECT count(*) FROM branches WHERE company_id = $1 AND kind = 'head_office' AND is_active AND id <> $2`,
+		q.company, except).Scan(&n)
+	return n > 0, err
+}
+
+func (h *Handler) createBranch(w http.ResponseWriter, r *http.Request) {
+	var in branchInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	if f := in.check(true); len(f) > 0 {
+		invalid(w, f)
+		return
+	}
+	q, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	if clash, err := h.branchConflict(q, in.Kind, uuid.Nil); err != nil || clash {
+		if err != nil {
+			httpx.Internal(w, r, err)
+		} else {
+			invalid(w, map[string]string{"kind": "This company already has a head office."})
+		}
+		return
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	addr, _ := json.Marshal(in.Address)
+	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx,
+			`INSERT INTO branches (id, company_id, code, name, kind, address) VALUES ($1, $2, $3, $4, $5, $6)`,
+			id, q.company, in.Code, in.Name, in.Kind, addr); err != nil {
+			return err
+		}
+		q.audit(tx, "settings.branch_created", "branch", id.String(), map[string]any{"branch": in.Name, "code": in.Code})
+		return nil
+	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		invalid(w, map[string]string{"code": "Another branch already uses this code."})
+		return
+	}
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (h *Handler) updateBranch(w http.ResponseWriter, r *http.Request) {
+	bid, ok := urlID(w, r, "branchID")
+	if !ok {
+		return
+	}
+	var in branchInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	if f := in.check(false); len(f) > 0 {
+		invalid(w, f)
+		return
+	}
+	q, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	var oldName, oldKind string
+	var oldActive bool
+	err := h.pool.QueryRow(q.ctx, `SELECT name, kind, is_active FROM branches WHERE id = $1 AND company_id = $2`,
+		bid, q.company).Scan(&oldName, &oldKind, &oldActive)
+	if errors.Is(err, pgx.ErrNoRows) {
+		httpx.Fail(w, http.StatusNotFound, "not_found", "Branch not found.")
+		return
+	}
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	active := oldActive
+	if in.IsActive != nil {
+		active = *in.IsActive
+	}
+	if !active && in.Kind == "head_office" {
+		invalid(w, map[string]string{"isActive": "The head office cannot be closed. Make another location the head office first."})
+		return
+	}
+	if clash, err := h.branchConflict(q, in.Kind, bid); err != nil || (clash && active) {
+		if err != nil {
+			httpx.Internal(w, r, err)
+		} else {
+			invalid(w, map[string]string{"kind": "This company already has a head office."})
+		}
+		return
+	}
+	addr, _ := json.Marshal(in.Address)
+	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx,
+			`UPDATE branches SET name = $2, kind = $3, address = $4, is_active = $5 WHERE id = $1`,
+			bid, in.Name, in.Kind, addr, active); err != nil {
+			return err
+		}
+		details := map[string]any{"branch": in.Name}
+		if oldName != in.Name {
+			details["previousName"] = oldName
+		}
+		if oldActive != active {
+			details["active"] = active
+		}
+		q.audit(tx, "settings.branch_updated", "branch", bid.String(), details)
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- Company details and modules ----
+
+type moduleRow struct {
+	Code      string   `json:"code"`
+	Name      string   `json:"name"`
+	Enabled   bool     `json:"enabled"`
+	Inherited bool     `json:"inherited"` // on because one of the company's types turns it on
+	Override  *bool    `json:"override"`  // the company's own switch, when set
+	Sources   []string `json:"sources"`   // types that turn it on
+}
+
+func (h *Handler) getCompany(w http.ResponseWriter, r *http.Request) {
+	q, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	var c struct {
+		ID              uuid.UUID `json:"id"`
+		Code            string    `json:"code"`
+		LegalName       string    `json:"legalName"`
+		ShortName       string    `json:"shortName"`
+		TaxID           *string   `json:"taxId"`
+		Currency        string    `json:"currency"`
+		FiscalYearStart int       `json:"fiscalYearStart"`
+		Status          string    `json:"status"`
+		Group           string    `json:"group"`
+		CreatedAt       time.Time `json:"createdAt"`
+	}
+	err := h.pool.QueryRow(q.ctx, `
+		SELECT c.id, c.code, c.legal_name, c.short_name, c.tax_id, c.base_currency, c.fiscal_year_start, c.status, g.name, c.created_at
+		  FROM companies c JOIN company_groups g ON g.id = c.group_id WHERE c.id = $1`, q.company).
+		Scan(&c.ID, &c.Code, &c.LegalName, &c.ShortName, &c.TaxID, &c.Currency, &c.FiscalYearStart, &c.Status, &c.Group, &c.CreatedAt)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+
+	rows, err := h.pool.Query(q.ctx, `
+		SELECT m.code, m.name, cm.enabled,
+		       ARRAY(SELECT t.name
+		               FROM company_business_types cbt
+		               JOIN business_type_enabled_modules tem ON tem.business_type_id = cbt.business_type_id
+		               JOIN business_types t ON t.id = cbt.business_type_id
+		              WHERE cbt.company_id = $1 AND tem.module_id = m.id
+		              ORDER BY cbt.is_primary DESC, t.name)
+		  FROM modules m
+		  LEFT JOIN company_modules cm ON cm.company_id = $1 AND cm.module_id = m.id
+		 ORDER BY m.sort_order`, q.company)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	modules, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (moduleRow, error) {
+		var m moduleRow
+		err := row.Scan(&m.Code, &m.Name, &m.Override, &m.Sources)
+		m.Inherited = len(m.Sources) > 0
+		m.Enabled = m.Inherited
+		if m.Override != nil {
+			m.Enabled = *m.Override
+		}
+		return m, err
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"company":          c,
+		"types":            q.scope.Perms.Company.Types,
+		"modules":          modules,
+		"canEdit":          q.scope.Perms.Can("admin.company", authz.Edit),
+		"canManageModules": q.actor.can(q.nodes.group, "admin.company", authz.Edit),
+	})
+}
+
+var taxID = regexp.MustCompile(`^[0-9A-Z]{5,20}$`)
+
+func (h *Handler) updateCompany(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		LegalName       string `json:"legalName"`
+		ShortName       string `json:"shortName"`
+		TaxID           string `json:"taxId"`
+		FiscalYearStart int    `json:"fiscalYearStart"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	in.LegalName, in.ShortName = strings.TrimSpace(in.LegalName), strings.TrimSpace(in.ShortName)
+	in.TaxID = strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(in.TaxID), " ", ""))
+	f := map[string]string{}
+	if len(in.LegalName) < 3 || len(in.LegalName) > 160 {
+		f["legalName"] = "Use 3 to 160 characters."
+	}
+	if len(in.ShortName) < 2 || len(in.ShortName) > 40 {
+		f["shortName"] = "Use 2 to 40 characters."
+	}
+	if in.TaxID != "" && !taxID.MatchString(in.TaxID) {
+		f["taxId"] = "Use 5 to 20 letters or digits, such as a GSTIN."
+	}
+	if in.FiscalYearStart < 1 || in.FiscalYearStart > 12 {
+		f["fiscalYearStart"] = "Choose a month."
+	}
+	if len(f) > 0 {
+		invalid(w, f)
+		return
+	}
+	q, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx, `
+			UPDATE companies SET legal_name = $2, short_name = $3, tax_id = NULLIF($4, ''), fiscal_year_start = $5
+			 WHERE id = $1`, q.company, in.LegalName, in.ShortName, in.TaxID, in.FiscalYearStart); err != nil {
+			return err
+		}
+		q.audit(tx, "settings.company_updated", "company", q.company.String(), map[string]any{"company": in.ShortName})
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch() // names are part of every cached company view
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// saveModules sets the company's own module switches. null clears a switch, so the module
+// follows the company's types again. Only group administrators may do this.
+func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Modules map[string]*bool `json:"modules"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	if !q.actor.can(q.nodes.group, "admin.company", authz.Edit) {
+		forbidden(w, "Only group administrators can switch modules on or off.")
+		return
+	}
+	if v, ok := in.Modules["admin"]; ok && v != nil && !*v {
+		invalid(w, map[string]string{"modules": "Administration cannot be switched off."})
+		return
+	}
+	ids := map[string]int16{}
+	rows, err := h.pool.Query(q.ctx, `SELECT code, id FROM modules`)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	for rows.Next() {
+		var c string
+		var id int16
+		if err := rows.Scan(&c, &id); err != nil {
+			rows.Close()
+			httpx.Internal(w, r, err)
+			return
+		}
+		ids[c] = id
+	}
+	rows.Close()
+	for code := range in.Modules {
+		if _, ok := ids[code]; !ok {
+			invalid(w, map[string]string{"modules": fmt.Sprintf("Unknown module %q.", code)})
+			return
+		}
+	}
+	changes := map[string]any{}
+	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		for code, v := range in.Modules {
+			if v == nil {
+				if _, err := tx.Exec(q.ctx, `DELETE FROM company_modules WHERE company_id = $1 AND module_id = $2`, q.company, ids[code]); err != nil {
+					return err
+				}
+				changes[code] = "follows types"
+				continue
+			}
+			if _, err := tx.Exec(q.ctx, `
+				INSERT INTO company_modules (company_id, module_id, enabled, changed_by) VALUES ($1, $2, $3, $4)
+				ON CONFLICT (company_id, module_id) DO UPDATE SET enabled = EXCLUDED.enabled, changed_by = EXCLUDED.changed_by, changed_at = now()`,
+				q.company, ids[code], *v, q.p.UserID); err != nil {
+				return err
+			}
+			changes[code] = map[bool]string{true: "on", false: "off"}[*v]
+		}
+		q.audit(tx, "settings.modules_saved", "company", q.company.String(), map[string]any{"changes": changes})
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	w.WriteHeader(http.StatusNoContent)
+}

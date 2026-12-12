@@ -1,0 +1,22 @@
+# Local dev database and secrets
+.dev/
+.env
+.env.local
+*.log
+
+# Go
+backend/bin/
+backend/tmp/
+
+# Node / Next.js
+node_modules/
+frontend/.next/
+frontend/out/
+frontend/next-env.d.ts
+*.tsbuildinfo
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

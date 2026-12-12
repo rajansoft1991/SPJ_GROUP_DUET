@@ -1,0 +1,399 @@
+// Package seed loads a demo organisation, roles and test users into an empty development database.
+package seed
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"spjerp/internal/auth"
+	"spjerp/internal/db"
+)
+
+// DemoPassword is the password of every seeded test user. Development data only;
+// SEED_DEMO is refused outside APP_ENV=development.
+const DemoPassword = "Spj@Demo2026"
+
+type typeDef struct {
+	code, name string
+	addModules []string
+}
+type subDef struct {
+	code, name string
+	types      []typeDef
+}
+type catDef struct {
+	code, name string
+	modules    []string
+	subs       []subDef
+}
+type branchDef struct{ code, name, kind string }
+type companyDef struct {
+	code, short, legal string
+	types              []string // the first is primary
+	branches           []branchDef
+}
+type permDef struct {
+	pattern string
+	actions []string // nil = every action the resource supports
+}
+type roleDef struct {
+	code, name, desc string
+	system           bool
+	perms            []permDef
+}
+type grantDef struct{ role, level, at string }
+type userDef struct {
+	email, name       string
+	super, mustChange bool
+	grants            []grantDef
+}
+
+var (
+	noDelete = []string{"VIEW", "READ", "CREATE", "EDIT", "DOWNLOAD", "PRINT", "APPROVE", "IMPORT"}
+	readOnly = []string{"VIEW", "READ", "DOWNLOAD", "PRINT"}
+
+	categories = []catDef{
+		{"MANUFACTURING", "Manufacturing",
+			[]string{"finance", "sales", "purchase", "inventory", "manufacturing", "hr", "payroll", "reports", "admin"},
+			[]subDef{
+				{"ENGINEERING_GOODS", "Engineering goods", []typeDef{{"ENGINEERING", "Engineering", nil}, {"FABRICATION", "Fabrication", nil}}},
+				{"FOOD_PRODUCTS", "Food products", []typeDef{{"FOOD_PROCESSING", "Food processing", nil}}},
+			}},
+		{"TRADING", "Trading",
+			[]string{"finance", "sales", "purchase", "inventory", "hr", "payroll", "reports", "admin"},
+			[]subDef{
+				{"DOMESTIC_TRADE", "Domestic trade", []typeDef{{"RETAIL", "Retail", []string{"pos"}}, {"WHOLESALE", "Wholesale", nil}}},
+				{"INTERNATIONAL_TRADE", "International trade", []typeDef{{"EXPORT", "Export", nil}, {"IMPORT", "Import", nil}}},
+			}},
+		{"SERVICES", "Services",
+			[]string{"finance", "sales", "purchase", "hr", "payroll", "reports", "admin"},
+			[]subDef{
+				{"PROFESSIONAL_SERVICES", "Professional services", []typeDef{{"CONSULTING", "Consulting", nil}}},
+				{"LOGISTICS", "Logistics", []typeDef{{"TRANSPORT", "Transport", nil}}},
+			}},
+	}
+
+	companies = []companyDef{
+		{"SPJT", "SPJ Traders", "SPJ Traders Private Limited", []string{"WHOLESALE", "EXPORT"},
+			[]branchDef{{"HO", "Head office, Mumbai", "head_office"}, {"PUN", "Pune branch", "branch"}, {"BHW", "Bhiwandi warehouse", "warehouse"}}},
+		{"SPJE", "SPJ Engineering", "SPJ Engineering Works Private Limited", []string{"ENGINEERING"},
+			[]branchDef{{"HO", "Head office, Nashik", "head_office"}, {"NSK", "Nashik plant", "plant"}}},
+		{"SPJF", "SPJ Foods", "SPJ Foods Private Limited", []string{"FOOD_PROCESSING", "WHOLESALE"},
+			[]branchDef{{"HO", "Head office, Pune", "head_office"}, {"CHK", "Chakan plant", "plant"}, {"DEP", "Pune depot", "warehouse"}}},
+		{"SPJR", "SPJ Retail", "SPJ Retail Mart Private Limited", []string{"RETAIL"},
+			[]branchDef{{"HO", "Head office, Thane", "head_office"}, {"AND", "Andheri store", "store"}, {"THN", "Thane store", "store"}}},
+		{"SPJL", "SPJ Logistics", "SPJ Logistics Private Limited", []string{"TRANSPORT"},
+			[]branchDef{{"HO", "Head office, Navi Mumbai", "head_office"}}},
+	}
+
+	roles = []roleDef{
+		{"GROUP_ADMIN", "Group Admin", "Full access to every company in the group.", true, []permDef{{"*", nil}}},
+		{"COMPANY_ADMIN", "Company Admin", "Full access inside one company and its branches.", true, []permDef{{"*", nil}}},
+		{"ACCOUNTANT", "Accountant", "Books, payments and financial statements.", false, []permDef{
+			{"finance.*", noDelete}, {"reports.finance", readOnly}, {"reports.gst", readOnly},
+			{"sales.invoice", []string{"VIEW", "READ", "PRINT"}}, {"purchase.bill", []string{"VIEW", "READ", "PRINT"}}}},
+		{"SALES_MANAGER", "Sales Manager", "Quotations, orders, invoices and customers.", false, []permDef{
+			{"sales.*", nil}, {"reports.sales", readOnly},
+			{"inventory.item", []string{"VIEW", "READ"}}, {"pos.*", []string{"VIEW", "READ", "APPROVE"}}}},
+		{"STOREKEEPER", "Storekeeper", "Stock movements at a location.", false, []permDef{
+			{"inventory.*", []string{"VIEW", "READ", "CREATE", "EDIT", "PRINT"}}}},
+		{"AUDITOR", "Auditor", "Read-only access to records and reports.", false, []permDef{
+			{"finance.*", readOnly}, {"sales.*", readOnly}, {"purchase.*", readOnly}, {"inventory.*", readOnly},
+			{"manufacturing.*", readOnly}, {"pos.*", readOnly}, {"hr.*", readOnly}, {"payroll.*", readOnly},
+			{"reports.*", readOnly}, {"admin.audit", readOnly}}},
+		{"FINANCE_VIEWER", "Finance Viewer", "Views finance records and statements.", false, []permDef{
+			{"finance.*", []string{"VIEW", "READ", "DOWNLOAD"}}, {"reports.finance", []string{"VIEW", "READ", "DOWNLOAD"}},
+			{"reports.gst", []string{"VIEW", "READ", "DOWNLOAD"}}}},
+		{"PURCHASE_MANAGER", "Purchase Manager", "Purchase orders, supplier bills and suppliers.", false, []permDef{
+			{"purchase.*", nil}, {"reports.purchase", readOnly}, {"inventory.item", []string{"VIEW", "READ"}}}},
+		{"PURCHASE_EXECUTIVE", "Purchase Executive", "Enters supplier bills for approval and keeps suppliers up to date.", false, []permDef{
+			{"purchase.bill", []string{"VIEW", "READ", "CREATE", "EDIT", "PRINT"}},
+			{"purchase.supplier", []string{"VIEW", "READ", "CREATE", "EDIT"}}, {"inventory.item", []string{"VIEW", "READ"}}}},
+		{"INVENTORY_MANAGER", "Inventory Manager", "Items, stock levels, and approval of stock adjustments and transfers.", false, []permDef{
+			{"inventory.*", nil}, {"reports.inventory", readOnly}}},
+	}
+
+	users = []userDef{
+		{"admin@spj.local", "System Administrator", true, false, nil},
+		{"group.admin@spj.local", "Meera Shah", false, false, []grantDef{{"GROUP_ADMIN", "group", "SPJ"}}},
+		{"ravi@spj.local", "Ravi Kumar", false, false, []grantDef{{"ACCOUNTANT", "company", "SPJT"}, {"SALES_MANAGER", "type", "RETAIL"}}},
+		{"auditor@spj.local", "Anita Desai", false, false, []grantDef{{"AUDITOR", "subCategory", "INTERNATIONAL_TRADE"}}},
+		{"store@spj.local", "Suresh Patil", false, false, []grantDef{{"STOREKEEPER", "branch", "SPJT/BHW"}}},
+		{"neha@spj.local", "Neha Joshi", false, true, []grantDef{{"FINANCE_VIEWER", "company", "SPJE"}}},
+		{"priya@spj.local", "Priya Nair", false, false, []grantDef{{"COMPANY_ADMIN", "company", "SPJT"}}},
+		{"arjun@spj.local", "Arjun Mehta", false, false, []grantDef{{"SALES_MANAGER", "branch", "SPJT/PUN"}}},
+		{"kavita@spj.local", "Kavita Rao", false, false, []grantDef{{"PURCHASE_MANAGER", "company", "SPJT"}}},
+		{"vikram@spj.local", "Vikram Singh", false, false, []grantDef{{"PURCHASE_EXECUTIVE", "branch", "SPJT/BHW"}}},
+		{"deepak@spj.local", "Deepak Verma", false, false, []grantDef{{"INVENTORY_MANAGER", "company", "SPJT"}}},
+	}
+
+	levelColumn = map[string]string{
+		"group": "group_id", "category": "category_id", "subCategory": "sub_category_id",
+		"type": "business_type_id", "company": "company_id", "branch": "branch_id",
+	}
+)
+
+func newID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
+
+// Demo seeds the database once. When the demo group already exists it only adds what a newer
+// version of the demo introduced (roles, users, branch addresses, customers, suppliers and items),
+// so data entered since is left as it is.
+func Demo(ctx context.Context, pool *pgxpool.Pool) error {
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM company_groups`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		if err := topUp(ctx, pool); err != nil {
+			return err
+		}
+		return demoDocuments(ctx, pool)
+	}
+	hash, err := auth.HashPassword(DemoPassword)
+	if err != nil {
+		return err
+	}
+	err = db.WithTx(ctx, pool, func(tx pgx.Tx) error { return seed(ctx, tx, hash) })
+	if err != nil {
+		return err
+	}
+	slog.Info("demo data loaded", "users", len(users), "companies", len(companies))
+	return demoDocuments(ctx, pool)
+}
+
+// demoDocuments adds the masters that sales and purchase documents need, and opening stock.
+func demoDocuments(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := demoSales(ctx, pool); err != nil {
+		return err
+	}
+	if err := demoPurchase(ctx, pool); err != nil {
+		return err
+	}
+	if err := demoInventory(ctx, pool); err != nil {
+		return err
+	}
+	return demoFinance(ctx, pool)
+}
+
+func seed(ctx context.Context, tx pgx.Tx, hash string) error {
+	ids := map[string]uuid.UUID{} // "level:code" -> id
+
+	groupID := newID()
+	ids["group:SPJ"] = groupID
+	if _, err := tx.Exec(ctx, `INSERT INTO company_groups (id, code, name) VALUES ($1, 'SPJ', 'SPJ Group')`, groupID); err != nil {
+		return err
+	}
+
+	for ci, c := range categories {
+		cid := newID()
+		ids["category:"+c.code] = cid
+		if _, err := tx.Exec(ctx, `INSERT INTO business_categories (id, group_id, code, name, sort_order) VALUES ($1,$2,$3,$4,$5)`,
+			cid, groupID, c.code, c.name, ci); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO business_category_modules (category_id, module_id)
+			SELECT $1, id FROM modules WHERE code = ANY($2)`, cid, c.modules); err != nil {
+			return err
+		}
+		for si, s := range c.subs {
+			sid := newID()
+			ids["subCategory:"+s.code] = sid
+			if _, err := tx.Exec(ctx, `INSERT INTO business_sub_categories (id, category_id, code, name, sort_order) VALUES ($1,$2,$3,$4,$5)`,
+				sid, cid, s.code, s.name, si); err != nil {
+				return err
+			}
+			for ti, t := range s.types {
+				tid := newID()
+				ids["type:"+t.code] = tid
+				if _, err := tx.Exec(ctx, `INSERT INTO business_types (id, sub_category_id, code, name, sort_order) VALUES ($1,$2,$3,$4,$5)`,
+					tid, sid, t.code, t.name, ti); err != nil {
+					return err
+				}
+				if len(t.addModules) > 0 {
+					if _, err := tx.Exec(ctx, `INSERT INTO business_type_modules (business_type_id, module_id, enabled)
+						SELECT $1, id, true FROM modules WHERE code = ANY($2)`, tid, t.addModules); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+
+	for _, c := range companies {
+		cid := newID()
+		ids["company:"+c.code] = cid
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO companies (id, group_id, code, legal_name, short_name, base_currency, fiscal_year_start)
+			 VALUES ($1, $2, $3, $4, $5, 'INR', 4)`, cid, groupID, c.code, c.legal, c.short); err != nil {
+			return err
+		}
+		for i, t := range c.types {
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO company_business_types (company_id, business_type_id, is_primary) VALUES ($1, $2, $3)`,
+				cid, ids["type:"+t], i == 0); err != nil {
+				return err
+			}
+		}
+		for _, b := range c.branches {
+			bid := newID()
+			ids["branch:"+c.code+"/"+b.code] = bid
+			if _, err := tx.Exec(ctx, `INSERT INTO branches (id, company_id, code, name, kind) VALUES ($1,$2,$3,$4,$5)`,
+				bid, cid, b.code, b.name, b.kind); err != nil {
+				return err
+			}
+		}
+	}
+
+	roleIDs := map[string]uuid.UUID{}
+	if _, err := addRoles(ctx, tx, groupID, roleIDs); err != nil {
+		return err
+	}
+
+	_, err := addUsers(ctx, tx, hash, ids, roleIDs)
+	return err
+}
+
+// addRoles inserts the demo roles the group does not have yet, with their permissions, and
+// fills roleIDs with the id of every demo role.
+func addRoles(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, roleIDs map[string]uuid.UUID) (int, error) {
+	added := 0
+	for _, r := range roles {
+		var id uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT id FROM roles WHERE group_id = $1 AND company_id IS NULL AND code = $2`, groupID, r.code).Scan(&id)
+		if err == nil {
+			roleIDs[r.code] = id
+			continue
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return added, err
+		}
+		id = newID()
+		roleIDs[r.code] = id
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO roles (id, group_id, code, name, description, is_system) VALUES ($1, $2, $3, $4, $5, $6)`,
+			id, groupID, r.code, r.name, r.desc, r.system); err != nil {
+			return added, err
+		}
+		for _, p := range r.perms {
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO role_permissions (role_id, resource_id, action_id)
+				 SELECT $1, ra.resource_id, ra.action_id
+				   FROM resource_actions ra
+				   JOIN resources r ON r.id = ra.resource_id
+				   JOIN actions a   ON a.id = ra.action_id
+				  WHERE r.code LIKE $2 AND ($3::text[] IS NULL OR a.code = ANY($3))
+				 ON CONFLICT DO NOTHING`,
+				id, strings.ReplaceAll(p.pattern, "*", "%"), p.actions); err != nil {
+				return added, err
+			}
+		}
+		added++
+	}
+	return added, nil
+}
+
+// topUp adds the demo roles and users missing from an already seeded database, with their grants.
+func topUp(ctx context.Context, pool *pgxpool.Pool) error {
+	var groupID uuid.UUID
+	err := pool.QueryRow(ctx, `SELECT id FROM company_groups WHERE code = 'SPJ'`).Scan(&groupID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // not the demo organisation: leave it alone
+	}
+	if err != nil {
+		return err
+	}
+	emails := make([]string, len(users))
+	for i, u := range users {
+		emails[i] = u.email
+	}
+	var have int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM users WHERE email = ANY($1)`, emails).Scan(&have); err != nil {
+		return err
+	}
+	var hash string
+	if have < len(users) {
+		if hash, err = auth.HashPassword(DemoPassword); err != nil {
+			return err
+		}
+	}
+	return db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		roleIDs := map[string]uuid.UUID{}
+		addedRoles, err := addRoles(ctx, tx, groupID, roleIDs)
+		if err != nil {
+			return err
+		}
+		if addedRoles > 0 {
+			slog.Info("demo roles added", "roles", addedRoles)
+		}
+		if have == len(users) {
+			return nil
+		}
+		ids := map[string]uuid.UUID{}
+		rows, err := tx.Query(ctx, `
+			SELECT 'group:' || code, id FROM company_groups
+			UNION ALL SELECT 'category:' || code, id FROM business_categories
+			UNION ALL SELECT 'subCategory:' || code, id FROM business_sub_categories
+			UNION ALL SELECT 'type:' || code, id FROM business_types
+			UNION ALL SELECT 'company:' || code, id FROM companies
+			UNION ALL SELECT 'branch:' || c.code || '/' || b.code, b.id FROM branches b JOIN companies c ON c.id = b.company_id`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var k string
+			var id uuid.UUID
+			if err := rows.Scan(&k, &id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids[k] = id
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		added, err := addUsers(ctx, tx, hash, ids, roleIDs)
+		if err == nil && added > 0 {
+			slog.Info("demo users added", "users", added)
+		}
+		return err
+	})
+}
+
+// addUsers inserts the demo users that do not exist yet, with their grants.
+func addUsers(ctx context.Context, tx pgx.Tx, hash string, ids, roleIDs map[string]uuid.UUID) (int, error) {
+	added := 0
+	for _, u := range users {
+		uid := newID()
+		tag, err := tx.Exec(ctx,
+			`INSERT INTO users (id, email, full_name, password_hash, is_super_admin, must_change_password)
+			 VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (email) DO NOTHING`, uid, u.email, u.name, hash, u.super, u.mustChange)
+		if err != nil {
+			return added, err
+		}
+		if tag.RowsAffected() == 0 {
+			continue
+		}
+		added++
+		for _, g := range u.grants {
+			col, ok := levelColumn[g.level]
+			at, found := ids[g.level+":"+g.at]
+			if !ok || !found {
+				return added, fmt.Errorf("seed: unknown grant target %s:%s", g.level, g.at)
+			}
+			if _, err := tx.Exec(ctx, fmt.Sprintf(
+				`INSERT INTO role_assignments (id, user_id, role_id, %s) VALUES ($1, $2, $3, $4)`, col),
+				newID(), uid, roleIDs[g.role], at); err != nil {
+				return added, err
+			}
+		}
+	}
+	return added, nil
+}

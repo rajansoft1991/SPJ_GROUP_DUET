@@ -1,0 +1,1042 @@
+package sales
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/httpx"
+	"spjerp/internal/ledger"
+	"spjerp/internal/stock"
+	"spjerp/internal/tax"
+)
+
+// Invoices are drafts until approved. Approval gives the next number of the branch's series for
+// the financial year and locks the invoice; a numbered invoice can only be cancelled, with a reason.
+
+// ---- Input ----
+
+type lineInput struct {
+	ItemID      *uuid.UUID `json:"itemId"`
+	Description string     `json:"description"`
+	HSN         string     `json:"hsn"`
+	Quantity    tax.Dec    `json:"quantity"`
+	Unit        string     `json:"unit"`
+	Rate        tax.Dec    `json:"rate"`
+	DiscountPct tax.Dec    `json:"discountPct"`
+	GSTRate     tax.Dec    `json:"gstRate"`
+}
+
+type invoiceInput struct {
+	BranchID       uuid.UUID   `json:"branchId"`
+	BusinessTypeID *uuid.UUID  `json:"businessTypeId"`
+	CustomerID     uuid.UUID   `json:"customerId"`
+	InvoiceDate    string      `json:"invoiceDate"`
+	DueDate        string      `json:"dueDate"`
+	PlaceOfSupply  string      `json:"placeOfSupply"`
+	Reference      string      `json:"reference"`
+	Notes          string      `json:"notes"`
+	Lines          []lineInput `json:"lines"`
+	Version        int         `json:"version"`
+}
+
+type parsedLine struct {
+	itemID                  *uuid.UUID
+	desc, hsn, unit         string
+	qty, rate, disc, gstBps int64
+}
+
+type parsedInvoice struct {
+	in      invoiceInput
+	date    time.Time
+	due     time.Time
+	lines   []parsedLine
+	pos     string
+	ref     string
+	notes   string
+	typeID  uuid.UUID
+	intra   bool
+	branch  branchRow
+	cust    json.RawMessage
+	amounts []tax.Line
+	totals  tax.Totals
+}
+
+// parse checks what can be checked without the database.
+func (in *invoiceInput) parse() (*parsedInvoice, map[string]string) {
+	p := &parsedInvoice{in: *in}
+	f := map[string]string{}
+	var err error
+	if in.BranchID == uuid.Nil {
+		f["branchId"] = "Choose the branch that issues the invoice."
+	}
+	if in.CustomerID == uuid.Nil {
+		f["customerId"] = "Choose a customer."
+	}
+	if p.date, err = time.Parse(dateLayout, in.InvoiceDate); err != nil {
+		f["invoiceDate"] = "Enter the invoice date."
+	} else if d := p.date.Sub(tax.Today()); d > 366*24*time.Hour || d < -3*366*24*time.Hour {
+		f["invoiceDate"] = "Use a date within the last three years."
+	}
+	if p.due, err = time.Parse(dateLayout, in.DueDate); err != nil {
+		f["dueDate"] = "Enter the due date."
+	} else if f["invoiceDate"] == "" && p.due.Before(p.date) {
+		f["dueDate"] = "The due date cannot be before the invoice date."
+	}
+	p.pos = strings.TrimSpace(in.PlaceOfSupply)
+	if p.pos != "" && tax.StateName(p.pos) == "" {
+		f["placeOfSupply"] = "Choose a state."
+	}
+	p.ref, p.notes = strings.TrimSpace(in.Reference), strings.TrimSpace(in.Notes)
+	if len(p.ref) > 40 {
+		f["reference"] = "Keep it under 40 characters."
+	}
+	if len(p.notes) > 1000 {
+		f["notes"] = "Keep it under 1,000 characters."
+	}
+	if len(in.Lines) == 0 {
+		f["lines"] = "Add at least one line."
+	}
+	if len(in.Lines) > 200 {
+		f["lines"] = "An invoice can have up to 200 lines."
+	}
+	for i, l := range in.Lines {
+		key := fmt.Sprintf("lines.%d.", i)
+		pl := parsedLine{itemID: l.ItemID, desc: strings.TrimSpace(l.Description), hsn: strings.TrimSpace(l.HSN),
+			unit: strings.ToUpper(strings.TrimSpace(l.Unit))}
+		if pl.desc == "" || len(pl.desc) > 300 {
+			f[key+"description"] = "Describe the goods or service."
+		}
+		if !tax.HSNPattern.MatchString(pl.hsn) {
+			f[key+"hsn"] = "Use 4, 6 or 8 digits."
+		}
+		if pl.unit == "" || len(pl.unit) > 8 {
+			f[key+"unit"] = "Enter a unit, like NOS."
+		}
+		if pl.qty, err = tax.ParseFixed(string(l.Quantity), tax.ScaleQty); err != nil || pl.qty == 0 {
+			f[key+"quantity"] = "Enter a quantity above 0, up to 3 decimals."
+		}
+		if pl.rate, err = tax.ParseFixed(string(l.Rate), tax.ScaleMoney); err != nil {
+			f[key+"rate"] = "Enter a rate, up to 2 decimals."
+		}
+		disc := string(l.DiscountPct)
+		if disc == "" {
+			disc = "0"
+		}
+		if pl.disc, err = tax.ParseFixed(disc, tax.ScalePct); err != nil || pl.disc > 10000 {
+			f[key+"discountPct"] = "Use 0 to 100."
+		}
+		if pl.gstBps, err = tax.ParseFixed(string(l.GSTRate), tax.ScalePct); err != nil || !tax.ValidRate(pl.gstBps) {
+			f[key+"gstRate"] = "Choose a GST rate."
+		}
+		p.lines = append(p.lines, pl)
+	}
+	return p, f
+}
+
+type branchRow struct {
+	ID        uuid.UUID `json:"id"`
+	Code      string    `json:"code"`
+	Name      string    `json:"name"`
+	StateCode string    `json:"stateCode"`
+	address   []byte
+}
+
+// resolve checks the parsed invoice against the database: branch, customer, line of business,
+// and works out the tax. It runs inside the caller's transaction.
+func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Action) error {
+	var state, gstin string
+	var active bool
+	err := tx.QueryRow(q.ctx, `
+		SELECT b.id, b.code, b.name, COALESCE(b.address->>'state', ''), b.is_active, COALESCE(c.tax_id, ''), COALESCE(b.address, '{}')
+		  FROM branches b JOIN companies c ON c.id = b.company_id
+		 WHERE b.id = $1 AND b.company_id = $2`, p.in.BranchID, q.company).
+		Scan(&p.branch.ID, &p.branch.Code, &p.branch.Name, &state, &active, &gstin, &p.branch.address)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return invalid(map[string]string{"branchId": "Choose a branch of this company."})
+	}
+	if err != nil {
+		return err
+	}
+	if !active {
+		return invalid(map[string]string{"branchId": p.branch.Name + " is closed."})
+	}
+	if !q.perms.CanAt(resInvoice, action, p.branch.ID) {
+		return forbidden(fmt.Sprintf("You cannot %s invoices at %s.", verb(action), p.branch.Name))
+	}
+	p.branch.StateCode = tax.StateCodeOf(state)
+	if p.branch.StateCode == "" && len(gstin) >= 2 && tax.StateName(gstin[:2]) != "" {
+		p.branch.StateCode = gstin[:2]
+	}
+	if p.branch.StateCode == "" {
+		return invalid(map[string]string{"branchId": "Set the state of " + p.branch.Name + " in Administration › Branches first; GST depends on it."})
+	}
+
+	var c customer
+	c, err = scanCustomer(tx.QueryRow(q.ctx, `SELECT `+customerCols+` FROM customers c WHERE c.id = $1`, p.in.CustomerID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return invalid(map[string]string{"customerId": "Choose a customer of this company."})
+	}
+	if err != nil {
+		return err
+	}
+	if !c.IsActive {
+		return invalid(map[string]string{"customerId": c.Name + " is marked inactive."})
+	}
+	p.cust, _ = json.Marshal(map[string]any{"id": c.ID, "code": c.Code, "name": c.Name, "gstin": c.GSTIN,
+		"stateCode": c.StateCode, "state": c.State, "address": c.Address, "email": c.Email, "phone": c.Phone})
+	if p.pos == "" {
+		p.pos = c.StateCode
+	}
+	if c.GSTIN != "" && p.pos != c.StateCode && p.pos != "96" {
+		return invalid(map[string]string{"placeOfSupply": fmt.Sprintf("%s is registered in %s; use that as the place of supply.", c.Name, c.State)})
+	}
+	p.intra = p.pos == p.branch.StateCode
+
+	if p.in.BusinessTypeID == nil {
+		err = tx.QueryRow(q.ctx, `SELECT business_type_id FROM company_business_types WHERE company_id = $1 AND is_primary`, q.company).Scan(&p.typeID)
+	} else {
+		err = tx.QueryRow(q.ctx, `SELECT business_type_id FROM company_business_types WHERE company_id = $1 AND business_type_id = $2`,
+			q.company, *p.in.BusinessTypeID).Scan(&p.typeID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return invalid(map[string]string{"businessTypeId": "Choose one of the company's lines of business."})
+		}
+	}
+	if err != nil {
+		return err
+	}
+
+	p.amounts = make([]tax.Line, len(p.lines))
+	for i, l := range p.lines {
+		if l.itemID != nil {
+			var n int
+			if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM items WHERE id = $1`, *l.itemID).Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				return invalid(map[string]string{fmt.Sprintf("lines.%d.description", i): "This item is not in this company's list."})
+			}
+		}
+		p.amounts[i] = tax.ComputeLine(l.qty, l.rate, l.disc, l.gstBps, p.intra)
+	}
+	p.totals = tax.ComputeTotals(p.amounts)
+	return nil
+}
+
+func verb(a authz.Action) string {
+	switch a {
+	case authz.Create:
+		return "create"
+	case authz.Edit:
+		return "edit"
+	case authz.Approve:
+		return "approve"
+	case authz.Delete:
+		return "delete or cancel"
+	case authz.Print:
+		return "print"
+	}
+	return "open"
+}
+
+func (h *Handler) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedInvoice) error {
+	for i, l := range p.lines {
+		a := p.amounts[i]
+		if _, err := tx.Exec(q.ctx, `
+			INSERT INTO sales_invoice_lines (invoice_id, line_no, company_id, item_id, description, hsn_code, quantity, unit, rate,
+			                                 discount_pct, taxable, gst_rate, cgst, sgst, igst, total)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9::numeric, $10::numeric, $11::numeric, $12::numeric,
+			        $13::numeric, $14::numeric, $15::numeric, $16::numeric)`,
+			id, i+1, q.company, l.itemID, l.desc, l.hsn, tax.FormatFixed(l.qty, tax.ScaleQty), l.unit, tax.Money(l.rate),
+			tax.FormatFixed(l.disc, tax.ScalePct), tax.Money(a.Taxable), tax.FormatFixed(l.gstBps, tax.ScalePct),
+			tax.Money(a.CGST), tax.Money(a.SGST), tax.Money(a.IGST), tax.Money(a.Total)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *Handler) createInvoice(w http.ResponseWriter, r *http.Request) {
+	var in invoiceInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	p, fields := in.parse()
+	if len(fields) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
+		return
+	}
+	var key *uuid.UUID
+	if k, err := uuid.Parse(r.Header.Get("Idempotency-Key")); err == nil {
+		key = &k
+	}
+	q := begin(r)
+	id, err := uuid.NewV7()
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	status := http.StatusCreated
+	err = h.tx(q, resInvoice, authz.Create, func(tx pgx.Tx) error {
+		if key != nil { // a repeated submit returns the invoice the first one made
+			err := tx.QueryRow(q.ctx, `SELECT id FROM sales_invoices WHERE idempotency_key = $1`, *key).Scan(&id)
+			if err == nil {
+				status = http.StatusOK
+				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		if err := h.resolve(q, tx, p, authz.Create); err != nil {
+			return err
+		}
+		t := p.totals
+		if _, err := tx.Exec(q.ctx, `
+			INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_date, due_date, customer_id, customer,
+			       place_of_supply, supply_type, reference, notes, subtotal, cgst, sgst, igst, round_off, total, idempotency_key, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''), $13::numeric, $14::numeric,
+			        $15::numeric, $16::numeric, $17::numeric, $18::numeric, $19, $20)`,
+			id, q.company, p.branch.ID, p.typeID, p.date, p.due, p.in.CustomerID, p.cust, p.pos, supply(p.intra),
+			p.ref, p.notes, tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total),
+			key, q.p.UserID); err != nil {
+			return err
+		}
+		if err := h.writeLines(q, tx, id, p); err != nil {
+			return err
+		}
+		q.audit(tx, "sales.invoice_created", "sales_invoice", id.String(), map[string]any{
+			"customer": customerName(p.cust), "total": tax.Money(t.Total), "branch": p.branch.Name})
+		return nil
+	})
+	var pgErr *pgconn.PgError
+	if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
+		// A simultaneous submit with the same key got there first: answer with its invoice.
+		status = http.StatusOK
+		err = h.tx(q, resInvoice, authz.Create, func(tx pgx.Tx) error {
+			return tx.QueryRow(q.ctx, `SELECT id FROM sales_invoices WHERE idempotency_key = $1`, *key).Scan(&id)
+		})
+	}
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, status, map[string]any{"id": id})
+}
+
+func supply(intra bool) string {
+	if intra {
+		return "intra"
+	}
+	return "inter"
+}
+
+func customerName(raw json.RawMessage) string {
+	var c struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(raw, &c)
+	return c.Name
+}
+
+// lockInvoice reads an invoice's state for a change, under the branch limits of the action.
+type invoiceState struct {
+	status   string
+	version  int
+	branch   uuid.UUID
+	branchNm string
+	number   *string
+	customer string
+	total    string
+	date     time.Time
+}
+
+func lockInvoice(q *req, tx pgx.Tx, id uuid.UUID) (invoiceState, error) {
+	var s invoiceState
+	err := tx.QueryRow(q.ctx, `
+		SELECT i.status, i.version, i.branch_id, b.name, i.invoice_no, i.customer->>'name', i.total::text, i.invoice_date
+		  FROM sales_invoices i JOIN branches b ON b.id = i.branch_id
+		 WHERE i.id = $1 AND i.deleted_at IS NULL FOR UPDATE OF i`, id).
+		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.number, &s.customer, &s.total, &s.date)
+	return s, err
+}
+
+func (h *Handler) updateInvoice(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "invoiceID")
+	if !ok {
+		return
+	}
+	var in invoiceInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	p, fields := in.parse()
+	if len(fields) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
+		return
+	}
+	q := begin(r)
+	var version int
+	err := h.tx(q, resInvoice, authz.Edit, func(tx pgx.Tx) error {
+		s, err := lockInvoice(q, tx, id)
+		if err != nil {
+			return err
+		}
+		if !q.perms.CanAt(resInvoice, authz.Edit, s.branch) {
+			return forbidden("You cannot edit invoices at " + s.branchNm + ".")
+		}
+		if s.status != "draft" {
+			return conflict("not_draft", "Only drafts can be edited. An approved invoice can be cancelled and issued again.")
+		}
+		if in.Version != s.version {
+			return conflict("stale", "Someone else saved this invoice after you opened it. Reload it to see their changes.")
+		}
+		if err := h.resolve(q, tx, p, authz.Edit); err != nil {
+			return err
+		}
+		t := p.totals
+		if _, err := tx.Exec(q.ctx, `
+			UPDATE sales_invoices SET branch_id = $2, business_type_id = $3, invoice_date = $4, due_date = $5, customer_id = $6,
+			       customer = $7, place_of_supply = $8, supply_type = $9, reference = NULLIF($10, ''), notes = NULLIF($11, ''),
+			       subtotal = $12::numeric, cgst = $13::numeric, sgst = $14::numeric, igst = $15::numeric,
+			       round_off = $16::numeric, total = $17::numeric, version = version + 1, updated_by = $18, updated_at = now()
+			 WHERE id = $1`,
+			id, p.branch.ID, p.typeID, p.date, p.due, p.in.CustomerID, p.cust, p.pos, supply(p.intra), p.ref, p.notes,
+			tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total), q.p.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `DELETE FROM sales_invoice_lines WHERE invoice_id = $1`, id); err != nil {
+			return err
+		}
+		if err := h.writeLines(q, tx, id, p); err != nil {
+			return err
+		}
+		version = s.version + 1
+		q.audit(tx, "sales.invoice_updated", "sales_invoice", id.String(), map[string]any{
+			"customer": customerName(p.cust), "total": tax.Money(t.Total)})
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"id": id, "version": version})
+}
+
+func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "invoiceID")
+	if !ok {
+		return
+	}
+	q := begin(r)
+	var number string
+	err := h.tx(q, resInvoice, authz.Approve, func(tx pgx.Tx) error {
+		s, err := lockInvoice(q, tx, id)
+		if err != nil {
+			return err
+		}
+		if !q.perms.CanAt(resInvoice, authz.Approve, s.branch) {
+			return forbidden("You cannot approve invoices at " + s.branchNm + ".")
+		}
+		if s.status != "draft" {
+			return conflict("not_draft", "This invoice is already approved.")
+		}
+		if s.date.After(tax.Today()) {
+			return conflict("future_date", "An invoice dated in the future cannot be approved yet. Change its date or approve it on that day.")
+		}
+		var startMonth int
+		var branchCode string
+		if err := tx.QueryRow(q.ctx, `SELECT c.fiscal_year_start, b.code FROM companies c JOIN branches b ON b.company_id = c.id
+			WHERE c.id = $1 AND b.id = $2`, q.company, s.branch).Scan(&startMonth, &branchCode); err != nil {
+			return err
+		}
+		fy := tax.FiscalYear(s.date, startMonth)
+		if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, $3, $4)
+			ON CONFLICT DO NOTHING`, q.company, s.branch, resInvoice, fy); err != nil {
+			return err
+		}
+		var n int
+		// The row lock makes concurrent approvals wait, so numbers have no gaps or repeats.
+		if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = next_no + 1
+			WHERE company_id = $1 AND branch_id = $2 AND doc_type = $3 AND fiscal_year = $4 RETURNING next_no - 1`,
+			q.company, s.branch, resInvoice, fy).Scan(&n); err != nil {
+			return err
+		}
+		number = fmt.Sprintf("%s/%s/%04d", branchCode, fy, n)
+		if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET status = 'posted', invoice_no = $2, posted_by = $3, posted_at = now(),
+			version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
+			return err
+		}
+		// The goods leave the branch's stock in the same transaction as the approval.
+		if err := stock.SalesInvoice(q.ctx, tx, id, q.p.UserID, false); err != nil {
+			return err
+		}
+		// And the books: receivable, sales, output GST and the cost of the goods.
+		if err := ledger.SalesInvoice(q.ctx, tx, id, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "sales.invoice_approved", "sales_invoice", id.String(), map[string]any{
+			"number": number, "customer": s.customer, "total": s.total})
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"number": number})
+}
+
+func (h *Handler) cancelInvoice(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "invoiceID")
+	if !ok {
+		return
+	}
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	in.Reason = strings.TrimSpace(in.Reason)
+	if len(in.Reason) < 3 || len(in.Reason) > 200 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+			map[string]string{"reason": "Give a reason of 3 to 200 characters."})
+		return
+	}
+	q := begin(r)
+	err := h.tx(q, resInvoice, authz.Delete, func(tx pgx.Tx) error {
+		s, err := lockInvoice(q, tx, id)
+		if err != nil {
+			return err
+		}
+		if !q.perms.CanAt(resInvoice, authz.Delete, s.branch) {
+			return forbidden("You cannot cancel invoices at " + s.branchNm + ".")
+		}
+		if s.status != "posted" {
+			return conflict("not_posted", "Only approved invoices can be cancelled. A draft can be deleted.")
+		}
+		if paid, err := ledger.Settled(q.ctx, tx, id); err != nil {
+			return err
+		} else if len(paid) > 0 {
+			return conflict("has_payments", "Receipts settle part of this invoice ("+strings.Join(paid, ", ")+
+				"). Cancel them, or allocate them elsewhere, before cancelling the invoice.")
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(),
+			cancel_reason = $3, version = version + 1 WHERE id = $1`, id, q.p.UserID, in.Reason); err != nil {
+			return err
+		}
+		if err := stock.SalesInvoice(q.ctx, tx, id, q.p.UserID, true); err != nil { // the goods come back
+			return err
+		}
+		if err := ledger.Reverse(q.ctx, tx, ledger.SourceSales, id, q.p.UserID, in.Reason); err != nil {
+			return err
+		}
+		q.audit(tx, "sales.invoice_cancelled", "sales_invoice", id.String(), map[string]any{
+			"number": *s.number, "customer": s.customer, "total": s.total, "reason": in.Reason})
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) deleteInvoice(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "invoiceID")
+	if !ok {
+		return
+	}
+	q := begin(r)
+	err := h.tx(q, resInvoice, authz.Delete, func(tx pgx.Tx) error {
+		s, err := lockInvoice(q, tx, id)
+		if err != nil {
+			return err
+		}
+		if !q.perms.CanAt(resInvoice, authz.Delete, s.branch) {
+			return forbidden("You cannot delete invoices at " + s.branchNm + ".")
+		}
+		if s.status != "draft" {
+			return conflict("not_draft", "A numbered invoice cannot be deleted. Cancel it instead.")
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET deleted_at = now(), updated_by = $2, updated_at = now() WHERE id = $1`,
+			id, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "sales.invoice_deleted", "sales_invoice", id.String(), map[string]any{"customer": s.customer, "total": s.total})
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- Reading ----
+
+type lineView struct {
+	ItemID      *uuid.UUID `json:"itemId"`
+	Description string     `json:"description"`
+	HSN         string     `json:"hsn"`
+	Quantity    string     `json:"quantity"`
+	Unit        string     `json:"unit"`
+	Rate        string     `json:"rate"`
+	DiscountPct string     `json:"discountPct"`
+	Taxable     string     `json:"taxable"`
+	GSTRate     string     `json:"gstRate"`
+	CGST        string     `json:"cgst"`
+	SGST        string     `json:"sgst"`
+	IGST        string     `json:"igst"`
+	Total       string     `json:"total"`
+}
+
+type ref struct {
+	ID   uuid.UUID `json:"id"`
+	Code string    `json:"code,omitempty"`
+	Name string    `json:"name"`
+}
+
+type invoiceView struct {
+	ID            uuid.UUID           `json:"id"`
+	Number        *string             `json:"number"`
+	Status        string              `json:"status"`
+	Branch        ref                 `json:"branch"`
+	BusinessType  ref                 `json:"businessType"`
+	CustomerID    uuid.UUID           `json:"customerId"`
+	Customer      json.RawMessage     `json:"customer"`
+	InvoiceDate   string              `json:"invoiceDate"`
+	DueDate       string              `json:"dueDate"`
+	PlaceOfSupply string              `json:"placeOfSupply"`
+	PlaceName     string              `json:"placeOfSupplyName"`
+	SupplyType    string              `json:"supplyType"`
+	Reference     string              `json:"reference"`
+	Notes         string              `json:"notes"`
+	Lines         []lineView          `json:"lines"`
+	Subtotal      string              `json:"subtotal"`
+	CGST          string              `json:"cgst"`
+	SGST          string              `json:"sgst"`
+	IGST          string              `json:"igst"`
+	RoundOff      string              `json:"roundOff"`
+	Total         string              `json:"total"`
+	AmountPaid    string              `json:"amountPaid"`
+	Balance       string              `json:"balance"`
+	PaymentStatus string              `json:"paymentStatus"` // unpaid | partly_paid | paid, once approved
+	Payments      []ledger.Settlement `json:"payments"`
+	PrintCount    int                 `json:"printCount"`
+	Version       int                 `json:"version"`
+	CreatedBy     string              `json:"createdBy"`
+	CreatedAt     time.Time           `json:"createdAt"`
+	UpdatedBy     *string             `json:"updatedBy"`
+	UpdatedAt     *time.Time          `json:"updatedAt"`
+	PostedBy      *string             `json:"postedBy"`
+	PostedAt      *time.Time          `json:"postedAt"`
+	CancelledBy   *string             `json:"cancelledBy"`
+	CancelledAt   *time.Time          `json:"cancelledAt"`
+	CancelReason  *string             `json:"cancelReason"`
+	Can           map[string]bool     `json:"can"`
+}
+
+func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, error) {
+	v := &invoiceView{}
+	var total, paid int64
+	err := tx.QueryRow(q.ctx, `
+		SELECT i.id, i.invoice_no, i.status, b.id, b.code, b.name, t.id, t.name, i.customer_id, i.customer,
+		       to_char(i.invoice_date, 'YYYY-MM-DD'), to_char(i.due_date, 'YYYY-MM-DD'), i.place_of_supply, i.supply_type,
+		       COALESCE(i.reference, ''), COALESCE(i.notes, ''), i.subtotal::text, i.cgst::text, i.sgst::text, i.igst::text,
+		       i.round_off::text, i.total::text, i.amount_paid::text, (i.total * 100)::bigint, (i.amount_paid * 100)::bigint,
+		       i.print_count, i.version, cu.full_name, i.created_at, uu.full_name, i.updated_at,
+		       pu.full_name, i.posted_at, xu.full_name, i.cancelled_at, i.cancel_reason
+		  FROM sales_invoices i
+		  JOIN branches b        ON b.id = i.branch_id
+		  JOIN business_types t  ON t.id = i.business_type_id
+		  JOIN users cu          ON cu.id = i.created_by
+		  LEFT JOIN users uu     ON uu.id = i.updated_by
+		  LEFT JOIN users pu     ON pu.id = i.posted_by
+		  LEFT JOIN users xu     ON xu.id = i.cancelled_by
+		 WHERE i.id = $1 AND i.deleted_at IS NULL`, id).
+		Scan(&v.ID, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &v.BusinessType.ID, &v.BusinessType.Name,
+			&v.CustomerID, &v.Customer, &v.InvoiceDate, &v.DueDate, &v.PlaceOfSupply, &v.SupplyType, &v.Reference, &v.Notes,
+			&v.Subtotal, &v.CGST, &v.SGST, &v.IGST, &v.RoundOff, &v.Total, &v.AmountPaid, &total, &paid, &v.PrintCount, &v.Version,
+			&v.CreatedBy, &v.CreatedAt, &v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason)
+	if err != nil {
+		return nil, err
+	}
+	v.PlaceName = tax.StateName(v.PlaceOfSupply)
+	v.Balance, v.PaymentStatus = tax.Money(total-paid), ledger.PaymentStatus(v.Status, total, paid)
+	v.Payments = []ledger.Settlement{}
+	if v.Status != "draft" && q.perms.CanAt(resPayment, authz.Read, v.Branch.ID) {
+		if v.Payments, err = ledger.Settlements(q.ctx, tx, id); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := tx.Query(q.ctx, `
+		SELECT item_id, description, hsn_code, quantity::text, unit, rate::text, discount_pct::text, taxable::text,
+		       gst_rate::text, cgst::text, sgst::text, igst::text, total::text
+		  FROM sales_invoice_lines WHERE invoice_id = $1 ORDER BY line_no`, id)
+	if err != nil {
+		return nil, err
+	}
+	v.Lines, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (lineView, error) {
+		var l lineView
+		err := row.Scan(&l.ItemID, &l.Description, &l.HSN, &l.Quantity, &l.Unit, &l.Rate, &l.DiscountPct, &l.Taxable,
+			&l.GSTRate, &l.CGST, &l.SGST, &l.IGST, &l.Total)
+		return l, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	at := func(a authz.Action) bool { return q.perms.CanAt(resInvoice, a, v.Branch.ID) }
+	draft, posted := v.Status == "draft", v.Status == "posted"
+	v.Can = map[string]bool{
+		"edit": draft && at(authz.Edit), "delete": draft && at(authz.Delete), "approve": draft && at(authz.Approve),
+		"cancel": posted && at(authz.Delete), "print": at(authz.Print),
+		"receive": posted && paid < total && q.perms.CanAt(resPayment, authz.Create, v.Branch.ID),
+	}
+	return v, nil
+}
+
+func (h *Handler) getInvoice(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "invoiceID")
+	if !ok {
+		return
+	}
+	q := begin(r)
+	var v *invoiceView
+	err := h.tx(q, resInvoice, authz.Read, func(tx pgx.Tx) (err error) {
+		v, err = h.loadInvoice(q, tx, id)
+		return err
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, v)
+}
+
+// printInvoice returns what the printed copy shows.
+func (h *Handler) printInvoice(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "invoiceID")
+	if !ok {
+		return
+	}
+	q := begin(r)
+	var v *invoiceView
+	var company struct {
+		LegalName string          `json:"legalName"`
+		GSTIN     string          `json:"gstin"`
+		Address   json.RawMessage `json:"address"`
+		Currency  string          `json:"currency"`
+	}
+	var branch struct {
+		Name      string          `json:"name"`
+		Address   json.RawMessage `json:"address"`
+		StateCode string          `json:"stateCode"`
+		State     string          `json:"state"`
+	}
+	err := h.tx(q, resInvoice, authz.Print, func(tx pgx.Tx) (err error) {
+		if v, err = h.loadInvoice(q, tx, id); err != nil {
+			return err
+		}
+		if !v.Can["print"] {
+			return forbidden("You cannot print invoices at " + v.Branch.Name + ".")
+		}
+		var state string
+		if err := tx.QueryRow(q.ctx, `
+			SELECT c.legal_name, COALESCE(c.tax_id, ''), c.base_currency,
+			       COALESCE((SELECT h.address FROM branches h WHERE h.company_id = c.id AND h.kind = 'head_office' AND h.is_active LIMIT 1), '{}'),
+			       b.name, COALESCE(b.address, '{}'), COALESCE(b.address->>'state', '')
+			  FROM companies c JOIN branches b ON b.company_id = c.id WHERE c.id = $1 AND b.id = $2`, q.company, v.Branch.ID).
+			Scan(&company.LegalName, &company.GSTIN, &company.Currency, &company.Address, &branch.Name, &branch.Address, &state); err != nil {
+			return err
+		}
+		branch.StateCode = tax.StateCodeOf(state)
+		branch.State = tax.StateName(branch.StateCode)
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"invoice": v, "company": company, "branch": branch})
+}
+
+// recordPrint counts a printed copy of an approved invoice, just before the browser prints it.
+func (h *Handler) recordPrint(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "invoiceID")
+	if !ok {
+		return
+	}
+	q := begin(r)
+	var copyNo int
+	err := h.tx(q, resInvoice, authz.Print, func(tx pgx.Tx) error {
+		s, err := lockInvoice(q, tx, id)
+		if err != nil {
+			return err
+		}
+		if !q.perms.CanAt(resInvoice, authz.Print, s.branch) {
+			return forbidden("You cannot print invoices at " + s.branchNm + ".")
+		}
+		if s.status != "posted" {
+			return nil // drafts and cancelled invoices print marked as such, uncounted
+		}
+		if err := tx.QueryRow(q.ctx, `UPDATE sales_invoices SET print_count = print_count + 1 WHERE id = $1 RETURNING print_count`,
+			id).Scan(&copyNo); err != nil {
+			return err
+		}
+		q.audit(tx, "sales.invoice_printed", "sales_invoice", id.String(), map[string]any{"number": *s.number, "copy": copyNo})
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"printCount": copyNo})
+}
+
+// ---- Lists ----
+
+type listFilter struct {
+	status, search, from, to string
+	branch                   *uuid.UUID
+}
+
+func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
+	v := r.URL.Query()
+	f := listFilter{status: v.Get("status"), search: strings.TrimSpace(v.Get("q")), from: v.Get("from"), to: v.Get("to")}
+	bad := map[string]string{}
+	switch f.status {
+	case "", "draft", "posted", "cancelled":
+	default:
+		bad["status"] = "Unknown status."
+	}
+	for k, d := range map[string]string{"from": f.from, "to": f.to} {
+		if d != "" {
+			if _, err := time.Parse(dateLayout, d); err != nil {
+				bad[k] = "Use a date like 2026-04-01."
+			}
+		}
+	}
+	if len(f.search) > 80 {
+		f.search = f.search[:80]
+	}
+	f.branch = q.scope.Branch // the working branch narrows every list
+	if b := v.Get("branch"); b != "" && f.branch == nil {
+		if id, err := uuid.Parse(b); err == nil {
+			f.branch = &id
+		}
+	}
+	return f, bad
+}
+
+// where builds the filter; $1..$5 are search, from, to, branch, status.
+const listWhere = `i.deleted_at IS NULL
+	AND ($1 = '' OR i.invoice_no ILIKE '%' || $1 || '%' OR i.customer->>'name' ILIKE '%' || $1 || '%'
+	     OR i.reference ILIKE '%' || $1 || '%' OR i.customer->>'gstin' ILIKE $1 || '%')
+	AND ($2 = '' OR i.invoice_date >= $2::date)
+	AND ($3 = '' OR i.invoice_date <= $3::date)
+	AND ($4::uuid IS NULL OR i.branch_id = $4)`
+
+func (f listFilter) args() []any { return []any{f.search, f.from, f.to, f.branch} }
+
+type invoiceRow struct {
+	ID            uuid.UUID `json:"id"`
+	Number        *string   `json:"number"`
+	Status        string    `json:"status"`
+	InvoiceDate   string    `json:"invoiceDate"`
+	DueDate       string    `json:"dueDate"`
+	Customer      string    `json:"customer"`
+	GSTIN         string    `json:"gstin"`
+	Branch        ref       `json:"branch"`
+	Subtotal      string    `json:"subtotal"`
+	Tax           string    `json:"tax"`
+	Total         string    `json:"total"`
+	CreatedBy     string    `json:"createdBy"`
+	Balance       string    `json:"balance"`
+	PaymentStatus string    `json:"paymentStatus"`
+}
+
+var sorts = map[string]string{
+	"date": "i.invoice_date, i.created_at", "-date": "i.invoice_date DESC, i.created_at DESC",
+	"number": "i.invoice_no NULLS LAST", "-number": "i.invoice_no DESC NULLS LAST",
+	"customer": "i.customer->>'name', i.invoice_date DESC", "-customer": "i.customer->>'name' DESC, i.invoice_date DESC",
+	"total": "i.total, i.invoice_date DESC", "-total": "i.total DESC, i.invoice_date DESC",
+}
+
+func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	f, bad := readFilter(r, q)
+	if len(bad) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the filters.", bad)
+		return
+	}
+	order, ok := sorts[r.URL.Query().Get("sort")]
+	if !ok {
+		order = sorts["-date"]
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = max(page, 1)
+	const size = 25
+	var list []invoiceRow
+	counts := map[string]int{"all": 0, "draft": 0, "posted": 0, "cancelled": 0}
+	var postedValue, outstanding string
+	var total int
+	err := h.tx(q, resInvoice, authz.View, func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `SELECT i.status, count(*) FROM sales_invoices i WHERE `+listWhere+` GROUP BY i.status`, f.args()...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var s string
+			var n int
+			if err := rows.Scan(&s, &n); err != nil {
+				rows.Close()
+				return err
+			}
+			counts[s] = n
+			counts["all"] += n
+		}
+		rows.Close()
+		total = counts["all"]
+		if f.status != "" {
+			total = counts[f.status]
+		}
+		args := append(f.args(), f.status)
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(sum(i.total), 0)::numeric(18,2)::text, COALESCE(sum(i.total - i.amount_paid), 0)::numeric(18,2)::text
+			FROM sales_invoices i WHERE `+listWhere+` AND i.status = 'posted' AND ($5 = '' OR $5 = 'posted')`, args...).Scan(&postedValue, &outstanding); err != nil {
+			return err
+		}
+		rows, err = tx.Query(q.ctx, `
+			SELECT i.id, i.invoice_no, i.status, to_char(i.invoice_date, 'YYYY-MM-DD'), to_char(i.due_date, 'YYYY-MM-DD'),
+			       i.customer->>'name', COALESCE(i.customer->>'gstin', ''), b.id, b.code, b.name,
+			       i.subtotal::text, (i.cgst + i.sgst + i.igst)::text, i.total::text, u.full_name,
+			       (i.total - i.amount_paid)::text, (i.total * 100)::bigint, (i.amount_paid * 100)::bigint
+			  FROM sales_invoices i JOIN branches b ON b.id = i.branch_id JOIN users u ON u.id = i.created_by
+			 WHERE `+listWhere+` AND ($5 = '' OR i.status = $5)
+			 ORDER BY `+order+` LIMIT `+strconv.Itoa(size)+` OFFSET `+strconv.Itoa((page-1)*size), args...)
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (invoiceRow, error) {
+			var x invoiceRow
+			var total, paid int64
+			err := row.Scan(&x.ID, &x.Number, &x.Status, &x.InvoiceDate, &x.DueDate, &x.Customer, &x.GSTIN,
+				&x.Branch.ID, &x.Branch.Code, &x.Branch.Name, &x.Subtotal, &x.Tax, &x.Total, &x.CreatedBy, &x.Balance, &total, &paid)
+			x.PaymentStatus = ledger.PaymentStatus(x.Status, total, paid)
+			return x, err
+		})
+		return err
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"items": list, "total": total, "page": page, "pageSize": size, "counts": counts, "postedValue": postedValue, "outstanding": outstanding,
+		"can": map[string]bool{
+			"create":   anywhere(q.scope, resInvoice, authz.Create),
+			"download": anywhere(q.scope, resInvoice, authz.Download),
+		},
+	})
+}
+
+// ---- Form support ----
+
+func (h *Handler) invoiceOptions(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	type branchOpt struct {
+		ID        uuid.UUID `json:"id"`
+		Code      string    `json:"code"`
+		Name      string    `json:"name"`
+		StateCode string    `json:"stateCode"`
+		CanCreate bool      `json:"canCreate"`
+		CanEdit   bool      `json:"canEdit"`
+	}
+	ids := make([]uuid.UUID, 0, len(q.perms.Company.Branches))
+	for _, b := range q.perms.Company.Branches {
+		ids = append(ids, b.ID)
+	}
+	rows, err := h.pool.Query(q.ctx, `
+		SELECT b.id, b.code, b.name, COALESCE(b.address->>'state', ''), COALESCE(c.tax_id, '')
+		  FROM branches b JOIN companies c ON c.id = b.company_id
+		 WHERE b.id = ANY($1) AND b.is_active ORDER BY (b.kind = 'head_office') DESC, b.name`, ids)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	branches := []branchOpt{}
+	for rows.Next() {
+		var b branchOpt
+		var state, gstin string
+		if err := rows.Scan(&b.ID, &b.Code, &b.Name, &state, &gstin); err != nil {
+			rows.Close()
+			httpx.Internal(w, r, err)
+			return
+		}
+		b.StateCode = tax.StateCodeOf(state)
+		if b.StateCode == "" && len(gstin) >= 2 {
+			b.StateCode = gstin[:2]
+		}
+		b.CanCreate = q.perms.CanAt(resInvoice, authz.Create, b.ID)
+		b.CanEdit = q.perms.CanAt(resInvoice, authz.Edit, b.ID)
+		if b.CanCreate || b.CanEdit {
+			branches = append(branches, b)
+		}
+	}
+	rows.Close()
+	type typeOpt struct {
+		ID      uuid.UUID `json:"id"`
+		Name    string    `json:"name"`
+		Primary bool      `json:"primary"`
+	}
+	types := []typeOpt{}
+	for _, t := range q.perms.Company.Types {
+		types = append(types, typeOpt{t.TypeID, t.Type, t.Primary})
+	}
+	rates := tax.Rates()
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"branches": branches, "businessTypes": types, "states": tax.States, "gstRates": rates,
+		"today": tax.Today().Format(dateLayout),
+	})
+}
+
+type itemRow struct {
+	ID      uuid.UUID `json:"id"`
+	Code    string    `json:"code"`
+	Name    string    `json:"name"`
+	HSN     string    `json:"hsn"`
+	Unit    string    `json:"unit"`
+	Rate    string    `json:"rate"`
+	GSTRate string    `json:"gstRate"`
+}
+
+func (h *Handler) lookupItems(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	var list []itemRow
+	err := h.tx(q, resInvoice, anyOf(q, authz.Create, authz.Edit), func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `
+			SELECT id, code, name, hsn_code, unit, sale_price::text, gst_rate::text FROM items
+			 WHERE is_active AND ($1 = '' OR name ILIKE '%' || $1 || '%' OR code ILIKE $1 || '%' OR hsn_code LIKE $1 || '%')
+			 ORDER BY name LIMIT 20`, search)
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, pgx.RowToStructByPos[itemRow])
+		return err
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"items": list})
+}

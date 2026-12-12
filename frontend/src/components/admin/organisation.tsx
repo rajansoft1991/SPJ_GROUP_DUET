@@ -1,0 +1,414 @@
+"use client";
+
+import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { MapPin, Pencil, Plus, Undo2 } from "lucide-react";
+import { toast } from "sonner";
+import { useAdmin, useAdminCall, type Address, type BranchesResponse, type BranchRow, type CompanySettings, type ModuleRow } from "@/lib/admin";
+import { errorMessage } from "@/lib/api";
+import { STATES } from "@/lib/documents";
+import { BRANCH_KIND_LABEL, type BranchKind } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from "@/components/ui/controls";
+import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
+import { Field, Input } from "@/components/ui/form";
+import { AdminPage, fieldErrors, formatDate, formError, Loaded } from "./shared";
+
+// ---------- Branches ----------
+
+export function BranchesView() {
+  const branches = useAdmin<BranchesResponse>("branches");
+  const [editing, setEditing] = useState<BranchRow | "new" | null>(null);
+  return (
+    <AdminPage
+      resource="admin.branch"
+      title="Branches"
+      description="Offices, plants, warehouses and stores. A role can be limited to one branch, so people there see only its work."
+      actions={
+        branches.data?.canCreate && (
+          <Button onClick={() => setEditing("new")}>
+            <Plus />
+            Add location
+          </Button>
+        )
+      }
+    >
+      <Loaded query={branches}>
+        {(data) =>
+          data.branches.length === 0 ? (
+            <Card>
+              <EmptyState icon={<MapPin />} title="No locations yet" />
+            </Card>
+          ) : (
+            <Card className="overflow-hidden">
+              <Table>
+                <THead>
+                  <tr>
+                    <TH>Location</TH>
+                    <TH>Kind</TH>
+                    <TH>Address</TH>
+                    <TH className="text-right">People limited here</TH>
+                    <TH>Status</TH>
+                    <TH className="w-12">
+                      <span className="sr-only">Edit</span>
+                    </TH>
+                  </tr>
+                </THead>
+                <tbody>
+                  {data.branches.map((b) => (
+                    <TR key={b.id} className={cn(!b.isActive && "text-muted-foreground")}>
+                      <TD>
+                        <div className="font-medium">{b.name}</div>
+                        <code className="text-[0.75rem] text-muted-foreground">{b.code}</code>
+                      </TD>
+                      <TD>
+                        <Badge tone={b.kind === "head_office" ? "primary" : "neutral"}>{BRANCH_KIND_LABEL[b.kind]}</Badge>
+                      </TD>
+                      <TD className="text-[0.8125rem]">{[b.address.line1, b.address.city, b.address.state].filter(Boolean).join(", ") || "—"}</TD>
+                      <TD className="text-right tabular-nums">{b.users}</TD>
+                      <TD>
+                        <Badge tone={b.isActive ? "success" : "outline"}>{b.isActive ? "Open" : "Closed"}</Badge>
+                      </TD>
+                      <TD>
+                        {data.canEdit && (
+                          <Button variant="ghost" size="icon-sm" aria-label={`Edit ${b.name}`} onClick={() => setEditing(b)}>
+                            <Pencil className="text-muted-foreground" />
+                          </Button>
+                        )}
+                      </TD>
+                    </TR>
+                  ))}
+                </tbody>
+              </Table>
+            </Card>
+          )
+        }
+      </Loaded>
+      {editing && <BranchDialog branch={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+    </AdminPage>
+  );
+}
+
+const emptyAddress: Address = { line1: "", line2: "", city: "", state: "", postalCode: "" };
+
+function BranchDialog({ branch, onClose }: { branch: BranchRow | null; onClose: () => void }) {
+  const { call, refresh } = useAdminCall();
+  const [code, setCode] = useState(branch?.code ?? "");
+  const [name, setName] = useState(branch?.name ?? "");
+  const [kind, setKind] = useState<BranchKind>(branch?.kind ?? "branch");
+  const [address, setAddress] = useState<Address>({ ...emptyAddress, ...branch?.address });
+  const [isActive, setIsActive] = useState(branch?.isActive ?? true);
+  const save = useMutation({
+    mutationFn: () =>
+      branch
+        ? call(`branches/${branch.id}`, "PUT", { name, kind, address, isActive })
+        : call("branches", "POST", { code, name, kind, address }),
+    onSuccess: () => {
+      toast.success(branch ? `${name} saved.` : `${name} added.`);
+      refresh(true); // the branch picker in the top bar lists branches too
+      onClose();
+    },
+  });
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, ["code", "name", "kind", "isActive", "address.line1", "address.line2", "address.city", "address.state", "address.postalCode"]);
+  const addr = (k: keyof Address) => (e: React.ChangeEvent<HTMLInputElement>) => setAddress((a) => ({ ...a, [k]: e.target.value }));
+
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={branch ? `Edit ${branch.name}` : "Add a location"}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button form="branch-form" type="submit" loading={save.isPending}>
+            {branch ? "Save" : "Add location"}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="branch-form"
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        {general && <Alert tone="error">{general}</Alert>}
+        <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
+          <Field label="Code" htmlFor="br-code" error={errors.code} hint={branch ? "Fixed" : undefined}>
+            <Input
+              id="br-code"
+              className="font-mono uppercase"
+              required
+              maxLength={10}
+              disabled={!!branch}
+              value={code}
+              aria-invalid={!!errors.code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+            />
+          </Field>
+          <Field label="Name" htmlFor="br-name" error={errors.name}>
+            <Input id="br-name" required maxLength={80} autoFocus value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+        </div>
+        <Field label="Kind" htmlFor="br-kind" error={errors.kind}>
+          <Select id="br-kind" value={kind} aria-invalid={!!errors.kind} onChange={(e) => setKind(e.target.value as BranchKind)}>
+            {Object.entries(BRANCH_KIND_LABEL).map(([k, label]) => (
+              <option key={k} value={k}>
+                {label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Address" htmlFor="br-line1" error={errors["address.line1"]}>
+          <Input id="br-line1" placeholder="Street and number" value={address.line1} onChange={addr("line1")} />
+        </Field>
+        <Input aria-label="Address line 2" placeholder="Area or landmark (optional)" value={address.line2} onChange={addr("line2")} />
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field label="City" htmlFor="br-city" error={errors["address.city"]}>
+            <Input id="br-city" value={address.city} onChange={addr("city")} />
+          </Field>
+          <Field label="State" htmlFor="br-state" error={errors["address.state"]} hint="GST on invoices depends on it.">
+            <Select id="br-state" value={address.state} onChange={(e) => setAddress((a) => ({ ...a, state: e.target.value }))}>
+              <option value="">Choose…</option>
+              {address.state && !STATES.some((s) => s.name === address.state) && <option value={address.state}>{address.state}</option>}
+              {STATES.filter((s) => s.code !== "96").map((s) => (
+                <option key={s.code} value={s.name}>
+                  {s.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="PIN code" htmlFor="br-pin" error={errors["address.postalCode"]}>
+            <Input id="br-pin" inputMode="numeric" value={address.postalCode} onChange={addr("postalCode")} />
+          </Field>
+        </div>
+        {branch && (
+          <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
+            <div>
+              <label htmlFor="br-active" className="text-sm font-medium">
+                Open
+              </label>
+              <p className="text-[0.8125rem] text-muted-foreground">
+                {errors.isActive ?? "A closed location keeps its history but cannot be chosen for new work."}
+              </p>
+            </div>
+            <Switch id="br-active" checked={isActive} onCheckedChange={setIsActive} />
+          </div>
+        )}
+      </form>
+    </FormDialog>
+  );
+}
+
+// ---------- Company settings and modules ----------
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+export function CompanyView() {
+  const settings = useAdmin<CompanySettings>("company");
+  return (
+    <AdminPage resource="admin.company" title="Company settings" description="Legal details, and which modules this company uses.">
+      <Loaded query={settings} rows={8}>
+        {(s) => (
+          <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+            <div className="space-y-6">
+              <DetailsCard key={JSON.stringify(s.company)} s={s} />
+              <TypesCard s={s} />
+            </div>
+            <ModulesCard s={s} />
+          </div>
+        )}
+      </Loaded>
+    </AdminPage>
+  );
+}
+
+function DetailsCard({ s }: { s: CompanySettings }) {
+  const c = s.company;
+  const { call, refresh } = useAdminCall();
+  const [legalName, setLegalName] = useState(c.legalName);
+  const [shortName, setShortName] = useState(c.shortName);
+  const [taxId, setTaxId] = useState(c.taxId ?? "");
+  const [fiscalYearStart, setFiscalYearStart] = useState(c.fiscalYearStart);
+  const dirty = legalName !== c.legalName || shortName !== c.shortName || taxId !== (c.taxId ?? "") || fiscalYearStart !== c.fiscalYearStart;
+  const save = useMutation({
+    mutationFn: () => call("company", "PUT", { legalName, shortName, taxId, fiscalYearStart }),
+    onSuccess: () => {
+      toast.success("Company details saved.");
+      refresh(true);
+    },
+  });
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, ["legalName", "shortName", "taxId", "fiscalYearStart"]);
+  const ro = !s.canEdit;
+
+  return (
+    <Card>
+      <CardHeader title="Details" description={`${c.code} · part of ${c.group} · since ${formatDate(c.createdAt)}`} />
+      <CardBody>
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate();
+          }}
+        >
+          {general && <Alert tone="error">{general}</Alert>}
+          <Field label="Legal name" htmlFor="co-legal" error={errors.legalName}>
+            <Input id="co-legal" disabled={ro} value={legalName} maxLength={160} aria-invalid={!!errors.legalName} onChange={(e) => setLegalName(e.target.value)} />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Short name" htmlFor="co-short" error={errors.shortName} hint="Shown in menus and the company switcher.">
+              <Input id="co-short" disabled={ro} value={shortName} maxLength={40} aria-invalid={!!errors.shortName} onChange={(e) => setShortName(e.target.value)} />
+            </Field>
+            <Field label="GSTIN / tax ID" htmlFor="co-tax" error={errors.taxId}>
+              <Input
+                id="co-tax"
+                className="font-mono uppercase"
+                disabled={ro}
+                value={taxId}
+                maxLength={20}
+                aria-invalid={!!errors.taxId}
+                onChange={(e) => setTaxId(e.target.value.toUpperCase())}
+              />
+            </Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Financial year starts in" htmlFor="co-fy" error={errors.fiscalYearStart}>
+              <Select id="co-fy" disabled={ro} value={fiscalYearStart} onChange={(e) => setFiscalYearStart(Number(e.target.value))}>
+                {MONTHS.map((m, i) => (
+                  <option key={m} value={i + 1}>
+                    {m}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Base currency" htmlFor="co-cur" hint="Fixed once the company has transactions.">
+              <Input id="co-cur" disabled value={c.currency} />
+            </Field>
+          </div>
+          {s.canEdit && (
+            <div className="flex justify-end gap-2 pt-1">
+              {dirty && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setLegalName(c.legalName);
+                    setShortName(c.shortName);
+                    setTaxId(c.taxId ?? "");
+                    setFiscalYearStart(c.fiscalYearStart);
+                  }}
+                >
+                  Discard
+                </Button>
+              )}
+              <Button type="submit" disabled={!dirty} loading={save.isPending}>
+                Save details
+              </Button>
+            </div>
+          )}
+        </form>
+      </CardBody>
+    </Card>
+  );
+}
+
+function TypesCard({ s }: { s: CompanySettings }) {
+  return (
+    <Card>
+      <CardHeader title="Types of business" description="Set by the group. They decide which modules are on by default." />
+      <CardBody>
+        <ul className="space-y-2">
+          {s.types.map((t) => (
+            <li key={t.typeId} className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm">
+              <div>
+                <div className="font-medium">{t.type}</div>
+                <div className="text-[0.8125rem] text-muted-foreground">
+                  {t.category} › {t.subCategory}
+                </div>
+              </div>
+              {t.primary && <Badge tone="primary">Primary</Badge>}
+            </li>
+          ))}
+        </ul>
+      </CardBody>
+    </Card>
+  );
+}
+
+function ModulesCard({ s }: { s: CompanySettings }) {
+  const { call, refresh } = useAdminCall();
+  const save = useMutation({
+    mutationFn: ({ m, value }: { m: ModuleRow; value: boolean | null }) => call("company/modules", "PUT", { modules: { [m.code]: value } }),
+    onSuccess: (_, { m, value }) => {
+      toast.success(value === null ? `${m.name} now follows the types of business.` : `${m.name} switched ${value ? "on" : "off"}.`);
+      refresh(true); // menus change for everyone
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const busy = save.isPending ? save.variables?.m.code : null;
+
+  return (
+    <Card className="h-fit">
+      <CardHeader
+        title="Modules"
+        description={
+          s.canManageModules
+            ? "Modules come from the types of business. Switch one on or off here to make an exception for this company."
+            : "Modules come from the types of business. Only group administrators can switch them on or off."
+        }
+      />
+      <CardBody className="pt-2">
+        <ul className="divide-y">
+          {s.modules.map((m) => {
+            const locked = m.code === "admin";
+            return (
+              <li key={m.code} className="flex items-center justify-between gap-4 py-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={cn("text-sm font-medium", !m.enabled && "text-muted-foreground")}>{m.name}</span>
+                    {m.override !== null && <Badge tone="warning">Set for this company</Badge>}
+                  </div>
+                  <p className="text-[0.8125rem] text-muted-foreground">
+                    {locked
+                      ? "Always on."
+                      : m.inherited
+                        ? `Part of ${m.sources.join(", ")}.`
+                        : "Not part of this company's types of business."}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {m.override !== null && s.canManageModules && !locked && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={!!busy}
+                      onClick={() => save.mutate({ m, value: null })}
+                      aria-label={`Let ${m.name} follow the types of business`}
+                    >
+                      <Undo2 />
+                      Reset
+                    </Button>
+                  )}
+                  <Switch
+                    aria-label={`${m.name} module`}
+                    checked={m.enabled}
+                    disabled={!s.canManageModules || locked || !!busy}
+                    onCheckedChange={(v) => save.mutate({ m, value: v === m.inherited ? null : v })}
+                  />
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </CardBody>
+    </Card>
+  );
+}

@@ -1,0 +1,301 @@
+"use client";
+
+import { formatAmount, useModuleCall, useModuleQuery, type DocumentStatus, type State } from "./documents";
+
+export * from "./documents";
+
+// ---------- Types of the /c/{companyId}/inventory API ----------
+
+export type ItemKind = "goods" | "service";
+
+export type Item = {
+  id: string;
+  code: string;
+  name: string;
+  kind: ItemKind;
+  hsn: string;
+  unit: string;
+  salePrice: string;
+  purchasePrice: string;
+  gstRate: string;
+  reorderLevel: string;
+  isActive: boolean;
+  /** Stock over the branches the user may see (or the working branch); null for services. */
+  onHand: string | null;
+  low: boolean;
+  /** Has stock movements: kind and unit are fixed. */
+  moved: boolean;
+  createdAt: string;
+  updatedAt: string | null;
+};
+
+export type Unit = { code: string; name: string };
+
+export type ItemsResponse = {
+  items: Item[];
+  total: number;
+  page: number;
+  pageSize: number;
+  lowCount: number;
+  /** Name of the working branch the stock column counts, or null for every branch the user may see. */
+  stockAt: string | null;
+  units: Unit[];
+  gstRates: string[];
+  can: { create: boolean; edit: boolean; download: boolean };
+};
+
+export type StockBranch = { id: string; code: string; name: string; stateCode: string };
+
+export type StockRow = {
+  id: string;
+  code: string;
+  name: string;
+  unit: string;
+  reorderLevel: string;
+  purchasePrice: string;
+  /** On hand by branch id; a branch without movements is missing. */
+  byBranch: Record<string, string>;
+  total: string;
+  value: string;
+  low: boolean;
+  negative: boolean;
+};
+
+export type StockFilter = "" | "instock" | "low" | "negative";
+
+export type StockResponse = {
+  branches: StockBranch[];
+  items: StockRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: Record<StockFilter, number>;
+  value: string;
+  today: string;
+  can: { download: boolean };
+};
+
+export type DocType = "sales.invoice" | "purchase.bill" | "inventory.stock_adjustment" | "inventory.stock_transfer";
+
+export type Move = {
+  id: string;
+  date: string;
+  docType: DocType;
+  docId: string;
+  docNo: string;
+  branch: { id: string; code: string; name: string };
+  item: { id: string; code: string; name: string; unit: string };
+  narration: string;
+  qty: string;
+  rate: string;
+  /** Running balance, when the ledger is for one item. */
+  balance: string | null;
+  reversal: boolean;
+};
+
+export type LedgerResponse = {
+  branches: StockBranch[];
+  items: Move[];
+  total: number;
+  page: number;
+  pageSize: number;
+  summary: {
+    item: { id: string; code: string; name: string; unit: string };
+    kind: ItemKind;
+    reorderLevel: string;
+    purchasePrice: string;
+    opening: string;
+    closing: string;
+    in: string;
+    out: string;
+  } | null;
+  docTypes: Record<DocType, string>;
+  can: { download: boolean };
+};
+
+export type LedgerItemOption = { id: string; code: string; name: string; unit: string; isActive: boolean };
+
+// ---------- Stock adjustments and transfers ----------
+
+export type StockDocKind = "adjustment" | "transfer";
+
+export const DOC_KIND: Record<
+  StockDocKind,
+  { path: string; resource: string; title: string; noun: string; voucher: string; empty: string }
+> = {
+  adjustment: {
+    path: "inventory/adjustments",
+    resource: "inventory.stock_adjustment",
+    title: "Stock adjustments",
+    noun: "adjustment",
+    voucher: "Stock adjustment voucher",
+    empty: "Record opening stock, count differences, damage or loss.",
+  },
+  transfer: {
+    path: "inventory/transfers",
+    resource: "inventory.stock_transfer",
+    title: "Stock transfers",
+    noun: "transfer",
+    voucher: "Delivery challan",
+    empty: "Send goods from one branch to another in the same state.",
+  },
+};
+
+export type Reason = "opening" | "count" | "damage" | "expiry" | "loss" | "other";
+export type ReasonOption = { value: Reason; label: string };
+
+type BranchRef = { id: string; code: string; name: string };
+
+export type StockDocRow = {
+  id: string;
+  number: string | null;
+  status: DocumentStatus;
+  date: string;
+  branch: BranchRef;
+  toBranch: BranchRef | null;
+  reason: Reason | null;
+  reasonLabel: string;
+  reference: string;
+  lines: number;
+  value: string;
+  createdBy: string;
+};
+
+export type StockDocsResponse = {
+  items: StockDocRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: Record<"all" | DocumentStatus, number>;
+  reasons: ReasonOption[];
+  today: string;
+  can: { create: boolean };
+};
+
+export type StockDocLine = {
+  itemId: string;
+  code: string;
+  name: string;
+  hsn: string;
+  unit: string;
+  quantity: string;
+  rate: string;
+  value: string;
+  note: string;
+  /** Drafts: stock at the (sending) branch now. */
+  onHand: string | null;
+};
+
+export type StockDoc = {
+  id: string;
+  kind: StockDocKind;
+  number: string | null;
+  status: DocumentStatus;
+  branch: BranchRef;
+  toBranch: BranchRef | null;
+  date: string;
+  reason: Reason | null;
+  reasonLabel: string;
+  reference: string;
+  notes: string;
+  lines: StockDocLine[];
+  value: string;
+  printCount: number;
+  version: number;
+  createdBy: string;
+  createdAt: string;
+  updatedBy: string | null;
+  updatedAt: string | null;
+  postedBy: string | null;
+  postedAt: string | null;
+  cancelledBy: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean };
+};
+
+type PrintBranch = { name: string; address: Record<string, string>; stateCode: string; state: string };
+
+export type StockDocPrint = {
+  doc: StockDoc;
+  company: { legalName: string; gstin: string; address: Record<string, string> };
+  branch: PrintBranch;
+  toBranch: PrintBranch | null;
+};
+
+export type DocBranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean };
+
+export type StockDocOptions = {
+  branches: DocBranchOption[];
+  toBranches?: DocBranchOption[];
+  reasons?: ReasonOption[];
+  states: State[];
+  today: string;
+};
+
+export type DocItemOption = { id: string; code: string; name: string; hsn: string; unit: string; rate: string; onHand: string };
+
+// ---------- Data hooks ----------
+
+/** Reads an inventory endpoint of the current company, in the working branch. */
+export function useInventory<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
+  return useModuleQuery<T>("inventory", path, opts);
+}
+
+/** Calls an inventory endpoint and, on success, refreshes every inventory query of the company. */
+export function useInventoryCall() {
+  return useModuleCall("inventory");
+}
+
+// ---------- Quantities ----------
+
+/** Reads a quantity that may carry a sign, "-2.5" → -2500n, or null when it is not one. */
+export function parseSignedQty(s: string): bigint | null {
+  const t = s.trim();
+  const neg = t.startsWith("-");
+  const body = t.replace(/^[+-]/, "");
+  if (/^[+-]/.test(body)) return null;
+  const v = parseQty(body);
+  return v === null ? null : neg ? -v : v;
+}
+
+/** Reads a quantity in thousandths of its unit. */
+export function parseQty(s: string): bigint | null {
+  const t = s.replaceAll(",", "").trim();
+  if (t === "" || t === ".") return null;
+  const [whole0, frac = "", extra] = t.split(".");
+  if (extra !== undefined || frac.length > 3) return null;
+  const whole = whole0 === "" ? "0" : whole0;
+  if (whole.length > 13 || !/^\d+$/.test(whole) || !/^\d*$/.test(frac)) return null;
+  return BigInt(whole + frac.padEnd(3, "0"));
+}
+
+/** "1250.500" → "1,250.5": Indian digit grouping, without trailing zeros. */
+export function formatQty(value: string | null | undefined) {
+  if (value === null || value === undefined || value === "") return "—";
+  let s = value;
+  const neg = s.startsWith("-");
+  if (neg) s = s.slice(1);
+  const [whole, frac = ""] = s.split(".");
+  const last3 = whole.slice(-3);
+  const rest = whole.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ",");
+  const f = frac.replace(/0+$/, "");
+  const out = `${rest ? `${rest},` : ""}${last3}${f ? `.${f}` : ""}`;
+  return neg && out !== "0" ? `-${out}` : out;
+}
+
+/** Thousandths as decimal text: 2500n → "2.500". */
+export function qtyText(v: bigint) {
+  const neg = v < BigInt(0);
+  const s = (neg ? -v : v).toString().padStart(4, "0");
+  return `${neg ? "-" : ""}${s.slice(0, -3)}.${s.slice(-3)}`;
+}
+
+/** Whether a quantity text is below zero. */
+export const isNegative = (q: string | null | undefined) => !!q && q.startsWith("-") && /[1-9]/.test(q);
+
+/** An amount in rupees with its sign in front: "-960.00" → "-₹960.00". */
+export function rupees(v: string | bigint) {
+  const s = formatAmount(v);
+  return s.startsWith("-") ? `-₹${s.slice(1)}` : `₹${s}`;
+}

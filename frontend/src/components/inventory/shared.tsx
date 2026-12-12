@@ -1,0 +1,38 @@
+"use client";
+
+import { ModulePage } from "@/components/documents/shared";
+import type { Crumb } from "@/components/shell/page-header";
+import type { DocType } from "@/lib/inventory";
+
+export { fieldErrors, formatDate, formError, Loaded, Segmented } from "@/components/admin/shared";
+export { Lookup, Pager, StatusBadge, useDebounced } from "@/components/documents/shared";
+
+/** Frame of every inventory page: needs the module and View on the resource, here or at some branch. */
+export function InventoryPage(props: {
+  resource: string;
+  title: string;
+  description?: React.ReactNode;
+  crumbs?: Crumb[];
+  actions?: React.ReactNode;
+  children: React.ReactNode;
+  /** No page header: the page draws its own. */
+  bare?: boolean;
+}) {
+  return <ModulePage module="inventory" {...props} />;
+}
+
+/** Where a stock movement's document opens. */
+export const docPath: Record<DocType, (id: string) => string> = {
+  "sales.invoice": (id) => `sales/invoices/${id}`,
+  "purchase.bill": (id) => `purchase/bills/${id}`,
+  "inventory.stock_adjustment": (id) => `inventory/adjustments/${id}`,
+  "inventory.stock_transfer": (id) => `inventory/transfers/${id}`,
+};
+
+/** The resource whose View opens a movement's document. */
+export const docResource: Record<DocType, string> = {
+  "sales.invoice": "sales.invoice",
+  "purchase.bill": "purchase.bill",
+  "inventory.stock_adjustment": "inventory.stock_adjustment",
+  "inventory.stock_transfer": "inventory.stock_transfer",
+};

@@ -1,0 +1,579 @@
+"use client";
+
+import { formatAmount, useModuleCall, useModuleQuery, type DocumentStatus } from "./documents";
+
+export * from "./documents";
+
+// ---------- Types of the /c/{companyId}/finance and /reports/finance API ----------
+
+export type Nature = "asset" | "liability" | "equity" | "income" | "expense";
+export type PartyType = "customer" | "supplier";
+
+export type AccountGroup = { code: string; name: string; nature: Nature };
+
+type BranchRef = { id: string; code: string; name: string };
+type Ref = { id: string; code?: string; name: string };
+
+export type Account = {
+  id: string;
+  code: string;
+  name: string;
+  group: string;
+  groupName: string;
+  nature: Nature;
+  /** Set on the accounts postings use: their group is fixed and they cannot be closed. */
+  systemKey: string | null;
+  partyType?: PartyType;
+  active: boolean;
+  description: string;
+  debit: string;
+  credit: string;
+  /** Debits less credits. */
+  balance: string;
+  moved: boolean;
+};
+
+export type AccountsResponse = {
+  accounts: Account[];
+  groups: AccountGroup[];
+  branches: BranchRef[];
+  branch: string | null;
+  asOf: string;
+  today: string;
+  can: { create: boolean; edit: boolean; download: boolean; ledger: boolean };
+};
+
+export type Source =
+  "manual" | "sales.invoice" | "purchase.bill" | "inventory.stock_adjustment" | "inventory.stock_transfer" | "finance.payment" | "finance.closing";
+
+export const SOURCE_LABEL: Record<Source, string> = {
+  manual: "Journal voucher",
+  "sales.invoice": "Sales invoice",
+  "purchase.bill": "Purchase bill",
+  "inventory.stock_adjustment": "Stock adjustment",
+  "inventory.stock_transfer": "Stock transfer",
+  "finance.payment": "Payment or receipt",
+  "finance.closing": "Year-end closing",
+};
+
+/** Where the document that posted an entry opens. */
+export const SOURCE_PATH: Record<Exclude<Source, "manual">, (id: string) => string> = {
+  "sales.invoice": (id) => `sales/invoices/${id}`,
+  "purchase.bill": (id) => `purchase/bills/${id}`,
+  "inventory.stock_adjustment": (id) => `inventory/adjustments/${id}`,
+  "inventory.stock_transfer": (id) => `inventory/transfers/${id}`,
+  "finance.payment": (id) => `finance/payments/${id}`,
+  "finance.closing": () => "finance/closing",
+};
+
+export type LedgerRow = {
+  date: string;
+  entryId: string;
+  number: string | null;
+  source: Source;
+  sourceId: string | null;
+  narration: string;
+  note: string;
+  party: Ref | null;
+  branch: BranchRef;
+  debit: string;
+  credit: string;
+  balance: string;
+  reversal: boolean;
+  status: DocumentStatus;
+};
+
+export type AccountLedgerResponse = {
+  ledger: {
+    account: Account;
+    from: string;
+    to: string;
+    party: Ref | null;
+    opening: string;
+    debit: string;
+    credit: string;
+    closing: string;
+    rows: LedgerRow[];
+    truncated: boolean;
+  };
+  branches: BranchRef[];
+  branch: string | null;
+  today: string;
+  can: { download: boolean; journal: boolean };
+};
+
+export type Party = { id: string; code: string; name: string; gstin: string; active: boolean };
+
+export type JournalRow = {
+  id: string;
+  number: string | null;
+  status: DocumentStatus;
+  date: string;
+  source: Source;
+  sourceId: string | null;
+  branch: BranchRef;
+  toBranch: BranchRef | null;
+  narration: string;
+  reference: string;
+  total: string;
+  reversal: boolean;
+  createdBy: string;
+};
+
+export type JournalsResponse = {
+  items: JournalRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: Record<"all" | DocumentStatus, number>;
+  sources: { value: Source; label: string }[];
+  branches: BranchRef[];
+  today: string;
+  can: { create: boolean; download: boolean };
+};
+
+export type JournalLine = {
+  lineNo: number;
+  account: Ref & { code: string };
+  systemKey: string | null;
+  partyType?: PartyType;
+  party: Ref | null;
+  branch: BranchRef;
+  debit: string;
+  credit: string;
+  narration: string;
+};
+
+export type Journal = {
+  id: string;
+  source: Source;
+  sourceLabel: string;
+  sourceId: string | null;
+  number: string | null;
+  status: DocumentStatus;
+  branch: BranchRef;
+  toBranch: BranchRef | null;
+  date: string;
+  narration: string;
+  reference: string;
+  total: string;
+  lines: JournalLine[];
+  /** Of the lines the user can see. */
+  debit: string;
+  credit: string;
+  /** A user limited to one branch sees only that end of a transfer between branches. */
+  partial: boolean;
+  reversalOf: Ref | null;
+  reversedBy: Ref | null;
+  printCount: number;
+  version: number;
+  createdBy: string;
+  createdAt: string;
+  updatedBy: string | null;
+  updatedAt: string | null;
+  postedBy: string | null;
+  postedAt: string | null;
+  cancelledBy: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; ledger: boolean; source: boolean };
+};
+
+export type JournalPrint = {
+  entry: Journal;
+  company: { legalName: string; gstin: string; address: Record<string, string> };
+};
+
+export type AccountOption = {
+  id: string;
+  code: string;
+  name: string;
+  group: string;
+  groupName: string;
+  nature: Nature;
+  partyType?: PartyType;
+  /** False for Stock in hand, which only stock documents move. */
+  postable: boolean;
+};
+
+export type JournalOptions = {
+  branches: { id: string; code: string; name: string; canCreate: boolean; canEdit: boolean }[];
+  accounts: AccountOption[];
+  today: string;
+};
+
+// ---------- Payments and receipts ----------
+
+export type PaymentKind = "receipt" | "payment";
+export type PaymentMode = "transfer" | "upi" | "cheque" | "cash" | "card";
+
+export const KIND_LABEL: Record<PaymentKind, string> = { receipt: "Receipt", payment: "Payment" };
+
+export type PaymentRow = {
+  id: string;
+  kind: PaymentKind;
+  number: string | null;
+  status: DocumentStatus;
+  date: string;
+  branch: BranchRef;
+  party: Ref;
+  account: string;
+  mode: PaymentMode;
+  modeLabel: string;
+  instrumentNo: string;
+  amount: string;
+  allocated: string;
+  unallocated: string;
+};
+
+export type PaymentsResponse = {
+  items: PaymentRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: Record<"all" | DocumentStatus, number>;
+  /** Approved amounts matching the filters. */
+  totals: { receipts: string; payments: string };
+  branches: BranchRef[];
+  today: string;
+  can: { create: boolean; download: boolean };
+};
+
+export type Allocation = {
+  docId: string;
+  number: string;
+  date: string;
+  dueDate: string;
+  /** A bill's supplier invoice number. */
+  partyRef: string;
+  total: string;
+  paid: string;
+  outstanding: string;
+  amount: string;
+  status: DocumentStatus;
+};
+
+export type Payment = {
+  id: string;
+  kind: PaymentKind;
+  number: string | null;
+  status: DocumentStatus;
+  branch: BranchRef;
+  party: Ref;
+  partyType: PartyType;
+  account: BranchRef;
+  date: string;
+  amount: string;
+  mode: PaymentMode;
+  modeLabel: string;
+  instrumentNo: string;
+  instrumentDate: string;
+  reference: string;
+  narration: string;
+  allocations: Allocation[];
+  allocated: string;
+  unallocated: string;
+  entryId: string | null;
+  reversalId: string | null;
+  printCount: number;
+  version: number;
+  createdBy: string;
+  createdAt: string;
+  updatedBy: string | null;
+  updatedAt: string | null;
+  postedBy: string | null;
+  postedAt: string | null;
+  cancelledBy: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; allocate: boolean; print: boolean; journal: boolean };
+};
+
+export type PaymentOptions = {
+  branches: { id: string; code: string; name: string; canCreate: boolean; canEdit: boolean }[];
+  accounts: { id: string; code: string; name: string; cash: boolean }[];
+  modes: { value: PaymentMode; label: string }[];
+  today: string;
+};
+
+export type OpenDocument = {
+  id: string;
+  number: string;
+  date: string;
+  dueDate: string;
+  partyRef: string;
+  total: string;
+  paid: string;
+  /** Still owed, leaving out what the payment being edited settles. */
+  outstanding: string;
+  /** What the payment being edited settles on it. */
+  allocated: string;
+};
+
+export type OpenDocuments = {
+  items: OpenDocument[];
+  /** What the customer owes (a receipt) or what is owed to the supplier (a payment) at the branch; negative: an advance. */
+  balance: string;
+};
+
+export type PaymentPrint = {
+  payment: Payment;
+  company: { legalName: string; gstin: string; address: Record<string, string> };
+  party: { gstin: string; address: Record<string, string>; state: string };
+  branchAddress: Record<string, string>;
+};
+
+// ---------- Statements ----------
+
+export type StatementAccount = { id: string; code: string; name: string; debit?: string; credit?: string; amount?: string };
+
+export type StatementGroup = {
+  code: string;
+  name: string;
+  nature: Nature;
+  debit?: string;
+  credit?: string;
+  total?: string;
+  accounts: StatementAccount[];
+};
+
+export type TrialBalance = { asOf: string; groups: StatementGroup[]; debit: string; credit: string; balanced: boolean };
+
+export type ProfitLoss = {
+  from: string;
+  to: string;
+  revenue: StatementGroup[];
+  costOfSales: StatementGroup[];
+  grossProfit: string;
+  otherIncome: StatementGroup[];
+  expenses: StatementGroup[];
+  netProfit: string;
+  totalIncome: string;
+  totalCosts: string;
+};
+
+export type BalanceSheet = {
+  asOf: string;
+  assets: StatementGroup[];
+  equity: StatementGroup[];
+  liabilities: StatementGroup[];
+  profitToDate: string;
+  totalAssets: string;
+  totalEquity: string;
+  totalLiabilities: string;
+  totalEquityAndLiabilities: string;
+  balanced: boolean;
+};
+
+export type StatementResponse<T> = {
+  statement: T;
+  branches: BranchRef[];
+  branch: string | null;
+  today: string;
+  can: { download: boolean; print: boolean; ledger: boolean };
+};
+
+// ---------- Data hooks ----------
+
+/** Reads a finance endpoint of the current company, in the working branch. */
+export function useFinance<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
+  return useModuleQuery<T>("finance", path, opts);
+}
+
+/** Calls a finance endpoint and, on success, refreshes every finance query of the company. */
+export function useFinanceCall() {
+  return useModuleCall("finance");
+}
+
+/** Reads a financial statement: /reports/finance/{path}. */
+export function useStatement<T>(path: string) {
+  return useModuleQuery<StatementResponse<T>>("reports", `finance/${path}`, { keepPrevious: true });
+}
+
+// ---------- Money ----------
+
+const isNeg = (v: string) => v.startsWith("-") && /[1-9]/.test(v);
+
+/** A signed balance (debits less credits) as "12,500.00 Dr" or "3,000.00 Cr"; "0.00" for nil. */
+export function drCr(balance: string) {
+  if (!/[1-9]/.test(balance)) return "0.00";
+  return isNeg(balance) ? `${formatAmount(balance.slice(1))} Cr` : `${formatAmount(balance)} Dr`;
+}
+
+/** Whether a balance sits on the side its nature normally has: assets and expenses debit, the rest credit. */
+export function usualSide(nature: Nature, balance: string) {
+  if (!/[1-9]/.test(balance)) return true;
+  const debit = !isNeg(balance);
+  return nature === "asset" || nature === "expense" ? debit : !debit;
+}
+
+/** "-845.00" → "-₹845.00". */
+export function rupees(v: string | bigint) {
+  const s = formatAmount(v);
+  return s.startsWith("-") ? `-₹${s.slice(1)}` : `₹${s}`;
+}
+
+/** Blank for a zero amount, so a debit/credit table shows only the side used. */
+export const amountOrBlank = (v: string | undefined) => (v && /[1-9]/.test(v) ? formatAmount(v) : "");
+
+export const NATURE_LABEL: Record<Nature, string> = {
+  asset: "Assets",
+  liability: "Liabilities",
+  equity: "Capital",
+  income: "Income",
+  expense: "Expenses",
+};
+
+// ---------- Bank reconciliation ----------
+
+export type BankLine = {
+  entryId: string;
+  lineNo: number;
+  date: string;
+  number: string | null;
+  source: Source;
+  sourceId: string | null;
+  narration: string;
+  party: string;
+  /** Cheque number or UTR of a receipt or payment. */
+  instrument: string;
+  branch: string;
+  /** Into the account: a receipt. */
+  debit: string;
+  /** Out of the account: a payment. */
+  credit: string;
+  clearedOn: string | null;
+  reversal: boolean;
+  cancelled: boolean;
+};
+
+export type BankSummary = {
+  bookBalance: string;
+  unclearedReceipts: string;
+  unclearedPayments: string;
+  /** What the statement should show: books less receipts not yet shown plus payments not yet shown. */
+  bankBalance: string;
+  unclearedReceiptsCount: number;
+  unclearedPaymentsCount: number;
+};
+
+export type Reconciliation = {
+  id: string;
+  statementDate: string;
+  statementBalance: string;
+  bookBalance: string;
+  unclearedReceipts: string;
+  unclearedPayments: string;
+  difference: string;
+  createdBy: string;
+  createdAt: string;
+};
+
+export type BankResponse = {
+  accounts: { id: string; code: string; name: string }[];
+  account: { id: string; code: string; name: string } | null;
+  asOf: string;
+  from: string;
+  show: "uncleared" | "cleared";
+  today: string;
+  summary: BankSummary;
+  lines: BankLine[];
+  truncated: boolean;
+  history: Reconciliation[];
+  can: { clear: boolean; save: boolean; download: boolean; journal: boolean };
+};
+
+// ---------- Year-end closing ----------
+
+export type FiscalYearRow = {
+  fiscalYear: string;
+  label: string;
+  start: string;
+  end: string;
+  status: "open" | "closed";
+  closingId: string | null;
+  profit: string | null;
+  closedBy: string | null;
+  closedAt: string | null;
+  entries: number;
+};
+
+export type ClosingResponse = {
+  years: FiscalYearRow[];
+  /** The last day of the latest closed year: nothing on or before it can be posted. */
+  lockedThrough: string | null;
+  /** The year that can be closed now, with the profit the closing would move; null when none has ended. */
+  next: { fiscalYear: string; label: string; start: string; end: string; profit: string } | null;
+  latestClosed: string | null;
+  drafts: { kind: string; label: string; count: number; path: string; filter: string }[];
+  branches: { branch: string; profit: string }[];
+  history: {
+    id: string;
+    fiscalYear: string;
+    label: string;
+    profit: string;
+    closedBy: string;
+    closedAt: string;
+    reopenedBy: string | null;
+    reopenedAt: string | null;
+    reopenReason: string | null;
+  }[];
+  today: string;
+  can: { close: boolean; reopen: boolean; statements: boolean };
+};
+
+// ---------- GST returns ----------
+
+export type GSTAmounts = { taxable: string; igst: string; cgst: string; sgst: string; cess: string };
+export type GSTInvoice = {
+  gstin?: string;
+  name?: string;
+  number: string;
+  date: string;
+  value: string;
+  pos: string;
+  posName: string;
+  /** Exports: WPAY with tax paid, WOPAY under a bond or LUT. */
+  type?: "WPAY" | "WOPAY";
+  rows: ({ rate: string } & GSTAmounts)[];
+};
+export type GSTR3BRow = { key: string; label: string } & GSTAmounts;
+
+export type GSTResponse = {
+  month: string;
+  from: string;
+  to: string;
+  state: string;
+  /** The company's GSTIN when it is registered in this state; "" when none is on record. */
+  gstin: string;
+  branches: string[];
+  states: { code: string; name: string; gstin: string; branches: string[] }[];
+  gstr1: {
+    b2b: GSTInvoice[];
+    b2cl: GSTInvoice[];
+    b2cs: ({ pos: string; posName: string; inter: boolean; rate: string } & GSTAmounts)[];
+    exports: GSTInvoice[];
+    nil: { description: string; nilRated: string; exempted: string; nonGst: string }[];
+    hsn: Record<"b2b" | "b2c", ({ hsn: string; unit: string; rate: string; quantity: string; value: string } & GSTAmounts)[]>;
+    docs: { series: string; from: string; to: string; total: number; cancelled: number; net: number }[];
+    summary: Record<"b2b" | "b2cl" | "b2cs" | "exports" | "nil", { count: number } & GSTAmounts>;
+  };
+  gstr3b: {
+    outward: GSTR3BRow[];
+    interStateUnregistered: { pos: string; posName: string; taxable: string; igst: string }[];
+    itc: GSTR3BRow[];
+    itcReversed: GSTR3BRow[];
+    netItc: GSTAmounts;
+    inwardExempt: { label: string; inter: string; intra: string }[];
+    payment: { head: string; payable: string; byIgst: string; byCgst: string; bySgst: string; cash: string; rcm: string; cashTotal: string }[];
+    creditLeft: GSTAmounts;
+    cashTotal: string;
+  };
+  due: { gstr1: string; gstr3b: string };
+  today: string;
+  can: { download: boolean };
+};
+
+export function useGST(query: string) {
+  return useModuleQuery<GSTResponse>("reports", `gst?${query}`, { keepPrevious: true });
+}

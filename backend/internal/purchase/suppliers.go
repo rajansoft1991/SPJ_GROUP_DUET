@@ -1,0 +1,299 @@
+package purchase
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/httpx"
+	"spjerp/internal/tax"
+)
+
+type address struct {
+	Line1      string `json:"line1"`
+	Line2      string `json:"line2"`
+	City       string `json:"city"`
+	PostalCode string `json:"postalCode"`
+}
+
+type supplier struct {
+	ID         uuid.UUID  `json:"id"`
+	Code       string     `json:"code"`
+	Name       string     `json:"name"`
+	GSTIN      string     `json:"gstin"`
+	StateCode  string     `json:"stateCode"`
+	State      string     `json:"state"`
+	Address    address    `json:"address"`
+	Email      string     `json:"email"`
+	Phone      string     `json:"phone"`
+	CreditDays int        `json:"creditDays"`
+	IsActive   bool       `json:"isActive"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	UpdatedAt  *time.Time `json:"updatedAt"`
+	Bills      int        `json:"bills"`     // approved bills
+	Purchased  string     `json:"purchased"` // their total
+}
+
+const supplierCols = `s.id, s.code, s.name, COALESCE(s.gstin, ''), s.state_code, s.address, COALESCE(s.email, ''),
+	COALESCE(s.phone, ''), s.credit_days, s.is_active, s.created_at, s.updated_at`
+
+func scanSupplier(row pgx.Row, extra ...any) (supplier, error) {
+	var s supplier
+	var addr []byte
+	dest := append([]any{&s.ID, &s.Code, &s.Name, &s.GSTIN, &s.StateCode, &addr, &s.Email, &s.Phone,
+		&s.CreditDays, &s.IsActive, &s.CreatedAt, &s.UpdatedAt}, extra...)
+	if err := row.Scan(dest...); err != nil {
+		return s, err
+	}
+	_ = json.Unmarshal(addr, &s.Address)
+	s.State = supplierState(s.StateCode)
+	return s, nil
+}
+
+// supplierState names where a supplier is; code 96 is "export" on the sales side, an import here.
+func supplierState(code string) string {
+	if code == tax.Abroad {
+		return "Outside India"
+	}
+	return tax.StateName(code)
+}
+
+func (h *Handler) listSuppliers(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	status := r.URL.Query().Get("status") // active (default) | inactive | all
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = max(page, 1)
+	const size = 50
+	var list []supplier
+	var total int
+	err := h.tx(q, resSupplier, authz.View, func(tx pgx.Tx) error {
+		where := `($1 = '' OR s.name ILIKE '%' || $1 || '%' OR s.code ILIKE $1 || '%' OR s.gstin ILIKE '%' || $1 || '%'
+		          OR s.phone ILIKE '%' || $1 || '%')
+		      AND ($2 = 'all' OR s.is_active = ($2 <> 'inactive'))`
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM suppliers s WHERE `+where, search, status).Scan(&total); err != nil {
+			return err
+		}
+		// Bill totals count only the bills this user may see: the branch limit applies to them too.
+		rows, err := tx.Query(q.ctx, `
+			SELECT `+supplierCols+`,
+			       (SELECT count(*) FROM purchase_bills b WHERE b.supplier_id = s.id AND b.status = 'posted'),
+			       (SELECT COALESCE(sum(b.total), 0)::text FROM purchase_bills b WHERE b.supplier_id = s.id AND b.status = 'posted')
+			  FROM suppliers s WHERE `+where+`
+			 ORDER BY s.name LIMIT $3 OFFSET $4`, search, status, size, (page-1)*size)
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (supplier, error) {
+			var n int
+			var sum string
+			s, err := scanSupplier(row, &n, &sum)
+			s.Bills, s.Purchased = n, sum
+			return s, err
+		})
+		return err
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"items": list, "total": total, "page": page, "pageSize": size,
+		"canCreate": anywhere(q.scope, resSupplier, authz.Create),
+		"canEdit":   anywhere(q.scope, resSupplier, authz.Edit),
+	})
+}
+
+type supplierInput struct {
+	Code       string  `json:"code"`
+	Name       string  `json:"name"`
+	GSTIN      string  `json:"gstin"`
+	StateCode  string  `json:"stateCode"`
+	Address    address `json:"address"`
+	Email      string  `json:"email"`
+	Phone      string  `json:"phone"`
+	CreditDays int     `json:"creditDays"`
+	IsActive   *bool   `json:"isActive"`
+}
+
+var (
+	supplierCode = regexp.MustCompile(`^[A-Z0-9][A-Z0-9-]{0,19}$`)
+	emailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+	phonePattern = regexp.MustCompile(`^\+?[0-9][0-9 -]{5,18}$`)
+	pinPattern   = regexp.MustCompile(`^[0-9A-Z -]{3,10}$`)
+)
+
+func (in *supplierInput) check() map[string]string {
+	t := strings.TrimSpace
+	in.Code, in.Name = strings.ToUpper(t(in.Code)), t(in.Name)
+	in.GSTIN = strings.ToUpper(strings.ReplaceAll(t(in.GSTIN), " ", ""))
+	in.Email, in.Phone, in.StateCode = strings.ToLower(t(in.Email)), t(in.Phone), t(in.StateCode)
+	a := &in.Address
+	a.Line1, a.Line2, a.City, a.PostalCode = t(a.Line1), t(a.Line2), t(a.City), strings.ToUpper(t(a.PostalCode))
+	f := map[string]string{}
+	if in.Code != "" && !supplierCode.MatchString(in.Code) {
+		f["code"] = "Use up to 20 capital letters, digits or -."
+	}
+	if len(in.Name) < 2 || len(in.Name) > 120 {
+		f["name"] = "Use 2 to 120 characters."
+	}
+	if in.GSTIN != "" {
+		switch {
+		case !tax.GSTINPattern.MatchString(in.GSTIN):
+			f["gstin"] = "A GSTIN has 15 characters, like 27AABCS1234F1Z5."
+		case in.StateCode == "":
+			in.StateCode = in.GSTIN[:2]
+		case in.StateCode != in.GSTIN[:2]:
+			f["gstin"] = fmt.Sprintf("This GSTIN is registered in %s, not %s.", tax.StateOrCode(in.GSTIN[:2]), tax.StateOrCode(in.StateCode))
+		}
+	}
+	if tax.StateName(in.StateCode) == "" {
+		f["stateCode"] = "Choose the state the supplier bills from."
+	} else if in.StateCode == tax.Abroad && in.GSTIN != "" {
+		f["gstin"] = "A supplier outside India has no GSTIN."
+	}
+	for k, v := range map[string]string{"address.line1": a.Line1, "address.line2": a.Line2, "address.city": a.City} {
+		if len(v) > 120 {
+			f[k] = "Keep it under 120 characters."
+		}
+	}
+	if a.PostalCode != "" && !pinPattern.MatchString(a.PostalCode) {
+		f["address.postalCode"] = "Enter a valid PIN or postal code."
+	}
+	if in.Email != "" && (!emailPattern.MatchString(in.Email) || len(in.Email) > 120) {
+		f["email"] = "Enter a valid email address."
+	}
+	if in.Phone != "" && !phonePattern.MatchString(in.Phone) {
+		f["phone"] = "Enter a valid phone number."
+	}
+	if in.CreditDays < 0 || in.CreditDays > 365 {
+		f["creditDays"] = "Use 0 to 365 days."
+	}
+	return f
+}
+
+func (h *Handler) createSupplier(w http.ResponseWriter, r *http.Request) {
+	var in supplierInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	if f := in.check(); len(f) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
+		return
+	}
+	q := begin(r)
+	id, err := uuid.NewV7()
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	addr, _ := json.Marshal(in.Address)
+	var code string
+	err = h.tx(q, resSupplier, authz.Create, func(tx pgx.Tx) error {
+		code = in.Code
+		if code == "" { // next free S0001-style code
+			var n int
+			if err := tx.QueryRow(q.ctx, `SELECT COALESCE(max(substring(code FROM 2)::int), 0) + 1 FROM suppliers WHERE code ~ '^S[0-9]{1,9}$'`).Scan(&n); err != nil {
+				return err
+			}
+			code = fmt.Sprintf("S%04d", n)
+		}
+		if _, err := tx.Exec(q.ctx, `
+			INSERT INTO suppliers (id, company_id, code, name, gstin, state_code, address, email, phone, credit_days, created_by)
+			VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), NULLIF($9, ''), $10, $11)`,
+			id, q.company, code, in.Name, in.GSTIN, in.StateCode, addr, in.Email, in.Phone, in.CreditDays, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "purchase.supplier_created", "supplier", id.String(), map[string]any{"supplier": in.Name, "code": code})
+		return nil
+	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+			map[string]string{"code": "Another supplier already uses this code."})
+		return
+	}
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "code": code})
+}
+
+func (h *Handler) updateSupplier(w http.ResponseWriter, r *http.Request) {
+	sid, ok := urlID(w, r, "supplierID")
+	if !ok {
+		return
+	}
+	var in supplierInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	in.Code = "" // fixed once created
+	if f := in.check(); len(f) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
+		return
+	}
+	q := begin(r)
+	addr, _ := json.Marshal(in.Address)
+	err := h.tx(q, resSupplier, authz.Edit, func(tx pgx.Tx) error {
+		var oldName string
+		var active bool
+		if err := tx.QueryRow(q.ctx, `SELECT name, is_active FROM suppliers WHERE id = $1 FOR UPDATE`, sid).Scan(&oldName, &active); err != nil {
+			return err
+		}
+		if in.IsActive != nil {
+			active = *in.IsActive
+		}
+		if _, err := tx.Exec(q.ctx, `
+			UPDATE suppliers SET name = $2, gstin = NULLIF($3, ''), state_code = $4, address = $5, email = NULLIF($6, ''),
+			       phone = NULLIF($7, ''), credit_days = $8, is_active = $9, updated_by = $10, updated_at = now()
+			 WHERE id = $1`, sid, in.Name, in.GSTIN, in.StateCode, addr, in.Email, in.Phone, in.CreditDays, active, q.p.UserID); err != nil {
+			return err
+		}
+		details := map[string]any{"supplier": in.Name}
+		if oldName != in.Name {
+			details["previousName"] = oldName
+		}
+		q.audit(tx, "purchase.supplier_updated", "supplier", sid.String(), details)
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// lookupSuppliers feeds the supplier picker of the bill form: active suppliers only.
+func (h *Handler) lookupSuppliers(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	var list []supplier
+	err := h.tx(q, resBill, anyOf(q, authz.Create, authz.Edit), func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `
+			SELECT `+supplierCols+` FROM suppliers s
+			 WHERE s.is_active AND ($1 = '' OR s.name ILIKE '%' || $1 || '%' OR s.code ILIKE $1 || '%' OR s.gstin ILIKE '%' || $1 || '%')
+			 ORDER BY s.name LIMIT 20`, search)
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (supplier, error) { return scanSupplier(row) })
+		return err
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"items": list})
+}

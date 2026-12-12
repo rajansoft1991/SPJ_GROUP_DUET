@@ -1,0 +1,620 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useMemo, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { Building2, Plus, RotateCw, Trash2, UserRound } from "lucide-react";
+import { toast } from "sonner";
+import { ApiError, errorMessage } from "@/lib/api";
+import { can } from "@/lib/permissions";
+import {
+  amountInWords,
+  computeLine,
+  computeTotals,
+  formatAmount,
+  formatFixed,
+  parseFixed,
+  trimZeros,
+  useSales,
+  useSalesCall,
+  type Customer,
+  type Invoice,
+  type InvoiceOptions,
+  type ItemOption,
+  type LineAmounts,
+} from "@/lib/sales";
+import { cn } from "@/lib/utils";
+import { Button, buttonClass } from "@/components/ui/button";
+import { Select, Textarea } from "@/components/ui/controls";
+import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
+import { Field, Input } from "@/components/ui/form";
+import { useCompany } from "@/components/shell/context";
+import { PageHeader } from "@/components/shell/page-header";
+import { CustomerDialog, type PickedCustomer } from "./customers";
+import { addDays, fieldErrors, formError, Loaded, Lookup, SalesPage } from "./shared";
+
+/** New invoice, or a draft to edit. */
+export function InvoiceFormView({ invoiceId }: { invoiceId?: string }) {
+  const { perms, branchId, href } = useCompany();
+  const invoice = useSales<Invoice>(`invoices/${invoiceId}`, { enabled: !!invoiceId });
+  const canStart = invoiceId ? true : can(perms, "sales.invoice", "CREATE", branchId);
+  const options = useSales<InvoiceOptions>("invoices/options", { enabled: canStart });
+  const title = invoiceId ? "Edit draft invoice" : "New sales invoice";
+
+  return (
+    <SalesPage resource="sales.invoice" title={title} bare>
+      <PageHeader
+        title={title}
+        crumbs={[
+          { label: "Sales" },
+          { label: "Sales invoices", href: href("sales/invoices") },
+          ...(invoiceId ? [{ label: "Draft", href: href(`sales/invoices/${invoiceId}`) }, { label: "Edit" }] : [{ label: "New" }]),
+        ]}
+      />
+      {!canStart ? (
+        <Alert tone="error" title="You cannot create invoices here">
+          Your roles do not include creating sales invoices{branchId ? " at the branch chosen in the top bar" : ""}.
+        </Alert>
+      ) : invoiceId ? (
+        <Loaded query={invoice} rows={8}>
+          {(inv) =>
+            !inv.can.edit ? (
+              <Alert tone="error" title="This invoice cannot be edited">
+                {inv.status === "draft" ? "Your roles do not include editing invoices at " + inv.branch.name + "." : "Only drafts can be edited."}{" "}
+                <Link href={href(`sales/invoices/${inv.id}`)} className="text-primary hover:underline">
+                  Open the invoice
+                </Link>
+              </Alert>
+            ) : (
+              <Loaded query={options} rows={8}>
+                {(o) => <InvoiceForm key={inv.version} options={o} invoice={inv} onReload={() => invoice.refetch()} />}
+              </Loaded>
+            )
+          }
+        </Loaded>
+      ) : (
+        <Loaded query={options} rows={8}>
+          {(o) => <InvoiceForm options={o} />}
+        </Loaded>
+      )}
+    </SalesPage>
+  );
+}
+
+type LineDraft = {
+  key: string;
+  itemId: string | null;
+  description: string;
+  hsn: string;
+  quantity: string;
+  unit: string;
+  rate: string;
+  discountPct: string;
+  gstRate: string;
+};
+
+let lineSeq = 0;
+const newKey = () => `l${++lineSeq}`;
+const blankLine = (): LineDraft => ({
+  key: newKey(), itemId: null, description: "", hsn: "", quantity: "1", unit: "NOS", rate: "", discountPct: "0", gstRate: "18.00",
+});
+
+const FORM_FIELDS = ["branchId", "businessTypeId", "customerId", "invoiceDate", "dueDate", "placeOfSupply", "reference", "notes", "lines"];
+
+function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; invoice?: Invoice; onReload?: () => void }) {
+  const { perms, branchId: workingBranch, href } = useCompany();
+  const router = useRouter();
+  const { call, refresh } = useSalesCall();
+  const branches = options.branches.filter((b) => (invoice ? b.canEdit : b.canCreate));
+  const [branchId, setBranchId] = useState(
+    invoice?.branch.id ?? (branches.find((b) => b.id === workingBranch) ?? branches[0])?.id ?? "",
+  );
+  const [typeId, setTypeId] = useState(invoice?.businessType.id ?? options.businessTypes.find((t) => t.primary)?.id ?? "");
+  const [customer, setCustomer] = useState<PickedCustomer | null>(
+    invoice ? { ...invoice.customer, id: invoice.customerId, creditDays: 0 } : null,
+  );
+  const [invoiceDate, setInvoiceDate] = useState(invoice?.invoiceDate ?? options.today);
+  const [dueDate, setDueDate] = useState(invoice?.dueDate ?? options.today);
+  const [dueTouched, setDueTouched] = useState(!!invoice);
+  const [pos, setPos] = useState(invoice?.placeOfSupply ?? "");
+  const [reference, setReference] = useState(invoice?.reference ?? "");
+  const [notes, setNotes] = useState(invoice?.notes ?? "");
+  const [lines, setLines] = useState<LineDraft[]>(() =>
+    invoice
+      ? invoice.lines.map((l) => ({
+          key: newKey(), itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: trimZeros(l.quantity), unit: l.unit,
+          rate: l.rate, discountPct: trimZeros(l.discountPct), gstRate: l.gstRate,
+        }))
+      : [blankLine()],
+  );
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const [newCustomer, setNewCustomer] = useState(false);
+
+  const branch = options.branches.find((b) => b.id === branchId);
+  const intra = !!branch?.stateCode && pos === branch.stateCode;
+  const amounts = useMemo(
+    () =>
+      lines.map((l): LineAmounts | null => {
+        const qty = parseFixed(l.quantity, 3), rate = parseFixed(l.rate, 2), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
+        if (qty === null || rate === null || disc === null || gst === null || disc > BigInt(10000)) return null;
+        return computeLine(qty, rate, disc, gst, intra);
+      }),
+    [lines, intra],
+  );
+  const totals = computeTotals(amounts.filter((a): a is LineAmounts => a !== null));
+  const canApprove = can(perms, "sales.invoice", "APPROVE", branchId || null);
+  const canAddCustomer = can(perms, "sales.customer", "CREATE");
+
+  const pickCustomer = (c: PickedCustomer) => {
+    setCustomer(c);
+    setPos(c.stateCode);
+    if (!dueTouched) setDueDate(addDays(invoiceDate, c.creditDays));
+  };
+  const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+
+  const save = useMutation({
+    mutationFn: async (approve: boolean) => {
+      const body = {
+        branchId: branchId || null,
+        businessTypeId: typeId || null,
+        customerId: customer?.id ?? null,
+        invoiceDate,
+        dueDate,
+        placeOfSupply: pos,
+        reference,
+        notes,
+        version: invoice?.version ?? 0,
+        lines: lines.map((l) => ({ itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate, discountPct: l.discountPct, gstRate: l.gstRate })),
+      };
+      const { id } = invoice
+        ? await call<{ id: string }>(`invoices/${invoice.id}`, "PUT", body)
+        : await call<{ id: string }>("invoices", "POST", body, { "Idempotency-Key": idempotencyKey });
+      if (!approve) return { id, number: null, approveError: null };
+      try {
+        const { number } = await call<{ number: string }>(`invoices/${id}/approve`, "POST");
+        return { id, number, approveError: null };
+      } catch (e) {
+        return { id, number: null, approveError: e };
+      }
+    },
+    onSuccess: ({ id, number, approveError }) => {
+      refresh();
+      if (approveError) toast.error(`Saved as a draft, but not approved: ${errorMessage(approveError)}`);
+      else toast.success(number ? `Invoice ${number} approved.` : "Draft saved.");
+      router.push(href(`sales/invoices/${id}`));
+    },
+  });
+
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, [...FORM_FIELDS, ...Object.keys(errors).filter((k) => k.startsWith("lines."))]);
+  const stale = save.error instanceof ApiError && save.error.code === "stale";
+  const lineError = (i: number, f: string) => errors[`lines.${i}.${f}`];
+
+  return (
+    <form
+      className="space-y-6 pb-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate(false);
+      }}
+      onKeyDown={(e) => {
+        // Enter in a field must not save the whole invoice by accident.
+        if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
+      }}
+    >
+      {stale ? (
+        <Alert tone="error" title="Someone else saved this invoice after you opened it">
+          <p>Reload it to see their changes; what you typed here will be lost.</p>
+          <Button type="button" variant="outline" size="sm" className="mt-2" onClick={onReload}>
+            <RotateCw />
+            Reload
+          </Button>
+        </Alert>
+      ) : (
+        general && <Alert tone="error">{general}</Alert>
+      )}
+
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
+        <Card>
+          <CardHeader title="Bill to" />
+          <CardBody>
+            {customer ? (
+              <div className="flex items-start justify-between gap-3 rounded-lg border bg-muted/30 p-3">
+                <div className="min-w-0 space-y-1 text-sm">
+                  <div className="font-medium">{customer.name}</div>
+                  <div className="text-[0.8125rem] text-muted-foreground">
+                    {[customer.address.line1, customer.address.line2, customer.address.city, customer.address.postalCode].filter(Boolean).join(", ")}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-[0.8125rem]">
+                    {customer.gstin ? <code>{customer.gstin}</code> : <Badge tone="neutral">Unregistered</Badge>}
+                    <span className="text-muted-foreground">{customer.state}</span>
+                  </div>
+                </div>
+                {!invoice?.number && (
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setCustomer(null)}>
+                    Change
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <Field label="Customer" htmlFor="inv-customer" error={errors.customerId}>
+                <Lookup<Customer>
+                  module="sales"
+                  id="inv-customer"
+                  autoFocus
+                  placeholder="Search by name, code or GSTIN…"
+                  path={(q) => `invoices/customers?q=${encodeURIComponent(q)}`}
+                  invalid={!!errors.customerId}
+                  onPick={pickCustomer}
+                  render={(c) => (
+                    <>
+                      <div className="font-medium">{c.name}</div>
+                      <div className="text-[0.75rem] text-muted-foreground">
+                        {c.code} · {c.gstin || "Unregistered"} · {c.address.city ? `${c.address.city}, ` : ""}
+                        {c.state}
+                      </div>
+                    </>
+                  )}
+                  footer={
+                    canAddCustomer
+                      ? (close) => (
+                          <button
+                            type="button"
+                            className="flex w-full items-center gap-2 border-t px-3 py-2 text-left text-sm text-primary hover:bg-hover"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              close();
+                              setNewCustomer(true);
+                            }}
+                          >
+                            <Plus className="size-4" />
+                            Add a new customer
+                          </button>
+                        )
+                      : undefined
+                  }
+                  empty={<span className="flex items-center gap-2"><UserRound className="size-4" />No active customer matches.</span>}
+                />
+              </Field>
+            )}
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <Field
+                label="Place of supply"
+                htmlFor="inv-pos"
+                error={errors.placeOfSupply}
+                hint={customer?.gstin ? "Fixed by the customer's GSTIN." : "Where the goods or services are delivered."}
+              >
+                <Select id="inv-pos" value={pos} disabled={!customer || !!customer.gstin} aria-invalid={!!errors.placeOfSupply} onChange={(e) => setPos(e.target.value)}>
+                  <option value="">—</option>
+                  {options.states.map((s) => (
+                    <option key={s.code} value={s.code}>
+                      {s.code} · {s.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Reference" htmlFor="inv-ref" error={errors.reference} hint="The customer's PO number, for example.">
+                <Input id="inv-ref" maxLength={40} value={reference} aria-invalid={!!errors.reference} onChange={(e) => setReference(e.target.value)} />
+              </Field>
+            </div>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader title="Invoice" description={invoice?.number ?? "The number is given when the invoice is approved."} />
+          <CardBody className="grid gap-4 sm:grid-cols-2">
+            <Field label="Issued by branch" htmlFor="inv-branch" error={errors.branchId}>
+              <Select id="inv-branch" value={branchId} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
+                {branches.length === 0 && <option value="">No branch available</option>}
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {options.businessTypes.length > 1 ? (
+              <Field label="Line of business" htmlFor="inv-type" error={errors.businessTypeId}>
+                <Select id="inv-type" value={typeId} onChange={(e) => setTypeId(e.target.value)}>
+                  {options.businessTypes.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            ) : (
+              <div className="hidden sm:block" />
+            )}
+            <Field label="Invoice date" htmlFor="inv-date" error={errors.invoiceDate}>
+              <Input
+                id="inv-date"
+                type="date"
+                required
+                value={invoiceDate}
+                aria-invalid={!!errors.invoiceDate}
+                onChange={(e) => {
+                  setInvoiceDate(e.target.value);
+                  if (!dueTouched && customer) setDueDate(addDays(e.target.value, customer.creditDays));
+                  else if (dueDate < e.target.value) setDueDate(e.target.value);
+                }}
+              />
+            </Field>
+            <Field
+              label="Due date"
+              htmlFor="inv-due"
+              error={errors.dueDate}
+              hint={!dueTouched && customer?.creditDays ? `${customer.creditDays} days of credit.` : undefined}
+            >
+              <Input
+                id="inv-due"
+                type="date"
+                required
+                min={invoiceDate}
+                value={dueDate}
+                aria-invalid={!!errors.dueDate}
+                onChange={(e) => {
+                  setDueDate(e.target.value);
+                  setDueTouched(true);
+                }}
+              />
+            </Field>
+            <div className="sm:col-span-2">
+              {!branch?.stateCode ? (
+                <Alert tone="error" title="GST cannot be worked out yet">
+                  Set the state of {branch?.name ?? "the branch"} in Administration › Branches.
+                </Alert>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2 text-[0.8125rem] text-muted-foreground">
+                  <Building2 className="size-4" />
+                  Supply from {options.states.find((s) => s.code === branch.stateCode)?.name}
+                  {pos && (
+                    <Badge tone={intra ? "primary" : "neutral"}>
+                      {pos === "96" ? "Export · IGST" : intra ? "Within the state · CGST + SGST" : "To another state · IGST"}
+                    </Badge>
+                  )}
+                </div>
+              )}
+            </div>
+          </CardBody>
+        </Card>
+      </div>
+
+      <Card className="overflow-visible">
+        <CardHeader
+          title="Lines"
+          description="Pick an item or type a description. Amounts are before GST; the totals below add it."
+          action={
+            <Button type="button" variant="outline" size="sm" onClick={() => setLines((ls) => [...ls, blankLine()])} disabled={lines.length >= 200}>
+              <Plus />
+              Add line
+            </Button>
+          }
+        />
+        {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
+        <div className="overflow-x-auto px-2 pb-2 pt-3">
+          <table className="w-full min-w-[60rem] text-sm">
+            <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
+              <tr>
+                <th className="w-8 px-2 py-2 font-medium">#</th>
+                <th className="px-2 py-2 font-medium">Item or description</th>
+                <th className="w-24 px-2 py-2 font-medium">HSN/SAC</th>
+                <th className="w-24 px-2 py-2 text-right font-medium">Qty</th>
+                <th className="w-20 px-2 py-2 font-medium">Unit</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
+                <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
+                <th className="w-24 px-2 py-2 font-medium">GST</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">With GST</th>
+                <th className="w-10 px-1 py-2">
+                  <span className="sr-only">Remove</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l, i) => {
+                const a = amounts[i];
+                const cell = "h-9 px-2 text-[0.8125rem]";
+                return (
+                  <tr key={l.key} className="border-t align-top">
+                    <td className="px-2 py-2.5 text-muted-foreground tabular-nums">{i + 1}</td>
+                    <td className="px-2 py-1.5">
+                      <Lookup<ItemOption>
+                        module="sales"
+                        id={`line-${l.key}-desc`}
+                        ariaLabel={`Line ${i + 1} description`}
+                        className={cell}
+                        placeholder="Search items or type a description"
+                        value={l.description}
+                        onValueChange={(v) => setLine(l.key, { description: v })}
+                        path={(q) => `invoices/items?q=${encodeURIComponent(q)}`}
+                        invalid={!!lineError(i, "description")}
+                        onPick={(it) =>
+                          setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate })
+                        }
+                        render={(it) => (
+                          <>
+                            <div className="font-medium">{it.name}</div>
+                            <div className="text-[0.75rem] text-muted-foreground">
+                              {it.code} · HSN {it.hsn} · ₹{formatAmount(it.rate)} per {it.unit} · GST {trimZeros(it.gstRate)}%
+                            </div>
+                          </>
+                        )}
+                      />
+                      <CellError text={lineError(i, "description")} />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Input
+                        aria-label={`Line ${i + 1} HSN or SAC code`}
+                        className={cn(cell, "font-mono")}
+                        inputMode="numeric"
+                        maxLength={8}
+                        value={l.hsn}
+                        aria-invalid={!!lineError(i, "hsn")}
+                        onChange={(e) => setLine(l.key, { hsn: e.target.value.replace(/\D/g, "") })}
+                      />
+                      <CellError text={lineError(i, "hsn")} />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Input
+                        aria-label={`Line ${i + 1} quantity`}
+                        className={cn(cell, "text-right tabular-nums")}
+                        inputMode="decimal"
+                        value={l.quantity}
+                        aria-invalid={!!lineError(i, "quantity") || parseFixed(l.quantity, 3) === null}
+                        onChange={(e) => setLine(l.key, { quantity: e.target.value })}
+                      />
+                      <CellError text={lineError(i, "quantity")} />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Input
+                        aria-label={`Line ${i + 1} unit`}
+                        className={cn(cell, "uppercase")}
+                        maxLength={8}
+                        value={l.unit}
+                        aria-invalid={!!lineError(i, "unit")}
+                        onChange={(e) => setLine(l.key, { unit: e.target.value.toUpperCase() })}
+                      />
+                      <CellError text={lineError(i, "unit")} />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Input
+                        aria-label={`Line ${i + 1} rate`}
+                        className={cn(cell, "text-right tabular-nums")}
+                        inputMode="decimal"
+                        placeholder="0.00"
+                        value={l.rate}
+                        aria-invalid={!!lineError(i, "rate") || (l.rate !== "" && parseFixed(l.rate, 2) === null)}
+                        onChange={(e) => setLine(l.key, { rate: e.target.value })}
+                        onBlur={() => {
+                          const v = parseFixed(l.rate, 2);
+                          if (v !== null) setLine(l.key, { rate: formatFixed(v, 2) });
+                        }}
+                      />
+                      <CellError text={lineError(i, "rate")} />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Input
+                        aria-label={`Line ${i + 1} discount percent`}
+                        className={cn(cell, "text-right tabular-nums")}
+                        inputMode="decimal"
+                        value={l.discountPct}
+                        aria-invalid={!!lineError(i, "discountPct")}
+                        onChange={(e) => setLine(l.key, { discountPct: e.target.value })}
+                      />
+                      <CellError text={lineError(i, "discountPct")} />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Select
+                        aria-label={`Line ${i + 1} GST rate`}
+                        className="[&_select]:h-9 [&_select]:text-[0.8125rem]"
+                        value={l.gstRate}
+                        aria-invalid={!!lineError(i, "gstRate")}
+                        onChange={(e) => setLine(l.key, { gstRate: e.target.value })}
+                      >
+                        {options.gstRates.map((r) => (
+                          <option key={r} value={r}>
+                            {trimZeros(r)}%
+                          </option>
+                        ))}
+                      </Select>
+                    </td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
+                    <td className="px-2 py-2.5 text-right font-medium tabular-nums">{a ? formatAmount(a.total) : "—"}</td>
+                    <td className="px-1 py-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`Remove line ${i + 1}`}
+                        disabled={lines.length === 1}
+                        onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}
+                      >
+                        <Trash2 className="text-muted-foreground" />
+                      </Button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_24rem]">
+        <Card>
+          <CardHeader title="Notes" description="Printed on the invoice: delivery details, bank account for payment, terms." />
+          <CardBody>
+            <Textarea
+              aria-label="Notes"
+              rows={5}
+              maxLength={1000}
+              value={notes}
+              aria-invalid={!!errors.notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+            {errors.notes && <p className="mt-1 text-[0.8125rem] text-destructive">{errors.notes}</p>}
+          </CardBody>
+        </Card>
+        <Card>
+          <CardBody className="space-y-2 text-sm">
+            <TotalRow label="Taxable value" value={totals.subtotal} />
+            {intra ? (
+              <>
+                <TotalRow label="CGST" value={totals.cgst} />
+                <TotalRow label="SGST" value={totals.sgst} />
+              </>
+            ) : (
+              <TotalRow label="IGST" value={totals.igst} />
+            )}
+            <TotalRow label="Round off" value={totals.roundOff} muted />
+            <div className="flex items-baseline justify-between border-t pt-3">
+              <span className="font-semibold">Total</span>
+              <span className="text-xl font-semibold tabular-nums">₹{formatAmount(totals.total)}</span>
+            </div>
+            <p className="text-[0.75rem] text-muted-foreground">{amountInWords(formatFixed(totals.total, 2))}</p>
+            {amounts.some((a) => a === null) && (
+              <p className="text-[0.75rem] text-destructive">Lines with a missing or invalid quantity, rate or discount are left out until fixed.</p>
+            )}
+          </CardBody>
+        </Card>
+      </div>
+
+      <div className="sticky bottom-4 z-20">
+        <Card className="flex flex-wrap items-center justify-end gap-2 px-4 py-3 shadow-lg">
+          <span className="mr-auto text-[0.8125rem] text-muted-foreground">
+            {invoice ? `Draft · saved ${invoice.updatedBy ? `by ${invoice.updatedBy}` : `by ${invoice.createdBy}`}` : "Not saved yet"}
+          </span>
+          <Link href={href(invoice ? `sales/invoices/${invoice.id}` : "sales/invoices")} className={buttonClass("ghost")}>
+            Cancel
+          </Link>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} loading={save.isPending && save.variables === false}>
+            Save draft
+          </Button>
+          {canApprove && (
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending} onClick={() => save.mutate(true)}>
+              Save and approve
+            </Button>
+          )}
+        </Card>
+      </div>
+
+      {newCustomer && <CustomerDialog customer={null} onClose={() => setNewCustomer(false)} onSaved={pickCustomer} />}
+    </form>
+  );
+}
+
+function TotalRow({ label, value, muted }: { label: string; value: bigint; muted?: boolean }) {
+  return (
+    <div className={cn("flex justify-between", muted && "text-muted-foreground")}>
+      <span>{label}</span>
+      <span className="tabular-nums">{formatAmount(value)}</span>
+    </div>
+  );
+}
+
+function CellError({ text }: { text?: string }) {
+  return text ? <p className="mt-1 text-[0.75rem] leading-tight text-destructive">{text}</p> : null;
+}
+
