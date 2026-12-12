@@ -13,6 +13,7 @@ import { Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { BRANCH_ICON } from "@/components/shell/branch-picker";
 import { useCompany, useShell } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
+import { BusinessFigures } from "./business";
 
 function greeting(hour: number) {
   if (hour < 12) return "Good morning";
@@ -61,6 +62,8 @@ export function DashboardView() {
           </>
         }
       />
+
+      <BusinessFigures />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {stats.map(({ label, value, of, icon: Icon }) => (

@@ -87,3 +87,49 @@ func TestGSTRSections(t *testing.T) {
 		t.Fatalf("6.1 %+v", r3.Payment)
 	}
 }
+
+func TestGSTRNotes(t *testing.T) {
+	day := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	mk := func(gstin, pos string, inter bool, taxable int64, note bool, origValue int64) gstLine {
+		l := gstLine{docID: uuid.New(), number: "N", date: day, partyGSTIN: gstin, pos: pos, inter: inter, value: taxable, hsn: "7306",
+			unit: "NOS", qty: 1000, rate: 1800, note: note, origNo: "HO/SI/2627/0001", origDate: day, origValue: origValue}
+		l.taxable = taxable
+		if inter {
+			l.igst = taxable * 18 / 100
+		} else {
+			l.cgst, l.sgst = taxable*9/100, taxable*9/100
+		}
+		return l
+	}
+	sales := []gstLine{
+		mk("27AAKFS4521M1Z2", "27", false, 1000_00, false, 0), // invoice to a registered buyer
+		mk("27AAKFS4521M1Z2", "27", false, 200_00, true, 0),   // credit note to the same buyer: CDNR
+		mk("", "27", false, 500_00, false, 0),                 // B2C small
+		mk("", "27", false, 100_00, true, 590_00),             // credit note netted off B2C small
+		mk("", "29", true, 300_00, true, 2_00_000_00),         // credit note on a B2C large invoice: CDNUR
+	}
+	sales[1].number, sales[3].number, sales[4].number = "CN1", "CN2", "CN3"
+	r1 := buildGSTR1(sales, nil)
+	if len(r1.CDNR) != 1 || r1.CDNR[0].Rows[0].Taxable != "200.00" || r1.CDNR[0].OrigNumber != "HO/SI/2627/0001" {
+		t.Fatalf("cdnr %+v", r1.CDNR)
+	}
+	if len(r1.CDNUR) != 1 || r1.CDNUR[0].URType != "B2CL" {
+		t.Fatalf("cdnur %+v", r1.CDNUR)
+	}
+	if len(r1.B2CS) != 1 || r1.B2CS[0].Taxable != "400.00" {
+		t.Fatalf("b2cs %+v", r1.B2CS)
+	}
+	if r1.Summary["b2cs"].Count != 1 || r1.Summary["cdnr"].Count != 1 {
+		t.Fatalf("summary %+v", r1.Summary)
+	}
+	r3 := buildGSTR3B(sales, nil)
+	if r3.Outward[0].Taxable != "900.00" { // 1000 + 500 - 200 - 100 - 300
+		t.Fatalf("3.1 %+v", r3.Outward[0])
+	}
+	bill := mk("27AAACM1234K1Z9", "27", false, 1000_00, false, 0)
+	debit := mk("27AAACM1234K1Z9", "27", false, 100_00, true, 0)
+	r3 = buildGSTR3B(nil, []gstLine{bill, debit})
+	if r3.ITC[4].CGST != "81.00" {
+		t.Fatalf("4 %+v", r3.ITC)
+	}
+}

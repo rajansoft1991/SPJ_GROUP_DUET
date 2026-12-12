@@ -53,6 +53,8 @@ export type PermissionsResponse = {
   company: Company;
   version: string;
   superAdmin: boolean;
+  /** Holds company settings at the group itself: may open the group setup. */
+  groupAdmin: boolean;
   modules: string[];
   permissions: Record<string, Action[]>;
   branchPermissions: Record<string, Record<string, Action[]>>;

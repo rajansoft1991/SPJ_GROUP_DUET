@@ -36,6 +36,9 @@ type lineInput struct {
 	Rate        tax.Dec    `json:"rate"`
 	DiscountPct tax.Dec    `json:"discountPct"`
 	GSTRate     tax.Dec    `json:"gstRate"`
+	// On a bill made from a goods receipt: the receipt line this line bills. Kept as the form sends
+	// it back; such a line moves no stock again.
+	ReceiptLineNo *int `json:"receiptLineNo,omitempty"`
 }
 
 type billInput struct {
@@ -58,6 +61,7 @@ type parsedLine struct {
 	itemID                  *uuid.UUID
 	desc, hsn, unit         string
 	qty, rate, disc, gstBps int64
+	receiptLine             *int
 }
 
 type parsedBill struct {
@@ -78,7 +82,8 @@ type parsedBill struct {
 	invFY     string
 	amounts   []tax.Line
 	totals    tax.Totals
-	supplierS string // the supplier's state code
+	supplierS string     // the supplier's state code
+	receipt   *uuid.UUID // the goods receipt the bill was made from
 }
 
 // GST invoice numbers are at most 16 characters: letters, digits, / and -.
@@ -141,7 +146,7 @@ func (in *billInput) parse() (*parsedBill, map[string]string) {
 	for i, l := range in.Lines {
 		key := fmt.Sprintf("lines.%d.", i)
 		pl := parsedLine{itemID: l.ItemID, desc: strings.TrimSpace(l.Description), hsn: strings.TrimSpace(l.HSN),
-			unit: strings.ToUpper(strings.TrimSpace(l.Unit))}
+			unit: strings.ToUpper(strings.TrimSpace(l.Unit)), receiptLine: l.ReceiptLineNo}
 		if pl.desc == "" || len(pl.desc) > 300 {
 			f[key+"description"] = "Describe the goods or service."
 		}
@@ -290,7 +295,7 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedBill, action authz.Action,
 		p.amounts[i] = tax.ComputeLine(l.qty, l.rate, l.disc, l.gstBps, p.intra)
 	}
 	p.totals = tax.ComputeTotalsRC(p.amounts, p.in.ReverseCharge)
-	return nil
+	return checkReceipt(q, tx, p, self)
 }
 
 // duplicateInvoice reports a supplier-invoice clash caught by the unique index: a bill this user
@@ -323,12 +328,12 @@ func (h *Handler) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedBill) err
 		a := p.amounts[i]
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO purchase_bill_lines (bill_id, line_no, company_id, item_id, description, hsn_code, quantity, unit, rate,
-			                                 discount_pct, taxable, gst_rate, cgst, sgst, igst, total)
+			                                 discount_pct, taxable, gst_rate, cgst, sgst, igst, total, receipt_line_no)
 			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9::numeric, $10::numeric, $11::numeric, $12::numeric,
-			        $13::numeric, $14::numeric, $15::numeric, $16::numeric)`,
+			        $13::numeric, $14::numeric, $15::numeric, $16::numeric, $17)`,
 			id, i+1, q.company, l.itemID, l.desc, l.hsn, tax.FormatFixed(l.qty, tax.ScaleQty), l.unit, tax.Money(l.rate),
 			tax.FormatFixed(l.disc, tax.ScalePct), tax.Money(a.Taxable), tax.FormatFixed(l.gstBps, tax.ScalePct),
-			tax.Money(a.CGST), tax.Money(a.SGST), tax.Money(a.IGST), tax.Money(a.Total)); err != nil {
+			tax.Money(a.CGST), tax.Money(a.SGST), tax.Money(a.IGST), tax.Money(a.Total), l.receiptLine); err != nil {
 			return err
 		}
 	}
@@ -426,15 +431,17 @@ type billState struct {
 	invNo    string
 	total    string
 	date     time.Time
+	receipt  *uuid.UUID
 }
 
 func lockBill(q *req, tx pgx.Tx, id uuid.UUID) (billState, error) {
 	var s billState
 	err := tx.QueryRow(q.ctx, `
-		SELECT p.status, p.version, p.branch_id, b.name, p.bill_no, p.supplier->>'name', p.supplier_invoice_no, p.total::text, p.bill_date
+		SELECT p.status, p.version, p.branch_id, b.name, p.bill_no, p.supplier->>'name', p.supplier_invoice_no, p.total::text, p.bill_date,
+		       p.receipt_id
 		  FROM purchase_bills p JOIN branches b ON b.id = p.branch_id
 		 WHERE p.id = $1 AND p.deleted_at IS NULL FOR UPDATE OF p`, id).
-		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.number, &s.supplier, &s.invNo, &s.total, &s.date)
+		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.number, &s.supplier, &s.invNo, &s.total, &s.date, &s.receipt)
 	return s, err
 }
 
@@ -468,6 +475,7 @@ func (h *Handler) updateBill(w http.ResponseWriter, r *http.Request) {
 		if in.Version != s.version {
 			return conflict("stale", "Someone else saved this bill after you opened it. Reload it to see their changes.")
 		}
+		p.receipt = s.receipt
 		if err := h.resolve(q, tx, p, authz.Edit, id); err != nil {
 			return err
 		}
@@ -526,6 +534,10 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.date.After(tax.Today()) {
 			return conflict("future_date", "A bill booked on a future date cannot be approved yet. Change its date or approve it on that day.")
+		}
+		// Other bills from the same goods receipt may have been approved since this draft was saved.
+		if err := recheckReceipt(q, tx, id, s.receipt); err != nil {
+			return err
 		}
 		var startMonth int
 		var branchCode string
@@ -603,6 +615,11 @@ func (h *Handler) cancelBill(w http.ResponseWriter, r *http.Request) {
 		} else if len(paid) > 0 {
 			return conflict("has_payments", "Payments settle part of this bill ("+strings.Join(paid, ", ")+
 				"). Cancel them, or allocate them elsewhere, before cancelling the bill.")
+		}
+		if notes, err := ledger.Notes(q.ctx, tx, id); err != nil {
+			return err
+		} else if len(notes) > 0 {
+			return conflict("has_notes", "Approved notes reduce this bill ("+strings.Join(notes, ", ")+"). Cancel them before cancelling the bill.")
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE purchase_bills SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(),
 			cancel_reason = $3, version = version + 1 WHERE id = $1`, id, q.p.UserID, in.Reason); err != nil {

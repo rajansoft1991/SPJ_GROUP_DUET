@@ -1,7 +1,7 @@
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
-  CreditCard, Factory, FileText, Hammer, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Package, Receipt,
-  ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Truck, UserRound, Users,
+  CreditCard, Factory, FileText, FolderTree, Hammer, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Package, PackageCheck, Receipt,
+  ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Truck, Undo2, UserRound, Users,
   Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
 import { can, moduleEnabled } from "./permissions";
@@ -15,6 +15,8 @@ export type MenuItem = {
   resource: string;
   icon: LucideIcon;
   description: string;
+  /** Shown only to group administrators. */
+  groupOnly?: boolean;
 };
 
 export type MenuGroup = {
@@ -34,6 +36,7 @@ export const MENU: MenuGroup[] = [
       { title: "Quotations", path: "sales/quotations", resource: "sales.quotation", icon: FileText, description: "Price offers sent to customers." },
       { title: "Sales orders", path: "sales/orders", resource: "sales.order", icon: ClipboardList, description: "Confirmed customer orders to deliver." },
       { title: "Sales invoices", path: "sales/invoices", resource: "sales.invoice", icon: Receipt, description: "Tax invoices raised to customers." },
+      { title: "Credit notes", path: "sales/credit-notes", resource: "sales.credit_note", icon: Undo2, description: "Sales returns and price cuts after an invoice." },
       { title: "Customers", path: "sales/customers", resource: "sales.customer", icon: Users, description: "Customer master with credit terms." },
     ],
   },
@@ -41,7 +44,9 @@ export const MENU: MenuGroup[] = [
     key: "purchase", title: "Purchase", module: "purchase", icon: ShoppingBag,
     items: [
       { title: "Purchase orders", path: "purchase/orders", resource: "purchase.order", icon: ClipboardList, description: "Orders placed with suppliers." },
+      { title: "Goods receipts", path: "purchase/receipts", resource: "purchase.goods_receipt", icon: PackageCheck, description: "Goods received against purchase orders." },
       { title: "Purchase bills", path: "purchase/bills", resource: "purchase.bill", icon: Receipt, description: "Supplier bills to book and pay." },
+      { title: "Debit notes", path: "purchase/debit-notes", resource: "purchase.debit_note", icon: Undo2, description: "Purchase returns and price cuts after a bill." },
       { title: "Suppliers", path: "purchase/suppliers", resource: "purchase.supplier", icon: Truck, description: "Supplier master with payment terms." },
     ],
   },
@@ -106,6 +111,7 @@ export const MENU: MenuGroup[] = [
   {
     key: "admin", title: "Administration", module: "admin", icon: Settings,
     items: [
+      { title: "Group setup", path: "admin/group", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Business categories, types of business, companies and their modules." },
       { title: "Company settings", path: "admin/company", resource: "admin.company", icon: Building2, description: "Legal details, numbering and defaults." },
       { title: "Branches", path: "admin/branches", resource: "admin.branch", icon: MapPin, description: "Branches, plants, warehouses and stores." },
       { title: "Users and access", path: "admin/users", resource: "admin.user", icon: Users, description: "Who can sign in, and their grants here." },
@@ -122,7 +128,9 @@ export function visibleMenu(p: PermissionsResponse | undefined): MenuGroup[] {
     .map((g) => ({
       ...g,
       // Administration is company-wide only: a grant limited to one branch never opens it.
-      items: g.items.filter((i) => (g.module === "admin" ? !!p.permissions[i.resource]?.includes("VIEW") : can(p, i.resource, "VIEW"))),
+      items: g.items.filter((i) =>
+        i.groupOnly ? p.groupAdmin : g.module === "admin" ? !!p.permissions[i.resource]?.includes("VIEW") : can(p, i.resource, "VIEW"),
+      ),
     }))
     .filter((g) => g.items.length > 0);
 }

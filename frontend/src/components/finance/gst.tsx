@@ -5,7 +5,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Download } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { amountOrBlank, downloadFile, formatAmount, useGST, type GSTAmounts, type GSTInvoice, type GSTR3BRow, type GSTResponse } from "@/lib/finance";
+import { amountOrBlank, downloadFile, formatAmount, useGST, type GSTAmounts, type GSTInvoice, type GSTNote, type GSTR3BRow, type GSTResponse } from "@/lib/finance";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/controls";
@@ -219,6 +219,55 @@ function InvoiceTable({ invoices, party, exports }: { invoices: GSTInvoice[]; pa
   );
 }
 
+function NoteTable({ notes, party }: { notes: GSTNote[]; party?: boolean }) {
+  const cols = [...(party ? ["Recipient"] : ["Type"]), "Note", "Against invoice", "Note value", "Place of supply", "Rate %", ...TAX_COLS];
+  return (
+    <table className="w-full min-w-[60rem] text-sm">
+      <Head cols={cols} right={[3, 5, 6, 7, 8, 9, 10]} />
+      <tbody>
+        {notes.length === 0 && <Empty cols={cols.length} />}
+        {notes.flatMap((n) =>
+          n.rows.map((r, i) => (
+            <tr key={`${n.number}-${r.rate}`} className={cn(i === 0 && "border-t")}>
+              <td className={cn(td, "pl-5")}>
+                {i === 0 &&
+                  (party ? (
+                    <>
+                      <span className="font-medium">{n.name}</span>
+                      <span className="block font-mono text-[0.75rem] text-muted-foreground">{n.gstin}</span>
+                    </>
+                  ) : (
+                    n.urType
+                  ))}
+              </td>
+              <td className={td}>
+                {i === 0 && (
+                  <>
+                    <span className="font-medium">{n.number}</span>
+                    <span className="block text-[0.75rem] text-muted-foreground">{formatDate(n.date)}</span>
+                  </>
+                )}
+              </td>
+              <td className={td}>
+                {i === 0 && (
+                  <>
+                    <span>{n.origNumber}</span>
+                    <span className="block text-[0.75rem] text-muted-foreground">{formatDate(n.origDate)}</span>
+                  </>
+                )}
+              </td>
+              <td className={cn(td, "text-right")}>{i === 0 && money(n.value)}</td>
+              <td className={td}>{i === 0 && `${n.pos} ${n.posName}`}</td>
+              <td className={cn(td, "text-right tabular-nums")}>{r.rate}</td>
+              <TaxCells a={r} />
+            </tr>
+          )),
+        )}
+      </tbody>
+    </table>
+  );
+}
+
 function GSTR1({ data: d }: { data: GSTResponse }) {
   const r = d.gstr1;
   const s = r.summary;
@@ -228,12 +277,14 @@ function GSTR1({ data: d }: { data: GSTResponse }) {
     { key: "exports", label: "6A Exports" },
     { key: "b2cs", label: "7 B2C small" },
     { key: "nil", label: "8 Nil rated" },
+    { key: "cdnr", label: "9B Credit notes, registered" },
+    { key: "cdnur", label: "9B Credit notes, unregistered" },
   ];
   return (
     <>
-      <Section title="Summary" description="Approved sales invoices dated in the month, by the table of GSTR-1 they belong to.">
+      <Section title="Summary" description="Approved sales invoices and credit notes dated in the month, by the table of GSTR-1 they belong to. Credit notes to other unregistered buyers are taken off table 7.">
         <table className="w-full min-w-[44rem] text-sm">
-          <Head cols={["Table", "Invoices", ...TAX_COLS]} right={[1, 2, 3, 4, 5, 6]} />
+          <Head cols={["Table", "Documents", ...TAX_COLS]} right={[1, 2, 3, 4, 5, 6]} />
           <tbody>
             {sections.map((x) => (
               <tr key={x.key} className="border-t">
@@ -291,6 +342,20 @@ function GSTR1({ data: d }: { data: GSTResponse }) {
           </tbody>
         </table>
       </Section>
+      <Section
+        title="9B Credit notes, registered (CDNR)"
+        description="Credit notes to registered buyers, with the invoice each reduces. Amounts are what the note takes off."
+        count={r.cdnr.length}
+      >
+        <NoteTable notes={r.cdnr} party />
+      </Section>
+      <Section
+        title="9B Credit notes, unregistered (CDNUR)"
+        description="Credit notes to unregistered buyers on B2C large invoices and on exports."
+        count={r.cdnur.length}
+      >
+        <NoteTable notes={r.cdnur} />
+      </Section>
       {(["b2b", "b2c"] as const).map((k) => (
         <Section
           key={k}
@@ -315,14 +380,17 @@ function GSTR1({ data: d }: { data: GSTResponse }) {
           </table>
         </Section>
       ))}
-      <Section title="13 Documents issued" description="Invoice numbers used in the month, cancelled ones included.">
+      <Section title="13 Documents issued" description="Invoice and credit note numbers used in the month, cancelled ones included.">
         <table className="w-full min-w-[40rem] text-sm">
           <Head cols={["Series", "From", "To", "Total", "Cancelled", "Net issued"]} right={[3, 4, 5]} />
           <tbody>
             {r.docs.length === 0 && <Empty cols={6} />}
             {r.docs.map((x) => (
-              <tr key={x.series} className="border-t">
-                <td className={cn(td, "pl-5 font-medium")}>{x.series}</td>
+              <tr key={`${x.nature}-${x.series}`} className="border-t">
+                <td className={cn(td, "pl-5 font-medium")}>
+                  {x.series}
+                  <span className="block text-[0.75rem] font-normal text-muted-foreground">{x.nature}</span>
+                </td>
                 <td className={td}>{x.from}</td>
                 <td className={td}>{x.to}</td>
                 <td className={cn(td, "text-right tabular-nums")}>{x.total}</td>
@@ -449,7 +517,7 @@ function Notes() {
     <Alert title="Before filing">
       <ul className="list-disc space-y-1 pl-5">
         <li>Only approved documents count, by their date: invoices by invoice date, bills by the date they were booked.</li>
-        <li>Credit notes, debit notes and amendments are not issued here yet, so those tables are empty.</li>
+        <li>Approved credit notes are in table 9B or netted off table 7, and debit notes reduce input tax credit in GSTR-3B. Amendments are not issued here yet, so those tables are empty.</li>
         <li>Credit brought forward from earlier months, interest and late fees are not known here; the portal adds them.</li>
       </ul>
     </Alert>

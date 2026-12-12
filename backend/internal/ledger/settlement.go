@@ -198,3 +198,14 @@ func FYLabel(start time.Time) string {
 	}
 	return fmt.Sprintf("%d-%02d", start.Year(), (start.Year()+1)%100)
 }
+
+// Notes lists the numbers of the approved credit or debit notes against an invoice or bill. A
+// document with such notes cannot be cancelled until they are.
+func Notes(ctx context.Context, tx pgx.Tx, docID uuid.UUID) ([]string, error) {
+	rows, err := tx.Query(ctx, `SELECT note_no FROM notes WHERE (invoice_id = $1 OR bill_id = $1) AND status = 'posted'
+		AND deleted_at IS NULL ORDER BY note_no`, docID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}

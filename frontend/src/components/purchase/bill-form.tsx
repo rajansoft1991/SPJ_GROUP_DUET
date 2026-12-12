@@ -92,6 +92,8 @@ type LineDraft = {
   rate: string;
   discountPct: string;
   gstRate: string;
+  /** Kept from a bill made from a goods receipt: the receipt line this line bills. */
+  receiptLineNo?: number;
 };
 
 let lineSeq = 0;
@@ -127,7 +129,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
     bill
       ? bill.lines.map((l) => ({
           key: newKey(), itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: trimZeros(l.quantity), unit: l.unit,
-          rate: l.rate, discountPct: trimZeros(l.discountPct), gstRate: l.gstRate,
+          rate: l.rate, discountPct: trimZeros(l.discountPct), gstRate: l.gstRate, receiptLineNo: l.receiptLineNo,
         }))
       : [blankLine()],
   );
@@ -182,7 +184,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
         version: bill?.version ?? 0,
         lines: lines.map((l) => ({
           itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate,
-          discountPct: l.discountPct, gstRate: rateOf(l),
+          discountPct: l.discountPct, gstRate: rateOf(l), receiptLineNo: l.receiptLineNo,
         })),
       };
       const { id } = bill
@@ -221,6 +223,12 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
         if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
       }}
     >
+      {bill?.receipt && (
+        <Alert title={`Made from goods receipt ${bill.receipt.number ?? ""}`}>
+          Set the prices as on the supplier&apos;s invoice. Received lines keep their item and cannot bill more than came in; the supplier and branch stay as on the receipt.
+          A different price adjusts the stock value of those goods.
+        </Alert>
+      )}
       {stale ? (
         <Alert tone="error" title="Someone else saved this bill after you opened it">
           <p>Reload it to see their changes; what you typed here will be lost.</p>
@@ -507,6 +515,9 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                           </>
                         )}
                       />
+                      {l.receiptLineNo != null && (
+                        <p className="mt-1 text-[0.75rem] text-muted-foreground">Line {l.receiptLineNo} of the goods receipt</p>
+                      )}
                       <CellError text={lineError(i, "description")} />
                     </td>
                     <td className="px-2 py-1.5">

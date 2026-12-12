@@ -54,6 +54,11 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(need("admin.company", authz.Edit)).Put("/company/modules", h.saveModules)
 
 		r.With(need("admin.audit", authz.View)).Get("/audit", h.listAudit)
+
+		r.Group(func(r chi.Router) {
+			r.Use(need("admin.company", authz.View))
+			h.groupRoutes(r)
+		})
 	})
 }
 

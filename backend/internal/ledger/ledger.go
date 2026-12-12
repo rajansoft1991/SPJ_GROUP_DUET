@@ -36,6 +36,9 @@ const (
 	SourceTransfer   = "inventory.stock_transfer"
 	SourcePayment    = "finance.payment"
 	SourceClosing    = "finance.closing"
+	SourceCreditNote = "sales.credit_note"
+	SourceDebitNote  = "purchase.debit_note"
+	SourceReceipt    = "purchase.goods_receipt"
 )
 
 // Group is a fixed heading of the chart of accounts.
@@ -89,6 +92,7 @@ const (
 	KeyBranchTransfers  = "branch_transfers"
 	KeyOpening          = "opening"
 	KeyPayables         = "payables"
+	KeyGoodsNotBilled   = "goods_not_billed"
 	KeyOutputCGST       = "output_cgst"
 	KeyOutputSGST       = "output_sgst"
 	KeyOutputIGST       = "output_igst"
@@ -130,6 +134,7 @@ var StandardChart = []chartAccount{
 	{"1510", "Inter-branch stock transfers", "current_assets", KeyBranchTransfers},
 	{"1600", "Furniture and equipment", "fixed_assets", ""},
 	{"2100", "Trade payables", "payables", KeyPayables},
+	{"2110", "Goods received, not billed", "current_liabilities", KeyGoodsNotBilled},
 	{"2200", "Output CGST", "tax_liabilities", KeyOutputCGST},
 	{"2201", "Output SGST", "tax_liabilities", KeyOutputSGST},
 	{"2202", "Output IGST", "tax_liabilities", KeyOutputIGST},
@@ -432,6 +437,32 @@ func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID) e
 	return post(ctx, tx, e, userID)
 }
 
+// GoodsReceipt posts an approved goods receipt: the goods go to Stock in hand at the order's rate,
+// owed under Goods received, not billed until the supplier's bill arrives.
+func GoodsReceipt(ctx context.Context, tx pgx.Tx, receiptID, userID uuid.UUID) error {
+	var e entry
+	var supplier, challan string
+	var value int64
+	err := tx.QueryRow(ctx, `
+		SELECT d.company_id, d.branch_id, d.receipt_no, d.receipt_date, COALESCE(d.supplier->>'name', ''), COALESCE(d.challan_no, ''),
+		       (COALESCE(sum(l.value) FILTER (WHERE i.kind = 'goods'), 0) * 100)::bigint
+		  FROM goods_receipts d
+		  JOIN goods_receipt_lines l ON l.receipt_id = d.id
+		  JOIN items i ON i.id = l.item_id
+		 WHERE d.id = $1
+		 GROUP BY d.id`, receiptID).Scan(&e.company, &e.branch, &e.number, &e.date, &supplier, &challan, &value)
+	if err != nil {
+		return err
+	}
+	e.source, e.sourceID = SourceReceipt, receiptID
+	e.narration = fmt.Sprintf("Goods receipt %s from %s", e.number, supplier)
+	if challan != "" {
+		e.narration += ", their challan " + challan
+	}
+	e.lines = []line{dr(KeyInventory, e.branch, value), cr(KeyGoodsNotBilled, e.branch, value)}
+	return post(ctx, tx, e, userID)
+}
+
 // PurchaseBill posts an approved bill: goods go to Stock in hand, services and free-typed lines to
 // Purchased services and expenses, GST to input credit, and the supplier is owed the total. Under
 // reverse charge the GST is owed to the government instead, so it is credited to GST payable under
@@ -441,27 +472,32 @@ func PurchaseBill(ctx context.Context, tx pgx.Tx, billID, userID uuid.UUID) erro
 	var supplierID uuid.UUID
 	var supplier, invNo string
 	var rc bool
-	var cgst, sgst, igst, roundOff, total, goods, other int64
+	var cgst, sgst, igst, roundOff, total, goods, other, received int64
 	err := tx.QueryRow(ctx, `
 		SELECT d.company_id, d.branch_id, d.bill_no, d.bill_date, d.supplier_id, COALESCE(d.supplier->>'name', ''), d.supplier_invoice_no,
 		       d.reverse_charge, (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint,
 		       (d.round_off * 100)::bigint, (d.total * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'goods'), 0) * 100)::bigint,
-		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'goods'), 0) * 100)::bigint
+		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'goods'), 0) * 100)::bigint,
+		       (COALESCE(sum(round(l.quantity * g.rate, 2)), 0) * 100)::bigint
 		  FROM purchase_bills d
 		  JOIN purchase_bill_lines l ON l.bill_id = d.id
 		  LEFT JOIN items i ON i.id = l.item_id
+		  LEFT JOIN goods_receipt_lines g ON g.receipt_id = d.receipt_id AND g.line_no = l.receipt_line_no
 		 WHERE d.id = $1
 		 GROUP BY d.id`, billID).
-		Scan(&e.company, &e.branch, &e.number, &e.date, &supplierID, &supplier, &invNo, &rc, &cgst, &sgst, &igst, &roundOff, &total, &goods, &other)
+		Scan(&e.company, &e.branch, &e.number, &e.date, &supplierID, &supplier, &invNo, &rc, &cgst, &sgst, &igst, &roundOff, &total, &goods, &other, &received)
 	if err != nil {
 		return err
 	}
 	b := e.branch
 	e.source, e.sourceID = SourcePurchase, billID
 	e.narration = fmt.Sprintf("Purchase bill %s from %s, their invoice %s", e.number, supplier, invNo)
+	// Goods billed from a goods receipt are already in Stock in hand at the receipt's value: that
+	// value clears Goods received, not billed, and only a price difference adjusts the stock.
 	e.lines = []line{
-		dr(KeyInventory, b, goods),
+		dr(KeyGoodsNotBilled, b, received),
+		dr(KeyInventory, b, goods-received),
 		dr(KeyPurchaseExpenses, b, other),
 		dr(KeyInputCGST, b, cgst),
 		dr(KeyInputSGST, b, sgst),
@@ -472,6 +508,91 @@ func PurchaseBill(ctx context.Context, tx pgx.Tx, billID, userID uuid.UUID) erro
 	if rc {
 		e.narration += ", reverse charge"
 		e.lines = append(e.lines, cr(KeyRCMPayable, b, cgst+sgst+igst))
+	}
+	return post(ctx, tx, e, userID)
+}
+
+// CreditNote posts an approved credit note, the mirror of the invoice it reduces: sales, output
+// GST and round off are debited and the customer owes the total less. Returned goods go back to
+// Stock in hand at the cost the invoice took them out at.
+func CreditNote(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID) error {
+	var e entry
+	var customerID uuid.UUID
+	var customer, invoiceNo string
+	var cgst, sgst, igst, roundOff, total, goods, services, cost int64
+	err := tx.QueryRow(ctx, `
+		SELECT d.company_id, d.branch_id, d.note_no, d.note_date, d.customer_id, COALESCE(d.party->>'name', ''), COALESCE(inv.invoice_no, ''),
+		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint, (d.total * 100)::bigint,
+		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'service'), 0) * 100)::bigint,
+		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'service'), 0) * 100)::bigint,
+		       (COALESCE(sum(round(l.quantity * i.purchase_price, 2)) FILTER (WHERE i.kind = 'goods' AND d.reason = 'return'), 0) * 100)::bigint
+		  FROM notes d
+		  JOIN sales_invoices inv ON inv.id = d.invoice_id
+		  JOIN note_lines l ON l.note_id = d.id
+		  LEFT JOIN items i ON i.id = l.item_id
+		 WHERE d.id = $1
+		 GROUP BY d.id, inv.invoice_no`, noteID).
+		Scan(&e.company, &e.branch, &e.number, &e.date, &customerID, &customer, &invoiceNo, &cgst, &sgst, &igst, &roundOff, &total, &goods, &services, &cost)
+	if err != nil {
+		return err
+	}
+	b := e.branch
+	e.source, e.sourceID = SourceCreditNote, noteID
+	e.narration = fmt.Sprintf("Credit note %s to %s against invoice %s", e.number, customer, invoiceNo)
+	e.lines = []line{
+		cr(KeyReceivables, b, total).party("customer", customerID, customer),
+		dr(KeySalesGoods, b, goods),
+		dr(KeySalesServices, b, services),
+		dr(KeyOutputCGST, b, cgst),
+		dr(KeyOutputSGST, b, sgst),
+		dr(KeyOutputIGST, b, igst),
+		dr(KeyRoundOff, b, roundOff),
+		dr(KeyInventory, b, cost),
+		cr(KeyCOGS, b, cost),
+	}
+	return post(ctx, tx, e, userID)
+}
+
+// DebitNote posts an approved debit note, the mirror of the bill it reduces: the supplier is owed
+// the total less, and stock (goods), expenses and input GST are credited. Under reverse charge the
+// GST comes off what is owed to the government instead.
+func DebitNote(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID) error {
+	var e entry
+	var supplierID uuid.UUID
+	var supplier, billNo string
+	var rc bool
+	var cgst, sgst, igst, roundOff, total, goods, other int64
+	err := tx.QueryRow(ctx, `
+		SELECT d.company_id, d.branch_id, d.note_no, d.note_date, d.supplier_id, COALESCE(d.party->>'name', ''), COALESCE(b.bill_no, ''),
+		       d.reverse_charge, (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint,
+		       (d.round_off * 100)::bigint, (d.total * 100)::bigint,
+		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'goods'), 0) * 100)::bigint,
+		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'goods'), 0) * 100)::bigint
+		  FROM notes d
+		  JOIN purchase_bills b ON b.id = d.bill_id
+		  JOIN note_lines l ON l.note_id = d.id
+		  LEFT JOIN items i ON i.id = l.item_id
+		 WHERE d.id = $1
+		 GROUP BY d.id, b.bill_no`, noteID).
+		Scan(&e.company, &e.branch, &e.number, &e.date, &supplierID, &supplier, &billNo, &rc, &cgst, &sgst, &igst, &roundOff, &total, &goods, &other)
+	if err != nil {
+		return err
+	}
+	b := e.branch
+	e.source, e.sourceID = SourceDebitNote, noteID
+	e.narration = fmt.Sprintf("Debit note %s to %s against bill %s", e.number, supplier, billNo)
+	e.lines = []line{
+		dr(KeyPayables, b, total).party("supplier", supplierID, supplier),
+		cr(KeyInventory, b, goods),
+		cr(KeyPurchaseExpenses, b, other),
+		cr(KeyInputCGST, b, cgst),
+		cr(KeyInputSGST, b, sgst),
+		cr(KeyInputIGST, b, igst),
+		cr(KeyRoundOff, b, roundOff),
+	}
+	if rc {
+		e.narration += ", reverse charge"
+		e.lines = append(e.lines, dr(KeyRCMPayable, b, cgst+sgst+igst))
 	}
 	return post(ctx, tx, e, userID)
 }
@@ -568,6 +689,12 @@ func Post(ctx context.Context, tx pgx.Tx, source string, docID, userID uuid.UUID
 		return Adjustment(ctx, tx, docID, userID)
 	case SourceTransfer:
 		return Transfer(ctx, tx, docID, userID)
+	case SourceCreditNote:
+		return CreditNote(ctx, tx, docID, userID)
+	case SourceDebitNote:
+		return DebitNote(ctx, tx, docID, userID)
+	case SourceReceipt:
+		return GoodsReceipt(ctx, tx, docID, userID)
 	}
 	return fmt.Errorf("ledger: unknown source %q", source)
 }

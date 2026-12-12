@@ -1,0 +1,804 @@
+"use client";
+
+import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { Building2, FolderTree, Lock, Pencil, Plus, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import {
+  useAdmin,
+  useAdminCall,
+  type GroupCategory,
+  type GroupCompany,
+  type GroupModule,
+  type GroupSetup,
+  type GroupSubCategory,
+  type GroupType,
+  type NodeLevel,
+} from "@/lib/admin";
+import { errorMessage } from "@/lib/api";
+import { STATES } from "@/lib/documents";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Checkbox, ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
+import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
+import { Field, Input } from "@/components/ui/form";
+import { useCompany } from "@/components/shell/context";
+import { AdminPage, fieldErrors, formError, Loaded, Segmented } from "./shared";
+
+const LEVEL_WORD: Record<NodeLevel, string> = { category: "business category", subCategory: "sub-category", type: "type of business" };
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+type Tab = "tree" | "companies";
+
+/** The group's tree of business categories, sub-categories and types, and its companies. Group administrators only. */
+export function GroupView() {
+  const { perms } = useCompany();
+  const [tab, setTab] = useState<Tab>("tree");
+  const setup = useAdmin<GroupSetup>("group/", perms.groupAdmin);
+  return (
+    <AdminPage
+      resource="admin.company"
+      title="Group setup"
+      description="Business categories, sub-categories and types of business decide which modules a company gets. Companies are added here."
+    >
+      {!perms.groupAdmin ? (
+        <Card className="mx-auto max-w-lg">
+          <EmptyState icon={<Lock />} title="Only group administrators can open the group setup" />
+        </Card>
+      ) : (
+        <Loaded query={setup} rows={8}>
+          {(d) => (
+            <div className="space-y-6">
+              <GroupNameCard d={d} />
+              <Segmented
+                label="Show"
+                value={tab}
+                onChange={setTab}
+                options={[
+                  { value: "tree", label: "Categories and types", count: d.categories.length },
+                  { value: "companies", label: "Companies", count: d.companies.length },
+                ]}
+              />
+              {tab === "tree" ? <TreeView d={d} /> : <CompaniesView d={d} />}
+            </div>
+          )}
+        </Loaded>
+      )}
+    </AdminPage>
+  );
+}
+
+function GroupNameCard({ d }: { d: GroupSetup }) {
+  const { call, refresh } = useAdminCall();
+  const [name, setName] = useState(d.group.name);
+  const save = useMutation({
+    mutationFn: () => call("group/", "PUT", { name }),
+    onSuccess: () => {
+      toast.success("Group name saved.");
+      refresh(true);
+    },
+  });
+  const errors = fieldErrors(save.error);
+  return (
+    <Card>
+      <CardBody>
+        <form
+          className="flex flex-wrap items-end gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate();
+          }}
+        >
+          <div className="min-w-64 flex-1">
+            <Field label="Group name" htmlFor="grp-name" error={errors.name ?? formError(save.error, ["name"])}>
+              <Input id="grp-name" disabled={!d.canEdit} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
+            </Field>
+          </div>
+          <Badge tone="outline" className="mb-2 font-mono">
+            {d.group.code}
+          </Badge>
+          {d.canEdit && (
+            <Button type="submit" variant="outline" disabled={name.trim() === d.group.name} loading={save.isPending}>
+              Save name
+            </Button>
+          )}
+        </form>
+      </CardBody>
+    </Card>
+  );
+}
+
+// ---------- Tree ----------
+
+type NodeEdit =
+  | { mode: "new"; level: NodeLevel; parentId?: string; parentName?: string }
+  | { mode: "edit"; level: NodeLevel; id: string; code: string; name: string; sortOrder: number };
+type ModulesEdit =
+  | { level: "category"; node: GroupCategory }
+  | { level: "subCategory"; node: GroupSubCategory; above: string[]; aboveName: string }
+  | { level: "type"; node: GroupType; above: string[]; aboveName: string };
+
+/** A sub-category's resulting list: the category's list with its own changes. */
+function subList(cat: GroupCategory, sub: GroupSubCategory, modules: GroupModule[]) {
+  return modules.filter((m) => sub.modules[m.code] ?? cat.modules.includes(m.code)).map((m) => m.code);
+}
+
+function TreeView({ d }: { d: GroupSetup }) {
+  const [editing, setEditing] = useState<NodeEdit | null>(null);
+  const [mods, setMods] = useState<ModulesEdit | null>(null);
+  const [deleting, setDeleting] = useState<{ level: NodeLevel; id: string; name: string } | null>(null);
+  const name = (code: string) => d.modules.find((m) => m.code === code)?.name ?? code;
+
+  const actions = (level: NodeLevel, node: { id: string; code: string; name: string; sortOrder: number }, onModules: () => void, add?: () => void) =>
+    d.canEdit && (
+      <div className="flex shrink-0 items-center gap-1">
+        {add && (
+          <Button variant="ghost" size="sm" onClick={add}>
+            <Plus />
+            {level === "category" ? "Sub-category" : "Type"}
+          </Button>
+        )}
+        <Button variant="ghost" size="sm" onClick={onModules}>
+          Modules
+        </Button>
+        <Button variant="ghost" size="icon-sm" aria-label={`Edit ${node.name}`} onClick={() => setEditing({ mode: "edit", level, ...node })}>
+          <Pencil className="text-muted-foreground" />
+        </Button>
+        <Button variant="ghost" size="icon-sm" aria-label={`Delete ${node.name}`} onClick={() => setDeleting({ level, id: node.id, name: node.name })}>
+          <Trash2 className="text-muted-foreground" />
+        </Button>
+      </div>
+    );
+
+  return (
+    <div className="space-y-4">
+      {d.canEdit && (
+        <div className="flex justify-end">
+          <Button onClick={() => setEditing({ mode: "new", level: "category" })}>
+            <Plus />
+            Add business category
+          </Button>
+        </div>
+      )}
+      {d.categories.length === 0 && (
+        <Card>
+          <EmptyState icon={<FolderTree />} title="No business categories yet" />
+        </Card>
+      )}
+      {d.categories.map((cat) => (
+        <Card key={cat.id}>
+          <CardHeader
+            title={cat.name}
+            description={
+              <>
+                <code>{cat.code}</code> · Default modules: {cat.modules.map(name).join(", ") || "none"}
+              </>
+            }
+            action={actions(
+              "category",
+              cat,
+              () => setMods({ level: "category", node: cat }),
+              () => setEditing({ mode: "new", level: "subCategory", parentId: cat.id, parentName: cat.name }),
+            )}
+          />
+          <CardBody className="space-y-3 pt-0">
+            {cat.subCategories.length === 0 && <p className="text-sm text-muted-foreground">No sub-categories yet.</p>}
+            {cat.subCategories.map((sub) => {
+              const list = subList(cat, sub, d.modules);
+              return (
+                <div key={sub.id} className="rounded-lg border">
+                  <div className="flex flex-wrap items-start justify-between gap-2 border-b bg-muted/30 px-3 py-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium">{sub.name}</div>
+                      <div className="text-[0.75rem] text-muted-foreground">
+                        <code>{sub.code}</code>
+                        <Changes changes={sub.modules} name={name} />
+                      </div>
+                    </div>
+                    {actions(
+                      "subCategory",
+                      sub,
+                      () => setMods({ level: "subCategory", node: sub, above: cat.modules, aboveName: cat.name }),
+                      () => setEditing({ mode: "new", level: "type", parentId: sub.id, parentName: sub.name }),
+                    )}
+                  </div>
+                  <ul className="divide-y">
+                    {sub.types.length === 0 && <li className="px-3 py-2 text-sm text-muted-foreground">No types of business yet.</li>}
+                    {sub.types.map((t) => (
+                      <li key={t.id} className="flex flex-wrap items-start justify-between gap-2 px-3 py-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-sm">
+                            <span className="font-medium">{t.name}</span>
+                            <code className="text-[0.75rem] text-muted-foreground">{t.code}</code>
+                            <Badge tone={t.companies ? "primary" : "outline"}>
+                              {t.companies} {t.companies === 1 ? "company" : "companies"}
+                            </Badge>
+                          </div>
+                          <div className="text-[0.75rem] text-muted-foreground">
+                            Modules: {t.enabled.map(name).join(", ") || "none"}
+                            <Changes changes={t.modules} name={name} />
+                          </div>
+                        </div>
+                        {actions("type", t, () => setMods({ level: "type", node: t, above: list, aboveName: sub.name }))}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })}
+          </CardBody>
+        </Card>
+      ))}
+      {editing && <NodeDialog edit={editing} onClose={() => setEditing(null)} />}
+      {mods && <ModulesDialog edit={mods} modules={d.modules} onClose={() => setMods(null)} />}
+      {deleting && <DeleteNode node={deleting} onClose={() => setDeleting(null)} />}
+    </div>
+  );
+}
+
+function Changes({ changes, name }: { changes: Record<string, boolean>; name: (c: string) => string }) {
+  const add = Object.keys(changes).filter((c) => changes[c]);
+  const remove = Object.keys(changes).filter((c) => !changes[c]);
+  if (add.length === 0 && remove.length === 0) return null;
+  return (
+    <span>
+      {add.length > 0 && <> · adds {add.map(name).join(", ")}</>}
+      {remove.length > 0 && <> · removes {remove.map(name).join(", ")}</>}
+    </span>
+  );
+}
+
+function NodeDialog({ edit, onClose }: { edit: NodeEdit; onClose: () => void }) {
+  const { call, refresh } = useAdminCall();
+  const [code, setCode] = useState(edit.mode === "edit" ? edit.code : "");
+  const [name, setName] = useState(edit.mode === "edit" ? edit.name : "");
+  const [sortOrder, setSortOrder] = useState(edit.mode === "edit" ? String(edit.sortOrder) : "0");
+  const word = LEVEL_WORD[edit.level];
+  const save = useMutation({
+    mutationFn: () =>
+      edit.mode === "edit"
+        ? call(`group/nodes/${edit.level}/${edit.id}`, "PUT", { name, sortOrder: Number(sortOrder) || 0 })
+        : call("group/nodes", "POST", { level: edit.level, parentId: edit.parentId ?? null, code, name, sortOrder: Number(sortOrder) || 0 }),
+    onSuccess: () => {
+      toast.success(edit.mode === "edit" ? `${name} saved.` : `${name} added.`);
+      refresh(true);
+      onClose();
+    },
+  });
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, ["code", "name", "sortOrder", "parentId"]);
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={edit.mode === "edit" ? `Edit ${edit.name}` : `Add a ${word}`}
+      description={edit.mode === "new" && edit.parentName ? `Under ${edit.parentName}.` : undefined}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button form="node-form" type="submit" loading={save.isPending}>
+            {edit.mode === "edit" ? "Save" : "Add"}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="node-form"
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        {general && <Alert tone="error">{general}</Alert>}
+        {errors.parentId && <Alert tone="error">{errors.parentId}</Alert>}
+        <div className="grid gap-4 sm:grid-cols-[12rem_minmax(0,1fr)]">
+          <Field label="Code" htmlFor="node-code" error={errors.code} hint={edit.mode === "edit" ? "Fixed" : "e.g. ECOMMERCE"}>
+            <Input
+              id="node-code"
+              className="font-mono uppercase"
+              required
+              maxLength={30}
+              disabled={edit.mode === "edit"}
+              value={code}
+              aria-invalid={!!errors.code}
+              onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "_"))}
+            />
+          </Field>
+          <Field label="Name" htmlFor="node-name" error={errors.name}>
+            <Input id="node-name" required autoFocus maxLength={80} value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+        </div>
+        <Field label="Position" htmlFor="node-sort" error={errors.sortOrder} hint="Lower numbers come first.">
+          <Input id="node-sort" type="number" min={0} max={9999} className="w-32" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} />
+        </Field>
+      </form>
+    </FormDialog>
+  );
+}
+
+type Choice = "follow" | "add" | "remove";
+
+function ModulesDialog({ edit, modules, onClose }: { edit: ModulesEdit; modules: GroupModule[]; onClose: () => void }) {
+  const { call, refresh } = useAdminCall();
+  const isCat = edit.level === "category";
+  const [list, setList] = useState<Set<string>>(() => new Set(isCat ? edit.node.modules : []));
+  const [choice, setChoice] = useState<Record<string, Choice>>(() => {
+    if (isCat) return {};
+    const out: Record<string, Choice> = {};
+    for (const m of modules) {
+      const v = edit.node.modules[m.code];
+      out[m.code] = v === undefined ? "follow" : v ? "add" : "remove";
+    }
+    return out;
+  });
+  const save = useMutation({
+    mutationFn: () => {
+      const body: Record<string, boolean | null> = {};
+      for (const m of modules) {
+        body[m.code] = isCat ? list.has(m.code) : choice[m.code] === "follow" ? null : choice[m.code] === "add";
+      }
+      if (isCat) body.admin = true;
+      return call(`group/nodes/${edit.level}/${edit.node.id}/modules`, "PUT", { modules: body });
+    },
+    onSuccess: () => {
+      toast.success(`Modules of ${edit.node.name} saved.`);
+      refresh(true); // menus change for the companies under it
+      onClose();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Modules of ${edit.node.name}`}
+      description={
+        isCat
+          ? "The default list for every company under this category. Sub-categories and types can add or remove modules."
+          : `Follow ${edit.aboveName}, or make an exception here. A company can still switch a module on or off in its own settings.`
+      }
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={() => save.mutate()} loading={save.isPending}>
+            Save modules
+          </Button>
+        </>
+      }
+    >
+      <ul className="divide-y">
+        {modules.map((m) => {
+          const locked = m.code === "admin";
+          if (edit.level === "category") {
+            return (
+              <li key={m.code} className="flex items-center gap-3 py-2">
+                <Checkbox
+                  id={`mod-${m.code}`}
+                  checked={locked || list.has(m.code)}
+                  disabled={locked}
+                  onCheckedChange={(v) =>
+                    setList((s) => {
+                      const n = new Set(s);
+                      if (v === true) n.add(m.code);
+                      else n.delete(m.code);
+                      return n;
+                    })
+                  }
+                />
+                <label htmlFor={`mod-${m.code}`} className="text-sm">
+                  {m.name}
+                  {locked && <span className="text-muted-foreground"> · always on</span>}
+                </label>
+              </li>
+            );
+          }
+          const inherited = edit.above.includes(m.code);
+          return (
+            <li key={m.code} className="flex items-center justify-between gap-3 py-2">
+              <div className="min-w-0">
+                <label htmlFor={`mod-${m.code}`} className="text-sm font-medium">
+                  {m.name}
+                </label>
+                <p className="text-[0.75rem] text-muted-foreground">{inherited ? `On in ${edit.aboveName}` : `Off in ${edit.aboveName}`}</p>
+              </div>
+              <Select
+                id={`mod-${m.code}`}
+                className="w-44"
+                disabled={locked}
+                value={choice[m.code]}
+                onChange={(e) => setChoice((c) => ({ ...c, [m.code]: e.target.value as Choice }))}
+              >
+                <option value="follow">Follow ({inherited ? "on" : "off"})</option>
+                <option value="add">Always on here</option>
+                <option value="remove">Always off here</option>
+              </Select>
+            </li>
+          );
+        })}
+      </ul>
+    </FormDialog>
+  );
+}
+
+function DeleteNode({ node, onClose }: { node: { level: NodeLevel; id: string; name: string }; onClose: () => void }) {
+  const { call, refresh } = useAdminCall();
+  const del = useMutation({
+    mutationFn: () => call(`group/nodes/${node.level}/${node.id}`, "DELETE"),
+    onSuccess: () => {
+      toast.success(`${node.name} deleted.`);
+      refresh(true);
+      onClose();
+    },
+    onError: (e) => {
+      toast.error(errorMessage(e));
+      onClose();
+    },
+  });
+  return (
+    <ConfirmDialog open onOpenChange={(o) => !o && onClose()} title={`Delete ${node.name}?`} confirmLabel="Delete" destructive loading={del.isPending} onConfirm={() => del.mutate()}>
+      Only an empty {LEVEL_WORD[node.level]} can be deleted: nothing under it, no company using it, and no role or grant tied to it.
+    </ConfirmDialog>
+  );
+}
+
+// ---------- Companies ----------
+
+function allTypes(d: GroupSetup) {
+  return d.categories.flatMap((c) => c.subCategories.flatMap((s) => s.types.map((t) => ({ ...t, path: `${c.name} › ${s.name}` }))));
+}
+
+function CompaniesView({ d }: { d: GroupSetup }) {
+  const { call, refresh } = useAdminCall();
+  const [adding, setAdding] = useState(false);
+  const [typesOf, setTypesOf] = useState<GroupCompany | null>(null);
+  const [closing, setClosing] = useState<GroupCompany | null>(null);
+  const status = useMutation({
+    mutationFn: ({ c, to }: { c: GroupCompany; to: "active" | "inactive" }) => call(`group/companies/${c.id}/status`, "PUT", { status: to }),
+    onSuccess: (_, { c, to }) => {
+      toast.success(to === "active" ? `${c.shortName} reopened.` : `${c.shortName} closed.`);
+      refresh(true);
+      setClosing(null);
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const name = (code: string) => d.modules.find((m) => m.code === code)?.name ?? code;
+
+  return (
+    <div className="space-y-4">
+      {d.canEdit && (
+        <div className="flex justify-end">
+          <Button onClick={() => setAdding(true)}>
+            <Plus />
+            Add company
+          </Button>
+        </div>
+      )}
+      <Card className="overflow-hidden">
+        <Table>
+          <THead>
+            <tr>
+              <TH>Company</TH>
+              <TH>Types of business</TH>
+              <TH>Modules</TH>
+              <TH className="text-right">Locations</TH>
+              <TH>Status</TH>
+              <TH className="w-40">
+                <span className="sr-only">Actions</span>
+              </TH>
+            </tr>
+          </THead>
+          <tbody>
+            {d.companies.map((c) => (
+              <TR key={c.id} className={cn(c.status === "inactive" && "text-muted-foreground")}>
+                <TD>
+                  <div className="font-medium">
+                    {c.shortName}
+                    {c.id === d.current && <span className="text-[0.75rem] font-normal text-muted-foreground"> · open now</span>}
+                  </div>
+                  <div className="text-[0.75rem] text-muted-foreground">
+                    <code>{c.code}</code> · {c.legalName}
+                  </div>
+                </TD>
+                <TD>
+                  <div className="flex flex-wrap gap-1">
+                    {c.types.map((t) => (
+                      <Badge key={t.id} tone={t.primary ? "primary" : "neutral"}>
+                        {t.name}
+                      </Badge>
+                    ))}
+                  </div>
+                </TD>
+                <TD className="max-w-64 text-[0.8125rem]">{c.modules.map(name).join(", ")}</TD>
+                <TD className="text-right tabular-nums">{c.branches}</TD>
+                <TD>
+                  <Badge tone={c.status === "active" ? "success" : "outline"}>{c.status === "active" ? "Open" : "Closed"}</Badge>
+                </TD>
+                <TD>
+                  {d.canEdit && (
+                    <div className="flex justify-end gap-1">
+                      <Button variant="ghost" size="sm" onClick={() => setTypesOf(c)}>
+                        Types
+                      </Button>
+                      {c.status === "active" ? (
+                        c.id !== d.current && (
+                          <Button variant="ghost" size="sm" onClick={() => setClosing(c)}>
+                            Close
+                          </Button>
+                        )
+                      ) : (
+                        <Button variant="ghost" size="sm" disabled={status.isPending} onClick={() => status.mutate({ c, to: "active" })}>
+                          Reopen
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </TD>
+              </TR>
+            ))}
+          </tbody>
+        </Table>
+      </Card>
+      <p className="text-[0.8125rem] text-muted-foreground">
+        Branches, users and the rest of a company&apos;s settings are managed after switching to that company. A new company gets a head office; its
+        chart of accounts and document numbering start the first time they are used.
+      </p>
+      {adding && <CompanyDialog d={d} onClose={() => setAdding(false)} />}
+      {typesOf && <TypesDialog d={d} company={typesOf} onClose={() => setTypesOf(null)} />}
+      {closing && (
+        <ConfirmDialog
+          open
+          onOpenChange={(o) => !o && setClosing(null)}
+          title={`Close ${closing.shortName}?`}
+          confirmLabel="Close company"
+          destructive
+          loading={status.isPending}
+          onConfirm={() => status.mutate({ c: closing, to: "inactive" })}
+        >
+          A closed company keeps all its records but no one can open it until it is reopened.
+        </ConfirmDialog>
+      )}
+    </div>
+  );
+}
+
+/** Ticks for the types of business, with one marked as the main type. */
+function TypePicker({
+  d,
+  ids,
+  primary,
+  onChange,
+  error,
+}: {
+  d: GroupSetup;
+  ids: string[];
+  primary: string;
+  onChange: (ids: string[], primary: string) => void;
+  error?: string;
+}) {
+  const types = allTypes(d);
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-sm font-medium">Types of business</legend>
+      <p className="text-[0.8125rem] text-muted-foreground">They decide the company&apos;s modules. Mark one as the main type.</p>
+      {error && <p className="text-[0.8125rem] text-destructive">{error}</p>}
+      <ul className="max-h-64 divide-y overflow-y-auto rounded-lg border">
+        {types.map((t) => {
+          const on = ids.includes(t.id);
+          return (
+            <li key={t.id} className="flex items-center justify-between gap-3 px-3 py-2">
+              <div className="flex items-center gap-3">
+                <Checkbox
+                  id={`type-${t.id}`}
+                  checked={on}
+                  onCheckedChange={(v) => {
+                    const next = v === true ? [...ids, t.id] : ids.filter((x) => x !== t.id);
+                    onChange(next, next.includes(primary) ? primary : (next[0] ?? ""));
+                  }}
+                />
+                <label htmlFor={`type-${t.id}`} className="text-sm">
+                  {t.name}
+                  <span className="block text-[0.75rem] text-muted-foreground">{t.path}</span>
+                </label>
+              </div>
+              {on && (
+                <label className="flex items-center gap-1.5 text-[0.8125rem]">
+                  <input type="radio" name="primary-type" checked={primary === t.id} onChange={() => onChange(ids, t.id)} />
+                  Main
+                </label>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </fieldset>
+  );
+}
+
+function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => void }) {
+  const { call, refresh } = useAdminCall();
+  const [code, setCode] = useState("");
+  const [shortName, setShortName] = useState("");
+  const [legalName, setLegalName] = useState("");
+  const [taxId, setTaxId] = useState("");
+  const [fy, setFy] = useState(4);
+  const [ids, setIds] = useState<string[]>([]);
+  const [primary, setPrimary] = useState("");
+  const [hoName, setHoName] = useState("Head office");
+  const [hoCity, setHoCity] = useState("");
+  const [hoState, setHoState] = useState("");
+  const save = useMutation({
+    mutationFn: () =>
+      call("group/companies", "POST", {
+        code,
+        shortName,
+        legalName,
+        taxId,
+        fiscalYearStart: fy,
+        typeIds: ids,
+        primaryTypeId: primary || null,
+        headOffice: { code: "HO", name: hoName, city: hoCity, state: hoState },
+      }),
+    onSuccess: () => {
+      toast.success(`${shortName} added. Switch to it from the company menu to add branches and users.`);
+      refresh(true); // the company switcher lists it now
+      onClose();
+    },
+  });
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, [
+    "code",
+    "shortName",
+    "legalName",
+    "taxId",
+    "fiscalYearStart",
+    "typeIds",
+    "primaryTypeId",
+    "headOffice.code",
+    "headOffice.name",
+    "headOffice.state",
+  ]);
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title="Add a company"
+      description={`It joins ${d.group.name}. Group administrators can open it straight away.`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button form="company-form" type="submit" loading={save.isPending}>
+            Add company
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="company-form"
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        {general && <Alert tone="error">{general}</Alert>}
+        <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
+          <Field label="Code" htmlFor="co-code" error={errors.code} hint="e.g. SPJO">
+            <Input
+              id="co-code"
+              className="font-mono uppercase"
+              required
+              maxLength={10}
+              value={code}
+              aria-invalid={!!errors.code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+            />
+          </Field>
+          <Field label="Short name" htmlFor="co-short" error={errors.shortName}>
+            <Input id="co-short" required autoFocus maxLength={40} value={shortName} aria-invalid={!!errors.shortName} onChange={(e) => setShortName(e.target.value)} />
+          </Field>
+        </div>
+        <Field label="Legal name" htmlFor="co-legal" error={errors.legalName}>
+          <Input id="co-legal" required maxLength={160} value={legalName} aria-invalid={!!errors.legalName} onChange={(e) => setLegalName(e.target.value)} />
+        </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="GSTIN / tax ID" htmlFor="co-tax" error={errors.taxId} hint="Optional">
+            <Input id="co-tax" className="font-mono uppercase" maxLength={20} value={taxId} onChange={(e) => setTaxId(e.target.value.toUpperCase())} />
+          </Field>
+          <Field label="Financial year starts in" htmlFor="co-fy" error={errors.fiscalYearStart}>
+            <Select id="co-fy" value={fy} onChange={(e) => setFy(Number(e.target.value))}>
+              {MONTHS.map((m, i) => (
+                <option key={m} value={i + 1}>
+                  {m}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+        <TypePicker
+          d={d}
+          ids={ids}
+          primary={primary}
+          error={errors.typeIds ?? errors.primaryTypeId}
+          onChange={(i, p) => {
+            setIds(i);
+            setPrimary(p);
+          }}
+        />
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field label="Head office name" htmlFor="co-ho" error={errors["headOffice.name"]}>
+            <Input id="co-ho" required maxLength={80} value={hoName} onChange={(e) => setHoName(e.target.value)} />
+          </Field>
+          <Field label="City" htmlFor="co-city">
+            <Input id="co-city" maxLength={120} value={hoCity} onChange={(e) => setHoCity(e.target.value)} />
+          </Field>
+          <Field label="State" htmlFor="co-state" error={errors["headOffice.state"]} hint="GST depends on it.">
+            <Select id="co-state" value={hoState} onChange={(e) => setHoState(e.target.value)}>
+              <option value="">Choose…</option>
+              {STATES.filter((s) => s.code !== "96").map((s) => (
+                <option key={s.code} value={s.name}>
+                  {s.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+      </form>
+    </FormDialog>
+  );
+}
+
+function TypesDialog({ d, company, onClose }: { d: GroupSetup; company: GroupCompany; onClose: () => void }) {
+  const { call, refresh } = useAdminCall();
+  const [ids, setIds] = useState(company.types.map((t) => t.id));
+  const [primary, setPrimary] = useState(company.types.find((t) => t.primary)?.id ?? "");
+  const save = useMutation({
+    mutationFn: () => call(`group/companies/${company.id}/types`, "PUT", { typeIds: ids, primaryTypeId: primary || null }),
+    onSuccess: () => {
+      toast.success(`Types of ${company.shortName} saved.`);
+      refresh(true);
+      onClose();
+    },
+  });
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, ["typeIds", "primaryTypeId"]);
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Types of business of ${company.shortName}`}
+      description="Changing them changes which modules the company gets, unless its own settings switch a module on or off."
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={() => save.mutate()} loading={save.isPending}>
+            <Building2 />
+            Save types
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        {general && <Alert tone="error">{general}</Alert>}
+        <TypePicker
+          d={d}
+          ids={ids}
+          primary={primary}
+          error={errors.typeIds ?? errors.primaryTypeId}
+          onChange={(i, p) => {
+            setIds(i);
+            setPrimary(p);
+          }}
+        />
+      </div>
+    </FormDialog>
+  );
+}

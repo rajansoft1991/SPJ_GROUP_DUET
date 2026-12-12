@@ -75,7 +75,14 @@ export type StockResponse = {
   can: { download: boolean };
 };
 
-export type DocType = "sales.invoice" | "purchase.bill" | "inventory.stock_adjustment" | "inventory.stock_transfer";
+export type DocType =
+  | "sales.invoice"
+  | "purchase.bill"
+  | "inventory.stock_adjustment"
+  | "inventory.stock_transfer"
+  | "sales.credit_note"
+  | "purchase.debit_note"
+  | "purchase.goods_receipt";
 
 export type Move = {
   id: string;

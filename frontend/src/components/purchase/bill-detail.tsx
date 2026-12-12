@@ -16,6 +16,7 @@ import { Field } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
 import { PaymentsCard, PaymentStatusBadge } from "@/components/documents/payments-card";
+import { DocNotesCard } from "@/components/notes/doc-card";
 import { fieldErrors, formatDate, Loaded, PurchasePage, StatusBadge, supplierStateLabel } from "./shared";
 
 export function BillDetailView({ billId }: { billId: string }) {
@@ -171,6 +172,16 @@ function Detail({ bill: b }: { bill: Bill }) {
               />
               <Row label="Received at" value={b.branch.name} />
               <Row label="Line of business" value={b.businessType.name} />
+              {b.receipt && (
+                <Row
+                  label="Goods receipt"
+                  value={
+                    <Link href={href(`purchase/receipts/${b.receipt.id}`)} className="text-primary hover:underline">
+                      {b.receipt.number ?? "Draft"}
+                    </Link>
+                  }
+                />
+              )}
               {b.reference && <Row label="Reference" value={b.reference} />}
             </dl>
           </div>
@@ -194,7 +205,10 @@ function Detail({ bill: b }: { bill: Bill }) {
                     <td className="px-4 py-3 text-muted-foreground tabular-nums">{i + 1}</td>
                     <td className="px-2 py-3">
                       <div>{l.description}</div>
-                      <div className="text-[0.75rem] text-muted-foreground">HSN/SAC {l.hsn}</div>
+                      <div className="text-[0.75rem] text-muted-foreground">
+                        HSN/SAC {l.hsn}
+                        {l.receiptLineNo != null && ` · line ${l.receiptLineNo} of the goods receipt`}
+                      </div>
                     </td>
                     <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums">
                       {trimZeros(l.quantity)} {l.unit}
@@ -257,6 +271,7 @@ function Detail({ bill: b }: { bill: Bill }) {
               status={b.paymentStatus}
               total={b.total}
               paid={b.amountPaid}
+              credited={b.amountCredited}
               balance={b.balance}
               payments={b.payments}
               newHref={
@@ -268,6 +283,7 @@ function Detail({ bill: b }: { bill: Bill }) {
               }
             />
           )}
+          {b.status === "posted" && <DocNotesCard kind="debit_note" docId={b.id} canMake={b.can.note} />}
           <Card className="h-fit">
             <CardHeader title="History" />
             <CardBody>

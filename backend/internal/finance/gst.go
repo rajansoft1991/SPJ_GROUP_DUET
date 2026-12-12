@@ -30,9 +30,12 @@ import (
 //     sets.
 //
 // They are prepared to be checked and keyed in (or uploaded through the offline tool), not filed
-// from here. Credit notes and debit notes are not issued in this system yet, so their tables are
-// empty; input tax credit is taken in the month a bill is booked, with no check against GSTR-2B;
-// credit brought forward from earlier months is not known.
+// from here. Credit notes against invoices go to table 9B (CDNR for registered buyers, CDNUR for
+// exports and large inter-state supplies to unregistered buyers) and the rest are netted off
+// B2C small and nil-rated supplies, as the return expects; every note comes off the HSN summary
+// and off GSTR-3B. Debit notes against bills come off input tax credit. Input tax credit is taken
+// in the month a bill is booked, with no check against GSTR-2B; credit brought forward from
+// earlier months is not known.
 
 const resGST = "reports.gst"
 
@@ -78,10 +81,22 @@ type gstLine struct {
 	inter      bool
 	value      int64
 	reverse    bool // a bill under reverse charge
+	note       bool // a credit note (sales) or debit note (purchases): it takes away from the totals
+	origNo     string
+	origDate   time.Time
+	origValue  int64
 	hsn, unit  string
 	qty        int64 // thousandths
 	rate       int64 // hundredths of a percent
 	amt
+}
+
+// s is the line's amounts with the sign they add to the totals: a note's are negative.
+func (l gstLine) s() amt {
+	if l.note {
+		return amt{-l.taxable, -l.igst, -l.cgst, -l.sgst}
+	}
+	return l.amt
 }
 
 type rateRow struct {
@@ -99,6 +114,15 @@ type gstInvoice struct {
 	POSName string    `json:"posName"`
 	Type    string    `json:"type,omitempty"` // exports: WPAY | WOPAY
 	Rows    []rateRow `json:"rows"`
+}
+
+// gstNote is a credit note in table 9B, with the invoice it reduces.
+type gstNote struct {
+	gstInvoice
+	NoteType   string `json:"noteType"` // C: credit note
+	OrigNumber string `json:"origNumber"`
+	OrigDate   string `json:"origDate"`
+	URType     string `json:"urType,omitempty"` // CDNUR: B2CL | EXPWP | EXPWOP
 }
 
 type b2csRow struct {
@@ -126,6 +150,7 @@ type hsnRow struct {
 }
 
 type docRow struct {
+	Nature    string `json:"nature"`
 	Series    string `json:"series"`
 	From      string `json:"from"`
 	To        string `json:"to"`
@@ -139,6 +164,8 @@ type gstr1 struct {
 	B2CL    []gstInvoice               `json:"b2cl"`
 	B2CS    []b2csRow                  `json:"b2cs"`
 	Exports []gstInvoice               `json:"exports"`
+	CDNR    []gstNote                  `json:"cdnr"`
+	CDNUR   []gstNote                  `json:"cdnur"`
 	Nil     []nilRow                   `json:"nil"`
 	HSN     map[string][]hsnRow        `json:"hsn"`
 	Docs    []docRow                   `json:"docs"`
@@ -301,20 +328,40 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 	sql := `
 		SELECT i.id, COALESCE(i.invoice_no, ''), i.invoice_date, COALESCE(i.customer->>'gstin', ''), COALESCE(i.customer->>'name', ''),
 		       COALESCE(i.customer->>'stateCode', ''), i.place_of_supply, i.supply_type = 'inter', (i.total * 100)::bigint, false,
+		       false, '', i.invoice_date, 0::bigint,
 		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
 		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
 		  FROM sales_invoices i JOIN sales_invoice_lines l ON l.invoice_id = i.id
 		 WHERE i.status = 'posted' AND i.deleted_at IS NULL AND i.invoice_date BETWEEN $1 AND $2 AND i.branch_id = ANY($3)
-		 ORDER BY i.invoice_date, i.invoice_no, l.line_no`
+		UNION ALL
+		SELECT n.id, COALESCE(n.note_no, ''), n.note_date, COALESCE(n.party->>'gstin', ''), COALESCE(n.party->>'name', ''),
+		       COALESCE(n.party->>'stateCode', ''), n.place_of_supply, n.supply_type = 'inter', (n.total * 100)::bigint, false,
+		       true, COALESCE(i.invoice_no, ''), i.invoice_date, (i.total * 100)::bigint,
+		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
+		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
+		  FROM notes n JOIN note_lines l ON l.note_id = n.id JOIN sales_invoices i ON i.id = n.invoice_id
+		 WHERE n.kind = 'credit_note' AND n.status = 'posted' AND n.deleted_at IS NULL AND n.note_date BETWEEN $1 AND $2
+		   AND n.branch_id = ANY($3)
+		 ORDER BY 3, 2, 15`
 	if !sales {
 		sql = `
 		SELECT i.id, COALESCE(i.bill_no, ''), i.bill_date, COALESCE(i.supplier->>'gstin', ''), COALESCE(i.supplier->>'name', ''),
 		       COALESCE(i.supplier->>'stateCode', ''), i.place_of_supply, i.supply_type = 'inter', (i.total * 100)::bigint, i.reverse_charge,
+		       false, '', i.bill_date, 0::bigint,
 		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
 		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
 		  FROM purchase_bills i JOIN purchase_bill_lines l ON l.bill_id = i.id
 		 WHERE i.status = 'posted' AND i.deleted_at IS NULL AND i.bill_date BETWEEN $1 AND $2 AND i.branch_id = ANY($3)
-		 ORDER BY i.bill_date, i.bill_no, l.line_no`
+		UNION ALL
+		SELECT n.id, COALESCE(n.note_no, ''), n.note_date, COALESCE(n.party->>'gstin', ''), COALESCE(n.party->>'name', ''),
+		       COALESCE(n.party->>'stateCode', ''), n.place_of_supply, n.supply_type = 'inter', (n.total * 100)::bigint, n.reverse_charge,
+		       true, COALESCE(i.bill_no, ''), i.bill_date, (i.total * 100)::bigint,
+		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
+		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
+		  FROM notes n JOIN note_lines l ON l.note_id = n.id JOIN purchase_bills i ON i.id = n.bill_id
+		 WHERE n.kind = 'debit_note' AND n.status = 'posted' AND n.deleted_at IS NULL AND n.note_date BETWEEN $1 AND $2
+		   AND n.branch_id = ANY($3)
+		 ORDER BY 3, 2, 15`
 	}
 	rows, err := tx.Query(q.ctx, sql, g.from, g.to, g.branches)
 	if err != nil {
@@ -323,9 +370,30 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (gstLine, error) {
 		var l gstLine
 		err := row.Scan(&l.docID, &l.number, &l.date, &l.partyGSTIN, &l.partyName, &l.partyState, &l.pos, &l.inter, &l.value, &l.reverse,
+			&l.note, &l.origNo, &l.origDate, &l.origValue,
 			&l.hsn, &l.unit, &l.qty, &l.rate, &l.taxable, &l.igst, &l.cgst, &l.sgst)
 		return l, err
 	})
+}
+
+// notesByRate is invoicesByRate for credit notes, with the invoice each one reduces.
+func notesByRate(lines []gstLine, urType func(gstLine) string) []gstNote {
+	invs := invoicesByRate(lines, nil)
+	out := make([]gstNote, len(invs))
+	first := map[string]gstLine{}
+	for _, l := range lines {
+		if _, ok := first[l.number]; !ok {
+			first[l.number] = l
+		}
+	}
+	for i, inv := range invs {
+		l := first[inv.Number]
+		out[i] = gstNote{gstInvoice: inv, NoteType: "C", OrigNumber: l.origNo, OrigDate: l.origDate.Format(tax.DateLayout)}
+		if urType != nil {
+			out[i].URType = urType(l)
+		}
+	}
+	return out
 }
 
 // invoicesByRate groups lines into invoices with a row per rate, in the order they came.
@@ -364,7 +432,7 @@ func invoicesByRate(lines []gstLine, typ func(gstLine) string) []gstInvoice {
 }
 
 func buildGSTR1(sales []gstLine, docs []docRow) gstr1 {
-	var b2b, b2cl, exports []gstLine
+	var b2b, b2cl, exports, cdnr, cdnur []gstLine
 	type csKey struct {
 		pos   string
 		inter bool
@@ -388,8 +456,12 @@ func buildGSTR1(sales []gstLine, docs []docRow) gstr1 {
 		if counted[section] == nil {
 			counted[section], sum[section] = map[uuid.UUID]bool{}, &amt{}
 		}
-		counted[section][l.docID] = true
-		sum[section].add(l.amt)
+		if !l.note || section == "cdnr" || section == "cdnur" {
+			counted[section][l.docID] = true
+			sum[section].add(l.amt)
+		} else {
+			sum[section].add(l.s()) // a credit note netted off B2C small or nil rated supplies
+		}
 	}
 	for _, l := range sales {
 		registered := l.partyGSTIN != ""
@@ -402,16 +474,33 @@ func buildGSTR1(sales []gstLine, docs []docRow) gstr1 {
 			}{}
 			hsn[k] = hr
 		}
-		hr.qty += l.qty
-		hr.value += l.taxable + l.tax()
-		hr.add(l.amt)
+		if l.note {
+			hr.qty -= l.qty
+			hr.value -= l.taxable + l.tax()
+		} else {
+			hr.qty += l.qty
+			hr.value += l.taxable + l.tax()
+		}
+		hr.add(l.s())
+		if l.note {
+			switch {
+			case registered && l.pos != "96":
+				cdnr = append(cdnr, l)
+				tally("cdnr", l)
+				continue
+			case l.pos == "96" || (l.inter && l.origValue > b2clLimit(l.origDate)):
+				cdnur = append(cdnur, l)
+				tally("cdnur", l)
+				continue
+			}
+		}
 		switch {
 		case l.pos == "96":
 			exports = append(exports, l)
 			tally("exports", l)
 		case l.rate == 0:
 			d := map[[2]bool]string{{true, true}: "inter_reg", {true, false}: "inter_unreg", {false, true}: "intra_reg", {false, false}: "intra_unreg"}[[2]bool{l.inter, registered}]
-			nilAmt[d] += l.taxable
+			nilAmt[d] += l.s().taxable
 			tally("nil", l)
 		case registered:
 			b2b = append(b2b, l)
@@ -424,7 +513,7 @@ func buildGSTR1(sales []gstLine, docs []docRow) gstr1 {
 			if cs[k] == nil {
 				cs[k] = &amt{}
 			}
-			cs[k].add(l.amt)
+			cs[k].add(l.s())
 			tally("b2cs", l)
 		}
 	}
@@ -432,7 +521,17 @@ func buildGSTR1(sales []gstLine, docs []docRow) gstr1 {
 		B2B:     invoicesByRate(b2b, nil),
 		B2CL:    invoicesByRate(b2cl, nil),
 		Exports: invoicesByRate(exports, func(gstLine) string { return "WOPAY" }), // WPAY below when tax was charged
-		B2CS:    []b2csRow{}, Docs: docs, HSN: map[string][]hsnRow{"b2b": {}, "b2c": {}}, Summary: summary,
+		CDNR:    notesByRate(cdnr, nil),
+		CDNUR: notesByRate(cdnur, func(l gstLine) string {
+			switch {
+			case l.pos != "96":
+				return "B2CL"
+			case l.igst > 0:
+				return "EXPWP"
+			}
+			return "EXPWOP"
+		}),
+		B2CS: []b2csRow{}, Docs: docs, HSN: map[string][]hsnRow{"b2b": {}, "b2c": {}}, Summary: summary,
 	}
 	for i := range out.Exports {
 		for _, r := range out.Exports[i].Rows {
@@ -482,7 +581,7 @@ func buildGSTR1(sales []gstLine, docs []docRow) gstr1 {
 			out.HSN["b2c"] = append(out.HSN["b2c"], row)
 		}
 	}
-	for _, s := range []string{"b2b", "b2cl", "b2cs", "exports", "nil"} {
+	for _, s := range []string{"b2b", "b2cl", "b2cs", "exports", "nil", "cdnr", "cdnur"} {
 		c := gstAmountsCount{gstAmounts: amt{}.out()}
 		if sum[s] != nil {
 			c = gstAmountsCount{Count: len(counted[s]), gstAmounts: sum[s].out()}
@@ -528,6 +627,7 @@ func buildGSTR3B(sales, purchases []gstLine) gstr3b {
 	type p struct{ taxable, igst int64 }
 	inter := map[string]*p{}
 	for _, l := range sales {
+		l.amt = l.s() // a credit note takes away
 		switch {
 		case l.pos == "96":
 			b.add(l.amt)
@@ -547,6 +647,7 @@ func buildGSTR3B(sales, purchases []gstLine) gstr3b {
 	var imports, rcm, other amt
 	var exInter, exIntra int64
 	for _, l := range purchases {
+		l.amt = l.s() // a debit note takes away
 		switch {
 		case l.reverse:
 			d.add(l.amt)
@@ -628,9 +729,15 @@ func buildGSTR3B(sales, purchases []gstLine) gstr3b {
 
 // documentsIssued counts the invoice numbers of the month by series, cancelled ones included.
 func documentsIssued(q *req, tx pgx.Tx, g gstQuery) ([]docRow, error) {
-	rows, err := tx.Query(q.ctx, `SELECT invoice_no, status FROM sales_invoices
-		WHERE status IN ('posted','cancelled') AND invoice_no IS NOT NULL AND deleted_at IS NULL
-		  AND invoice_date BETWEEN $1 AND $2 AND branch_id = ANY($3) ORDER BY invoice_no`, g.from, g.to, g.branches)
+	rows, err := tx.Query(q.ctx, `
+		SELECT 'Invoices for outward supply', invoice_no, status FROM sales_invoices
+		 WHERE status IN ('posted','cancelled') AND invoice_no IS NOT NULL AND deleted_at IS NULL
+		   AND invoice_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
+		UNION ALL
+		SELECT 'Credit note', note_no, status FROM notes
+		 WHERE kind = 'credit_note' AND status IN ('posted','cancelled') AND note_no IS NOT NULL AND deleted_at IS NULL
+		   AND note_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
+		ORDER BY 1 DESC, 2`, g.from, g.to, g.branches)
 	if err != nil {
 		return nil, err
 	}
@@ -643,8 +750,8 @@ func documentsIssued(q *req, tx pgx.Tx, g gstQuery) ([]docRow, error) {
 	series := map[string]*acc{}
 	var order []string
 	for rows.Next() {
-		var no, status string
-		if err := rows.Scan(&no, &status); err != nil {
+		var nature, no, status string
+		if err := rows.Scan(&nature, &no, &status); err != nil {
 			return nil, err
 		}
 		i := strings.LastIndex(no, "/")
@@ -654,7 +761,7 @@ func documentsIssued(q *req, tx pgx.Tx, g gstQuery) ([]docRow, error) {
 		}
 		a, ok := series[prefix]
 		if !ok {
-			a = &acc{row: docRow{Series: prefix}, lo: n, hi: n, loNo: no, hiNo: no}
+			a = &acc{row: docRow{Nature: nature, Series: prefix}, lo: n, hi: n, loNo: no, hiNo: no}
 			series[prefix] = a
 			order = append(order, prefix)
 		}
@@ -786,6 +893,25 @@ func (h *Handler) exportGST(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		row()
+		row("9B Credit notes, registered (CDNR)")
+		row("GSTIN of recipient", "Receiver name", "Note number", "Note date", "Note type", "Original invoice", "Original invoice date",
+			"Place of supply", "Note value", "Rate", "Taxable value", "Integrated tax", "Central tax", "State/UT tax", "Cess")
+		for _, n := range r1.CDNR {
+			for _, x := range n.Rows {
+				row(n.GSTIN, tax.SafeCell(n.Name), n.Number, n.Date, n.NoteType, n.OrigNumber, n.OrigDate, pos(n.POS), n.Value, x.Rate,
+					x.Taxable, x.IGST, x.CGST, x.SGST, x.Cess)
+			}
+		}
+		row()
+		row("9B Credit notes, unregistered (CDNUR)")
+		row("UR type", "Note number", "Note date", "Note type", "Original invoice", "Original invoice date", "Place of supply",
+			"Note value", "Rate", "Taxable value", "Integrated tax", "Cess")
+		for _, n := range r1.CDNUR {
+			for _, x := range n.Rows {
+				row(n.URType, n.Number, n.Date, n.NoteType, n.OrigNumber, n.OrigDate, pos(n.POS), n.Value, x.Rate, x.Taxable, x.IGST, x.Cess)
+			}
+		}
+		row()
 		row("8 Nil rated, exempted and non-GST supplies")
 		row("Description", "Nil rated", "Exempted", "Non-GST")
 		for _, x := range r1.Nil {
@@ -803,7 +929,7 @@ func (h *Handler) exportGST(w http.ResponseWriter, r *http.Request) {
 		row("13 Documents issued")
 		row("Nature of document", "From", "To", "Total number", "Cancelled", "Net issued")
 		for _, x := range r1.Docs {
-			row("Invoices for outward supply", x.From, x.To, strconv.Itoa(x.Total), strconv.Itoa(x.Cancelled), strconv.Itoa(x.Net))
+			row(x.Nature, x.From, x.To, strconv.Itoa(x.Total), strconv.Itoa(x.Cancelled), strconv.Itoa(x.Net))
 		}
 	} else {
 		row("GSTR-3B", gstin, g.month)

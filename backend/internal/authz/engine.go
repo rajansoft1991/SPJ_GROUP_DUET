@@ -258,6 +258,13 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 		return nil, err
 	}
 
+	ps.GroupAdmin = p.SuperAdmin
+	if !p.SuperAdmin {
+		if err := e.pool.QueryRow(ctx, groupAdminSQL, p.UserID, companyID).Scan(&ps.GroupAdmin); err != nil {
+			return nil, err
+		}
+	}
+
 	if p.SuperAdmin {
 		rows, err = e.pool.Query(ctx, superAdminSQL, companyID)
 	} else {
@@ -287,6 +294,18 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 	}
 	return ps, rows.Err()
 }
+
+// A role granted at the company's group that can view company settings makes a group administrator.
+const groupAdminSQL = `
+SELECT EXISTS (
+  SELECT 1
+  FROM role_assignments ra
+  JOIN role_permissions rp ON rp.role_id = ra.role_id
+  JOIN resources r         ON r.id = rp.resource_id AND r.code = 'admin.company'
+  JOIN actions a           ON a.id = rp.action_id AND a.code = 'VIEW'
+  WHERE ra.user_id = $1
+    AND ra.group_id = (SELECT c.group_id FROM companies c WHERE c.id = $2)
+    AND current_date BETWEEN ra.valid_from AND COALESCE(ra.valid_to, 'infinity'))`
 
 // Super Admin: every supported action on every resource of the company's enabled modules.
 const superAdminSQL = `

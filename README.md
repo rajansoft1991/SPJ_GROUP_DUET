@@ -77,6 +77,7 @@ Under **Administration** in each company. It needs the permission for the whole 
 
 | Screen | What it does |
 |---|---|
+| Group setup | Group admins only (Meera Shah in the demo). The group's business categories, sub-categories and types of business: add, rename, reorder, delete empty ones, and set their modules (a category's default list, which a sub-category or type can add to or take from). Companies of the group: add a company with its types of business and a head office, change a company's types, close or reopen a company. |
 | Users and access | Everyone with access to the company, including grants made higher up (group, category, type). Invite a user with a first role, add or remove roles, add exceptions (allow or deny one action on one screen, with a reason and an end date), send a reset link or a new invitation, and turn sign-in off or on. Each user page shows their combined access. |
 | Roles | Standard, group and company roles. The permission matrix ticks actions per screen. A company admin can create roles for their company, starting from an existing one. |
 | Branches | Add locations, edit them, close them. One head office per company. |
@@ -90,6 +91,7 @@ The rule everywhere is **admin of that level**:
 - Nobody can change their own access.
 - Turning sign-in off, and switching modules, apply to every company, so they need a group admin.
 - A super admin can do everything.
+- Only a super admin can create a new group; there is no screen for it yet, as SPJ Group is the only group.
 
 Every change is written to the audit log. Changes take effect on the user's next request; no sign-out is needed.
 
@@ -123,12 +125,47 @@ Under **Purchase** in each company: **Purchase bills** and **Suppliers**. A purc
 
 Every change is written to the audit log (filter **Purchase**). Try it as `kavita@spj.local` (purchase manager) and `vikram@spj.local` (can book bills at the Bhiwandi warehouse but not approve them).
 
+## Quotations and orders
+
+Under **Sales**: **Quotations** and **Sales orders**. Under **Purchase**: **Purchase orders**. They work like invoices and bills (draft, approve, cancel with a reason, the same GST rules, permissions per action and branch, row-level security, safe resubmits and stale edits refused), with these differences:
+
+- **The chain.** An approved quotation becomes a sales order with one button, an approved sales order becomes a sales invoice, and an approved purchase order becomes a purchase bill (asking for the supplier's invoice number and date). The new document is a draft with the same party and lines, linked back to the order, for you to check and approve. Making one needs the right to create that document.
+- **One at a time.** While the document made from an order is live, the order shows as *Done* with a link to it, cannot be turned again and cannot be cancelled. Deleting or cancelling that document opens the order again.
+- **Numbers and dates.** Approval numbers them per branch and financial year: `PUN/QT/2627/0001`, `PUN/SO/2627/0001`, `BHW/PO/2627/0001`. A quotation has a *Valid until* date, a sales order a *Delivery by* date and a purchase order an *Expected by* date. A sales invoice made from an order is due after the customer's credit days.
+- **Purchase orders** follow the purchase bill's tax rules: the place of supply is the receiving branch's state, the supplier's state decides CGST and SGST or IGST, reverse charge can be switched on, and an unregistered supplier without reverse charge charges no GST.
+- **Lists** have All, Drafts, Open (approved, not yet turned), Done and Cancelled tabs, show the value of open orders, search, filter by date and branch, and export to CSV. Each prints on A4, marked as a quotation or order and not a tax invoice.
+
+Every change is written to the audit log.
+
+## Goods receipts
+
+Under **Purchase**: **Goods receipts** (GRN). A goods receipt records goods that arrived against an approved purchase order, before or without the supplier's bill. It follows the same draft, approve and cancel flow, permissions per action and branch (`purchase.goods_receipt`), row-level security, safe resubmits and stale-edit checks as other documents.
+
+- **Starting one.** Use *Receive goods* on an approved purchase order, or pick the order on the *New* screen. Enter what came in on each goods line, with the supplier's challan number and date and the vehicle number if you have them. Services on the order are not received. An order can be received in parts, over several receipts, until every goods line has come in.
+- **What approval does.** It numbers the receipt per branch and financial year (`BHW/GRN/2627/0001`), brings the goods into stock at the receiving branch at the order rate after discount, and posts *Stock in hand* against *Goods received, not billed* (a new liability account, 2110). Cancelling it reverses both.
+- **The bill.** Use *Make bill* on an approved receipt and enter the supplier's invoice number and date. A draft purchase bill is made with what is not yet billed, at the order prices and GST, linked line by line to the receipt. Change the prices to match the invoice and approve it. A billed line moves no stock again; the bill clears *Goods received, not billed* at the receipt value, and any price difference adjusts the stock value. A receipt can be billed in parts, and a bill can never take more than was received.
+- **Rules.** An order billed straight away cannot also be received, and an order with goods receipts is billed from the receipts, not from the order. A receipt with a bill (even a draft) cannot be cancelled; cancel or delete the bill first. An approved order with receipts cannot be cancelled.
+- **List and print.** Tabs for All, Drafts, Approved, Not fully billed and Cancelled, with the value received but not yet billed. Print is an A4 goods receipt note with Received by and Checked by boxes.
+
+## Credit notes and debit notes
+
+Under **Sales**: **Credit notes**, made against an approved sales invoice. Under **Purchase**: **Debit notes**, made against an approved purchase bill. They follow the same draft, approve and cancel flow, permissions, row-level security, safe resubmits and stale-edit checks as the documents they correct.
+
+- **Starting one.** Use *Make credit note* (or *Make debit note*) on the invoice or bill, or pick the document on the *New* screen. The party, place of supply, tax type and reverse charge come from that document and cannot be changed; tick the lines the note covers. Discount and GST rate come from each line.
+- **Reasons.** *Goods returned* moves stock: returned goods come back into stock at the invoice's branch, or go out of stock at the bill's branch. *Price or rate difference* and *Other correction* change only the amount: enter the quantity it applies to and the reduction per unit.
+- **Limits.** A note cannot be dated before its document or in the future, cannot return more than is left on a line after earlier notes, and cannot take off more of a line's value than is left. Approval checks these again under a lock.
+- **What approval does.** It numbers the note per branch and financial year (`BHW/CN/2627/0001`, `BHW/DN/2627/0001`), reduces what is owed on the invoice or bill (its balance and paid status count the note), posts to the books (a credit note reverses sales, output GST and, for returns, the cost of goods sold; a debit note reverses the purchase, input GST and reverse-charge GST), and puts it in GSTR-1 table 9B (registered buyers, and large inter-state or export notes to unregistered buyers) or nets it off the B2C small table, and in GSTR-3B.
+- **Cancelling** a note undoes all of that. An invoice or bill with an approved note cannot be cancelled until the note is cancelled.
+- **Lists** have All, Drafts, Approved and Cancelled tabs, show the approved value, search, filter by date, branch and document, and export to CSV. Each note prints on A4.
+
+Sales and purchase reports do not take notes off their totals yet.
+
 ## Inventory
 
 Under **Inventory** in each company: **Items**, **Stock transfers**, **Stock adjustments** and **Stock ledger**. Stock is kept per branch: each branch is a location.
 
 - **Items.** Goods carry stock; services (SAC codes, which start with 99) do not. Each item has a unit (a GST unit code such as NOS or KGS), sale and purchase prices, a GST rate and a reorder level. Once an item has stock movements, its kind and unit are fixed. The list shows stock on hand, at the working branch or over every branch you can see, and a Low stock filter. Export gives a CSV.
-- **Stock follows the documents.** Approving a purchase bill brings its goods into the receiving branch; approving a sales invoice takes them out of the issuing branch; cancelling either puts the stock back. This happens in the same database transaction as the approval, so stock and documents never disagree. Lines without an item, and services, move no stock.
+- **Stock follows the documents.** Approving a goods receipt, or a purchase bill not made from one, brings its goods into the receiving branch; approving a sales invoice takes them out of the issuing branch; cancelling either puts the stock back. This happens in the same database transaction as the approval, so stock and documents never disagree. Lines without an item, and services, move no stock.
 - **The ledger is never edited.** Every movement is a row; cancelling a document adds the opposite rows, dated like the original and marked as reversals. Invoices and bills approved before inventory existed were added to the ledger when it was created.
 - **Stock adjustments** change one branch's stock: opening stock, a physical count, damage, expiry, loss or other. Lines add or remove quantities, at a rate that defaults to the purchase price.
 - **Stock transfers** move goods from one branch to another in the same state, printed as a delivery challan (original for the consignee, duplicate for the transporter, triplicate for the consignor). A transfer to another state is refused: under GST that is a supply and needs a tax invoice. A branch at either end of a transfer can see it.
@@ -184,7 +221,16 @@ Once a year is closed its books are **locked**: nothing dated on or before its l
 
 - **GSTR-1:** B2B invoices by rate (4A); B2C large, inter-state invoices to unregistered buyers above ₹1,00,000 (5); exports (6A); B2C small by place of supply and rate (7); nil-rated supplies (8); the HSN summary, B2B and B2C apart (12); and the invoice numbers issued, cancelled ones counted (13).
 - **GSTR-3B:** outward supplies and reverse-charge inward supplies (3.1); inter-state supplies to unregistered persons (3.2); input tax credit, reverse charge and other (4); exempt and nil-rated inward supplies (5); and the payment of tax (6.1). Credit is set off in the order the law sets: integrated tax credit is used up first, against integrated tax and then central and state tax, and central and state tax credit are never used for each other. Reverse-charge tax is always paid in cash.
-- Each return exports to CSV, table by table. Credit notes, debit notes and amendments are not issued in this system yet, so those tables are empty. Input tax credit is taken in the month a bill is booked, without a check against GSTR-2B, and credit brought forward from earlier months is not known, so check both before filing.
+- Each return exports to CSV, table by table. Approved credit and debit notes are included (GSTR-1 9B, and netted in 3B); amendments are not issued in this system yet, so those tables are empty. Input tax credit is taken in the month a bill is booked, without a check against GSTR-2B, and credit brought forward from earlier months is not known, so check both before filing.
+
+## Reports
+
+Under **Reports**: **Sales reports**, **Purchase reports** and **Inventory reports**, worked out from approved documents only.
+
+- **Sales and purchase reports** total the taxable value, GST and amount for a period, broken down by customer or supplier, item, branch, line of business or month. They export to CSV.
+- **Inventory reports:** *Stock movement* gives each item's opening stock, ins, outs and closing stock for a period by branch; *Stock ageing* splits the stock on hand into bands by how long ago it came in (0 to 30 days up to over 180 days). Both export to CSV.
+- A user sees only the branches their role covers, as on the document screens.
+- **Dashboard:** above the usual welcome cards, the dashboard shows sales this month and last month (before GST, after credit notes) with a six-month bar chart, what customers owe and what is owed to suppliers (with overdue amounts and the most overdue parties), cash and bank balances, items at or below their reorder level, and drafts waiting for the user's approval. Each block appears only when the user's role can see that data, and follows the branch picked in the top bar. Reorder levels are still company-wide, while stock is counted per branch.
 
 ## Layout of the code
 
@@ -197,11 +243,13 @@ backend/
   internal/tax/            GST states and rates, money arithmetic in paise, financial years (shared by sales and purchase)
   internal/sales/          sales API: invoices, customers, CSV export
   internal/purchase/       purchase API: bills, suppliers, CSV export
+  internal/orders/         quotations, sales orders and purchase orders, and turning them into the next document
+  internal/reports/        sales, purchase and inventory reports
   internal/stock/          writes the stock ledger when documents are approved or cancelled
   internal/inventory/      inventory API: items, stock on hand, ledger, adjustments, transfers, CSV export
   internal/ledger/         the chart of accounts, the journal entries documents and payments post, year-end closing and the period lock
   internal/finance/        finance API: accounts, account ledger, journal vouchers, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns, CSV export
-  internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance (with row-level security)
+  internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance, orders (with row-level security)
   internal/seed/           demo group, companies, roles, users, customers, suppliers, items, opening stock and journal vouchers
 frontend/src/
   app/                     routes: (auth) pages, select-company, c/[companyId]/…
@@ -211,11 +259,13 @@ frontend/src/
   components/documents/    what the document modules share: page frame, status badge, pager, search box
   components/sales/        invoice list, form, detail and print; customers
   components/purchase/     bill list, form, detail and print; suppliers
+  components/orders/       one list, form, detail and print for quotations, sales orders and purchase orders
+  components/reports/      sales, purchase and inventory reports
   components/inventory/    items; stock on hand and movements; adjustment and transfer list, form, detail and print
   components/finance/      chart of accounts, account ledger, journals, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns
-  lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, inventory.ts, finance.ts
+  lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, orders.ts, inventory.ts, finance.ts, reports.ts
 scripts/dev-db.ps1         local PostgreSQL cluster
 ```
 
-Sales invoices, customers, purchase bills, suppliers, the four inventory screens, journal entries, the chart of accounts, payments and receipts, bank reconciliation, year-end closing, the financial statements and GST returns have their real screens. The other module screens (quotations, purchase orders and so on) use one shared page frame for now; each gets its real list and form in a later phase.
+Sales invoices, quotations, sales orders, customers, purchase orders, purchase bills, suppliers, the four inventory screens, the sales, purchase and inventory reports, journal entries, the chart of accounts, payments and receipts, bank reconciliation, year-end closing, the financial statements and GST returns have their real screens. The other module screens (HR, payroll, manufacturing and POS) use one shared page frame for now; each gets its real list and form in a later phase.
 # SPJ_GROUP_DUET

@@ -88,6 +88,8 @@ export type BillLine = {
   sgst: string;
   igst: string;
   total: string;
+  /** Set on a line billed from a goods receipt: its line on the receipt. */
+  receiptLineNo?: number;
 };
 
 export type Bill = {
@@ -109,6 +111,8 @@ export type Bill = {
   reference: string;
   notes: string;
   lines: BillLine[];
+  /** The goods receipt the bill was made from, if any. */
+  receipt: { id: string; number: string | null; date: string } | null;
   subtotal: string;
   cgst: string;
   sgst: string;
@@ -116,6 +120,8 @@ export type Bill = {
   roundOff: string;
   total: string;
   amountPaid: string;
+  /** Taken off by approved credit (debit) notes. */
+  amountCredited: string;
   balance: string;
   paymentStatus: PaymentStatus;
   /** Approved payments that settle it; empty for a user who cannot see payments. */
@@ -131,7 +137,7 @@ export type Bill = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
-  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; pay: boolean };
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; pay: boolean; note: boolean };
 };
 
 export type BillPrint = {
