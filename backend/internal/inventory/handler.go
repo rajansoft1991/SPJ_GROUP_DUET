@@ -64,6 +64,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resLedger, authz.View)).Get("/stock", h.stockSummary)
 		r.With(authz.Require(resLedger, authz.Download)).Get("/stock/export", h.exportStock)
 		r.With(authz.Require(resLedger, authz.View)).Get("/stock/items", h.lookupLedgerItems)
+		r.With(authz.Require(resLedger, authz.View)).Get("/stock/layers", h.stockLayers)
 		r.With(authz.Require(resLedger, authz.View)).Get("/ledger", h.ledger)
 		r.With(authz.Require(resLedger, authz.Download)).Get("/ledger/export", h.exportLedger)
 

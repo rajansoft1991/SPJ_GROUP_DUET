@@ -55,7 +55,7 @@ export type StockRow = {
   unit: string;
   reorderLevel: string;
   purchasePrice: string;
-  /** Value ÷ quantity at weighted average cost; null when nothing is on hand. */
+  /** Value ÷ quantity on hand, whatever the costing method; null when nothing is on hand. */
   averageCost: string | null;
   /** On hand by branch id; a branch without movements is missing. */
   byBranch: Record<string, string>;
@@ -78,8 +78,14 @@ export type StockResponse = {
   counts: Record<StockFilter, number>;
   value: string;
   today: string;
+  /** weighted_average or fifo, set by the admin under Company settings. */
+  costingMethod: string;
   can: { download: boolean };
 };
+
+/** One receipt still in stock under FIFO costing; the first is the next to leave. */
+export type CostLayer = { branchId: string; branch: string; seq: number; received: string; qty: string; value: string; rate: string };
+export type CostLayersResponse = { costingMethod: string; layers: CostLayer[] };
 
 export type DocType =
   | "sales.invoice"

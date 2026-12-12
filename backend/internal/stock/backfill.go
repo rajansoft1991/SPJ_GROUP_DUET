@@ -3,6 +3,7 @@ package stock
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -127,7 +128,7 @@ func backfillCompany(ctx context.Context, tx pgx.Tx, cid uuid.UUID) (int, error)
 		// A move of value only (a price difference) was written with its value.
 		for i := range group {
 			if m := &group[i]; m.qty == 0 {
-				get(m.branch, m.item).apply(0, m.value)
+				get(m.branch, m.item).apply(0, m.value, time.Time{})
 				if !m.reversal {
 					orig[origKey{m.docType, m.docID, m.branch, m.lineNo}] = m.value
 				}
@@ -156,7 +157,7 @@ func backfillCompany(ctx context.Context, tx pgx.Tx, cid uuid.UUID) (int, error)
 				default:
 					m.value = tax.MulDiv(m.qty, p.unitCost(), 1, 1000)
 				}
-				p.apply(m.qty, m.value)
+				p.apply(m.qty, m.value, time.Time{})
 				if !m.reversal {
 					orig[k] = m.value
 					if (m.docType == DocTransfer || m.docType == DocAdjustment) && m.qty < 0 {

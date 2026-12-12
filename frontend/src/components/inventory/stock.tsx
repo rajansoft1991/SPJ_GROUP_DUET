@@ -14,6 +14,7 @@ import {
   formatQty,
   isNegative,
   useInventory,
+  type CostLayersResponse,
   type DocType,
   type LedgerItemOption,
   type LedgerResponse,
@@ -257,7 +258,7 @@ function StockOnHand() {
         </Loaded>
       </Card>
       <p className="mt-3 text-[0.8125rem] text-muted-foreground">
-        Stock is valued at weighted average cost. Low means at or below the reorder level at one of the branches shown: the branch&apos;s own level if
+        Stock is valued at {list.data?.costingMethod === "fifo" ? "FIFO cost: what the oldest receipts still in stock cost" : "weighted average cost"}. Low means at or below the reorder level at one of the branches shown: the branch&apos;s own level if
         the item sets one, otherwise the item&apos;s level wherever the branch has held the item. Sales invoices
         can take stock below zero; count it and approve a stock adjustment to correct it.
       </p>
@@ -367,6 +368,7 @@ function Movements() {
           <Figure label={get("to") ? `Closing on ${formatDate(get("to"))}` : "Closing"} value={summary.closing} unit={unit} strong note={`₹${formatAmount(summary.closingValue)} at cost`} />
         </div>
       )}
+      {item && summary && <CostLayers item={item} branch={branchId ? "" : get("branch")} unit={unit} />}
 
       <Loaded query={list} rows={8}>
         {(data) =>
@@ -446,6 +448,36 @@ function Movements() {
         <p className="border-t px-4 py-2.5 text-[0.8125rem] text-muted-foreground">Latest first. Choose an item to see its running balance.</p>
       )}
     </Card>
+  );
+}
+
+/** Under FIFO, the receipts still in stock for one item, oldest first: the next goods out take the first one's cost. */
+function CostLayers({ item, branch, unit }: { item: string; branch: string; unit: string }) {
+  const query = new URLSearchParams({ item });
+  if (branch) query.set("branch", branch);
+  const layers = useInventory<CostLayersResponse>(`stock/layers?${query}`);
+  const data = layers.data;
+  if (!data || data.costingMethod !== "fifo") return null;
+  return (
+    <div className="border-b px-4 py-3">
+      <p className="text-[0.8125rem] font-medium">Cost batches now in stock (FIFO)</p>
+      {data.layers.length === 0 ? (
+        <p className="mt-1 text-[0.8125rem] text-muted-foreground">Nothing in stock, so no batches.</p>
+      ) : (
+        <>
+          <ul className="mt-2 flex flex-wrap gap-2">
+            {data.layers.map((l, i) => (
+              <li key={`${l.branchId}-${l.seq}`} className="rounded-lg border bg-muted/30 px-3 py-1.5 text-[0.8125rem] tabular-nums">
+                {i === 0 || data.layers[i - 1].branchId !== l.branchId ? <Badge tone="outline" className="mr-2">{l.branch}</Badge> : null}
+                {formatQty(l.qty)} {unit} @ ₹{formatAmount(l.rate)}
+                <span className="text-muted-foreground"> · since {formatDate(l.received)}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-[0.75rem] text-muted-foreground">At each location the first batch leaves first.</p>
+        </>
+      )}
+    </div>
   );
 }
 

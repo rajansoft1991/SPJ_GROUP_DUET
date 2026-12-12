@@ -20,7 +20,7 @@ import (
 )
 
 // Stock on hand is the sum of the ledger per item and branch, and its value is the sum of the moves'
-// values at weighted average cost, the same figure as Stock in hand in the accounts.
+// values at the company's costing method (weighted average or FIFO), the same figure as Stock in hand in the accounts.
 
 var docTypeLabel = map[string]string{
 	stock.DocSales: "Sales invoice", stock.DocPurchase: "Purchase bill",
@@ -127,8 +127,12 @@ func (h *Handler) stockSummary(w http.ResponseWriter, r *http.Request) {
 	ids := branchIDs(branches)
 	var list []stockRow
 	counts := map[string]int{}
-	var value string
+	var value, method string
 	err = h.tx(q, resLedger, authz.View, func(tx pgx.Tx) error {
+		var err error
+		if method, err = stock.CostingMethod(q.ctx, tx, q.company); err != nil {
+			return err
+		}
 		var all, inStock, low, neg int
 		if err := tx.QueryRow(q.ctx, stockCTE+`
 			SELECT count(*), count(*) FILTER (WHERE v.total > 0), count(*) FILTER (WHERE v.low), count(*) FILTER (WHERE v.neg),
@@ -145,9 +149,61 @@ func (h *Handler) stockSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"branches": branches, "items": list, "total": counts[f.filter], "page": page, "pageSize": size, "counts": counts,
-		"value": value, "today": tax.Today().Format(tax.DateLayout),
+		"value": value, "today": tax.Today().Format(tax.DateLayout), "costingMethod": method,
 		"can": map[string]bool{"download": anywhere(q.scope, resLedger, authz.Download)},
 	})
+}
+
+// costLayer is what one receipt still in stock cost, under FIFO.
+type costLayer struct {
+	BranchID uuid.UUID `json:"branchId"`
+	Branch   string    `json:"branch"`
+	Seq      int       `json:"seq"`
+	Received string    `json:"received"`
+	Qty      string    `json:"qty"`
+	Value    string    `json:"value"`
+	Rate     string    `json:"rate"`
+}
+
+// stockLayers lists the FIFO cost layers of one item at the branches the caller sees, oldest first:
+// the next goods to leave take the first layer's cost.
+func (h *Handler) stockLayers(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	item, err := uuid.Parse(r.URL.Query().Get("item"))
+	if err != nil {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Choose an item.", map[string]string{"item": "Choose an item."})
+		return
+	}
+	branches, err := h.stockBranches(q, authz.View, r.URL.Query().Get("branch"))
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	var method string
+	layers := []costLayer{}
+	err = h.tx(q, resLedger, authz.View, func(tx pgx.Tx) error {
+		var err error
+		if method, err = stock.CostingMethod(q.ctx, tx, q.company); err != nil {
+			return err
+		}
+		rows, err := tx.Query(q.ctx, `
+			SELECT l.branch_id, b.name, l.seq, l.received_on::text, trim_scale(l.qty)::text, l.value::text, round(l.value / l.qty, 2)::text
+			  FROM stock_layers l JOIN branches b ON b.id = l.branch_id
+			 WHERE l.item_id = $1 AND l.branch_id = ANY($2) ORDER BY b.name, l.seq`, item, branchIDs(branches))
+		if err != nil {
+			return err
+		}
+		layers, err = pgx.CollectRows(rows, pgx.RowToStructByPos[costLayer])
+		return err
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	if layers == nil {
+		layers = []costLayer{}
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"costingMethod": method, "layers": layers})
 }
 
 func (h *Handler) exportStock(w http.ResponseWriter, r *http.Request) {

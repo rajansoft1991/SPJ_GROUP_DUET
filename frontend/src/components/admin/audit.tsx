@@ -4,7 +4,7 @@ import { useDeferredValue, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Banknote, ChevronDown, Factory, Globe, IdCard, KeyRound, Landmark, Package, Receipt, ReceiptText, ScrollText, Search, Settings, ShieldCheck, Store, UserCog } from "lucide-react";
 import { api } from "@/lib/api";
-import type { AuditEntry, AuditResponse } from "@/lib/admin";
+import { COSTING_LABEL, type AuditEntry, type AuditResponse, type CostingMethod } from "@/lib/admin";
 import { formatAmount } from "@/lib/documents";
 import { cn, formatDateTime, timeAgo } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -85,6 +85,8 @@ function describe(e: AuditEntry): string {
       return d.previousName ? `Renamed ${str(d.previousName)} to ${str(d.branch)}` : `Updated ${str(d.branch)}`;
     case "settings.company_updated":
       return "Updated the company details";
+    case "settings.costing_method_changed":
+      return `Changed stock costing from ${COSTING_LABEL[str(d.from) as CostingMethod] ?? str(d.from)} to ${COSTING_LABEL[str(d.to) as CostingMethod] ?? str(d.to)}`;
     case "settings.modules_saved": {
       const changes = Object.entries((d.changes as Record<string, string>) ?? {})
         .map(([m, v]) => `${m} ${v}`)

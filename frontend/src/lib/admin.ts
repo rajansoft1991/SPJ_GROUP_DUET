@@ -111,6 +111,10 @@ export type BranchRow = { id: string; code: string; name: string; kind: BranchKi
 export type BranchesResponse = { branches: BranchRow[]; canCreate: boolean; canEdit: boolean };
 
 export type ModuleRow = { code: string; name: string; enabled: boolean; inherited: boolean; override: boolean | null; sources: string[] };
+export type CostingMethod = "weighted_average" | "fifo";
+
+export const COSTING_LABEL: Record<CostingMethod, string> = { weighted_average: "Weighted average", fifo: "FIFO (first in, first out)" };
+
 export type CompanySettings = {
   company: {
     id: string;
@@ -123,6 +127,7 @@ export type CompanySettings = {
     status: string;
     group: string;
     createdAt: string;
+    costingMethod: CostingMethod;
   };
   types: TypePath[];
   modules: ModuleRow[];

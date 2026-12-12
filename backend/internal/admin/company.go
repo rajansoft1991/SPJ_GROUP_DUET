@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
+	"spjerp/internal/stock"
 )
 
 // ---- Branches and locations ----
@@ -284,11 +285,14 @@ func (h *Handler) getCompany(w http.ResponseWriter, r *http.Request) {
 		Status          string    `json:"status"`
 		Group           string    `json:"group"`
 		CreatedAt       time.Time `json:"createdAt"`
+		CostingMethod   string    `json:"costingMethod"`
 	}
 	err := h.pool.QueryRow(q.ctx, `
-		SELECT c.id, c.code, c.legal_name, c.short_name, c.tax_id, c.base_currency, c.fiscal_year_start, c.status, g.name, c.created_at
+		SELECT c.id, c.code, c.legal_name, c.short_name, c.tax_id, c.base_currency, c.fiscal_year_start, c.status, g.name, c.created_at,
+		       c.costing_method
 		  FROM companies c JOIN company_groups g ON g.id = c.group_id WHERE c.id = $1`, q.company).
-		Scan(&c.ID, &c.Code, &c.LegalName, &c.ShortName, &c.TaxID, &c.Currency, &c.FiscalYearStart, &c.Status, &c.Group, &c.CreatedAt)
+		Scan(&c.ID, &c.Code, &c.LegalName, &c.ShortName, &c.TaxID, &c.Currency, &c.FiscalYearStart, &c.Status, &c.Group, &c.CreatedAt,
+			&c.CostingMethod)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -382,6 +386,42 @@ func (h *Handler) updateCompany(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.engine.BumpEpoch() // names are part of every cached company view
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// saveCosting changes how the company values stock leaving it, from now on: weighted average or
+// FIFO. Moves already written keep their values, so the accounts do not change.
+func (h *Handler) saveCosting(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Method string `json:"method"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	if in.Method != stock.MethodAverage && in.Method != stock.MethodFIFO {
+		invalid(w, map[string]string{"method": "Choose weighted average or FIFO."})
+		return
+	}
+	q, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	var from string
+	err := db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, nil, func(tx pgx.Tx) error {
+		var err error
+		if from, err = stock.CostingMethod(q.ctx, tx, q.company); err != nil || from == in.Method {
+			return err
+		}
+		if err := stock.SetCostingMethod(q.ctx, tx, q.company, in.Method); err != nil {
+			return err
+		}
+		q.audit(tx, "settings.costing_method_changed", "company", q.company.String(), map[string]any{"from": from, "to": in.Method})
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
