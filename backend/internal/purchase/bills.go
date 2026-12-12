@@ -319,6 +319,8 @@ func verb(a authz.Action) string {
 		return "delete or cancel"
 	case authz.Print:
 		return "print"
+	case authz.Import:
+		return "import"
 	}
 	return "open"
 }

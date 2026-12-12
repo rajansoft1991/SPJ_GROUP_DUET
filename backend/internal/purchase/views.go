@@ -426,6 +426,7 @@ func (h *Handler) listBills(w http.ResponseWriter, r *http.Request) {
 		"can": map[string]bool{
 			"create":   anywhere(q.scope, resBill, authz.Create),
 			"download": anywhere(q.scope, resBill, authz.Download),
+			"import":   anywhere(q.scope, resBill, authz.Import) && anywhere(q.scope, resBill, authz.Create),
 		},
 	})
 }

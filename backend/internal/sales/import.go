@@ -1,11 +1,8 @@
 package sales
 
 import (
-	"bytes"
-	"encoding/csv"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
 	"spjerp/internal/tax"
 )
@@ -27,35 +25,22 @@ var importColumns = []string{"Invoice key", "Branch code", "Customer code", "Cus
 	"Place of supply", "Reference", "Notes", "Item code", "Description", "HSN/SAC", "Quantity", "Unit", "Rate",
 	"Discount %", "GST %"}
 
-const (
-	importMaxRows     = 3000
-	importMaxInvoices = 500
-)
+type importError = csvimport.Error
 
 func (h *Handler) importTemplate(w http.ResponseWriter, r *http.Request) {
-	var buf bytes.Buffer
-	buf.Write([]byte{0xEF, 0xBB, 0xBF})
-	cw := csv.NewWriter(&buf)
-	_ = cw.Write(importColumns)
-	_ = cw.Write([]string{"INV-1", "HO", "CUST001", "", tax.Today().Format(dateLayout), "", "", "PO 4512", "",
-		"ITEM001", "", "", "10", "", "", "", ""})
-	_ = cw.Write([]string{"INV-1", "", "", "", "", "", "", "", "", "", "Installation charges", "998719", "1", "NOS", "1500", "0", "18"})
-	cw.Flush()
+	data := csvimport.Template(importColumns,
+		[]string{"INV-1", "HO", "CUST001", "", tax.Today().Format(dateLayout), "", "", "PO 4512", "",
+			"ITEM001", "", "", "10", "", "", "", ""},
+		[]string{"INV-1", "", "", "", "", "", "", "", "", "", "Installation charges", "998719", "1", "NOS", "1500", "0", "18"})
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="sales-invoice-import-template.csv"`)
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(buf.Bytes())
+	_, _ = w.Write(data)
 }
 
 type importInput struct {
 	CSV    string `json:"csv"`
 	Commit bool   `json:"commit"`
-}
-
-type importError struct {
-	Row     int    `json:"row"` // row number in the file, the heading being row 1; 0 for the whole file
-	Column  string `json:"column,omitempty"`
-	Message string `json:"message"`
 }
 
 type importedInvoice struct {
@@ -71,102 +56,11 @@ type importedInvoice struct {
 	ID       *uuid.UUID `json:"id,omitempty"`
 }
 
-type importRow struct {
-	n      int
-	fields map[string]string
-}
-
-// importGroup is one invoice of the file.
-type importGroup struct {
-	key  string
-	rows []importRow
-}
-
 var errDryRun = errors.New("dry run")
 
-func parseImportDate(s string) (string, bool) {
-	s = strings.TrimSpace(s)
-	for _, layout := range []string{dateLayout, "02-01-2006", "02/01/2006", "2/1/2006", "2-1-2006", "02.01.2006"} {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t.Format(dateLayout), true
-		}
-	}
-	return "", false
-}
-
 // readImport parses the CSV into invoices, checking the columns.
-func readImport(text string) ([]*importGroup, []importError) {
-	text = strings.TrimPrefix(text, "\uFEFF")
-	cr := csv.NewReader(strings.NewReader(text))
-	cr.FieldsPerRecord = -1
-	cr.TrimLeadingSpace = true
-	head, err := cr.Read()
-	if err != nil {
-		return nil, []importError{{Message: "The file is empty or is not a CSV file."}}
-	}
-	index := map[string]int{}
-	for i, h := range head {
-		index[strings.ToLower(strings.TrimSpace(h))] = i
-	}
-	var errs []importError
-	for _, c := range importColumns {
-		if _, ok := index[strings.ToLower(c)]; !ok {
-			errs = append(errs, importError{Column: c, Message: fmt.Sprintf("The column %q is missing. Start from the template.", c)})
-		}
-	}
-	if len(errs) > 0 {
-		return nil, errs
-	}
-	var groups []*importGroup
-	byKey := map[string]*importGroup{}
-	n := 1
-	for {
-		rec, err := cr.Read()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		n++
-		if err != nil {
-			return nil, []importError{{Row: n, Message: "This row cannot be read: " + err.Error()}}
-		}
-		if n-1 > importMaxRows {
-			return nil, []importError{{Message: fmt.Sprintf("A file can have up to %d rows. Split it into smaller files.", importMaxRows)}}
-		}
-		row := importRow{n: n, fields: map[string]string{}}
-		blank := true
-		for _, c := range importColumns {
-			i := index[strings.ToLower(c)]
-			if i < len(rec) {
-				v := strings.TrimSpace(rec[i])
-				row.fields[c] = v
-				if v != "" && c != "Invoice key" {
-					blank = false
-				}
-			}
-		}
-		if blank { // nothing but perhaps a key
-			continue
-		}
-		key := row.fields["Invoice key"]
-		if key == "" {
-			errs = append(errs, importError{Row: n, Column: "Invoice key", Message: "Give each row the key of its invoice."})
-			continue
-		}
-		g := byKey[key]
-		if g == nil {
-			g = &importGroup{key: key}
-			byKey[key] = g
-			groups = append(groups, g)
-		}
-		g.rows = append(g.rows, row)
-	}
-	if len(groups) == 0 && len(errs) == 0 {
-		errs = append(errs, importError{Message: "The file has no rows below the headings."})
-	}
-	if len(groups) > importMaxInvoices {
-		errs = append(errs, importError{Message: fmt.Sprintf("A file can have up to %d invoices.", importMaxInvoices)})
-	}
-	return groups, errs
+func readImport(text string) ([]*csvimport.Group, []importError) {
+	return csvimport.Read(text, importColumns)
 }
 
 // headerFields are read from an invoice's first row; later rows may leave them blank.
@@ -189,99 +83,88 @@ type importItem struct {
 }
 
 // build turns one invoice of the file into the form input, looking up branch, customer and items.
-func (h *Handler) build(q *req, tx pgx.Tx, g *importGroup, items map[string]*importItem) (*invoiceInput, []importError) {
-	first := g.rows[0]
+func (h *Handler) build(q *req, tx pgx.Tx, g *csvimport.Group, items map[string]*importItem) (*invoiceInput, []importError) {
+	first := g.Rows[0]
 	var errs []importError
 	add := func(row int, col, msg string) { errs = append(errs, importError{Row: row, Column: col, Message: msg}) }
-	for _, r := range g.rows[1:] {
-		for _, f := range headerFields {
-			if v := r.fields[f]; v != "" && v != first.fields[f] {
-				add(r.n, f, fmt.Sprintf("Differs from row %d of the same invoice; leave it blank or repeat %q.", first.n, first.fields[f]))
-			}
-		}
-	}
-	in := &invoiceInput{Reference: first.fields["Reference"], Notes: first.fields["Notes"]}
+	errs = append(errs, csvimport.SameHeader(g, headerFields)...)
+	in := &invoiceInput{Reference: first.Fields["Reference"], Notes: first.Fields["Notes"]}
 
-	code := first.fields["Branch code"]
+	code := first.Fields["Branch code"]
 	if code == "" {
-		add(first.n, "Branch code", "Enter the code of the branch that issues the invoice.")
+		add(first.N, "Branch code", "Enter the code of the branch that issues the invoice.")
 	} else if err := tx.QueryRow(q.ctx, `SELECT id FROM branches WHERE company_id = $1 AND lower(code) = lower($2)`,
 		q.company, code).Scan(&in.BranchID); errors.Is(err, pgx.ErrNoRows) {
-		add(first.n, "Branch code", fmt.Sprintf("No branch has the code %q.", code))
+		add(first.N, "Branch code", fmt.Sprintf("No branch has the code %q.", code))
 	} else if err != nil {
-		return nil, []importError{{Row: first.n, Message: err.Error()}}
+		return nil, []importError{{Row: first.N, Message: err.Error()}}
 	}
 
 	var creditDays int
 	var custState string
-	cc, gstin := first.fields["Customer code"], strings.ToUpper(first.fields["Customer GSTIN"])
+	cc, gstin := first.Fields["Customer code"], strings.ToUpper(first.Fields["Customer GSTIN"])
 	switch {
 	case cc != "":
 		err := tx.QueryRow(q.ctx, `SELECT id, credit_days, state_code FROM customers WHERE company_id = $1 AND lower(code) = lower($2)`,
 			q.company, cc).Scan(&in.CustomerID, &creditDays, &custState)
 		if errors.Is(err, pgx.ErrNoRows) {
-			add(first.n, "Customer code", fmt.Sprintf("No customer has the code %q.", cc))
+			add(first.N, "Customer code", fmt.Sprintf("No customer has the code %q.", cc))
 		} else if err != nil {
-			return nil, []importError{{Row: first.n, Message: err.Error()}}
+			return nil, []importError{{Row: first.N, Message: err.Error()}}
 		}
 	case gstin != "":
 		rows, err := tx.Query(q.ctx, `SELECT id, credit_days, state_code FROM customers WHERE company_id = $1 AND upper(gstin) = $2 LIMIT 2`,
 			q.company, gstin)
 		if err != nil {
-			return nil, []importError{{Row: first.n, Message: err.Error()}}
+			return nil, []importError{{Row: first.N, Message: err.Error()}}
 		}
 		found := 0
 		for rows.Next() {
 			found++
 			if err := rows.Scan(&in.CustomerID, &creditDays, &custState); err != nil {
 				rows.Close()
-				return nil, []importError{{Row: first.n, Message: err.Error()}}
+				return nil, []importError{{Row: first.N, Message: err.Error()}}
 			}
 		}
 		rows.Close()
 		if found == 0 {
-			add(first.n, "Customer GSTIN", fmt.Sprintf("No customer has the GSTIN %s. Add the customer first.", gstin))
+			add(first.N, "Customer GSTIN", fmt.Sprintf("No customer has the GSTIN %s. Add the customer first.", gstin))
 		} else if found > 1 {
-			add(first.n, "Customer GSTIN", "More than one customer has this GSTIN; use the customer code instead.")
+			add(first.N, "Customer GSTIN", "More than one customer has this GSTIN; use the customer code instead.")
 		}
 	default:
-		add(first.n, "Customer code", "Enter the customer's code or GSTIN.")
+		add(first.N, "Customer code", "Enter the customer's code or GSTIN.")
 	}
 
-	if d, ok := parseImportDate(first.fields["Invoice date"]); ok {
+	if d, ok := csvimport.Date(first.Fields["Invoice date"]); ok {
 		in.InvoiceDate = d
 	} else {
-		add(first.n, "Invoice date", "Enter the date as YYYY-MM-DD or DD-MM-YYYY.")
+		add(first.N, "Invoice date", "Enter the date as YYYY-MM-DD or DD-MM-YYYY.")
 	}
-	if v := first.fields["Due date"]; v != "" {
-		if d, ok := parseImportDate(v); ok {
+	if v := first.Fields["Due date"]; v != "" {
+		if d, ok := csvimport.Date(v); ok {
 			in.DueDate = d
 		} else {
-			add(first.n, "Due date", "Enter the date as YYYY-MM-DD or DD-MM-YYYY, or leave it blank.")
+			add(first.N, "Due date", "Enter the date as YYYY-MM-DD or DD-MM-YYYY, or leave it blank.")
 		}
 	} else if in.InvoiceDate != "" {
 		t, _ := time.Parse(dateLayout, in.InvoiceDate)
 		in.DueDate = t.AddDate(0, 0, creditDays).Format(dateLayout)
 	}
-	if v := first.fields["Place of supply"]; v != "" {
-		switch {
-		case tax.StateName(v) != "":
-			in.PlaceOfSupply = v
-		case len(v) == 1 && tax.StateName("0"+v) != "":
-			in.PlaceOfSupply = "0" + v
-		case tax.StateCodeOf(v) != "":
-			in.PlaceOfSupply = tax.StateCodeOf(v)
-		default:
-			add(first.n, "Place of supply", fmt.Sprintf("%q is not a state name or GST state code.", v))
+	if v := first.Fields["Place of supply"]; v != "" {
+		if code, ok := csvimport.State(v); ok {
+			in.PlaceOfSupply = code
+		} else {
+			add(first.N, "Place of supply", fmt.Sprintf("%q is not a state name or GST state code.", v))
 		}
 	}
 
-	for _, r := range g.rows {
-		l := lineInput{Description: r.fields["Description"], HSN: r.fields["HSN/SAC"], Unit: r.fields["Unit"],
-			Quantity: tax.Dec(r.fields["Quantity"]), Rate: tax.Dec(strings.ReplaceAll(r.fields["Rate"], ",", "")),
-			DiscountPct: tax.Dec(strings.TrimSuffix(r.fields["Discount %"], "%")),
-			GSTRate:     tax.Dec(strings.TrimSuffix(r.fields["GST %"], "%"))}
-		if ic := r.fields["Item code"]; ic != "" {
+	for _, r := range g.Rows {
+		l := lineInput{Description: r.Fields["Description"], HSN: r.Fields["HSN/SAC"], Unit: r.Fields["Unit"],
+			Quantity: tax.Dec(r.Fields["Quantity"]), Rate: tax.Dec(strings.ReplaceAll(r.Fields["Rate"], ",", "")),
+			DiscountPct: tax.Dec(strings.TrimSuffix(r.Fields["Discount %"], "%")),
+			GSTRate:     tax.Dec(strings.TrimSuffix(r.Fields["GST %"], "%"))}
+		if ic := r.Fields["Item code"]; ic != "" {
 			it, ok := items[strings.ToLower(ic)]
 			if !ok {
 				it = &importItem{}
@@ -291,15 +174,15 @@ func (h *Handler) build(q *req, tx pgx.Tx, g *importGroup, items map[string]*imp
 				if errors.Is(err, pgx.ErrNoRows) {
 					it.notExists = true
 				} else if err != nil {
-					return nil, []importError{{Row: r.n, Message: err.Error()}}
+					return nil, []importError{{Row: r.N, Message: err.Error()}}
 				}
 				items[strings.ToLower(ic)] = it
 			}
 			switch {
 			case it.notExists:
-				add(r.n, "Item code", fmt.Sprintf("No item has the code %q.", ic))
+				add(r.N, "Item code", fmt.Sprintf("No item has the code %q.", ic))
 			case !it.active:
-				add(r.n, "Item code", it.name+" is marked inactive.")
+				add(r.N, "Item code", it.name+" is marked inactive.")
 			default:
 				id := it.id
 				l.ItemID = &id
@@ -325,23 +208,8 @@ func (h *Handler) build(q *req, tx pgx.Tx, g *importGroup, items map[string]*imp
 	return in, errs
 }
 
-// rowErrors maps the form's field errors onto file rows and columns.
-func rowErrors(g *importGroup, fields map[string]string) []importError {
-	var errs []importError
-	for k, msg := range fields {
-		row, col := g.rows[0].n, ""
-		if strings.HasPrefix(k, "lines.") {
-			var i int
-			var f string
-			if _, err := fmt.Sscanf(k, "lines.%d.%s", &i, &f); err == nil && i < len(g.rows) {
-				row, col = g.rows[i].n, fieldColumn[f]
-			}
-		} else {
-			col = fieldColumn[k]
-		}
-		errs = append(errs, importError{Row: row, Column: col, Message: msg})
-	}
-	return errs
+func rowErrors(g *csvimport.Group, fields map[string]string) []importError {
+	return csvimport.FieldErrors(g, fields, fieldColumn, false)
 }
 
 // importInvoices checks the file and, with commit, saves its invoices as drafts. Mistakes in the
@@ -352,7 +220,7 @@ func (h *Handler) importInvoices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	groups, errs := readImport(in.CSV)
-	if len(groups) == 0 || len(groups) > importMaxInvoices { // nothing to check row by row
+	if !csvimport.Usable(groups) { // nothing to check row by row
 		httpx.JSON(w, http.StatusOK, map[string]any{"ok": false, "committed": false, "errors": errs, "invoices": []importedInvoice{}})
 		return
 	}
@@ -391,12 +259,12 @@ func (h *Handler) importInvoices(w http.ResponseWriter, r *http.Request) {
 				if len(ce.fields) > 0 {
 					errs = append(errs, rowErrors(g, ce.fields)...)
 				} else {
-					errs = append(errs, importError{Row: g.rows[0].n, Message: ce.message})
+					errs = append(errs, importError{Row: g.Rows[0].N, Message: ce.message})
 				}
 				continue
 			}
 			if !q.perms.CanAt(resInvoice, authz.Create, p.branch.ID) {
-				errs = append(errs, importError{Row: g.rows[0].n, Column: "Branch code",
+				errs = append(errs, importError{Row: g.Rows[0].N, Column: "Branch code",
 					Message: "You cannot create invoices at " + p.branch.Name + "."})
 				continue
 			}
@@ -406,7 +274,7 @@ func (h *Handler) importInvoices(w http.ResponseWriter, r *http.Request) {
 					 WHERE customer_id = $1 AND lower(reference) = lower($2) AND deleted_at IS NULL AND status <> 'cancelled' LIMIT 1`,
 					p.in.CustomerID, p.ref).Scan(&dup)
 				if err == nil {
-					errs = append(errs, importError{Row: g.rows[0].n, Column: "Reference",
+					errs = append(errs, importError{Row: g.Rows[0].N, Column: "Reference",
 						Message: fmt.Sprintf("This customer already has %s with the reference %q; it may have been imported before.", *dup, p.ref)})
 					continue
 				} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -414,7 +282,7 @@ func (h *Handler) importInvoices(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			t := p.totals
-			item := importedInvoice{Key: g.key, Row: g.rows[0].n, Branch: p.branch.Name, Customer: customerName(p.cust),
+			item := importedInvoice{Key: g.Key, Row: g.Rows[0].N, Branch: p.branch.Name, Customer: customerName(p.cust),
 				Date: p.in.InvoiceDate, Lines: len(p.lines), Taxable: tax.Money(t.Subtotal), Tax: tax.Money(t.Tax()), Total: tax.Money(t.Total)}
 			if in.Commit && len(errs) == 0 {
 				id, err := uuid.NewV7()
@@ -455,20 +323,8 @@ func (h *Handler) importInvoices(w http.ResponseWriter, r *http.Request) {
 		for i := range out {
 			out[i].ID = nil
 		}
-		httpx.JSON(w, http.StatusOK, map[string]any{"ok": false, "committed": false, "errors": sortErrors(errs), "invoices": out})
+		httpx.JSON(w, http.StatusOK, map[string]any{"ok": false, "committed": false, "errors": csvimport.Sorted(errs), "invoices": out})
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"ok": true, "committed": in.Commit, "errors": []importError{}, "invoices": out})
-}
-
-func sortErrors(errs []importError) []importError {
-	for i := 1; i < len(errs); i++ {
-		for j := i; j > 0 && (errs[j].Row < errs[j-1].Row || errs[j].Row == errs[j-1].Row && errs[j].Column < errs[j-1].Column); j-- {
-			errs[j], errs[j-1] = errs[j-1], errs[j]
-		}
-	}
-	if len(errs) > 200 {
-		errs = errs[:200]
-	}
-	return errs
 }

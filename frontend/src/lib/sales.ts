@@ -26,7 +26,7 @@ export type Customer = {
   billed: string;
 };
 
-export type CustomersResponse = { items: Customer[]; total: number; page: number; pageSize: number; canCreate: boolean; canEdit: boolean };
+export type CustomersResponse = { items: Customer[]; total: number; page: number; pageSize: number; canCreate: boolean; canEdit: boolean; canImport?: boolean };
 
 export type InvoiceStatus = DocumentStatus;
 

@@ -11,6 +11,7 @@ import { EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { fieldErrors, formError, Loaded, Pager, PurchasePage, Segmented, supplierStateLabel, useDebounced } from "./shared";
+import { SupplierImportButton } from "./supplier-import";
 
 type StatusFilter = "active" | "inactive" | "all";
 
@@ -29,12 +30,15 @@ export function SuppliersView() {
       title="Suppliers"
       description="Who you buy from. A supplier's state decides whether its bills carry CGST and SGST or IGST."
       actions={
-        list.data?.canCreate && (
-          <Button onClick={() => setEditing("new")}>
-            <Plus />
-            Add supplier
-          </Button>
-        )
+        <>
+          {list.data?.canImport && <SupplierImportButton />}
+          {list.data?.canCreate && (
+            <Button onClick={() => setEditing("new")}>
+              <Plus />
+              Add supplier
+            </Button>
+          )}
+        </>
       }
     >
       <Card className="overflow-hidden">

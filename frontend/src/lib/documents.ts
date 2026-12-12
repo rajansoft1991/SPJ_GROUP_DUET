@@ -39,6 +39,9 @@ export const STATES: State[] = [
 
 export const stateName = (code: string) => STATES.find((s) => s.code === code)?.name ?? "";
 
+/** A customer or supplier read from an import file. */
+export type ImportedParty = { row: number; code: string; name: string; gstin: string; state: string; creditDays: number; id?: string };
+
 // ---------- Data hooks ----------
 
 /** Reads an endpoint of a document module of the current company, in the working branch. */

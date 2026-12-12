@@ -45,6 +45,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(requireAny(resBill, authz.Create, authz.Edit)).Get("/bills/suppliers", h.lookupSuppliers)
 		r.With(requireAny(resBill, authz.Create, authz.Edit)).Get("/bills/items", h.lookupItems)
 		r.With(authz.Require(resBill, authz.Create)).Post("/bills", h.createBill)
+		r.With(authz.Require(resBill, authz.Import)).Get("/bills/import/template", h.importTemplate)
+		r.With(authz.Require(resBill, authz.Import)).Post("/bills/import", h.importBills)
 		r.With(authz.Require(resBill, authz.Read)).Get("/bills/{billID}", h.getBill)
 		r.With(authz.Require(resBill, authz.Edit)).Put("/bills/{billID}", h.updateBill)
 		r.With(authz.Require(resBill, authz.Delete)).Delete("/bills/{billID}", h.deleteBill)
@@ -55,6 +57,8 @@ func (h *Handler) Routes(r chi.Router) {
 
 		r.With(authz.Require(resSupplier, authz.View)).Get("/suppliers", h.listSuppliers)
 		r.With(authz.Require(resSupplier, authz.Create)).Post("/suppliers", h.createSupplier)
+		r.With(authz.Require(resSupplier, authz.Import)).Get("/suppliers/import/template", h.supplierTemplate)
+		r.With(authz.Require(resSupplier, authz.Import)).Post("/suppliers/import", h.importSuppliers)
 		r.With(authz.Require(resSupplier, authz.Edit)).Put("/suppliers/{supplierID}", h.updateSupplier)
 	})
 }
