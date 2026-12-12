@@ -15,6 +15,10 @@ export type Profile = {
   lastLoginAt: string | null;
   defaultCompanyId: string | null;
   preferences: Partial<Preferences>;
+  mfaEnabled: boolean;
+  mfaRequired: boolean;
+  /** Two-step sign-in is required but not set up yet: only the setup page works. */
+  mfaSetupRequired: boolean;
 };
 
 export type Branch = { id: string; code: string; name: string; kind: BranchKind };

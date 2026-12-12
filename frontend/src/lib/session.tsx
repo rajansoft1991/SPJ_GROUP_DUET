@@ -52,9 +52,10 @@ export function lastCompany(): string | null {
   }
 }
 
-/** Where to go after sign-in: forced password change, the requested page, the last company, or the picker. */
+/** Where to go after sign-in: forced password change, forced two-step setup, the requested page, the last company, or the picker. */
 export function homeFor(me: MeResponse, next?: string | null) {
   if (me.user.mustChangePassword) return "/change-password";
+  if (me.user.mfaSetupRequired) return "/setup-two-step";
   if (next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/login")) return next;
   const ids = new Set(me.companies.map((c) => c.id));
   const last = lastCompany();

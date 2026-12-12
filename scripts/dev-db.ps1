@@ -72,6 +72,9 @@ switch ($Command) {
       $example = Get-Content (Join-Path $root 'backend\.env.example') -Raw
       $example = $example -replace 'DATABASE_URL=.*', "DATABASE_URL=postgres://postgres:$pw@localhost:$Port/spj_erp?sslmode=disable"
       $example = $example -replace 'JWT_SECRET=.*', "JWT_SECRET=$(New-Secret 48)"
+      $mfa = New-Object byte[] 32
+      [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($mfa)
+      $example = $example -replace 'MFA_ENCRYPTION_KEY=.*', "MFA_ENCRYPTION_KEY=$(($mfa | ForEach-Object { $_.ToString('x2') }) -join '')"
       Set-Content -Path $envFile -Value $example -Encoding utf8
       Write-Host "Wrote backend\.env"
     }

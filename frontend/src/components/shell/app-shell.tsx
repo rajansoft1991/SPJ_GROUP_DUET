@@ -44,6 +44,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (me.data?.user.mustChangePassword) router.replace("/change-password");
+    else if (me.data?.user.mfaSetupRequired) router.replace("/setup-two-step");
   }, [me.data, router]);
 
   useEffect(() => {
@@ -89,10 +90,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, [me.data, perms.data, companyId, branchId, setBranchId]);
 
-  // A pending password change also makes company calls fail with 403; the effect above
+  // A pending password change or two-step setup also makes company calls fail with 403; the effect above
   // redirects, so show the skeleton rather than flashing "no access". Waiting for `me`
   // keeps the two cases apart when the permissions call finishes first.
-  if (me.data?.user.mustChangePassword) {
+  if (me.data?.user.mustChangePassword || me.data?.user.mfaSetupRequired) {
     return <ShellSkeleton />;
   }
   if (me.data && perms.error instanceof ApiError && perms.error.status === 403) {

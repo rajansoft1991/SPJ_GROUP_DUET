@@ -38,6 +38,7 @@ export default function SelectCompanyPage() {
   }, []);
   useEffect(() => {
     if (me.data?.user.mustChangePassword) router.replace("/change-password");
+    else if (me.data?.user.mfaSetupRequired) router.replace("/setup-two-step");
   }, [me.data, router]);
 
   const q = query.trim().toLowerCase();

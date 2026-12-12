@@ -44,6 +44,8 @@ export type AdminUser = {
   status: "active" | "locked" | "disabled";
   superAdmin: boolean;
   mustChangePassword: boolean;
+  mfaEnabled: boolean;
+  mfaRequired: boolean;
   invitePending: boolean;
   lastLoginAt: string | null;
   createdAt: string;

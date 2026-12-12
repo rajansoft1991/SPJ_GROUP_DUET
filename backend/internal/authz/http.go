@@ -96,7 +96,7 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	companies := []Company{}
-	if !p.MustChangePassword {
+	if !p.MustChangePassword && !p.MFASetupRequired {
 		if companies, err = h.engine.Companies(r.Context(), p); err != nil {
 			httpx.Internal(w, r, err)
 			return

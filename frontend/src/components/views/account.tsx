@@ -12,13 +12,14 @@ import { cn, formatDateTime, timeAgo } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Avatar, Badge, Card, CardBody, CardHeader, Skeleton } from "@/components/ui/display";
 import { ChangePasswordForm } from "@/components/account/change-password-form";
+import { TwoStepCard } from "@/components/account/two-step";
 import { AppearanceSettings } from "@/components/shell/appearance";
 import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
 
 const TABS = [
   { id: "profile", label: "Profile", icon: UserRound },
-  { id: "security", label: "Password and sessions", icon: KeyRound },
+  { id: "security", label: "Sign-in and security", icon: KeyRound },
   { id: "appearance", label: "Appearance", icon: Palette },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
@@ -33,7 +34,7 @@ export function AccountView() {
 
   return (
     <>
-      <PageHeader title="My account" description="Your profile, password, signed-in devices and appearance." crumbs={[{ label: "My account" }]} />
+      <PageHeader title="My account" description="Your profile, password, two-step sign-in, signed-in devices and appearance." crumbs={[{ label: "My account" }]} />
       <div className="grid gap-6 lg:grid-cols-[14rem_minmax(0,1fr)]">
         <nav className="flex gap-1 overflow-x-auto lg:flex-col" aria-label="Account sections">
           {TABS.map(({ id, label, icon: Icon }) => (
@@ -142,6 +143,7 @@ function SecurityTab() {
           />
         </CardBody>
       </Card>
+      <TwoStepCard email={me.user.email} />
       <Card>
         <CardHeader title="Signed-in devices" description="Sign out of any device you do not recognise." />
         <CardBody>

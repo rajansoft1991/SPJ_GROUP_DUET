@@ -19,6 +19,7 @@ type Handler struct {
 	loginByIP    *httpx.RateLimiter
 	loginByEmail *httpx.RateLimiter
 	forgotByIP   *httpx.RateLimiter
+	mfaByIP      *httpx.RateLimiter
 }
 
 func NewHandler(svc *Service, cfg config.Config) *Handler {
@@ -28,6 +29,7 @@ func NewHandler(svc *Service, cfg config.Config) *Handler {
 		loginByIP:    httpx.NewRateLimiter(20, time.Minute),
 		loginByEmail: httpx.NewRateLimiter(10, 15*time.Minute),
 		forgotByIP:   httpx.NewRateLimiter(5, 15*time.Minute),
+		mfaByIP:      httpx.NewRateLimiter(20, time.Minute),
 	}
 }
 
@@ -97,7 +99,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusTooManyRequests, "rate_limited", "Too many sign-in attempts. Please wait a few minutes.")
 		return
 	}
-	tokens, mustChange, err := h.svc.Login(r.Context(), in.Email, in.Password, meta(r))
+	res, err := h.svc.Login(r.Context(), in.Email, in.Password, meta(r))
 	switch {
 	case errors.Is(err, ErrInvalidCredentials):
 		httpx.Fail(w, http.StatusUnauthorized, "invalid_credentials", "Email or password is incorrect.")
@@ -110,8 +112,12 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	h.setCookies(w, tokens)
-	httpx.JSON(w, http.StatusOK, map[string]any{"mustChangePassword": mustChange})
+	if res.Challenge != "" {
+		httpx.JSON(w, http.StatusOK, map[string]any{"mfaRequired": true, "challenge": res.Challenge})
+		return
+	}
+	h.setCookies(w, res.Tokens)
+	httpx.JSON(w, http.StatusOK, map[string]any{"mustChangePassword": res.MustChange})
 }
 
 func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {

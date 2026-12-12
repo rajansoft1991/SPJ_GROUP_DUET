@@ -3,6 +3,9 @@ package config
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -31,6 +34,8 @@ type Config struct {
 	SMTP         SMTP
 	MailFrom     string
 	SeedDemo     bool
+	// MFAKey encrypts the authenticator secrets kept for two-step sign-in (AES-256-GCM).
+	MFAKey []byte
 }
 
 func (c Config) IsDev() bool { return c.Env == "development" }
@@ -77,10 +82,37 @@ func Load(envFile string) (Config, error) {
 	if len(cfg.JWTSecret) < 32 || string(cfg.JWTSecret) == "CHANGE_ME" {
 		errs = append(errs, errors.New("JWT_SECRET must be at least 32 random characters"))
 	}
+	key, err := mfaKey(get("MFA_ENCRYPTION_KEY", ""), cfg)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	cfg.MFAKey = key
 	if !cfg.IsDev() && cfg.SeedDemo {
 		errs = append(errs, errors.New("SEED_DEMO must be false outside development"))
 	}
 	return cfg, errors.Join(errs...)
+}
+
+// mfaKey reads MFA_ENCRYPTION_KEY: 32 bytes written as 64 hex characters or as base64.
+// In development, when it is not set, a key is derived from JWT_SECRET so the demo works;
+// elsewhere it is required, because changing JWT_SECRET must not lock everyone out.
+func mfaKey(v string, cfg Config) ([]byte, error) {
+	if v == "" {
+		if cfg.IsDev() {
+			sum := sha256.Sum256(append([]byte("spj-mfa-key:"), cfg.JWTSecret...))
+			return sum[:], nil
+		}
+		return nil, errors.New("MFA_ENCRYPTION_KEY is required outside development (32 random bytes as 64 hex characters)")
+	}
+	if b, err := hex.DecodeString(v); err == nil && len(b) == 32 {
+		return b, nil
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if b, err := enc.DecodeString(v); err == nil && len(b) == 32 {
+			return b, nil
+		}
+	}
+	return nil, errors.New("MFA_ENCRYPTION_KEY must be 32 bytes, as 64 hex characters or base64")
 }
 
 func get(key, def string) string {
