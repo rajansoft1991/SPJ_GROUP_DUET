@@ -216,18 +216,18 @@ type openDoc struct {
 func docsQuery(docType string) string {
 	if docType == ledger.SourceSales {
 		return `SELECT id, COALESCE(invoice_no, ''), to_char(invoice_date, 'YYYY-MM-DD'), to_char(due_date, 'YYYY-MM-DD'), '',
-		               total::text, amount_paid::text, (total * 100)::bigint, (amount_paid * 100)::bigint, customer_id, branch_id, status
+		               total::text, amount_paid::text, (total * 100)::bigint, ((amount_paid + amount_credited) * 100)::bigint, customer_id, branch_id, status
 		          FROM sales_invoices WHERE deleted_at IS NULL`
 	}
 	return `SELECT id, COALESCE(bill_no, ''), to_char(bill_date, 'YYYY-MM-DD'), to_char(due_date, 'YYYY-MM-DD'), supplier_invoice_no,
-	               total::text, amount_paid::text, (total * 100)::bigint, (amount_paid * 100)::bigint, supplier_id, branch_id, status
+	               total::text, amount_paid::text, (total * 100)::bigint, ((amount_paid + amount_credited) * 100)::bigint, supplier_id, branch_id, status
 	          FROM purchase_bills WHERE deleted_at IS NULL`
 }
 
 func scanOpenDoc(row pgx.CollectableRow) (openDoc, error) {
 	var d openDoc
 	err := row.Scan(&d.ID, &d.Number, &d.Date, &d.DueDate, &d.PartyRef, &d.Total, &d.Paid, &d.total, &d.paid, &d.partyID, &d.branchID, &d.status)
-	d.Outstanding = tax.Money(d.total - d.paid)
+	d.Outstanding = tax.Money(max(d.total-d.paid, 0))
 	return d, err
 }
 

@@ -16,6 +16,7 @@ import { Field } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
 import { PaymentsCard, PaymentStatusBadge } from "@/components/documents/payments-card";
+import { DocNotesCard } from "@/components/notes/doc-card";
 import { fieldErrors, formatDate, Loaded, PurchasePage, StatusBadge, supplierStateLabel } from "./shared";
 
 export function BillDetailView({ billId }: { billId: string }) {
@@ -257,6 +258,7 @@ function Detail({ bill: b }: { bill: Bill }) {
               status={b.paymentStatus}
               total={b.total}
               paid={b.amountPaid}
+              credited={b.amountCredited}
               balance={b.balance}
               payments={b.payments}
               newHref={
@@ -268,6 +270,7 @@ function Detail({ bill: b }: { bill: Bill }) {
               }
             />
           )}
+          {b.status === "posted" && <DocNotesCard kind="debit_note" docId={b.id} canMake={b.can.note} />}
           <Card className="h-fit">
             <CardHeader title="History" />
             <CardBody>

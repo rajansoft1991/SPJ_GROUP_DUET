@@ -537,6 +537,9 @@ export type GSTInvoice = {
   type?: "WPAY" | "WOPAY";
   rows: ({ rate: string } & GSTAmounts)[];
 };
+/** A credit note in GSTR-1 table 9B, with the invoice it reduces. */
+export type GSTNote = GSTInvoice & { noteType: "C" | "D"; origNumber: string; origDate: string; urType?: "B2CL" | "EXPWP" | "EXPWOP" };
+
 export type GSTR3BRow = { key: string; label: string } & GSTAmounts;
 
 export type GSTResponse = {
@@ -553,10 +556,12 @@ export type GSTResponse = {
     b2cl: GSTInvoice[];
     b2cs: ({ pos: string; posName: string; inter: boolean; rate: string } & GSTAmounts)[];
     exports: GSTInvoice[];
+    cdnr: GSTNote[];
+    cdnur: GSTNote[];
     nil: { description: string; nilRated: string; exempted: string; nonGst: string }[];
     hsn: Record<"b2b" | "b2c", ({ hsn: string; unit: string; rate: string; quantity: string; value: string } & GSTAmounts)[]>;
-    docs: { series: string; from: string; to: string; total: number; cancelled: number; net: number }[];
-    summary: Record<"b2b" | "b2cl" | "b2cs" | "exports" | "nil", { count: number } & GSTAmounts>;
+    docs: { nature: string; series: string; from: string; to: string; total: number; cancelled: number; net: number }[];
+    summary: Record<"b2b" | "b2cl" | "b2cs" | "exports" | "nil" | "cdnr" | "cdnur", { count: number } & GSTAmounts>;
   };
   gstr3b: {
     outward: GSTR3BRow[];

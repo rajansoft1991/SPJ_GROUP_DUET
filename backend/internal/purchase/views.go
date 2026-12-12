@@ -64,6 +64,7 @@ type billView struct {
 	RoundOff            string              `json:"roundOff"`
 	Total               string              `json:"total"`
 	AmountPaid          string              `json:"amountPaid"`
+	AmountCredited      string              `json:"amountCredited"`
 	Balance             string              `json:"balance"`
 	PaymentStatus       string              `json:"paymentStatus"` // unpaid | partly_paid | paid, once approved
 	Payments            []ledger.Settlement `json:"payments"`
@@ -89,7 +90,7 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 		       p.supplier_id, p.supplier, p.supplier_invoice_no, to_char(p.supplier_invoice_date, 'YYYY-MM-DD'),
 		       to_char(p.due_date, 'YYYY-MM-DD'), p.place_of_supply, p.supply_type, p.reverse_charge,
 		       COALESCE(p.reference, ''), COALESCE(p.notes, ''), p.subtotal::text, p.cgst::text, p.sgst::text, p.igst::text,
-		       p.round_off::text, p.total::text, p.amount_paid::text, (p.total * 100)::bigint, (p.amount_paid * 100)::bigint,
+		       p.round_off::text, p.total::text, p.amount_paid::text, p.amount_credited::text, (p.total * 100)::bigint, ((p.amount_paid + p.amount_credited) * 100)::bigint,
 		       p.print_count, p.version, cu.full_name, p.created_at, uu.full_name, p.updated_at,
 		       pu.full_name, p.posted_at, xu.full_name, p.cancelled_at, p.cancel_reason
 		  FROM purchase_bills p
@@ -103,13 +104,13 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 		Scan(&v.ID, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &v.BusinessType.ID, &v.BusinessType.Name,
 			&v.BillDate, &v.SupplierID, &v.Supplier, &v.SupplierInvoiceNo, &v.SupplierInvoiceDate, &v.DueDate,
 			&v.PlaceOfSupply, &v.SupplyType, &v.ReverseCharge, &v.Reference, &v.Notes,
-			&v.Subtotal, &v.CGST, &v.SGST, &v.IGST, &v.RoundOff, &v.Total, &v.AmountPaid, &total, &paid, &v.PrintCount, &v.Version,
+			&v.Subtotal, &v.CGST, &v.SGST, &v.IGST, &v.RoundOff, &v.Total, &v.AmountPaid, &v.AmountCredited, &total, &paid, &v.PrintCount, &v.Version,
 			&v.CreatedBy, &v.CreatedAt, &v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason)
 	if err != nil {
 		return nil, err
 	}
 	v.PlaceName = tax.StateName(v.PlaceOfSupply)
-	v.Balance, v.PaymentStatus = tax.Money(total-paid), ledger.PaymentStatus(v.Status, total, paid)
+	v.Balance, v.PaymentStatus = tax.Money(max(total-paid, 0)), ledger.PaymentStatus(v.Status, total, paid)
 	v.Payments = []ledger.Settlement{}
 	if v.Status != "draft" && q.perms.CanAt(resPayment, authz.Read, v.Branch.ID) {
 		if v.Payments, err = ledger.Settlements(q.ctx, tx, id); err != nil {
@@ -137,7 +138,8 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 	v.Can = map[string]bool{
 		"edit": draft && at(authz.Edit), "delete": draft && at(authz.Delete), "approve": draft && at(authz.Approve),
 		"cancel": posted && at(authz.Delete), "print": at(authz.Print),
-		"pay": posted && paid < total && q.perms.CanAt(resPayment, authz.Create, v.Branch.ID),
+		"note": posted && q.perms.CanAt("purchase.debit_note", authz.Create, v.Branch.ID),
+		"pay":  posted && paid < total && q.perms.CanAt(resPayment, authz.Create, v.Branch.ID),
 	}
 	return v, nil
 }
@@ -290,7 +292,7 @@ const listWhere = `p.deleted_at IS NULL
 	AND ($3 = '' OR p.bill_date <= $3::date)
 	AND ($4::uuid IS NULL OR p.branch_id = $4)
 	AND ($5::uuid IS NULL OR p.supplier_id = $5)
-	AND ($6::date IS NULL OR (p.status = 'posted' AND p.due_date < $6 AND p.total > p.amount_paid))`
+	AND ($6::date IS NULL OR (p.status = 'posted' AND p.due_date < $6 AND p.total > p.amount_paid + p.amount_credited))`
 
 func (f listFilter) args() []any {
 	var asOf *time.Time
@@ -368,7 +370,7 @@ func (h *Handler) listBills(w http.ResponseWriter, r *http.Request) {
 			total = counts[f.status]
 		}
 		args := append(f.args(), f.status)
-		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(sum(p.total), 0)::numeric(18,2)::text, COALESCE(sum(p.total - p.amount_paid), 0)::numeric(18,2)::text
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(sum(p.total), 0)::numeric(18,2)::text, COALESCE(sum(GREATEST(p.total - p.amount_paid - p.amount_credited, 0)), 0)::numeric(18,2)::text
 			FROM purchase_bills p WHERE `+listWhere+` AND p.status = 'posted' AND ($7 = '' OR $7 = 'posted')`, args...).Scan(&postedValue, &outstanding); err != nil {
 			return err
 		}
@@ -377,7 +379,7 @@ func (h *Handler) listBills(w http.ResponseWriter, r *http.Request) {
 			       p.supplier->>'name', COALESCE(p.supplier->>'gstin', ''), p.supplier_invoice_no,
 			       to_char(p.supplier_invoice_date, 'YYYY-MM-DD'), b.id, b.code, b.name, p.reverse_charge,
 			       p.subtotal::text, (p.cgst + p.sgst + p.igst)::text, p.total::text, u.full_name,
-			       (p.total - p.amount_paid)::text, (p.total * 100)::bigint, (p.amount_paid * 100)::bigint
+			       GREATEST(p.total - p.amount_paid - p.amount_credited, 0)::text, (p.total * 100)::bigint, ((p.amount_paid + p.amount_credited) * 100)::bigint
 			  FROM purchase_bills p JOIN branches b ON b.id = p.branch_id JOIN users u ON u.id = p.created_by
 			 WHERE `+listWhere+` AND ($7 = '' OR p.status = $7)
 			 ORDER BY `+order+` LIMIT `+strconv.Itoa(size)+` OFFSET `+strconv.Itoa((page-1)*size), args...)

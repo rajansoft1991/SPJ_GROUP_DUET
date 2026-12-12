@@ -24,6 +24,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/inventory"
 	"spjerp/internal/ledger"
+	"spjerp/internal/notes"
 	"spjerp/internal/orders"
 	"spjerp/internal/purchase"
 	"spjerp/internal/reports"
@@ -87,6 +88,7 @@ func run() error {
 	financeH := finance.NewHandler(pool)
 	reportsH := reports.NewHandler(pool)
 	ordersH := orders.NewHandler(pool)
+	notesH := notes.NewHandler(pool)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, middleware.RealIP, httpx.Logger, middleware.Recoverer,
@@ -134,6 +136,7 @@ func run() error {
 					financeH.Routes(r)
 					reportsH.Routes(r)
 					ordersH.Routes(r)
+					notesH.Routes(r)
 				})
 			})
 		})

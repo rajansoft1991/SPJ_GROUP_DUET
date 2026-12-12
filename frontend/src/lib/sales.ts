@@ -109,6 +109,8 @@ export type Invoice = {
   roundOff: string;
   total: string;
   amountPaid: string;
+  /** Taken off by approved credit (debit) notes. */
+  amountCredited: string;
   balance: string;
   paymentStatus: PaymentStatus;
   /** Approved receipts that settle it; empty for a user who cannot see receipts. */
@@ -124,7 +126,7 @@ export type Invoice = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
-  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; receive: boolean };
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; receive: boolean; note: boolean };
 };
 
 export type PrintResponse = {

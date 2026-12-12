@@ -135,6 +135,19 @@ Under **Sales**: **Quotations** and **Sales orders**. Under **Purchase**: **Purc
 
 Every change is written to the audit log.
 
+## Credit notes and debit notes
+
+Under **Sales**: **Credit notes**, made against an approved sales invoice. Under **Purchase**: **Debit notes**, made against an approved purchase bill. They follow the same draft, approve and cancel flow, permissions, row-level security, safe resubmits and stale-edit checks as the documents they correct.
+
+- **Starting one.** Use *Make credit note* (or *Make debit note*) on the invoice or bill, or pick the document on the *New* screen. The party, place of supply, tax type and reverse charge come from that document and cannot be changed; tick the lines the note covers. Discount and GST rate come from each line.
+- **Reasons.** *Goods returned* moves stock: returned goods come back into stock at the invoice's branch, or go out of stock at the bill's branch. *Price or rate difference* and *Other correction* change only the amount: enter the quantity it applies to and the reduction per unit.
+- **Limits.** A note cannot be dated before its document or in the future, cannot return more than is left on a line after earlier notes, and cannot take off more of a line's value than is left. Approval checks these again under a lock.
+- **What approval does.** It numbers the note per branch and financial year (`BHW/CN/2627/0001`, `BHW/DN/2627/0001`), reduces what is owed on the invoice or bill (its balance and paid status count the note), posts to the books (a credit note reverses sales, output GST and, for returns, the cost of goods sold; a debit note reverses the purchase, input GST and reverse-charge GST), and puts it in GSTR-1 table 9B (registered buyers, and large inter-state or export notes to unregistered buyers) or nets it off the B2C small table, and in GSTR-3B.
+- **Cancelling** a note undoes all of that. An invoice or bill with an approved note cannot be cancelled until the note is cancelled.
+- **Lists** have All, Drafts, Approved and Cancelled tabs, show the approved value, search, filter by date, branch and document, and export to CSV. Each note prints on A4.
+
+Sales and purchase reports do not take notes off their totals yet.
+
 ## Inventory
 
 Under **Inventory** in each company: **Items**, **Stock transfers**, **Stock adjustments** and **Stock ledger**. Stock is kept per branch: each branch is a location.
@@ -196,7 +209,7 @@ Once a year is closed its books are **locked**: nothing dated on or before its l
 
 - **GSTR-1:** B2B invoices by rate (4A); B2C large, inter-state invoices to unregistered buyers above ₹1,00,000 (5); exports (6A); B2C small by place of supply and rate (7); nil-rated supplies (8); the HSN summary, B2B and B2C apart (12); and the invoice numbers issued, cancelled ones counted (13).
 - **GSTR-3B:** outward supplies and reverse-charge inward supplies (3.1); inter-state supplies to unregistered persons (3.2); input tax credit, reverse charge and other (4); exempt and nil-rated inward supplies (5); and the payment of tax (6.1). Credit is set off in the order the law sets: integrated tax credit is used up first, against integrated tax and then central and state tax, and central and state tax credit are never used for each other. Reverse-charge tax is always paid in cash.
-- Each return exports to CSV, table by table. Credit notes, debit notes and amendments are not issued in this system yet, so those tables are empty. Input tax credit is taken in the month a bill is booked, without a check against GSTR-2B, and credit brought forward from earlier months is not known, so check both before filing.
+- Each return exports to CSV, table by table. Approved credit and debit notes are included (GSTR-1 9B, and netted in 3B); amendments are not issued in this system yet, so those tables are empty. Input tax credit is taken in the month a bill is booked, without a check against GSTR-2B, and credit brought forward from earlier months is not known, so check both before filing.
 
 ## Reports
 
@@ -205,6 +218,7 @@ Under **Reports**: **Sales reports**, **Purchase reports** and **Inventory repor
 - **Sales and purchase reports** total the taxable value, GST and amount for a period, broken down by customer or supplier, item, branch, line of business or month. They export to CSV.
 - **Inventory reports:** *Stock movement* gives each item's opening stock, ins, outs and closing stock for a period by branch; *Stock ageing* splits the stock on hand into bands by how long ago it came in (0 to 30 days up to over 180 days). Both export to CSV.
 - A user sees only the branches their role covers, as on the document screens.
+- **Dashboard:** above the usual welcome cards, the dashboard shows sales this month and last month (before GST, after credit notes) with a six-month bar chart, what customers owe and what is owed to suppliers (with overdue amounts and the most overdue parties), cash and bank balances, items at or below their reorder level, and drafts waiting for the user's approval. Each block appears only when the user's role can see that data, and follows the branch picked in the top bar. Reorder levels are still company-wide, while stock is counted per branch.
 
 ## Layout of the code
 

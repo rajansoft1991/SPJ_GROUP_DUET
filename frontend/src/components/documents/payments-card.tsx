@@ -22,6 +22,7 @@ export function PaymentsCard({
   status,
   total,
   paid,
+  credited,
   balance,
   payments,
   newHref,
@@ -30,6 +31,8 @@ export function PaymentsCard({
   status: PaymentStatus;
   total: string;
   paid: string;
+  /** Taken off by approved credit or debit notes. */
+  credited?: string;
   balance: string;
   payments: Settlement[];
   /** Where a new receipt or payment for it starts; null when the user cannot make one. */
@@ -50,6 +53,12 @@ export function PaymentsCard({
             <dt className="text-muted-foreground">{word}</dt>
             <dd className="tabular-nums">₹{formatAmount(paid)}</dd>
           </div>
+          {credited && Number(credited) > 0 && (
+            <div className="flex justify-between">
+              <dt className="text-muted-foreground">{kind === "receipt" ? "Credit notes" : "Debit notes"}</dt>
+              <dd className="tabular-nums">₹{formatAmount(credited)}</dd>
+            </div>
+          )}
           <div className="flex justify-between border-t pt-2 font-semibold">
             <dt>Still owed</dt>
             <dd className="tabular-nums">₹{formatAmount(balance)}</dd>

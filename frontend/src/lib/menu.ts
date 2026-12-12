@@ -1,7 +1,7 @@
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
   CreditCard, Factory, FileText, Hammer, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Package, Receipt,
-  ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Truck, UserRound, Users,
+  ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Truck, Undo2, UserRound, Users,
   Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
 import { can, moduleEnabled } from "./permissions";
@@ -34,6 +34,7 @@ export const MENU: MenuGroup[] = [
       { title: "Quotations", path: "sales/quotations", resource: "sales.quotation", icon: FileText, description: "Price offers sent to customers." },
       { title: "Sales orders", path: "sales/orders", resource: "sales.order", icon: ClipboardList, description: "Confirmed customer orders to deliver." },
       { title: "Sales invoices", path: "sales/invoices", resource: "sales.invoice", icon: Receipt, description: "Tax invoices raised to customers." },
+      { title: "Credit notes", path: "sales/credit-notes", resource: "sales.credit_note", icon: Undo2, description: "Sales returns and price cuts after an invoice." },
       { title: "Customers", path: "sales/customers", resource: "sales.customer", icon: Users, description: "Customer master with credit terms." },
     ],
   },
@@ -42,6 +43,7 @@ export const MENU: MenuGroup[] = [
     items: [
       { title: "Purchase orders", path: "purchase/orders", resource: "purchase.order", icon: ClipboardList, description: "Orders placed with suppliers." },
       { title: "Purchase bills", path: "purchase/bills", resource: "purchase.bill", icon: Receipt, description: "Supplier bills to book and pay." },
+      { title: "Debit notes", path: "purchase/debit-notes", resource: "purchase.debit_note", icon: Undo2, description: "Purchase returns and price cuts after a bill." },
       { title: "Suppliers", path: "purchase/suppliers", resource: "purchase.supplier", icon: Truck, description: "Supplier master with payment terms." },
     ],
   },

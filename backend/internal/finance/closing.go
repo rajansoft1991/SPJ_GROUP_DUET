@@ -161,6 +161,8 @@ func closingDrafts(q *req, tx pgx.Tx, start, end time.Time) ([]closingDraft, err
 		{"inventory.stock_adjustment", "Stock adjustments", "inventory/adjustments", `SELECT count(*) FROM stock_docs WHERE kind = 'adjustment' AND status = 'draft' AND deleted_at IS NULL AND doc_date BETWEEN $1 AND $2`},
 		{"inventory.stock_transfer", "Stock transfers", "inventory/transfers", `SELECT count(*) FROM stock_docs WHERE kind = 'transfer' AND status = 'draft' AND deleted_at IS NULL AND doc_date BETWEEN $1 AND $2`},
 		{"finance.journal", "Journal vouchers", "finance/journals", `SELECT count(*) FROM journal_entries WHERE source = 'manual' AND status = 'draft' AND deleted_at IS NULL AND entry_date BETWEEN $1 AND $2`},
+		{"sales.credit_note", "Credit notes", "sales/credit-notes", `SELECT count(*) FROM notes WHERE kind = 'credit_note' AND status = 'draft' AND deleted_at IS NULL AND note_date BETWEEN $1 AND $2`},
+		{"purchase.debit_note", "Debit notes", "purchase/debit-notes", `SELECT count(*) FROM notes WHERE kind = 'debit_note' AND status = 'draft' AND deleted_at IS NULL AND note_date BETWEEN $1 AND $2`},
 		{"finance.payment", "Payments and receipts", "finance/payments", `SELECT count(*) FROM payments WHERE status = 'draft' AND deleted_at IS NULL AND payment_date BETWEEN $1 AND $2`},
 	}
 	out := []closingDraft{}

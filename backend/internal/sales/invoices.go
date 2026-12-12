@@ -530,6 +530,11 @@ func (h *Handler) cancelInvoice(w http.ResponseWriter, r *http.Request) {
 			return conflict("has_payments", "Receipts settle part of this invoice ("+strings.Join(paid, ", ")+
 				"). Cancel them, or allocate them elsewhere, before cancelling the invoice.")
 		}
+		if notes, err := ledger.Notes(q.ctx, tx, id); err != nil {
+			return err
+		} else if len(notes) > 0 {
+			return conflict("has_notes", "Approved notes reduce this invoice ("+strings.Join(notes, ", ")+"). Cancel them before cancelling the invoice.")
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(),
 			cancel_reason = $3, version = version + 1 WHERE id = $1`, id, q.p.UserID, in.Reason); err != nil {
 			return err
@@ -607,43 +612,44 @@ type ref struct {
 }
 
 type invoiceView struct {
-	ID            uuid.UUID           `json:"id"`
-	Number        *string             `json:"number"`
-	Status        string              `json:"status"`
-	Branch        ref                 `json:"branch"`
-	BusinessType  ref                 `json:"businessType"`
-	CustomerID    uuid.UUID           `json:"customerId"`
-	Customer      json.RawMessage     `json:"customer"`
-	InvoiceDate   string              `json:"invoiceDate"`
-	DueDate       string              `json:"dueDate"`
-	PlaceOfSupply string              `json:"placeOfSupply"`
-	PlaceName     string              `json:"placeOfSupplyName"`
-	SupplyType    string              `json:"supplyType"`
-	Reference     string              `json:"reference"`
-	Notes         string              `json:"notes"`
-	Lines         []lineView          `json:"lines"`
-	Subtotal      string              `json:"subtotal"`
-	CGST          string              `json:"cgst"`
-	SGST          string              `json:"sgst"`
-	IGST          string              `json:"igst"`
-	RoundOff      string              `json:"roundOff"`
-	Total         string              `json:"total"`
-	AmountPaid    string              `json:"amountPaid"`
-	Balance       string              `json:"balance"`
-	PaymentStatus string              `json:"paymentStatus"` // unpaid | partly_paid | paid, once approved
-	Payments      []ledger.Settlement `json:"payments"`
-	PrintCount    int                 `json:"printCount"`
-	Version       int                 `json:"version"`
-	CreatedBy     string              `json:"createdBy"`
-	CreatedAt     time.Time           `json:"createdAt"`
-	UpdatedBy     *string             `json:"updatedBy"`
-	UpdatedAt     *time.Time          `json:"updatedAt"`
-	PostedBy      *string             `json:"postedBy"`
-	PostedAt      *time.Time          `json:"postedAt"`
-	CancelledBy   *string             `json:"cancelledBy"`
-	CancelledAt   *time.Time          `json:"cancelledAt"`
-	CancelReason  *string             `json:"cancelReason"`
-	Can           map[string]bool     `json:"can"`
+	ID             uuid.UUID           `json:"id"`
+	Number         *string             `json:"number"`
+	Status         string              `json:"status"`
+	Branch         ref                 `json:"branch"`
+	BusinessType   ref                 `json:"businessType"`
+	CustomerID     uuid.UUID           `json:"customerId"`
+	Customer       json.RawMessage     `json:"customer"`
+	InvoiceDate    string              `json:"invoiceDate"`
+	DueDate        string              `json:"dueDate"`
+	PlaceOfSupply  string              `json:"placeOfSupply"`
+	PlaceName      string              `json:"placeOfSupplyName"`
+	SupplyType     string              `json:"supplyType"`
+	Reference      string              `json:"reference"`
+	Notes          string              `json:"notes"`
+	Lines          []lineView          `json:"lines"`
+	Subtotal       string              `json:"subtotal"`
+	CGST           string              `json:"cgst"`
+	SGST           string              `json:"sgst"`
+	IGST           string              `json:"igst"`
+	RoundOff       string              `json:"roundOff"`
+	Total          string              `json:"total"`
+	AmountPaid     string              `json:"amountPaid"`
+	AmountCredited string              `json:"amountCredited"`
+	Balance        string              `json:"balance"`
+	PaymentStatus  string              `json:"paymentStatus"` // unpaid | partly_paid | paid, once approved
+	Payments       []ledger.Settlement `json:"payments"`
+	PrintCount     int                 `json:"printCount"`
+	Version        int                 `json:"version"`
+	CreatedBy      string              `json:"createdBy"`
+	CreatedAt      time.Time           `json:"createdAt"`
+	UpdatedBy      *string             `json:"updatedBy"`
+	UpdatedAt      *time.Time          `json:"updatedAt"`
+	PostedBy       *string             `json:"postedBy"`
+	PostedAt       *time.Time          `json:"postedAt"`
+	CancelledBy    *string             `json:"cancelledBy"`
+	CancelledAt    *time.Time          `json:"cancelledAt"`
+	CancelReason   *string             `json:"cancelReason"`
+	Can            map[string]bool     `json:"can"`
 }
 
 func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, error) {
@@ -653,7 +659,7 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 		SELECT i.id, i.invoice_no, i.status, b.id, b.code, b.name, t.id, t.name, i.customer_id, i.customer,
 		       to_char(i.invoice_date, 'YYYY-MM-DD'), to_char(i.due_date, 'YYYY-MM-DD'), i.place_of_supply, i.supply_type,
 		       COALESCE(i.reference, ''), COALESCE(i.notes, ''), i.subtotal::text, i.cgst::text, i.sgst::text, i.igst::text,
-		       i.round_off::text, i.total::text, i.amount_paid::text, (i.total * 100)::bigint, (i.amount_paid * 100)::bigint,
+		       i.round_off::text, i.total::text, i.amount_paid::text, i.amount_credited::text, (i.total * 100)::bigint, ((i.amount_paid + i.amount_credited) * 100)::bigint,
 		       i.print_count, i.version, cu.full_name, i.created_at, uu.full_name, i.updated_at,
 		       pu.full_name, i.posted_at, xu.full_name, i.cancelled_at, i.cancel_reason
 		  FROM sales_invoices i
@@ -666,13 +672,13 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 		 WHERE i.id = $1 AND i.deleted_at IS NULL`, id).
 		Scan(&v.ID, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &v.BusinessType.ID, &v.BusinessType.Name,
 			&v.CustomerID, &v.Customer, &v.InvoiceDate, &v.DueDate, &v.PlaceOfSupply, &v.SupplyType, &v.Reference, &v.Notes,
-			&v.Subtotal, &v.CGST, &v.SGST, &v.IGST, &v.RoundOff, &v.Total, &v.AmountPaid, &total, &paid, &v.PrintCount, &v.Version,
+			&v.Subtotal, &v.CGST, &v.SGST, &v.IGST, &v.RoundOff, &v.Total, &v.AmountPaid, &v.AmountCredited, &total, &paid, &v.PrintCount, &v.Version,
 			&v.CreatedBy, &v.CreatedAt, &v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason)
 	if err != nil {
 		return nil, err
 	}
 	v.PlaceName = tax.StateName(v.PlaceOfSupply)
-	v.Balance, v.PaymentStatus = tax.Money(total-paid), ledger.PaymentStatus(v.Status, total, paid)
+	v.Balance, v.PaymentStatus = tax.Money(max(total-paid, 0)), ledger.PaymentStatus(v.Status, total, paid)
 	v.Payments = []ledger.Settlement{}
 	if v.Status != "draft" && q.perms.CanAt(resPayment, authz.Read, v.Branch.ID) {
 		if v.Payments, err = ledger.Settlements(q.ctx, tx, id); err != nil {
@@ -700,6 +706,7 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 	v.Can = map[string]bool{
 		"edit": draft && at(authz.Edit), "delete": draft && at(authz.Delete), "approve": draft && at(authz.Approve),
 		"cancel": posted && at(authz.Delete), "print": at(authz.Print),
+		"note":    posted && q.perms.CanAt("sales.credit_note", authz.Create, v.Branch.ID),
 		"receive": posted && paid < total && q.perms.CanAt(resPayment, authz.Create, v.Branch.ID),
 	}
 	return v, nil
@@ -911,7 +918,7 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 			total = counts[f.status]
 		}
 		args := append(f.args(), f.status)
-		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(sum(i.total), 0)::numeric(18,2)::text, COALESCE(sum(i.total - i.amount_paid), 0)::numeric(18,2)::text
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(sum(i.total), 0)::numeric(18,2)::text, COALESCE(sum(GREATEST(i.total - i.amount_paid - i.amount_credited, 0)), 0)::numeric(18,2)::text
 			FROM sales_invoices i WHERE `+listWhere+` AND i.status = 'posted' AND ($5 = '' OR $5 = 'posted')`, args...).Scan(&postedValue, &outstanding); err != nil {
 			return err
 		}
@@ -919,7 +926,7 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 			SELECT i.id, i.invoice_no, i.status, to_char(i.invoice_date, 'YYYY-MM-DD'), to_char(i.due_date, 'YYYY-MM-DD'),
 			       i.customer->>'name', COALESCE(i.customer->>'gstin', ''), b.id, b.code, b.name,
 			       i.subtotal::text, (i.cgst + i.sgst + i.igst)::text, i.total::text, u.full_name,
-			       (i.total - i.amount_paid)::text, (i.total * 100)::bigint, (i.amount_paid * 100)::bigint
+			       GREATEST(i.total - i.amount_paid - i.amount_credited, 0)::text, (i.total * 100)::bigint, ((i.amount_paid + i.amount_credited) * 100)::bigint
 			  FROM sales_invoices i JOIN branches b ON b.id = i.branch_id JOIN users u ON u.id = i.created_by
 			 WHERE `+listWhere+` AND ($5 = '' OR i.status = $5)
 			 ORDER BY `+order+` LIMIT `+strconv.Itoa(size)+` OFFSET `+strconv.Itoa((page-1)*size), args...)

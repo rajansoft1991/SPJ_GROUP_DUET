@@ -40,7 +40,7 @@ type Handler struct {
 
 func NewHandler(pool *pgxpool.Pool) *Handler { return &Handler{pool: pool} }
 
-// Routes mounts /reports/sales, /reports/purchase and /reports/inventory inside /c/{companyID}.
+// Routes mounts /reports/sales, /reports/purchase, /reports/inventory and /dashboard inside /c/{companyID}.
 func (h *Handler) Routes(r chi.Router) {
 	r.With(authz.Require(resSales, authz.View)).Get("/reports/sales", h.summary(salesDocs))
 	r.With(authz.Require(resSales, authz.Download)).Get("/reports/sales/export", h.exportSummary(salesDocs))
@@ -48,6 +48,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.With(authz.Require(resPurchase, authz.Download)).Get("/reports/purchase/export", h.exportSummary(purchaseDocs))
 	r.With(authz.Require(resInventory, authz.View)).Get("/reports/inventory", h.inventory)
 	r.With(authz.Require(resInventory, authz.Download)).Get("/reports/inventory/export", h.exportInventory)
+	// Open to every member of the company: each block checks the right of the screen behind it.
+	r.Get("/dashboard", h.dashboard)
 }
 
 // req is what every handler needs about the caller.

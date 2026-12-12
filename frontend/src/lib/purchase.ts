@@ -116,6 +116,8 @@ export type Bill = {
   roundOff: string;
   total: string;
   amountPaid: string;
+  /** Taken off by approved credit (debit) notes. */
+  amountCredited: string;
   balance: string;
   paymentStatus: PaymentStatus;
   /** Approved payments that settle it; empty for a user who cannot see payments. */
@@ -131,7 +133,7 @@ export type Bill = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
-  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; pay: boolean };
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; pay: boolean; note: boolean };
 };
 
 export type BillPrint = {
