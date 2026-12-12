@@ -80,6 +80,9 @@ func (h *Handler) Routes(r chi.Router) {
 			r.With(authz.Require(res, authz.Delete)).Delete("/"+path+"/{docID}", d.remove)
 			r.With(authz.Require(res, authz.Approve)).Post("/"+path+"/{docID}/approve", d.approve)
 			r.With(authz.Require(res, authz.Delete)).Post("/"+path+"/{docID}/cancel", d.cancel)
+			if k.name == "transfer" {
+				r.With(requireAny(res, authz.Create, authz.Approve)).Post("/"+path+"/{docID}/receive", d.receive)
+			}
 			r.With(authz.Require(res, authz.Print)).Get("/"+path+"/{docID}/print", d.print)
 			r.With(authz.Require(res, authz.Print)).Post("/"+path+"/{docID}/print", d.recordPrint)
 		}

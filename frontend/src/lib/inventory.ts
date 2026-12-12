@@ -66,6 +66,8 @@ export type StockRow = {
   /** Branches where it is at or below the reorder level that applies there. */
   lowAt: string[];
   negative: boolean;
+  /** What approved transfers are bringing to these branches and they have not received. */
+  inTransit?: string;
 };
 
 export type StockFilter = "" | "instock" | "low" | "negative";
@@ -186,6 +188,8 @@ export type StockDocRow = {
   lines: number;
   value: string;
   createdBy: string;
+  /** Transfers: approved, and the receiving branch has not received the goods yet. */
+  inTransit: boolean;
 };
 
 export type StockDocsResponse = {
@@ -193,7 +197,7 @@ export type StockDocsResponse = {
   total: number;
   page: number;
   pageSize: number;
-  counts: Record<"all" | DocumentStatus, number>;
+  counts: Record<"all" | DocumentStatus, number> & { in_transit?: number };
   reasons: ReasonOption[];
   today: string;
   can: { create: boolean };
@@ -238,7 +242,13 @@ export type StockDoc = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
-  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean };
+  /** Transfers: approved, and the receiving branch has not received the goods yet. */
+  inTransit: boolean;
+  receivedDate: string | null;
+  receivedBy: string | null;
+  receivedAt: string | null;
+  receiptNote: string | null;
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; receive: boolean };
 };
 
 type PrintBranch = { name: string; address: Record<string, string>; stateCode: string; state: string };

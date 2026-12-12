@@ -521,8 +521,9 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		number = fmt.Sprintf("%s/%s/%s/%04d", from.Code, d.k.prefix, fy, n)
+		// A transfer leaves the sending branch now and reaches the receiving one when it confirms receipt.
 		if _, err := tx.Exec(q.ctx, `UPDATE stock_docs SET status = 'posted', doc_no = $2, posted_by = $3, posted_at = now(),
-			version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
+			needs_receipt = (kind = 'transfer'), version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
 			return err
 		}
 		if err := d.k.post(q.ctx, tx, id, q.p.UserID, false); err != nil {
@@ -656,6 +657,11 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.Reverse(q.ctx, tx, d.k.resource, id, q.p.UserID, in.Reason); err != nil {
 			return err
 		}
+		if d.k.name == "transfer" { // the receiving branch's entry, if it confirmed receipt
+			if err := ledger.Reverse(q.ctx, tx, ledger.SourceTransferReceipt, id, q.p.UserID, in.Reason); err != nil {
+				return err
+			}
+		}
 		q.audit(tx, "inventory."+d.k.entity+"_cancelled", d.k.entity, id.String(), map[string]any{
 			"number": *s.number, "branch": s.branchNm, "reason": in.Reason})
 		return nil
@@ -665,6 +671,97 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// receive records that the goods of an approved transfer reached the receiving branch: they come
+// into its stock, at what they cost the sending branch, on the date of receipt. Whoever may make or
+// approve transfers at the receiving branch can confirm it, its store staff included; a transfer is
+// received once.
+func (d *docs) receive(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "docID")
+	if !ok {
+		return
+	}
+	var in struct {
+		Date    string `json:"date"`
+		Note    string `json:"note"`
+		Version int    `json:"version"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	in.Note = strings.TrimSpace(in.Note)
+	date, err := time.Parse(tax.DateLayout, in.Date)
+	bad := map[string]string{}
+	switch {
+	case err != nil:
+		bad["date"] = "Enter the date the goods arrived."
+	case date.After(tax.Today()):
+		bad["date"] = "The goods cannot arrive in the future."
+	}
+	if len(in.Note) > 500 {
+		bad["note"] = "Keep it under 500 characters."
+	}
+	if len(bad) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", bad)
+		return
+	}
+	q := begin(r)
+	var number string
+	err = d.h.tx(q, d.k.resource, authz.Read, func(tx pgx.Tx) error {
+		var status, toName string
+		var version int
+		var to uuid.UUID
+		var docNo *string
+		var docDate time.Time
+		var needs, received bool
+		err := tx.QueryRow(q.ctx, `
+			SELECT x.status, x.version, x.to_branch_id, tb.name, x.doc_no, x.doc_date, x.needs_receipt, x.received_at IS NOT NULL
+			  FROM stock_docs x JOIN branches tb ON tb.id = x.to_branch_id
+			 WHERE x.id = $1 AND x.kind = 'transfer' AND x.deleted_at IS NULL FOR UPDATE OF x`, id).
+			Scan(&status, &version, &to, &toName, &docNo, &docDate, &needs, &received)
+		if err != nil {
+			return err
+		}
+		if !canReceive(q, d.k.resource, to) {
+			return forbidden("You cannot receive transfers at " + toName + ".")
+		}
+		if in.Version != 0 && in.Version != version {
+			return conflict("stale", "This transfer changed since you opened it. Reload it and try again.")
+		}
+		switch {
+		case status != "posted":
+			return conflict("not_posted", "Only an approved transfer can be received.")
+		case !needs || received:
+			return conflict("already_received", "This transfer has already been received.")
+		case date.Before(docDate):
+			return invalid(map[string]string{"date": "The goods cannot arrive before the transfer date, " + docDate.Format("2 Jan 2006") + "."})
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, date); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE stock_docs SET received_date = $2, received_by = $3, received_at = now(),
+			receipt_note = NULLIF($4, ''), version = version + 1 WHERE id = $1`, id, date, q.p.UserID, in.Note); err != nil {
+			return err
+		}
+		if err := stock.TransferReceived(q.ctx, tx, id, q.p.UserID); err != nil {
+			return err
+		}
+		if err := ledger.Post(q.ctx, tx, ledger.SourceTransferReceipt, id, q.p.UserID); err != nil {
+			return err
+		}
+		if docNo != nil {
+			number = *docNo
+		}
+		q.audit(tx, "inventory."+d.k.entity+"_received", d.k.entity, id.String(), map[string]any{
+			"number": number, "toBranch": toName, "date": in.Date})
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"number": number})
 }
 
 func (d *docs) remove(w http.ResponseWriter, r *http.Request) {
@@ -696,4 +793,9 @@ func (d *docs) remove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// canReceive is whether the user may confirm that a transfer reached the branch.
+func canReceive(q *req, resource string, to uuid.UUID) bool {
+	return q.perms.CanAt(resource, authz.Create, to) || q.perms.CanAt(resource, authz.Approve, to)
 }

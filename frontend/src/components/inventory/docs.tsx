@@ -8,12 +8,12 @@ import { DOC_KIND, rupees, useInventory, type DocumentStatus, type StockDocKind,
 import { cn } from "@/lib/utils";
 import { buttonClass, Button } from "@/components/ui/button";
 import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
-import { Card } from "@/components/ui/display";
+import { Badge, Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { formatDate, InventoryPage, Loaded, Pager, Segmented, StatusBadge } from "./shared";
 
-type Tab = "" | DocumentStatus;
+type Tab = "" | DocumentStatus | "in_transit";
 const SORTABLE = { number: "Number", date: "Date", value: "Value" } as const;
 
 const DESCRIPTION: Record<StockDocKind, string> = {
@@ -83,6 +83,7 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
           { value: "draft", label: "Drafts", count: counts?.draft },
           { value: "posted", label: "Approved", count: counts?.posted },
           { value: "cancelled", label: "Cancelled", count: counts?.cancelled },
+          ...(kind === "transfer" ? [{ value: "in_transit" as Tab, label: "In transit", count: counts?.in_transit }] : []),
         ]}
       />
       <Card className="overflow-hidden">
@@ -199,7 +200,10 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
                             {rupees(d.value)}
                           </TD>
                           <TD>
-                            <StatusBadge status={d.status} />
+                            <span className="inline-flex flex-wrap gap-1.5">
+                              <StatusBadge status={d.status} />
+                              {d.inTransit && <Badge tone="warning">In transit</Badge>}
+                            </span>
                           </TD>
                         </TR>
                       );

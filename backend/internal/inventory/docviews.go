@@ -31,30 +31,36 @@ type docLineView struct {
 }
 
 type docView struct {
-	ID           uuid.UUID       `json:"id"`
-	Kind         string          `json:"kind"`
-	Number       *string         `json:"number"`
-	Status       string          `json:"status"`
-	Branch       ref             `json:"branch"`
-	ToBranch     *ref            `json:"toBranch"`
-	Date         string          `json:"date"`
-	Reason       *string         `json:"reason"`
-	ReasonLabel  string          `json:"reasonLabel"`
-	Reference    string          `json:"reference"`
-	Notes        string          `json:"notes"`
-	Lines        []docLineView   `json:"lines"`
-	Value        string          `json:"value"`
-	PrintCount   int             `json:"printCount"`
-	Version      int             `json:"version"`
-	CreatedBy    string          `json:"createdBy"`
-	CreatedAt    time.Time       `json:"createdAt"`
-	UpdatedBy    *string         `json:"updatedBy"`
-	UpdatedAt    *time.Time      `json:"updatedAt"`
-	PostedBy     *string         `json:"postedBy"`
-	PostedAt     *time.Time      `json:"postedAt"`
-	CancelledBy  *string         `json:"cancelledBy"`
-	CancelledAt  *time.Time      `json:"cancelledAt"`
-	CancelReason *string         `json:"cancelReason"`
+	ID           uuid.UUID     `json:"id"`
+	Kind         string        `json:"kind"`
+	Number       *string       `json:"number"`
+	Status       string        `json:"status"`
+	Branch       ref           `json:"branch"`
+	ToBranch     *ref          `json:"toBranch"`
+	Date         string        `json:"date"`
+	Reason       *string       `json:"reason"`
+	ReasonLabel  string        `json:"reasonLabel"`
+	Reference    string        `json:"reference"`
+	Notes        string        `json:"notes"`
+	Lines        []docLineView `json:"lines"`
+	Value        string        `json:"value"`
+	PrintCount   int           `json:"printCount"`
+	Version      int           `json:"version"`
+	CreatedBy    string        `json:"createdBy"`
+	CreatedAt    time.Time     `json:"createdAt"`
+	UpdatedBy    *string       `json:"updatedBy"`
+	UpdatedAt    *time.Time    `json:"updatedAt"`
+	PostedBy     *string       `json:"postedBy"`
+	PostedAt     *time.Time    `json:"postedAt"`
+	CancelledBy  *string       `json:"cancelledBy"`
+	CancelledAt  *time.Time    `json:"cancelledAt"`
+	CancelReason *string       `json:"cancelReason"`
+	// Transfers: in transit until the receiving branch confirms the goods arrived.
+	InTransit    bool            `json:"inTransit"`
+	ReceivedDate *string         `json:"receivedDate"`
+	ReceivedBy   *string         `json:"receivedBy"`
+	ReceivedAt   *time.Time      `json:"receivedAt"`
+	ReceiptNote  *string         `json:"receiptNote"`
 	Can          map[string]bool `json:"can"`
 }
 
@@ -67,7 +73,9 @@ func (d *docs) load(q *req, tx pgx.Tx, id uuid.UUID) (*docView, error) {
 		       x.reason, COALESCE(x.reference, ''), COALESCE(x.notes, ''),
 		       (SELECT COALESCE(sum(l.value), 0)::text FROM stock_doc_lines l WHERE l.doc_id = x.id),
 		       x.print_count, x.version, cu.full_name, x.created_at, uu.full_name, x.updated_at,
-		       pu.full_name, x.posted_at, xu.full_name, x.cancelled_at, x.cancel_reason
+		       pu.full_name, x.posted_at, xu.full_name, x.cancelled_at, x.cancel_reason,
+		       x.needs_receipt AND x.status = 'posted' AND x.received_at IS NULL,
+		       to_char(x.received_date, 'YYYY-MM-DD'), ru.full_name, x.received_at, x.receipt_note
 		  FROM stock_docs x
 		  JOIN branches b       ON b.id = x.branch_id
 		  LEFT JOIN branches tb ON tb.id = x.to_branch_id
@@ -75,10 +83,12 @@ func (d *docs) load(q *req, tx pgx.Tx, id uuid.UUID) (*docView, error) {
 		  LEFT JOIN users uu    ON uu.id = x.updated_by
 		  LEFT JOIN users pu    ON pu.id = x.posted_by
 		  LEFT JOIN users xu    ON xu.id = x.cancelled_by
+		  LEFT JOIN users ru    ON ru.id = x.received_by
 		 WHERE x.id = $1 AND x.kind = $2 AND x.deleted_at IS NULL`, id, d.k.name).
 		Scan(&v.ID, &v.Kind, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &toID, &toCode, &toName, &v.Date,
 			&v.Reason, &v.Reference, &v.Notes, &v.Value, &v.PrintCount, &v.Version, &v.CreatedBy, &v.CreatedAt,
-			&v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason)
+			&v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason,
+			&v.InTransit, &v.ReceivedDate, &v.ReceivedBy, &v.ReceivedAt, &v.ReceiptNote)
 	if err != nil {
 		return nil, err
 	}
@@ -122,6 +132,7 @@ func (d *docs) load(q *req, tx pgx.Tx, id uuid.UUID) (*docView, error) {
 	v.Can = map[string]bool{
 		"edit": draft && at(authz.Edit), "delete": draft && at(authz.Delete), "approve": draft && at(authz.Approve),
 		"cancel": posted && at(authz.Delete), "print": canPrint,
+		"receive": v.InTransit && v.ToBranch != nil && canReceive(q, d.k.resource, v.ToBranch.ID),
 	}
 	return v, nil
 }
@@ -257,6 +268,10 @@ func (d *docs) readFilter(r *http.Request, q *req) (docFilter, map[string]string
 	bad := map[string]string{}
 	switch f.status {
 	case "", "draft", "posted", "cancelled":
+	case "in_transit": // approved transfers the receiving branch has not received yet
+		if d.k.name != "transfer" {
+			bad["status"] = "Unknown status."
+		}
 	default:
 		bad["status"] = "Unknown status."
 	}
@@ -309,7 +324,11 @@ type docRow struct {
 	Lines       int       `json:"lines"`
 	Value       string    `json:"value"`
 	CreatedBy   string    `json:"createdBy"`
+	InTransit   bool      `json:"inTransit"`
 }
+
+// inTransit is true of an approved transfer whose goods the receiving branch has not received.
+const inTransit = `(x.needs_receipt AND x.status = 'posted' AND x.received_at IS NULL)`
 
 var docSorts = map[string]string{
 	"date": "x.doc_date, x.created_at", "-date": "x.doc_date DESC, x.created_at DESC",
@@ -333,7 +352,7 @@ func (d *docs) list(w http.ResponseWriter, r *http.Request) {
 	const size = 25
 	var list []docRow
 	counts := map[string]int{"all": 0, "draft": 0, "posted": 0, "cancelled": 0}
-	var total int
+	var total, n int
 	err := d.h.tx(q, d.k.resource, authz.View, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `SELECT x.status, count(*) FROM stock_docs x WHERE `+docWhere+` GROUP BY x.status`, d.args(f)...)
 		if err != nil {
@@ -350,19 +369,26 @@ func (d *docs) list(w http.ResponseWriter, r *http.Request) {
 			counts["all"] += n
 		}
 		rows.Close()
+		if d.k.name == "transfer" {
+			if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM stock_docs x WHERE `+docWhere+` AND `+inTransit, d.args(f)...).
+				Scan(&n); err != nil {
+				return err
+			}
+			counts["in_transit"] = n
+		}
 		total = counts["all"]
 		if f.status != "" {
 			total = counts[f.status]
 		}
 		rows, err = tx.Query(q.ctx, `
 			SELECT x.id, x.doc_no, x.status, to_char(x.doc_date, 'YYYY-MM-DD'), b.id, b.code, b.name, tb.id, tb.code, tb.name,
-			       x.reason, COALESCE(x.reference, ''), v.lines, v.value::text, u.full_name
+			       x.reason, COALESCE(x.reference, ''), v.lines, v.value::text, u.full_name, `+inTransit+`
 			  FROM stock_docs x
 			  JOIN branches b ON b.id = x.branch_id
 			  LEFT JOIN branches tb ON tb.id = x.to_branch_id
 			  JOIN users u ON u.id = x.created_by
 			  CROSS JOIN LATERAL (SELECT count(*)::int AS lines, COALESCE(sum(l.value), 0) AS value FROM stock_doc_lines l WHERE l.doc_id = x.id) v
-			 WHERE `+docWhere+` AND ($7 = '' OR x.status = $7)
+			 WHERE `+docWhere+` AND ($7 = '' OR x.status = $7 OR ($7 = 'in_transit' AND `+inTransit+`))
 			 ORDER BY `+order+` LIMIT `+strconv.Itoa(size)+` OFFSET `+strconv.Itoa((page-1)*size), append(d.args(f), f.status)...)
 		if err != nil {
 			return err
@@ -372,7 +398,7 @@ func (d *docs) list(w http.ResponseWriter, r *http.Request) {
 			var toID *uuid.UUID
 			var toCode, toName *string
 			err := row.Scan(&x.ID, &x.Number, &x.Status, &x.Date, &x.Branch.ID, &x.Branch.Code, &x.Branch.Name, &toID, &toCode, &toName,
-				&x.Reason, &x.Reference, &x.Lines, &x.Value, &x.CreatedBy)
+				&x.Reason, &x.Reference, &x.Lines, &x.Value, &x.CreatedBy, &x.InTransit)
 			if toID != nil {
 				x.ToBranch = &ref{ID: *toID, Code: *toCode, Name: *toName}
 			}
