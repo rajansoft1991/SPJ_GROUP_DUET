@@ -86,8 +86,8 @@ export const MENU: MenuGroup[] = [
   {
     key: "hr", title: "HR", module: "hr", icon: UserRound,
     items: [
-      { title: "Employees", path: "hr/employees", resource: "hr.employee", icon: IdCard, description: "Employee records and documents." },
-      { title: "Attendance", path: "hr/attendance", resource: "hr.attendance", icon: CalendarCheck, description: "Daily attendance and shifts." },
+      { title: "Employees", path: "hr/employees", resource: "hr.employee", icon: IdCard, description: "Employee records, statutory numbers and pay." },
+      { title: "Attendance", path: "hr/attendance", resource: "hr.attendance", icon: CalendarCheck, description: "Daily attendance and the month at a glance." },
       { title: "Leave", path: "hr/leave", resource: "hr.leave", icon: CalendarDays, description: "Leave requests and balances." },
     ],
   },
@@ -96,6 +96,7 @@ export const MENU: MenuGroup[] = [
     items: [
       { title: "Payroll runs", path: "payroll/runs", resource: "payroll.run", icon: Banknote, description: "Monthly salary processing." },
       { title: "Payslips", path: "payroll/payslips", resource: "payroll.payslip", icon: FileText, description: "Payslips for each employee and month." },
+      { title: "Payroll rules", path: "payroll/settings", resource: "payroll.run", icon: SlidersHorizontal, description: "PF, ESI and professional tax rates." },
     ],
   },
   {

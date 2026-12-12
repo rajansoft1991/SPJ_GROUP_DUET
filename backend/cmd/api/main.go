@@ -21,6 +21,7 @@ import (
 	"spjerp/internal/config"
 	"spjerp/internal/db"
 	"spjerp/internal/finance"
+	"spjerp/internal/hr"
 	"spjerp/internal/httpx"
 	"spjerp/internal/inventory"
 	"spjerp/internal/ledger"
@@ -91,6 +92,7 @@ func run() error {
 	salesH := sales.NewHandler(pool)
 	purchaseH := purchase.NewHandler(pool)
 	inventoryH := inventory.NewHandler(pool)
+	hrH := hr.NewHandler(pool)
 	financeH := finance.NewHandler(pool)
 	reportsH := reports.NewHandler(pool)
 	ordersH := orders.NewHandler(pool)
@@ -140,6 +142,7 @@ func run() error {
 					salesH.Routes(r)
 					purchaseH.Routes(r)
 					inventoryH.Routes(r)
+					hrH.Routes(r)
 					financeH.Routes(r)
 					reportsH.Routes(r)
 					ordersH.Routes(r)

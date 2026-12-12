@@ -58,6 +58,8 @@ All demo users share the password in the `DemoPassword` constant in [`backend/in
 | `kavita@spj.local` | Purchase manager at SPJ Traders | Purchase bills and suppliers at every branch: book, approve, cancel, print, export |
 | `vikram@spj.local` | Purchase executive at one branch | SPJ Traders, Bhiwandi warehouse only: books and edits bills and suppliers, cannot approve, cancel or export |
 | `deepak@spj.local` | Inventory manager at SPJ Traders | Items, stock and the stock ledger at every branch; approves, cancels and prints stock adjustments and transfers |
+| `hr@spj.local` | HR manager at one branch | SPJ Traders, Bhiwandi warehouse only: employees, attendance and leave (marks, approves, cancels), but never sees pay or payroll |
+| `payroll@spj.local` | Payroll manager at SPJ Traders | Payroll runs, payslips and the payroll rules at every branch; sees and edits employees' pay, reads attendance and leave, cannot add employees |
 
 Demo roles and users added in a later version are created on the next start of the API, even when the database was seeded before. So are the demo branch addresses, customers, suppliers and items (and the items' purchase prices and reorder levels), but only where a branch has no address, a company has no customers, suppliers or items yet, or an item has no purchase price or reorder level. SPJ Traders also gets approved opening stock at its three branches, and two drafts by the Bhiwandi storekeeper (a transfer to Pune and a damage write-off), if it has no stock documents yet. It also gets three journal vouchers at head office (two approved, one draft) if it has none. Documents approved before Finance existed get their journal entries on that start too. Nothing else in an existing database is changed.
 
@@ -234,6 +236,19 @@ Under **Reports**: **Sales reports**, **Purchase reports** and **Inventory repor
 - A user sees only the branches their role covers, as on the document screens.
 - **Dashboard:** above the usual welcome cards, the dashboard shows sales this month and last month (before GST, after credit notes) with a six-month bar chart, what customers owe and what is owed to suppliers (with overdue amounts and the most overdue parties), cash and bank balances, items at or below their reorder level at each branch, and drafts waiting for the user's approval. Each block appears only when the user's role can see that data, and follows the branch picked in the top bar.
 
+## HR and payroll
+
+Under **HR**: **Employees**, **Attendance** and **Leave**. Under **Payroll**: **Payroll runs**, **Payslips** and **Payroll rules**.
+
+- **Employees:** each employee belongs to one branch, with designation, department, joining and leaving dates, PAN, UAN, ESI number and the bank account salary goes to. Monthly pay is basic, HRA and a special allowance, whether PF, ESI and professional tax apply, and a fixed monthly TDS. Only users who can see payroll runs see pay, and only those who can edit payroll runs change it; the audit log records that pay changed, never the amounts. The list exports to CSV.
+- **Attendance:** mark each day per employee (present, absent, half day, paid leave, unpaid leave, holiday, weekly off), or every unmarked employee as present at once. A day left unmarked counts as present. The month view shows the whole month in a grid with each employee's paid days. Approved leave marks its days by itself, and once a month's payroll is approved at a branch its attendance is locked until the payroll is cancelled.
+- **Leave:** each company starts with Casual leave (12 days a year), Sick leave (12), Earned leave (15) and Loss of pay (unpaid, no limit), and can add or change types. A request counts whole or half days, leaving out days marked as holidays or weekly offs, and is refused when it overlaps another request or goes over what is left for the year (pending requests count). Approving marks attendance; cancelling removes those marks. **Balances** shows each employee's quota, taken, pending and left for the year.
+- **Payroll runs:** one run per branch and month. A draft works out every payslip: pay is cut in proportion to the days not worked (absent, half days, unpaid leave, and days before joining or after leaving) out of the days in the month. Other earnings (overtime, bonus) and other deductions (recovering a salary advance) can be added per employee before approving. Approving numbers the run (`BHW/PAY/2627/0001`) and posts one journal entry on the pay date: salaries and wages and employer PF and ESI as expenses, against salaries payable (net pay), PF payable, ESI payable, professional tax payable, TDS on salaries payable and salary advances. Pay the salaries and the dues from **Finance** (payments) against those accounts. Cancelling an approved run reverses its entry and unlocks attendance. The bank sheet exports net pay with each employee's account and IFSC.
+- **Payslips:** every employee's payslip for a month, printable, with days, earnings, deductions, net pay in words and the employer's contributions. Prints are counted.
+- **Payroll rules:** the company's PF, ESI and professional tax rates. They start at the usual Indian rates, which an admin can change: PF 12% from the employee and 12% from the employer on basic up to ₹15,000 a month; ESI 0.75% from the employee and 3.25% from the employer when the monthly gross is up to ₹21,000 (rounded up to the rupee); professional tax on Maharashtra's slabs (nothing up to ₹7,500, ₹175 up to ₹10,000, then ₹200, and ₹300 in February). TDS is not worked out from tax slabs: enter each employee's monthly TDS from their declaration, and payroll deducts it up to what the month's pay leaves. Employer PF is all booked as PF payable; the EPS and EDLI split and admin charges are not worked out.
+
+Every change, approval, cancellation, print and export is written to the audit log (filters **HR** and **Payroll**). Try it as `hr@spj.local` (HR at the Bhiwandi warehouse, cannot see pay) and `payroll@spj.local` (payroll for all of SPJ Traders).
+
 ## Layout of the code
 
 ```
@@ -250,9 +265,10 @@ backend/
   internal/stock/          writes the stock ledger when documents are approved or cancelled
   internal/inventory/      inventory API: items, stock on hand, ledger, adjustments, transfers, CSV export
   internal/ledger/         the chart of accounts, the journal entries documents and payments post, year-end closing and the period lock
+  internal/hr/             HR and payroll API: employees, attendance, leave, payroll rules, runs and payslips; calc.go works out a payslip
   internal/finance/        finance API: accounts, account ledger, journal vouchers, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns, CSV export
-  internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance, orders (with row-level security)
-  internal/seed/           demo group, companies, roles, users, customers, suppliers, items, opening stock and journal vouchers
+  internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance, orders, HR and payroll (with row-level security)
+  internal/seed/           demo group, companies, roles, users (including HR and payroll managers), customers, suppliers, items, opening stock and journal vouchers
 frontend/src/
   app/                     routes: (auth) pages, select-company, c/[companyId]/…
   components/shell/        sidebar, horizontal menu, top bar, switchers, customizer, palette
@@ -264,10 +280,12 @@ frontend/src/
   components/orders/       one list, form, detail and print for quotations, sales orders and purchase orders
   components/reports/      sales, purchase and inventory reports
   components/inventory/    items; stock on hand and movements; adjustment and transfer list, form, detail and print
+  components/hr/           employees, attendance (day and month), leave requests, balances and types
+  components/payroll/      payroll runs, run detail, payslips and the printable payslip, payroll rules
   components/finance/      chart of accounts, account ledger, journals, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns
-  lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, orders.ts, inventory.ts, finance.ts, reports.ts
+  lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, orders.ts, inventory.ts, finance.ts, reports.ts, hr.ts
 scripts/dev-db.ps1         local PostgreSQL cluster
 ```
 
-Sales invoices, quotations, sales orders, customers, purchase orders, purchase bills, suppliers, the four inventory screens, the sales, purchase and inventory reports, journal entries, the chart of accounts, payments and receipts, bank reconciliation, year-end closing, the financial statements and GST returns have their real screens. The other module screens (HR, payroll, manufacturing and POS) use one shared page frame for now; each gets its real list and form in a later phase.
+Sales invoices, quotations, sales orders, customers, purchase orders, purchase bills, suppliers, the four inventory screens, the sales, purchase and inventory reports, journal entries, the chart of accounts, payments and receipts, bank reconciliation, year-end closing, the financial statements, GST returns, and the HR and payroll screens have their real screens. The other module screens (manufacturing and POS) use one shared page frame for now; each gets its real list and form in a later phase.
 # SPJ_GROUP_DUET

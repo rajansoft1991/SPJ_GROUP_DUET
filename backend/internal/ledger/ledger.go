@@ -39,6 +39,7 @@ const (
 	SourceCreditNote = "sales.credit_note"
 	SourceDebitNote  = "purchase.debit_note"
 	SourceReceipt    = "purchase.goods_receipt"
+	SourcePayroll    = "payroll.run"
 )
 
 // Group is a fixed heading of the chart of accounts.
@@ -105,6 +106,14 @@ const (
 	KeyPurchaseExpenses = "purchase_expenses"
 	KeyRoundOff         = "round_off"
 	KeyRetained         = "retained_earnings"
+	KeySalaries         = "salaries"
+	KeyEmployerContrib  = "employer_contributions"
+	KeySalariesPayable  = "salaries_payable"
+	KeyPFPayable        = "pf_payable"
+	KeyESIPayable       = "esi_payable"
+	KeyPTPayable        = "pt_payable"
+	KeyTDSPayable       = "tds_payable"
+	KeySalaryAdvances   = "salary_advances"
 )
 
 // PartyType of the control accounts whose lines carry a customer or supplier.
@@ -132,6 +141,7 @@ var StandardChart = []chartAccount{
 	{"1402", "Input IGST", "tax_assets", KeyInputIGST},
 	{"1500", "Advances and deposits", "current_assets", ""},
 	{"1510", "Inter-branch stock transfers", "current_assets", KeyBranchTransfers},
+	{"1520", "Salary advances", "current_assets", KeySalaryAdvances},
 	{"1600", "Furniture and equipment", "fixed_assets", ""},
 	{"2100", "Trade payables", "payables", KeyPayables},
 	{"2110", "Goods received, not billed", "current_liabilities", KeyGoodsNotBilled},
@@ -140,6 +150,11 @@ var StandardChart = []chartAccount{
 	{"2202", "Output IGST", "tax_liabilities", KeyOutputIGST},
 	{"2210", "GST payable under reverse charge", "tax_liabilities", KeyRCMPayable},
 	{"2300", "Expenses payable", "current_liabilities", ""},
+	{"2310", "Salaries payable", "current_liabilities", KeySalariesPayable},
+	{"2320", "PF payable", "current_liabilities", KeyPFPayable},
+	{"2321", "ESI payable", "current_liabilities", KeyESIPayable},
+	{"2322", "Professional tax payable", "tax_liabilities", KeyPTPayable},
+	{"2323", "TDS on salaries payable", "tax_liabilities", KeyTDSPayable},
 	{"2400", "Loans", "loans", ""},
 	{"3000", "Capital account", "capital", ""},
 	{"3100", "Opening balances", "capital", KeyOpening},
@@ -152,9 +167,10 @@ var StandardChart = []chartAccount{
 	{"5020", "Stock losses", "direct_expenses", KeyStockLosses},
 	{"5100", "Purchased services and expenses", "indirect_expenses", KeyPurchaseExpenses},
 	{"5200", "Rent", "indirect_expenses", ""},
-	{"5210", "Salaries and wages", "indirect_expenses", ""},
+	{"5210", "Salaries and wages", "indirect_expenses", KeySalaries},
 	{"5220", "Electricity and utilities", "indirect_expenses", ""},
 	{"5230", "Office and administration", "indirect_expenses", ""},
+	{"5240", "Employer PF and ESI contributions", "indirect_expenses", KeyEmployerContrib},
 	{"5900", "Round off", "indirect_expenses", KeyRoundOff},
 }
 
@@ -435,6 +451,43 @@ func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID) e
 		cr(KeyRoundOff, b, roundOff),
 		dr(KeyCOGS, b, cost),
 		cr(KeyInventory, b, cost),
+	}
+	return post(ctx, tx, e, userID)
+}
+
+// PayrollRun posts an approved payroll run: gross salaries and the employer's PF and ESI are
+// expenses; the net pay is owed to the employees, PF, ESI, professional tax and TDS (employee and
+// employer shares) are owed to the authorities, and other deductions recover salary advances.
+func PayrollRun(ctx context.Context, tx pgx.Tx, runID, userID uuid.UUID) error {
+	var e entry
+	var gross, pfEE, pfER, esiEE, esiER, pt, tds, other, net int64
+	var period time.Time
+	err := tx.QueryRow(ctx, `
+		SELECT r.company_id, r.branch_id, r.run_no, r.pay_date, r.period,
+		       (COALESCE(sum(p.gross), 0) * 100)::bigint, (COALESCE(sum(p.pf_employee), 0) * 100)::bigint,
+		       (COALESCE(sum(p.pf_employer), 0) * 100)::bigint, (COALESCE(sum(p.esi_employee), 0) * 100)::bigint,
+		       (COALESCE(sum(p.esi_employer), 0) * 100)::bigint, (COALESCE(sum(p.pt), 0) * 100)::bigint,
+		       (COALESCE(sum(p.tds), 0) * 100)::bigint, (COALESCE(sum(p.other_deductions), 0) * 100)::bigint,
+		       (COALESCE(sum(p.net), 0) * 100)::bigint
+		  FROM payroll_runs r LEFT JOIN payslips p ON p.run_id = r.id
+		 WHERE r.id = $1
+		 GROUP BY r.id`, runID).
+		Scan(&e.company, &e.branch, &e.number, &e.date, &period, &gross, &pfEE, &pfER, &esiEE, &esiER, &pt, &tds, &other, &net)
+	if err != nil {
+		return err
+	}
+	b := e.branch
+	e.source, e.sourceID = SourcePayroll, runID
+	e.narration = fmt.Sprintf("Payroll %s for %s", e.number, period.Format("January 2006"))
+	e.lines = []line{
+		dr(KeySalaries, b, gross),
+		dr(KeyEmployerContrib, b, pfER+esiER),
+		cr(KeySalariesPayable, b, net),
+		cr(KeyPFPayable, b, pfEE+pfER),
+		cr(KeyESIPayable, b, esiEE+esiER),
+		cr(KeyPTPayable, b, pt),
+		cr(KeyTDSPayable, b, tds),
+		cr(KeySalaryAdvances, b, other),
 	}
 	return post(ctx, tx, e, userID)
 }

@@ -2,7 +2,7 @@
 
 import { useDeferredValue, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ChevronDown, Globe, KeyRound, Landmark, Package, Receipt, ReceiptText, ScrollText, Search, Settings, ShieldCheck, UserCog } from "lucide-react";
+import { Banknote, ChevronDown, Globe, IdCard, KeyRound, Landmark, Package, Receipt, ReceiptText, ScrollText, Search, Settings, ShieldCheck, UserCog } from "lucide-react";
 import { api } from "@/lib/api";
 import type { AuditEntry, AuditResponse } from "@/lib/admin";
 import { formatAmount } from "@/lib/documents";
@@ -14,9 +14,9 @@ import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { AdminPage, Loaded, Segmented } from "./shared";
 
-type Kind = "" | "auth" | "access" | "role" | "settings" | "sales" | "purchase" | "inventory" | "finance";
+type Kind = "" | "auth" | "access" | "role" | "settings" | "sales" | "purchase" | "inventory" | "finance" | "hr" | "payroll";
 
-const KIND_ICON = { auth: KeyRound, access: UserCog, role: ShieldCheck, settings: Settings, sales: Receipt, purchase: ReceiptText, inventory: Package, finance: Landmark } as const;
+const KIND_ICON = { auth: KeyRound, access: UserCog, role: ShieldCheck, settings: Settings, sales: Receipt, purchase: ReceiptText, inventory: Package, finance: Landmark, hr: IdCard, payroll: Banknote } as const;
 
 const str = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : "");
 
@@ -179,6 +179,40 @@ function describe(e: AuditEntry): string {
       return `Exported ${str(d.rows)} journal line${d.rows === 1 ? "" : "s"} to a spreadsheet`;
     case "finance.statement_exported":
       return `Exported the ${str(d.statement).toLowerCase()} (${str(d.period).toLowerCase()}, ${str(d.branch).toLowerCase()})`;
+    case "hr.employee_created":
+      return `Added the employee ${str(d.name)} (${str(d.code)})${d.salarySet ? " with pay" : ""}`;
+    case "hr.employee_updated":
+      return `Updated the employee ${str(d.name)} (${str(d.code)})${d.salaryChanged ? ", including pay" : ""}`;
+    case "hr.employees_exported":
+      return `Exported ${str(d.rows)} employee${d.rows === 1 ? "" : "s"} to a spreadsheet`;
+    case "hr.attendance_marked":
+      return `Marked attendance for ${e.entityId ?? "a day"} (${str(d.changed)} change${d.changed === 1 ? "" : "s"})`;
+    case "hr.leave_type_saved":
+      return `Saved the leave type ${str(d.name)} (${str(d.code)})`;
+    case "hr.leave_requested":
+      return `Requested ${str(d.type)} for ${str(d.employee)}, ${str(d.from)} to ${str(d.to)} (${str(d.days)} days)`;
+    case "hr.leave_approved":
+      return `Approved ${str(d.type)} for ${str(d.employee)}`;
+    case "hr.leave_rejected":
+      return `Rejected ${str(d.type)} for ${str(d.employee)}`;
+    case "hr.leave_cancelled":
+      return `Cancelled ${str(d.was)} ${str(d.type)} of ${str(d.employee)}`;
+    case "payroll.run_created":
+      return `Made a draft payroll for ${str(d.month)} with ${str(d.employees)} payslip${d.employees === 1 ? "" : "s"}`;
+    case "payroll.run_updated":
+      return `Recalculated the draft payroll for ${str(d.month)}`;
+    case "payroll.run_deleted":
+      return `Deleted the draft payroll for ${str(d.month)}`;
+    case "payroll.run_approved":
+      return `Approved payroll ${str(d.number)} for ${str(d.month)}, net pay ₹${formatAmount(str(d.net))}`;
+    case "payroll.run_cancelled":
+      return `Cancelled payroll ${str(d.number)}: ${str(d.reason)}`;
+    case "payroll.run_exported":
+      return `Exported the bank sheet of a payroll (${str(d.rows)} employee${d.rows === 1 ? "" : "s"})`;
+    case "payroll.payslip_printed":
+      return `Printed a payslip${Number(d.copy) > 1 ? ` (copy ${str(d.copy)})` : ""}`;
+    case "payroll.settings_saved":
+      return "Changed the payroll rules (PF, ESI and professional tax)";
     default: {
       const m = /^inventory\.stock_(adjustment|transfer)_(created|updated|approved|cancelled|deleted|printed)$/.exec(e.action);
       if (m) {
@@ -204,7 +238,7 @@ function describe(e: AuditEntry): string {
   }
 }
 
-const isWarning = (a: string) => ["auth.login_failed", "auth.refresh_token_reuse", "auth.password_reset_throttled", "access.user_disabled", "role.deleted", "sales.invoice_cancelled", "purchase.bill_cancelled", "inventory.stock_adjustment_cancelled", "inventory.stock_transfer_cancelled", "finance.journal_cancelled"].includes(a);
+const isWarning = (a: string) => ["auth.login_failed", "auth.refresh_token_reuse", "auth.password_reset_throttled", "access.user_disabled", "role.deleted", "sales.invoice_cancelled", "purchase.bill_cancelled", "inventory.stock_adjustment_cancelled", "inventory.stock_transfer_cancelled", "finance.journal_cancelled", "payroll.run_cancelled"].includes(a);
 
 export function AuditView() {
   const { companyId } = useCompany();
@@ -247,6 +281,8 @@ export function AuditView() {
               { value: "purchase", label: "Purchase" },
               { value: "inventory", label: "Inventory" },
               { value: "finance", label: "Finance" },
+              { value: "hr", label: "HR" },
+              { value: "payroll", label: "Payroll" },
             ]}
           />
           <div className="relative lg:w-80">
