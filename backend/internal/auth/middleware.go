@@ -1,0 +1,91 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"spjerp/internal/httpx"
+)
+
+// Principal is the signed-in user, loaded fresh on every request.
+type Principal struct {
+	UserID             uuid.UUID
+	SessionID          uuid.UUID
+	Email              string
+	FullName           string
+	SuperAdmin         bool
+	MustChangePassword bool
+	PermVersion        int64
+}
+
+type ctxKey struct{}
+
+func FromContext(ctx context.Context) *Principal {
+	p, _ := ctx.Value(ctxKey{}).(*Principal)
+	return p
+}
+
+const (
+	accessCookie  = "access_token"
+	refreshCookie = "refresh_token"
+	hintCookie    = "spj_auth" // not secret: tells the web app's middleware a session may exist
+)
+
+// Authenticate checks the access token and that its session is still active, so a
+// password change or a revoked device takes effect at once rather than at token expiry.
+func (s *Service) Authenticate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := bearerOrCookie(r)
+		if tok == "" {
+			httpx.Fail(w, http.StatusUnauthorized, "unauthenticated", "Please sign in.")
+			return
+		}
+		uid, sid, err := s.parseAccess(tok)
+		if err != nil {
+			httpx.Fail(w, http.StatusUnauthorized, "token_expired", "Your session token has expired.")
+			return
+		}
+		p := &Principal{UserID: uid, SessionID: sid}
+		var status string
+		err = s.pool.QueryRow(r.Context(),
+			`SELECT u.email, u.full_name, u.is_super_admin, u.must_change_password, u.perm_version, u.status
+			   FROM users u JOIN sessions s ON s.user_id = u.id
+			  WHERE u.id = $1 AND s.id = $2 AND s.revoked_at IS NULL AND s.expires_at > now()`, uid, sid).
+			Scan(&p.Email, &p.FullName, &p.SuperAdmin, &p.MustChangePassword, &p.PermVersion, &status)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != "active") {
+			httpx.Fail(w, http.StatusUnauthorized, "session_ended", "Your session has ended. Please sign in again.")
+			return
+		}
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, p)))
+	})
+}
+
+// RequirePasswordCurrent blocks everything except the change-password flow while a change is pending.
+func RequirePasswordCurrent(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p := FromContext(r.Context()); p != nil && p.MustChangePassword {
+			httpx.Fail(w, http.StatusForbidden, "password_change_required", "Please change your password to continue.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func bearerOrCookie(r *http.Request) string {
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+		return strings.TrimPrefix(h, "Bearer ")
+	}
+	if c, err := r.Cookie(accessCookie); err == nil {
+		return c.Value
+	}
+	return ""
+}

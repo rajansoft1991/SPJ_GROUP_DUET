@@ -1,0 +1,691 @@
+package inventory
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/httpx"
+	"spjerp/internal/ledger"
+	"spjerp/internal/stock"
+	"spjerp/internal/tax"
+)
+
+// Stock adjustments and transfers are store documents with the lifecycle of every other document:
+// a draft until approved; approval gives the next number of the branch's series for the financial
+// year, writes the stock ledger and locks it; an approved document can only be cancelled, which
+// writes the opposite moves.
+//
+// An adjustment changes the stock of one branch: lines add (+) or remove (-) quantities, for a
+// physical count, damage, expiry, loss or opening stock. A transfer moves goods from one branch to
+// another of the same company in the same state: under GST that needs only a delivery challan,
+// while a transfer to another state is a taxable supply that needs a tax invoice, which transfers
+// do not make. Approval refuses to take a branch's stock below zero.
+
+type docs struct {
+	h *Handler
+	k kind
+}
+
+type docLineInput struct {
+	ItemID   uuid.UUID `json:"itemId"`
+	Quantity tax.Dec   `json:"quantity"`
+	Rate     tax.Dec   `json:"rate"`
+	Note     string    `json:"note"`
+}
+
+type docInput struct {
+	BranchID   uuid.UUID      `json:"branchId"`
+	ToBranchID *uuid.UUID     `json:"toBranchId"`
+	Date       string         `json:"date"`
+	Reason     string         `json:"reason"`
+	Reference  string         `json:"reference"`
+	Notes      string         `json:"notes"`
+	Lines      []docLineInput `json:"lines"`
+	Version    int            `json:"version"`
+}
+
+type docLine struct {
+	itemID     uuid.UUID
+	qty        int64 // thousandths of the item's unit; negative removes stock (adjustments only)
+	rate       int64 // paise per unit; -1 until resolved: the item's purchase price
+	note       string
+	name, unit string
+	value      int64
+}
+
+type parsedDoc struct {
+	in         docInput
+	date       time.Time
+	reason     *string
+	ref, notes string
+	lines      []docLine
+	branch, to branchInfo
+}
+
+// parseSigned reads a quantity that may start with + or -.
+func parseSigned(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "-"), "+")
+	v, err := tax.ParseFixed(s, tax.ScaleQty)
+	if neg {
+		v = -v
+	}
+	return v, err
+}
+
+// parse checks what can be checked without the database.
+func (d *docs) parse(in *docInput) (*parsedDoc, map[string]string) {
+	p := &parsedDoc{in: *in}
+	f := map[string]string{}
+	transfer := d.k.name == "transfer"
+	today := tax.Today()
+	if in.BranchID == uuid.Nil {
+		f["branchId"] = map[bool]string{false: "Choose the branch whose stock changes.", true: "Choose the branch that sends the goods."}[transfer]
+	}
+	if transfer {
+		switch {
+		case in.ToBranchID == nil || *in.ToBranchID == uuid.Nil:
+			f["toBranchId"] = "Choose the branch that receives the goods."
+		case *in.ToBranchID == in.BranchID:
+			f["toBranchId"] = "A transfer goes to another branch."
+		}
+	} else {
+		r := strings.TrimSpace(in.Reason)
+		if _, ok := stock.Reasons[r]; !ok {
+			f["reason"] = "Choose a reason."
+		}
+		p.reason = &r
+	}
+	var err error
+	if p.date, err = time.Parse(tax.DateLayout, in.Date); err != nil {
+		f["date"] = "Enter the date."
+	} else if p.date.Sub(today) > 366*24*time.Hour || today.Sub(p.date) > 3*366*24*time.Hour {
+		f["date"] = "Use a date within the last three years."
+	}
+	p.ref, p.notes = strings.TrimSpace(in.Reference), strings.TrimSpace(in.Notes)
+	if len(p.ref) > 40 {
+		f["reference"] = "Keep it under 40 characters."
+	}
+	if len(p.notes) > 1000 {
+		f["notes"] = "Keep it under 1,000 characters."
+	}
+	if len(in.Lines) == 0 {
+		f["lines"] = "Add at least one line."
+	}
+	if len(in.Lines) > 200 {
+		f["lines"] = "A document can have up to 200 lines."
+	}
+	seen := map[uuid.UUID]int{}
+	for i, l := range in.Lines {
+		key := fmt.Sprintf("lines.%d.", i)
+		dl := docLine{itemID: l.ItemID, rate: -1, note: strings.TrimSpace(l.Note)}
+		if l.ItemID == uuid.Nil {
+			f[key+"itemId"] = "Choose an item."
+		} else if j, dup := seen[l.ItemID]; dup {
+			f[key+"itemId"] = fmt.Sprintf("This item is already on line %d.", j+1)
+		} else {
+			seen[l.ItemID] = i
+		}
+		if transfer {
+			if dl.qty, err = tax.ParseFixed(string(l.Quantity), tax.ScaleQty); err != nil || dl.qty == 0 {
+				f[key+"quantity"] = "Enter a quantity above 0, up to 3 decimals."
+			}
+		} else {
+			dl.qty, err = parseSigned(string(l.Quantity))
+			switch {
+			case err != nil || dl.qty == 0:
+				f[key+"quantity"] = "Enter a quantity: positive adds stock, negative removes it. Up to 3 decimals."
+			case dl.qty < 0 && p.reason != nil && *p.reason == "opening":
+				f[key+"quantity"] = "Opening stock cannot be negative."
+			}
+			if strings.TrimSpace(string(l.Rate)) != "" {
+				if dl.rate, err = tax.ParseFixed(string(l.Rate), tax.ScaleMoney); err != nil {
+					f[key+"rate"] = "Enter a rate, up to 2 decimals."
+				}
+			}
+		}
+		if len(dl.note) > 120 {
+			f[key+"note"] = "Keep it under 120 characters."
+		}
+		p.lines = append(p.lines, dl)
+	}
+	return p, f
+}
+
+func (d *docs) plural() string { return d.k.noun + "s" }
+
+// resolve checks the parsed document against the database and prices its lines.
+func (d *docs) resolve(q *req, tx pgx.Tx, p *parsedDoc, action authz.Action) error {
+	branches, err := d.h.companyBranches(q)
+	if err != nil {
+		return err
+	}
+	find := func(id uuid.UUID) (branchInfo, bool) {
+		for _, b := range branches {
+			if b.ID == id {
+				return b, true
+			}
+		}
+		return branchInfo{}, false
+	}
+	var ok bool
+	if p.branch, ok = find(p.in.BranchID); !ok {
+		return invalid(map[string]string{"branchId": "Choose a branch of this company."})
+	}
+	if !p.branch.Active {
+		return invalid(map[string]string{"branchId": p.branch.Name + " is closed."})
+	}
+	if !q.perms.CanAt(d.k.resource, action, p.branch.ID) {
+		return forbidden(fmt.Sprintf("You cannot %s %s at %s.", verb(action), d.plural(), p.branch.Name))
+	}
+	if d.k.name == "transfer" {
+		if p.to, ok = find(*p.in.ToBranchID); !ok {
+			return invalid(map[string]string{"toBranchId": "Choose a branch of this company."})
+		}
+		if err := sameState(p.branch, p.to); err != nil {
+			return err
+		}
+	}
+
+	ids := make([]uuid.UUID, len(p.lines))
+	for i, l := range p.lines {
+		ids[i] = l.itemID
+	}
+	type itemInfo struct {
+		name, kind, unit string
+		active           bool
+		price            int64
+	}
+	info := map[uuid.UUID]itemInfo{}
+	rows, err := tx.Query(q.ctx, `SELECT id, name, kind, unit, is_active, (purchase_price * 100)::bigint FROM items WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id uuid.UUID
+		var it itemInfo
+		if err := rows.Scan(&id, &it.name, &it.kind, &it.unit, &it.active, &it.price); err != nil {
+			rows.Close()
+			return err
+		}
+		info[id] = it
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	bad := map[string]string{}
+	for i := range p.lines {
+		l := &p.lines[i]
+		key := fmt.Sprintf("lines.%d.itemId", i)
+		it, found := info[l.itemID]
+		switch {
+		case !found:
+			bad[key] = "This item is not in this company's list."
+		case it.kind != "goods":
+			bad[key] = it.name + " is a service; services have no stock."
+		case !it.active:
+			bad[key] = it.name + " is marked inactive."
+		}
+		l.name, l.unit = it.name, it.unit
+		if l.rate < 0 || d.k.name == "transfer" {
+			l.rate = it.price // transfers carry stock at the purchase price, as the challan shows
+		}
+		l.value = tax.MulDiv(l.qty, l.rate, 1, 1000)
+	}
+	if len(bad) > 0 {
+		return invalid(bad)
+	}
+	return nil
+}
+
+// sameState refuses a transfer between states: under GST that is a supply needing a tax invoice.
+func sameState(from, to branchInfo) error {
+	if !to.Active {
+		return invalid(map[string]string{"toBranchId": to.Name + " is closed."})
+	}
+	if from.StateCode == "" || to.StateCode == "" {
+		b := from
+		if from.StateCode != "" {
+			b = to
+		}
+		return invalid(map[string]string{"toBranchId": "Set the state of " + b.Name + " in Administration › Branches first."})
+	}
+	if from.StateCode != to.StateCode {
+		return invalid(map[string]string{"toBranchId": fmt.Sprintf(
+			"%s is in %s and %s in %s. Goods sent to another state are a supply under GST and need a tax invoice; a transfer only covers branches in the same state.",
+			to.Name, tax.StateName(to.StateCode), from.Name, tax.StateName(from.StateCode))})
+	}
+	return nil
+}
+
+func verb(a authz.Action) string {
+	switch a {
+	case authz.Create:
+		return "create"
+	case authz.Edit:
+		return "edit"
+	case authz.Approve:
+		return "approve"
+	case authz.Delete:
+		return "delete or cancel"
+	case authz.Print:
+		return "print"
+	}
+	return "open"
+}
+
+func (d *docs) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedDoc) error {
+	for i, l := range p.lines {
+		if _, err := tx.Exec(q.ctx, `
+			INSERT INTO stock_doc_lines (doc_id, line_no, company_id, item_id, qty, rate, value, note)
+			VALUES ($1, $2, $3, $4, $5::numeric, $6::numeric, $7::numeric, NULLIF($8, ''))`,
+			id, i+1, q.company, l.itemID, tax.FormatFixed(l.qty, tax.ScaleQty), tax.Money(l.rate), tax.Money(l.value), l.note); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *parsedDoc) toID() *uuid.UUID {
+	if p.to.ID == uuid.Nil {
+		return nil
+	}
+	return &p.to.ID
+}
+
+func (p *parsedDoc) details() map[string]any {
+	m := map[string]any{"branch": p.branch.Name, "lines": len(p.lines)}
+	if p.to.ID != uuid.Nil {
+		m["toBranch"] = p.to.Name
+	}
+	if p.reason != nil {
+		m["reason"] = stock.Reasons[*p.reason]
+	}
+	return m
+}
+
+func (d *docs) create(w http.ResponseWriter, r *http.Request) {
+	var in docInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	p, fields := d.parse(&in)
+	if len(fields) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
+		return
+	}
+	var key *uuid.UUID
+	if k, err := uuid.Parse(r.Header.Get("Idempotency-Key")); err == nil {
+		key = &k
+	}
+	q := begin(r)
+	id, err := uuid.NewV7()
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	status := http.StatusCreated
+	find := func(tx pgx.Tx) error {
+		return tx.QueryRow(q.ctx, `SELECT id FROM stock_docs WHERE idempotency_key = $1`, *key).Scan(&id)
+	}
+	err = d.h.tx(q, d.k.resource, authz.Create, func(tx pgx.Tx) error {
+		if key != nil { // a repeated submit returns the document the first one made
+			err := find(tx)
+			if err == nil {
+				status = http.StatusOK
+				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		if err := d.resolve(q, tx, p, authz.Create); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `
+			INSERT INTO stock_docs (id, company_id, kind, branch_id, to_branch_id, doc_date, reason, reference, notes, idempotency_key, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), NULLIF($9, ''), $10, $11)`,
+			id, q.company, d.k.name, p.branch.ID, p.toID(), p.date, p.reason, p.ref, p.notes, key, q.p.UserID); err != nil {
+			return err
+		}
+		if err := d.writeLines(q, tx, id, p); err != nil {
+			return err
+		}
+		q.audit(tx, "inventory."+d.k.entity+"_created", d.k.entity, id.String(), p.details())
+		return nil
+	})
+	var pgErr *pgconn.PgError
+	if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
+		status = http.StatusOK // a simultaneous submit with the same key got there first
+		err = d.h.tx(q, d.k.resource, authz.Create, find)
+	}
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, status, map[string]any{"id": id})
+}
+
+// docState is what a change needs to know about a document, read under a row lock.
+type docState struct {
+	status   string
+	version  int
+	branch   uuid.UUID
+	branchNm string
+	to       *uuid.UUID
+	number   *string
+	date     time.Time
+}
+
+func (d *docs) lock(q *req, tx pgx.Tx, id uuid.UUID) (docState, error) {
+	var s docState
+	err := tx.QueryRow(q.ctx, `
+		SELECT x.status, x.version, x.branch_id, b.name, x.to_branch_id, x.doc_no, x.doc_date
+		  FROM stock_docs x JOIN branches b ON b.id = x.branch_id
+		 WHERE x.id = $1 AND x.kind = $2 AND x.deleted_at IS NULL FOR UPDATE OF x`, id, d.k.name).
+		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.to, &s.number, &s.date)
+	return s, err
+}
+
+func (d *docs) update(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "docID")
+	if !ok {
+		return
+	}
+	var in docInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	p, fields := d.parse(&in)
+	if len(fields) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
+		return
+	}
+	q := begin(r)
+	var version int
+	err := d.h.tx(q, d.k.resource, authz.Edit, func(tx pgx.Tx) error {
+		s, err := d.lock(q, tx, id)
+		if err != nil {
+			return err
+		}
+		if !q.perms.CanAt(d.k.resource, authz.Edit, s.branch) {
+			return forbidden(fmt.Sprintf("You cannot edit %s at %s.", d.plural(), s.branchNm))
+		}
+		if s.status != "draft" {
+			return conflict("not_draft", fmt.Sprintf("Only drafts can be edited. An approved %s can be cancelled and made again.", d.k.noun))
+		}
+		if in.Version != s.version {
+			return conflict("stale", fmt.Sprintf("Someone else saved this %s after you opened it. Reload it to see their changes.", d.k.noun))
+		}
+		if err := d.resolve(q, tx, p, authz.Edit); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `
+			UPDATE stock_docs SET branch_id = $2, to_branch_id = $3, doc_date = $4, reason = $5, reference = NULLIF($6, ''),
+			       notes = NULLIF($7, ''), version = version + 1, updated_by = $8, updated_at = now()
+			 WHERE id = $1`, id, p.branch.ID, p.toID(), p.date, p.reason, p.ref, p.notes, q.p.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `DELETE FROM stock_doc_lines WHERE doc_id = $1`, id); err != nil {
+			return err
+		}
+		if err := d.writeLines(q, tx, id, p); err != nil {
+			return err
+		}
+		version = s.version + 1
+		q.audit(tx, "inventory."+d.k.entity+"_updated", d.k.entity, id.String(), p.details())
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"id": id, "version": version})
+}
+
+func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "docID")
+	if !ok {
+		return
+	}
+	q := begin(r)
+	var number string
+	err := d.h.tx(q, d.k.resource, authz.Approve, func(tx pgx.Tx) error {
+		s, err := d.lock(q, tx, id)
+		if err != nil {
+			return err
+		}
+		if !q.perms.CanAt(d.k.resource, authz.Approve, s.branch) {
+			return forbidden(fmt.Sprintf("You cannot approve %s at %s.", d.plural(), s.branchNm))
+		}
+		if s.status != "draft" {
+			return conflict("not_draft", fmt.Sprintf("This %s is already approved.", d.k.noun))
+		}
+		if s.date.After(tax.Today()) {
+			return conflict("future_date", fmt.Sprintf("A %s dated in the future cannot be approved yet. Change its date or approve it on that day.", d.k.noun))
+		}
+		branches, err := d.h.companyBranches(q)
+		if err != nil {
+			return err
+		}
+		var from, to branchInfo
+		for _, b := range branches {
+			if b.ID == s.branch {
+				from = b
+			}
+			if s.to != nil && b.ID == *s.to {
+				to = b
+			}
+		}
+		if !from.Active {
+			return conflict("branch_closed", from.Name+" is closed.")
+		}
+		if s.to != nil { // the branches may have changed since the draft was saved
+			if err := sameState(from, to); err != nil {
+				var ce *clientError
+				if errors.As(err, &ce) {
+					return conflict("branch_changed", ce.fields["toBranchId"])
+				}
+				return err
+			}
+		}
+		if err := d.checkStock(q, tx, id, from, false); err != nil {
+			return err
+		}
+
+		var startMonth int
+		if err := tx.QueryRow(q.ctx, `SELECT fiscal_year_start FROM companies WHERE id = $1`, q.company).Scan(&startMonth); err != nil {
+			return err
+		}
+		fy := tax.FiscalYear(s.date, startMonth)
+		if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, $3, $4)
+			ON CONFLICT DO NOTHING`, q.company, s.branch, d.k.resource, fy); err != nil {
+			return err
+		}
+		var n int
+		// The row lock makes concurrent approvals wait, so numbers have no gaps or repeats.
+		if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = next_no + 1
+			WHERE company_id = $1 AND branch_id = $2 AND doc_type = $3 AND fiscal_year = $4 RETURNING next_no - 1`,
+			q.company, s.branch, d.k.resource, fy).Scan(&n); err != nil {
+			return err
+		}
+		number = fmt.Sprintf("%s/%s/%s/%04d", from.Code, d.k.prefix, fy, n)
+		if _, err := tx.Exec(q.ctx, `UPDATE stock_docs SET status = 'posted', doc_no = $2, posted_by = $3, posted_at = now(),
+			version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
+			return err
+		}
+		if err := d.k.post(q.ctx, tx, id, q.p.UserID, false); err != nil {
+			return err
+		}
+		if err := ledger.Post(q.ctx, tx, d.k.resource, id, q.p.UserID); err != nil {
+			return err
+		}
+		details := map[string]any{"number": number, "branch": from.Name}
+		if s.to != nil {
+			details["toBranch"] = to.Name
+		}
+		q.audit(tx, "inventory."+d.k.entity+"_approved", d.k.entity, id.String(), details)
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"number": number})
+}
+
+// checkStock refuses to take the sending branch below zero. The items are locked first, so two
+// approvals that draw on the same stock run one after the other.
+func (d *docs) checkStock(q *req, tx pgx.Tx, id uuid.UUID, at branchInfo, _ bool) error {
+	rows, err := tx.Query(q.ctx, `
+		SELECT l.item_id, (l.qty * 1000)::bigint, i.name, i.unit FROM stock_doc_lines l JOIN items i ON i.id = l.item_id
+		 WHERE l.doc_id = $1 ORDER BY l.line_no`, id)
+	if err != nil {
+		return err
+	}
+	type need struct {
+		id         uuid.UUID
+		qty        int64
+		name, unit string
+	}
+	var out []need
+	for rows.Next() {
+		var n need
+		if err := rows.Scan(&n.id, &n.qty, &n.name, &n.unit); err != nil {
+			rows.Close()
+			return err
+		}
+		if d.k.name == "transfer" || n.qty < 0 {
+			if n.qty < 0 {
+				n.qty = -n.qty
+			}
+			out = append(out, n)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, len(out))
+	for i, n := range out {
+		ids[i] = n.id
+	}
+	if _, err := tx.Exec(q.ctx, `SELECT 1 FROM items WHERE id = ANY($1) ORDER BY id FOR UPDATE`, ids); err != nil {
+		return err
+	}
+	have, err := stock.OnHand(q.ctx, tx, at.ID, ids)
+	if err != nil {
+		return err
+	}
+	var short []string
+	for _, n := range out {
+		if h := have[n.id]; h < n.qty {
+			short = append(short, fmt.Sprintf("%s has %s %s, %s needed", n.name, qtyText(h), n.unit, qtyText(n.qty)))
+		}
+	}
+	if len(short) > 0 {
+		return conflict("short_stock", fmt.Sprintf("Not enough stock at %s: %s.", at.Name, strings.Join(short, "; ")))
+	}
+	return nil
+}
+
+// qtyText writes thousandths without trailing zeros: 12500 → "12.5".
+func qtyText(v int64) string {
+	s := tax.FormatFixed(v, tax.ScaleQty)
+	s = strings.TrimRight(s, "0")
+	return strings.TrimSuffix(s, ".")
+}
+
+func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "docID")
+	if !ok {
+		return
+	}
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	in.Reason = strings.TrimSpace(in.Reason)
+	if len(in.Reason) < 3 || len(in.Reason) > 200 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+			map[string]string{"reason": "Give a reason of 3 to 200 characters."})
+		return
+	}
+	q := begin(r)
+	err := d.h.tx(q, d.k.resource, authz.Delete, func(tx pgx.Tx) error {
+		s, err := d.lock(q, tx, id)
+		if err != nil {
+			return err
+		}
+		if !q.perms.CanAt(d.k.resource, authz.Delete, s.branch) {
+			return forbidden(fmt.Sprintf("You cannot cancel %s at %s.", d.plural(), s.branchNm))
+		}
+		if s.status != "posted" {
+			return conflict("not_posted", fmt.Sprintf("Only approved %s can be cancelled. A draft can be deleted.", d.plural()))
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE stock_docs SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(),
+			cancel_reason = $3, version = version + 1 WHERE id = $1`, id, q.p.UserID, in.Reason); err != nil {
+			return err
+		}
+		if err := d.k.post(q.ctx, tx, id, q.p.UserID, true); err != nil {
+			return err
+		}
+		if err := ledger.Reverse(q.ctx, tx, d.k.resource, id, q.p.UserID, in.Reason); err != nil {
+			return err
+		}
+		q.audit(tx, "inventory."+d.k.entity+"_cancelled", d.k.entity, id.String(), map[string]any{
+			"number": *s.number, "branch": s.branchNm, "reason": in.Reason})
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (d *docs) remove(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "docID")
+	if !ok {
+		return
+	}
+	q := begin(r)
+	err := d.h.tx(q, d.k.resource, authz.Delete, func(tx pgx.Tx) error {
+		s, err := d.lock(q, tx, id)
+		if err != nil {
+			return err
+		}
+		if !q.perms.CanAt(d.k.resource, authz.Delete, s.branch) {
+			return forbidden(fmt.Sprintf("You cannot delete %s at %s.", d.plural(), s.branchNm))
+		}
+		if s.status != "draft" {
+			return conflict("not_draft", fmt.Sprintf("A numbered %s cannot be deleted. Cancel it instead.", d.k.noun))
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE stock_docs SET deleted_at = now(), updated_by = $2, updated_at = now() WHERE id = $1`,
+			id, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "inventory."+d.k.entity+"_deleted", d.k.entity, id.String(), map[string]any{"branch": s.branchNm})
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

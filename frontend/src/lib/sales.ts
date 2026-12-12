@@ -1,0 +1,157 @@
+"use client";
+
+import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State } from "./documents";
+
+export * from "./documents";
+
+// ---------- Types of the /c/{companyId}/sales API ----------
+
+export type Customer = {
+  id: string;
+  code: string;
+  name: string;
+  gstin: string;
+  stateCode: string;
+  state: string;
+  address: Address;
+  email: string;
+  phone: string;
+  creditDays: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string | null;
+  invoices: number;
+  billed: string;
+};
+
+export type CustomersResponse = { items: Customer[]; total: number; page: number; pageSize: number; canCreate: boolean; canEdit: boolean };
+
+export type InvoiceStatus = DocumentStatus;
+
+export type InvoiceRow = {
+  id: string;
+  number: string | null;
+  status: InvoiceStatus;
+  invoiceDate: string;
+  dueDate: string;
+  customer: string;
+  gstin: string;
+  branch: { id: string; code: string; name: string };
+  subtotal: string;
+  tax: string;
+  total: string;
+  createdBy: string;
+  /** Still owed: total less what receipts settle. */
+  balance: string;
+  paymentStatus: PaymentStatus;
+};
+
+export type InvoicesResponse = {
+  items: InvoiceRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: Record<"all" | InvoiceStatus, number>;
+  postedValue: string;
+  /** Still owed on the approved invoices that match the filters. */
+  outstanding: string;
+  can: { create: boolean; download: boolean };
+};
+
+export type CustomerSnapshot = {
+  id: string;
+  code: string;
+  name: string;
+  gstin: string;
+  stateCode: string;
+  state: string;
+  address: Address;
+  email: string;
+  phone: string;
+};
+
+export type InvoiceLine = {
+  itemId: string | null;
+  description: string;
+  hsn: string;
+  quantity: string;
+  unit: string;
+  rate: string;
+  discountPct: string;
+  taxable: string;
+  gstRate: string;
+  cgst: string;
+  sgst: string;
+  igst: string;
+  total: string;
+};
+
+export type Invoice = {
+  id: string;
+  number: string | null;
+  status: InvoiceStatus;
+  branch: { id: string; code: string; name: string };
+  businessType: { id: string; name: string };
+  customerId: string;
+  customer: CustomerSnapshot;
+  invoiceDate: string;
+  dueDate: string;
+  placeOfSupply: string;
+  placeOfSupplyName: string;
+  supplyType: "intra" | "inter";
+  reference: string;
+  notes: string;
+  lines: InvoiceLine[];
+  subtotal: string;
+  cgst: string;
+  sgst: string;
+  igst: string;
+  roundOff: string;
+  total: string;
+  amountPaid: string;
+  balance: string;
+  paymentStatus: PaymentStatus;
+  /** Approved receipts that settle it; empty for a user who cannot see receipts. */
+  payments: Settlement[];
+  printCount: number;
+  version: number;
+  createdBy: string;
+  createdAt: string;
+  updatedBy: string | null;
+  updatedAt: string | null;
+  postedBy: string | null;
+  postedAt: string | null;
+  cancelledBy: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; receive: boolean };
+};
+
+export type PrintResponse = {
+  invoice: Invoice;
+  company: { legalName: string; gstin: string; address: Record<string, string>; currency: string };
+  branch: { name: string; address: Record<string, string>; stateCode: string; state: string };
+};
+
+export type BranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean };
+export type InvoiceOptions = {
+  branches: BranchOption[];
+  businessTypes: { id: string; name: string; primary: boolean }[];
+  states: State[];
+  gstRates: string[];
+  today: string;
+};
+
+export type ItemOption = { id: string; code: string; name: string; hsn: string; unit: string; rate: string; gstRate: string };
+
+// ---------- Data hooks ----------
+
+/** Reads a sales endpoint of the current company, in the working branch. */
+export function useSales<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
+  return useModuleQuery<T>("sales", path, opts);
+}
+
+/** Calls a sales endpoint and, on success, refreshes every sales query of the company. */
+export function useSalesCall() {
+  return useModuleCall("sales");
+}

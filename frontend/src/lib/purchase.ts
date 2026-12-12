@@ -1,0 +1,170 @@
+"use client";
+
+import { formatFixed, parseFixed, useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State } from "./documents";
+
+export * from "./documents";
+
+// ---------- Types of the /c/{companyId}/purchase API ----------
+
+export type Supplier = {
+  id: string;
+  code: string;
+  name: string;
+  gstin: string;
+  stateCode: string;
+  state: string;
+  address: Address;
+  email: string;
+  phone: string;
+  creditDays: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string | null;
+  bills: number;
+  purchased: string;
+};
+
+export type SuppliersResponse = { items: Supplier[]; total: number; page: number; pageSize: number; canCreate: boolean; canEdit: boolean };
+
+export type BillStatus = DocumentStatus;
+
+export type BillRow = {
+  id: string;
+  number: string | null;
+  status: BillStatus;
+  billDate: string;
+  dueDate: string;
+  supplier: string;
+  gstin: string;
+  supplierInvoiceNo: string;
+  supplierInvoiceDate: string;
+  branch: { id: string; code: string; name: string };
+  reverseCharge: boolean;
+  subtotal: string;
+  tax: string;
+  total: string;
+  createdBy: string;
+  /** Still owed: total less what payments settle. */
+  balance: string;
+  paymentStatus: PaymentStatus;
+};
+
+export type BillsResponse = {
+  items: BillRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: Record<"all" | BillStatus, number>;
+  postedValue: string;
+  /** Still owed on the approved bills that match the filters. */
+  outstanding: string;
+  today: string;
+  can: { create: boolean; download: boolean };
+};
+
+export type SupplierSnapshot = {
+  id: string;
+  code: string;
+  name: string;
+  gstin: string;
+  stateCode: string;
+  state: string;
+  address: Address;
+  email: string;
+  phone: string;
+};
+
+export type BillLine = {
+  itemId: string | null;
+  description: string;
+  hsn: string;
+  quantity: string;
+  unit: string;
+  rate: string;
+  discountPct: string;
+  taxable: string;
+  gstRate: string;
+  cgst: string;
+  sgst: string;
+  igst: string;
+  total: string;
+};
+
+export type Bill = {
+  id: string;
+  number: string | null;
+  status: BillStatus;
+  branch: { id: string; code: string; name: string };
+  businessType: { id: string; name: string };
+  billDate: string;
+  supplierId: string;
+  supplier: SupplierSnapshot;
+  supplierInvoiceNo: string;
+  supplierInvoiceDate: string;
+  dueDate: string;
+  placeOfSupply: string;
+  placeOfSupplyName: string;
+  supplyType: "intra" | "inter";
+  reverseCharge: boolean;
+  reference: string;
+  notes: string;
+  lines: BillLine[];
+  subtotal: string;
+  cgst: string;
+  sgst: string;
+  igst: string;
+  roundOff: string;
+  total: string;
+  amountPaid: string;
+  balance: string;
+  paymentStatus: PaymentStatus;
+  /** Approved payments that settle it; empty for a user who cannot see payments. */
+  payments: Settlement[];
+  printCount: number;
+  version: number;
+  createdBy: string;
+  createdAt: string;
+  updatedBy: string | null;
+  updatedAt: string | null;
+  postedBy: string | null;
+  postedAt: string | null;
+  cancelledBy: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; pay: boolean };
+};
+
+export type BillPrint = {
+  bill: Bill;
+  company: { legalName: string; gstin: string; address: Record<string, string> };
+  branch: { name: string; address: Record<string, string>; stateCode: string; state: string };
+};
+
+export type BranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean };
+export type BillOptions = {
+  branches: BranchOption[];
+  businessTypes: { id: string; name: string; primary: boolean }[];
+  states: State[];
+  gstRates: string[];
+  today: string;
+};
+
+export type ItemOption = { id: string; code: string; name: string; hsn: string; unit: string; rate: string; gstRate: string };
+
+// ---------- Data hooks ----------
+
+/** Reads a purchase endpoint of the current company, in the working branch. */
+export function usePurchase<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
+  return useModuleQuery<T>("purchase", path, opts);
+}
+
+/** Calls a purchase endpoint and, on success, refreshes every purchase query of the company. */
+export function usePurchaseCall() {
+  return useModuleCall("purchase");
+}
+
+/** Sum of the GST heads of a bill or line, in exact paise, as "1234.50". */
+export function gstTotal(b: Pick<BillLine, "cgst" | "sgst" | "igst">) {
+  const p = (v: string) => parseFixed(v.replace("-", ""), 2) ?? BigInt(0);
+  return formatFixed(p(b.cgst) + p(b.sgst) + p(b.igst), 2);
+}

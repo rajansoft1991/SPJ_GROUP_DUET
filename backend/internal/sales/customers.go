@@ -1,0 +1,304 @@
+package sales
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/httpx"
+	"spjerp/internal/tax"
+)
+
+type address struct {
+	Line1      string `json:"line1"`
+	Line2      string `json:"line2"`
+	City       string `json:"city"`
+	PostalCode string `json:"postalCode"`
+}
+
+type customer struct {
+	ID         uuid.UUID  `json:"id"`
+	Code       string     `json:"code"`
+	Name       string     `json:"name"`
+	GSTIN      string     `json:"gstin"`
+	StateCode  string     `json:"stateCode"`
+	State      string     `json:"state"`
+	Address    address    `json:"address"`
+	Email      string     `json:"email"`
+	Phone      string     `json:"phone"`
+	CreditDays int        `json:"creditDays"`
+	IsActive   bool       `json:"isActive"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	UpdatedAt  *time.Time `json:"updatedAt"`
+	Invoices   int        `json:"invoices"` // approved invoices
+	Billed     string     `json:"billed"`   // their total
+}
+
+const customerCols = `c.id, c.code, c.name, COALESCE(c.gstin, ''), c.state_code, c.address, COALESCE(c.email, ''),
+	COALESCE(c.phone, ''), c.credit_days, c.is_active, c.created_at, c.updated_at`
+
+func scanCustomer(row pgx.Row, extra ...any) (customer, error) {
+	var c customer
+	var addr []byte
+	dest := append([]any{&c.ID, &c.Code, &c.Name, &c.GSTIN, &c.StateCode, &addr, &c.Email, &c.Phone,
+		&c.CreditDays, &c.IsActive, &c.CreatedAt, &c.UpdatedAt}, extra...)
+	if err := row.Scan(dest...); err != nil {
+		return c, err
+	}
+	_ = json.Unmarshal(addr, &c.Address)
+	c.State = tax.StateName(c.StateCode)
+	return c, nil
+}
+
+func (h *Handler) listCustomers(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	status := r.URL.Query().Get("status") // active (default) | inactive | all
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	page = max(page, 1)
+	const size = 50
+	var list []customer
+	var total int
+	err := h.tx(q, resCustomer, authz.View, func(tx pgx.Tx) error {
+		where := `($1 = '' OR c.name ILIKE '%' || $1 || '%' OR c.code ILIKE $1 || '%' OR c.gstin ILIKE '%' || $1 || '%'
+		          OR c.phone ILIKE '%' || $1 || '%')
+		      AND ($2 = 'all' OR c.is_active = ($2 <> 'inactive'))`
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM customers c WHERE `+where, search, status).Scan(&total); err != nil {
+			return err
+		}
+		rows, err := tx.Query(q.ctx, `
+			SELECT `+customerCols+`,
+			       (SELECT count(*) FROM sales_invoices i WHERE i.customer_id = c.id AND i.status = 'posted'),
+			       (SELECT COALESCE(sum(i.total), 0)::text FROM sales_invoices i WHERE i.customer_id = c.id AND i.status = 'posted')
+			  FROM customers c WHERE `+where+`
+			 ORDER BY c.name LIMIT $3 OFFSET $4`, search, status, size, (page-1)*size)
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (customer, error) {
+			var n int
+			var billed string
+			c, err := scanCustomer(row, &n, &billed)
+			c.Invoices, c.Billed = n, billed
+			return c, err
+		})
+		return err
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"items": list, "total": total, "page": page, "pageSize": size,
+		"canCreate": anywhere(q.scope, resCustomer, authz.Create),
+		"canEdit":   anywhere(q.scope, resCustomer, authz.Edit),
+	})
+}
+
+type customerInput struct {
+	Code       string  `json:"code"`
+	Name       string  `json:"name"`
+	GSTIN      string  `json:"gstin"`
+	StateCode  string  `json:"stateCode"`
+	Address    address `json:"address"`
+	Email      string  `json:"email"`
+	Phone      string  `json:"phone"`
+	CreditDays int     `json:"creditDays"`
+	IsActive   *bool   `json:"isActive"`
+}
+
+var (
+	customerCode = regexp.MustCompile(`^[A-Z0-9][A-Z0-9-]{0,19}$`)
+	emailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+	phonePattern = regexp.MustCompile(`^\+?[0-9][0-9 -]{5,18}$`)
+	pinPattern   = regexp.MustCompile(`^[0-9A-Z -]{3,10}$`)
+)
+
+func (in *customerInput) check() map[string]string {
+	t := strings.TrimSpace
+	in.Code, in.Name = strings.ToUpper(t(in.Code)), t(in.Name)
+	in.GSTIN = strings.ToUpper(strings.ReplaceAll(t(in.GSTIN), " ", ""))
+	in.Email, in.Phone, in.StateCode = strings.ToLower(t(in.Email)), t(in.Phone), t(in.StateCode)
+	a := &in.Address
+	a.Line1, a.Line2, a.City, a.PostalCode = t(a.Line1), t(a.Line2), t(a.City), strings.ToUpper(t(a.PostalCode))
+	f := map[string]string{}
+	if in.Code != "" && !customerCode.MatchString(in.Code) {
+		f["code"] = "Use up to 20 capital letters, digits or -."
+	}
+	if len(in.Name) < 2 || len(in.Name) > 120 {
+		f["name"] = "Use 2 to 120 characters."
+	}
+	if in.GSTIN != "" {
+		switch {
+		case !tax.GSTINPattern.MatchString(in.GSTIN):
+			f["gstin"] = "A GSTIN has 15 characters, like 27AABCS1234F1Z5."
+		case in.StateCode == "":
+			in.StateCode = in.GSTIN[:2]
+		case in.StateCode != in.GSTIN[:2]:
+			f["gstin"] = fmt.Sprintf("This GSTIN is registered in %s, not %s.", orCode(in.GSTIN[:2]), orCode(in.StateCode))
+		}
+	}
+	if tax.StateName(in.StateCode) == "" {
+		f["stateCode"] = "Choose the state of the billing address."
+	}
+	for k, v := range map[string]string{"address.line1": a.Line1, "address.line2": a.Line2, "address.city": a.City} {
+		if len(v) > 120 {
+			f[k] = "Keep it under 120 characters."
+		}
+	}
+	if a.PostalCode != "" && !pinPattern.MatchString(a.PostalCode) {
+		f["address.postalCode"] = "Enter a valid PIN or postal code."
+	}
+	if in.Email != "" && (!emailPattern.MatchString(in.Email) || len(in.Email) > 120) {
+		f["email"] = "Enter a valid email address."
+	}
+	if in.Phone != "" && !phonePattern.MatchString(in.Phone) {
+		f["phone"] = "Enter a valid phone number."
+	}
+	if in.CreditDays < 0 || in.CreditDays > 365 {
+		f["creditDays"] = "Use 0 to 365 days."
+	}
+	return f
+}
+
+func orCode(code string) string {
+	if n := tax.StateName(code); n != "" {
+		return n
+	}
+	return "state " + code
+}
+
+func (h *Handler) createCustomer(w http.ResponseWriter, r *http.Request) {
+	var in customerInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	if f := in.check(); len(f) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
+		return
+	}
+	q := begin(r)
+	id, err := uuid.NewV7()
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	addr, _ := json.Marshal(in.Address)
+	err = h.tx(q, resCustomer, authz.Create, func(tx pgx.Tx) error {
+		code := in.Code
+		if code == "" { // next free C0001-style code
+			var n int
+			if err := tx.QueryRow(q.ctx, `SELECT COALESCE(max(substring(code FROM 2)::int), 0) + 1 FROM customers WHERE code ~ '^C[0-9]{1,9}$'`).Scan(&n); err != nil {
+				return err
+			}
+			code = fmt.Sprintf("C%04d", n)
+		}
+		if _, err := tx.Exec(q.ctx, `
+			INSERT INTO customers (id, company_id, code, name, gstin, state_code, address, email, phone, credit_days, created_by)
+			VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), NULLIF($9, ''), $10, $11)`,
+			id, q.company, code, in.Name, in.GSTIN, in.StateCode, addr, in.Email, in.Phone, in.CreditDays, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "sales.customer_created", "customer", id.String(), map[string]any{"customer": in.Name, "code": code})
+		return nil
+	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+			map[string]string{"code": "Another customer already uses this code."})
+		return
+	}
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (h *Handler) updateCustomer(w http.ResponseWriter, r *http.Request) {
+	cid, ok := urlID(w, r, "customerID")
+	if !ok {
+		return
+	}
+	var in customerInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	in.Code = "" // fixed once created
+	if f := in.check(); len(f) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
+		return
+	}
+	q := begin(r)
+	addr, _ := json.Marshal(in.Address)
+	err := h.tx(q, resCustomer, authz.Edit, func(tx pgx.Tx) error {
+		var oldName string
+		var active bool
+		if err := tx.QueryRow(q.ctx, `SELECT name, is_active FROM customers WHERE id = $1 FOR UPDATE`, cid).Scan(&oldName, &active); err != nil {
+			return err
+		}
+		if in.IsActive != nil {
+			active = *in.IsActive
+		}
+		if _, err := tx.Exec(q.ctx, `
+			UPDATE customers SET name = $2, gstin = NULLIF($3, ''), state_code = $4, address = $5, email = NULLIF($6, ''),
+			       phone = NULLIF($7, ''), credit_days = $8, is_active = $9, updated_by = $10, updated_at = now()
+			 WHERE id = $1`, cid, in.Name, in.GSTIN, in.StateCode, addr, in.Email, in.Phone, in.CreditDays, active, q.p.UserID); err != nil {
+			return err
+		}
+		details := map[string]any{"customer": in.Name}
+		if oldName != in.Name {
+			details["previousName"] = oldName
+		}
+		q.audit(tx, "sales.customer_updated", "customer", cid.String(), details)
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// lookupCustomers feeds the customer picker of the invoice form: active customers only.
+func (h *Handler) lookupCustomers(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	var list []customer
+	err := h.tx(q, resInvoice, anyOf(q, authz.Create, authz.Edit), func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `
+			SELECT `+customerCols+` FROM customers c
+			 WHERE c.is_active AND ($1 = '' OR c.name ILIKE '%' || $1 || '%' OR c.code ILIKE $1 || '%' OR c.gstin ILIKE '%' || $1 || '%')
+			 ORDER BY c.name LIMIT 20`, search)
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (customer, error) { return scanCustomer(row) })
+		return err
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"items": list})
+}
+
+// anyOf picks the first of the actions the caller holds somewhere, for transactions that serve either.
+func anyOf(q *req, actions ...authz.Action) authz.Action {
+	for _, a := range actions {
+		if anywhere(q.scope, resInvoice, a) {
+			return a
+		}
+	}
+	return actions[0]
+}

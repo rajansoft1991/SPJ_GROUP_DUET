@@ -1,0 +1,853 @@
+package finance
+
+import (
+	"bytes"
+	"encoding/csv"
+	"fmt"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/httpx"
+	"spjerp/internal/tax"
+)
+
+// The GST returns of a month for one state of registration, worked out from the approved sales
+// invoices and purchase bills of the company's branches in that state:
+//
+//   - GSTR-1, outward supplies: B2B invoices, B2C large (inter-state to unregistered buyers above
+//     the limit), B2C small (the rest, by place of supply and rate), exports, nil-rated supplies,
+//     the HSN summary (B2B and B2C apart) and the documents issued.
+//   - GSTR-3B, the summary return: outward supplies and inward supplies under reverse charge
+//     (3.1), inter-state supplies to unregistered buyers (3.2), input tax credit (4), exempt
+//     inward supplies (5) and the payment of tax (6.1), setting credit off in the order the law
+//     sets.
+//
+// They are prepared to be checked and keyed in (or uploaded through the offline tool), not filed
+// from here. Credit notes and debit notes are not issued in this system yet, so their tables are
+// empty; input tax credit is taken in the month a bill is booked, with no check against GSTR-2B;
+// credit brought forward from earlier months is not known.
+
+const resGST = "reports.gst"
+
+// b2clLimit is the invoice value above which an inter-state supply to an unregistered buyer is
+// reported invoice by invoice: ₹1,00,000 from 1 August 2024, ₹2,50,000 before.
+func b2clLimit(d time.Time) int64 {
+	if d.Before(time.Date(2024, 8, 1, 0, 0, 0, 0, time.UTC)) {
+		return 2_50_000_00
+	}
+	return 1_00_000_00
+}
+
+type amt struct{ taxable, igst, cgst, sgst int64 }
+
+func (a *amt) add(b amt) {
+	a.taxable += b.taxable
+	a.igst += b.igst
+	a.cgst += b.cgst
+	a.sgst += b.sgst
+}
+func (a amt) tax() int64 { return a.igst + a.cgst + a.sgst }
+
+type gstAmounts struct {
+	Taxable string `json:"taxable"`
+	IGST    string `json:"igst"`
+	CGST    string `json:"cgst"`
+	SGST    string `json:"sgst"`
+	Cess    string `json:"cess"`
+}
+
+func (a amt) out() gstAmounts {
+	return gstAmounts{tax.Money(a.taxable), tax.Money(a.igst), tax.Money(a.cgst), tax.Money(a.sgst), "0.00"}
+}
+
+type gstLine struct {
+	docID      uuid.UUID
+	number     string
+	date       time.Time
+	partyGSTIN string
+	partyName  string
+	partyState string
+	pos        string
+	inter      bool
+	value      int64
+	reverse    bool // a bill under reverse charge
+	hsn, unit  string
+	qty        int64 // thousandths
+	rate       int64 // hundredths of a percent
+	amt
+}
+
+type rateRow struct {
+	Rate string `json:"rate"`
+	gstAmounts
+}
+
+type gstInvoice struct {
+	GSTIN   string    `json:"gstin,omitempty"`
+	Name    string    `json:"name,omitempty"`
+	Number  string    `json:"number"`
+	Date    string    `json:"date"`
+	Value   string    `json:"value"`
+	POS     string    `json:"pos"`
+	POSName string    `json:"posName"`
+	Type    string    `json:"type,omitempty"` // exports: WPAY | WOPAY
+	Rows    []rateRow `json:"rows"`
+}
+
+type b2csRow struct {
+	POS     string `json:"pos"`
+	POSName string `json:"posName"`
+	Inter   bool   `json:"inter"`
+	Rate    string `json:"rate"`
+	gstAmounts
+}
+
+type nilRow struct {
+	Description string `json:"description"`
+	NilRated    string `json:"nilRated"`
+	Exempted    string `json:"exempted"`
+	NonGST      string `json:"nonGst"`
+}
+
+type hsnRow struct {
+	HSN      string `json:"hsn"`
+	Unit     string `json:"unit"`
+	Rate     string `json:"rate"`
+	Quantity string `json:"quantity"`
+	Value    string `json:"value"`
+	gstAmounts
+}
+
+type docRow struct {
+	Series    string `json:"series"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Total     int    `json:"total"`
+	Cancelled int    `json:"cancelled"`
+	Net       int    `json:"net"`
+}
+
+type gstr1 struct {
+	B2B     []gstInvoice               `json:"b2b"`
+	B2CL    []gstInvoice               `json:"b2cl"`
+	B2CS    []b2csRow                  `json:"b2cs"`
+	Exports []gstInvoice               `json:"exports"`
+	Nil     []nilRow                   `json:"nil"`
+	HSN     map[string][]hsnRow        `json:"hsn"`
+	Docs    []docRow                   `json:"docs"`
+	Summary map[string]gstAmountsCount `json:"summary"`
+}
+
+type gstAmountsCount struct {
+	Count int `json:"count"`
+	gstAmounts
+}
+
+type gstr3bRow struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	gstAmounts
+}
+
+type posRow struct {
+	POS     string `json:"pos"`
+	POSName string `json:"posName"`
+	Taxable string `json:"taxable"`
+	IGST    string `json:"igst"`
+}
+
+type taxPaymentRow struct {
+	Head      string `json:"head"`
+	Payable   string `json:"payable"`
+	ByIGST    string `json:"byIgst"`
+	ByCGST    string `json:"byCgst"`
+	BySGST    string `json:"bySgst"`
+	Cash      string `json:"cash"`
+	RCM       string `json:"rcm"` // reverse charge tax, paid in cash
+	CashTotal string `json:"cashTotal"`
+}
+
+type gstr3b struct {
+	Outward       []gstr3bRow `json:"outward"`
+	InterStateB2C []posRow    `json:"interStateUnregistered"`
+	ITC           []gstr3bRow `json:"itc"`
+	ITCReversed   []gstr3bRow `json:"itcReversed"`
+	NetITC        gstAmounts  `json:"netItc"`
+	InwardExempt  []struct {
+		Label string `json:"label"`
+		Inter string `json:"inter"`
+		Intra string `json:"intra"`
+	} `json:"inwardExempt"`
+	Payment    []taxPaymentRow `json:"payment"`
+	CreditLeft gstAmounts      `json:"creditLeft"`
+	CashTotal  string          `json:"cashTotal"`
+}
+
+func rateLabel(bps int64) string {
+	return strings.TrimSuffix(strings.TrimSuffix(tax.FormatFixed(bps, 2), "0"), ".0")
+}
+
+func qtyLabel(v int64) string {
+	s := tax.FormatFixed(v, 3)
+	s = strings.TrimRight(s, "0")
+	return strings.TrimSuffix(s, ".")
+}
+
+type gstQuery struct {
+	from, to   time.Time
+	month      string
+	state      string
+	branches   []uuid.UUID
+	branchName []string
+	gstin      string
+}
+
+type gstState struct {
+	Code     string   `json:"code"`
+	Name     string   `json:"name"`
+	GSTIN    string   `json:"gstin"`
+	Branches []string `json:"branches"`
+}
+
+// gstScope reads the month and state of registration and the branches in it. A user whose right
+// does not cover every branch of the state cannot see its return.
+func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, []gstState, error) {
+	var g gstQuery
+	v := r.URL.Query()
+	today := tax.Today()
+	g.month = v.Get("month")
+	if g.month == "" {
+		g.month = today.AddDate(0, -1, 0).Format("2006-01") // the return usually being prepared: last month
+	}
+	start, err := time.Parse("2006-01", g.month)
+	if err != nil {
+		return g, nil, invalid(map[string]string{"month": "Use a month like 2026-11."})
+	}
+	g.from, g.to = start, start.AddDate(0, 1, -1)
+	var companyGSTIN string
+	if err := h.pool.QueryRow(q.ctx, `SELECT COALESCE(tax_id, '') FROM companies WHERE id = $1`, q.company).Scan(&companyGSTIN); err != nil {
+		return g, nil, err
+	}
+	rows, err := h.pool.Query(q.ctx, `SELECT id, name, COALESCE(address->>'state', '') FROM branches WHERE company_id = $1
+		ORDER BY (kind = 'head_office') DESC, name`, q.company)
+	if err != nil {
+		return g, nil, err
+	}
+	type br struct {
+		id          uuid.UUID
+		name, state string
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (br, error) {
+		var b br
+		err := row.Scan(&b.id, &b.name, &b.state)
+		b.state = tax.BranchState(b.state, companyGSTIN)
+		return b, err
+	})
+	if err != nil {
+		return g, nil, err
+	}
+	var states []gstState
+	idx := map[string]int{}
+	for _, b := range list {
+		if b.state == "" {
+			continue
+		}
+		i, ok := idx[b.state]
+		if !ok {
+			gstin := ""
+			if strings.HasPrefix(companyGSTIN, b.state) {
+				gstin = companyGSTIN
+			}
+			states = append(states, gstState{Code: b.state, Name: tax.StateName(b.state), GSTIN: gstin})
+			i = len(states) - 1
+			idx[b.state] = i
+		}
+		states[i].Branches = append(states[i].Branches, b.name)
+	}
+	if len(states) == 0 {
+		return g, states, conflict("no_state", "No branch has a state in its address, so the returns cannot be worked out. Set the branches' addresses first.")
+	}
+	g.state = v.Get("state")
+	if _, ok := idx[g.state]; !ok {
+		g.state = states[0].Code
+	}
+	g.gstin = states[idx[g.state]].GSTIN
+	all, allowed := q.perms.Branches(resGST, a)
+	ok := map[uuid.UUID]bool{}
+	for _, id := range allowed {
+		ok[id] = true
+	}
+	for _, b := range list {
+		if b.state != g.state {
+			continue
+		}
+		if !all && !ok[b.id] {
+			return g, states, forbidden("The return for " + tax.StateName(g.state) + " covers every branch there, and your right does not cover " + b.name + ".")
+		}
+		g.branches = append(g.branches, b.id)
+		g.branchName = append(g.branchName, b.name)
+	}
+	return g, states, nil
+}
+
+func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) {
+	sql := `
+		SELECT i.id, COALESCE(i.invoice_no, ''), i.invoice_date, COALESCE(i.customer->>'gstin', ''), COALESCE(i.customer->>'name', ''),
+		       COALESCE(i.customer->>'stateCode', ''), i.place_of_supply, i.supply_type = 'inter', (i.total * 100)::bigint, false,
+		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
+		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
+		  FROM sales_invoices i JOIN sales_invoice_lines l ON l.invoice_id = i.id
+		 WHERE i.status = 'posted' AND i.deleted_at IS NULL AND i.invoice_date BETWEEN $1 AND $2 AND i.branch_id = ANY($3)
+		 ORDER BY i.invoice_date, i.invoice_no, l.line_no`
+	if !sales {
+		sql = `
+		SELECT i.id, COALESCE(i.bill_no, ''), i.bill_date, COALESCE(i.supplier->>'gstin', ''), COALESCE(i.supplier->>'name', ''),
+		       COALESCE(i.supplier->>'stateCode', ''), i.place_of_supply, i.supply_type = 'inter', (i.total * 100)::bigint, i.reverse_charge,
+		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
+		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
+		  FROM purchase_bills i JOIN purchase_bill_lines l ON l.bill_id = i.id
+		 WHERE i.status = 'posted' AND i.deleted_at IS NULL AND i.bill_date BETWEEN $1 AND $2 AND i.branch_id = ANY($3)
+		 ORDER BY i.bill_date, i.bill_no, l.line_no`
+	}
+	rows, err := tx.Query(q.ctx, sql, g.from, g.to, g.branches)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (gstLine, error) {
+		var l gstLine
+		err := row.Scan(&l.docID, &l.number, &l.date, &l.partyGSTIN, &l.partyName, &l.partyState, &l.pos, &l.inter, &l.value, &l.reverse,
+			&l.hsn, &l.unit, &l.qty, &l.rate, &l.taxable, &l.igst, &l.cgst, &l.sgst)
+		return l, err
+	})
+}
+
+// invoicesByRate groups lines into invoices with a row per rate, in the order they came.
+func invoicesByRate(lines []gstLine, typ func(gstLine) string) []gstInvoice {
+	out := []gstInvoice{}
+	pos := map[uuid.UUID]int{}
+	rates := map[uuid.UUID]map[int64]*amt{}
+	order := map[uuid.UUID][]int64{}
+	for _, l := range lines {
+		if _, ok := pos[l.docID]; !ok {
+			inv := gstInvoice{GSTIN: l.partyGSTIN, Name: l.partyName, Number: l.number, Date: l.date.Format(tax.DateLayout),
+				Value: tax.Money(l.value), POS: l.pos, POSName: tax.StateName(l.pos)}
+			if typ != nil {
+				inv.Type = typ(l)
+			}
+			out = append(out, inv)
+			pos[l.docID] = len(out) - 1
+			rates[l.docID] = map[int64]*amt{}
+		}
+		a, ok := rates[l.docID][l.rate]
+		if !ok {
+			a = &amt{}
+			rates[l.docID][l.rate] = a
+			order[l.docID] = append(order[l.docID], l.rate)
+		}
+		a.add(l.amt)
+	}
+	for id, i := range pos {
+		rs := order[id]
+		sort.Slice(rs, func(a, b int) bool { return rs[a] < rs[b] })
+		for _, r := range rs {
+			out[i].Rows = append(out[i].Rows, rateRow{Rate: rateLabel(r), gstAmounts: rates[id][r].out()})
+		}
+	}
+	return out
+}
+
+func buildGSTR1(sales []gstLine, docs []docRow) gstr1 {
+	var b2b, b2cl, exports []gstLine
+	type csKey struct {
+		pos   string
+		inter bool
+		rate  int64
+	}
+	cs := map[csKey]*amt{}
+	nilAmt := map[string]int64{}
+	type hKey struct {
+		b2b       bool
+		hsn, unit string
+		rate      int64
+	}
+	hsn := map[hKey]*struct {
+		qty, value int64
+		amt
+	}{}
+	summary := map[string]gstAmountsCount{}
+	counted := map[string]map[uuid.UUID]bool{}
+	sum := map[string]*amt{}
+	tally := func(section string, l gstLine) {
+		if counted[section] == nil {
+			counted[section], sum[section] = map[uuid.UUID]bool{}, &amt{}
+		}
+		counted[section][l.docID] = true
+		sum[section].add(l.amt)
+	}
+	for _, l := range sales {
+		registered := l.partyGSTIN != ""
+		k := hKey{b2b: registered && l.pos != "96", hsn: l.hsn, unit: l.unit, rate: l.rate}
+		hr, ok := hsn[k]
+		if !ok {
+			hr = &struct {
+				qty, value int64
+				amt
+			}{}
+			hsn[k] = hr
+		}
+		hr.qty += l.qty
+		hr.value += l.taxable + l.tax()
+		hr.add(l.amt)
+		switch {
+		case l.pos == "96":
+			exports = append(exports, l)
+			tally("exports", l)
+		case l.rate == 0:
+			d := map[[2]bool]string{{true, true}: "inter_reg", {true, false}: "inter_unreg", {false, true}: "intra_reg", {false, false}: "intra_unreg"}[[2]bool{l.inter, registered}]
+			nilAmt[d] += l.taxable
+			tally("nil", l)
+		case registered:
+			b2b = append(b2b, l)
+			tally("b2b", l)
+		case l.inter && l.value > b2clLimit(l.date):
+			b2cl = append(b2cl, l)
+			tally("b2cl", l)
+		default:
+			k := csKey{l.pos, l.inter, l.rate}
+			if cs[k] == nil {
+				cs[k] = &amt{}
+			}
+			cs[k].add(l.amt)
+			tally("b2cs", l)
+		}
+	}
+	out := gstr1{
+		B2B:     invoicesByRate(b2b, nil),
+		B2CL:    invoicesByRate(b2cl, nil),
+		Exports: invoicesByRate(exports, func(gstLine) string { return "WOPAY" }), // WPAY below when tax was charged
+		B2CS:    []b2csRow{}, Docs: docs, HSN: map[string][]hsnRow{"b2b": {}, "b2c": {}}, Summary: summary,
+	}
+	for i := range out.Exports {
+		for _, r := range out.Exports[i].Rows {
+			if r.IGST != "0.00" {
+				out.Exports[i].Type = "WPAY"
+			}
+		}
+	}
+	keys := make([]csKey, 0, len(cs))
+	for k := range cs {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].pos != keys[j].pos {
+			return keys[i].pos < keys[j].pos
+		}
+		return keys[i].rate < keys[j].rate
+	})
+	for _, k := range keys {
+		out.B2CS = append(out.B2CS, b2csRow{POS: k.pos, POSName: tax.StateName(k.pos), Inter: k.inter, Rate: rateLabel(k.rate), gstAmounts: cs[k].out()})
+	}
+	for _, d := range []struct{ key, label string }{
+		{"inter_reg", "Inter-state supplies to registered persons"}, {"intra_reg", "Intra-state supplies to registered persons"},
+		{"inter_unreg", "Inter-state supplies to unregistered persons"}, {"intra_unreg", "Intra-state supplies to unregistered persons"},
+	} {
+		out.Nil = append(out.Nil, nilRow{Description: d.label, NilRated: tax.Money(nilAmt[d.key]), Exempted: "0.00", NonGST: "0.00"})
+	}
+	hk := make([]hKey, 0, len(hsn))
+	for k := range hsn {
+		hk = append(hk, k)
+	}
+	sort.Slice(hk, func(i, j int) bool {
+		if hk[i].hsn != hk[j].hsn {
+			return hk[i].hsn < hk[j].hsn
+		}
+		if hk[i].rate != hk[j].rate {
+			return hk[i].rate < hk[j].rate
+		}
+		return hk[i].unit < hk[j].unit
+	})
+	for _, k := range hk {
+		v := hsn[k]
+		row := hsnRow{HSN: k.hsn, Unit: k.unit, Rate: rateLabel(k.rate), Quantity: qtyLabel(v.qty), Value: tax.Money(v.value), gstAmounts: v.amt.out()}
+		if k.b2b {
+			out.HSN["b2b"] = append(out.HSN["b2b"], row)
+		} else {
+			out.HSN["b2c"] = append(out.HSN["b2c"], row)
+		}
+	}
+	for _, s := range []string{"b2b", "b2cl", "b2cs", "exports", "nil"} {
+		c := gstAmountsCount{gstAmounts: amt{}.out()}
+		if sum[s] != nil {
+			c = gstAmountsCount{Count: len(counted[s]), gstAmounts: sum[s].out()}
+		}
+		summary[s] = c
+	}
+	return out
+}
+
+// setOff uses input tax credit against the tax payable in the order sections 49 and 49A of the
+// CGST Act set: integrated tax credit first, against integrated tax and then against central and
+// state tax (where their own credit falls short first); then central tax credit against central
+// tax and then integrated tax; then state tax credit against state tax and then integrated tax.
+// Central and state tax credit are never used for each other. It returns what each credit paid of
+// each head, [credit][head] with 0 integrated, 1 central, 2 state.
+func setOff(payable, credit [3]int64) (used [3][3]int64, left [3]int64) {
+	due, cr := payable, credit
+	take := func(c, h int, limit int64) {
+		n := min(cr[c], due[h], limit)
+		if n <= 0 {
+			return
+		}
+		used[c][h] += n
+		cr[c] -= n
+		due[h] -= n
+	}
+	const all = int64(1) << 62
+	take(0, 0, all)
+	// Integrated tax credit left over goes where central or state tax credit cannot cover, then to the rest.
+	take(0, 1, max(due[1]-cr[1], 0))
+	take(0, 2, max(due[2]-cr[2], 0))
+	take(0, 1, all)
+	take(0, 2, all)
+	take(1, 1, all)
+	take(1, 0, all)
+	take(2, 2, all)
+	take(2, 0, all)
+	return used, cr
+}
+
+func buildGSTR3B(sales, purchases []gstLine) gstr3b {
+	var a, b, c, d amt
+	type p struct{ taxable, igst int64 }
+	inter := map[string]*p{}
+	for _, l := range sales {
+		switch {
+		case l.pos == "96":
+			b.add(l.amt)
+		case l.rate == 0:
+			c.taxable += l.taxable
+		default:
+			a.add(l.amt)
+			if l.partyGSTIN == "" && l.inter {
+				if inter[l.pos] == nil {
+					inter[l.pos] = &p{}
+				}
+				inter[l.pos].taxable += l.taxable
+				inter[l.pos].igst += l.igst
+			}
+		}
+	}
+	var imports, rcm, other amt
+	var exInter, exIntra int64
+	for _, l := range purchases {
+		switch {
+		case l.reverse:
+			d.add(l.amt)
+			rcm.add(amt{igst: l.igst, cgst: l.cgst, sgst: l.sgst})
+		case l.partyState == "96":
+			imports.add(amt{igst: l.igst})
+		default:
+			other.add(amt{igst: l.igst, cgst: l.cgst, sgst: l.sgst})
+		}
+		if l.rate == 0 && !l.reverse {
+			if l.inter {
+				exInter += l.taxable
+			} else {
+				exIntra += l.taxable
+			}
+		}
+	}
+	out := gstr3b{
+		Outward: []gstr3bRow{
+			{"3.1(a)", "Outward taxable supplies (other than zero rated, nil rated and exempted)", a.out()},
+			{"3.1(b)", "Outward taxable supplies (zero rated)", amt{taxable: b.taxable, igst: b.igst}.out()},
+			{"3.1(c)", "Other outward supplies (nil rated, exempted)", amt{taxable: c.taxable}.out()},
+			{"3.1(d)", "Inward supplies (liable to reverse charge)", d.out()},
+			{"3.1(e)", "Non-GST outward supplies", amt{}.out()},
+		},
+		ITC: []gstr3bRow{
+			{"4(A)(1)", "Import of goods", imports.out()},
+			{"4(A)(2)", "Import of services", amt{}.out()},
+			{"4(A)(3)", "Inward supplies liable to reverse charge (other than 1 and 2 above)", rcm.out()},
+			{"4(A)(4)", "Inward supplies from ISD", amt{}.out()},
+			{"4(A)(5)", "All other ITC", other.out()},
+		},
+		ITCReversed: []gstr3bRow{
+			{"4(B)(1)", "As per rules 38, 42 and 43 of CGST Rules and section 17(5)", amt{}.out()},
+			{"4(B)(2)", "Others", amt{}.out()},
+		},
+		InterStateB2C: []posRow{},
+	}
+	var net amt
+	net.add(imports)
+	net.add(rcm)
+	net.add(other)
+	net.taxable = 0
+	out.NetITC = net.out()
+	out.InwardExempt = append(out.InwardExempt, struct {
+		Label string `json:"label"`
+		Inter string `json:"inter"`
+		Intra string `json:"intra"`
+	}{"From a supplier under composition scheme, exempt and nil rated supply", tax.Money(exInter), tax.Money(exIntra)}, struct {
+		Label string `json:"label"`
+		Inter string `json:"inter"`
+		Intra string `json:"intra"`
+	}{"Non-GST supply", "0.00", "0.00"})
+	codes := make([]string, 0, len(inter))
+	for k := range inter {
+		codes = append(codes, k)
+	}
+	sort.Strings(codes)
+	for _, k := range codes {
+		out.InterStateB2C = append(out.InterStateB2C, posRow{POS: k, POSName: tax.StateName(k), Taxable: tax.Money(inter[k].taxable), IGST: tax.Money(inter[k].igst)})
+	}
+	payable := [3]int64{a.igst + b.igst, a.cgst, a.sgst}
+	credit := [3]int64{net.igst, net.cgst, net.sgst}
+	used, left := setOff(payable, credit)
+	rc := [3]int64{rcm.igst, rcm.cgst, rcm.sgst}
+	var cashAll int64
+	for h, head := range []string{"Integrated tax", "Central tax", "State/UT tax"} {
+		paid := used[0][h] + used[1][h] + used[2][h]
+		cash := payable[h] - paid
+		cashAll += cash + rc[h]
+		out.Payment = append(out.Payment, taxPaymentRow{Head: head, Payable: tax.Money(payable[h]), ByIGST: tax.Money(used[0][h]),
+			ByCGST: tax.Money(used[1][h]), BySGST: tax.Money(used[2][h]), Cash: tax.Money(cash), RCM: tax.Money(rc[h]), CashTotal: tax.Money(cash + rc[h])})
+	}
+	out.Payment = append(out.Payment, taxPaymentRow{Head: "Cess", Payable: "0.00", ByIGST: "0.00", ByCGST: "0.00", BySGST: "0.00", Cash: "0.00", RCM: "0.00", CashTotal: "0.00"})
+	out.CreditLeft = amt{igst: left[0], cgst: left[1], sgst: left[2]}.out()
+	out.CashTotal = tax.Money(cashAll)
+	return out
+}
+
+// documentsIssued counts the invoice numbers of the month by series, cancelled ones included.
+func documentsIssued(q *req, tx pgx.Tx, g gstQuery) ([]docRow, error) {
+	rows, err := tx.Query(q.ctx, `SELECT invoice_no, status FROM sales_invoices
+		WHERE status IN ('posted','cancelled') AND invoice_no IS NOT NULL AND deleted_at IS NULL
+		  AND invoice_date BETWEEN $1 AND $2 AND branch_id = ANY($3) ORDER BY invoice_no`, g.from, g.to, g.branches)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type acc struct {
+		row        docRow
+		lo, hi     int
+		loNo, hiNo string
+	}
+	series := map[string]*acc{}
+	var order []string
+	for rows.Next() {
+		var no, status string
+		if err := rows.Scan(&no, &status); err != nil {
+			return nil, err
+		}
+		i := strings.LastIndex(no, "/")
+		prefix, n := no[:i+1], 0
+		if v, err := strconv.Atoi(no[i+1:]); err == nil {
+			n = v
+		}
+		a, ok := series[prefix]
+		if !ok {
+			a = &acc{row: docRow{Series: prefix}, lo: n, hi: n, loNo: no, hiNo: no}
+			series[prefix] = a
+			order = append(order, prefix)
+		}
+		if n < a.lo {
+			a.lo, a.loNo = n, no
+		}
+		if n > a.hi {
+			a.hi, a.hiNo = n, no
+		}
+		a.row.Total++
+		if status == "cancelled" {
+			a.row.Cancelled++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := []docRow{}
+	for _, p := range order {
+		a := series[p]
+		a.row.From, a.row.To, a.row.Net = a.loNo, a.hiNo, a.row.Total-a.row.Cancelled
+		out = append(out, a.row)
+	}
+	return out, nil
+}
+
+func (h *Handler) gstReturns(q *req, g gstQuery, a authz.Action) (gstr1, gstr3b, error) {
+	var r1 gstr1
+	var r3 gstr3b
+	err := h.tx(q, resGST, a, func(tx pgx.Tx) error {
+		sales, err := loadGSTLines(q, tx, g, true)
+		if err != nil {
+			return err
+		}
+		purchases, err := loadGSTLines(q, tx, g, false)
+		if err != nil {
+			return err
+		}
+		docs, err := documentsIssued(q, tx, g)
+		if err != nil {
+			return err
+		}
+		r1, r3 = buildGSTR1(sales, docs), buildGSTR3B(sales, purchases)
+		return nil
+	})
+	return r1, r3, err
+}
+
+func (h *Handler) gst(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	g, states, err := h.gstScope(q, r, authz.View)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	r1, r3, err := h.gstReturns(q, g, authz.View)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	due1 := g.to.AddDate(0, 0, 11) // GSTR-1 by the 11th of the next month
+	due3 := g.to.AddDate(0, 0, 20) // GSTR-3B by the 20th for monthly filers
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"month": g.month, "from": g.from.Format(tax.DateLayout), "to": g.to.Format(tax.DateLayout), "state": g.state,
+		"gstin": g.gstin, "branches": g.branchName, "states": states, "gstr1": r1, "gstr3b": r3,
+		"due":   map[string]string{"gstr1": due1.Format(tax.DateLayout), "gstr3b": due3.Format(tax.DateLayout)},
+		"today": tax.Today().Format(tax.DateLayout),
+		"can":   map[string]bool{"download": anywhere(q.scope, resGST, authz.Download)},
+	})
+}
+
+// exportGST writes one return as CSV, a section after another: ?return=gstr1|gstr3b.
+func (h *Handler) exportGST(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	which := r.URL.Query().Get("return")
+	if which != "gstr1" && which != "gstr3b" {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the filters.", map[string]string{"return": "Use gstr1 or gstr3b."})
+		return
+	}
+	g, _, err := h.gstScope(q, r, authz.Download)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	r1, r3, err := h.gstReturns(q, g, authz.Download)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	var buf bytes.Buffer
+	buf.Write([]byte{0xEF, 0xBB, 0xBF})
+	cw := csv.NewWriter(&buf)
+	row := func(cells ...string) { _ = cw.Write(cells) }
+	gstin := g.gstin
+	if gstin == "" {
+		gstin = "(no GSTIN on record for " + tax.StateName(g.state) + ")"
+	}
+	pos := func(code string) string { return code + "-" + tax.StateName(code) }
+	if which == "gstr1" {
+		row("GSTR-1", gstin, g.month)
+		row()
+		row("4A B2B invoices")
+		row("GSTIN of recipient", "Receiver name", "Invoice number", "Invoice date", "Invoice value", "Place of supply", "Reverse charge", "Invoice type", "Rate", "Taxable value", "Integrated tax", "Central tax", "State/UT tax", "Cess")
+		for _, inv := range r1.B2B {
+			for _, x := range inv.Rows {
+				row(inv.GSTIN, tax.SafeCell(inv.Name), inv.Number, inv.Date, inv.Value, pos(inv.POS), "N", "Regular B2B", x.Rate, x.Taxable, x.IGST, x.CGST, x.SGST, x.Cess)
+			}
+		}
+		row()
+		row("5 B2C large invoices")
+		row("Invoice number", "Invoice date", "Invoice value", "Place of supply", "Rate", "Taxable value", "Integrated tax", "Cess")
+		for _, inv := range r1.B2CL {
+			for _, x := range inv.Rows {
+				row(inv.Number, inv.Date, inv.Value, pos(inv.POS), x.Rate, x.Taxable, x.IGST, x.Cess)
+			}
+		}
+		row()
+		row("7 B2C small")
+		row("Type", "Place of supply", "Rate", "Taxable value", "Integrated tax", "Central tax", "State/UT tax", "Cess")
+		for _, x := range r1.B2CS {
+			row("OE", pos(x.POS), x.Rate, x.Taxable, x.IGST, x.CGST, x.SGST, x.Cess)
+		}
+		row()
+		row("6A Exports")
+		row("Export type", "Invoice number", "Invoice date", "Invoice value", "Port code", "Shipping bill number", "Shipping bill date", "Rate", "Taxable value", "Integrated tax", "Cess")
+		for _, inv := range r1.Exports {
+			for _, x := range inv.Rows {
+				row(inv.Type, inv.Number, inv.Date, inv.Value, "", "", "", x.Rate, x.Taxable, x.IGST, x.Cess)
+			}
+		}
+		row()
+		row("8 Nil rated, exempted and non-GST supplies")
+		row("Description", "Nil rated", "Exempted", "Non-GST")
+		for _, x := range r1.Nil {
+			row(x.Description, x.NilRated, x.Exempted, x.NonGST)
+		}
+		for _, k := range []string{"b2b", "b2c"} {
+			row()
+			row("12 HSN summary, " + strings.ToUpper(k))
+			row("HSN", "UQC", "Total quantity", "Total value", "Rate", "Taxable value", "Integrated tax", "Central tax", "State/UT tax", "Cess")
+			for _, x := range r1.HSN[k] {
+				row(x.HSN, tax.SafeCell(x.Unit), x.Quantity, x.Value, x.Rate, x.Taxable, x.IGST, x.CGST, x.SGST, x.Cess)
+			}
+		}
+		row()
+		row("13 Documents issued")
+		row("Nature of document", "From", "To", "Total number", "Cancelled", "Net issued")
+		for _, x := range r1.Docs {
+			row("Invoices for outward supply", x.From, x.To, strconv.Itoa(x.Total), strconv.Itoa(x.Cancelled), strconv.Itoa(x.Net))
+		}
+	} else {
+		row("GSTR-3B", gstin, g.month)
+		row()
+		row("3.1 Outward supplies and inward supplies liable to reverse charge")
+		row("Nature of supplies", "Taxable value", "Integrated tax", "Central tax", "State/UT tax", "Cess")
+		for _, x := range r3.Outward {
+			row(x.Key+" "+x.Label, x.Taxable, x.IGST, x.CGST, x.SGST, x.Cess)
+		}
+		row()
+		row("3.2 Inter-state supplies to unregistered persons")
+		row("Place of supply", "Taxable value", "Integrated tax")
+		for _, x := range r3.InterStateB2C {
+			row(pos(x.POS), x.Taxable, x.IGST)
+		}
+		row()
+		row("4 Eligible ITC")
+		row("Details", "Integrated tax", "Central tax", "State/UT tax", "Cess")
+		for _, x := range append(append([]gstr3bRow{}, r3.ITC...), r3.ITCReversed...) {
+			row(x.Key+" "+x.Label, x.IGST, x.CGST, x.SGST, x.Cess)
+		}
+		row("4(C) Net ITC available", r3.NetITC.IGST, r3.NetITC.CGST, r3.NetITC.SGST, r3.NetITC.Cess)
+		row()
+		row("5 Exempt, nil rated and non-GST inward supplies")
+		row("Nature of supplies", "Inter-state", "Intra-state")
+		for _, x := range r3.InwardExempt {
+			row(x.Label, x.Inter, x.Intra)
+		}
+		row()
+		row("6.1 Payment of tax")
+		row("Description", "Tax payable", "Paid through ITC: integrated", "Paid through ITC: central", "Paid through ITC: state/UT", "Tax paid in cash", "Reverse charge paid in cash")
+		for _, x := range r3.Payment {
+			row(x.Head, x.Payable, x.ByIGST, x.ByCGST, x.BySGST, x.Cash, x.RCM)
+		}
+		row("Total cash", r3.CashTotal)
+	}
+	err = h.tx(q, resGST, authz.Download, func(tx pgx.Tx) error {
+		q.audit(tx, "reports.gst_exported", "gst_return", "", map[string]any{"return": which, "month": g.month, "state": g.state})
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	cw.Flush()
+	sendCSV(w, fmt.Sprintf("%s-%s-%s.csv", which, g.state, strings.ReplaceAll(g.month, "-", "")), buf.Bytes())
+}

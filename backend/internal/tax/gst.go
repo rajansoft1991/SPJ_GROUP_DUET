@@ -1,0 +1,131 @@
+package tax
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// State is a GST state or union territory, by its two-digit code.
+type State struct {
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+// States lists the GST state codes. 96 stands for outside India: exports and imports.
+var States = []State{
+	{"01", "Jammu and Kashmir"}, {"02", "Himachal Pradesh"}, {"03", "Punjab"}, {"04", "Chandigarh"},
+	{"05", "Uttarakhand"}, {"06", "Haryana"}, {"07", "Delhi"}, {"08", "Rajasthan"}, {"09", "Uttar Pradesh"},
+	{"10", "Bihar"}, {"11", "Sikkim"}, {"12", "Arunachal Pradesh"}, {"13", "Nagaland"}, {"14", "Manipur"},
+	{"15", "Mizoram"}, {"16", "Tripura"}, {"17", "Meghalaya"}, {"18", "Assam"}, {"19", "West Bengal"},
+	{"20", "Jharkhand"}, {"21", "Odisha"}, {"22", "Chhattisgarh"}, {"23", "Madhya Pradesh"}, {"24", "Gujarat"},
+	{"26", "Dadra and Nagar Haveli and Daman and Diu"}, {"27", "Maharashtra"}, {"29", "Karnataka"}, {"30", "Goa"},
+	{"31", "Lakshadweep"}, {"32", "Kerala"}, {"33", "Tamil Nadu"}, {"34", "Puducherry"},
+	{"35", "Andaman and Nicobar Islands"}, {"36", "Telangana"}, {"37", "Andhra Pradesh"}, {"38", "Ladakh"},
+	{"97", "Other territory"}, {"96", "Outside India (export)"},
+}
+
+// Abroad is the state code for places outside India.
+const Abroad = "96"
+
+// StateName gives the name of a state code, or "" when the code is unknown.
+func StateName(code string) string {
+	for _, s := range States {
+		if s.Code == code {
+			return s.Name
+		}
+	}
+	return ""
+}
+
+// StateCodeOf finds a state by name, as typed in a branch address.
+func StateCodeOf(name string) string {
+	n := strings.ToLower(strings.TrimSpace(name))
+	for _, s := range States {
+		if strings.ToLower(s.Name) == n {
+			return s.Code
+		}
+	}
+	return ""
+}
+
+// StateOrCode names a state for messages, falling back to its code.
+func StateOrCode(code string) string {
+	if n := StateName(code); n != "" {
+		return n
+	}
+	return "state " + code
+}
+
+// BranchState is the GST state of a branch: the state in its address, else the first two
+// digits of the company's GSTIN. "" means GST cannot be worked out until the address is set.
+func BranchState(addressState, companyGSTIN string) string {
+	if c := StateCodeOf(addressState); c != "" {
+		return c
+	}
+	if len(companyGSTIN) >= 2 && StateName(companyGSTIN[:2]) != "" {
+		return companyGSTIN[:2]
+	}
+	return ""
+}
+
+// GSTINPattern is the shape of a GST identification number: state, PAN, entity, Z, check character.
+var GSTINPattern = regexp.MustCompile(`^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$`)
+
+// HSNPattern accepts 4, 6 or 8 digit HSN (goods) and SAC (services) codes.
+var HSNPattern = regexp.MustCompile(`^[0-9]{4}([0-9]{2}){0,2}$`)
+
+// RateList is every GST rate a line may carry, in hundredths of a percent.
+var RateList = []int64{0, 10, 25, 100, 150, 300, 500, 600, 750, 1200, 1800, 2800, 4000}
+
+// ValidRate reports whether a rate, in hundredths of a percent, is in RateList.
+func ValidRate(bps int64) bool {
+	for _, r := range RateList {
+		if r == bps {
+			return true
+		}
+	}
+	return false
+}
+
+// Rates lists the GST rates as decimal text for forms.
+func Rates() []string {
+	out := make([]string, len(RateList))
+	for i, r := range RateList {
+		out[i] = FormatFixed(r, ScalePct)
+	}
+	return out
+}
+
+// DateLayout is the date format of the API.
+const DateLayout = "2006-01-02"
+
+var ist = time.FixedZone("IST", 5*3600+1800)
+
+// Today is the current date in India, at midnight UTC so it compares with dates read from the API.
+func Today() time.Time {
+	y, m, d := time.Now().In(ist).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}
+
+// FiscalYear labels the financial year a date falls in: "2627" for April 2026 to March 2027
+// when the year starts in April, or "2026" when it starts in January.
+func FiscalYear(d time.Time, startMonth int) string {
+	y := d.Year()
+	if startMonth == 1 {
+		return fmt.Sprintf("%d", y)
+	}
+	if int(d.Month()) < startMonth {
+		y--
+	}
+	return fmt.Sprintf("%02d%02d", y%100, (y+1)%100)
+}
+
+// SafeCell stops a spreadsheet from running text typed by users as a formula.
+func SafeCell(s string) string {
+	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+	return s
+}

@@ -1,0 +1,254 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useId, useState } from "react";
+import { ChevronLeft, ChevronRight, Lock } from "lucide-react";
+import { STATUS_LABEL, useModuleQuery, type DocumentModule, type DocumentStatus } from "@/lib/documents";
+import { can, moduleEnabled } from "@/lib/permissions";
+import { useDocumentTitle } from "@/lib/use-document-title";
+import { cn } from "@/lib/utils";
+import { Button, buttonClass } from "@/components/ui/button";
+import { Badge, Card } from "@/components/ui/display";
+import { Input } from "@/components/ui/form";
+import { useCompany } from "@/components/shell/context";
+import { PageHeader, type Crumb } from "@/components/shell/page-header";
+
+// Pieces every document module (sales, purchase) draws its pages with.
+
+export const MODULE_LABEL: Record<DocumentModule, string> = { sales: "Sales", purchase: "Purchase", inventory: "Inventory", finance: "Finance", reports: "Reports" };
+
+/** Frame of every page of a document module: needs the module and View on the resource, here or at some branch. */
+export function ModulePage({
+  module,
+  resource,
+  title,
+  description,
+  crumbs,
+  actions,
+  children,
+  bare,
+}: {
+  module: DocumentModule;
+  resource: string;
+  title: string;
+  description?: React.ReactNode;
+  crumbs?: Crumb[];
+  actions?: React.ReactNode;
+  children: React.ReactNode;
+  /** No page header: the page draws its own. */
+  bare?: boolean;
+}) {
+  const { company, perms, href, branchId } = useCompany();
+  useDocumentTitle(`${title} · ${company.name} · SPJ ERP`);
+  const on = moduleEnabled(perms, module);
+  if (!on || !can(perms, resource, "VIEW", branchId)) {
+    const branch = branchId ? company.branches.find((b) => b.id === branchId)?.name : null;
+    return (
+      <Card className="mx-auto mt-10 max-w-lg">
+        <div className="flex flex-col items-center gap-3 px-6 py-12 text-center text-sm text-muted-foreground">
+          <span className="flex size-12 items-center justify-center rounded-full bg-muted">
+            <Lock className="size-6" />
+          </span>
+          <h1 className="text-lg font-semibold text-foreground">You cannot open {title}</h1>
+          <p>
+            {!on
+              ? `The ${MODULE_LABEL[module]} module is not switched on for ${company.name}.`
+              : branch
+                ? `None of your roles covers ${title.toLowerCase()} at ${branch}. Choose another branch in the top bar.`
+                : `None of your roles in ${company.name} includes ${title.toLowerCase()}.`}
+          </p>
+          <Link href={href("dashboard")} className={buttonClass("primary")}>
+            Go to dashboard
+          </Link>
+        </div>
+      </Card>
+    );
+  }
+  return (
+    <>
+      {!bare && (
+        <PageHeader
+          title={title}
+          description={description}
+          crumbs={[{ label: MODULE_LABEL[module] }, ...(crumbs ?? [{ label: title }])]}
+          actions={actions}
+        />
+      )}
+      {children}
+    </>
+  );
+}
+
+const statusTone = { draft: "warning", posted: "success", cancelled: "outline" } as const;
+
+export function StatusBadge({ status }: { status: DocumentStatus }) {
+  return (
+    <Badge tone={statusTone[status]} className={status === "cancelled" ? "text-muted-foreground line-through" : undefined}>
+      {STATUS_LABEL[status]}
+    </Badge>
+  );
+}
+
+/** The value after it has stopped changing for a moment, for search boxes. */
+export function useDebounced<T>(value: T, ms = 300) {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = window.setTimeout(() => setV(value), ms);
+    return () => window.clearTimeout(t);
+  }, [value, ms]);
+  return v;
+}
+
+export function Pager({ page, pageSize, total, onPage }: { page: number; pageSize: number; total: number; onPage: (p: number) => void }) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  if (total === 0) return null;
+  const from = (page - 1) * pageSize + 1;
+  const to = Math.min(total, page * pageSize);
+  return (
+    <div className="flex items-center justify-between gap-3 border-t px-4 py-2.5 text-[0.8125rem] text-muted-foreground">
+      <span className="tabular-nums">
+        {from}–{to} of {total}
+      </span>
+      {pages > 1 && (
+        <div className="flex items-center gap-1">
+          <Button variant="ghost" size="icon-sm" aria-label="Previous page" disabled={page <= 1} onClick={() => onPage(page - 1)}>
+            <ChevronLeft />
+          </Button>
+          <span className="px-1 tabular-nums">
+            Page {page} of {pages}
+          </span>
+          <Button variant="ghost" size="icon-sm" aria-label="Next page" disabled={page >= pages} onClick={() => onPage(page + 1)}>
+            <ChevronRight />
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A text box that suggests matches from the module's API as you type: arrow keys move, Enter picks,
+ * Escape closes. Without onValueChange it keeps its own text (a search box); with it, the text
+ * is the parent's (a description that can also be typed freely).
+ */
+export function Lookup<T extends { id: string }>({
+  module,
+  id,
+  path,
+  render,
+  onPick,
+  value: controlled,
+  onValueChange,
+  placeholder,
+  invalid,
+  footer,
+  empty,
+  className,
+  ariaLabel,
+  autoFocus,
+}: {
+  module: DocumentModule;
+  id: string;
+  path: (q: string) => string;
+  render: (item: T) => React.ReactNode;
+  onPick: (item: T) => void;
+  value?: string;
+  onValueChange?: (v: string) => void;
+  placeholder?: string;
+  invalid?: boolean;
+  footer?: (close: () => void) => React.ReactNode;
+  empty?: React.ReactNode;
+  className?: string;
+  ariaLabel?: string;
+  autoFocus?: boolean;
+}) {
+  const [own, setOwn] = useState("");
+  const value = controlled ?? own;
+  const setValue = onValueChange ?? setOwn;
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const q = useDebounced(value.trim(), 200);
+  const res = useModuleQuery<{ items: T[] }>(module, path(q), { enabled: open, keepPrevious: true });
+  const items = res.data?.items ?? [];
+  const listId = useId();
+  const close = () => setOpen(false);
+  const pick = (item: T) => {
+    onPick(item);
+    if (!onValueChange) setOwn("");
+    close();
+  };
+
+  return (
+    <div className="relative">
+      <Input
+        id={id}
+        role="combobox"
+        aria-label={ariaLabel}
+        aria-expanded={open}
+        aria-controls={listId}
+        aria-autocomplete="list"
+        aria-activedescendant={open && items[active] ? `${listId}-${active}` : undefined}
+        aria-invalid={invalid}
+        autoComplete="off"
+        autoFocus={autoFocus}
+        className={className}
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => {
+          setValue(e.target.value);
+          setActive(0);
+          setOpen(true);
+        }}
+        onFocus={() => setOpen(true)}
+        onBlur={close}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setOpen(true);
+            setActive((a) => Math.min(a + 1, Math.max(items.length - 1, 0)));
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setActive((a) => Math.max(a - 1, 0));
+          } else if (e.key === "Enter" && open && items[active]) {
+            e.preventDefault();
+            pick(items[active]);
+          } else if (e.key === "Escape" && open) {
+            e.stopPropagation();
+            close();
+          }
+        }}
+      />
+      {open && (
+        <div className="absolute inset-x-0 top-full z-30 mt-1 min-w-72 overflow-hidden rounded-lg border bg-popover shadow-lg">
+          <ul id={listId} role="listbox" className="scrollbar-thin max-h-72 overflow-y-auto py-1">
+            {items.map((item, i) => (
+              <li
+                key={item.id}
+                id={`${listId}-${i}`}
+                role="option"
+                aria-selected={i === active}
+                className={cn("cursor-pointer px-3 py-2 text-sm", i === active && "bg-hover")}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setActive(i)}
+                onClick={() => pick(item)}
+              >
+                {render(item)}
+              </li>
+            ))}
+            {items.length === 0 && (
+              <li className="px-3 py-2 text-[0.8125rem] text-muted-foreground">{res.isFetching ? "Searching…" : (empty ?? "No matches.")}</li>
+            )}
+          </ul>
+          {footer?.(close)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Adds days to a yyyy-mm-dd date. */
+export function addDays(date: string, days: number) {
+  const [y, m, d] = date.split("-").map(Number);
+  if (!y || !m || !d) return date;
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}

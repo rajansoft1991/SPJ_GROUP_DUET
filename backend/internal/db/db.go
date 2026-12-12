@@ -1,0 +1,99 @@
+// Package db opens the PostgreSQL pool, runs migrations and provides transaction helpers.
+package db
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	_ "github.com/jackc/pgx/v5/stdlib" // database/sql driver for goose
+	"github.com/pressly/goose/v3"
+)
+
+//go:embed migrations/*.sql
+var migrations embed.FS
+
+func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("parse DATABASE_URL: %w", err)
+	}
+	cfg.MaxConns = 20
+	cfg.MaxConnIdleTime = 5 * time.Minute
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := pool.Ping(pingCtx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("connect to database: %w", err)
+	}
+	return pool, nil
+}
+
+// Migrate applies every pending migration embedded in the binary.
+func Migrate(url string) error {
+	sqlDB, err := sql.Open("pgx", url)
+	if err != nil {
+		return err
+	}
+	defer sqlDB.Close()
+	goose.SetBaseFS(migrations)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		return err
+	}
+	return goose.Up(sqlDB, "migrations")
+}
+
+// WithTx runs fn in a transaction, committing on success and rolling back on error.
+func WithTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// InCompanyTx runs fn in a transaction scoped for row-level security: business tables
+// only show rows of the given companies (and branches, when branchIDs is not empty).
+func InCompanyTx(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID, companyIDs, branchIDs []uuid.UUID, fn func(pgx.Tx) error) error {
+	return WithTx(ctx, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx,
+			`SELECT set_config('app.company_ids', $1, true),
+			        set_config('app.branch_ids',  $2, true),
+			        set_config('app.user_id',     $3, true)`,
+			uuidArray(companyIDs), uuidArray(branchIDs), userID.String())
+		if err != nil {
+			return err
+		}
+		// A role without BYPASSRLS, so the policies hold even for a superuser connection.
+		if _, err := tx.Exec(ctx, `SET LOCAL ROLE erp_app`); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
+
+func uuidArray(ids []uuid.UUID) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = id.String()
+	}
+	return "{" + strings.Join(parts, ",") + "}"
+}

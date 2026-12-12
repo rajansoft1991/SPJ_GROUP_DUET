@@ -1,0 +1,21 @@
+"use client";
+
+import { ModulePage } from "@/components/documents/shared";
+import type { Crumb } from "@/components/shell/page-header";
+
+export { fieldErrors, formatDate, formError, Loaded, Segmented } from "@/components/admin/shared";
+export { addDays, Lookup, Pager, StatusBadge, useDebounced } from "@/components/documents/shared";
+
+/** Frame of every sales page: needs the module and View on the resource, here or at some branch. */
+export function SalesPage(props: {
+  resource: string;
+  title: string;
+  description?: React.ReactNode;
+  crumbs?: Crumb[];
+  actions?: React.ReactNode;
+  children: React.ReactNode;
+  /** No page header: the page draws its own. */
+  bare?: boolean;
+}) {
+  return <ModulePage module="sales" {...props} />;
+}

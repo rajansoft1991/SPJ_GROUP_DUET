@@ -1,0 +1,510 @@
+"use client";
+
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { Plus, RotateCw, Trash2, X } from "lucide-react";
+import { toast } from "sonner";
+import { ApiError, errorMessage } from "@/lib/api";
+import { can } from "@/lib/permissions";
+import {
+  formatAmount,
+  formatFixed,
+  NATURE_LABEL,
+  parseFixed,
+  rupees,
+  useFinance,
+  useFinanceCall,
+  type AccountOption,
+  type Journal,
+  type JournalOptions,
+  type Nature,
+  type Party,
+} from "@/lib/finance";
+import { cn } from "@/lib/utils";
+import { Button, buttonClass } from "@/components/ui/button";
+import { Select, Textarea } from "@/components/ui/controls";
+import { Alert, Card, CardBody, CardHeader } from "@/components/ui/display";
+import { Field, Input } from "@/components/ui/form";
+import { useCompany } from "@/components/shell/context";
+import { PageHeader } from "@/components/shell/page-header";
+import { fieldErrors, FinancePage, formError, Loaded, Lookup } from "./shared";
+
+/** New journal voucher, or a draft to edit. */
+export function JournalFormView({ entryId }: { entryId?: string }) {
+  const { perms, branchId, href } = useCompany();
+  const entry = useFinance<Journal>(`journals/${entryId}`, { enabled: !!entryId });
+  const canStart = entryId ? true : can(perms, "finance.journal", "CREATE", branchId);
+  const options = useFinance<JournalOptions>("journals/options", { enabled: canStart });
+  const title = entryId ? "Edit draft journal" : "New journal voucher";
+
+  return (
+    <FinancePage resource="finance.journal" title={title} bare>
+      <PageHeader
+        title={title}
+        crumbs={[
+          { label: "Finance" },
+          { label: "Journal entries", href: href("finance/journals") },
+          ...(entryId ? [{ label: "Draft", href: href(`finance/journals/${entryId}`) }, { label: "Edit" }] : [{ label: "New" }]),
+        ]}
+      />
+      {!canStart ? (
+        <Alert tone="error" title="You cannot make journal vouchers here">
+          Your roles do not include creating journal entries{branchId ? " at the branch chosen in the top bar" : ""}.
+        </Alert>
+      ) : entryId ? (
+        <Loaded query={entry} rows={8}>
+          {(d) =>
+            !d.can.edit ? (
+              <Alert tone="error" title="This entry cannot be edited">
+                {d.source !== "manual"
+                  ? "It was posted by a document; change or cancel that document instead."
+                  : d.status === "draft"
+                    ? `Your roles do not include editing journal entries at ${d.branch.name}.`
+                    : "Only drafts can be edited. An approved journal can be cancelled and made again."}{" "}
+                <Link href={href(`finance/journals/${d.id}`)} className="text-primary hover:underline">
+                  Open it
+                </Link>
+              </Alert>
+            ) : (
+              <Loaded query={options} rows={8}>
+                {(o) => <JournalForm key={d.version} options={o} entry={d} onReload={() => entry.refetch()} />}
+              </Loaded>
+            )
+          }
+        </Loaded>
+      ) : (
+        <Loaded query={options} rows={8}>
+          {(o) => <JournalForm options={o} />}
+        </Loaded>
+      )}
+    </FinancePage>
+  );
+}
+
+type LineDraft = {
+  key: string;
+  accountId: string;
+  party: { id: string; name: string } | null;
+  debit: string;
+  credit: string;
+  narration: string;
+};
+
+let lineSeq = 0;
+const newKey = () => `j${++lineSeq}`;
+const blank = (): LineDraft => ({ key: newKey(), accountId: "", party: null, debit: "", credit: "", narration: "" });
+
+const FORM_FIELDS = ["branchId", "date", "narration", "reference", "lines"];
+const NATURES: Nature[] = ["asset", "liability", "equity", "income", "expense"];
+const ZERO = BigInt(0);
+
+function JournalForm({ options, entry, onReload }: { options: JournalOptions; entry?: Journal; onReload?: () => void }) {
+  const { perms, branchId: workingBranch, href } = useCompany();
+  const router = useRouter();
+  const { call, refresh } = useFinanceCall();
+  const branches = options.branches.filter((b) => (entry ? b.canEdit : b.canCreate));
+  const [branchId, setBranchId] = useState(entry?.branch.id ?? (branches.find((b) => b.id === workingBranch) ?? branches[0])?.id ?? "");
+  const [date, setDate] = useState(entry?.date ?? options.today);
+  const [narration, setNarration] = useState(entry?.narration ?? "");
+  const [reference, setReference] = useState(entry?.reference ?? "");
+  const [lines, setLines] = useState<LineDraft[]>(() =>
+    entry
+      ? entry.lines.map((l) => ({
+          key: newKey(),
+          accountId: l.account.id,
+          party: l.party ? { id: l.party.id, name: l.party.name } : null,
+          debit: /[1-9]/.test(l.debit) ? l.debit : "",
+          credit: /[1-9]/.test(l.credit) ? l.credit : "",
+          narration: l.narration,
+        }))
+      : [blank(), blank()],
+  );
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const accounts = new Map(options.accounts.map((a) => [a.id, a]));
+  const canApprove = can(perms, "finance.journal", "APPROVE", branchId || null);
+  const future = date > options.today;
+
+  const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  const amount = (s: string) => (s.trim() === "" ? ZERO : parseFixed(s, 2));
+  const debits = lines.reduce((t, l) => t + (amount(l.debit) ?? ZERO), ZERO);
+  const credits = lines.reduce((t, l) => t + (amount(l.credit) ?? ZERO), ZERO);
+  const difference = debits - credits;
+  const badAmount = lines.some((l) => amount(l.debit) === null || amount(l.credit) === null);
+
+  /** Fills the empty side of a line with what balances the entry. */
+  const balanceLine = (l: LineDraft) => {
+    const others = lines.filter((x) => x.key !== l.key);
+    const dr = others.reduce((t, x) => t + (amount(x.debit) ?? ZERO), ZERO);
+    const cr = others.reduce((t, x) => t + (amount(x.credit) ?? ZERO), ZERO);
+    const gap = dr - cr;
+    if (gap > ZERO) setLine(l.key, { credit: formatFixed(gap, 2), debit: "" });
+    else if (gap < ZERO) setLine(l.key, { debit: formatFixed(-gap, 2), credit: "" });
+  };
+
+  const save = useMutation({
+    mutationFn: async (approve: boolean) => {
+      const body = {
+        branchId: branchId || null,
+        date,
+        narration,
+        reference,
+        version: entry?.version ?? 0,
+        lines: lines.map((l) => ({
+          accountId: l.accountId || null,
+          partyId: accounts.get(l.accountId)?.partyType ? (l.party?.id ?? null) : null,
+          debit: l.debit,
+          credit: l.credit,
+          narration: l.narration,
+        })),
+      };
+      const { id } = entry
+        ? await call<{ id: string }>(`journals/${entry.id}`, "PUT", body)
+        : await call<{ id: string }>("journals", "POST", body, { "Idempotency-Key": idempotencyKey });
+      if (!approve) return { id, number: null, approveError: null };
+      try {
+        const { number } = await call<{ number: string }>(`journals/${id}/approve`, "POST");
+        return { id, number, approveError: null };
+      } catch (e) {
+        return { id, number: null, approveError: e };
+      }
+    },
+    onSuccess: ({ id, number, approveError }) => {
+      refresh();
+      if (approveError) toast.error(`Saved as a draft, but not approved: ${errorMessage(approveError)}`);
+      else toast.success(number ? `Journal ${number} approved and posted.` : "Draft saved.");
+      router.push(href(`finance/journals/${id}`));
+    },
+  });
+
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, [...FORM_FIELDS, ...Object.keys(errors).filter((k) => k.startsWith("lines."))]);
+  const stale = save.error instanceof ApiError && save.error.code === "stale";
+  const lineError = (i: number, f: string) => errors[`lines.${i}.${f}`];
+
+  return (
+    <form
+      className="space-y-6 pb-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate(false);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
+      }}
+    >
+      {stale ? (
+        <Alert tone="error" title="Someone else saved this journal after you opened it">
+          <p>Reload it to see their changes; what you typed here will be lost.</p>
+          <Button type="button" variant="outline" size="sm" className="mt-2" onClick={onReload}>
+            <RotateCw />
+            Reload
+          </Button>
+        </Alert>
+      ) : (
+        general && <Alert tone="error">{general}</Alert>
+      )}
+
+      <Card>
+        <CardHeader title="Voucher" description="Every line is booked in the books of this branch. Approval gives it the branch's next JV number." />
+        <CardBody className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <Field label="Branch" htmlFor="jv-branch" error={errors.branchId}>
+            <Select id="jv-branch" required value={branchId} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
+              {branches.length === 0 && <option value="">No branch available</option>}
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field
+            label="Date"
+            htmlFor="jv-date"
+            error={errors.date}
+            hint={future ? "In the future: it can be saved, but approved only on that day." : "The day the books record it."}
+          >
+            <Input id="jv-date" type="date" required value={date} aria-invalid={!!errors.date} onChange={(e) => setDate(e.target.value)} />
+          </Field>
+          <Field label="Reference" htmlFor="jv-ref" error={errors.reference} hint="Bill, receipt or agreement number.">
+            <Input id="jv-ref" maxLength={40} value={reference} aria-invalid={!!errors.reference} onChange={(e) => setReference(e.target.value)} />
+          </Field>
+          <div className="md:col-span-2 xl:col-span-4">
+            <Field label="Narration" htmlFor="jv-narration" error={errors.narration} hint="What this entry is for. Printed on the voucher.">
+              <Textarea
+                id="jv-narration"
+                required
+                rows={2}
+                maxLength={500}
+                value={narration}
+                aria-invalid={!!errors.narration}
+                onChange={(e) => setNarration(e.target.value)}
+              />
+            </Field>
+          </div>
+        </CardBody>
+      </Card>
+
+      <Card className="overflow-visible">
+        <CardHeader
+          title="Lines"
+          description="Each line debits or credits one account. Debits must equal credits. Trade receivables and payables lines name the customer or supplier."
+        />
+        {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
+        <div className="overflow-x-auto px-2 pb-2 pt-3">
+          <table className="w-full min-w-[52rem] text-sm">
+            <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
+              <tr>
+                <th className="w-8 px-2 py-2 font-medium">#</th>
+                <th className="px-2 py-2 font-medium">Account</th>
+                <th className="w-36 px-2 py-2 text-right font-medium">Debit</th>
+                <th className="w-36 px-2 py-2 text-right font-medium">Credit</th>
+                <th className="w-10 px-1 py-2">
+                  <span className="sr-only">Remove</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l, i) => {
+                const acc = accounts.get(l.accountId);
+                const cell = "h-9 px-2 text-[0.8125rem] text-right tabular-nums";
+                return (
+                  <tr key={l.key} className="border-t align-top">
+                    <td className="px-2 py-3 text-muted-foreground tabular-nums">{i + 1}</td>
+                    <td className="space-y-1.5 px-2 py-1.5">
+                      <AccountSelect
+                        id={`jv-acc-${l.key}`}
+                        label={`Line ${i + 1} account`}
+                        accounts={options.accounts}
+                        value={l.accountId}
+                        invalid={!!lineError(i, "accountId")}
+                        onChange={(id) => setLine(l.key, { accountId: id, party: accounts.get(id)?.partyType === acc?.partyType ? l.party : null })}
+                      />
+                      {acc?.partyType &&
+                        (l.party ? (
+                          <span className="inline-flex h-8 items-center gap-1 rounded-md border bg-muted/40 pl-2.5 pr-1 text-[0.8125rem]">
+                            <span className="text-muted-foreground">{acc.partyType === "customer" ? "Customer:" : "Supplier:"}</span> {l.party.name}
+                            <Button type="button" variant="ghost" size="icon-sm" aria-label={`Change the ${acc.partyType} on line ${i + 1}`} onClick={() => setLine(l.key, { party: null })}>
+                              <X />
+                            </Button>
+                          </span>
+                        ) : (
+                          <Lookup<Party>
+                            module="finance"
+                            id={`jv-party-${l.key}`}
+                            ariaLabel={`Line ${i + 1} ${acc.partyType}`}
+                            className="h-8 text-[0.8125rem]"
+                            invalid={!!lineError(i, "partyId")}
+                            placeholder={`Search the ${acc.partyType} by name, code or GSTIN…`}
+                            path={(q) => `journals/parties?type=${acc.partyType}&q=${encodeURIComponent(q)}`}
+                            onPick={(p) => setLine(l.key, { party: { id: p.id, name: p.name } })}
+                            render={(p) => (
+                              <div className={cn(!p.active && "text-muted-foreground")}>
+                                <div className="font-medium">
+                                  {p.name}
+                                  {!p.active && " (inactive)"}
+                                </div>
+                                <div className="text-[0.75rem] text-muted-foreground">
+                                  {p.code}
+                                  {p.gstin && ` · ${p.gstin}`}
+                                </div>
+                              </div>
+                            )}
+                          />
+                        ))}
+                      <Input
+                        aria-label={`Line ${i + 1} note`}
+                        className="h-8 px-2 text-[0.8125rem]"
+                        placeholder="Note (optional)"
+                        maxLength={120}
+                        value={l.narration}
+                        aria-invalid={!!lineError(i, "narration")}
+                        onChange={(e) => setLine(l.key, { narration: e.target.value })}
+                      />
+                      <CellError text={lineError(i, "accountId") ?? lineError(i, "partyId") ?? lineError(i, "narration")} />
+                    </td>
+                    {(["debit", "credit"] as const).map((side) => (
+                      <td key={side} className="px-2 py-1.5">
+                        <Input
+                          aria-label={`Line ${i + 1} ${side}`}
+                          className={cell}
+                          inputMode="decimal"
+                          placeholder={side === "debit" ? (l.credit ? "" : "0.00") : l.debit ? "" : "0.00"}
+                          value={l[side]}
+                          aria-invalid={!!lineError(i, side) || amount(l[side]) === null}
+                          onChange={(e) =>
+                            setLine(l.key, side === "debit" ? { debit: e.target.value, credit: e.target.value ? "" : l.credit } : { credit: e.target.value, debit: e.target.value ? "" : l.debit })
+                          }
+                          onBlur={() => {
+                            const v = parseFixed(l[side], 2);
+                            if (v !== null) setLine(l.key, { [side]: formatFixed(v, 2) });
+                          }}
+                          onDoubleClick={() => !l.debit && !l.credit && balanceLine(l)}
+                        />
+                        <CellError text={lineError(i, side)} />
+                      </td>
+                    ))}
+                    <td className="px-1 py-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`Remove line ${i + 1}`}
+                        disabled={lines.length <= 2}
+                        onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}
+                      >
+                        <Trash2 className="text-muted-foreground" />
+                      </Button>
+                    </td>
+                  </tr>
+                );
+              })}
+              <tr className="border-t">
+                <td colSpan={2} className="px-2 py-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={lines.length >= 100}
+                    onClick={() => {
+                      const l = blank();
+                      setLines((ls) => [...ls, l]);
+                    }}
+                  >
+                    <Plus />
+                    Add line
+                  </Button>
+                  {difference !== ZERO && !badAmount && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        const empty = lines.find((l) => !l.debit && !l.credit);
+                        if (empty) balanceLine(empty);
+                        else {
+                          const l = blank();
+                          if (difference > ZERO) l.credit = formatFixed(difference, 2);
+                          else l.debit = formatFixed(-difference, 2);
+                          setLines((ls) => [...ls, l]);
+                        }
+                      }}
+                    >
+                      Balance it
+                    </Button>
+                  )}
+                </td>
+                <td className="px-2 py-2 text-right font-semibold tabular-nums">{formatAmount(debits)}</td>
+                <td className="px-2 py-2 text-right font-semibold tabular-nums">{formatAmount(credits)}</td>
+                <td />
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        <p className="text-[0.8125rem] text-muted-foreground">
+          Stock in hand is not offered: it changes only through stock adjustments, transfers, invoices and bills, so the books always match the stock
+          ledger. Double-click an empty amount to fill in what balances the entry.
+        </p>
+        <Card>
+          <CardBody className="space-y-2 text-sm">
+            <div className="flex justify-between">
+              <span>Debits</span>
+              <span className="tabular-nums">{rupees(debits)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Credits</span>
+              <span className="tabular-nums">{rupees(credits)}</span>
+            </div>
+            <div className="flex items-baseline justify-between border-t pt-3">
+              <span className="font-semibold">Difference</span>
+              <span className={cn("text-xl font-semibold tabular-nums", difference !== ZERO ? "text-destructive" : "text-success")}>
+                {difference === ZERO ? "Balanced" : rupees(difference < ZERO ? -difference : difference)}
+              </span>
+            </div>
+            {difference !== ZERO && (
+              <p className="text-[0.75rem] text-muted-foreground">{difference > ZERO ? "Debits are more than credits." : "Credits are more than debits."}</p>
+            )}
+            {badAmount && <p className="text-[0.75rem] text-destructive">Some amounts are not valid: use up to 2 decimals.</p>}
+          </CardBody>
+        </Card>
+      </div>
+
+      <div className="sticky bottom-4 z-20">
+        <Card className="flex flex-wrap items-center justify-end gap-2 px-4 py-3 shadow-lg">
+          <span className="mr-auto text-[0.8125rem] text-muted-foreground">
+            {entry ? `Draft · saved by ${entry.updatedBy ?? entry.createdBy}` : "Not saved yet"}
+            {!canApprove && " · someone who can approve will post it"}
+          </span>
+          <Link href={href(entry ? `finance/journals/${entry.id}` : "finance/journals")} className={buttonClass("ghost")}>
+            Cancel
+          </Link>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} loading={save.isPending && save.variables === false}>
+            Save draft
+          </Button>
+          {canApprove && (
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || future} onClick={() => save.mutate(true)}>
+              Save and approve
+            </Button>
+          )}
+        </Card>
+      </div>
+    </form>
+  );
+}
+
+/** A select of the open accounts, by group; Stock in hand is listed but cannot be chosen. */
+function AccountSelect({
+  id,
+  label,
+  accounts,
+  value,
+  invalid,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  accounts: AccountOption[];
+  value: string;
+  invalid: boolean;
+  onChange: (id: string) => void;
+}) {
+  const groups: { name: string; nature: Nature; items: AccountOption[] }[] = [];
+  for (const a of accounts) {
+    let g = groups.find((x) => x.name === a.groupName);
+    if (!g) groups.push((g = { name: a.groupName, nature: a.nature, items: [] }));
+    g.items.push(a);
+  }
+  groups.sort((x, y) => NATURES.indexOf(x.nature) - NATURES.indexOf(y.nature));
+  const known = !value || accounts.some((a) => a.id === value);
+  return (
+    <Select id={id} aria-label={label} className="[&_select]:h-9 [&_select]:text-[0.8125rem]" value={value} aria-invalid={invalid} onChange={(e) => onChange(e.target.value)}>
+      <option value="" disabled>
+        Choose an account…
+      </option>
+      {!known && <option value={value}>An account that is now closed</option>}
+      {groups.map((g) => (
+        <optgroup key={g.name} label={`${NATURE_LABEL[g.nature]} · ${g.name}`}>
+          {g.items.map((a) => (
+            <option key={a.id} value={a.id} disabled={!a.postable}>
+              {a.code} {a.name}
+              {!a.postable ? " (stock documents only)" : ""}
+            </option>
+          ))}
+        </optgroup>
+      ))}
+    </Select>
+  );
+}
+
+function CellError({ text }: { text?: string }) {
+  return text ? <p className="mt-1 text-[0.75rem] leading-tight text-destructive">{text}</p> : null;
+}
+
+export function JournalEditRoute() {
+  const { entryId } = useParams<{ entryId: string }>();
+  return <JournalFormView key={entryId} entryId={entryId} />;
+}

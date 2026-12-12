@@ -1,0 +1,327 @@
+"use client";
+
+import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { Pencil, Plus, Search, Truck } from "lucide-react";
+import { toast } from "sonner";
+import { formatAmount, STATES, stateName, usePurchase, usePurchaseCall, type Address, type Supplier, type SuppliersResponse } from "@/lib/purchase";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from "@/components/ui/controls";
+import { Alert, Badge, Card } from "@/components/ui/display";
+import { Field, Input } from "@/components/ui/form";
+import { fieldErrors, formError, Loaded, Pager, PurchasePage, Segmented, supplierStateLabel, useDebounced } from "./shared";
+
+type StatusFilter = "active" | "inactive" | "all";
+
+export function SuppliersView() {
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState<StatusFilter>("active");
+  const [page, setPage] = useState(1);
+  const q = useDebounced(search.trim());
+  const params = new URLSearchParams({ q, status, page: String(page) });
+  const list = usePurchase<SuppliersResponse>(`suppliers?${params}`, { keepPrevious: true });
+  const [editing, setEditing] = useState<Supplier | "new" | null>(null);
+
+  return (
+    <PurchasePage
+      resource="purchase.supplier"
+      title="Suppliers"
+      description="Who you buy from. A supplier's state decides whether its bills carry CGST and SGST or IGST."
+      actions={
+        list.data?.canCreate && (
+          <Button onClick={() => setEditing("new")}>
+            <Plus />
+            Add supplier
+          </Button>
+        )
+      }
+    >
+      <Card className="overflow-hidden">
+        <div className="flex flex-col gap-3 border-b p-4 sm:flex-row sm:items-center">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              aria-label="Search suppliers"
+              placeholder="Search by name, code, GSTIN or phone…"
+              className="h-9 pl-9"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+            />
+          </div>
+          <Segmented
+            label="Status"
+            value={status}
+            onChange={(v) => {
+              setStatus(v);
+              setPage(1);
+            }}
+            options={[
+              { value: "active", label: "Active" },
+              { value: "inactive", label: "Inactive" },
+              { value: "all", label: "All" },
+            ]}
+          />
+        </div>
+        <Loaded query={list}>
+          {(data) =>
+            data.items.length === 0 ? (
+              <EmptyState icon={<Truck />} title={q ? "No supplier matches your search" : "No suppliers here yet"}>
+                {!q && data.canCreate && "Add your first supplier to start booking their bills."}
+              </EmptyState>
+            ) : (
+              <div className={cn(list.isPlaceholderData && "opacity-60 transition-opacity")}>
+                <Table>
+                  <THead>
+                    <tr>
+                      <TH>Supplier</TH>
+                      <TH>GSTIN</TH>
+                      <TH>State</TH>
+                      <TH className="text-right">Credit</TH>
+                      <TH className="text-right">Approved bills</TH>
+                      <TH>Status</TH>
+                      <TH className="w-12">
+                        <span className="sr-only">Edit</span>
+                      </TH>
+                    </tr>
+                  </THead>
+                  <tbody>
+                    {data.items.map((s) => (
+                      <TR key={s.id} className={cn(!s.isActive && "text-muted-foreground")}>
+                        <TD>
+                          <div className="font-medium">{s.name}</div>
+                          <div className="text-[0.75rem] text-muted-foreground">
+                            <code>{s.code}</code>
+                            {s.address.city && ` · ${s.address.city}`}
+                            {s.phone && ` · ${s.phone}`}
+                          </div>
+                        </TD>
+                        <TD>
+                          {s.gstin ? (
+                            <code className="text-[0.8125rem]">{s.gstin}</code>
+                          ) : (
+                            <Badge tone="neutral">{s.stateCode === "96" ? "Foreign" : "Unregistered"}</Badge>
+                          )}
+                        </TD>
+                        <TD className="text-[0.8125rem]">{s.state}</TD>
+                        <TD className="text-right tabular-nums">{s.creditDays ? `${s.creditDays} days` : "Cash"}</TD>
+                        <TD className="text-right tabular-nums">
+                          {s.bills > 0 ? (
+                            <>
+                              <div>₹{formatAmount(s.purchased)}</div>
+                              <div className="text-[0.75rem] text-muted-foreground">
+                                {s.bills} bill{s.bills === 1 ? "" : "s"}
+                              </div>
+                            </>
+                          ) : (
+                            "—"
+                          )}
+                        </TD>
+                        <TD>
+                          <Badge tone={s.isActive ? "success" : "outline"}>{s.isActive ? "Active" : "Inactive"}</Badge>
+                        </TD>
+                        <TD>
+                          {data.canEdit && (
+                            <Button variant="ghost" size="icon-sm" aria-label={`Edit ${s.name}`} onClick={() => setEditing(s)}>
+                              <Pencil className="text-muted-foreground" />
+                            </Button>
+                          )}
+                        </TD>
+                      </TR>
+                    ))}
+                  </tbody>
+                </Table>
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
+              </div>
+            )
+          }
+        </Loaded>
+      </Card>
+      {editing && <SupplierDialog supplier={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+    </PurchasePage>
+  );
+}
+
+export type PickedSupplier = Pick<Supplier, "id" | "code" | "name" | "gstin" | "stateCode" | "state" | "address" | "email" | "phone" | "creditDays">;
+
+const emptyAddress: Address = { line1: "", line2: "", city: "", postalCode: "" };
+const GSTIN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+
+export function SupplierDialog({
+  supplier,
+  onClose,
+  onSaved,
+}: {
+  supplier: Supplier | null;
+  onClose: () => void;
+  onSaved?: (s: PickedSupplier) => void;
+}) {
+  const { call, refresh } = usePurchaseCall();
+  const [code, setCode] = useState(supplier?.code ?? "");
+  const [name, setName] = useState(supplier?.name ?? "");
+  const [gstin, setGstin] = useState(supplier?.gstin ?? "");
+  const [stateCode, setStateCode] = useState(supplier?.stateCode ?? "");
+  const [address, setAddress] = useState<Address>({ ...emptyAddress, ...supplier?.address });
+  const [email, setEmail] = useState(supplier?.email ?? "");
+  const [phone, setPhone] = useState(supplier?.phone ?? "");
+  const [creditDays, setCreditDays] = useState(String(supplier?.creditDays ?? 30));
+  const [isActive, setIsActive] = useState(supplier?.isActive ?? true);
+
+  const save = useMutation({
+    mutationFn: () => {
+      const body = { name, gstin, stateCode, address, email, phone, creditDays: Number(creditDays) || 0 };
+      return supplier
+        ? call<void>(`suppliers/${supplier.id}`, "PUT", { ...body, isActive }).then(() => ({ id: supplier.id, code: supplier.code }))
+        : call<{ id: string; code: string }>("suppliers", "POST", { ...body, code });
+    },
+    onSuccess: ({ id, code: savedCode }) => {
+      toast.success(supplier ? `${name} saved.` : `${name} added as ${savedCode}.`);
+      refresh();
+      onSaved?.({
+        id, code: savedCode, name, gstin, stateCode, state: supplierStateLabel(stateCode, stateName(stateCode)), address, email, phone,
+        creditDays: Number(creditDays) || 0,
+      });
+      onClose();
+    },
+  });
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, [
+    "code", "name", "gstin", "stateCode", "email", "phone", "creditDays", "address.line1", "address.line2", "address.city", "address.postalCode",
+  ]);
+  const addr = (k: keyof Address) => (e: React.ChangeEvent<HTMLInputElement>) => setAddress((a) => ({ ...a, [k]: e.target.value }));
+  const gstinState = GSTIN.test(gstin) ? gstin.slice(0, 2) : null;
+
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={supplier ? `Edit ${supplier.name}` : "Add a supplier"}
+      className="max-w-xl"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button form="supplier-form" type="submit" loading={save.isPending}>
+            {supplier ? "Save" : "Add supplier"}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="supplier-form"
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        {general && <Alert tone="error">{general}</Alert>}
+        <div className="grid gap-4 sm:grid-cols-[9rem_minmax(0,1fr)]">
+          <Field label="Code" htmlFor="su-code" error={errors.code} hint={supplier ? "Fixed" : "Blank for the next number"}>
+            <Input
+              id="su-code"
+              className="font-mono uppercase"
+              maxLength={20}
+              disabled={!!supplier}
+              placeholder="S0008"
+              value={code}
+              aria-invalid={!!errors.code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+            />
+          </Field>
+          <Field label="Name" htmlFor="su-name" error={errors.name}>
+            <Input id="su-name" required maxLength={120} autoFocus value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="GSTIN" htmlFor="su-gstin" error={errors.gstin} hint="Blank for an unregistered or foreign supplier.">
+            <Input
+              id="su-gstin"
+              className="font-mono uppercase"
+              maxLength={15}
+              placeholder="27AABCS1234F1Z5"
+              value={gstin}
+              aria-invalid={!!errors.gstin}
+              onChange={(e) => {
+                const v = e.target.value.toUpperCase().replace(/\s/g, "");
+                setGstin(v);
+                if (GSTIN.test(v) && stateName(v.slice(0, 2))) setStateCode(v.slice(0, 2));
+              }}
+            />
+          </Field>
+          <Field
+            label="State"
+            htmlFor="su-state"
+            error={errors.stateCode}
+            hint={gstinState ? "Taken from the GSTIN." : "Where the supplier bills from."}
+          >
+            <Select
+              id="su-state"
+              required
+              value={stateCode}
+              disabled={!!gstinState}
+              aria-invalid={!!errors.stateCode}
+              onChange={(e) => setStateCode(e.target.value)}
+            >
+              <option value="" disabled>
+                Choose…
+              </option>
+              {STATES.map((s) => (
+                <option key={s.code} value={s.code}>
+                  {s.code} · {supplierStateLabel(s.code, s.name)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+        <Field label="Address" htmlFor="su-line1" error={errors["address.line1"]}>
+          <Input id="su-line1" placeholder="Building and street" maxLength={120} value={address.line1} onChange={addr("line1")} />
+        </Field>
+        <Input aria-label="Address line 2" placeholder="Area or landmark (optional)" maxLength={120} value={address.line2} onChange={addr("line2")} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="City" htmlFor="su-city" error={errors["address.city"]}>
+            <Input id="su-city" maxLength={120} value={address.city} onChange={addr("city")} />
+          </Field>
+          <Field label="PIN or postal code" htmlFor="su-pin" error={errors["address.postalCode"]}>
+            <Input id="su-pin" maxLength={10} value={address.postalCode} onChange={addr("postalCode")} />
+          </Field>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem]">
+          <Field label="Email" htmlFor="su-email" error={errors.email}>
+            <Input id="su-email" type="email" maxLength={120} value={email} aria-invalid={!!errors.email} onChange={(e) => setEmail(e.target.value)} />
+          </Field>
+          <Field label="Phone" htmlFor="su-phone" error={errors.phone}>
+            <Input id="su-phone" type="tel" maxLength={20} value={phone} aria-invalid={!!errors.phone} onChange={(e) => setPhone(e.target.value)} />
+          </Field>
+          <Field label="Credit days" htmlFor="su-credit" error={errors.creditDays} hint="Sets the due date.">
+            <Input
+              id="su-credit"
+              type="number"
+              min={0}
+              max={365}
+              value={creditDays}
+              aria-invalid={!!errors.creditDays}
+              onChange={(e) => setCreditDays(e.target.value)}
+            />
+          </Field>
+        </div>
+        {supplier && (
+          <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
+            <div>
+              <label htmlFor="su-active" className="text-sm font-medium">
+                Active
+              </label>
+              <p className="text-[0.8125rem] text-muted-foreground">An inactive supplier keeps its bills, but no new bill can be booked for it.</p>
+            </div>
+            <Switch id="su-active" checked={isActive} onCheckedChange={setIsActive} />
+          </div>
+        )}
+      </form>
+    </FormDialog>
+  );
+}

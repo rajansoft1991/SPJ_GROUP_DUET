@@ -1,0 +1,87 @@
+import type { Preferences } from "./preferences";
+
+export type Action = "VIEW" | "READ" | "CREATE" | "EDIT" | "DELETE" | "DOWNLOAD" | "PRINT" | "APPROVE" | "IMPORT";
+
+export const ACTIONS: Action[] = ["VIEW", "READ", "CREATE", "EDIT", "DELETE", "DOWNLOAD", "PRINT", "APPROVE", "IMPORT"];
+
+export type Profile = {
+  id: string;
+  email: string;
+  fullName: string;
+  phone: string | null;
+  isSuperAdmin: boolean;
+  mustChangePassword: boolean;
+  passwordChangedAt: string;
+  lastLoginAt: string | null;
+  defaultCompanyId: string | null;
+  preferences: Partial<Preferences>;
+};
+
+export type Branch = { id: string; code: string; name: string; kind: BranchKind };
+export type BranchKind = "head_office" | "branch" | "plant" | "warehouse" | "store" | "office";
+
+export type TypePath = {
+  categoryId: string;
+  category: string;
+  subCategoryId: string;
+  subCategory: string;
+  typeId: string;
+  type: string;
+  primary: boolean;
+};
+
+export type GrantLevel = "platform" | "group" | "category" | "subCategory" | "type" | "company" | "branch";
+export type Grant = { role: string; level: GrantLevel; at: string };
+
+export type Company = {
+  id: string;
+  code: string;
+  name: string;
+  legalName: string;
+  currency: string;
+  groupId: string;
+  group: string;
+  types: TypePath[];
+  branches: Branch[];
+  allBranches: boolean;
+  grants: Grant[];
+};
+
+export type MeResponse = { user: Profile; companies: Company[] };
+
+export type PermissionsResponse = {
+  company: Company;
+  version: string;
+  superAdmin: boolean;
+  modules: string[];
+  permissions: Record<string, Action[]>;
+  branchPermissions: Record<string, Record<string, Action[]>>;
+};
+
+export type SessionInfo = {
+  id: string;
+  userAgent: string | null;
+  ip: string | null;
+  createdAt: string;
+  lastUsedAt: string;
+  current: boolean;
+};
+
+export const LEVEL_LABEL: Record<GrantLevel, string> = {
+  platform: "Platform",
+  group: "Group",
+  category: "Category",
+  subCategory: "Sub-category",
+  type: "Type of business",
+  company: "Company",
+  branch: "Branch",
+};
+
+export const BRANCH_KIND_LABEL: Record<BranchKind, string> = {
+  head_office: "Head office",
+  branch: "Branch",
+  plant: "Plant",
+  warehouse: "Warehouse",
+  store: "Store",
+  office: "Office",
+};

@@ -1,0 +1,146 @@
+// Package httpx holds JSON helpers, error responses and shared HTTP middleware.
+package httpx
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5/middleware"
+)
+
+// Error is the body of every error response: {"error": {"code": "...", "message": "..."}}.
+type Error struct {
+	Code    string            `json:"code"`
+	Message string            `json:"message"`
+	Fields  map[string]string `json:"fields,omitempty"`
+}
+
+func JSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	if v != nil {
+		_ = json.NewEncoder(w).Encode(v)
+	}
+}
+
+func Fail(w http.ResponseWriter, status int, code, message string) {
+	JSON(w, status, map[string]Error{"error": {Code: code, Message: message}})
+}
+
+func FailFields(w http.ResponseWriter, status int, code, message string, fields map[string]string) {
+	JSON(w, status, map[string]Error{"error": {Code: code, Message: message, Fields: fields}})
+}
+
+// Internal logs the error and returns a generic 500.
+func Internal(w http.ResponseWriter, r *http.Request, err error) {
+	slog.Error("request failed", "err", err, "path", r.URL.Path, "request_id", middleware.GetReqID(r.Context()))
+	Fail(w, http.StatusInternalServerError, "internal", "Something went wrong. Please try again.")
+}
+
+// Decode reads a JSON body of at most 1 MiB and rejects unknown fields.
+func Decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
+		Fail(w, http.StatusBadRequest, "bad_request", "The request body is not valid JSON.")
+		return false
+	}
+	return true
+}
+
+// ClientIP returns the caller's IP (chi's RealIP middleware has already applied proxy headers).
+func ClientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// RequireXHR blocks cross-site form posts: unsafe methods must carry X-Requested-With,
+// which a browser only sends cross-origin after a CORS preflight that this API never allows.
+func RequireXHR(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			if r.Header.Get("X-Requested-With") == "" {
+				Fail(w, http.StatusForbidden, "csrf", "Missing X-Requested-With header.")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// SecurityHeaders sets conservative headers on every API response.
+func SecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Logger writes one structured log line per request.
+func Logger(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		start := time.Now()
+		next.ServeHTTP(ww, r)
+		if strings.HasSuffix(r.URL.Path, "/health") {
+			return
+		}
+		slog.Info("http",
+			"method", r.Method, "path", r.URL.Path, "status", ww.Status(),
+			"ms", time.Since(start).Milliseconds(), "request_id", middleware.GetReqID(r.Context()))
+	})
+}
+
+// RateLimiter is a small fixed-window limiter keyed by any string (IP, email, ...).
+type RateLimiter struct {
+	mu     sync.Mutex
+	limit  int
+	window time.Duration
+	hits   map[string]*bucket
+}
+
+type bucket struct {
+	count int
+	reset time.Time
+}
+
+func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
+	return &RateLimiter{limit: limit, window: window, hits: map[string]*bucket{}}
+}
+
+// Allow records a hit for key and reports whether it is within the limit.
+func (l *RateLimiter) Allow(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	if len(l.hits) > 10000 { // drop expired buckets now and then
+		for k, b := range l.hits {
+			if now.After(b.reset) {
+				delete(l.hits, k)
+			}
+		}
+	}
+	b, ok := l.hits[key]
+	if !ok || now.After(b.reset) {
+		l.hits[key] = &bucket{count: 1, reset: now.Add(l.window)}
+		return true
+	}
+	b.count++
+	return b.count <= l.limit
+}

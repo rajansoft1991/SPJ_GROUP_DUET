@@ -1,0 +1,260 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { ArrowDown, ArrowUp, ArrowUpDown, Download, Plus, Receipt, Search, X } from "lucide-react";
+import { toast } from "sonner";
+import { errorMessage } from "@/lib/api";
+import { downloadFile, formatAmount, useSales, type InvoicesResponse, type InvoiceStatus } from "@/lib/sales";
+import { cn } from "@/lib/utils";
+import { Button, buttonClass } from "@/components/ui/button";
+import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
+import { Card } from "@/components/ui/display";
+import { Input } from "@/components/ui/form";
+import { useCompany } from "@/components/shell/context";
+import { PaymentStatusBadge } from "@/components/documents/payments-card";
+import { formatDate, Loaded, Pager, SalesPage, Segmented, StatusBadge } from "./shared";
+
+type Tab = "" | InvoiceStatus;
+const SORTABLE = { number: "Number", date: "Date", customer: "Customer", total: "Total" } as const;
+
+export function InvoicesView() {
+  const { companyId, company, branchId, href } = useCompany();
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const get = (k: string) => params.get(k) ?? "";
+  const status = get("status") as Tab;
+  const sort = get("sort") || "-date";
+  const page = Number(get("page")) || 1;
+  const [search, setSearch] = useState(get("q"));
+  const timer = useRef<number | undefined>(undefined);
+
+  /** Filters live in the address, so going back from an invoice returns to the same list. */
+  const setParams = (next: Record<string, string>, keepPage = false) => {
+    const p = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(next)) {
+      if (v) p.set(k, v);
+      else p.delete(k);
+    }
+    if (!keepPage) p.delete("page");
+    router.replace(`${pathname}${p.size ? `?${p}` : ""}`, { scroll: false });
+  };
+  const onSearch = (v: string) => {
+    setSearch(v);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setParams({ q: v.trim() }), 300);
+  };
+
+  const query = new URLSearchParams({ status, q: get("q"), from: get("from"), to: get("to"), sort, page: String(page) });
+  if (!branchId && get("branch")) query.set("branch", get("branch"));
+  const list = useSales<InvoicesResponse>(`invoices?${query}`, { keepPrevious: true });
+
+  const exportCsv = useMutation({
+    mutationFn: () => {
+      const p = new URLSearchParams(query);
+      p.delete("page");
+      p.delete("sort");
+      return downloadFile(`/c/${companyId}/sales/invoices/export?${p}`, branchId);
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+
+  const filtered = !!(get("q") || get("from") || get("to") || get("branch"));
+  const counts = list.data?.counts;
+
+  return (
+    <SalesPage
+      resource="sales.invoice"
+      title="Sales invoices"
+      description="Tax invoices to customers. A draft gets its number when it is approved; an approved invoice can only be cancelled."
+      actions={
+        <>
+          {list.data?.can.download && (
+            <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
+              <Download />
+              Export
+            </Button>
+          )}
+          {list.data?.can.create && (
+            <Link href={href("sales/invoices/new")} className={buttonClass("primary")}>
+              <Plus />
+              New invoice
+            </Link>
+          )}
+        </>
+      }
+    >
+      <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <Segmented<Tab>
+          label="Status"
+          value={status}
+          onChange={(v) => setParams({ status: v })}
+          options={[
+            { value: "", label: "All", count: counts?.all },
+            { value: "draft", label: "Drafts", count: counts?.draft },
+            { value: "posted", label: "Approved", count: counts?.posted },
+            { value: "cancelled", label: "Cancelled", count: counts?.cancelled },
+          ]}
+        />
+        {list.data && status !== "draft" && status !== "cancelled" && (
+          <p className="text-sm text-muted-foreground">
+            Approved value{filtered ? " (filtered)" : ""}:{" "}
+            <span className="font-semibold tabular-nums text-foreground">₹{formatAmount(list.data.postedValue)}</span>
+            {" · "}still owed: <span className="font-semibold tabular-nums text-foreground">₹{formatAmount(list.data.outstanding)}</span>
+          </p>
+        )}
+      </div>
+
+      <Card className="overflow-hidden">
+        <div className="flex flex-col gap-3 border-b p-4 xl:flex-row xl:items-center">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              aria-label="Search invoices"
+              placeholder="Search by number, customer, GSTIN or reference…"
+              className="h-9 pl-9"
+              value={search}
+              onChange={(e) => onSearch(e.target.value)}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
+              From
+              <Input type="date" className="h-9 w-[9.5rem]" value={get("from")} max={get("to") || undefined} onChange={(e) => setParams({ from: e.target.value })} />
+            </label>
+            <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
+              to
+              <Input type="date" className="h-9 w-[9.5rem]" value={get("to")} min={get("from") || undefined} onChange={(e) => setParams({ to: e.target.value })} />
+            </label>
+            {!branchId && company.branches.length > 1 && (
+              <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
+                <option value="">All branches</option>
+                {company.branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </Select>
+            )}
+            {filtered && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  window.clearTimeout(timer.current);
+                  setSearch("");
+                  setParams({ q: "", from: "", to: "", branch: "" });
+                }}
+              >
+                <X />
+                Clear
+              </Button>
+            )}
+          </div>
+        </div>
+        <Loaded query={list} rows={8}>
+          {(data) =>
+            data.items.length === 0 ? (
+              <EmptyState icon={<Receipt />} title={filtered || status ? "No invoice matches these filters" : "No invoices yet"}>
+                {!filtered && !status && data.can.create && "Raise your first invoice with New invoice."}
+              </EmptyState>
+            ) : (
+              <div className={cn(list.isPlaceholderData && "opacity-60 transition-opacity")}>
+                <Table>
+                  <THead>
+                    <tr>
+                      <SortTH field="number" sort={sort} onSort={(s) => setParams({ sort: s })} />
+                      <SortTH field="date" sort={sort} onSort={(s) => setParams({ sort: s })} />
+                      <SortTH field="customer" sort={sort} onSort={(s) => setParams({ sort: s })} />
+                      <TH>Branch</TH>
+                      <TH className="text-right">Taxable</TH>
+                      <TH className="text-right">GST</TH>
+                      <SortTH field="total" sort={sort} onSort={(s) => setParams({ sort: s })} className="text-right" />
+                      <TH>Status</TH>
+                    </tr>
+                  </THead>
+                  <tbody>
+                    {data.items.map((i) => {
+                      const link = href(`sales/invoices/${i.id}`);
+                      return (
+                        <TR
+                          key={i.id}
+                          className={cn("cursor-pointer hover:bg-hover/60", i.status === "cancelled" && "text-muted-foreground")}
+                          onClick={(e) => {
+                            if (!(e.target as HTMLElement).closest("a")) router.push(link);
+                          }}
+                        >
+                          <TD className="whitespace-nowrap">
+                            <Link href={link} className="font-medium hover:underline">
+                              {i.number ?? <span className="text-muted-foreground">Draft</span>}
+                            </Link>
+                          </TD>
+                          <TD className="whitespace-nowrap tabular-nums">
+                            <div>{formatDate(i.invoiceDate)}</div>
+                            <div className="text-[0.75rem] text-muted-foreground">Due {formatDate(i.dueDate)}</div>
+                          </TD>
+                          <TD>
+                            <div className="font-medium">{i.customer}</div>
+                            {i.gstin && <code className="text-[0.75rem] text-muted-foreground">{i.gstin}</code>}
+                          </TD>
+                          <TD className="text-[0.8125rem]">{i.branch.name}</TD>
+                          <TD className="text-right tabular-nums">{formatAmount(i.subtotal)}</TD>
+                          <TD className="text-right tabular-nums">{formatAmount(i.tax)}</TD>
+                          <TD className="text-right font-medium tabular-nums">
+                            ₹{formatAmount(i.total)}
+                            {i.paymentStatus === "partly_paid" && (
+                              <div className="text-[0.75rem] font-normal text-muted-foreground">₹{formatAmount(i.balance)} owed</div>
+                            )}
+                          </TD>
+                          <TD>
+                            <span className="flex flex-wrap gap-1">
+                              <StatusBadge status={i.status} />
+                              <PaymentStatusBadge status={i.paymentStatus} />
+                            </span>
+                          </TD>
+                        </TR>
+                      );
+                    })}
+                  </tbody>
+                </Table>
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
+              </div>
+            )
+          }
+        </Loaded>
+      </Card>
+    </SalesPage>
+  );
+}
+
+function SortTH({
+  field,
+  sort,
+  onSort,
+  className,
+}: {
+  field: keyof typeof SORTABLE;
+  sort: string;
+  onSort: (s: string) => void;
+  className?: string;
+}) {
+  const active = sort.replace("-", "") === field;
+  const desc = sort.startsWith("-");
+  const Icon = !active ? ArrowUpDown : desc ? ArrowDown : ArrowUp;
+  return (
+    <TH className={className} aria-sort={active ? (desc ? "descending" : "ascending") : "none"}>
+      <button
+        type="button"
+        className={cn("inline-flex items-center gap-1 uppercase hover:text-foreground", active && "text-foreground")}
+        onClick={() => onSort(active && !desc ? `-${field}` : field)}
+      >
+        {SORTABLE[field]}
+        <Icon className={cn("size-3", !active && "opacity-50")} />
+      </button>
+    </TH>
+  );
+}

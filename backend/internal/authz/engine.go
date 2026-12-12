@@ -1,0 +1,347 @@
+package authz
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"spjerp/internal/auth"
+)
+
+var ErrNoAccess = errors.New("no access to this company")
+
+// Engine loads and caches permission sets. A cache key includes the user's perm_version
+// and a global epoch, so any grant or role change is picked up on the next request.
+type Engine struct {
+	pool  *pgxpool.Pool
+	epoch atomic.Int64
+	mu    sync.RWMutex
+	cache map[string]cached
+}
+
+type cached struct {
+	ps  *PermissionSet
+	exp time.Time
+}
+
+const cacheTTL = 5 * time.Minute
+
+func NewEngine(pool *pgxpool.Pool) *Engine {
+	e := &Engine{pool: pool, cache: map[string]cached{}}
+	e.epoch.Store(time.Now().Unix())
+	return e
+}
+
+// BumpEpoch invalidates every cached permission set (role edits, module list changes, ...).
+func (e *Engine) BumpEpoch() { e.epoch.Add(1) }
+
+type assignment struct {
+	role                                                   string
+	group, category, subCategory, bizType, company, branch *uuid.UUID
+}
+
+// Companies lists the companies the user can open, with their types, allowed branches and the grants that apply.
+func (e *Engine) Companies(ctx context.Context, p *auth.Principal) ([]Company, error) {
+	rows, err := e.pool.Query(ctx,
+		`SELECT r.name, ra.group_id, ra.category_id, ra.sub_category_id, ra.business_type_id, ra.company_id, ra.branch_id
+		   FROM role_assignments ra JOIN roles r ON r.id = ra.role_id
+		  WHERE ra.user_id = $1 AND current_date BETWEEN ra.valid_from AND COALESCE(ra.valid_to, 'infinity')`, p.UserID)
+	if err != nil {
+		return nil, err
+	}
+	assignments, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (assignment, error) {
+		var a assignment
+		err := r.Scan(&a.role, &a.group, &a.category, &a.subCategory, &a.bizType, &a.company, &a.branch)
+		return a, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(assignments) == 0 && !p.SuperAdmin {
+		return []Company{}, nil
+	}
+
+	// All active companies with their group.
+	rows, err = e.pool.Query(ctx,
+		`SELECT c.id, c.code, c.short_name, c.legal_name, c.base_currency, g.id, g.name
+		   FROM companies c JOIN company_groups g ON g.id = c.group_id
+		  WHERE c.status = 'active' AND g.status = 'active'
+		  ORDER BY g.name, c.short_name`)
+	if err != nil {
+		return nil, err
+	}
+	all, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Company, error) {
+		var c Company
+		err := r.Scan(&c.ID, &c.Code, &c.Name, &c.LegalName, &c.Currency, &c.GroupID, &c.Group)
+		c.Types, c.Branches, c.Grants = []TypePath{}, []Branch{}, []Grant{}
+		return c, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[uuid.UUID]*Company, len(all))
+	for i := range all {
+		byID[all[i].ID] = &all[i]
+	}
+
+	// Each company's types of business, with their sub-category and category.
+	rows, err = e.pool.Query(ctx,
+		`SELECT cbt.company_id, k.id, k.name, s.id, s.name, t.id, t.name, cbt.is_primary
+		   FROM company_business_types cbt
+		   JOIN business_types t          ON t.id = cbt.business_type_id
+		   JOIN business_sub_categories s ON s.id = t.sub_category_id
+		   JOIN business_categories k     ON k.id = s.category_id
+		  ORDER BY cbt.is_primary DESC, k.sort_order, s.sort_order, t.sort_order`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var cid uuid.UUID
+		var tp TypePath
+		if err := rows.Scan(&cid, &tp.CategoryID, &tp.Category, &tp.SubCategoryID, &tp.SubCategory, &tp.TypeID, &tp.Type, &tp.Primary); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if c := byID[cid]; c != nil {
+			c.Types = append(c.Types, tp)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Active branches, head office first.
+	branches := map[uuid.UUID][]Branch{}
+	branchCompany := map[uuid.UUID]uuid.UUID{}
+	rows, err = e.pool.Query(ctx,
+		`SELECT id, company_id, code, name, kind FROM branches
+		  WHERE is_active ORDER BY (kind = 'head_office') DESC, name`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var b Branch
+		var cid uuid.UUID
+		if err := rows.Scan(&b.ID, &cid, &b.Code, &b.Name, &b.Kind); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		branches[cid] = append(branches[cid], b)
+		branchCompany[b.ID] = cid
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := []Company{}
+	for i := range all {
+		c := &all[i]
+		wide := p.SuperAdmin
+		allowed := map[uuid.UUID]bool{}
+		for _, a := range assignments {
+			if g, ok := matchWide(a, c); ok {
+				wide = true
+				c.Grants = append(c.Grants, g)
+			} else if a.branch != nil && branchCompany[*a.branch] == c.ID {
+				allowed[*a.branch] = true
+				for _, b := range branches[c.ID] {
+					if b.ID == *a.branch {
+						c.Grants = append(c.Grants, Grant{Role: a.role, Level: "branch", At: b.Name})
+					}
+				}
+			}
+		}
+		if p.SuperAdmin && len(c.Grants) == 0 {
+			c.Grants = append(c.Grants, Grant{Role: "Super Admin", Level: "platform", At: "All companies"})
+		}
+		switch {
+		case wide:
+			c.AllBranches = true
+			c.Branches = append(c.Branches, branches[c.ID]...)
+		case len(allowed) > 0:
+			for _, b := range branches[c.ID] {
+				if allowed[b.ID] {
+					c.Branches = append(c.Branches, b)
+				}
+			}
+		default:
+			continue
+		}
+		out = append(out, *c)
+	}
+	return out, nil
+}
+
+// matchWide reports whether a grant at group, category, sub-category, type or company level covers c.
+func matchWide(a assignment, c *Company) (Grant, bool) {
+	switch {
+	case a.group != nil && *a.group == c.GroupID:
+		return Grant{Role: a.role, Level: "group", At: c.Group}, true
+	case a.company != nil && *a.company == c.ID:
+		return Grant{Role: a.role, Level: "company", At: c.Name}, true
+	}
+	for _, t := range c.Types {
+		switch {
+		case a.category != nil && *a.category == t.CategoryID:
+			return Grant{Role: a.role, Level: "category", At: t.Category}, true
+		case a.subCategory != nil && *a.subCategory == t.SubCategoryID:
+			return Grant{Role: a.role, Level: "subCategory", At: t.SubCategory}, true
+		case a.bizType != nil && *a.bizType == t.TypeID:
+			return Grant{Role: a.role, Level: "type", At: t.Type}, true
+		}
+	}
+	return Grant{}, false
+}
+
+// Load returns the user's permission set in a company, from cache when possible.
+func (e *Engine) Load(ctx context.Context, p *auth.Principal, companyID uuid.UUID) (*PermissionSet, error) {
+	version := fmt.Sprintf("%d.%d", p.PermVersion, e.epoch.Load())
+	key := fmt.Sprintf("%s:%s:%s:%t", p.UserID, companyID, version, p.SuperAdmin)
+
+	e.mu.RLock()
+	c, ok := e.cache[key]
+	e.mu.RUnlock()
+	if ok && time.Now().Before(c.exp) {
+		return c.ps, nil
+	}
+
+	ps, err := e.load(ctx, p, companyID, version)
+	if err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	if len(e.cache) > 50000 {
+		e.cache = map[string]cached{}
+	}
+	e.cache[key] = cached{ps: ps, exp: time.Now().Add(cacheTTL)}
+	e.mu.Unlock()
+	return ps, nil
+}
+
+func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUID, version string) (*PermissionSet, error) {
+	companies, err := e.Companies(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	var company *Company
+	for i := range companies {
+		if companies[i].ID == companyID {
+			company = &companies[i]
+			break
+		}
+	}
+	if company == nil {
+		return nil, ErrNoAccess
+	}
+
+	ps := &PermissionSet{
+		UserID: p.UserID, Company: *company, Version: version, SuperAdmin: p.SuperAdmin,
+		Grants: map[string]Action{}, BranchGrants: map[uuid.UUID]map[string]Action{},
+	}
+
+	rows, err := e.pool.Query(ctx,
+		`SELECT m.code FROM company_enabled_modules em JOIN modules m ON m.id = em.module_id
+		  WHERE em.company_id = $1 ORDER BY m.sort_order`, companyID)
+	if err != nil {
+		return nil, err
+	}
+	if ps.Modules, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return nil, err
+	}
+
+	if p.SuperAdmin {
+		rows, err = e.pool.Query(ctx, superAdminSQL, companyID)
+	} else {
+		rows, err = e.pool.Query(ctx, effectiveSQL, p.UserID, companyID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			resource string
+			branch   *uuid.UUID
+			mask     int64
+		)
+		if err := rows.Scan(&resource, &branch, &mask); err != nil {
+			return nil, err
+		}
+		if branch == nil {
+			ps.Grants[resource] |= Action(mask)
+			continue
+		}
+		if ps.BranchGrants[*branch] == nil {
+			ps.BranchGrants[*branch] = map[string]Action{}
+		}
+		ps.BranchGrants[*branch][resource] |= Action(mask)
+	}
+	return ps, rows.Err()
+}
+
+// Super Admin: every supported action on every resource of the company's enabled modules.
+const superAdminSQL = `
+SELECT r.code, NULL::uuid, bit_or(a.bit)
+FROM resource_actions ra
+JOIN resources r ON r.id = ra.resource_id
+JOIN actions a   ON a.id = ra.action_id
+JOIN company_enabled_modules em ON em.company_id = $1 AND em.module_id = r.module_id
+GROUP BY r.code`
+
+// Effective permissions: roles granted on any of the company's paths up the tree,
+// plus allow overrides, limited to enabled modules, minus deny overrides.
+const effectiveSQL = `
+WITH paths AS (
+  SELECT s.category_id, t.sub_category_id, t.id AS business_type_id
+  FROM company_business_types cbt
+  JOIN business_types t          ON t.id = cbt.business_type_id
+  JOIN business_sub_categories s ON s.id = t.sub_category_id
+  WHERE cbt.company_id = $2
+),
+grants AS (
+  SELECT DISTINCT ra.role_id, ra.branch_id
+  FROM role_assignments ra
+  WHERE ra.user_id = $1
+    AND current_date BETWEEN ra.valid_from AND COALESCE(ra.valid_to, 'infinity')
+    AND (   ra.company_id = $2
+         OR ra.branch_id IN (SELECT b.id FROM branches b WHERE b.company_id = $2 AND b.is_active)
+         OR ra.group_id  = (SELECT c.group_id FROM companies c WHERE c.id = $2)
+         OR EXISTS (SELECT 1 FROM paths p
+                    WHERE ra.category_id      = p.category_id
+                       OR ra.sub_category_id  = p.sub_category_id
+                       OR ra.business_type_id = p.business_type_id))
+),
+role_bits AS (
+  SELECT g.branch_id, rp.resource_id, a.bit
+  FROM grants g
+  JOIN role_permissions rp ON rp.role_id = g.role_id
+  JOIN actions a           ON a.id = rp.action_id
+),
+overrides AS (
+  SELECT o.resource_id, a.bit, o.effect
+  FROM user_permission_overrides o
+  JOIN actions a ON a.id = o.action_id
+  WHERE o.user_id = $1 AND o.company_id = $2
+    AND (o.expires_at IS NULL OR o.expires_at > now())
+)
+SELECT r.code, x.branch_id, bit_or(x.bit)
+FROM (
+  SELECT branch_id, resource_id, bit FROM role_bits
+  UNION
+  SELECT NULL, resource_id, bit FROM overrides WHERE effect = 'allow'
+) x
+JOIN resources r ON r.id = x.resource_id
+JOIN company_enabled_modules em ON em.company_id = $2 AND em.module_id = r.module_id
+WHERE NOT EXISTS (
+  SELECT 1 FROM overrides d
+  WHERE d.effect = 'deny' AND d.resource_id = x.resource_id AND d.bit = x.bit)
+GROUP BY r.code, x.branch_id`
