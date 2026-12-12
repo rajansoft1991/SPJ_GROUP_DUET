@@ -26,6 +26,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/inventory"
 	"spjerp/internal/ledger"
+	"spjerp/internal/mail"
 	"spjerp/internal/manufacturing"
 	"spjerp/internal/notes"
 	"spjerp/internal/orders"
@@ -92,7 +93,7 @@ func run() error {
 	engine := authz.NewEngine(pool)
 	authzH := authz.NewHandler(engine, authSvc)
 	adminH := admin.NewHandler(pool, engine, authSvc)
-	salesH := sales.NewHandler(pool)
+	salesH := sales.NewHandler(pool, mail.New(cfg))
 	purchaseH := purchase.NewHandler(pool)
 	inventoryH := inventory.NewHandler(pool)
 	hrH := hr.NewHandler(pool)

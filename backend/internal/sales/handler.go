@@ -21,6 +21,7 @@ import (
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/mail"
 )
 
 const (
@@ -31,9 +32,10 @@ const (
 
 type Handler struct {
 	pool *pgxpool.Pool
+	mail mail.Sender
 }
 
-func NewHandler(pool *pgxpool.Pool) *Handler { return &Handler{pool: pool} }
+func NewHandler(pool *pgxpool.Pool, m mail.Sender) *Handler { return &Handler{pool: pool, mail: m} }
 
 // Routes mounts /sales inside /c/{companyID}.
 func (h *Handler) Routes(r chi.Router) {
@@ -44,6 +46,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(requireAny(resInvoice, authz.Create, authz.Edit)).Get("/invoices/customers", h.lookupCustomers)
 		r.With(requireAny(resInvoice, authz.Create, authz.Edit)).Get("/invoices/items", h.lookupItems)
 		r.With(authz.Require(resInvoice, authz.Create)).Post("/invoices", h.createInvoice)
+		r.With(authz.Require(resInvoice, authz.Import)).Get("/invoices/import/template", h.importTemplate)
+		r.With(authz.Require(resInvoice, authz.Import)).Post("/invoices/import", h.importInvoices)
 		r.With(authz.Require(resInvoice, authz.Read)).Get("/invoices/{invoiceID}", h.getInvoice)
 		r.With(authz.Require(resInvoice, authz.Edit)).Put("/invoices/{invoiceID}", h.updateInvoice)
 		r.With(authz.Require(resInvoice, authz.Delete)).Delete("/invoices/{invoiceID}", h.deleteInvoice)
@@ -51,6 +55,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resInvoice, authz.Delete)).Post("/invoices/{invoiceID}/cancel", h.cancelInvoice)
 		r.With(authz.Require(resInvoice, authz.Print)).Get("/invoices/{invoiceID}/print", h.printInvoice)
 		r.With(authz.Require(resInvoice, authz.Print)).Post("/invoices/{invoiceID}/print", h.recordPrint)
+		r.With(authz.Require(resInvoice, authz.Print)).Get("/invoices/{invoiceID}/pdf", h.invoicePDF)
+		r.With(authz.Require(resInvoice, authz.Print)).Post("/invoices/{invoiceID}/email", h.emailInvoice)
 
 		r.With(authz.Require(resCustomer, authz.View)).Get("/customers", h.listCustomers)
 		r.With(authz.Require(resCustomer, authz.Create)).Post("/customers", h.createCustomer)

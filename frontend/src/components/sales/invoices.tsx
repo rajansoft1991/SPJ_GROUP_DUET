@@ -15,6 +15,7 @@ import { Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { PaymentStatusBadge } from "@/components/documents/payments-card";
+import { ImportButton } from "./invoice-import";
 import { formatDate, Loaded, Pager, SalesPage, Segmented, StatusBadge } from "./shared";
 
 type Tab = "" | InvoiceStatus;
@@ -78,6 +79,7 @@ export function InvoicesView() {
               Export
             </Button>
           )}
+          {list.data?.can.import && <ImportButton />}
           {list.data?.can.create && (
             <Link href={href("sales/invoices/new")} className={buttonClass("primary")}>
               <Plus />
