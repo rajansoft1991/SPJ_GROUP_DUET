@@ -31,7 +31,11 @@ type salary struct {
 	PF      bool   `json:"pf"`
 	ESI     bool   `json:"esi"`
 	PT      bool   `json:"pt"`
-	TDS     string `json:"tds"`
+	TDS     string `json:"tds"` // the fixed monthly amount, used when taxRegime is fixed
+	Regime  string `json:"taxRegime"`
+	OldDed  string `json:"oldRegimeDeductions"` // yearly
+	PrevSal string `json:"prevEmployerSalary"`  // in the financial year of joining
+	PrevTDS string `json:"prevEmployerTds"`
 }
 
 type employee struct {
@@ -61,7 +65,8 @@ type employee struct {
 const employeeCols = `e.id, e.code, e.name, e.branch_id, b.name, e.designation, e.department, e.phone, e.email,
 	e.joining_date, e.leaving_date, e.pan, e.uan, e.esi_no, e.bank_name, e.bank_account, e.ifsc,
 	e.basic::text, e.hra::text, e.special::text, (e.basic + e.hra + e.special)::text, e.pf_applicable, e.esi_applicable,
-	e.pt_applicable, e.monthly_tds::text, e.created_at, e.updated_at`
+	e.pt_applicable, e.monthly_tds::text, e.tds_regime, e.old_regime_deductions::text, e.prev_employer_salary::text,
+	e.prev_employer_tds::text, e.created_at, e.updated_at`
 
 func scanEmployee(sees bool) func(pgx.CollectableRow) (employee, error) {
 	return func(row pgx.CollectableRow) (employee, error) {
@@ -71,7 +76,8 @@ func scanEmployee(sees bool) func(pgx.CollectableRow) (employee, error) {
 		var leaving *time.Time
 		err := row.Scan(&e.ID, &e.Code, &e.Name, &e.BranchID, &e.Branch, &e.Designation, &e.Department, &e.Phone, &e.Email,
 			&joining, &leaving, &e.PAN, &e.UAN, &e.ESINo, &e.BankName, &e.BankAccount, &e.IFSC,
-			&s.Basic, &s.HRA, &s.Special, &s.Gross, &s.PF, &s.ESI, &s.PT, &s.TDS, &e.CreatedAt, &e.UpdatedAt)
+			&s.Basic, &s.HRA, &s.Special, &s.Gross, &s.PF, &s.ESI, &s.PT, &s.TDS, &s.Regime, &s.OldDed, &s.PrevSal, &s.PrevTDS,
+			&e.CreatedAt, &e.UpdatedAt)
 		e.Joining = joining.Format(tax.DateLayout)
 		if leaving != nil {
 			l := leaving.Format(tax.DateLayout)
@@ -192,6 +198,10 @@ type salaryInput struct {
 	ESI     bool    `json:"esi"`
 	PT      bool    `json:"pt"`
 	TDS     tax.Dec `json:"tds"`
+	Regime  string  `json:"taxRegime"` // new, old or fixed; blank: fixed when a TDS amount is given, else new
+	OldDed  tax.Dec `json:"oldRegimeDeductions"`
+	PrevSal tax.Dec `json:"prevEmployerSalary"`
+	PrevTDS tax.Dec `json:"prevEmployerTds"`
 }
 
 type employeeInput struct {
@@ -219,6 +229,8 @@ type parsedEmployee struct {
 	joining                  time.Time
 	leaving                  *time.Time
 	basic, hra, special, tds int64
+	regime                   string
+	oldDed, prevSal, prevTDS int64
 	pf, esi, pt              bool
 	setSalary                bool
 }
@@ -298,9 +310,32 @@ func (in *employeeInput) check() (*parsedEmployee, map[string]string) {
 		p.hra = money(s.HRA, "salary.hra", bad)
 		p.special = money(s.Special, "salary.special", bad)
 		p.tds = money(s.TDS, "salary.tds", bad)
+		p.oldDed = money(s.OldDed, "salary.oldRegimeDeductions", bad)
+		p.prevSal = money(s.PrevSal, "salary.prevEmployerSalary", bad)
+		p.prevTDS = money(s.PrevTDS, "salary.prevEmployerTds", bad)
 		p.pf, p.esi, p.pt = s.PF, s.ESI, s.PT
+		p.regime = strings.TrimSpace(s.Regime)
+		switch p.regime {
+		case "":
+			p.regime = RegimeNew
+			if p.tds > 0 {
+				p.regime = RegimeFixed
+			}
+		case RegimeNew, RegimeOld, RegimeFixed:
+		default:
+			bad["salary.taxRegime"] = "Choose the new regime, the old regime or a fixed monthly amount."
+		}
+		if p.regime != RegimeFixed {
+			p.tds = 0
+		}
+		if p.regime != RegimeOld {
+			p.oldDed = 0
+		}
 		if p.tds > p.basic+p.hra+p.special && p.tds > 0 {
 			bad["salary.tds"] = "Monthly TDS cannot be more than the monthly gross."
+		}
+		if p.prevTDS > p.prevSal && p.prevTDS > 0 {
+			bad["salary.prevEmployerTds"] = "TDS from the previous employer cannot be more than the salary they paid."
 		}
 	}
 	return p, bad
@@ -324,8 +359,8 @@ func (h *Handler) createEmployee(w http.ResponseWriter, r *http.Request) {
 	if p.setSalary && !q.editsSalary() {
 		p.setSalary, p.basic, p.hra, p.special, p.tds = false, 0, 0, 0, 0
 	}
-	if !p.setSalary { // a new employee is under PF, ESI and PT unless set otherwise
-		p.pf, p.esi, p.pt = true, true, true
+	if !p.setSalary { // a new employee is under PF, ESI and PT, and the new regime, unless set otherwise
+		p.pf, p.esi, p.pt, p.regime = true, true, true, RegimeNew
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -346,12 +381,13 @@ func (h *Handler) createEmployee(w http.ResponseWriter, r *http.Request) {
 		_, err := tx.Exec(q.ctx, `
 			INSERT INTO employees (id, company_id, branch_id, code, name, designation, department, phone, email, joining_date,
 			  leaving_date, pan, uan, esi_no, bank_name, bank_account, ifsc, basic, hra, special, pf_applicable, esi_applicable,
-			  pt_applicable, monthly_tds, created_by)
+			  pt_applicable, monthly_tds, created_by, tds_regime, old_regime_deductions, prev_employer_salary, prev_employer_tds)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::numeric, $19::numeric,
-			  $20::numeric, $21, $22, $23, $24::numeric, $25)`,
+			  $20::numeric, $21, $22, $23, $24::numeric, $25, $26, $27::numeric, $28::numeric, $29::numeric)`,
 			id, q.company, p.branch, p.in.Code, p.in.Name, p.in.Designation, p.in.Department, p.in.Phone, p.in.Email, p.joining,
 			p.leaving, p.in.PAN, p.in.UAN, p.in.ESINo, p.in.BankName, p.in.BankAccount, p.in.IFSC,
-			tax.Money(p.basic), tax.Money(p.hra), tax.Money(p.special), p.pf, p.esi, p.pt, tax.Money(p.tds), q.p.UserID)
+			tax.Money(p.basic), tax.Money(p.hra), tax.Money(p.special), p.pf, p.esi, p.pt, tax.Money(p.tds), q.p.UserID,
+			p.regime, tax.Money(p.oldDed), tax.Money(p.prevSal), tax.Money(p.prevTDS))
 		if err != nil {
 			return duplicateCode(err)
 		}
@@ -389,9 +425,10 @@ func (h *Handler) updateEmployee(w http.ResponseWriter, r *http.Request) {
 	}
 	err := h.tx(q, resEmployee, authz.Edit, func(tx pgx.Tx) error {
 		var oldBranch uuid.UUID
-		var oldCode, oldName, oldBasic, oldHRA, oldSpecial, oldTDS string
-		if err := tx.QueryRow(q.ctx, `SELECT branch_id, code, name, basic::text, hra::text, special::text, monthly_tds::text
-			FROM employees WHERE id = $1 FOR UPDATE`, id).Scan(&oldBranch, &oldCode, &oldName, &oldBasic, &oldHRA, &oldSpecial, &oldTDS); err != nil {
+		var oldCode, oldName, oldBasic, oldHRA, oldSpecial, oldTDS, oldTax string
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, code, name, basic::text, hra::text, special::text, monthly_tds::text,
+			  tds_regime || '/' || old_regime_deductions::text || '/' || prev_employer_salary::text || '/' || prev_employer_tds::text
+			FROM employees WHERE id = $1 FOR UPDATE`, id).Scan(&oldBranch, &oldCode, &oldName, &oldBasic, &oldHRA, &oldSpecial, &oldTDS, &oldTax); err != nil {
 			return err
 		}
 		if !q.allowedAt(resEmployee, authz.Edit, oldBranch) || !q.allowedAt(resEmployee, authz.Edit, p.branch) {
@@ -407,11 +444,16 @@ func (h *Handler) updateEmployee(w http.ResponseWriter, r *http.Request) {
 			  special = CASE WHEN $17 THEN $20::numeric ELSE special END,
 			  pf_applicable = CASE WHEN $17 THEN $21 ELSE pf_applicable END, esi_applicable = CASE WHEN $17 THEN $22 ELSE esi_applicable END,
 			  pt_applicable = CASE WHEN $17 THEN $23 ELSE pt_applicable END, monthly_tds = CASE WHEN $17 THEN $24::numeric ELSE monthly_tds END,
+			  tds_regime = CASE WHEN $17 THEN $26 ELSE tds_regime END,
+			  old_regime_deductions = CASE WHEN $17 THEN $27::numeric ELSE old_regime_deductions END,
+			  prev_employer_salary = CASE WHEN $17 THEN $28::numeric ELSE prev_employer_salary END,
+			  prev_employer_tds = CASE WHEN $17 THEN $29::numeric ELSE prev_employer_tds END,
 			  updated_by = $25, updated_at = now()
 			WHERE id = $1`,
 			id, p.branch, p.in.Code, p.in.Name, p.in.Designation, p.in.Department, p.in.Phone, p.in.Email, p.joining, p.leaving,
 			p.in.PAN, p.in.UAN, p.in.ESINo, p.in.BankName, p.in.BankAccount, p.in.IFSC, p.setSalary,
-			tax.Money(p.basic), tax.Money(p.hra), tax.Money(p.special), p.pf, p.esi, p.pt, tax.Money(p.tds), q.p.UserID)
+			tax.Money(p.basic), tax.Money(p.hra), tax.Money(p.special), p.pf, p.esi, p.pt, tax.Money(p.tds), q.p.UserID,
+			p.regime, tax.Money(p.oldDed), tax.Money(p.prevSal), tax.Money(p.prevTDS))
 		if err != nil {
 			return duplicateCode(err)
 		}
@@ -419,7 +461,8 @@ func (h *Handler) updateEmployee(w http.ResponseWriter, r *http.Request) {
 		if oldBranch != p.branch {
 			details["branchMoved"] = true
 		}
-		if p.setSalary && (oldBasic != tax.Money(p.basic) || oldHRA != tax.Money(p.hra) || oldSpecial != tax.Money(p.special) || oldTDS != tax.Money(p.tds)) {
+		if p.setSalary && (oldBasic != tax.Money(p.basic) || oldHRA != tax.Money(p.hra) || oldSpecial != tax.Money(p.special) || oldTDS != tax.Money(p.tds) ||
+			oldTax != p.regime+"/"+tax.Money(p.oldDed)+"/"+tax.Money(p.prevSal)+"/"+tax.Money(p.prevTDS)) {
 			details["salaryChanged"] = true // amounts stay out of the audit log, which more people can read
 		}
 		q.audit(tx, "hr.employee_updated", "employee", id.String(), details)

@@ -17,8 +17,8 @@ func rs(v int64) int64 { return v * 100 }
 
 func TestComputeFullMonth(t *testing.T) {
 	st := DefaultSettings()
-	s := Structure{Basic: rs(10000), HRA: rs(4000), Special: rs(2000), PF: true, ESI: true, PT: true, TDS: rs(500), Joining: date("2025-01-01")}
-	p := Compute(st, s, date("2026-11-01"), Days{}, 0, 0)
+	s := Structure{Basic: rs(10000), HRA: rs(4000), Special: rs(2000), PF: true, ESI: true, PT: true, TDS: rs(500), Joining: date("2025-01-01"), State: "27"}
+	p := Compute(st, s, date("2026-11-01"), Days{}, 0, 0, YearToDate{})
 	if p.DaysInMonth != 30 || p.PaidDays != 300 || p.Gross != rs(16000) {
 		t.Fatalf("days %d paid %d gross %d", p.DaysInMonth, p.PaidDays, p.Gross)
 	}
@@ -33,8 +33,8 @@ func TestComputeFullMonth(t *testing.T) {
 
 func TestComputeCeilingsAndFebruary(t *testing.T) {
 	st := DefaultSettings()
-	s := Structure{Basic: rs(30000), HRA: rs(10000), PF: true, ESI: true, PT: true, Joining: date("2025-01-01")}
-	p := Compute(st, s, date("2027-02-01"), Days{}, 0, 0)
+	s := Structure{Basic: rs(30000), HRA: rs(10000), PF: true, ESI: true, PT: true, Joining: date("2025-01-01"), State: "27"}
+	p := Compute(st, s, date("2027-02-01"), Days{}, 0, 0, YearToDate{})
 	// PF capped at the 15000 ceiling, no ESI above 21000, PT 300 in February.
 	if p.PFEmployee != rs(1800) || p.ESIEmployee != 0 || p.PT != rs(300) {
 		t.Fatalf("pf %d esi %d pt %d", p.PFEmployee, p.ESIEmployee, p.PT)
@@ -44,8 +44,8 @@ func TestComputeCeilingsAndFebruary(t *testing.T) {
 func TestComputeProrated(t *testing.T) {
 	st := DefaultSettings()
 	// Joins on the 11th of a 30-day month: 20 days employed, 2 absent and 1 half day: 17.5 paid.
-	s := Structure{Basic: rs(9000), PF: true, ESI: true, PT: true, Joining: date("2026-11-11")}
-	p := Compute(st, s, date("2026-11-01"), Days{Absent: 2, HalfDays: 1}, rs(100), rs(50))
+	s := Structure{Basic: rs(9000), PF: true, ESI: true, PT: true, Joining: date("2026-11-11"), State: "27"}
+	p := Compute(st, s, date("2026-11-01"), Days{Absent: 2, HalfDays: 1}, rs(100), rs(50), YearToDate{})
 	if p.EmployedDays != 200 || p.LOPDays != 25 || p.PaidDays != 175 {
 		t.Fatalf("employed %d lop %d paid %d", p.EmployedDays, p.LOPDays, p.PaidDays)
 	}
@@ -61,11 +61,11 @@ func TestComputeProrated(t *testing.T) {
 func TestComputeNotEmployedAndTDSCap(t *testing.T) {
 	st := DefaultSettings()
 	left := date("2026-10-31")
-	p := Compute(st, Structure{Basic: rs(5000), Joining: date("2025-01-01"), Leaving: &left}, date("2026-11-01"), Days{}, 0, 0)
+	p := Compute(st, Structure{Basic: rs(5000), Joining: date("2025-01-01"), Leaving: &left, State: "27"}, date("2026-11-01"), Days{}, 0, 0, YearToDate{})
 	if p.Gross != 0 || p.EmployedDays != 0 {
 		t.Fatalf("not employed but gross %d", p.Gross)
 	}
-	p = Compute(st, Structure{Basic: rs(1000), TDS: rs(5000), Joining: date("2025-01-01")}, date("2026-11-01"), Days{}, 0, 0)
+	p = Compute(st, Structure{Basic: rs(1000), TDS: rs(5000), Joining: date("2025-01-01"), State: "27"}, date("2026-11-01"), Days{}, 0, 0, YearToDate{})
 	if p.TDS != rs(1000) || p.Net != 0 {
 		t.Fatalf("tds %d net %d", p.TDS, p.Net)
 	}

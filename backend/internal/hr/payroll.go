@@ -219,10 +219,21 @@ func computeSlips(q *req, tx pgx.Tx, branch uuid.UUID, period time.Time, adj map
 	if err != nil {
 		return nil, err
 	}
+	var addrState, gstin string
+	if err := tx.QueryRow(q.ctx, `SELECT COALESCE(b.address->>'state', ''), COALESCE(c.tax_id, '')
+		FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, branch).Scan(&addrState, &gstin); err != nil {
+		return nil, err
+	}
+	state := tax.BranchState(addrState, gstin)
+	ytd, err := yearToDate(q, tx, branch, period)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(q.ctx, `
 		SELECT id, code, name, designation, department, joining_date, leaving_date, pan, uan, esi_no, bank_name, bank_account, ifsc,
 		       (basic * 100)::bigint, (hra * 100)::bigint, (special * 100)::bigint, pf_applicable, esi_applicable, pt_applicable,
-		       (monthly_tds * 100)::bigint
+		       (monthly_tds * 100)::bigint, tds_regime, (old_regime_deductions * 100)::bigint, (prev_employer_salary * 100)::bigint,
+		       (prev_employer_tds * 100)::bigint
 		  FROM employees
 		 WHERE branch_id = $1 AND joining_date <= $3 AND (leaving_date IS NULL OR leaving_date >= $2)
 		 ORDER BY name`, branch, period, period.AddDate(0, 1, -1))
@@ -237,7 +248,8 @@ func computeSlips(q *req, tx pgx.Tx, branch uuid.UUID, period time.Time, adj map
 		var e = map[string]string{}
 		var code, name, desig, dept, pan, uan, esi, bank, account, ifsc string
 		if err := rows.Scan(&s.employee, &code, &name, &desig, &dept, &st2.Joining, &st2.Leaving, &pan, &uan, &esi, &bank, &account, &ifsc,
-			&st2.Basic, &st2.HRA, &st2.Special, &st2.PF, &st2.ESI, &st2.PT, &st2.TDS); err != nil {
+			&st2.Basic, &st2.HRA, &st2.Special, &st2.PF, &st2.ESI, &st2.PT, &st2.TDS, &st2.Regime, &st2.OldDeductions,
+			&st2.PrevSalary, &st2.PrevTDS); err != nil {
 			return nil, err
 		}
 		for k, v := range map[string]string{"code": code, "name": name, "designation": desig, "department": dept, "pan": pan,
@@ -247,8 +259,55 @@ func computeSlips(q *req, tx pgx.Tx, branch uuid.UUID, period time.Time, adj map
 		}
 		s.snapshot = e
 		a := adj[s.employee]
-		s.Slip = Compute(st, st2, period, days[s.employee], a.other, a.deduction)
+		st2.State = state
+		s.Slip = Compute(st, st2, period, days[s.employee], a.other, a.deduction, ytd[s.employee])
 		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// taxCalcJSON keeps how TDS was worked out, and whether professional tax had no rule for the
+// branch's state, for the payslip.
+func taxCalcJSON(s Slip) []byte {
+	out := map[string]any{}
+	if s.PTMissing {
+		out["ptMissing"] = true
+	}
+	if c := s.Tax; c != nil {
+		mo := tax.Money
+		out["regime"], out["fy"], out["salary"], out["standardDeduction"] = c.Regime, c.FY, mo(c.Salary), mo(c.StdDed)
+		out["deductions"], out["taxable"], out["tax"], out["rebate"] = mo(c.Deductions), mo(c.Taxable), mo(c.Tax), mo(c.Rebate)
+		out["surcharge"], out["cess"], out["annual"], out["paid"] = mo(c.Surcharge), mo(c.Cess), mo(c.Annual), mo(c.Paid)
+		out["monthsLeft"], out["monthly"] = c.MonthsLeft, mo(c.Monthly)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return mustJSON(out)
+}
+
+// yearToDate sums what approved runs paid each employee of the branch earlier in the month's
+// financial year, at any branch of the company, for working out TDS.
+func yearToDate(q *req, tx pgx.Tx, branch uuid.UUID, period time.Time) (map[uuid.UUID]YearToDate, error) {
+	fy := FYStart(int(period.Month()), period.Year())
+	rows, err := tx.Query(q.ctx, `
+		SELECT s.employee_id, (sum(s.gross) * 100)::bigint, (sum(s.tds) * 100)::bigint, (sum(s.pt) * 100)::bigint
+		  FROM payslips s JOIN payroll_runs r ON r.id = s.run_id
+		 WHERE r.status = 'approved' AND r.period >= $2 AND r.period < $3
+		   AND s.employee_id IN (SELECT id FROM employees WHERE branch_id = $1)
+		 GROUP BY s.employee_id`, branch, time.Date(fy, time.April, 1, 0, 0, 0, 0, time.UTC), period)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[uuid.UUID]YearToDate{}
+	for rows.Next() {
+		var id uuid.UUID
+		var y YearToDate
+		if err := rows.Scan(&id, &y.Gross, &y.TDS, &y.PT); err != nil {
+			return nil, err
+		}
+		out[id] = y
 	}
 	return out, rows.Err()
 }
@@ -274,14 +333,14 @@ func generate(q *req, tx pgx.Tx, runID, branch uuid.UUID, period time.Time, adj 
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO payslips (run_id, employee_id, company_id, branch_id, employee, days_in_month, employed_days, lop_days, paid_days,
 			  basic, hra, special, other_earnings, gross, pf_employee, esi_employee, pt, tds, other_deductions, total_deductions, net,
-			  pf_employer, esi_employer)
+			  pf_employer, esi_employer, pt_state, tax_calc)
 			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9::numeric, $10::numeric, $11::numeric, $12::numeric,
 			  $13::numeric, $14::numeric, $15::numeric, $16::numeric, $17::numeric, $18::numeric, $19::numeric, $20::numeric,
-			  $21::numeric, $22::numeric, $23::numeric)`,
+			  $21::numeric, $22::numeric, $23::numeric, $24, $25)`,
 			runID, s.employee, q.company, branch, mustJSON(s.snapshot), s.DaysInMonth, tax.FormatFixed(s.EmployedDays, 1),
 			tax.FormatFixed(s.LOPDays, 1), tax.FormatFixed(s.PaidDays, 1), m(s.Basic), m(s.HRA), m(s.Special), m(s.Other), m(s.Gross),
 			m(s.PFEmployee), m(s.ESIEmployee), m(s.PT), m(s.TDS), m(s.OtherDed), m(s.Deductions), m(s.Net),
-			m(s.PFEmployer), m(s.ESIEmployer)); err != nil {
+			m(s.PFEmployer), m(s.ESIEmployer), s.PTState, taxCalcJSON(s.Slip)); err != nil {
 			return 0, err
 		}
 		gross, ded, net, er = gross+s.Gross, ded+s.Deductions, net+s.Net, er+s.PFEmployer+s.ESIEmployer
@@ -333,18 +392,22 @@ type payslip struct {
 	PFEmployer   string            `json:"pfEmployer"`
 	ESIEmployer  string            `json:"esiEmployer"`
 	PrintCount   int               `json:"printCount"`
+	PTState      string            `json:"ptState"`     // state code whose rule applied
+	PTStateName  string            `json:"ptStateName"` // its name
+	TaxCalc      map[string]any    `json:"taxCalc"`     // how TDS was worked out; null for a fixed amount
 }
 
 const slipCols = `p.employee_id, p.employee, p.days_in_month, p.employed_days::text, p.lop_days::text, p.paid_days::text,
 	p.basic::text, p.hra::text, p.special::text, p.other_earnings::text, p.gross::text, p.pf_employee::text, p.esi_employee::text,
 	p.pt::text, p.tds::text, p.other_deductions::text, p.total_deductions::text, p.net::text, p.pf_employer::text,
-	p.esi_employer::text, p.print_count`
+	p.esi_employer::text, p.print_count, p.pt_state, p.tax_calc`
 
 func scanSlip(row pgx.CollectableRow) (payslip, error) {
 	var s payslip
 	err := row.Scan(&s.EmployeeID, &s.Employee, &s.DaysInMonth, &s.EmployedDays, &s.LOPDays, &s.PaidDays, &s.Basic, &s.HRA,
 		&s.Special, &s.Other, &s.Gross, &s.PFEmployee, &s.ESIEmployee, &s.PT, &s.TDS, &s.OtherDed, &s.Deductions, &s.Net,
-		&s.PFEmployer, &s.ESIEmployer, &s.PrintCount)
+		&s.PFEmployer, &s.ESIEmployer, &s.PrintCount, &s.PTState, &s.TaxCalc)
+	s.PTStateName = tax.StateName(s.PTState)
 	for _, d := range []*string{&s.EmployedDays, &s.LOPDays, &s.PaidDays} {
 		*d = strings.TrimSuffix(*d, ".0")
 	}

@@ -12,9 +12,11 @@ import {
   formatFixed,
   useHr,
   usePeopleCall,
+  TAX_REGIME_LABEL,
   type BranchRef,
   type Employee,
   type EmployeesResponse,
+  type TaxRegime,
 } from "@/lib/hr";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -179,7 +181,16 @@ export function EmployeesView() {
   );
 }
 
-const SALARY_FIELDS = ["salary.basic", "salary.hra", "salary.special", "salary.tds"];
+const SALARY_FIELDS = [
+  "salary.basic",
+  "salary.hra",
+  "salary.special",
+  "salary.tds",
+  "salary.taxRegime",
+  "salary.oldRegimeDeductions",
+  "salary.prevEmployerSalary",
+  "salary.prevEmployerTds",
+];
 
 function EmployeeDialog({
   employee,
@@ -223,6 +234,10 @@ function EmployeeDialog({
     hra: s?.hra ?? "",
     special: s?.special ?? "",
     tds: s?.tds ?? "",
+    taxRegime: (s?.taxRegime ?? "new") as TaxRegime,
+    oldRegimeDeductions: s?.oldRegimeDeductions ?? "",
+    prevEmployerSalary: s?.prevEmployerSalary ?? "",
+    prevEmployerTds: s?.prevEmployerTds ?? "",
     pf: s?.pf ?? true,
     esi: s?.esi ?? true,
     pt: s?.pt ?? true,
@@ -235,7 +250,19 @@ function EmployeeDialog({
       const body = {
         ...f,
         salary: editSalary
-          ? { basic: pay.basic || "0", hra: pay.hra || "0", special: pay.special || "0", tds: pay.tds || "0", pf: pay.pf, esi: pay.esi, pt: pay.pt }
+          ? {
+              basic: pay.basic || "0",
+              hra: pay.hra || "0",
+              special: pay.special || "0",
+              tds: pay.taxRegime === "fixed" ? pay.tds || "0" : "0",
+              taxRegime: pay.taxRegime,
+              oldRegimeDeductions: pay.taxRegime === "old" ? pay.oldRegimeDeductions || "0" : "0",
+              prevEmployerSalary: pay.prevEmployerSalary || "0",
+              prevEmployerTds: pay.prevEmployerTds || "0",
+              pf: pay.pf,
+              esi: pay.esi,
+              pt: pay.pt,
+            }
           : undefined,
       };
       return e
@@ -249,6 +276,21 @@ function EmployeeDialog({
     },
   });
   const errors = fieldErrors(save.error);
+  type MoneyKey = "tds" | "oldRegimeDeductions" | "prevEmployerSalary" | "prevEmployerTds";
+  const moneyField = (k: MoneyKey, label: string, hint?: string) => (
+    <Field label={label} htmlFor={`emp-pay-${k}`} error={errors[`salary.${k}`]} hint={hint}>
+      <Input
+        id={`emp-pay-${k}`}
+        inputMode="decimal"
+        className="text-right tabular-nums"
+        placeholder="0.00"
+        disabled={!editSalary}
+        value={pay[k]}
+        aria-invalid={!!errors[`salary.${k}`]}
+        onChange={(ev) => setPay((p) => ({ ...p, [k]: ev.target.value }))}
+      />
+    </Field>
+  );
   const general = formError(save.error, [...Object.keys(f), ...SALARY_FIELDS]);
   const input = (k: keyof typeof f, props: React.ComponentProps<"input"> = {}) => (
     <Input id={`emp-${k}`} value={f[k]} aria-invalid={!!errors[k]} onChange={(ev) => set(k)(ev.target.value)} {...props} />
@@ -362,13 +404,12 @@ function EmployeeDialog({
           <fieldset className="space-y-4 rounded-lg border p-4">
             <legend className="px-1 text-sm font-medium">Monthly pay</legend>
             {!editSalary && <p className="text-[0.8125rem] text-muted-foreground">Only someone who can edit payroll can change pay.</p>}
-            <div className="grid gap-4 sm:grid-cols-4">
+            <div className="grid gap-4 sm:grid-cols-3">
               {(
                 [
                   ["basic", "Basic"],
                   ["hra", "HRA"],
                   ["special", "Special allowance"],
-                  ["tds", "TDS each month"],
                 ] as const
               ).map(([k, label]) => (
                 <Field key={k} label={label} htmlFor={`emp-pay-${k}`} error={errors[`salary.${k}`]}>
@@ -404,6 +445,36 @@ function EmployeeDialog({
                 Gross <span className="font-semibold tabular-nums">{formatAmount(formatFixed(gross, 2))}</span> a month
               </p>
             </div>
+            <div className="grid gap-4 border-t pt-4 sm:grid-cols-3">
+              <Field label="Income tax (TDS)" htmlFor="emp-pay-regime" error={errors["salary.taxRegime"]}>
+                <Select
+                  id="emp-pay-regime"
+                  disabled={!editSalary}
+                  value={pay.taxRegime}
+                  onChange={(ev) => setPay((p) => ({ ...p, taxRegime: ev.target.value as TaxRegime }))}
+                >
+                  {(Object.keys(TAX_REGIME_LABEL) as TaxRegime[]).map((r) => (
+                    <option key={r} value={r}>
+                      {TAX_REGIME_LABEL[r]}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              {pay.taxRegime === "fixed" && moneyField("tds", "TDS each month", "Deducted as typed.")}
+              {pay.taxRegime === "old" &&
+                moneyField("oldRegimeDeductions", "Deductions for the year", "80C, 80D, HRA exemption and others, from the declaration.")}
+              {pay.taxRegime !== "fixed" && (
+                <p className="text-[0.8125rem] text-muted-foreground sm:col-span-1">
+                  Each payroll run works out the year&apos;s tax on the slabs and cuts what is left in equal parts over the months left.
+                </p>
+              )}
+            </div>
+            {pay.taxRegime !== "fixed" && (
+              <div className="grid gap-4 sm:grid-cols-3">
+                {moneyField("prevEmployerSalary", "Previous employer's salary", "This financial year, before joining.")}
+                {moneyField("prevEmployerTds", "TDS by previous employer", "This financial year, before joining.")}
+              </div>
+            )}
           </fieldset>
         )}
       </form>
