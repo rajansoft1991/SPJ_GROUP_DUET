@@ -1,6 +1,6 @@
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
-  CreditCard, Factory, FileText, FolderTree, Hammer, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Package, PackageCheck, Receipt,
+  CreditCard, Factory, FileCheck2, FileText, FolderTree, Hammer, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Package, PackageCheck, Receipt,
   ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Truck, Undo2, UserRound, Users,
   Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
@@ -37,6 +37,7 @@ export const MENU: MenuGroup[] = [
       { title: "Sales orders", path: "sales/orders", resource: "sales.order", icon: ClipboardList, description: "Confirmed customer orders to deliver." },
       { title: "Sales invoices", path: "sales/invoices", resource: "sales.invoice", icon: Receipt, description: "Tax invoices raised to customers." },
       { title: "Credit notes", path: "sales/credit-notes", resource: "sales.credit_note", icon: Undo2, description: "Sales returns and price cuts after an invoice." },
+      { title: "E-invoices", path: "sales/einvoices", resource: "sales.invoice", icon: FileCheck2, description: "IRNs from the GST portal for B2B invoices and credit notes." },
       { title: "Customers", path: "sales/customers", resource: "sales.customer", icon: Users, description: "Customer master with credit terms." },
     ],
   },

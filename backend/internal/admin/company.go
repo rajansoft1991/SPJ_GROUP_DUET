@@ -15,8 +15,10 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/db"
+	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/stock"
+	"spjerp/internal/tax"
 )
 
 // ---- Branches and locations ----
@@ -35,6 +37,7 @@ type branchRow struct {
 	Name     string    `json:"name"`
 	Kind     string    `json:"kind"`
 	Address  address   `json:"address"`
+	GSTIN    string    `json:"gstin"`
 	IsActive bool      `json:"isActive"`
 	Users    int       `json:"users"` // people with a grant limited to this branch
 }
@@ -55,7 +58,7 @@ func (h *Handler) listBranches(w http.ResponseWriter, r *http.Request) {
 // writeBranches lists the locations of q.company. The group setup calls it for any company of the group.
 func (h *Handler) writeBranches(w http.ResponseWriter, r *http.Request, q *req, canCreate, canEdit bool) {
 	rows, err := h.pool.Query(q.ctx, `
-		SELECT b.id, b.code, b.name, b.kind, COALESCE(b.address, '{}'), b.is_active,
+		SELECT b.id, b.code, b.name, b.kind, COALESCE(b.address, '{}'), COALESCE(b.gstin, ''), b.is_active,
 		       (SELECT count(DISTINCT ra.user_id) FROM role_assignments ra WHERE ra.branch_id = b.id)
 		  FROM branches b WHERE b.company_id = $1
 		 ORDER BY b.is_active DESC, (b.kind = 'head_office') DESC, b.name`, q.company)
@@ -66,7 +69,7 @@ func (h *Handler) writeBranches(w http.ResponseWriter, r *http.Request, q *req, 
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (branchRow, error) {
 		var b branchRow
 		var addr []byte
-		if err := row.Scan(&b.ID, &b.Code, &b.Name, &b.Kind, &addr, &b.IsActive, &b.Users); err != nil {
+		if err := row.Scan(&b.ID, &b.Code, &b.Name, &b.Kind, &addr, &b.GSTIN, &b.IsActive, &b.Users); err != nil {
 			return b, err
 		}
 		_ = json.Unmarshal(addr, &b.Address)
@@ -88,6 +91,7 @@ type branchInput struct {
 	Name     string  `json:"name"`
 	Kind     string  `json:"kind"`
 	Address  address `json:"address"`
+	GSTIN    string  `json:"gstin"`
 	IsActive *bool   `json:"isActive"`
 }
 
@@ -113,6 +117,14 @@ func (in *branchInput) check(creating bool) map[string]string {
 	}
 	if len(a.PostalCode) > 12 {
 		f["address.postalCode"] = "Keep it under 12 characters."
+	}
+	in.GSTIN = strings.ToUpper(strings.TrimSpace(in.GSTIN))
+	if in.GSTIN != "" {
+		if !tax.GSTINPattern.MatchString(in.GSTIN) {
+			f["gstin"] = "Enter a valid 15-character GSTIN, or leave it blank to use the company's."
+		} else if st := tax.StateCodeOf(a.State); st != "" && st != in.GSTIN[:2] {
+			f["gstin"] = "This GSTIN is for " + tax.StateName(in.GSTIN[:2]) + ", but the location is in " + a.State + "."
+		}
 	}
 	return f
 }
@@ -163,8 +175,8 @@ func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 	addr, _ := json.Marshal(in.Address)
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(q.ctx,
-			`INSERT INTO branches (id, company_id, code, name, kind, address) VALUES ($1, $2, $3, $4, $5, $6)`,
-			id, q.company, in.Code, in.Name, in.Kind, addr); err != nil {
+			`INSERT INTO branches (id, company_id, code, name, kind, address, gstin) VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''))`,
+			id, q.company, in.Code, in.Name, in.Kind, addr, in.GSTIN); err != nil {
 			return err
 		}
 		q.audit(tx, "settings.branch_created", "branch", id.String(), map[string]any{"branch": in.Name, "code": in.Code})
@@ -236,8 +248,8 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 	addr, _ := json.Marshal(in.Address)
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(q.ctx,
-			`UPDATE branches SET name = $2, kind = $3, address = $4, is_active = $5 WHERE id = $1`,
-			bid, in.Name, in.Kind, addr, active); err != nil {
+			`UPDATE branches SET name = $2, kind = $3, address = $4, is_active = $5, gstin = NULLIF($6, '') WHERE id = $1`,
+			bid, in.Name, in.Kind, addr, active, in.GSTIN); err != nil {
 			return err
 		}
 		details := map[string]any{"branch": in.Name}
@@ -328,7 +340,25 @@ func (h *Handler) getCompany(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var einv einvoice.Settings
+	if err := db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, nil, func(tx pgx.Tx) (err error) {
+		einv, err = einvoice.LoadSettings(q.ctx, tx, q.company)
+		return err
+	}); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	secretName, passwordName := einvoice.SecretNames(c.Code)
+	hasSecret, hasPassword := einvoice.SecretsSet(c.Code)
+
 	httpx.JSON(w, http.StatusOK, map[string]any{
+		"einvoice": map[string]any{
+			"settings": einv,
+			"secrets": map[string]any{
+				"clientSecret": map[string]any{"name": secretName, "set": hasSecret},
+				"password":     map[string]any{"name": passwordName, "set": hasPassword},
+			},
+		},
 		"company":          c,
 		"types":            q.scope.Perms.Company.Types,
 		"modules":          modules,
@@ -416,6 +446,41 @@ func (h *Handler) saveCosting(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		q.audit(tx, "settings.costing_method_changed", "company", q.company.String(), map[string]any{"from": from, "to": in.Method})
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// saveEInvoice stores the company's e-invoicing settings. Secrets are never taken here: the server
+// reads them from its environment.
+func (h *Handler) saveEInvoice(w http.ResponseWriter, r *http.Request) {
+	var in einvoice.Settings
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	if f := in.Check(); len(f) > 0 {
+		invalid(w, f)
+		return
+	}
+	q, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	err := db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, nil, func(tx pgx.Tx) error {
+		before, err := einvoice.LoadSettings(q.ctx, tx, q.company)
+		if err != nil {
+			return err
+		}
+		if err := einvoice.SaveSettings(q.ctx, tx, q.company, q.p.UserID, in); err != nil {
+			return err
+		}
+		q.audit(tx, "settings.einvoice_saved", "company", q.company.String(), map[string]any{
+			"enabled": in.Enabled, "mode": in.Mode, "appliesFrom": in.AppliesFrom, "provider": in.Provider,
+			"wasEnabled": before.Enabled, "wasMode": before.Mode})
 		return nil
 	})
 	if err != nil {

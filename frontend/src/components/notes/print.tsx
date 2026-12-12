@@ -1,5 +1,6 @@
 "use client";
 
+import { EInvoicePrintBlock } from "@/components/einvoice/print-block";
 import Link from "next/link";
 import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
@@ -94,6 +95,7 @@ function Paper({ k, d }: { k: NoteKind; d: NotePrint }) {
             <p className="text-[13pt] font-bold uppercase tracking-wide">{title}</p>
           </div>
         </header>
+        {d.einvoice && <EInvoicePrintBlock e={d.einvoice} />}
 
         <section className="grid grid-cols-2 border-b border-neutral-300">
           <div className="border-r border-neutral-300 py-2 pr-3">

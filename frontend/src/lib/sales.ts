@@ -1,5 +1,6 @@
 "use client";
 
+import type { EInvoicePrint } from "./einvoice";
 import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State } from "./documents";
 
 export * from "./documents";
@@ -133,6 +134,7 @@ export type PrintResponse = {
   invoice: Invoice;
   company: { legalName: string; gstin: string; address: Record<string, string>; currency: string };
   branch: { name: string; address: Record<string, string>; stateCode: string; state: string };
+  einvoice?: EInvoicePrint | null;
 };
 
 export type BranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean };

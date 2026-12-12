@@ -165,6 +165,26 @@ Under **Sales**: **Credit notes**, made against an approved sales invoice. Under
 
 Sales and purchase reports take approved notes off their totals, on each note's own date (see Reports).
 
+## E-invoicing
+
+Under **Sales → E-invoices**, and on each approved invoice and credit note. E-invoicing gets an IRN (Invoice Reference Number) and a signed QR code from the GST portal for B2B and export invoices and credit notes.
+
+- **Switching it on.** An admin sets it under *Admin → Company settings → E-invoicing*: on or off, the date it applies from (documents dated earlier are left out), and the mode. **Sandbox** (the default) answers inside the app, without the GST portal, so the whole flow can be tried: the IRN is worked out the portal's way, but the acknowledgement and QR are test values and every screen and print says the IRN is not valid. **Live** is for real reporting through a GSP (see below). Each change is recorded in the audit log.
+- **GSTIN per location.** A branch in a state where the company has its own GST registration can carry that GSTIN (*Admin → Branches*); it must belong to the branch's state. Invoices and credit notes from that branch print and report it; other branches use the company's GSTIN.
+- **What it covers.** Approved invoices and credit notes to a customer with a GSTIN, and exports (place of supply 96, reported as without payment of tax when no IGST is charged). Sales to unregistered buyers in India are B2C and are left out.
+- **Checks before reporting.** The document's e-invoice panel builds the portal's JSON (schema 1.1) and lists anything the portal would refuse: a missing or invalid GSTIN, a seller GSTIN from another state, a buyer with the seller's own GSTIN, a missing address, city or 6-digit PIN code, a missing HSN code, or a document number the portal does not accept. Units are mapped to the portal's unit codes. The JSON can be downloaded.
+- **Generate IRN** (needs approve rights on invoices or credit notes at that branch) reports it and keeps the IRN, acknowledgement number and date and the signed QR. The IRN, acknowledgement and QR then go on the A4 print. A refusal from the portal is kept with its reason and can be tried again.
+- **Cancelling.** The portal takes a cancellation within 24 hours of the IRN, with a reason (duplicate, data entry mistake, order cancelled, other) and a remark (needs delete rights). While an IRN stands, the invoice or credit note itself cannot be cancelled; after the e-invoice is cancelled it can be, and the portal never takes that number again. After 24 hours, correct it with a credit or debit note.
+- **The E-invoices list** shows every covered document with its status (not reported, IRN issued, refused, cancelled), with search by number, customer, GSTIN or IRN, and a branch filter.
+
+**To go live**, the company needs:
+
+1. Its GSTIN on the company (and on any branch with its own registration), with complete branch addresses and PIN codes.
+2. Registration for the e-invoice API on the e-invoice portal, and a contract with a GSP (GST Suvidha Provider), which gives an API address, a client id, a client secret, and an e-invoice user name and password.
+3. The API address, client id and user name entered in *E-invoicing* with the mode set to Live.
+4. The secret and password set on the server, never in the app or the repository, as environment variables named after the company code: `EINVOICE_<CODE>_CLIENT_SECRET` and `EINVOICE_<CODE>_PASSWORD` (for SPJT: `EINVOICE_SPJT_CLIENT_SECRET`). The settings screen shows whether each one is set.
+5. The connection to the chosen GSP's API. Each GSP signs requests in its own way, so this is added once the GSP is chosen (`backend/internal/einvoice/provider.go`); until then Live mode stops with a message and Sandbox keeps working.
+
 ## Inventory
 
 Under **Inventory** in each company: **Items**, **Stock transfers**, **Stock adjustments** and **Stock ledger**. Stock is kept per branch: each branch is a location.
@@ -291,8 +311,9 @@ backend/
   internal/hr/             HR and payroll API: employees, attendance, leave, payroll rules, runs and payslips; calc.go works out a payslip
   internal/manufacturing/  manufacturing API: bills of materials and production orders
   internal/pos/            point-of-sale API: cash sessions and counter sales
+  internal/einvoice/       e-invoicing: the portal's JSON and its checks, IRN, sandbox and GSP providers, settings and the e-invoice API
   internal/finance/        finance API: accounts, account ledger, journal vouchers, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns, CSV export
-  internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance, orders, HR and payroll, manufacturing, point of sale (with row-level security)
+  internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance, orders, HR and payroll, manufacturing, point of sale, e-invoicing (with row-level security)
   internal/seed/           demo group, companies, roles, users (including HR, payroll and production managers, a cashier and a store manager), customers, suppliers, items, opening stock and journal vouchers
 frontend/src/
   app/                     routes: (auth) pages, select-company, c/[companyId]/…
