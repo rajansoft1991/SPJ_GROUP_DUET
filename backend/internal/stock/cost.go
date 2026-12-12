@@ -19,6 +19,19 @@ import (
 //
 // The value of every move is stored on it, so the stock's value on any date is the sum of the
 // moves up to that date, and it always equals Stock in hand in the accounts.
+//
+// A company can choose FIFO instead. The position is kept the same way, and stock_layers also keeps
+// what it is made of: one layer per receipt, oldest first. Goods leaving take the oldest layers at
+// their own cost. After every move the layers are made to add up to the position exactly: when the
+// stock reaches zero or below there are no layers, and stock coming back above zero starts one
+// layer holding the whole position. A move whose value is fixed (a cancellation) takes quantity
+// from the oldest layers, and any rounding left over sits in the newest layer.
+
+// Costing methods, as stored on companies.costing_method.
+const (
+	MethodAverage = "weighted_average"
+	MethodFIFO    = "fifo"
+)
 
 // how says where a move's value comes from.
 type how int
@@ -100,6 +113,14 @@ type position struct {
 	qty, value int64 // thousandths, paise
 	last       int64 // average cost per unit when stock was last above zero, paise
 	price      int64 // the item's purchase price, for stock that never had a cost
+	fifo       bool
+	layers     []layer // FIFO only: oldest first
+}
+
+// layer is one receipt still in stock, under FIFO.
+type layer struct {
+	qty, value int64
+	on         time.Time
 }
 
 type posKey struct{ branch, item uuid.UUID }
@@ -123,16 +144,80 @@ func (p *position) outCost(q int64) int64 {
 		if q >= p.qty {
 			return p.value + tax.MulDiv(q-p.qty, p.unitCost(), 1, 1000)
 		}
+		if p.fifo {
+			cost, _ := p.take(q, false)
+			return cost
+		}
 		return tax.MulDiv(q, p.value, 1, p.qty)
 	}
 	return tax.MulDiv(q, p.unitCost(), 1, 1000)
 }
 
-func (p *position) apply(qty, value int64) {
+// take works out the cost of q thousandths from the oldest layers and, when consume is set,
+// removes them. A part of a layer takes its share of the layer's value.
+func (p *position) take(q int64, consume bool) (cost int64, left []layer) {
+	left = p.layers
+	for q > 0 && len(left) > 0 {
+		l := left[0]
+		if q >= l.qty {
+			cost += l.value
+			q -= l.qty
+			left = left[1:]
+			continue
+		}
+		part := tax.MulDiv(q, l.value, 1, l.qty)
+		cost += part
+		rest := layer{qty: l.qty - q, value: l.value - part, on: l.on}
+		left = append([]layer{rest}, left[1:]...)
+		q = 0
+	}
+	if consume {
+		p.layers = left
+	}
+	return cost, left
+}
+
+func (p *position) apply(qty, value int64, on time.Time) {
+	before := p.qty
 	p.qty += qty
 	p.value += value
 	if p.qty > 0 && p.value > 0 {
 		p.last = tax.MulDiv(p.value, 1000, 1, p.qty)
+	}
+	if !p.fifo {
+		return
+	}
+	switch {
+	case p.qty <= 0:
+		p.layers = nil
+	case before <= 0:
+		p.layers = []layer{{qty: p.qty, value: p.value, on: on}}
+	case qty > 0:
+		p.layers = append(p.layers, layer{qty: qty, value: value, on: on})
+	case qty < 0:
+		p.take(-qty, true)
+	}
+	p.balance()
+}
+
+// balance makes the layers add up to the position: any difference in value (rounding, or a
+// cancellation at its original value) goes to the newest layer.
+func (p *position) balance() {
+	if len(p.layers) == 0 {
+		return
+	}
+	var q, v int64
+	for _, l := range p.layers {
+		q += l.qty
+		v += l.value
+	}
+	last := &p.layers[len(p.layers)-1]
+	last.value += p.value - v
+	if q != p.qty {
+		last.qty += p.qty - q
+		if last.qty <= 0 { // cannot happen while the layers track the position, but never store one
+			p.layers = []layer{{qty: p.qty, value: p.value, on: last.on}}
+		}
 	}
 }
 
@@ -165,7 +250,7 @@ func value(moves []Move, pos map[posKey]*position) []Move {
 		if m.Qty == 0 && m.Value == 0 {
 			continue
 		}
-		p.apply(m.Qty, m.Value)
+		p.apply(m.Qty, m.Value, m.Date)
 		out = append(out, m)
 	}
 	return out
@@ -215,23 +300,107 @@ func lockPositions(ctx context.Context, tx pgx.Tx, company uuid.UUID, keys []pos
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	pos := map[posKey]*position{}
 	for rows.Next() {
 		var k posKey
 		p := &position{}
 		if err := rows.Scan(&k.branch, &k.item, &p.qty, &p.value, &p.last, &p.price); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		pos[k] = p
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if len(pos) != len(keys) {
 		return nil, fmt.Errorf("stock: %d of %d stock positions found", len(pos), len(keys))
 	}
+	method, err := CostingMethod(ctx, tx, company)
+	if err != nil || method != MethodFIFO {
+		return pos, err
+	}
+	for _, p := range pos {
+		p.fifo = true
+	}
+	rows, err = tx.Query(ctx, `
+		SELECT l.branch_id, l.item_id, (l.qty * 1000)::bigint, (l.value * 100)::bigint, l.received_on
+		  FROM stock_layers l
+		  JOIN unnest($2::uuid[], $3::uuid[]) AS t(b, i) ON l.branch_id = t.b AND l.item_id = t.i
+		 WHERE l.company_id = $1
+		 ORDER BY l.branch_id, l.item_id, l.seq`, company, branches, items)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k posKey
+		var l layer
+		if err := rows.Scan(&k.branch, &k.item, &l.qty, &l.value, &l.on); err != nil {
+			return nil, err
+		}
+		if p := pos[k]; p != nil {
+			p.layers = append(p.layers, l)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, p := range pos {
+		p.reconcile()
+	}
 	return pos, nil
+}
+
+// reconcile brings layers in line with a position that was kept without them, such as stock
+// that was on hand before the company moved to FIFO: the missing quantity becomes one layer.
+func (p *position) reconcile() {
+	if p.qty <= 0 {
+		p.layers = nil
+		return
+	}
+	var q int64
+	for _, l := range p.layers {
+		q += l.qty
+	}
+	if q != p.qty || len(p.layers) == 0 {
+		p.layers = []layer{{qty: p.qty, value: p.value, on: tax.Today()}}
+		return
+	}
+	p.balance()
+}
+
+// CostingMethod is the company's stock costing method.
+func CostingMethod(ctx context.Context, tx pgx.Tx, company uuid.UUID) (string, error) {
+	var m string
+	err := tx.QueryRow(ctx, `SELECT costing_method FROM companies WHERE id = $1`, company).Scan(&m)
+	return m, err
+}
+
+// SetCostingMethod changes the company's costing method from now on. Moving to FIFO starts each
+// item's layers with what is on hand, at its average cost; moving back to average drops the layers,
+// and the positions carry on as they are. Values already written to the stock ledger never change.
+func SetCostingMethod(ctx context.Context, tx pgx.Tx, company uuid.UUID, method string) error {
+	if method != MethodAverage && method != MethodFIFO {
+		return fmt.Errorf("stock: unknown costing method %q", method)
+	}
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM stock_costs WHERE company_id = $1 FOR UPDATE`, company); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM stock_layers WHERE company_id = $1`, company); err != nil {
+		return err
+	}
+	if method == MethodFIFO {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO stock_layers (company_id, branch_id, item_id, seq, received_on, qty, value)
+			SELECT company_id, branch_id, item_id, 1, (now() AT TIME ZONE 'Asia/Kolkata')::date, qty, value
+			  FROM stock_costs WHERE company_id = $1 AND qty > 0`, company); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(ctx, `UPDATE companies SET costing_method = $2 WHERE id = $1`, company, method)
+	return err
 }
 
 // rateOf is the cost per unit of a move, for showing.
@@ -274,6 +443,14 @@ func writeMoves(ctx context.Context, tx pgx.Tx, docType string, docID, userID uu
 		b.Queue(`
 			UPDATE stock_costs SET qty = $4::bigint / 1000.0, value = $5::bigint / 100.0, last_rate = $6::bigint / 100.0, updated_at = now()
 			 WHERE company_id = $1 AND branch_id = $2 AND item_id = $3`, company, k.branch, k.item, p.qty, p.value, p.last)
+		if !p.fifo {
+			continue
+		}
+		b.Queue(`DELETE FROM stock_layers WHERE company_id = $1 AND branch_id = $2 AND item_id = $3`, company, k.branch, k.item)
+		for i, l := range p.layers {
+			b.Queue(`INSERT INTO stock_layers (company_id, branch_id, item_id, seq, received_on, qty, value)
+				VALUES ($1, $2, $3, $4, $5, $6::bigint / 1000.0, $7::bigint / 100.0)`, company, k.branch, k.item, i+1, l.on, l.qty, l.value)
+		}
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
 		return nil, err

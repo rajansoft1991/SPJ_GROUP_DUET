@@ -5,14 +5,14 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { MapPin, Pencil, Plus, Undo2 } from "lucide-react";
 import { toast } from "sonner";
-import { useAdmin, useAdminCall, type Address, type BranchesResponse, type BranchRow, type CompanySettings, type ModuleRow } from "@/lib/admin";
+import { useAdmin, useAdminCall, type Address, type BranchesResponse, type BranchRow, type CompanySettings, type CostingMethod, type ModuleRow, COSTING_LABEL } from "@/lib/admin";
 import { errorMessage } from "@/lib/api";
 import { STATES } from "@/lib/documents";
 import { BRANCH_KIND_LABEL, type BranchKind } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { useCompany } from "@/components/shell/context";
-import { EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from "@/components/ui/controls";
+import { ConfirmDialog, EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { AdminPage, fieldErrors, formatDate, formError, Loaded } from "./shared";
@@ -226,12 +226,13 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 export function CompanyView() {
   const settings = useAdmin<CompanySettings>("company");
   return (
-    <AdminPage resource="admin.company" title="Company settings" description="Legal details, and which modules this company uses.">
+    <AdminPage resource="admin.company" title="Company settings" description="Legal details, stock costing, and which modules this company uses.">
       <Loaded query={settings} rows={8}>
         {(s) => (
           <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
             <div className="space-y-6">
               <DetailsCard key={JSON.stringify(s.company)} s={s} />
+              <CostingCard key={s.company.costingMethod} s={s} />
               <TypesCard s={s} />
             </div>
             <ModulesCard s={s} />
@@ -329,6 +330,68 @@ function DetailsCard({ s }: { s: CompanySettings }) {
           )}
         </form>
       </CardBody>
+    </Card>
+  );
+}
+
+const COSTING_HELP: Record<CostingMethod, string> = {
+  weighted_average: "Every unit of an item at a location costs the same: the average of what is in stock. Each receipt changes the average.",
+  fifo: "Goods leave in the order they came in, so a sale or issue takes the cost of the oldest stock still on hand.",
+};
+
+function CostingCard({ s }: { s: CompanySettings }) {
+  const current = s.company.costingMethod;
+  const { call, refresh } = useAdminCall();
+  const [method, setMethod] = useState<CostingMethod>(current);
+  const [confirming, setConfirming] = useState(false);
+  const save = useMutation({
+    mutationFn: () => call("company/costing", "PUT", { method }),
+    onSuccess: () => {
+      toast.success(`Stock is now costed by ${COSTING_LABEL[method].toLowerCase()}.`);
+      setConfirming(false);
+      refresh(true);
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  return (
+    <Card>
+      <CardHeader title="Stock costing method" description="How the cost of goods sold, issued or moved is worked out." />
+      <CardBody className="space-y-4">
+        <Field label="Method" htmlFor="co-costing" hint={COSTING_HELP[method]}>
+          <Select id="co-costing" disabled={!s.canEdit} value={method} onChange={(e) => setMethod(e.target.value as CostingMethod)}>
+            {(Object.keys(COSTING_LABEL) as CostingMethod[]).map((m) => (
+              <option key={m} value={m}>
+                {COSTING_LABEL[m]}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        {s.canEdit && method !== current && (
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="ghost" onClick={() => setMethod(current)}>
+              Discard
+            </Button>
+            <Button type="button" onClick={() => setConfirming(true)}>
+              Change method
+            </Button>
+          </div>
+        )}
+      </CardBody>
+      <ConfirmDialog
+        open={confirming}
+        onOpenChange={setConfirming}
+        title={`Switch to ${COSTING_LABEL[method].toLowerCase()}?`}
+        confirmLabel="Switch method"
+        loading={save.isPending}
+        onConfirm={() => save.mutate()}
+      >
+        <p>The new method applies to stock movements from now on. Costs already posted, and past reports, stay as they are.</p>
+        {method === "fifo" ? (
+          <p className="mt-2">Each item&apos;s stock at each location starts as one batch at its current average cost. New receipts then queue up behind it.</p>
+        ) : (
+          <p className="mt-2">The receipt batches are dropped, and each item carries on at the average of the stock it has now.</p>
+        )}
+      </ConfirmDialog>
     </Card>
   );
 }
