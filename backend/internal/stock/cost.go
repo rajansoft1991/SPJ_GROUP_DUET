@@ -28,6 +28,7 @@ const (
 	howAtCost              // the average cost: goods leaving, or added with no value of their own
 	howPairIn              // the value of the move just before it (the receiving end of a transfer)
 	howReturnIn            // goods a customer returned, at the cost their invoice took them out at
+	howMadeIn              // goods made: what the moves before it took out, plus the move's own value (overhead)
 )
 
 // The same, written into queries.
@@ -35,6 +36,7 @@ const (
 	fixed    = "0"
 	atCost   = "1"
 	returnIn = "3"
+	madeIn   = "4"
 )
 
 // Move is one stock move with its value: quantity in thousandths of the unit, value in paise,
@@ -137,7 +139,7 @@ func (p *position) apply(qty, value int64) {
 // value works out the value of each move in order against the positions, which it updates.
 func value(moves []Move, pos map[posKey]*position) []Move {
 	out := moves[:0:0]
-	var prev int64
+	var prev, sum int64
 	for _, m := range moves {
 		p := pos[posKey{m.Branch, m.Item}]
 		switch m.how {
@@ -149,6 +151,8 @@ func value(moves []Move, pos map[posKey]*position) []Move {
 			}
 		case howPairIn:
 			m.Value = -prev
+		case howMadeIn:
+			m.Value += -sum
 		case howReturnIn:
 			if m.refQty > 0 {
 				m.Value = tax.MulDiv(m.Qty, m.refValue, 1, m.refQty)
@@ -157,6 +161,7 @@ func value(moves []Move, pos map[posKey]*position) []Move {
 			}
 		}
 		prev = m.Value
+		sum += m.Value
 		if m.Qty == 0 && m.Value == 0 {
 			continue
 		}

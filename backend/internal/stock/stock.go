@@ -25,6 +25,7 @@ const (
 	DocCreditNote = "sales.credit_note"
 	DocDebitNote  = "purchase.debit_note"
 	DocReceipt    = "purchase.goods_receipt"
+	DocProduction = "manufacturing.production_order"
 )
 
 // Reasons of a stock adjustment, with the words shown to people.
@@ -211,6 +212,49 @@ func Transfer(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID, cancelled
 		}
 	}
 	return priceLines(ctx, tx, docID, out)
+}
+
+// Production applies a completed production order at its branch: the components leave at their
+// average cost, then the finished goods come in at what the components cost plus the order's
+// overhead. The cost of each component is written back to its line and the totals to the order,
+// so the accounts post the same values. cancelled reverses every move at the value first written.
+func Production(ctx context.Context, tx pgx.Tx, orderID, userID uuid.UUID, cancelled bool) error {
+	if cancelled {
+		return reverse(ctx, tx, DocProduction, orderID, userID)
+	}
+	moves, err := collect(ctx, tx, `
+		SELECT d.company_id, d.branch_id, x.item_id, d.order_date, d.order_no, x.line_no, x.qty, x.narration, x.how,
+		       x.value, 0::bigint, 0::bigint
+		  FROM production_orders d
+		 CROSS JOIN LATERAL (
+		       SELECT l.item_id, l.line_no, -(l.qty * 1000)::bigint AS qty, 'Used in production'::text AS narration,
+		              `+atCost+` AS how, 0::bigint AS value
+		         FROM production_order_lines l JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		        WHERE l.order_id = d.id
+		       UNION ALL
+		       SELECT d.item_id, 0, (d.qty * 1000)::bigint, 'Produced', `+madeIn+`, (d.overhead * 100)::bigint) x
+		 WHERE d.id = $1
+		 ORDER BY x.line_no = 0, x.line_no`, orderID)
+	if err != nil {
+		return err
+	}
+	written, err := write(ctx, tx, DocProduction, orderID, userID, moves)
+	if err != nil {
+		return err
+	}
+	b := &pgx.Batch{}
+	var material, total int64
+	for _, m := range written {
+		if m.LineNo == 0 {
+			total = m.Value
+			continue
+		}
+		material += -m.Value
+		b.Queue(`UPDATE production_order_lines SET value = $3::bigint / 100.0 WHERE order_id = $1 AND line_no = $2`, orderID, m.LineNo, -m.Value)
+	}
+	b.Queue(`UPDATE production_orders SET material_cost = $2::bigint / 100.0, total_cost = $3::bigint / 100.0 WHERE id = $1`,
+		orderID, material, total)
+	return tx.SendBatch(ctx, b).Close()
 }
 
 // OnHand returns the stock of the items at a branch, in thousandths of their unit, counting every

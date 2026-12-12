@@ -318,7 +318,7 @@ var journalSorts = map[string]string{
 func sourceList() []map[string]string {
 	out := []map[string]string{}
 	for _, s := range []string{ledger.SourceManual, ledger.SourceSales, ledger.SourcePurchase, ledger.SourceAdjustment, ledger.SourceTransfer,
-		ledger.SourcePayment, ledger.SourceCreditNote, ledger.SourceDebitNote, ledger.SourceReceipt, ledger.SourcePayroll, ledger.SourceClosing} {
+		ledger.SourcePayment, ledger.SourceCreditNote, ledger.SourceDebitNote, ledger.SourceReceipt, ledger.SourcePayroll, ledger.SourceProduction, ledger.SourceClosing} {
 		out = append(out, map[string]string{"value": s, "label": sourceLabels[s]})
 	}
 	return out

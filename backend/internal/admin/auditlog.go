@@ -24,7 +24,7 @@ type auditRow struct {
 }
 
 // Kinds of entries the log can be filtered by: the prefix of the action name.
-var auditKinds = map[string]string{"auth": "auth.", "access": "access.", "role": "role.", "settings": "settings.", "sales": "sales.", "purchase": "purchase.", "inventory": "inventory.", "finance": "finance.", "hr": "hr.", "payroll": "payroll."}
+var auditKinds = map[string]string{"auth": "auth.", "access": "access.", "role": "role.", "settings": "settings.", "sales": "sales.", "purchase": "purchase.", "inventory": "inventory.", "finance": "finance.", "hr": "hr.", "payroll": "payroll.", "manufacturing": "manufacturing."}
 
 const auditPage = 50
 

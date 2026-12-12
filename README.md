@@ -60,6 +60,7 @@ All demo users share the password in the `DemoPassword` constant in [`backend/in
 | `deepak@spj.local` | Inventory manager at SPJ Traders | Items, stock and the stock ledger at every branch; approves, cancels and prints stock adjustments and transfers |
 | `hr@spj.local` | HR manager at one branch | SPJ Traders, Bhiwandi warehouse only: employees, attendance and leave (marks, approves, cancels), but never sees pay or payroll |
 | `payroll@spj.local` | Payroll manager at SPJ Traders | Payroll runs, payslips and the payroll rules at every branch; sees and edits employees' pay, reads attendance and leave, cannot add employees |
+| `production@spj.local` | Production manager at SPJ Engineering, Nashik plant only | Bills of materials, production orders (draft, complete, cancel, print), reads items and the stock ledger; cannot see payroll |
 
 Demo roles and users added in a later version are created on the next start of the API, even when the database was seeded before. So are the demo branch addresses, customers, suppliers and items (and the items' purchase prices and reorder levels), but only where a branch has no address, a company has no customers, suppliers or items yet, or an item has no purchase price or reorder level. SPJ Traders also gets approved opening stock at its three branches, and two drafts by the Bhiwandi storekeeper (a transfer to Pune and a damage write-off), if it has no stock documents yet. It also gets three journal vouchers at head office (two approved, one draft) if it has none. Documents approved before Finance existed get their journal entries on that start too. Nothing else in an existing database is changed.
 
@@ -249,6 +250,15 @@ Under **HR**: **Employees**, **Attendance** and **Leave**. Under **Payroll**: **
 
 Every change, approval, cancellation, print and export is written to the audit log (filters **HR** and **Payroll**). Try it as `hr@spj.local` (HR at the Bhiwandi warehouse, cannot see pay) and `payroll@spj.local` (payroll for all of SPJ Traders).
 
+## Manufacturing
+
+Under **Manufacturing**: **Bills of materials** and **Production orders**. SPJ Engineering has the module turned on, with a demo BOM for a heavy duty steel bracket and a draft production order at the Nashik plant.
+
+- **Bills of materials:** what one batch of a product takes: the product, how many one batch makes, each component with its quantity and a note, and the overhead per batch (labour, power and the like). The screen shows the estimated cost of a batch and of one unit at today's average cost. A BOM that production orders use cannot be deleted; mark it inactive instead.
+- **Production orders:** pick a BOM, a branch and the quantity to make; components and overhead are scaled from the BOM, and can be changed to what was really used. The detail shows what the branch holds of each component and flags any shortage. **Complete** is refused when stock is short; otherwise it numbers the order (`NSK/PRD/2627/0001`), takes the components out of stock at their weighted average cost and brings the finished goods in at the cost of the components plus the overhead. It posts one journal entry: Inventory debited with the finished goods, credited with the components used, and the overhead credited to **5030 Production overheads absorbed**. **Cancel** needs a reason and the finished goods still in stock; it puts the stock back and reverses the entry. The job sheet prints with a draft or cancelled watermark, and completed prints are counted.
+
+Every change, completion, cancellation and print is written to the audit log (filter **Manufacturing**). Try it as `production@spj.local` (Nashik plant only).
+
 ## Layout of the code
 
 ```
@@ -266,9 +276,10 @@ backend/
   internal/inventory/      inventory API: items, stock on hand, ledger, adjustments, transfers, CSV export
   internal/ledger/         the chart of accounts, the journal entries documents and payments post, year-end closing and the period lock
   internal/hr/             HR and payroll API: employees, attendance, leave, payroll rules, runs and payslips; calc.go works out a payslip
+  internal/manufacturing/  manufacturing API: bills of materials and production orders
   internal/finance/        finance API: accounts, account ledger, journal vouchers, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns, CSV export
-  internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance, orders, HR and payroll (with row-level security)
-  internal/seed/           demo group, companies, roles, users (including HR and payroll managers), customers, suppliers, items, opening stock and journal vouchers
+  internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance, orders, HR and payroll, manufacturing (with row-level security)
+  internal/seed/           demo group, companies, roles, users (including HR, payroll and production managers), customers, suppliers, items, opening stock and journal vouchers
 frontend/src/
   app/                     routes: (auth) pages, select-company, c/[companyId]/…
   components/shell/        sidebar, horizontal menu, top bar, switchers, customizer, palette
@@ -282,10 +293,11 @@ frontend/src/
   components/inventory/    items; stock on hand and movements; adjustment and transfer list, form, detail and print
   components/hr/           employees, attendance (day and month), leave requests, balances and types
   components/payroll/      payroll runs, run detail, payslips and the printable payslip, payroll rules
+  components/manufacturing/ bills of materials; production order list, form, detail and print
   components/finance/      chart of accounts, account ledger, journals, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns
-  lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, orders.ts, inventory.ts, finance.ts, reports.ts, hr.ts
+  lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, orders.ts, inventory.ts, finance.ts, reports.ts, hr.ts, manufacturing.ts
 scripts/dev-db.ps1         local PostgreSQL cluster
 ```
 
-Sales invoices, quotations, sales orders, customers, purchase orders, purchase bills, suppliers, the four inventory screens, the sales, purchase and inventory reports, journal entries, the chart of accounts, payments and receipts, bank reconciliation, year-end closing, the financial statements, GST returns, and the HR and payroll screens have their real screens. The other module screens (manufacturing and POS) use one shared page frame for now; each gets its real list and form in a later phase.
+Sales invoices, quotations, sales orders, customers, purchase orders, purchase bills, suppliers, the four inventory screens, the sales, purchase and inventory reports, journal entries, the chart of accounts, payments and receipts, bank reconciliation, year-end closing, the financial statements, GST returns, the HR and payroll screens and the manufacturing screens have their real screens. POS still uses the shared page frame for now; it gets its real screens in a later phase.
 # SPJ_GROUP_DUET
