@@ -34,7 +34,7 @@ export function DashboardView() {
   const firstName = me.user.fullName.split(" ")[0];
   const screens = MENU.flatMap((g) => g.items).filter((i) => can(perms, i.resource, "VIEW")).length;
   const stats = [
-    { label: "Modules enabled", value: perms.modules.length, of: MENU.length, icon: LayoutGrid },
+    { label: "Modules enabled", value: perms.modules.length, of: new Set(MENU.map((g) => g.module)).size, icon: LayoutGrid },
     { label: "Branches you can use", value: company.branches.length, icon: MapPin },
     { label: "Screens you can open", value: screens, icon: Boxes },
     { label: "Roles that apply here", value: company.grants.length, icon: ShieldCheck },

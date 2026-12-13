@@ -220,7 +220,7 @@ export function BranchDialog({
             )}
           </p>
           {types.length === 0 ? (
-            <p className="text-[0.8125rem] text-muted-foreground">This company has no types of business yet. Add them in Companies.</p>
+            <p className="text-[0.8125rem] text-muted-foreground">This company has no types of business yet. Add them in Group Business, Company.</p>
           ) : (
             <ul className="grid gap-2 rounded-lg border p-3 sm:grid-cols-2">
               {types.map((t) => (
@@ -714,7 +714,7 @@ function TypesCard({ s }: { s: CompanySettings }) {
         action={
           perms.groupAdmin && (
             <Link href={href("admin/group-companies")} className={buttonClass("ghost", "sm")}>
-              Change in Companies
+              Change in Company
             </Link>
           )
         }

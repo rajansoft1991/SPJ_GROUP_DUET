@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { CategoriesView } from "@/components/admin/group-nodes";
 
-export const metadata: Metadata = { title: "Business categories" };
+export const metadata: Metadata = { title: "Business Category" };
 
 // Drawn from the user's permissions, which load in the browser; the server cannot pre-render it.
 export const instant = false;

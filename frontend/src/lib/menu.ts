@@ -114,14 +114,19 @@ export const MENU: MenuGroup[] = [
     ],
   },
   {
+    key: "group", title: "Group Business", module: "admin", icon: Network,
+    items: [
+      { title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, description: "The group's name and the whole tree from categories down to branches." },
+      { title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Top level such as Trading or Services, with default modules." },
+      { title: "Business Sub-Category", path: "admin/sub-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Second level inside a business category." },
+      { title: "Type of Business", path: "admin/business-types", resource: "admin.company", icon: Tags, groupOnly: true, description: "Third level, such as Fixed Pump or Wholesale." },
+      { title: "Company", path: "admin/group-companies", resource: "admin.company", icon: Building2, groupOnly: true, description: "Companies of the group, their types of business and locations." },
+      { title: "Branch Location", path: "admin/group-branches", resource: "admin.company", icon: MapPin, groupOnly: true, description: "Branches made once for the group and shared by companies." },
+    ],
+  },
+  {
     key: "admin", title: "Administration", module: "admin", icon: Settings,
     items: [
-      { title: "Group overview", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, description: "The group's name and the whole tree at a glance." },
-      { title: "Business categories", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Top level such as Trading or Services, with default modules." },
-      { title: "Business sub-categories", path: "admin/sub-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Second level inside a business category." },
-      { title: "Types of business", path: "admin/business-types", resource: "admin.company", icon: Tags, groupOnly: true, description: "Third level, such as Fixed Pump or Wholesale." },
-      { title: "Companies", path: "admin/group-companies", resource: "admin.company", icon: Building2, groupOnly: true, description: "Companies of the group, their types of business and locations." },
-      { title: "Group branches", path: "admin/group-branches", resource: "admin.company", icon: MapPin, groupOnly: true, description: "Branches made once for the group and shared by companies." },
       { title: "Company settings", path: "admin/company", resource: "admin.company", icon: Building2, description: "Legal details, numbering and defaults." },
       { title: "This company's branches", path: "admin/branches", resource: "admin.branch", icon: MapPin, description: "Branches, plants, warehouses and stores." },
       { title: "Users and access", path: "admin/users", resource: "admin.user", icon: Users, description: "Who can sign in, and their grants here." },

@@ -35,9 +35,12 @@ export function AdminPage({
   description,
   crumbs,
   actions,
+  section = "Administration",
   children,
 }: {
   resource: string;
+  /** The menu the page sits under, for the breadcrumb. */
+  section?: string;
   title: string;
   description?: React.ReactNode;
   crumbs?: Crumb[];
@@ -69,7 +72,7 @@ export function AdminPage({
       <PageHeader
         title={title}
         description={description}
-        crumbs={[{ label: "Administration" }, ...(crumbs ?? [{ label: title }])]}
+        crumbs={[{ label: section }, ...(crumbs ?? [{ label: title }])]}
         actions={actions}
       />
       {children}

@@ -74,7 +74,7 @@ type Deleting = { level: NodeLevel; id: string; name: string } | null;
 
 export function CategoriesView() {
   return (
-    <GroupPage title="Business categories" description="The top level of the group, such as Trading, Manufacturing or Services. Each has its default modules.">
+    <GroupPage title="Business Category" description="The top level of the group, such as Trading, Manufacturing or Services. Each has its default modules.">
       {(d) => <CategoriesList d={d} />}
     </GroupPage>
   );
@@ -143,7 +143,7 @@ function CategoriesList({ d }: { d: GroupSetup }) {
 
 export function SubCategoriesView() {
   return (
-    <GroupPage title="Business sub-categories" description="The second level, inside a business category, such as Fertilizer or Petroleum under Trading.">
+    <GroupPage title="Business Sub-Category" description="The second level, inside a business category, such as Fertilizer or Petroleum under Trading.">
       {(d) => <SubCategoriesList d={d} />}
     </GroupPage>
   );
@@ -219,7 +219,7 @@ function SubCategoriesList({ d }: { d: GroupSetup }) {
 
 export function BusinessTypesView() {
   return (
-    <GroupPage title="Types of business" description="The third level, inside a sub-category, such as Fixed Pump or Wholesale. Companies are put under these.">
+    <GroupPage title="Type of Business" description="The third level, inside a sub-category, such as Fixed Pump or Wholesale. Companies are put under these.">
       {(d) => <TypesList d={d} />}
     </GroupPage>
   );

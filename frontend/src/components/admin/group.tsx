@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Building2, Lock, MapPin, Network, Pencil, Plus, Trash2 } from "lucide-react";
@@ -20,7 +19,7 @@ import { BranchDialog, BranchTypes } from "./organisation";
 import { errorMessage } from "@/lib/api";
 import { STATES } from "@/lib/documents";
 import { cn } from "@/lib/utils";
-import { Button, buttonClass } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Checkbox, ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
@@ -34,7 +33,7 @@ export function GroupPage({ title, description, children }: { title: string; des
   const { perms } = useCompany();
   const setup = useAdmin<GroupSetup>("group/", perms.groupAdmin);
   return (
-    <AdminPage resource="admin.company" title={title} description={description}>
+    <AdminPage resource="admin.company" section="Group Business" title={title} description={description}>
       {!perms.groupAdmin ? (
         <Card className="mx-auto max-w-lg">
           <EmptyState icon={<Lock />} title="Only group administrators can open the group setup" />
@@ -52,8 +51,8 @@ export function GroupPage({ title, description, children }: { title: string; des
 export function GroupView() {
   return (
     <GroupPage
-      title="Group overview"
-      description="The whole group at a glance. Business categories, sub-categories, types of business, companies and group branches each have their own page in the menu."
+      title="Group Company"
+      description="The group's name, and the whole tree from business categories down to companies and their branch locations. Each level is added and changed from its own page under Group Business."
     >
       {(d) => (
         <div className="space-y-6">
@@ -67,7 +66,7 @@ export function GroupView() {
 
 export function GroupCompaniesView() {
   return (
-    <GroupPage title="Companies" description="The companies of the group, the types of business each runs under, and their locations.">
+    <GroupPage title="Company" description="The companies of the group, the types of business each runs under, and their locations.">
       {(d) => <CompaniesView d={d} />}
     </GroupPage>
   );
@@ -75,7 +74,7 @@ export function GroupCompaniesView() {
 
 export function GroupBranchesView() {
   return (
-    <GroupPage title="Group branches" description="Branches made once for the group, the companies that work at each, and the business each company runs there.">
+    <GroupPage title="Branch Location" description="Branches made once for the group, the companies that work at each, and the business each company runs there.">
       {(d) => <BranchesView d={d} />}
     </GroupPage>
   );
@@ -130,8 +129,6 @@ function allTypes(d: GroupSetup) {
 
 /** All six levels at once: group, categories, sub-categories, types, the companies under each type, and their locations. */
 function WholeTree({ d }: { d: GroupSetup }) {
-  const { href } = useCompany();
-  const [locationsOf, setLocationsOf] = useState<GroupCompany | null>(null);
   const companiesOf = (typeId: string) => d.companies.filter((c) => c.types.some((t) => t.id === typeId));
   const untyped = d.companies.filter((c) => c.types.length === 0);
   return (
@@ -139,18 +136,6 @@ function WholeTree({ d }: { d: GroupSetup }) {
       <CardHeader
         title={d.group.name}
         description="Group of companies. A company with more than one type of business appears under each of them."
-        action={
-          d.canEdit && (
-            <div className="flex gap-1">
-              <Link href={href("admin/business-types")} className={buttonClass("ghost", "sm")}>
-                Edit types of business
-              </Link>
-              <Link href={href("admin/group-companies")} className={buttonClass("ghost", "sm")}>
-                Edit companies
-              </Link>
-            </div>
-          )
-        }
       />
       <CardBody className="pt-0">
         {d.categories.length === 0 && <EmptyState icon={<Network />} title="No business categories yet" />}
@@ -173,7 +158,7 @@ function WholeTree({ d }: { d: GroupSetup }) {
                             <ul className="ml-3 mt-2 space-y-2 border-l pl-4">
                               {list.length === 0 && <li className="text-sm text-muted-foreground">No companies yet.</li>}
                               {list.map((c) => (
-                                <TreeCompany key={c.id} c={c} shared={c.types.length > 1} onLocations={d.canEdit ? () => setLocationsOf(c) : undefined} />
+                                <TreeCompany key={c.id} c={c} shared={c.types.length > 1} />
                               ))}
                             </ul>
                           </li>
@@ -191,13 +176,12 @@ function WholeTree({ d }: { d: GroupSetup }) {
             <p className="text-sm text-muted-foreground">Companies without a type of business:</p>
             <ul className="space-y-2">
               {untyped.map((c) => (
-                <TreeCompany key={c.id} c={c} shared={false} onLocations={d.canEdit ? () => setLocationsOf(c) : undefined} />
+                <TreeCompany key={c.id} c={c} shared={false} />
               ))}
             </ul>
           </div>
         )}
       </CardBody>
-      {locationsOf && <LocationsDialog d={d} company={locationsOf} onClose={() => setLocationsOf(null)} />}
     </Card>
   );
 }
