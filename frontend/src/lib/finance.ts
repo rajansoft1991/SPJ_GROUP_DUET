@@ -601,12 +601,16 @@ export type GSTResponse = {
     netItc: GSTAmounts;
     inwardExempt: { label: string; inter: string; intra: string }[];
     payment: { head: string; payable: string; byIgst: string; byCgst: string; bySgst: string; cash: string; rcm: string; cashTotal: string }[];
+    /** Credit left in the electronic credit ledger from earlier months, the state's opening credit included. */
+    broughtForward: GSTAmounts;
     creditLeft: GSTAmounts;
     cashTotal: string;
   };
   due: { gstr1: string; gstr3b: string };
   today: string;
-  can: { download: boolean };
+  /** Credit in the state's electronic credit ledger when its returns started here, at the start of month. */
+  openingCredit: { month: string; igst: string; cgst: string; sgst: string; updatedBy: string; updatedAt: string } | null;
+  can: { download: boolean; editOpening: boolean };
 };
 
 export function useGST(query: string) {

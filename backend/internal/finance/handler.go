@@ -99,6 +99,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Route("/reports/gst", func(r chi.Router) {
 		r.With(authz.Require(resGST, authz.View)).Get("/", h.gst)
 		r.With(authz.Require(resGST, authz.Download)).Get("/export", h.exportGST)
+		r.With(authz.Require(resGST, authz.Edit)).Put("/opening-credit", h.setOpeningCredit)
 	})
 }
 

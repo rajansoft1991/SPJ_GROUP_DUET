@@ -33,6 +33,15 @@ func TestSetOff(t *testing.T) {
 	}
 }
 
+func TestCreditBroughtForward(t *testing.T) {
+	day := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	sale := gstLine{date: day, pos: "20", rate: 1800, value: 118_00, amt: amt{taxable: 100_00, cgst: 9_00, sgst: 9_00}}
+	r := buildGSTR3BFrom([]gstLine{sale}, nil, [3]int64{50_00, 5_00, 5_00})
+	if r.BroughtForward.IGST != "50.00" || r.CreditLeft.IGST != "32.00" || r.CreditLeft.CGST != "5.00" {
+		t.Fatalf("brought forward %+v left %+v pay %+v", r.BroughtForward, r.CreditLeft, r.Payment)
+	}
+}
+
 func TestGSTRSections(t *testing.T) {
 	day := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
 	line := func(gstin, pos string, inter bool, value, taxable, rate int64) gstLine {
@@ -67,6 +76,19 @@ func TestGSTRSections(t *testing.T) {
 	}
 	if len(r1.HSN["b2b"]) != 2 || len(r1.HSN["b2c"]) != 2 { // B2B rows at 18% and 0%; B2C at 18% and the export at 0%
 		t.Fatalf("hsn %+v", r1.HSN)
+	}
+
+	f := buildGSTR1File("27AAACS7788K1Z3", "2026-11", r1)
+	if f.FP != "112026" || len(f.B2B) != 1 || f.B2B[0].Ctin != "27AAKFS4521M1Z2" || f.B2B[0].Inv[0].Idt != "10-11-2026" ||
+		len(f.B2CL) != 1 || f.B2CL[0].Pos != "29" || len(f.B2CS) != 2 || f.B2CS[1].SplyTy != "INTER" || len(f.Exp) != 1 ||
+		f.Nil == nil || f.Nil.Inv[0].SplyTy != "INTRAB2B" || f.Nil.Inv[0].NilAmt != "5000" || len(f.HSN["hsn_b2b"]) != 2 {
+		t.Fatalf("gstr1 file %+v", f)
+	}
+	if it := f.B2B[0].Inv[0].Itms[0].ItmDet; it.Rt != "18" || it.Txval != "100" || it.Camt != "9" {
+		t.Fatalf("b2b item %+v", it)
+	}
+	if jnum("59.50") != "59.5" || jnum("0.00") != "0" || jnum("120.000") != "120" {
+		t.Fatal("jnum")
 	}
 
 	bill := line("27AAACM1234K1Z9", "27", false, 1180_00, 1000_00, 1800)
