@@ -88,8 +88,13 @@ var GSTINPattern = regexp.MustCompile(`^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0
 // HSNPattern accepts 4, 6 or 8 digit HSN (goods) and SAC (services) codes.
 var HSNPattern = regexp.MustCompile(`^[0-9]{4}([0-9]{2}){0,2}$`)
 
-// RateList is every GST rate a line may carry, in hundredths of a percent.
-var RateList = []int64{0, 10, 25, 100, 150, 300, 500, 600, 750, 1200, 1800, 2800, 4000}
+// RateList is every GST rate a line may carry, in hundredths of a percent: only the rates notified
+// in India after the rate changes of 22 September 2025. 5% and 18% are the main slabs and 40% the
+// special one; 0.25% (rough diamonds, precious stones), 1.5% (cut diamonds), 3% (gold, silver,
+// jewellery) and 0.1% (supplies to merchant exporters) are special rates; 12% is still notified
+// for some goods such as bricks and roof tiles, and 28% for pan masala and tobacco until they move
+// to 40%. Nothing outside this list can be put on an item or a document.
+var RateList = []int64{0, 10, 25, 150, 300, 500, 1200, 1800, 2800, 4000}
 
 // ValidRate reports whether a rate, in hundredths of a percent, is in RateList.
 func ValidRate(bps int64) bool {
