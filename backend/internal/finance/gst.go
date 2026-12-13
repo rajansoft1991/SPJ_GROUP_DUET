@@ -337,12 +337,21 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		  FROM sales_invoices i JOIN sales_invoice_lines l ON l.invoice_id = i.id
 		 WHERE i.status = 'posted' AND i.deleted_at IS NULL AND i.invoice_date BETWEEN $1 AND $2 AND i.branch_id = ANY($3)
 		UNION ALL
-		SELECT p.id, p.sale_no, p.sale_date, '', p.customer_name, p.place_of_supply, p.place_of_supply, false, (p.total * 100)::bigint, false,
+		SELECT p.id, p.sale_no, p.sale_date, p.customer_gstin, p.customer_name, COALESCE(NULLIF(left(p.customer_gstin, 2), ''), p.place_of_supply),
+		       p.place_of_supply, p.igst <> 0 OR p.place_of_supply <> $4, (p.total * 100)::bigint, false,
 		       false, '', p.sale_date, 0::bigint,
 		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
-		       (l.taxable * 100)::bigint, 0::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
+		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
 		  FROM pos_sales p JOIN pos_sale_lines l ON l.sale_id = p.id
 		 WHERE p.status = 'posted' AND p.sale_date BETWEEN $1 AND $2 AND p.branch_id = ANY($3)
+		UNION ALL
+		SELECT r.id, r.return_no, r.return_date, r.customer_gstin, r.customer_name, COALESCE(NULLIF(left(r.customer_gstin, 2), ''), r.place_of_supply),
+		       r.place_of_supply, r.igst <> 0 OR r.place_of_supply <> $4, (r.total * 100)::bigint, false,
+		       true, p.sale_no, p.sale_date, (p.total * 100)::bigint,
+		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
+		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
+		  FROM pos_returns r JOIN pos_return_lines l ON l.return_id = r.id JOIN pos_sales p ON p.id = r.sale_id
+		 WHERE r.status = 'posted' AND r.return_date BETWEEN $1 AND $2 AND r.branch_id = ANY($3)
 		UNION ALL
 		SELECT n.id, COALESCE(n.note_no, ''), n.note_date, COALESCE(n.party->>'gstin', ''), COALESCE(n.party->>'name', ''),
 		       COALESCE(n.party->>'stateCode', ''), n.place_of_supply, n.supply_type = 'inter', (n.total * 100)::bigint, false,
@@ -395,7 +404,11 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		   AND d.received_at IS NOT NULL AND d.received_date BETWEEN $1 AND $2 AND d.to_branch_id = ANY($3)
 		 ORDER BY 3, 2, 15`
 	}
-	rows, err := tx.Query(q.ctx, sql, g.from, g.to, g.branches)
+	args := []any{g.from, g.to, g.branches}
+	if sales {
+		args = append(args, g.state) // the state of the return: a counter sale supplied elsewhere is inter-state
+	}
+	rows, err := tx.Query(q.ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -774,6 +787,9 @@ func documentsIssued(q *req, tx pgx.Tx, g gstQuery) ([]docRow, error) {
 		UNION ALL
 		SELECT 'Invoices for outward supply', sale_no, status FROM pos_sales
 		 WHERE sale_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
+		UNION ALL
+		SELECT 'Credit note', return_no, status FROM pos_returns
+		 WHERE return_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
 		UNION ALL
 		SELECT 'Credit note', note_no, status FROM notes
 		 WHERE kind = 'credit_note' AND status IN ('posted','cancelled') AND note_no IS NOT NULL AND deleted_at IS NULL

@@ -72,6 +72,7 @@ export const MENU: MenuGroup[] = [
     key: "pos", title: "Point of sale", module: "pos", icon: Store,
     items: [
       { title: "POS sales", path: "pos/sales", resource: "pos.sale", icon: CreditCard, description: "Counter sales at stores." },
+      { title: "Counter returns", path: "pos/returns", resource: "pos.sale", icon: Undo2, description: "Goods taken back at the counter, with the money paid back." },
       { title: "Cash sessions", path: "pos/sessions", resource: "pos.session", icon: Wallet, description: "Open and close cash drawers." },
     ],
   },

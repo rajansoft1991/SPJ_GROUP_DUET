@@ -357,13 +357,15 @@ Every change, completion, cancellation and print is written to the audit log (fi
 
 ## Point of sale
 
-Under **Point of sale**: **POS sales** and **Cash sessions**. SPJ Retail has the module turned on, with six everyday goods (`RTL001` to `RTL006`) in stock at the Andheri and Thane stores.
+Under **Point of sale**: **POS sales**, **Counter returns** and **Cash sessions**. SPJ Retail has the module turned on, with six everyday goods (`RTL001` to `RTL006`) in stock at the Andheri and Thane stores.
 
-- **Cash sessions:** a cashier opens a session at a store with the cash in the drawer, and bills in it until they close it. One open session per cashier per store. Closing asks for the cash counted; the screen shows the cash expected (opening cash plus cash sales) and the difference. A shortage or excess is posted to **5910 Cash short and excess** against Cash. The cashier closes their own session; a store manager (Approve) can close anyone's.
+- **Cash sessions:** a cashier opens a session at a store with the cash in the drawer, and bills in it until they close it. One open session per cashier per store. Closing asks for the cash counted; the screen shows the cash expected (opening cash plus cash sales, less cash paid back on counter returns) and the difference. A shortage or excess is posted to **5910 Cash short and excess** against Cash. The cashier closes their own session; a store manager (Approve) can close anyone's.
 - **Bill at the counter:** scan or type an item code, or search by name; the price shown includes GST and the stock at the store. Change the quantity, price or discount per line. The total is rounded to the rupee. Pay by **cash, UPI, card or a split**; for cash, enter what the customer handed over and the screen shows the change. Saving numbers the bill (`AND/POS/2627/00001`), takes the goods out of stock at average cost and posts one entry: Cash for the cash part, **1120 Card and UPI receipts to settle** for UPI and card, Sales, CGST and SGST worked back out of the GST-inclusive prices, round off, and cost of goods sold against Inventory. A double click or a retry never saves the bill twice.
+- **Business buyers and delivery to another state:** a bill can carry the buyer's GSTIN and name; it then goes to GSTR-1 as a B2B invoice. The place of supply is the store's state for goods taken at the counter, even when the buyer is registered in another state. Choose **Goods delivered to** another state (for example, from a Jharkhand store to Bihar) and the GST on the bill is IGST instead of CGST and SGST, posted to Output IGST.
 - **POS sales:** every bill with search, dates, store and status filters, and the paid total. A bill can be cancelled, with a reason, only while its session is open; the goods go back and the entry is reversed. The 80 mm receipt prints with a GST summary by rate, and prints are counted.
+- **Counter returns:** on a paid bill, **Take goods back** (store manager, Edit) picks the quantity of each line that came back, a reason, and how the money goes back (cash, UPI, card or a split). The refund is worked out from the bill itself, so returning the whole bill pays back exactly what was paid. It is paid from a cash session open now at the same store, even when the bill's own session is closed; a cash refund cannot be more than the drawer holds. Saving numbers it (`AND/PRT/2627/00001`), brings the goods back into stock at the cost they left at, and posts the reverse of the sale for what came back, including IGST. A bill with returns cannot be cancelled. A return can be cancelled, with a reason, while its session is open. In GSTR-1 a return is a credit note against its bill (CDNR for a business buyer, otherwise netted off B2C small) and is listed in the documents issued.
 
-Counter sales are always B2C sales inside the store's state; for a GST invoice in a business's name, make a sales invoice instead. They appear in GSTR-1 (B2C small and the documents issued) and GSTR-3B. Every open, close, bill, cancellation and print is written to the audit log (filter **Point of sale**). Try it as `cashier@spj.local` and `storemanager@spj.local`.
+Counter sales appear in GSTR-1 (B2B, B2C large or small, credit notes and the documents issued) and GSTR-3B. Every open, close, bill, return, cancellation and print is written to the audit log (filter **Point of sale**). Try it as `cashier@spj.local` and `storemanager@spj.local`.
 
 ## Layout of the code
 
@@ -383,7 +385,7 @@ backend/
   internal/ledger/         the chart of accounts, the journal entries documents and payments post, year-end closing and the period lock
   internal/hr/             HR and payroll API: employees, attendance, leave, payroll rules, runs and payslips; calc.go works out a payslip
   internal/manufacturing/  manufacturing API: bills of materials and production orders
-  internal/pos/            point-of-sale API: cash sessions and counter sales
+  internal/pos/            point-of-sale API: cash sessions, counter sales and returns
   internal/einvoice/       e-invoicing and e-way bills: the portals' JSON and checks, IRN, e-way bill validity, sandbox and GSP providers, settings and their APIs
   internal/finance/        finance API: accounts, account ledger, journal vouchers, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns, CSV export
   internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance, orders, HR and payroll, manufacturing, point of sale, e-invoicing (with row-level security)
@@ -402,7 +404,7 @@ frontend/src/
   components/hr/           employees, attendance (day and month), leave requests, balances and types
   components/payroll/      payroll runs, run detail, payslips and the printable payslip, payroll rules
   components/manufacturing/ bills of materials; production order list, form, detail and print
-  components/pos/          cash sessions, the billing screen, counter sale list and detail, the 80 mm receipt
+  components/pos/          cash sessions, the billing screen, counter sales and returns, the 80 mm receipt
   components/finance/      chart of accounts, account ledger, journals, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns
   lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, orders.ts, inventory.ts, finance.ts, reports.ts, hr.ts, manufacturing.ts, pos.ts
 scripts/dev-db.ps1         local PostgreSQL cluster

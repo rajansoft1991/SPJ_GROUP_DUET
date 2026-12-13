@@ -58,6 +58,7 @@ export type Source =
   | "payroll.run"
   | "manufacturing.production_order"
   | "pos.sale"
+  | "pos.return"
   | "pos.session";
 
 export const SOURCE_LABEL: Record<Source, string> = {
@@ -75,6 +76,7 @@ export const SOURCE_LABEL: Record<Source, string> = {
   "payroll.run": "Payroll run",
   "manufacturing.production_order": "Production order",
   "pos.sale": "Counter sale",
+  "pos.return": "Counter return",
   "pos.session": "Cash session",
 };
 
@@ -93,6 +95,7 @@ export const SOURCE_PATH: Record<Exclude<Source, "manual">, (id: string) => stri
   "payroll.run": (id) => `payroll/runs/${id}`,
   "manufacturing.production_order": (id) => `manufacturing/production/${id}`,
   "pos.sale": (id) => `pos/sales/${id}`,
+  "pos.return": (id) => `pos/returns/${id}`,
   "pos.session": (id) => `pos/sessions/${id}`,
 };
 

@@ -99,7 +99,8 @@ export type DocType =
   | "purchase.debit_note"
   | "purchase.goods_receipt"
   | "manufacturing.production_order"
-  | "pos.sale";
+  | "pos.sale"
+  | "pos.return";
 
 export type Move = {
   id: string;

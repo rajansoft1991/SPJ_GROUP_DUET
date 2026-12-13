@@ -27,6 +27,7 @@ const (
 	DocReceipt    = "purchase.goods_receipt"
 	DocProduction = "manufacturing.production_order"
 	DocPOSSale    = "pos.sale"
+	DocPOSReturn  = "pos.return"
 )
 
 // Reasons of a stock adjustment, with the words shown to people.
@@ -80,6 +81,32 @@ func POSSale(ctx context.Context, tx pgx.Tx, saleID, userID uuid.UUID, cancelled
 		return err
 	}
 	_, err = write(ctx, tx, DocPOSSale, saleID, userID, moves)
+	return err
+}
+
+// POSReturn brings goods taken back at the counter into the store at the cost their sale took them
+// out at; cancelled takes them out again at the same value.
+func POSReturn(ctx context.Context, tx pgx.Tx, returnID, userID uuid.UUID, cancelled bool) error {
+	if cancelled {
+		return reverse(ctx, tx, DocPOSReturn, returnID, userID)
+	}
+	moves, err := collect(ctx, tx, `
+		SELECT d.company_id, d.branch_id, l.item_id, d.return_date, d.return_no, l.line_no,
+		       (l.quantity * 1000)::bigint, 'Return: ' || CASE WHEN d.customer_name = '' THEN 'Counter sale' ELSE d.customer_name END,
+		       `+returnIn+`, 0::bigint,
+		       COALESCE(-(sm.qty * 1000)::bigint, 0), COALESCE(-(sm.value * 100)::bigint, 0)
+		  FROM pos_returns d
+		  JOIN pos_return_lines l ON l.return_id = d.id
+		  JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		  LEFT JOIN LATERAL (
+		        SELECT sum(m.qty) AS qty, sum(m.value) AS value FROM stock_moves m
+		         WHERE m.doc_type = '`+DocPOSSale+`' AND m.doc_id = d.sale_id
+		           AND m.line_no = l.sale_line_no AND NOT m.reversal AND m.value IS NOT NULL) sm ON true
+		 WHERE d.id = $1 ORDER BY l.line_no`, returnID)
+	if err != nil {
+		return err
+	}
+	_, err = write(ctx, tx, DocPOSReturn, returnID, userID, moves)
 	return err
 }
 

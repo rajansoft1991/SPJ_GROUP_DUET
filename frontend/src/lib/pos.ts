@@ -39,6 +39,10 @@ export type Session = {
   upi: string;
   card: string;
   total: string;
+  /** Counter returns paid back from the session, and the cash of them, which left the drawer. */
+  returns: number;
+  refundCash: string;
+  refunds: string;
   entryId: string | null;
 };
 
@@ -56,7 +60,7 @@ export type SessionsResponse = {
 };
 
 export type SaleStatus = "posted" | "cancelled";
-export type SaleCan = { cancel: boolean; print: boolean };
+export type SaleCan = { cancel: boolean; print: boolean; return: boolean };
 
 export type Sale = {
   id: string;
@@ -69,10 +73,18 @@ export type Sale = {
   date: string;
   customerName: string;
   customerPhone: string;
+  /** The buyer's GSTIN, for a business buyer; "" otherwise. */
+  customerGstin: string;
+  placeOfSupply: string;
+  /** Goods sent to another state: IGST in place of CGST and SGST. */
+  inter: boolean;
   items: number;
   subtotal: string;
   cgst: string;
   sgst: string;
+  igst: string;
+  /** What counter returns of the sale have paid back so far. */
+  returned: string;
   roundOff: string;
   total: string;
   cash: string;
@@ -117,18 +129,98 @@ export type SaleLine = {
   taxable: string;
   cgst: string;
   sgst: string;
+  igst: string;
   total: string;
+  /** Quantity already taken back on counter returns, and what they paid back for the line. */
+  returned: string;
+  returnedTotal: string;
 };
+
+export type StoreHeader = { name: string; address: string; gstin: string; phone: string; state: string; stateCode: string };
 
 export type SaleResponse = {
   sale: Sale;
   lines: SaleLine[];
   can: SaleCan;
-  company: { name: string; address: string; gstin: string; phone: string; state: string };
+  company: StoreHeader;
   entryId: string | null;
 };
 
-export type CounterResponse = { sessions: Session[]; openBranches: BranchRef[]; today: string };
+/** storeStates gives the GST state of each session's store, by branch id. */
+export type CounterResponse = { sessions: Session[]; openBranches: BranchRef[]; today: string; storeStates: Record<string, string> };
+
+export type ReturnStatus = "posted" | "cancelled";
+export type ReturnCan = { cancel: boolean; print: boolean };
+
+/** Goods of a counter sale taken back, with the money paid back. A credit note for GST. */
+export type CounterReturn = {
+  id: string;
+  number: string;
+  branchId: string;
+  branch: string;
+  sessionId: string;
+  sessionNo: string;
+  sessionOpen: boolean;
+  saleId: string;
+  saleNo: string;
+  saleDate: string;
+  date: string;
+  placeOfSupply: string;
+  customerGstin: string;
+  customerName: string;
+  customerPhone: string;
+  reason: string;
+  items: number;
+  subtotal: string;
+  cgst: string;
+  sgst: string;
+  igst: string;
+  roundOff: string;
+  total: string;
+  cash: string;
+  upi: string;
+  card: string;
+  paymentRef: string;
+  status: ReturnStatus;
+  createdBy: string;
+  createdAt: string;
+  cancelledBy: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+};
+
+export type ReturnLine = {
+  lineNo: number;
+  saleLineNo: number;
+  itemId: string;
+  code: string;
+  name: string;
+  hsn: string;
+  qty: string;
+  unit: string;
+  price: string;
+  discountPct: string;
+  gstRate: string;
+  taxable: string;
+  cgst: string;
+  sgst: string;
+  igst: string;
+  total: string;
+};
+
+export type ReturnsResponse = {
+  returns: CounterReturn[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: Partial<Record<ReturnStatus, number>>;
+  amount: string;
+  branches: BranchRef[];
+};
+
+export type ReturnResponse = { return: CounterReturn; lines: ReturnLine[]; can: ReturnCan; company: StoreHeader; entryId: string | null };
+
+export const RETURN_STATUS_LABEL: Record<ReturnStatus, string> = { posted: "Paid back", cancelled: "Cancelled" };
 
 /** An item at the counter: the price includes GST. onHand is null for services. */
 export type CounterItem = { id: string; code: string; name: string; hsn: string; unit: string; kind: string; gstRate: string; price: string; onHand: string | null };
@@ -157,22 +249,24 @@ export function usePOSCall() {
 
 const N = (n: number) => BigInt(n);
 
-export type LineMath = { total: bigint; taxable: bigint; cgst: bigint; sgst: bigint };
+export type LineMath = { total: bigint; taxable: bigint; cgst: bigint; sgst: bigint; igst: bigint };
 
 /**
  * The same arithmetic as the server: the line total is quantity × the GST-inclusive price less the
- * discount; the taxable value is total × 100 ÷ (100 + rate); the GST is the rest, split in two with
- * CGST taking the odd paisa. All in paise. Null when an input is not a valid number.
+ * discount; the taxable value is total × 100 ÷ (100 + rate); the GST is the rest, all IGST for goods
+ * sent to another state, otherwise split in two with CGST taking the odd paisa. All in paise. Null
+ * when an input is not a valid number.
  */
-export function lineMath(qty: string, price: string, discountPct: string, gstRate: string): LineMath | null {
+export function lineMath(qty: string, price: string, discountPct: string, gstRate: string, inter = false): LineMath | null {
   const q = parseFixed(qty, 3), p = parseFixed(price, 2), d = discountPct.trim() === "" ? N(0) : parseFixed(discountPct, 2), r = parseFixed(gstRate, 2);
   if (q === null || p === null || d === null || r === null || q <= N(0) || p < N(0) || d < N(0) || d > N(10000)) return null;
   const gross = mulDiv(q, p, N(1), N(1000));
   const total = gross - mulDiv(gross, d, N(1), N(10000));
   const taxable = mulDiv(total, N(10000), N(1), N(10000) + r);
   const gst = total - taxable;
+  if (inter) return { total, taxable, cgst: N(0), sgst: N(0), igst: gst };
   const cgst = (gst + N(1)) / N(2);
-  return { total, taxable, cgst, sgst: gst - cgst };
+  return { total, taxable, cgst, sgst: gst - cgst, igst: N(0) };
 }
 
 /** Rounds paise to the nearest rupee, half up, as the bill total is. */

@@ -43,7 +43,9 @@ func NewHandler(pool *pgxpool.Pool) *Handler { return &Handler{pool: pool} }
 //
 // Opening a session needs Create on cash sessions; closing one's own needs Edit, and closing
 // another cashier's needs Approve. Billing needs Create on POS sales and an open session of one's
-// own; cancelling a sale, while its session is open, needs Delete.
+// own; cancelling a sale, while its session is open, needs Delete. Taking goods of a sale back
+// (a counter return, paid back from an open session of one's own at the same store) needs Edit;
+// cancelling a return, while its session is open, needs Delete.
 func (h *Handler) Routes(r chi.Router) {
 	r.Route("/pos", func(r chi.Router) {
 		r.With(authz.Require(resSession, authz.View)).Get("/sessions", h.listSessions)
@@ -58,6 +60,11 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resSale, authz.Read)).Get("/sales/{saleID}", h.getSale)
 		r.With(authz.Require(resSale, authz.Delete)).Post("/sales/{saleID}/cancel", h.cancelSale)
 		r.With(authz.Require(resSale, authz.Print)).Post("/sales/{saleID}/print", h.printSale)
+		r.With(authz.Require(resSale, authz.Edit)).Post("/sales/{saleID}/returns", h.createReturn)
+
+		r.With(authz.Require(resSale, authz.View)).Get("/returns", h.listReturns)
+		r.With(authz.Require(resSale, authz.Read)).Get("/returns/{returnID}", h.getReturn)
+		r.With(authz.Require(resSale, authz.Delete)).Post("/returns/{returnID}/cancel", h.cancelReturn)
 	})
 }
 

@@ -45,6 +45,7 @@ const (
 	SourceProduction      = "manufacturing.production_order"
 	SourcePOSSale         = "pos.sale"
 	SourcePOSSession      = "pos.session"
+	SourcePOSReturn       = "pos.return"
 )
 
 // Group is a fixed heading of the chart of accounts.
@@ -500,10 +501,10 @@ func Production(ctx context.Context, tx pgx.Tx, orderID, userID uuid.UUID) error
 // round off are credited; the cost of the goods moves from Stock in hand to Cost of goods sold.
 func POSSale(ctx context.Context, tx pgx.Tx, saleID, userID uuid.UUID) error {
 	var e entry
-	var cgst, sgst, roundOff, cash, digital, goods, services, cost int64
+	var cgst, sgst, igst, roundOff, cash, digital, goods, services, cost int64
 	err := tx.QueryRow(ctx, `
 		SELECT d.company_id, d.branch_id, d.sale_no, d.sale_date,
-		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.round_off * 100)::bigint,
+		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint,
 		       (d.cash * 100)::bigint, ((d.upi + d.card) * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'service'), 0) * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'service'), 0) * 100)::bigint,
@@ -514,7 +515,7 @@ func POSSale(ctx context.Context, tx pgx.Tx, saleID, userID uuid.UUID) error {
 		  LEFT JOIN items i ON i.id = l.item_id
 		 WHERE d.id = $1
 		 GROUP BY d.id`, saleID).
-		Scan(&e.company, &e.branch, &e.number, &e.date, &cgst, &sgst, &roundOff, &cash, &digital, &goods, &services, &cost)
+		Scan(&e.company, &e.branch, &e.number, &e.date, &cgst, &sgst, &igst, &roundOff, &cash, &digital, &goods, &services, &cost)
 	if err != nil {
 		return err
 	}
@@ -528,9 +529,53 @@ func POSSale(ctx context.Context, tx pgx.Tx, saleID, userID uuid.UUID) error {
 		cr(KeySalesServices, b, services),
 		cr(KeyOutputCGST, b, cgst),
 		cr(KeyOutputSGST, b, sgst),
+		cr(KeyOutputIGST, b, igst),
 		cr(KeyRoundOff, b, roundOff),
 		dr(KeyCOGS, b, cost),
 		cr(KeyInventory, b, cost),
+	}
+	return post(ctx, tx, e, userID)
+}
+
+// POSReturn posts goods taken back at the counter: sales and output GST are reduced by the part
+// returned, the money goes back out of Cash in hand or Card and UPI receipts to settle, and the
+// goods go back into Stock in hand at the cost the sale took them out at.
+func POSReturn(ctx context.Context, tx pgx.Tx, returnID, userID uuid.UUID) error {
+	var e entry
+	var cgst, sgst, igst, roundOff, cash, digital, goods, services, cost int64
+	var saleNo string
+	err := tx.QueryRow(ctx, `
+		SELECT d.company_id, d.branch_id, d.return_no, d.return_date, s.sale_no,
+		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint,
+		       (d.cash * 100)::bigint, ((d.upi + d.card) * 100)::bigint,
+		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'service'), 0) * 100)::bigint,
+		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'service'), 0) * 100)::bigint,
+		       (SELECT (COALESCE(sum(m.value), 0) * 100)::bigint FROM stock_moves m
+		         WHERE m.doc_type = 'pos.return' AND m.doc_id = d.id AND NOT m.reversal)
+		  FROM pos_returns d
+		  JOIN pos_sales s ON s.id = d.sale_id
+		  JOIN pos_return_lines l ON l.return_id = d.id
+		  LEFT JOIN items i ON i.id = l.item_id
+		 WHERE d.id = $1
+		 GROUP BY d.id, s.sale_no`, returnID).
+		Scan(&e.company, &e.branch, &e.number, &e.date, &saleNo, &cgst, &sgst, &igst, &roundOff, &cash, &digital, &goods, &services, &cost)
+	if err != nil {
+		return err
+	}
+	b := e.branch
+	e.source, e.sourceID = SourcePOSReturn, returnID
+	e.narration = "Counter return " + e.number + " against sale " + saleNo
+	e.lines = []line{
+		dr(KeySalesGoods, b, goods),
+		dr(KeySalesServices, b, services),
+		dr(KeyOutputCGST, b, cgst),
+		dr(KeyOutputSGST, b, sgst),
+		dr(KeyOutputIGST, b, igst),
+		dr(KeyRoundOff, b, roundOff),
+		cr(KeyCash, b, cash),
+		cr(KeyPOSClearing, b, digital),
+		dr(KeyInventory, b, cost),
+		cr(KeyCOGS, b, cost),
 	}
 	return post(ctx, tx, e, userID)
 }

@@ -74,7 +74,7 @@ function Detail({ data }: { data: SessionResponse }) {
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label="Sales" value={`₹${formatAmount(s.total)}`} hint={`${s.sales} bill${s.sales === 1 ? "" : "s"}${s.cancelled ? `, ${s.cancelled} cancelled` : ""}`} />
         <Stat label="Cash sales" value={`₹${formatAmount(s.cash)}`} hint={`UPI ₹${formatAmount(s.upi)} · Card ₹${formatAmount(s.card)}`} />
-        <Stat label="Cash expected in drawer" value={`₹${formatAmount(s.expectedCash)}`} hint={`Opening ₹${formatAmount(s.openingCash)} + cash sales`} />
+        <Stat label="Cash expected in drawer" value={`₹${formatAmount(s.expectedCash)}`} hint={`Opening ₹${formatAmount(s.openingCash)} + cash sales${Number(s.refundCash) > 0 ? ` − cash refunds ₹${formatAmount(s.refundCash)}` : ""}`} />
         <Stat
           label={open ? "Counted cash" : "Counted / difference"}
           value={s.countedCash === null ? "—" : `₹${formatAmount(s.countedCash)}`}
@@ -138,6 +138,14 @@ function Detail({ data }: { data: SessionResponse }) {
                 Cash difference entry
               </Link>
             )}
+            {s.returns > 0 && (
+              <p className="text-[0.8125rem] text-muted-foreground">
+                {s.returns} counter return{s.returns === 1 ? "" : "s"} paid back ₹{formatAmount(s.refunds)} from this session, ₹{formatAmount(s.refundCash)} of it in cash.{" "}
+                <Link href={href(`pos/returns?session=${s.id}`)} className="text-primary hover:underline">
+                  See them
+                </Link>
+              </p>
+            )}
             {open && !allowed.close && <p className="text-[0.8125rem] text-muted-foreground">The cashier closes their own session; a store manager can close any.</p>}
           </CardBody>
         </Card>
@@ -195,6 +203,7 @@ function CloseDialog({ data, onClose }: { data: SessionResponse; onClose: () => 
         <dl className="grid grid-cols-2 gap-3 rounded-md bg-muted/50 p-3 text-sm">
           <Info label="Opening cash" value={`₹${formatAmount(s.openingCash)}`} />
           <Info label="Cash sales" value={`₹${formatAmount(s.cash)}`} />
+          {Number(s.refundCash) > 0 && <Info label="Cash refunds" value={`₹${formatAmount(s.refundCash)}`} />}
           <Info label="Expected in drawer" value={`₹${formatAmount(s.expectedCash)}`} />
           <Info label="UPI and card" value={`₹${formatAmount(String(Number(s.upi) + Number(s.card)))}`} />
         </dl>
