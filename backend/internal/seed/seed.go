@@ -238,8 +238,12 @@ func seed(ctx context.Context, tx pgx.Tx, hash string) error {
 		for _, b := range c.branches {
 			bid := newID()
 			ids["branch:"+c.code+"/"+b.code] = bid
-			if _, err := tx.Exec(ctx, `INSERT INTO branches (id, company_id, code, name, kind) VALUES ($1,$2,$3,$4,$5)`,
-				bid, cid, b.code, b.name, b.kind); err != nil {
+			loc, err := ensureLocation(ctx, tx, groupID, b.code, b.name, map[string]string{})
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO branches (id, company_id, location_id, code, name, kind) VALUES ($1,$2,$3,$4,$5,$6)`,
+				bid, cid, loc, b.code, b.name, b.kind); err != nil {
 				return err
 			}
 		}
@@ -390,4 +394,14 @@ func addUsers(ctx context.Context, tx pgx.Tx, hash string, ids, roleIDs map[stri
 		}
 	}
 	return added, nil
+}
+
+// ensureLocation returns the group's location with this code and name, adding it when it is new.
+func ensureLocation(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, code, name string, address any) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := tx.QueryRow(ctx, `
+		INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (group_id, code, name) DO UPDATE SET code = EXCLUDED.code
+		RETURNING id`, newID(), groupID, code, name, address).Scan(&id)
+	return id, err
 }

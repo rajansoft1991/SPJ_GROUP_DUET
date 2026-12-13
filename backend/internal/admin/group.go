@@ -36,6 +36,11 @@ func (h *Handler) groupRoutes(r chi.Router) {
 		r.Get("/companies/{targetID}/branches", h.groupBranches)
 		r.Post("/companies/{targetID}/branches", h.groupAddBranch)
 		r.Put("/companies/{targetID}/branches/{branchID}", h.groupEditBranch)
+		r.Put("/companies/{targetID}/locations", h.setCompanyLocations)
+		r.Post("/locations", h.createLocation)
+		r.Put("/locations/{locationID}", h.updateLocation)
+		r.Delete("/locations/{locationID}", h.deleteLocation)
+		r.Put("/locations/{locationID}/companies", h.setLocationCompanies)
 	})
 }
 
@@ -325,10 +330,17 @@ func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	locs, err := h.groupLocations(q.ctx, gid)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"group":      group,
 		"categories": cats,
 		"companies":  companies,
+		"locations":  locs,
 		"modules":    mods,
 		"canEdit":    q.actor.can(q.nodes.group, "admin.company", authz.Edit),
 		"current":    q.company,
@@ -722,10 +734,12 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		TaxID           string `json:"taxId"`
 		FiscalYearStart int    `json:"fiscalYearStart"`
 		HeadOffice      struct {
-			Code  string `json:"code"`
-			Name  string `json:"name"`
-			State string `json:"state"`
-			City  string `json:"city"`
+			// LocationID picks a location the group already has; otherwise a new one is made.
+			LocationID *uuid.UUID `json:"locationId"`
+			Code       string     `json:"code"`
+			Name       string     `json:"name"`
+			State      string     `json:"state"`
+			City       string     `json:"city"`
 		} `json:"headOffice"`
 	}
 	if !httpx.Decode(w, r, &in) {
@@ -760,14 +774,16 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 	if in.FiscalYearStart < 1 || in.FiscalYearStart > 12 {
 		f["fiscalYearStart"] = "Choose a month."
 	}
-	if !branchCode.MatchString(ho.Code) {
-		f["headOffice.code"] = "Use 2 to 10 capital letters or digits."
-	}
-	if len(ho.Name) < 2 || len(ho.Name) > 80 {
-		f["headOffice.name"] = "Use 2 to 80 characters."
-	}
-	if len(ho.State) > 120 || len(ho.City) > 120 {
-		f["headOffice.state"] = "Keep it under 120 characters."
+	if ho.LocationID == nil {
+		if !branchCode.MatchString(ho.Code) {
+			f["headOffice.code"] = "Use 2 to 10 capital letters or digits."
+		}
+		if len(ho.Name) < 2 || len(ho.Name) > 80 {
+			f["headOffice.name"] = "Use 2 to 80 characters."
+		}
+		if len(ho.State) > 120 || len(ho.City) > 120 {
+			f["headOffice.state"] = "Keep it under 120 characters."
+		}
 	}
 	if err := h.checkTypes(q, in.companyTypesInput, f); err != nil {
 		httpx.Internal(w, r, err)
@@ -792,13 +808,40 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		if err := writeTypes(q, tx, id, in.companyTypesInput); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(q.ctx, `INSERT INTO branches (id, company_id, code, name, kind, address) VALUES ($1, $2, $3, $4, 'head_office', $5)`,
-			branchID, id, ho.Code, ho.Name, address{City: ho.City, State: ho.State}); err != nil {
+		loc := uuid.Nil
+		if ho.LocationID != nil {
+			if err := tx.QueryRow(q.ctx, `SELECT id FROM locations WHERE id = $1 AND group_id = $2`, *ho.LocationID, q.nodes.group.ID).Scan(&loc); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errLocation{"headOffice.locationId", "Choose a location of this group."}
+				}
+				return err
+			}
+		} else {
+			if other, err := codeTaken(q.ctx, tx, q.nodes.group.ID, ho.Code, uuid.Nil); err != nil {
+				return err
+			} else if other != "" {
+				return errLocation{"headOffice.code", "The group already has a location with this code: " + other +
+					". Choose that location as the head office, or use another code."}
+			}
+			loc = uuid.Must(uuid.NewV7())
+			if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)`,
+				loc, q.nodes.group.ID, ho.Code, ho.Name, address{City: ho.City, State: ho.State}); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO branches (id, company_id, location_id, code, name, kind, address)
+			SELECT $1, $2, l.id, l.code, l.name, 'head_office', l.address FROM locations l WHERE l.id = $3`,
+			branchID, id, loc); err != nil {
 			return err
 		}
 		q.audit(tx, "group.company_created", "company", id.String(), map[string]any{"code": in.Code, "company": in.ShortName})
 		return nil
 	})
+	var le errLocation
+	if errors.As(err, &le) {
+		invalid(w, map[string]string{le.field: le.msg})
+		return
+	}
 	if isUnique(err) {
 		invalid(w, map[string]string{"code": "Another company in the group has this code."})
 		return

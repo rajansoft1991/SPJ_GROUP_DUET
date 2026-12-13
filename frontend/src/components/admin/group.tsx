@@ -9,6 +9,7 @@ import {
   useAdminCall,
   type GroupCategory,
   type GroupCompany,
+  type GroupLocation,
   type GroupModule,
   type GroupSetup,
   type GroupSubCategory,
@@ -16,6 +17,7 @@ import {
   type NodeLevel,
   type BranchesResponse,
   type BranchRow,
+  type Address,
 } from "@/lib/admin";
 import { BRANCH_KIND_LABEL } from "@/lib/types";
 import { BranchDialog } from "./organisation";
@@ -32,7 +34,7 @@ import { AdminPage, fieldErrors, formError, Loaded, Segmented } from "./shared";
 const LEVEL_WORD: Record<NodeLevel, string> = { category: "business category", subCategory: "sub-category", type: "type of business" };
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-type Tab = "whole" | "tree" | "companies";
+type Tab = "whole" | "tree" | "companies" | "branches";
 
 /** The group's tree of business categories, sub-categories and types, and its companies. Group administrators only. */
 export function GroupView() {
@@ -62,9 +64,18 @@ export function GroupView() {
                   { value: "whole", label: "Whole tree" },
                   { value: "tree", label: "Categories and types", count: d.categories.length },
                   { value: "companies", label: "Companies", count: d.companies.length },
+                  { value: "branches", label: "Branches", count: d.locations.length },
                 ]}
               />
-              {tab === "whole" ? <WholeTree d={d} onTab={setTab} /> : tab === "tree" ? <TreeView d={d} /> : <CompaniesView d={d} />}
+              {tab === "whole" ? (
+                <WholeTree d={d} onTab={setTab} />
+              ) : tab === "tree" ? (
+                <TreeView d={d} />
+              ) : tab === "companies" ? (
+                <CompaniesView d={d} />
+              ) : (
+                <BranchesView d={d} />
+              )}
             </div>
           )}
         </Loaded>
@@ -526,7 +537,7 @@ function WholeTree({ d, onTab }: { d: GroupSetup; onTab: (t: Tab) => void }) {
           </div>
         )}
       </CardBody>
-      {locationsOf && <LocationsDialog company={locationsOf} onClose={() => setLocationsOf(null)} />}
+      {locationsOf && <LocationsDialog d={d} company={locationsOf} onClose={() => setLocationsOf(null)} />}
     </Card>
   );
 }
@@ -574,10 +585,11 @@ function TreeCompany({ c, shared, onLocations }: { c: GroupCompany; shared: bool
 }
 
 /** The locations of any company of the group: head office, branches, plants, warehouses, stores. */
-function LocationsDialog({ company, onClose }: { company: GroupCompany; onClose: () => void }) {
+function LocationsDialog({ d, company, onClose }: { d: GroupSetup; company: GroupCompany; onClose: () => void }) {
   const base = `group/companies/${company.id}/branches`;
   const list = useAdmin<BranchesResponse>(base);
   const [editing, setEditing] = useState<BranchRow | "new" | null>(null);
+  const [choosing, setChoosing] = useState(false);
   return (
     <FormDialog
       open
@@ -590,10 +602,16 @@ function LocationsDialog({ company, onClose }: { company: GroupCompany; onClose:
             Close
           </Button>
           {list.data?.canCreate && (
-            <Button onClick={() => setEditing("new")}>
-              <Plus />
-              Add location
-            </Button>
+            <>
+              <Button variant="outline" onClick={() => setChoosing(true)}>
+                <MapPin />
+                Choose group branches
+              </Button>
+              <Button onClick={() => setEditing("new")}>
+                <Plus />
+                Add location
+              </Button>
+            </>
           )}
         </>
       }
@@ -616,6 +634,7 @@ function LocationsDialog({ company, onClose }: { company: GroupCompany; onClose:
                     <div className="text-[0.8125rem] text-muted-foreground">
                       {[b.address.line1, b.address.city, b.address.state].filter(Boolean).join(", ") || "No address yet"}
                     </div>
+                    {b.sharedWith.length > 0 && <div className="text-[0.75rem] text-muted-foreground">Also used by {b.sharedWith.join(", ")}</div>}
                   </div>
                   {data.canEdit && (
                     <Button variant="ghost" size="icon-sm" aria-label={`Edit ${b.name}`} onClick={() => setEditing(b)}>
@@ -631,6 +650,7 @@ function LocationsDialog({ company, onClose }: { company: GroupCompany; onClose:
       {editing && (
         <BranchDialog branch={editing === "new" ? null : editing} base={base} company={company.shortName} onClose={() => setEditing(null)} />
       )}
+      {choosing && <CompanyBranchesDialog d={d} company={company} onClose={() => setChoosing(false)} />}
     </FormDialog>
   );
 }
@@ -737,7 +757,7 @@ function CompaniesView({ d }: { d: GroupSetup }) {
       </p>
       {adding && <CompanyDialog d={d} onClose={() => setAdding(false)} />}
       {typesOf && <TypesDialog d={d} company={typesOf} onClose={() => setTypesOf(null)} />}
-      {locationsOf && <LocationsDialog company={locationsOf} onClose={() => setLocationsOf(null)} />}
+      {locationsOf && <LocationsDialog d={d} company={locationsOf} onClose={() => setLocationsOf(null)} />}
       {closing && (
         <ConfirmDialog
           open
@@ -817,6 +837,8 @@ function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => void }) {
   const [fy, setFy] = useState(4);
   const [ids, setIds] = useState<string[]>([]);
   const [primary, setPrimary] = useState("");
+  const [hoLocation, setHoLocation] = useState("");
+  const [hoCode, setHoCode] = useState("");
   const [hoName, setHoName] = useState("Head office");
   const [hoCity, setHoCity] = useState("");
   const [hoState, setHoState] = useState("");
@@ -830,7 +852,7 @@ function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => void }) {
         fiscalYearStart: fy,
         typeIds: ids,
         primaryTypeId: primary || null,
-        headOffice: { code: "HO", name: hoName, city: hoCity, state: hoState },
+        headOffice: hoLocation ? { locationId: hoLocation } : { code: hoCode, name: hoName, city: hoCity, state: hoState },
       }),
     onSuccess: () => {
       toast.success(`${shortName} added. Switch to it from the company menu to add branches and users.`);
@@ -847,6 +869,7 @@ function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => void }) {
     "fiscalYearStart",
     "typeIds",
     "primaryTypeId",
+    "headOffice.locationId",
     "headOffice.code",
     "headOffice.name",
     "headOffice.state",
@@ -920,24 +943,51 @@ function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => void }) {
             setPrimary(p);
           }}
         />
-        <div className="grid gap-4 sm:grid-cols-3">
-          <Field label="Head office name" htmlFor="co-ho" error={errors["headOffice.name"]}>
-            <Input id="co-ho" required maxLength={80} value={hoName} onChange={(e) => setHoName(e.target.value)} />
-          </Field>
-          <Field label="City" htmlFor="co-city">
-            <Input id="co-city" maxLength={120} value={hoCity} onChange={(e) => setHoCity(e.target.value)} />
-          </Field>
-          <Field label="State" htmlFor="co-state" error={errors["headOffice.state"]} hint="GST depends on it.">
-            <Select id="co-state" value={hoState} onChange={(e) => setHoState(e.target.value)}>
-              <option value="">Choose…</option>
-              {STATES.filter((s) => s.code !== "96").map((s) => (
-                <option key={s.code} value={s.name}>
-                  {s.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
+        <Field label="Head office" htmlFor="co-ho-at" error={errors["headOffice.locationId"]} hint="Pick a branch the group already has, or make a new one.">
+          <Select id="co-ho-at" value={hoLocation} onChange={(e) => setHoLocation(e.target.value)}>
+            <option value="">New branch</option>
+            {d.locations.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.name} ({l.code}){place(l.address) ? `, ${place(l.address)}` : ""}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        {!hoLocation && (
+          <>
+            <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
+              <Field label="Branch code" htmlFor="co-ho-code" error={errors["headOffice.code"]} hint="e.g. RNC">
+                <Input
+                  id="co-ho-code"
+                  className="font-mono uppercase"
+                  required
+                  maxLength={10}
+                  value={hoCode}
+                  aria-invalid={!!errors["headOffice.code"]}
+                  onChange={(e) => setHoCode(e.target.value.toUpperCase())}
+                />
+              </Field>
+              <Field label="Head office name" htmlFor="co-ho" error={errors["headOffice.name"]}>
+                <Input id="co-ho" required maxLength={80} value={hoName} onChange={(e) => setHoName(e.target.value)} />
+              </Field>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="City" htmlFor="co-city">
+                <Input id="co-city" maxLength={120} value={hoCity} onChange={(e) => setHoCity(e.target.value)} />
+              </Field>
+              <Field label="State" htmlFor="co-state" error={errors["headOffice.state"]} hint="GST depends on it.">
+                <Select id="co-state" value={hoState} onChange={(e) => setHoState(e.target.value)}>
+                  <option value="">Choose…</option>
+                  {STATES.filter((s) => s.code !== "96").map((s) => (
+                    <option key={s.code} value={s.name}>
+                      {s.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            </div>
+          </>
+        )}
       </form>
     </FormDialog>
   );
@@ -986,6 +1036,370 @@ function TypesDialog({ d, company, onClose }: { d: GroupSetup; company: GroupCom
             setIds(i);
             setPrimary(p);
           }}
+        />
+      </div>
+    </FormDialog>
+  );
+}
+
+const noAddress: Address = { line1: "", line2: "", city: "", state: "", postalCode: "" };
+
+/** Ticks for a list of choices, such as companies or branches. */
+function TickList({
+  legend,
+  hint,
+  items,
+  ids,
+  onChange,
+  error,
+}: {
+  legend: string;
+  hint?: string;
+  items: { id: string; label: string; detail?: string; locked?: boolean }[];
+  ids: string[];
+  onChange: (ids: string[]) => void;
+  error?: string;
+}) {
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-sm font-medium">{legend}</legend>
+      {hint && <p className="text-[0.8125rem] text-muted-foreground">{hint}</p>}
+      {error && <p className="text-[0.8125rem] text-destructive">{error}</p>}
+      {items.length === 0 ? (
+        <p className="text-[0.8125rem] text-muted-foreground">Nothing to choose yet.</p>
+      ) : (
+        <ul className="max-h-72 divide-y overflow-y-auto rounded-lg border">
+          {items.map((it) => (
+            <li key={it.id} className="flex items-center gap-3 px-3 py-2">
+              <Checkbox
+                id={`tick-${it.id}`}
+                checked={ids.includes(it.id)}
+                disabled={it.locked}
+                onCheckedChange={(v) => onChange(v === true ? [...ids, it.id] : ids.filter((x) => x !== it.id))}
+              />
+              <label htmlFor={`tick-${it.id}`} className="text-sm">
+                {it.label}
+                {it.detail && <span className="block text-[0.75rem] text-muted-foreground">{it.detail}</span>}
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+    </fieldset>
+  );
+}
+
+function place(a: Address) {
+  return [a.city, a.state].filter(Boolean).join(", ");
+}
+
+/** Branches kept once for the whole group, and the companies that work at each. */
+function BranchesView({ d }: { d: GroupSetup }) {
+  const { call, refresh } = useAdminCall();
+  const [editing, setEditing] = useState<GroupLocation | "new" | null>(null);
+  const [companiesOf, setCompaniesOf] = useState<GroupLocation | null>(null);
+  const [deleting, setDeleting] = useState<GroupLocation | null>(null);
+  const remove = useMutation({
+    mutationFn: (l: GroupLocation) => call(`group/locations/${l.id}`, "DELETE"),
+    onSuccess: (_, l) => {
+      toast.success(`${l.name} deleted.`);
+      refresh(true);
+      setDeleting(null);
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  return (
+    <div className="space-y-4">
+      {d.canEdit && (
+        <div className="flex justify-end">
+          <Button onClick={() => setEditing("new")}>
+            <Plus />
+            Add branch
+          </Button>
+        </div>
+      )}
+      <Card className="overflow-hidden">
+        {d.locations.length === 0 ? (
+          <EmptyState icon={<MapPin />} title="No branches yet" />
+        ) : (
+          <Table>
+            <THead>
+              <tr>
+                <TH>Branch</TH>
+                <TH>Place</TH>
+                <TH>Companies</TH>
+                <TH className="w-56">
+                  <span className="sr-only">Actions</span>
+                </TH>
+              </tr>
+            </THead>
+            <tbody>
+              {d.locations.map((l) => {
+                const open = l.companies.filter((c) => c.isActive);
+                return (
+                  <TR key={l.id}>
+                    <TD>
+                      <div className="font-medium">{l.name}</div>
+                      <code className="text-[0.75rem] text-muted-foreground">{l.code}</code>
+                    </TD>
+                    <TD className="text-[0.8125rem]">{place(l.address) || "—"}</TD>
+                    <TD>
+                      <div className="flex flex-wrap gap-1">
+                        {open.length === 0 && <span className="text-[0.8125rem] text-muted-foreground">No company yet</span>}
+                        {open.map((c) => (
+                          <Badge key={c.companyId} tone={c.kind === "head_office" ? "primary" : "neutral"}>
+                            {c.shortName} · {BRANCH_KIND_LABEL[c.kind]}
+                          </Badge>
+                        ))}
+                      </div>
+                    </TD>
+                    <TD>
+                      {d.canEdit && (
+                        <div className="flex justify-end gap-1">
+                          <Button variant="ghost" size="sm" onClick={() => setCompaniesOf(l)}>
+                            Companies
+                          </Button>
+                          <Button variant="ghost" size="icon-sm" aria-label={`Edit ${l.name}`} onClick={() => setEditing(l)}>
+                            <Pencil className="text-muted-foreground" />
+                          </Button>
+                          {l.companies.length === 0 && (
+                            <Button variant="ghost" size="icon-sm" aria-label={`Delete ${l.name}`} onClick={() => setDeleting(l)}>
+                              <Trash2 className="text-muted-foreground" />
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </TD>
+                  </TR>
+                );
+              })}
+            </tbody>
+          </Table>
+        )}
+      </Card>
+      <p className="text-[0.8125rem] text-muted-foreground">
+        A branch is made once for the group and can be used by several companies. Each company keeps its own stock, bill numbers, GSTIN and
+        accounts there. Taking a company off a branch closes that company&apos;s branch; its records stay.
+      </p>
+      {editing && <GroupBranchDialog d={d} location={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+      {companiesOf && <BranchCompaniesDialog d={d} location={companiesOf} onClose={() => setCompaniesOf(null)} />}
+      {deleting && (
+        <ConfirmDialog
+          open
+          onOpenChange={(o) => !o && setDeleting(null)}
+          title={`Delete ${deleting.name}?`}
+          confirmLabel="Delete branch"
+          destructive
+          loading={remove.isPending}
+          onConfirm={() => remove.mutate(deleting)}
+        >
+          No company has used this branch, so it can be removed.
+        </ConfirmDialog>
+      )}
+    </div>
+  );
+}
+
+/** Adds a group branch, or changes its code, name and address for every company that uses it. */
+function GroupBranchDialog({ d, location, onClose }: { d: GroupSetup; location: GroupLocation | null; onClose: () => void }) {
+  const { call, refresh } = useAdminCall();
+  const [code, setCode] = useState(location?.code ?? "");
+  const [name, setName] = useState(location?.name ?? "");
+  const [address, setAddress] = useState<Address>({ ...noAddress, ...location?.address });
+  const [ids, setIds] = useState<string[]>([]);
+  const save = useMutation({
+    mutationFn: () =>
+      location
+        ? call(`group/locations/${location.id}`, "PUT", { code, name, address })
+        : call("group/locations", "POST", { code, name, address, companyIds: ids }),
+    onSuccess: () => {
+      toast.success(location ? `${name} saved.` : `${name} added.`);
+      refresh(true);
+      onClose();
+    },
+  });
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, ["code", "name", "companyIds", "address.line1", "address.line2", "address.city", "address.state", "address.postalCode"]);
+  const addr = (k: keyof Address) => (e: React.ChangeEvent<HTMLInputElement>) => setAddress((a) => ({ ...a, [k]: e.target.value }));
+  const users = location?.companies.filter((c) => c.isActive).map((c) => c.shortName) ?? [];
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={location ? `Edit ${location.name}` : "Add a branch"}
+      description={location ? undefined : `It is kept once for ${d.group.name}. Tick the companies that work here.`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button form="group-branch-form" type="submit" loading={save.isPending}>
+            {location ? "Save" : "Add branch"}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="group-branch-form"
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        {general && <Alert tone="error">{general}</Alert>}
+        {users.length > 1 && <Alert tone="info">This changes the branch for {users.join(", ")}.</Alert>}
+        <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
+          <Field label="Code" htmlFor="gb-code" error={errors.code} hint="e.g. PLM">
+            <Input
+              id="gb-code"
+              className="font-mono uppercase"
+              required
+              maxLength={10}
+              value={code}
+              aria-invalid={!!errors.code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+            />
+          </Field>
+          <Field label="Name" htmlFor="gb-name" error={errors.name}>
+            <Input id="gb-name" required autoFocus maxLength={80} value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+        </div>
+        <Field label="Address" htmlFor="gb-line1" error={errors["address.line1"]}>
+          <Input id="gb-line1" placeholder="Street and number" value={address.line1} onChange={addr("line1")} />
+        </Field>
+        <Input aria-label="Address line 2" placeholder="Area or landmark (optional)" value={address.line2} onChange={addr("line2")} />
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field label="City" htmlFor="gb-city" error={errors["address.city"]}>
+            <Input id="gb-city" value={address.city} onChange={addr("city")} />
+          </Field>
+          <Field label="State" htmlFor="gb-state" error={errors["address.state"]} hint="GST depends on it.">
+            <Select id="gb-state" value={address.state} onChange={(e) => setAddress((a) => ({ ...a, state: e.target.value }))}>
+              <option value="">Choose…</option>
+              {address.state && !STATES.some((s) => s.name === address.state) && <option value={address.state}>{address.state}</option>}
+              {STATES.filter((s) => s.code !== "96").map((s) => (
+                <option key={s.code} value={s.name}>
+                  {s.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="PIN code" htmlFor="gb-pin" error={errors["address.postalCode"]}>
+            <Input id="gb-pin" inputMode="numeric" value={address.postalCode} onChange={addr("postalCode")} />
+          </Field>
+        </div>
+        {!location && (
+          <TickList
+            legend="Companies at this branch"
+            items={d.companies.filter((c) => c.status === "active").map((c) => ({ id: c.id, label: c.shortName, detail: c.code }))}
+            ids={ids}
+            onChange={setIds}
+            error={errors.companyIds}
+          />
+        )}
+      </form>
+    </FormDialog>
+  );
+}
+
+/** Which companies work at a group branch. */
+function BranchCompaniesDialog({ d, location, onClose }: { d: GroupSetup; location: GroupLocation; onClose: () => void }) {
+  const { call, refresh } = useAdminCall();
+  const [ids, setIds] = useState(location.companies.filter((c) => c.isActive).map((c) => c.companyId));
+  const save = useMutation({
+    mutationFn: () => call(`group/locations/${location.id}/companies`, "PUT", { companyIds: ids }),
+    onSuccess: () => {
+      toast.success(`Companies at ${location.name} saved.`);
+      refresh(true);
+      onClose();
+    },
+  });
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, ["companyIds"]);
+  const headOf = new Set(location.companies.filter((c) => c.kind === "head_office" && c.isActive).map((c) => c.companyId));
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Companies at ${location.name}`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={() => save.mutate()} loading={save.isPending}>
+            Save companies
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        {general && <Alert tone="error">{general}</Alert>}
+        <TickList
+          legend="Companies"
+          hint="A company taken off keeps its records here, and can be ticked again later. A head office cannot be taken off."
+          items={d.companies
+            .filter((c) => c.status === "active" || ids.includes(c.id))
+            .map((c) => ({ id: c.id, label: c.shortName, detail: headOf.has(c.id) ? "Head office here" : c.code, locked: headOf.has(c.id) }))}
+          ids={ids}
+          onChange={setIds}
+          error={errors.companyIds}
+        />
+      </div>
+    </FormDialog>
+  );
+}
+
+/** Which group branches a company works at. */
+function CompanyBranchesDialog({ d, company, onClose }: { d: GroupSetup; company: GroupCompany; onClose: () => void }) {
+  const { call, refresh } = useAdminCall();
+  const mine = (l: GroupLocation) => l.companies.find((c) => c.companyId === company.id);
+  const [ids, setIds] = useState(d.locations.filter((l) => mine(l)?.isActive).map((l) => l.id));
+  const save = useMutation({
+    mutationFn: () => call(`group/companies/${company.id}/locations`, "PUT", { locationIds: ids }),
+    onSuccess: () => {
+      toast.success(`Branches of ${company.shortName} saved.`);
+      refresh(true);
+      onClose();
+    },
+  });
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, ["locationIds"]);
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Branches of ${company.shortName}`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={() => save.mutate()} loading={save.isPending}>
+            Save branches
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        {general && <Alert tone="error">{general}</Alert>}
+        <TickList
+          legend="Group branches"
+          hint="A ticked branch opens for this company with its own stock and bill numbers. Taking one off closes it for this company; its records stay."
+          items={d.locations.map((l) => {
+            const m = mine(l);
+            const others = l.companies.filter((c) => c.companyId !== company.id && c.isActive).map((c) => c.shortName);
+            const head = m?.kind === "head_office" && m.isActive;
+            return {
+              id: l.id,
+              label: `${l.name} (${l.code})`,
+              detail: [head ? "Head office" : "", place(l.address), others.length ? `Also ${others.join(", ")}` : ""].filter(Boolean).join(" · "),
+              locked: head,
+            };
+          })}
+          ids={ids}
+          onChange={setIds}
+          error={errors.locationIds}
         />
       </div>
     </FormDialog>

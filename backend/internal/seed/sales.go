@@ -102,6 +102,10 @@ func demoSales(ctx context.Context, pool *pgxpool.Pool) error {
 		if _, err := pool.Exec(ctx, `UPDATE branches SET address = $2 WHERE id = $1`, b.id, addr); err != nil {
 			return err
 		}
+		// Keep the shared location the same as the branch that copies it.
+		if _, err := pool.Exec(ctx, `UPDATE locations l SET address = $2 FROM branches b WHERE b.id = $1 AND l.id = b.location_id`, b.id, addr); err != nil {
+			return err
+		}
 		addresses++
 	}
 

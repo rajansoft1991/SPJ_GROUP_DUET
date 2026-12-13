@@ -118,7 +118,7 @@ export function BranchDialog({
   const save = useMutation({
     mutationFn: () =>
       branch
-        ? call(`${base}/${branch.id}`, "PUT", { name, kind, address, gstin, isActive })
+        ? call(`${base}/${branch.id}`, "PUT", { code, name, kind, address, gstin, isActive })
         : call(base, "POST", { code, name, kind, address, gstin }),
     onSuccess: () => {
       toast.success(branch ? `${name} saved.` : `${name} added.`);
@@ -155,14 +155,19 @@ export function BranchDialog({
         }}
       >
         {general && <Alert tone="error">{general}</Alert>}
+        {branch && branch.sharedWith.length > 0 && (
+          <Alert tone="info">
+            {branch.sharedWith.join(", ")} also work at this location. A new code, name or address changes it for them too; the kind, GSTIN and
+            whether it is open stay this company&apos;s own.
+          </Alert>
+        )}
         <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
-          <Field label="Code" htmlFor="br-code" error={errors.code} hint={branch ? "Fixed" : undefined}>
+          <Field label="Code" htmlFor="br-code" error={errors.code} hint="Up to 4 letters keeps bill numbers short.">
             <Input
               id="br-code"
               className="font-mono uppercase"
               required
               maxLength={10}
-              disabled={!!branch}
               value={code}
               aria-invalid={!!errors.code}
               onChange={(e) => setCode(e.target.value.toUpperCase())}

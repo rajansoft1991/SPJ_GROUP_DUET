@@ -107,9 +107,13 @@ func Setup(ctx context.Context, pool *pgxpool.Pool, in SetupInput) (SetupResult,
 			}
 		}
 		addr := map[string]string{"line1": "", "line2": "", "city": in.City, "state": in.State, "postalCode": ""}
+		loc, err := ensureLocation(ctx, tx, groupID, "HO", headOfficeName(in.City), addr)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO branches (id, company_id, code, name, kind, address) VALUES ($1, $2, 'HO', $3, 'head_office', $4)`,
-			newID(), companyID, headOfficeName(in.City), addr); err != nil {
+			`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'HO', $4, 'head_office', $5)`,
+			newID(), companyID, loc, headOfficeName(in.City), addr); err != nil {
 			return err
 		}
 		if err := ledger.EnsureChart(ctx, tx, companyID); err != nil {
@@ -119,7 +123,7 @@ func Setup(ctx context.Context, pool *pgxpool.Pool, in SetupInput) (SetupResult,
 		if _, err := addRoles(ctx, tx, groupID, map[string]uuid.UUID{}); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx,
+		_, err = tx.Exec(ctx,
 			`INSERT INTO users (id, email, full_name, password_hash, is_super_admin, must_change_password)
 			 VALUES ($1, $2, $3, $4, true, true)`, newID(), in.AdminEmail, in.AdminName, hash)
 		return err

@@ -119,7 +119,18 @@ export type ApprovalLimit = { resource: string; label: string; canApprove: boole
 export type OwnRecords = { resource: string; label: string; canView: boolean; own: boolean };
 
 export type Address = { line1: string; line2: string; city: string; state: string; postalCode: string };
-export type BranchRow = { id: string; code: string; name: string; kind: BranchKind; address: Address; gstin: string; isActive: boolean; users: number };
+export type BranchRow = {
+  id: string;
+  code: string;
+  name: string;
+  kind: BranchKind;
+  address: Address;
+  gstin: string;
+  isActive: boolean;
+  users: number;
+  /** Other companies of the group open at the same location. */
+  sharedWith: string[];
+};
 export type BranchesResponse = { branches: BranchRow[]; canCreate: boolean; canEdit: boolean };
 
 export type ModuleRow = { code: string; name: string; enabled: boolean; inherited: boolean; override: boolean | null; sources: string[] };
@@ -174,10 +185,19 @@ export type GroupCompany = {
   modules: string[];
   locations: { id: string; name: string; kind: BranchKind; isActive: boolean }[];
 };
+/** A location kept once for the group, with each company that has a branch there. */
+export type GroupLocation = {
+  id: string;
+  code: string;
+  name: string;
+  address: Address;
+  companies: { companyId: string; shortName: string; branchId: string; kind: BranchKind; isActive: boolean }[];
+};
 export type GroupSetup = {
   group: { id: string; code: string; name: string };
   categories: GroupCategory[];
   companies: GroupCompany[];
+  locations: GroupLocation[];
   modules: GroupModule[];
   canEdit: boolean;
   current: string;

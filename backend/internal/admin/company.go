@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
 	"spjerp/internal/db"
@@ -40,6 +39,8 @@ type branchRow struct {
 	GSTIN    string    `json:"gstin"`
 	IsActive bool      `json:"isActive"`
 	Users    int       `json:"users"` // people with a grant limited to this branch
+	// SharedWith names the other companies of the group that work at the same location.
+	SharedWith []string `json:"sharedWith"`
 }
 
 var (
@@ -59,7 +60,9 @@ func (h *Handler) listBranches(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) writeBranches(w http.ResponseWriter, r *http.Request, q *req, canCreate, canEdit bool) {
 	rows, err := h.pool.Query(q.ctx, `
 		SELECT b.id, b.code, b.name, b.kind, COALESCE(b.address, '{}'), COALESCE(b.gstin, ''), b.is_active,
-		       (SELECT count(DISTINCT ra.user_id) FROM role_assignments ra WHERE ra.branch_id = b.id)
+		       (SELECT count(DISTINCT ra.user_id) FROM role_assignments ra WHERE ra.branch_id = b.id),
+		       COALESCE((SELECT array_agg(c.short_name ORDER BY c.short_name) FROM branches o JOIN companies c ON c.id = o.company_id
+		                  WHERE o.location_id = b.location_id AND o.company_id <> b.company_id AND o.is_active), '{}')
 		  FROM branches b WHERE b.company_id = $1
 		 ORDER BY b.is_active DESC, (b.kind = 'head_office') DESC, b.name`, q.company)
 	if err != nil {
@@ -69,7 +72,7 @@ func (h *Handler) writeBranches(w http.ResponseWriter, r *http.Request, q *req, 
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (branchRow, error) {
 		var b branchRow
 		var addr []byte
-		if err := row.Scan(&b.ID, &b.Code, &b.Name, &b.Kind, &addr, &b.GSTIN, &b.IsActive, &b.Users); err != nil {
+		if err := row.Scan(&b.ID, &b.Code, &b.Name, &b.Kind, &addr, &b.GSTIN, &b.IsActive, &b.Users, &b.SharedWith); err != nil {
 			return b, err
 		}
 		_ = json.Unmarshal(addr, &b.Address)
@@ -97,11 +100,9 @@ type branchInput struct {
 
 func (in *branchInput) check(creating bool) map[string]string {
 	in.Code, in.Name = strings.ToUpper(strings.TrimSpace(in.Code)), strings.TrimSpace(in.Name)
-	a := &in.Address
-	a.Line1, a.Line2, a.City = strings.TrimSpace(a.Line1), strings.TrimSpace(a.Line2), strings.TrimSpace(a.City)
-	a.State, a.PostalCode = strings.TrimSpace(a.State), strings.TrimSpace(a.PostalCode)
 	f := map[string]string{}
-	if creating && !branchCode.MatchString(in.Code) {
+	// The code is needed for a new location; when editing, an empty code keeps the one it has.
+	if (creating || in.Code != "") && !branchCode.MatchString(in.Code) {
 		f["code"] = "Use 2 to 10 capital letters or digits."
 	}
 	if len(in.Name) < 2 || len(in.Name) > 80 {
@@ -110,14 +111,8 @@ func (in *branchInput) check(creating bool) map[string]string {
 	if !branchKinds[in.Kind] {
 		f["kind"] = "Choose a kind of location."
 	}
-	for k, v := range map[string]string{"address.line1": a.Line1, "address.line2": a.Line2, "address.city": a.City, "address.state": a.State} {
-		if len(v) > 120 {
-			f[k] = "Keep it under 120 characters."
-		}
-	}
-	if len(a.PostalCode) > 12 {
-		f["address.postalCode"] = "Keep it under 12 characters."
-	}
+	checkAddress(&in.Address, f)
+	a := &in.Address
 	in.GSTIN = strings.ToUpper(strings.TrimSpace(in.GSTIN))
 	if in.GSTIN != "" {
 		if !tax.GSTINPattern.MatchString(in.GSTIN) {
@@ -127,6 +122,20 @@ func (in *branchInput) check(creating bool) map[string]string {
 		}
 	}
 	return f
+}
+
+// checkAddress trims an address and notes any part that is too long.
+func checkAddress(a *address, f map[string]string) {
+	a.Line1, a.Line2, a.City = strings.TrimSpace(a.Line1), strings.TrimSpace(a.Line2), strings.TrimSpace(a.City)
+	a.State, a.PostalCode = strings.TrimSpace(a.State), strings.TrimSpace(a.PostalCode)
+	for k, v := range map[string]string{"address.line1": a.Line1, "address.line2": a.Line2, "address.city": a.City, "address.state": a.State} {
+		if len(v) > 120 {
+			f[k] = "Keep it under 120 characters."
+		}
+	}
+	if len(a.PostalCode) > 12 {
+		f["address.postalCode"] = "Keep it under 12 characters."
+	}
 }
 
 // branchConflict reports a second head office, which the company may not have.
@@ -174,21 +183,32 @@ func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 	}
 	addr, _ := json.Marshal(in.Address)
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		// A new location is kept for the whole group, so other companies can be added to it later.
+		var group uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT group_id FROM companies WHERE id = $1`, q.company).Scan(&group); err != nil {
+			return err
+		}
+		if other, err := codeTaken(q.ctx, tx, group, in.Code, uuid.Nil); err != nil {
+			return err
+		} else if other != "" {
+			return errLocation{"code", "The group already has a location with this code: " + other +
+				". To use it for this company too, add the company to it in Admin, Group, Branches."}
+		}
+		loc := uuid.Must(uuid.NewV7())
+		if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)`,
+			loc, group, in.Code, in.Name, addr); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx,
-			`INSERT INTO branches (id, company_id, code, name, kind, address, gstin) VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''))`,
-			id, q.company, in.Code, in.Name, in.Kind, addr, in.GSTIN); err != nil {
+			`INSERT INTO branches (id, company_id, location_id, code, name, kind, address, gstin) VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))`,
+			id, q.company, loc, in.Code, in.Name, in.Kind, addr, in.GSTIN); err != nil {
 			return err
 		}
 		q.audit(tx, "settings.branch_created", "branch", id.String(), map[string]any{"branch": in.Name, "code": in.Code})
 		return nil
 	})
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		invalid(w, map[string]string{"code": "Another branch already uses this code."})
-		return
-	}
 	if err != nil {
-		httpx.Internal(w, r, err)
+		writeLocationErr(w, r, err)
 		return
 	}
 	h.engine.BumpEpoch()
@@ -217,16 +237,36 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		invalid(w, f)
 		return
 	}
-	var oldName, oldKind string
+	var oldName, oldKind, oldCode string
 	var oldActive bool
-	err := h.pool.QueryRow(q.ctx, `SELECT name, kind, is_active FROM branches WHERE id = $1 AND company_id = $2`,
-		bid, q.company).Scan(&oldName, &oldKind, &oldActive)
+	var loc uuid.UUID
+	var locAddr []byte
+	var shared []string
+	err := h.pool.QueryRow(q.ctx, `
+		SELECT b.name, b.kind, b.is_active, b.code, b.location_id, l.address,
+		       COALESCE((SELECT array_agg(c.short_name ORDER BY c.short_name) FROM branches o JOIN companies c ON c.id = o.company_id
+		                  WHERE o.location_id = b.location_id AND o.id <> b.id), '{}')
+		  FROM branches b JOIN locations l ON l.id = b.location_id
+		 WHERE b.id = $1 AND b.company_id = $2`,
+		bid, q.company).Scan(&oldName, &oldKind, &oldActive, &oldCode, &loc, &locAddr, &shared)
 	if errors.Is(err, pgx.ErrNoRows) {
 		httpx.Fail(w, http.StatusNotFound, "not_found", "Branch not found.")
 		return
 	}
 	if err != nil {
 		httpx.Internal(w, r, err)
+		return
+	}
+	if in.Code == "" {
+		in.Code = oldCode
+	}
+	var oldAddr address
+	_ = json.Unmarshal(locAddr, &oldAddr)
+	// The code, name and address belong to the location, which other companies may also use.
+	locChanged := in.Code != oldCode || in.Name != oldName || in.Address != oldAddr
+	if locChanged && len(shared) > 0 && !q.actor.can(q.nodes.group, "admin.company", authz.Edit) {
+		invalid(w, map[string]string{"name": "This location is also used by " + strings.Join(shared, ", ") +
+			". Only a group administrator can change its code, name or address."})
 		return
 	}
 	active := oldActive
@@ -245,16 +285,23 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		}
 		return
 	}
-	addr, _ := json.Marshal(in.Address)
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if locChanged {
+			if err := changeLocation(q, tx, loc, oldCode, oldName, locationInput{Code: in.Code, Name: in.Name, Address: in.Address}); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(q.ctx,
-			`UPDATE branches SET name = $2, kind = $3, address = $4, is_active = $5, gstin = NULLIF($6, '') WHERE id = $1`,
-			bid, in.Name, in.Kind, addr, active, in.GSTIN); err != nil {
+			`UPDATE branches SET kind = $2, is_active = $3, gstin = NULLIF($4, '') WHERE id = $1`,
+			bid, in.Kind, active, in.GSTIN); err != nil {
 			return err
 		}
 		details := map[string]any{"branch": in.Name}
 		if oldName != in.Name {
 			details["previousName"] = oldName
+		}
+		if oldCode != in.Code {
+			details["code"], details["previousCode"] = in.Code, oldCode
 		}
 		if oldActive != active {
 			details["active"] = active
@@ -263,7 +310,7 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		return nil
 	})
 	if err != nil {
-		httpx.Internal(w, r, err)
+		writeLocationErr(w, r, err)
 		return
 	}
 	h.engine.BumpEpoch()

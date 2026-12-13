@@ -1,0 +1,490 @@
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/db"
+	"spjerp/internal/httpx"
+)
+
+// ---- Locations shared by the companies of a group ----
+//
+// A location (Palamu, Ranchi, a warehouse) is kept once for the group. Each company that works
+// there has its own branch row, which holds what is the company's own: its kind (head office or
+// branch), GSTIN, whether it is open, and through its id the company's stock, document numbers and
+// users. The branch row also copies the location's code, name and address; syncLocation keeps the
+// copies the same, so everything that reads branches works unchanged.
+
+type locationCompany struct {
+	CompanyID uuid.UUID `json:"companyId"`
+	ShortName string    `json:"shortName"`
+	BranchID  uuid.UUID `json:"branchId"`
+	Kind      string    `json:"kind"`
+	IsActive  bool      `json:"isActive"`
+}
+
+type groupLocation struct {
+	ID        uuid.UUID         `json:"id"`
+	Code      string            `json:"code"`
+	Name      string            `json:"name"`
+	Address   address           `json:"address"`
+	Companies []locationCompany `json:"companies"`
+}
+
+// groupLocations lists the group's locations with the companies that have a branch there.
+func (h *Handler) groupLocations(ctx context.Context, group uuid.UUID) ([]*groupLocation, error) {
+	rows, err := h.pool.Query(ctx, `SELECT id, code, name, address FROM locations WHERE group_id = $1 ORDER BY name, code`, group)
+	if err != nil {
+		return nil, err
+	}
+	list := []*groupLocation{}
+	byID := map[uuid.UUID]*groupLocation{}
+	for rows.Next() {
+		l := &groupLocation{Companies: []locationCompany{}}
+		var addr []byte
+		if err := rows.Scan(&l.ID, &l.Code, &l.Name, &addr); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		_ = json.Unmarshal(addr, &l.Address)
+		list = append(list, l)
+		byID[l.ID] = l
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows, err = h.pool.Query(ctx, `
+		SELECT b.location_id, c.id, c.short_name, b.id, b.kind, b.is_active
+		  FROM branches b JOIN companies c ON c.id = b.company_id
+		 WHERE c.group_id = $1 ORDER BY b.is_active DESC, c.short_name`, group)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var lid uuid.UUID
+		var c locationCompany
+		if err := rows.Scan(&lid, &c.CompanyID, &c.ShortName, &c.BranchID, &c.Kind, &c.IsActive); err != nil {
+			return nil, err
+		}
+		if l := byID[lid]; l != nil {
+			l.Companies = append(l.Companies, c)
+		}
+	}
+	return list, rows.Err()
+}
+
+type locationInput struct {
+	Code       string      `json:"code"`
+	Name       string      `json:"name"`
+	Address    address     `json:"address"`
+	CompanyIDs []uuid.UUID `json:"companyIds"`
+}
+
+func (in *locationInput) check() map[string]string {
+	in.Code, in.Name = strings.ToUpper(strings.TrimSpace(in.Code)), strings.TrimSpace(in.Name)
+	f := map[string]string{}
+	if !branchCode.MatchString(in.Code) {
+		f["code"] = "Use 2 to 10 capital letters or digits."
+	}
+	if len(in.Name) < 2 || len(in.Name) > 80 {
+		f["name"] = "Use 2 to 80 characters."
+	}
+	checkAddress(&in.Address, f)
+	return f
+}
+
+// codeTaken returns the name of another location of the group that uses code, or "".
+func codeTaken(ctx context.Context, tx pgx.Tx, group uuid.UUID, code string, except uuid.UUID) (string, error) {
+	var name string
+	err := tx.QueryRow(ctx, `SELECT name FROM locations WHERE group_id = $1 AND code = $2 AND id <> $3 ORDER BY name LIMIT 1`,
+		group, code, except).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return name, err
+}
+
+// syncLocation copies the location's code, name and address to every branch at it.
+func syncLocation(ctx context.Context, tx pgx.Tx, loc uuid.UUID) error {
+	_, err := tx.Exec(ctx, `UPDATE branches b SET code = l.code, name = l.name, address = l.address
+		FROM locations l WHERE l.id = $1 AND b.location_id = l.id`, loc)
+	return err
+}
+
+// errLocation is a problem the person can fix, shown against a field.
+type errLocation struct{ field, msg string }
+
+func (e errLocation) Error() string { return e.msg }
+
+// attach opens the location for the company: it reopens the company's branch there, or adds one.
+func attach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (bool, error) {
+	var bid uuid.UUID
+	var active bool
+	err := tx.QueryRow(ctx, `SELECT id, is_active FROM branches WHERE company_id = $1 AND location_id = $2`, company, loc).Scan(&bid, &active)
+	if err == nil {
+		if active {
+			return false, nil
+		}
+		_, err = tx.Exec(ctx, `UPDATE branches SET is_active = true WHERE id = $1`, bid)
+		return true, err
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	var code, short, other string
+	if err := tx.QueryRow(ctx, `SELECT l.code, c.short_name, COALESCE((SELECT b.name FROM branches b WHERE b.company_id = c.id AND b.code = l.code), '')
+		  FROM locations l, companies c WHERE l.id = $1 AND c.id = $2`, loc, company).Scan(&code, &short, &other); err != nil {
+		return false, err
+	}
+	if other != "" {
+		return false, errLocation{"companyIds", fmt.Sprintf("%s already has a location with code %s (%s). Change one of the codes first.", short, code, other)}
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO branches (id, company_id, location_id, code, name, kind, address)
+		SELECT $1, $2, l.id, l.code, l.name, 'branch', l.address FROM locations l WHERE l.id = $3`,
+		uuid.Must(uuid.NewV7()), company, loc)
+	return true, err
+}
+
+// detach closes the company's branch at the location. Its records stay; the head office cannot go.
+func detach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (bool, error) {
+	var kind, short, name string
+	var active bool
+	err := tx.QueryRow(ctx, `SELECT b.kind, b.is_active, c.short_name, b.name FROM branches b JOIN companies c ON c.id = b.company_id
+		WHERE b.company_id = $1 AND b.location_id = $2`, company, loc).Scan(&kind, &active, &short, &name)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !active) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if kind == "head_office" {
+		return false, errLocation{"companyIds", fmt.Sprintf("%s is the head office of %s, so it cannot be taken away from it. Make another location its head office first.", name, short)}
+	}
+	_, err = tx.Exec(ctx, `UPDATE branches SET is_active = false WHERE company_id = $1 AND location_id = $2`, company, loc)
+	return true, err
+}
+
+// writeLocationErr answers a failed change: a field problem, a clash of codes, or a server error.
+func writeLocationErr(w http.ResponseWriter, r *http.Request, err error) {
+	var le errLocation
+	switch {
+	case errors.As(err, &le):
+		invalid(w, map[string]string{le.field: le.msg})
+	case isUnique(err):
+		invalid(w, map[string]string{"code": "A company at this location already has another location with this code."})
+	default:
+		httpx.Internal(w, r, err)
+	}
+}
+
+// companiesInGroup checks that every id is a company of the group.
+func (h *Handler) companiesInGroup(q *req, ids []uuid.UUID) (bool, error) {
+	if len(ids) == 0 {
+		return true, nil
+	}
+	var n int
+	err := h.pool.QueryRow(q.ctx, `SELECT count(*) FROM companies WHERE group_id = $1 AND id = ANY($2)`, q.nodes.group.ID, ids).Scan(&n)
+	seen := map[uuid.UUID]bool{}
+	for _, id := range ids {
+		seen[id] = true
+	}
+	return n == len(seen), err
+}
+
+func (h *Handler) createLocation(w http.ResponseWriter, r *http.Request) {
+	var in locationInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q, ok := h.groupLoad(w, r, authz.Edit)
+	if !ok {
+		return
+	}
+	if f := in.check(); len(f) > 0 {
+		invalid(w, f)
+		return
+	}
+	if ok, err := h.companiesInGroup(q, in.CompanyIDs); err != nil || !ok {
+		if err != nil {
+			httpx.Internal(w, r, err)
+		} else {
+			invalid(w, map[string]string{"companyIds": "Choose companies of this group."})
+		}
+		return
+	}
+	id := uuid.Must(uuid.NewV7())
+	addr, _ := json.Marshal(in.Address)
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if other, err := codeTaken(q.ctx, tx, q.nodes.group.ID, in.Code, uuid.Nil); err != nil {
+			return err
+		} else if other != "" {
+			return errLocation{"code", "Another location of the group uses this code: " + other + "."}
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)`,
+			id, q.nodes.group.ID, in.Code, in.Name, addr); err != nil {
+			return err
+		}
+		for _, c := range in.CompanyIDs {
+			if _, err := attach(q.ctx, tx, c, id); err != nil {
+				return err
+			}
+		}
+		q.audit(tx, "group.location_created", "location", id.String(), map[string]any{"location": in.Name, "code": in.Code, "companies": len(in.CompanyIDs)})
+		return nil
+	})
+	if err != nil {
+		writeLocationErr(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+// locationInGroup reads the location in the URL, which must belong to the group.
+func (h *Handler) locationInGroup(w http.ResponseWriter, r *http.Request, q *req) (uuid.UUID, string, string, bool) {
+	id, ok := urlID(w, r, "locationID")
+	if !ok {
+		return uuid.Nil, "", "", false
+	}
+	var code, name string
+	err := h.pool.QueryRow(q.ctx, `SELECT code, name FROM locations WHERE id = $1 AND group_id = $2`, id, q.nodes.group.ID).Scan(&code, &name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		httpx.Fail(w, http.StatusNotFound, "not_found", "Location not found.")
+		return uuid.Nil, "", "", false
+	}
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return uuid.Nil, "", "", false
+	}
+	return id, code, name, true
+}
+
+// changeLocation saves a location's code, name and address and copies them to its branches.
+func changeLocation(q *req, tx pgx.Tx, id uuid.UUID, oldCode, oldName string, in locationInput) error {
+	if in.Code != oldCode {
+		if other, err := codeTaken(q.ctx, tx, q.nodes.group.ID, in.Code, id); err != nil {
+			return err
+		} else if other != "" {
+			return errLocation{"code", "Another location of the group uses this code: " + other + "."}
+		}
+	}
+	addr, _ := json.Marshal(in.Address)
+	if _, err := tx.Exec(q.ctx, `UPDATE locations SET code = $2, name = $3, address = $4 WHERE id = $1`, id, in.Code, in.Name, addr); err != nil {
+		return err
+	}
+	if err := syncLocation(q.ctx, tx, id); err != nil {
+		return err
+	}
+	details := map[string]any{"location": in.Name}
+	if oldCode != in.Code {
+		details["code"], details["previousCode"] = in.Code, oldCode
+	}
+	if oldName != in.Name {
+		details["previousName"] = oldName
+	}
+	q.audit(tx, "group.location_updated", "location", id.String(), details)
+	return nil
+}
+
+func (h *Handler) updateLocation(w http.ResponseWriter, r *http.Request) {
+	var in locationInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q, ok := h.groupLoad(w, r, authz.Edit)
+	if !ok {
+		return
+	}
+	id, oldCode, oldName, ok := h.locationInGroup(w, r, q)
+	if !ok {
+		return
+	}
+	if f := in.check(); len(f) > 0 {
+		invalid(w, f)
+		return
+	}
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error { return changeLocation(q, tx, id, oldCode, oldName, in) })
+	if err != nil {
+		writeLocationErr(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteLocation removes a location that no company has ever used.
+func (h *Handler) deleteLocation(w http.ResponseWriter, r *http.Request) {
+	q, ok := h.groupLoad(w, r, authz.Edit)
+	if !ok {
+		return
+	}
+	id, code, name, ok := h.locationInGroup(w, r, q)
+	if !ok {
+		return
+	}
+	var used int
+	if err := h.pool.QueryRow(q.ctx, `SELECT count(*) FROM branches WHERE location_id = $1`, id).Scan(&used); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if used > 0 {
+		httpx.Fail(w, http.StatusConflict, "in_use", "A company has used this location, so it stays. Take it away from the companies to close it there.")
+		return
+	}
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx, `DELETE FROM locations WHERE id = $1`, id); err != nil {
+			return err
+		}
+		q.audit(tx, "group.location_deleted", "location", id.String(), map[string]any{"location": name, "code": code})
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// setLocationCompanies chooses which companies work at a location.
+func (h *Handler) setLocationCompanies(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		CompanyIDs []uuid.UUID `json:"companyIds"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q, ok := h.groupLoad(w, r, authz.Edit)
+	if !ok {
+		return
+	}
+	id, _, name, ok := h.locationInGroup(w, r, q)
+	if !ok {
+		return
+	}
+	if ok, err := h.companiesInGroup(q, in.CompanyIDs); err != nil || !ok {
+		if err != nil {
+			httpx.Internal(w, r, err)
+		} else {
+			invalid(w, map[string]string{"companyIds": "Choose companies of this group."})
+		}
+		return
+	}
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `SELECT id FROM companies WHERE group_id = $1`, q.nodes.group.ID)
+		if err != nil {
+			return err
+		}
+		all, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		added, removed := 0, 0
+		for _, c := range all {
+			if slices.Contains(in.CompanyIDs, c) {
+				changed, err := attach(q.ctx, tx, c, id)
+				if err != nil {
+					return err
+				}
+				if changed {
+					added++
+				}
+			} else {
+				changed, err := detach(q.ctx, tx, c, id)
+				if err != nil {
+					return err
+				}
+				if changed {
+					removed++
+				}
+			}
+		}
+		q.audit(tx, "group.location_companies", "location", id.String(), map[string]any{"location": name, "added": added, "removed": removed})
+		return nil
+	})
+	if err != nil {
+		writeLocationErr(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// setCompanyLocations chooses the group locations a company works at.
+func (h *Handler) setCompanyLocations(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		LocationIDs []uuid.UUID `json:"locationIds"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q, ok := h.groupLoad(w, r, authz.Edit)
+	if !ok {
+		return
+	}
+	company, short, ok := h.companyInGroup(w, r, q)
+	if !ok {
+		return
+	}
+	if len(in.LocationIDs) == 0 {
+		invalid(w, map[string]string{"locationIds": "A company needs at least its head office."})
+		return
+	}
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `SELECT id FROM locations WHERE group_id = $1`, q.nodes.group.ID)
+		if err != nil {
+			return err
+		}
+		all, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		for _, l := range in.LocationIDs {
+			if !slices.Contains(all, l) {
+				return errLocation{"locationIds", "Choose locations of this group."}
+			}
+		}
+		added, removed := 0, 0
+		for _, l := range all {
+			var changed bool
+			if slices.Contains(in.LocationIDs, l) {
+				changed, err = attach(q.ctx, tx, company, l)
+			} else {
+				changed, err = detach(q.ctx, tx, company, l)
+			}
+			if err != nil {
+				if le, ok := err.(errLocation); ok {
+					le.field = "locationIds"
+					return le
+				}
+				return err
+			}
+			if changed {
+				if slices.Contains(in.LocationIDs, l) {
+					added++
+				} else {
+					removed++
+				}
+			}
+		}
+		q.audit(tx, "group.company_locations", "company", company.String(), map[string]any{"company": short, "added": added, "removed": removed})
+		return nil
+	})
+	if err != nil {
+		writeLocationErr(w, r, err)
+		return
+	}
+	h.engine.BumpEpoch()
+	w.WriteHeader(http.StatusNoContent)
+}
