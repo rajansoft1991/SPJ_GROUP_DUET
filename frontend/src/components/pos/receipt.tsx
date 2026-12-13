@@ -7,7 +7,7 @@ import { useMutation } from "@tanstack/react-query";
 import { ArrowLeft, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { formatAmount, trimZeros, usePOS, usePOSCall, type SaleResponse } from "@/lib/pos";
+import { formatAmount, stateName, trimZeros, usePOS, usePOSCall, type SaleResponse } from "@/lib/pos";
 import { formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Alert } from "@/components/ui/display";
@@ -83,12 +83,14 @@ function Paper({ d, copy }: { d: SaleResponse; copy: number }) {
   const s = d.sale;
   const cancelled = s.status === "cancelled";
   // GST summary by rate, as the receipt shows it.
-  const byRate = new Map<string, { taxable: number; cgst: number; sgst: number }>();
+  const inter = s.inter;
+  const byRate = new Map<string, { taxable: number; cgst: number; sgst: number; igst: number }>();
   for (const l of d.lines) {
-    const r = byRate.get(l.gstRate) ?? { taxable: 0, cgst: 0, sgst: 0 };
+    const r = byRate.get(l.gstRate) ?? { taxable: 0, cgst: 0, sgst: 0, igst: 0 };
     r.taxable += Number(l.taxable);
     r.cgst += Number(l.cgst);
     r.sgst += Number(l.sgst);
+    r.igst += Number(l.igst);
     byRate.set(l.gstRate, r);
   }
   const m = (n: number) => formatAmount(n.toFixed(2));
@@ -119,6 +121,7 @@ function Paper({ d, copy }: { d: SaleResponse; copy: number }) {
           {s.customerPhone}
         </p>
       )}
+      {s.customerGstin && <p>Buyer GSTIN {s.customerGstin}</p>}
       <div className={dash} />
       <table className="w-full">
         <thead>
@@ -186,8 +189,14 @@ function Paper({ d, copy }: { d: SaleResponse; copy: number }) {
           <tr>
             <th className="text-left font-semibold">GST</th>
             <th className="text-right font-semibold">Taxable</th>
-            <th className="text-right font-semibold">CGST</th>
-            <th className="text-right font-semibold">SGST</th>
+            {inter ? (
+              <th className="text-right font-semibold">IGST</th>
+            ) : (
+              <>
+                <th className="text-right font-semibold">CGST</th>
+                <th className="text-right font-semibold">SGST</th>
+              </>
+            )}
           </tr>
         </thead>
         <tbody>
@@ -195,13 +204,19 @@ function Paper({ d, copy }: { d: SaleResponse; copy: number }) {
             <tr key={rate}>
               <td>{trimZeros(rate)}%</td>
               <td className="text-right">{m(r.taxable)}</td>
-              <td className="text-right">{m(r.cgst)}</td>
-              <td className="text-right">{m(r.sgst)}</td>
+              {inter ? (
+                <td className="text-right">{m(r.igst)}</td>
+              ) : (
+                <>
+                  <td className="text-right">{m(r.cgst)}</td>
+                  <td className="text-right">{m(r.sgst)}</td>
+                </>
+              )}
             </tr>
           ))}
         </tbody>
       </table>
-      <p className="mt-1">Prices include GST. Place of supply: {d.company.state || s.branch}.</p>
+      <p className="mt-1">Prices include GST. Place of supply: {stateName(s.placeOfSupply) || d.company.state || s.branch}.</p>
       <div className={dash} />
       <p className="text-center">Thank you. Please visit again.</p>
     </article>

@@ -25,6 +25,7 @@ import { Checkbox, EmptyState, Select } from "@/components/ui/controls";
 import { Alert, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { StatementImportButton } from "./bank-import";
 import { fieldErrors, FinancePage, formatDate, Loaded, Segmented } from "./shared";
 
 type Show = "uncleared" | "cleared";
@@ -59,12 +60,16 @@ export function BankView() {
       title="Bank reconciliation"
       description="Mark each line cleared on the day the bank statement shows it. What is left explains the gap between the books and the statement."
       actions={
-        res.data?.can.download &&
-        res.data.account && (
-          <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
-            <Download />
-            Export statement
-          </Button>
+        res.data?.account && (
+          <>
+            {res.data.can.import && <StatementImportButton account={res.data.account} />}
+            {res.data.can.download && (
+              <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
+                <Download />
+                Export statement
+              </Button>
+            )}
+          </>
         )
       }
     >

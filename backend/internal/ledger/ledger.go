@@ -34,15 +34,18 @@ const (
 	SourcePurchase   = "purchase.bill"
 	SourceAdjustment = "inventory.stock_adjustment"
 	SourceTransfer   = "inventory.stock_transfer"
-	SourcePayment    = "finance.payment"
-	SourceClosing    = "finance.closing"
-	SourceCreditNote = "sales.credit_note"
-	SourceDebitNote  = "purchase.debit_note"
-	SourceReceipt    = "purchase.goods_receipt"
-	SourcePayroll    = "payroll.run"
-	SourceProduction = "manufacturing.production_order"
-	SourcePOSSale    = "pos.sale"
-	SourcePOSSession = "pos.session"
+	// SourceTransferReceipt is the receiving branch confirming that the goods of a transfer arrived.
+	SourceTransferReceipt = "inventory.stock_transfer_receipt"
+	SourcePayment         = "finance.payment"
+	SourceClosing         = "finance.closing"
+	SourceCreditNote      = "sales.credit_note"
+	SourceDebitNote       = "purchase.debit_note"
+	SourceReceipt         = "purchase.goods_receipt"
+	SourcePayroll         = "payroll.run"
+	SourceProduction      = "manufacturing.production_order"
+	SourcePOSSale         = "pos.sale"
+	SourcePOSSession      = "pos.session"
+	SourcePOSReturn       = "pos.return"
 )
 
 // Group is a fixed heading of the chart of accounts.
@@ -90,6 +93,7 @@ const (
 	KeyBank              = "bank"
 	KeyReceivables       = "receivables"
 	KeyInventory         = "inventory"
+	KeyGoodsInTransit    = "goods_in_transit"
 	KeyInputCGST         = "input_cgst"
 	KeyInputSGST         = "input_sgst"
 	KeyInputIGST         = "input_igst"
@@ -143,6 +147,7 @@ var StandardChart = []chartAccount{
 	{"1120", "Card and UPI receipts to settle", "cash_bank", KeyPOSClearing},
 	{"1200", "Trade receivables", "receivables", KeyReceivables},
 	{"1300", "Stock in hand", "stock", KeyInventory},
+	{"1310", "Goods in transit", "stock", KeyGoodsInTransit},
 	{"1400", "Input CGST", "tax_assets", KeyInputCGST},
 	{"1401", "Input SGST", "tax_assets", KeyInputSGST},
 	{"1402", "Input IGST", "tax_assets", KeyInputIGST},
@@ -161,7 +166,7 @@ var StandardChart = []chartAccount{
 	{"2320", "PF payable", "current_liabilities", KeyPFPayable},
 	{"2321", "ESI payable", "current_liabilities", KeyESIPayable},
 	{"2322", "Professional tax payable", "tax_liabilities", KeyPTPayable},
-	{"2323", "TDS on salaries payable", "tax_liabilities", KeyTDSPayable},
+	{"2323", "TDS payable", "tax_liabilities", KeyTDSPayable},
 	{"2400", "Loans", "loans", ""},
 	{"3000", "Capital account", "capital", ""},
 	{"3100", "Opening balances", "capital", KeyOpening},
@@ -464,27 +469,28 @@ func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID) e
 	return post(ctx, tx, e, userID)
 }
 
-// Production posts a completed production order: the finished goods come into Stock in hand at
-// their cost, the components leave it at theirs, and the overhead added to the cost is credited to
+// Production posts a completed production order: the finished goods and any by-products come
+// into Stock in hand at their cost, the components leave it at theirs, and the overhead added to the cost is credited to
 // Production overheads absorbed, against the expenses (wages, power) already booked.
 func Production(ctx context.Context, tx pgx.Tx, orderID, userID uuid.UUID) error {
 	var e entry
 	var item string
-	var total, material, overhead int64
+	var total, material, byproducts, overhead int64
 	err := tx.QueryRow(ctx, `
 		SELECT d.company_id, d.branch_id, d.order_no, d.order_date, i.name,
-		       (d.total_cost * 100)::bigint, (d.material_cost * 100)::bigint
+		       (d.total_cost * 100)::bigint, (d.material_cost * 100)::bigint, (d.byproduct_value * 100)::bigint
 		  FROM production_orders d JOIN items i ON i.id = d.item_id
-		 WHERE d.id = $1`, orderID).Scan(&e.company, &e.branch, &e.number, &e.date, &item, &total, &material)
+		 WHERE d.id = $1`, orderID).Scan(&e.company, &e.branch, &e.number, &e.date, &item, &total, &material, &byproducts)
 	if err != nil {
 		return err
 	}
-	overhead = total - material
+	overhead = total + byproducts - material
 	b := e.branch
 	e.source, e.sourceID = SourceProduction, orderID
 	e.narration = fmt.Sprintf("Production order %s: %s", e.number, item)
 	e.lines = []line{
 		{key: KeyInventory, branch: b, debit: total, narration: "Finished goods made"},
+		{key: KeyInventory, branch: b, debit: byproducts, narration: "By-products and scrap"},
 		{key: KeyInventory, branch: b, credit: material, narration: "Components used"},
 		cr(KeyOverheadsAbsorbed, b, overhead),
 	}
@@ -496,10 +502,10 @@ func Production(ctx context.Context, tx pgx.Tx, orderID, userID uuid.UUID) error
 // round off are credited; the cost of the goods moves from Stock in hand to Cost of goods sold.
 func POSSale(ctx context.Context, tx pgx.Tx, saleID, userID uuid.UUID) error {
 	var e entry
-	var cgst, sgst, roundOff, cash, digital, goods, services, cost int64
+	var cgst, sgst, igst, roundOff, cash, digital, goods, services, cost int64
 	err := tx.QueryRow(ctx, `
 		SELECT d.company_id, d.branch_id, d.sale_no, d.sale_date,
-		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.round_off * 100)::bigint,
+		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint,
 		       (d.cash * 100)::bigint, ((d.upi + d.card) * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'service'), 0) * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'service'), 0) * 100)::bigint,
@@ -510,7 +516,7 @@ func POSSale(ctx context.Context, tx pgx.Tx, saleID, userID uuid.UUID) error {
 		  LEFT JOIN items i ON i.id = l.item_id
 		 WHERE d.id = $1
 		 GROUP BY d.id`, saleID).
-		Scan(&e.company, &e.branch, &e.number, &e.date, &cgst, &sgst, &roundOff, &cash, &digital, &goods, &services, &cost)
+		Scan(&e.company, &e.branch, &e.number, &e.date, &cgst, &sgst, &igst, &roundOff, &cash, &digital, &goods, &services, &cost)
 	if err != nil {
 		return err
 	}
@@ -524,9 +530,53 @@ func POSSale(ctx context.Context, tx pgx.Tx, saleID, userID uuid.UUID) error {
 		cr(KeySalesServices, b, services),
 		cr(KeyOutputCGST, b, cgst),
 		cr(KeyOutputSGST, b, sgst),
+		cr(KeyOutputIGST, b, igst),
 		cr(KeyRoundOff, b, roundOff),
 		dr(KeyCOGS, b, cost),
 		cr(KeyInventory, b, cost),
+	}
+	return post(ctx, tx, e, userID)
+}
+
+// POSReturn posts goods taken back at the counter: sales and output GST are reduced by the part
+// returned, the money goes back out of Cash in hand or Card and UPI receipts to settle, and the
+// goods go back into Stock in hand at the cost the sale took them out at.
+func POSReturn(ctx context.Context, tx pgx.Tx, returnID, userID uuid.UUID) error {
+	var e entry
+	var cgst, sgst, igst, roundOff, cash, digital, goods, services, cost int64
+	var saleNo string
+	err := tx.QueryRow(ctx, `
+		SELECT d.company_id, d.branch_id, d.return_no, d.return_date, s.sale_no,
+		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint,
+		       (d.cash * 100)::bigint, ((d.upi + d.card) * 100)::bigint,
+		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'service'), 0) * 100)::bigint,
+		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'service'), 0) * 100)::bigint,
+		       (SELECT (COALESCE(sum(m.value), 0) * 100)::bigint FROM stock_moves m
+		         WHERE m.doc_type = 'pos.return' AND m.doc_id = d.id AND NOT m.reversal)
+		  FROM pos_returns d
+		  JOIN pos_sales s ON s.id = d.sale_id
+		  JOIN pos_return_lines l ON l.return_id = d.id
+		  LEFT JOIN items i ON i.id = l.item_id
+		 WHERE d.id = $1
+		 GROUP BY d.id, s.sale_no`, returnID).
+		Scan(&e.company, &e.branch, &e.number, &e.date, &saleNo, &cgst, &sgst, &igst, &roundOff, &cash, &digital, &goods, &services, &cost)
+	if err != nil {
+		return err
+	}
+	b := e.branch
+	e.source, e.sourceID = SourcePOSReturn, returnID
+	e.narration = "Counter return " + e.number + " against sale " + saleNo
+	e.lines = []line{
+		dr(KeySalesGoods, b, goods),
+		dr(KeySalesServices, b, services),
+		dr(KeyOutputCGST, b, cgst),
+		dr(KeyOutputSGST, b, sgst),
+		dr(KeyOutputIGST, b, igst),
+		dr(KeyRoundOff, b, roundOff),
+		cr(KeyCash, b, cash),
+		cr(KeyPOSClearing, b, digital),
+		dr(KeyInventory, b, cost),
+		cr(KeyCOGS, b, cost),
 	}
 	return post(ctx, tx, e, userID)
 }
@@ -806,31 +856,62 @@ func reasonLabel(r string) string {
 	return "other"
 }
 
-// Transfer posts an approved stock transfer at its value: Stock in hand leaves the sending branch and
-// reaches the receiving one, each side against the inter-branch account, which nets to zero for the
-// company.
+// Transfer posts an approved stock transfer at its value: Stock in hand leaves the sending branch,
+// each side against the inter-branch account, which nets to zero for the company. A transfer with a
+// receipt step reaches the receiving branch as Goods in transit until TransferReceipt; an older one
+// reaches its Stock in hand at once. A transfer to another state is a supply on a tax invoice: the
+// sending branch owes integrated tax on it and the receiving branch carries it, with the goods, until
+// it takes the credit on receipt.
 func Transfer(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID) error {
 	var e entry
 	var to uuid.UUID
 	var fromName, toName string
-	var value int64
+	var value, igst int64
+	var needsReceipt bool
 	err := tx.QueryRow(ctx, `
 		SELECT d.company_id, d.branch_id, d.to_branch_id, d.doc_no, d.doc_date, fb.name, tb.name,
-		       (COALESCE(sum(l.value), 0) * 100)::bigint
+		       (COALESCE(sum(l.value), 0) * 100)::bigint, d.needs_receipt, (COALESCE(sum(l.igst), 0) * 100)::bigint
 		  FROM stock_docs d JOIN stock_doc_lines l ON l.doc_id = d.id
 		  JOIN branches fb ON fb.id = d.branch_id JOIN branches tb ON tb.id = d.to_branch_id
 		 WHERE d.id = $1 AND d.kind = 'transfer'
-		 GROUP BY d.id, fb.name, tb.name`, docID).Scan(&e.company, &e.branch, &to, &e.number, &e.date, &fromName, &toName, &value)
+		 GROUP BY d.id, fb.name, tb.name`, docID).Scan(&e.company, &e.branch, &to, &e.number, &e.date, &fromName, &toName, &value, &needsReceipt, &igst)
 	if err != nil {
 		return err
 	}
 	e.toBranch = &to
 	e.source, e.sourceID = SourceTransfer, docID
 	e.narration = fmt.Sprintf("Stock transfer %s from %s to %s", e.number, fromName, toName)
-	e.lines = []line{
-		dr(KeyBranchTransfers, e.branch, value), cr(KeyInventory, e.branch, value),
-		dr(KeyInventory, to, value), cr(KeyBranchTransfers, to, value),
+	arrives := KeyInventory
+	if needsReceipt {
+		arrives = KeyGoodsInTransit
 	}
+	e.lines = []line{
+		dr(KeyBranchTransfers, e.branch, value+igst), cr(KeyInventory, e.branch, value), cr(KeyOutputIGST, e.branch, igst),
+		dr(arrives, to, value+igst), cr(KeyBranchTransfers, to, value+igst),
+	}
+	return post(ctx, tx, e, userID)
+}
+
+// TransferReceipt posts the receiving branch confirming a transfer arrived: its goods move from Goods
+// in transit to Stock in hand, on the date of receipt, and the integrated tax of a transfer from another
+// state becomes input credit.
+func TransferReceipt(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID) error {
+	var e entry
+	var fromName string
+	var value, igst int64
+	err := tx.QueryRow(ctx, `
+		SELECT d.company_id, d.to_branch_id, d.doc_no, d.received_date, fb.name, (COALESCE(sum(l.value), 0) * 100)::bigint,
+		       (COALESCE(sum(l.igst), 0) * 100)::bigint
+		  FROM stock_docs d JOIN stock_doc_lines l ON l.doc_id = d.id
+		  JOIN branches fb ON fb.id = d.branch_id
+		 WHERE d.id = $1 AND d.kind = 'transfer' AND d.needs_receipt AND d.received_date IS NOT NULL
+		 GROUP BY d.id, fb.name`, docID).Scan(&e.company, &e.branch, &e.number, &e.date, &fromName, &value, &igst)
+	if err != nil {
+		return err
+	}
+	e.source, e.sourceID = SourceTransferReceipt, docID
+	e.narration = fmt.Sprintf("Stock transfer %s from %s received", e.number, fromName)
+	e.lines = []line{dr(KeyInventory, e.branch, value), dr(KeyInputIGST, e.branch, igst), cr(KeyGoodsInTransit, e.branch, value+igst)}
 	return post(ctx, tx, e, userID)
 }
 
@@ -845,6 +926,8 @@ func Post(ctx context.Context, tx pgx.Tx, source string, docID, userID uuid.UUID
 		return Adjustment(ctx, tx, docID, userID)
 	case SourceTransfer:
 		return Transfer(ctx, tx, docID, userID)
+	case SourceTransferReceipt:
+		return TransferReceipt(ctx, tx, docID, userID)
 	case SourceCreditNote:
 		return CreditNote(ctx, tx, docID, userID)
 	case SourceDebitNote:
@@ -889,11 +972,13 @@ func Backfill(ctx context.Context, pool *pgxpool.Pool) error {
 				SourcePurchase:   `SELECT id, posted_by, cancelled_by, cancel_reason FROM purchase_bills d WHERE status <> 'draft' AND deleted_at IS NULL`,
 				SourceAdjustment: `SELECT id, posted_by, cancelled_by, cancel_reason FROM stock_docs d WHERE kind = 'adjustment' AND status <> 'draft' AND deleted_at IS NULL`,
 				SourceTransfer:   `SELECT id, posted_by, cancelled_by, cancel_reason FROM stock_docs d WHERE kind = 'transfer' AND status <> 'draft' AND deleted_at IS NULL`,
+				SourceTransferReceipt: `SELECT id, received_by, cancelled_by, cancel_reason FROM stock_docs d
+				                         WHERE kind = 'transfer' AND needs_receipt AND received_by IS NOT NULL AND deleted_at IS NULL`,
 			}
-			for _, source := range []string{SourcePurchase, SourceAdjustment, SourceTransfer, SourceSales} {
+			for _, source := range []string{SourcePurchase, SourceAdjustment, SourceTransfer, SourceTransferReceipt, SourceSales} {
 				rows, err := tx.Query(ctx, queries[source]+`
 					AND posted_by IS NOT NULL
-					AND NOT EXISTS (SELECT 1 FROM journal_entries e WHERE e.source_id = d.id) ORDER BY posted_at`)
+					AND NOT EXISTS (SELECT 1 FROM journal_entries e WHERE e.source_id = d.id AND e.source = $1) ORDER BY posted_at`, source)
 				if err != nil {
 					return err
 				}

@@ -26,9 +26,11 @@ import (
 //
 // An adjustment changes the stock of one branch: lines add (+) or remove (-) quantities, for a
 // physical count, damage, expiry, loss or opening stock. A transfer moves goods from one branch to
-// another of the same company in the same state: under GST that needs only a delivery challan,
-// while a transfer to another state is a taxable supply that needs a tax invoice, which transfers
-// do not make. Approval refuses to take a branch's stock below zero.
+// another of the same company. In the same state that needs only a delivery challan. A transfer to
+// another state is a taxable supply between two GST registrations of the business: it is numbered
+// in its own invoice series and charges integrated tax on the cost the goods leave at, which the
+// sending branch owes and the receiving one takes credit for when the goods arrive. Both branches
+// need a GSTIN for it. Approval refuses to take a branch's stock below zero.
 
 type docs struct {
 	h *Handler
@@ -192,7 +194,7 @@ func (d *docs) resolve(q *req, tx pgx.Tx, p *parsedDoc, action authz.Action) err
 		if p.to, ok = find(*p.in.ToBranchID); !ok {
 			return invalid(map[string]string{"toBranchId": "Choose a branch of this company."})
 		}
-		if err := sameState(p.branch, p.to); err != nil {
+		if _, err := transferRoute(p.branch, p.to); err != nil {
 			return err
 		}
 	}
@@ -249,24 +251,30 @@ func (d *docs) resolve(q *req, tx pgx.Tx, p *parsedDoc, action authz.Action) err
 	return nil
 }
 
-// sameState refuses a transfer between states: under GST that is a supply needing a tax invoice.
-func sameState(from, to branchInfo) error {
+// transferRoute checks the two ends of a transfer and says whether it crosses a state border, which
+// makes it a supply on a tax invoice and needs the GSTIN of both branches.
+func transferRoute(from, to branchInfo) (inter bool, err error) {
 	if !to.Active {
-		return invalid(map[string]string{"toBranchId": to.Name + " is closed."})
+		return false, invalid(map[string]string{"toBranchId": to.Name + " is closed."})
 	}
 	if from.StateCode == "" || to.StateCode == "" {
 		b := from
 		if from.StateCode != "" {
 			b = to
 		}
-		return invalid(map[string]string{"toBranchId": "Set the state of " + b.Name + " in Administration › Branches first."})
+		return false, invalid(map[string]string{"toBranchId": "Set the state of " + b.Name + " in Administration › Branches first."})
 	}
-	if from.StateCode != to.StateCode {
-		return invalid(map[string]string{"toBranchId": fmt.Sprintf(
-			"%s is in %s and %s in %s. Goods sent to another state are a supply under GST and need a tax invoice; a transfer only covers branches in the same state.",
-			to.Name, tax.StateName(to.StateCode), from.Name, tax.StateName(from.StateCode))})
+	if from.StateCode == to.StateCode {
+		return false, nil
 	}
-	return nil
+	for _, b := range []branchInfo{from, to} {
+		if b.GSTIN == "" {
+			return true, invalid(map[string]string{"toBranchId": fmt.Sprintf(
+				"%s is in %s and %s in %s. Goods sent to another state go on a tax invoice with integrated tax, which needs the GSTIN of both branches. Set the %s GSTIN of %s in Administration › Branches first.",
+				to.Name, tax.StateName(to.StateCode), from.Name, tax.StateName(from.StateCode), tax.StateName(b.StateCode), b.Name)})
+		}
+	}
+	return true, nil
 }
 
 func verb(a authz.Action) string {
@@ -491,8 +499,9 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 		if !from.Active {
 			return conflict("branch_closed", from.Name+" is closed.")
 		}
+		inter := false
 		if s.to != nil { // the branches may have changed since the draft was saved
-			if err := sameState(from, to); err != nil {
+			if inter, err = transferRoute(from, to); err != nil {
 				var ce *clientError
 				if errors.As(err, &ce) {
 					return conflict("branch_changed", ce.fields["toBranchId"])
@@ -509,24 +518,34 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		fy := tax.FiscalYear(s.date, startMonth)
+		series, prefix := d.k.resource, d.k.prefix
+		if inter { // a tax invoice, in a series of its own
+			series, prefix = seriesTransferInvoice, "TI"
+		}
 		if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, $3, $4)
-			ON CONFLICT DO NOTHING`, q.company, s.branch, d.k.resource, fy); err != nil {
+			ON CONFLICT DO NOTHING`, q.company, s.branch, series, fy); err != nil {
 			return err
 		}
 		var n int
 		// The row lock makes concurrent approvals wait, so numbers have no gaps or repeats.
 		if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = next_no + 1
 			WHERE company_id = $1 AND branch_id = $2 AND doc_type = $3 AND fiscal_year = $4 RETURNING next_no - 1`,
-			q.company, s.branch, d.k.resource, fy).Scan(&n); err != nil {
+			q.company, s.branch, series, fy).Scan(&n); err != nil {
 			return err
 		}
-		number = fmt.Sprintf("%s/%s/%s/%04d", from.Code, d.k.prefix, fy, n)
+		number = fmt.Sprintf("%s/%s/%s/%04d", from.Code, prefix, fy, n)
+		// A transfer leaves the sending branch now and reaches the receiving one when it confirms receipt.
 		if _, err := tx.Exec(q.ctx, `UPDATE stock_docs SET status = 'posted', doc_no = $2, posted_by = $3, posted_at = now(),
-			version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
+			needs_receipt = (kind = 'transfer'), version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
 			return err
 		}
 		if err := d.k.post(q.ctx, tx, id, q.p.UserID, false); err != nil {
 			return err
+		}
+		if inter {
+			if err := chargeIGST(q, tx, id, from, to); err != nil {
+				return err
+			}
 		}
 		if err := ledger.Post(q.ctx, tx, d.k.resource, id, q.p.UserID); err != nil {
 			return err
@@ -534,6 +553,9 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 		details := map[string]any{"number": number, "branch": from.Name}
 		if s.to != nil {
 			details["toBranch"] = to.Name
+		}
+		if inter {
+			details["supply"] = "inter-state, tax invoice"
 		}
 		q.audit(tx, "inventory."+d.k.entity+"_approved", d.k.entity, id.String(), details)
 		return nil
@@ -656,6 +678,11 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.Reverse(q.ctx, tx, d.k.resource, id, q.p.UserID, in.Reason); err != nil {
 			return err
 		}
+		if d.k.name == "transfer" { // the receiving branch's entry, if it confirmed receipt
+			if err := ledger.Reverse(q.ctx, tx, ledger.SourceTransferReceipt, id, q.p.UserID, in.Reason); err != nil {
+				return err
+			}
+		}
 		q.audit(tx, "inventory."+d.k.entity+"_cancelled", d.k.entity, id.String(), map[string]any{
 			"number": *s.number, "branch": s.branchNm, "reason": in.Reason})
 		return nil
@@ -665,6 +692,97 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// receive records that the goods of an approved transfer reached the receiving branch: they come
+// into its stock, at what they cost the sending branch, on the date of receipt. Whoever may make or
+// approve transfers at the receiving branch can confirm it, its store staff included; a transfer is
+// received once.
+func (d *docs) receive(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "docID")
+	if !ok {
+		return
+	}
+	var in struct {
+		Date    string `json:"date"`
+		Note    string `json:"note"`
+		Version int    `json:"version"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	in.Note = strings.TrimSpace(in.Note)
+	date, err := time.Parse(tax.DateLayout, in.Date)
+	bad := map[string]string{}
+	switch {
+	case err != nil:
+		bad["date"] = "Enter the date the goods arrived."
+	case date.After(tax.Today()):
+		bad["date"] = "The goods cannot arrive in the future."
+	}
+	if len(in.Note) > 500 {
+		bad["note"] = "Keep it under 500 characters."
+	}
+	if len(bad) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", bad)
+		return
+	}
+	q := begin(r)
+	var number string
+	err = d.h.tx(q, d.k.resource, authz.Read, func(tx pgx.Tx) error {
+		var status, toName string
+		var version int
+		var to uuid.UUID
+		var docNo *string
+		var docDate time.Time
+		var needs, received bool
+		err := tx.QueryRow(q.ctx, `
+			SELECT x.status, x.version, x.to_branch_id, tb.name, x.doc_no, x.doc_date, x.needs_receipt, x.received_at IS NOT NULL
+			  FROM stock_docs x JOIN branches tb ON tb.id = x.to_branch_id
+			 WHERE x.id = $1 AND x.kind = 'transfer' AND x.deleted_at IS NULL FOR UPDATE OF x`, id).
+			Scan(&status, &version, &to, &toName, &docNo, &docDate, &needs, &received)
+		if err != nil {
+			return err
+		}
+		if !canReceive(q, d.k.resource, to) {
+			return forbidden("You cannot receive transfers at " + toName + ".")
+		}
+		if in.Version != 0 && in.Version != version {
+			return conflict("stale", "This transfer changed since you opened it. Reload it and try again.")
+		}
+		switch {
+		case status != "posted":
+			return conflict("not_posted", "Only an approved transfer can be received.")
+		case !needs || received:
+			return conflict("already_received", "This transfer has already been received.")
+		case date.Before(docDate):
+			return invalid(map[string]string{"date": "The goods cannot arrive before the transfer date, " + docDate.Format("2 Jan 2006") + "."})
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, date); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE stock_docs SET received_date = $2, received_by = $3, received_at = now(),
+			receipt_note = NULLIF($4, ''), version = version + 1 WHERE id = $1`, id, date, q.p.UserID, in.Note); err != nil {
+			return err
+		}
+		if err := stock.TransferReceived(q.ctx, tx, id, q.p.UserID); err != nil {
+			return err
+		}
+		if err := ledger.Post(q.ctx, tx, ledger.SourceTransferReceipt, id, q.p.UserID); err != nil {
+			return err
+		}
+		if docNo != nil {
+			number = *docNo
+		}
+		q.audit(tx, "inventory."+d.k.entity+"_received", d.k.entity, id.String(), map[string]any{
+			"number": number, "toBranch": toName, "date": in.Date})
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"number": number})
 }
 
 func (d *docs) remove(w http.ResponseWriter, r *http.Request) {
@@ -696,4 +814,27 @@ func (d *docs) remove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// canReceive is whether the user may confirm that a transfer reached the branch.
+func canReceive(q *req, resource string, to uuid.UUID) bool {
+	return q.perms.CanAt(resource, authz.Create, to) || q.perms.CanAt(resource, authz.Approve, to)
+}
+
+// seriesTransferInvoice numbers transfers to another state, which are tax invoices.
+const seriesTransferInvoice = "inventory.stock_transfer_invoice"
+
+// chargeIGST works out the integrated tax of an approved transfer to another state, at each item's
+// GST rate on the cost its line left at, and records both registrations on it.
+func chargeIGST(q *req, tx pgx.Tx, id uuid.UUID, from, to branchInfo) error {
+	if _, err := tx.Exec(q.ctx, `
+		UPDATE stock_doc_lines l SET hsn_code = i.hsn_code, gst_rate = i.gst_rate, igst = round(l.value * i.gst_rate / 100, 2)
+		  FROM items i WHERE i.id = l.item_id AND l.doc_id = $1`, id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(q.ctx, `
+		UPDATE stock_docs SET supply_type = 'inter', from_gstin = $2, to_gstin = $3,
+		       igst = (SELECT COALESCE(sum(igst), 0) FROM stock_doc_lines WHERE doc_id = $1)
+		 WHERE id = $1`, id, from.GSTIN, to.GSTIN)
+	return err
 }

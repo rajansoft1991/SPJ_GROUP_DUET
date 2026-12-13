@@ -96,6 +96,10 @@ export function RunDetailView({ runId }: { runId: string }) {
     mutationFn: () => downloadFile(`/c/${companyId}/payroll/runs/${runId}/export`, branchId),
     onError: (e) => toast.error(errorMessage(e)),
   });
+  const statutory = useMutation({
+    mutationFn: (kind: "ecr" | "esi") => downloadFile(`/c/${companyId}/payroll/runs/${runId}/${kind}`, branchId),
+    onError: (e) => toast.error(errorMessage(e), { duration: 10000 }),
+  });
 
   const title = run ? `Payroll ${monthLabel(run.month)}` : "Payroll run";
   return (
@@ -116,6 +120,28 @@ export function RunDetailView({ runId }: { runId: string }) {
                 <Download />
                 Bank sheet
               </Button>
+            )}
+            {data.data.can.download && data.data.run.status === "approved" && (
+              <>
+                <Button
+                  variant="outline"
+                  loading={statutory.isPending && statutory.variables === "ecr"}
+                  onClick={() => statutory.mutate("ecr")}
+                  title="The ECR text file to upload on the EPFO employer portal"
+                >
+                  <Download />
+                  PF ECR file
+                </Button>
+                <Button
+                  variant="outline"
+                  loading={statutory.isPending && statutory.variables === "esi"}
+                  onClick={() => statutory.mutate("esi")}
+                  title="The monthly contribution sheet for the ESIC portal"
+                >
+                  <Download />
+                  ESI sheet
+                </Button>
+              </>
             )}
             {data.data.can.delete && (
               <Button variant="outline" onClick={() => ask("delete")}>

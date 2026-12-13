@@ -50,12 +50,16 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resEmployee, authz.View)).Get("/employees", h.listEmployees)
 		r.With(authz.Require(resEmployee, authz.Download)).Get("/employees/export", h.exportEmployees)
 		r.With(authz.Require(resEmployee, authz.Create)).Post("/employees", h.createEmployee)
+		r.With(authz.Require(resEmployee, authz.Import)).Get("/employees/import/template", h.employeeTemplate)
+		r.With(authz.Require(resEmployee, authz.Import)).Post("/employees/import", h.importEmployees)
 		r.With(authz.Require(resEmployee, authz.Read)).Get("/employees/{employeeID}", h.getEmployee)
 		r.With(authz.Require(resEmployee, authz.Edit)).Put("/employees/{employeeID}", h.updateEmployee)
 
 		r.With(authz.Require(resAttendance, authz.View)).Get("/attendance", h.dayAttendance)
 		r.With(requireAny(resAttendance, authz.Create, authz.Edit)).Put("/attendance", h.markAttendance)
 		r.With(authz.Require(resAttendance, authz.View)).Get("/attendance/month", h.monthAttendance)
+		r.With(authz.Require(resAttendance, authz.Import)).Get("/attendance/import/template", h.attendanceTemplate)
+		r.With(authz.Require(resAttendance, authz.Import)).Post("/attendance/import", h.importAttendance)
 
 		r.With(authz.Require(resLeave, authz.View)).Get("/leave/types", h.listLeaveTypes)
 		r.With(authz.Require(resLeave, authz.Edit)).Post("/leave/types", h.createLeaveType)
@@ -79,6 +83,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resRun, authz.Approve)).Post("/runs/{runID}/approve", h.approveRun)
 		r.With(authz.Require(resRun, authz.Delete)).Post("/runs/{runID}/cancel", h.cancelRun)
 		r.With(authz.Require(resRun, authz.Download)).Get("/runs/{runID}/export", h.exportRun)
+		r.With(authz.Require(resRun, authz.Download)).Get("/runs/{runID}/ecr", h.exportECR)
+		r.With(authz.Require(resRun, authz.Download)).Get("/runs/{runID}/esi", h.exportESI)
 
 		r.With(authz.Require(resPayslip, authz.View)).Get("/payslips", h.listPayslips)
 		r.With(authz.Require(resPayslip, authz.Read)).Get("/payslips/{runID}/{employeeID}", h.getPayslip)

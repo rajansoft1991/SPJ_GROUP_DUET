@@ -6,7 +6,10 @@ import { useMutation } from "@tanstack/react-query";
 import { CheckCircle2, Printer, ShoppingCart, Trash2, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { formatAmount, formatFixed, lineMath, parseFixed, roundRupee, trimZeros, usePOS, usePOSCall, type CounterItem, type CounterResponse, type Session } from "@/lib/pos";
+import {
+  formatAmount, formatFixed, lineMath, parseFixed, roundRupee, STATES, stateName, trimZeros, usePOS, usePOSCall,
+  type CounterItem, type CounterResponse, type Session,
+} from "@/lib/pos";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Select } from "@/components/ui/controls";
@@ -38,7 +41,7 @@ export function BillingView() {
       actions={<SessionsLink />}
     >
       <Loaded query={counter} rows={6}>
-        {(d) => (d.sessions.length === 0 ? <NoSession data={d} /> : <Counter key={d.sessions.map((s) => s.id).join()} sessions={d.sessions} />)}
+        {(d) => (d.sessions.length === 0 ? <NoSession data={d} /> : <Counter key={d.sessions.map((s) => s.id).join()} sessions={d.sessions} storeStates={d.storeStates ?? {}} />)}
       </Loaded>
     </POSPage>
   );
@@ -65,7 +68,7 @@ function NoSession({ data }: { data: CounterResponse }) {
   );
 }
 
-function Counter({ sessions }: { sessions: Session[] }) {
+function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: Record<string, string> }) {
   const { href } = useCompany();
   const { call, refresh } = usePOSCall();
   const [sessionId, setSessionId] = useState(sessions[0].id);
@@ -74,6 +77,8 @@ function Counter({ sessions }: { sessions: Session[] }) {
   const [search, setSearch] = useState("");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
+  const [gstin, setGstin] = useState("");
+  const [sendTo, setSendTo] = useState("");
   const [mode, setMode] = useState<Mode>("cash");
   const [tendered, setTendered] = useState("");
   const [split, setSplit] = useState({ cash: "", upi: "", card: "" });
@@ -81,7 +86,9 @@ function Counter({ sessions }: { sessions: Session[] }) {
   const [key, setKey] = useState(newKey);
   const [done, setDone] = useState<{ id: string; number: string; total: string; change: string } | null>(null);
 
-  const maths = lines.map((l) => lineMath(l.qty, l.price, l.discount, l.item.gstRate));
+  const store = storeStates[session.branchId] ?? "";
+  const inter = sendTo !== "" && sendTo !== store;
+  const maths = lines.map((l) => lineMath(l.qty, l.price, l.discount, l.item.gstRate, inter));
   const sum = maths.reduce((s, m) => s + (m?.total ?? ZERO), ZERO);
   const taxable = maths.reduce((s, m) => s + (m?.taxable ?? ZERO), ZERO);
   const gst = sum - taxable;
@@ -120,6 +127,8 @@ function Counter({ sessions }: { sessions: Session[] }) {
         sessionId: session.id,
         customerName: name,
         customerPhone: phone,
+        customerGstin: gstin,
+        placeOfSupply: sendTo,
         lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, price: l.price, discountPct: l.discount })),
         cash: rupees(pay.cash ?? ZERO),
         upi: rupees(pay.upi ?? ZERO),
@@ -133,6 +142,8 @@ function Counter({ sessions }: { sessions: Session[] }) {
       setLines([]);
       setName("");
       setPhone("");
+      setGstin("");
+      setSendTo("");
       setTendered("");
       setSplit({ cash: "", upi: "", card: "" });
       setRef("");
@@ -144,7 +155,7 @@ function Counter({ sessions }: { sessions: Session[] }) {
   });
   const errors = fieldErrors(save.error);
   const general = formError(save.error, [
-    "sessionId", "customerName", "customerPhone", "lines", "cash", "upi", "card", "tendered", "paymentRef",
+    "sessionId", "customerName", "customerPhone", "customerGstin", "placeOfSupply", "lines", "cash", "upi", "card", "tendered", "paymentRef",
     ...lines.flatMap((_, i) => [`lines.${i}.itemId`, `lines.${i}.qty`, `lines.${i}.price`, `lines.${i}.discountPct`]),
   ]);
   const ready = lines.length > 0 && !invalidLine && pay.cash !== null && pay.upi !== null && pay.card !== null && paid === total && (change === null || change >= ZERO);
@@ -291,11 +302,29 @@ function Counter({ sessions }: { sessions: Session[] }) {
         </Card>
         <Card>
           <CardBody className="grid gap-4 sm:grid-cols-2">
-            <Field label="Customer name" htmlFor="pos-name" error={errors.customerName} hint="Optional.">
+            <Field label="Customer name" htmlFor="pos-name" error={errors.customerName} hint={gstin ? "As on the buyer's GST registration." : "Optional."}>
               <Input id="pos-name" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
             </Field>
-            <Field label="Mobile" htmlFor="pos-phone" error={errors.customerPhone} hint="Optional. For a GST invoice in a business's name, make a sales invoice instead.">
+            <Field label="Mobile" htmlFor="pos-phone" error={errors.customerPhone} hint="Optional.">
               <Input id="pos-phone" inputMode="tel" maxLength={15} value={phone} onChange={(e) => setPhone(e.target.value)} />
+            </Field>
+            <Field label="Buyer's GSTIN" htmlFor="pos-gstin" error={errors.customerGstin} hint="Optional. For a business buyer who claims input credit: the bill goes into GSTR-1 as B2B.">
+              <Input id="pos-gstin" maxLength={15} className="uppercase" value={gstin} onChange={(e) => setGstin(e.target.value.toUpperCase())} />
+            </Field>
+            <Field
+              label="Goods delivered to"
+              htmlFor="pos-send-to"
+              error={errors.placeOfSupply}
+              hint={inter ? `Another state: the bill charges IGST.` : "A buyer who takes the goods at the counter pays CGST and SGST, whatever their state."}
+            >
+              <Select id="pos-send-to" value={sendTo} onChange={(e) => setSendTo(e.target.value)}>
+                <option value="">Taken at the counter{store ? ` (${stateName(store)})` : ""}</option>
+                {STATES.filter((st) => st.code !== "96" && st.code !== store).map((st) => (
+                  <option key={st.code} value={st.code}>
+                    Sent to {st.name}
+                  </option>
+                ))}
+              </Select>
             </Field>
           </CardBody>
         </Card>
@@ -307,7 +336,7 @@ function Counter({ sessions }: { sessions: Session[] }) {
           <dl className="space-y-1.5 text-sm">
             <Row label={`Items (${lines.length})`} value={formatAmount(sum)} />
             <Row label="Taxable value" value={formatAmount(taxable)} muted />
-            <Row label="CGST + SGST" value={formatAmount(gst)} muted />
+            <Row label={inter ? "IGST" : "CGST + SGST"} value={formatAmount(gst)} muted />
             {roundOff !== ZERO && <Row label="Round off" value={formatAmount(roundOff)} muted />}
             <div className="flex items-baseline justify-between border-t pt-2">
               <dt className="font-semibold">Total</dt>

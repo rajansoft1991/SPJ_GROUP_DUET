@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Ban, BookOpen, Printer } from "lucide-react";
+import { Ban, BookOpen, Printer, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { can } from "@/lib/permissions";
-import { formatAmount, SALE_STATUS_LABEL, SALE_TONE, trimZeros, usePOS, usePOSCall, type SaleResponse } from "@/lib/pos";
+import { formatAmount, RETURN_STATUS_LABEL, SALE_STATUS_LABEL, SALE_TONE, stateName, trimZeros, usePOS, usePOSCall, type ReturnsResponse, type SaleResponse } from "@/lib/pos";
 import { formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { FormDialog, Textarea } from "@/components/ui/controls";
@@ -16,6 +17,7 @@ import { Field } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, formatDate, Info, Loaded, payments, POSPage } from "./shared";
+import { ReturnDialog } from "./return-dialog";
 
 export function SaleDetailView({ saleId }: { saleId: string }) {
   const q = usePOS<SaleResponse>(`sales/${saleId}`);
@@ -34,6 +36,10 @@ function Detail({ data }: { data: SaleResponse }) {
   const { call, refresh } = usePOSCall();
   const [cancelling, setCancelling] = useState(false);
   const [reason, setReason] = useState("");
+  const [returning, setReturning] = useState(false);
+  const router = useRouter();
+  const returns = usePOS<ReturnsResponse>(`returns?sale=${s.id}`, { enabled: Number(s.returned) > 0 });
+  const inter = s.inter;
   const cancel = useMutation({
     mutationFn: () => call<void>(`sales/${s.id}/cancel`, "POST", { reason }),
     onSuccess: () => {
@@ -59,6 +65,12 @@ function Detail({ data }: { data: SaleResponse }) {
         crumbs={[{ label: "Point of sale" }, { label: "POS sales", href: href("pos/sales") }, { label: s.number }]}
         actions={
           <>
+            {allowed.return && (
+              <Button variant="outline" onClick={() => setReturning(true)}>
+                <Undo2 />
+                Take goods back
+              </Button>
+            )}
             {allowed.cancel && (
               <Button variant="outline" onClick={() => setCancelling(true)}>
                 <Ban />
@@ -80,7 +92,7 @@ function Detail({ data }: { data: SaleResponse }) {
         </Alert>
       )}
       {s.status === "posted" && !s.sessionOpen && (
-        <Alert className="mb-6">Its cash session is closed, so this bill can no longer be cancelled. Record any goods that came back as a stock adjustment.</Alert>
+        <Alert className="mb-6">Its cash session is closed, so this bill can no longer be cancelled. If the customer brings goods back, choose Take goods back: the refund is paid from a session open now.</Alert>
       )}
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
@@ -88,6 +100,8 @@ function Detail({ data }: { data: SaleResponse }) {
           <dl className="grid gap-x-6 gap-y-3 border-b p-5 text-sm sm:grid-cols-2 lg:grid-cols-4">
             <Info label="Customer" value={s.customerName || "Walk-in"} />
             <Info label="Mobile" value={s.customerPhone || "—"} />
+            {s.customerGstin && <Info label="Buyer's GSTIN" value={s.customerGstin} />}
+            <Info label="Place of supply" value={`${stateName(s.placeOfSupply) || s.placeOfSupply}${inter ? " (IGST)" : ""}`} />
             <Info label="Date" value={formatDate(s.date)} />
             <Info
               label="Session"
@@ -129,10 +143,13 @@ function Detail({ data }: { data: SaleResponse }) {
                     <td className="px-2 py-3 text-right tabular-nums">{l.discountPct === "0" ? "—" : `${l.discountPct}%`}</td>
                     <td className="px-2 py-3 text-right tabular-nums">{formatAmount(l.taxable)}</td>
                     <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums">
-                      {formatAmount(String(Number(l.cgst) + Number(l.sgst)))}
+                      {formatAmount((Number(l.cgst) + Number(l.sgst) + Number(l.igst)).toFixed(2))}
                       <div className="text-[0.75rem] text-muted-foreground">{trimZeros(l.gstRate)}%</div>
                     </td>
-                    <td className="px-4 py-3 text-right tabular-nums">{formatAmount(l.total)}</td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      {formatAmount(l.total)}
+                      {Number(l.returned) > 0 && <div className="text-[0.75rem] text-warning">{trimZeros(l.returned)} returned</div>}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -145,13 +162,25 @@ function Detail({ data }: { data: SaleResponse }) {
             <CardBody>
               <dl className="space-y-1.5 text-sm">
                 <Line label="Taxable value" value={s.subtotal} />
-                <Line label="CGST" value={s.cgst} />
-                <Line label="SGST" value={s.sgst} />
+                {inter ? (
+                  <Line label="IGST" value={s.igst} />
+                ) : (
+                  <>
+                    <Line label="CGST" value={s.cgst} />
+                    <Line label="SGST" value={s.sgst} />
+                  </>
+                )}
                 {Number(s.roundOff) !== 0 && <Line label="Round off" value={s.roundOff} />}
                 <div className="flex justify-between border-t pt-2 text-base font-semibold">
                   <dt>Total</dt>
                   <dd className="tabular-nums">₹{formatAmount(s.total)}</dd>
                 </div>
+                {Number(s.returned) > 0 && (
+                  <div className="flex justify-between text-muted-foreground">
+                    <dt>Paid back on returns</dt>
+                    <dd className="tabular-nums">₹{formatAmount(s.returned)}</dd>
+                  </div>
+                )}
                 <div className="pt-2 text-[0.8125rem] text-muted-foreground">
                   <p>Paid by {payments(s, formatAmount)}</p>
                   {Number(s.cash) > 0 && (
@@ -171,8 +200,40 @@ function Detail({ data }: { data: SaleResponse }) {
               )}
             </CardBody>
           </Card>
+          {(returns.data?.returns.length ?? 0) > 0 && (
+            <Card className="h-fit">
+              <CardHeader title="Goods taken back" />
+              <CardBody>
+                <ul className="space-y-2 text-sm">
+                  {returns.data!.returns.map((x) => (
+                    <li key={x.id} className="flex items-center justify-between gap-2">
+                      <span>
+                        <Link href={href(`pos/returns/${x.id}`)} className="text-primary hover:underline">
+                          {x.number}
+                        </Link>
+                        <span className="block text-[0.75rem] text-muted-foreground">
+                          {formatDateTime(x.createdAt)} · {RETURN_STATUS_LABEL[x.status]}
+                        </span>
+                      </span>
+                      <span className={x.status === "cancelled" ? "tabular-nums text-muted-foreground line-through" : "tabular-nums"}>₹{formatAmount(x.total)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </CardBody>
+            </Card>
+          )}
         </div>
       </div>
+      {returning && (
+        <ReturnDialog
+          data={data}
+          onClose={() => setReturning(false)}
+          onDone={(id) => {
+            setReturning(false);
+            router.push(href(`pos/returns/${id}`));
+          }}
+        />
+      )}
 
       <FormDialog
         open={cancelling}

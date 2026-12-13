@@ -30,6 +30,7 @@ import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { BranchFilter, fieldErrors, formatDate, formError, Loaded, MfgPage, Pager, Segmented, useDebounced, useDefaultBranch } from "./shared";
 import { LinesEditor, linesCost, newKey, type EditLine } from "./lines-editor";
+import { OutputsEditor, outputsValue, type EditOutput } from "./outputs-editor";
 
 export function OrdersView() {
   const { href } = useCompany();
@@ -196,6 +197,9 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
   const [lines, setLinesRaw] = useState<EditLine[]>(() =>
     data ? data.lines.map((l) => ({ key: newKey(), item: l.item, qty: l.qty, note: l.note })) : bom ? scaled(bom, bom.outputQty) : [],
   );
+  const [outputs, setOutputs] = useState<EditOutput[]>(() =>
+    data ? data.outputs.map((x) => ({ key: newKey(), item: x.item, qty: x.qty, rate: x.rate, note: x.note })) : [],
+  );
   const [touched, setTouched] = useState(!!data);
   const [ohTouched, setOhTouched] = useState(!!data);
   const setLines = (f: (ls: EditLine[]) => EditLine[]) => {
@@ -212,6 +216,7 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
       const body = {
         version: o?.version ?? 0, branchId, bomId, qty, date, reference, notes, overhead,
         lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note })),
+        outputs: outputs.map((x) => ({ itemId: x.item.id, qty: x.qty, rate: x.rate || "0", note: x.note })),
       };
       return o ? call(`production/${o.id}`, "PUT", body) : call<{ id: string }>("production", "POST", body);
     },
@@ -223,9 +228,13 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
     },
   });
   const errors = fieldErrors(save.error);
-  const general = formError(save.error, ["branchId", "bomId", "qty", "date", "reference", "notes", "overhead", "lines", ...lines.flatMap((_, i) => [`lines.${i}.itemId`, `lines.${i}.qty`, `lines.${i}.note`])]);
+  const general = formError(save.error, ["branchId", "bomId", "qty", "date", "reference", "notes", "overhead", "lines", ...lines.flatMap((_, i) => [`lines.${i}.itemId`, `lines.${i}.qty`, `lines.${i}.note`]),
+    "outputs", ...outputs.flatMap((_, i) => [`outputs.${i}.itemId`, `outputs.${i}.qty`, `outputs.${i}.rate`, `outputs.${i}.note`])]);
   const material = linesCost(lines);
   const oh = parseFixed(overhead || "0", 2) ?? BigInt(0);
+  const byproducts = outputsValue(outputs);
+  const made = bom?.item.id ?? o?.item.id;
+  const notOutputs = new Set([...(made ? [made] : []), ...lines.map((l) => l.item.id)]);
 
   return (
     <FormDialog
@@ -344,9 +353,17 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
             )}
           </div>
           <LinesEditor id="po-add-line" lines={lines} setLines={setLines} errors={errors} lookupPath={(q) => `production/items?q=${encodeURIComponent(q)}`} exclude={bom?.item.id ?? o?.item.id} />
+          <div>
+            <h3 className="text-sm font-semibold">By-products and scrap</h3>
+            <p className="mb-2 text-[0.8125rem] text-muted-foreground">
+              Optional. Off-cuts, scrap or a second grade that also comes out. They come into stock at the rate you give, and that value comes off the cost of the finished goods.
+            </p>
+            <OutputsEditor id="po-add-output" outputs={outputs} setOutputs={setOutputs} errors={errors} lookupPath={(q) => `production/items?q=${encodeURIComponent(q)}`} exclude={notOutputs} />
+          </div>
           <p className="text-[0.8125rem] text-muted-foreground">
-            Estimated cost today: materials {formatAmount(material)} + overhead {formatAmount(oh)} = <span className="font-medium text-foreground">{formatAmount(material + oh)}</span>. The real cost is
-            taken from stock when the order is completed.
+            Estimated cost today: materials {formatAmount(material)} + overhead {formatAmount(oh)}
+            {byproducts > BigInt(0) && <> − by-products {formatAmount(byproducts)}</>} ={" "}
+            <span className="font-medium text-foreground">{formatAmount(material + oh - byproducts)}</span>. The real cost is taken from stock when the order is completed.
           </p>
           <Field label="Notes" htmlFor="po-notes" error={errors.notes}>
             <Textarea id="po-notes" rows={2} maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />

@@ -27,6 +27,7 @@ const (
 	DocReceipt    = "purchase.goods_receipt"
 	DocProduction = "manufacturing.production_order"
 	DocPOSSale    = "pos.sale"
+	DocPOSReturn  = "pos.return"
 )
 
 // Reasons of a stock adjustment, with the words shown to people.
@@ -80,6 +81,32 @@ func POSSale(ctx context.Context, tx pgx.Tx, saleID, userID uuid.UUID, cancelled
 		return err
 	}
 	_, err = write(ctx, tx, DocPOSSale, saleID, userID, moves)
+	return err
+}
+
+// POSReturn brings goods taken back at the counter into the store at the cost their sale took them
+// out at; cancelled takes them out again at the same value.
+func POSReturn(ctx context.Context, tx pgx.Tx, returnID, userID uuid.UUID, cancelled bool) error {
+	if cancelled {
+		return reverse(ctx, tx, DocPOSReturn, returnID, userID)
+	}
+	moves, err := collect(ctx, tx, `
+		SELECT d.company_id, d.branch_id, l.item_id, d.return_date, d.return_no, l.line_no,
+		       (l.quantity * 1000)::bigint, 'Return: ' || CASE WHEN d.customer_name = '' THEN 'Counter sale' ELSE d.customer_name END,
+		       `+returnIn+`, 0::bigint,
+		       COALESCE(-(sm.qty * 1000)::bigint, 0), COALESCE(-(sm.value * 100)::bigint, 0)
+		  FROM pos_returns d
+		  JOIN pos_return_lines l ON l.return_id = d.id
+		  JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		  LEFT JOIN LATERAL (
+		        SELECT sum(m.qty) AS qty, sum(m.value) AS value FROM stock_moves m
+		         WHERE m.doc_type = '`+DocPOSSale+`' AND m.doc_id = d.sale_id
+		           AND m.line_no = l.sale_line_no AND NOT m.reversal AND m.value IS NOT NULL) sm ON true
+		 WHERE d.id = $1 ORDER BY l.line_no`, returnID)
+	if err != nil {
+		return err
+	}
+	_, err = write(ctx, tx, DocPOSReturn, returnID, userID, moves)
 	return err
 }
 
@@ -195,21 +222,25 @@ func Adjustment(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID, cancell
 	return priceLines(ctx, tx, docID, written)
 }
 
-// Transfer moves the lines of an approved transfer out of the sending branch at its average cost
-// and into the receiving one at the same value, on the transfer's date. The cost is written back
-// to the lines, so the accounts post it and a cancellation can reverse both ends: a user who
-// cannot see the receiving branch still undoes its moves. cancelled moves the goods back.
+// Transfer moves the lines of an approved transfer out of the sending branch at its cost. A
+// transfer approved with a receipt step (needs_receipt) brings nothing in yet: the goods are in
+// transit until TransferReceived; an older one brings them into the receiving branch at the same
+// value on the same date. The cost is written back to the lines, so the accounts post it and a
+// cancellation can reverse both ends: a user who cannot see the receiving branch still undoes its
+// moves. cancelled moves the goods back, at each end that moved.
 func Transfer(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID, cancelled bool) error {
 	q := `
-		SELECT d.company_id, x.branch_id, l.item_id, d.doc_date, d.doc_no, l.line_no,
+		SELECT d.company_id, x.branch_id, l.item_id, x.on_date, d.doc_no, l.line_no,
 		       $2::int * x.dir * (l.qty * 1000)::bigint, x.narration, x.how, $2::int * x.dir * (l.value * 100)::bigint, 0::bigint, 0::bigint
 		  FROM stock_docs d
 		  JOIN stock_doc_lines l ON l.doc_id = d.id
 		  JOIN branches fb ON fb.id = d.branch_id
 		  JOIN branches tb ON tb.id = d.to_branch_id
-		 CROSS JOIN LATERAL (VALUES (d.branch_id, -1, 'To ' || tb.name, $3::int, 1),
-		                            (d.to_branch_id, 1, 'From ' || fb.name, $4::int, 2)) AS x(branch_id, dir, narration, how, ord)
-		 WHERE d.id = $1 AND d.kind = 'transfer'
+		 CROSS JOIN LATERAL (VALUES (d.branch_id, -1, 'To ' || tb.name, $3::int, 1, d.doc_date, true),
+		                            (d.to_branch_id, 1, 'From ' || fb.name, $4::int, 2, COALESCE(d.received_date, d.doc_date),
+		                             NOT d.needs_receipt OR ($2::int = -1 AND d.received_at IS NOT NULL)))
+		                    AS x(branch_id, dir, narration, how, ord, on_date, moves)
+		 WHERE d.id = $1 AND d.kind = 'transfer' AND x.moves
 		 ORDER BY l.line_no, x.ord`
 	if cancelled {
 		moves, err := collect(ctx, tx, q, docID, -1, int(howFixed), int(howFixed))
@@ -236,10 +267,33 @@ func Transfer(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID, cancelled
 	return priceLines(ctx, tx, docID, out)
 }
 
+// TransferReceived brings the goods of a transfer in transit into the receiving branch, on the
+// date of receipt, at the cost they left the sending branch at.
+func TransferReceived(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID) error {
+	moves, err := collect(ctx, tx, `
+		SELECT d.company_id, d.to_branch_id, l.item_id, d.received_date, d.doc_no, l.line_no, (l.qty * 1000)::bigint,
+		       'From ' || fb.name, `+fixed+`, (l.value * 100)::bigint, 0::bigint, 0::bigint
+		  FROM stock_docs d
+		  JOIN stock_doc_lines l ON l.doc_id = d.id
+		  JOIN branches fb ON fb.id = d.branch_id
+		 WHERE d.id = $1 AND d.kind = 'transfer' AND d.received_date IS NOT NULL
+		 ORDER BY l.line_no`, docID)
+	if err != nil {
+		return err
+	}
+	_, err = write(ctx, tx, DocTransfer, docID, userID, moves)
+	return err
+}
+
+// byproductLine is added to the line number of a by-product in its stock move, to keep it apart
+// from the components. Production's query adds the same 1000.
+const byproductLine = 1000
+
 // Production applies a completed production order at its branch: the components leave at their
-// average cost, then the finished goods come in at what the components cost plus the order's
-// overhead. The cost of each component is written back to its line and the totals to the order,
-// so the accounts post the same values. cancelled reverses every move at the value first written.
+// average cost, any by-products and scrap come in at the order's rate for them, then the finished
+// goods come in at what the components cost plus the order's overhead, less the by-products. The
+// cost of each component and the value of each by-product is written back to its line and the
+// totals to the order, so the accounts post the same values. cancelled reverses every move at the value first written.
 func Production(ctx context.Context, tx pgx.Tx, orderID, userID uuid.UUID, cancelled bool) error {
 	if cancelled {
 		return reverse(ctx, tx, DocProduction, orderID, userID)
@@ -249,14 +303,18 @@ func Production(ctx context.Context, tx pgx.Tx, orderID, userID uuid.UUID, cance
 		       x.value, 0::bigint, 0::bigint
 		  FROM production_orders d
 		 CROSS JOIN LATERAL (
-		       SELECT l.item_id, l.line_no, -(l.qty * 1000)::bigint AS qty, 'Used in production'::text AS narration,
+		       SELECT 1 AS step, l.item_id, l.line_no, -(l.qty * 1000)::bigint AS qty, 'Used in production'::text AS narration,
 		              `+atCost+` AS how, 0::bigint AS value
 		         FROM production_order_lines l JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
 		        WHERE l.order_id = d.id
 		       UNION ALL
-		       SELECT d.item_id, 0, (d.qty * 1000)::bigint, 'Produced', `+madeIn+`, (d.overhead * 100)::bigint) x
+		       SELECT 2, o.item_id, 1000 + o.line_no, (o.qty * 1000)::bigint, 'By-product of production', `+fixed+`,
+		              round(o.qty * o.rate * 100)::bigint
+		         FROM production_order_outputs o WHERE o.order_id = d.id
+		       UNION ALL
+		       SELECT 3, d.item_id, 0, (d.qty * 1000)::bigint, 'Produced', `+madeIn+`, (d.overhead * 100)::bigint) x
 		 WHERE d.id = $1
-		 ORDER BY x.line_no = 0, x.line_no`, orderID)
+		 ORDER BY x.step, x.line_no`, orderID)
 	if err != nil {
 		return err
 	}
@@ -265,17 +323,23 @@ func Production(ctx context.Context, tx pgx.Tx, orderID, userID uuid.UUID, cance
 		return err
 	}
 	b := &pgx.Batch{}
-	var material, total int64
+	var material, total, byproducts int64
 	for _, m := range written {
 		if m.LineNo == 0 {
 			total = m.Value
 			continue
 		}
+		if m.LineNo > byproductLine {
+			byproducts += m.Value
+			b.Queue(`UPDATE production_order_outputs SET value = $3::bigint / 100.0 WHERE order_id = $1 AND line_no = $2`,
+				orderID, m.LineNo-byproductLine, m.Value)
+			continue
+		}
 		material += -m.Value
 		b.Queue(`UPDATE production_order_lines SET value = $3::bigint / 100.0 WHERE order_id = $1 AND line_no = $2`, orderID, m.LineNo, -m.Value)
 	}
-	b.Queue(`UPDATE production_orders SET material_cost = $2::bigint / 100.0, total_cost = $3::bigint / 100.0 WHERE id = $1`,
-		orderID, material, total)
+	b.Queue(`UPDATE production_orders SET material_cost = $2::bigint / 100.0, total_cost = $3::bigint / 100.0,
+		byproduct_value = $4::bigint / 100.0 WHERE id = $1`, orderID, material, total, byproducts)
 	return tx.SendBatch(ctx, b).Close()
 }
 

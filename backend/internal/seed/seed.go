@@ -97,7 +97,7 @@ var (
 		{"GROUP_ADMIN", "Group Admin", "Full access to every company in the group.", true, []permDef{{"*", nil}}},
 		{"COMPANY_ADMIN", "Company Admin", "Full access inside one company and its branches.", true, []permDef{{"*", nil}}},
 		{"ACCOUNTANT", "Accountant", "Books, payments and financial statements.", false, []permDef{
-			{"finance.*", noDelete}, {"reports.finance", readOnly}, {"reports.gst", readOnly},
+			{"finance.*", noDelete}, {"reports.finance", readOnly}, {"reports.gst", []string{"VIEW", "READ", "DOWNLOAD", "PRINT", "EDIT"}},
 			{"sales.invoice", []string{"VIEW", "READ", "PRINT"}}, {"purchase.bill", []string{"VIEW", "READ", "PRINT"}}}},
 		{"SALES_MANAGER", "Sales Manager", "Quotations, orders, invoices and customers.", false, []permDef{
 			{"sales.*", nil}, {"reports.sales", readOnly},

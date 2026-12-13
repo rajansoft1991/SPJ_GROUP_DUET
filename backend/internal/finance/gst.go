@@ -212,9 +212,12 @@ type gstr3b struct {
 		Inter string `json:"inter"`
 		Intra string `json:"intra"`
 	} `json:"inwardExempt"`
-	Payment    []taxPaymentRow `json:"payment"`
-	CreditLeft gstAmounts      `json:"creditLeft"`
-	CashTotal  string          `json:"cashTotal"`
+	Payment []taxPaymentRow `json:"payment"`
+	// BroughtForward is the credit left in the electronic credit ledger from earlier months: the
+	// opening credit set for the state, plus what each earlier month's return left unused.
+	BroughtForward gstAmounts `json:"broughtForward"`
+	CreditLeft     gstAmounts `json:"creditLeft"`
+	CashTotal      string     `json:"cashTotal"`
 }
 
 func rateLabel(bps int64) string {
@@ -262,19 +265,20 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 	if err := h.pool.QueryRow(q.ctx, `SELECT COALESCE(tax_id, '') FROM companies WHERE id = $1`, q.company).Scan(&companyGSTIN); err != nil {
 		return g, nil, err
 	}
-	rows, err := h.pool.Query(q.ctx, `SELECT id, name, COALESCE(address->>'state', '') FROM branches WHERE company_id = $1
+	rows, err := h.pool.Query(q.ctx, `SELECT id, name, COALESCE(address->>'state', ''), COALESCE(gstin, '') FROM branches WHERE company_id = $1
 		ORDER BY (kind = 'head_office') DESC, name`, q.company)
 	if err != nil {
 		return g, nil, err
 	}
 	type br struct {
-		id          uuid.UUID
-		name, state string
+		id                 uuid.UUID
+		name, state, gstin string
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (br, error) {
 		var b br
-		err := row.Scan(&b.id, &b.name, &b.state)
+		err := row.Scan(&b.id, &b.name, &b.state, &b.gstin)
 		b.state = tax.BranchState(b.state, companyGSTIN)
+		b.gstin = tax.BranchGSTIN(b.state, b.gstin, companyGSTIN)
 		return b, err
 	})
 	if err != nil {
@@ -288,13 +292,12 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 		}
 		i, ok := idx[b.state]
 		if !ok {
-			gstin := ""
-			if strings.HasPrefix(companyGSTIN, b.state) {
-				gstin = companyGSTIN
-			}
-			states = append(states, gstState{Code: b.state, Name: tax.StateName(b.state), GSTIN: gstin})
+			states = append(states, gstState{Code: b.state, Name: tax.StateName(b.state)})
 			i = len(states) - 1
 			idx[b.state] = i
+		}
+		if states[i].GSTIN == "" { // the registration in the state: the first branch there that has one
+			states[i].GSTIN = b.gstin
 		}
 		states[i].Branches = append(states[i].Branches, b.name)
 	}
@@ -334,12 +337,21 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		  FROM sales_invoices i JOIN sales_invoice_lines l ON l.invoice_id = i.id
 		 WHERE i.status = 'posted' AND i.deleted_at IS NULL AND i.invoice_date BETWEEN $1 AND $2 AND i.branch_id = ANY($3)
 		UNION ALL
-		SELECT p.id, p.sale_no, p.sale_date, '', p.customer_name, p.place_of_supply, p.place_of_supply, false, (p.total * 100)::bigint, false,
+		SELECT p.id, p.sale_no, p.sale_date, p.customer_gstin, p.customer_name, COALESCE(NULLIF(left(p.customer_gstin, 2), ''), p.place_of_supply),
+		       p.place_of_supply, p.igst <> 0 OR p.place_of_supply <> $4, (p.total * 100)::bigint, false,
 		       false, '', p.sale_date, 0::bigint,
 		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
-		       (l.taxable * 100)::bigint, 0::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
+		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
 		  FROM pos_sales p JOIN pos_sale_lines l ON l.sale_id = p.id
 		 WHERE p.status = 'posted' AND p.sale_date BETWEEN $1 AND $2 AND p.branch_id = ANY($3)
+		UNION ALL
+		SELECT r.id, r.return_no, r.return_date, r.customer_gstin, r.customer_name, COALESCE(NULLIF(left(r.customer_gstin, 2), ''), r.place_of_supply),
+		       r.place_of_supply, r.igst <> 0 OR r.place_of_supply <> $4, (r.total * 100)::bigint, false,
+		       true, p.sale_no, p.sale_date, (p.total * 100)::bigint,
+		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
+		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
+		  FROM pos_returns r JOIN pos_return_lines l ON l.return_id = r.id JOIN pos_sales p ON p.id = r.sale_id
+		 WHERE r.status = 'posted' AND r.return_date BETWEEN $1 AND $2 AND r.branch_id = ANY($3)
 		UNION ALL
 		SELECT n.id, COALESCE(n.note_no, ''), n.note_date, COALESCE(n.party->>'gstin', ''), COALESCE(n.party->>'name', ''),
 		       COALESCE(n.party->>'stateCode', ''), n.place_of_supply, n.supply_type = 'inter', (n.total * 100)::bigint, false,
@@ -349,6 +361,17 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		  FROM notes n JOIN note_lines l ON l.note_id = n.id JOIN sales_invoices i ON i.id = n.invoice_id
 		 WHERE n.kind = 'credit_note' AND n.status = 'posted' AND n.deleted_at IS NULL AND n.note_date BETWEEN $1 AND $2
 		   AND n.branch_id = ANY($3)
+		UNION ALL
+		SELECT d.id, d.doc_no, d.doc_date, COALESCE(d.to_gstin, ''), tb.name,
+		       left(COALESCE(d.to_gstin, ''), 2), left(COALESCE(d.to_gstin, ''), 2), true,
+		       ((d.igst + (SELECT sum(x.value) FROM stock_doc_lines x WHERE x.doc_id = d.id)) * 100)::bigint, false,
+		       false, '', d.doc_date, 0::bigint,
+		       COALESCE(l.hsn_code, ''), it.unit, (abs(l.qty) * 1000)::bigint, (COALESCE(l.gst_rate, 0) * 100)::bigint,
+		       (l.value * 100)::bigint, (l.igst * 100)::bigint, 0::bigint, 0::bigint
+		  FROM stock_docs d JOIN stock_doc_lines l ON l.doc_id = d.id JOIN items it ON it.id = l.item_id
+		  JOIN branches tb ON tb.id = d.to_branch_id
+		 WHERE d.kind = 'transfer' AND d.supply_type = 'inter' AND d.status = 'posted' AND d.deleted_at IS NULL
+		   AND d.doc_date BETWEEN $1 AND $2 AND d.branch_id = ANY($3)
 		 ORDER BY 3, 2, 15`
 	if !sales {
 		sql = `
@@ -368,9 +391,24 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		  FROM notes n JOIN note_lines l ON l.note_id = n.id JOIN purchase_bills i ON i.id = n.bill_id
 		 WHERE n.kind = 'debit_note' AND n.status = 'posted' AND n.deleted_at IS NULL AND n.note_date BETWEEN $1 AND $2
 		   AND n.branch_id = ANY($3)
+		UNION ALL
+		SELECT d.id, d.doc_no, d.received_date, COALESCE(d.from_gstin, ''), fb.name,
+		       left(COALESCE(d.from_gstin, ''), 2), left(COALESCE(d.to_gstin, ''), 2), true,
+		       ((d.igst + (SELECT sum(x.value) FROM stock_doc_lines x WHERE x.doc_id = d.id)) * 100)::bigint, false,
+		       false, '', d.received_date, 0::bigint,
+		       COALESCE(l.hsn_code, ''), it.unit, (abs(l.qty) * 1000)::bigint, (COALESCE(l.gst_rate, 0) * 100)::bigint,
+		       (l.value * 100)::bigint, (l.igst * 100)::bigint, 0::bigint, 0::bigint
+		  FROM stock_docs d JOIN stock_doc_lines l ON l.doc_id = d.id JOIN items it ON it.id = l.item_id
+		  JOIN branches fb ON fb.id = d.branch_id
+		 WHERE d.kind = 'transfer' AND d.supply_type = 'inter' AND d.status = 'posted' AND d.deleted_at IS NULL
+		   AND d.received_at IS NOT NULL AND d.received_date BETWEEN $1 AND $2 AND d.to_branch_id = ANY($3)
 		 ORDER BY 3, 2, 15`
 	}
-	rows, err := tx.Query(q.ctx, sql, g.from, g.to, g.branches)
+	args := []any{g.from, g.to, g.branches}
+	if sales {
+		args = append(args, g.state) // the state of the return: a counter sale supplied elsewhere is inter-state
+	}
+	rows, err := tx.Query(q.ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -630,6 +668,11 @@ func setOff(payable, credit [3]int64) (used [3][3]int64, left [3]int64) {
 }
 
 func buildGSTR3B(sales, purchases []gstLine) gstr3b {
+	return buildGSTR3BFrom(sales, purchases, [3]int64{})
+}
+
+// buildGSTR3BFrom works out GSTR-3B with credit brought forward from earlier months, [igst, cgst, sgst].
+func buildGSTR3BFrom(sales, purchases []gstLine, bf [3]int64) gstr3b {
 	var a, b, c, d amt
 	type p struct{ taxable, igst int64 }
 	inter := map[string]*p{}
@@ -717,7 +760,8 @@ func buildGSTR3B(sales, purchases []gstLine) gstr3b {
 		out.InterStateB2C = append(out.InterStateB2C, posRow{POS: k, POSName: tax.StateName(k), Taxable: tax.Money(inter[k].taxable), IGST: tax.Money(inter[k].igst)})
 	}
 	payable := [3]int64{a.igst + b.igst, a.cgst, a.sgst}
-	credit := [3]int64{net.igst, net.cgst, net.sgst}
+	credit := [3]int64{net.igst + bf[0], net.cgst + bf[1], net.sgst + bf[2]}
+	out.BroughtForward = amt{igst: bf[0], cgst: bf[1], sgst: bf[2]}.out()
 	used, left := setOff(payable, credit)
 	rc := [3]int64{rcm.igst, rcm.cgst, rcm.sgst}
 	var cashAll int64
@@ -744,9 +788,16 @@ func documentsIssued(q *req, tx pgx.Tx, g gstQuery) ([]docRow, error) {
 		SELECT 'Invoices for outward supply', sale_no, status FROM pos_sales
 		 WHERE sale_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
 		UNION ALL
+		SELECT 'Credit note', return_no, status FROM pos_returns
+		 WHERE return_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
+		UNION ALL
 		SELECT 'Credit note', note_no, status FROM notes
 		 WHERE kind = 'credit_note' AND status IN ('posted','cancelled') AND note_no IS NOT NULL AND deleted_at IS NULL
 		   AND note_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
+		UNION ALL
+		SELECT 'Invoices for outward supply', doc_no, status FROM stock_docs
+		 WHERE kind = 'transfer' AND supply_type = 'inter' AND status IN ('posted','cancelled') AND doc_no IS NOT NULL
+		   AND deleted_at IS NULL AND doc_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
 		ORDER BY 1 DESC, 2`, g.from, g.to, g.branches)
 	if err != nil {
 		return nil, err
@@ -814,7 +865,11 @@ func (h *Handler) gstReturns(q *req, g gstQuery, a authz.Action) (gstr1, gstr3b,
 		if err != nil {
 			return err
 		}
-		r1, r3 = buildGSTR1(sales, docs), buildGSTR3B(sales, purchases)
+		bf, err := creditBroughtForward(q, tx, g)
+		if err != nil {
+			return err
+		}
+		r1, r3 = buildGSTR1(sales, docs), buildGSTR3BFrom(sales, purchases, bf)
 		return nil
 	})
 	return r1, r3, err
@@ -832,6 +887,15 @@ func (h *Handler) gst(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
+	var opening *openingCredit
+	if err := h.tx(q, resGST, authz.View, func(tx pgx.Tx) error {
+		var err error
+		opening, _, _, err = loadOpeningCredit(q, tx, g.state)
+		return err
+	}); err != nil {
+		fail(w, r, err)
+		return
+	}
 	due1 := g.to.AddDate(0, 0, 11) // GSTR-1 by the 11th of the next month
 	due3 := g.to.AddDate(0, 0, 20) // GSTR-3B by the 20th for monthly filers
 	httpx.JSON(w, http.StatusOK, map[string]any{
@@ -839,7 +903,9 @@ func (h *Handler) gst(w http.ResponseWriter, r *http.Request) {
 		"gstin": g.gstin, "branches": g.branchName, "states": states, "gstr1": r1, "gstr3b": r3,
 		"due":   map[string]string{"gstr1": due1.Format(tax.DateLayout), "gstr3b": due3.Format(tax.DateLayout)},
 		"today": tax.Today().Format(tax.DateLayout),
-		"can":   map[string]bool{"download": anywhere(q.scope, resGST, authz.Download)},
+		"can": map[string]bool{"download": anywhere(q.scope, resGST, authz.Download),
+			"editOpening": anywhere(q.scope, resGST, authz.Edit)},
+		"openingCredit": opening,
 	})
 }
 
@@ -859,6 +925,10 @@ func (h *Handler) exportGST(w http.ResponseWriter, r *http.Request) {
 	r1, r3, err := h.gstReturns(q, g, authz.Download)
 	if err != nil {
 		fail(w, r, err)
+		return
+	}
+	if r.URL.Query().Get("format") == "json" {
+		h.exportGSTR1File(w, r, q, g, which, r1)
 		return
 	}
 	var buf bytes.Buffer
@@ -962,6 +1032,7 @@ func (h *Handler) exportGST(w http.ResponseWriter, r *http.Request) {
 			row(x.Key+" "+x.Label, x.IGST, x.CGST, x.SGST, x.Cess)
 		}
 		row("4(C) Net ITC available", r3.NetITC.IGST, r3.NetITC.CGST, r3.NetITC.SGST, r3.NetITC.Cess)
+		row("Credit brought forward from earlier months", r3.BroughtForward.IGST, r3.BroughtForward.CGST, r3.BroughtForward.SGST, "0.00")
 		row()
 		row("5 Exempt, nil rated and non-GST inward supplies")
 		row("Nature of supplies", "Inter-state", "Intra-state")
@@ -975,6 +1046,7 @@ func (h *Handler) exportGST(w http.ResponseWriter, r *http.Request) {
 			row(x.Head, x.Payable, x.ByIGST, x.ByCGST, x.BySGST, x.Cash, x.RCM)
 		}
 		row("Total cash", r3.CashTotal)
+		row("Credit carried forward to next month", r3.CreditLeft.IGST, r3.CreditLeft.CGST, r3.CreditLeft.SGST)
 	}
 	err = h.tx(q, resGST, authz.Download, func(tx pgx.Tx) error {
 		q.audit(tx, "reports.gst_exported", "gst_return", "", map[string]any{"return": which, "month": g.month, "state": g.state})

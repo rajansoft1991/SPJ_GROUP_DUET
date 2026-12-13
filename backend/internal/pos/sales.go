@@ -30,10 +30,15 @@ type saleRow struct {
 	Date          string    `json:"date"`
 	CustomerName  string    `json:"customerName"`
 	CustomerPhone string    `json:"customerPhone"`
+	CustomerGSTIN string    `json:"customerGstin"`
+	PlaceOfSupply string    `json:"placeOfSupply"`
+	Inter         bool      `json:"inter"`
 	Items         int       `json:"items"`
 	Subtotal      string    `json:"subtotal"`
 	CGST          string    `json:"cgst"`
 	SGST          string    `json:"sgst"`
+	IGST          string    `json:"igst"`
+	Returned      string    `json:"returned"`
 	RoundOff      string    `json:"roundOff"`
 	Total         string    `json:"total"`
 	Cash          string    `json:"cash"`
@@ -53,8 +58,10 @@ type saleRow struct {
 
 const saleCols = `
 	d.id, d.sale_no, d.branch_id, b.name, d.session_id, s.session_no, s.status = 'open', d.sale_date::text,
-	d.customer_name, d.customer_phone, (SELECT count(*)::int FROM pos_sale_lines l WHERE l.sale_id = d.id),
-	d.subtotal::text, d.cgst::text, d.sgst::text, d.round_off::text, d.total::text, d.cash::text, d.upi::text, d.card::text,
+	d.customer_name, d.customer_phone, d.customer_gstin, d.place_of_supply, d.igst <> 0,
+	(SELECT count(*)::int FROM pos_sale_lines l WHERE l.sale_id = d.id),
+	d.subtotal::text, d.cgst::text, d.sgst::text, d.igst::text,
+	(SELECT COALESCE(sum(x.total), 0)::text FROM pos_returns x WHERE x.sale_id = d.id AND x.status = 'posted'), d.round_off::text, d.total::text, d.cash::text, d.upi::text, d.card::text,
 	d.tendered::text, d.change_due::text, d.payment_ref, d.status, d.print_count, cu.full_name, d.created_at,
 	xu.full_name, to_char(d.cancelled_at, 'YYYY-MM-DD"T"HH24:MI:SSOF'), d.cancel_reason`
 
@@ -68,7 +75,8 @@ const saleFrom = `
 func scanSale(row pgx.CollectableRow) (saleRow, error) {
 	var x saleRow
 	err := row.Scan(&x.ID, &x.Number, &x.BranchID, &x.Branch, &x.SessionID, &x.SessionNo, &x.SessionOpen, &x.Date,
-		&x.CustomerName, &x.CustomerPhone, &x.Items, &x.Subtotal, &x.CGST, &x.SGST, &x.RoundOff, &x.Total, &x.Cash, &x.UPI, &x.Card,
+		&x.CustomerName, &x.CustomerPhone, &x.CustomerGSTIN, &x.PlaceOfSupply, &x.Inter, &x.Items, &x.Subtotal, &x.CGST, &x.SGST, &x.IGST,
+		&x.Returned, &x.RoundOff, &x.Total, &x.Cash, &x.UPI, &x.Card,
 		&x.Tendered, &x.Change, &x.PaymentRef, &x.Status, &x.PrintCount, &x.CreatedBy, &x.CreatedAt, &x.CancelledBy, &x.CancelledAt, &x.CancelReason)
 	return x, err
 }
@@ -77,6 +85,7 @@ func (q *req) saleCan(x saleRow) map[string]bool {
 	return map[string]bool{
 		"cancel": x.Status == "posted" && x.SessionOpen && q.allowedAt(resSale, authz.Delete, x.BranchID),
 		"print":  q.allowedAt(resSale, authz.Print, x.BranchID),
+		"return": x.Status == "posted" && x.Returned != x.Total && q.allowedAt(resSale, authz.Edit, x.BranchID),
 	}
 }
 
@@ -170,13 +179,24 @@ func (h *Handler) listSales(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) counter(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	var mine []session
+	states := map[uuid.UUID]string{} // each session's store state: a sale supplied elsewhere is inter-state
 	err := h.tx(q, resSale, authz.Create, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `SELECT `+sessionCols+sessionFrom+` WHERE s.opened_by = $1 AND s.status = 'open' ORDER BY s.opened_at`, q.p.UserID)
 		if err != nil {
 			return err
 		}
-		mine, err = pgx.CollectRows(rows, scanSession)
-		return err
+		if mine, err = pgx.CollectRows(rows, scanSession); err != nil {
+			return err
+		}
+		for _, s := range mine {
+			var state, gstin string
+			if err := tx.QueryRow(q.ctx, `SELECT COALESCE(b.address->>'state', ''), COALESCE(c.tax_id, '') FROM branches b
+				JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, s.BranchID).Scan(&state, &gstin); err != nil {
+				return err
+			}
+			states[s.BranchID] = tax.BranchState(state, gstin)
+		}
+		return nil
 	})
 	if err != nil {
 		fail(w, r, err)
@@ -201,7 +221,8 @@ func (h *Handler) counter(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"sessions": out, "openBranches": open, "today": tax.Today().Format(tax.DateLayout)})
+	httpx.JSON(w, http.StatusOK, map[string]any{"sessions": out, "openBranches": open, "today": tax.Today().Format(tax.DateLayout),
+		"storeStates": states})
 }
 
 // counterItem is an item as the billing screen offers it: the price at the counter includes GST.
@@ -280,6 +301,8 @@ type saleInput struct {
 	SessionID      string          `json:"sessionId"`
 	CustomerName   string          `json:"customerName"`
 	CustomerPhone  string          `json:"customerPhone"`
+	CustomerGSTIN  string          `json:"customerGstin"`
+	PlaceOfSupply  string          `json:"placeOfSupply"`
 	Lines          []saleLineInput `json:"lines"`
 	Cash           tax.Dec         `json:"cash"`
 	UPI            tax.Dec         `json:"upi"`
@@ -294,19 +317,45 @@ type saleLine struct {
 	desc, hsn, unit      string
 	rate                 int64 // hundredths of a percent
 	taxable, cgst, sgst  int64
+	igst                 int64
 	total                int64
 }
 
 // Compute works a line's tax back out of its GST-inclusive amount: the line total is quantity x
 // price less the discount; the taxable value is total x 100 / (100 + rate); the tax is the rest,
-// split evenly between CGST and SGST (CGST takes the odd paisa).
-func (l *saleLine) compute() {
+// all IGST on an inter-state sale, otherwise split evenly between CGST and SGST (CGST takes the odd
+// paisa).
+func (l *saleLine) compute(inter bool) {
 	gross := tax.MulDiv(l.qty, l.price, 1, 1000)
 	l.total = gross - tax.MulDiv(gross, l.discount, 1, 10000)
 	l.taxable = tax.MulDiv(l.total, 10000, 1, 10000+l.rate)
 	gst := l.total - l.taxable
+	if inter {
+		l.igst, l.cgst, l.sgst = gst, 0, 0
+		return
+	}
+	l.igst = 0
 	l.cgst = (gst + 1) / 2
 	l.sgst = gst - l.cgst
+}
+
+// buyer checks the buyer's GSTIN and the state the goods go to. A counter sale is supplied where
+// the store is, since the buyer takes the goods there, even when the buyer is registered in another
+// state; only goods sent to another state make the sale inter-state.
+func buyer(name, gstin, state string, bad map[string]string) (string, string) {
+	gstin = strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(gstin), " ", ""))
+	if gstin != "" {
+		if !tax.GSTINPattern.MatchString(gstin) || tax.StateName(gstin[:2]) == "" {
+			bad["customerGstin"] = "Enter a valid 15-character GSTIN, or leave it blank."
+		} else if name == "" {
+			bad["customerName"] = "Enter the buyer's name as on their GST registration."
+		}
+	}
+	state = strings.TrimSpace(state)
+	if state != "" && (tax.StateName(state) == "" || state == tax.Abroad) {
+		bad["placeOfSupply"] = "Choose a state in India."
+	}
+	return gstin, state
 }
 
 var phonePattern = func(s string) bool {
@@ -344,6 +393,7 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 	if phone != "" && !phonePattern(phone) {
 		bad["customerPhone"] = "Enter a mobile number of 10 digits, or leave it blank."
 	}
+	buyerGSTIN, sendTo := buyer(name, in.CustomerGSTIN, in.PlaceOfSupply, bad)
 	if len(in.Lines) == 0 {
 		bad["lines"] = "Add at least one item."
 	} else if len(in.Lines) > 200 {
@@ -420,17 +470,22 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 		if !q.allowedAt(resSale, authz.Create, branch) {
 			return forbidden("You may not make counter sales at this store.")
 		}
-		pos := tax.BranchState(state, gstin)
-		if pos == "" {
+		store := tax.BranchState(state, gstin)
+		if store == "" {
 			return conflict("no_state", "The store has no state in its address, so GST cannot be worked out. Set the branch address first.")
 		}
+		pos := store
+		if sendTo != "" {
+			pos = sendTo
+		}
+		inter := pos != store
 		today := tax.Today()
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, today); err != nil {
 			return err
 		}
 		// Items, with what the line needs from them.
 		fields := map[string]string{}
-		var subtotal, cgst, sgst, sum int64
+		var subtotal, cgst, sgst, igst, sum int64
 		for i := range lines {
 			l := &lines[i]
 			var rate string
@@ -445,10 +500,11 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 			if l.rate, err = tax.ParseFixed(rate, 2); err != nil {
 				return err
 			}
-			l.compute()
+			l.compute(inter)
 			subtotal += l.taxable
 			cgst += l.cgst
 			sgst += l.sgst
+			igst += l.igst
 			sum += l.total
 		}
 		if len(fields) > 0 {
@@ -471,21 +527,22 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO pos_sales (id, company_id, branch_id, session_id, sale_no, sale_date, place_of_supply, customer_name, customer_phone,
-			                       subtotal, cgst, sgst, round_off, total, cash, upi, card, tendered, change_due, payment_ref, idempotency_key, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
+			                       subtotal, cgst, sgst, round_off, total, cash, upi, card, tendered, change_due, payment_ref, idempotency_key, created_by,
+			                       customer_gstin, igst)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)`,
 			id, q.company, branch, sessionID, no, today, pos, name, phone, tax.Money(subtotal), tax.Money(cgst), tax.Money(sgst),
 			tax.Money(roundOff), tax.Money(rounded), tax.Money(cash), tax.Money(upi), tax.Money(card), tax.Money(tendered), tax.Money(change),
-			ref, key, q.p.UserID); err != nil {
+			ref, key, q.p.UserID, buyerGSTIN, tax.Money(igst)); err != nil {
 			return err
 		}
 		for i, l := range lines {
 			if _, err := tx.Exec(q.ctx, `
 				INSERT INTO pos_sale_lines (sale_id, line_no, company_id, item_id, description, hsn_code, quantity, unit, price, discount_pct,
-				                            gst_rate, taxable, cgst, sgst, total)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+				                            gst_rate, taxable, cgst, sgst, total, igst)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
 				id, i+1, q.company, l.item, l.desc, l.hsn, tax.FormatFixed(l.qty, tax.ScaleQty), l.unit, tax.Money(l.price),
 				tax.FormatFixed(l.discount, 2), tax.FormatFixed(l.rate, 2), tax.Money(l.taxable), tax.Money(l.cgst), tax.Money(l.sgst),
-				tax.Money(l.total)); err != nil {
+				tax.Money(l.total), tax.Money(l.igst)); err != nil {
 				return err
 			}
 		}
@@ -529,7 +586,11 @@ type saleLineView struct {
 	Taxable  string    `json:"taxable"`
 	CGST     string    `json:"cgst"`
 	SGST     string    `json:"sgst"`
+	IGST     string    `json:"igst"`
 	Total    string    `json:"total"`
+	Returned string    `json:"returned"` // quantity already taken back
+	// ReturnedTotal is what those returns paid back for the line.
+	ReturnedTotal string `json:"returnedTotal"`
 }
 
 func (h *Handler) getSale(w http.ResponseWriter, r *http.Request) {
@@ -552,8 +613,12 @@ func (h *Handler) getSale(w http.ResponseWriter, r *http.Request) {
 		}
 		rows, err = tx.Query(q.ctx, `
 			SELECT l.line_no, l.item_id, i.code, l.description, l.hsn_code, trim_scale(l.quantity)::text, l.unit, l.price::text,
-			       trim_scale(l.discount_pct)::text, trim_scale(l.gst_rate)::text, l.taxable::text, l.cgst::text, l.sgst::text, l.total::text
-			  FROM pos_sale_lines l JOIN items i ON i.id = l.item_id WHERE l.sale_id = $1 ORDER BY l.line_no`, id)
+			       trim_scale(l.discount_pct)::text, trim_scale(l.gst_rate)::text, l.taxable::text, l.cgst::text, l.sgst::text, l.igst::text,
+			       l.total::text, trim_scale(COALESCE(rt.qty, 0))::text, COALESCE(rt.total, 0)::text
+			  FROM pos_sale_lines l JOIN items i ON i.id = l.item_id
+			  LEFT JOIN LATERAL (SELECT sum(rl.quantity) AS qty, sum(rl.total) AS total FROM pos_return_lines rl JOIN pos_returns r ON r.id = rl.return_id
+			         WHERE r.sale_id = l.sale_id AND r.status = 'posted' AND rl.sale_line_no = l.line_no) rt ON true
+			 WHERE l.sale_id = $1 ORDER BY l.line_no`, id)
 		if err != nil {
 			return err
 		}
@@ -564,15 +629,8 @@ func (h *Handler) getSale(w http.ResponseWriter, r *http.Request) {
 			Scan(&entry); err != nil && err != pgx.ErrNoRows {
 			return err
 		}
-		var name, address, gstin, phone, state string
-		if err := tx.QueryRow(q.ctx, `SELECT c.legal_name, COALESCE(concat_ws(', ', NULLIF(b.address->>'line1', ''), NULLIF(b.address->>'city', ''),
-			NULLIF(b.address->>'postalCode', '')), ''), COALESCE(c.tax_id, ''), '', COALESCE(b.address->>'state', '')
-			FROM companies c JOIN branches b ON b.company_id = c.id WHERE c.id = $1 AND b.id = $2`, q.company, x.BranchID).
-			Scan(&name, &address, &gstin, &phone, &state); err != nil {
-			return err
-		}
-		company = map[string]string{"name": name, "address": address, "gstin": gstin, "phone": phone, "state": state}
-		return nil
+		company, err = storeHeader(q, tx, x.BranchID)
+		return err
 	})
 	if err != nil {
 		fail(w, r, err)
@@ -617,6 +675,13 @@ func (h *Handler) cancelSale(w http.ResponseWriter, r *http.Request) {
 		}
 		if !q.allowedAt(resSale, authz.Delete, branch) {
 			return forbidden("You may not cancel counter sales at this store.")
+		}
+		var returns int
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pos_returns WHERE sale_id = $1 AND status = 'posted'`, id).Scan(&returns); err != nil {
+			return err
+		}
+		if returns > 0 {
+			return conflict("returned", "Goods of sale "+no+" have come back on a counter return. Cancel the return first.")
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pos_sales SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(), cancel_reason = $3 WHERE id = $1`,
 			id, q.p.UserID, reason); err != nil {

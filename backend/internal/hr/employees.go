@@ -371,25 +371,12 @@ func (h *Handler) createEmployee(w http.ResponseWriter, r *http.Request) {
 		if err := checkBranch(q, tx, p.branch); err != nil {
 			return err
 		}
-		if p.in.Code == "" {
-			code, err := nextCode(q, tx)
-			if err != nil {
-				return err
+		if p.in.Code != "" {
+			if err := insertEmployee(q, tx, id, p); err != nil {
+				return duplicateCode(err)
 			}
-			p.in.Code = code
-		}
-		_, err := tx.Exec(q.ctx, `
-			INSERT INTO employees (id, company_id, branch_id, code, name, designation, department, phone, email, joining_date,
-			  leaving_date, pan, uan, esi_no, bank_name, bank_account, ifsc, basic, hra, special, pf_applicable, esi_applicable,
-			  pt_applicable, monthly_tds, created_by, tds_regime, old_regime_deductions, prev_employer_salary, prev_employer_tds)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::numeric, $19::numeric,
-			  $20::numeric, $21, $22, $23, $24::numeric, $25, $26, $27::numeric, $28::numeric, $29::numeric)`,
-			id, q.company, p.branch, p.in.Code, p.in.Name, p.in.Designation, p.in.Department, p.in.Phone, p.in.Email, p.joining,
-			p.leaving, p.in.PAN, p.in.UAN, p.in.ESINo, p.in.BankName, p.in.BankAccount, p.in.IFSC,
-			tax.Money(p.basic), tax.Money(p.hra), tax.Money(p.special), p.pf, p.esi, p.pt, tax.Money(p.tds), q.p.UserID,
-			p.regime, tax.Money(p.oldDed), tax.Money(p.prevSal), tax.Money(p.prevTDS))
-		if err != nil {
-			return duplicateCode(err)
+		} else if err := insertWithNextCode(q, tx, id, p); err != nil {
+			return err
 		}
 		q.audit(tx, "hr.employee_created", "employee", id.String(), map[string]any{
 			"code": p.in.Code, "name": p.in.Name, "salarySet": p.setSalary})
@@ -475,6 +462,21 @@ func (h *Handler) updateEmployee(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"id": id})
 }
 
+// insertEmployee adds a checked employee whose code is set.
+func insertEmployee(q *req, tx pgx.Tx, id uuid.UUID, p *parsedEmployee) error {
+	_, err := tx.Exec(q.ctx, `
+		INSERT INTO employees (id, company_id, branch_id, code, name, designation, department, phone, email, joining_date,
+		  leaving_date, pan, uan, esi_no, bank_name, bank_account, ifsc, basic, hra, special, pf_applicable, esi_applicable,
+		  pt_applicable, monthly_tds, created_by, tds_regime, old_regime_deductions, prev_employer_salary, prev_employer_tds)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::numeric, $19::numeric,
+		  $20::numeric, $21, $22, $23, $24::numeric, $25, $26, $27::numeric, $28::numeric, $29::numeric)`,
+		id, q.company, p.branch, p.in.Code, p.in.Name, p.in.Designation, p.in.Department, p.in.Phone, p.in.Email, p.joining,
+		p.leaving, p.in.PAN, p.in.UAN, p.in.ESINo, p.in.BankName, p.in.BankAccount, p.in.IFSC,
+		tax.Money(p.basic), tax.Money(p.hra), tax.Money(p.special), p.pf, p.esi, p.pt, tax.Money(p.tds), q.p.UserID,
+		p.regime, tax.Money(p.oldDed), tax.Money(p.prevSal), tax.Money(p.prevTDS))
+	return err
+}
+
 func checkBranch(q *req, tx pgx.Tx, branch uuid.UUID) error {
 	var active bool
 	err := tx.QueryRow(q.ctx, `SELECT is_active FROM branches WHERE id = $1 AND company_id = $2`, branch, q.company).Scan(&active)
@@ -482,6 +484,35 @@ func checkBranch(q *req, tx pgx.Tx, branch uuid.UUID) error {
 		return invalid(map[string]string{"branchId": "Choose an open branch of this company."})
 	}
 	return err
+}
+
+// insertWithNextCode adds the employee under the next free EMP code. Someone limited to some
+// branches cannot see the codes used at the others, so a code taken there is skipped and the next
+// tried, each attempt inside a savepoint.
+func insertWithNextCode(q *req, tx pgx.Tx, id uuid.UUID, p *parsedEmployee) error {
+	code, err := nextCode(q, tx)
+	if err != nil {
+		return err
+	}
+	n, _ := strconv.ParseInt(strings.TrimPrefix(code, "EMP"), 10, 64)
+	for range 200 {
+		p.in.Code = fmt.Sprintf("EMP%04d", n)
+		sp, err := tx.Begin(q.ctx)
+		if err != nil {
+			return err
+		}
+		err = insertEmployee(q, sp, id, p)
+		if err == nil {
+			return sp.Commit(q.ctx)
+		}
+		_ = sp.Rollback(q.ctx)
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "23505" {
+			return err
+		}
+		n++
+	}
+	return invalid(map[string]string{"code": "Enter a code: no free EMP code was found."})
 }
 
 // nextCode is EMP followed by one more than the highest number used so far, at least 4 digits.

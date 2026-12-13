@@ -1,18 +1,19 @@
 "use client";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useMutation } from "@tanstack/react-query";
-import { Download } from "lucide-react";
+import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Download, FileJson } from "lucide-react";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import { amountOrBlank, downloadFile, formatAmount, useGST, type GSTAmounts, type GSTInvoice, type GSTNote, type GSTR3BRow, type GSTResponse } from "@/lib/finance";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Select } from "@/components/ui/controls";
+import { FormDialog, Select } from "@/components/ui/controls";
 import { Alert, Card, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { formatDate, Loaded, ReportsPage, Segmented } from "./shared";
+import { fieldErrors, formatDate, Loaded, ReportsPage, Segmented } from "./shared";
 
 type Return = "gstr1" | "gstr3b";
 const lastMonth = () => {
@@ -46,6 +47,10 @@ export function GSTView() {
     mutationFn: () => downloadFile(`/c/${companyId}/reports/gst/export?${query}&return=${ret}`, null),
     onError: (e) => toast.error(errorMessage(e)),
   });
+  const exportJson = useMutation({
+    mutationFn: () => downloadFile(`/c/${companyId}/reports/gst/export?${query}&return=gstr1&format=json`, null),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
 
   return (
     <ReportsPage
@@ -55,10 +60,24 @@ export function GSTView() {
       crumbs={[{ label: "GST returns" }]}
       actions={
         res.data?.can.download && (
-          <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
-            <Download />
-            Export {ret === "gstr1" ? "GSTR-1" : "GSTR-3B"}
-          </Button>
+          <>
+            {ret === "gstr1" && (
+              <Button
+                variant="outline"
+                loading={exportJson.isPending}
+                disabled={!res.data.gstin}
+                title={res.data.gstin ? "The file the GST portal's GSTR-1 offline upload takes" : "Set the state's GSTIN on a branch first"}
+                onClick={() => exportJson.mutate()}
+              >
+                <FileJson />
+                JSON for portal
+              </Button>
+            )}
+            <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
+              <Download />
+              Export {ret === "gstr1" ? "GSTR-1" : "GSTR-3B"}
+            </Button>
+          </>
         )
       }
     >
@@ -461,6 +480,7 @@ function GSTR3B({ data: d }: { data: GSTResponse }) {
         description="From the approved purchase bills booked in the month. Check it against GSTR-2B before filing: credit the supplier has not reported cannot be claimed."
       >
         <RowsTable rows={[...r.itc, ...r.itcReversed]} taxable={false} total={{ label: "4(C) Net ITC available", a: r.netItc }} />
+        <BroughtForward data={d} />
       </Section>
       <Section title="5 Exempt, nil rated and non-GST inward supplies">
         <table className="w-full min-w-[36rem] text-sm">
@@ -518,8 +538,83 @@ function Notes() {
       <ul className="list-disc space-y-1 pl-5">
         <li>Only approved documents count, by their date: invoices by invoice date, bills by the date they were booked.</li>
         <li>Approved credit notes are in table 9B or netted off table 7, and debit notes reduce input tax credit in GSTR-3B. Amendments are not issued here yet, so those tables are empty.</li>
-        <li>Credit brought forward from earlier months, interest and late fees are not known here; the portal adds them.</li>
+        <li>
+          Credit brought forward is the opening credit set for the state, carried through each month since as worked out here. If a return was filed
+          differently, set the opening credit again from the portal&apos;s electronic credit ledger. Interest and late fees are worked out by the portal.
+        </li>
       </ul>
     </Alert>
+  );
+}
+
+/** Credit brought forward from earlier months, with the state's opening credit and a way to set it. */
+function BroughtForward({ data: d }: { data: GSTResponse }) {
+  const { companyId } = useCompany();
+  const qc = useQueryClient();
+  const bf = d.gstr3b.broughtForward;
+  const o = d.openingCredit;
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState({ month: "", igst: "", cgst: "", sgst: "" });
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const save = useMutation({
+    mutationFn: (body: typeof form) => api(`/c/${companyId}/reports/gst/opening-credit`, { method: "PUT", body: { state: d.state, ...body } }),
+    onSuccess: () => {
+      setOpen(false);
+      toast.success("Opening credit saved");
+      void qc.invalidateQueries({ queryKey: ["reports", companyId] });
+    },
+    onError: (e) => {
+      setErrors(fieldErrors(e));
+      toast.error(errorMessage(e));
+    },
+  });
+  const start = () => {
+    setForm(o ? { month: o.month, igst: o.igst, cgst: o.cgst, sgst: o.sgst } : { month: d.month, igst: "", cgst: "", sgst: "" });
+    setErrors({});
+    setOpen(true);
+  };
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t px-5 py-3 text-[0.8125rem]">
+      <p className="text-muted-foreground">
+        Credit brought forward from earlier months: integrated ₹{formatAmount(bf.igst)}, central ₹{formatAmount(bf.cgst)}, state ₹{formatAmount(bf.sgst)}.
+        {o ? ` Opening credit set from ${monthLabel(o.month)} by ${o.updatedBy}.` : " No opening credit is set for this state."}
+      </p>
+      {d.can.editOpening && (
+        <Button variant="outline" size="sm" onClick={start}>
+          {o ? "Change opening credit" : "Set opening credit"}
+        </Button>
+      )}
+      <FormDialog
+        open={open}
+        onOpenChange={setOpen}
+        title="Opening input tax credit"
+        description="The balance of the electronic credit ledger on the GST portal at the start of the month the returns start here. Later months bring forward what each month leaves unused. Set all three to 0 to clear it."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button loading={save.isPending} onClick={() => save.mutate(form)}>
+              Save
+            </Button>
+          </>
+        }
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="From the start of" htmlFor="oc-month" error={errors.month}>
+            <Input id="oc-month" type="month" value={form.month} onChange={(e) => setForm({ ...form, month: e.target.value })} />
+          </Field>
+          <Field label="Integrated tax" htmlFor="oc-igst" error={errors.igst}>
+            <Input id="oc-igst" inputMode="decimal" value={form.igst} onChange={(e) => setForm({ ...form, igst: e.target.value })} />
+          </Field>
+          <Field label="Central tax" htmlFor="oc-cgst" error={errors.cgst}>
+            <Input id="oc-cgst" inputMode="decimal" value={form.cgst} onChange={(e) => setForm({ ...form, cgst: e.target.value })} />
+          </Field>
+          <Field label="State/UT tax" htmlFor="oc-sgst" error={errors.sgst}>
+            <Input id="oc-sgst" inputMode="decimal" value={form.sgst} onChange={(e) => setForm({ ...form, sgst: e.target.value })} />
+          </Field>
+        </div>
+      </FormDialog>
+    </div>
   );
 }

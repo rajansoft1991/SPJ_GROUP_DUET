@@ -23,6 +23,7 @@ import {
   type PaymentKind,
   type PaymentMode,
   type PaymentOptions,
+  tdsOn,
 } from "@/lib/finance";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
@@ -116,6 +117,10 @@ const FORM_FIELDS = [
   "reference",
   "narration",
   "allocations",
+  "tdsSection",
+  "tdsRate",
+  "tdsBase",
+  "tdsAmount",
 ];
 
 function PaymentForm({
@@ -150,6 +155,10 @@ function PaymentForm({
   const [instrumentDate, setInstrumentDate] = useState(payment?.instrumentDate ?? "");
   const [reference, setReference] = useState(payment?.reference ?? "");
   const [narration, setNarration] = useState(payment?.narration ?? "");
+  const [tdsSection, setTdsSection] = useState(payment?.tdsSection ?? "");
+  const [tdsRate, setTdsRate] = useState(payment?.tdsSection ? payment.tdsRate : "");
+  const [tdsBase, setTdsBase] = useState(payment?.tdsSection ? payment.tdsBase : "");
+  const [tdsAmount, setTdsAmount] = useState(payment?.tdsSection ? payment.tdsAmount : "");
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const canApprove = can(perms, "finance.payment", "APPROVE", branchId || null);
   const future = date > options.today;
@@ -178,6 +187,12 @@ function PaymentForm({
   const allocated = Object.values(allocs).reduce((t, v) => t + (amount(v) ?? ZERO), ZERO);
   const onAccount = (totalPaise ?? ZERO) - allocated;
   const badAlloc = Object.values(allocs).some((v) => amount(v) === null);
+  const withTDS = kind === "payment" && tdsSection !== "";
+  const section = options.tdsSections.find((t) => t.code === tdsSection);
+  const ratePct = tdsRate.trim() === "" ? null : parseFixed(tdsRate, 2);
+  const basePaise = tdsBase.trim() === "" ? totalPaise : amount(tdsBase);
+  const suggested = ratePct !== null && basePaise !== null ? tdsOn(basePaise, ratePct) : null;
+  const tdsPaise = !withTDS ? ZERO : tdsAmount.trim() === "" ? suggested : amount(tdsAmount);
 
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
@@ -193,6 +208,10 @@ function PaymentForm({
         instrumentDate: mode === "cash" ? "" : instrumentDate,
         reference,
         narration,
+        tdsSection: withTDS ? tdsSection : "",
+        tdsRate: withTDS ? tdsRate : "",
+        tdsBase: withTDS ? (tdsBase.trim() === "" ? total : tdsBase) : "",
+        tdsAmount: withTDS ? tdsAmount : "",
         version: payment?.version ?? 0,
         allocations: Object.entries(allocs)
           .filter(([, v]) => v.trim() !== "")
@@ -327,7 +346,12 @@ function PaymentForm({
           >
             <Input id="pv-date" type="date" required value={date} aria-invalid={!!errors.date} onChange={(e) => setDate(e.target.value)} />
           </Field>
-          <Field label="Amount (₹)" htmlFor="pv-amount" error={errors.amount}>
+          <Field
+            label="Amount (₹)"
+            htmlFor="pv-amount"
+            error={errors.amount}
+            hint={withTDS ? "What it settles with the supplier, TDS included." : undefined}
+          >
             <Input
               id="pv-amount"
               required
@@ -426,6 +450,84 @@ function PaymentForm({
         </CardBody>
       </Card>
 
+      {kind === "payment" && (
+        <Card>
+          <CardHeader
+            title="Tax deducted at source"
+            description="When TDS applies, the amount above is what the payment settles with the supplier; the tax is kept back and owed to the government, and only the rest leaves the account."
+          />
+          <CardBody className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <Field
+              label="TDS"
+              htmlFor="pv-tds-section"
+              error={errors.tdsSection}
+              hint={section ? `${section.reference} of the Income-tax Act, 2025. Applies above ${section.threshold}.` : "Leave as none when no tax is deducted."}
+            >
+              <Select
+                id="pv-tds-section"
+                value={tdsSection}
+                aria-invalid={!!errors.tdsSection}
+                onChange={(e) => {
+                  const code = e.target.value;
+                  setTdsSection(code);
+                  setTdsRate(options.tdsSections.find((t) => t.code === code)?.rate ?? "");
+                  setTdsAmount("");
+                }}
+              >
+                <option value="">None</option>
+                {options.tdsSections.map((t) => (
+                  <option key={t.code} value={t.code}>
+                    {t.label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {withTDS && (
+              <>
+                <Field label="Rate (%)" htmlFor="pv-tds-rate" error={errors.tdsRate} hint="20% when the supplier has given no PAN.">
+                  <Input
+                    id="pv-tds-rate"
+                    inputMode="decimal"
+                    className="text-right tabular-nums"
+                    value={tdsRate}
+                    aria-invalid={!!errors.tdsRate || (tdsRate !== "" && ratePct === null)}
+                    onChange={(e) => {
+                      setTdsRate(e.target.value);
+                      setTdsAmount("");
+                    }}
+                  />
+                </Field>
+                <Field label="Worked out on (₹)" htmlFor="pv-tds-base" error={errors.tdsBase} hint="The bills' value before GST. Blank: the whole amount.">
+                  <Input
+                    id="pv-tds-base"
+                    inputMode="decimal"
+                    className="text-right tabular-nums"
+                    placeholder={total || "0.00"}
+                    value={tdsBase}
+                    aria-invalid={!!errors.tdsBase || (tdsBase !== "" && amount(tdsBase) === null)}
+                    onChange={(e) => {
+                      setTdsBase(e.target.value);
+                      setTdsAmount("");
+                    }}
+                  />
+                </Field>
+                <Field label="TDS (₹)" htmlFor="pv-tds-amount" error={errors.tdsAmount} hint="Worked out and rounded to the rupee; change it if needed.">
+                  <Input
+                    id="pv-tds-amount"
+                    inputMode="decimal"
+                    className="text-right tabular-nums"
+                    placeholder={suggested === null ? "0.00" : formatFixed(suggested, 2)}
+                    value={tdsAmount}
+                    aria-invalid={!!errors.tdsAmount || (tdsAmount !== "" && amount(tdsAmount) === null)}
+                    onChange={(e) => setTdsAmount(e.target.value)}
+                  />
+                </Field>
+              </>
+            )}
+          </CardBody>
+        </Card>
+      )}
+
       <Card>
         <CardHeader
           title={kind === "receipt" ? "Invoices it settles" : "Bills it settles"}
@@ -463,7 +565,9 @@ function PaymentForm({
         <p className="text-[0.8125rem] text-muted-foreground">
           {kind === "receipt"
             ? "Approval debits the account the money went into and credits Trade receivables for the customer, by the whole amount."
-            : "Approval debits Trade payables for the supplier and credits the account the money came from, by the whole amount."}{" "}
+            : withTDS
+              ? "Approval debits Trade payables for the supplier by the whole amount, credits TDS payable with the tax kept back and the account the money came from with the rest."
+              : "Approval debits Trade payables for the supplier and credits the account the money came from, by the whole amount."}{" "}
           A draft does not change the books or what is owed on the {kind === "receipt" ? "invoices" : "bills"}.
         </p>
         <Card>
@@ -480,6 +584,18 @@ function PaymentForm({
               <span className="font-semibold">On account</span>
               <span className={cn("text-xl font-semibold tabular-nums", onAccount < ZERO && "text-destructive")}>{rupees(onAccount)}</span>
             </div>
+            {withTDS && (
+              <>
+                <div className="flex justify-between">
+                  <span>TDS kept back</span>
+                  <span className="tabular-nums">{tdsPaise === null ? "—" : rupees(tdsPaise)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Paid to the supplier</span>
+                  <span className="tabular-nums">{tdsPaise === null || totalPaise === null ? "—" : rupees(totalPaise - tdsPaise)}</span>
+                </div>
+              </>
+            )}
             {onAccount < ZERO && <p className="text-[0.75rem] text-destructive">More is allocated than the amount.</p>}
             {onAccount > ZERO && !!party && (
               <p className="text-[0.75rem] text-muted-foreground">

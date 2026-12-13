@@ -18,6 +18,7 @@ import {
   type EmployeesResponse,
   type TaxRegime,
 } from "@/lib/hr";
+import { EmployeeImportButton } from "./hr-import";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Checkbox, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
@@ -60,6 +61,7 @@ export function EmployeesView() {
       description="Everyone on the payroll, with their branch, statutory numbers, bank details and monthly pay."
       actions={
         <>
+          <EmployeeImportButton />
           {list.data?.can.download && (
             <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
               <Download />

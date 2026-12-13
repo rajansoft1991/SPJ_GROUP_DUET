@@ -58,6 +58,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(requireAny(resJournal, authz.Create, authz.Edit)).Get("/journals/options", h.journalOptions)
 		r.With(requireAny(resJournal, authz.Create, authz.Edit)).Get("/journals/parties", h.lookupParties)
 		r.With(authz.Require(resJournal, authz.Create)).Post("/journals", h.createJournal)
+		r.With(authz.Require(resJournal, authz.Import)).Get("/journals/import/template", h.journalTemplate)
+		r.With(authz.Require(resJournal, authz.Import), authz.Require(resJournal, authz.Create)).Post("/journals/import", h.importJournals)
 		r.With(authz.Require(resJournal, authz.Read)).Get("/journals/{entryID}", h.getJournal)
 		r.With(authz.Require(resJournal, authz.Edit)).Put("/journals/{entryID}", h.updateJournal)
 		r.With(authz.Require(resJournal, authz.Delete)).Delete("/journals/{entryID}", h.deleteJournal)
@@ -84,6 +86,10 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resBank, authz.View)).Get("/bank", h.bank)
 		r.With(authz.Require(resBank, authz.Download)).Get("/bank/export", h.exportBank)
 		r.With(authz.Require(resBank, authz.Edit)).Put("/bank/clearances", h.clearBankLines)
+		r.With(authz.Require(resPayment, authz.View)).Get("/tds", h.getTDS)
+		r.With(authz.Require(resPayment, authz.Download)).Get("/tds/export", h.exportTDS)
+		r.With(authz.Require(resBank, authz.Import)).Get("/bank/statement/template", h.bankStatementTemplate)
+		r.With(authz.Require(resBank, authz.Import)).Post("/bank/statement/import", h.importBankStatement)
 		r.With(authz.Require(resBank, authz.Create)).Post("/bank/reconciliations", h.saveReconciliation)
 
 		r.With(authz.Require(resPeriod, authz.View)).Get("/closing", h.closingStatus)
@@ -99,6 +105,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Route("/reports/gst", func(r chi.Router) {
 		r.With(authz.Require(resGST, authz.View)).Get("/", h.gst)
 		r.With(authz.Require(resGST, authz.Download)).Get("/export", h.exportGST)
+		r.With(authz.Require(resGST, authz.Edit)).Put("/opening-credit", h.setOpeningCredit)
 	})
 }
 

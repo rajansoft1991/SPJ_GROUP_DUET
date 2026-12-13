@@ -78,6 +78,9 @@ export function StockDocPrintView({ kind, docId }: { kind: StockDocKind; docId: 
 const addressLines = (a: Record<string, string> | undefined) =>
   [a?.line1, a?.line2, [a?.city, a?.postalCode].filter(Boolean).join(" "), a?.state].filter(Boolean).join(", ");
 
+/** A tax invoice for goods is made in three copies: for the recipient, the transporter and the supplier. */
+const invoiceCopy = (n: number) => ["", "Original for recipient", "Duplicate for transporter", "Triplicate for supplier"][n] ?? `Copy ${n}`;
+
 /** A delivery challan is made in three copies: for the consignee, the transporter and the consignor. */
 const challanCopy = (n: number) => ["", "Original for consignee", "Duplicate for transporter", "Triplicate for consignor"][n] ?? `Copy ${n}`;
 
@@ -85,11 +88,14 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
   const k = DOC_KIND[kind];
   const doc = d.doc;
   const transfer = kind === "transfer";
+  /** A transfer to a branch in another state: a tax invoice between the two GST registrations. */
+  const inter = transfer && doc.supplyType === "inter";
   const posted = doc.status === "posted";
-  const title = `${doc.status === "draft" ? "Draft " : ""}${k.voucher}${doc.status === "cancelled" ? " — cancelled" : ""}`;
+  const title = `${doc.status === "draft" ? "Draft " : ""}${inter ? "Tax invoice" : k.voucher}${doc.status === "cancelled" ? " — cancelled" : ""}`;
   const th = "border border-neutral-400 px-1.5 py-1 font-semibold";
   const td = "border border-neutral-300 px-1.5 py-1 align-top";
-  const value = doc.value.replace("-", "");
+  const value = (inter ? doc.total : doc.value).replace("-", "");
+  const cols = inter ? 7 : 5;
 
   return (
     <article className="relative min-w-[190mm] bg-white p-[8mm] font-sans text-[9.5pt] leading-snug text-neutral-900">
@@ -103,15 +109,19 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
           <div className="min-w-0">
             <h1 className="text-[15pt] font-bold leading-tight">{d.company.legalName}</h1>
             <p className="mt-1 text-neutral-700">{addressLines(d.company.address)}</p>
-            {d.company.gstin && (
+            {(inter ? doc.fromGstin : d.company.gstin) && (
               <p className="mt-0.5">
-                GSTIN <span className="font-mono font-semibold">{d.company.gstin}</span>
+                GSTIN <span className="font-mono font-semibold">{inter ? doc.fromGstin : d.company.gstin}</span>
               </p>
             )}
           </div>
           <div className="shrink-0 text-right">
             <p className="text-[13pt] font-bold uppercase tracking-wide">{title}</p>
-            {posted && copy > 0 && <p className="mt-0.5 text-[8pt] text-neutral-600">{transfer ? challanCopy(copy) : copy === 1 ? "Original" : `Copy ${copy}`}</p>}
+            {posted && copy > 0 && (
+              <p className="mt-0.5 text-[8pt] text-neutral-600">
+                {inter ? invoiceCopy(copy) : transfer ? challanCopy(copy) : copy === 1 ? "Original" : `Copy ${copy}`}
+              </p>
+            )}
           </div>
         </header>
         {d.ewaybill && <EWayBillPrintBlock e={d.ewaybill} />}
@@ -123,11 +133,21 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
                 <p className="text-[8pt] font-semibold uppercase tracking-wide text-neutral-500">Consignor (from)</p>
                 <p className="mt-0.5 font-semibold">{d.branch.name}</p>
                 <p className="text-neutral-700">{addressLines(d.branch.address)}</p>
+                {inter && (
+                  <p className="mt-0.5">
+                    GSTIN <span className="font-mono font-semibold">{doc.fromGstin}</span>
+                  </p>
+                )}
               </div>
               <div>
                 <p className="text-[8pt] font-semibold uppercase tracking-wide text-neutral-500">Consignee (to)</p>
                 <p className="mt-0.5 font-semibold">{d.toBranch?.name}</p>
                 <p className="text-neutral-700">{addressLines(d.toBranch?.address)}</p>
+                {inter && (
+                  <p className="mt-0.5">
+                    GSTIN <span className="font-mono font-semibold">{doc.toGstin}</span>
+                  </p>
+                )}
               </div>
             </div>
           ) : (
@@ -138,11 +158,20 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
             </div>
           )}
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] content-start gap-x-3 gap-y-0.5 py-2 pl-3">
-            <dt className="text-neutral-500">{transfer ? "Challan no." : "Voucher no."}</dt>
+            <dt className="text-neutral-500">{inter ? "Invoice no." : transfer ? "Challan no." : "Voucher no."}</dt>
             <dd className="font-semibold">{doc.number ?? "—"}</dd>
             <dt className="text-neutral-500">Date</dt>
             <dd>{formatDate(doc.date)}</dd>
-            {transfer ? (
+            {inter ? (
+              <>
+                <dt className="text-neutral-500">Place of supply</dt>
+                <dd>
+                  {d.toBranch?.state} ({d.toBranch?.stateCode})
+                </dd>
+                <dt className="text-neutral-500">Supply</dt>
+                <dd>Inter-state stock transfer to own branch</dd>
+              </>
+            ) : transfer ? (
               <>
                 <dt className="text-neutral-500">State</dt>
                 <dd>
@@ -174,7 +203,9 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
               <th className={th}>HSN</th>
               <th className={cn(th, "text-right")}>{transfer ? "Quantity" : "Change"}</th>
               <th className={cn(th, "text-right")}>Rate</th>
-              <th className={cn(th, "text-right")}>Value</th>
+              <th className={cn(th, "text-right")}>{inter ? "Taxable value" : "Value"}</th>
+              {inter && <th className={cn(th, "text-right")}>IGST %</th>}
+              {inter && <th className={cn(th, "text-right")}>IGST</th>}
             </tr>
           </thead>
           <tbody>
@@ -192,6 +223,8 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
                 </td>
                 <td className={cn(td, "text-right")}>{formatAmount(l.rate)}</td>
                 <td className={cn(td, "text-right font-semibold")}>{formatAmount(l.value)}</td>
+                {inter && <td className={cn(td, "text-right")}>{l.gstRate ? l.gstRate.replace(/\.?0+$/, "") : "—"}</td>}
+                {inter && <td className={cn(td, "text-right")}>{formatAmount(l.igst)}</td>}
               </tr>
             ))}
           </tbody>
@@ -201,7 +234,17 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
                 {transfer ? "Value of goods" : "Net value"}
               </td>
               <td className={cn(td, "text-right")}>{rupees(doc.value)}</td>
+              {inter && <td className={td} />}
+              {inter && <td className={cn(td, "text-right")}>{rupees(doc.igst)}</td>}
             </tr>
+            {inter && (
+              <tr className="font-bold">
+                <td className={cn(td, "text-right")} colSpan={cols - 1}>
+                  Invoice total
+                </td>
+                <td className={cn(td, "text-right")}>{rupees(doc.total)}</td>
+              </tr>
+            )}
           </tfoot>
         </table>
 
@@ -211,7 +254,13 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
             {doc.value.startsWith("-") ? "Less " : ""}
             {amountInWords(value)}
           </p>
-          {transfer && (
+          {inter && (
+            <p className="text-neutral-700">
+              Goods sent from {d.branch.state} to {d.toBranch?.state} between two GST registrations of {d.company.legalName}. Integrated tax is charged on
+              the value at purchase price, and the receiving branch takes it as input tax credit.
+            </p>
+          )}
+          {transfer && !inter && (
             <p className="text-neutral-700">
               Goods moved between two places of business of {d.company.legalName} in {d.branch.state}, under the same GSTIN. No GST is charged: this is
               not a supply. Values are at purchase price, for transport and insurance.

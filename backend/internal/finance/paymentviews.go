@@ -49,6 +49,13 @@ type paymentView struct {
 	InstrumentDate string           `json:"instrumentDate"`
 	Reference      string           `json:"reference"`
 	Narration      string           `json:"narration"`
+	TDSSection     string           `json:"tdsSection"`
+	TDSLabel       string           `json:"tdsLabel"`
+	TDSRate        string           `json:"tdsRate"`
+	TDSBase        string           `json:"tdsBase"`
+	TDSAmount      string           `json:"tdsAmount"`
+	NetPaid        string           `json:"netPaid"` // what went through the cash or bank account
+	PartyPAN       string           `json:"partyPan"`
 	Allocations    []allocationView `json:"allocations"`
 	Allocated      string           `json:"allocated"`
 	Unallocated    string           `json:"unallocated"`
@@ -76,8 +83,11 @@ func (h *Handler) loadPayment(q *req, tx pgx.Tx, id uuid.UUID) (*paymentView, er
 		       a.id, a.code, a.name, to_char(p.payment_date, 'YYYY-MM-DD'), p.amount::text, (p.amount * 100)::bigint, p.mode,
 		       COALESCE(p.instrument_no, ''), COALESCE(to_char(p.instrument_date, 'YYYY-MM-DD'), ''), COALESCE(p.reference, ''), p.narration,
 		       p.print_count, p.version, cu.full_name, p.created_at, uu.full_name, p.updated_at, pu.full_name, p.posted_at,
-		       xu.full_name, p.cancelled_at, p.cancel_reason
+		       xu.full_name, p.cancelled_at, p.cancel_reason,
+		       COALESCE(p.tds_section, ''), p.tds_rate::text, p.tds_base::text, p.tds_amount::text, (p.amount - p.tds_amount)::text,
+		       COALESCE(p.party_pan, s.pan, '')
 		  FROM payments p
+		  LEFT JOIN suppliers s ON p.party_type = 'supplier' AND s.id = p.party_id
 		  JOIN branches b    ON b.id = p.branch_id
 		  JOIN accounts a    ON a.id = p.account_id
 		  JOIN users cu      ON cu.id = p.created_by
@@ -89,11 +99,15 @@ func (h *Handler) loadPayment(q *req, tx pgx.Tx, id uuid.UUID) (*paymentView, er
 			&v.Account.ID, &v.Account.Code, &v.Account.Name, &v.Date, &v.Amount, &amount, &v.Mode,
 			&v.InstrumentNo, &v.InstrumentDate, &v.Reference, &v.Narration,
 			&v.PrintCount, &v.Version, &v.CreatedBy, &v.CreatedAt, &v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt,
-			&v.CancelledBy, &v.CancelledAt, &v.CancelReason)
+			&v.CancelledBy, &v.CancelledAt, &v.CancelReason,
+			&v.TDSSection, &v.TDSRate, &v.TDSBase, &v.TDSAmount, &v.NetPaid, &v.PartyPAN)
 	if err != nil {
 		return nil, err
 	}
 	v.ModeLabel = paymentModes[v.Mode]
+	if sec, ok := tdsSectionByCode(v.TDSSection); ok {
+		v.TDSLabel = sec.Label
+	}
 	docType := map[string]string{"receipt": ledger.SourceSales, "payment": ledger.SourcePurchase}[v.Kind]
 	allocs, err := readAllocations(q, tx, id)
 	if err != nil {
@@ -504,7 +518,7 @@ func (h *Handler) paymentOptions(w http.ResponseWriter, r *http.Request) {
 		modes = append(modes, map[string]string{"value": m, "label": paymentModes[m]})
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"branches": branches, "accounts": accounts, "modes": modes,
-		"today": tax.Today().Format(tax.DateLayout)})
+		"today": tax.Today().Format(tax.DateLayout), "tdsSections": tdsSections})
 }
 
 // openDocuments lists a party's approved invoices (or bills) at a branch with money still owed on

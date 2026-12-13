@@ -26,6 +26,7 @@ import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { fieldErrors, formError, InventoryPage, Loaded, Pager, Segmented, useDebounced } from "./shared";
+import { ItemImportButton } from "./item-import";
 
 type StatusFilter = "active" | "inactive" | "all";
 type KindFilter = "" | ItemKind;
@@ -70,6 +71,7 @@ export function ItemsView() {
               Export
             </Button>
           )}
+          {list.data?.can.import && <ItemImportButton />}
           {list.data?.can.create && (
             <Button onClick={() => setEditing("new")}>
               <Plus />

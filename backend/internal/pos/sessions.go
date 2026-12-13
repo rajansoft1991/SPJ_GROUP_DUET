@@ -40,6 +40,9 @@ type session struct {
 	UPI          string    `json:"upi"`
 	Card         string    `json:"card"`
 	Total        string    `json:"total"`
+	Returns      int       `json:"returns"`    // counter returns paid back from the session
+	RefundCash   string    `json:"refundCash"` // the cash of them, out of the drawer
+	Refunds      string    `json:"refunds"`
 	EntryID      *string   `json:"entryId"`
 }
 
@@ -47,10 +50,11 @@ type session struct {
 const sessionCols = `
 	s.id, s.session_no, s.branch_id, b.name, s.session_date::text, s.opening_cash::text, s.status,
 	s.counted_cash::text,
-	COALESCE(s.expected_cash, s.opening_cash + COALESCE(t.cash, 0))::text, s.difference::text, s.close_notes, s.version,
+	COALESCE(s.expected_cash, s.opening_cash + COALESCE(t.cash, 0) - COALESCE(rt.cash, 0))::text, s.difference::text, s.close_notes, s.version,
 	s.opened_by, uo.full_name, s.opened_at, uc.full_name, to_char(s.closed_at, 'YYYY-MM-DD"T"HH24:MI:SSOF'),
 	COALESCE(t.sales, 0)::int, COALESCE(t.cancelled, 0)::int,
 	COALESCE(t.cash, 0)::text, COALESCE(t.upi, 0)::text, COALESCE(t.card, 0)::text, COALESCE(t.total, 0)::text,
+	COALESCE(rt.returns, 0)::int, COALESCE(rt.cash, 0)::text, COALESCE(rt.total, 0)::text,
 	(SELECT e.id::text FROM journal_entries e WHERE e.source = 'pos.session' AND e.source_id = s.id AND e.reversal_of IS NULL LIMIT 1)`
 
 const sessionFrom = `
@@ -62,13 +66,16 @@ const sessionFrom = `
 	    SELECT count(*) FILTER (WHERE status = 'posted') AS sales, count(*) FILTER (WHERE status = 'cancelled') AS cancelled,
 	           sum(cash) FILTER (WHERE status = 'posted') AS cash, sum(upi) FILTER (WHERE status = 'posted') AS upi,
 	           sum(card) FILTER (WHERE status = 'posted') AS card, sum(total) FILTER (WHERE status = 'posted') AS total
-	      FROM pos_sales WHERE session_id = s.id) t ON true`
+	      FROM pos_sales WHERE session_id = s.id) t ON true
+	  LEFT JOIN LATERAL (
+	    SELECT count(*) AS returns, sum(cash) AS cash, sum(total) AS total
+	      FROM pos_returns WHERE session_id = s.id AND status = 'posted') rt ON true`
 
 func scanSession(row pgx.CollectableRow) (session, error) {
 	var s session
 	err := row.Scan(&s.ID, &s.Number, &s.BranchID, &s.Branch, &s.Date, &s.OpeningCash, &s.Status, &s.CountedCash, &s.ExpectedCash,
 		&s.Difference, &s.CloseNotes, &s.Version, &s.OpenedByID, &s.OpenedBy, &s.OpenedAt, &s.ClosedBy, &s.ClosedAt,
-		&s.Sales, &s.Cancelled, &s.Cash, &s.UPI, &s.Card, &s.Total, &s.EntryID)
+		&s.Sales, &s.Cancelled, &s.Cash, &s.UPI, &s.Card, &s.Total, &s.Returns, &s.RefundCash, &s.Refunds, &s.EntryID)
 	return s, err
 }
 
@@ -292,7 +299,7 @@ func (h *Handler) closeSession(w http.ResponseWriter, r *http.Request) {
 		var branch, openedBy uuid.UUID
 		var status string
 		var version int
-		var opening, cash int64
+		var opening int64
 		err := tx.QueryRow(q.ctx, `SELECT branch_id, opened_by, status, version, session_no, (opening_cash * 100)::bigint
 			FROM pos_sessions WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &openedBy, &status, &version, &no, &opening)
 		if err != nil {
@@ -308,12 +315,10 @@ func (h *Handler) closeSession(w http.ResponseWriter, r *http.Request) {
 		if !(mine && q.allowedAt(resSession, authz.Edit, branch)) && !q.allowedAt(resSession, authz.Approve, branch) {
 			return forbidden("Only the cashier who opened this session, or a manager who can approve sessions at this store, may close it.")
 		}
-		// No sale can be added to the session while it closes.
-		if err := tx.QueryRow(q.ctx, `SELECT (COALESCE(sum(cash), 0) * 100)::bigint FROM pos_sales WHERE session_id = $1 AND status = 'posted'`, id).
-			Scan(&cash); err != nil {
+		// No sale or return can be added to the session while it closes.
+		if expected, err = drawerCash(q, tx, id, opening); err != nil {
 			return err
 		}
-		expected = opening + cash
 		diff = counted - expected
 		if diff != 0 {
 			if err := ledger.CheckOpen(q.ctx, tx, q.company, tax.Today()); err != nil {

@@ -222,6 +222,10 @@ function describe(e: AuditEntry): string {
       return `Updated the employee ${str(d.name)} (${str(d.code)})${d.salaryChanged ? ", including pay" : ""}`;
     case "hr.employees_exported":
       return `Exported ${str(d.rows)} employee${d.rows === 1 ? "" : "s"} to a spreadsheet`;
+    case "hr.employees_imported":
+      return `Imported ${str(d.employees)} employee${d.employees === 1 ? "" : "s"} from a file`;
+    case "hr.attendance_imported":
+      return `Imported attendance from a file, ${str(d.from)} to ${str(d.to)} (${str(d.changed)} change${d.changed === 1 ? "" : "s"})`;
     case "hr.attendance_marked":
       return `Marked attendance for ${e.entityId ?? "a day"} (${str(d.changed)} change${d.changed === 1 ? "" : "s"})`;
     case "hr.leave_type_saved":
@@ -246,6 +250,10 @@ function describe(e: AuditEntry): string {
       return `Cancelled payroll ${str(d.number)}: ${str(d.reason)}`;
     case "payroll.run_exported":
       return `Exported the bank sheet of a payroll (${str(d.rows)} employee${d.rows === 1 ? "" : "s"})`;
+    case "payroll.ecr_exported":
+      return `Downloaded the PF ECR file of a payroll (${str(d.rows)} member${d.rows === 1 ? "" : "s"})`;
+    case "payroll.esi_exported":
+      return `Downloaded the ESI contribution sheet of a payroll (${str(d.rows)} employee${d.rows === 1 ? "" : "s"})`;
     case "payroll.payslip_printed":
       return `Printed a payslip${Number(d.copy) > 1 ? ` (copy ${str(d.copy)})` : ""}`;
     case "payroll.settings_saved":
@@ -258,6 +266,10 @@ function describe(e: AuditEntry): string {
       return `Billed ${str(d.number)} at the counter for ₹${formatAmount(str(d.total))}`;
     case "pos.sale_cancelled":
       return `Cancelled counter bill ${str(d.number)}: ${str(d.reason)}`;
+    case "pos.return_created":
+      return `Took goods back on ${str(d.number)} against bill ${str(d.sale)} and paid back ₹${formatAmount(str(d.total))}`;
+    case "pos.return_cancelled":
+      return `Cancelled counter return ${str(d.number)}: ${str(d.reason)}`;
     case "pos.sale_printed":
       return `Printed the receipt of ${str(d.number)}${Number(d.copy) > 1 ? ` (copy ${str(d.copy)})` : ""}`;
     case "manufacturing.bom_created":
@@ -303,7 +315,7 @@ function describe(e: AuditEntry): string {
   }
 }
 
-const isWarning = (a: string) => ["auth.login_failed", "auth.mfa_failed", "access.mfa_reset", "auth.refresh_token_reuse", "auth.password_reset_throttled", "access.user_disabled", "role.deleted", "sales.invoice_cancelled", "purchase.bill_cancelled", "inventory.stock_adjustment_cancelled", "inventory.stock_transfer_cancelled", "finance.journal_cancelled", "payroll.run_cancelled", "manufacturing.production_order_cancelled", "pos.sale_cancelled"].includes(a);
+const isWarning = (a: string) => ["auth.login_failed", "auth.mfa_failed", "access.mfa_reset", "auth.refresh_token_reuse", "auth.password_reset_throttled", "access.user_disabled", "role.deleted", "sales.invoice_cancelled", "purchase.bill_cancelled", "inventory.stock_adjustment_cancelled", "inventory.stock_transfer_cancelled", "finance.journal_cancelled", "payroll.run_cancelled", "manufacturing.production_order_cancelled", "pos.sale_cancelled", "pos.return_cancelled"].includes(a);
 
 export function AuditView() {
   const { companyId } = useCompany();

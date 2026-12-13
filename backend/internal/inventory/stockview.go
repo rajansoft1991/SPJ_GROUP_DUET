@@ -26,7 +26,7 @@ var docTypeLabel = map[string]string{
 	stock.DocSales: "Sales invoice", stock.DocPurchase: "Purchase bill",
 	stock.DocAdjustment: "Stock adjustment", stock.DocTransfer: "Stock transfer",
 	stock.DocCreditNote: "Credit note", stock.DocDebitNote: "Debit note", stock.DocReceipt: "Goods receipt",
-	stock.DocProduction: "Production order", stock.DocPOSSale: "Counter sale",
+	stock.DocProduction: "Production order", stock.DocPOSSale: "Counter sale", stock.DocPOSReturn: "Counter return",
 }
 
 // stockCTE builds one row per goods item over the given branches: $1 search, $2 as-of date, $3 branch ids.
@@ -69,6 +69,46 @@ type stockRow struct {
 	Low           bool              `json:"low"`
 	LowAt         []string          `json:"lowAt"` // branches where it is at or below the reorder level
 	Negative      bool              `json:"negative"`
+	// InTransit is what approved transfers are bringing to these branches that has not been received.
+	InTransit string `json:"inTransit,omitempty"`
+}
+
+// addInTransit fills InTransit: approved transfers to the branches, dated by asOf (today when
+// blank), not received by then.
+func addInTransit(q *req, tx pgx.Tx, list []stockRow, branches []uuid.UUID, asOf string) error {
+	if len(list) == 0 {
+		return nil
+	}
+	items := make([]uuid.UUID, len(list))
+	for i, s := range list {
+		items[i] = s.ID
+	}
+	rows, err := tx.Query(q.ctx, `
+		SELECT l.item_id, trim_scale(sum(l.qty))::text
+		  FROM stock_docs d JOIN stock_doc_lines l ON l.doc_id = d.id
+		 WHERE d.kind = 'transfer' AND d.status = 'posted' AND d.needs_receipt AND d.deleted_at IS NULL
+		   AND d.to_branch_id = ANY($1) AND l.item_id = ANY($2)
+		   AND d.doc_date <= COALESCE(NULLIF($3, '')::date, current_date)
+		   AND (d.received_date IS NULL OR d.received_date > COALESCE(NULLIF($3, '')::date, current_date))
+		 GROUP BY l.item_id`, branches, items, asOf)
+	if err != nil {
+		return err
+	}
+	got := map[uuid.UUID]string{}
+	for rows.Next() {
+		var id uuid.UUID
+		var qty string
+		if err := rows.Scan(&id, &qty); err != nil {
+			rows.Close()
+			return err
+		}
+		got[id] = qty
+	}
+	rows.Close()
+	for i := range list {
+		list[i].InTransit = got[list[i].ID]
+	}
+	return rows.Err()
 }
 
 type stockQuery struct {
@@ -140,8 +180,10 @@ func (h *Handler) stockSummary(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		counts = map[string]int{"": all, "instock": inStock, "low": low, "negative": neg}
-		list, err = h.stockRows(q, tx, f, ids, size, (page-1)*size)
-		return err
+		if list, err = h.stockRows(q, tx, f, ids, size, (page-1)*size); err != nil {
+			return err
+		}
+		return addInTransit(q, tx, list, ids, f.asOf)
 	})
 	if err != nil {
 		fail(w, r, err)
