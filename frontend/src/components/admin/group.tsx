@@ -20,7 +20,7 @@ import {
   type Address,
 } from "@/lib/admin";
 import { BRANCH_KIND_LABEL } from "@/lib/types";
-import { BranchDialog } from "./organisation";
+import { BranchDialog, BranchTypes } from "./organisation";
 import { errorMessage } from "@/lib/api";
 import { STATES } from "@/lib/documents";
 import { cn } from "@/lib/utils";
@@ -575,6 +575,7 @@ function TreeCompany({ c, shared, onLocations }: { c: GroupCompany; shared: bool
           <li key={l.id}>
             <Badge tone={!l.isActive ? "outline" : l.kind === "head_office" ? "primary" : "neutral"}>
               {l.name} · {BRANCH_KIND_LABEL[l.kind]}
+              {l.isActive && l.types.length > 0 && ` · ${l.types.join(", ")}`}
               {!l.isActive && " · closed"}
             </Badge>
           </li>
@@ -634,6 +635,9 @@ function LocationsDialog({ d, company, onClose }: { d: GroupSetup; company: Grou
                     <div className="text-[0.8125rem] text-muted-foreground">
                       {[b.address.line1, b.address.city, b.address.state].filter(Boolean).join(", ") || "No address yet"}
                     </div>
+                    <div className="mt-1">
+                      <BranchTypes names={b.types.map((t) => t.name)} />
+                    </div>
                     {b.sharedWith.length > 0 && <div className="text-[0.75rem] text-muted-foreground">Also used by {b.sharedWith.join(", ")}</div>}
                   </div>
                   {data.canEdit && (
@@ -648,7 +652,13 @@ function LocationsDialog({ d, company, onClose }: { d: GroupSetup; company: Grou
         }
       </Loaded>
       {editing && (
-        <BranchDialog branch={editing === "new" ? null : editing} base={base} company={company.shortName} onClose={() => setEditing(null)} />
+        <BranchDialog
+          branch={editing === "new" ? null : editing}
+          types={list.data?.companyTypes ?? []}
+          base={base}
+          company={company.shortName}
+          onClose={() => setEditing(null)}
+        />
       )}
       {choosing && <CompanyBranchesDialog d={d} company={company} onClose={() => setChoosing(false)} />}
     </FormDialog>
@@ -1149,6 +1159,7 @@ function BranchesView({ d }: { d: GroupSetup }) {
                         {open.map((c) => (
                           <Badge key={c.companyId} tone={c.kind === "head_office" ? "primary" : "neutral"}>
                             {c.shortName} · {BRANCH_KIND_LABEL[c.kind]}
+                            {c.types.length > 0 && ` · ${c.types.join(", ")}`}
                           </Badge>
                         ))}
                       </div>

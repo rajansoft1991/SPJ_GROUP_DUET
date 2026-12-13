@@ -31,6 +31,7 @@ type locationCompany struct {
 	BranchID  uuid.UUID `json:"branchId"`
 	Kind      string    `json:"kind"`
 	IsActive  bool      `json:"isActive"`
+	Types     []string  `json:"types"` // the company's types of business run there
 }
 
 type groupLocation struct {
@@ -65,7 +66,9 @@ func (h *Handler) groupLocations(ctx context.Context, group uuid.UUID) ([]*group
 		return nil, err
 	}
 	rows, err = h.pool.Query(ctx, `
-		SELECT b.location_id, c.id, c.short_name, b.id, b.kind, b.is_active
+		SELECT b.location_id, c.id, c.short_name, b.id, b.kind, b.is_active,
+		       COALESCE((SELECT array_agg(t.name ORDER BY t.name) FROM branch_business_types bt JOIN business_types t ON t.id = bt.business_type_id
+		                  WHERE bt.branch_id = b.id), '{}')
 		  FROM branches b JOIN companies c ON c.id = b.company_id
 		 WHERE c.group_id = $1 ORDER BY b.is_active DESC, c.short_name`, group)
 	if err != nil {
@@ -75,7 +78,7 @@ func (h *Handler) groupLocations(ctx context.Context, group uuid.UUID) ([]*group
 	for rows.Next() {
 		var lid uuid.UUID
 		var c locationCompany
-		if err := rows.Scan(&lid, &c.CompanyID, &c.ShortName, &c.BranchID, &c.Kind, &c.IsActive); err != nil {
+		if err := rows.Scan(&lid, &c.CompanyID, &c.ShortName, &c.BranchID, &c.Kind, &c.IsActive, &c.Types); err != nil {
 			return nil, err
 		}
 		if l := byID[lid]; l != nil {

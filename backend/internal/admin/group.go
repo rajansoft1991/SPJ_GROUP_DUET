@@ -129,6 +129,7 @@ type location struct {
 	Name     string    `json:"name"`
 	Kind     string    `json:"kind"`
 	IsActive bool      `json:"isActive"`
+	Types    []string  `json:"types"` // types of business run there
 }
 
 func (h *Handler) modules(q *req) ([]moduleOpt, error) {
@@ -305,7 +306,9 @@ func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 	rows, err = h.pool.Query(q.ctx, `
-		SELECT b.company_id, b.id, b.name, b.kind, b.is_active
+		SELECT b.company_id, b.id, b.name, b.kind, b.is_active,
+		       COALESCE((SELECT array_agg(t.name ORDER BY t.name) FROM branch_business_types bt JOIN business_types t ON t.id = bt.business_type_id
+		                  WHERE bt.branch_id = b.id), '{}')
 		  FROM branches b JOIN companies c ON c.id = b.company_id WHERE c.group_id = $1
 		 ORDER BY b.is_active DESC, (b.kind = 'head_office') DESC, b.name`, gid)
 	if err != nil {
@@ -315,7 +318,7 @@ func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var cid uuid.UUID
 		var l location
-		if err := rows.Scan(&cid, &l.ID, &l.Name, &l.Kind, &l.IsActive); err != nil {
+		if err := rows.Scan(&cid, &l.ID, &l.Name, &l.Kind, &l.IsActive, &l.Types); err != nil {
 			rows.Close()
 			httpx.Internal(w, r, err)
 			return

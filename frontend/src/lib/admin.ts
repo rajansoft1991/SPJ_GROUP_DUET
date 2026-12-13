@@ -130,8 +130,17 @@ export type BranchRow = {
   users: number;
   /** Other companies of the group open at the same location. */
   sharedWith: string[];
+  /** Types of business this company runs at the branch. */
+  types: BranchType[];
 };
-export type BranchesResponse = { branches: BranchRow[]; canCreate: boolean; canEdit: boolean };
+export type BranchType = { id: string; name: string };
+export type BranchesResponse = {
+  branches: BranchRow[];
+  /** The company's types of business, to choose from for each branch. */
+  companyTypes: BranchType[];
+  canCreate: boolean;
+  canEdit: boolean;
+};
 
 export type ModuleRow = { code: string; name: string; enabled: boolean; inherited: boolean; override: boolean | null; sources: string[] };
 export type CostingMethod = "weighted_average" | "fifo";
@@ -183,7 +192,7 @@ export type GroupCompany = {
   branches: number;
   types: { id: string; name: string; primary: boolean }[];
   modules: string[];
-  locations: { id: string; name: string; kind: BranchKind; isActive: boolean }[];
+  locations: { id: string; name: string; kind: BranchKind; isActive: boolean; types: string[] }[];
 };
 /** A location kept once for the group, with each company that has a branch there. */
 export type GroupLocation = {
@@ -191,7 +200,7 @@ export type GroupLocation = {
   code: string;
   name: string;
   address: Address;
-  companies: { companyId: string; shortName: string; branchId: string; kind: BranchKind; isActive: boolean }[];
+  companies: { companyId: string; shortName: string; branchId: string; kind: BranchKind; isActive: boolean; types: string[] }[];
 };
 export type GroupSetup = {
   group: { id: string; code: string; name: string };
