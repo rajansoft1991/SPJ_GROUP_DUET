@@ -244,9 +244,17 @@ export function RunDetailView({ runId }: { runId: string }) {
                   </p>
                 )}
               </Card>
+              {slips.some((p) => p.taxCalc?.ptMissing) && (
+                <Alert tone="error">
+                  No professional tax was cut for {slips.filter((p) => p.taxCalc?.ptMissing).length} employee(s), because the payroll rules have no professional tax
+                  rule for {slips.find((p) => p.taxCalc?.ptMissing)?.ptStateName || "this branch's state (set the branch address)"}. Add the state under Payroll rules,
+                  then save and recalculate.
+                </Alert>
+              )}
               <p className="text-[0.8125rem] text-muted-foreground">
                 Worked out with PF {d.settings.pfEmployeePct}% of basic up to {formatAmount(d.settings.pfWageCeiling)}, ESI {d.settings.esiEmployeePct}% for gross up
-                to {formatAmount(d.settings.esiWageLimit)}, and {d.settings.ptState} professional tax.
+                to {formatAmount(d.settings.esiWageLimit)}, professional tax by the rule of{" "}
+                {slips.find((p) => p.ptStateName)?.ptStateName || "the branch's state"}, and TDS by each employee&apos;s tax regime.
               </p>
             </div>
           );

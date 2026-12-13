@@ -92,7 +92,7 @@ function PaperPayslip({ d }: { d: PayslipResponse }) {
   const deductions: [string, string][] = [
     ["Provident fund", s.pfEmployee],
     ["ESI", s.esiEmployee],
-    ["Professional tax", s.pt],
+    [s.ptStateName ? `Professional tax (${s.ptStateName})` : "Professional tax", s.pt],
     ["Income tax (TDS)", s.tds],
     ["Other deductions", s.otherDeductions],
   ];
@@ -180,6 +180,8 @@ function PaperPayslip({ d }: { d: PayslipResponse }) {
         </div>
         <p className="mt-1 text-[8.5pt] italic">{amountInWords(s.net)}</p>
 
+        {s.taxCalc?.regime && <TaxEstimate c={s.taxCalc} td={td} />}
+
         <p className="mt-4 text-[8pt] text-neutral-600">
           Employer contributions, not part of net pay: provident fund ₹{formatAmount(s.pfEmployer)}, ESI ₹{formatAmount(s.esiEmployer)}. Paid on{" "}
           {formatDate(d.run.payDate)}.
@@ -187,6 +189,49 @@ function PaperPayslip({ d }: { d: PayslipResponse }) {
         <p className="mt-6 text-center text-[8pt] text-neutral-500">This is a computer-generated payslip and needs no signature.</p>
       </div>
     </article>
+  );
+}
+
+function TaxEstimate({ c, td }: { c: NonNullable<PayslipResponse["payslip"]["taxCalc"]>; td: string }) {
+  const lines: [string, string | undefined][] = [
+    ["Salary for the year (paid, this month and months left)", c.salary],
+    ["Standard deduction", c.standardDeduction],
+    ...(c.regime === "old" ? ([["Deductions declared and professional tax", c.deductions]] as [string, string | undefined][]) : []),
+    ["Taxable income", c.taxable],
+    ["Tax on the slabs", c.tax],
+    ["Rebate (section 87A)", c.rebate],
+    ["Surcharge", c.surcharge],
+    ["Health and education cess", c.cess],
+    ["Tax for the year", c.annual],
+    ["TDS already deducted this year", c.paid],
+  ];
+  return (
+    <table className="mt-3 w-full border-collapse text-[8.5pt]">
+      <thead>
+        <tr className="bg-neutral-100">
+          <th className={`${td} text-left`}>
+            Income tax estimate, {c.regime === "old" ? "old" : "new"} regime, financial year {c.fy}
+          </th>
+          <th className={`${td} w-[25%] text-right`}>Amount (₹)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {lines
+          .filter(([k, v]) => v !== undefined && !(Number(v) === 0 && (k.startsWith("Rebate") || k === "Surcharge")))
+          .map(([k, v]) => (
+            <tr key={k}>
+              <td className={td}>{k}</td>
+              <td className={`${td} text-right tabular-nums`}>{formatAmount(v ?? "0")}</td>
+            </tr>
+          ))}
+        <tr className="font-semibold">
+          <td className={td}>
+            TDS this month: what is left, over this month and {c.monthsLeft ?? 0} more
+          </td>
+          <td className={`${td} text-right tabular-nums`}>{formatAmount(c.monthly ?? "0")}</td>
+        </tr>
+      </tbody>
+    </table>
   );
 }
 

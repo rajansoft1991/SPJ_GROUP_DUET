@@ -16,14 +16,30 @@ import (
 
 // DefaultSettings are the rules a company starts with, the usual ones in India: PF 12% from the
 // employee and 12% from the employer on basic up to 15,000 a month; ESI 0.75% and 3.25% of gross
-// when the monthly gross is at most 21,000; professional tax on Maharashtra's slabs (nil up to
-// 7,500, 175 up to 10,000, 200 above, and 300 in February). The admin can change all of them.
+// when the monthly gross is at most 21,000; and professional tax for Jharkhand, Bihar and
+// Maharashtra. Jharkhand and Bihar tax the yearly salary (Jharkhand: nil up to 3 lakh, 1,200 up
+// to 5 lakh, 1,800 up to 8 lakh, 2,100 up to 10 lakh, 2,500 above; Bihar: nil up to 3 lakh, 1,000
+// up to 5 lakh, 2,000 up to 10 lakh, 2,500 above), taken here in equal monthly parts. Maharashtra
+// taxes the month's gross (nil up to 7,500, 175 up to 10,000, 200 above, and 300 in February).
+// The admin can change all of them and add other states.
 func DefaultSettings() Settings {
 	return Settings{
 		PFEmployeePct: 1200, PFEmployerPct: 1200, PFWageCeiling: 1500000,
 		ESIEmployeePct: 75, ESIEmployerPct: 325, ESIWageLimit: 2100000,
-		PTState: "Maharashtra",
-		PTSlabs: []Slab{{UpTo: 750000}, {UpTo: 1000000, Amount: 17500, February: 17500}, {Amount: 20000, February: 30000}},
+		PTRules: DefaultPTRules(),
+	}
+}
+
+// DefaultPTRules are the built-in professional tax rules, by GST state code.
+func DefaultPTRules() []PTRule {
+	return []PTRule{
+		{State: "20", Basis: BasisYearly, Schedule: ScheduleMonthly, Slabs: []Slab{
+			{UpTo: 30000000}, {UpTo: 50000000, Amount: 120000}, {UpTo: 80000000, Amount: 180000},
+			{UpTo: 100000000, Amount: 210000}, {Amount: 250000}}},
+		{State: "10", Basis: BasisYearly, Schedule: ScheduleMonthly, Slabs: []Slab{
+			{UpTo: 30000000}, {UpTo: 50000000, Amount: 100000}, {UpTo: 100000000, Amount: 200000}, {Amount: 250000}}},
+		{State: "27", Basis: BasisMonthly, Slabs: []Slab{
+			{UpTo: 750000}, {UpTo: 1000000, Amount: 17500, February: 17500}, {Amount: 20000, February: 30000}}},
 	}
 }
 
@@ -34,6 +50,16 @@ type slabJSON struct {
 	February tax.Dec  `json:"february"`
 }
 
+// ruleJSON is a state's professional tax rule as stored and sent. stateName is only sent.
+type ruleJSON struct {
+	State     string     `json:"state"`
+	StateName string     `json:"stateName,omitempty"`
+	Basis     string     `json:"basis"`
+	Schedule  string     `json:"schedule"`
+	Month     int        `json:"month"`
+	Slabs     []slabJSON `json:"slabs"`
+}
+
 type settingsJSON struct {
 	PFEmployeePct  tax.Dec    `json:"pfEmployeePct"`
 	PFEmployerPct  tax.Dec    `json:"pfEmployerPct"`
@@ -41,25 +67,71 @@ type settingsJSON struct {
 	ESIEmployeePct tax.Dec    `json:"esiEmployeePct"`
 	ESIEmployerPct tax.Dec    `json:"esiEmployerPct"`
 	ESIWageLimit   tax.Dec    `json:"esiWageLimit"`
-	PTState        string     `json:"ptState"`
-	PTSlabs        []slabJSON `json:"ptSlabs"`
+	PTRules        []ruleJSON `json:"ptRules"`
+}
+
+func m(v int64) tax.Dec { return tax.Dec(tax.Money(v)) }
+
+func (r PTRule) toJSON() ruleJSON {
+	j := ruleJSON{State: r.State, StateName: tax.StateName(r.State), Basis: r.Basis, Schedule: r.Schedule, Month: r.Month,
+		Slabs: []slabJSON{}}
+	for _, sl := range r.Slabs {
+		x := slabJSON{Amount: m(sl.Amount), February: m(sl.February)}
+		if sl.UpTo > 0 {
+			u := m(sl.UpTo)
+			x.UpTo = &u
+		}
+		j.Slabs = append(j.Slabs, x)
+	}
+	return j
 }
 
 func (s Settings) toJSON() settingsJSON {
 	p := func(v int64) tax.Dec { return tax.Dec(tax.FormatFixed(v, tax.ScalePct)) }
-	m := func(v int64) tax.Dec { return tax.Dec(tax.Money(v)) }
 	out := settingsJSON{
 		PFEmployeePct: p(s.PFEmployeePct), PFEmployerPct: p(s.PFEmployerPct), PFWageCeiling: m(s.PFWageCeiling),
 		ESIEmployeePct: p(s.ESIEmployeePct), ESIEmployerPct: p(s.ESIEmployerPct), ESIWageLimit: m(s.ESIWageLimit),
-		PTState: s.PTState, PTSlabs: []slabJSON{},
+		PTRules: []ruleJSON{},
 	}
-	for _, sl := range s.PTSlabs {
-		j := slabJSON{Amount: m(sl.Amount), February: m(sl.February)}
-		if sl.UpTo > 0 {
-			u := m(sl.UpTo)
-			j.UpTo = &u
+	for _, r := range s.PTRules {
+		out.PTRules = append(out.PTRules, r.toJSON())
+	}
+	return out
+}
+
+// parseSlabs checks one rule's slabs; key is the field prefix for errors.
+func parseSlabs(in []slabJSON, key string, monthly bool, bad map[string]string) []Slab {
+	if len(in) == 0 {
+		bad[key] = "Add at least one slab."
+		return nil
+	}
+	if len(in) > 12 {
+		bad[key] = "Use at most 12 slabs."
+	}
+	var out []Slab
+	var last int64
+	for i, j := range in {
+		var sl Slab
+		k := fmt.Sprintf("%s.%d", key, i)
+		sl.Amount = money(j.Amount, k+".amount", bad)
+		if monthly {
+			sl.February = money(j.February, k+".february", bad)
 		}
-		out.PTSlabs = append(out.PTSlabs, j)
+		top := j.UpTo == nil || strings.TrimSpace(string(*j.UpTo)) == ""
+		if !top {
+			sl.UpTo = money(*j.UpTo, k+".upTo", bad)
+			if sl.UpTo <= last {
+				bad[k+".upTo"] = "Each slab must go higher than the one before."
+			}
+			last = sl.UpTo
+		}
+		if top && i != len(in)-1 {
+			bad[k+".upTo"] = "Only the last slab can have no upper limit."
+		}
+		out = append(out, sl)
+	}
+	if len(out) > 0 && out[len(out)-1].UpTo != 0 {
+		bad[key] = "Leave the upper limit of the last slab blank, so it covers every higher salary."
 	}
 	return out
 }
@@ -72,55 +144,78 @@ func (in settingsJSON) parse() (Settings, map[string]string) {
 		PFWageCeiling:  money(in.PFWageCeiling, "pfWageCeiling", bad),
 		ESIEmployeePct: pct(in.ESIEmployeePct, "esiEmployeePct", bad), ESIEmployerPct: pct(in.ESIEmployerPct, "esiEmployerPct", bad),
 		ESIWageLimit: money(in.ESIWageLimit, "esiWageLimit", bad),
-		PTState:      strings.TrimSpace(in.PTState),
 	}
-	if len(s.PTState) > 60 {
-		bad["ptState"] = "Use at most 60 characters."
+	if len(in.PTRules) > 40 {
+		bad["ptRules"] = "Use at most 40 states."
 	}
-	if len(in.PTSlabs) > 12 {
-		bad["ptSlabs"] = "Use at most 12 slabs."
-	}
-	var last int64
-	for i, j := range in.PTSlabs {
-		var sl Slab
-		key := fmt.Sprintf("ptSlabs.%d", i)
-		sl.Amount = money(j.Amount, key+".amount", bad)
-		sl.February = money(j.February, key+".february", bad)
-		top := j.UpTo == nil || strings.TrimSpace(string(*j.UpTo)) == ""
-		if !top {
-			sl.UpTo = money(*j.UpTo, key+".upTo", bad)
-			if sl.UpTo <= last {
-				bad[key+".upTo"] = "Each slab must go higher than the one before."
+	seen := map[string]bool{}
+	for i, j := range in.PTRules {
+		key := fmt.Sprintf("ptRules.%d", i)
+		r := PTRule{State: strings.TrimSpace(j.State), Basis: j.Basis, Schedule: j.Schedule, Month: j.Month}
+		if tax.StateName(r.State) == "" || r.State == tax.Abroad || r.State == "97" {
+			bad[key+".state"] = "Choose a state."
+		} else if seen[r.State] {
+			bad[key+".state"] = tax.StateName(r.State) + " has a rule already."
+		}
+		seen[r.State] = true
+		switch r.Basis {
+		case BasisMonthly:
+			r.Schedule, r.Month = "", 0
+		case BasisYearly:
+			switch r.Schedule {
+			case ScheduleMonthly:
+				r.Month = 0
+			case ScheduleOnce:
+				if r.Month < 1 || r.Month > 12 {
+					bad[key+".month"] = "Choose the month the tax is taken in."
+				}
+			default:
+				bad[key+".schedule"] = "Choose how the yearly tax is taken."
 			}
-			last = sl.UpTo
+		default:
+			bad[key+".basis"] = "Choose what the slabs go by."
 		}
-		if top && i != len(in.PTSlabs)-1 {
-			bad[key+".upTo"] = "Only the last slab can have no upper limit."
-		}
-		s.PTSlabs = append(s.PTSlabs, sl)
-	}
-	if len(s.PTSlabs) > 0 && s.PTSlabs[len(s.PTSlabs)-1].UpTo != 0 {
-		bad["ptSlabs"] = "Leave the upper limit of the last slab blank, so it covers every higher salary."
+		r.Slabs = parseSlabs(j.Slabs, key+".slabs", r.Basis == BasisMonthly, bad)
+		s.PTRules = append(s.PTRules, r)
 	}
 	return s, bad
 }
 
-// loadSettings reads the company's payroll settings, the defaults when none are saved.
+// loadSettings reads the company's payroll settings, the defaults when none are saved. Settings
+// saved before professional tax went by state have one state's slabs: they are kept for that
+// state, beside the built-in rules of the other states.
 func loadSettings(q *req, tx pgx.Tx) (Settings, *time.Time, error) {
 	var j settingsJSON
-	var slabs []byte
+	var oldState string
+	var oldSlabs, rules []byte
 	var at *time.Time
 	err := tx.QueryRow(q.ctx, `SELECT pf_employee_pct::text, pf_employer_pct::text, pf_wage_ceiling::text, esi_employee_pct::text,
-		esi_employer_pct::text, esi_wage_limit::text, pt_state, pt_slabs, updated_at FROM payroll_settings`).
-		Scan(&j.PFEmployeePct, &j.PFEmployerPct, &j.PFWageCeiling, &j.ESIEmployeePct, &j.ESIEmployerPct, &j.ESIWageLimit, &j.PTState, &slabs, &at)
+		esi_employer_pct::text, esi_wage_limit::text, pt_state, pt_slabs, pt_rules, updated_at FROM payroll_settings`).
+		Scan(&j.PFEmployeePct, &j.PFEmployerPct, &j.PFWageCeiling, &j.ESIEmployeePct, &j.ESIEmployerPct, &j.ESIWageLimit,
+			&oldState, &oldSlabs, &rules, &at)
 	if err == pgx.ErrNoRows {
 		return DefaultSettings(), nil, nil
 	}
 	if err != nil {
 		return Settings{}, nil, err
 	}
-	if err := json.Unmarshal(slabs, &j.PTSlabs); err != nil {
-		return Settings{}, nil, err
+	if rules != nil {
+		if err := json.Unmarshal(rules, &j.PTRules); err != nil {
+			return Settings{}, nil, err
+		}
+	} else {
+		old := ruleJSON{State: tax.StateCodeOf(oldState), Basis: BasisMonthly}
+		if err := json.Unmarshal(oldSlabs, &old.Slabs); err != nil {
+			return Settings{}, nil, err
+		}
+		for _, r := range DefaultPTRules() {
+			if r.State != old.State {
+				j.PTRules = append(j.PTRules, r.toJSON())
+			}
+		}
+		if old.State != "" {
+			j.PTRules = append(j.PTRules, old)
+		}
 	}
 	s, bad := j.parse()
 	if len(bad) > 0 {
@@ -148,6 +243,16 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// stored leaves out the state names, which are only sent.
+func stored(rules []ruleJSON) []ruleJSON {
+	out := make([]ruleJSON, len(rules))
+	for i, r := range rules {
+		r.StateName = ""
+		out[i] = r
+	}
+	return out
+}
+
 func (h *Handler) saveSettings(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	if !q.perms.Can(resRun, authz.Edit) {
@@ -167,14 +272,14 @@ func (h *Handler) saveSettings(w http.ResponseWriter, r *http.Request) {
 	err := h.companyTx(q, resRun, authz.Edit, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO payroll_settings (company_id, pf_employee_pct, pf_employer_pct, pf_wage_ceiling, esi_employee_pct, esi_employer_pct,
-			  esi_wage_limit, pt_state, pt_slabs, updated_by, updated_at)
-			VALUES ($1, $2::numeric, $3::numeric, $4::numeric, $5::numeric, $6::numeric, $7::numeric, $8, $9, $10, now())
+			  esi_wage_limit, pt_rules, updated_by, updated_at)
+			VALUES ($1, $2::numeric, $3::numeric, $4::numeric, $5::numeric, $6::numeric, $7::numeric, $8, $9, now())
 			ON CONFLICT (company_id) DO UPDATE SET pf_employee_pct = EXCLUDED.pf_employee_pct, pf_employer_pct = EXCLUDED.pf_employer_pct,
 			  pf_wage_ceiling = EXCLUDED.pf_wage_ceiling, esi_employee_pct = EXCLUDED.esi_employee_pct,
-			  esi_employer_pct = EXCLUDED.esi_employer_pct, esi_wage_limit = EXCLUDED.esi_wage_limit, pt_state = EXCLUDED.pt_state,
-			  pt_slabs = EXCLUDED.pt_slabs, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+			  esi_employer_pct = EXCLUDED.esi_employer_pct, esi_wage_limit = EXCLUDED.esi_wage_limit,
+			  pt_rules = EXCLUDED.pt_rules, updated_by = EXCLUDED.updated_by, updated_at = now()`,
 			q.company, string(j.PFEmployeePct), string(j.PFEmployerPct), string(j.PFWageCeiling), string(j.ESIEmployeePct),
-			string(j.ESIEmployerPct), string(j.ESIWageLimit), j.PTState, mustJSON(j.PTSlabs), q.p.UserID); err != nil {
+			string(j.ESIEmployerPct), string(j.ESIWageLimit), mustJSON(stored(j.PTRules)), q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "payroll.settings_saved", "payroll_settings", q.company.String(), map[string]any{"settings": j})

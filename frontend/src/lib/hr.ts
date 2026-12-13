@@ -15,7 +15,23 @@ export type BranchRef = { id: string; code: string; name: string };
 
 // ---------- Employees ----------
 
-export type Salary = { basic: string; hra: string; special: string; gross: string; pf: boolean; esi: boolean; pt: boolean; tds: string };
+export type Salary = {
+  basic: string;
+  hra: string;
+  special: string;
+  gross: string;
+  pf: boolean;
+  esi: boolean;
+  pt: boolean;
+  /** fixed monthly TDS, used when taxRegime is "fixed" */
+  tds: string;
+  taxRegime: TaxRegime;
+  /** yearly deductions declared under the old regime: 80C, 80D, HRA exemption */
+  oldRegimeDeductions: string;
+  /** salary and TDS from a previous employer in the financial year of joining */
+  prevEmployerSalary: string;
+  prevEmployerTds: string;
+};
 
 export type Employee = {
   id: string;
@@ -148,6 +164,21 @@ export type BalancesResponse = {
 
 export type Slab = { upTo: string | null; amount: string; february: string };
 
+export type PTBasis = "monthly" | "yearly";
+export type PTSchedule = "" | "monthly" | "once";
+
+/** Professional tax of one state, by GST state code. Monthly slabs go by the month's earned gross;
+ * yearly slabs by the yearly salary, taken in monthly parts or all in one month. */
+export type PTRule = { state: string; stateName?: string; basis: PTBasis; schedule: PTSchedule; month: number; slabs: Slab[] };
+
+export type TaxRegime = "new" | "old" | "fixed";
+
+export const TAX_REGIME_LABEL: Record<TaxRegime, string> = {
+  new: "New regime",
+  old: "Old regime",
+  fixed: "Fixed monthly amount",
+};
+
 export type PayrollSettings = {
   pfEmployeePct: string;
   pfEmployerPct: string;
@@ -155,8 +186,7 @@ export type PayrollSettings = {
   esiEmployeePct: string;
   esiEmployerPct: string;
   esiWageLimit: string;
-  ptState: string;
-  ptSlabs: Slab[];
+  ptRules: PTRule[];
 };
 
 export type SettingsResponse = { settings: PayrollSettings; defaults: PayrollSettings; updatedAt: string | null; can: { edit: boolean } };
@@ -219,6 +249,29 @@ export type Payslip = {
   pfEmployer: string;
   esiEmployer: string;
   printCount: number;
+  /** GST state code whose professional tax rule applied */
+  ptState: string;
+  ptStateName: string;
+  /** How TDS was worked out under a regime; ptMissing when the state had no PT rule. */
+  taxCalc: TaxCalc | null;
+};
+
+export type TaxCalc = {
+  ptMissing?: boolean;
+  regime?: "new" | "old";
+  fy?: string;
+  salary?: string;
+  standardDeduction?: string;
+  deductions?: string;
+  taxable?: string;
+  tax?: string;
+  rebate?: string;
+  surcharge?: string;
+  cess?: string;
+  annual?: string;
+  paid?: string;
+  monthsLeft?: number;
+  monthly?: string;
 };
 
 export type RunResponse = { run: Run; payslips: Payslip[]; can: RunCan; settings: PayrollSettings };
