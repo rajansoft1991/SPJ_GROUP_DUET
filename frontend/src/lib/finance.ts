@@ -510,7 +510,38 @@ export type BankResponse = {
   lines: BankLine[];
   truncated: boolean;
   history: Reconciliation[];
-  can: { clear: boolean; save: boolean; download: boolean; journal: boolean };
+  can: { clear: boolean; save: boolean; download: boolean; journal: boolean; import: boolean };
+};
+
+export type StatementMatch = {
+  entryId: string;
+  lineNo: number;
+  date: string;
+  number: string;
+  narration: string;
+  party: string;
+  instrument: string;
+  byReference: boolean;
+};
+
+export type StatementRow = {
+  row: number;
+  date: string;
+  description: string;
+  reference: string;
+  withdrawal: string;
+  deposit: string;
+  match: StatementMatch | null;
+  reason?: string;
+};
+
+export type StatementImportResult = {
+  ok: boolean;
+  committed: boolean;
+  errors: { row: number; column?: string; message: string }[];
+  rows: StatementRow[];
+  matched?: number;
+  unmatched?: number;
 };
 
 // ---------- Year-end closing ----------

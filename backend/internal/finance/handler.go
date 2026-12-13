@@ -84,6 +84,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resBank, authz.View)).Get("/bank", h.bank)
 		r.With(authz.Require(resBank, authz.Download)).Get("/bank/export", h.exportBank)
 		r.With(authz.Require(resBank, authz.Edit)).Put("/bank/clearances", h.clearBankLines)
+		r.With(authz.Require(resBank, authz.Import)).Get("/bank/statement/template", h.bankStatementTemplate)
+		r.With(authz.Require(resBank, authz.Import)).Post("/bank/statement/import", h.importBankStatement)
 		r.With(authz.Require(resBank, authz.Create)).Post("/bank/reconciliations", h.saveReconciliation)
 
 		r.With(authz.Require(resPeriod, authz.View)).Get("/closing", h.closingStatus)
