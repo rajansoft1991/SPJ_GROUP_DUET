@@ -46,6 +46,8 @@ export type AdminUser = {
   mustChangePassword: boolean;
   mfaEnabled: boolean;
   mfaRequired: boolean;
+  /** An admin role makes two-step sign-in compulsory, whatever mfaRequired says. */
+  mfaRequiredByRole: boolean;
   invitePending: boolean;
   lastLoginAt: string | null;
   createdAt: string;

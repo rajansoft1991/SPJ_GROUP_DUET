@@ -166,6 +166,8 @@ function TwoStepRow({ d }: { d: UserDetail }) {
   const { call, refresh } = useAdminCall();
   const [confirmReset, setConfirmReset] = useState(false);
   const manage = d.canManageStatus && !user.self && !user.superAdmin;
+  const byRole = user.mfaRequiredByRole;
+  const required = user.mfaRequired || byRole;
 
   const setRequired = useMutation({
     mutationFn: (required: boolean) => call(`users/${user.id}/mfa`, "PUT", { required }),
@@ -198,14 +200,15 @@ function TwoStepRow({ d }: { d: UserDetail }) {
         <div className="space-y-0.5 text-sm">
           <p className="font-medium">
             Two-step sign-in: {user.mfaEnabled ? "on" : "off"}
-            {user.mfaRequired && <span className="font-normal text-muted-foreground"> · required</span>}
+            {required && <span className="font-normal text-muted-foreground"> · required{byRole && " for admins"}</span>}
           </p>
           <p className="text-[0.8125rem] text-muted-foreground">
             {user.mfaEnabled
               ? "They enter a code from their authenticator app after the password."
-              : user.mfaRequired
+              : required
                 ? "They must set it up at their next sign-in before they can work."
                 : "Only their password protects the account."}
+            {byRole && " Admins always need it, so it cannot be made optional for them."}
           </p>
         </div>
       </div>
@@ -213,8 +216,8 @@ function TwoStepRow({ d }: { d: UserDetail }) {
         <div className="flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-2 text-sm">
             <Switch
-              checked={user.mfaRequired}
-              disabled={setRequired.isPending}
+              checked={required}
+              disabled={setRequired.isPending || byRole}
               onCheckedChange={(v) => setRequired.mutate(v)}
               aria-label="Require two-step sign-in"
             />
@@ -237,7 +240,7 @@ function TwoStepRow({ d }: { d: UserDetail }) {
         onConfirm={() => reset.mutate()}
       >
         <p>Use this when they have lost their phone. Their authenticator app and recovery codes stop working, and they are signed out everywhere.</p>
-        <p>{user.mfaRequired ? "They set it up again at their next sign-in." : "They can set it up again from My account."}</p>
+        <p>{required ? "They set it up again at their next sign-in." : "They can set it up again from My account."}</p>
       </ConfirmDialog>
     </div>
   );

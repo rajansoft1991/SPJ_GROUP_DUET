@@ -118,6 +118,7 @@ Anyone can turn it on under **My account → Sign-in and security**, with an aut
 - **Sign-in:** the password gives a 5-minute step, not a session. A code is accepted once, within 30 seconds either side. Five wrong codes end the step, and wrong codes count towards the 15-minute account lock like wrong passwords.
 - **My account:** make new recovery codes or turn it off, both with the password and a current code.
 - **Administrators** (group admins, on the user page): *Required* makes it compulsory. A user who has not set it up can then sign in only to set it up; every other screen answers *mfa_setup_required*. *Reset* is for a lost phone: it removes the app and recovery codes and signs the user out everywhere.
+- **Admins always need it:** super admins, group admins and company admins must use two-step sign-in, and cannot turn it off. Their user page shows it as *required for admins*. This follows `MFA_FOR_ADMINS`, which is on by default; in development it is off unless set to `true`, so the demo logins work without an authenticator app.
 - **Storage:** the app secret is encrypted with AES-256-GCM using `MFA_ENCRYPTION_KEY`; recovery codes and the sign-in step are kept only as SHA-256 hashes. In development an unset key is derived from `JWT_SECRET`; elsewhere the API refuses to start without it. `scripts\dev-db.ps1 init` writes a random one into a new `.env`.
 - Every change, and every sign-in with a code or recovery code, is in the audit log. Emails tell the user when it is turned on, off, reset, or a recovery code is used.
 
