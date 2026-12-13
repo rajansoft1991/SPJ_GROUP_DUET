@@ -110,6 +110,12 @@ The rule everywhere is **admin of that level**:
 
 Every change is written to the audit log. Changes take effect on the user's next request; no sign-out is needed.
 
+**Approval limits.** Below the matrix, a role page lists the screens the role can approve on (quotations, sales orders, invoices, credit notes, purchase orders, bills, debit notes, payments and receipts, journals) with an *Approve up to* amount for each. Empty means no limit. Someone above their limit sees "You can approve purchase bills up to ₹50,000. This one is ₹72,000, so someone with a higher limit needs to approve it." The amount is the document's total with GST (for a journal, its total debit). A person with several roles gets the highest limit among the roles that let them approve there, and no limit if any of those roles, or an allow exception, has none. The built-in admin roles and super admins have no limit.
+
+**Cost prices and stock values.** "Cost prices and stock values" (`inventory.cost`) is a separate right under Inventory. Without it a user still sees items, quantities and stock movements, but purchase prices, cost rates, stock values and the cost columns of inventory reports and downloads are left out, and they cannot set a purchase price. Every role that could see items gets it by default; take it away on a role or a user in the admin screens. Purchase and manufacturing screens are not affected.
+
+**Own records only.** On a role page, *Own records only* lists the document screens the role can see (quotations, sales orders, sales invoices, credit notes, purchase orders, purchase bills, debit notes). Tick one and someone with that role sees, prints, edits and approves only the documents they created there, for example a salesperson and their own orders; lists and downloads leave the rest out, and opening someone else's document says it was not found. If another of their roles, or an allow exception, shows everyone's documents on that screen, they see everyone's. The limit is kept by a database row policy (`own_records`), set per request for that screen. Reports are not limited by it: they have rights of their own.
+
 ## Two-step sign-in
 
 Anyone can turn it on under **My account → Sign-in and security**, with an authenticator app such as Google Authenticator, Microsoft Authenticator or Authy (time-based codes, RFC 6238). After the password, sign-in asks for the 6-digit code from the app.
@@ -118,6 +124,7 @@ Anyone can turn it on under **My account → Sign-in and security**, with an aut
 - **Sign-in:** the password gives a 5-minute step, not a session. A code is accepted once, within 30 seconds either side. Five wrong codes end the step, and wrong codes count towards the 15-minute account lock like wrong passwords.
 - **My account:** make new recovery codes or turn it off, both with the password and a current code.
 - **Administrators** (group admins, on the user page): *Required* makes it compulsory. A user who has not set it up can then sign in only to set it up; every other screen answers *mfa_setup_required*. *Reset* is for a lost phone: it removes the app and recovery codes and signs the user out everywhere.
+- **Admins always need it:** super admins, group admins and company admins must use two-step sign-in, and cannot turn it off. Their user page shows it as *required for admins*. This follows `MFA_FOR_ADMINS`, which is on by default; in development it is off unless set to `true`, so the demo logins work without an authenticator app.
 - **Storage:** the app secret is encrypted with AES-256-GCM using `MFA_ENCRYPTION_KEY`; recovery codes and the sign-in step are kept only as SHA-256 hashes. In development an unset key is derived from `JWT_SECRET`; elsewhere the API refuses to start without it. `scripts\dev-db.ps1 init` writes a random one into a new `.env`.
 - Every change, and every sign-in with a code or recovery code, is in the audit log. Emails tell the user when it is turned on, off, reset, or a recovery code is used.
 

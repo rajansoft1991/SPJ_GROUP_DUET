@@ -470,6 +470,13 @@ func (h *Handler) approveJournal(w http.ResponseWriter, r *http.Request) {
 		if s.status != "draft" {
 			return conflict("not_draft", "This journal is already approved.")
 		}
+		var debits int64
+		if err := tx.QueryRow(q.ctx, `SELECT (COALESCE(sum(debit), 0) * 100)::bigint FROM journal_lines WHERE entry_id = $1`, id).Scan(&debits); err != nil {
+			return err
+		}
+		if err := q.perms.CheckLimit(resJournal, s.branch, debits); err != nil {
+			return err
+		}
 		if s.date.After(tax.Today()) {
 			return conflict("future_date", "A journal dated in the future cannot be approved yet. Change its date or approve it on that day.")
 		}

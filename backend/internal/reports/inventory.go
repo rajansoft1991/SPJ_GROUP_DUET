@@ -285,6 +285,45 @@ func signedFixed(s string, scale int) (int64, error) {
 	return tax.ParseFixed(s, scale)
 }
 
+// resCost is the field-level right to see purchase prices and stock values. Without it the inventory
+// reports show quantities only.
+const resCost = "inventory.cost"
+
+func (m *movementReport) hideCost() {
+	m.Value = ""
+	for i := range m.Rows {
+		m.Rows[i].Price, m.Rows[i].Value = "", ""
+	}
+}
+
+func (a *ageingReport) hideCost() {
+	a.Value = ""
+	for i := range a.Bands {
+		a.Bands[i] = ""
+	}
+	for i := range a.Rows {
+		a.Rows[i].Price, a.Rows[i].Value = "", ""
+		for j := range a.Rows[i].Bands {
+			a.Rows[i].Bands[j].Value = ""
+		}
+	}
+}
+
+// without drops the columns at the given positions, for an export without costs.
+func without(rec []string, drop ...int) []string {
+	skip := map[int]bool{}
+	for _, d := range drop {
+		skip[d] = true
+	}
+	out := make([]string, 0, len(rec))
+	for i, v := range rec {
+		if !skip[i] {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func (h *Handler) inventory(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	s, bad, err := h.readInventory(q)
@@ -297,12 +336,21 @@ func (h *Handler) inventory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var report any
+	cost := anywhere(q.scope, resCost, authz.View)
 	if err := h.tx(q, resInventory, authz.View, func(tx pgx.Tx) (err error) {
 		if s.view == "ageing" {
-			report, err = loadAgeing(q, tx, s)
-		} else {
-			report, err = loadMovement(q, tx, s)
+			rep, err := loadAgeing(q, tx, s)
+			if !cost {
+				rep.hideCost()
+			}
+			report = rep
+			return err
 		}
+		rep, err := loadMovement(q, tx, s)
+		if !cost {
+			rep.hideCost()
+		}
+		report = rep
 		return err
 	}); err != nil {
 		fail(w, r, err)
@@ -319,6 +367,7 @@ func (h *Handler) inventory(w http.ResponseWriter, r *http.Request) {
 			"download": anywhere(q.scope, resInventory, authz.Download),
 			"print":    anywhere(q.scope, resInventory, authz.Print),
 			"ledger":   anywhere(q.scope, "inventory.stock_ledger", authz.View),
+			"cost":     cost,
 		},
 	})
 }
@@ -336,6 +385,18 @@ func (h *Handler) exportInventory(w http.ResponseWriter, r *http.Request) {
 	}
 	buf, cw := newCSV()
 	var title, period string
+	cost := anywhere(q.scope, resCost, authz.View)
+	write := func(rec []string, costCols ...int) {
+		if !cost {
+			rec = without(rec, costCols...)
+		}
+		_ = cw.Write(rec)
+	}
+	// In the ageing file: purchase price, value and each band's value.
+	ageCost := []int{3, 5}
+	for i := range ageLabels {
+		ageCost = append(ageCost, 7+2*i)
+	}
 	err = h.tx(q, resInventory, authz.Download, func(tx pgx.Tx) error {
 		bn := branchName(q, tx, s.branch)
 		if s.view == "ageing" {
@@ -349,19 +410,21 @@ func (h *Handler) exportInventory(w http.ResponseWriter, r *http.Request) {
 			for _, l := range ageLabels {
 				head = append(head, l+" quantity", l+" value")
 			}
-			_ = cw.Write(head)
+			write(head, ageCost...)
 			for _, row := range rep.Rows {
 				rec := []string{tax.SafeCell(row.Code), tax.SafeCell(row.Name), row.Unit, row.Price, row.Quantity, row.Value}
 				for _, b := range row.Bands {
 					rec = append(rec, b.Quantity, b.Value)
 				}
-				_ = cw.Write(rec)
+				write(rec, ageCost...)
 			}
-			foot := []string{"", "Total", "", "", "", rep.Value}
-			for _, v := range rep.Bands {
-				foot = append(foot, "", v)
+			if cost { // the total line holds values only
+				foot := []string{"", "Total", "", "", "", rep.Value}
+				for _, v := range rep.Bands {
+					foot = append(foot, "", v)
+				}
+				_ = cw.Write(foot)
 			}
-			_ = cw.Write(foot)
 		} else {
 			rep, err := loadMovement(q, tx, s)
 			if err != nil {
@@ -369,11 +432,13 @@ func (h *Handler) exportInventory(w http.ResponseWriter, r *http.Request) {
 			}
 			title, period = "Stock movement", "From "+rep.From+" to "+rep.To
 			_ = cw.Write([]string{title, period, bn})
-			_ = cw.Write([]string{"Code", "Item", "Unit", "Opening", "In", "Out", "Closing", "Purchase price", "Closing value"})
+			write([]string{"Code", "Item", "Unit", "Opening", "In", "Out", "Closing", "Purchase price", "Closing value"}, 7, 8)
 			for _, row := range rep.Rows {
-				_ = cw.Write([]string{tax.SafeCell(row.Code), tax.SafeCell(row.Name), row.Unit, row.Opening, row.Inward, row.Outward, row.Closing, row.Price, row.Value})
+				write([]string{tax.SafeCell(row.Code), tax.SafeCell(row.Name), row.Unit, row.Opening, row.Inward, row.Outward, row.Closing, row.Price, row.Value}, 7, 8)
 			}
-			_ = cw.Write([]string{"", "Total", "", "", "", "", "", "", rep.Value})
+			if cost {
+				_ = cw.Write([]string{"", "Total", "", "", "", "", "", "", rep.Value})
+			}
 		}
 		q.audit(tx, "reports.exported", map[string]any{"report": title, "period": period, "branch": bn})
 		return nil

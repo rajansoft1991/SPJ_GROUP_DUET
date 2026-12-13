@@ -101,7 +101,7 @@ var (
 			{"sales.invoice", []string{"VIEW", "READ", "PRINT"}}, {"purchase.bill", []string{"VIEW", "READ", "PRINT"}}}},
 		{"SALES_MANAGER", "Sales Manager", "Quotations, orders, invoices and customers.", false, []permDef{
 			{"sales.*", nil}, {"reports.sales", readOnly},
-			{"inventory.item", []string{"VIEW", "READ"}}, {"pos.*", []string{"VIEW", "READ", "APPROVE"}}}},
+			{"inventory.item", []string{"VIEW", "READ"}}, {"inventory.cost", []string{"VIEW"}}, {"pos.*", []string{"VIEW", "READ", "APPROVE"}}}},
 		{"STOREKEEPER", "Storekeeper", "Stock movements at a location.", false, []permDef{
 			{"inventory.*", []string{"VIEW", "READ", "CREATE", "EDIT", "PRINT"}}}},
 		{"AUDITOR", "Auditor", "Read-only access to records and reports.", false, []permDef{
@@ -112,10 +112,10 @@ var (
 			{"finance.*", []string{"VIEW", "READ", "DOWNLOAD"}}, {"reports.finance", []string{"VIEW", "READ", "DOWNLOAD"}},
 			{"reports.gst", []string{"VIEW", "READ", "DOWNLOAD"}}}},
 		{"PURCHASE_MANAGER", "Purchase Manager", "Purchase orders, supplier bills and suppliers.", false, []permDef{
-			{"purchase.*", nil}, {"reports.purchase", readOnly}, {"inventory.item", []string{"VIEW", "READ"}}}},
+			{"purchase.*", nil}, {"reports.purchase", readOnly}, {"inventory.item", []string{"VIEW", "READ"}}, {"inventory.cost", []string{"VIEW"}}}},
 		{"PURCHASE_EXECUTIVE", "Purchase Executive", "Enters supplier bills for approval and keeps suppliers up to date.", false, []permDef{
 			{"purchase.bill", []string{"VIEW", "READ", "CREATE", "EDIT", "PRINT"}},
-			{"purchase.supplier", []string{"VIEW", "READ", "CREATE", "EDIT"}}, {"inventory.item", []string{"VIEW", "READ"}}}},
+			{"purchase.supplier", []string{"VIEW", "READ", "CREATE", "EDIT"}}, {"inventory.item", []string{"VIEW", "READ"}}, {"inventory.cost", []string{"VIEW"}}}},
 		{"INVENTORY_MANAGER", "Inventory Manager", "Items, stock levels, and approval of stock adjustments and transfers.", false, []permDef{
 			{"inventory.*", nil}, {"reports.inventory", readOnly}}},
 		{"HR_MANAGER", "HR Manager", "Employees, attendance and leave. Does not see salaries.", false, []permDef{
@@ -124,12 +124,12 @@ var (
 			{"payroll.*", nil}, {"hr.employee", []string{"VIEW", "READ", "EDIT", "DOWNLOAD"}},
 			{"hr.attendance", []string{"VIEW", "READ"}}, {"hr.leave", []string{"VIEW", "READ"}}}},
 		{"PRODUCTION_MANAGER", "Production Manager", "Bills of materials and production orders, with items and stock to read.", false, []permDef{
-			{"manufacturing.*", nil}, {"inventory.item", []string{"VIEW", "READ"}}, {"inventory.stock_ledger", []string{"VIEW", "READ"}}}},
+			{"manufacturing.*", nil}, {"inventory.item", []string{"VIEW", "READ"}}, {"inventory.cost", []string{"VIEW"}}, {"inventory.stock_ledger", []string{"VIEW", "READ"}}}},
 		{"CASHIER", "Cashier", "Bills at the counter in their own cash session, and closes it.", false, []permDef{
 			{"pos.sale", []string{"VIEW", "READ", "CREATE", "PRINT"}}, {"pos.session", []string{"VIEW", "READ", "CREATE", "EDIT"}},
-			{"inventory.item", []string{"VIEW", "READ"}}}},
+			{"inventory.item", []string{"VIEW", "READ"}}, {"inventory.cost", []string{"VIEW"}}}},
 		{"STORE_MANAGER", "Store Manager", "Runs the counters: every cash session and sale, cancellations and closing any session.", false, []permDef{
-			{"pos.*", nil}, {"inventory.item", []string{"VIEW", "READ"}}, {"inventory.stock_ledger", []string{"VIEW", "READ"}},
+			{"pos.*", nil}, {"inventory.item", []string{"VIEW", "READ"}}, {"inventory.cost", []string{"VIEW"}}, {"inventory.stock_ledger", []string{"VIEW", "READ"}},
 			{"reports.sales", readOnly}}},
 	}
 

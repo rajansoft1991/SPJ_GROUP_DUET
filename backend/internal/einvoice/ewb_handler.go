@@ -572,6 +572,11 @@ func (h *Handler) ewbList(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{}
 	err := db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, ids, func(tx pgx.Tx) error {
+		if q.perms.OwnOnly(resInvoice) {
+			if err := db.LimitToOwn(q.ctx, tx, resInvoice); err != nil {
+				return err
+			}
+		}
 		s, err := LoadEWBSettings(q.ctx, tx, q.company)
 		if err != nil {
 			return err

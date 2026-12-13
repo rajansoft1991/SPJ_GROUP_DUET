@@ -492,8 +492,8 @@ func (s *Service) Profile(ctx context.Context, uid uuid.UUID) (*Profile, error) 
 	var p Profile
 	err := s.pool.QueryRow(ctx,
 		`SELECT id, email, full_name, phone, is_super_admin, must_change_password, password_changed_at,
-		        last_login_at, default_company_id, preferences, mfa_enabled_at IS NOT NULL, mfa_required
-		   FROM users WHERE id = $1`, uid).
+		        last_login_at, default_company_id, preferences, mfa_enabled_at IS NOT NULL, `+s.mfaRequiredSQL()+`
+		   FROM users u WHERE id = $1`, uid).
 		Scan(&p.ID, &p.Email, &p.FullName, &p.Phone, &p.IsSuperAdmin, &p.MustChangePassword,
 			&p.PasswordChangedAt, &p.LastLoginAt, &p.DefaultCompanyID, &p.Preferences, &p.MFAEnabled, &p.MFARequired)
 	p.MFASetupRequired = p.MFARequired && !p.MFAEnabled

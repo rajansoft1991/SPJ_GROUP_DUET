@@ -453,6 +453,9 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		if s.status != "draft" {
 			return conflict("not_draft", "This invoice is already approved.")
 		}
+		if err := q.perms.CheckLimitText(resInvoice, s.branch, s.total); err != nil {
+			return err
+		}
 		if s.date.After(tax.Today()) {
 			return conflict("future_date", "An invoice dated in the future cannot be approved yet. Change its date or approve it on that day.")
 		}

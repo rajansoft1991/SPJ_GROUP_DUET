@@ -149,6 +149,13 @@ func (h *Handler) stockRows(q *req, tx pgx.Tx, f stockQuery, ids []uuid.UUID, li
 	})
 }
 
+// hideCost blanks the cost columns of stock rows, for a caller who may not see costs.
+func hideCost(list []stockRow) {
+	for i := range list {
+		list[i].PurchasePrice, list[i].AverageCost, list[i].Value = "", nil, ""
+	}
+}
+
 func (h *Handler) stockSummary(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	f, bad := readStockQuery(r)
@@ -189,10 +196,15 @@ func (h *Handler) stockSummary(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
+	cost := q.seesCost()
+	if !cost {
+		hideCost(list)
+		value = ""
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"branches": branches, "items": list, "total": counts[f.filter], "page": page, "pageSize": size, "counts": counts,
 		"value": value, "today": tax.Today().Format(tax.DateLayout), "costingMethod": method,
-		"can": map[string]bool{"download": anywhere(q.scope, resLedger, authz.Download)},
+		"can": map[string]bool{"download": anywhere(q.scope, resLedger, authz.Download), "cost": cost},
 	})
 }
 
@@ -211,6 +223,10 @@ type costLayer struct {
 // the next goods to leave take the first layer's cost.
 func (h *Handler) stockLayers(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
+	if !q.seesCost() {
+		fail(w, r, noCost())
+		return
+	}
 	item, err := uuid.Parse(r.URL.Query().Get("item"))
 	if err != nil {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Choose an item.", map[string]string{"item": "Choose an item."})
@@ -264,7 +280,12 @@ func (h *Handler) exportStock(w http.ResponseWriter, r *http.Request) {
 	for _, b := range branches {
 		header = append(header, b.Name)
 	}
-	header = append(header, "Total", "Average cost", "Value", "Reorder level", "Flag")
+	cost := q.seesCost()
+	if cost {
+		header = append(header, "Total", "Average cost", "Value", "Reorder level", "Flag")
+	} else {
+		header = append(header, "Total", "Reorder level", "Flag")
+	}
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 	cw := csv.NewWriter(&buf)
@@ -299,7 +320,12 @@ func (h *Handler) exportStock(w http.ResponseWriter, r *http.Request) {
 			if s.AverageCost != nil {
 				avg = *s.AverageCost
 			}
-			_ = cw.Write(append(rec, s.Total, avg, s.Value, s.ReorderLevel, flag))
+			if cost {
+				rec = append(rec, s.Total, avg, s.Value)
+			} else {
+				rec = append(rec, s.Total)
+			}
+			_ = cw.Write(append(rec, s.ReorderLevel, flag))
 			n++
 		}
 		q.audit(tx, "inventory.stock_exported", "stock", "", map[string]any{"rows": n, "asOf": asOf})
@@ -484,9 +510,18 @@ func (h *Handler) ledger(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
+	cost := q.seesCost()
+	if !cost {
+		for i := range list {
+			list[i].Rate, list[i].Value = "", ""
+		}
+		if summary != nil {
+			summary["purchasePrice"], summary["closingValue"] = "", ""
+		}
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"branches": branches, "items": list, "total": total, "page": page, "pageSize": size, "summary": summary,
-		"docTypes": docTypeLabel, "can": map[string]bool{"download": anywhere(q.scope, resLedger, authz.Download)},
+		"docTypes": docTypeLabel, "can": map[string]bool{"download": anywhere(q.scope, resLedger, authz.Download), "cost": cost},
 	})
 }
 
@@ -503,6 +538,10 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	header := []string{"Date", "Document", "Type", "Branch", "Item code", "Item", "Unit", "Narration", "In", "Out", "Cost rate", "Value"}
+	cost := q.seesCost()
+	if !cost {
+		header = header[:len(header)-2]
+	}
 	if f.item != nil {
 		header = append(header, "Balance")
 	}
@@ -533,7 +572,10 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 				typ += " (cancelled)"
 			}
 			rec := []string{m.Date, tax.SafeCell(m.DocNo), typ, m.Branch.Name, tax.SafeCell(m.Item.Code), tax.SafeCell(m.Item.Name), m.Item.Unit,
-				tax.SafeCell(m.Narration), in, out, m.Rate, m.Value}
+				tax.SafeCell(m.Narration), in, out}
+			if cost {
+				rec = append(rec, m.Rate, m.Value)
+			}
 			if m.Balance != nil {
 				rec = append(rec, *m.Balance)
 			}

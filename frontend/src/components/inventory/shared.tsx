@@ -3,6 +3,8 @@
 import { ModulePage } from "@/components/documents/shared";
 import type { Crumb } from "@/components/shell/page-header";
 import type { DocType } from "@/lib/inventory";
+import { can } from "@/lib/permissions";
+import { useCompany } from "@/components/shell/context";
 
 export { fieldErrors, formatDate, formError, Loaded, Segmented } from "@/components/admin/shared";
 export { Lookup, Pager, StatusBadge, useDebounced } from "@/components/documents/shared";
@@ -19,6 +21,13 @@ export function InventoryPage(props: {
   bare?: boolean;
 }) {
   return <ModulePage module="inventory" {...props} />;
+}
+
+/** The user may see purchase prices, cost rates and stock values (a field-level right). The API
+ *  leaves them out otherwise; this only hides the empty columns. */
+export function useSeesCost() {
+  const { perms, branchId } = useCompany();
+  return can(perms, "inventory.cost", "VIEW", branchId);
 }
 
 /** Where a stock movement's document opens. */

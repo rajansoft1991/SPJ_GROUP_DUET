@@ -48,6 +48,7 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
   const [received, setReceived] = useState(localToday);
   const [receiptNote, setReceiptNote] = useState("");
   const canLedger = can(perms, "inventory.stock_ledger", "VIEW", branchId);
+  const cost = d.can.cost !== false; // without the right to see costs the API leaves rates and values out
 
   const approve = useMutation({
     mutationFn: () => call<{ number: string }>(`${kind}s/${d.id}/approve`, "POST"),
@@ -112,7 +113,8 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
                 </>
               )}
               {" · "}
-              {d.lines.length} line{d.lines.length === 1 ? "" : "s"} · {rupees(d.value)}
+              {d.lines.length} line{d.lines.length === 1 ? "" : "s"}
+              {cost && ` · ${rupees(d.value)}`}
             </span>
           </span>
         }
@@ -196,8 +198,8 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
                   <th className="px-2 py-2.5 font-medium">Item</th>
                   <th className="px-2 py-2.5 text-right font-medium">{transfer ? "Qty sent" : "Change"}</th>
                   {d.status === "draft" && <th className="px-2 py-2.5 text-right font-medium">In stock now</th>}
-                  <th className="px-2 py-2.5 text-right font-medium">Rate</th>
-                  <th className="px-4 py-2.5 text-right font-medium">Value</th>
+                  {cost && <th className="px-2 py-2.5 text-right font-medium">Rate</th>}
+                  {cost && <th className="px-4 py-2.5 text-right font-medium">Value</th>}
                 </tr>
               </thead>
               <tbody>
@@ -217,7 +219,7 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
                         )}
                         <div className="text-[0.75rem] text-muted-foreground">
                           <code>{l.code}</code> · HSN {l.hsn}
-                          {l.gstRate && ` · IGST ${l.gstRate.replace(/\.?0+$/, "")}% ₹${formatAmount(l.igst)}`}
+                          {l.gstRate && cost && ` · IGST ${l.gstRate.replace(/\.?0+$/, "")}% ₹${formatAmount(l.igst)}`}
                           {l.note && ` · ${l.note}`}
                         </div>
                       </td>
@@ -233,40 +235,44 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
                           )}
                         </td>
                       )}
-                      <td className="px-2 py-3 text-right tabular-nums">{formatAmount(l.rate)}</td>
-                      <td className={cn("px-4 py-3 text-right font-medium tabular-nums", l.value.startsWith("-") && "text-destructive")}>
-                        {formatAmount(l.value)}
-                      </td>
+                      {cost && <td className="px-2 py-3 text-right tabular-nums">{formatAmount(l.rate)}</td>}
+                      {cost && (
+                        <td className={cn("px-4 py-3 text-right font-medium tabular-nums", l.value.startsWith("-") && "text-destructive")}>
+                          {formatAmount(l.value)}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
               </tbody>
-              <tfoot>
-                <tr className="border-t bg-muted/30">
-                  <td colSpan={d.status === "draft" ? 5 : 4} className="px-4 py-3 text-right font-semibold">
-                    {transfer ? "Value sent, at purchase price" : "Net value"}
-                  </td>
-                  <td className={cn("px-4 py-3 text-right text-base font-semibold tabular-nums", d.value.startsWith("-") && "text-destructive")}>
-                    {rupees(d.value)}
-                  </td>
-                </tr>
-                {d.supplyType === "inter" && (
-                  <>
-                    <tr>
-                      <td colSpan={d.status === "draft" ? 5 : 4} className="px-4 py-2 text-right text-muted-foreground">
-                        IGST ({d.fromGstin} to {d.toGstin})
-                      </td>
-                      <td className="px-4 py-2 text-right tabular-nums">{rupees(d.igst)}</td>
-                    </tr>
-                    <tr className="border-t">
-                      <td colSpan={d.status === "draft" ? 5 : 4} className="px-4 py-3 text-right font-semibold">
-                        Invoice total
-                      </td>
-                      <td className="px-4 py-3 text-right text-base font-semibold tabular-nums">{rupees(d.total)}</td>
-                    </tr>
-                  </>
-                )}
-              </tfoot>
+              {cost && (
+                <tfoot>
+                  <tr className="border-t bg-muted/30">
+                    <td colSpan={d.status === "draft" ? 5 : 4} className="px-4 py-3 text-right font-semibold">
+                      {transfer ? "Value sent, at purchase price" : "Net value"}
+                    </td>
+                    <td className={cn("px-4 py-3 text-right text-base font-semibold tabular-nums", d.value.startsWith("-") && "text-destructive")}>
+                      {rupees(d.value)}
+                    </td>
+                  </tr>
+                  {d.supplyType === "inter" && (
+                    <>
+                      <tr>
+                        <td colSpan={d.status === "draft" ? 5 : 4} className="px-4 py-2 text-right text-muted-foreground">
+                          IGST ({d.fromGstin} to {d.toGstin})
+                        </td>
+                        <td className="px-4 py-2 text-right tabular-nums">{rupees(d.igst)}</td>
+                      </tr>
+                      <tr className="border-t">
+                        <td colSpan={d.status === "draft" ? 5 : 4} className="px-4 py-3 text-right font-semibold">
+                          Invoice total
+                        </td>
+                        <td className="px-4 py-3 text-right text-base font-semibold tabular-nums">{rupees(d.total)}</td>
+                      </tr>
+                    </>
+                  )}
+                </tfoot>
+              )}
             </table>
           </div>
           {d.notes && (

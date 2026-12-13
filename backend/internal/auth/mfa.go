@@ -296,7 +296,7 @@ type MFAStatus struct {
 func (s *Service) MFAStatus(ctx context.Context, uid uuid.UUID) (*MFAStatus, error) {
 	var st MFAStatus
 	err := s.pool.QueryRow(ctx,
-		`SELECT mfa_enabled_at, mfa_required,
+		`SELECT mfa_enabled_at, `+s.mfaRequiredSQL()+`,
 		        (SELECT count(*) FROM mfa_recovery_codes c WHERE c.user_id = u.id AND c.used_at IS NULL)
 		   FROM users u WHERE id = $1`, uid).Scan(&st.EnabledAt, &st.Required, &st.RecoveryCodesLeft)
 	st.Enabled = st.EnabledAt != nil
@@ -414,7 +414,7 @@ func (s *Service) DisableMFA(ctx context.Context, p *Principal, password, code s
 			return err
 		}
 		var required bool
-		if err := tx.QueryRow(ctx, `SELECT mfa_required FROM users WHERE id = $1`, p.UserID).Scan(&required); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT `+s.mfaRequiredSQL()+` FROM users u WHERE u.id = $1`, p.UserID).Scan(&required); err != nil {
 			return err
 		}
 		if required {
@@ -473,6 +473,30 @@ func clearMFA(ctx context.Context, tx pgx.Tx, uid uuid.UUID) error {
 }
 
 // ---- Administration ----
+
+// adminSQL is true for a user (aliased u) who is a super admin, or holds the Group Admin or
+// Company Admin role today.
+const adminSQL = `(u.is_super_admin OR EXISTS (SELECT 1 FROM role_assignments a JOIN roles r ON r.id = a.role_id
+	WHERE a.user_id = u.id AND r.is_system AND r.code IN ('GROUP_ADMIN', 'COMPANY_ADMIN')
+	  AND a.valid_from <= current_date AND (a.valid_to IS NULL OR a.valid_to >= current_date)))`
+
+// mfaRequiredSQL is whether two-step sign-in is compulsory for the user aliased u: switched on
+// for them by an admin, or because they are an admin and MFA_FOR_ADMINS is on.
+func (s *Service) mfaRequiredSQL() string {
+	if s.cfg.MFAForAdmins {
+		return `(u.mfa_required OR ` + adminSQL + `)`
+	}
+	return `u.mfa_required`
+}
+
+// AdminMFASQL is true for a user (aliased u) who must use two-step sign-in because of an admin
+// role, whatever their own switch says; false when MFA_FOR_ADMINS is off.
+func (s *Service) AdminMFASQL() string {
+	if s.cfg.MFAForAdmins {
+		return adminSQL
+	}
+	return "false"
+}
 
 // SetMFARequired makes two-step sign-in compulsory for a user, or not. A user who is required but
 // has not set it up can sign in with the password only to set it up.

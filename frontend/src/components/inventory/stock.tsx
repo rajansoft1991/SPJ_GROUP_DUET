@@ -27,7 +27,7 @@ import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/co
 import { Badge, Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { docPath, docResource, formatDate, InventoryPage, Loaded, Lookup, Pager, Segmented } from "./shared";
+import { docPath, docResource, formatDate, InventoryPage, Loaded, Lookup, Pager, Segmented, useSeesCost } from "./shared";
 
 type View = "stock" | "moves";
 
@@ -90,6 +90,7 @@ function BranchFilter({ value, onChange, branches }: { value: string; onChange: 
 
 function StockOnHand() {
   const { companyId, branchId, company } = useCompany();
+  const cost = useSeesCost();
   const { get, set } = useParamsState();
   const filter = get("filter") as StockFilter;
   const [search, setSearch] = useState(get("q"));
@@ -126,7 +127,7 @@ function StockOnHand() {
             { value: "negative", label: "Below zero", count: counts?.negative },
           ]}
         />
-        {list.data && (
+        {list.data && cost && (
           <p className="text-sm text-muted-foreground">
             Value at average cost{workingBranch ? ` at ${workingBranch}` : ""}
             {get("asOf") ? ` on ${formatDate(get("asOf"))}` : ""}:{" "}
@@ -199,8 +200,8 @@ function StockOnHand() {
                           </TH>
                         ))}
                       <TH className="text-right">{data.branches.length > 1 ? "Total" : "On hand"}</TH>
-                      <TH className="text-right">Avg cost</TH>
-                      <TH className="text-right">Value</TH>
+                      {cost && <TH className="text-right">Avg cost</TH>}
+                      {cost && <TH className="text-right">Value</TH>}
                       <TH>
                         <span className="sr-only">Flags</span>
                       </TH>
@@ -247,8 +248,8 @@ function StockOnHand() {
                             </div>
                           )}
                         </TD>
-                        <TD className="text-right tabular-nums text-muted-foreground">{s.averageCost ? formatAmount(s.averageCost) : "—"}</TD>
-                        <TD className="text-right tabular-nums">{formatAmount(s.value)}</TD>
+                        {cost && <TD className="text-right tabular-nums text-muted-foreground">{s.averageCost ? formatAmount(s.averageCost) : "—"}</TD>}
+                        {cost && <TD className="text-right tabular-nums">{formatAmount(s.value)}</TD>}
                         <TD>
                           {s.negative ? <Badge tone="danger">Below zero</Badge> : s.low ? <Badge tone="warning">Low</Badge> : null}
                         </TD>
@@ -273,6 +274,7 @@ function StockOnHand() {
 
 function Movements() {
   const { companyId, branchId, perms, href } = useCompany();
+  const cost = useSeesCost();
   const { get, set } = useParamsState();
   const item = get("item");
   const query = new URLSearchParams({ item, type: get("type"), from: get("from"), to: get("to"), page: get("page") || "1" });
@@ -370,10 +372,12 @@ function Movements() {
           <Figure label={get("from") ? `Opening on ${formatDate(get("from"))}` : "Opening"} value={summary.opening} unit={unit} />
           <Figure label="In" value={summary.in} unit={unit} icon={<ArrowDownLeft className="size-4 text-success" />} />
           <Figure label="Out" value={summary.out} unit={unit} icon={<ArrowUpRight className="size-4 text-destructive" />} />
-          <Figure label={get("to") ? `Closing on ${formatDate(get("to"))}` : "Closing"} value={summary.closing} unit={unit} strong note={`₹${formatAmount(summary.closingValue)} at cost`} />
+          <Figure label={get("to") ? `Closing on ${formatDate(get("to"))}` : "Closing"} value={summary.closing} unit={unit} strong
+            note={cost ? `₹${formatAmount(summary.closingValue)} at cost` : undefined}
+          />
         </div>
       )}
-      {item && summary && <CostLayers item={item} branch={branchId ? "" : get("branch")} unit={unit} />}
+      {item && summary && cost && <CostLayers item={item} branch={branchId ? "" : get("branch")} unit={unit} />}
 
       <Loaded query={list} rows={8}>
         {(data) =>
@@ -393,8 +397,8 @@ function Movements() {
                     <TH>Details</TH>
                     <TH className="text-right">In</TH>
                     <TH className="text-right">Out</TH>
-                    <TH className="text-right">Cost</TH>
-                    <TH className="text-right">Value</TH>
+                    {cost && <TH className="text-right">Cost</TH>}
+                    {cost && <TH className="text-right">Value</TH>}
                     {data.summary && <TH className="text-right">Balance</TH>}
                   </tr>
                 </THead>
@@ -434,8 +438,8 @@ function Movements() {
                         <TD className="text-[0.8125rem]">{m.reversal ? `Reversal: ${m.narration}` : m.narration}</TD>
                         <TD className="text-right tabular-nums text-success">{out || valueOnly ? "" : formatQty(qty)}</TD>
                         <TD className="text-right tabular-nums text-destructive">{out ? formatQty(qty) : ""}</TD>
-                        <TD className="text-right tabular-nums text-muted-foreground">{Number(m.rate) ? formatAmount(m.rate) : "—"}</TD>
-                        <TD className={cn("text-right tabular-nums", isNegative(m.value) && "text-destructive")}>{formatAmount(m.value)}</TD>
+                        {cost && <TD className="text-right tabular-nums text-muted-foreground">{Number(m.rate) ? formatAmount(m.rate) : "—"}</TD>}
+                        {cost && <TD className={cn("text-right tabular-nums", isNegative(m.value) && "text-destructive")}>{formatAmount(m.value)}</TD>}
                         {data.summary && (
                           <TD className={cn("text-right font-medium tabular-nums", isNegative(m.balance) && "text-destructive")}>{formatQty(m.balance)}</TD>
                         )}

@@ -55,7 +55,7 @@ func (s *Service) Authenticate(next http.Handler) http.Handler {
 		var status string
 		err = s.pool.QueryRow(r.Context(),
 			`SELECT u.email, u.full_name, u.is_super_admin, u.must_change_password,
-			        u.mfa_required AND u.mfa_enabled_at IS NULL, u.perm_version, u.status
+			        `+s.mfaRequiredSQL()+` AND u.mfa_enabled_at IS NULL, u.perm_version, u.status
 			   FROM users u JOIN sessions s ON s.user_id = u.id
 			  WHERE u.id = $1 AND s.id = $2 AND s.revoked_at IS NULL AND s.expires_at > now()`, uid, sid).
 			Scan(&p.Email, &p.FullName, &p.SuperAdmin, &p.MustChangePassword, &p.MFASetupRequired, &p.PermVersion, &status)

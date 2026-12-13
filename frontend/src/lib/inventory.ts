@@ -44,7 +44,7 @@ export type ItemsResponse = {
   stockAt: string | null;
   units: Unit[];
   gstRates: string[];
-  can: { create: boolean; edit: boolean; download: boolean; import?: boolean };
+  can: { create: boolean; edit: boolean; download: boolean; import?: boolean; cost?: boolean };
 };
 
 export type StockBranch = { id: string; code: string; name: string; stateCode: string };
@@ -83,7 +83,7 @@ export type StockResponse = {
   today: string;
   /** weighted_average or fifo, set by the admin under Company settings. */
   costingMethod: string;
-  can: { download: boolean };
+  can: { download: boolean; cost?: boolean };
 };
 
 /** One receipt still in stock under FIFO costing; the first is the next to leave. */
@@ -140,7 +140,7 @@ export type LedgerResponse = {
     out: string;
   } | null;
   docTypes: Record<DocType, string>;
-  can: { download: boolean };
+  can: { download: boolean; cost?: boolean };
 };
 
 export type LedgerItemOption = { id: string; code: string; name: string; unit: string; isActive: boolean };
@@ -201,7 +201,7 @@ export type StockDocsResponse = {
   counts: Record<"all" | DocumentStatus, number> & { in_transit?: number };
   reasons: ReasonOption[];
   today: string;
-  can: { create: boolean };
+  can: { create: boolean; cost?: boolean };
 };
 
 export type StockDocLine = {
@@ -259,7 +259,7 @@ export type StockDoc = {
   total: string;
   fromGstin: string;
   toGstin: string;
-  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; receive: boolean };
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; receive: boolean; cost?: boolean };
 };
 
 type PrintBranch = { name: string; address: Record<string, string>; stateCode: string; state: string };

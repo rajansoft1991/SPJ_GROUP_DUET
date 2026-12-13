@@ -515,6 +515,9 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 			if s.status != "draft" {
 				return conflict("not_draft", "This "+k.label+" is already approved.")
 			}
+			if err := q.perms.CheckLimitText(k.resource, s.branch, s.total); err != nil {
+				return err
+			}
 			var startMonth int
 			var branchCode string
 			if err := tx.QueryRow(q.ctx, `SELECT c.fiscal_year_start, b.code FROM companies c JOIN branches b ON b.company_id = c.id

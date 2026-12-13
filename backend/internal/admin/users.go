@@ -43,6 +43,7 @@ type userView struct {
 	MustChangePassword bool        `json:"mustChangePassword"`
 	MFAEnabled         bool        `json:"mfaEnabled"`
 	MFARequired        bool        `json:"mfaRequired"`
+	MFAByRole          bool        `json:"mfaRequiredByRole"` // an admin role makes it compulsory
 	InvitePending      bool        `json:"invitePending"`
 	LastLoginAt        *time.Time  `json:"lastLoginAt"`
 	CreatedAt          time.Time   `json:"createdAt"`
@@ -112,7 +113,7 @@ func (h *Handler) members(q *req, userID *uuid.UUID) ([]userView, error) {
 	}
 	rows, err := h.pool.Query(q.ctx, `
 		SELECT u.id, u.email, u.full_name, u.status, u.is_super_admin, u.must_change_password,
-		       u.mfa_enabled_at IS NOT NULL, u.mfa_required,
+		       u.mfa_enabled_at IS NOT NULL, u.mfa_required, `+h.auth.AdminMFASQL()+`,
 		       u.last_login_at IS NULL AND EXISTS (
 		         SELECT 1 FROM password_reset_tokens t
 		          WHERE t.user_id = u.id AND t.purpose = 'invite' AND t.used_at IS NULL AND t.expires_at > now()),
@@ -129,7 +130,7 @@ func (h *Handler) members(q *req, userID *uuid.UUID) ([]userView, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (userView, error) {
 		var u userView
 		err := r.Scan(&u.ID, &u.Email, &u.FullName, &u.Status, &u.SuperAdmin, &u.MustChangePassword,
-			&u.MFAEnabled, &u.MFARequired, &u.InvitePending, &u.LastLoginAt, &u.CreatedAt, &u.Overrides)
+			&u.MFAEnabled, &u.MFARequired, &u.MFAByRole, &u.InvitePending, &u.LastLoginAt, &u.CreatedAt, &u.Overrides)
 		u.Self = u.ID == q.p.UserID
 		u.Grants = byUser[u.ID]
 		if u.Grants == nil {
@@ -241,7 +242,7 @@ func (h *Handler) getUser(w http.ResponseWriter, r *http.Request) {
 	default:
 		v := ps.View()
 		effective = map[string]any{
-			"modules": v["modules"], "permissions": v["permissions"], "branchPermissions": v["branchPermissions"],
+			"modules": v["modules"], "permissions": v["permissions"], "branchPermissions": v["branchPermissions"], "ownOnly": v["ownOnly"],
 			"branches": ps.Company.Branches, "allBranches": ps.Company.AllBranches,
 		}
 	}

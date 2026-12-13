@@ -33,7 +33,7 @@ import { Alert, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
-import { fieldErrors, formError, InventoryPage, Loaded, Lookup, Segmented } from "./shared";
+import { fieldErrors, formError, InventoryPage, Loaded, Lookup, Segmented, useSeesCost } from "./shared";
 
 /** New adjustment or transfer, or a draft to edit. */
 export function StockDocFormView({ kind, docId }: { kind: StockDocKind; docId?: string }) {
@@ -118,6 +118,8 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
   const k = DOC_KIND[kind];
   const transfer = kind === "transfer";
   const { perms, branchId: workingBranch, companyId, href } = useCompany();
+  // Without the right to see costs there are no rates or values: the server values lines at the purchase price.
+  const cost = useSeesCost();
   const router = useRouter();
   const { call, refresh } = useInventoryCall();
   const branches = options.branches.filter((b) => (doc ? b.canEdit : b.canCreate));
@@ -328,7 +330,9 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
           description={
             transfer
               ? `Goods only, carried at purchase price. Stock shown is at ${from?.name ?? "the sending branch"}.`
-              : `Goods only. Stock shown is at ${from?.name ?? "the branch"}; the rate values the change, and defaults to the purchase price.`
+              : cost
+                ? `Goods only. Stock shown is at ${from?.name ?? "the branch"}; the rate values the change, and defaults to the purchase price.`
+                : `Goods only. Stock shown is at ${from?.name ?? "the branch"}.`
           }
         />
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
@@ -342,8 +346,8 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
                 {!transfer && <th className="w-40 px-2 py-2 font-medium">Change</th>}
                 <th className="w-28 px-2 py-2 text-right font-medium">Qty</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">{transfer ? "After sending" : "After"}</th>
-                <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
-                <th className="w-32 px-2 py-2 text-right font-medium">Value</th>
+                {cost && <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>}
+                {cost && <th className="w-32 px-2 py-2 text-right font-medium">Value</th>}
                 <th className="w-10 px-1 py-2">
                   <span className="sr-only">Remove</span>
                 </th>
@@ -409,26 +413,28 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
                       {after === null ? "—" : formatQty(qtyText(after))}
                       {short && <div className="text-[0.6875rem] font-normal">Not enough stock</div>}
                     </td>
-                    <td className="px-2 py-1.5">
-                      {transfer ? (
-                        <div className="py-1.5 text-right tabular-nums text-muted-foreground">{formatAmount(l.rate)}</div>
-                      ) : (
-                        <Input
-                          aria-label={`Line ${i + 1} rate`}
-                          className={cn(cell, "text-right tabular-nums")}
-                          inputMode="decimal"
-                          value={l.rate}
-                          aria-invalid={!!lineError(i, "rate") || (l.rate !== "" && parseFixed(l.rate, 2) === null)}
-                          onChange={(e) => setLine(l.key, { rate: e.target.value })}
-                          onBlur={() => {
-                            const v = parseFixed(l.rate, 2);
-                            if (v !== null) setLine(l.key, { rate: formatFixed(v, 2) });
-                          }}
-                        />
-                      )}
-                      <CellError text={lineError(i, "rate")} />
-                    </td>
-                    <LineValue value={values[i]} />
+                    {cost && (
+                      <td className="px-2 py-1.5">
+                        {transfer ? (
+                          <div className="py-1.5 text-right tabular-nums text-muted-foreground">{formatAmount(l.rate)}</div>
+                        ) : (
+                          <Input
+                            aria-label={`Line ${i + 1} rate`}
+                            className={cn(cell, "text-right tabular-nums")}
+                            inputMode="decimal"
+                            value={l.rate}
+                            aria-invalid={!!lineError(i, "rate") || (l.rate !== "" && parseFixed(l.rate, 2) === null)}
+                            onChange={(e) => setLine(l.key, { rate: e.target.value })}
+                            onBlur={() => {
+                              const v = parseFixed(l.rate, 2);
+                              if (v !== null) setLine(l.key, { rate: formatFixed(v, 2) });
+                            }}
+                          />
+                        )}
+                        <CellError text={lineError(i, "rate")} />
+                      </td>
+                    )}
+                    {cost && <LineValue value={values[i]} />}
                     <td className="px-1 py-1.5">
                       <Button
                         type="button"
@@ -494,7 +500,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
                     }
                   />
                 </td>
-                <td colSpan={4} />
+                <td colSpan={cost ? 4 : 2} />
               </tr>
             </tbody>
           </table>
@@ -515,10 +521,12 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
               <span>Lines</span>
               <span className="tabular-nums">{lines.length}</span>
             </div>
-            <div className="flex items-baseline justify-between border-t pt-3">
-              <span className="font-semibold">{transfer ? "Value sent" : "Net value"}</span>
-              <span className={cn("text-xl font-semibold tabular-nums", total < BigInt(0) && "text-destructive")}>{rupees(total)}</span>
-            </div>
+            {cost && (
+              <div className="flex items-baseline justify-between border-t pt-3">
+                <span className="font-semibold">{transfer ? "Value sent" : "Net value"}</span>
+                <span className={cn("text-xl font-semibold tabular-nums", total < BigInt(0) && "text-destructive")}>{rupees(total)}</span>
+              </div>
+            )}
             {transfer && from && to && (
               <p className="text-[0.75rem] text-muted-foreground">
                 {otherState ? "IGST at each item's rate is added on approval." : "Delivery challan, no tax."}
@@ -529,7 +537,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
                 {from.name} <ArrowRight className="size-3" /> {to.name}
               </p>
             )}
-            {values.some((v) => v === null) && <p className="text-[0.75rem] text-destructive">Lines without a valid quantity or rate are not counted.</p>}
+            {cost && values.some((v) => v === null) && <p className="text-[0.75rem] text-destructive">Lines without a valid quantity or rate are not counted.</p>}
           </CardBody>
         </Card>
       </div>

@@ -30,7 +30,18 @@ import (
 const (
 	resItem   = "inventory.item"
 	resLedger = "inventory.stock_ledger"
+	// resCost is a field-level right: purchase prices, cost rates and stock values. Without it the
+	// inventory screens and reports show quantities only.
+	resCost = "inventory.cost"
 )
+
+// seesCost: the caller may see purchase prices, cost rates and stock values.
+func (q *req) seesCost() bool { return anywhere(q.scope, resCost, authz.View) }
+
+// noCost is the refusal for a request that only serves costs.
+func noCost() error {
+	return forbidden("You do not have permission to see cost prices and stock values.")
+}
 
 type Handler struct {
 	pool *pgxpool.Pool

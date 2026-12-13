@@ -25,7 +25,7 @@ import { EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { fieldErrors, formError, InventoryPage, Loaded, Pager, Segmented, useDebounced } from "./shared";
+import { fieldErrors, formError, InventoryPage, Loaded, Pager, Segmented, useDebounced, useSeesCost } from "./shared";
 import { ItemImportButton } from "./item-import";
 
 type StatusFilter = "active" | "inactive" | "all";
@@ -33,6 +33,7 @@ type KindFilter = "" | ItemKind;
 
 export function ItemsView() {
   const { companyId, branchId, perms, href } = useCompany();
+  const cost = useSeesCost();
   const [search, setSearch] = useState("");
   const [kind, setKind] = useState<KindFilter>("");
   const [status, setStatus] = useState<StatusFilter>("active");
@@ -136,7 +137,7 @@ export function ItemsView() {
                       <TH>Item</TH>
                       <TH>Kind</TH>
                       <TH className="text-right">Sale price</TH>
-                      <TH className="text-right">Purchase price</TH>
+                      {cost && <TH className="text-right">Purchase price</TH>}
                       <TH className="text-right">GST</TH>
                       <TH className="text-right">
                         On hand
@@ -161,7 +162,7 @@ export function ItemsView() {
                           <Badge tone={it.kind === "goods" ? "neutral" : "outline"}>{it.kind === "goods" ? "Goods" : "Service"}</Badge>
                         </TD>
                         <TD className="text-right tabular-nums">{Number(it.salePrice) ? formatAmount(it.salePrice) : "—"}</TD>
-                        <TD className="text-right tabular-nums">{Number(it.purchasePrice) ? formatAmount(it.purchasePrice) : "—"}</TD>
+                        {cost && <TD className="text-right tabular-nums">{Number(it.purchasePrice) ? formatAmount(it.purchasePrice) : "—"}</TD>}
                         <TD className="text-right tabular-nums">{trimZeros(it.gstRate)}%</TD>
                         <TD className="text-right tabular-nums">
                           {it.onHand === null ? (
@@ -229,6 +230,7 @@ function ItemDialog({
 }) {
   const { call, refresh } = useInventoryCall();
   const { perms } = useCompany();
+  const cost = useSeesCost();
   const branches = perms.company.branches;
   const [code, setCode] = useState(item?.code ?? "");
   const [name, setName] = useState(item?.name ?? "");
@@ -405,17 +407,19 @@ function ItemDialog({
               onChange={(e) => setSalePrice(e.target.value)}
             />
           </Field>
-          <Field label="Purchase price" htmlFor="it-buy" error={errors.purchasePrice} hint={kind === "goods" ? "Values stock." : "Before GST."}>
-            <Input
-              id="it-buy"
-              inputMode="decimal"
-              className="text-right tabular-nums"
-              placeholder="0.00"
-              value={purchasePrice}
-              aria-invalid={!!errors.purchasePrice}
-              onChange={(e) => setPurchasePrice(e.target.value)}
-            />
-          </Field>
+          {cost && (
+            <Field label="Purchase price" htmlFor="it-buy" error={errors.purchasePrice} hint={kind === "goods" ? "Values stock." : "Before GST."}>
+              <Input
+                id="it-buy"
+                inputMode="decimal"
+                className="text-right tabular-nums"
+                placeholder="0.00"
+                value={purchasePrice}
+                aria-invalid={!!errors.purchasePrice}
+                onChange={(e) => setPurchasePrice(e.target.value)}
+              />
+            </Field>
+          )}
           {kind === "goods" && (
             <Field label="Reorder level" htmlFor="it-reorder" error={errors.reorderLevel} hint={`In ${unit || "units"}; 0 for none.`}>
               <Input

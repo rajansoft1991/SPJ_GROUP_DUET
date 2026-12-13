@@ -62,6 +62,8 @@ export type PermissionsResponse = {
   modules: string[];
   permissions: Record<string, Action[]>;
   branchPermissions: Record<string, Record<string, Action[]>>;
+  /** Screens where the user sees only the records they created. */
+  ownOnly?: string[];
 };
 
 export type SessionInfo = {

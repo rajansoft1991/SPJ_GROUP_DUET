@@ -36,6 +36,10 @@ type Config struct {
 	SeedDemo     bool
 	// MFAKey encrypts the authenticator secrets kept for two-step sign-in (AES-256-GCM).
 	MFAKey []byte
+	// MFAForAdmins makes two-step sign-in compulsory for super admins, group admins and company
+	// admins (MFA_FOR_ADMINS). On by default; in development it is off unless set, so the demo
+	// logins work without an authenticator app.
+	MFAForAdmins bool
 }
 
 func (c Config) IsDev() bool { return c.Env == "development" }
@@ -87,6 +91,7 @@ func Load(envFile string) (Config, error) {
 		errs = append(errs, err)
 	}
 	cfg.MFAKey = key
+	cfg.MFAForAdmins = get("MFA_FOR_ADMINS", map[bool]string{true: "false", false: "true"}[cfg.IsDev()]) == "true"
 	if !cfg.IsDev() && cfg.SeedDemo {
 		errs = append(errs, errors.New("SEED_DEMO must be false outside development"))
 	}

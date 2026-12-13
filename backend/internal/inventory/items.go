@@ -142,6 +142,12 @@ func (h *Handler) listItems(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
+	cost := q.seesCost()
+	if !cost {
+		for i := range list {
+			list[i].PurchasePrice = ""
+		}
+	}
 	var where *string
 	if q.scope.Branch != nil {
 		for _, b := range q.perms.Company.Branches {
@@ -158,6 +164,7 @@ func (h *Handler) listItems(w http.ResponseWriter, r *http.Request) {
 			"edit":     anywhere(q.scope, resItem, authz.Edit),
 			"download": anywhere(q.scope, resItem, authz.Download),
 			"import":   anywhere(q.scope, resItem, authz.Import) && anywhere(q.scope, resItem, authz.Create),
+			"cost":     cost,
 		},
 	})
 }
@@ -338,6 +345,9 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
+	if !q.seesCost() { // the form had no purchase price to fill in
+		p.purchase = 0
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		httpx.Internal(w, r, err)
@@ -420,6 +430,13 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 		if old.moved && old.unit != p.in.Unit {
 			return invalid(map[string]string{"unit": fmt.Sprintf("This item has stock movements recorded in %s, so its unit cannot change.", old.unit)})
 		}
+		if !q.seesCost() { // the form had no purchase price to show, so keep the one on file
+			v, err := tax.ParseFixed(old.purchase, tax.ScaleMoney)
+			if err != nil {
+				return err
+			}
+			p.purchase = v
+		}
 		active := old.active
 		if p.in.IsActive != nil {
 			active = *p.in.IsActive
@@ -480,6 +497,7 @@ func (h *Handler) exportItems(w http.ResponseWriter, r *http.Request) {
 	cw := csv.NewWriter(&buf)
 	_ = cw.Write(header)
 	n := 0
+	cost := q.seesCost()
 	err := h.tx(q, resItem, authz.Download, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `SELECT `+itemCols+itemFrom+` ORDER BY i.name LIMIT `+strconv.Itoa(exportLimit),
 			f.search, f.kind, f.status, q.scope.Branch, f.low)
@@ -497,6 +515,9 @@ func (h *Handler) exportItems(w http.ResponseWriter, r *http.Request) {
 			}
 			if !it.IsActive {
 				status = "Inactive"
+			}
+			if !cost {
+				it.PurchasePrice = ""
 			}
 			_ = cw.Write([]string{tax.SafeCell(it.Code), tax.SafeCell(it.Name), map[string]string{"goods": "Goods", "service": "Service"}[it.Kind],
 				it.HSN, it.Unit, it.SalePrice, it.PurchasePrice, it.GSTRate, it.ReorderLevel, onHand, status})

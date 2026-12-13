@@ -55,7 +55,7 @@ func TestParseDocument(t *testing.T) {
 	}
 	for _, c := range cases {
 		d := &docs{k: c.k}
-		_, fields := d.parse(&c.in)
+		_, fields := d.parse(&c.in, true)
 		switch {
 		case c.field == "" && len(fields) > 0:
 			t.Errorf("%s: unexpected errors %v", c.name, fields)

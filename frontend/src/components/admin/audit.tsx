@@ -93,6 +93,18 @@ function describe(e: AuditEntry): string {
       return d.previousName && d.previousName !== d.role ? `Renamed the role ${str(d.previousName)} to ${str(d.role)}` : `Updated the role ${str(d.role)}`;
     case "role.permissions_saved":
       return `Changed permissions of ${str(d.role)}: ${str(d.added)} added, ${str(d.removed)} removed`;
+    case "role.approval_limits_saved": {
+      const set = Object.entries((d.limits as Record<string, string>) ?? {})
+        .map(([what, amt]) => `${what} up to ₹${formatAmount(amt)}`)
+        .join(", ");
+      return set ? `Set approval limits of ${str(d.role)}: ${set}` : `Removed every approval limit of ${str(d.role)}`;
+    }
+    case "role.own_records_saved": {
+      const screens = (d.screens as string[] | undefined) ?? [];
+      return screens.length
+        ? `Limited ${str(d.role)} to own records on ${screens.join(", ")}`
+        : `Let ${str(d.role)} see everyone's documents again`;
+    }
     case "role.deleted":
       return `Deleted the role ${str(d.role)}`;
     case "settings.branch_created":

@@ -38,8 +38,22 @@ func FailFields(w http.ResponseWriter, status int, code, message string, fields 
 	JSON(w, status, map[string]Error{"error": {Code: code, Message: message, Fields: fields}})
 }
 
-// Internal logs the error and returns a generic 500.
+// Problem is an error that carries its own answer to the client. Internal sends it as it is, so a
+// package can return one from deep inside a transaction without its own error type.
+type Problem struct {
+	Status        int
+	Code, Message string
+}
+
+func (p *Problem) Error() string { return p.Message }
+
+// Internal logs the error and returns a generic 500, unless the error is a Problem.
 func Internal(w http.ResponseWriter, r *http.Request, err error) {
+	var pr *Problem
+	if errors.As(err, &pr) {
+		Fail(w, pr.Status, pr.Code, pr.Message)
+		return
+	}
 	slog.Error("request failed", "err", err, "path", r.URL.Path, "request_id", middleware.GetReqID(r.Context()))
 	Fail(w, http.StatusInternalServerError, "internal", "Something went wrong. Please try again.")
 }

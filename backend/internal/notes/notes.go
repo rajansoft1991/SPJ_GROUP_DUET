@@ -435,6 +435,9 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 			if s.date.After(tax.Today()) {
 				return conflict("future", "This "+k.label+" is dated in the future. Edit its date first.")
 			}
+			if err := q.perms.CheckLimitText(k.resource, s.branch, s.total); err != nil {
+				return err
+			}
 			// Other notes may have been approved since this draft was saved: check the limits again.
 			p, err := storedInput(q, tx, id, s)
 			if err != nil {
