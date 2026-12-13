@@ -168,6 +168,7 @@ export function SupplierDialog({
   const [code, setCode] = useState(supplier?.code ?? "");
   const [name, setName] = useState(supplier?.name ?? "");
   const [gstin, setGstin] = useState(supplier?.gstin ?? "");
+  const [pan, setPan] = useState(supplier?.pan ?? "");
   const [stateCode, setStateCode] = useState(supplier?.stateCode ?? "");
   const [address, setAddress] = useState<Address>({ ...emptyAddress, ...supplier?.address });
   const [email, setEmail] = useState(supplier?.email ?? "");
@@ -177,7 +178,7 @@ export function SupplierDialog({
 
   const save = useMutation({
     mutationFn: () => {
-      const body = { name, gstin, stateCode, address, email, phone, creditDays: Number(creditDays) || 0 };
+      const body = { name, gstin, pan: GSTIN.test(gstin) ? "" : pan, stateCode, address, email, phone, creditDays: Number(creditDays) || 0 };
       return supplier
         ? call<void>(`suppliers/${supplier.id}`, "PUT", { ...body, isActive }).then(() => ({ id: supplier.id, code: supplier.code }))
         : call<{ id: string; code: string }>("suppliers", "POST", { ...body, code });
@@ -194,7 +195,7 @@ export function SupplierDialog({
   });
   const errors = fieldErrors(save.error);
   const general = formError(save.error, [
-    "code", "name", "gstin", "stateCode", "email", "phone", "creditDays", "address.line1", "address.line2", "address.city", "address.postalCode",
+    "code", "name", "gstin", "pan", "stateCode", "email", "phone", "creditDays", "address.line1", "address.line2", "address.city", "address.postalCode",
   ]);
   const addr = (k: keyof Address) => (e: React.ChangeEvent<HTMLInputElement>) => setAddress((a) => ({ ...a, [k]: e.target.value }));
   const gstinState = GSTIN.test(gstin) ? gstin.slice(0, 2) : null;
@@ -256,6 +257,23 @@ export function SupplierDialog({
                 setGstin(v);
                 if (GSTIN.test(v) && stateName(v.slice(0, 2))) setStateCode(v.slice(0, 2));
               }}
+            />
+          </Field>
+          <Field
+            label="PAN"
+            htmlFor="su-pan"
+            error={errors.pan}
+            hint={gstinState ? "Taken from the GSTIN." : "Needed for TDS on payments to this supplier."}
+          >
+            <Input
+              id="su-pan"
+              className="font-mono uppercase"
+              maxLength={10}
+              placeholder="AABCS1234F"
+              value={gstinState ? gstin.slice(2, 12) : pan}
+              disabled={!!gstinState}
+              aria-invalid={!!errors.pan}
+              onChange={(e) => setPan(e.target.value.toUpperCase().replace(/\s/g, ""))}
             />
           </Field>
           <Field

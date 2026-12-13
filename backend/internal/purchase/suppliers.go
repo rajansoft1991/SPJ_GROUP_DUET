@@ -31,6 +31,7 @@ type supplier struct {
 	Code       string     `json:"code"`
 	Name       string     `json:"name"`
 	GSTIN      string     `json:"gstin"`
+	PAN        string     `json:"pan"`
 	StateCode  string     `json:"stateCode"`
 	State      string     `json:"state"`
 	Address    address    `json:"address"`
@@ -45,13 +46,13 @@ type supplier struct {
 }
 
 const supplierCols = `s.id, s.code, s.name, COALESCE(s.gstin, ''), s.state_code, s.address, COALESCE(s.email, ''),
-	COALESCE(s.phone, ''), s.credit_days, s.is_active, s.created_at, s.updated_at`
+	COALESCE(s.phone, ''), s.credit_days, s.is_active, s.created_at, s.updated_at, COALESCE(s.pan, '')`
 
 func scanSupplier(row pgx.Row, extra ...any) (supplier, error) {
 	var s supplier
 	var addr []byte
 	dest := append([]any{&s.ID, &s.Code, &s.Name, &s.GSTIN, &s.StateCode, &addr, &s.Email, &s.Phone,
-		&s.CreditDays, &s.IsActive, &s.CreatedAt, &s.UpdatedAt}, extra...)
+		&s.CreditDays, &s.IsActive, &s.CreatedAt, &s.UpdatedAt, &s.PAN}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return s, err
 	}
@@ -119,6 +120,7 @@ type supplierInput struct {
 	Code       string  `json:"code"`
 	Name       string  `json:"name"`
 	GSTIN      string  `json:"gstin"`
+	PAN        string  `json:"pan"`
 	StateCode  string  `json:"stateCode"`
 	Address    address `json:"address"`
 	Email      string  `json:"email"`
@@ -132,6 +134,7 @@ var (
 	emailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 	phonePattern = regexp.MustCompile(`^\+?[0-9][0-9 -]{5,18}$`)
 	pinPattern   = regexp.MustCompile(`^[0-9A-Z -]{3,10}$`)
+	panPattern   = regexp.MustCompile(`^[A-Z]{5}[0-9]{4}[A-Z]$`)
 )
 
 func (in *supplierInput) check() map[string]string {
@@ -157,6 +160,15 @@ func (in *supplierInput) check() map[string]string {
 		case in.StateCode != in.GSTIN[:2]:
 			f["gstin"] = fmt.Sprintf("This GSTIN is registered in %s, not %s.", tax.StateOrCode(in.GSTIN[:2]), tax.StateOrCode(in.StateCode))
 		}
+	}
+	in.PAN = strings.ToUpper(strings.ReplaceAll(t(in.PAN), " ", ""))
+	switch {
+	case in.PAN != "" && !panPattern.MatchString(in.PAN):
+		f["pan"] = "A PAN has 10 characters, like AABCS1234F."
+	case in.PAN != "" && in.GSTIN != "" && f["gstin"] == "" && in.GSTIN[2:12] != in.PAN:
+		f["pan"] = "This PAN is not the one in the GSTIN (" + in.GSTIN[2:12] + ")."
+	case in.PAN == "" && in.GSTIN != "" && f["gstin"] == "" && panPattern.MatchString(in.GSTIN[2:12]):
+		in.PAN = in.GSTIN[2:12]
 	}
 	if tax.StateName(in.StateCode) == "" {
 		f["stateCode"] = "Choose the state the supplier bills from."
@@ -210,9 +222,9 @@ func (h *Handler) createSupplier(w http.ResponseWriter, r *http.Request) {
 			code = fmt.Sprintf("S%04d", n)
 		}
 		if _, err := tx.Exec(q.ctx, `
-			INSERT INTO suppliers (id, company_id, code, name, gstin, state_code, address, email, phone, credit_days, created_by)
-			VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), NULLIF($9, ''), $10, $11)`,
-			id, q.company, code, in.Name, in.GSTIN, in.StateCode, addr, in.Email, in.Phone, in.CreditDays, q.p.UserID); err != nil {
+			INSERT INTO suppliers (id, company_id, code, name, gstin, state_code, address, email, phone, credit_days, created_by, pan)
+			VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), NULLIF($9, ''), $10, $11, NULLIF($12, ''))`,
+			id, q.company, code, in.Name, in.GSTIN, in.StateCode, addr, in.Email, in.Phone, in.CreditDays, q.p.UserID, in.PAN); err != nil {
 			return err
 		}
 		q.audit(tx, "purchase.supplier_created", "supplier", id.String(), map[string]any{"supplier": in.Name, "code": code})
@@ -258,8 +270,8 @@ func (h *Handler) updateSupplier(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := tx.Exec(q.ctx, `
 			UPDATE suppliers SET name = $2, gstin = NULLIF($3, ''), state_code = $4, address = $5, email = NULLIF($6, ''),
-			       phone = NULLIF($7, ''), credit_days = $8, is_active = $9, updated_by = $10, updated_at = now()
-			 WHERE id = $1`, sid, in.Name, in.GSTIN, in.StateCode, addr, in.Email, in.Phone, in.CreditDays, active, q.p.UserID); err != nil {
+			       phone = NULLIF($7, ''), credit_days = $8, is_active = $9, updated_by = $10, updated_at = now(), pan = NULLIF($11, '')
+			 WHERE id = $1`, sid, in.Name, in.GSTIN, in.StateCode, addr, in.Email, in.Phone, in.CreditDays, active, q.p.UserID, in.PAN); err != nil {
 			return err
 		}
 		details := map[string]any{"supplier": in.Name}

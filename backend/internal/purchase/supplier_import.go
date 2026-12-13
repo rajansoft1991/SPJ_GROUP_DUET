@@ -173,9 +173,9 @@ func (h *Handler) importSuppliers(w http.ResponseWriter, r *http.Request) {
 				}
 				addr, _ := json.Marshal(s.in.Address)
 				if _, err := tx.Exec(q.ctx, `
-					INSERT INTO suppliers (id, company_id, code, name, gstin, state_code, address, email, phone, credit_days, created_by)
-					VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), NULLIF($9, ''), $10, $11)`,
-					id, q.company, s.in.Code, s.in.Name, s.in.GSTIN, s.in.StateCode, addr, s.in.Email, s.in.Phone, s.in.CreditDays, q.p.UserID); err != nil {
+					INSERT INTO suppliers (id, company_id, code, name, gstin, state_code, address, email, phone, credit_days, created_by, pan)
+					VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), NULLIF($9, ''), $10, $11, NULLIF($12, ''))`,
+					id, q.company, s.in.Code, s.in.Name, s.in.GSTIN, s.in.StateCode, addr, s.in.Email, s.in.Phone, s.in.CreditDays, q.p.UserID, s.in.PAN); err != nil {
 					return err
 				}
 				s.out.ID = &id

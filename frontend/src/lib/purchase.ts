@@ -11,6 +11,8 @@ export type Supplier = {
   code: string;
   name: string;
   gstin: string;
+  /** Permanent account number; the middle of the GSTIN for a registered supplier. */
+  pan: string;
   stateCode: string;
   state: string;
   address: Address;

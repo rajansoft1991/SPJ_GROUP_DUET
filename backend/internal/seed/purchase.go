@@ -60,8 +60,8 @@ func demoPurchase(ctx context.Context, pool *pgxpool.Pool) error {
 			for _, s := range demoSuppliers {
 				addr, _ := json.Marshal(map[string]string{"line1": s.line1, "line2": "", "city": s.city, "postalCode": s.pin})
 				if _, err := tx.Exec(ctx, `
-					INSERT INTO suppliers (id, company_id, code, name, gstin, state_code, address, credit_days)
-					VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, $8)`,
+					INSERT INTO suppliers (id, company_id, code, name, gstin, state_code, address, credit_days, pan)
+					VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, $8, NULLIF(substring($5 FROM 3 FOR 10), ''))`,
 					newID(), cid, s.code, s.name, s.gstin, s.state, addr, s.creditDays); err != nil {
 					return err
 				}

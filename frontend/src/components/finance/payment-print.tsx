@@ -154,9 +154,16 @@ function Paper({ d, copy }: { d: PaymentPrint; copy: number }) {
         <section className="space-y-2 border-b border-neutral-300 py-3">
           <p>
             {receipt ? "Received with thanks from" : "Paid to"} <span className="font-semibold">{p.party.name}</span> the sum of{" "}
-            <span className="font-semibold">₹{formatAmount(p.amount)}</span> ({amountInWords(p.amount)}) {how}
+            <span className="font-semibold">₹{formatAmount(p.tdsSection ? p.netPaid : p.amount)}</span> ({amountInWords(p.tdsSection ? p.netPaid : p.amount)}) {how}
             {receipt ? `, into ${p.account.name}` : `, from ${p.account.name}`}.
           </p>
+          {p.tdsSection && (
+            <p>
+              Tax deducted at source: <span className="font-semibold">₹{formatAmount(p.tdsAmount)}</span> under {p.tdsLabel} at {p.tdsRate}% on ₹
+              {formatAmount(p.tdsBase)}
+              {p.partyPan ? `, PAN ${p.partyPan}` : ""}. Together they settle ₹{formatAmount(p.amount)}.
+            </p>
+          )}
           {p.narration && <p className="whitespace-pre-line text-neutral-700">{p.narration}</p>}
         </section>
 

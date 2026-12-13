@@ -55,6 +55,10 @@ type paymentInput struct {
 	Narration      string            `json:"narration"`
 	Allocations    []allocationInput `json:"allocations"`
 	Version        int               `json:"version"`
+	TDSSection     string            `json:"tdsSection"`
+	TDSRate        tax.Dec           `json:"tdsRate"`
+	TDSBase        tax.Dec           `json:"tdsBase"`
+	TDSAmount      tax.Dec           `json:"tdsAmount"`
 }
 
 type allocation struct {
@@ -82,6 +86,11 @@ type parsedPayment struct {
 	seriesDocType  string // finance.receipt | finance.payment
 	kindLabel      string // receipt | payment
 	documentPlural string // invoices | bills
+	tdsSection     string
+	tdsRate        int64 // hundredths of a percent
+	tdsBase        int64
+	tdsAmount      int64
+	partyPAN       string
 }
 
 const maxAllocations = 200
@@ -194,6 +203,7 @@ func parsePayment(in *paymentInput) (*parsedPayment, map[string]string) {
 	if p.amount > 0 && p.allocated > p.amount {
 		f["allocations"] = fmt.Sprintf("You have allocated %s, more than the %s %s.", tax.Rupees(p.allocated), tax.Rupees(p.amount), p.kindLabel)
 	}
+	p.parseTDS(in, f)
 	return p, f
 }
 
@@ -309,8 +319,11 @@ func (h *Handler) resolvePayment(q *req, tx pgx.Tx, p *parsedPayment, action aut
 		return forbidden(fmt.Sprintf("You cannot %s payments and receipts at %s.", verb(action), p.branch.Name))
 	}
 	bad := map[string]string{}
-	table := map[string]string{"customer": "customers", "supplier": "suppliers"}[p.partyType]
-	err = tx.QueryRow(q.ctx, `SELECT name FROM `+table+` WHERE id = $1`, p.in.PartyID).Scan(&p.partyName)
+	if p.partyType == "supplier" {
+		err = tx.QueryRow(q.ctx, `SELECT name, COALESCE(pan, '') FROM suppliers WHERE id = $1`, p.in.PartyID).Scan(&p.partyName, &p.partyPAN)
+	} else {
+		err = tx.QueryRow(q.ctx, `SELECT name FROM customers WHERE id = $1`, p.in.PartyID).Scan(&p.partyName)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		bad["partyId"] = "Choose a " + p.partyType + " of this company."
 	} else if err != nil {
@@ -351,7 +364,8 @@ func (h *Handler) resolvePayment(q *req, tx pgx.Tx, p *parsedPayment, action aut
 
 func (p *parsedPayment) details() map[string]any {
 	return map[string]any{"kind": p.kind, "branch": p.branch.Name, "party": p.partyName, "amount": tax.Money(p.amount),
-		"account": p.accountName, "mode": p.mode, "documents": len(p.allocs), "allocated": tax.Money(p.allocated)}
+		"account": p.accountName, "mode": p.mode, "documents": len(p.allocs), "allocated": tax.Money(p.allocated),
+		"tdsSection": p.tdsSection, "tds": tax.Money(p.tdsAmount)}
 }
 
 func (h *Handler) writeAllocations(q *req, tx pgx.Tx, id uuid.UUID, docType string, allocs []allocation) error {
@@ -407,10 +421,13 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO payments (id, company_id, branch_id, kind, party_type, party_id, party_name, account_id, payment_date, amount,
-			                      mode, instrument_no, instrument_date, reference, narration, idempotency_key, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, $11, NULLIF($12, ''), $13, NULLIF($14, ''), $15, $16, $17)`,
+			                      mode, instrument_no, instrument_date, reference, narration, idempotency_key, created_by,
+			                      tds_section, tds_rate, tds_base, tds_amount, party_pan)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, $11, NULLIF($12, ''), $13, NULLIF($14, ''), $15, $16, $17,
+			        NULLIF($18, ''), $19::numeric, $20::numeric, $21::numeric, NULLIF($22, ''))`,
 			id, q.company, p.branch.ID, p.kind, p.partyType, p.in.PartyID, p.partyName, p.in.AccountID, p.date, tax.Money(p.amount),
-			p.mode, p.instNo, p.instDate, p.ref, p.narration, key, q.p.UserID); err != nil {
+			p.mode, p.instNo, p.instDate, p.ref, p.narration, key, q.p.UserID,
+			p.tdsSection, tax.FormatFixed(p.tdsRate, 2), tax.Money(p.tdsBase), tax.Money(p.tdsAmount), p.partyPAN); err != nil {
 			return err
 		}
 		if err := h.writeAllocations(q, tx, id, p.docType, p.allocs); err != nil {
@@ -513,9 +530,11 @@ func (h *Handler) updatePayment(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `
 			UPDATE payments SET branch_id = $2, party_id = $3, party_name = $4, account_id = $5, payment_date = $6, amount = $7::numeric,
 			       mode = $8, instrument_no = NULLIF($9, ''), instrument_date = $10, reference = NULLIF($11, ''), narration = $12,
-			       version = version + 1, updated_by = $13, updated_at = now()
+			       version = version + 1, updated_by = $13, updated_at = now(),
+			       tds_section = NULLIF($14, ''), tds_rate = $15::numeric, tds_base = $16::numeric, tds_amount = $17::numeric, party_pan = NULLIF($18, '')
 			 WHERE id = $1`, id, p.branch.ID, p.in.PartyID, p.partyName, p.in.AccountID, p.date, tax.Money(p.amount),
-			p.mode, p.instNo, p.instDate, p.ref, p.narration, q.p.UserID); err != nil {
+			p.mode, p.instNo, p.instDate, p.ref, p.narration, q.p.UserID,
+			p.tdsSection, tax.FormatFixed(p.tdsRate, 2), tax.Money(p.tdsBase), tax.Money(p.tdsAmount), p.partyPAN); err != nil {
 			return err
 		}
 		if err := h.writeAllocations(q, tx, id, p.docType, p.allocs); err != nil {
