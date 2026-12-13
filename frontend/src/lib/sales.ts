@@ -57,7 +57,31 @@ export type InvoicesResponse = {
   postedValue: string;
   /** Still owed on the approved invoices that match the filters. */
   outstanding: string;
-  can: { create: boolean; download: boolean };
+  can: { create: boolean; download: boolean; import: boolean };
+};
+
+export type InvoiceEmail = { to: string[]; cc: string[]; sentBy: string; sentAt: string };
+
+/** One invoice found in an import file. */
+export type ImportedInvoice = {
+  key: string;
+  row: number;
+  branch: string;
+  customer: string;
+  invoiceDate: string;
+  lines: number;
+  taxable: string;
+  tax: string;
+  total: string;
+  id?: string;
+};
+
+/** What the import endpoint answers: ok false lists the mistakes, row by row; nothing is saved then. */
+export type ImportResult = {
+  ok: boolean;
+  committed: boolean;
+  errors: { row: number; column?: string; message: string }[];
+  invoices: ImportedInvoice[];
 };
 
 export type CustomerSnapshot = {
@@ -128,7 +152,9 @@ export type Invoice = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
-  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; receive: boolean; note: boolean };
+  /** Times the approved invoice was sent by email from the server, newest first. */
+  emails: InvoiceEmail[];
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; email: boolean; receive: boolean; note: boolean };
 };
 
 export type PrintResponse = {

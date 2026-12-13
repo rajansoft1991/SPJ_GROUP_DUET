@@ -41,6 +41,16 @@ npm run dev
 
 If port 3000 is taken, Next picks the next free port. Then set `APP_BASE_URL` in `backend\.env` to that address, so password-reset and invitation links in emails point to the right place. In development those emails are written to the API log instead of being sent.
 
+**Email.** To send invoices and reset or invitation links by email, set an SMTP account in `backend\.env`:
+
+```
+SMTP_HOST=smtp.gmail.com        # or your provider's server
+SMTP_PORT=587                   # 587 uses STARTTLS; 465 uses TLS from the start
+SMTP_USER=accounts@yourcompany.in
+SMTP_PASSWORD=app-password
+MAIL_FROM=SPJ Accounts <accounts@yourcompany.in>
+```
+
 ## Demo logins
 
 All demo users share the password in the `DemoPassword` constant in [`backend/internal/seed/seed.go`](backend/internal/seed/seed.go). They exist only when `SEED_DEMO=true` and `APP_ENV=development`.
@@ -120,7 +130,9 @@ Under **Sales** in each company: **Sales invoices** and **Customers**.
 - **Form.** Pick a customer (or add one on the spot) and items by searching. The due date follows the customer's credit days. Totals and the amount in words update as you type. "Save and approve" does both in one go for people who can approve.
 - **List.** Tabs by status with counts, search by number, customer, GSTIN or reference, a date range, a branch filter, sortable columns, and the approved value of what is shown. The filters stay in the address, so Back returns to the same list. Export downloads the filtered list as CSV.
 - **Print.** An A4 tax invoice with the company, the bill-to party, HSN/SAC codes, tax per line, totals and the amount in words. Drafts and cancelled invoices print with a watermark. Printing an approved invoice is counted, and the count is shown on the invoice.
-- **Permissions, per action and branch.** View, Read, Create, Edit, Delete (also used to cancel), Approve, Print and Download each need the permission at the invoice's branch. A user whose role covers one branch sees only that branch's invoices; the database itself enforces this with row-level security, not only the API.
+- **PDF and email.** The **PDF** button downloads the same invoice as a PDF made on the server (with the e-invoice QR code and e-way bill number when they exist). **Email** sends an approved invoice to the customer's address (or any you type, with Cc) as a PDF attachment; replies go to the sender's own address, and each send shows in the invoice's history. Email needs an SMTP account in `backend/.env` (see below); without one the button explains that email is not set up. The PDF font covers English and the ₹ sign, not Devanagari names.
+- **Import.** **Import** reads a CSV file, one row per invoice line; rows with the same *Invoice key* make one invoice. Download the template from the dialog. Branch and customer go by code (or the customer's GSTIN); an *Item code* fills the description, HSN, unit, rate and GST rate from the item; dates may be `YYYY-MM-DD` or `DD-MM-YYYY`; a blank due date uses the customer's credit days. **Check the file** lists every mistake by row and column without saving anything; **Import** then saves every invoice as a draft, or none. A reference already used for the same customer is refused, so a file imported twice is caught. Up to 500 invoices and 3,000 rows a file. Needs Import and Create at the branch.
+- **Permissions, per action and branch.** View, Read, Create, Edit, Delete (also used to cancel), Approve, Print (also PDF and email), Download and Import each need the permission at the invoice's branch. A user whose role covers one branch sees only that branch's invoices; the database itself enforces this with row-level security, not only the API.
 - **Safety.** A form submitted twice creates one invoice (an `Idempotency-Key` header). Two people editing the same draft cannot overwrite each other: the second save is refused and asks to reload.
 
 Every change, approval, cancellation, print and export is written to the audit log (filter **Sales**).

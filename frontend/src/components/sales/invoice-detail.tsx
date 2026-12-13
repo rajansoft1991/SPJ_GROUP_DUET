@@ -19,6 +19,7 @@ import { PaymentsCard, PaymentStatusBadge } from "@/components/documents/payment
 import { DocNotesCard } from "@/components/notes/doc-card";
 import { EInvoiceCard } from "@/components/einvoice/panel";
 import { EWayBillCard } from "@/components/ewaybill/panel";
+import { EmailButton, PdfButton } from "./invoice-email";
 import { fieldErrors, formatDate, Loaded, SalesPage, StatusBadge } from "./shared";
 
 export function InvoiceDetailView({ invoiceId }: { invoiceId: string }) {
@@ -112,6 +113,8 @@ function Detail({ inv }: { inv: Invoice }) {
                 Print
               </Link>
             )}
+            {inv.can.print && <PdfButton inv={inv} />}
+            {inv.can.email && <EmailButton inv={inv} />}
             {inv.can.edit && (
               <Link href={href(`sales/invoices/${inv.id}/edit`)} className={buttonClass(inv.can.approve ? "outline" : "primary")}>
                 <Pencil />
@@ -268,6 +271,14 @@ function Detail({ inv }: { inv: Invoice }) {
                 <Event at={inv.createdAt} who={inv.createdBy} what="Created as a draft" />
                 {inv.updatedAt && inv.updatedBy && <Event at={inv.updatedAt} who={inv.updatedBy} what="Last edited" />}
                 {inv.postedAt && <Event at={inv.postedAt} who={inv.postedBy} what={`Approved as ${inv.number}`} tone="success" />}
+                {[...inv.emails].reverse().map((m) => (
+                  <Event
+                    key={m.sentAt}
+                    at={m.sentAt}
+                    who={m.sentBy}
+                    what={`Emailed to ${[...m.to, ...m.cc].join(", ")}`}
+                  />
+                ))}
                 {inv.cancelledAt && <Event at={inv.cancelledAt} who={inv.cancelledBy} what="Cancelled" tone="danger" />}
               </ol>
               {inv.status !== "draft" && (

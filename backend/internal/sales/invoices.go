@@ -245,6 +245,8 @@ func verb(a authz.Action) string {
 		return "delete or cancel"
 	case authz.Print:
 		return "print"
+	case authz.Import:
+		return "import"
 	}
 	return "open"
 }
@@ -660,6 +662,7 @@ type invoiceView struct {
 	CancelledBy    *string             `json:"cancelledBy"`
 	CancelledAt    *time.Time          `json:"cancelledAt"`
 	CancelReason   *string             `json:"cancelReason"`
+	Emails         []emailRow          `json:"emails"`
 	Can            map[string]bool     `json:"can"`
 }
 
@@ -713,10 +716,16 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 		return nil, err
 	}
 	at := func(a authz.Action) bool { return q.perms.CanAt(resInvoice, a, v.Branch.ID) }
+	v.Emails = []emailRow{}
+	if v.Status != "draft" && at(authz.Print) {
+		if v.Emails, err = loadEmails(q, tx, id); err != nil {
+			return nil, err
+		}
+	}
 	draft, posted := v.Status == "draft", v.Status == "posted"
 	v.Can = map[string]bool{
 		"edit": draft && at(authz.Edit), "delete": draft && at(authz.Delete), "approve": draft && at(authz.Approve),
-		"cancel": posted && at(authz.Delete), "print": at(authz.Print),
+		"cancel": posted && at(authz.Delete), "print": at(authz.Print), "email": posted && at(authz.Print),
 		"note":    posted && q.perms.CanAt("sales.credit_note", authz.Create, v.Branch.ID),
 		"receive": posted && paid < total && q.perms.CanAt(resPayment, authz.Create, v.Branch.ID),
 	}
@@ -748,51 +757,16 @@ func (h *Handler) printInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
-	var v *invoiceView
-	var einv *einvoice.Printed
-	var ewb *einvoice.PrintedEWB
-	var company struct {
-		LegalName string          `json:"legalName"`
-		GSTIN     string          `json:"gstin"`
-		Address   json.RawMessage `json:"address"`
-		Currency  string          `json:"currency"`
-	}
-	var branch struct {
-		Name      string          `json:"name"`
-		Address   json.RawMessage `json:"address"`
-		StateCode string          `json:"stateCode"`
-		State     string          `json:"state"`
-	}
+	var d *printData
 	err := h.tx(q, resInvoice, authz.Print, func(tx pgx.Tx) (err error) {
-		if v, err = h.loadInvoice(q, tx, id); err != nil {
-			return err
-		}
-		if !v.Can["print"] {
-			return forbidden("You cannot print invoices at " + v.Branch.Name + ".")
-		}
-		var state string
-		if err := tx.QueryRow(q.ctx, `
-			SELECT c.legal_name, COALESCE(NULLIF(b.gstin, ''), c.tax_id, ''), c.base_currency,
-			       COALESCE((SELECT h.address FROM branches h WHERE h.company_id = c.id AND h.kind = 'head_office' AND h.is_active LIMIT 1), '{}'),
-			       b.name, COALESCE(b.address, '{}'), COALESCE(b.address->>'state', '')
-			  FROM companies c JOIN branches b ON b.company_id = c.id WHERE c.id = $1 AND b.id = $2`, q.company, v.Branch.ID).
-			Scan(&company.LegalName, &company.GSTIN, &company.Currency, &company.Address, &branch.Name, &branch.Address, &state); err != nil {
-			return err
-		}
-		branch.StateCode = tax.StateCodeOf(state)
-		branch.State = tax.StateName(branch.StateCode)
-		einv, err = einvoice.ForPrint(q.ctx, tx, einvoice.DocInvoice, id)
-		if err != nil {
-			return err
-		}
-		ewb, err = einvoice.EWBForPrint(q.ctx, tx, einvoice.DocInvoice, id)
+		d, err = h.loadPrint(q, tx, id)
 		return err
 	})
 	if err != nil {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"invoice": v, "company": company, "branch": branch, "einvoice": einv, "ewaybill": ewb})
+	httpx.JSON(w, http.StatusOK, d)
 }
 
 // recordPrint counts a printed copy of an approved invoice, just before the browser prints it.
@@ -970,6 +944,7 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 		"can": map[string]bool{
 			"create":   anywhere(q.scope, resInvoice, authz.Create),
 			"download": anywhere(q.scope, resInvoice, authz.Download),
+			"import":   anywhere(q.scope, resInvoice, authz.Import) && anywhere(q.scope, resInvoice, authz.Create),
 		},
 	})
 }
