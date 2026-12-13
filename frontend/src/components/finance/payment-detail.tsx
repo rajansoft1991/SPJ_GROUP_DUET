@@ -184,6 +184,13 @@ function Detail({ payment: d }: { payment: Payment }) {
               <Info label="Branch" value={d.branch.name} />
               <Info label="Date" value={formatDate(d.date)} />
               <Info label="Amount" value={rupees(d.amount)} />
+              {d.tdsSection && (
+                <>
+                  <Info label="TDS" value={`${rupees(d.tdsAmount)} · ${d.tdsLabel} at ${d.tdsRate}% on ${rupees(d.tdsBase)}`} />
+                  <Info label="Paid to the supplier" value={rupees(d.netPaid)} />
+                  <Info label="Supplier's PAN" value={d.partyPan || "Not recorded: 20% applies without a PAN"} />
+                </>
+              )}
               <Info label={d.kind === "receipt" ? "Received into" : "Paid from"} value={`${d.account.code} ${d.account.name}`} />
               <Info label="Mode" value={d.modeLabel} />
               {d.mode !== "cash" && (

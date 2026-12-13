@@ -221,6 +221,7 @@ func (h *Handler) bank(w http.ResponseWriter, r *http.Request) {
 		"can": map[string]bool{
 			"clear": edit, "save": companyWide(q, authz.Create) == nil, "download": companyWide(q, authz.Download) == nil,
 			"journal": anywhere(q.scope, resJournal, authz.Read),
+			"import":  edit && companyWide(q, authz.Import) == nil,
 		},
 	})
 }

@@ -159,7 +159,7 @@ export type JournalsResponse = {
   sources: { value: Source; label: string }[];
   branches: BranchRef[];
   today: string;
-  can: { create: boolean; download: boolean };
+  can: { create: boolean; download: boolean; import: boolean };
 };
 
 export type JournalLine = {
@@ -300,6 +300,15 @@ export type Payment = {
   instrumentDate: string;
   reference: string;
   narration: string;
+  /** Tax deducted at source on a payment to a supplier; "" when none. */
+  tdsSection: string;
+  tdsLabel: string;
+  tdsRate: string;
+  tdsBase: string;
+  tdsAmount: string;
+  /** What went through the cash or bank account: the amount less TDS. */
+  netPaid: string;
+  partyPan: string;
   allocations: Allocation[];
   allocated: string;
   unallocated: string;
@@ -324,6 +333,40 @@ export type PaymentOptions = {
   accounts: { id: string; code: string; name: string; cash: boolean }[];
   modes: { value: PaymentMode; label: string }[];
   today: string;
+  tdsSections: TDSSection[];
+};
+
+export type TDSSection = { code: string; label: string; reference: string; rate: string; threshold: string };
+
+/** Tax at a rate in hundredths of a percent on a base in paise, rounded to the rupee. */
+export function tdsOn(base: bigint, rate: bigint) {
+  const p = (base * rate) / BigInt(10000);
+  return ((p + BigInt(50)) / BigInt(100)) * BigInt(100);
+}
+
+export type TDSRow = {
+  paymentId: string;
+  number: string;
+  date: string;
+  branch: string;
+  supplier: string;
+  pan: string;
+  section: string;
+  label: string;
+  base: string;
+  rate: string;
+  tds: string;
+  paid: string;
+};
+
+export type TDSResponse = {
+  from: string;
+  to: string;
+  rows: TDSRow[];
+  totals: { section: string; label: string; payments: number; base: string; tds: string; noPan: number }[];
+  total: string;
+  sections: TDSSection[];
+  can: { download: boolean };
 };
 
 export type OpenDocument = {
@@ -510,7 +553,38 @@ export type BankResponse = {
   lines: BankLine[];
   truncated: boolean;
   history: Reconciliation[];
-  can: { clear: boolean; save: boolean; download: boolean; journal: boolean };
+  can: { clear: boolean; save: boolean; download: boolean; journal: boolean; import: boolean };
+};
+
+export type StatementMatch = {
+  entryId: string;
+  lineNo: number;
+  date: string;
+  number: string;
+  narration: string;
+  party: string;
+  instrument: string;
+  byReference: boolean;
+};
+
+export type StatementRow = {
+  row: number;
+  date: string;
+  description: string;
+  reference: string;
+  withdrawal: string;
+  deposit: string;
+  match: StatementMatch | null;
+  reason?: string;
+};
+
+export type StatementImportResult = {
+  ok: boolean;
+  committed: boolean;
+  errors: { row: number; column?: string; message: string }[];
+  rows: StatementRow[];
+  matched?: number;
+  unmatched?: number;
 };
 
 // ---------- Year-end closing ----------
@@ -601,12 +675,16 @@ export type GSTResponse = {
     netItc: GSTAmounts;
     inwardExempt: { label: string; inter: string; intra: string }[];
     payment: { head: string; payable: string; byIgst: string; byCgst: string; bySgst: string; cash: string; rcm: string; cashTotal: string }[];
+    /** Credit left in the electronic credit ledger from earlier months, the state's opening credit included. */
+    broughtForward: GSTAmounts;
     creditLeft: GSTAmounts;
     cashTotal: string;
   };
   due: { gstr1: string; gstr3b: string };
   today: string;
-  can: { download: boolean };
+  /** Credit in the state's electronic credit ledger when its returns started here, at the start of month. */
+  openingCredit: { month: string; igst: string; cgst: string; sgst: string; updatedBy: string; updatedAt: string } | null;
+  can: { download: boolean; editOpening: boolean };
 };
 
 export function useGST(query: string) {

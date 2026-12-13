@@ -8,22 +8,25 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"spjerp/internal/tax"
 )
 
 // Payment posts an approved receipt or payment against the cash or bank account it went through:
 // a receipt is Dr the account, Cr Trade receivables with the customer; a payment is Dr Trade
-// payables with the supplier, Cr the account. The customer's or supplier's balance falls by the
+// payables with the supplier, Cr the account; tax deducted at source is Cr TDS payable, so only
+// the rest is Cr the account. The customer's or supplier's balance falls by the
 // whole amount, whether or not all of it is allocated to invoices or bills.
 func Payment(ctx context.Context, tx pgx.Tx, paymentID, userID uuid.UUID) error {
 	var e entry
 	var kind, partyName, note string
 	var partyID, account uuid.UUID
-	var amount int64
+	var amount, tds int64
 	err := tx.QueryRow(ctx, `
 		SELECT company_id, branch_id, payment_no, payment_date, kind, party_id, party_name, account_id,
-		       (amount * 100)::bigint, narration
+		       (amount * 100)::bigint, narration, (tds_amount * 100)::bigint
 		  FROM payments WHERE id = $1`, paymentID).
-		Scan(&e.company, &e.branch, &e.number, &e.date, &kind, &partyID, &partyName, &account, &amount, &note)
+		Scan(&e.company, &e.branch, &e.number, &e.date, &kind, &partyID, &partyName, &account, &amount, &note, &tds)
 	if err != nil {
 		return err
 	}
@@ -36,8 +39,12 @@ func Payment(ctx context.Context, tx pgx.Tx, paymentID, userID uuid.UUID) error 
 		e.lines = []line{bank, cr(KeyReceivables, b, amount).party("customer", partyID, partyName)}
 	} else {
 		e.narration = fmt.Sprintf("Payment %s to %s", e.number, partyName)
-		bank.credit = amount
+		bank.credit = amount - tds
 		e.lines = []line{dr(KeyPayables, b, amount).party("supplier", partyID, partyName), bank}
+		if tds > 0 { // tax kept back from the supplier, owed to the government
+			e.lines = append(e.lines, cr(KeyTDSPayable, b, tds).party("supplier", partyID, partyName))
+			e.narration += fmt.Sprintf(", TDS %s kept back", tax.Rupees(tds))
+		}
 	}
 	if note != "" {
 		e.narration += ": " + note

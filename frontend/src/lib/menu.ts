@@ -1,6 +1,6 @@
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
-  CreditCard, Factory, FileCheck2, FileText, FolderTree, Hammer, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Package, PackageCheck, Receipt,
+  CreditCard, Factory, FileCheck2, FileText, FolderTree, Hammer, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Package, PackageCheck, Percent, Receipt,
   ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Truck, Undo2, UserRound, Users,
   Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
@@ -81,6 +81,7 @@ export const MENU: MenuGroup[] = [
       { title: "Journal entries", path: "finance/journals", resource: "finance.journal", icon: BookOpen, description: "Manual and system postings to the ledger." },
       { title: "Chart of accounts", path: "finance/accounts", resource: "finance.account", icon: ListChecks, description: "Ledger accounts and groups." },
       { title: "Payments and receipts", path: "finance/payments", resource: "finance.payment", icon: Banknote, description: "Money paid out and received." },
+      { title: "TDS register", path: "finance/tds", resource: "finance.payment", icon: Percent, description: "Tax deducted on payments to suppliers, by section." },
       { title: "Bank reconciliation", path: "finance/bank", resource: "finance.bank", icon: Landmark, description: "Match bank statements to the books." },
       { title: "Year-end closing", path: "finance/closing", resource: "finance.period", icon: CalendarCheck, description: "Close a financial year and lock its books." },
     ],

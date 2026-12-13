@@ -212,9 +212,12 @@ type gstr3b struct {
 		Inter string `json:"inter"`
 		Intra string `json:"intra"`
 	} `json:"inwardExempt"`
-	Payment    []taxPaymentRow `json:"payment"`
-	CreditLeft gstAmounts      `json:"creditLeft"`
-	CashTotal  string          `json:"cashTotal"`
+	Payment []taxPaymentRow `json:"payment"`
+	// BroughtForward is the credit left in the electronic credit ledger from earlier months: the
+	// opening credit set for the state, plus what each earlier month's return left unused.
+	BroughtForward gstAmounts `json:"broughtForward"`
+	CreditLeft     gstAmounts `json:"creditLeft"`
+	CashTotal      string     `json:"cashTotal"`
 }
 
 func rateLabel(bps int64) string {
@@ -652,6 +655,11 @@ func setOff(payable, credit [3]int64) (used [3][3]int64, left [3]int64) {
 }
 
 func buildGSTR3B(sales, purchases []gstLine) gstr3b {
+	return buildGSTR3BFrom(sales, purchases, [3]int64{})
+}
+
+// buildGSTR3BFrom works out GSTR-3B with credit brought forward from earlier months, [igst, cgst, sgst].
+func buildGSTR3BFrom(sales, purchases []gstLine, bf [3]int64) gstr3b {
 	var a, b, c, d amt
 	type p struct{ taxable, igst int64 }
 	inter := map[string]*p{}
@@ -739,7 +747,8 @@ func buildGSTR3B(sales, purchases []gstLine) gstr3b {
 		out.InterStateB2C = append(out.InterStateB2C, posRow{POS: k, POSName: tax.StateName(k), Taxable: tax.Money(inter[k].taxable), IGST: tax.Money(inter[k].igst)})
 	}
 	payable := [3]int64{a.igst + b.igst, a.cgst, a.sgst}
-	credit := [3]int64{net.igst, net.cgst, net.sgst}
+	credit := [3]int64{net.igst + bf[0], net.cgst + bf[1], net.sgst + bf[2]}
+	out.BroughtForward = amt{igst: bf[0], cgst: bf[1], sgst: bf[2]}.out()
 	used, left := setOff(payable, credit)
 	rc := [3]int64{rcm.igst, rcm.cgst, rcm.sgst}
 	var cashAll int64
@@ -840,7 +849,11 @@ func (h *Handler) gstReturns(q *req, g gstQuery, a authz.Action) (gstr1, gstr3b,
 		if err != nil {
 			return err
 		}
-		r1, r3 = buildGSTR1(sales, docs), buildGSTR3B(sales, purchases)
+		bf, err := creditBroughtForward(q, tx, g)
+		if err != nil {
+			return err
+		}
+		r1, r3 = buildGSTR1(sales, docs), buildGSTR3BFrom(sales, purchases, bf)
 		return nil
 	})
 	return r1, r3, err
@@ -858,6 +871,15 @@ func (h *Handler) gst(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
+	var opening *openingCredit
+	if err := h.tx(q, resGST, authz.View, func(tx pgx.Tx) error {
+		var err error
+		opening, _, _, err = loadOpeningCredit(q, tx, g.state)
+		return err
+	}); err != nil {
+		fail(w, r, err)
+		return
+	}
 	due1 := g.to.AddDate(0, 0, 11) // GSTR-1 by the 11th of the next month
 	due3 := g.to.AddDate(0, 0, 20) // GSTR-3B by the 20th for monthly filers
 	httpx.JSON(w, http.StatusOK, map[string]any{
@@ -865,7 +887,9 @@ func (h *Handler) gst(w http.ResponseWriter, r *http.Request) {
 		"gstin": g.gstin, "branches": g.branchName, "states": states, "gstr1": r1, "gstr3b": r3,
 		"due":   map[string]string{"gstr1": due1.Format(tax.DateLayout), "gstr3b": due3.Format(tax.DateLayout)},
 		"today": tax.Today().Format(tax.DateLayout),
-		"can":   map[string]bool{"download": anywhere(q.scope, resGST, authz.Download)},
+		"can": map[string]bool{"download": anywhere(q.scope, resGST, authz.Download),
+			"editOpening": anywhere(q.scope, resGST, authz.Edit)},
+		"openingCredit": opening,
 	})
 }
 
@@ -885,6 +909,10 @@ func (h *Handler) exportGST(w http.ResponseWriter, r *http.Request) {
 	r1, r3, err := h.gstReturns(q, g, authz.Download)
 	if err != nil {
 		fail(w, r, err)
+		return
+	}
+	if r.URL.Query().Get("format") == "json" {
+		h.exportGSTR1File(w, r, q, g, which, r1)
 		return
 	}
 	var buf bytes.Buffer
@@ -988,6 +1016,7 @@ func (h *Handler) exportGST(w http.ResponseWriter, r *http.Request) {
 			row(x.Key+" "+x.Label, x.IGST, x.CGST, x.SGST, x.Cess)
 		}
 		row("4(C) Net ITC available", r3.NetITC.IGST, r3.NetITC.CGST, r3.NetITC.SGST, r3.NetITC.Cess)
+		row("Credit brought forward from earlier months", r3.BroughtForward.IGST, r3.BroughtForward.CGST, r3.BroughtForward.SGST, "0.00")
 		row()
 		row("5 Exempt, nil rated and non-GST inward supplies")
 		row("Nature of supplies", "Inter-state", "Intra-state")
@@ -1001,6 +1030,7 @@ func (h *Handler) exportGST(w http.ResponseWriter, r *http.Request) {
 			row(x.Head, x.Payable, x.ByIGST, x.ByCGST, x.BySGST, x.Cash, x.RCM)
 		}
 		row("Total cash", r3.CashTotal)
+		row("Credit carried forward to next month", r3.CreditLeft.IGST, r3.CreditLeft.CGST, r3.CreditLeft.SGST)
 	}
 	err = h.tx(q, resGST, authz.Download, func(tx pgx.Tx) error {
 		q.audit(tx, "reports.gst_exported", "gst_return", "", map[string]any{"return": which, "month": g.month, "state": g.state})

@@ -402,7 +402,8 @@ func (h *Handler) listJournals(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"items": list, "total": total, "page": page, "pageSize": size, "counts": counts, "sources": sourceList(),
 		"branches": branches, "today": tax.Today().Format(tax.DateLayout),
-		"can": map[string]bool{"create": anywhere(q.scope, resJournal, authz.Create), "download": anywhere(q.scope, resJournal, authz.Download)},
+		"can": map[string]bool{"create": anywhere(q.scope, resJournal, authz.Create), "download": anywhere(q.scope, resJournal, authz.Download),
+			"import": anywhere(q.scope, resJournal, authz.Create) && anywhere(q.scope, resJournal, authz.Import)},
 	})
 }
 
