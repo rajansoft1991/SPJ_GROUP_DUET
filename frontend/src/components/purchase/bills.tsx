@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { PaymentStatusBadge } from "@/components/documents/payments-card";
 import { formatDate, Loaded, Pager, PurchasePage, Segmented, StatusBadge } from "./shared";
+import { ImportButton } from "./bill-import";
 
 type Tab = "" | BillStatus;
 const SORTABLE = { number: "Bill no.", date: "Booked", supplier: "Supplier", due: "Due", total: "Payable" } as const;
@@ -81,6 +82,7 @@ export function BillsView() {
               Export
             </Button>
           )}
+          {list.data?.can.import && <ImportButton />}
           {list.data?.can.create && (
             <Link href={href("purchase/bills/new")} className={buttonClass("primary")}>
               <Plus />

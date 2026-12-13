@@ -11,6 +11,7 @@ import { EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { fieldErrors, formError, Loaded, Pager, SalesPage, Segmented, useDebounced } from "./shared";
+import { CustomerImportButton } from "./customer-import";
 
 type StatusFilter = "active" | "inactive" | "all";
 
@@ -29,12 +30,15 @@ export function CustomersView() {
       title="Customers"
       description="Who you bill. The state of a customer decides whether an invoice carries CGST and SGST or IGST."
       actions={
-        list.data?.canCreate && (
-          <Button onClick={() => setEditing("new")}>
-            <Plus />
-            Add customer
-          </Button>
-        )
+        <>
+          {list.data?.canImport && <CustomerImportButton />}
+          {list.data?.canCreate && (
+            <Button onClick={() => setEditing("new")}>
+              <Plus />
+              Add customer
+            </Button>
+          )}
+        </>
       }
     >
       <Card className="overflow-hidden">

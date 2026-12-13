@@ -24,7 +24,7 @@ export type Supplier = {
   purchased: string;
 };
 
-export type SuppliersResponse = { items: Supplier[]; total: number; page: number; pageSize: number; canCreate: boolean; canEdit: boolean };
+export type SuppliersResponse = { items: Supplier[]; total: number; page: number; pageSize: number; canCreate: boolean; canEdit: boolean; canImport?: boolean };
 
 export type BillStatus = DocumentStatus;
 
@@ -59,7 +59,7 @@ export type BillsResponse = {
   /** Still owed on the approved bills that match the filters. */
   outstanding: string;
   today: string;
-  can: { create: boolean; download: boolean };
+  can: { create: boolean; download: boolean; import?: boolean };
 };
 
 export type SupplierSnapshot = {
@@ -156,6 +156,21 @@ export type BillOptions = {
 };
 
 export type ItemOption = { id: string; code: string; name: string; hsn: string; unit: string; rate: string; gstRate: string };
+
+export type ImportedBill = {
+  key: string;
+  row: number;
+  branch: string;
+  supplier: string;
+  supplierInvoiceNo: string;
+  billDate: string;
+  lines: number;
+  taxable: string;
+  tax: string;
+  total: string;
+  reverseCharge: boolean;
+  id?: string;
+};
 
 // ---------- Data hooks ----------
 

@@ -111,6 +111,7 @@ func (h *Handler) listSuppliers(w http.ResponseWriter, r *http.Request) {
 		"items": list, "total": total, "page": page, "pageSize": size,
 		"canCreate": anywhere(q.scope, resSupplier, authz.Create),
 		"canEdit":   anywhere(q.scope, resSupplier, authz.Edit),
+		"canImport": anywhere(q.scope, resSupplier, authz.Import) && anywhere(q.scope, resSupplier, authz.Create),
 	})
 }
 

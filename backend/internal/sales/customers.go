@@ -102,6 +102,7 @@ func (h *Handler) listCustomers(w http.ResponseWriter, r *http.Request) {
 		"items": list, "total": total, "page": page, "pageSize": size,
 		"canCreate": anywhere(q.scope, resCustomer, authz.Create),
 		"canEdit":   anywhere(q.scope, resCustomer, authz.Edit),
+		"canImport": anywhere(q.scope, resCustomer, authz.Import) && anywhere(q.scope, resCustomer, authz.Create),
 	})
 }
 
