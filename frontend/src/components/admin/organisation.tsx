@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { MapPin, Pencil, Plus, Undo2 } from "lucide-react";
 import { toast } from "sonner";
-import { useAdmin, useAdminCall, type Address, type BranchesResponse, type BranchRow, type CompanySettings, type CostingMethod, type ModuleRow, COSTING_LABEL } from "@/lib/admin";
+import { useAdmin, useAdminCall, type Address, type BranchesResponse, type BranchRow, type BranchType, type CompanySettings, type CostingMethod, type ModuleRow, COSTING_LABEL } from "@/lib/admin";
 import { errorMessage } from "@/lib/api";
 import { MODE_LABEL, type EInvoiceMode, type EInvoiceSecret, type EInvoiceSettings } from "@/lib/einvoice";
 import { EWB_MODE_LABEL, type EWayBillMode, type EWayBillSettings } from "@/lib/ewaybill";
@@ -14,7 +14,7 @@ import { BRANCH_KIND_LABEL, type BranchKind } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { useCompany } from "@/components/shell/context";
-import { ConfirmDialog, EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from "@/components/ui/controls";
+import { Checkbox, ConfirmDialog, EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { AdminPage, fieldErrors, formatDate, formError, Loaded } from "./shared";
@@ -51,6 +51,7 @@ export function BranchesView() {
                   <tr>
                     <TH>Location</TH>
                     <TH>Kind</TH>
+                    <TH>Business here</TH>
                     <TH>Address</TH>
                     <TH className="text-right">People limited here</TH>
                     <TH>Status</TH>
@@ -68,6 +69,9 @@ export function BranchesView() {
                       </TD>
                       <TD>
                         <Badge tone={b.kind === "head_office" ? "primary" : "neutral"}>{BRANCH_KIND_LABEL[b.kind]}</Badge>
+                      </TD>
+                      <TD>
+                        <BranchTypes names={b.types.map((t) => t.name)} />
                       </TD>
                       <TD className="text-[0.8125rem]">{[b.address.line1, b.address.city, b.address.state].filter(Boolean).join(", ") || "—"}</TD>
                       <TD className="text-right tabular-nums">{b.users}</TD>
@@ -89,8 +93,24 @@ export function BranchesView() {
           )
         }
       </Loaded>
-      {editing && <BranchDialog branch={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+      {editing && (
+        <BranchDialog branch={editing === "new" ? null : editing} types={branches.data?.companyTypes ?? []} onClose={() => setEditing(null)} />
+      )}
     </AdminPage>
+  );
+}
+
+/** The types of business run at a branch, as small badges. */
+export function BranchTypes({ names }: { names: string[] }) {
+  if (names.length === 0) return <span className="text-[0.8125rem] text-muted-foreground">Not marked</span>;
+  return (
+    <div className="flex flex-wrap gap-1">
+      {names.map((n) => (
+        <Badge key={n} tone="outline">
+          {n}
+        </Badge>
+      ))}
+    </div>
   );
 }
 
@@ -99,11 +119,14 @@ const emptyAddress: Address = { line1: "", line2: "", city: "", state: "", posta
 /** Adds or edits a location. base is the admin path of the list: this company's, or another company's in the group setup. */
 export function BranchDialog({
   branch,
+  types,
   onClose,
   base = "branches",
   company,
 }: {
   branch: BranchRow | null;
+  /** The company's types of business, to tick the ones run at this branch. */
+  types: BranchType[];
   onClose: () => void;
   base?: string;
   company?: string;
@@ -115,11 +138,12 @@ export function BranchDialog({
   const [address, setAddress] = useState<Address>({ ...emptyAddress, ...branch?.address });
   const [gstin, setGstin] = useState(branch?.gstin ?? "");
   const [isActive, setIsActive] = useState(branch?.isActive ?? true);
+  const [typeIds, setTypeIds] = useState<string[]>(branch?.types.map((t) => t.id) ?? []);
   const save = useMutation({
     mutationFn: () =>
       branch
-        ? call(`${base}/${branch.id}`, "PUT", { code, name, kind, address, gstin, isActive })
-        : call(base, "POST", { code, name, kind, address, gstin }),
+        ? call(`${base}/${branch.id}`, "PUT", { code, name, kind, address, gstin, isActive, typeIds })
+        : call(base, "POST", { code, name, kind, address, gstin, typeIds }),
     onSuccess: () => {
       toast.success(branch ? `${name} saved.` : `${name} added.`);
       refresh(true); // the branch picker in the top bar lists branches too
@@ -127,7 +151,7 @@ export function BranchDialog({
     },
   });
   const errors = fieldErrors(save.error);
-  const general = formError(save.error, ["code", "name", "kind", "isActive", "address.line1", "address.line2", "address.city", "address.state", "address.postalCode", "gstin"]);
+  const general = formError(save.error, ["code", "name", "kind", "isActive", "address.line1", "address.line2", "address.city", "address.state", "address.postalCode", "gstin", "typeIds"]);
   const addr = (k: keyof Address) => (e: React.ChangeEvent<HTMLInputElement>) => setAddress((a) => ({ ...a, [k]: e.target.value }));
 
   return (
@@ -186,6 +210,34 @@ export function BranchDialog({
             ))}
           </Select>
         </Field>
+        <fieldset className="space-y-2">
+          <legend className="text-sm font-medium">Business at this location</legend>
+          <p className="text-[0.8125rem] text-muted-foreground">
+            {errors.typeIds ? (
+              <span className="text-destructive">{errors.typeIds}</span>
+            ) : (
+              "Tick the types of business this company runs here. It is a label only and does not limit any screen."
+            )}
+          </p>
+          {types.length === 0 ? (
+            <p className="text-[0.8125rem] text-muted-foreground">This company has no types of business yet. Add them in Group setup.</p>
+          ) : (
+            <ul className="grid gap-2 rounded-lg border p-3 sm:grid-cols-2">
+              {types.map((t) => (
+                <li key={t.id} className="flex items-center gap-2">
+                  <Checkbox
+                    id={`br-type-${t.id}`}
+                    checked={typeIds.includes(t.id)}
+                    onCheckedChange={(v) => setTypeIds((ids) => (v === true ? [...ids, t.id] : ids.filter((x) => x !== t.id)))}
+                  />
+                  <label htmlFor={`br-type-${t.id}`} className="text-sm">
+                    {t.name}
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )}
+        </fieldset>
         <Field label="Address" htmlFor="br-line1" error={errors["address.line1"]}>
           <Input id="br-line1" placeholder="Street and number" value={address.line1} onChange={addr("line1")} />
         </Field>

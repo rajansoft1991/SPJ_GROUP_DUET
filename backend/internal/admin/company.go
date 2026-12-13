@@ -41,6 +41,13 @@ type branchRow struct {
 	Users    int       `json:"users"` // people with a grant limited to this branch
 	// SharedWith names the other companies of the group that work at the same location.
 	SharedWith []string `json:"sharedWith"`
+	// Types are the company's types of business run at this branch.
+	Types []branchType `json:"types"`
+}
+
+type branchType struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
 }
 
 var (
@@ -62,7 +69,10 @@ func (h *Handler) writeBranches(w http.ResponseWriter, r *http.Request, q *req, 
 		SELECT b.id, b.code, b.name, b.kind, COALESCE(b.address, '{}'), COALESCE(b.gstin, ''), b.is_active,
 		       (SELECT count(DISTINCT ra.user_id) FROM role_assignments ra WHERE ra.branch_id = b.id),
 		       COALESCE((SELECT array_agg(c.short_name ORDER BY c.short_name) FROM branches o JOIN companies c ON c.id = o.company_id
-		                  WHERE o.location_id = b.location_id AND o.company_id <> b.company_id AND o.is_active), '{}')
+		                  WHERE o.location_id = b.location_id AND o.company_id <> b.company_id AND o.is_active), '{}'),
+		       COALESCE((SELECT jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name) ORDER BY t.name)
+		                   FROM branch_business_types bt JOIN business_types t ON t.id = bt.business_type_id
+		                  WHERE bt.branch_id = b.id), '[]')
 		  FROM branches b WHERE b.company_id = $1
 		 ORDER BY b.is_active DESC, (b.kind = 'head_office') DESC, b.name`, q.company)
 	if err != nil {
@@ -71,21 +81,35 @@ func (h *Handler) writeBranches(w http.ResponseWriter, r *http.Request, q *req, 
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (branchRow, error) {
 		var b branchRow
-		var addr []byte
-		if err := row.Scan(&b.ID, &b.Code, &b.Name, &b.Kind, &addr, &b.GSTIN, &b.IsActive, &b.Users, &b.SharedWith); err != nil {
+		var addr, types []byte
+		if err := row.Scan(&b.ID, &b.Code, &b.Name, &b.Kind, &addr, &b.GSTIN, &b.IsActive, &b.Users, &b.SharedWith, &types); err != nil {
 			return b, err
 		}
 		_ = json.Unmarshal(addr, &b.Address)
+		_ = json.Unmarshal(types, &b.Types)
 		return b, nil
 	})
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
+	trows, err := h.pool.Query(q.ctx, `
+		SELECT t.id, t.name FROM company_business_types ct JOIN business_types t ON t.id = ct.business_type_id
+		 WHERE ct.company_id = $1 ORDER BY ct.is_primary DESC, t.name`, q.company)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	types, err := pgx.CollectRows(trows, pgx.RowToStructByPos[branchType])
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"branches":  list,
-		"canCreate": canCreate,
-		"canEdit":   canEdit,
+		"branches":     list,
+		"companyTypes": types,
+		"canCreate":    canCreate,
+		"canEdit":      canEdit,
 	})
 }
 
@@ -96,6 +120,8 @@ type branchInput struct {
 	Address  address `json:"address"`
 	GSTIN    string  `json:"gstin"`
 	IsActive *bool   `json:"isActive"`
+	// TypeIDs are the company's types of business run at the branch; left out, they stay as they are.
+	TypeIDs *[]uuid.UUID `json:"typeIds"`
 }
 
 func (in *branchInput) check(creating bool) map[string]string {
@@ -122,6 +148,35 @@ func (in *branchInput) check(creating bool) map[string]string {
 		}
 	}
 	return f
+}
+
+// checkBranchTypes reports types of business the company does not have.
+func (h *Handler) checkBranchTypes(q *req, ids *[]uuid.UUID) (bool, error) {
+	if ids == nil || len(*ids) == 0 {
+		return true, nil
+	}
+	var n int
+	err := h.pool.QueryRow(q.ctx, `SELECT count(*) FROM company_business_types WHERE company_id = $1 AND business_type_id = ANY($2)`,
+		q.company, *ids).Scan(&n)
+	seen := map[uuid.UUID]bool{}
+	for _, id := range *ids {
+		seen[id] = true
+	}
+	return n == len(seen), err
+}
+
+// writeBranchTypes sets the types of business run at a branch.
+func writeBranchTypes(q *req, tx pgx.Tx, branch uuid.UUID, ids *[]uuid.UUID) error {
+	if ids == nil {
+		return nil
+	}
+	if _, err := tx.Exec(q.ctx, `DELETE FROM branch_business_types WHERE branch_id = $1 AND NOT (business_type_id = ANY($2))`, branch, *ids); err != nil {
+		return err
+	}
+	_, err := tx.Exec(q.ctx, `
+		INSERT INTO branch_business_types (branch_id, company_id, business_type_id)
+		SELECT $1, $2, t FROM unnest($3::uuid[]) t ON CONFLICT DO NOTHING`, branch, q.company, *ids)
+	return err
 }
 
 // checkAddress trims an address and notes any part that is too long.
@@ -168,6 +223,14 @@ func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		invalid(w, f)
 		return
 	}
+	if ok, err := h.checkBranchTypes(q, in.TypeIDs); err != nil || !ok {
+		if err != nil {
+			httpx.Internal(w, r, err)
+		} else {
+			invalid(w, map[string]string{"typeIds": "Choose types of business this company has."})
+		}
+		return
+	}
 	if clash, err := h.branchConflict(q, in.Kind, uuid.Nil); err != nil || clash {
 		if err != nil {
 			httpx.Internal(w, r, err)
@@ -202,6 +265,9 @@ func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		if _, err := tx.Exec(q.ctx,
 			`INSERT INTO branches (id, company_id, location_id, code, name, kind, address, gstin) VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))`,
 			id, q.company, loc, in.Code, in.Name, in.Kind, addr, in.GSTIN); err != nil {
+			return err
+		}
+		if err := writeBranchTypes(q, tx, id, in.TypeIDs); err != nil {
 			return err
 		}
 		q.audit(tx, "settings.branch_created", "branch", id.String(), map[string]any{"branch": in.Name, "code": in.Code})
@@ -277,6 +343,14 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		invalid(w, map[string]string{"isActive": "The head office cannot be closed. Make another location the head office first."})
 		return
 	}
+	if ok, err := h.checkBranchTypes(q, in.TypeIDs); err != nil || !ok {
+		if err != nil {
+			httpx.Internal(w, r, err)
+		} else {
+			invalid(w, map[string]string{"typeIds": "Choose types of business this company has."})
+		}
+		return
+	}
 	if clash, err := h.branchConflict(q, in.Kind, bid); err != nil || (clash && active) {
 		if err != nil {
 			httpx.Internal(w, r, err)
@@ -296,6 +370,9 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 			bid, in.Kind, active, in.GSTIN); err != nil {
 			return err
 		}
+		if err := writeBranchTypes(q, tx, bid, in.TypeIDs); err != nil {
+			return err
+		}
 		details := map[string]any{"branch": in.Name}
 		if oldName != in.Name {
 			details["previousName"] = oldName
@@ -305,6 +382,9 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		}
 		if oldActive != active {
 			details["active"] = active
+		}
+		if in.TypeIDs != nil {
+			details["types"] = len(*in.TypeIDs)
 		}
 		q.audit(tx, "settings.branch_updated", "branch", bid.String(), details)
 		return nil
