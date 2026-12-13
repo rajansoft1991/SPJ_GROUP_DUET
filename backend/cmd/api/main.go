@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -50,7 +52,22 @@ func main() {
 func run() error {
 	envFile := flag.String("env", ".env", "path to the .env file")
 	migrateOnly := flag.Bool("migrate-only", false, "apply migrations (and demo seed) then exit")
+	setup := flag.Bool("setup", false, "create the first group, company and super admin on an empty database, then exit")
+	var in seed.SetupInput
+	var types string
+	flag.StringVar(&in.GroupCode, "group-code", "SPJ", "setup: group code")
+	flag.StringVar(&in.GroupName, "group-name", "SPJ Group", "setup: group name")
+	flag.StringVar(&in.CompanyCode, "company-code", "", "setup: company code, 2 to 10 capital letters or digits")
+	flag.StringVar(&in.LegalName, "legal-name", "", "setup: company's legal name")
+	flag.StringVar(&in.ShortName, "short-name", "", "setup: company's short name (defaults to the legal name)")
+	flag.StringVar(&in.GSTIN, "gstin", "", "setup: company GSTIN (optional)")
+	flag.StringVar(&in.State, "state", "", "setup: head office state, for example Jharkhand or Bihar")
+	flag.StringVar(&in.City, "city", "", "setup: head office city")
+	flag.StringVar(&types, "types", "WHOLESALE", "setup: comma-separated business types, the first is primary")
+	flag.StringVar(&in.AdminEmail, "admin-email", "", "setup: super admin's email")
+	flag.StringVar(&in.AdminName, "admin-name", "", "setup: super admin's full name")
 	flag.Parse()
+	in.Types = strings.Split(types, ",")
 
 	cfg, err := config.Load(*envFile)
 	if err != nil {
@@ -67,6 +84,15 @@ func run() error {
 		return err
 	}
 	defer pool.Close()
+	if *setup {
+		res, err := seed.Setup(ctx, pool, in)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("\nSetup done. Sign in at %s with:\n  Email:    %s\n  Password: %s\n\n"+
+			"This password is shown only once and must be changed at first sign-in.\n", cfg.AppBaseURL, res.AdminEmail, res.TempPassword)
+		return nil
+	}
 	// Stock moves written before costing existed get their value at weighted average cost.
 	if err := stock.Backfill(ctx, pool); err != nil {
 		return err

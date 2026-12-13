@@ -375,6 +375,62 @@ Under **Point of sale**: **POS sales**, **Counter returns** and **Cash sessions*
 
 Counter sales appear in GSTR-1 (B2B, B2C large or small, credit notes and the documents issued) and GSTR-3B. Every open, close, bill, return, cancellation and print is written to the audit log (filter **Point of sale**). Try it as `cashier@spj.local` and `storemanager@spj.local`.
 
+## Server setup
+
+Everything runs with Docker on one Linux server: PostgreSQL, the API, the web app, Caddy for HTTPS, and a daily database backup. The files are in `deploy/`.
+
+**What you need.** A Linux server (Ubuntu 24.04 works; 2 CPU, 4 GB RAM and 40 GB disk is enough to start), a domain or sub-domain such as `erp.yourcompany.in` whose DNS A record points to the server's IP address, and ports 80 and 443 open. Caddy gets and renews the HTTPS certificate by itself.
+
+**1. Install Docker and get the code.**
+
+```bash
+curl -fsSL https://get.docker.com | sudo sh
+git clone https://github.com/rajansoft1991/SPJ_GROUP_DUET.git
+cd SPJ_GROUP_DUET/deploy
+```
+
+**2. Settings.** Copy the example and fill it in. Make each secret with `openssl rand -hex 32` (`POSTGRES_PASSWORD`, `JWT_SECRET`, `MFA_ENCRYPTION_KEY`) and set `DOMAIN` without `https://`. Keep a copy of `deploy/.env` somewhere safe and off the server: without `MFA_ENCRYPTION_KEY` nobody can use two-step sign-in after a restore. Never commit it.
+
+```bash
+cp .env.example .env
+nano .env
+```
+
+**3. Start.** The first build takes a few minutes. The API applies the database migrations when it starts.
+
+```bash
+sudo docker compose up -d --build
+sudo docker compose ps          # every service should say Up; api and web say (healthy)
+```
+
+**4. Create the first company and the super admin.** This works only on an empty database. It adds the standard business categories and roles, one company with its head office, the chart of accounts, and a super admin. It prints a one-time password, which has to be changed at first sign-in; the super admin then sets up two-step sign-in. More companies, branches, users and roles are added from the admin screens.
+
+```bash
+sudo docker compose run --rm api -setup \
+  -company-code SPJT -legal-name "SPJ Traders Private Limited" -short-name "SPJ Traders" \
+  -state Jharkhand -city Ranchi -gstin 20ABCDE1234F1Z5 -types WHOLESALE \
+  -admin-email you@yourcompany.in -admin-name "Your Name"
+```
+
+`-state` is the head office state (Jharkhand, Bihar or any other); `-gstin` is optional and has to match the state. `-types` takes one or more of ENGINEERING, FABRICATION, FOOD_PROCESSING, RETAIL, WHOLESALE, EXPORT, IMPORT, CONSULTING and TRANSPORT, comma-separated, the first being primary. `-group-code` and `-group-name` default to SPJ and SPJ Group.
+
+**Backups.** The `backup` service writes `deploy/backups/spj-YYYY-MM-DD_HHMM.dump` every day at `BACKUP_TIME` (India time, default 02:30) and keeps `BACKUP_KEEP_DAYS` days (default 14). Copy that folder to another machine or cloud storage regularly, because a backup on the same server is lost with the server.
+
+```bash
+sudo docker compose exec backup /bin/sh /backup.sh now      # a backup straight away
+sudo ./restore.sh backups/spj-2026-12-13_0230.dump          # put a backup back (asks you to type RESTORE)
+```
+
+**Updating to a new version.** Take a backup, then pull and rebuild. Migrations run when the API starts.
+
+```bash
+sudo docker compose exec backup /bin/sh /backup.sh now
+git pull
+sudo docker compose up -d --build
+```
+
+**Useful commands.** `sudo docker compose logs -f api` shows the API log; `sudo docker compose restart api` restarts it; `sudo docker compose down` stops everything without deleting data (the database lives in a Docker volume).
+
 ## Layout of the code
 
 ```
@@ -397,7 +453,7 @@ backend/
   internal/einvoice/       e-invoicing and e-way bills: the portals' JSON and checks, IRN, e-way bill validity, sandbox and GSP providers, settings and their APIs
   internal/finance/        finance API: accounts, account ledger, journal vouchers, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns, CSV export
   internal/db/migrations/  schema: identity, organisation, access, catalogue, sales, purchase, inventory, finance, orders, HR and payroll, manufacturing, point of sale, e-invoicing (with row-level security)
-  internal/seed/           demo group, companies, roles, users (including HR, payroll and production managers, a cashier and a store manager), customers, suppliers, items, opening stock and journal vouchers
+  internal/seed/           setup.go creates the first company and super admin on a new server; demo group, companies, roles, users (including HR, payroll and production managers, a cashier and a store manager), customers, suppliers, items, opening stock and journal vouchers
 frontend/src/
   app/                     routes: (auth) pages, select-company, c/[companyId]/…
   components/shell/        sidebar, horizontal menu, top bar, switchers, customizer, palette
@@ -416,6 +472,7 @@ frontend/src/
   components/finance/      chart of accounts, account ledger, journals, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns
   lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, orders.ts, inventory.ts, finance.ts, reports.ts, hr.ts, manufacturing.ts, pos.ts
 scripts/dev-db.ps1         local PostgreSQL cluster
+deploy/                    server setup: docker-compose.yml, Caddyfile (HTTPS), backup.sh, restore.sh, .env.example
 ```
 
 Sales invoices, quotations, sales orders, customers, purchase orders, purchase bills, suppliers, the four inventory screens, the sales, purchase and inventory reports, journal entries, the chart of accounts, payments and receipts, bank reconciliation, year-end closing, the financial statements, GST returns, the HR and payroll screens, the manufacturing screens and the point-of-sale screens have their real screens.
