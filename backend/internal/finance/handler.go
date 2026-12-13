@@ -58,6 +58,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(requireAny(resJournal, authz.Create, authz.Edit)).Get("/journals/options", h.journalOptions)
 		r.With(requireAny(resJournal, authz.Create, authz.Edit)).Get("/journals/parties", h.lookupParties)
 		r.With(authz.Require(resJournal, authz.Create)).Post("/journals", h.createJournal)
+		r.With(authz.Require(resJournal, authz.Import)).Get("/journals/import/template", h.journalTemplate)
+		r.With(authz.Require(resJournal, authz.Import), authz.Require(resJournal, authz.Create)).Post("/journals/import", h.importJournals)
 		r.With(authz.Require(resJournal, authz.Read)).Get("/journals/{entryID}", h.getJournal)
 		r.With(authz.Require(resJournal, authz.Edit)).Put("/journals/{entryID}", h.updateJournal)
 		r.With(authz.Require(resJournal, authz.Delete)).Delete("/journals/{entryID}", h.deleteJournal)

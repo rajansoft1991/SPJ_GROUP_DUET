@@ -20,7 +20,11 @@ ALTER TABLE payments
 
 CREATE INDEX payments_tds ON payments (company_id, payment_date) WHERE tds_amount > 0;
 
+-- The account now holds TDS on supplier payments as well as on salaries; renamed where no one renamed it.
+UPDATE accounts SET name = 'TDS payable' WHERE system_key = 'tds_payable' AND name = 'TDS on salaries payable';
+
 -- +goose Down
+UPDATE accounts SET name = 'TDS on salaries payable' WHERE system_key = 'tds_payable' AND name = 'TDS payable';
 DROP INDEX payments_tds;
 ALTER TABLE payments DROP CONSTRAINT payments_tds_check, DROP COLUMN party_pan, DROP COLUMN tds_amount,
   DROP COLUMN tds_base, DROP COLUMN tds_rate, DROP COLUMN tds_section;

@@ -165,7 +165,7 @@ var StandardChart = []chartAccount{
 	{"2320", "PF payable", "current_liabilities", KeyPFPayable},
 	{"2321", "ESI payable", "current_liabilities", KeyESIPayable},
 	{"2322", "Professional tax payable", "tax_liabilities", KeyPTPayable},
-	{"2323", "TDS on salaries payable", "tax_liabilities", KeyTDSPayable},
+	{"2323", "TDS payable", "tax_liabilities", KeyTDSPayable},
 	{"2400", "Loans", "loans", ""},
 	{"3000", "Capital account", "capital", ""},
 	{"3100", "Opening balances", "capital", KeyOpening},

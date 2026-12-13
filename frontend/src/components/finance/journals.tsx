@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { downloadFile, rupees, SOURCE_LABEL, useFinance, type DocumentStatus, type JournalsResponse } from "@/lib/finance";
 import { cn } from "@/lib/utils";
+import { JournalImportButton } from "./journal-import";
 import { Button, buttonClass } from "@/components/ui/button";
 import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Card } from "@/components/ui/display";
@@ -76,6 +77,7 @@ export function JournalsView() {
               Export
             </Button>
           )}
+          {list.data?.can.import && <JournalImportButton />}
           {list.data?.can.create && (
             <Link href={href("finance/journals/new")} className={buttonClass("primary")}>
               <Plus />

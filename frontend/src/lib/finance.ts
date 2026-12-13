@@ -159,7 +159,7 @@ export type JournalsResponse = {
   sources: { value: Source; label: string }[];
   branches: BranchRef[];
   today: string;
-  can: { create: boolean; download: boolean };
+  can: { create: boolean; download: boolean; import: boolean };
 };
 
 export type JournalLine = {
