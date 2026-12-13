@@ -47,7 +47,7 @@ export function OrderDetailView({ orderId }: { orderId: string }) {
 type Dialog = "complete" | "delete" | "cancel" | "edit" | null;
 
 function Detail({ data }: { data: OrderResponse }) {
-  const { order: o, lines, can: allowed } = data;
+  const { order: o, lines, outputs, can: allowed } = data;
   const { href, perms } = useCompany();
   const router = useRouter();
   const { call, refresh } = useMfgCall();
@@ -94,7 +94,10 @@ function Detail({ data }: { data: OrderResponse }) {
   const estimate = lines.reduce((s, l) => s + costOf(parseQty(l.qty) ?? N(0), l.item.rate), N(0));
   const overhead = parseFixed(o.overhead, 2) ?? N(0);
   const material = draft ? estimate : (parseFixed(o.materialCost, 2) ?? N(0));
-  const total = draft ? estimate + overhead : (parseFixed(o.totalCost, 2) ?? N(0));
+  const byproducts = draft
+    ? outputs.reduce((s, x) => s + (parseFixed(x.value, 2) ?? N(0)), N(0))
+    : (parseFixed(o.byproductValue, 2) ?? N(0));
+  const total = draft ? estimate + overhead - byproducts : (parseFixed(o.totalCost, 2) ?? N(0));
   const made = parseQty(o.qty) ?? N(1);
   const unit = made > N(0) ? mulDiv(total, N(1000), N(1), made) : N(0);
   const shortOf = (l: OrderResponse["lines"][number]) => l.onHand !== null && (parseQty(l.onHand) ?? N(0)) < (parseQty(l.qty) ?? N(0));
@@ -230,6 +233,14 @@ function Detail({ data }: { data: OrderResponse }) {
                   </td>
                   <td className="px-4 py-2 text-right tabular-nums">{formatAmount(overhead)}</td>
                 </tr>
+                {byproducts > N(0) && (
+                  <tr className="bg-muted/30">
+                    <td colSpan={draft ? 4 : 3} className="px-4 py-2 text-right text-muted-foreground">
+                      Less by-products and scrap
+                    </td>
+                    <td className="px-4 py-2 text-right tabular-nums">−{formatAmount(byproducts)}</td>
+                  </tr>
+                )}
                 <tr className="border-t bg-muted/30">
                   <td colSpan={draft ? 4 : 3} className="px-4 py-3 text-right font-semibold">
                     Cost of {trimZeros(o.qty)} {o.item.unit}
@@ -239,6 +250,40 @@ function Detail({ data }: { data: OrderResponse }) {
               </tfoot>
             </table>
           </div>
+          {outputs.length > 0 && (
+            <div className="overflow-x-auto border-t">
+              <table className="w-full min-w-[36rem] text-sm">
+                <thead className="bg-muted/60 text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
+                  <tr>
+                    <th className="w-8 px-4 py-2.5 font-medium">#</th>
+                    <th className="px-2 py-2.5 font-medium">By-product or scrap</th>
+                    <th className="px-2 py-2.5 text-right font-medium">Quantity</th>
+                    <th className="px-2 py-2.5 text-right font-medium">Rate</th>
+                    <th className="px-4 py-2.5 text-right font-medium">Value</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {outputs.map((x, i) => (
+                    <tr key={x.item.id} className="border-t align-top">
+                      <td className="px-4 py-3 text-muted-foreground tabular-nums">{i + 1}</td>
+                      <td className="px-2 py-3">
+                        {x.item.name}
+                        <div className="text-[0.75rem] text-muted-foreground">
+                          <code>{x.item.code}</code>
+                          {x.note && ` · ${x.note}`}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums">
+                        {trimZeros(x.qty)} <span className="text-muted-foreground">{x.item.unit}</span>
+                      </td>
+                      <td className="px-2 py-3 text-right tabular-nums">{x.rate}</td>
+                      <td className="px-4 py-3 text-right tabular-nums">{formatAmount(x.value)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
           {o.notes && (
             <div className="border-t p-5 text-sm">
               <p className="text-[0.75rem] font-medium uppercase tracking-wide text-muted-foreground">Notes</p>
@@ -268,7 +313,7 @@ function Detail({ data }: { data: OrderResponse }) {
               <CardBody className="space-y-2 text-[0.8125rem] text-muted-foreground">
                 <p>
                   {o.status === "completed"
-                    ? `On completion the components left ${o.branch} at their average cost and the finished goods came in at ₹${formatAmount(unit)} each. The overhead is credited to Production overheads absorbed.`
+                    ? `On completion the components left ${o.branch} at their average cost and the finished goods came in at ₹${formatAmount(unit)} each${byproducts > N(0) ? `, after taking off ₹${formatAmount(byproducts)} for the by-products and scrap brought into stock` : ""}. The overhead is credited to Production overheads absorbed.`
                     : "Cancelling wrote the opposite stock movements and reversed the accounting entry, dated like the original."}
                 </p>
                 <div className="flex flex-wrap gap-2">

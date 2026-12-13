@@ -469,27 +469,28 @@ func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID) e
 	return post(ctx, tx, e, userID)
 }
 
-// Production posts a completed production order: the finished goods come into Stock in hand at
-// their cost, the components leave it at theirs, and the overhead added to the cost is credited to
+// Production posts a completed production order: the finished goods and any by-products come
+// into Stock in hand at their cost, the components leave it at theirs, and the overhead added to the cost is credited to
 // Production overheads absorbed, against the expenses (wages, power) already booked.
 func Production(ctx context.Context, tx pgx.Tx, orderID, userID uuid.UUID) error {
 	var e entry
 	var item string
-	var total, material, overhead int64
+	var total, material, byproducts, overhead int64
 	err := tx.QueryRow(ctx, `
 		SELECT d.company_id, d.branch_id, d.order_no, d.order_date, i.name,
-		       (d.total_cost * 100)::bigint, (d.material_cost * 100)::bigint
+		       (d.total_cost * 100)::bigint, (d.material_cost * 100)::bigint, (d.byproduct_value * 100)::bigint
 		  FROM production_orders d JOIN items i ON i.id = d.item_id
-		 WHERE d.id = $1`, orderID).Scan(&e.company, &e.branch, &e.number, &e.date, &item, &total, &material)
+		 WHERE d.id = $1`, orderID).Scan(&e.company, &e.branch, &e.number, &e.date, &item, &total, &material, &byproducts)
 	if err != nil {
 		return err
 	}
-	overhead = total - material
+	overhead = total + byproducts - material
 	b := e.branch
 	e.source, e.sourceID = SourceProduction, orderID
 	e.narration = fmt.Sprintf("Production order %s: %s", e.number, item)
 	e.lines = []line{
 		{key: KeyInventory, branch: b, debit: total, narration: "Finished goods made"},
+		{key: KeyInventory, branch: b, debit: byproducts, narration: "By-products and scrap"},
 		{key: KeyInventory, branch: b, credit: material, narration: "Components used"},
 		cr(KeyOverheadsAbsorbed, b, overhead),
 	}

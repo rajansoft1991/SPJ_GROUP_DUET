@@ -83,7 +83,9 @@ function Paper({ d, copy }: { d: OrderResponse; copy: number }) {
   const cost = (l: OrderResponse["lines"][number]) => (draft ? costOf(parseQty(l.qty) ?? N(0), l.item.rate) : (parseFixed(l.value, 2) ?? N(0)));
   const material = d.lines.reduce((s, l) => s + cost(l), N(0));
   const overhead = parseFixed(o.overhead, 2) ?? N(0);
-  const total = material + overhead;
+  const outputs = d.outputs ?? [];
+  const byproducts = outputs.reduce((s, x) => s + (parseFixed(x.value, 2) ?? N(0)), N(0));
+  const total = material + overhead - byproducts;
 
   return (
     <article className="relative min-w-[190mm] bg-white p-[8mm] font-sans text-[9.5pt] leading-snug text-neutral-900">
@@ -177,6 +179,15 @@ function Paper({ d, copy }: { d: OrderResponse; copy: number }) {
               <td className={cn(td, "text-right")}>{formatAmount(overhead)}</td>
               <td className={td} />
             </tr>
+            {byproducts > N(0) && (
+              <tr>
+                <td className={cn(td, "text-right")} colSpan={3}>
+                  Less by-products and scrap ({outputs.map((x) => `${x.item.name} ${trimZeros(x.qty)} ${x.item.unit} @ ₹${x.rate}`).join("; ")})
+                </td>
+                <td className={cn(td, "text-right")}>−{formatAmount(byproducts)}</td>
+                <td className={td} />
+              </tr>
+            )}
             <tr className="font-bold">
               <td className={cn(td, "text-right")} colSpan={3}>
                 Cost of {trimZeros(o.qty)} {o.item.unit}

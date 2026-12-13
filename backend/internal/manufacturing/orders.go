@@ -39,6 +39,7 @@ type order struct {
 	Overhead     string     `json:"overhead"`
 	MaterialCost string     `json:"materialCost"`
 	TotalCost    string     `json:"totalCost"`
+	Byproducts   string     `json:"byproductValue"`
 	Status       string     `json:"status"`
 	Version      int        `json:"version"`
 	PrintCount   int        `json:"printCount"`
@@ -52,7 +53,7 @@ type order struct {
 }
 
 const orderCols = `o.id, o.order_no, o.branch_id, br.name, o.bom_id, bm.code, bm.name, i.id, i.code, i.name, i.unit, ` + itemRate + `,
-	trim_scale(o.qty)::text, o.order_date, o.reference, o.notes, o.overhead::text, o.material_cost::text, o.total_cost::text, o.status,
+	trim_scale(o.qty)::text, o.order_date, o.reference, o.notes, o.overhead::text, o.material_cost::text, o.total_cost::text, o.byproduct_value::text, o.status,
 	o.version, o.print_count, cu.full_name, o.created_at, pu.full_name, o.completed_at, o.cancelled_at, o.cancel_reason,
 	(SELECT j.id FROM journal_entries j WHERE j.source = 'manufacturing.production_order' AND j.source_id = o.id AND j.reversal_of IS NULL LIMIT 1)`
 
@@ -63,7 +64,7 @@ func scanOrder(row pgx.CollectableRow) (order, error) {
 	var x order
 	var date time.Time
 	err := row.Scan(&x.ID, &x.Number, &x.BranchID, &x.Branch, &x.BOMID, &x.BOMCode, &x.BOMName, &x.Item.ID, &x.Item.Code, &x.Item.Name,
-		&x.Item.Unit, &x.Item.Rate, &x.Qty, &date, &x.Reference, &x.Notes, &x.Overhead, &x.MaterialCost, &x.TotalCost, &x.Status,
+		&x.Item.Unit, &x.Item.Rate, &x.Qty, &date, &x.Reference, &x.Notes, &x.Overhead, &x.MaterialCost, &x.TotalCost, &x.Byproducts, &x.Status,
 		&x.Version, &x.PrintCount, &x.CreatedBy, &x.CreatedAt, &x.CompletedBy, &x.CompletedAt, &x.CancelledAt, &x.CancelReason, &x.EntryID)
 	x.Date = date.Format(tax.DateLayout)
 	return x, err
@@ -230,6 +231,36 @@ type orderLine struct {
 	OnHand *string `json:"onHand"` // at the branch, for a draft
 }
 
+// outputLine is a by-product or scrap the order brings into stock: its quantity, the rate per unit
+// it is valued at, and the value (worked out on completion).
+type outputLine struct {
+	LineNo int     `json:"lineNo"`
+	Item   itemRef `json:"item"`
+	Qty    string  `json:"qty"`
+	Rate   string  `json:"rate"`
+	Value  string  `json:"value"`
+	Note   string  `json:"note"`
+}
+
+func loadOutputs(q *req, tx pgx.Tx, id uuid.UUID) ([]outputLine, error) {
+	rows, err := tx.Query(q.ctx, `SELECT o.line_no, i.id, i.code, i.name, i.unit, `+itemRate+`, trim_scale(o.qty)::text, o.rate::text,
+		CASE WHEN p.status = 'draft' THEN round(o.qty * o.rate, 2) ELSE o.value END::text, o.note
+		FROM production_order_outputs o JOIN items i ON i.id = o.item_id JOIN production_orders p ON p.id = o.order_id
+		WHERE o.order_id = $1 ORDER BY o.line_no`, id)
+	if err != nil {
+		return nil, err
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (outputLine, error) {
+		var l outputLine
+		err := row.Scan(&l.LineNo, &l.Item.ID, &l.Item.Code, &l.Item.Name, &l.Item.Unit, &l.Item.Rate, &l.Qty, &l.Rate, &l.Value, &l.Note)
+		return l, err
+	})
+	if out == nil {
+		out = []outputLine{}
+	}
+	return out, err
+}
+
 func (h *Handler) loadOrder(q *req, tx pgx.Tx, id uuid.UUID) (order, []orderLine, error) {
 	rows, err := tx.Query(q.ctx, `SELECT `+orderCols+orderFrom+` WHERE o.id = $1`, id)
 	if err != nil {
@@ -261,10 +292,14 @@ func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	var x order
 	var lines []orderLine
+	var outputs []outputLine
 	var company map[string]string
 	err := h.tx(q, resOrder, authz.Read, func(tx pgx.Tx) error {
 		var err error
 		if x, lines, err = h.loadOrder(q, tx, id); err != nil {
+			return err
+		}
+		if outputs, err = loadOutputs(q, tx, id); err != nil {
 			return err
 		}
 		var name, address, gstin string
@@ -281,20 +316,34 @@ func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"order": x, "lines": lines, "can": q.orderCan(x), "company": company})
+	httpx.JSON(w, http.StatusOK, map[string]any{"order": x, "lines": lines, "outputs": outputs, "can": q.orderCan(x), "company": company})
 }
 
 type orderInput struct {
-	Version   int         `json:"version"`
-	BranchID  string      `json:"branchId"`
-	BOMID     string      `json:"bomId"`
-	ItemID    string      `json:"itemId"`
-	Qty       tax.Dec     `json:"qty"`
-	Date      string      `json:"date"`
-	Reference string      `json:"reference"`
-	Notes     string      `json:"notes"`
-	Overhead  *tax.Dec    `json:"overhead"`
-	Lines     []lineInput `json:"lines"`
+	Version   int           `json:"version"`
+	BranchID  string        `json:"branchId"`
+	BOMID     string        `json:"bomId"`
+	ItemID    string        `json:"itemId"`
+	Qty       tax.Dec       `json:"qty"`
+	Date      string        `json:"date"`
+	Reference string        `json:"reference"`
+	Notes     string        `json:"notes"`
+	Overhead  *tax.Dec      `json:"overhead"`
+	Lines     []lineInput   `json:"lines"`
+	Outputs   []outputInput `json:"outputs"`
+}
+
+type outputInput struct {
+	ItemID string  `json:"itemId"`
+	Qty    tax.Dec `json:"qty"`
+	Rate   tax.Dec `json:"rate"`
+	Note   string  `json:"note"`
+}
+
+type parsedOutput struct {
+	item      uuid.UUID
+	qty, rate int64 // thousandths, paise per unit
+	note      string
 }
 
 type parsedOrder struct {
@@ -305,6 +354,38 @@ type parsedOrder struct {
 	date             time.Time
 	reference, notes string
 	lines            []parsedLine
+	outputs          []parsedOutput
+}
+
+// parseOutputs reads the by-products and scrap: an item, a quantity and a rate each, no item
+// twice. The field names in errors are outputs.N.itemId, outputs.N.qty and outputs.N.rate.
+func parseOutputs(in []outputInput, bad map[string]string) []parsedOutput {
+	if len(in) > 20 {
+		bad["outputs"] = "Use at most 20 by-products."
+		return nil
+	}
+	seen := map[uuid.UUID]bool{}
+	out := make([]parsedOutput, 0, len(in))
+	for i, l := range in {
+		f := fmt.Sprintf("outputs.%d.", i)
+		var p parsedOutput
+		id, err := uuid.Parse(l.ItemID)
+		if err != nil {
+			bad[f+"itemId"] = "Choose an item."
+		} else if seen[id] {
+			bad[f+"itemId"] = "This item is already listed."
+		}
+		seen[id] = true
+		p.item = id
+		p.qty = qty(l.Qty, f+"qty", bad)
+		p.rate = money(l.Rate, f+"rate", bad)
+		p.note = strings.TrimSpace(l.Note)
+		if len(p.note) > 200 {
+			bad[f+"note"] = "Use at most 200 characters."
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 func parseOrder(in orderInput) (parsedOrder, map[string]string) {
@@ -342,6 +423,7 @@ func parseOrder(in orderInput) (parsedOrder, map[string]string) {
 	if len(in.Lines) > 0 || p.bom == nil {
 		p.lines = parseLines(in.Lines, bad)
 	}
+	p.outputs = parseOutputs(in.Outputs, bad)
 	return p, bad
 }
 
@@ -382,9 +464,19 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedOrder) error {
 		}
 	}
 	bad := map[string]string{}
+	used := map[uuid.UUID]bool{}
 	for i, l := range p.lines {
+		used[l.item] = true
 		if l.item == p.item {
 			bad[fmt.Sprintf("lines.%d.itemId", i)] = "A component cannot be the item being made."
+		}
+	}
+	for i, o := range p.outputs {
+		switch {
+		case o.item == p.item:
+			bad[fmt.Sprintf("outputs.%d.itemId", i)] = "The item being made cannot also be a by-product."
+		case used[o.item]:
+			bad[fmt.Sprintf("outputs.%d.itemId", i)] = "A component cannot also be a by-product."
 		}
 	}
 	if len(bad) > 0 {
@@ -393,12 +485,60 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedOrder) error {
 	if err := checkGoods(q, tx, p.item, p.lines, "bomId"); err != nil {
 		return err
 	}
+	if err := checkOutputs(q, tx, p.outputs); err != nil {
+		return err
+	}
 	var active bool
 	err := tx.QueryRow(q.ctx, `SELECT is_active FROM branches WHERE id = $1 AND company_id = $2`, p.branch, q.company).Scan(&active)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !active) {
 		return invalid(map[string]string{"branchId": "Choose an open branch of this company."})
 	}
 	return err
+}
+
+// checkOutputs makes sure every by-product is an active goods item of the company.
+func checkOutputs(q *req, tx pgx.Tx, outputs []parsedOutput) error {
+	if len(outputs) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, 0, len(outputs))
+	for _, o := range outputs {
+		ids = append(ids, o.item)
+	}
+	rows, err := tx.Query(q.ctx, `SELECT id FROM items WHERE id = ANY($1) AND kind = 'goods' AND is_active`, ids)
+	if err != nil {
+		return err
+	}
+	okIDs, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	ok := map[uuid.UUID]bool{}
+	for _, id := range okIDs {
+		ok[id] = true
+	}
+	bad := map[string]string{}
+	for i, o := range outputs {
+		if !ok[o.item] {
+			bad[fmt.Sprintf("outputs.%d.itemId", i)] = "Choose an active goods item."
+		}
+	}
+	if len(bad) > 0 {
+		return invalid(bad)
+	}
+	return nil
+}
+
+func writeOrderOutputs(q *req, tx pgx.Tx, id uuid.UUID, outputs []parsedOutput) error {
+	if _, err := tx.Exec(q.ctx, `DELETE FROM production_order_outputs WHERE order_id = $1`, id); err != nil {
+		return err
+	}
+	b := &pgx.Batch{}
+	for i, o := range outputs {
+		b.Queue(`INSERT INTO production_order_outputs (order_id, line_no, company_id, item_id, qty, rate, note)
+			VALUES ($1, $2, $3, $4, $5::bigint / 1000.0, $6::bigint / 100.0, $7)`, id, i+1, q.company, o.item, o.qty, o.rate, o.note)
+	}
+	return tx.SendBatch(q.ctx, b).Close()
 }
 
 func writeOrderLines(q *req, tx pgx.Tx, id uuid.UUID, lines []parsedLine) error {
@@ -414,7 +554,11 @@ func writeOrderLines(q *req, tx pgx.Tx, id uuid.UUID, lines []parsedLine) error 
 }
 
 func (p parsedOrder) details() map[string]any {
-	return map[string]any{"qty": qtyText(p.qty), "date": p.date.Format(tax.DateLayout), "components": len(p.lines), "overhead": tax.Money(p.overhead)}
+	d := map[string]any{"qty": qtyText(p.qty), "date": p.date.Format(tax.DateLayout), "components": len(p.lines), "overhead": tax.Money(p.overhead)}
+	if len(p.outputs) > 0 {
+		d["byproducts"] = len(p.outputs)
+	}
+	return d
 }
 
 func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
@@ -447,6 +591,9 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := writeOrderLines(q, tx, id, p.lines); err != nil {
+			return err
+		}
+		if err := writeOrderOutputs(q, tx, id, p.outputs); err != nil {
 			return err
 		}
 		q.audit(tx, "manufacturing.production_order_created", "production_order", id.String(), p.details())
@@ -515,6 +662,9 @@ func (h *Handler) updateOrder(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := writeOrderLines(q, tx, id, p.lines); err != nil {
+			return err
+		}
+		if err := writeOrderOutputs(q, tx, id, p.outputs); err != nil {
 			return err
 		}
 		q.audit(tx, "manufacturing.production_order_updated", "production_order", id.String(), p.details())
@@ -673,10 +823,16 @@ func (h *Handler) completeOrder(w http.ResponseWriter, r *http.Request) {
 		if err := stock.Production(q.ctx, tx, id, q.p.UserID, false); err != nil {
 			return err
 		}
-		if err := ledger.Production(q.ctx, tx, id, q.p.UserID); err != nil {
+		var left int64
+		if err := tx.QueryRow(q.ctx, `SELECT total_cost::text, (total_cost * 100)::bigint FROM production_orders WHERE id = $1`, id).
+			Scan(&total, &left); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(q.ctx, `SELECT total_cost::text FROM production_orders WHERE id = $1`, id).Scan(&total); err != nil {
+		if left <= 0 {
+			return conflict("byproducts_too_high", "The by-products are valued at "+
+				"as much as the components and overhead together, which would leave the finished goods with no cost. Lower their rates first.")
+		}
+		if err := ledger.Production(q.ctx, tx, id, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "manufacturing.production_order_completed", "production_order", id.String(), map[string]any{"number": number, "cost": total})
@@ -724,12 +880,30 @@ func (h *Handler) cancelOrder(w http.ResponseWriter, r *http.Request) {
 			WHERE o.id = $1`, id).Scan(&item, &made, &branchName); err != nil {
 			return err
 		}
-		short, err := shortage(q, tx, x.branch, map[uuid.UUID]int64{item: made})
+		back := map[uuid.UUID]int64{item: made}
+		rows, err := tx.Query(q.ctx, `SELECT item_id, (qty * 1000)::bigint FROM production_order_outputs WHERE order_id = $1`, id)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var it uuid.UUID
+			var n int64
+			if err := rows.Scan(&it, &n); err != nil {
+				rows.Close()
+				return err
+			}
+			back[it] += n
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		short, err := shortage(q, tx, x.branch, back)
 		if err != nil {
 			return err
 		}
 		if len(short) > 0 {
-			return conflict("short_stock", fmt.Sprintf("The finished goods are no longer all at %s (%s), so the order cannot be cancelled. "+
+			return conflict("short_stock", fmt.Sprintf("The finished goods or by-products are no longer all at %s (%s), so the order cannot be cancelled. "+
 				"Adjust the stock first, or leave the order as it is.", branchName, strings.Join(short, "; ")))
 		}
 		if err := ledger.Reverse(q.ctx, tx, ledger.SourceProduction, id, q.p.UserID, in.Reason); err != nil {

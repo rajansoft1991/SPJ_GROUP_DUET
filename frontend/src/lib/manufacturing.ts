@@ -62,6 +62,8 @@ export type Order = {
   overhead: string;
   materialCost: string;
   totalCost: string;
+  /** What the by-products and scrap came into stock at, taken off the cost of the finished goods. */
+  byproductValue: string;
   status: OrderStatus;
   version: number;
   printCount: number;
@@ -75,6 +77,9 @@ export type Order = {
 };
 
 export type OrderLine = { lineNo: number; item: ItemRef; qty: string; value: string; note: string; onHand: string | null };
+
+/** A by-product or scrap of an order, valued at the rate per unit it is given. */
+export type OutputLine = { lineNo: number; item: ItemRef; qty: string; rate: string; value: string; note: string };
 
 export type OrdersResponse = {
   orders: (Order & { can: OrderCan })[];
@@ -92,6 +97,7 @@ export type OrderOptions = { branches: BranchRef[]; boms: BomOption[]; today: st
 export type OrderResponse = {
   order: Order;
   lines: OrderLine[];
+  outputs: OutputLine[];
   can: OrderCan;
   company: { name: string; address: string; gstin: string };
 };
