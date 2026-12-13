@@ -534,6 +534,9 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 		if s.status != "draft" {
 			return conflict("not_draft", "This bill is already approved.")
 		}
+		if err := q.perms.CheckLimitText(resBill, s.branch, s.total); err != nil {
+			return err
+		}
 		if s.date.After(tax.Today()) {
 			return conflict("future_date", "A bill booked on a future date cannot be approved yet. Change its date or approve it on that day.")
 		}

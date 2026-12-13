@@ -597,6 +597,9 @@ func (h *Handler) approvePayment(w http.ResponseWriter, r *http.Request) {
 		if s.status != "draft" {
 			return conflict("not_draft", "This "+strings.ToLower(s.label)+" is already approved.")
 		}
+		if err := q.perms.CheckLimit(resPayment, s.branch, s.amount); err != nil {
+			return err
+		}
 		if s.date.After(tax.Today()) {
 			return conflict("future_date", "A "+strings.ToLower(s.label)+" dated in the future cannot be approved yet. Change its date or approve it on that day.")
 		}

@@ -6,7 +6,7 @@ import { useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ChevronRight, Pencil, Plus, Search, ShieldCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { useAdmin, useAdminCall, type MatrixModule, type RoleDetail, type RoleRow, type RoleScope, type RolesResponse } from "@/lib/admin";
+import { useAdmin, useAdminCall, type MatrixModule, type ApprovalLimit, type RoleDetail, type RoleRow, type RoleScope, type RolesResponse } from "@/lib/admin";
 import { errorMessage } from "@/lib/api";
 import { ACTIONS, type Action } from "@/lib/types";
 import { Button } from "@/components/ui/button";
@@ -446,6 +446,8 @@ function RoleEditor({ d }: { d: RoleDetail }) {
         </div>
       )}
 
+      {!role.system && <ApprovalLimits role={role} limits={d.limits ?? []} />}
+
       {editingName && <RenameDialog role={role} onClose={() => setEditingName(false)} />}
       <ConfirmDialog
         open={deleting}
@@ -459,6 +461,88 @@ function RoleEditor({ d }: { d: RoleDetail }) {
         <p>This cannot be undone. A role can only be deleted when no one holds it.</p>
       </ConfirmDialog>
     </div>
+  );
+}
+
+// ---------- Approval limits ----------
+
+const limitText = (v: string | null) => (v === null ? "" : v.replace(/\.00$/, ""));
+
+function ApprovalLimits({ role, limits }: { role: RoleRow; limits: ApprovalLimit[] }) {
+  const { call, refresh } = useAdminCall();
+  // Screens the role can approve on, plus any that still carry a limit from before.
+  const rows = limits.filter((l) => l.canApprove || l.maxAmount !== null);
+  const initial: Record<string, string> = Object.fromEntries(rows.map((l) => [l.resource, limitText(l.maxAmount)]));
+  const signature = JSON.stringify(initial);
+  const [base, setBase] = useState(signature);
+  const [values, setValues] = useState<Record<string, string>>(initial);
+  if (base !== signature) {
+    setBase(signature);
+    setValues(initial);
+  }
+  const dirty = JSON.stringify(values) !== signature;
+  const save = useMutation({
+    mutationFn: () => call(`roles/${role.id}/limits`, "PUT", { limits: values }),
+    onSuccess: () => {
+      toast.success(`Approval limits saved. They apply to everyone with ${role.name} now.`);
+      refresh(true);
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const errors = fieldErrors(save.error);
+  if (rows.length === 0) return null;
+  return (
+    <Card className="overflow-hidden">
+      <div className="space-y-1 border-b px-4 py-3">
+        <h3 className="font-semibold">Approval limits</h3>
+        <p className="text-[0.8125rem] text-muted-foreground">
+          The largest amount someone with this role can approve on each screen. Leave a box empty for no limit. A document above the limit needs someone with a higher
+          limit, such as an administrator.
+        </p>
+      </div>
+      <Table className="min-w-[28rem]">
+        <THead>
+          <tr>
+            <TH>Screen</TH>
+            <TH className="w-[14rem]">Approve up to (₹)</TH>
+          </tr>
+        </THead>
+        <tbody>
+          {rows.map((l) => (
+            <TR key={l.resource}>
+              <TD className="py-2 font-medium first-letter:uppercase">
+                {l.label}
+                {!l.canApprove && <span className="ml-2 text-[0.75rem] font-normal text-muted-foreground">(role cannot approve here now)</span>}
+              </TD>
+              <TD className="py-2">
+                <Input
+                  aria-label={`Approval limit for ${l.label}`}
+                  inputMode="decimal"
+                  placeholder="No limit"
+                  className="h-9"
+                  disabled={!role.canEdit}
+                  value={values[l.resource] ?? ""}
+                  onChange={(e) => setValues((v) => ({ ...v, [l.resource]: e.target.value }))}
+                />
+                {errors[`limits.${l.resource}`] && <p className="mt-1 text-[0.75rem] text-destructive">{errors[`limits.${l.resource}`]}</p>}
+              </TD>
+            </TR>
+          ))}
+        </tbody>
+      </Table>
+      {role.canEdit && (
+        <div className="flex justify-end gap-2 border-t px-4 py-3">
+          {dirty && (
+            <Button variant="ghost" onClick={() => setValues(initial)}>
+              Discard
+            </Button>
+          )}
+          <Button disabled={!dirty} loading={save.isPending} onClick={() => save.mutate()}>
+            Save limits
+          </Button>
+        </div>
+      )}
+    </Card>
   );
 }
 

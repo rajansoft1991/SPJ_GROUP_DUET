@@ -110,6 +110,8 @@ The rule everywhere is **admin of that level**:
 
 Every change is written to the audit log. Changes take effect on the user's next request; no sign-out is needed.
 
+**Approval limits.** Below the matrix, a role page lists the screens the role can approve on (quotations, sales orders, invoices, credit notes, purchase orders, bills, debit notes, payments and receipts, journals) with an *Approve up to* amount for each. Empty means no limit. Someone above their limit sees "You can approve purchase bills up to ₹50,000. This one is ₹72,000, so someone with a higher limit needs to approve it." The amount is the document's total with GST (for a journal, its total debit). A person with several roles gets the highest limit among the roles that let them approve there, and no limit if any of those roles, or an allow exception, has none. The built-in admin roles and super admins have no limit.
+
 ## Two-step sign-in
 
 Anyone can turn it on under **My account → Sign-in and security**, with an authenticator app such as Google Authenticator, Microsoft Authenticator or Authy (time-based codes, RFC 6238). After the password, sign-in asks for the 6-digit code from the app.

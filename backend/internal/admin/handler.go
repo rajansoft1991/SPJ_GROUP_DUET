@@ -45,6 +45,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(need("admin.role", authz.Create)).Post("/roles", h.createRole)
 		r.With(need("admin.role", authz.Edit)).Put("/roles/{roleID}", h.updateRole)
 		r.With(need("admin.role", authz.Edit)).Put("/roles/{roleID}/permissions", h.saveRolePermissions)
+		r.With(need("admin.role", authz.Edit)).Put("/roles/{roleID}/limits", h.saveRoleLimits)
 		r.With(need("admin.role", authz.Delete)).Delete("/roles/{roleID}", h.deleteRole)
 
 		r.With(need("admin.branch", authz.View)).Get("/branches", h.listBranches)

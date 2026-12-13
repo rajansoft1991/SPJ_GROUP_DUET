@@ -162,7 +162,12 @@ func (h *Handler) getRole(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"role": role, "modules": modules})
+	limits, err := roleLimits(q.ctx, h.pool, rid, granted)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"role": role, "modules": modules, "limits": limits})
 }
 
 // catalogue lists every module and screen with the actions it supports, for pickers.

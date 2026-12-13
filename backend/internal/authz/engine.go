@@ -292,7 +292,66 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 		}
 		ps.BranchGrants[*branch][resource] |= Action(mask)
 	}
-	return ps, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if !p.SuperAdmin {
+		if ps.Limits, err = e.limits(ctx, p.UserID, companyID); err != nil {
+			return nil, err
+		}
+	}
+	return ps, nil
+}
+
+// limits reads the approval limits of the user's grants to approve: per screen and per place
+// granted, the highest limit, or NoLimit when a role there has none. An allow exception to
+// approve has no limit.
+func (e *Engine) limits(ctx context.Context, user, company uuid.UUID) (map[string]map[uuid.UUID]int64, error) {
+	rows, err := e.pool.Query(ctx, limitsSQL, user, company)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]map[uuid.UUID]int64{}
+	for rows.Next() {
+		var res string
+		var branch *uuid.UUID
+		var limit *int64
+		if err := rows.Scan(&res, &branch, &limit); err != nil {
+			return nil, err
+		}
+		where := uuid.Nil
+		if branch != nil {
+			where = *branch
+		}
+		if out[res] == nil {
+			out[res] = map[uuid.UUID]int64{}
+		}
+		prev, seen := out[res][where]
+		switch {
+		case limit == nil || prev == NoLimit:
+			out[res][where] = NoLimit
+		case !seen || *limit > prev:
+			out[res][where] = *limit
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Screens where nothing is limited need no entry.
+	for res, m := range out {
+		limited := false
+		for _, v := range m {
+			if v != NoLimit {
+				limited = true
+			}
+		}
+		if !limited {
+			delete(out, res)
+		}
+	}
+	return out, nil
 }
 
 // A role granted at the company's group that can view company settings makes a group administrator.
@@ -316,9 +375,9 @@ JOIN actions a   ON a.id = ra.action_id
 JOIN company_enabled_modules em ON em.company_id = $1 AND em.module_id = r.module_id
 GROUP BY r.code`
 
-// Effective permissions: roles granted on any of the company's paths up the tree,
-// plus allow overrides, limited to enabled modules, minus deny overrides.
-const effectiveSQL = `
+// grantsCTE picks the user's ($1) role assignments that apply to the company ($2): at the
+// company, one of its branches, its group, or a category, sub-category or type on its path.
+const grantsCTE = `
 WITH paths AS (
   SELECT s.category_id, t.sub_category_id, t.id AS business_type_id
   FROM company_business_types cbt
@@ -338,7 +397,11 @@ grants AS (
                     WHERE ra.category_id      = p.category_id
                        OR ra.sub_category_id  = p.sub_category_id
                        OR ra.business_type_id = p.business_type_id))
-),
+)`
+
+// Effective permissions: roles granted on any of the company's paths up the tree,
+// plus allow overrides, limited to enabled modules, minus deny overrides.
+const effectiveSQL = grantsCTE + `,
 role_bits AS (
   SELECT g.branch_id, rp.resource_id, a.bit
   FROM grants g
@@ -364,3 +427,23 @@ WHERE NOT EXISTS (
   SELECT 1 FROM overrides d
   WHERE d.effect = 'deny' AND d.resource_id = x.resource_id AND d.bit = x.bit)
 GROUP BY r.code, x.branch_id`
+
+// Approval limits per screen and place granted: NULL when a role granting Approve there has no
+// limit for the screen, otherwise the highest limit in paise. An allow exception to approve
+// counts as no limit, company-wide; a deny exception removes the right, so it needs no row.
+const limitsSQL = grantsCTE + `
+SELECT r.code, g.branch_id,
+       CASE WHEN bool_or(l.role_id IS NULL) THEN NULL ELSE max((l.max_amount * 100)::bigint) END
+FROM grants g
+JOIN role_permissions rp ON rp.role_id = g.role_id
+JOIN actions a           ON a.id = rp.action_id AND a.code = 'APPROVE'
+JOIN resources r         ON r.id = rp.resource_id
+LEFT JOIN role_approval_limits l ON l.role_id = g.role_id AND l.resource_id = rp.resource_id
+GROUP BY r.code, g.branch_id
+UNION ALL
+SELECT r.code, NULL::uuid, NULL::bigint
+FROM user_permission_overrides o
+JOIN actions a   ON a.id = o.action_id AND a.code = 'APPROVE'
+JOIN resources r ON r.id = o.resource_id
+WHERE o.user_id = $1 AND o.company_id = $2 AND o.effect = 'allow'
+  AND (o.expires_at IS NULL OR o.expires_at > now())`
