@@ -1,0 +1,295 @@
+package seed
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"math/big"
+	"regexp"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"spjerp/internal/auth"
+	"spjerp/internal/db"
+	"spjerp/internal/ledger"
+	"spjerp/internal/tax"
+)
+
+// SetupInput describes the first organisation of a new server.
+type SetupInput struct {
+	GroupCode, GroupName string
+	CompanyCode          string
+	LegalName, ShortName string
+	GSTIN                string
+	State, City          string
+	Types                []string // business type codes; the first is primary
+	AdminEmail           string
+	AdminName            string
+}
+
+// SetupResult is what the person running the setup needs to sign in.
+type SetupResult struct {
+	CompanyID    uuid.UUID
+	AdminEmail   string
+	TempPassword string
+}
+
+var (
+	setupCode  = regexp.MustCompile(`^[A-Z0-9]{2,10}$`)
+	setupGroup = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,29}$`)
+)
+
+// ErrAlreadySetUp means the database already holds an organisation.
+var ErrAlreadySetUp = errors.New("setup: this database already has a company group; add companies from the admin screens instead")
+
+// Setup creates the first group, the standard business categories and roles, one company with its
+// head office, and a super admin with a one-time password, on an empty production database.
+func Setup(ctx context.Context, pool *pgxpool.Pool, in SetupInput) (SetupResult, error) {
+	var res SetupResult
+	in, err := normaliseSetup(in)
+	if err != nil {
+		return res, err
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM company_groups`).Scan(&n); err != nil {
+		return res, err
+	}
+	if n > 0 {
+		return res, ErrAlreadySetUp
+	}
+	pw, err := tempPassword(in.AdminEmail)
+	if err != nil {
+		return res, err
+	}
+	hash, err := auth.HashPassword(pw)
+	if err != nil {
+		return res, err
+	}
+
+	companyID := newID()
+	err = db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		ids := map[string]uuid.UUID{}
+		groupID := newID()
+		if _, err := tx.Exec(ctx, `INSERT INTO company_groups (id, code, name) VALUES ($1, $2, $3)`,
+			groupID, in.GroupCode, in.GroupName); err != nil {
+			return err
+		}
+		if err := addCategories(ctx, tx, groupID, ids); err != nil {
+			return err
+		}
+		for _, t := range in.Types {
+			if _, ok := ids["type:"+t]; !ok {
+				return fmt.Errorf("setup: unknown business type %q (choose from %s)", t, strings.Join(typeCodes(), ", "))
+			}
+		}
+
+		var taxID *string
+		if in.GSTIN != "" {
+			taxID = &in.GSTIN
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO companies (id, group_id, code, legal_name, short_name, tax_id, base_currency, fiscal_year_start)
+			 VALUES ($1, $2, $3, $4, $5, $6, 'INR', 4)`,
+			companyID, groupID, in.CompanyCode, in.LegalName, in.ShortName, taxID); err != nil {
+			return err
+		}
+		for i, t := range in.Types {
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO company_business_types (company_id, business_type_id, is_primary) VALUES ($1, $2, $3)`,
+				companyID, ids["type:"+t], i == 0); err != nil {
+				return err
+			}
+		}
+		addr := map[string]string{"line1": "", "line2": "", "city": in.City, "state": in.State, "postalCode": ""}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO branches (id, company_id, code, name, kind, address) VALUES ($1, $2, 'HO', $3, 'head_office', $4)`,
+			newID(), companyID, headOfficeName(in.City), addr); err != nil {
+			return err
+		}
+		if err := ledger.EnsureChart(ctx, tx, companyID); err != nil {
+			return err
+		}
+
+		if _, err := addRoles(ctx, tx, groupID, map[string]uuid.UUID{}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx,
+			`INSERT INTO users (id, email, full_name, password_hash, is_super_admin, must_change_password)
+			 VALUES ($1, $2, $3, $4, true, true)`, newID(), in.AdminEmail, in.AdminName, hash)
+		return err
+	})
+	if err != nil {
+		return res, err
+	}
+	return SetupResult{CompanyID: companyID, AdminEmail: in.AdminEmail, TempPassword: pw}, nil
+}
+
+func normaliseSetup(in SetupInput) (SetupInput, error) {
+	in.GroupCode = strings.ToUpper(strings.TrimSpace(in.GroupCode))
+	in.GroupName = strings.TrimSpace(in.GroupName)
+	in.CompanyCode = strings.ToUpper(strings.TrimSpace(in.CompanyCode))
+	in.LegalName, in.ShortName = strings.TrimSpace(in.LegalName), strings.TrimSpace(in.ShortName)
+	in.GSTIN = strings.ToUpper(strings.TrimSpace(in.GSTIN))
+	in.City = strings.TrimSpace(in.City)
+	in.AdminEmail = auth.NormaliseEmail(in.AdminEmail)
+	in.AdminName = strings.TrimSpace(in.AdminName)
+	if in.ShortName == "" {
+		in.ShortName = in.LegalName
+	}
+	var types []string
+	for _, t := range in.Types {
+		if t = strings.ToUpper(strings.TrimSpace(t)); t != "" {
+			types = append(types, t)
+		}
+	}
+	in.Types = types
+
+	var problems []string
+	if !setupGroup.MatchString(in.GroupCode) {
+		problems = append(problems, "-group-code: use 2 to 30 capital letters, digits or _, starting with a letter")
+	}
+	if len(in.GroupName) < 2 {
+		problems = append(problems, "-group-name: give the group's name")
+	}
+	if !setupCode.MatchString(in.CompanyCode) {
+		problems = append(problems, "-company-code: use 2 to 10 capital letters or digits")
+	}
+	if len(in.LegalName) < 2 || len(in.LegalName) > 160 {
+		problems = append(problems, "-legal-name: use 2 to 160 characters")
+	}
+	if len(in.ShortName) > 40 {
+		problems = append(problems, "-short-name: use at most 40 characters")
+	}
+	code := tax.StateCodeOf(in.State)
+	if code == "" || code == tax.Abroad {
+		problems = append(problems, fmt.Sprintf("-state: %q is not an Indian state name, for example Jharkhand or Bihar", in.State))
+	} else {
+		in.State = tax.StateName(code)
+	}
+	if in.GSTIN != "" {
+		if !tax.GSTINPattern.MatchString(in.GSTIN) {
+			problems = append(problems, "-gstin: this is not a valid GSTIN")
+		} else if code != "" && in.GSTIN[:2] != code {
+			problems = append(problems, fmt.Sprintf("-gstin: a GSTIN for %s starts with %s", tax.StateName(code), code))
+		}
+	}
+	if len(in.Types) == 0 {
+		problems = append(problems, "-types: choose at least one business type, from "+strings.Join(typeCodes(), ", "))
+	}
+	if !auth.ValidEmail(in.AdminEmail) {
+		problems = append(problems, "-admin-email: give a valid email address")
+	}
+	if len(in.AdminName) < 2 {
+		problems = append(problems, "-admin-name: give the administrator's full name")
+	}
+	if len(problems) > 0 {
+		return in, errors.New("setup: " + strings.Join(problems, "; "))
+	}
+	return in, nil
+}
+
+// addCategories inserts the standard business categories, sub-categories and types for a group.
+func addCategories(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, ids map[string]uuid.UUID) error {
+	for ci, c := range categories {
+		cid := newID()
+		ids["category:"+c.code] = cid
+		if _, err := tx.Exec(ctx, `INSERT INTO business_categories (id, group_id, code, name, sort_order) VALUES ($1,$2,$3,$4,$5)`,
+			cid, groupID, c.code, c.name, ci); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO business_category_modules (category_id, module_id)
+			SELECT $1, id FROM modules WHERE code = ANY($2)`, cid, c.modules); err != nil {
+			return err
+		}
+		for si, s := range c.subs {
+			sid := newID()
+			ids["subCategory:"+s.code] = sid
+			if _, err := tx.Exec(ctx, `INSERT INTO business_sub_categories (id, category_id, code, name, sort_order) VALUES ($1,$2,$3,$4,$5)`,
+				sid, cid, s.code, s.name, si); err != nil {
+				return err
+			}
+			for ti, t := range s.types {
+				tid := newID()
+				ids["type:"+t.code] = tid
+				if _, err := tx.Exec(ctx, `INSERT INTO business_types (id, sub_category_id, code, name, sort_order) VALUES ($1,$2,$3,$4,$5)`,
+					tid, sid, t.code, t.name, ti); err != nil {
+					return err
+				}
+				if len(t.addModules) > 0 {
+					if _, err := tx.Exec(ctx, `INSERT INTO business_type_modules (business_type_id, module_id, enabled)
+						SELECT $1, id, true FROM modules WHERE code = ANY($2)`, tid, t.addModules); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func typeCodes() []string {
+	var out []string
+	for _, c := range categories {
+		for _, s := range c.subs {
+			for _, t := range s.types {
+				out = append(out, t.code)
+			}
+		}
+	}
+	return out
+}
+
+func headOfficeName(city string) string {
+	if city == "" {
+		return "Head office"
+	}
+	return "Head office, " + city
+}
+
+// tempPassword makes a random password that meets the password policy. The admin must change it
+// at first sign-in.
+func tempPassword(email string) (string, error) {
+	const (
+		upper  = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+		lower  = "abcdefghijkmnpqrstuvwxyz"
+		digits = "23456789"
+		symbol = "@#$%&*!?"
+	)
+	all := upper + lower + digits + symbol
+	for {
+		b := make([]byte, 16)
+		for i := range b {
+			set := all
+			switch i {
+			case 0:
+				set = upper
+			case 1:
+				set = lower
+			case 2:
+				set = digits
+			case 3:
+				set = symbol
+			}
+			n, err := rand.Int(rand.Reader, big.NewInt(int64(len(set))))
+			if err != nil {
+				return "", err
+			}
+			b[i] = set[n.Int64()]
+		}
+		// Shuffle so the required characters are not always first.
+		for i := len(b) - 1; i > 0; i-- {
+			j, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+			if err != nil {
+				return "", err
+			}
+			b[i], b[j.Int64()] = b[j.Int64()], b[i]
+		}
+		if pw := string(b); len(auth.PolicyProblems(pw, email)) == 0 {
+			return pw, nil
+		}
+	}
+}

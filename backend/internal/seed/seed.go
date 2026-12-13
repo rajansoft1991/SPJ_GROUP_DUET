@@ -1,4 +1,5 @@
-// Package seed loads a demo organisation, roles and test users into an empty development database.
+// Package seed loads a demo organisation, roles and test users into an empty development database,
+// and sets up the first organisation of a new production server.
 package seed
 
 import (
@@ -215,39 +216,8 @@ func seed(ctx context.Context, tx pgx.Tx, hash string) error {
 		return err
 	}
 
-	for ci, c := range categories {
-		cid := newID()
-		ids["category:"+c.code] = cid
-		if _, err := tx.Exec(ctx, `INSERT INTO business_categories (id, group_id, code, name, sort_order) VALUES ($1,$2,$3,$4,$5)`,
-			cid, groupID, c.code, c.name, ci); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO business_category_modules (category_id, module_id)
-			SELECT $1, id FROM modules WHERE code = ANY($2)`, cid, c.modules); err != nil {
-			return err
-		}
-		for si, s := range c.subs {
-			sid := newID()
-			ids["subCategory:"+s.code] = sid
-			if _, err := tx.Exec(ctx, `INSERT INTO business_sub_categories (id, category_id, code, name, sort_order) VALUES ($1,$2,$3,$4,$5)`,
-				sid, cid, s.code, s.name, si); err != nil {
-				return err
-			}
-			for ti, t := range s.types {
-				tid := newID()
-				ids["type:"+t.code] = tid
-				if _, err := tx.Exec(ctx, `INSERT INTO business_types (id, sub_category_id, code, name, sort_order) VALUES ($1,$2,$3,$4,$5)`,
-					tid, sid, t.code, t.name, ti); err != nil {
-					return err
-				}
-				if len(t.addModules) > 0 {
-					if _, err := tx.Exec(ctx, `INSERT INTO business_type_modules (business_type_id, module_id, enabled)
-						SELECT $1, id, true FROM modules WHERE code = ANY($2)`, tid, t.addModules); err != nil {
-						return err
-					}
-				}
-			}
-		}
+	if err := addCategories(ctx, tx, groupID, ids); err != nil {
+		return err
 	}
 
 	for _, c := range companies {
