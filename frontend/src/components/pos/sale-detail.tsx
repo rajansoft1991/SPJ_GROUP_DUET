@@ -18,6 +18,7 @@ import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, formatDate, Info, Loaded, payments, POSPage } from "./shared";
 import { ReturnDialog } from "./return-dialog";
+import { EInvoiceCard } from "@/components/einvoice/panel";
 
 export function SaleDetailView({ saleId }: { saleId: string }) {
   const q = usePOS<SaleResponse>(`sales/${saleId}`);
@@ -200,6 +201,7 @@ function Detail({ data }: { data: SaleResponse }) {
               )}
             </CardBody>
           </Card>
+          {s.customerGstin && <EInvoiceCard kind="pos-sale" docId={s.id} />}
           {(returns.data?.returns.length ?? 0) > 0 && (
             <Card className="h-fit">
               <CardHeader title="Goods taken back" />

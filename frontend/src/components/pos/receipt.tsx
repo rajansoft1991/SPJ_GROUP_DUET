@@ -7,6 +7,7 @@ import { useMutation } from "@tanstack/react-query";
 import { ArrowLeft, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
+import { QRCodeSVG } from "qrcode.react";
 import { formatAmount, stateName, trimZeros, usePOS, usePOSCall, type SaleResponse } from "@/lib/pos";
 import { formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
@@ -217,6 +218,19 @@ function Paper({ d, copy }: { d: SaleResponse; copy: number }) {
         </tbody>
       </table>
       <p className="mt-1">Prices include GST. Place of supply: {stateName(s.placeOfSupply) || d.company.state || s.branch}.</p>
+      {d.einvoice && (
+        <>
+          <div className={dash} />
+          <p className="break-all">IRN {d.einvoice.irn}</p>
+          <p>
+            Ack {d.einvoice.ackNo} · {formatDateTime(d.einvoice.ackAt)}
+          </p>
+          {d.einvoice.sandbox && <p className="font-bold">SANDBOX TEST: NOT A VALID IRN</p>}
+          <div className="mt-1 flex justify-center">
+            <QRCodeSVG value={d.einvoice.signedQr} size={128} level="L" marginSize={0} aria-label="Signed QR code" />
+          </div>
+        </>
+      )}
       <div className={dash} />
       <p className="text-center">Thank you. Please visit again.</p>
     </article>

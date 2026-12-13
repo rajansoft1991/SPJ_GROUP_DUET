@@ -5,6 +5,7 @@ import { useCallback } from "react";
 import { api } from "./api";
 import { mulDiv, parseFixed, useModuleQuery } from "./documents";
 import { useCompany } from "@/components/shell/context";
+import type { EInvoicePrint } from "./einvoice";
 
 export * from "./documents";
 
@@ -144,6 +145,8 @@ export type SaleResponse = {
   can: SaleCan;
   company: StoreHeader;
   entryId: string | null;
+  /** The IRN of a B2B counter sale once it is e-invoiced. */
+  einvoice: EInvoicePrint | null;
 };
 
 /** storeStates gives the GST state of each session's store, by branch id. */

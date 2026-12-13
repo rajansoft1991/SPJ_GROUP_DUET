@@ -223,6 +223,7 @@ function EmployeeDialog({
     email: e?.email ?? "",
     joiningDate: e?.joiningDate ?? today(),
     leavingDate: e?.leavingDate ?? "",
+    birthDate: e?.birthDate ?? "",
     pan: e?.pan ?? "",
     uan: e?.uan ?? "",
     esiNo: e?.esiNo ?? "",
@@ -363,7 +364,15 @@ function EmployeeDialog({
             {input("email", { type: "email", maxLength: 120 })}
           </Field>
         </div>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field
+            label="Date of birth"
+            htmlFor="emp-birthDate"
+            error={errors.birthDate}
+            hint={e?.age != null && e.birthDate === f.birthDate ? `${e.age} years old. PF pension stops at 58.` : "PF pension stops at 58."}
+          >
+            {input("birthDate", { type: "date", max: today() })}
+          </Field>
           <Field label="Joining date" htmlFor="emp-joiningDate" error={errors.joiningDate}>
             {input("joiningDate", { type: "date", required: true })}
           </Field>

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/stock"
@@ -522,7 +523,7 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 			return invalid(map[string]string{"tendered": "The cash handed over is less than the cash part of the bill."})
 		}
 		change = tendered - cash
-		if no, err = nextNumber(q, tx, branch, resSale, "POS", 5, today); err != nil {
+		if no, err = nextNumber(q, tx, branch, resSale, "C", 5, today); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `
@@ -602,6 +603,7 @@ func (h *Handler) getSale(w http.ResponseWriter, r *http.Request) {
 	var x saleRow
 	var lines []saleLineView
 	var entry *string
+	var einv *einvoice.Printed
 	company := map[string]string{}
 	err := h.tx(q, resSale, authz.Read, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `SELECT `+saleCols+saleFrom+` WHERE d.id = $1`, id)
@@ -629,6 +631,9 @@ func (h *Handler) getSale(w http.ResponseWriter, r *http.Request) {
 			Scan(&entry); err != nil && err != pgx.ErrNoRows {
 			return err
 		}
+		if einv, err = einvoice.ForPrint(q.ctx, tx, einvoice.DocPOSSale, id); err != nil {
+			return err
+		}
 		company, err = storeHeader(q, tx, x.BranchID)
 		return err
 	})
@@ -636,7 +641,8 @@ func (h *Handler) getSale(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"sale": x, "lines": lines, "can": q.saleCan(x), "company": company, "entryId": entry})
+	httpx.JSON(w, http.StatusOK, map[string]any{"sale": x, "lines": lines, "can": q.saleCan(x), "company": company, "entryId": entry,
+		"einvoice": einv})
 }
 
 type cancelInput struct {
@@ -682,6 +688,11 @@ func (h *Handler) cancelSale(w http.ResponseWriter, r *http.Request) {
 		}
 		if returns > 0 {
 			return conflict("returned", "Goods of sale "+no+" have come back on a counter return. Cancel the return first.")
+		}
+		if irn, err := einvoice.Active(q.ctx, tx, einvoice.DocPOSSale, id); err != nil {
+			return err
+		} else if irn != "" {
+			return conflict("einvoice_active", "Sale "+no+" has an e-invoice on the GST portal. Cancel the e-invoice first, within 24 hours of generating it; after that, take the goods back on a counter return instead.")
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pos_sales SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(), cancel_reason = $3 WHERE id = $1`,
 			id, q.p.UserID, reason); err != nil {

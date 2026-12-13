@@ -45,6 +45,9 @@ export type Employee = {
   email: string;
   joiningDate: string;
   leavingDate: string | null;
+  birthDate: string | null;
+  /** Whole years today, when the date of birth is known. */
+  age: number | null;
   active: boolean;
   pan: string;
   uan: string;

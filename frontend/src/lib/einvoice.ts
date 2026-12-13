@@ -1,8 +1,9 @@
-// E-invoicing: the IRN the GST portal gives a B2B invoice or credit note. The server builds the
+// E-invoicing: the IRN the GST portal gives a B2B invoice, credit note or counter sale. The server builds the
 // portal's JSON, checks it, reports it and keeps the IRN and signed QR it gets back.
 
 export type EInvoiceMode = "sandbox" | "live";
-export type EInvoiceKind = "invoice" | "credit-note";
+export type EInvoiceKind = "invoice" | "credit-note" | "pos-sale";
+export type EInvoiceDocType = "sales.invoice" | "sales.credit_note" | "pos.sale";
 export type EInvoiceStatus = "generated" | "failed" | "cancelled";
 
 export interface EInvoiceSettings {
@@ -43,7 +44,7 @@ export interface EInvoiceRecord {
 }
 
 export interface EInvoiceView {
-  docType: "sales.invoice" | "sales.credit_note";
+  docType: EInvoiceDocType;
   docId: string;
   number: string;
   docStatus: string;
@@ -69,7 +70,7 @@ export interface EInvoicePrint {
 export type EInvoiceListStatus = "" | "pending" | EInvoiceStatus;
 
 export interface EInvoiceRow {
-  docType: "sales.invoice" | "sales.credit_note";
+  docType: EInvoiceDocType;
   docId: string;
   number: string;
   date: string;
@@ -104,4 +105,8 @@ export const CANCEL_REASONS: Record<string, string> = {
 
 export const MODE_LABEL: Record<EInvoiceMode, string> = { sandbox: "Sandbox (test)", live: "Live (GST portal)" };
 
-export const kindOf = (docType: EInvoiceRow["docType"]): EInvoiceKind => (docType === "sales.invoice" ? "invoice" : "credit-note");
+export const kindOf = (docType: EInvoiceDocType): EInvoiceKind =>
+  docType === "sales.invoice" ? "invoice" : docType === "pos.sale" ? "pos-sale" : "credit-note";
+
+/** What each kind of document is called on screen. */
+export const KIND_LABEL: Record<EInvoiceKind, string> = { invoice: "Invoice", "credit-note": "Credit note", "pos-sale": "Counter sale" };

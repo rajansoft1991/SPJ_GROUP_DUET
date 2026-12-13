@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import { FileCheck2, Search, X } from "lucide-react";
-import { kindOf, MODE_LABEL, type EInvoiceListStatus, type EInvoiceRow, type EInvoicesResponse } from "@/lib/einvoice";
+import { KIND_LABEL, kindOf, MODE_LABEL, type EInvoiceListStatus, type EInvoiceRow, type EInvoicesResponse } from "@/lib/einvoice";
 import { formatAmount, useSales } from "@/lib/sales";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -146,7 +146,13 @@ export function EInvoicesView() {
                   </THead>
                   <tbody>
                     {data.items.map((i) => {
-                      const link = href(i.docType === "sales.invoice" ? `sales/invoices/${i.docId}` : `sales/credit-notes/${i.docId}`);
+                      const link = href(
+                        i.docType === "sales.invoice"
+                          ? `sales/invoices/${i.docId}`
+                          : i.docType === "pos.sale"
+                            ? `pos/sales/${i.docId}`
+                            : `sales/credit-notes/${i.docId}`,
+                      );
                       const st = STATUS[i.status];
                       return (
                         <TR
@@ -160,7 +166,7 @@ export function EInvoicesView() {
                             <Link href={link} className="font-medium hover:underline">
                               {i.number}
                             </Link>
-                            <div className="text-[0.75rem] text-muted-foreground">{i.docType === "sales.invoice" ? "Invoice" : "Credit note"}</div>
+                            <div className="text-[0.75rem] text-muted-foreground">{KIND_LABEL[kindOf(i.docType)]}</div>
                           </TD>
                           <TD className="whitespace-nowrap tabular-nums">{formatDate(i.date)}</TD>
                           <TD>

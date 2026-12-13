@@ -254,7 +254,8 @@ func qtyText(v int64) string {
 }
 
 // nextNumber gives the next number of a series at a branch for the financial year of the date:
-// AND/POS/2627/00001 for sales, AND/SES/2627/0001 for sessions.
+// AND/C2627/00001 for sales, AND/R2627/00001 for returns, AND/S2627/0001 for sessions. GST allows an
+// invoice or credit note number of at most 16 characters, so the series is kept short.
 func nextNumber(q *req, tx pgx.Tx, branch uuid.UUID, docType, tag string, digits int, d time.Time) (string, error) {
 	var code string
 	var startMonth int
@@ -273,5 +274,5 @@ func nextNumber(q *req, tx pgx.Tx, branch uuid.UUID, docType, tag string, digits
 		q.company, branch, docType, fy).Scan(&n); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s/%s/%s/%0*d", code, tag, fy, digits, n), nil
+	return fmt.Sprintf("%s/%s%s/%0*d", code, tag, fy, digits, n), nil
 }

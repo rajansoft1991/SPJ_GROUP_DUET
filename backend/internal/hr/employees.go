@@ -50,6 +50,8 @@ type employee struct {
 	Email       string     `json:"email"`
 	Joining     string     `json:"joiningDate"`
 	Leaving     *string    `json:"leavingDate"`
+	BirthDate   *string    `json:"birthDate"`
+	Age         *int       `json:"age"`    // whole years today, when the date of birth is known
 	Active      bool       `json:"active"` // no leaving date, or one still ahead
 	PAN         string     `json:"pan"`
 	UAN         string     `json:"uan"`
@@ -66,18 +68,23 @@ const employeeCols = `e.id, e.code, e.name, e.branch_id, b.name, e.designation, 
 	e.joining_date, e.leaving_date, e.pan, e.uan, e.esi_no, e.bank_name, e.bank_account, e.ifsc,
 	e.basic::text, e.hra::text, e.special::text, (e.basic + e.hra + e.special)::text, e.pf_applicable, e.esi_applicable,
 	e.pt_applicable, e.monthly_tds::text, e.tds_regime, e.old_regime_deductions::text, e.prev_employer_salary::text,
-	e.prev_employer_tds::text, e.created_at, e.updated_at`
+	e.prev_employer_tds::text, e.created_at, e.updated_at, e.birth_date`
 
 func scanEmployee(sees bool) func(pgx.CollectableRow) (employee, error) {
 	return func(row pgx.CollectableRow) (employee, error) {
 		var e employee
 		var s salary
 		var joining time.Time
-		var leaving *time.Time
+		var leaving, birth *time.Time
 		err := row.Scan(&e.ID, &e.Code, &e.Name, &e.BranchID, &e.Branch, &e.Designation, &e.Department, &e.Phone, &e.Email,
 			&joining, &leaving, &e.PAN, &e.UAN, &e.ESINo, &e.BankName, &e.BankAccount, &e.IFSC,
 			&s.Basic, &s.HRA, &s.Special, &s.Gross, &s.PF, &s.ESI, &s.PT, &s.TDS, &s.Regime, &s.OldDed, &s.PrevSal, &s.PrevTDS,
-			&e.CreatedAt, &e.UpdatedAt)
+			&e.CreatedAt, &e.UpdatedAt, &birth)
+		if birth != nil {
+			b := birth.Format(tax.DateLayout)
+			a := AgeOn(*birth, tax.Today())
+			e.BirthDate, e.Age = &b, &a
+		}
 		e.Joining = joining.Format(tax.DateLayout)
 		if leaving != nil {
 			l := leaving.Format(tax.DateLayout)
@@ -214,6 +221,7 @@ type employeeInput struct {
 	Email       string       `json:"email"`
 	Joining     string       `json:"joiningDate"`
 	Leaving     string       `json:"leavingDate"`
+	BirthDate   string       `json:"birthDate"`
 	PAN         string       `json:"pan"`
 	UAN         string       `json:"uan"`
 	ESINo       string       `json:"esiNo"`
@@ -228,6 +236,7 @@ type parsedEmployee struct {
 	branch                   uuid.UUID
 	joining                  time.Time
 	leaving                  *time.Time
+	birth                    *time.Time
 	basic, hra, special, tds int64
 	regime                   string
 	oldDed, prevSal, prevTDS int64
@@ -287,6 +296,22 @@ func (in *employeeInput) check() (*parsedEmployee, map[string]string) {
 			bad["leavingDate"] = "The leaving date cannot be before the joining date."
 		} else {
 			p.leaving = &d
+		}
+	}
+	in.BirthDate = t(in.BirthDate)
+	if in.BirthDate != "" {
+		d, ok := parseDate(in.BirthDate)
+		switch {
+		case !ok:
+			bad["birthDate"] = "Enter a date, or leave it blank."
+		case AgeOn(d, tax.Today()) < 14:
+			bad["birthDate"] = "The employee must be at least 14 years old."
+		case AgeOn(d, tax.Today()) > 100:
+			bad["birthDate"] = "Check the year: that is more than 100 years ago."
+		case !p.joining.IsZero() && AgeOn(d, p.joining) < 14:
+			bad["birthDate"] = "The employee would have been under 14 on the joining date."
+		default:
+			p.birth = &d
 		}
 	}
 	if in.PAN != "" && !panRe.MatchString(in.PAN) {
@@ -435,12 +460,12 @@ func (h *Handler) updateEmployee(w http.ResponseWriter, r *http.Request) {
 			  old_regime_deductions = CASE WHEN $17 THEN $27::numeric ELSE old_regime_deductions END,
 			  prev_employer_salary = CASE WHEN $17 THEN $28::numeric ELSE prev_employer_salary END,
 			  prev_employer_tds = CASE WHEN $17 THEN $29::numeric ELSE prev_employer_tds END,
-			  updated_by = $25, updated_at = now()
+			  updated_by = $25, updated_at = now(), birth_date = $30
 			WHERE id = $1`,
 			id, p.branch, p.in.Code, p.in.Name, p.in.Designation, p.in.Department, p.in.Phone, p.in.Email, p.joining, p.leaving,
 			p.in.PAN, p.in.UAN, p.in.ESINo, p.in.BankName, p.in.BankAccount, p.in.IFSC, p.setSalary,
 			tax.Money(p.basic), tax.Money(p.hra), tax.Money(p.special), p.pf, p.esi, p.pt, tax.Money(p.tds), q.p.UserID,
-			p.regime, tax.Money(p.oldDed), tax.Money(p.prevSal), tax.Money(p.prevTDS))
+			p.regime, tax.Money(p.oldDed), tax.Money(p.prevSal), tax.Money(p.prevTDS), p.birth)
 		if err != nil {
 			return duplicateCode(err)
 		}
@@ -467,13 +492,13 @@ func insertEmployee(q *req, tx pgx.Tx, id uuid.UUID, p *parsedEmployee) error {
 	_, err := tx.Exec(q.ctx, `
 		INSERT INTO employees (id, company_id, branch_id, code, name, designation, department, phone, email, joining_date,
 		  leaving_date, pan, uan, esi_no, bank_name, bank_account, ifsc, basic, hra, special, pf_applicable, esi_applicable,
-		  pt_applicable, monthly_tds, created_by, tds_regime, old_regime_deductions, prev_employer_salary, prev_employer_tds)
+		  pt_applicable, monthly_tds, created_by, tds_regime, old_regime_deductions, prev_employer_salary, prev_employer_tds, birth_date)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::numeric, $19::numeric,
-		  $20::numeric, $21, $22, $23, $24::numeric, $25, $26, $27::numeric, $28::numeric, $29::numeric)`,
+		  $20::numeric, $21, $22, $23, $24::numeric, $25, $26, $27::numeric, $28::numeric, $29::numeric, $30)`,
 		id, q.company, p.branch, p.in.Code, p.in.Name, p.in.Designation, p.in.Department, p.in.Phone, p.in.Email, p.joining,
 		p.leaving, p.in.PAN, p.in.UAN, p.in.ESINo, p.in.BankName, p.in.BankAccount, p.in.IFSC,
 		tax.Money(p.basic), tax.Money(p.hra), tax.Money(p.special), p.pf, p.esi, p.pt, tax.Money(p.tds), q.p.UserID,
-		p.regime, tax.Money(p.oldDed), tax.Money(p.prevSal), tax.Money(p.prevTDS))
+		p.regime, tax.Money(p.oldDed), tax.Money(p.prevSal), tax.Money(p.prevTDS), p.birth)
 	return err
 }
 
@@ -547,7 +572,7 @@ func (h *Handler) exportEmployees(w http.ResponseWriter, r *http.Request) {
 	}
 	var buf bytes.Buffer
 	c := csv.NewWriter(&buf)
-	head := []string{"Code", "Name", "Branch", "Designation", "Department", "Phone", "Email", "Joining date", "Leaving date", "PAN", "UAN", "ESI number"}
+	head := []string{"Code", "Name", "Branch", "Designation", "Department", "Phone", "Email", "Joining date", "Leaving date", "Date of birth", "PAN", "UAN", "ESI number"}
 	if q.seesSalary() {
 		head = append(head, "Basic", "HRA", "Special allowance", "Monthly gross", "PF", "ESI", "Professional tax", "Monthly TDS")
 	}
@@ -563,7 +588,11 @@ func (h *Handler) exportEmployees(w http.ResponseWriter, r *http.Request) {
 		if e.Leaving != nil {
 			leaving = *e.Leaving
 		}
-		row := []string{e.Code, e.Name, e.Branch, e.Designation, e.Department, e.Phone, e.Email, e.Joining, leaving, e.PAN, e.UAN, e.ESINo}
+		birth := ""
+		if e.BirthDate != nil {
+			birth = *e.BirthDate
+		}
+		row := []string{e.Code, e.Name, e.Branch, e.Designation, e.Department, e.Phone, e.Email, e.Joining, leaving, birth, e.PAN, e.UAN, e.ESINo}
 		if s := e.Salary; s != nil {
 			row = append(row, s.Basic, s.HRA, s.Special, s.Gross, yn(s.PF), yn(s.ESI), yn(s.PT), s.TDS)
 		}
@@ -577,4 +606,13 @@ func (h *Handler) exportEmployees(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="employees.csv"`)
 	_, _ = w.Write(buf.Bytes())
+}
+
+// AgeOn gives the whole years someone born on birth has completed on day.
+func AgeOn(birth, day time.Time) int {
+	age := day.Year() - birth.Year()
+	if day.Month() < birth.Month() || (day.Month() == birth.Month() && day.Day() < birth.Day()) {
+		age--
+	}
+	return age
 }
