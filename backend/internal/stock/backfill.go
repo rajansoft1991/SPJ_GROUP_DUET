@@ -148,10 +148,10 @@ func backfillCompany(ctx context.Context, tx pgx.Tx, cid uuid.UUID) (int, error)
 				switch {
 				case m.reversal && found:
 					m.value = -v
+				case m.docType == DocTransfer && m.qty > 0 && !m.reversal:
+					m.value = lineCost[lk] // also a receipt after the goods were in transit
 				case m.given != nil && !m.reversal:
 					m.value = *m.given
-				case m.docType == DocTransfer && m.qty > 0 && !m.reversal:
-					m.value = lineCost[lk]
 				case m.qty < 0:
 					m.value = -p.outCost(-m.qty)
 				default:

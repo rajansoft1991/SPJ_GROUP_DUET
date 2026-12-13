@@ -44,7 +44,7 @@ export type ItemsResponse = {
   stockAt: string | null;
   units: Unit[];
   gstRates: string[];
-  can: { create: boolean; edit: boolean; download: boolean };
+  can: { create: boolean; edit: boolean; download: boolean; import?: boolean };
 };
 
 export type StockBranch = { id: string; code: string; name: string; stateCode: string };
@@ -66,6 +66,8 @@ export type StockRow = {
   /** Branches where it is at or below the reorder level that applies there. */
   lowAt: string[];
   negative: boolean;
+  /** What approved transfers are bringing to these branches and they have not received. */
+  inTransit?: string;
 };
 
 export type StockFilter = "" | "instock" | "low" | "negative";
@@ -186,6 +188,8 @@ export type StockDocRow = {
   lines: number;
   value: string;
   createdBy: string;
+  /** Transfers: approved, and the receiving branch has not received the goods yet. */
+  inTransit: boolean;
 };
 
 export type StockDocsResponse = {
@@ -193,7 +197,7 @@ export type StockDocsResponse = {
   total: number;
   page: number;
   pageSize: number;
-  counts: Record<"all" | DocumentStatus, number>;
+  counts: Record<"all" | DocumentStatus, number> & { in_transit?: number };
   reasons: ReasonOption[];
   today: string;
   can: { create: boolean };
@@ -208,6 +212,9 @@ export type StockDocLine = {
   quantity: string;
   rate: string;
   value: string;
+  /** Transfers to another state, once approved: the item's GST rate and the integrated tax on the line. */
+  gstRate: string | null;
+  igst: string;
   note: string;
   /** Drafts: stock at the (sending) branch now. */
   onHand: string | null;
@@ -238,7 +245,20 @@ export type StockDoc = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
-  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean };
+  /** Transfers: approved, and the receiving branch has not received the goods yet. */
+  inTransit: boolean;
+  receivedDate: string | null;
+  receivedBy: string | null;
+  receivedAt: string | null;
+  receiptNote: string | null;
+  /** Transfers: "inter" is a tax invoice to a branch in another state, with integrated tax. */
+  supplyType: "intra" | "inter";
+  igst: string;
+  /** Value plus integrated tax. */
+  total: string;
+  fromGstin: string;
+  toGstin: string;
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; receive: boolean };
 };
 
 type PrintBranch = { name: string; address: Record<string, string>; stateCode: string; state: string };
@@ -251,7 +271,7 @@ export type StockDocPrint = {
   ewaybill?: EWayBillPrint | null;
 };
 
-export type DocBranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean };
+export type DocBranchOption = { id: string; code: string; name: string; stateCode: string; hasGstin: boolean; canCreate: boolean; canEdit: boolean };
 
 export type StockDocOptions = {
   branches: DocBranchOption[];

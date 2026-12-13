@@ -5,7 +5,7 @@ import { EWayBillCard } from "@/components/ewaybill/panel";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowRight, Ban, BookOpen, CheckCircle2, Pencil, Printer, Trash2 } from "lucide-react";
+import { ArrowRight, Ban, BookOpen, CheckCircle2, PackageCheck, Pencil, Printer, Trash2, Truck } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { can } from "@/lib/permissions";
@@ -14,7 +14,7 @@ import { cn, formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmDialog, FormDialog, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
-import { Field } from "@/components/ui/form";
+import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, formatDate, InventoryPage, Loaded, StatusBadge } from "./shared";
@@ -31,7 +31,10 @@ export function StockDocDetailView({ kind, docId }: { kind: StockDocKind; docId:
   );
 }
 
-type Dialog = "approve" | "delete" | "cancel" | null;
+type Dialog = "approve" | "delete" | "cancel" | "receive" | null;
+
+/** Today on this device, as YYYY-MM-DD. */
+const localToday = () => new Date().toLocaleDateString("en-CA");
 
 function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
   const k = DOC_KIND[kind];
@@ -42,6 +45,8 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
   const { call, refresh } = useInventoryCall();
   const [dialog, setDialog] = useState<Dialog>(null);
   const [reason, setReason] = useState("");
+  const [received, setReceived] = useState(localToday);
+  const [receiptNote, setReceiptNote] = useState("");
   const canLedger = can(perms, "inventory.stock_ledger", "VIEW", branchId);
 
   const approve = useMutation({
@@ -77,6 +82,15 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
     },
   });
   const cancelErrors = fieldErrors(cancel.error);
+  const receive = useMutation({
+    mutationFn: () => call<void>(`${kind}s/${d.id}/receive`, "POST", { date: received, note: receiptNote, version: d.version }),
+    onSuccess: () => {
+      toast.success(`${Noun} ${d.number} received at ${d.toBranch?.name}.`);
+      setDialog(null);
+      refresh();
+    },
+  });
+  const receiveErrors = fieldErrors(receive.error);
   const short = d.status === "draft" && d.lines.some((l) => afterOf(kind, l.onHand, l.quantity)?.startsWith("-"));
 
   return (
@@ -86,6 +100,8 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
         description={
           <span className="flex flex-wrap items-center gap-2">
             <StatusBadge status={d.status} />
+            {d.inTransit && <Badge tone="warning">In transit</Badge>}
+            {d.supplyType === "inter" && <Badge tone="primary">Tax invoice · IGST</Badge>}
             {d.reasonLabel && <Badge tone="neutral">{d.reasonLabel}</Badge>}
             <span className="inline-flex flex-wrap items-center gap-1.5">
               {d.branch.name}
@@ -127,6 +143,12 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
                 Edit
               </Link>
             )}
+            {d.can.receive && (
+              <Button onClick={() => setDialog("receive")}>
+                <PackageCheck />
+                Receive goods
+              </Button>
+            )}
             {d.can.approve && (
               <Button onClick={() => setDialog("approve")}>
                 <CheckCircle2 />
@@ -137,6 +159,11 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
         }
       />
 
+      {d.inTransit && (
+        <Alert tone="info" title={`In transit to ${d.toBranch?.name}`} className="mb-6">
+          The goods left {d.branch.name} on {formatDate(d.date)}. They join the stock of {d.toBranch?.name} when it confirms they arrived.
+        </Alert>
+      )}
       {d.status === "cancelled" && (
         <Alert tone="error" title={`Cancelled on ${formatDate(d.cancelledAt)} by ${d.cancelledBy ?? "someone"}`} className="mb-6">
           {d.cancelReason} The stock it moved has been put back.
@@ -190,6 +217,7 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
                         )}
                         <div className="text-[0.75rem] text-muted-foreground">
                           <code>{l.code}</code> · HSN {l.hsn}
+                          {l.gstRate && ` · IGST ${l.gstRate.replace(/\.?0+$/, "")}% ₹${formatAmount(l.igst)}`}
                           {l.note && ` · ${l.note}`}
                         </div>
                       </td>
@@ -222,6 +250,22 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
                     {rupees(d.value)}
                   </td>
                 </tr>
+                {d.supplyType === "inter" && (
+                  <>
+                    <tr>
+                      <td colSpan={d.status === "draft" ? 5 : 4} className="px-4 py-2 text-right text-muted-foreground">
+                        IGST ({d.fromGstin} to {d.toGstin})
+                      </td>
+                      <td className="px-4 py-2 text-right tabular-nums">{rupees(d.igst)}</td>
+                    </tr>
+                    <tr className="border-t">
+                      <td colSpan={d.status === "draft" ? 5 : 4} className="px-4 py-3 text-right font-semibold">
+                        Invoice total
+                      </td>
+                      <td className="px-4 py-3 text-right text-base font-semibold tabular-nums">{rupees(d.total)}</td>
+                    </tr>
+                  </>
+                )}
               </tfoot>
             </table>
           </div>
@@ -242,6 +286,14 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
                 <Event at={d.createdAt} who={d.createdBy} what="Drafted" />
                 {d.updatedAt && d.updatedBy && <Event at={d.updatedAt} who={d.updatedBy} what="Last edited" />}
                 {d.postedAt && <Event at={d.postedAt} who={d.postedBy} what={`Approved as ${d.number}`} tone="success" />}
+                {transfer && d.receivedAt && d.postedAt !== d.receivedAt && (
+                  <Event
+                    at={d.receivedAt}
+                    who={d.receivedBy}
+                    what={`Received at ${d.toBranch?.name} on ${formatDate(d.receivedDate)}${d.receiptNote ? `: ${d.receiptNote}` : ""}`}
+                    tone="success"
+                  />
+                )}
                 {d.cancelledAt && <Event at={d.cancelledAt} who={d.cancelledBy} what="Cancelled" tone="danger" />}
               </ol>
               {d.status !== "draft" && (
@@ -257,7 +309,9 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
                 <p>
                   {d.status === "posted"
                     ? transfer
-                      ? `On approval the goods left ${d.branch.name} and reached ${d.toBranch?.name}.`
+                      ? d.inTransit
+                        ? `On approval the goods left ${d.branch.name}. They are in transit until ${d.toBranch?.name} receives them.`
+                        : `The goods left ${d.branch.name} on approval and reached ${d.toBranch?.name} on ${formatDate(d.receivedDate ?? d.date)}.`
                       : `On approval the stock of ${d.branch.name} changed by these lines.`
                     : "Cancelling wrote the opposite movements, dated like the original."}
                 </p>
@@ -282,7 +336,7 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
         <p>
           It gets the next {k.noun} number of {d.branch.name} for its financial year, and{" "}
           {transfer
-            ? `the goods move out of ${d.branch.name} and into ${d.toBranch?.name} on ${formatDate(d.date)}.`
+            ? `the goods leave ${d.branch.name} on ${formatDate(d.date)}. They reach the stock of ${d.toBranch?.name} when it receives them.`
             : `the stock of ${d.branch.name} changes on ${formatDate(d.date)}.`}
         </p>
         <p>After that it cannot be edited or deleted, only cancelled.</p>
@@ -301,6 +355,56 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
       </ConfirmDialog>
 
       <FormDialog
+        open={dialog === "receive"}
+        onOpenChange={(o) => {
+          if (!o) {
+            setDialog(null);
+            receive.reset();
+          }
+        }}
+        title={`Receive ${d.number} at ${d.toBranch?.name}?`}
+        description={`The goods join the stock of ${d.toBranch?.name} on the date they arrived, at what they cost ${d.branch.name}. Check them against the challan first.`}
+        className="max-w-md"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDialog(null)}>
+              Not yet
+            </Button>
+            <Button form="receive-form" type="submit" loading={receive.isPending}>
+              <Truck />
+              Receive goods
+            </Button>
+          </>
+        }
+      >
+        <form
+          id="receive-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            receive.mutate();
+          }}
+          className="space-y-3"
+        >
+          {receive.error && !receiveErrors.date && !receiveErrors.note && <Alert tone="error">{errorMessage(receive.error)}</Alert>}
+          <Field label="Date the goods arrived" htmlFor="receive-date" error={receiveErrors.date}>
+            <Input
+              id="receive-date"
+              type="date"
+              required
+              min={d.date}
+              max={localToday()}
+              value={received}
+              aria-invalid={!!receiveErrors.date}
+              onChange={(e) => setReceived(e.target.value)}
+            />
+          </Field>
+          <Field label="Note" htmlFor="receive-note" error={receiveErrors.note} hint="Optional, for example what was short or damaged.">
+            <Textarea id="receive-note" maxLength={500} value={receiptNote} onChange={(e) => setReceiptNote(e.target.value)} />
+          </Field>
+        </form>
+      </FormDialog>
+
+      <FormDialog
         open={dialog === "cancel"}
         onOpenChange={(o) => {
           if (!o) {
@@ -311,7 +415,7 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
         title={`Cancel ${d.number}?`}
         description={
           transfer
-            ? `The goods go back from ${d.toBranch?.name} to ${d.branch.name} in the stock ledger. The number stays used and the transfer stays on record, marked cancelled.`
+            ? `The goods go back to ${d.branch.name} in the stock ledger${d.inTransit ? "" : `, out of ${d.toBranch?.name}`}. The number stays used and the transfer stays on record, marked cancelled.`
             : `The stock of ${d.branch.name} goes back to what it was before. The number stays used and the adjustment stays on record, marked cancelled.`
         }
         className="max-w-md"

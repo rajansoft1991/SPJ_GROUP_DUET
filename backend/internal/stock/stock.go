@@ -195,21 +195,25 @@ func Adjustment(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID, cancell
 	return priceLines(ctx, tx, docID, written)
 }
 
-// Transfer moves the lines of an approved transfer out of the sending branch at its average cost
-// and into the receiving one at the same value, on the transfer's date. The cost is written back
-// to the lines, so the accounts post it and a cancellation can reverse both ends: a user who
-// cannot see the receiving branch still undoes its moves. cancelled moves the goods back.
+// Transfer moves the lines of an approved transfer out of the sending branch at its cost. A
+// transfer approved with a receipt step (needs_receipt) brings nothing in yet: the goods are in
+// transit until TransferReceived; an older one brings them into the receiving branch at the same
+// value on the same date. The cost is written back to the lines, so the accounts post it and a
+// cancellation can reverse both ends: a user who cannot see the receiving branch still undoes its
+// moves. cancelled moves the goods back, at each end that moved.
 func Transfer(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID, cancelled bool) error {
 	q := `
-		SELECT d.company_id, x.branch_id, l.item_id, d.doc_date, d.doc_no, l.line_no,
+		SELECT d.company_id, x.branch_id, l.item_id, x.on_date, d.doc_no, l.line_no,
 		       $2::int * x.dir * (l.qty * 1000)::bigint, x.narration, x.how, $2::int * x.dir * (l.value * 100)::bigint, 0::bigint, 0::bigint
 		  FROM stock_docs d
 		  JOIN stock_doc_lines l ON l.doc_id = d.id
 		  JOIN branches fb ON fb.id = d.branch_id
 		  JOIN branches tb ON tb.id = d.to_branch_id
-		 CROSS JOIN LATERAL (VALUES (d.branch_id, -1, 'To ' || tb.name, $3::int, 1),
-		                            (d.to_branch_id, 1, 'From ' || fb.name, $4::int, 2)) AS x(branch_id, dir, narration, how, ord)
-		 WHERE d.id = $1 AND d.kind = 'transfer'
+		 CROSS JOIN LATERAL (VALUES (d.branch_id, -1, 'To ' || tb.name, $3::int, 1, d.doc_date, true),
+		                            (d.to_branch_id, 1, 'From ' || fb.name, $4::int, 2, COALESCE(d.received_date, d.doc_date),
+		                             NOT d.needs_receipt OR ($2::int = -1 AND d.received_at IS NOT NULL)))
+		                    AS x(branch_id, dir, narration, how, ord, on_date, moves)
+		 WHERE d.id = $1 AND d.kind = 'transfer' AND x.moves
 		 ORDER BY l.line_no, x.ord`
 	if cancelled {
 		moves, err := collect(ctx, tx, q, docID, -1, int(howFixed), int(howFixed))
@@ -234,6 +238,24 @@ func Transfer(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID, cancelled
 		}
 	}
 	return priceLines(ctx, tx, docID, out)
+}
+
+// TransferReceived brings the goods of a transfer in transit into the receiving branch, on the
+// date of receipt, at the cost they left the sending branch at.
+func TransferReceived(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID) error {
+	moves, err := collect(ctx, tx, `
+		SELECT d.company_id, d.to_branch_id, l.item_id, d.received_date, d.doc_no, l.line_no, (l.qty * 1000)::bigint,
+		       'From ' || fb.name, `+fixed+`, (l.value * 100)::bigint, 0::bigint, 0::bigint
+		  FROM stock_docs d
+		  JOIN stock_doc_lines l ON l.doc_id = d.id
+		  JOIN branches fb ON fb.id = d.branch_id
+		 WHERE d.id = $1 AND d.kind = 'transfer' AND d.received_date IS NOT NULL
+		 ORDER BY l.line_no`, docID)
+	if err != nil {
+		return err
+	}
+	_, err = write(ctx, tx, DocTransfer, docID, userID, moves)
+	return err
 }
 
 // Production applies a completed production order at its branch: the components leave at their

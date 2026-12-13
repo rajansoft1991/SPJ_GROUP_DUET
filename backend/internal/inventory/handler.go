@@ -59,6 +59,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resItem, authz.View)).Get("/items", h.listItems)
 		r.With(authz.Require(resItem, authz.Download)).Get("/items/export", h.exportItems)
 		r.With(authz.Require(resItem, authz.Create)).Post("/items", h.createItem)
+		r.With(authz.Require(resItem, authz.Import)).Get("/items/import/template", h.itemTemplate)
+		r.With(authz.Require(resItem, authz.Import)).Post("/items/import", h.importItems)
 		r.With(authz.Require(resItem, authz.Edit)).Put("/items/{itemID}", h.updateItem)
 
 		r.With(authz.Require(resLedger, authz.View)).Get("/stock", h.stockSummary)
@@ -80,6 +82,9 @@ func (h *Handler) Routes(r chi.Router) {
 			r.With(authz.Require(res, authz.Delete)).Delete("/"+path+"/{docID}", d.remove)
 			r.With(authz.Require(res, authz.Approve)).Post("/"+path+"/{docID}/approve", d.approve)
 			r.With(authz.Require(res, authz.Delete)).Post("/"+path+"/{docID}/cancel", d.cancel)
+			if k.name == "transfer" {
+				r.With(requireAny(res, authz.Create, authz.Approve)).Post("/"+path+"/{docID}/receive", d.receive)
+			}
 			r.With(authz.Require(res, authz.Print)).Get("/"+path+"/{docID}/print", d.print)
 			r.With(authz.Require(res, authz.Print)).Post("/"+path+"/{docID}/print", d.recordPrint)
 		}
@@ -168,13 +173,14 @@ type branchInfo struct {
 	Code      string    `json:"code"`
 	Name      string    `json:"name"`
 	StateCode string    `json:"stateCode"`
+	GSTIN     string    `json:"gstin"` // the registration the branch uses in its state; "" when none is on record
 	Active    bool      `json:"-"`
 }
 
 // companyBranches lists every branch of the company, head office first, with its GST state.
 func (h *Handler) companyBranches(q *req) ([]branchInfo, error) {
 	rows, err := h.pool.Query(q.ctx, `
-		SELECT b.id, b.code, b.name, COALESCE(b.address->>'state', ''), COALESCE(c.tax_id, ''), b.is_active
+		SELECT b.id, b.code, b.name, COALESCE(b.address->>'state', ''), COALESCE(c.tax_id, ''), b.is_active, COALESCE(b.gstin, '')
 		  FROM branches b JOIN companies c ON c.id = b.company_id
 		 WHERE b.company_id = $1 ORDER BY (b.kind = 'head_office') DESC, b.name`, q.company)
 	if err != nil {
@@ -184,11 +190,12 @@ func (h *Handler) companyBranches(q *req) ([]branchInfo, error) {
 	var out []branchInfo
 	for rows.Next() {
 		var b branchInfo
-		var state, gstin string
-		if err := rows.Scan(&b.ID, &b.Code, &b.Name, &state, &gstin, &b.Active); err != nil {
+		var state, gstin, own string
+		if err := rows.Scan(&b.ID, &b.Code, &b.Name, &state, &gstin, &b.Active, &own); err != nil {
 			return nil, err
 		}
 		b.StateCode = tax.BranchState(state, gstin)
+		b.GSTIN = tax.BranchGSTIN(b.StateCode, own, gstin)
 		out = append(out, b)
 	}
 	return out, rows.Err()

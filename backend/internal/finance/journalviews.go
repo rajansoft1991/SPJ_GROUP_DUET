@@ -153,8 +153,11 @@ func (h *Handler) loadJournal(q *req, tx pgx.Tx, id uuid.UUID) (*journalView, er
 	at := func(a authz.Action) bool { return q.perms.CanAt(resJournal, a, v.Branch.ID) }
 	draft, posted := v.Status == "draft", v.Status == "posted"
 	srcRes := v.Source // the resource of the document that posted it: the same code, but for closings
-	if srcRes == ledger.SourceClosing {
+	switch srcRes {
+	case ledger.SourceClosing:
 		srcRes = resPeriod
+	case ledger.SourceTransferReceipt:
+		srcRes = ledger.SourceTransfer
 	}
 	v.Can = map[string]bool{
 		"edit": manual && draft && at(authz.Edit), "delete": manual && draft && at(authz.Delete),

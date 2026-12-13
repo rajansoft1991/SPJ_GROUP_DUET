@@ -241,6 +241,11 @@ function StockOnHand() {
                           })}
                         <TD className={cn("text-right font-medium tabular-nums", isNegative(s.total) && "text-destructive")}>
                           {formatQty(s.total)} <span className="font-normal text-muted-foreground">{s.unit}</span>
+                          {s.inTransit && (
+                            <div className="text-xs font-normal text-muted-foreground" title="Sent by approved transfers, not received yet">
+                              +{formatQty(s.inTransit)} in transit
+                            </div>
+                          )}
                         </TD>
                         <TD className="text-right tabular-nums text-muted-foreground">{s.averageCost ? formatAmount(s.averageCost) : "—"}</TD>
                         <TD className="text-right tabular-nums">{formatAmount(s.value)}</TD>

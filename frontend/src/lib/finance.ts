@@ -49,6 +49,7 @@ export type Source =
   | "purchase.bill"
   | "inventory.stock_adjustment"
   | "inventory.stock_transfer"
+  | "inventory.stock_transfer_receipt"
   | "finance.payment"
   | "finance.closing"
   | "sales.credit_note"
@@ -65,6 +66,7 @@ export const SOURCE_LABEL: Record<Source, string> = {
   "purchase.bill": "Purchase bill",
   "inventory.stock_adjustment": "Stock adjustment",
   "inventory.stock_transfer": "Stock transfer",
+  "inventory.stock_transfer_receipt": "Stock transfer received",
   "finance.payment": "Payment or receipt",
   "finance.closing": "Year-end closing",
   "sales.credit_note": "Credit note",
@@ -82,6 +84,7 @@ export const SOURCE_PATH: Record<Exclude<Source, "manual">, (id: string) => stri
   "purchase.bill": (id) => `purchase/bills/${id}`,
   "inventory.stock_adjustment": (id) => `inventory/adjustments/${id}`,
   "inventory.stock_transfer": (id) => `inventory/transfers/${id}`,
+  "inventory.stock_transfer_receipt": (id) => `inventory/transfers/${id}`,
   "finance.payment": (id) => `finance/payments/${id}`,
   "finance.closing": () => "finance/closing",
   "sales.credit_note": (id) => `sales/credit-notes/${id}`,
