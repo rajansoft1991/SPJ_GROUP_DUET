@@ -222,6 +222,10 @@ function describe(e: AuditEntry): string {
       return `Updated the employee ${str(d.name)} (${str(d.code)})${d.salaryChanged ? ", including pay" : ""}`;
     case "hr.employees_exported":
       return `Exported ${str(d.rows)} employee${d.rows === 1 ? "" : "s"} to a spreadsheet`;
+    case "hr.employees_imported":
+      return `Imported ${str(d.employees)} employee${d.employees === 1 ? "" : "s"} from a file`;
+    case "hr.attendance_imported":
+      return `Imported attendance from a file, ${str(d.from)} to ${str(d.to)} (${str(d.changed)} change${d.changed === 1 ? "" : "s"})`;
     case "hr.attendance_marked":
       return `Marked attendance for ${e.entityId ?? "a day"} (${str(d.changed)} change${d.changed === 1 ? "" : "s"})`;
     case "hr.leave_type_saved":
@@ -246,6 +250,10 @@ function describe(e: AuditEntry): string {
       return `Cancelled payroll ${str(d.number)}: ${str(d.reason)}`;
     case "payroll.run_exported":
       return `Exported the bank sheet of a payroll (${str(d.rows)} employee${d.rows === 1 ? "" : "s"})`;
+    case "payroll.ecr_exported":
+      return `Downloaded the PF ECR file of a payroll (${str(d.rows)} member${d.rows === 1 ? "" : "s"})`;
+    case "payroll.esi_exported":
+      return `Downloaded the ESI contribution sheet of a payroll (${str(d.rows)} employee${d.rows === 1 ? "" : "s"})`;
     case "payroll.payslip_printed":
       return `Printed a payslip${Number(d.copy) > 1 ? ` (copy ${str(d.copy)})` : ""}`;
     case "payroll.settings_saved":

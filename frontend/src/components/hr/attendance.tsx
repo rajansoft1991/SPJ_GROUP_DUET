@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
+import { AttendanceImportButton } from "./hr-import";
 import { BranchFilter, formatDate, formError, HrPage, Loaded, Segmented, today } from "./shared";
 
 type View = "day" | "month";
@@ -54,7 +55,9 @@ export function AttendanceView() {
       title="Attendance"
       description="Mark each day for your staff. A day left unmarked counts as present. Approved leave marks itself, and a month locks once its payroll is approved."
       actions={
-        <Segmented
+        <>
+          <AttendanceImportButton />
+          <Segmented
           label="View"
           value={view}
           onChange={setView}
@@ -62,7 +65,8 @@ export function AttendanceView() {
             { value: "day", label: "Day" },
             { value: "month", label: "Month" },
           ]}
-        />
+          />
+        </>
       }
     >
       {view === "day" ? <DayView branch={branch} setBranch={setBranch} /> : <MonthView branch={branch} setBranch={setBranch} />}
