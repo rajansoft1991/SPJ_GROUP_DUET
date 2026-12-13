@@ -114,6 +114,8 @@ Every change is written to the audit log. Changes take effect on the user's next
 
 **Cost prices and stock values.** "Cost prices and stock values" (`inventory.cost`) is a separate right under Inventory. Without it a user still sees items, quantities and stock movements, but purchase prices, cost rates, stock values and the cost columns of inventory reports and downloads are left out, and they cannot set a purchase price. Every role that could see items gets it by default; take it away on a role or a user in the admin screens. Purchase and manufacturing screens are not affected.
 
+**Own records only.** On a role page, *Own records only* lists the document screens the role can see (quotations, sales orders, sales invoices, credit notes, purchase orders, purchase bills, debit notes). Tick one and someone with that role sees, prints, edits and approves only the documents they created there, for example a salesperson and their own orders; lists and downloads leave the rest out, and opening someone else's document says it was not found. If another of their roles, or an allow exception, shows everyone's documents on that screen, they see everyone's. The limit is kept by a database row policy (`own_records`), set per request for that screen. Reports are not limited by it: they have rights of their own.
+
 ## Two-step sign-in
 
 Anyone can turn it on under **My account → Sign-in and security**, with an authenticator app such as Google Authenticator, Microsoft Authenticator or Authy (time-based codes, RFC 6238). After the password, sign-in asks for the 6-digit code from the app.

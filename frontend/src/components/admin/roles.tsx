@@ -6,7 +6,7 @@ import { useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ChevronRight, Pencil, Plus, Search, ShieldCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { useAdmin, useAdminCall, type MatrixModule, type ApprovalLimit, type RoleDetail, type RoleRow, type RoleScope, type RolesResponse } from "@/lib/admin";
+import { useAdmin, useAdminCall, type MatrixModule, type ApprovalLimit, type OwnRecords, type RoleDetail, type RoleRow, type RoleScope, type RolesResponse } from "@/lib/admin";
 import { errorMessage } from "@/lib/api";
 import { ACTIONS, type Action } from "@/lib/types";
 import { Button } from "@/components/ui/button";
@@ -446,6 +446,7 @@ function RoleEditor({ d }: { d: RoleDetail }) {
         </div>
       )}
 
+      {!role.system && <OwnRecordsCard role={role} rows={d.own ?? []} />}
       {!role.system && <ApprovalLimits role={role} limits={d.limits ?? []} />}
 
       {editingName && <RenameDialog role={role} onClose={() => setEditingName(false)} />}
@@ -461,6 +462,71 @@ function RoleEditor({ d }: { d: RoleDetail }) {
         <p>This cannot be undone. A role can only be deleted when no one holds it.</p>
       </ConfirmDialog>
     </div>
+  );
+}
+
+// ---------- Own records only ----------
+
+function OwnRecordsCard({ role, rows: all }: { role: RoleRow; rows: OwnRecords[] }) {
+  const { call, refresh } = useAdminCall();
+  // Screens the role can see, plus any still marked from before.
+  const rows = all.filter((o) => o.canView || o.own);
+  const initial = rows.filter((o) => o.own).map((o) => o.resource);
+  const signature = JSON.stringify(initial);
+  const [base, setBase] = useState(signature);
+  const [chosen, setChosen] = useState<string[]>(initial);
+  if (base !== signature) {
+    setBase(signature);
+    setChosen(initial);
+  }
+  const dirty = JSON.stringify([...chosen].sort()) !== JSON.stringify([...initial].sort());
+  const save = useMutation({
+    mutationFn: () => call(`roles/${role.id}/own`, "PUT", { resources: chosen.filter((r) => rows.find((o) => o.resource === r)?.canView) }),
+    onSuccess: () => {
+      toast.success(`Saved. It applies to everyone with ${role.name} now.`);
+      refresh(true);
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  if (rows.length === 0) return null;
+  return (
+    <Card className="overflow-hidden">
+      <div className="space-y-1 border-b px-4 py-3">
+        <h3 className="font-semibold">Own records only</h3>
+        <p className="text-[0.8125rem] text-muted-foreground">
+          Tick a screen to let someone with this role see and work on only the documents they created there, for example a salesperson and their own orders. If
+          another of their roles shows everyone&apos;s documents, they see everyone&apos;s.
+        </p>
+      </div>
+      <ul className="divide-y">
+        {rows.map((o) => (
+          <li key={o.resource} className="flex items-center gap-3 px-4 py-2.5">
+            <Checkbox
+              id={`own-${o.resource}`}
+              disabled={!role.canEdit || !o.canView}
+              checked={chosen.includes(o.resource)}
+              onCheckedChange={(v) => setChosen((c) => (v === true ? [...c, o.resource] : c.filter((r) => r !== o.resource)))}
+            />
+            <label htmlFor={`own-${o.resource}`} className="text-sm font-medium first-letter:uppercase">
+              {o.label}
+              {!o.canView && <span className="ml-2 text-[0.75rem] font-normal text-muted-foreground">(role cannot see this screen now)</span>}
+            </label>
+          </li>
+        ))}
+      </ul>
+      {role.canEdit && (
+        <div className="flex justify-end gap-2 border-t px-4 py-3">
+          {dirty && (
+            <Button variant="ghost" onClick={() => setChosen(initial)}>
+              Discard
+            </Button>
+          )}
+          <Button disabled={!dirty} loading={save.isPending} onClick={() => save.mutate()}>
+            Save
+          </Button>
+        </div>
+      )}
+    </Card>
   );
 }
 

@@ -602,7 +602,10 @@ function EffectiveList({ e, modules }: { e: Effective; modules: MatrixModule[] }
               <ul className="divide-y rounded-lg border">
                 {rows.map(({ r, wide, byBranch }) => (
                   <li key={r.code} className="space-y-1.5 px-3 py-2">
-                    <div className="text-sm font-medium">{r.name}</div>
+                    <div className="text-sm font-medium">
+                      {r.name}
+                      {e.ownOnly?.includes(r.code) && <span className="ml-2 text-[0.75rem] font-normal text-muted-foreground">(own records only)</span>}
+                    </div>
                     <div className="flex flex-wrap gap-1">
                       {sorted(wide).map((a) => (
                         <Badge key={a}>{ACTION_LABEL[a]}</Badge>

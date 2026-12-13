@@ -167,7 +167,12 @@ func (h *Handler) getRole(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"role": role, "modules": modules, "limits": limits})
+	own, err := roleOwn(q.ctx, h.pool, rid, granted)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"role": role, "modules": modules, "limits": limits, "own": own})
 }
 
 // catalogue lists every module and screen with the actions it supports, for pickers.
@@ -444,6 +449,11 @@ func (h *Handler) saveRolePermissions(w http.ResponseWriter, r *http.Request) {
 		forbidden(w, fmt.Sprintf("You cannot add permissions you do not hold yourself (%s).", missing))
 		return
 	}
+	own, err := ownScreens(q.ctx, h.pool, rid) // kept for the screens that stay granted
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
 
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(q.ctx, `DELETE FROM role_permissions WHERE role_id = $1`, rid); err != nil {
@@ -452,9 +462,13 @@ func (h *Handler) saveRolePermissions(w http.ResponseWriter, r *http.Request) {
 		for res, bits := range next {
 			for _, n := range bits.Names() {
 				a, _ := authz.ParseAction(n)
+				scope := "all"
+				if own[res] {
+					scope = "own"
+				}
 				if _, err := tx.Exec(q.ctx,
-					`INSERT INTO role_permissions (role_id, resource_id, action_id) VALUES ($1, $2, $3)`,
-					rid, supported[res].id, actionID(a)); err != nil {
+					`INSERT INTO role_permissions (role_id, resource_id, action_id, scope) VALUES ($1, $2, $3, $4)`,
+					rid, supported[res].id, actionID(a), scope); err != nil {
 					return err
 				}
 			}

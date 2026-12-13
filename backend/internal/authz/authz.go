@@ -4,6 +4,7 @@ package authz
 import (
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -119,6 +120,25 @@ type PermissionSet struct {
 	// (uuid.Nil for the whole company). NoLimit means a grant there has none. A screen missing
 	// from the map has no limit anywhere.
 	Limits map[string]map[uuid.UUID]int64
+	// Own lists the screens the user may work on for their own records only: every role that
+	// lets them see the screen grants it for own records, and no exception allows more.
+	Own map[string]bool
+}
+
+// OwnLabels names the document screens a role can grant for own records only.
+var OwnLabels = map[string]string{
+	"sales.quotation":     "quotations",
+	"sales.order":         "sales orders",
+	"sales.invoice":       "sales invoices",
+	"sales.credit_note":   "credit notes",
+	"purchase.order":      "purchase orders",
+	"purchase.bill":       "purchase bills",
+	"purchase.debit_note": "debit notes",
+}
+
+// OwnOnly reports whether the user sees only the records they created on a screen.
+func (p *PermissionSet) OwnOnly(resource string) bool {
+	return !p.SuperAdmin && p.Own[resource]
 }
 
 // NoLimit marks a grant to approve with no amount limit.
@@ -252,7 +272,20 @@ func (p *PermissionSet) View() map[string]any {
 		"modules":           p.Modules,
 		"permissions":       perms,
 		"branchPermissions": branchPerms,
+		"ownOnly":           p.ownList(),
 	}
+}
+
+// ownList is the screens seen for own records only, sorted.
+func (p *PermissionSet) ownList() []string {
+	out := []string{}
+	for r := range p.Own {
+		if p.OwnOnly(r) {
+			out = append(out, r)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // CheckLimitText is CheckLimit for an amount written in rupees ("12500.00"), as documents keep it.

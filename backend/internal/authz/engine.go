@@ -300,6 +300,9 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 		if ps.Limits, err = e.limits(ctx, p.UserID, companyID); err != nil {
 			return nil, err
 		}
+		if ps.Own, err = e.own(ctx, p.UserID, companyID); err != nil {
+			return nil, err
+		}
 	}
 	return ps, nil
 }
@@ -349,6 +352,25 @@ func (e *Engine) limits(ctx context.Context, user, company uuid.UUID) (map[strin
 		}
 		if !limited {
 			delete(out, res)
+		}
+	}
+	return out, nil
+}
+
+// own lists the screens the user sees for their own records only.
+func (e *Engine) own(ctx context.Context, user, company uuid.UUID) (map[string]bool, error) {
+	rows, err := e.pool.Query(ctx, ownSQL, user, company)
+	if err != nil {
+		return nil, err
+	}
+	codes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, c := range codes {
+		if _, ok := OwnLabels[c]; ok {
+			out[c] = true
 		}
 	}
 	return out, nil
@@ -427,6 +449,20 @@ WHERE NOT EXISTS (
   SELECT 1 FROM overrides d
   WHERE d.effect = 'deny' AND d.resource_id = x.resource_id AND d.bit = x.bit)
 GROUP BY r.code, x.branch_id`
+
+// Screens where every role granting View does so for own records only, with no allow exception to view.
+const ownSQL = grantsCTE + `
+SELECT r.code
+FROM grants g
+JOIN role_permissions rp ON rp.role_id = g.role_id
+JOIN actions a           ON a.id = rp.action_id AND a.code = 'VIEW'
+JOIN resources r         ON r.id = rp.resource_id
+GROUP BY r.id, r.code
+HAVING bool_and(rp.scope = 'own')
+   AND NOT EXISTS (
+     SELECT 1 FROM user_permission_overrides o JOIN actions oa ON oa.id = o.action_id AND oa.code = 'VIEW'
+     WHERE o.user_id = $1 AND o.company_id = $2 AND o.resource_id = r.id AND o.effect = 'allow'
+       AND (o.expires_at IS NULL OR o.expires_at > now()))`
 
 // Approval limits per screen and place granted: NULL when a role granting Approve there has no
 // limit for the screen, otherwise the highest limit in paise. An allow exception to approve

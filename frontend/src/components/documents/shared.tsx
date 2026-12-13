@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useId, useState } from "react";
-import { ChevronLeft, ChevronRight, Lock } from "lucide-react";
+import { ChevronLeft, ChevronRight, Lock, UserRound } from "lucide-react";
 import { STATUS_LABEL, useModuleQuery, type DocumentModule, type DocumentStatus } from "@/lib/documents";
 import { can, moduleEnabled } from "@/lib/permissions";
 import { useDocumentTitle } from "@/lib/use-document-title";
@@ -73,6 +73,12 @@ export function ModulePage({
           crumbs={[{ label: MODULE_LABEL[module] }, ...(crumbs ?? [{ label: title }])]}
           actions={actions}
         />
+      )}
+      {perms.ownOnly?.includes(resource) && (
+        <p className="flex items-center gap-1.5 text-[0.8125rem] text-muted-foreground">
+          <UserRound className="size-3.5" />
+          Your role shows only the documents you created here.
+        </p>
       )}
       {children}
     </>

@@ -74,6 +74,7 @@ export type Effective = {
   modules: string[];
   permissions: Record<string, Action[]>;
   branchPermissions: Record<string, Record<string, Action[]>>;
+  ownOnly?: string[];
   branches: Branch[];
   allBranches: boolean;
 };
@@ -110,9 +111,12 @@ export type RolesResponse = { roles: RoleRow[]; canCreate: boolean };
 
 export type MatrixResource = { code: string; name: string; supported: Action[]; granted: Action[]; grantable: Action[] };
 export type MatrixModule = { code: string; name: string; enabled: boolean; resources: MatrixResource[] };
-export type RoleDetail = { role: RoleRow; modules: MatrixModule[]; limits: ApprovalLimit[] };
+export type RoleDetail = { role: RoleRow; modules: MatrixModule[]; limits: ApprovalLimit[]; own: OwnRecords[] };
 // The most a role lets its holders approve on a screen; maxAmount null means no limit.
 export type ApprovalLimit = { resource: string; label: string; canApprove: boolean; maxAmount: string | null };
+
+/** A document screen the role can grant for the records its holders created only. */
+export type OwnRecords = { resource: string; label: string; canView: boolean; own: boolean };
 
 export type Address = { line1: string; line2: string; city: string; state: string; postalCode: string };
 export type BranchRow = { id: string; code: string; name: string; kind: BranchKind; address: Address; gstin: string; isActive: boolean; users: number };

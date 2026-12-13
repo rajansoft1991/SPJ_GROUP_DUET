@@ -242,7 +242,7 @@ func (h *Handler) getUser(w http.ResponseWriter, r *http.Request) {
 	default:
 		v := ps.View()
 		effective = map[string]any{
-			"modules": v["modules"], "permissions": v["permissions"], "branchPermissions": v["branchPermissions"],
+			"modules": v["modules"], "permissions": v["permissions"], "branchPermissions": v["branchPermissions"], "ownOnly": v["ownOnly"],
 			"branches": ps.Company.Branches, "allBranches": ps.Company.AllBranches,
 		}
 	}

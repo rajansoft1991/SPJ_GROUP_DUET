@@ -99,6 +99,12 @@ function describe(e: AuditEntry): string {
         .join(", ");
       return set ? `Set approval limits of ${str(d.role)}: ${set}` : `Removed every approval limit of ${str(d.role)}`;
     }
+    case "role.own_records_saved": {
+      const screens = (d.screens as string[] | undefined) ?? [];
+      return screens.length
+        ? `Limited ${str(d.role)} to own records on ${screens.join(", ")}`
+        : `Let ${str(d.role)} see everyone's documents again`;
+    }
     case "role.deleted":
       return `Deleted the role ${str(d.role)}`;
     case "settings.branch_created":
