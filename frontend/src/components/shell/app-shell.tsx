@@ -139,8 +139,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </main>
           <footer className="border-t">
             <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-4 px-4 py-3 text-xs text-muted-foreground sm:px-6 lg:px-8">
-              <span>© {new Date().getFullYear()} SPJ Group</span>
-              <span>SPJ ERP 0.1 · Phase 1</span>
+              <span>© {new Date().getFullYear()} SPJ GROUP (Santan Parwati)</span>
+              <span>SPJ GROUP ERP 0.1 · Phase 1</span>
             </div>
           </footer>
         </div>

@@ -23,7 +23,7 @@ export function ResourceView() {
   const { module, resource } = useParams<{ module: string; resource: string }>();
   const { company, perms, href, branchId } = useCompany();
   const found = findMenuItem(`${module}/${resource}`);
-  useDocumentTitle(`${found?.item.title ?? "Page not found"} · ${company.name} · SPJ ERP`);
+  useDocumentTitle(`${found?.item.title ?? "Page not found"} · ${company.name} · SPJ GROUP ERP`);
 
   if (!found) {
     return (

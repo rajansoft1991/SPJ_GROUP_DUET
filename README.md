@@ -1,6 +1,6 @@
-# SPJ ERP
+# SPJ GROUP ERP
 
-Multi-company ERP for SPJ Group: one sign-in, many companies, access by role down to company, module, action and branch.
+Multi-company ERP for SPJ GROUP (Santan Parwati): one sign-in, many companies, access by role down to company, module, action and branch.
 
 | Part | Stack | Folder |
 |---|---|---|
@@ -21,15 +21,25 @@ You need Go 1.27+, Node 22+, and the PostgreSQL 17 binaries (the script defaults
 .\scripts\dev-db.ps1 start    # later runs
 .\scripts\dev-db.ps1 status
 .\scripts\dev-db.ps1 stop
+.\scripts\dev-db.ps1 reset    # empties the spj_erp database (asks you to type RESET) and sets SEED_DEMO=false
 ```
 
-**2. API** on the port in `HTTP_ADDR` (default `:8080`; this machine's `backend\.env` uses `:8081`, because another project holds 8080). It applies migrations at start and, in development, seeds demo data.
+**2. API** on the port in `HTTP_ADDR` (default `:8080`; this machine's `backend\.env` uses `:8081`, because another project holds 8080). It applies migrations at start. Demo data is loaded only when `backend\.env` has `SEED_DEMO=true`; it is off by default.
 
 ```powershell
 cd backend
 go build -o bin\api.exe .\cmd\api
 .\bin\api.exe
 ```
+
+**Your own first company.** On an empty database, create the first company, its head office and the super admin by answering a few questions (company code, legal name, state, city, GSTIN, business types, admin email and name). It prints a one-time password to sign in with; you choose your own at first sign-in. Then add more companies, branches, types of business, users and roles from the admin screens.
+
+```powershell
+cd backend
+.\bin\api.exe -setup
+```
+
+To start over, stop the API, run `.\scripts\dev-db.ps1 reset`, and run the setup again.
 
 **3. Web** on http://localhost:3000. It forwards `/api/*` to the API (`API_URL`, default `http://localhost:8080`; set it in `frontend\.env.local` when the API runs on another port, as it does here with `API_URL=http://localhost:8081`).
 
@@ -53,7 +63,7 @@ MAIL_FROM=SPJ Accounts <accounts@yourcompany.in>
 
 ## Demo logins
 
-All demo users share the password in the `DemoPassword` constant in [`backend/internal/seed/seed.go`](backend/internal/seed/seed.go). They exist only when `SEED_DEMO=true` and `APP_ENV=development`.
+All demo users share the password in the `DemoPassword` constant in [`backend/internal/seed/seed.go`](backend/internal/seed/seed.go). They exist only when `SEED_DEMO=true` and `APP_ENV=development`. Demo data is off by default; to try it, set `SEED_DEMO=true` in `backend\.env` on an empty database.
 
 | Email | Who | What they can open |
 |---|---|---|
@@ -403,7 +413,7 @@ sudo docker compose up -d --build
 sudo docker compose ps          # every service should say Up; api and web say (healthy)
 ```
 
-**4. Create the first company and the super admin.** This works only on an empty database. It adds the standard business categories and roles, one company with its head office, the chart of accounts, and a super admin. It prints a one-time password, which has to be changed at first sign-in. More companies, branches, users and roles are added from the admin screens.
+**4. Create the first company and the super admin.** This works only on an empty database. It adds the standard roles, the business types you choose (with their category), one company with its head office, the chart of accounts, and a super admin. It prints a one-time password, which has to be changed at first sign-in. More companies, branches, users and roles are added from the admin screens.
 
 ```bash
 sudo docker compose run --rm api -setup \
@@ -412,7 +422,7 @@ sudo docker compose run --rm api -setup \
   -admin-email you@yourcompany.in -admin-name "Your Name"
 ```
 
-`-state` is the head office state (Jharkhand, Bihar or any other); `-gstin` is optional and has to match the state. `-types` takes one or more of ENGINEERING, FABRICATION, FOOD_PROCESSING, RETAIL, WHOLESALE, EXPORT, IMPORT, CONSULTING and TRANSPORT, comma-separated, the first being primary. `-group-code` and `-group-name` default to SPJ and SPJ Group.
+`-state` is the head office state (Jharkhand, Bihar or any other); `-gstin` is optional and has to match the state. `-types` takes one or more of ENGINEERING, FABRICATION, FOOD_PROCESSING, RETAIL, WHOLESALE, EXPORT, IMPORT, CONSULTING and TRANSPORT, comma-separated, the first being primary. `-group-code` and `-group-name` default to SPJ and SPJ GROUP (Santan Parwati). Run in a terminal without these flags, the setup asks for each answer instead.
 
 **Backups.** The `backup` service writes `deploy/backups/spj-YYYY-MM-DD_HHMM.dump` every day at `BACKUP_TIME` (India time, default 02:30) and keeps `BACKUP_KEEP_DAYS` days (default 14). Copy that folder to another machine or cloud storage regularly, because a backup on the same server is lost with the server.
 

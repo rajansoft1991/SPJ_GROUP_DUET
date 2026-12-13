@@ -29,7 +29,7 @@ export default function AuthLayout({ children }: LayoutProps<"/">) {
           <div className="max-w-lg space-y-10">
             <div className="space-y-4">
               <h1 className="text-4xl font-semibold leading-tight tracking-tight xl:text-[2.75rem]">
-                Run every SPJ Group company from one place.
+                Run every SPJ GROUP company from one place.
               </h1>
               <p className="text-base text-primary-foreground/80">
                 Sales, purchase, inventory, finance and people, with access controlled for each company you work in.
@@ -49,7 +49,7 @@ export default function AuthLayout({ children }: LayoutProps<"/">) {
               ))}
             </ul>
           </div>
-          <p className="text-sm text-primary-foreground/60">© SPJ Group · For authorised users only</p>
+          <p className="text-sm text-primary-foreground/60">© SPJ GROUP (Santan Parwati) · For authorised users only</p>
         </div>
       </aside>
 

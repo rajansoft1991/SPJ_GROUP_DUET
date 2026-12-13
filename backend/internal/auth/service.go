@@ -298,8 +298,8 @@ func (s *Service) ForgotPassword(ctx context.Context, email string, meta ClientM
 		return err
 	}
 	audit.Write(ctx, s.pool, audit.Entry{UserID: &uid, Action: "auth.password_reset_requested", IP: meta.IP, UserAgent: meta.UserAgent})
-	s.sendAsync(email, "Reset your SPJ ERP password", fmt.Sprintf(
-		"Hello %s,\n\nWe received a request to reset your SPJ ERP password.\n"+
+	s.sendAsync(email, "Reset your SPJ GROUP ERP password", fmt.Sprintf(
+		"Hello %s,\n\nWe received a request to reset your SPJ GROUP ERP password.\n"+
 			"Open this link within 30 minutes to choose a new password:\n\n%s\n\n"+
 			"If you did not ask for this, you can ignore this email; your password stays the same.\n", name, link))
 	return nil
@@ -386,8 +386,8 @@ func (s *Service) ResetPassword(ctx context.Context, tok, newPassword string, me
 	if err != nil {
 		return err
 	}
-	s.sendAsync(email, "Your SPJ ERP password was changed", fmt.Sprintf(
-		"Hello %s,\n\nThe password for your SPJ ERP account was just set using an emailed link, "+
+	s.sendAsync(email, "Your SPJ GROUP ERP password was changed", fmt.Sprintf(
+		"Hello %s,\n\nThe password for your SPJ GROUP ERP account was just set using an emailed link, "+
 			"and every device was signed out.\n\nIf this was not you, contact your administrator at once.\n", name))
 	return nil
 }
@@ -426,8 +426,8 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, currentPassw
 	if err != nil {
 		return err
 	}
-	s.sendAsync(p.Email, "Your SPJ ERP password was changed", fmt.Sprintf(
-		"Hello %s,\n\nYour SPJ ERP password was just changed, and your other devices were signed out.\n\n"+
+	s.sendAsync(p.Email, "Your SPJ GROUP ERP password was changed", fmt.Sprintf(
+		"Hello %s,\n\nYour SPJ GROUP ERP password was just changed, and your other devices were signed out.\n\n"+
 			"If this was not you, reset your password and contact your administrator at once.\n", p.FullName))
 	return nil
 }

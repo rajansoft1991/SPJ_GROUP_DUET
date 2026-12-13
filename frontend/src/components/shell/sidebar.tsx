@@ -28,7 +28,7 @@ export function Sidebar() {
       aria-label="Main navigation"
     >
       <div className={cn("flex h-14 shrink-0 items-center border-b border-sidebar-border", collapsed ? "justify-center" : "px-4")}>
-        <Link href={href("dashboard")} className="min-w-0 rounded-md" aria-label="SPJ ERP home">
+        <Link href={href("dashboard")} className="min-w-0 rounded-md" aria-label="SPJ GROUP ERP home">
           <Logo collapsed={collapsed} />
         </Link>
       </div>

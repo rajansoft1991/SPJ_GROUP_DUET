@@ -74,7 +74,7 @@ export function LoginForm() {
     <div className="space-y-7">
       <div className="space-y-2">
         <h1 className="text-2xl font-semibold tracking-tight">Sign in</h1>
-        <p className="text-sm text-muted-foreground">Use your SPJ ERP work email and password.</p>
+        <p className="text-sm text-muted-foreground">Use your SPJ GROUP ERP work email and password.</p>
       </div>
 
       {reason === "expired" && !error && (

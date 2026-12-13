@@ -76,7 +76,7 @@ func Load(envFile string) (Config, error) {
 			User:     get("SMTP_USER", ""),
 			Password: get("SMTP_PASSWORD", ""),
 		},
-		MailFrom: get("MAIL_FROM", "SPJ ERP <no-reply@spj.local>"),
+		MailFrom: get("MAIL_FROM", "SPJ GROUP ERP <no-reply@spj.local>"),
 		SeedDemo: get("SEED_DEMO", "false") == "true",
 	}
 

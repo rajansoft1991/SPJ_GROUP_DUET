@@ -29,7 +29,7 @@ export function AccountView() {
   const router = useRouter();
   const pathname = usePathname();
   const { company } = useCompany();
-  useDocumentTitle(`My account · ${company.name} · SPJ ERP`);
+  useDocumentTitle(`My account · ${company.name} · SPJ GROUP ERP`);
   const tab = (TABS.find((t) => t.id === params.get("tab"))?.id ?? "profile") as Tab;
 
   return (
