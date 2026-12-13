@@ -89,6 +89,7 @@ func (h *Handler) importItems(w http.ResponseWriter, r *http.Request) {
 	}
 	var list []ready
 	codes := map[string]int{}
+	cost := begin(r).seesCost()
 	for _, row := range rows {
 		f := row.Fields
 		in := itemInput{Code: f["Code"], Name: f["Name"], HSN: f["HSN/SAC"], Unit: f["Unit"], SalePrice: tax.Dec(f["Sale price"]),
@@ -100,6 +101,11 @@ func (h *Handler) importItems(w http.ResponseWriter, r *http.Request) {
 		} else {
 			add(row.N, "Kind", fmt.Sprintf("%q is not Goods or Service.", f["Kind"]))
 			bad, badKind = true, true
+		}
+		if !cost && strings.TrimSpace(f["Purchase price"]) != "" {
+			add(row.N, "Purchase price", "You cannot set purchase prices. Leave this column empty.")
+			bad = true
+			in.PurchasePrice = ""
 		}
 		p, fields := in.check()
 		for k, msg := range fields {

@@ -154,6 +154,15 @@ func (d *docs) load(q *req, tx pgx.Tx, id uuid.UUID) (*docView, error) {
 	return v, nil
 }
 
+// hideCost blanks the rates and values of a document, for a caller who may not see costs. A transfer
+// to another state keeps its integrated tax off too, as the tax gives the value away.
+func (v *docView) hideCost() {
+	v.Value, v.IGST, v.Total = "", "", ""
+	for i := range v.Lines {
+		v.Lines[i].Rate, v.Lines[i].Value, v.Lines[i].IGST = "", "", ""
+	}
+}
+
 func (d *docs) get(w http.ResponseWriter, r *http.Request) {
 	id, ok := urlID(w, r, "docID")
 	if !ok {
@@ -169,6 +178,11 @@ func (d *docs) get(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
+	cost := q.seesCost()
+	if !cost {
+		v.hideCost()
+	}
+	v.Can["cost"] = cost
 	httpx.JSON(w, http.StatusOK, v)
 }
 
@@ -201,6 +215,12 @@ func (d *docs) print(w http.ResponseWriter, r *http.Request) {
 		}
 		if !v.Can["print"] {
 			return forbidden("You cannot print " + d.plural() + " at " + v.Branch.Name + ".")
+		}
+		if !q.seesCost() {
+			if v.SupplyType == "inter" { // a tax invoice must show its values
+				return forbidden("This transfer is a tax invoice, which shows values. Printing it needs permission to see cost prices.")
+			}
+			v.hideCost()
 		}
 		if err := tx.QueryRow(q.ctx, `
 			SELECT c.legal_name, COALESCE(c.tax_id, ''),
@@ -430,10 +450,16 @@ func (d *docs) list(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
+	cost := q.seesCost()
+	if !cost {
+		for i := range list {
+			list[i].Value = ""
+		}
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"items": list, "total": total, "page": page, "pageSize": size, "counts": counts, "reasons": reasonList(),
 		"today": tax.Today().Format(tax.DateLayout),
-		"can":   map[string]bool{"create": anywhere(q.scope, d.k.resource, authz.Create)},
+		"can":   map[string]bool{"create": anywhere(q.scope, d.k.resource, authz.Create), "cost": cost},
 	})
 }
 
@@ -520,6 +546,11 @@ func (d *docs) lookupItems(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, r, err)
 		return
+	}
+	if !q.seesCost() {
+		for i := range list {
+			list[i].Rate = ""
+		}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": list})
 }

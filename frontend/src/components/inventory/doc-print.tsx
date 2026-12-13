@@ -96,6 +96,8 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
   const td = "border border-neutral-300 px-1.5 py-1 align-top";
   const value = (inter ? doc.total : doc.value).replace("-", "");
   const cols = inter ? 7 : 5;
+  /** The API leaves values out for someone without the right to see costs; the voucher then lists quantities. */
+  const cost = doc.value !== "";
 
   return (
     <article className="relative min-w-[190mm] bg-white p-[8mm] font-sans text-[9.5pt] leading-snug text-neutral-900">
@@ -202,8 +204,8 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
               <th className={cn(th, "text-left")}>Description of goods</th>
               <th className={th}>HSN</th>
               <th className={cn(th, "text-right")}>{transfer ? "Quantity" : "Change"}</th>
-              <th className={cn(th, "text-right")}>Rate</th>
-              <th className={cn(th, "text-right")}>{inter ? "Taxable value" : "Value"}</th>
+              {cost && <th className={cn(th, "text-right")}>Rate</th>}
+              {cost && <th className={cn(th, "text-right")}>{inter ? "Taxable value" : "Value"}</th>}
               {inter && <th className={cn(th, "text-right")}>IGST %</th>}
               {inter && <th className={cn(th, "text-right")}>IGST</th>}
             </tr>
@@ -221,39 +223,43 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
                   {!transfer && !l.quantity.startsWith("-") && "+"}
                   {formatQty(l.quantity)} {l.unit}
                 </td>
-                <td className={cn(td, "text-right")}>{formatAmount(l.rate)}</td>
-                <td className={cn(td, "text-right font-semibold")}>{formatAmount(l.value)}</td>
+                {cost && <td className={cn(td, "text-right")}>{formatAmount(l.rate)}</td>}
+                {cost && <td className={cn(td, "text-right font-semibold")}>{formatAmount(l.value)}</td>}
                 {inter && <td className={cn(td, "text-right")}>{l.gstRate ? l.gstRate.replace(/\.?0+$/, "") : "—"}</td>}
                 {inter && <td className={cn(td, "text-right")}>{formatAmount(l.igst)}</td>}
               </tr>
             ))}
           </tbody>
-          <tfoot>
-            <tr className="font-bold">
-              <td className={cn(td, "text-right")} colSpan={5}>
-                {transfer ? "Value of goods" : "Net value"}
-              </td>
-              <td className={cn(td, "text-right")}>{rupees(doc.value)}</td>
-              {inter && <td className={td} />}
-              {inter && <td className={cn(td, "text-right")}>{rupees(doc.igst)}</td>}
-            </tr>
-            {inter && (
+          {cost && (
+            <tfoot>
               <tr className="font-bold">
-                <td className={cn(td, "text-right")} colSpan={cols - 1}>
-                  Invoice total
+                <td className={cn(td, "text-right")} colSpan={5}>
+                  {transfer ? "Value of goods" : "Net value"}
                 </td>
-                <td className={cn(td, "text-right")}>{rupees(doc.total)}</td>
+                <td className={cn(td, "text-right")}>{rupees(doc.value)}</td>
+                {inter && <td className={td} />}
+                {inter && <td className={cn(td, "text-right")}>{rupees(doc.igst)}</td>}
               </tr>
-            )}
-          </tfoot>
+              {inter && (
+                <tr className="font-bold">
+                  <td className={cn(td, "text-right")} colSpan={cols - 1}>
+                    Invoice total
+                  </td>
+                  <td className={cn(td, "text-right")}>{rupees(doc.total)}</td>
+                </tr>
+              )}
+            </tfoot>
+          )}
         </table>
 
         <section className="mt-3 space-y-2 break-inside-avoid">
-          <p>
-            <span className="text-[8pt] font-semibold uppercase tracking-wide text-neutral-500">Value in words: </span>
-            {doc.value.startsWith("-") ? "Less " : ""}
-            {amountInWords(value)}
-          </p>
+          {cost && (
+            <p>
+              <span className="text-[8pt] font-semibold uppercase tracking-wide text-neutral-500">Value in words: </span>
+              {doc.value.startsWith("-") ? "Less " : ""}
+              {amountInWords(value)}
+            </p>
+          )}
           {inter && (
             <p className="text-neutral-700">
               Goods sent from {d.branch.state} to {d.toBranch?.state} between two GST registrations of {d.company.legalName}. Integrated tax is charged on
@@ -263,7 +269,7 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
           {transfer && !inter && (
             <p className="text-neutral-700">
               Goods moved between two places of business of {d.company.legalName} in {d.branch.state}, under the same GSTIN. No GST is charged: this is
-              not a supply. Values are at purchase price, for transport and insurance.
+              not a supply.{cost && " Values are at purchase price, for transport and insurance."}
             </p>
           )}
           {doc.notes && (

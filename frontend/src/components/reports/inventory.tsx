@@ -90,7 +90,7 @@ function Movement({ query }: { query: URLSearchParams }) {
                     <h2 className="text-base font-semibold">{TITLES.movement}</h2>
                     <p className="text-[0.8125rem] text-muted-foreground">{subtitle}</p>
                   </div>
-                  <p className="text-sm font-semibold tabular-nums">Closing value ₹{formatAmount(r.value)}</p>
+                  {r.value !== "" && <p className="text-sm font-semibold tabular-nums">Closing value ₹{formatAmount(r.value)}</p>}
                 </div>
                 <MovementTable r={r} ledger={data.can.ledger} branch={data.branch} />
               </Card>
@@ -136,6 +136,7 @@ function Qty({ value, unit }: { value: string; unit?: string }) {
 function MovementTable({ r, ledger, branch, print = false }: { r: MovementReport; ledger?: boolean; branch?: string | null; print?: boolean }) {
   const { href } = useCompany();
   if (r.rows.length === 0) return <Empty>No stock movements up to this date.</Empty>;
+  const cost = r.value !== ""; // left out for someone without the right to see costs
   const link = (itemId: string) => {
     if (print || !ledger) return undefined;
     const p = new URLSearchParams({ view: "moves", item: itemId, from: r.from, to: r.to });
@@ -152,8 +153,8 @@ function MovementTable({ r, ledger, branch, print = false }: { r: MovementReport
             <th className={cn(thCls, "text-right")}>In</th>
             <th className={cn(thCls, "text-right")}>Out</th>
             <th className={cn(thCls, "text-right")}>Closing</th>
-            <th className={cn(thCls, "text-right")}>Avg cost</th>
-            <th className={cn(thCls, "pr-5 text-right")}>Closing value</th>
+            {cost && <th className={cn(thCls, "text-right")}>Avg cost</th>}
+            {cost && <th className={cn(thCls, "pr-5 text-right")}>Closing value</th>}
           </tr>
         </thead>
         <tbody>
@@ -174,19 +175,21 @@ function MovementTable({ r, ledger, branch, print = false }: { r: MovementReport
               <td className={cn(numCls, "font-medium")}>
                 <Qty value={row.closing} unit={row.unit} />
               </td>
-              <td className={numCls}>{formatAmount(row.price)}</td>
-              <td className={cn(numCls, "pr-5 font-medium")}>{formatAmount(row.value)}</td>
+              {cost && <td className={numCls}>{formatAmount(row.price)}</td>}
+              {cost && <td className={cn(numCls, "pr-5 font-medium")}>{formatAmount(row.value)}</td>}
             </tr>
           ))}
         </tbody>
-        <tfoot>
-          <tr className="border-t-2 border-foreground/30 font-semibold">
-            <td className="py-2.5 pl-5 pr-3" colSpan={6}>
-              Total
-            </td>
-            <td className={cn(numCls, "pr-5")}>{formatAmount(r.value)}</td>
-          </tr>
-        </tfoot>
+        {cost && (
+          <tfoot>
+            <tr className="border-t-2 border-foreground/30 font-semibold">
+              <td className="py-2.5 pl-5 pr-3" colSpan={6}>
+                Total
+              </td>
+              <td className={cn(numCls, "pr-5")}>{formatAmount(r.value)}</td>
+            </tr>
+          </tfoot>
+        )}
       </table>
     </div>
   );
@@ -222,7 +225,7 @@ function Ageing({ query }: { query: URLSearchParams }) {
                     <h2 className="text-base font-semibold">{TITLES.ageing}</h2>
                     <p className="text-[0.8125rem] text-muted-foreground">{subtitle}</p>
                   </div>
-                  <p className="text-sm font-semibold tabular-nums">Stock value ₹{formatAmount(r.value)}</p>
+                  {r.value !== "" && <p className="text-sm font-semibold tabular-nums">Stock value ₹{formatAmount(r.value)}</p>}
                 </div>
                 <AgeingTable r={r} />
               </Card>
@@ -242,6 +245,7 @@ function Ageing({ query }: { query: URLSearchParams }) {
 
 function AgeingTable({ r, print = false }: { r: AgeingReport; print?: boolean }) {
   if (r.rows.length === 0) return <Empty>No stock on hand on this date.</Empty>;
+  const cost = r.value !== ""; // left out for someone without the right to see costs
   return (
     <div className="overflow-x-auto">
       <table className={tableCls(print)}>
@@ -254,7 +258,7 @@ function AgeingTable({ r, print = false }: { r: AgeingReport; print?: boolean })
                 {l}
               </th>
             ))}
-            <th className={cn(thCls, "pr-5 text-right")}>Value</th>
+            {cost && <th className={cn(thCls, "pr-5 text-right")}>Value</th>}
           </tr>
         </thead>
         <tbody>
@@ -270,31 +274,33 @@ function AgeingTable({ r, print = false }: { r: AgeingReport; print?: boolean })
                 <td key={i} className={numCls}>
                   {/[1-9]/.test(b.quantity) ? (
                     <>
-                      <div>{formatAmount(b.value)}</div>
-                      <div className="text-[0.75rem] text-muted-foreground">{formatQty(b.quantity)}</div>
+                      {cost && <div>{formatAmount(b.value)}</div>}
+                      <div className={cn(cost && "text-[0.75rem] text-muted-foreground")}>{formatQty(b.quantity)}</div>
                     </>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
                 </td>
               ))}
-              <td className={cn(numCls, "pr-5 font-medium")}>{formatAmount(row.value)}</td>
+              {cost && <td className={cn(numCls, "pr-5 font-medium")}>{formatAmount(row.value)}</td>}
             </tr>
           ))}
         </tbody>
-        <tfoot>
-          <tr className="border-t-2 border-foreground/30 font-semibold">
-            <td className="py-2.5 pl-5 pr-3" colSpan={2}>
-              Total
-            </td>
-            {r.bands.map((v, i) => (
-              <td key={i} className={numCls}>
-                {formatAmount(v)}
+        {cost && (
+          <tfoot>
+            <tr className="border-t-2 border-foreground/30 font-semibold">
+              <td className="py-2.5 pl-5 pr-3" colSpan={2}>
+                Total
               </td>
-            ))}
-            <td className={cn(numCls, "pr-5")}>{formatAmount(r.value)}</td>
-          </tr>
-        </tfoot>
+              {r.bands.map((v, i) => (
+                <td key={i} className={numCls}>
+                  {formatAmount(v)}
+                </td>
+              ))}
+              <td className={cn(numCls, "pr-5")}>{formatAmount(r.value)}</td>
+            </tr>
+          </tfoot>
+        )}
       </table>
     </div>
   );

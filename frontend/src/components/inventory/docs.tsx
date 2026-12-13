@@ -160,7 +160,7 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
                       <TH>{kind === "transfer" ? "From → to" : "Branch"}</TH>
                       {kind === "adjustment" && <TH>Reason</TH>}
                       <TH className="text-right">Lines</TH>
-                      <SortTH field="value" sort={sort} onSort={(s) => setParams({ sort: s })} className="text-right" />
+                      {data.can.cost !== false && <SortTH field="value" sort={sort} onSort={(s) => setParams({ sort: s })} className="text-right" />}
                       <TH>Status</TH>
                     </tr>
                   </THead>
@@ -196,9 +196,9 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
                           </TD>
                           {kind === "adjustment" && <TD className="text-[0.8125rem]">{d.reasonLabel}</TD>}
                           <TD className="text-right tabular-nums">{d.lines}</TD>
-                          <TD className={cn("text-right font-medium tabular-nums", d.value.startsWith("-") && "text-destructive")}>
-                            {rupees(d.value)}
-                          </TD>
+                          {data.can.cost !== false && (
+                            <TD className={cn("text-right font-medium tabular-nums", d.value.startsWith("-") && "text-destructive")}>{rupees(d.value)}</TD>
+                          )}
                           <TD>
                             <span className="inline-flex flex-wrap gap-1.5">
                               <StatusBadge status={d.status} />

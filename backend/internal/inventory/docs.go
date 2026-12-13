@@ -86,7 +86,8 @@ func parseSigned(s string) (int64, error) {
 }
 
 // parse checks what can be checked without the database.
-func (d *docs) parse(in *docInput) (*parsedDoc, map[string]string) {
+// cost: the caller may see costs; without it a rate on a line is ignored and the purchase price used.
+func (d *docs) parse(in *docInput, cost bool) (*parsedDoc, map[string]string) {
 	p := &parsedDoc{in: *in}
 	f := map[string]string{}
 	transfer := d.k.name == "transfer"
@@ -150,7 +151,7 @@ func (d *docs) parse(in *docInput) (*parsedDoc, map[string]string) {
 			case dl.qty < 0 && p.reason != nil && *p.reason == "opening":
 				f[key+"quantity"] = "Opening stock cannot be negative."
 			}
-			if strings.TrimSpace(string(l.Rate)) != "" {
+			if strings.TrimSpace(string(l.Rate)) != "" && cost {
 				if dl.rate, err = tax.ParseFixed(string(l.Rate), tax.ScaleMoney); err != nil {
 					f[key+"rate"] = "Enter a rate, up to 2 decimals."
 				}
@@ -328,7 +329,7 @@ func (d *docs) create(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
-	p, fields := d.parse(&in)
+	p, fields := d.parse(&in, begin(r).seesCost())
 	if len(fields) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
 		return
@@ -415,7 +416,7 @@ func (d *docs) update(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
-	p, fields := d.parse(&in)
+	p, fields := d.parse(&in, begin(r).seesCost())
 	if len(fields) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
 		return
