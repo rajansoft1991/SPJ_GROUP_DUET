@@ -68,7 +68,14 @@ func normaliseEmail(e string) string { return strings.ToLower(strings.TrimSpace(
 
 // ---- Sign in, refresh, sign out ----
 
-func (s *Service) Login(ctx context.Context, email, password string, meta ClientMeta) (*Tokens, bool, error) {
+// LoginResult is a session, or, for a user with two-step sign-in, the challenge for the next step.
+type LoginResult struct {
+	Tokens     *Tokens
+	MustChange bool
+	Challenge  string
+}
+
+func (s *Service) Login(ctx context.Context, email, password string, meta ClientMeta) (*LoginResult, error) {
 	email = normaliseEmail(email)
 	var (
 		id          uuid.UUID
@@ -76,21 +83,23 @@ func (s *Service) Login(ctx context.Context, email, password string, meta Client
 		status      string
 		lockedUntil *time.Time
 		mustChange  bool
+		mfaOn       bool
 	)
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, password_hash, status, locked_until, must_change_password FROM users WHERE email = $1`, email).
-		Scan(&id, &hash, &status, &lockedUntil, &mustChange)
+		`SELECT id, password_hash, status, locked_until, must_change_password, mfa_enabled_at IS NOT NULL
+		   FROM users WHERE email = $1`, email).
+		Scan(&id, &hash, &status, &lockedUntil, &mustChange, &mfaOn)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && status == "disabled") {
 		VerifyPassword(password, dummyHash)
 		audit.Write(ctx, s.pool, audit.Entry{Action: "auth.login_failed", IP: meta.IP, UserAgent: meta.UserAgent,
 			Details: map[string]any{"email": email, "reason": "unknown_or_disabled"}})
-		return nil, false, ErrInvalidCredentials
+		return nil, ErrInvalidCredentials
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if status == "locked" || (lockedUntil != nil && lockedUntil.After(time.Now())) {
-		return nil, false, ErrLocked
+		return nil, ErrLocked
 	}
 
 	if !VerifyPassword(password, hash) {
@@ -102,27 +111,36 @@ func (s *Service) Login(ctx context.Context, email, password string, meta Client
 			  WHERE id = $1
 			RETURNING failed_logins`, id, maxFailedLogins, lockDuration.String()).Scan(&failed)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		audit.Write(ctx, s.pool, audit.Entry{UserID: &id, Action: "auth.login_failed", IP: meta.IP, UserAgent: meta.UserAgent,
 			Details: map[string]any{"failed_logins": failed}})
 		if failed >= maxFailedLogins {
-			return nil, false, ErrLocked
+			return nil, ErrLocked
 		}
-		return nil, false, ErrInvalidCredentials
+		return nil, ErrInvalidCredentials
 	}
 
+	if mfaOn {
+		// The password was right; the session waits for the code. Failed counts stay until then.
+		tok, err := s.newChallenge(ctx, id, meta)
+		if err != nil {
+			return nil, err
+		}
+		audit.Write(ctx, s.pool, audit.Entry{UserID: &id, Action: "auth.mfa_challenge", IP: meta.IP, UserAgent: meta.UserAgent})
+		return &LoginResult{Challenge: tok}, nil
+	}
 	if _, err := s.pool.Exec(ctx,
 		`UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = now() WHERE id = $1`, id); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	tokens, err := s.createSession(ctx, id, meta)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	audit.Write(ctx, s.pool, audit.Entry{UserID: &id, Action: "auth.login", IP: meta.IP, UserAgent: meta.UserAgent,
 		Entity: "session", EntityID: tokens.SessionID.String()})
-	return tokens, mustChange, nil
+	return &LoginResult{Tokens: tokens, MustChange: mustChange}, nil
 }
 
 func (s *Service) createSession(ctx context.Context, userID uuid.UUID, meta ClientMeta) (*Tokens, error) {
@@ -465,16 +483,20 @@ type Profile struct {
 	LastLoginAt        *time.Time      `json:"lastLoginAt"`
 	DefaultCompanyID   *uuid.UUID      `json:"defaultCompanyId"`
 	Preferences        json.RawMessage `json:"preferences"`
+	MFAEnabled         bool            `json:"mfaEnabled"`
+	MFARequired        bool            `json:"mfaRequired"`
+	MFASetupRequired   bool            `json:"mfaSetupRequired"`
 }
 
 func (s *Service) Profile(ctx context.Context, uid uuid.UUID) (*Profile, error) {
 	var p Profile
 	err := s.pool.QueryRow(ctx,
 		`SELECT id, email, full_name, phone, is_super_admin, must_change_password, password_changed_at,
-		        last_login_at, default_company_id, preferences
+		        last_login_at, default_company_id, preferences, mfa_enabled_at IS NOT NULL, mfa_required
 		   FROM users WHERE id = $1`, uid).
 		Scan(&p.ID, &p.Email, &p.FullName, &p.Phone, &p.IsSuperAdmin, &p.MustChangePassword,
-			&p.PasswordChangedAt, &p.LastLoginAt, &p.DefaultCompanyID, &p.Preferences)
+			&p.PasswordChangedAt, &p.LastLoginAt, &p.DefaultCompanyID, &p.Preferences, &p.MFAEnabled, &p.MFARequired)
+	p.MFASetupRequired = p.MFARequired && !p.MFAEnabled
 	return &p, err
 }
 

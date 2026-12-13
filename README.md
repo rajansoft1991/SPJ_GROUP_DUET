@@ -83,7 +83,7 @@ Under **Administration** in each company. It needs the permission for the whole 
 | Screen | What it does |
 |---|---|
 | Group setup | Group admins only (Meera Shah in the demo). The group's business categories, sub-categories and types of business: add, rename, reorder, delete empty ones, and set their modules (a category's default list, which a sub-category or type can add to or take from). Companies of the group: add a company with its types of business and a head office, change a company's types (a company can sit under several), close or reopen a company. Locations of any company of the group (head office, branches, plants, warehouses, stores): add, rename, move or close them without switching company. The *Whole tree* view shows all six levels at once: group, business categories, sub-categories, types of business, the companies under each type (a company with two types appears under both) and each company's locations. |
-| Users and access | Everyone with access to the company, including grants made higher up (group, category, type). Invite a user with a first role, add or remove roles, add exceptions (allow or deny one action on one screen, with a reason and an end date), send a reset link or a new invitation, and turn sign-in off or on. Each user page shows their combined access. |
+| Users and access | Everyone with access to the company, including grants made higher up (group, category, type). Invite a user with a first role, add or remove roles, add exceptions (allow or deny one action on one screen, with a reason and an end date), send a reset link or a new invitation, turn sign-in off or on, and require or reset two-step sign-in. Each user page shows their combined access. |
 | Roles | Standard, group and company roles. The permission matrix ticks actions per screen. A company admin can create roles for their company, starting from an existing one. |
 | Branches | Add locations, edit them, close them. One head office per company. |
 | Company settings | Legal details, GSTIN, financial year. Modules follow the company's types of business; a group admin can switch one on or off for the company. |
@@ -94,11 +94,22 @@ The rule everywhere is **admin of that level**:
 - You can change access only at places you administer: the place itself or anything above it.
 - You can give a role only if you hold every permission in it at that place. The matrix greys out what you cannot add.
 - Nobody can change their own access.
-- Turning sign-in off, and switching modules, apply to every company, so they need a group admin.
+- Turning sign-in off, two-step sign-in rules, and switching modules apply to every company, so they need a group admin.
 - A super admin can do everything.
 - Only a super admin can create a new group; there is no screen for it yet, as SPJ Group is the only group.
 
 Every change is written to the audit log. Changes take effect on the user's next request; no sign-out is needed.
+
+## Two-step sign-in
+
+Anyone can turn it on under **My account → Sign-in and security**, with an authenticator app such as Google Authenticator, Microsoft Authenticator or Authy (time-based codes, RFC 6238). After the password, sign-in asks for the 6-digit code from the app.
+
+- **Setup:** confirm the password, scan the QR code (or type the key), enter a code. Ten recovery codes are shown once, to copy or download; each signs in once if the phone is lost. Other devices are signed out.
+- **Sign-in:** the password gives a 5-minute step, not a session. A code is accepted once, within 30 seconds either side. Five wrong codes end the step, and wrong codes count towards the 15-minute account lock like wrong passwords.
+- **My account:** make new recovery codes or turn it off, both with the password and a current code.
+- **Administrators** (group admins, on the user page): *Required* makes it compulsory. A user who has not set it up can then sign in only to set it up; every other screen answers *mfa_setup_required*. *Reset* is for a lost phone: it removes the app and recovery codes and signs the user out everywhere.
+- **Storage:** the app secret is encrypted with AES-256-GCM using `MFA_ENCRYPTION_KEY`; recovery codes and the sign-in step are kept only as SHA-256 hashes. In development an unset key is derived from `JWT_SECRET`; elsewhere the API refuses to start without it. `scripts\dev-db.ps1 init` writes a random one into a new `.env`.
+- Every change, and every sign-in with a code or recovery code, is in the audit log. Emails tell the user when it is turned on, off, reset, or a recovery code is used.
 
 ## Sales invoices
 
@@ -317,7 +328,7 @@ Counter sales are always B2C sales inside the store's state; for a GST invoice i
 ```
 backend/
   cmd/api/                 entry point: config, migrations, seed, routes
-  internal/auth/           sessions, cookies, password flows, policy
+  internal/auth/           sessions, cookies, password flows, policy, two-step sign-in
   internal/authz/          permission engine (6 grant levels, cache, middleware)
   internal/admin/          admin API: users, grants, exceptions, roles, branches, company, audit
   internal/tax/            GST states and rates, money arithmetic in paise, financial years (shared by sales and purchase)

@@ -20,6 +20,7 @@ type Principal struct {
 	FullName           string
 	SuperAdmin         bool
 	MustChangePassword bool
+	MFASetupRequired   bool // two-step sign-in is required but not set up yet
 	PermVersion        int64
 }
 
@@ -53,10 +54,11 @@ func (s *Service) Authenticate(next http.Handler) http.Handler {
 		p := &Principal{UserID: uid, SessionID: sid}
 		var status string
 		err = s.pool.QueryRow(r.Context(),
-			`SELECT u.email, u.full_name, u.is_super_admin, u.must_change_password, u.perm_version, u.status
+			`SELECT u.email, u.full_name, u.is_super_admin, u.must_change_password,
+			        u.mfa_required AND u.mfa_enabled_at IS NULL, u.perm_version, u.status
 			   FROM users u JOIN sessions s ON s.user_id = u.id
 			  WHERE u.id = $1 AND s.id = $2 AND s.revoked_at IS NULL AND s.expires_at > now()`, uid, sid).
-			Scan(&p.Email, &p.FullName, &p.SuperAdmin, &p.MustChangePassword, &p.PermVersion, &status)
+			Scan(&p.Email, &p.FullName, &p.SuperAdmin, &p.MustChangePassword, &p.MFASetupRequired, &p.PermVersion, &status)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != "active") {
 			httpx.Fail(w, http.StatusUnauthorized, "session_ended", "Your session has ended. Please sign in again.")
 			return
@@ -74,6 +76,18 @@ func RequirePasswordCurrent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if p := FromContext(r.Context()); p != nil && p.MustChangePassword {
 			httpx.Fail(w, http.StatusForbidden, "password_change_required", "Please change your password to continue.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RequireMFAReady blocks everything except My account's two-step sign-in setup while a user who
+// must use two-step sign-in has not set it up.
+func RequireMFAReady(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p := FromContext(r.Context()); p != nil && p.MFASetupRequired {
+			httpx.Fail(w, http.StatusForbidden, "mfa_setup_required", "Please set up two-step sign-in to continue.")
 			return
 		}
 		next.ServeHTTP(w, r)

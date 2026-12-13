@@ -36,7 +36,25 @@ function describe(e: AuditEntry): string {
   const where = d.level === "group" ? str(d.at) : `${LEVEL_WORD[str(d.level)] ?? ""} ${str(d.at)}`.trim();
   switch (e.action) {
     case "auth.login":
-      return "Signed in";
+      return d.mfa === "recovery" ? "Signed in with a recovery code" : d.mfa === "totp" ? "Signed in with two-step sign-in" : "Signed in";
+    case "auth.mfa_challenge":
+      return "Entered the right password; asked for the two-step code";
+    case "auth.mfa_failed":
+      return "Entered a wrong two-step sign-in code";
+    case "auth.mfa_password_failed":
+      return "Entered a wrong password while changing two-step sign-in";
+    case "auth.mfa_enabled":
+      return "Turned on two-step sign-in";
+    case "auth.mfa_disabled":
+      return "Turned off two-step sign-in";
+    case "auth.mfa_recovery_codes_replaced":
+      return "Made new two-step recovery codes";
+    case "access.mfa_required":
+      return `Made two-step sign-in required for ${who}`;
+    case "access.mfa_optional":
+      return `Made two-step sign-in optional for ${who}`;
+    case "access.mfa_reset":
+      return `Reset two-step sign-in for ${who}`;
     case "auth.login_failed":
       return d.reason === "unknown_or_disabled" ? `Sign-in refused for ${str(d.email)}` : "Wrong password entered";
     case "auth.logout":
@@ -285,7 +303,7 @@ function describe(e: AuditEntry): string {
   }
 }
 
-const isWarning = (a: string) => ["auth.login_failed", "auth.refresh_token_reuse", "auth.password_reset_throttled", "access.user_disabled", "role.deleted", "sales.invoice_cancelled", "purchase.bill_cancelled", "inventory.stock_adjustment_cancelled", "inventory.stock_transfer_cancelled", "finance.journal_cancelled", "payroll.run_cancelled", "manufacturing.production_order_cancelled", "pos.sale_cancelled"].includes(a);
+const isWarning = (a: string) => ["auth.login_failed", "auth.mfa_failed", "access.mfa_reset", "auth.refresh_token_reuse", "auth.password_reset_throttled", "access.user_disabled", "role.deleted", "sales.invoice_cancelled", "purchase.bill_cancelled", "inventory.stock_adjustment_cancelled", "inventory.stock_transfer_cancelled", "finance.journal_cancelled", "payroll.run_cancelled", "manufacturing.production_order_cancelled", "pos.sale_cancelled"].includes(a);
 
 export function AuditView() {
   const { companyId } = useCompany();

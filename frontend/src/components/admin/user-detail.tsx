@@ -19,7 +19,7 @@ import { errorMessage } from "@/lib/api";
 import { ACTIONS, type Action } from "@/lib/types";
 import { cn, timeAgo } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
+import { ConfirmDialog, EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Avatar, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { Tooltip } from "@/components/ui/overlay";
@@ -155,7 +155,91 @@ function ProfileCard({ d }: { d: UserDetail }) {
           </>
         )}
       </ConfirmDialog>
+      <TwoStepRow d={d} />
     </Card>
+  );
+}
+
+/** Two-step sign-in for this user: whether it is on, whether it is required, and a reset for a lost phone. */
+function TwoStepRow({ d }: { d: UserDetail }) {
+  const { user } = d;
+  const { call, refresh } = useAdminCall();
+  const [confirmReset, setConfirmReset] = useState(false);
+  const manage = d.canManageStatus && !user.self && !user.superAdmin;
+
+  const setRequired = useMutation({
+    mutationFn: (required: boolean) => call(`users/${user.id}/mfa`, "PUT", { required }),
+    onSuccess: (_, required) => {
+      toast.success(
+        required
+          ? user.mfaEnabled
+            ? `Two-step sign-in is now required for ${user.fullName}.`
+            : `${user.fullName} will set up two-step sign-in at their next sign-in.`
+          : `Two-step sign-in is now optional for ${user.fullName}.`,
+      );
+      refresh();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const reset = useMutation({
+    mutationFn: () => call<{ message: string }>(`users/${user.id}/mfa/reset`, "POST"),
+    onSuccess: (r) => {
+      toast.success(r.message);
+      setConfirmReset(false);
+      refresh();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+
+  return (
+    <div className="flex flex-col gap-3 border-t px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex items-start gap-3">
+        <ShieldCheck className={cn("mt-0.5 size-4 shrink-0", user.mfaEnabled ? "text-success" : "text-muted-foreground")} />
+        <div className="space-y-0.5 text-sm">
+          <p className="font-medium">
+            Two-step sign-in: {user.mfaEnabled ? "on" : "off"}
+            {user.mfaRequired && <span className="font-normal text-muted-foreground"> · required</span>}
+          </p>
+          <p className="text-[0.8125rem] text-muted-foreground">
+            {user.mfaEnabled
+              ? "They enter a code from their authenticator app after the password."
+              : user.mfaRequired
+                ? "They must set it up at their next sign-in before they can work."
+                : "Only their password protects the account."}
+          </p>
+        </div>
+      </div>
+      {manage && (
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-sm">
+            <Switch
+              checked={user.mfaRequired}
+              disabled={setRequired.isPending}
+              onCheckedChange={(v) => setRequired.mutate(v)}
+              aria-label="Require two-step sign-in"
+            />
+            Required
+          </label>
+          {user.mfaEnabled && (
+            <Button variant="outline" size="sm" onClick={() => setConfirmReset(true)}>
+              Reset
+            </Button>
+          )}
+        </div>
+      )}
+      <ConfirmDialog
+        open={confirmReset}
+        onOpenChange={setConfirmReset}
+        title={`Reset two-step sign-in for ${user.fullName}?`}
+        confirmLabel="Reset"
+        destructive
+        loading={reset.isPending}
+        onConfirm={() => reset.mutate()}
+      >
+        <p>Use this when they have lost their phone. Their authenticator app and recovery codes stop working, and they are signed out everywhere.</p>
+        <p>{user.mfaRequired ? "They set it up again at their next sign-in." : "They can set it up again from My account."}</p>
+      </ConfirmDialog>
+    </div>
   );
 }
 

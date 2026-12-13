@@ -7,7 +7,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useState } from "react";
-import { api, errorMessage } from "@/lib/api";
+import { api, ApiError, errorMessage } from "@/lib/api";
 import { homeFor } from "@/lib/session";
 import type { MeResponse } from "@/lib/types";
 import { Button } from "@/components/ui/button";
@@ -30,13 +30,24 @@ export function LoginForm() {
 
   const form = useForm<Values>({ resolver: zodResolver(schema), defaultValues: { email: "", password: "" } });
 
+  const [challenge, setChallenge] = useState<string | null>(null);
+
+  const finish = async () => {
+    const me = await api<MeResponse>("/me");
+    qc.setQueryData(["me"], me);
+    router.replace(homeFor(me, params.get("next")));
+  };
+
   const onSubmit = form.handleSubmit(async (values) => {
     setError(null);
     try {
-      await api("/auth/login", { method: "POST", body: values });
-      const me = await api<MeResponse>("/me");
-      qc.setQueryData(["me"], me);
-      router.replace(homeFor(me, params.get("next")));
+      const res = await api<{ mfaRequired?: boolean; challenge?: string }>("/auth/login", { method: "POST", body: values });
+      if (res.mfaRequired && res.challenge) {
+        form.setValue("password", "");
+        setChallenge(res.challenge);
+        return;
+      }
+      await finish();
     } catch (err) {
       setError(errorMessage(err));
       form.setValue("password", "");
@@ -45,6 +56,19 @@ export function LoginForm() {
   });
 
   const { errors, isSubmitting } = form.formState;
+
+  if (challenge) {
+    return (
+      <CodeStep
+        challenge={challenge}
+        onDone={finish}
+        onRestart={(message) => {
+          setChallenge(null);
+          setError(message);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="space-y-7">
@@ -93,6 +117,100 @@ export function LoginForm() {
       <p className="text-center text-[0.8125rem] text-muted-foreground">
         New here? Use the invitation link in your email to set your password.
       </p>
+    </div>
+  );
+}
+
+/** The second sign-in step: a code from the authenticator app, or a recovery code. */
+function CodeStep({
+  challenge,
+  onDone,
+  onRestart,
+}: {
+  challenge: string;
+  onDone: () => Promise<void>;
+  onRestart: (message: string | null) => void;
+}) {
+  const [code, setCode] = useState("");
+  const [recovery, setRecovery] = useState(false);
+  const [fieldError, setFieldError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFieldError(null);
+    const clean = code.replace(/[\s-]/g, "");
+    if (!recovery && clean.length !== 6) {
+      setFieldError("Enter the 6-digit code from your app.");
+      return;
+    }
+    if (recovery && clean.length !== 10) {
+      setFieldError("Enter one of your recovery codes, like abcde-fghjk.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api("/auth/mfa/verify", { method: "POST", body: { challenge, code } });
+      await onDone();
+    } catch (err) {
+      setCode("");
+      if (err instanceof ApiError && err.code === "invalid_code") {
+        setFieldError(recovery ? "That recovery code is not correct or was already used." : (err.fields?.code ?? err.message));
+      } else if (err instanceof ApiError && (err.code === "challenge_expired" || err.code === "account_locked")) {
+        onRestart(err.message);
+      } else {
+        setFieldError(errorMessage(err));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-7">
+      <div className="space-y-2">
+        <h1 className="text-2xl font-semibold tracking-tight">Two-step sign-in</h1>
+        <p className="text-sm text-muted-foreground">
+          {recovery
+            ? "Enter one of the recovery codes you saved. Each code works once."
+            : "Open the authenticator app on your phone and enter the 6-digit code for SPJ_GROUP_DUET."}
+        </p>
+      </div>
+      <form onSubmit={submit} className="space-y-5" noValidate>
+        <Field label={recovery ? "Recovery code" : "Code"} htmlFor="mfa-code" error={fieldError ?? undefined}>
+          <Input
+            key={recovery ? "recovery" : "totp"}
+            id="mfa-code"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            inputMode={recovery ? "text" : "numeric"}
+            autoComplete="one-time-code"
+            autoFocus
+            placeholder={recovery ? "abcde-fghjk" : "123 456"}
+            className="font-mono tracking-[0.2em]"
+            aria-invalid={!!fieldError}
+          />
+        </Field>
+        <Button type="submit" size="lg" className="w-full" loading={busy}>
+          Verify and sign in
+        </Button>
+      </form>
+      <div className="flex items-center justify-between text-[0.8125rem]">
+        <button
+          type="button"
+          className="font-medium text-primary hover:underline"
+          onClick={() => {
+            setRecovery((r) => !r);
+            setCode("");
+            setFieldError(null);
+          }}
+        >
+          {recovery ? "Use a code from the app" : "Lost your phone? Use a recovery code"}
+        </button>
+        <button type="button" className="font-medium text-muted-foreground hover:text-foreground" onClick={() => onRestart(null)}>
+          Back
+        </button>
+      </div>
     </div>
   );
 }

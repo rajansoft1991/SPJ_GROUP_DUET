@@ -33,6 +33,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(need("admin.user", authz.Edit)).Post("/users/{userID}/send-link", h.sendLink)
 		r.With(need("admin.user", authz.Edit)).Put("/users/{userID}/status", h.setStatus)
 		r.With(need("admin.user", authz.Edit)).Put("/users/{userID}/overrides", h.saveOverrides)
+		r.With(need("admin.user", authz.Edit)).Put("/users/{userID}/mfa", h.setMFARequired)
+		r.With(need("admin.user", authz.Edit)).Post("/users/{userID}/mfa/reset", h.resetMFA)
 		r.With(need("admin.user", authz.View)).Get("/grant-options", h.grantOptions)
 		r.With(need("admin.user", authz.View)).Get("/catalogue", h.catalogue)
 		r.With(need("admin.user", authz.Edit)).Post("/grants", h.createGrant)
