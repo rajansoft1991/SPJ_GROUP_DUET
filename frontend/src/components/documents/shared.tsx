@@ -39,7 +39,7 @@ export function ModulePage({
   bare?: boolean;
 }) {
   const { company, perms, href, branchId } = useCompany();
-  useDocumentTitle(`${title} · ${company.name} · SPJ ERP`);
+  useDocumentTitle(`${title} · ${company.name} · SPJ GROUP ERP`);
   const on = moduleEnabled(perms, module);
   if (!on || !can(perms, resource, "VIEW", branchId)) {
     const branch = branchId ? company.branches.find((b) => b.id === branchId)?.name : null;

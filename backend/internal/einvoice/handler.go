@@ -24,6 +24,7 @@ import (
 const (
 	resInvoice    = "sales.invoice"
 	resCreditNote = "sales.credit_note"
+	resPOSSale    = "pos.sale"
 )
 
 // CancelWindow is how long after registration the portal lets an e-invoice be cancelled.
@@ -50,13 +51,13 @@ func (h *Handler) Routes(r chi.Router) {
 	r.With(anyOf(authz.Delete)).Post("/sales/einvoices/{kind}/{docID}/cancel", h.cancel)
 }
 
-// anyOf lets the request through when the action is allowed somewhere on invoices or credit notes;
+// anyOf lets the request through when the action is allowed somewhere on invoices, credit notes or counter sales;
 // each handler then checks it at the document's own branch.
 func anyOf(a authz.Action) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			s := authz.ScopeFrom(r.Context())
-			if s != nil && (anywhere(s, resInvoice, a) || anywhere(s, resCreditNote, a)) {
+			if s != nil && (anywhere(s, resInvoice, a) || anywhere(s, resCreditNote, a) || anywhere(s, resPOSSale, a)) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -166,13 +167,15 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-// kind reads {kind} from the path: invoice or credit-note.
+// kind reads {kind} from the path: invoice, credit-note or pos-sale (a B2B counter sale).
 func kind(r *http.Request) (docType, resource string, ok bool) {
 	switch chi.URLParam(r, "kind") {
 	case "invoice":
 		return DocInvoice, resInvoice, true
 	case "credit-note":
 		return DocCreditNote, resCreditNote, true
+	case "pos-sale":
+		return DocPOSSale, resPOSSale, true
 	}
 	return "", "", false
 }
@@ -192,8 +195,11 @@ func target(w http.ResponseWriter, r *http.Request) (docType, resource string, i
 }
 
 func noun(docType string) string {
-	if docType == DocCreditNote {
+	switch docType {
+	case DocCreditNote:
 		return "credit note"
+	case DocPOSSale:
+		return "counter sale"
 	}
 	return "invoice"
 }
@@ -238,6 +244,11 @@ func (h *Handler) load(q *req, tx pgx.Tx, docType, resource string, id uuid.UUID
 		if v.Problems == nil {
 			v.Problems = []Problem{}
 		}
+		if docType == DocPOSSale && d.doc.Buyer.GSTIN != "" && strings.TrimSpace(d.doc.Buyer.Address.Line1) == "" {
+			// A counter sale keeps only the buyer's name and GSTIN; the address comes from the customer master.
+			v.Problems = append([]Problem{{"buyer", "Add this buyer (GSTIN " + d.doc.Buyer.GSTIN +
+				") under Sales → Customers with their address: a counter sale takes the buyer's address from there."}}, v.Problems...)
+		}
 	}
 	standing := rec != nil && rec.Status == "generated"
 	if standing && rec.AckAt != nil {
@@ -281,8 +292,11 @@ func (h *Handler) generate(w http.ResponseWriter, r *http.Request) {
 	err := h.tx(q, resource, authz.Approve, func(tx pgx.Tx) error {
 		// Lock the document so it cannot be cancelled while it is being reported.
 		table := "sales_invoices"
-		if docType == DocCreditNote {
+		switch docType {
+		case DocCreditNote:
 			table = "notes"
+		case DocPOSSale:
+			table = "pos_sales"
 		}
 		if _, err := tx.Exec(q.ctx, `SELECT 1 FROM `+table+` WHERE id = $1 FOR UPDATE`, id); err != nil {
 			return err
@@ -479,9 +493,14 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	page = max(page, 1)
 	const size = 50
 	invoices, notes := anywhere(q.scope, resInvoice, authz.View), anywhere(q.scope, resCreditNote, authz.View)
+	counter := anywhere(q.scope, resPOSSale, authz.View)
 	resource := resInvoice
-	if !invoices {
+	switch {
+	case invoices:
+	case notes:
 		resource = resCreditNote
+	default:
+		resource = resPOSSale
 	}
 	var branch *uuid.UUID
 	if q.scope.Branch != nil {
@@ -516,6 +535,15 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 			  LEFT JOIN einvoices e ON e.doc_type = 'sales.credit_note' AND e.doc_id = n.id
 			 WHERE n.kind = 'credit_note' AND n.status IN ('posted', 'cancelled') AND n.deleted_at IS NULL
 			   AND (COALESCE(n.party->>'gstin', '') <> '' OR n.place_of_supply = '96')`)
+		}
+		if counter {
+			parts = append(parts, `
+			SELECT 'pos.sale', p.id, p.sale_no, p.sale_date, p.branch_id, b.name,
+			       p.customer_name, p.customer_gstin, p.total, p.status,
+			       e.status, e.irn, e.ack_no, e.ack_at, e.mode, e.error
+			  FROM pos_sales p JOIN branches b ON b.id = p.branch_id
+			  LEFT JOIN einvoices e ON e.doc_type = 'pos.sale' AND e.doc_id = p.id
+			 WHERE p.status IN ('posted', 'cancelled') AND p.customer_gstin <> ''`)
 		}
 		base := `WITH docs AS (` + strings.Join(parts, " UNION ALL ") + `),
 			rows AS (SELECT *, COALESCE(e_status, 'pending') AS st FROM docs

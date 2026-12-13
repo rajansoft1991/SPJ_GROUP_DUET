@@ -93,7 +93,7 @@ export function ResetPasswordForm() {
         <div className="space-y-2">
           <h1 className="text-2xl font-semibold tracking-tight">{invite ? "Your password is set" : "Password changed"}</h1>
           <p className="text-sm text-muted-foreground">
-            {invite ? "You can now sign in to SPJ ERP." : "For your security, every device was signed out. Sign in with your new password."}
+            {invite ? "You can now sign in to SPJ GROUP ERP." : "For your security, every device was signed out. Sign in with your new password."}
           </p>
         </div>
         <Link href="/login?notice=password-reset" className={buttonClass("primary", "lg", "w-full")}>
@@ -106,7 +106,7 @@ export function ResetPasswordForm() {
   return (
     <div className="space-y-7">
       <div className="space-y-2">
-        <h1 className="text-2xl font-semibold tracking-tight">{invite ? "Welcome to SPJ ERP" : "Choose a new password"}</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{invite ? "Welcome to SPJ GROUP ERP" : "Choose a new password"}</h1>
         <p className="text-sm text-muted-foreground">
           {invite ? "Set a password for " : "For the account "}
           <span className="font-medium text-foreground">{check.data.email}</span>.

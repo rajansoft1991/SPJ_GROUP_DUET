@@ -70,3 +70,26 @@ func TestComputeNotEmployedAndTDSCap(t *testing.T) {
 		t.Fatalf("tds %d net %d", p.TDS, p.Net)
 	}
 }
+
+func TestPensionStopped(t *testing.T) {
+	d := func(s string) *time.Time { v, _ := time.Parse("2006-01-02", s); return &v }
+	cases := []struct {
+		birth *time.Time
+		month string
+		want  bool
+	}{
+		{nil, "2026-11", false},
+		{d("1968-11-15"), "2026-11", false}, // turns 58 during the month: pays in full
+		{d("1968-11-15"), "2026-12", true},
+		{d("1968-11-01"), "2026-11", true}, // 58 on the first day of the month
+		{d("1990-05-10"), "2026-11", false},
+	}
+	for _, c := range cases {
+		if got := pensionStopped(c.birth, c.month); got != c.want {
+			t.Errorf("pensionStopped(%v, %s) = %v", c.birth, c.month, got)
+		}
+	}
+	if AgeOn(*d("2000-02-29"), *d("2026-02-28")) != 25 || AgeOn(*d("2000-02-29"), *d("2026-03-01")) != 26 {
+		t.Error("AgeOn around a leap-day birthday")
+	}
+}

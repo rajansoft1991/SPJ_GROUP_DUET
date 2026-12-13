@@ -120,7 +120,7 @@ func TestBranchState(t *testing.T) {
 	if got := BranchState("Nowhere", "XX"); got != "" {
 		t.Errorf("unknown: %s", got)
 	}
-	if !ValidRate(1800) || ValidRate(1700) {
+	if !ValidRate(1800) || !ValidRate(4000) || ValidRate(1700) || ValidRate(600) || ValidRate(750) || ValidRate(100) {
 		t.Error("ValidRate")
 	}
 }

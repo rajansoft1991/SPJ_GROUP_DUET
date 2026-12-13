@@ -94,7 +94,7 @@ func Invoice(d Doc) ([]byte, error) {
 	pdf.AddUTF8FontFromBytes("dv", "", fontRegular)
 	pdf.AddUTF8FontFromBytes("dv", "B", fontBold)
 	pdf.SetTitle(d.Title, true)
-	pdf.SetCreator("SPJ ERP", true)
+	pdf.SetCreator("SPJ GROUP ERP", true)
 	pdf.AliasNbPages("{nb}")
 	pdf.SetHeaderFuncMode(func() {
 		if d.Watermark != "" {

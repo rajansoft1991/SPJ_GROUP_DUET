@@ -24,7 +24,7 @@ function greeting(hour: number) {
 export function DashboardView() {
   const { company, perms, me, menu, href, branchId } = useCompany();
   const { setCustomizerOpen } = useShell();
-  useDocumentTitle(`Dashboard · ${company.name} · SPJ ERP`);
+  useDocumentTitle(`Dashboard · ${company.name} · SPJ GROUP ERP`);
   const [hello, setHello] = useState("Welcome");
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the local hour is only known in the browser

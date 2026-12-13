@@ -45,7 +45,7 @@ export function AdminPage({
   children: React.ReactNode;
 }) {
   const { company, perms, href } = useCompany();
-  useDocumentTitle(`${title} · ${company.name} · SPJ ERP`);
+  useDocumentTitle(`${title} · ${company.name} · SPJ GROUP ERP`);
   const allowed = perms.modules.includes("admin") && !!perms.permissions[resource]?.includes("VIEW");
 
   if (!allowed) {

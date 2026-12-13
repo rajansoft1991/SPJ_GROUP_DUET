@@ -1,5 +1,5 @@
 <#
-  Local development PostgreSQL for SPJ ERP.
+  Local development PostgreSQL for SPJ GROUP ERP.
 
   Runs a separate PostgreSQL cluster in .dev\pgdata on port 5433, using an
   existing PostgreSQL 17 install. It never touches any other server.
@@ -9,9 +9,10 @@
     .\scripts\dev-db.ps1 start
     .\scripts\dev-db.ps1 stop
     .\scripts\dev-db.ps1 status
+    .\scripts\dev-db.ps1 reset    # empty the spj_erp database (asks you to type RESET) and turn demo data off
 #>
 param(
-  [Parameter(Position = 0)][ValidateSet('init', 'start', 'stop', 'status')][string]$Command = 'status',
+  [Parameter(Position = 0)][ValidateSet('init', 'start', 'stop', 'status', 'reset')][string]$Command = 'status',
   [string]$PgBin = $(if ($env:PG_BIN) { $env:PG_BIN } else { 'D:\PostgreSQL-17\pgsql\bin' }),
   [int]$Port = 5433
 )
@@ -79,6 +80,25 @@ switch ($Command) {
       Write-Host "Wrote backend\.env"
     }
     Write-Host "Dev database ready: localhost:$Port, database spj_erp."
+  }
+  'reset' {
+    # Removes every company, branch, user and document in the local database, so the first company
+    # can be made again from scratch. Stop the API before running it.
+    $answer = Read-Host "This deletes ALL data in the local spj_erp database. Type RESET to continue"
+    if ($answer -cne 'RESET') { Write-Host 'Nothing changed.'; return }
+    Start-Cluster
+    $env:PGPASSWORD = (Get-Content $pwFile -Raw).Trim()
+    Invoke-Pg 'psql.exe' @('-h', 'localhost', '-p', "$Port", '-U', 'postgres', '-c', 'DROP DATABASE IF EXISTS spj_erp WITH (FORCE);')
+    Invoke-Pg 'psql.exe' @('-h', 'localhost', '-p', "$Port", '-U', 'postgres', '-c', 'CREATE DATABASE spj_erp;')
+    Remove-Item Env:\PGPASSWORD
+    if (Test-Path $envFile) {
+      $envText = Get-Content $envFile -Raw
+      if ($envText -match '(?m)^SEED_DEMO=') { $envText = $envText -replace '(?m)^SEED_DEMO=.*$', 'SEED_DEMO=false' }
+      else { $envText = $envText.TrimEnd() + "`r`nSEED_DEMO=false`r`n" }
+      Set-Content -Path $envFile -Value $envText -NoNewline -Encoding utf8
+    }
+    Write-Host 'The spj_erp database is empty and demo data is off (SEED_DEMO=false).'
+    Write-Host 'Next: cd backend, go build -o bin\api.exe .\cmd\api, then .\bin\api.exe -setup to create your company.'
   }
   'start'  { Start-Cluster }
   'stop'   { Invoke-Pg 'pg_ctl.exe' @('-D', $dataDir, '-m', 'fast', 'stop') }

@@ -5,7 +5,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Ban, Download, FileCheck2 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { CANCEL_REASONS, type EInvoiceKind, type EInvoiceView } from "@/lib/einvoice";
+import { CANCEL_REASONS, KIND_LABEL, type EInvoiceKind, type EInvoiceView } from "@/lib/einvoice";
 import { useSales, useSalesCall } from "@/lib/sales";
 import { formatDateTime } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -34,7 +34,7 @@ function Panel({ kind, v }: { kind: EInvoiceKind; v: EInvoiceView }) {
   const rec = v.record;
   const live = rec?.status === "generated" || rec?.status === "cancelled";
   const sandbox = (rec?.mode ?? v.mode) === "sandbox";
-  const label = kind === "invoice" ? "invoice" : "credit note";
+  const label = KIND_LABEL[kind].toLowerCase();
 
   const generate = useMutation({
     mutationFn: () => call<EInvoiceView>(`einvoices/${kind}/${v.docId}/generate`, "POST"),

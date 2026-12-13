@@ -33,6 +33,24 @@ const epsCeiling = 1500000
 // epsPct is the pension share of the employer's PF, 8.33%, in hundredths of a percent.
 const epsPct = 833
 
+// epsAge is the age at which a member stops paying into the pension scheme.
+const epsAge = 58
+
+// pensionStopped tells whether a member born on birth was already 58 when the wage month (2026-11)
+// began: from that month on, EPS wages and the pension share are nil and the employer's whole
+// share goes to the provident fund. The month in which they turn 58 still pays in full. An
+// unknown date of birth keeps the pension share.
+func pensionStopped(birth *time.Time, month string) bool {
+	if birth == nil {
+		return false
+	}
+	start, err := time.Parse("2006-01", month)
+	if err != nil {
+		return false
+	}
+	return AgeOn(*birth, start) >= epsAge
+}
+
 var (
 	uanRe   = regexp.MustCompile(`^[0-9]{12}$`)
 	esiIPRe = regexp.MustCompile(`^[0-9]{10}$`)
@@ -41,6 +59,7 @@ var (
 type statSlip struct {
 	payslip
 	leaving   *time.Time
+	birth     *time.Time
 	uan, ipNo string // as the employee record has them now, so a number added after approval counts
 }
 
@@ -70,7 +89,7 @@ func (h *Handler) loadStatutory(w http.ResponseWriter, r *http.Request) (run, []
 		if st, _, err = loadSettings(q, tx); err != nil {
 			return err
 		}
-		rows, err = tx.Query(q.ctx, `SELECT `+slipCols+`, e.leaving_date, e.uan, e.esi_no FROM payslips p JOIN employees e ON e.id = p.employee_id
+		rows, err = tx.Query(q.ctx, `SELECT `+slipCols+`, e.leaving_date, e.uan, e.esi_no, e.birth_date FROM payslips p JOIN employees e ON e.id = p.employee_id
 			WHERE p.run_id = $1 ORDER BY p.employee->>'name'`, id)
 		if err != nil {
 			return err
@@ -79,7 +98,7 @@ func (h *Handler) loadStatutory(w http.ResponseWriter, r *http.Request) (run, []
 			var s statSlip
 			if err := rows.Scan(&s.EmployeeID, &s.Employee, &s.DaysInMonth, &s.EmployedDays, &s.LOPDays, &s.PaidDays, &s.Basic,
 				&s.HRA, &s.Special, &s.Other, &s.Gross, &s.PFEmployee, &s.ESIEmployee, &s.PT, &s.TDS, &s.OtherDed, &s.Deductions,
-				&s.Net, &s.PFEmployer, &s.ESIEmployer, &s.PrintCount, &s.PTState, &s.TaxCalc, &s.leaving, &s.uan, &s.ipNo); err != nil {
+				&s.Net, &s.PFEmployer, &s.ESIEmployer, &s.PrintCount, &s.PTState, &s.TaxCalc, &s.leaving, &s.uan, &s.ipNo, &s.birth); err != nil {
 				return err
 			}
 			slips = append(slips, s)
@@ -129,12 +148,17 @@ func (h *Handler) exportECR(w http.ResponseWriter, r *http.Request) {
 		if st.PFWageCeiling > 0 {
 			epf = min(epf, st.PFWageCeiling)
 		}
-		eps := min(epf, epsCeiling)
-		pension := tax.MulDiv(eps, epsPct, 1, 10000)
-		pension = (pension + 50) / 100 * 100
+		edli := min(epf, epsCeiling)
+		eps, pension := edli, int64(0)
+		if pensionStopped(s.birth, x.Month) {
+			eps = 0 // the whole employer share goes to the provident fund
+		} else {
+			pension = tax.MulDiv(eps, epsPct, 1, 10000)
+			pension = (pension + 50) / 100 * 100
+		}
 		diff := max(paise(s.PFEmployer)-pension, 0)
 		name := strings.ToUpper(strings.Join(strings.Fields(strings.ReplaceAll(s.Employee["name"], "#~#", " ")), " "))
-		lines = append(lines, strings.Join([]string{uan, name, rupees(paise(s.Gross)), rupees(epf), rupees(eps), rupees(eps),
+		lines = append(lines, strings.Join([]string{uan, name, rupees(paise(s.Gross)), rupees(epf), rupees(eps), rupees(edli),
 			rupees(pf), rupees(pension), rupees(diff), days(s.LOPDays), "0"}, "#~#"))
 	}
 	if len(missing) > 0 {

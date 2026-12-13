@@ -18,7 +18,7 @@ import (
 	"spjerp/internal/tax"
 )
 
-// resReturn is the series name of counter returns: AND/PRT/2627/00001. Returns are rights on POS
+// resReturn is the series name of counter returns: AND/R2627/00001. Returns are rights on POS
 // sales: taking goods back needs Edit, cancelling a return Delete.
 const resReturn = "pos.return"
 
@@ -426,7 +426,7 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 					". Pay the rest back by UPI or card."})
 			}
 		}
-		if no, err = nextNumber(q, tx, saleBranch, resReturn, "PRT", 5, today); err != nil {
+		if no, err = nextNumber(q, tx, saleBranch, resReturn, "R", 5, today); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `

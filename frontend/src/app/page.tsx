@@ -17,7 +17,7 @@ export default function Home() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center gap-4">
       <LogoMark className="size-11 animate-pulse rounded-xl" />
-      <p className="text-sm text-muted-foreground">{me.isError ? "Could not load your account." : "Opening SPJ ERP…"}</p>
+      <p className="text-sm text-muted-foreground">{me.isError ? "Could not load your account." : "Opening SPJ GROUP ERP…"}</p>
     </div>
   );
 }

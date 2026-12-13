@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -78,13 +79,14 @@ func Setup(ctx context.Context, pool *pgxpool.Pool, in SetupInput) (SetupResult,
 			groupID, in.GroupCode, in.GroupName); err != nil {
 			return err
 		}
-		if err := addCategories(ctx, tx, groupID, ids); err != nil {
-			return err
-		}
 		for _, t := range in.Types {
-			if _, ok := ids["type:"+t]; !ok {
-				return fmt.Errorf("setup: unknown business type %q (choose from %s)", t, strings.Join(typeCodes(), ", "))
+			if !slices.Contains(TypeCodes(), t) {
+				return fmt.Errorf("setup: unknown business type %q (choose from %s)", t, strings.Join(TypeCodes(), ", "))
 			}
+		}
+		// Only the chosen types, with their category and sub-category; others are added from Admin → Group.
+		if err := addCategories(ctx, tx, groupID, ids, in.Types...); err != nil {
+			return err
 		}
 
 		var taxID *string
@@ -178,7 +180,7 @@ func normaliseSetup(in SetupInput) (SetupInput, error) {
 		}
 	}
 	if len(in.Types) == 0 {
-		problems = append(problems, "-types: choose at least one business type, from "+strings.Join(typeCodes(), ", "))
+		problems = append(problems, "-types: choose at least one business type, from "+strings.Join(TypeCodes(), ", "))
 	}
 	if !auth.ValidEmail(in.AdminEmail) {
 		problems = append(problems, "-admin-email: give a valid email address")
@@ -192,9 +194,16 @@ func normaliseSetup(in SetupInput) (SetupInput, error) {
 	return in, nil
 }
 
-// addCategories inserts the standard business categories, sub-categories and types for a group.
-func addCategories(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, ids map[string]uuid.UUID) error {
+// addCategories inserts the standard business categories, sub-categories and types for a group:
+// all of them, or only the given type codes with the category and sub-category above each.
+func addCategories(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, ids map[string]uuid.UUID, only ...string) error {
+	keep := func(code string) bool { return len(only) == 0 || slices.Contains(only, code) }
 	for ci, c := range categories {
+		if !slices.ContainsFunc(c.subs, func(s subDef) bool {
+			return slices.ContainsFunc(s.types, func(t typeDef) bool { return keep(t.code) })
+		}) {
+			continue
+		}
 		cid := newID()
 		ids["category:"+c.code] = cid
 		if _, err := tx.Exec(ctx, `INSERT INTO business_categories (id, group_id, code, name, sort_order) VALUES ($1,$2,$3,$4,$5)`,
@@ -206,6 +215,9 @@ func addCategories(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, ids map[st
 			return err
 		}
 		for si, s := range c.subs {
+			if !slices.ContainsFunc(s.types, func(t typeDef) bool { return keep(t.code) }) {
+				continue
+			}
 			sid := newID()
 			ids["subCategory:"+s.code] = sid
 			if _, err := tx.Exec(ctx, `INSERT INTO business_sub_categories (id, category_id, code, name, sort_order) VALUES ($1,$2,$3,$4,$5)`,
@@ -213,6 +225,9 @@ func addCategories(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, ids map[st
 				return err
 			}
 			for ti, t := range s.types {
+				if !keep(t.code) {
+					continue
+				}
 				tid := newID()
 				ids["type:"+t.code] = tid
 				if _, err := tx.Exec(ctx, `INSERT INTO business_types (id, sub_category_id, code, name, sort_order) VALUES ($1,$2,$3,$4,$5)`,
@@ -231,7 +246,8 @@ func addCategories(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, ids map[st
 	return nil
 }
 
-func typeCodes() []string {
+// TypeCodes lists the standard business type codes the setup can give a company.
+func TypeCodes() []string {
 	var out []string
 	for _, c := range categories {
 		for _, s := range c.subs {

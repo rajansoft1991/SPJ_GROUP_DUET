@@ -23,6 +23,7 @@ const (
 const (
 	DocInvoice    = "sales.invoice"
 	DocCreditNote = "sales.credit_note"
+	DocPOSSale    = "pos.sale"
 )
 
 // Settings is a company's e-invoicing choice. Secrets are not part of it: see SecretNames.
@@ -210,6 +211,26 @@ func loadDoc(ctx context.Context, tx pgx.Tx, company uuid.UUID, docType string, 
 		lines = `SELECT l.description, l.hsn_code, COALESCE(it.kind = 'service', false), l.quantity::text, l.unit, l.rate::text,
 		       l.taxable::text, l.gst_rate::text, l.cgst::text, l.sgst::text, l.igst::text, l.total::text
 		  FROM sales_invoice_lines l LEFT JOIN items it ON it.id = l.item_id WHERE l.invoice_id = $1 ORDER BY l.line_no`
+	} else if docType == DocPOSSale {
+		// A counter sale keeps GST-inclusive prices; the unit rate before tax is rounded up so that
+		// quantity × rate never falls below the taxable value, and the rest shows as discount.
+		d.doc.Kind = TypeInvoice
+		src = `SELECT s.sale_no, s.sale_date, s.status,
+		       jsonb_build_object('name', COALESCE(NULLIF(s.customer_name, ''), cu.name, ''), 'gstin', s.customer_gstin,
+		         'stateCode', COALESCE(NULLIF(cu.state_code, ''), substr(s.customer_gstin, 1, 2)),
+		         'address', COALESCE(cu.address, '{}')),
+		       s.place_of_supply, s.igst = 0,
+		       s.subtotal::text, s.cgst::text, s.sgst::text, s.igst::text, s.round_off::text, s.total::text, s.branch_id,
+		       NULL::text, NULL::date
+		  FROM pos_sales s
+		  LEFT JOIN LATERAL (SELECT c.name, c.state_code, c.address FROM customers c
+		         WHERE c.company_id = s.company_id AND upper(c.gstin) = upper(s.customer_gstin)
+		         ORDER BY c.is_active DESC, c.created_at LIMIT 1) cu ON s.customer_gstin <> ''
+		 WHERE s.id = $1`
+		lines = `SELECT l.description, l.hsn_code, COALESCE(it.kind = 'service', false), l.quantity::text, l.unit,
+		       (ceil(l.price * 10000 / (100 + l.gst_rate)) / 100)::numeric(18,2)::text,
+		       l.taxable::text, l.gst_rate::text, l.cgst::text, l.sgst::text, l.igst::text, l.total::text
+		  FROM pos_sale_lines l LEFT JOIN items it ON it.id = l.item_id WHERE l.sale_id = $1 ORDER BY l.line_no`
 	} else {
 		d.doc.Kind = TypeCreditNote
 		src = `SELECT n.note_no, n.note_date, n.status, n.party, n.place_of_supply, n.supply_type = 'intra',

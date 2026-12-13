@@ -40,7 +40,7 @@ export function TopNav() {
             </Button>
           </Tooltip>
         ) : (
-          <Link href={href("dashboard")} className="mr-2 hidden rounded-md lg:flex" aria-label="SPJ ERP home">
+          <Link href={href("dashboard")} className="mr-2 hidden rounded-md lg:flex" aria-label="SPJ GROUP ERP home">
             <Logo />
           </Link>
         )}

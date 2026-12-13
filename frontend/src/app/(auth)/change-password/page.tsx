@@ -35,7 +35,7 @@ export default function ChangePasswordPage() {
         <h1 className="text-2xl font-semibold tracking-tight">{forced ? "Set a new password to continue" : "Change your password"}</h1>
         <p className="text-sm text-muted-foreground">
           {forced
-            ? "Your administrator asked you to choose your own password before using SPJ ERP."
+            ? "Your administrator asked you to choose your own password before using SPJ GROUP ERP."
             : `Signed in as ${me.data.user.email}.`}
         </p>
       </div>

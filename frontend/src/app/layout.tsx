@@ -8,8 +8,8 @@ const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: { default: "SPJ ERP", template: "%s · SPJ ERP" },
-  description: "SPJ Group ERP: one sign-in for every company, with role-based access.",
+  title: { default: "SPJ GROUP ERP", template: "%s · SPJ GROUP ERP" },
+  description: "SPJ GROUP ERP (Santan Parwati): one sign-in for every company, with role-based access.",
 };
 
 export const viewport: Viewport = {

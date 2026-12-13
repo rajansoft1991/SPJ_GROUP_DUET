@@ -24,10 +24,8 @@ export function Logo({ collapsed, className }: { collapsed?: boolean; className?
       <LogoMark />
       {!collapsed && (
         <span className="min-w-0 leading-none">
-          <span className="block truncate text-[0.9375rem] font-semibold tracking-tight">SPJ ERP</span>
-          <span className="mt-1 block truncate text-[0.6875rem] font-medium uppercase tracking-wider text-muted-foreground">
-            SPJ Group
-          </span>
+          <span className="block truncate text-[0.9375rem] font-semibold tracking-tight">SPJ GROUP ERP</span>
+          <span className="mt-1 block truncate text-[0.6875rem] font-medium tracking-wider text-muted-foreground">SPJ GROUP (Santan Parwati)</span>
         </span>
       )}
     </span>

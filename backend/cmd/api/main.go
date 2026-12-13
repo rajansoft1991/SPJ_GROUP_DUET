@@ -1,7 +1,8 @@
-// Command api runs the SPJ ERP HTTP API.
+// Command api runs the SPJ GROUP ERP HTTP API.
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -56,17 +57,20 @@ func run() error {
 	var in seed.SetupInput
 	var types string
 	flag.StringVar(&in.GroupCode, "group-code", "SPJ", "setup: group code")
-	flag.StringVar(&in.GroupName, "group-name", "SPJ Group", "setup: group name")
+	flag.StringVar(&in.GroupName, "group-name", "SPJ GROUP (Santan Parwati)", "setup: group name")
 	flag.StringVar(&in.CompanyCode, "company-code", "", "setup: company code, 2 to 10 capital letters or digits")
 	flag.StringVar(&in.LegalName, "legal-name", "", "setup: company's legal name")
 	flag.StringVar(&in.ShortName, "short-name", "", "setup: company's short name (defaults to the legal name)")
 	flag.StringVar(&in.GSTIN, "gstin", "", "setup: company GSTIN (optional)")
 	flag.StringVar(&in.State, "state", "", "setup: head office state, for example Jharkhand or Bihar")
 	flag.StringVar(&in.City, "city", "", "setup: head office city")
-	flag.StringVar(&types, "types", "WHOLESALE", "setup: comma-separated business types, the first is primary")
+	flag.StringVar(&types, "types", "", "setup: comma-separated business types, the first is primary")
 	flag.StringVar(&in.AdminEmail, "admin-email", "", "setup: super admin's email")
 	flag.StringVar(&in.AdminName, "admin-name", "", "setup: super admin's full name")
 	flag.Parse()
+	if *setup {
+		askSetup(&in, &types)
+	}
 	in.Types = strings.Split(types, ",")
 
 	cfg, err := config.Load(*envFile)
@@ -226,4 +230,34 @@ func run() error {
 		return srv.Shutdown(shutdownCtx)
 	}
 	return nil
+}
+
+// askSetup asks on the terminal for whatever the setup flags left empty, so the first company can be
+// made by answering questions. Without a terminal nothing is asked and the setup reports what is missing.
+func askSetup(in *seed.SetupInput, types *string) {
+	if st, err := os.Stdin.Stat(); err != nil || st.Mode()&os.ModeCharDevice == 0 {
+		return
+	}
+	r := bufio.NewReader(os.Stdin)
+	ask := func(v *string, label string) {
+		if strings.TrimSpace(*v) != "" {
+			return
+		}
+		fmt.Print(label + ": ")
+		line, _ := r.ReadString('\n')
+		*v = strings.TrimSpace(line)
+	}
+	fmt.Println("Setting up the first company. Press Enter to leave an optional answer blank.")
+	ask(&in.CompanyCode, "Company code (2 to 10 capital letters or digits, e.g. SPJT)")
+	ask(&in.LegalName, "Company legal name")
+	ask(&in.ShortName, "Short name (optional)")
+	ask(&in.State, "Head office state (e.g. Jharkhand or Bihar)")
+	ask(&in.City, "Head office city")
+	ask(&in.GSTIN, "Company GSTIN (optional)")
+	if strings.TrimSpace(*types) == "" {
+		fmt.Println("Business types: " + strings.Join(seed.TypeCodes(), ", "))
+	}
+	ask(types, "Business types, comma-separated, first is main")
+	ask(&in.AdminEmail, "Super admin email")
+	ask(&in.AdminName, "Super admin full name")
 }

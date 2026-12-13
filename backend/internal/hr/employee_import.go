@@ -23,14 +23,14 @@ import (
 // correct.
 
 var employeeColumns = []string{"Code", "Name", "Branch", "Designation", "Department", "Phone", "Email", "Joining date",
-	"Leaving date", "PAN", "UAN", "ESI number", "Bank", "Account number", "IFSC", "Basic", "HRA", "Special allowance", "PF", "ESI",
+	"Leaving date", "Date of birth", "PAN", "UAN", "ESI number", "Bank", "Account number", "IFSC", "Basic", "HRA", "Special allowance", "PF", "ESI",
 	"Professional tax", "Tax regime", "Monthly TDS"}
 
 var payColumns = []string{"Basic", "HRA", "Special allowance", "PF", "ESI", "Professional tax", "Tax regime", "Monthly TDS"}
 
 var employeeField = map[string]string{
 	"code": "Code", "name": "Name", "branchId": "Branch", "designation": "Designation", "department": "Department",
-	"phone": "Phone", "email": "Email", "joiningDate": "Joining date", "leavingDate": "Leaving date", "pan": "PAN", "uan": "UAN",
+	"phone": "Phone", "email": "Email", "joiningDate": "Joining date", "leavingDate": "Leaving date", "birthDate": "Date of birth", "pan": "PAN", "uan": "UAN",
 	"esiNo": "ESI number", "bankName": "Bank", "bankAccount": "Account number", "ifsc": "IFSC", "salary.basic": "Basic",
 	"salary.hra": "HRA", "salary.special": "Special allowance", "salary.tds": "Monthly TDS", "salary.taxRegime": "Tax regime",
 }
@@ -57,9 +57,9 @@ type importedEmployee struct {
 
 func (h *Handler) employeeTemplate(w http.ResponseWriter, r *http.Request) {
 	data := csvimport.Template(employeeColumns,
-		[]string{"", "Ravi Kumar", "HO", "Accountant", "Accounts", "9876543210", "ravi@example.com", "01-04-2025", "", "ABCDE1234F",
+		[]string{"", "Ravi Kumar", "HO", "Accountant", "Accounts", "9876543210", "ravi@example.com", "01-04-2025", "", "15-08-1990", "ABCDE1234F",
 			"100200300401", "1234567890", "State Bank of India", "12345678901", "SBIN0001234", "15000", "6000", "4000", "Yes", "No", "Yes", "New", ""},
-		[]string{"", "Sunita Devi", "HO", "Store keeper", "Stores", "", "", "15-06-2025", "", "", "", "", "", "", "", "9000", "3000", "1000",
+		[]string{"", "Sunita Devi", "HO", "Store keeper", "Stores", "", "", "15-06-2025", "", "", "", "", "", "", "", "", "9000", "3000", "1000",
 			"Yes", "Yes", "Yes", "Fixed", "0"})
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="employee-import-template.csv"`)
@@ -143,7 +143,7 @@ func (h *Handler) importEmployees(w http.ResponseWriter, r *http.Request) {
 			e := employeeInput{Code: f["Code"], Name: f["Name"], Designation: f["Designation"], Department: f["Department"],
 				Phone: f["Phone"], Email: f["Email"], PAN: f["PAN"], UAN: f["UAN"], ESINo: f["ESI number"], BankName: f["Bank"],
 				BankAccount: strings.ReplaceAll(f["Account number"], " ", ""), IFSC: f["IFSC"]}
-			for col, dst := range map[string]*string{"Joining date": &e.Joining, "Leaving date": &e.Leaving} {
+			for col, dst := range map[string]*string{"Joining date": &e.Joining, "Leaving date": &e.Leaving, "Date of birth": &e.BirthDate} {
 				v := strings.TrimSpace(f[col])
 				if v == "" {
 					continue

@@ -209,7 +209,7 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		today := tax.Today()
-		if no, err = nextNumber(q, tx, branch, resSession, "SES", 4, today); err != nil {
+		if no, err = nextNumber(q, tx, branch, resSession, "S", 4, today); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `INSERT INTO pos_sessions (id, company_id, branch_id, session_no, session_date, opening_cash, opened_by)

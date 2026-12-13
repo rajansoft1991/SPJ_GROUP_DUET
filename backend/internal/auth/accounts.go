@@ -74,8 +74,8 @@ func (s *Service) SendAccessLink(ctx context.Context, uid uuid.UUID, sentBy, com
 	if err != nil {
 		return "", err
 	}
-	s.sendAsync(email, "Set a new SPJ ERP password", fmt.Sprintf(
-		"Hello %s,\n\n%s asked SPJ ERP to send you a link to set a new password.\n"+
+	s.sendAsync(email, "Set a new SPJ GROUP ERP password", fmt.Sprintf(
+		"Hello %s,\n\n%s asked SPJ GROUP ERP to send you a link to set a new password.\n"+
 			"Open it within 30 minutes:\n\n%s\n\n"+
 			"Your current password keeps working until you choose a new one.\n", name, sentBy, link))
 	return "reset", nil
@@ -96,8 +96,8 @@ func (s *Service) SendInvite(ctx context.Context, uid uuid.UUID, sentBy, company
 }
 
 func (s *Service) sendInvite(email, name, sentBy, companyName, link string) {
-	s.sendAsync(email, "You have been invited to SPJ ERP", fmt.Sprintf(
-		"Hello %s,\n\n%s gave you access to %s in SPJ ERP.\n"+
+	s.sendAsync(email, "You have been invited to SPJ GROUP ERP", fmt.Sprintf(
+		"Hello %s,\n\n%s gave you access to %s in SPJ GROUP ERP.\n"+
 			"Open this link within 72 hours to choose your password and sign in:\n\n%s\n", name, sentBy, companyName, link))
 }
 
