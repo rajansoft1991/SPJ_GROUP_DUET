@@ -1,0 +1,132 @@
+# SPJ_GROUP_DUET: instructions for AI agents and developers
+
+## Project identity
+
+This project is **SPJ_GROUP_DUET**, and that is its only project name.
+
+SPJ_GROUP_DUET is an independent ERP platform. All development must be based exclusively on its
+own approved business requirements and architecture.
+
+Do not rename existing database, application or source code identifiers just to change names.
+
+## Permanent organisation architecture (final and locked)
+
+Approved by the project owner on 14 December 2026. The full baseline, with the map to the code,
+the current limitations and the owner's decision register, is in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Read it before any work on the database, backend,
+frontend, sign-in, permissions, accounting, inventory, taxation, reporting, business processes,
+industry modules or navigation.
+
+The six levels, in this order:
+
+1. Group of Companies
+2. Business Category
+3. Business Sub-Category
+4. Type of Business
+5. Company
+6. Branch / Location
+
+Permanent business rules and relationships:
+
+- One Group can have multiple Business Categories.
+- One Business Category can have multiple Business Sub-Categories.
+- One Business Sub-Category can have multiple Types of Business.
+- One Type of Business can be associated with multiple Companies.
+- One Company can be associated with multiple Types of Business. Companies and Types of Business
+  are **many-to-many**; the whole model is not a single-parent tree.
+- One Company can operate across multiple Business Sub-Categories and Business Categories within
+  its Group.
+- Every Company must have exactly one Primary Business Type.
+- One Company can have multiple Branches / Locations.
+- A Company may be created before its Branches are configured.
+- Preserve hierarchy-based access control, business-type-based module applicability and
+  company-level module configuration.
+
+Company-owned Locations (owner decision G7, inside Level 6, not a seventh level):
+
+- Each Company owns and manages its own Location identity, code, name and address.
+- Two Companies can operate at the same physical address with independent records. Nothing is
+  synchronised between Companies (edits, identity, status, branch settings or access), and
+  Locations are never deduplicated or merged by matching address or name.
+- Separate businesses use separate operating Branches, even at one address (G5). One Branch can
+  still use Sales, Purchase, Stock and specialised functions.
+- Each Company's accounting, inventory, taxation, transactions, ownership, reporting and
+  permissions stay separate.
+- This replaces the earlier Group-shared Location target. The code still runs the Group-shared
+  design (docs/ARCHITECTURE.md Section C2, labelled current implementation).
+
+Business activity (a Type of Business, such as Fertilizer Wholesale), functional module (Sales,
+Purchase, Stock) and permission (view, enter, approve, report) are three separate things. A
+business mapping, module switch, menu choice or Primary Type never grants access.
+
+Owner decisions G1 to G7 (14 December 2026, target policy, details in docs/ARCHITECTURE.md
+Section G):
+
+- **G1 Delegated access:** roles say what, explicit Company and Branch scope says where. A
+  Category, Sub-Category or Type assignment covers only matching activities inside that scope,
+  never a whole Company or other Companies. Each grant is one action-and-scope pair; deny rules
+  stay; checks run on the server.
+- **G2 Branch readiness:** Companies and Branches can exist before mapping; an admin-only Head
+  Office may stay unmapped; business-specific operations need an explicit valid mapping first.
+- **G3 Empty mapping:** empty means no business-specific entry or approval, never "all". "All"
+  must be chosen explicitly and covers only eligible choices.
+- **G4 Entry versus reporting:** the mapping limits entry and approval on the server; reporting
+  uses its own report permissions and scope; history stays accurate.
+- **G5 Branches by business:** separate businesses, separate Branches; no blanket one-Type-per-Branch
+  database rule.
+- **G6 Business configuration:** a future admin-configured set of modules, dashboards, reports,
+  entry options and specialised forms per business, reusing the common engines; it grants no
+  rights.
+- **G6a Expenses (Option C):** Branch expenses at the Branch; Company Common expenses once at Head
+  Office with no forced Type; optional, auditable allocation to Branches that never duplicates the
+  expense, payable, payment or bank movement and reconciles to the original.
+- **G6b Bank accounts:** Company Common and Branch-specific accounts can coexist; ownership,
+  operating permission, paying account and expense attribution stay separate; no cross-company use.
+- **G7 Locations:** Company-owned, as above.
+
+Multi-industry vision: Trading, Manufacturing, Petroleum, Fertilizer, Cement, Transport,
+Warehousing, Agriculture, Retail, Services, Construction, Hospitality, Export, Import and future
+industries, each independently extensible within this architecture. Categories, Sub-Categories and
+Types of Business stay configurable data; never hardcode an industry as an architectural
+dependency.
+
+## Before you rely on the current code
+
+docs/ARCHITECTURE.md separates the permanent rules (Sections A, B, H) from what the code does
+today (C, D), its known limitations (E), future requirements (F) and decisions only the owner can
+make (G). In short, today:
+
+- A grant at Type, Sub-Category or Category level opens the **whole Company**, and every Company
+  with that Type (conflicts with G1). A role assignment names exactly one level.
+- Branch Business Type mapping is **descriptive only**; it restricts nothing, and an empty mapping
+  has no effect (conflicts with G2 to G4).
+- Sales invoices and purchase bills silently take the Primary Type when none is chosen.
+- Locations are owned by the Group and their code, name and address are synchronised across
+  Companies (conflicts with G7).
+- Bank accounts are company-level with no owner Branch or per-user operating right; there is no
+  expense allocation among Branches (G6a, G6b).
+- "Exactly one Primary Business Type" is enforced by the application; the database only stops
+  more than one.
+- Modules are decided once per Company (union of its Types, then the Company's own on, off or
+  follow switch), not per branch or per Type.
+- Only general modules exist; no industry-specific module is built yet.
+
+Do not present a limitation as a business rule, or a future requirement as built. Recording the
+owner's decisions changes no runtime behaviour: building any of them needs its own approved scope.
+Do not re-ask the owner a decided policy; ask only about details marked undecided or proposed.
+
+## Protection and change control
+
+- No AI agent or developer may independently add, remove, merge, rename, reorder or restructure
+  the six organisational levels or the approved business hierarchy. Any such change needs the
+  owner's explicit prior approval.
+- All future work on database, backend and frontend architecture, authentication,
+  authorisation, permissions, accounting, inventory, taxation, reporting, business processes,
+  industry-specific modules and operational navigation must preserve the six levels and their
+  business relationships.
+- Technical improvements that preserve the approved business architecture may be considered
+  separately, within their authorised scope.
+- If a requirement conflicts with this architecture, stop and report the conflict to the owner
+  before implementation. Do not resolve it by changing the business structure.
+- Never merge or deduplicate Locations by matching address or name, and never synchronise
+  anything between Companies through a Location.

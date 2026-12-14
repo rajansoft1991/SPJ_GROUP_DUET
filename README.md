@@ -8,7 +8,9 @@ Multi-company ERP for SPJ GROUP (Santan Parwati): one sign-in, many companies, a
 | Web | Next.js 16 (App Router, Cache Components), React 19, Tailwind v4, TanStack Query | `frontend/` |
 | Database | PostgreSQL 17 | dev cluster in `.dev/` (not committed) |
 
-The organisation model is **Group → Business category → Sub-category → Type of business → Company → Branch**. A company can have several types of business (one primary); its modules are the union of what its types enable, plus company-level additions.
+The project is **SPJ_GROUP_DUET**, an independent ERP platform built only on its own approved business requirements and architecture. "SPJ GROUP ERP" is the name the app shows on screen.
+
+The organisation model has six levels: **Group of Companies → Business Category → Business Sub-Category → Type of Business → Company → Branch / Location**. Companies and types of business are many-to-many: a company can have several types, under different categories of its group, with exactly one primary. Each company owns its own locations (code, name and address); two companies can work at the same address with independent records, and separate businesses use separate branches. (Today the code still keeps a location once for the group and copies its code, name and address to every company there; the owner has decided to replace this.) A company's modules are those that any of its types turns on; a group admin can also switch a module on or off for one company, or let it follow the types again. These six levels are final and locked by the owner: see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before changing them (it also lists what the code does not enforce yet, and the owner's decisions G1 to G7 on access, branch readiness, entry versus reporting, expenses, bank accounts and locations), and [CLAUDE.md](CLAUDE.md) for the rules every AI agent and developer follows.
 
 ## Run it locally
 
