@@ -13,6 +13,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
+	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
 
@@ -255,6 +256,11 @@ func (h *Handler) importBills(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if err := h.resolve(q, tx, p, authz.Import, uuid.Nil); err != nil {
+				var oe *opscope.Error
+				if errors.As(err, &oe) { // the operational scope rule, when enforced
+					errs = append(errs, importError{Row: g.Rows[0].N, Message: oe.Message})
+					continue
+				}
 				var ce *clientError
 				if !errors.As(err, &ce) {
 					return err

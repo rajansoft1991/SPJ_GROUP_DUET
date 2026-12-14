@@ -3,9 +3,11 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { ShieldAlert, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, errorMessage } from "@/lib/api";
 import { visibleMenu } from "@/lib/menu";
+import { loadContext, revalidate, saveContext, type OperationalContext } from "@/lib/operational-context";
 import { usePreferences } from "@/lib/preferences";
 import { PreferencesSync, rememberCompany, useMe, usePermissions } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -14,20 +16,10 @@ import { ShellSkeleton } from "./shell-skeleton";
 import { Customizer } from "./appearance";
 import { CommandPalette } from "./command-palette";
 import { CompanyContext, ShellContext, type CompanyContextValue } from "./context";
+import { ContextNotice } from "./context-selector";
 import { HorizontalMenu } from "./horizontal-menu";
 import { MobileNav, Sidebar, SIDEBAR_WIDTH, SIDEBAR_WIDTH_COLLAPSED } from "./sidebar";
 import { TopNav } from "./top-nav";
-
-const branchKey = (companyId: string) => `spj-branch:${companyId}`;
-
-function storedBranch(companyId: string): string | null | undefined {
-  try {
-    const v = localStorage.getItem(branchKey(companyId));
-    return v === null ? undefined : v === "all" ? null : v;
-  } catch {
-    return undefined;
-  }
-}
 
 /** Everything inside /c/{companyId}: sidebar or horizontal menu, top bar, drawers and dialogs. */
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -40,7 +32,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [customizerOpen, setCustomizerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [chosenBranch, setChosenBranch] = useState<Record<string, string | null>>({});
+  const [chosen, setChosen] = useState<Record<string, OperationalContext>>({});
+  const [dismissed, setDismissed] = useState<Record<string, boolean>>({});
+  const qc = useQueryClient();
+  const userRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (me.data?.user.mustChangePassword) router.replace("/change-password");
@@ -51,24 +46,47 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (perms.data) rememberCompany(companyId);
   }, [perms.data, companyId]);
 
+  // Another user signed in on this browser without a page load: drop everything cached for the
+  // previous one, so no list, document or context of theirs shows in the new session.
+  const userId = me.data?.user.id ?? null;
+  useEffect(() => {
+    if (!userId) return;
+    if (userRef.current && userRef.current !== userId) {
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
+      setChosen({});
+    }
+    userRef.current = userId;
+  }, [userId, qc]);
+
   const company = perms.data?.company;
 
-  const branchId = useMemo(() => {
-    if (!company) return null;
-    const wanted = companyId in chosenBranch ? chosenBranch[companyId] : storedBranch(companyId);
-    if (wanted && company.branches.some((b) => b.id === wanted)) return wanted;
-    if (wanted === null && company.allBranches) return null;
-    return company.allBranches ? null : (company.branches[0]?.id ?? null);
-  }, [company, companyId, chosenBranch]);
+  // The working context: what was chosen in this tab, else what was remembered, checked against
+  // the access and mappings the server reports now.
+  const resolved = useMemo(() => {
+    if (!company || !userId) return null;
+    const saved = chosen[companyId] ?? loadContext(userId, companyId);
+    return revalidate(company, saved);
+  }, [company, companyId, chosen, userId]);
+
+  const setOperational = useCallback(
+    (ctx: OperationalContext) => {
+      if (ctx.companyId !== companyId) return;
+      setChosen((m) => ({ ...m, [companyId]: ctx }));
+      if (userId) saveContext(userId, ctx);
+    },
+    [companyId, userId],
+  );
+
+  const operational = resolved?.ctx;
+  const branchId = operational?.branchId ?? null;
+  const typeId = operational?.typeId ?? null;
 
   const setBranchId = useCallback(
     (id: string | null) => {
-      setChosenBranch((m) => ({ ...m, [companyId]: id }));
-      try {
-        localStorage.setItem(branchKey(companyId), id ?? "all");
-      } catch {}
+      if (!operational) return;
+      setOperational({ ...operational, branchId: id, typeId: null });
     },
-    [companyId],
+    [operational, setOperational],
   );
 
   const ui = useMemo(
@@ -76,8 +94,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     [mobileNavOpen, customizerOpen, paletteOpen],
   );
 
+  const notice = resolved?.notice && !dismissed[companyId] ? resolved.notice : null;
+  const dismissContextNotice = useCallback(() => setDismissed((m) => ({ ...m, [companyId]: true })), [companyId]);
+
   const ctx = useMemo<CompanyContextValue | null>(() => {
-    if (!me.data || !perms.data) return null;
+    if (!me.data || !perms.data || !operational) return null;
     return {
       companyId,
       company: perms.data.company,
@@ -86,9 +107,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       menu: visibleMenu(perms.data),
       branchId,
       setBranchId,
+      typeId,
+      operational,
+      setOperational,
+      contextNotice: notice,
+      dismissContextNotice,
       href: (path: string) => `/c/${companyId}/${path}`,
     };
-  }, [me.data, perms.data, companyId, branchId, setBranchId]);
+  }, [me.data, perms.data, companyId, branchId, setBranchId, typeId, operational, setOperational, notice, dismissContextNotice]);
 
   // A pending password change or two-step setup also makes company calls fail with 403; the effect above
   // redirects, so show the skeleton rather than flashing "no access". Waiting for `me`
@@ -135,7 +161,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <TopNav />
           {!vertical && <HorizontalMenu />}
           <main id="main" className="flex-1">
-            <div className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">{children}</div>
+            {/* A new working context starts the page afresh: no form or list of the previous one stays. */}
+            <div key={`${branchId ?? "all"}:${typeId ?? "-"}`} className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+              <ContextNotice />
+              {children}
+            </div>
           </main>
           <footer className="border-t">
             <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-4 px-4 py-3 text-xs text-muted-foreground sm:px-6 lg:px-8">

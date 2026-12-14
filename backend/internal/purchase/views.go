@@ -14,6 +14,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
 
@@ -54,6 +55,7 @@ type billView struct {
 	Status              string              `json:"status"`
 	Branch              ref                 `json:"branch"`
 	BusinessType        ref                 `json:"businessType"`
+	Linked              bool                `json:"linked"` // made from an order or a goods receipt: keeps its type of business
 	BillDate            string              `json:"billDate"`
 	SupplierID          uuid.UUID           `json:"supplierId"`
 	Supplier            json.RawMessage     `json:"supplier"`
@@ -97,7 +99,7 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 	v := &billView{}
 	var total, paid int64
 	err := tx.QueryRow(q.ctx, `
-		SELECT p.id, p.bill_no, p.status, b.id, b.code, b.name, t.id, t.name, to_char(p.bill_date, 'YYYY-MM-DD'),
+		SELECT p.id, p.bill_no, p.status, b.id, b.code, b.name, t.id, t.name, (p.order_id IS NOT NULL OR p.receipt_id IS NOT NULL), to_char(p.bill_date, 'YYYY-MM-DD'),
 		       p.supplier_id, p.supplier, p.supplier_invoice_no, to_char(p.supplier_invoice_date, 'YYYY-MM-DD'),
 		       to_char(p.due_date, 'YYYY-MM-DD'), p.place_of_supply, p.supply_type, p.reverse_charge,
 		       COALESCE(p.reference, ''), COALESCE(p.notes, ''), p.subtotal::text, p.cgst::text, p.sgst::text, p.igst::text,
@@ -112,7 +114,7 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 		  LEFT JOIN users pu     ON pu.id = p.posted_by
 		  LEFT JOIN users xu     ON xu.id = p.cancelled_by
 		 WHERE p.id = $1 AND p.deleted_at IS NULL`, id).
-		Scan(&v.ID, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &v.BusinessType.ID, &v.BusinessType.Name,
+		Scan(&v.ID, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &v.BusinessType.ID, &v.BusinessType.Name, &v.Linked,
 			&v.BillDate, &v.SupplierID, &v.Supplier, &v.SupplierInvoiceNo, &v.SupplierInvoiceDate, &v.DueDate,
 			&v.PlaceOfSupply, &v.SupplyType, &v.ReverseCharge, &v.Reference, &v.Notes,
 			&v.Subtotal, &v.CGST, &v.SGST, &v.IGST, &v.RoundOff, &v.Total, &v.AmountPaid, &v.AmountCredited, &total, &paid, &v.PrintCount, &v.Version,
@@ -442,7 +444,10 @@ func (h *Handler) billOptions(w http.ResponseWriter, r *http.Request) {
 		StateCode string    `json:"stateCode"`
 		CanCreate bool      `json:"canCreate"`
 		CanEdit   bool      `json:"canEdit"`
+		// Types are the lines of business mapped to the branch (see the sales invoice options).
+		Types []uuid.UUID `json:"types"`
 	}
+	enforced := opscope.Enforced()
 	ids := make([]uuid.UUID, 0, len(q.perms.Company.Branches))
 	for _, b := range q.perms.Company.Branches {
 		ids = append(ids, b.ID)
@@ -467,6 +472,11 @@ func (h *Handler) billOptions(w http.ResponseWriter, r *http.Request) {
 		b.StateCode = tax.BranchState(state, gstin)
 		b.CanCreate = q.perms.CanAt(resBill, authz.Create, b.ID)
 		b.CanEdit = q.perms.CanAt(resBill, authz.Edit, b.ID)
+		b.Types = opscope.BranchMapping(q.perms, b.ID)
+		if enforced {
+			b.CanCreate = b.CanCreate && q.perms.CanScoped(resBill, authz.Create, b.ID)
+			b.CanEdit = b.CanEdit && q.perms.CanScoped(resBill, authz.Edit, b.ID)
+		}
 		if b.CanCreate || b.CanEdit {
 			branches = append(branches, b)
 		}
@@ -476,17 +486,8 @@ func (h *Handler) billOptions(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	type typeOpt struct {
-		ID      uuid.UUID `json:"id"`
-		Name    string    `json:"name"`
-		Primary bool      `json:"primary"`
-	}
-	types := []typeOpt{}
-	for _, t := range q.perms.Company.Types {
-		types = append(types, typeOpt{t.TypeID, t.Type, t.Primary})
-	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"branches": branches, "businessTypes": types, "states": tax.States, "gstRates": tax.Rates(),
+		"branches": branches, "businessTypes": opscope.Types(q.perms), "enforced": enforced, "states": tax.States, "gstRates": tax.Rates(),
 		"today": tax.Today().Format(tax.DateLayout),
 	})
 }

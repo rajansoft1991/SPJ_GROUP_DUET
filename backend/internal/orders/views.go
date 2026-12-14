@@ -15,6 +15,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
 
@@ -559,7 +560,10 @@ func (h *Handler) options(k *kind) http.HandlerFunc {
 			StateCode string    `json:"stateCode"`
 			CanCreate bool      `json:"canCreate"`
 			CanEdit   bool      `json:"canEdit"`
+			// Types are the lines of business mapped to the branch (see the sales invoice options).
+			Types []uuid.UUID `json:"types"`
 		}
+		enforced := opscope.Enforced()
 		ids := make([]uuid.UUID, 0, len(q.perms.Company.Branches))
 		for _, b := range q.perms.Company.Branches {
 			ids = append(ids, b.ID)
@@ -584,22 +588,18 @@ func (h *Handler) options(k *kind) http.HandlerFunc {
 			b.StateCode = tax.BranchState(state, gstin)
 			b.CanCreate = q.perms.CanAt(k.resource, authz.Create, b.ID)
 			b.CanEdit = q.perms.CanAt(k.resource, authz.Edit, b.ID)
+			b.Types = opscope.BranchMapping(q.perms, b.ID)
+			if enforced {
+				b.CanCreate = b.CanCreate && q.perms.CanScoped(k.resource, authz.Create, b.ID)
+				b.CanEdit = b.CanEdit && q.perms.CanScoped(k.resource, authz.Edit, b.ID)
+			}
 			if b.CanCreate || b.CanEdit {
 				branches = append(branches, b)
 			}
 		}
 		rows.Close()
-		type typeOpt struct {
-			ID      uuid.UUID `json:"id"`
-			Name    string    `json:"name"`
-			Primary bool      `json:"primary"`
-		}
-		types := []typeOpt{}
-		for _, t := range q.perms.Company.Types {
-			types = append(types, typeOpt{t.TypeID, t.Type, t.Primary})
-		}
 		httpx.JSON(w, http.StatusOK, map[string]any{
-			"branches": branches, "businessTypes": types, "states": tax.States, "gstRates": tax.Rates(),
+			"branches": branches, "businessTypes": opscope.Types(q.perms), "enforced": enforced, "states": tax.States, "gstRates": tax.Rates(),
 			"today": tax.Today().Format(tax.DateLayout),
 		})
 	}

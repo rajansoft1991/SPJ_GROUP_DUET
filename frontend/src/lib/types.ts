@@ -21,7 +21,17 @@ export type Profile = {
   mfaSetupRequired: boolean;
 };
 
-export type Branch = { id: string; code: string; name: string; kind: BranchKind };
+export type Branch = {
+  id: string;
+  code: string;
+  name: string;
+  kind: BranchKind;
+  /** Types of business mapped to the branch. Empty: not ready for business entries. */
+  types: string[];
+  /** A grant names this branch, its company or its group. False when only a category,
+   * sub-category or type grant reaches it (needs an access review; see docs/OPERATIONAL_VIEWS.md). */
+  scoped: boolean;
+};
 export type BranchKind = "head_office" | "branch" | "plant" | "warehouse" | "store" | "office";
 
 export type TypePath = {
@@ -48,6 +58,8 @@ export type Company = {
   types: TypePath[];
   branches: Branch[];
   allBranches: boolean;
+  /** Company-wide access through a company or group grant (or super admin). */
+  scopedAll: boolean;
   grants: Grant[];
 };
 
@@ -62,6 +74,9 @@ export type PermissionsResponse = {
   modules: string[];
   permissions: Record<string, Action[]>;
   branchPermissions: Record<string, Record<string, Action[]>>;
+  /** The same rights counting only grants whose place is stated (company, group, branch, user exception). */
+  scopedPermissions: Record<string, Action[]>;
+  scopedBranchPermissions: Record<string, Record<string, Action[]>>;
   /** Screens where the user sees only the records they created. */
   ownOnly?: string[];
 };

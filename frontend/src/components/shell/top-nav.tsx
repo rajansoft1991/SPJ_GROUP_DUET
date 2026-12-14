@@ -7,9 +7,8 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Kbd, Separator } from "@/components/ui/display";
 import { Tooltip } from "@/components/ui/overlay";
-import { BranchPicker } from "./branch-picker";
-import { CompanySwitcher } from "./company-switcher";
 import { useCompany, useShell } from "./context";
+import { ContextSelector } from "./context-selector";
 import { Logo } from "./logo";
 import { CustomizerButton, NotificationsMenu, ThemeMenu, UserMenu } from "./menus";
 
@@ -46,8 +45,7 @@ export function TopNav() {
         )}
 
         <Separator vertical className="mx-1.5 hidden !h-6 lg:block" />
-        <CompanySwitcher />
-        <BranchPicker className="ml-1 hidden md:flex" />
+        <ContextSelector />
 
         <div className="flex-1" />
 

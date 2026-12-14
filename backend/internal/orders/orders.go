@@ -14,6 +14,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
 
@@ -59,6 +60,8 @@ type parsedOrder struct {
 	ref       string
 	notes     string
 	typeID    uuid.UUID
+	keepType  *uuid.UUID // a draft's stored type: an edit that names none keeps it
+	linked    bool       // made from a quotation: keeps its type
 	intra     bool
 	branch    branchRow
 	party     json.RawMessage
@@ -281,16 +284,10 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, k *kind, p *parsedOrder, action aut
 		p.intra = p.pos == p.branch.StateCode
 	}
 
-	if p.in.BusinessTypeID == nil {
-		err = tx.QueryRow(q.ctx, `SELECT business_type_id FROM company_business_types WHERE company_id = $1 AND is_primary`, q.company).Scan(&p.typeID)
-	} else {
-		err = tx.QueryRow(q.ctx, `SELECT business_type_id FROM company_business_types WHERE company_id = $1 AND business_type_id = $2`,
-			q.company, *p.in.BusinessTypeID).Scan(&p.typeID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return invalid(map[string]string{"businessTypeId": "Choose one of the company's lines of business."})
-		}
-	}
-	if err != nil {
+	// The line of business: the one chosen, a draft's own (fixed when it came from a quotation),
+	// or by the common rule the branch's only one; checked when enforced.
+	if p.typeID, err = opscope.ResolveType(q.ctx, tx, q.perms, k.resource, action, p.branch.ID, p.branch.Name,
+		p.in.BusinessTypeID, p.keepType, p.linked); err != nil {
 		return err
 	}
 
@@ -420,15 +417,18 @@ type orderState struct {
 	party    string
 	total    string
 	date     time.Time
+	typeID   uuid.UUID
+	linked   bool
 }
 
 func lockOrder(q *req, tx pgx.Tx, k *kind, id uuid.UUID) (orderState, error) {
 	var s orderState
 	err := tx.QueryRow(q.ctx, `
-		SELECT o.status, o.version, o.branch_id, b.name, o.order_no, o.party->>'name', o.total::text, o.order_date
+		SELECT o.status, o.version, o.branch_id, b.name, o.order_no, o.party->>'name', o.total::text, o.order_date,
+		       o.business_type_id, o.source_id IS NOT NULL
 		  FROM orders o JOIN branches b ON b.id = o.branch_id
 		 WHERE o.id = $1 AND o.kind = $2 AND o.deleted_at IS NULL FOR UPDATE OF o`, id, k.key).
-		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.number, &s.party, &s.total, &s.date)
+		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.number, &s.party, &s.total, &s.date, &s.typeID, &s.linked)
 	return s, err
 }
 
@@ -463,6 +463,7 @@ func (h *Handler) update(k *kind) http.HandlerFunc {
 			if in.Version != s.version {
 				return conflict("stale", "Someone else saved this "+k.label+" after you opened it. Reload it to see their changes.")
 			}
+			p.keepType, p.linked = &s.typeID, s.linked
 			if err := h.resolve(q, tx, k, p, authz.Edit); err != nil {
 				return err
 			}
@@ -514,6 +515,10 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 			}
 			if s.status != "draft" {
 				return conflict("not_draft", "This "+k.label+" is already approved.")
+			}
+			// The mapping or the user's access may have changed since the draft was saved.
+			if err := opscope.Check(q.ctx, tx, q.perms, k.resource, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
+				return err
 			}
 			if err := q.perms.CheckLimitText(k.resource, s.branch, s.total); err != nil {
 				return err

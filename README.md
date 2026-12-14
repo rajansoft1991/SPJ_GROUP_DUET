@@ -98,6 +98,21 @@ Demo roles and users added in a later version are created on the next start of t
 - **Sign-in pages:** sign in, forgot password, reset password (also used for invitations), and a forced password change.
 - Works on phones: the menu becomes a drawer, and the branch picker moves into it.
 
+## Working context (company, branch, line of business)
+
+The selector at the top (in the menu on a phone) sets what you work in: a company, a branch, and
+the branch's line of business (type of business). It has three ways of choosing, which all give the
+same result: **Company wise** (the default: company, then branch, then line of business), **Business
+type wise** (line of business first, then a company and branch that carry it) and **Branch wise**
+(any of your branches, shown with its company). A branch with one line of business needs no choice;
+a branch with several asks which one. New invoices, bills and orders start from this context. Each
+browser tab keeps its own choice, and a choice that is no longer allowed is cleared with a note.
+
+The server can also refuse entries made outside a branch's lines of business, or by someone whose
+access comes only from a category, sub-category or type grant. This is **off** until an
+administrator has run `scripts\operational-scope-review.sql` (read-only) and fixed what it lists;
+then set `OPERATIONAL_SCOPE=enforce` in `backend\.env`. See `docs/OPERATIONAL_VIEWS.md`.
+
 ## Administration
 
 Under **Administration** in each company. It needs the permission for the whole company; a role limited to one branch never opens it.

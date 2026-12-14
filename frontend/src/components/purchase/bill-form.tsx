@@ -30,6 +30,8 @@ import { Select, Switch, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { ENTRY_TEXT, useEntryContext } from "@/lib/form-context";
+import { useUnsavedChanges } from "@/lib/unsaved";
 import { PageHeader } from "@/components/shell/page-header";
 import { SupplierDialog, type PickedSupplier } from "./suppliers";
 import { addDays, fieldErrors, formError, Loaded, Lookup, PurchasePage, supplierStateLabel } from "./shared";
@@ -109,12 +111,12 @@ const FORM_FIELDS = [
 const ZERO = "0.00";
 
 function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bill; onReload?: () => void }) {
-  const { perms, branchId: workingBranch, href } = useCompany();
+  const { perms, href } = useCompany();
   const router = useRouter();
   const { call, refresh } = usePurchaseCall();
-  const branches = options.branches.filter((b) => (bill ? b.canEdit : b.canCreate));
-  const [branchId, setBranchId] = useState(bill?.branch.id ?? (branches.find((b) => b.id === workingBranch) ?? branches[0])?.id ?? "");
-  const [typeId, setTypeId] = useState(bill?.businessType.id ?? options.businessTypes.find((t) => t.primary)?.id ?? "");
+  const entry = useEntryContext(options, bill ? { ...bill, linked: bill.linked } : undefined);
+  const { branches, branchId, setBranchId, typeId, setTypeId } = entry;
+  const [dirty, setDirty] = useState(false);
   const [supplier, setSupplier] = useState<PickedSupplier | null>(bill ? { ...bill.supplier, id: bill.supplierId, creditDays: 0 } : null);
   const [invoiceNo, setInvoiceNo] = useState(bill?.supplierInvoiceNo ?? "");
   const [invoiceDate, setInvoiceDate] = useState(bill?.supplierInvoiceDate ?? "");
@@ -206,6 +208,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
     },
   });
 
+  useUnsavedChanges(dirty && !save.isSuccess);
   const errors = fieldErrors(save.error);
   const general = formError(save.error, [...FORM_FIELDS, ...Object.keys(errors).filter((k) => k.startsWith("lines."))]);
   const stale = save.error instanceof ApiError && save.error.code === "stale";
@@ -213,6 +216,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
 
   return (
     <form
+      onChangeCapture={() => setDirty(true)}
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
@@ -361,6 +365,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
             <Field label="Received at branch" htmlFor="pb-branch" error={errors.branchId}>
               <Select id="pb-branch" value={branchId} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
                 {branches.length === 0 && <option value="">No branch available</option>}
+                {branches.length > 1 && !branchId && <option value="">Choose a branch</option>}
                 {branches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
@@ -368,18 +373,24 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                 ))}
               </Select>
             </Field>
-            {options.businessTypes.length > 1 ? (
-              <Field label="Line of business" htmlFor="pb-type" error={errors.businessTypeId}>
-                <Select id="pb-type" value={typeId} onChange={(e) => setTypeId(e.target.value)}>
-                  {options.businessTypes.map((t) => (
+            {entry.showType ? (
+              <Field label="Line of business" htmlFor="pb-type" error={errors.businessTypeId} hint={entry.typeLocked ? ENTRY_TEXT.locked : undefined}>
+                <Select id="pb-type" value={typeId} disabled={entry.typeLocked} aria-invalid={!!errors.businessTypeId} onChange={(e) => setTypeId(e.target.value)}>
+                  {!entry.typeChoices.some((t) => t.id === typeId) && <option value="">{entry.typeLocked ? "" : "Choose a line of business"}</option>}
+                  {entry.typeChoices.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.name}
+                      {t.label}
                     </option>
                   ))}
                 </Select>
               </Field>
             ) : (
               <div className="hidden sm:block" />
+            )}
+            {(entry.notReady || entry.noBranch) && (
+              <Alert tone="error" className="sm:col-span-2" title={entry.noBranch ? "No branch available" : "This branch is not set up yet"}>
+                {entry.noBranch ? ENTRY_TEXT.noBranch : ENTRY_TEXT.notReady}
+              </Alert>
             )}
             <Field label="Bill date" htmlFor="pb-date" error={errors.billDate} hint="The day it is booked in our books.">
               <Input

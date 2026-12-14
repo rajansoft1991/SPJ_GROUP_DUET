@@ -1,5 +1,6 @@
 "use client";
 
+import type { BusinessTypeOption } from "./form-context";
 import { formatFixed, parseFixed, useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State } from "./documents";
 
 export * from "./documents";
@@ -100,6 +101,8 @@ export type Bill = {
   status: BillStatus;
   branch: { id: string; code: string; name: string };
   businessType: { id: string; name: string };
+  /** Made from another document: keeps that document's type of business. */
+  linked: boolean;
   billDate: string;
   supplierId: string;
   supplier: SupplierSnapshot;
@@ -148,10 +151,12 @@ export type BillPrint = {
   branch: { name: string; address: Record<string, string>; stateCode: string; state: string };
 };
 
-export type BranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean };
+export type BranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean; types: string[] };
 export type BillOptions = {
   branches: BranchOption[];
-  businessTypes: { id: string; name: string; primary: boolean }[];
+  businessTypes: BusinessTypeOption[];
+  /** The operational scope rule is switched on at the server (OPERATIONAL_SCOPE=enforce). */
+  enforced: boolean;
   states: State[];
   gstRates: string[];
   today: string;

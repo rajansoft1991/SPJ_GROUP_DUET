@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -660,6 +661,15 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 		}
 		if !q.perms.CanAt(resBill, authz.Create, s.branch) {
 			return forbidden("You cannot create purchase bills at " + s.branchNm + ".")
+		}
+		// The bill keeps the receipt's branch and line of business; when enforced, the pair must
+		// still be eligible for creating a bill.
+		var typeID uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT business_type_id FROM goods_receipts WHERE id = $1`, id).Scan(&typeID); err != nil {
+			return err
+		}
+		if err := opscope.Check(q.ctx, tx, q.perms, resBill, authz.Create, s.branch, s.branchNm, typeID); err != nil {
+			return err
 		}
 		var reverse, active bool
 		var supply string

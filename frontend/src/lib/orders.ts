@@ -1,5 +1,6 @@
 "use client";
 
+import type { BusinessTypeOption } from "./form-context";
 import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type State } from "./documents";
 
 export * from "./documents";
@@ -186,8 +187,10 @@ export type OrderPrint = {
 };
 
 export type OrderOptions = {
-  branches: { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean }[];
-  businessTypes: { id: string; name: string; primary: boolean }[];
+  branches: { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean; types: string[] }[];
+  businessTypes: BusinessTypeOption[];
+  /** The operational scope rule is switched on at the server (OPERATIONAL_SCOPE=enforce). */
+  enforced: boolean;
   states: State[];
   gstRates: string[];
   today: string;

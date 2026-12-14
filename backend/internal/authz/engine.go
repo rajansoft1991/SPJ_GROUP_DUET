@@ -134,6 +134,7 @@ func (e *Engine) Companies(ctx context.Context, p *auth.Principal) ([]Company, e
 			rows.Close()
 			return nil, err
 		}
+		b.Types = []uuid.UUID{}
 		branches[cid] = append(branches[cid], b)
 		branchCompany[b.ID] = cid
 	}
@@ -142,14 +143,52 @@ func (e *Engine) Companies(ctx context.Context, p *auth.Principal) ([]Company, e
 		return nil, err
 	}
 
+	// The types of business mapped to each branch. Only types the company still has, and that
+	// are not in the recycle bin, count.
+	mapped := map[uuid.UUID][]uuid.UUID{}
+	rows, err = e.pool.Query(ctx,
+		`SELECT bbt.branch_id, bbt.business_type_id
+		   FROM branch_business_types bbt
+		   JOIN business_types t ON t.id = bbt.business_type_id AND t.deleted_at IS NULL
+		  ORDER BY t.sort_order, t.name`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var bid, tid uuid.UUID
+		if err := rows.Scan(&bid, &tid); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		mapped[bid] = append(mapped[bid], tid)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for cid, list := range branches {
+		for i := range list {
+			if t := mapped[list[i].ID]; t != nil {
+				list[i].Types = t
+			}
+		}
+		branches[cid] = list
+	}
+
 	out := []Company{}
 	for i := range all {
 		c := &all[i]
 		wide := p.SuperAdmin
+		scopedAll := p.SuperAdmin
 		allowed := map[uuid.UUID]bool{}
 		for _, a := range assignments {
 			if g, ok := matchWide(a, c); ok {
 				wide = true
+				// A group or company grant states the place; a category, sub-category or type
+				// grant does not (G1), so it opens the company without scoping it.
+				if g.Level == "group" || g.Level == "company" {
+					scopedAll = true
+				}
 				c.Grants = append(c.Grants, g)
 			} else if a.branch != nil && branchCompany[*a.branch] == c.ID {
 				allowed[*a.branch] = true
@@ -163,13 +202,18 @@ func (e *Engine) Companies(ctx context.Context, p *auth.Principal) ([]Company, e
 		if p.SuperAdmin && len(c.Grants) == 0 {
 			c.Grants = append(c.Grants, Grant{Role: "Super Admin", Level: "platform", At: "All companies"})
 		}
+		c.ScopedAll = scopedAll
 		switch {
 		case wide:
 			c.AllBranches = true
-			c.Branches = append(c.Branches, branches[c.ID]...)
+			for _, b := range branches[c.ID] {
+				b.Scoped = scopedAll || allowed[b.ID]
+				c.Branches = append(c.Branches, b)
+			}
 		case len(allowed) > 0:
 			for _, b := range branches[c.ID] {
 				if allowed[b.ID] {
+					b.Scoped = true
 					c.Branches = append(c.Branches, b)
 				}
 			}
@@ -296,6 +340,43 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 		return nil, err
 	}
 	rows.Close()
+
+	// The same rights, counting only grants whose place is stated (G1). A super admin's rights
+	// are all scoped.
+	ps.ScopedGrants, ps.ScopedBranchGrants = map[string]Action{}, map[uuid.UUID]map[string]Action{}
+	if p.SuperAdmin {
+		for r, a := range ps.Grants {
+			ps.ScopedGrants[r] = a
+		}
+	} else {
+		srows, err := e.pool.Query(ctx, scopedSQL, p.UserID, companyID)
+		if err != nil {
+			return nil, err
+		}
+		for srows.Next() {
+			var (
+				resource string
+				branch   *uuid.UUID
+				mask     int64
+			)
+			if err := srows.Scan(&resource, &branch, &mask); err != nil {
+				srows.Close()
+				return nil, err
+			}
+			if branch == nil {
+				ps.ScopedGrants[resource] |= Action(mask)
+				continue
+			}
+			if ps.ScopedBranchGrants[*branch] == nil {
+				ps.ScopedBranchGrants[*branch] = map[string]Action{}
+			}
+			ps.ScopedBranchGrants[*branch][resource] |= Action(mask)
+		}
+		srows.Close()
+		if err := srows.Err(); err != nil {
+			return nil, err
+		}
+	}
 	if !p.SuperAdmin {
 		if ps.Limits, err = e.limits(ctx, p.UserID, companyID); err != nil {
 			return nil, err
@@ -423,7 +504,26 @@ grants AS (
 
 // Effective permissions: roles granted on any of the company's paths up the tree,
 // plus allow overrides, limited to enabled modules, minus deny overrides.
-const effectiveSQL = grantsCTE + `,
+const effectiveSQL = grantsCTE + effectiveTail
+
+// scopedGrantsCTE is grantsCTE without the category, sub-category and type paths: only grants
+// whose place is stated (the company, one of its branches, or its group).
+const scopedGrantsCTE = `
+WITH grants AS (
+  SELECT DISTINCT ra.role_id, ra.branch_id
+  FROM role_assignments ra
+  WHERE ra.user_id = $1
+    AND current_date BETWEEN ra.valid_from AND COALESCE(ra.valid_to, 'infinity')
+    AND (   ra.company_id = $2
+         OR ra.branch_id IN (SELECT b.id FROM branches b WHERE b.company_id = $2 AND b.is_active)
+         OR ra.group_id  = (SELECT c.group_id FROM companies c WHERE c.id = $2))
+)`
+
+// Scoped permissions: effectiveSQL counting only grants whose place is stated. Exceptions
+// (allow and deny) apply exactly as in effectiveSQL.
+const scopedSQL = scopedGrantsCTE + effectiveTail
+
+const effectiveTail = `,
 role_bits AS (
   SELECT g.branch_id, rp.resource_id, a.bit
   FROM grants g

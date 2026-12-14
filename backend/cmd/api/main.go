@@ -33,6 +33,7 @@ import (
 	"spjerp/internal/mail"
 	"spjerp/internal/manufacturing"
 	"spjerp/internal/notes"
+	"spjerp/internal/opscope"
 	"spjerp/internal/orders"
 	"spjerp/internal/pos"
 	"spjerp/internal/purchase"
@@ -137,6 +138,10 @@ func run() error {
 	notesH := notes.NewHandler(pool)
 	receiptsH := receipts.NewHandler(pool)
 	recycleH := recyclebin.NewHandler(pool)
+	opscope.SetEnforce(cfg.OperationalScope)
+	if cfg.OperationalScope {
+		slog.Info("operational scope rule enforced for invoices, bills and orders")
+	}
 	einvoiceH := einvoice.NewHandler(pool)
 	backupStore, err := backup.NewStore(cfg.BackupDir, cfg.PGBin, cfg.DatabaseURL)
 	if err != nil {
