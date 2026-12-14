@@ -40,7 +40,8 @@ func (h *Handler) usableRoles(q *req) ([]roleRow, error) {
 		       (SELECT count(*) FROM role_permissions rp WHERE rp.role_id = r.id),
 		       (SELECT count(DISTINCT ra.user_id) FROM role_assignments ra WHERE ra.role_id = r.id AND `+coversSQL(3)+`)
 		  FROM roles r
-		 WHERE (r.group_id IS NULL AND r.company_id IS NULL) OR (r.group_id = $1 AND r.company_id IS NULL) OR r.company_id = $2
+		 WHERE r.deleted_at IS NULL
+		   AND ((r.group_id IS NULL AND r.company_id IS NULL) OR (r.group_id = $1 AND r.company_id IS NULL) OR r.company_id = $2)
 		 ORDER BY r.is_system DESC, (r.company_id IS NOT NULL), r.name`, args...)
 	if err != nil {
 		return nil, err
@@ -512,7 +513,7 @@ func (h *Handler) deleteRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(q.ctx, `DELETE FROM roles WHERE id = $1`, rid); err != nil {
+		if _, err := tx.Exec(q.ctx, `UPDATE roles SET deleted_at = now(), deleted_by = $2 WHERE id = $1`, rid, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "role.deleted", "role", rid.String(), map[string]any{"role": role.Name, "code": role.Code})

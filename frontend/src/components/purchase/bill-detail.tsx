@@ -330,6 +330,7 @@ function Detail({ bill: b }: { bill: Bill }) {
           The draft for invoice {b.supplierInvoiceNo} of {s.name} is removed from the list. It never had a number, so no gap is left in the series, and the
           supplier&apos;s invoice can be booked again.
         </p>
+        <p className="mt-2">It moves to the Recycle Bin under Administration, where it can be restored.</p>
       </ConfirmDialog>
 
       <FormDialog

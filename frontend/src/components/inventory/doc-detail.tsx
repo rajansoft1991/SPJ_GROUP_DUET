@@ -358,6 +358,7 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
         onConfirm={() => remove.mutate()}
       >
         <p>The draft is removed from the list. It never moved any stock and never had a number, so nothing else changes.</p>
+        <p className="mt-2">It moves to the Recycle Bin under Administration, where it can be restored.</p>
       </ConfirmDialog>
 
       <FormDialog

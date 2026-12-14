@@ -37,6 +37,7 @@ import (
 	"spjerp/internal/pos"
 	"spjerp/internal/purchase"
 	"spjerp/internal/receipts"
+	"spjerp/internal/recyclebin"
 	"spjerp/internal/reports"
 	"spjerp/internal/sales"
 	"spjerp/internal/seed"
@@ -135,6 +136,7 @@ func run() error {
 	ordersH := orders.NewHandler(pool)
 	notesH := notes.NewHandler(pool)
 	receiptsH := receipts.NewHandler(pool)
+	recycleH := recyclebin.NewHandler(pool)
 	einvoiceH := einvoice.NewHandler(pool)
 	backupStore, err := backup.NewStore(cfg.BackupDir, cfg.PGBin, cfg.DatabaseURL)
 	if err != nil {
@@ -219,6 +221,7 @@ func run() error {
 						einvoiceH.Routes(r)
 						einvoiceH.EWBRoutes(r)
 						backupH.Routes(r)
+						recycleH.Routes(r)
 					})
 				})
 			})

@@ -459,7 +459,7 @@ function RoleEditor({ d }: { d: RoleDetail }) {
         loading={remove.isPending}
         onConfirm={() => remove.mutate()}
       >
-        <p>This cannot be undone. A role can only be deleted when no one holds it.</p>
+        <p>It moves to the Recycle Bin, where it can be restored. A role can only be deleted when no one holds it.</p>
       </ConfirmDialog>
     </div>
   );

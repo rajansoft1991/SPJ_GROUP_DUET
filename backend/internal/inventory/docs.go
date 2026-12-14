@@ -803,7 +803,7 @@ func (d *docs) remove(w http.ResponseWriter, r *http.Request) {
 		if s.status != "draft" {
 			return conflict("not_draft", fmt.Sprintf("A numbered %s cannot be deleted. Cancel it instead.", d.k.noun))
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE stock_docs SET deleted_at = now(), updated_by = $2, updated_at = now() WHERE id = $1`,
+		if _, err := tx.Exec(q.ctx, `UPDATE stock_docs SET deleted_at = now(), deleted_by = $2, updated_by = $2, updated_at = now() WHERE id = $1`,
 			id, q.p.UserID); err != nil {
 			return err
 		}

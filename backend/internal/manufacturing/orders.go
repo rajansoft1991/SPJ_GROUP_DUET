@@ -57,7 +57,8 @@ const orderCols = `o.id, o.order_no, o.branch_id, br.name, o.bom_id, bm.code, bm
 	o.version, o.print_count, cu.full_name, o.created_at, pu.full_name, o.completed_at, o.cancelled_at, o.cancel_reason,
 	(SELECT j.id FROM journal_entries j WHERE j.source = 'manufacturing.production_order' AND j.source_id = o.id AND j.reversal_of IS NULL LIMIT 1)`
 
-const orderFrom = ` FROM production_orders o JOIN branches br ON br.id = o.branch_id JOIN items i ON i.id = o.item_id
+// A deleted draft is in the Recycle Bin only; the join leaves it out of every read.
+const orderFrom = ` FROM production_orders o JOIN branches br ON br.id = o.branch_id AND o.deleted_at IS NULL JOIN items i ON i.id = o.item_id
 	LEFT JOIN boms bm ON bm.id = o.bom_id JOIN users cu ON cu.id = o.created_by LEFT JOIN users pu ON pu.id = o.completed_by`
 
 func scanOrder(row pgx.CollectableRow) (order, error) {
@@ -175,7 +176,7 @@ func (h *Handler) orderOptions(w http.ResponseWriter, r *http.Request) {
 	boms := []bomOption{}
 	err := h.tx(q, resOrder, a, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `SELECT b.id, b.code, b.name, i.id, i.code, i.name, i.unit, `+itemRate+`, trim_scale(b.output_qty)::text, b.overhead::text
-			FROM boms b JOIN items i ON i.id = b.item_id WHERE b.is_active ORDER BY b.code LIMIT 500`)
+			FROM boms b JOIN items i ON i.id = b.item_id WHERE b.is_active AND b.deleted_at IS NULL ORDER BY b.code LIMIT 500`)
 		if err != nil {
 			return err
 		}
@@ -433,7 +434,7 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedOrder) error {
 	if p.bom != nil {
 		var output, overhead int64
 		var active bool
-		err := tx.QueryRow(q.ctx, `SELECT item_id, (output_qty * 1000)::bigint, (overhead * 100)::bigint, is_active FROM boms WHERE id = $1`, *p.bom).
+		err := tx.QueryRow(q.ctx, `SELECT item_id, (output_qty * 1000)::bigint, (overhead * 100)::bigint, is_active FROM boms WHERE id = $1 AND deleted_at IS NULL`, *p.bom).
 			Scan(&p.item, &output, &overhead, &active)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !active) {
 			return invalid(map[string]string{"bomId": "Choose an active bill of materials."})
@@ -616,7 +617,7 @@ type lockedOrder struct {
 func lockOrder(q *req, tx pgx.Tx, id uuid.UUID, version int) (lockedOrder, error) {
 	var x lockedOrder
 	var v int
-	err := tx.QueryRow(q.ctx, `SELECT branch_id, status, order_no, order_date, version FROM production_orders WHERE id = $1 FOR UPDATE`, id).
+	err := tx.QueryRow(q.ctx, `SELECT branch_id, status, order_no, order_date, version FROM production_orders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id).
 		Scan(&x.branch, &x.status, &x.number, &x.date, &v)
 	if err != nil {
 		return x, err
@@ -694,7 +695,7 @@ func (h *Handler) deleteOrder(w http.ResponseWriter, r *http.Request) {
 		if !q.allowedAt(resOrder, authz.Delete, x.branch) {
 			return forbidden("You may not delete production orders at this branch.")
 		}
-		if _, err := tx.Exec(q.ctx, `DELETE FROM production_orders WHERE id = $1`, id); err != nil {
+		if _, err := tx.Exec(q.ctx, `UPDATE production_orders SET deleted_at = now(), deleted_by = $2, updated_by = $2, updated_at = now() WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "manufacturing.production_order_deleted", "production_order", id.String(), nil)

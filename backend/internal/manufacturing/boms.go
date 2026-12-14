@@ -52,9 +52,10 @@ type bomRow struct {
 
 const bomCols = `b.id, b.code, b.name, i.id, i.code, i.name, i.unit, ` + itemRate + `, trim_scale(b.output_qty)::text, b.overhead::text,
 	b.notes, b.is_active, (SELECT count(*) FROM bom_lines l WHERE l.bom_id = b.id)::int,
-	(SELECT count(*) FROM production_orders o WHERE o.bom_id = b.id)::int, cu.full_name, b.created_at, uu.full_name, b.updated_at`
+	(SELECT count(*) FROM production_orders o WHERE o.bom_id = b.id AND o.deleted_at IS NULL)::int, cu.full_name, b.created_at, uu.full_name, b.updated_at`
 
-const bomFrom = ` FROM boms b JOIN items i ON i.id = b.item_id JOIN users cu ON cu.id = b.created_by LEFT JOIN users uu ON uu.id = b.updated_by`
+// A deleted BOM is in the Recycle Bin only; the join leaves it out of every read.
+const bomFrom = ` FROM boms b JOIN items i ON i.id = b.item_id AND b.deleted_at IS NULL JOIN users cu ON cu.id = b.created_by LEFT JOIN users uu ON uu.id = b.updated_by`
 
 func scanBOM(row pgx.CollectableRow) (bomRow, error) {
 	var x bomRow
@@ -410,7 +411,7 @@ func (h *Handler) updateBOM(w http.ResponseWriter, r *http.Request) {
 	}
 	err := h.companyTx(q, resBOM, authz.Edit, func(tx pgx.Tx) error {
 		var exists bool
-		if err := tx.QueryRow(q.ctx, `SELECT true FROM boms WHERE id = $1 FOR UPDATE`, id).Scan(&exists); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT true FROM boms WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&exists); err != nil {
 			return err
 		}
 		if err := checkGoods(q, tx, p.item, p.lines, "itemId"); err != nil {
@@ -444,14 +445,14 @@ func (h *Handler) deleteBOM(w http.ResponseWriter, r *http.Request) {
 	err := h.companyTx(q, resBOM, authz.Delete, func(tx pgx.Tx) error {
 		var code string
 		var used bool
-		if err := tx.QueryRow(q.ctx, `SELECT code, EXISTS (SELECT 1 FROM production_orders o WHERE o.bom_id = b.id) FROM boms b WHERE id = $1 FOR UPDATE`, id).
+		if err := tx.QueryRow(q.ctx, `SELECT code, EXISTS (SELECT 1 FROM production_orders o WHERE o.bom_id = b.id AND o.deleted_at IS NULL) FROM boms b WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id).
 			Scan(&code, &used); err != nil {
 			return err
 		}
 		if used {
 			return conflict("bom_used", "Production orders were made from this BOM, so it cannot be deleted. Mark it inactive instead.")
 		}
-		if _, err := tx.Exec(q.ctx, `DELETE FROM boms WHERE id = $1`, id); err != nil {
+		if _, err := tx.Exec(q.ctx, `UPDATE boms SET deleted_at = now(), deleted_by = $2, updated_by = $2, updated_at = now() WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "manufacturing.bom_deleted", "bom", id.String(), map[string]any{"code": code})

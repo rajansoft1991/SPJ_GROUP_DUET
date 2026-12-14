@@ -54,7 +54,8 @@ const runCols = `r.id, r.run_no, r.branch_id, b.name, r.period, r.pay_date, r.no
 	r.cancelled_at, r.cancel_reason,
 	(SELECT j.id FROM journal_entries j WHERE j.source = 'payroll.run' AND j.source_id = r.id AND j.reversal_of IS NULL LIMIT 1)`
 
-const runFrom = ` FROM payroll_runs r JOIN branches b ON b.id = r.branch_id JOIN users cu ON cu.id = r.created_by
+// A deleted draft is in the Recycle Bin only; the join leaves it out of every read.
+const runFrom = ` FROM payroll_runs r JOIN branches b ON b.id = r.branch_id AND r.deleted_at IS NULL JOIN users cu ON cu.id = r.created_by
 	LEFT JOIN users au ON au.id = r.approved_by`
 
 func scanRun(row pgx.CollectableRow) (run, error) {
@@ -562,7 +563,7 @@ type lockedRun struct {
 func lockRun(q *req, tx pgx.Tx, id uuid.UUID, version int) (lockedRun, error) {
 	var x lockedRun
 	var v int
-	err := tx.QueryRow(q.ctx, `SELECT branch_id, period, pay_date, status, run_no, net::text, version FROM payroll_runs WHERE id = $1 FOR UPDATE`, id).
+	err := tx.QueryRow(q.ctx, `SELECT branch_id, period, pay_date, status, run_no, net::text, version FROM payroll_runs WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id).
 		Scan(&x.branch, &x.period, &x.pay, &x.status, &x.number, &x.net, &v)
 	if err != nil {
 		return x, err
@@ -595,7 +596,7 @@ func (h *Handler) deleteRun(w http.ResponseWriter, r *http.Request) {
 		if !q.allowedAt(resRun, authz.Delete, x.branch) {
 			return forbidden("You may not delete payroll at this branch.")
 		}
-		if _, err := tx.Exec(q.ctx, `DELETE FROM payroll_runs WHERE id = $1`, id); err != nil {
+		if _, err := tx.Exec(q.ctx, `UPDATE payroll_runs SET deleted_at = now(), deleted_by = $2, updated_by = $2, updated_at = now() WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "payroll.run_deleted", "payroll_run", id.String(), map[string]any{"month": x.period.Format("2006-01")})
@@ -833,7 +834,7 @@ func (h *Handler) listPayslips(w http.ResponseWriter, r *http.Request) {
 			SELECT r.id, r.run_no, r.status, to_char(r.period, 'YYYY-MM'), b.name, p.employee_id, p.employee->>'code', p.employee->>'name',
 			       p.paid_days::text, p.gross::text, p.total_deductions::text, p.net::text
 			  FROM payslips p JOIN payroll_runs r ON r.id = p.run_id JOIN branches b ON b.id = r.branch_id
-			 WHERE r.status <> 'cancelled' AND ($1 = '' OR to_char(r.period, 'YYYY-MM') = $1) AND ($2::uuid IS NULL OR r.branch_id = $2)
+			 WHERE r.status <> 'cancelled' AND r.deleted_at IS NULL AND ($1 = '' OR to_char(r.period, 'YYYY-MM') = $1) AND ($2::uuid IS NULL OR r.branch_id = $2)
 			   AND ($3 = '' OR p.employee->>'name' ILIKE '%' || $3 || '%' OR p.employee->>'code' ILIKE $3 || '%')
 			 ORDER BY r.period DESC, b.name, p.employee->>'name' LIMIT 500`, month, q.pickBranch(v.Get("branch")), search)
 		if err != nil {

@@ -875,7 +875,7 @@ function BranchesView({ d }: { d: GroupSetup }) {
           loading={remove.isPending}
           onConfirm={() => remove.mutate(deleting)}
         >
-          No company has used this branch, so it can be removed.
+          No company has used this branch, so it can be removed. It moves to the Recycle Bin, where it can be restored.
         </ConfirmDialog>
       )}
     </div>

@@ -155,7 +155,7 @@ export function BomsView() {
         loading={remove.isPending}
         onConfirm={() => deleting && remove.mutate(deleting)}
       >
-        {remove.error ? <Alert tone="error">{formError(remove.error, [])}</Alert> : "No production order uses it, so it can be removed for good."}
+        {remove.error ? <Alert tone="error">{formError(remove.error, [])}</Alert> : "No production order uses it. It moves to the Recycle Bin, where it can be restored."}
       </ConfirmDialog>
     </MfgPage>
   );
