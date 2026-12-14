@@ -378,7 +378,10 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 		}
 	}
 	if !p.SuperAdmin {
-		if ps.Limits, err = e.limits(ctx, p.UserID, companyID); err != nil {
+		if ps.Limits, err = e.limits(ctx, limitsSQL, p.UserID, companyID); err != nil {
+			return nil, err
+		}
+		if ps.ScopedLimits, err = e.limits(ctx, scopedLimitsSQL, p.UserID, companyID); err != nil {
 			return nil, err
 		}
 		if ps.Own, err = e.own(ctx, p.UserID, companyID); err != nil {
@@ -390,9 +393,10 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 
 // limits reads the approval limits of the user's grants to approve: per screen and per place
 // granted, the highest limit, or NoLimit when a role there has none. An allow exception to
-// approve has no limit.
-func (e *Engine) limits(ctx context.Context, user, company uuid.UUID) (map[string]map[uuid.UUID]int64, error) {
-	rows, err := e.pool.Query(ctx, limitsSQL, user, company)
+// approve has no limit. query is limitsSQL, or scopedLimitsSQL to count only grants whose place
+// is stated.
+func (e *Engine) limits(ctx context.Context, query string, user, company uuid.UUID) (map[string]map[uuid.UUID]int64, error) {
+	rows, err := e.pool.Query(ctx, query, user, company)
 	if err != nil {
 		return nil, err
 	}
@@ -567,7 +571,15 @@ HAVING bool_and(rp.scope = 'own')
 // Approval limits per screen and place granted: NULL when a role granting Approve there has no
 // limit for the screen, otherwise the highest limit in paise. An allow exception to approve
 // counts as no limit, company-wide; a deny exception removes the right, so it needs no row.
-const limitsSQL = grantsCTE + `
+const limitsSQL = grantsCTE + limitsTail
+
+// Approval limits counting only grants whose place is stated (scopedGrantsCTE). While the
+// operational scope rule is enforced, approving a covered entry uses these, so a higher or
+// unlimited right that comes only from a category, sub-category or type grant cannot lift a
+// branch's limit (docs/OPERATIONAL_VIEWS.md).
+const scopedLimitsSQL = scopedGrantsCTE + limitsTail
+
+const limitsTail = `
 SELECT r.code, g.branch_id,
        CASE WHEN bool_or(l.role_id IS NULL) THEN NULL ELSE max((l.max_amount * 100)::bigint) END
 FROM grants g

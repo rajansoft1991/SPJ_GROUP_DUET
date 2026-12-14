@@ -32,6 +32,8 @@ import { Select, Textarea } from "@/components/ui/controls";
 import { Alert, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { useDirtyForm } from "@/lib/unsaved";
+import { refusedText, startBranch } from "@/lib/form-context";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, formError, InventoryPage, Loaded, Lookup, Segmented, useSeesCost } from "./shared";
 
@@ -117,13 +119,15 @@ function lineValue(qty: bigint, rate: bigint) {
 function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options: StockDocOptions; doc?: StockDoc; onReload?: () => void }) {
   const k = DOC_KIND[kind];
   const transfer = kind === "transfer";
-  const { perms, branchId: workingBranch, companyId, href } = useCompany();
+  const { perms, branchId: workingBranch, pending, company, companyId, href } = useCompany();
   // Without the right to see costs there are no rates or values: the server values lines at the purchase price.
   const cost = useSeesCost();
   const router = useRouter();
   const { call, refresh } = useInventoryCall();
   const branches = options.branches.filter((b) => (doc ? b.canEdit : b.canCreate));
-  const [branchId, setBranchId] = useState(doc?.branch.id ?? (branches.find((b) => b.id === workingBranch) ?? branches[0])?.id ?? "");
+  // Never moves to another branch by itself (docs/OPERATIONAL_VIEWS.md, context resolution).
+  const [start] = useState(() => (doc ? { branchId: doc.branch.id, refused: false } : startBranch(branches, workingBranch, pending)));
+  const [branchId, setBranchId] = useState(start.branchId);
   const [toBranchId, setToBranchId] = useState(doc?.toBranch?.id ?? "");
   const [date, setDate] = useState(doc?.date ?? options.today);
   const [reason, setReason] = useState<Reason | "">(doc?.reason ?? (transfer ? "" : "count"));
@@ -221,8 +225,12 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
   const stale = save.error instanceof ApiError && save.error.code === "stale";
   const lineError = (i: number, f: string) => errors[`lines.${i}.${f}`];
 
+  // Unsaved work is kept when the working context changes, and asked about before leaving.
+  const guard = useDirtyForm(save.isSuccess);
+
   return (
     <form
+      {...guard.formProps}
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
@@ -254,7 +262,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
           }
         />
         <CardBody className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <Field label={transfer ? "From branch" : "Branch"} htmlFor="sd-branch" error={errors.branchId}>
+          <Field label={transfer ? "From branch" : "Branch"} htmlFor="sd-branch" error={errors.branchId} hint={refusedText(start.refused && !branchId, company, workingBranch)}>
             <Select
               id="sd-branch"
               required
@@ -267,6 +275,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
               }}
             >
               {branches.length === 0 && <option value="">No branch available</option>}
+              {branches.length > 0 && !branchId && <option value="">Choose a branch</option>}
               {branches.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name}

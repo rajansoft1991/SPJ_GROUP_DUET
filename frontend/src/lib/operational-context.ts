@@ -56,11 +56,24 @@ export function branchProblem(c: Company, b: Branch): BranchProblem {
   return null;
 }
 
-export const PROBLEM_TEXT: Record<Exclude<BranchProblem, null>, string> = {
-  review:
-    "Your access here comes only from a category, sub-category or type grant, which does not say which company or branch it covers. An administrator needs to review it before you can make business entries here.",
-  "not-ready": "No line of business is set up for this branch yet, so business entries cannot be made here. An administrator maps it in Group Business.",
-};
+/** Whether the server refuses entries that break the rule ("enforce") or still allows them ("off"). */
+export type ScopeMode = "off" | "enforce";
+
+/**
+ * Says why a branch cannot be used for business-specific work. The wording follows the server's
+ * mode: while the rule is off (compatibility mode) the server still accepts such entries, so the
+ * text never claims a block that does not happen.
+ */
+export function problemText(problem: Exclude<BranchProblem, null>, mode: ScopeMode): string {
+  if (problem === "review") {
+    return mode === "enforce"
+      ? "Your access here comes only from a category, sub-category or type grant, which does not say which company or branch it covers. An administrator needs to review it before you can make business entries here."
+      : "Your access here comes only from a category, sub-category or type grant, which does not say which company or branch it covers. The server still accepts your entries in compatibility mode, but they will be refused once an administrator switches the rule on, so ask for an access review.";
+  }
+  return mode === "enforce"
+    ? "No line of business is set up for this branch yet, so business entries cannot be made here. An administrator maps it in Group Business."
+    : "No line of business is set up for this branch yet. In compatibility mode the server still accepts entries here under the company's primary line of business; once the rule is switched on they will be refused until an administrator maps the branch in Group Business.";
+}
 
 /**
  * How the type of business stands for a company and branch.
@@ -113,35 +126,54 @@ export function allBranches(me: MeResponse) {
 }
 
 /**
- * Checks a remembered context against what the user may use now (after a refresh, a change of
- * access or mapping, or another user signing in). Returns the context to use and, when something
- * had to be dropped, a sentence saying what.
+ * What still has to be chosen before business entries can be made in the working context:
+ * "branch" when a branch-limited user has several branches and none is validly chosen, or their
+ * remembered branch is no longer available; "type" when the remembered line of business is no
+ * longer valid at the branch. null when nothing is pending.
  */
-export function revalidate(c: Company, saved: Partial<OperationalContext> | null): { ctx: OperationalContext; notice: string | null } {
+export type Pending = "branch" | "type" | null;
+
+/**
+ * Checks a remembered context against what the user may use now (after a refresh, a change of
+ * access or mapping, stale storage or another user signing in). Incompatible ids are cleared,
+ * never replaced by another branch or type: when something had to be dropped the user chooses
+ * again (pending), and the notice says what was dropped. Only when nothing was remembered is a
+ * single available option taken, because then there is nothing to choose.
+ *
+ * branchId null means company level, and only for a user with company-wide access; for a
+ * branch-limited user null never stands for "all branches": it means no branch is chosen yet.
+ */
+export function revalidate(
+  c: Company,
+  saved: Partial<OperationalContext> | null,
+): { ctx: OperationalContext; notice: string | null; pending: Pending } {
   const view = OPERATIONAL_VIEWS.some((v) => v.id === saved?.view) ? (saved!.view as OperationalView) : DEFAULT_VIEW;
-  const fallbackBranch = c.allBranches ? null : (c.branches.find((b) => branchScoped(c, b))?.id ?? c.branches[0]?.id ?? null);
-  let branchId: string | null = saved?.branchId === undefined ? fallbackBranch : saved.branchId;
+  const usable = c.branches.filter((b) => branchScoped(c, b));
+  const hadBranch = typeof saved?.branchId === "string";
   let notice: string | null = null;
-  if (branchId === null && !c.allBranches) branchId = fallbackBranch;
-  if (branchId) {
-    const b = c.branches.find((x) => x.id === branchId);
-    if (!b || !branchScoped(c, b)) {
-      if (saved?.branchId) notice = "The branch you last worked in is no longer available to you, so it was cleared.";
-      branchId = fallbackBranch;
-    }
+  let pending: Pending = null;
+
+  let branchId: string | null = null;
+  if (hadBranch) {
+    if (usable.some((b) => b.id === saved!.branchId)) branchId = saved!.branchId!;
+    else notice = "The branch you last worked in is no longer available to you, so it was cleared. Choose where you are working before making entries.";
   }
-  let typeId = saved?.typeId ?? null;
-  if (typeId) {
-    const r = resolveType(c, branchId, typeId);
-    if (r.state !== "set") {
-      if (!notice && saved?.typeId) notice = "The line of business you last chose is no longer valid there, so it was cleared.";
-      typeId = r.state === "derived" ? r.typeId : null;
-    }
-  } else {
-    const r = resolveType(c, branchId, null);
-    typeId = r.state === "derived" ? r.typeId : null;
+  if (!branchId && !c.allBranches) {
+    // A branch-limited user: take the only branch when nothing was remembered, else they choose.
+    if (!hadBranch && usable.length === 1) branchId = usable[0].id;
+    else if (usable.length) pending = "branch";
   }
-  return { ctx: { view, companyId: c.id, branchId, typeId }, notice };
+
+  let typeId: string | null = null;
+  const wanted = saved?.typeId ?? null;
+  const r = resolveType(c, branchId, wanted);
+  if (r.state === "set") typeId = r.typeId;
+  else if (wanted && branchId && !notice) {
+    notice = "The line of business you last chose is no longer valid at this branch, so it was cleared. Choose it again before making entries.";
+    pending = "type";
+  } else if (r.state === "derived" && !(wanted && branchId)) typeId = r.typeId;
+
+  return { ctx: { view, companyId: c.id, branchId, typeId }, notice, pending };
 }
 
 // ---------- Storage ----------

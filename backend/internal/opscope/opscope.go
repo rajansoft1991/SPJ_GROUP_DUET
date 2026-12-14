@@ -195,6 +195,40 @@ func check(ctx context.Context, q Querier, ps *authz.PermissionSet, resource str
 	return nil
 }
 
+// CheckLimit refuses an approval above the user's limit for the screen at the branch. While the
+// rule is enforced only grants whose place is stated count, so a higher or unlimited right that
+// comes only from a category, sub-category or type grant does not lift the branch's limit.
+// Otherwise the ordinary limit applies, as before. amount is in rupees ("12500.00").
+func CheckLimit(ps *authz.PermissionSet, resource string, branch uuid.UUID, amount string) error {
+	if Enforced() {
+		return ps.CheckScopedLimitText(resource, branch, amount)
+	}
+	return ps.CheckLimitText(resource, branch, amount)
+}
+
+// CheckSource refuses, when enforced, a change to a saved entry unless the user may edit it at
+// the branch where it is saved, through a grant whose place is stated. A right at the branch the
+// change would move it to does not stand in for this. Callers have already checked CanAt at the
+// saved branch.
+func CheckSource(ps *authz.PermissionSet, resource string, saved uuid.UUID, savedName string) error {
+	if !Enforced() || ps.CanScoped(resource, authz.Edit, saved) {
+		return nil
+	}
+	return &Error{http.StatusForbidden, "access_review", "",
+		"Your right to edit entries at " + savedName + ", where this one is saved, comes only from a category, sub-category or type grant. An administrator needs to review your access there first."}
+}
+
+// LinkedBranch refuses moving an entry made from another document (a quotation, an order, a
+// goods receipt) to another branch: it keeps its source's branch. Applies in both modes, as
+// the type lock already does.
+func LinkedBranch(linked bool, saved, requested uuid.UUID) error {
+	if !linked || requested == uuid.Nil || requested == saved {
+		return nil
+	}
+	return &Error{http.StatusUnprocessableEntity, "validation", "branchId",
+		"This entry was made from another document, so it keeps that document's branch."}
+}
+
 // Allowed reports whether the rule allows the combination, enforced or not. Screens use it to
 // decide which combinations to offer.
 func Allowed(ps *authz.PermissionSet, resource string, action authz.Action, branch uuid.UUID, mapped []uuid.UUID, typeID uuid.UUID) bool {

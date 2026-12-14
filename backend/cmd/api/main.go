@@ -139,6 +139,12 @@ func run() error {
 	receiptsH := receipts.NewHandler(pool)
 	recycleH := recyclebin.NewHandler(pool)
 	opscope.SetEnforce(cfg.OperationalScope)
+	authz.OperationalScope = func() string {
+		if opscope.Enforced() {
+			return "enforce"
+		}
+		return "off"
+	}
 	if cfg.OperationalScope {
 		slog.Info("operational scope rule enforced for invoices, bills and orders")
 	}

@@ -34,6 +34,7 @@ import { Checkbox, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { useDirtyForm } from "@/lib/unsaved";
 import { PageHeader } from "@/components/shell/page-header";
 import { addressText, fieldErrors, formatDate, formError, Loaded, Lookup, moduleLabel, NotePage } from "./shared";
 
@@ -243,8 +244,12 @@ function NoteForm({
   };
   const p = source.party;
 
+  // Unsaved work is kept when the working context changes, and asked about before leaving.
+  const guard = useDirtyForm(save.isSuccess);
+
   return (
     <form
+      {...guard.formProps}
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();

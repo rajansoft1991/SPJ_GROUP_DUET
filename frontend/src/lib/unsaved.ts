@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId } from "react";
+import { useEffect, useId, useState } from "react";
 
 /**
  * Forms with unsaved work register here, so that changing the working context (company, branch
@@ -28,6 +28,23 @@ export function useUnsavedChanges(isDirty: boolean) {
       if (dirty.size === 0) window.removeEventListener("beforeunload", onBeforeUnload);
     };
   }, [id, isDirty]);
+}
+
+/**
+ * For editors without their own change tracking (journals, payments, stock documents, notes,
+ * goods receipts): marks the form dirty once the user types, picks or presses anything inside it,
+ * pickers in popovers included (React events reach the form through portals). Spread the props
+ * on the <form>. Saving usually leaves the page; call `clean` when it does not.
+ */
+export function useDirtyForm(saved = false) {
+  const [dirty, setDirty] = useState(false);
+  useUnsavedChanges(dirty && !saved);
+  const mark = () => setDirty(true);
+  const onClickCapture = (e: React.MouseEvent) => {
+    const b = (e.target as HTMLElement).closest("button");
+    if (b && b.type !== "submit") mark(); // add or remove a line, a picker choice
+  };
+  return { dirty, clean: () => setDirty(false), formProps: { onChangeCapture: mark, onClickCapture } };
 }
 
 export function hasUnsavedChanges() {

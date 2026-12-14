@@ -478,6 +478,14 @@ func (h *Handler) updateBill(w http.ResponseWriter, r *http.Request) {
 			return conflict("stale", "Someone else saved this bill after you opened it. Reload it to see their changes.")
 		}
 		p.receipt = s.receipt
+		// Changing a saved entry needs the right where it is saved, and one made from another
+		// document keeps that document's branch.
+		if err := opscope.CheckSource(q.perms, resBill, s.branch, s.branchNm); err != nil {
+			return err
+		}
+		if err := opscope.LinkedBranch(s.linked, s.branch, p.in.BranchID); err != nil {
+			return err
+		}
 		p.keepType, p.linked = &s.typeID, s.linked
 		if err := h.resolve(q, tx, p, authz.Edit, id); err != nil {
 			return err
@@ -539,7 +547,7 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 		if err := opscope.Check(q.ctx, tx, q.perms, resBill, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
 			return err
 		}
-		if err := q.perms.CheckLimitText(resBill, s.branch, s.total); err != nil {
+		if err := opscope.CheckLimit(q.perms, resBill, s.branch, s.total); err != nil {
 			return err
 		}
 		if s.date.After(tax.Today()) {

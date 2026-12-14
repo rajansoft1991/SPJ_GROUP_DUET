@@ -306,10 +306,10 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
         <Card>
           <CardHeader title="Invoice" description={invoice?.number ?? "The number is given when the invoice is approved."} />
           <CardBody className="grid gap-4 sm:grid-cols-2">
-            <Field label="Issued by branch" htmlFor="inv-branch" error={errors.branchId}>
-              <Select id="inv-branch" value={branchId} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
+            <Field label="Issued by branch" htmlFor="inv-branch" error={errors.branchId} hint={entry.branchLocked ? ENTRY_TEXT.locked : undefined}>
+              <Select id="inv-branch" value={branchId} disabled={entry.branchLocked} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
                 {branches.length === 0 && <option value="">No branch available</option>}
-                {branches.length > 1 && !branchId && <option value="">Choose a branch</option>}
+                {branches.length > 0 && !branchId && <option value="">Choose a branch</option>}
                 {branches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
@@ -334,6 +334,21 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
             {(entry.notReady || entry.noBranch) && (
               <Alert tone="error" className="sm:col-span-2" title={entry.noBranch ? "No branch available" : "This branch is not set up yet"}>
                 {entry.noBranch ? ENTRY_TEXT.noBranch : ENTRY_TEXT.notReady}
+              </Alert>
+            )}
+            {(entry.refused || entry.pendingText) && (
+              <Alert tone="error" className="sm:col-span-2" title="Choose the branch for this entry">
+                {entry.refused ?? entry.pendingText}
+              </Alert>
+            )}
+            {entry.compatText && (
+              <Alert tone="info" className="sm:col-span-2" title="Compatibility mode">
+                {entry.compatText}
+              </Alert>
+            )}
+            {entry.differsText && (
+              <Alert tone="info" className="sm:col-span-2">
+                {entry.differsText}
               </Alert>
             )}
             <Field label="Invoice date" htmlFor="inv-date" error={errors.invoiceDate}>

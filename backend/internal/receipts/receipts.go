@@ -227,6 +227,12 @@ func (h *Handler) check(q *req, tx pgx.Tx, p *parsedReceipt, action authz.Action
 	if !q.perms.CanAt(resource, action, o.branch) {
 		return forbidden(fmt.Sprintf("You cannot %s goods receipts at %s.", verb(action), o.branchNm))
 	}
+	// A goods receipt keeps its order's branch and line of business. When enforced, that
+	// combination must still be mapped and the right there must come from a grant whose place is
+	// stated, at the receipt's own create, edit and approval.
+	if err := opscope.Check(q.ctx, tx, q.perms, resource, action, o.branch, o.branchNm, o.typeID); err != nil {
+		return err
+	}
 	if p.date.Before(o.date) {
 		return invalid(map[string]string{"receiptDate": fmt.Sprintf("It cannot be before the order date, %s.", o.date.Format("2 Jan 2006"))})
 	}

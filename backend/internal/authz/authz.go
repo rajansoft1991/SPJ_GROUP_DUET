@@ -138,6 +138,9 @@ type PermissionSet struct {
 	// (uuid.Nil for the whole company). NoLimit means a grant there has none. A screen missing
 	// from the map has no limit anywhere.
 	Limits map[string]map[uuid.UUID]int64
+	// ScopedLimits holds the same limits counting only grants whose place is stated, as
+	// ScopedGrants does. Approvals checked under the operational scope rule use these.
+	ScopedLimits map[string]map[uuid.UUID]int64
 	// Own lists the screens the user may work on for their own records only: every role that
 	// lets them see the screen grants it for own records, and no exception allows more.
 	Own map[string]bool
@@ -166,10 +169,19 @@ const NoLimit int64 = -1
 // ok is false when there is no limit. It takes the highest limit among the grants that let them
 // approve there.
 func (p *PermissionSet) ApprovalLimit(resource string, branch uuid.UUID) (limit int64, ok bool) {
+	return p.approvalLimit(p.Limits, resource, branch)
+}
+
+// ScopedApprovalLimit is ApprovalLimit counting only grants whose place is stated.
+func (p *PermissionSet) ScopedApprovalLimit(resource string, branch uuid.UUID) (limit int64, ok bool) {
+	return p.approvalLimit(p.ScopedLimits, resource, branch)
+}
+
+func (p *PermissionSet) approvalLimit(limits map[string]map[uuid.UUID]int64, resource string, branch uuid.UUID) (limit int64, ok bool) {
 	if p.SuperAdmin {
 		return 0, false
 	}
-	l, found := p.Limits[resource]
+	l, found := limits[resource]
 	if !found {
 		return 0, false
 	}
@@ -206,6 +218,16 @@ var LimitLabels = map[string]string{
 // in paise. The error is an httpx.Problem (403 approval_limit) naming both amounts.
 func (p *PermissionSet) CheckLimit(resource string, branch uuid.UUID, amount int64) error {
 	limit, ok := p.ApprovalLimit(resource, branch)
+	return limitProblem(resource, limit, ok, amount)
+}
+
+// CheckScopedLimit is CheckLimit counting only grants whose place is stated.
+func (p *PermissionSet) CheckScopedLimit(resource string, branch uuid.UUID, amount int64) error {
+	limit, ok := p.ScopedApprovalLimit(resource, branch)
+	return limitProblem(resource, limit, ok, amount)
+}
+
+func limitProblem(resource string, limit int64, ok bool, amount int64) error {
 	if !ok || amount <= limit {
 		return nil
 	}
@@ -275,6 +297,11 @@ func (p *PermissionSet) Branches(resource string, a Action) (all bool, ids []uui
 	return false, ids
 }
 
+// OperationalScope reports the server's operational scope mode for the web app ("enforce" or
+// "off"), so screens can say which rule applies. main sets it from OPERATIONAL_SCOPE; authz
+// cannot import opscope, which builds on it.
+var OperationalScope = func() string { return "off" }
+
 // View is the JSON returned to the web app.
 func (p *PermissionSet) View() map[string]any {
 	perms := map[string][]string{}
@@ -302,6 +329,7 @@ func (p *PermissionSet) View() map[string]any {
 		scopedBranch[b.String()] = m
 	}
 	return map[string]any{
+		"operationalScope":        OperationalScope(),
 		"scopedPermissions":       scoped,
 		"scopedBranchPermissions": scopedBranch,
 		"company":                 p.Company,
@@ -330,6 +358,11 @@ func (p *PermissionSet) ownList() []string {
 // CheckLimitText is CheckLimit for an amount written in rupees ("12500.00"), as documents keep it.
 func (p *PermissionSet) CheckLimitText(resource string, branch uuid.UUID, amount string) error {
 	return p.CheckLimit(resource, branch, paiseOf(amount))
+}
+
+// CheckScopedLimitText is CheckScopedLimit for an amount written in rupees.
+func (p *PermissionSet) CheckScopedLimitText(resource string, branch uuid.UUID, amount string) error {
+	return p.CheckScopedLimit(resource, branch, paiseOf(amount))
 }
 
 // paiseOf reads rupees with up to two decimals as paise; anything unreadable is 0.

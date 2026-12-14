@@ -28,6 +28,8 @@ import { Select, Textarea } from "@/components/ui/controls";
 import { Alert, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { useDirtyForm } from "@/lib/unsaved";
+import { refusedText, startBranch } from "@/lib/form-context";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, FinancePage, formError, Loaded, Lookup } from "./shared";
 
@@ -101,11 +103,13 @@ const NATURES: Nature[] = ["asset", "liability", "equity", "income", "expense"];
 const ZERO = BigInt(0);
 
 function JournalForm({ options, entry, onReload }: { options: JournalOptions; entry?: Journal; onReload?: () => void }) {
-  const { perms, branchId: workingBranch, href } = useCompany();
+  const { perms, branchId: workingBranch, pending, company, href } = useCompany();
   const router = useRouter();
   const { call, refresh } = useFinanceCall();
   const branches = options.branches.filter((b) => (entry ? b.canEdit : b.canCreate));
-  const [branchId, setBranchId] = useState(entry?.branch.id ?? (branches.find((b) => b.id === workingBranch) ?? branches[0])?.id ?? "");
+  // Never moves to another branch by itself (docs/OPERATIONAL_VIEWS.md, context resolution).
+  const [start] = useState(() => (entry ? { branchId: entry.branch.id, refused: false } : startBranch(branches, workingBranch, pending)));
+  const [branchId, setBranchId] = useState(start.branchId);
   const [date, setDate] = useState(entry?.date ?? options.today);
   const [narration, setNarration] = useState(entry?.narration ?? "");
   const [reference, setReference] = useState(entry?.reference ?? "");
@@ -183,8 +187,12 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
   const stale = save.error instanceof ApiError && save.error.code === "stale";
   const lineError = (i: number, f: string) => errors[`lines.${i}.${f}`];
 
+  // Unsaved work is kept when the working context changes, and asked about before leaving.
+  const guard = useDirtyForm(save.isSuccess);
+
   return (
     <form
+      {...guard.formProps}
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
@@ -209,9 +217,10 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
       <Card>
         <CardHeader title="Voucher" description="Every line is booked in the books of this branch. Approval gives it the branch's next JV number." />
         <CardBody className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <Field label="Branch" htmlFor="jv-branch" error={errors.branchId}>
+          <Field label="Branch" htmlFor="jv-branch" error={errors.branchId} hint={refusedText(start.refused && !branchId, company, workingBranch)}>
             <Select id="jv-branch" required value={branchId} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
               {branches.length === 0 && <option value="">No branch available</option>}
+              {branches.length > 0 && !branchId && <option value="">Choose a branch</option>}
               {branches.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name}

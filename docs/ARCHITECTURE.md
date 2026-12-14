@@ -365,7 +365,8 @@ These documents carry a required `business_type_id`, which must be one of the Co
 - **Rule on (`OPERATIONAL_SCOPE=enforce`).** No Primary default: the Branch's only mapped Type is
   used, and a Branch with several mapped Types needs a choice.
 - **Linked documents** (made from a quotation, an order or a goods receipt, and credit/debit notes)
-  **inherit the source document's Type** and cannot change it. The Primary is never used for them.
+  **inherit the source document's Branch and Type** and cannot change either, in both modes. The
+  Primary is never used for them.
 - **Draft edits** keep the draft's own Type when none is sent (before Step 00-B they were reset to
   the Primary).
 
@@ -567,10 +568,10 @@ an owner decision, the decision is named.
 
 | No. | Limitation | Evidence |
 |---|---|---|
-| E1 | **No Business-Type isolation inside a Company.** A grant at Type, Sub-Category or Category level opens the whole Company (all branches, all Types, all documents, all reports) of every Company that has that Type. Conflicts with G1. Step 00-B: such grants no longer count for invoice, bill and order entry and approval when the rule is enforced; everything else unchanged. | D3, [engine.go:145-203](../backend/internal/authz/engine.go#L145-L203) |
+| E1 | **No Business-Type isolation inside a Company.** A grant at Type, Sub-Category or Category level opens the whole Company (all branches, all Types, all documents, all reports) of every Company that has that Type. Conflicts with G1. Step 00-B: when the rule is enforced, such grants no longer count for entry, edit, approval and approval limits of invoices, bills, quotations and orders, or for credit/debit notes and goods receipts; everything else unchanged. G1 is not fully isolated. | D3, [engine.go:145-203](../backend/internal/authz/engine.go#L145-L203) |
 | E2 | **"Exactly one Primary" is enforced by the application only.** The database allows zero Primary Types for a Company (for example after a direct SQL change). All Companies on the cloud test database have exactly one today. | D2 |
 | E3 | **Removing a Type that documents use fails with a general error** ("Something went wrong") instead of a clear message. Data stays correct because the save is rolled back. | D2 |
-| E4 | **Branch Business Type mapping is descriptive only.** It restricts nothing, and an empty mapping has no effect. Conflicts with G2, G3 and G4. Step 00-B: read for invoices, bills and orders when the rule is enforced. | D4 |
+| E4 | **Branch Business Type mapping is descriptive only.** It restricts nothing, and an empty mapping has no effect. Conflicts with G2, G3 and G4. Step 00-B: read for invoices, bills, quotations, orders, notes and goods receipts when the rule is enforced. | D4 |
 | E5 | **Modules are per Company, not per branch or per Type.** A Company with a manufacturing Type and a trading Type shows Manufacturing to every user of the Company whose role allows it, at every branch. | D5 |
 | E6 | **Many records carry no Business Type** (journals, payments, stock, POS, payroll, production, masters). This is not in itself a gap: G6a rules out a universal mandatory Type field. Which records need a business attribution is an open design detail (G6a). | C6 |
 | E7 | **One active head office per Company** is an application check, not a database constraint. | C2 |
@@ -656,7 +657,7 @@ branch scope.
 | Company and Branch grants | Implemented | D3 |
 | Branch grant kept as a pair with its branch | Implemented | [engine.go:286-297](../backend/internal/authz/engine.go#L286-L297), [authz.go:235-251](../backend/internal/authz/authz.go#L235-L251) |
 | Deny overrides, server checks, row-level security | Implemented | D3 |
-| Business assignment limited to an authorised scope | **Missing**: a Type, Sub-Category or Category grant opens every matching Company, all branches | [engine.go:185-203](../backend/internal/authz/engine.go#L185-L203), D3 scenario |
+| Business assignment limited to an authorised scope | **Partial** (Step 00-B, only when enforced): such grants no longer count for entry, edit, approval and approval limits of invoices, bills, quotations, orders, notes and goods receipts. Elsewhere a Type, Sub-Category or Category grant still opens every matching Company, all branches. Not fully isolated. | [engine.go:185-203](../backend/internal/authz/engine.go#L185-L203), D3 scenario |
 | Grant with role, scope and business together | **Missing**: one assignment names exactly one level | [00003_access.sql:127-128](../backend/internal/db/migrations/00003_access.sql#L127-L128) |
 | Allow overrides scoped to a branch | **Missing**: company-wide | [00003_access.sql:133-144](../backend/internal/db/migrations/00003_access.sql#L133-L144) |
 | Mapping, menu or Primary Type grants nothing | Implemented today (they are not read by the permission code) | D4, [menu.ts:143-155](../frontend/src/lib/menu.ts#L143-L155) |
@@ -690,9 +691,9 @@ business attribution (C6 list today).
 | Company before Branches | Implemented | D1, PR 29 |
 | Branch without a mapping | Implemented (allowed) | C3 |
 | Mapping only to the Company's own Types | Implemented (database) | [00036_branch_business_types.sql:12](../backend/internal/db/migrations/00036_branch_business_types.sql#L12) |
-| Mapping required before business-specific entry | **Missing** | D4 |
+| Mapping required before business-specific entry | **Partial** (Step 00-B): invoices, bills, quotations, orders, notes and goods receipts, only when `OPERATIONAL_SCOPE=enforce` | [opscope.go](../backend/internal/opscope/opscope.go) |
 
-**Gap.** Nothing checks the mapping before a document is entered.
+**Gap.** Off by default; other documents (POS, journals, payments, stock) do not read the mapping.
 
 **Acceptance example (proposed test).** A new Branch with no mapping can be saved; a sales invoice
 there is refused with "Map this branch to a business first"; the unmapped Head Office can still
@@ -717,12 +718,12 @@ owner's confirmation before it is built.
 
 | Part | Status | Evidence |
 |---|---|---|
-| Empty mapping blocks business entry | **Partial** (Step 00-B): invoices, bills and orders, only when `OPERATIONAL_SCOPE=enforce` | [opscope.go](../backend/internal/opscope/opscope.go) |
+| Empty mapping blocks business entry | **Partial** (Step 00-B): invoices, bills, quotations, orders, notes and goods receipts, only when `OPERATIONAL_SCOPE=enforce` | [opscope.go](../backend/internal/opscope/opscope.go) |
 | Explicit All | **Partial**: the company-level choice in the selector is explicit and covers only eligible choices; a stored "All Types" list is not built | [OPERATIONAL_VIEWS.md](OPERATIONAL_VIEWS.md) |
 | Documents default to the Primary Type when none is chosen | Only while the rule is off (older standalone entry); never for linked documents or draft edits | C6 |
 
-**Gap.** Other documents (notes, goods receipts, POS) do not read the mapping; enforcement is off
-by default until the administrator review.
+**Gap.** Other documents (POS, journals, payments, stock) do not read the mapping; enforcement is
+off by default until the administrator review.
 
 **Acceptance example (proposed test).** A Branch with an empty mapping: invoice entry and approval
 refused for every Type. A Branch mapped by explicit All for a Company with Types T1 and T2: entry
@@ -754,11 +755,12 @@ never the Branch's current mapping.
 | Report screens separate from entry screens | Implemented | [00004_catalogue.sql:53-56](../backend/internal/db/migrations/00004_catalogue.sql#L53-L56) |
 | Report scope by Company and Branch | Implemented | D3, [statements.go:46-53](../backend/internal/finance/statements.go#L46-L53) |
 | Report scope by business | **Missing** | [summary.go:99](../backend/internal/reports/summary.go#L99) |
-| Entry and approval limited by Branch mapping | **Partial** (Step 00-B): invoices, bills and orders when enforced | [opscope.go](../backend/internal/opscope/opscope.go) |
+| Entry and approval limited by Branch mapping | **Partial** (Step 00-B): invoices, bills, quotations, orders, notes and goods receipts when enforced; reports not limited | [opscope.go](../backend/internal/opscope/opscope.go) |
 | History kept when mapping changes | Implemented for documents that carry a Type (the Type is stored on the document) | C6 |
 | Every report and dashboard under scoped grants | **Unverified** | E10 |
 
-**Gap.** Mapping is not enforced at entry or approval; no business scope on reports.
+**Gap.** Mapping is enforced at entry and approval only for the covered documents and only when
+switched on; no business scope on reports (reports say what they cover).
 
 **Acceptance example (proposed test).** *Operator:* at a Fertilizer-only Branch, submitting or
 approving a Cement invoice is refused by the server. *Cross-branch reporting user:* a user with
@@ -817,7 +819,7 @@ permission query.
 |---|---|---|
 | Module inheritance and Company switch | Implemented | D5 |
 | Module switch grants no right | Implemented | [engine.go:447](../backend/internal/authz/engine.go#L447) |
-| Per-business dashboard, reports, entry options, specialised forms | **Missing** | E5, E9 |
+| Per-business dashboard, reports, entry options, specialised forms | **Missing**; deferred (not part of Step 00-B, not enforced) | E5, E9 |
 
 **Gap.** F11.
 
@@ -1011,8 +1013,10 @@ Location with the same address does not merge it with either.
 ### Step 00-B (operational views)
 
 Step 00-B built views **04 Business Type Wise**, **05 Company Wise** (the default) and **07 Branch
-Wise**, one shared eligibility rule for invoices, bills and orders, and an administrator review
-script. The rule is switched off by default (`OPERATIONAL_SCOPE`). The other seven views are future
+Wise**, one shared eligibility rule for invoices, bills, quotations and orders (also checked at
+credit/debit notes and goods receipts), scoped approval limits, and an administrator review
+script. The rule is switched off by default (`OPERATIONAL_SCOPE`); compatibility mode keeps the
+old behaviour except that linked drafts keep their source's Branch and Type. The other seven views are future
 work, each needing separate approval. Details, status of G1 to G7 and limitations:
 [OPERATIONAL_VIEWS.md](OPERATIONAL_VIEWS.md).
 

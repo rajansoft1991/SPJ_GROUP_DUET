@@ -79,6 +79,8 @@ export type PermissionsResponse = {
   scopedBranchPermissions: Record<string, Record<string, Action[]>>;
   /** Screens where the user sees only the records they created. */
   ownOnly?: string[];
+  /** The server's operational scope mode (OPERATIONAL_SCOPE): "off" unless an administrator enforces it. */
+  operationalScope?: "off" | "enforce";
 };
 
 export type SessionInfo = {

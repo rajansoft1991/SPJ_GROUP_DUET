@@ -33,7 +33,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [customizerOpen, setCustomizerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [chosen, setChosen] = useState<Record<string, OperationalContext>>({});
-  const [dismissed, setDismissed] = useState<Record<string, boolean>>({});
+  const [dismissed, setDismissed] = useState<Record<string, string>>({});
   const qc = useQueryClient();
   const userRef = useRef<string | null>(null);
 
@@ -94,8 +94,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     [mobileNavOpen, customizerOpen, paletteOpen],
   );
 
-  const notice = resolved?.notice && !dismissed[companyId] ? resolved.notice : null;
-  const dismissContextNotice = useCallback(() => setDismissed((m) => ({ ...m, [companyId]: true })), [companyId]);
+  // A notice stays dismissed only for the same message; a later change of access shows its own.
+  const notice = resolved?.notice && dismissed[companyId] !== resolved.notice ? resolved.notice : null;
+  const dismissContextNotice = useCallback(
+    () => setDismissed((m) => ({ ...m, [companyId]: resolved?.notice ?? "" })),
+    [companyId, resolved?.notice],
+  );
+  const pending = resolved?.pending ?? null;
+  const operationalScope = perms.data?.operationalScope === "enforce" ? "enforce" : "off";
 
   const ctx = useMemo<CompanyContextValue | null>(() => {
     if (!me.data || !perms.data || !operational) return null;
@@ -110,11 +116,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       typeId,
       operational,
       setOperational,
+      pending,
+      operationalScope,
       contextNotice: notice,
       dismissContextNotice,
       href: (path: string) => `/c/${companyId}/${path}`,
     };
-  }, [me.data, perms.data, companyId, branchId, setBranchId, typeId, operational, setOperational, notice, dismissContextNotice]);
+  }, [me.data, perms.data, companyId, branchId, setBranchId, typeId, operational, setOperational, pending, operationalScope, notice, dismissContextNotice]);
 
   // A pending password change or two-step setup also makes company calls fail with 403; the effect above
   // redirects, so show the skeleton rather than flashing "no access". Waiting for `me`
@@ -161,8 +169,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <TopNav />
           {!vertical && <HorizontalMenu />}
           <main id="main" className="flex-1">
-            {/* A new working context starts the page afresh: no form or list of the previous one stays. */}
-            <div key={`${branchId ?? "all"}:${typeId ?? "-"}`} className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+            {/* Not keyed by the working context: changing branch or line of business must not discard
+                an open form. Lists follow the context through their query keys; forms keep their own
+                branch and type and say so when the working context differs. */}
+            <div className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
               <ContextNotice />
               {children}
             </div>

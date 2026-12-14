@@ -1,6 +1,6 @@
 # SPJ_GROUP_DUET: Operational views
 
-**Status:** Step 00-B. Three views are built (04, 05, 07). Seven are future views, each needing
+**Status:** Step 00-B, correction round 1. Three views are built (04, 05, 07). Seven are future views, each needing
 separate owner approval before any work starts. This file is the single place that lists all ten.
 
 Read together with [ARCHITECTURE.md](ARCHITECTURE.md) (sections B, C6, E, F and G). The six locked
@@ -15,8 +15,12 @@ new kind of record. Every view ends in the same **operational context**:
 | Part | Meaning |
 |---|---|
 | Company | Level 5. Always set. |
-| Branch | Level 6. Set for business-specific work; empty means company level (administration, reports, head office common work). |
-| Type of Business | Level 4. Set when the Branch has it mapped; empty at company level or when the Branch is not ready. |
+| Branch | Level 6. Set for business-specific work; empty means company level (administration, reports, head office common work). Empty is **not** "all branches" for entries: a user limited to some Branches must choose one before making an entry. |
+| Type of Business | Level 4. Set when the Branch has it mapped; empty at company level or when the Branch is not ready. Empty is **not** "all business types". |
+
+**All Branches and All Business Types are two different things.** "Company level · all branches"
+in the selector means the work is not tied to one Branch (administration, reports, head office
+common work); it does not choose every line of business. No stored "All Types" choice exists (G3).
 
 The same Company, Branch and Type chosen through any built view give **exactly the same context**
 (same ids), so documents carry the same branch, type and author whichever view was used.
@@ -25,16 +29,16 @@ The same Company, Branch and Type chosen through any built view give **exactly t
 
 | No. | View | Path | Status | Needs |
 |---|---|---|---|---|
-| 01 | Group Wise | Group › Company › Branch › Type | **Future** | separate approval |
+| 01 | Group Wise | Group › Category › Sub-Category › Type › Company › Branch | **Future** | separate approval |
 | 02 | Business Category Wise | Category › Sub-Category › Type › Company › Branch | **Future** | separate approval |
 | 03 | Business Sub-Category Wise | Sub-Category › Type › Company › Branch | **Future** | separate approval |
 | 04 | Business Type Wise | Type › authorised Company › eligible Branch | **Built** | |
 | 05 | Company Wise (**default**) | Company › authorised Branch › applicable Type | **Built** | |
 | 06 | Company Business Wise | Company › Type › Branch | **Future** | separate approval |
 | 07 | Branch Wise | authorised Company Branch › applicable Type | **Built** | |
-| 08 | Location Wise | Location › Company Branch › Type | **Future** (this is G7's "Location Wise view") | separate approval, and G7 Location ownership first |
+| 08 | Location Wise | Company-owned Location › that Company's Branch › Type (each Location belongs to one Company, G7) | **Future** (this is G7's "Location Wise view") | separate approval, and G7 Location ownership first |
 | 09 | Module Wise | Module › Company › Branch › Type | **Future** | separate approval |
-| 10 | Consolidated View | several Companies or Branches at once, reporting only | **Future** | separate approval |
+| 10 | Consolidated View | several Companies, Branches or lines of business at once (multi-business reporting), reporting only | **Future** | separate approval |
 
 There is no fourth built view, no placeholder tab and no hidden route for 01, 02, 03, 06, 08, 09
 or 10. The searchable marker `TODO(operational-views)` sits at the shared selector definition
@@ -43,9 +47,18 @@ or 10. The searchable marker `TODO(operational-views)` sits at the shared select
 ## 3. The built views
 
 One selector in the top bar (and in the mobile menu) has three tabs: **Company wise** (05, the
-default), **Business type wise** (04) and **Branch wise** (07). A step is skipped only when it has a
-single valid choice. The selector stays available when a user has one Company with several
-Branches or Types.
+default), **Business type wise** (04) and **Branch wise** (07). The pure rules are in
+[context-steps.ts](../frontend/src/lib/context-steps.ts); the selector keeps one resolved draft:
+
+- a step is skipped only when it has exactly one enabled choice and that choice is eligible;
+- opening the selector, switching tabs or going back never changes the working context;
+- when every step is decided the selector shows the result (Company, Branch, line of business)
+  with **Use this context**; a click on the last row applies it at once;
+- when a step has no usable choice the selector says why (access review, not set up, no Branch, no
+  line of business) and offers company level, reports only, choosing by company, or the Group
+  Business setup link for administrators. It never shows an empty list.
+
+The selector stays available when a user has one Company with several Branches or Types.
 
 ### 05 Company Wise (default)
 
@@ -95,16 +108,30 @@ only seeds a new tab. Every saved value is checked again against what the server
 notice says so. A different user signing in on the same browser drops every cached query except
 the session, and never reuses the previous user's context.
 
-**Switching.** Changing the context while a form has unsaved changes asks first (and closing the
-tab warns). The page content is remounted on every context change so no data of the previous
-context stays on screen. Deep links to a document open that document; its own branch and type are
-shown and kept, and the server checks them again on save and approval.
+**Never a silent switch.** A stored Branch that is no longer allowed is cleared, never replaced by
+another Branch, not even the only one left. A user limited to some Branches with nothing stored
+gets their Branch only when there is exactly one; with several they choose ("Choose a branch" in
+the top bar). A stored Type no longer mapped is cleared and must be chosen again.
+
+**Switching.** Changing Branch or line of business in the same Company does not remount the page:
+lists follow the context through their query keys, and an open form keeps its own Branch, Type and
+typed work, with a note when the working context differs. Changing Company leaves the page, so it
+asks first when any form has unsaved work (invoices, bills, orders, journals, payments, stock
+documents, notes and goods receipts), and closing the tab warns. Deep links to a document open that
+document; its own branch and type are shown and kept, and the server checks them again on save and
+approval.
 
 **Entry forms** (sales invoice, purchase bill, quotation and orders) start from the context
 ([form-context.ts](../frontend/src/lib/form-context.ts)): an existing document keeps its branch and
-type; a document made from another document cannot change its type; a new entry takes the working
-Branch, and the working Type when it is valid there, otherwise the only mapped Type, otherwise the
-user chooses. Type choices show their classification.
+type; a document made from another document keeps both its source's Branch and Type (the fields
+are locked); a new entry takes the working Branch when the user may make it there, otherwise the
+form says so and the user picks a Branch visibly. Journals, payments and stock documents follow the
+same Branch rule. The Type is the working Type when valid there, otherwise the only mapped Type,
+otherwise the user chooses. Type choices show their classification.
+
+**Action buttons** follow the server: while enforced, Create, Edit, Approve and Import of the
+covered documents count only scoped rights ([permissions.ts](../frontend/src/lib/permissions.ts)),
+so a right that comes only from a category, sub-category or type grant shows no button there.
 
 ## 5. Server rule (eligibility)
 
@@ -122,10 +149,21 @@ Refusals are clear and nothing is posted: `branch_not_ready` and `type_not_at_br
 form field is highlighted) and `access_review` (403). Approval checks the rule again, so a mapping
 or grant changed after the draft was saved is caught.
 
-**Linked documents keep the source Type.** Quotation › sales order › invoice, purchase order ›
-bill, purchase order › goods receipt › bill and credit/debit notes copy the source document's Type.
-A draft made from another document cannot change its Type (refused with a clear message); a
-conversion checks the rule for the new document at the source's Branch and Type. History is never
+**Approval limits** (when enforced) come only from grants whose place is stated
+(`scopedLimitsSQL`, `opscope.CheckLimit`). A higher or unlimited approval right that comes only
+from a category, sub-category or type grant does not lift a Branch's limit. Deny exceptions,
+legitimate wider grants (Company or Group) and allow exceptions keep working. While off, limits are
+worked out as before.
+
+**Editing a saved draft** needs the right where it is saved (`opscope.CheckSource`, when
+enforced); a right at the Branch it would move to does not stand in for it.
+
+**Linked documents keep the source Branch and Type.** Quotation › sales order › invoice, purchase
+order › bill, purchase order › goods receipt › bill and credit/debit notes copy the source
+document's Branch and Type. A draft made from another document cannot change either
+(`opscope.LinkedBranch` and `ResolveType`, refused in both modes); a conversion checks the rule for
+the new document at the source's Branch and Type. Credit/debit notes and goods receipts check the
+rule at their own create, edit and approval, at the source's Branch and Type. History is never
 reclassified.
 
 **Draft edits.** A draft saved without a Type now keeps its own Type instead of being reset to the
@@ -134,9 +172,24 @@ Primary (a fix that applies whether or not the rule is enforced).
 ### Enforcement switch and rollout
 
 The rule is enforced only when the API runs with `OPERATIONAL_SCOPE=enforce`. The default is
-`off`, so **no restriction is switched on against live data** by this change. While off, entries
-behave as before (including the Primary default, ARCHITECTURE.md C6), and the screens still offer
-the eligible combinations first.
+`off`, so **no restriction is switched on against live data** by this change. The server reports
+its mode in `/me/permissions` (`operationalScope`), and the screens word their warnings by it: in
+compatibility mode they never claim a block that does not happen, the selector footer says
+"compatibility mode", and an entry form says so where it accepts what the selector would not.
+
+| Behaviour | `off` (compatibility, default) | `enforce` |
+|---|---|---|
+| No Type sent, Branch unmapped | company's Primary Type, as before (C6) | refused `branch_not_ready` |
+| No Type sent, one mapped Type | Primary Type | the mapped Type |
+| No Type sent, several mapped | Primary Type | refused, choose one |
+| Type not mapped at the Branch | accepted | refused `type_not_at_branch` |
+| Right only from a category, sub-category or type grant (ambiguous) | counts, as before | refused `access_review` |
+| Approval limit | highest of all grants, as before | only grants whose place is stated |
+| Editing a draft saved where the right is only ambiguous | allowed | refused `access_review` |
+| CSV import row without a Type column | Primary Type | as "No Type sent" above, per row |
+| Linked draft changes Branch or Type | refused | refused |
+| Notes and goods receipts | as before | rule checked at create, edit and approval |
+| Lists, reports, dashboard | unchanged | unchanged |
 
 Before switching it on, an administrator runs the read-only review
 ([operational-scope-review.sql](../scripts/operational-scope-review.sql)):
@@ -155,35 +208,38 @@ A role assignment names exactly one level (ARCHITECTURE.md E12). A category, sub
 grant therefore cannot say which Company or Branch it covers, and today it opens whole Companies
 (E1). This step **does not infer permission** from such grants and **does not rewrite** them:
 
-- in the new paths (selector, form options, the enforced rule) they do not count, and the Branch is
-  shown as "Access review needed";
+- in the new paths (selector, form options, action buttons, the enforced rule and approval limits)
+  they do not count, and the Branch is shown as "Access review needed";
 - the user keeps lists and reports as before (G4: reporting is separate);
 - affected users are listed by section 2 of the review script.
 
-**Full G1 isolation is not claimed.** Reports, lists and modules outside the three entry documents
-still follow the old grant logic. Giving those grants an explicit scope needs a schema and
+**G1 is not fully isolated.** Reports, lists and modules outside the covered documents (invoices,
+bills, quotations, orders, notes, goods receipts) still follow the old grant logic. Giving those grants an explicit scope needs a schema and
 permission design that is not part of Step 00-B.
 
 ## 7. Reporting boundaries
 
 The views decide where **business entries and approvals** are made. They do not narrow reporting:
-reports and lists keep their current access (G4). A report-only user keeps their reports and can
-post nothing. The working Branch filters lists as before (company level shows all Branches the user
-may see). No consolidated or cross-Company report is added (view 10 is future).
+reports and lists keep their current access (G4), whether or not the Branch is mapped. A
+report-only user keeps their reports and can post nothing. The working Branch filters lists as
+before (company level shows all Branches the user may see). Each report says what it covers
+("Covers: …; every line of business is included") and the dashboard says it is not filtered by the
+working context. No consolidated or cross-Company report is added (view 10 is future).
 
 ## 8. Reusable parts and code references
 
 | Part | Where |
 |---|---|
-| Selector (three views, TODO marker) | [context-selector.tsx](../frontend/src/components/shell/context-selector.tsx) |
+| Selector (three views, TODO marker) | [context-selector.tsx](../frontend/src/components/shell/context-selector.tsx), steps in [context-steps.ts](../frontend/src/lib/context-steps.ts) |
+| Tests | [context-selector.test.tsx](../frontend/src/components/shell/context-selector.test.tsx), [entry-context.test.tsx](../frontend/src/lib/entry-context.test.tsx), [app-shell.test.tsx](../frontend/src/components/shell/app-shell.test.tsx) (`npm test`); [rules_test.go](../backend/internal/opscope/rules_test.go), [opscope_test.go](../backend/internal/opscope/opscope_test.go) |
 | Context rules, storage, revalidation | [operational-context.ts](../frontend/src/lib/operational-context.ts) |
 | Shell context (company, branch, type, notice) | [app-shell.tsx](../frontend/src/components/shell/app-shell.tsx), [context.tsx](../frontend/src/components/shell/context.tsx) |
 | Unsaved-changes guard | [unsaved.ts](../frontend/src/lib/unsaved.ts) |
 | Entry form start rules | [form-context.ts](../frontend/src/lib/form-context.ts) |
 | Branch mappings and scope in `/me` | [engine.go](../backend/internal/authz/engine.go) (`Companies`), [authz.go](../backend/internal/authz/authz.go) (`Branch.Types`, `Branch.Scoped`, `Company.ScopedAll`) |
 | Scoped rights | [authz.go](../backend/internal/authz/authz.go) (`ScopedGrants`, `CanScoped`), [engine.go](../backend/internal/authz/engine.go) (`scopedGrantsCTE`) |
-| Eligibility rule | [opscope.go](../backend/internal/opscope/opscope.go) |
-| Applied in | sales [invoices.go](../backend/internal/sales/invoices.go), purchase [bills.go](../backend/internal/purchase/bills.go) and [views.go](../backend/internal/purchase/views.go), [orders.go](../backend/internal/orders/orders.go), [convert.go](../backend/internal/orders/convert.go), [views.go](../backend/internal/orders/views.go), goods receipt › bill [receipts.go](../backend/internal/receipts/receipts.go), imports [sales/import.go](../backend/internal/sales/import.go), [purchase/import.go](../backend/internal/purchase/import.go) |
+| Eligibility rule, scoped limits, source and linked checks | [opscope.go](../backend/internal/opscope/opscope.go) (`Check`, `CheckLimit`, `CheckSource`, `LinkedBranch`) |
+| Applied in | sales [invoices.go](../backend/internal/sales/invoices.go), purchase [bills.go](../backend/internal/purchase/bills.go) and [views.go](../backend/internal/purchase/views.go), [orders.go](../backend/internal/orders/orders.go), [convert.go](../backend/internal/orders/convert.go), [views.go](../backend/internal/orders/views.go), goods receipt › bill and goods receipts [receipts.go](../backend/internal/receipts/receipts.go), notes [notes.go](../backend/internal/notes/notes.go), imports [sales/import.go](../backend/internal/sales/import.go), [purchase/import.go](../backend/internal/purchase/import.go) |
 | Switch | `OPERATIONAL_SCOPE` in [config.go](../backend/internal/config/config.go) |
 | Admin review | [operational-scope-review.sql](../scripts/operational-scope-review.sql) |
 
@@ -195,34 +251,36 @@ decision.
 
 | No. | Depends on | Compatibility check before building |
 |---|---|---|
-| 01 Group Wise | Group admin scope (G1); several Groups per user, which does not exist today | Picking Group › Company › Branch › Type gives the same ids as 05; Group-level grants count as scoped. |
+| 01 Group Wise | Group admin scope (G1); several Groups per user, which does not exist today | Picking Group › Category › Sub-Category › Type › Company › Branch gives the same ids as 05; Group-level grants count as scoped; a category choice never widens rights. |
 | 02 Category Wise | Category grants given an explicit Company/Branch scope (G1, E12) | A category choice never widens rights; it only filters Types; same result as 04 for the Type finally chosen. |
 | 03 Sub-Category Wise | as 02 | as 02, one level lower. |
 | 06 Company Business Wise | 05 and 04 | Company then Type then Branch gives the same context as 05; Branch list limited to Branches mapping the Type. |
-| 08 Location Wise | G7 Company-owned Locations (E11, E17) | Never merges two Companies' Branches at one address; every row shows its Company; same context as 07. |
+| 08 Location Wise | G7 Company-owned Locations (E11, E17) | Each Location is owned by one Company; never merges two Companies' Branches at one address; every row shows its Company; same context as 07. |
 | 09 Module Wise | Module applicability per Branch or Type (E5) | Choosing a module never grants it; the context is still Company, Branch, Type. |
-| 10 Consolidated View | G4 reporting rules for several Companies | Reporting only: no entry or approval from a consolidated context; labels say which Companies and Branches are included. |
+| 10 Consolidated View | G4 reporting rules for several Companies and lines of business | Multi-business reporting lives here only: no entry or approval from a consolidated context; labels say which Companies, Branches and lines of business are included. |
 
-## 10. G1 to G7 after Step 00-B
+## 10. G1 to G7 after Step 00-B (as tested)
 
-| Decision | Status | What is in place |
+"Enforced" below means only when the API runs with `OPERATIONAL_SCOPE=enforce`; it is off by default.
+
+| Decision | Status | What is in place and tested |
 |---|---|---|
-| G1 Delegated access | **Partial** | Entry and approval of invoices, bills and orders count only scoped grants (when enforced). Legacy grants are not rewritten; reports and other modules unchanged. |
-| G2 Branch readiness | **Partial** | Unmapped Branch: no business entry or approval for the three documents (when enforced); admin-only head office stays usable at company level. |
-| G3 Empty mapping / explicit All | **Partial** | Empty mapping means none. "All" is the explicit company-level choice and covers only eligible choices; a stored "All Types" list is not built. |
-| G4 Entry vs reporting | **Partial** | Mapping limits entry and approval only; reports untouched and labelled as such. |
+| G1 Delegated access | **Partial** (not fully isolated) | When enforced, create, edit, approve, import and approval limits of invoices, bills, quotations and orders, and create, edit and approve of credit/debit notes and goods receipts, count only scoped grants; edits need the right where the draft is saved. Legacy grants are not rewritten; reports, lists and other modules unchanged. |
+| G2 Branch readiness | **Partial** | When enforced, an unmapped Branch allows no business entry or approval for the covered documents; admin-only head office stays usable at company level. Compatibility mode keeps the Primary fallback. |
+| G3 Empty mapping / explicit All | **Partial** | Empty mapping means none. Company level is not "all branches" for entries and not "all business types"; a stored "All Types" list is not built. |
+| G4 Entry vs reporting | **Partial** | Mapping limits entry and approval only; reports untouched, labelled with what they cover. |
 | G5 Branches by business | **Pending** (data) | The views support separate Branches per business at one address; splitting existing Branches is an admin task. |
-| G6 Manual configuration | **Enforced** (no change) | Mappings and grants stay admin-configured; nothing is auto-filled. |
-| G6a, G6b | **Pending** | Not in Step 00-B. |
+| G6 Manual configuration | **Partial**; business-specific parts **deferred** | Mappings and grants stay admin-configured and nothing is auto-filled. Manually configured business-specific dashboards, forms and reports are deferred, not built or enforced. |
+| G6a, G6b | **Pending** | Not in Step 00-B (common expense allocation, bank accounts). |
 | G7 Company-owned Locations | **Pending** | Code still has group-shared Locations; Location Wise is future view 08. |
 
 ## 11. Limitations
 
 - Enforcement is off by default and must be switched on only after the review (section 5).
-- Credit/debit notes and goods receipts inherit the source Type, but no new check was added to
-  their own create and approve endpoints.
-- POS, journals, payments, stock, payroll and production carry no Type and are not affected.
-- A user limited to some Branches, opening a new tab with nothing saved, starts at their first
-  allowed Branch (shown in the selector), as before.
-- Screenshots of the selector were not taken in the test environment (no browser available there);
-  layout on desktop and mobile is untested visually.
+- POS, journals, payments, stock, payroll and production carry no Type and are not affected by the
+  rule (journals, payments and stock documents do follow the no-silent-Branch rule on screen).
+- Release of notes and goods receipts under enforcement depends on the source document's Branch
+  mapping and the operator's scoped grant at that Branch; review both before switching on.
+- Screenshots of the selector were not taken in the test environment (no browser could be
+  installed there); desktop (1280 px) and phone (375 px) were checked with component tests in
+  jsdom, which do not test visual layout.

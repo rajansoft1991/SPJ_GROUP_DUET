@@ -463,6 +463,14 @@ func (h *Handler) update(k *kind) http.HandlerFunc {
 			if in.Version != s.version {
 				return conflict("stale", "Someone else saved this "+k.label+" after you opened it. Reload it to see their changes.")
 			}
+			// Changing a saved entry needs the right where it is saved, and one made from another
+			// document keeps that document's branch.
+			if err := opscope.CheckSource(q.perms, k.resource, s.branch, s.branchNm); err != nil {
+				return err
+			}
+			if err := opscope.LinkedBranch(s.linked, s.branch, p.in.BranchID); err != nil {
+				return err
+			}
 			p.keepType, p.linked = &s.typeID, s.linked
 			if err := h.resolve(q, tx, k, p, authz.Edit); err != nil {
 				return err
@@ -520,7 +528,7 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 			if err := opscope.Check(q.ctx, tx, q.perms, k.resource, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
 				return err
 			}
-			if err := q.perms.CheckLimitText(k.resource, s.branch, s.total); err != nil {
+			if err := opscope.CheckLimit(q.perms, k.resource, s.branch, s.total); err != nil {
 				return err
 			}
 			var startMonth int

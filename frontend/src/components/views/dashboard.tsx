@@ -47,6 +47,9 @@ export function DashboardView() {
         description={
           <>
             {company.legalName} · {company.group}
+            <span className="block text-xs">
+              This page shows your access in the whole company. It is not filtered by the working branch or line of business.
+            </span>
           </>
         }
         actions={

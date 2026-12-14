@@ -31,6 +31,8 @@ import { Select, Textarea } from "@/components/ui/controls";
 import { Alert, Card, CardBody, CardHeader, Skeleton } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { useDirtyForm } from "@/lib/unsaved";
+import { refusedText, startBranch } from "@/lib/form-context";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, FinancePage, formatDate, formError, Loaded, Lookup, Segmented } from "./shared";
 
@@ -136,13 +138,20 @@ function PaymentForm({
   start?: Start;
   onReload?: () => void;
 }) {
-  const { perms, branchId: workingBranch, href } = useCompany();
+  const { perms, branchId: workingBranch, pending, company, href } = useCompany();
   const router = useRouter();
   const { call, refresh } = useFinanceCall();
   const branches = options.branches.filter((b) => (payment ? b.canEdit : b.canCreate));
-  const [branchId, setBranchId] = useState(
-    payment?.branch.id ?? (branches.find((b) => b.id === start?.branch) ?? branches.find((b) => b.id === workingBranch) ?? branches[0])?.id ?? "",
+  // A payment opened for a document starts at its branch; otherwise the working branch, never
+  // another one by itself (docs/OPERATIONAL_VIEWS.md, context resolution).
+  const [first] = useState(() =>
+    payment
+      ? { branchId: payment.branch.id, refused: false }
+      : branches.some((b) => b.id === start?.branch)
+        ? { branchId: start!.branch, refused: false }
+        : startBranch(branches, workingBranch, pending),
   );
+  const [branchId, setBranchId] = useState(first.branchId);
   const [party, setParty] = useState<{ id: string; name: string } | null>(
     payment ? { id: payment.party.id, name: payment.party.name } : (start?.party ?? null),
   );
@@ -247,8 +256,12 @@ function PaymentForm({
   const general = formError(save.error, [...FORM_FIELDS, ...Object.keys(errors).filter((k) => k.startsWith("allocations."))]);
   const stale = save.error instanceof ApiError && save.error.code === "stale";
 
+  // Unsaved work is kept when the working context changes, and asked about before leaving.
+  const guard = useDirtyForm(save.isSuccess);
+
   return (
     <form
+      {...guard.formProps}
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
@@ -288,9 +301,10 @@ function PaymentForm({
           description={`Approval gives it the branch's next ${kind === "receipt" ? "RV" : "PV"} number and posts it to the ledger.`}
         />
         <CardBody className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <Field label="Branch" htmlFor="pv-branch" error={errors.branchId} hint="It settles this branch's invoices and bills.">
+          <Field label="Branch" htmlFor="pv-branch" error={errors.branchId} hint={refusedText(first.refused && !branchId, company, workingBranch) ?? "It settles this branch's invoices and bills."}>
             <Select id="pv-branch" required value={branchId} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
               {branches.length === 0 && <option value="">No branch available</option>}
+              {branches.length > 0 && !branchId && <option value="">Choose a branch</option>}
               {branches.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name}

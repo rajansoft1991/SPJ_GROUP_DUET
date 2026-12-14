@@ -403,6 +403,14 @@ func (h *Handler) updateInvoice(w http.ResponseWriter, r *http.Request) {
 		if in.Version != s.version {
 			return conflict("stale", "Someone else saved this invoice after you opened it. Reload it to see their changes.")
 		}
+		// Changing a saved entry needs the right where it is saved, and one made from another
+		// document keeps that document's branch.
+		if err := opscope.CheckSource(q.perms, resInvoice, s.branch, s.branchNm); err != nil {
+			return err
+		}
+		if err := opscope.LinkedBranch(s.linked, s.branch, p.in.BranchID); err != nil {
+			return err
+		}
 		p.keepType, p.linked = &s.typeID, s.linked
 		if err := h.resolve(q, tx, p, authz.Edit); err != nil {
 			return err
@@ -458,7 +466,7 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		if err := opscope.Check(q.ctx, tx, q.perms, resInvoice, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
 			return err
 		}
-		if err := q.perms.CheckLimitText(resInvoice, s.branch, s.total); err != nil {
+		if err := opscope.CheckLimit(q.perms, resInvoice, s.branch, s.total); err != nil {
 			return err
 		}
 		if s.date.After(tax.Today()) {
