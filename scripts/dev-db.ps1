@@ -9,7 +9,11 @@
     .\scripts\dev-db.ps1 start
     .\scripts\dev-db.ps1 stop
     .\scripts\dev-db.ps1 status
-    .\scripts\dev-db.ps1 reset    # empty the spj_erp database (asks you to type RESET) and turn demo data off
+    .\scripts\dev-db.ps1 reset    # empty the spj_group_duet database (asks you to type RESET) and turn demo data off
+
+  The database is spj_group_duet. Older copies used spj_erp, a name another project on the
+  same machine also points at. reset deletes spj_erp, and init and reset move backend\.env
+  over to spj_group_duet.
 #>
 param(
   [Parameter(Position = 0)][ValidateSet('init', 'start', 'stop', 'status', 'reset')][string]$Command = 'status',
@@ -18,12 +22,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root    = Split-Path -Parent $PSScriptRoot
-$devDir  = Join-Path $root '.dev'
-$dataDir = Join-Path $devDir 'pgdata'
-$logFile = Join-Path $devDir 'postgres.log'
-$pwFile  = Join-Path $devDir 'pg-password.txt'
-$envFile = Join-Path $root 'backend\.env'
+$root      = Split-Path -Parent $PSScriptRoot
+$devDir    = Join-Path $root '.dev'
+$dataDir   = Join-Path $devDir 'pgdata'
+$logFile   = Join-Path $devDir 'postgres.log'
+$pwFile    = Join-Path $devDir 'pg-password.txt'
+$envFile   = Join-Path $root 'backend\.env'
+$DbName    = 'spj_group_duet'
+$OldDbName = 'spj_erp'
 
 function Invoke-Pg([string]$exe, [string[]]$pgArgs) {
   & (Join-Path $PgBin $exe) @pgArgs
@@ -34,6 +40,18 @@ function New-Secret([int]$bytes = 24) {
   $b = New-Object byte[] $bytes
   [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
   return ([Convert]::ToBase64String($b) -replace '[+/=]', '')
+}
+
+# Points backend\.env at $DbName when it still names the old database. Never prints the URL,
+# because it holds the password.
+function Update-EnvDatabase {
+  if (-not (Test-Path $envFile)) { return }
+  $envText = Get-Content $envFile -Raw
+  $newText = $envText -replace "(?m)^(DATABASE_URL=.*/)$OldDbName(\?|\s*$)", "`${1}$DbName`${2}"
+  if ($newText -cne $envText) {
+    Set-Content -Path $envFile -Value $newText -NoNewline -Encoding utf8
+    Write-Host "backend\.env now uses the $DbName database."
+  }
 }
 
 function Test-Running {
@@ -65,13 +83,13 @@ switch ($Command) {
     Start-Cluster
 
     $env:PGPASSWORD = $pw
-    $exists = & (Join-Path $PgBin 'psql.exe') -h localhost -p $Port -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'spj_erp'"
-    if ($exists -ne '1') { Invoke-Pg 'psql.exe' @('-h', 'localhost', '-p', "$Port", '-U', 'postgres', '-c', 'CREATE DATABASE spj_erp;') }
+    $exists = & (Join-Path $PgBin 'psql.exe') -h localhost -p $Port -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$DbName'"
+    if ($exists -ne '1') { Invoke-Pg 'psql.exe' @('-h', 'localhost', '-p', "$Port", '-U', 'postgres', '-c', "CREATE DATABASE $DbName;") }
     Remove-Item Env:\PGPASSWORD
 
     if (-not (Test-Path $envFile)) {
       $example = Get-Content (Join-Path $root 'backend\.env.example') -Raw
-      $example = $example -replace 'DATABASE_URL=.*', "DATABASE_URL=postgres://postgres:$pw@localhost:$Port/spj_erp?sslmode=disable"
+      $example = $example -replace 'DATABASE_URL=.*', "DATABASE_URL=postgres://postgres:$pw@localhost:$Port/${DbName}?sslmode=disable"
       $example = $example -replace 'JWT_SECRET=.*', "JWT_SECRET=$(New-Secret 48)"
       $mfa = New-Object byte[] 32
       [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($mfa)
@@ -79,17 +97,19 @@ switch ($Command) {
       Set-Content -Path $envFile -Value $example -Encoding utf8
       Write-Host "Wrote backend\.env"
     }
-    Write-Host "Dev database ready: localhost:$Port, database spj_erp."
+    Update-EnvDatabase
+    Write-Host "Dev database ready: localhost:$Port, database $DbName."
   }
   'reset' {
     # Removes every company, branch, user and document in the local database, so the first company
-    # can be made again from scratch. Stop the API before running it.
-    $answer = Read-Host "This deletes ALL data in the local spj_erp database. Type RESET to continue"
+    # can be made again from scratch. Also deletes the old spj_erp database. Stop the API first.
+    $answer = Read-Host "This deletes ALL data in the local $DbName database and the old $OldDbName database. Type RESET to continue"
     if ($answer -cne 'RESET') { Write-Host 'Nothing changed.'; return }
     Start-Cluster
     $env:PGPASSWORD = (Get-Content $pwFile -Raw).Trim()
-    Invoke-Pg 'psql.exe' @('-h', 'localhost', '-p', "$Port", '-U', 'postgres', '-c', 'DROP DATABASE IF EXISTS spj_erp WITH (FORCE);')
-    Invoke-Pg 'psql.exe' @('-h', 'localhost', '-p', "$Port", '-U', 'postgres', '-c', 'CREATE DATABASE spj_erp;')
+    Invoke-Pg 'psql.exe' @('-h', 'localhost', '-p', "$Port", '-U', 'postgres', '-c', "DROP DATABASE IF EXISTS $OldDbName WITH (FORCE);")
+    Invoke-Pg 'psql.exe' @('-h', 'localhost', '-p', "$Port", '-U', 'postgres', '-c', "DROP DATABASE IF EXISTS $DbName WITH (FORCE);")
+    Invoke-Pg 'psql.exe' @('-h', 'localhost', '-p', "$Port", '-U', 'postgres', '-c', "CREATE DATABASE $DbName;")
     Remove-Item Env:\PGPASSWORD
     if (Test-Path $envFile) {
       $envText = Get-Content $envFile -Raw
@@ -97,7 +117,8 @@ switch ($Command) {
       else { $envText = $envText.TrimEnd() + "`r`nSEED_DEMO=false`r`n" }
       Set-Content -Path $envFile -Value $envText -NoNewline -Encoding utf8
     }
-    Write-Host 'The spj_erp database is empty and demo data is off (SEED_DEMO=false).'
+    Update-EnvDatabase
+    Write-Host "The $DbName database is empty, the old $OldDbName database is deleted, and demo data is off (SEED_DEMO=false)."
     Write-Host 'Next: cd backend, go build -o bin\api.exe .\cmd\api, then .\bin\api.exe -setup to create your company.'
   }
   'start'  { Start-Cluster }

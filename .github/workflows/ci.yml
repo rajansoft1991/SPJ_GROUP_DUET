@@ -25,7 +25,7 @@ jobs:
         image: postgres:17
         env:
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: spj_erp
+          POSTGRES_DB: spj_group_duet
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres"
@@ -51,7 +51,7 @@ jobs:
       - name: Migrations and demo seed on PostgreSQL 17
         env:
           APP_ENV: development
-          DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_erp?sslmode=disable
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_group_duet?sslmode=disable
           JWT_SECRET: ci-only-secret-0123456789abcdefghijklmnop
           SEED_DEMO: "true"
         run: go run ./cmd/api -env /dev/null -migrate-only

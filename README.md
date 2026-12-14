@@ -17,11 +17,11 @@ You need Go 1.27+, Node 22+, and the PostgreSQL 17 binaries (the script defaults
 **1. Database.** It runs as a separate cluster on port **5433**, so it never touches a PostgreSQL server you already run on 5432.
 
 ```powershell
-.\scripts\dev-db.ps1 init     # first time: creates the cluster, the spj_erp database and backend\.env
+.\scripts\dev-db.ps1 init     # first time: creates the cluster, the spj_group_duet database and backend\.env
 .\scripts\dev-db.ps1 start    # later runs
 .\scripts\dev-db.ps1 status
 .\scripts\dev-db.ps1 stop
-.\scripts\dev-db.ps1 reset    # empties the spj_erp database (asks you to type RESET) and sets SEED_DEMO=false
+.\scripts\dev-db.ps1 reset    # empties the spj_group_duet database and deletes the old spj_erp one (asks you to type RESET) and sets SEED_DEMO=false
 ```
 
 **2. API** on the port in `HTTP_ADDR` (default `:8080`; this machine's `backend\.env` uses `:8081`, because another project holds 8080). It applies migrations at start. Demo data is loaded only when `backend\.env` has `SEED_DEMO=true`; it is off by default.
