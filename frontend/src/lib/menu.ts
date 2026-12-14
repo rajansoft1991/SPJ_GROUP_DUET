@@ -1,6 +1,6 @@
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
-  CreditCard, Factory, FileCheck2, FileText, FolderTree, Hammer, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, Percent, Receipt,
+  CreditCard, DatabaseBackup, Factory, FileCheck2, FileText, FolderTree, Hammer, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, Percent, Receipt,
   ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Tags, Truck, Undo2, UserRound, Users,
   Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
@@ -17,6 +17,8 @@ export type MenuItem = {
   description: string;
   /** Shown only to group administrators. */
   groupOnly?: boolean;
+  /** Shown only to super admins. */
+  superAdminOnly?: boolean;
 };
 
 export type MenuGroup = {
@@ -132,6 +134,7 @@ export const MENU: MenuGroup[] = [
       { title: "Users and access", path: "admin/users", resource: "admin.user", icon: Users, description: "Who can sign in, and their grants here." },
       { title: "Roles", path: "admin/roles", resource: "admin.role", icon: ShieldCheck, description: "Bundles of permissions given to users." },
       { title: "Audit log", path: "admin/audit", resource: "admin.audit", icon: ScrollText, description: "Who did what, and when." },
+      { title: "Database Backup", path: "admin/backups", resource: "admin.company", icon: DatabaseBackup, superAdminOnly: true, description: "Make, download and restore backups of the whole database." },
     ],
   },
 ];
@@ -144,7 +147,7 @@ export function visibleMenu(p: PermissionsResponse | undefined): MenuGroup[] {
       ...g,
       // Administration is company-wide only: a grant limited to one branch never opens it.
       items: g.items.filter((i) =>
-        i.groupOnly ? p.groupAdmin : g.module === "admin" ? !!p.permissions[i.resource]?.includes("VIEW") : can(p, i.resource, "VIEW"),
+        i.superAdminOnly ? p.superAdmin : i.groupOnly ? p.groupAdmin : g.module === "admin" ? !!p.permissions[i.resource]?.includes("VIEW") : can(p, i.resource, "VIEW"),
       ),
     }))
     .filter((g) => g.items.length > 0);

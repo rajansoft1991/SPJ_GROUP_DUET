@@ -9,6 +9,8 @@ RUN CGO_ENABLED=0 go build -trimpath -tags timetzdata -ldflags="-s -w" -o /out/a
 FROM alpine:3.22
 # The alpine base already has the CA certificates; time zone data is built into the binary.
 RUN adduser -D -H -u 10001 app
+# pg_dump, pg_restore and psql for the Database Backup screen; the major version matches the db service.
+RUN apk add --no-cache postgresql17-client
 COPY --from=build /out/api /usr/local/bin/api
 USER app
 WORKDIR /home/app

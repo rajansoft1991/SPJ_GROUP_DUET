@@ -1,0 +1,299 @@
+package backup
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"spjerp/internal/audit"
+	"spjerp/internal/auth"
+	"spjerp/internal/authz"
+	"spjerp/internal/httpx"
+)
+
+// The longest a backup, an upload or a restore may take.
+const longJob = 30 * time.Minute
+
+// maxUpload is the largest backup file that can be uploaded.
+const maxUpload = 2 << 30
+
+type Handler struct {
+	pool  *pgxpool.Pool
+	store *Store
+	// afterRestore brings a restored database up to this version of the app: migrations, the
+	// one-off fills run at start, and fresh permission caches.
+	afterRestore func(context.Context) error
+
+	mu        sync.Mutex  // one backup or restore at a time
+	restoring atomic.Bool // set while a restore runs: every other request waits outside
+}
+
+func NewHandler(pool *pgxpool.Pool, store *Store, afterRestore func(context.Context) error) *Handler {
+	return &Handler{pool: pool, store: store, afterRestore: afterRestore}
+}
+
+// Guard turns requests away while a restore replaces the database under them.
+func (h *Handler) Guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.restoring.Load() {
+			w.Header().Set("Retry-After", "30")
+			httpx.Fail(w, http.StatusServiceUnavailable, "restoring",
+				"The database is being restored from a backup. Please try again in a minute.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Routes mounts /admin/backups inside /c/{companyID}. Backups hold every company of every
+// group, so only super admins may use them.
+func (h *Handler) Routes(r chi.Router) {
+	r.Route("/admin/backups", func(r chi.Router) {
+		r.Use(superAdminOnly)
+		r.Get("/", h.list)
+		r.Post("/", h.create)
+		r.Post("/upload", h.upload)
+		r.Get("/{name}/download", h.download)
+		r.Post("/{name}/restore", h.restore)
+		r.Delete("/{name}", h.delete)
+	})
+}
+
+func superAdminOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := auth.FromContext(r.Context())
+		if p == nil || !p.SuperAdmin {
+			httpx.Fail(w, http.StatusForbidden, "forbidden", "Only a super admin can work with database backups.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// allowLong lifts the server's read and write time limits for one slow request.
+func allowLong(w http.ResponseWriter) {
+	rc := http.NewResponseController(w)
+	deadline := time.Now().Add(longJob + time.Minute)
+	_ = rc.SetReadDeadline(deadline)
+	_ = rc.SetWriteDeadline(deadline)
+}
+
+func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
+	files, err := h.store.List()
+	if err != nil {
+		slog.Error("list backups", "err", err)
+		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup folder could not be read.")
+		return
+	}
+	problem := ""
+	if err := h.store.Check(); err != nil {
+		problem = err.Error()
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"files": files, "folder": h.store.Dir(), "problem": problem})
+}
+
+func (h *Handler) note(r *http.Request, action, name string, details map[string]any) {
+	p := auth.FromContext(r.Context())
+	e := audit.Entry{Action: action, Entity: "backup", EntityID: name, IP: httpx.ClientIP(r),
+		UserAgent: r.UserAgent(), Details: details}
+	if p != nil {
+		e.UserID = &p.UserID
+	}
+	if sc := authz.ScopeFrom(r.Context()); sc != nil {
+		e.CompanyID = &sc.Perms.Company.ID
+	}
+	audit.Write(r.Context(), h.pool, e)
+}
+
+func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
+	allowLong(w)
+	if !h.mu.TryLock() {
+		httpx.Fail(w, http.StatusConflict, "busy", "Another backup or restore is running. Please wait for it to finish.")
+		return
+	}
+	defer h.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), longJob)
+	defer cancel()
+	f, err := h.store.Create(ctx, "spj_group_duet-")
+	if err != nil {
+		slog.Error("create backup", "err", err)
+		httpx.Fail(w, http.StatusInternalServerError, "backup_failed", "The backup could not be made: "+err.Error())
+		return
+	}
+	h.note(r, "backup.created", f.Name, map[string]any{"size": f.Size})
+	httpx.JSON(w, http.StatusCreated, f)
+}
+
+func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
+	allowLong(w)
+	if err := h.store.Check(); err != nil {
+		httpx.Fail(w, http.StatusInternalServerError, "backup_failed", err.Error())
+		return
+	}
+	original := r.URL.Query().Get("filename")
+	if !strings.HasSuffix(strings.ToLower(original), ".dump") {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Choose a backup file ending in .dump.",
+			map[string]string{"file": "Choose a backup file ending in .dump."})
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, maxUpload)
+	ctx, cancel := context.WithTimeout(r.Context(), longJob)
+	defer cancel()
+	f, err := h.store.Save(ctx, original, body)
+	var tooBig *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooBig):
+		httpx.FailFields(w, http.StatusRequestEntityTooLarge, "too_large", "The file is larger than 2 GB.",
+			map[string]string{"file": "The file is larger than 2 GB."})
+		return
+	case errors.Is(err, ErrNotBackup):
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "This file is not a database backup made by SPJ GROUP ERP or pg_dump.",
+			map[string]string{"file": "This file is not a database backup made by SPJ GROUP ERP or pg_dump."})
+		return
+	case err != nil:
+		slog.Error("upload backup", "err", err)
+		httpx.Fail(w, http.StatusInternalServerError, "upload_failed", "The file could not be saved. Please try again.")
+		return
+	}
+	h.note(r, "backup.uploaded", f.Name, map[string]any{"size": f.Size, "file": original})
+	httpx.JSON(w, http.StatusCreated, f)
+}
+
+func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
+	allowLong(w)
+	name := chi.URLParam(r, "name")
+	p, err := h.store.Path(name)
+	if err != nil {
+		httpx.Fail(w, http.StatusNotFound, "not_found", "That backup is not there any more.")
+		return
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		httpx.Fail(w, http.StatusNotFound, "not_found", "That backup is not there any more.")
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup could not be read.")
+		return
+	}
+	h.note(r, "backup.downloaded", name, nil)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, name, info.ModTime(), f)
+}
+
+func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "name")
+	if !h.mu.TryLock() {
+		httpx.Fail(w, http.StatusConflict, "busy", "Another backup or restore is running. Please wait for it to finish.")
+		return
+	}
+	defer h.mu.Unlock()
+	if err := h.store.Delete(name); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			httpx.Fail(w, http.StatusNotFound, "not_found", "That backup is not there any more.")
+			return
+		}
+		slog.Error("delete backup", "err", err)
+		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup could not be deleted.")
+		return
+	}
+	h.note(r, "backup.deleted", name, nil)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
+	allowLong(w)
+	var in struct {
+		Confirm string `json:"confirm"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	if in.Confirm != "RESTORE" {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Type RESTORE to confirm.",
+			map[string]string{"confirm": "Type RESTORE to confirm."})
+		return
+	}
+	name := chi.URLParam(r, "name")
+	if _, err := h.store.Path(name); err != nil {
+		httpx.Fail(w, http.StatusNotFound, "not_found", "That backup is not there any more.")
+		return
+	}
+	if !h.mu.TryLock() {
+		httpx.Fail(w, http.StatusConflict, "busy", "Another backup or restore is running. Please wait for it to finish.")
+		return
+	}
+	defer h.mu.Unlock()
+	// The restore goes on even if the browser goes away: stopping halfway is never wanted.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), longJob)
+	defer cancel()
+
+	// A copy of today's data first, so a restore of the wrong file can be undone.
+	safety, err := h.store.Create(ctx, "before-restore-")
+	if err != nil {
+		slog.Error("backup before restore", "err", err)
+		httpx.Fail(w, http.StatusInternalServerError, "backup_failed",
+			"Nothing was restored, because the backup of the current data could not be made: "+err.Error())
+		return
+	}
+
+	p := auth.FromContext(r.Context())
+	who := map[string]any{"file": name, "safetyCopy": safety.Name}
+	if p != nil {
+		who["by"] = p.Email
+	}
+
+	h.restoring.Store(true)
+	err = h.store.Restore(ctx, name)
+	if err == nil {
+		// Connections opened before the restore may remember the old tables.
+		h.pool.Reset()
+		err = h.afterRestore(ctx)
+		if err != nil {
+			err = errors.Join(errAfter, err)
+		}
+	}
+	h.restoring.Store(false)
+
+	switch {
+	case errors.Is(err, ErrNotBackup):
+		httpx.Fail(w, http.StatusUnprocessableEntity, "validation", "This file is not a database backup, so nothing was restored.")
+		return
+	case errors.Is(err, errAfter):
+		slog.Error("after restore", "err", err)
+		httpx.Fail(w, http.StatusInternalServerError, "restore_incomplete",
+			"The backup was restored, but bringing it up to this version of the app failed. Restart the API to try again: "+err.Error())
+		return
+	case err != nil:
+		slog.Error("restore backup", "err", err)
+		httpx.Fail(w, http.StatusInternalServerError, "restore_failed", "Nothing was restored: "+err.Error())
+		return
+	}
+	// Written into the restored database, which may not know this user (so by email, not by id)
+	// or even this company.
+	entry := audit.Entry{Action: "backup.restored", Entity: "backup", EntityID: name,
+		IP: httpx.ClientIP(r), UserAgent: r.UserAgent(), Details: who}
+	if sc := authz.ScopeFrom(r.Context()); sc != nil {
+		var known bool
+		if h.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM companies WHERE id = $1)`, sc.Perms.Company.ID).Scan(&known) == nil && known {
+			entry.CompanyID = &sc.Perms.Company.ID
+		}
+	}
+	audit.Write(ctx, h.pool, entry)
+	httpx.JSON(w, http.StatusOK, map[string]any{"restored": name, "safetyCopy": safety.Name})
+}
+
+var errAfter = errors.New("after restore")

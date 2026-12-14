@@ -9,6 +9,10 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   poweredByHeader: false,
+  experimental: {
+    // The /api proxy below waits this long for the API: a database backup or restore can take minutes.
+    proxyTimeout: 30 * 60 * 1000,
+  },
   turbopack: {
     rules: {
       "*.css": {

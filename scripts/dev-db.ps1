@@ -54,6 +54,18 @@ function Update-EnvDatabase {
   }
 }
 
+# Tells the API where pg_dump, pg_restore and psql are, for the Database Backup screen.
+# Leaves a PG_BIN that already has a value alone.
+function Update-EnvPgBin {
+  if (-not (Test-Path $envFile)) { return }
+  $envText = Get-Content $envFile -Raw
+  if ($envText -match '(?m)^PG_BIN=\S') { return }
+  if ($envText -match '(?m)^PG_BIN=') { $envText = $envText -replace '(?m)^PG_BIN=.*$', "PG_BIN=$PgBin" }
+  else { $envText = $envText.TrimEnd() + "`r`nPG_BIN=$PgBin`r`n" }
+  Set-Content -Path $envFile -Value $envText -NoNewline -Encoding utf8
+  Write-Host "backend\.env now has PG_BIN=$PgBin (used by Database Backup)."
+}
+
 function Test-Running {
   & (Join-Path $PgBin 'pg_ctl.exe') -D $dataDir status *> $null
   return ($LASTEXITCODE -eq 0)
@@ -98,6 +110,7 @@ switch ($Command) {
       Write-Host "Wrote backend\.env"
     }
     Update-EnvDatabase
+    Update-EnvPgBin
     Write-Host "Dev database ready: localhost:$Port, database $DbName."
   }
   'reset' {
