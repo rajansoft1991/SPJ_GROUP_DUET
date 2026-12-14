@@ -8,7 +8,7 @@ Multi-company ERP for SPJ GROUP (Santan Parwati): one sign-in, many companies, a
 | Web | Next.js 16 (App Router, Cache Components), React 19, Tailwind v4, TanStack Query | `frontend/` |
 | Database | PostgreSQL 17 | dev cluster in `.dev/` (not committed) |
 
-The organisation model is **Group → Business category → Sub-category → Type of business → Company → Branch**. A company can have several types of business (one primary); its modules are the union of what its types enable, plus company-level additions.
+The organisation model is **Group of Companies → Business Category → Business Sub-Category → Type of Business → Company → Branch / Location**. A company can have several types of business (one primary); its modules are the union of what its types enable, plus company-level additions. These six levels are final and locked by the owner: see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before changing them, and [CLAUDE.md](CLAUDE.md) for the rules every AI agent and developer follows.
 
 ## Run it locally
 
