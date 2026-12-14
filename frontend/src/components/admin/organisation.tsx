@@ -42,7 +42,9 @@ export function BranchesView() {
         {(data) =>
           data.branches.length === 0 ? (
             <Card>
-              <EmptyState icon={<MapPin />} title="No locations yet" />
+              <EmptyState icon={<MapPin />} title="No branch yet">
+                A group admin maps a branch to this company from Group Business, Branch Location. The first one mapped becomes its head office.
+              </EmptyState>
             </Card>
           ) : (
             <Card className="overflow-hidden">

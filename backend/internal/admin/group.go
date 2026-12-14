@@ -264,7 +264,7 @@ func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := h.pool.Query(q.ctx, `
 		SELECT c.id, c.code, c.short_name, c.legal_name, c.tax_id, c.status,
-		       (SELECT count(*) FROM branches b WHERE b.company_id = c.id),
+		       (SELECT count(*) FROM branches b WHERE b.company_id = c.id AND b.is_active),
 		       COALESCE((SELECT array_agg(m.code ORDER BY m.sort_order) FROM company_enabled_modules e JOIN modules m ON m.id = e.module_id WHERE e.company_id = c.id), '{}')
 		  FROM companies c WHERE c.group_id = $1 ORDER BY c.status, c.short_name`, gid)
 	if err != nil {
@@ -736,7 +736,9 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		ShortName       string `json:"shortName"`
 		TaxID           string `json:"taxId"`
 		FiscalYearStart int    `json:"fiscalYearStart"`
-		HeadOffice      struct {
+		// HeadOffice is optional: without it the company starts with no location, and the first
+		// location mapped to it later becomes its head office.
+		HeadOffice *struct {
 			// LocationID picks a location the group already has; otherwise a new one is made.
 			LocationID *uuid.UUID `json:"locationId"`
 			Code       string     `json:"code"`
@@ -755,11 +757,13 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 	in.Code = strings.ToUpper(strings.TrimSpace(in.Code))
 	in.LegalName, in.ShortName = strings.TrimSpace(in.LegalName), strings.TrimSpace(in.ShortName)
 	in.TaxID = strings.ToUpper(strings.TrimSpace(in.TaxID))
-	ho := &in.HeadOffice
-	ho.Code, ho.Name = strings.ToUpper(strings.TrimSpace(ho.Code)), strings.TrimSpace(ho.Name)
-	ho.State, ho.City = strings.TrimSpace(ho.State), strings.TrimSpace(ho.City)
-	if ho.Code == "" {
-		ho.Code = "HO"
+	ho := in.HeadOffice
+	if ho != nil {
+		ho.Code, ho.Name = strings.ToUpper(strings.TrimSpace(ho.Code)), strings.TrimSpace(ho.Name)
+		ho.State, ho.City = strings.TrimSpace(ho.State), strings.TrimSpace(ho.City)
+		if ho.Code == "" {
+			ho.Code = "HO"
+		}
 	}
 	f := map[string]string{}
 	if !companyCode.MatchString(in.Code) {
@@ -777,7 +781,7 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 	if in.FiscalYearStart < 1 || in.FiscalYearStart > 12 {
 		f["fiscalYearStart"] = "Choose a month."
 	}
-	if ho.LocationID == nil {
+	if ho != nil && ho.LocationID == nil {
 		if !branchCode.MatchString(ho.Code) {
 			f["headOffice.code"] = "Use 2 to 10 capital letters or digits."
 		}
@@ -810,6 +814,10 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := writeTypes(q, tx, id, in.companyTypesInput); err != nil {
 			return err
+		}
+		if ho == nil {
+			q.audit(tx, "group.company_created", "company", id.String(), map[string]any{"code": in.Code, "company": in.ShortName, "headOffice": "not yet"})
+			return nil
 		}
 		loc := uuid.Nil
 		if ho.LocationID != nil {
