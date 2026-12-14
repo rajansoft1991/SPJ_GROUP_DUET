@@ -41,6 +41,8 @@ func (h *Handler) groupRoutes(r chi.Router) {
 		r.Put("/locations/{locationID}", h.updateLocation)
 		r.Delete("/locations/{locationID}", h.deleteLocation)
 		r.Put("/locations/{locationID}/companies", h.setLocationCompanies)
+		r.Get("/recycle-bin", h.groupBin)
+		r.Post("/recycle-bin/{level}/{id}/restore", h.groupBinRestore)
 	})
 }
 
@@ -172,7 +174,7 @@ func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request) {
 		rows, err := h.pool.Query(q.ctx, `
 			SELECT k.id, k.code, k.name, k.sort_order,
 			       COALESCE((SELECT array_agg(m.code ORDER BY m.sort_order) FROM business_category_modules km JOIN modules m ON m.id = km.module_id WHERE km.category_id = k.id), '{}')
-			  FROM business_categories k WHERE k.group_id = $1 ORDER BY k.sort_order, k.name`, gid)
+			  FROM business_categories k WHERE k.group_id = $1 AND k.deleted_at IS NULL ORDER BY k.sort_order, k.name`, gid)
 		if err != nil {
 			return err
 		}
@@ -192,7 +194,7 @@ func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request) {
 		rows, err = h.pool.Query(q.ctx, `
 			SELECT s.id, s.category_id, s.code, s.name, s.sort_order
 			  FROM business_sub_categories s JOIN business_categories k ON k.id = s.category_id
-			 WHERE k.group_id = $1 ORDER BY s.sort_order, s.name`, gid)
+			 WHERE k.group_id = $1 AND s.deleted_at IS NULL AND k.deleted_at IS NULL ORDER BY s.sort_order, s.name`, gid)
 		if err != nil {
 			return err
 		}
@@ -215,7 +217,7 @@ func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request) {
 			       (SELECT count(*) FROM company_business_types cbt WHERE cbt.business_type_id = t.id),
 			       COALESCE((SELECT array_agg(m.code ORDER BY m.sort_order) FROM business_type_enabled_modules e JOIN modules m ON m.id = e.module_id WHERE e.business_type_id = t.id), '{}')
 			  FROM business_types t JOIN business_sub_categories s ON s.id = t.sub_category_id JOIN business_categories k ON k.id = s.category_id
-			 WHERE k.group_id = $1 ORDER BY t.sort_order, t.name`, gid)
+			 WHERE k.group_id = $1 AND t.deleted_at IS NULL AND s.deleted_at IS NULL AND k.deleted_at IS NULL ORDER BY t.sort_order, t.name`, gid)
 		if err != nil {
 			return err
 		}
@@ -386,12 +388,13 @@ func (h *Handler) nodeInGroup(q *req, level string, id uuid.UUID) (bool, error) 
 	var sql string
 	switch level {
 	case "category":
-		sql = `SELECT EXISTS (SELECT 1 FROM business_categories WHERE id = $1 AND group_id = $2)`
+		sql = `SELECT EXISTS (SELECT 1 FROM business_categories WHERE id = $1 AND group_id = $2 AND deleted_at IS NULL)`
 	case "subCategory":
-		sql = `SELECT EXISTS (SELECT 1 FROM business_sub_categories s JOIN business_categories k ON k.id = s.category_id WHERE s.id = $1 AND k.group_id = $2)`
+		sql = `SELECT EXISTS (SELECT 1 FROM business_sub_categories s JOIN business_categories k ON k.id = s.category_id WHERE s.id = $1 AND k.group_id = $2 AND s.deleted_at IS NULL AND k.deleted_at IS NULL)`
 	case "type":
 		sql = `SELECT EXISTS (SELECT 1 FROM business_types t JOIN business_sub_categories s ON s.id = t.sub_category_id
-		                      JOIN business_categories k ON k.id = s.category_id WHERE t.id = $1 AND k.group_id = $2)`
+		                      JOIN business_categories k ON k.id = s.category_id WHERE t.id = $1 AND k.group_id = $2
+		                      AND t.deleted_at IS NULL AND s.deleted_at IS NULL AND k.deleted_at IS NULL)`
 	default:
 		return false, nil
 	}
@@ -550,9 +553,9 @@ func (h *Handler) deleteNode(w http.ResponseWriter, r *http.Request) {
 	var childSQL string
 	switch level {
 	case "category":
-		childSQL = `SELECT count(*) FROM business_sub_categories WHERE category_id = $1`
+		childSQL = `SELECT count(*) FROM business_sub_categories WHERE category_id = $1 AND deleted_at IS NULL`
 	case "subCategory":
-		childSQL = `SELECT count(*) FROM business_types WHERE sub_category_id = $1`
+		childSQL = `SELECT count(*) FROM business_types WHERE sub_category_id = $1 AND deleted_at IS NULL`
 	default:
 		childSQL = `SELECT count(*) FROM company_business_types WHERE business_type_id = $1`
 	}
@@ -564,7 +567,7 @@ func (h *Handler) deleteNode(w http.ResponseWriter, r *http.Request) {
 		companies, children = children, 0
 	}
 	if err := h.pool.QueryRow(q.ctx,
-		`SELECT (SELECT count(*) FROM role_assignments WHERE `+col+` = $1) + (SELECT count(*) FROM roles WHERE `+col+` = $1)`, id).Scan(&uses); err != nil {
+		`SELECT (SELECT count(*) FROM role_assignments WHERE `+col+` = $1) + (SELECT count(*) FROM roles WHERE `+col+` = $1 AND deleted_at IS NULL)`, id).Scan(&uses); err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
@@ -580,7 +583,7 @@ func (h *Handler) deleteNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(q.ctx, `DELETE FROM `+t.table+` WHERE id = $1`, id); err != nil {
+		if _, err := tx.Exec(q.ctx, `UPDATE `+t.table+` SET deleted_at = now(), deleted_by = $2 WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "group.node_deleted", level, id.String(), nil)
@@ -813,7 +816,7 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		}
 		loc := uuid.Nil
 		if ho.LocationID != nil {
-			if err := tx.QueryRow(q.ctx, `SELECT id FROM locations WHERE id = $1 AND group_id = $2`, *ho.LocationID, q.nodes.group.ID).Scan(&loc); err != nil {
+			if err := tx.QueryRow(q.ctx, `SELECT id FROM locations WHERE id = $1 AND group_id = $2 AND deleted_at IS NULL`, *ho.LocationID, q.nodes.group.ID).Scan(&loc); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return errLocation{"headOffice.locationId", "Choose a location of this group."}
 				}

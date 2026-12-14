@@ -338,6 +338,7 @@ function Detail({ g }: { g: Receipt }) {
         onConfirm={() => remove.mutate()}
       >
         <p>The draft for {s.name} is removed. It never had a number, so no gap is left in the series.</p>
+        <p className="mt-2">It moves to the Recycle Bin under Administration, where it can be restored.</p>
       </ConfirmDialog>
 
       <FormDialog

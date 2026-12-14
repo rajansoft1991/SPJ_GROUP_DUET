@@ -590,7 +590,7 @@ func (h *Handler) remove(w http.ResponseWriter, r *http.Request) {
 		if s.status != "draft" {
 			return conflict("not_draft", "A numbered goods receipt cannot be deleted. Cancel it instead.")
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE goods_receipts SET deleted_at = now(), updated_by = $2, updated_at = now() WHERE id = $1`,
+		if _, err := tx.Exec(q.ctx, `UPDATE goods_receipts SET deleted_at = now(), deleted_by = $2, updated_by = $2, updated_at = now() WHERE id = $1`,
 			id, q.p.UserID); err != nil {
 			return err
 		}

@@ -300,6 +300,7 @@ function Detail({ entry: d }: { entry: Journal }) {
         onConfirm={() => remove.mutate()}
       >
         <p>The draft is removed from the list. It was never posted and never had a number, so the books do not change.</p>
+        <p className="mt-2">It moves to the Recycle Bin under Administration, where it can be restored.</p>
       </ConfirmDialog>
 
       <FormDialog

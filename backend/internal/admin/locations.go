@@ -44,7 +44,7 @@ type groupLocation struct {
 
 // groupLocations lists the group's locations with the companies that have a branch there.
 func (h *Handler) groupLocations(ctx context.Context, group uuid.UUID) ([]*groupLocation, error) {
-	rows, err := h.pool.Query(ctx, `SELECT id, code, name, address FROM locations WHERE group_id = $1 ORDER BY name, code`, group)
+	rows, err := h.pool.Query(ctx, `SELECT id, code, name, address FROM locations WHERE group_id = $1 AND deleted_at IS NULL ORDER BY name, code`, group)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +111,7 @@ func (in *locationInput) check() map[string]string {
 // codeTaken returns the name of another location of the group that uses code, or "".
 func codeTaken(ctx context.Context, tx pgx.Tx, group uuid.UUID, code string, except uuid.UUID) (string, error) {
 	var name string
-	err := tx.QueryRow(ctx, `SELECT name FROM locations WHERE group_id = $1 AND code = $2 AND id <> $3 ORDER BY name LIMIT 1`,
+	err := tx.QueryRow(ctx, `SELECT name FROM locations WHERE group_id = $1 AND code = $2 AND id <> $3 AND deleted_at IS NULL ORDER BY name LIMIT 1`,
 		group, code, except).Scan(&name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
@@ -262,7 +262,7 @@ func (h *Handler) locationInGroup(w http.ResponseWriter, r *http.Request, q *req
 		return uuid.Nil, "", "", false
 	}
 	var code, name string
-	err := h.pool.QueryRow(q.ctx, `SELECT code, name FROM locations WHERE id = $1 AND group_id = $2`, id, q.nodes.group.ID).Scan(&code, &name)
+	err := h.pool.QueryRow(q.ctx, `SELECT code, name FROM locations WHERE id = $1 AND group_id = $2 AND deleted_at IS NULL`, id, q.nodes.group.ID).Scan(&code, &name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		httpx.Fail(w, http.StatusNotFound, "not_found", "Location not found.")
 		return uuid.Nil, "", "", false
@@ -347,7 +347,7 @@ func (h *Handler) deleteLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(q.ctx, `DELETE FROM locations WHERE id = $1`, id); err != nil {
+		if _, err := tx.Exec(q.ctx, `UPDATE locations SET deleted_at = now(), deleted_by = $2 WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "group.location_deleted", "location", id.String(), map[string]any{"location": name, "code": code})
@@ -445,7 +445,7 @@ func (h *Handler) setCompanyLocations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(q.ctx, `SELECT id FROM locations WHERE group_id = $1`, q.nodes.group.ID)
+		rows, err := tx.Query(q.ctx, `SELECT id FROM locations WHERE group_id = $1 AND deleted_at IS NULL`, q.nodes.group.ID)
 		if err != nil {
 			return err
 		}

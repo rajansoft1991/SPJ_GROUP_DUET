@@ -286,7 +286,7 @@ func (h *Handler) checkGrant(w http.ResponseWriter, q *req, in grantInput) (*che
 	var companyRole *uuid.UUID
 	err := h.pool.QueryRow(q.ctx, `
 		SELECT r.name, r.company_id FROM roles r
-		 WHERE r.id = $1 AND ((r.group_id IS NULL AND r.company_id IS NULL)
+		 WHERE r.id = $1 AND r.deleted_at IS NULL AND ((r.group_id IS NULL AND r.company_id IS NULL)
 		       OR (r.group_id = $2 AND r.company_id IS NULL) OR r.company_id = $3)`,
 		in.RoleID, q.nodes.group.ID, q.company).Scan(&name, &companyRole)
 	if errors.Is(err, pgx.ErrNoRows) {

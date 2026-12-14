@@ -312,6 +312,7 @@ export function RunDetailView({ runId }: { runId: string }) {
       >
         {act.error && <Alert tone="error">{formError(act.error, [])}</Alert>}
         <p>The draft and its payslips are removed. You can make a new run for the month afterwards.</p>
+        <p className="mt-2">It moves to the Recycle Bin under Administration, where it can be restored.</p>
       </ConfirmDialog>
       <ConfirmDialog
         open={confirm === "cancel"}

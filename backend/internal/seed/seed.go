@@ -108,7 +108,7 @@ var (
 		{"AUDITOR", "Auditor", "Read-only access to records and reports.", false, []permDef{
 			{"finance.*", readOnly}, {"sales.*", readOnly}, {"purchase.*", readOnly}, {"inventory.*", readOnly},
 			{"manufacturing.*", readOnly}, {"pos.*", readOnly}, {"hr.*", readOnly}, {"payroll.*", readOnly},
-			{"reports.*", readOnly}, {"admin.audit", readOnly}}},
+			{"reports.*", readOnly}, {"admin.audit", readOnly}, {"admin.recycle_bin", readOnly}}},
 		{"FINANCE_VIEWER", "Finance Viewer", "Views finance records and statements.", false, []permDef{
 			{"finance.*", []string{"VIEW", "READ", "DOWNLOAD"}}, {"reports.finance", []string{"VIEW", "READ", "DOWNLOAD"}},
 			{"reports.gst", []string{"VIEW", "READ", "DOWNLOAD"}}}},
@@ -264,7 +264,7 @@ func addRoles(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, roleIDs map[str
 	added := 0
 	for _, r := range roles {
 		var id uuid.UUID
-		err := tx.QueryRow(ctx, `SELECT id FROM roles WHERE group_id = $1 AND company_id IS NULL AND code = $2`, groupID, r.code).Scan(&id)
+		err := tx.QueryRow(ctx, `SELECT id FROM roles WHERE group_id = $1 AND company_id IS NULL AND code = $2 AND deleted_at IS NULL`, groupID, r.code).Scan(&id)
 		if err == nil {
 			roleIDs[r.code] = id
 			continue
@@ -401,7 +401,7 @@ func ensureLocation(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, code, nam
 	var id uuid.UUID
 	err := tx.QueryRow(ctx, `
 		INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (group_id, code, name) DO UPDATE SET code = EXCLUDED.code
+		ON CONFLICT (group_id, code, name) WHERE deleted_at IS NULL DO UPDATE SET code = EXCLUDED.code
 		RETURNING id`, newID(), groupID, code, name, address).Scan(&id)
 	return id, err
 }

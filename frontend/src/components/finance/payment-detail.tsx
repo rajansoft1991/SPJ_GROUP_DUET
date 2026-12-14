@@ -313,6 +313,7 @@ function Detail({ payment: d }: { payment: Payment }) {
         onConfirm={() => remove.mutate()}
       >
         <p>The draft is removed from the list. It was never posted, so the books and the {docNoun}s do not change.</p>
+        <p className="mt-2">It moves to the Recycle Bin under Administration, where it can be restored.</p>
       </ConfirmDialog>
 
       <FormDialog

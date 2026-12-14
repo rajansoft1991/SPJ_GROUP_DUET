@@ -363,6 +363,7 @@ function Detail({ data }: { data: OrderResponse }) {
         onConfirm={() => remove.mutate()}
       >
         <p>The draft is removed. It never moved any stock and never had a number, so nothing else changes.</p>
+        <p className="mt-2">It moves to the Recycle Bin under Administration, where it can be restored.</p>
       </ConfirmDialog>
 
       <FormDialog

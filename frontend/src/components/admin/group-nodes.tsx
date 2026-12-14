@@ -528,7 +528,7 @@ function DeleteNode({ node, onClose }: { node: { level: NodeLevel; id: string; n
   });
   return (
     <ConfirmDialog open onOpenChange={(o) => !o && onClose()} title={`Delete ${node.name}?`} confirmLabel="Delete" destructive loading={del.isPending} onConfirm={() => del.mutate()}>
-      Only an empty {LEVEL_WORD[node.level]} can be deleted: nothing under it, no company using it, and no role or grant tied to it.
+      Only an empty {LEVEL_WORD[node.level]} can be deleted: nothing under it, no company using it, and no role or grant tied to it. It moves to the Recycle Bin, where it can be restored.
     </ConfirmDialog>
   );
 }
