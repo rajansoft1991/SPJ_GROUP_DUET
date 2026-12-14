@@ -214,7 +214,11 @@ function TreeCompany({ c, shared, onLocations }: { c: GroupCompany; shared: bool
         )}
       </div>
       <ul className="mt-2 flex flex-wrap gap-1.5">
-        {c.locations.length === 0 && <li className="text-[0.8125rem] text-muted-foreground">No locations yet.</li>}
+        {!c.locations.some((l) => l.isActive) && (
+          <li>
+            <Badge tone="warning">No branch yet</Badge>
+          </li>
+        )}
         {c.locations.map((l) => (
           <li key={l.id}>
             <Badge tone={!l.isActive ? "outline" : l.kind === "head_office" ? "primary" : "neutral"}>
@@ -372,7 +376,7 @@ function CompaniesView({ d }: { d: GroupSetup }) {
                   </div>
                 </TD>
                 <TD className="max-w-64 text-[0.8125rem]">{c.modules.map(name).join(", ")}</TD>
-                <TD className="text-right tabular-nums">{c.branches}</TD>
+                <TD className="text-right tabular-nums">{c.branches > 0 ? c.branches : <Badge tone="warning">No branch yet</Badge>}</TD>
                 <TD>
                   <Badge tone={c.status === "active" ? "success" : "outline"}>{c.status === "active" ? "Open" : "Closed"}</Badge>
                 </TD>
@@ -406,7 +410,7 @@ function CompaniesView({ d }: { d: GroupSetup }) {
       </Card>
       <p className="text-[0.8125rem] text-muted-foreground">
         Locations (head office, branches, plants, warehouses, stores) can be added and changed here for any company. Users and the rest of a
-        company&apos;s settings are managed after switching to that company. A new company gets a head office; its chart of accounts and document
+        company&apos;s settings are managed after switching to that company. A new company gets a head office, or none until a branch is mapped to it (the first one mapped becomes the head office); its chart of accounts and document
         numbering start the first time they are used.
       </p>
       {adding && <CompanyDialog d={d} onClose={() => setAdding(false)} />}
@@ -482,6 +486,9 @@ function TypePicker({
   );
 }
 
+/** The head office choice for a company that gets its first branch later. */
+const NO_HEAD_OFFICE = "none";
+
 function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => void }) {
   const { call, refresh } = useAdminCall();
   const [code, setCode] = useState("");
@@ -506,10 +513,19 @@ function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => void }) {
         fiscalYearStart: fy,
         typeIds: ids,
         primaryTypeId: primary || null,
-        headOffice: hoLocation ? { locationId: hoLocation } : { code: hoCode, name: hoName, city: hoCity, state: hoState },
+        headOffice:
+          hoLocation === NO_HEAD_OFFICE
+            ? null
+            : hoLocation
+              ? { locationId: hoLocation }
+              : { code: hoCode, name: hoName, city: hoCity, state: hoState },
       }),
     onSuccess: () => {
-      toast.success(`${shortName} added. Switch to it from the company menu to add branches and users.`);
+      toast.success(
+        hoLocation === NO_HEAD_OFFICE
+          ? `${shortName} added with no branch yet. Map a branch to it from Branch Location, or with Locations here.`
+          : `${shortName} added. Switch to it from the company menu to add branches and users.`,
+      );
       refresh(true); // the company switcher lists it now
       onClose();
     },
@@ -597,8 +613,14 @@ function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => void }) {
             setPrimary(p);
           }}
         />
-        <Field label="Head office" htmlFor="co-ho-at" error={errors["headOffice.locationId"]} hint="Pick a branch the group already has, or make a new one.">
+        <Field
+          label="Head office"
+          htmlFor="co-ho-at"
+          error={errors["headOffice.locationId"]}
+          hint="Optional. Pick a branch the group already has, make a new one, or leave it for later: the first branch mapped to the company becomes its head office."
+        >
           <Select id="co-ho-at" value={hoLocation} onChange={(e) => setHoLocation(e.target.value)}>
+            <option value={NO_HEAD_OFFICE}>No head office yet (map one later)</option>
             <option value="">New branch</option>
             {d.locations.map((l) => (
               <option key={l.id} value={l.id}>
@@ -607,6 +629,11 @@ function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => void }) {
             ))}
           </Select>
         </Field>
+        {hoLocation === NO_HEAD_OFFICE && (
+          <Alert tone="info">
+            Until a branch is mapped, the company shows &ldquo;No branch yet&rdquo; and bills, vouchers and stock cannot be entered for it.
+          </Alert>
+        )}
         {!hoLocation && (
           <>
             <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
@@ -1040,7 +1067,11 @@ function CompanyBranchesDialog({ d, company, onClose }: { d: GroupSetup; company
         {general && <Alert tone="error">{general}</Alert>}
         <TickList
           legend="Group branches"
-          hint="A ticked branch opens for this company with its own stock and bill numbers. Taking one off closes it for this company; its records stay."
+          hint={
+            company.branches > 0
+              ? "A ticked branch opens for this company with its own stock and bill numbers. Taking one off closes it for this company; its records stay."
+              : "This company has no branch yet. The first branch you tick becomes its head office; the rest open as branches."
+          }
           items={d.locations.map((l) => {
             const m = mine(l);
             const others = l.companies.filter((c) => c.companyId !== company.id && c.isActive).map((c) => c.shortName);

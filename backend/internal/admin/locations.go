@@ -132,7 +132,13 @@ type errLocation struct{ field, msg string }
 func (e errLocation) Error() string { return e.msg }
 
 // attach opens the location for the company: it reopens the company's branch there, or adds one.
+// A company made without a head office gets one this way: the first location it opens becomes it.
 func attach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (bool, error) {
+	var hasHead bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM branches WHERE company_id = $1 AND kind = 'head_office' AND is_active)`,
+		company).Scan(&hasHead); err != nil {
+		return false, err
+	}
 	var bid uuid.UUID
 	var active bool
 	err := tx.QueryRow(ctx, `SELECT id, is_active FROM branches WHERE company_id = $1 AND location_id = $2`, company, loc).Scan(&bid, &active)
@@ -140,7 +146,11 @@ func attach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (bool, error
 		if active {
 			return false, nil
 		}
-		_, err = tx.Exec(ctx, `UPDATE branches SET is_active = true WHERE id = $1`, bid)
+		if hasHead {
+			_, err = tx.Exec(ctx, `UPDATE branches SET is_active = true WHERE id = $1`, bid)
+		} else {
+			_, err = tx.Exec(ctx, `UPDATE branches SET is_active = true, kind = 'head_office' WHERE id = $1`, bid)
+		}
 		return true, err
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -154,9 +164,13 @@ func attach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (bool, error
 	if other != "" {
 		return false, errLocation{"companyIds", fmt.Sprintf("%s already has a location with code %s (%s). Change one of the codes first.", short, code, other)}
 	}
+	kind := "branch"
+	if !hasHead {
+		kind = "head_office"
+	}
 	_, err = tx.Exec(ctx, `INSERT INTO branches (id, company_id, location_id, code, name, kind, address)
-		SELECT $1, $2, l.id, l.code, l.name, 'branch', l.address FROM locations l WHERE l.id = $3`,
-		uuid.Must(uuid.NewV7()), company, loc)
+		SELECT $1, $2, l.id, l.code, l.name, $4, l.address FROM locations l WHERE l.id = $3`,
+		uuid.Must(uuid.NewV7()), company, loc, kind)
 	return true, err
 }
 
@@ -440,10 +454,6 @@ func (h *Handler) setCompanyLocations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if len(in.LocationIDs) == 0 {
-		invalid(w, map[string]string{"locationIds": "A company needs at least its head office."})
-		return
-	}
 	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `SELECT id FROM locations WHERE group_id = $1`, q.nodes.group.ID)
 		if err != nil {
@@ -459,9 +469,18 @@ func (h *Handler) setCompanyLocations(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		added, removed := 0, 0
+		// Ticked locations open in the order given, so for a company without a head office
+		// the first one becomes it; then the rest close.
+		order := slices.Compact(slices.Clone(in.LocationIDs))
 		for _, l := range all {
+			if !slices.Contains(order, l) {
+				order = append(order, l)
+			}
+		}
+		for _, l := range order {
 			var changed bool
-			if slices.Contains(in.LocationIDs, l) {
+			open := slices.Contains(in.LocationIDs, l)
+			if open {
 				changed, err = attach(q.ctx, tx, company, l)
 			} else {
 				changed, err = detach(q.ctx, tx, company, l)
@@ -474,7 +493,7 @@ func (h *Handler) setCompanyLocations(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if changed {
-				if slices.Contains(in.LocationIDs, l) {
+				if open {
 					added++
 				} else {
 					removed++
