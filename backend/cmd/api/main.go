@@ -21,6 +21,7 @@ import (
 	"spjerp/internal/admin"
 	"spjerp/internal/auth"
 	"spjerp/internal/authz"
+	"spjerp/internal/backup"
 	"spjerp/internal/config"
 	"spjerp/internal/db"
 	"spjerp/internal/einvoice"
@@ -135,6 +136,24 @@ func run() error {
 	notesH := notes.NewHandler(pool)
 	receiptsH := receipts.NewHandler(pool)
 	einvoiceH := einvoice.NewHandler(pool)
+	backupStore, err := backup.NewStore(cfg.BackupDir, cfg.PGBin, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	backupH := backup.NewHandler(pool, backupStore, func(ctx context.Context) error {
+		// The same steps as at start, for a backup made by an older version of the app.
+		if err := db.Migrate(cfg.DatabaseURL); err != nil {
+			return err
+		}
+		if err := stock.Backfill(ctx, pool); err != nil {
+			return err
+		}
+		if err := ledger.Backfill(ctx, pool); err != nil {
+			return err
+		}
+		engine.BumpEpoch()
+		return nil
+	})
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, middleware.RealIP, httpx.Logger, middleware.Recoverer,
@@ -144,6 +163,7 @@ func run() error {
 	})
 
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(backupH.Guard)
 		r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 			if err := pool.Ping(r.Context()); err != nil {
 				httpx.Fail(w, http.StatusServiceUnavailable, "db_down", "Database unavailable.")
@@ -198,6 +218,7 @@ func run() error {
 						receiptsH.Routes(r)
 						einvoiceH.Routes(r)
 						einvoiceH.EWBRoutes(r)
+						backupH.Routes(r)
 					})
 				})
 			})

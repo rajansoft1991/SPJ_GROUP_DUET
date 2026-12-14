@@ -40,6 +40,12 @@ type Config struct {
 	// admins (MFA_FOR_ADMINS). Off unless set to true: for now everyone signs in with a password,
 	// and two-step sign-in stays optional per user.
 	MFAForAdmins bool
+	// PGBin is the folder holding pg_dump, pg_restore and psql (PG_BIN). Empty means they are
+	// looked up on PATH. Database backups on the Administration screen need them.
+	PGBin string
+	// BackupDir is where database backups are written and read (BACKUP_DIR, default "backups"
+	// next to where the API runs).
+	BackupDir string
 }
 
 func (c Config) IsDev() bool { return c.Env == "development" }
@@ -76,8 +82,10 @@ func Load(envFile string) (Config, error) {
 			User:     get("SMTP_USER", ""),
 			Password: get("SMTP_PASSWORD", ""),
 		},
-		MailFrom: get("MAIL_FROM", "SPJ GROUP ERP <no-reply@spj.local>"),
-		SeedDemo: get("SEED_DEMO", "false") == "true",
+		MailFrom:  get("MAIL_FROM", "SPJ GROUP ERP <no-reply@spj.local>"),
+		SeedDemo:  get("SEED_DEMO", "false") == "true",
+		PGBin:     get("PG_BIN", ""),
+		BackupDir: get("BACKUP_DIR", "backups"),
 	}
 
 	if cfg.DatabaseURL == "" {

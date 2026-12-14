@@ -30,6 +30,10 @@ services:
       APP_BASE_URL: https://${DOMAIN:?set DOMAIN in deploy/.env}
       COOKIE_SECURE: "true"
       SEED_DEMO: "false"
+      # The Database Backup screen keeps its files here, next to the daily backups.
+      BACKUP_DIR: /backups
+    volumes:
+      - ./backups:/backups
     depends_on:
       db:
         condition: service_healthy

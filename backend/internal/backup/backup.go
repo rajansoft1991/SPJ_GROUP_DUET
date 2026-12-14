@@ -1,0 +1,388 @@
+// Package backup makes, lists and restores whole-database backups with PostgreSQL's own tools
+// (pg_dump, pg_restore and psql), for the Database backup screen of super admins.
+//
+// A backup is a pg_dump custom-format file (.dump) in one folder. A restore replaces every
+// table of the database with the backup's in a single transaction, so it either all comes back
+// or nothing changes; a backup of the current data is taken first, just in case.
+package backup
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+	_ "time/tzdata" // India time for file names, also where the OS has no time zone data
+)
+
+// Kinds of backup, told apart by the file name's start.
+const (
+	KindManual        = "manual"
+	KindBeforeRestore = "beforeRestore"
+	KindUploaded      = "uploaded"
+	KindDaily         = "daily" // written by deploy/backup.sh on the server
+)
+
+var prefixes = []struct{ prefix, kind string }{
+	{"spj_group_duet-", KindManual},
+	{"before-restore-", KindBeforeRestore},
+	{"uploaded-", KindUploaded},
+	{"spj-", KindDaily},
+}
+
+// validName keeps every file name a plain name inside the backup folder.
+var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.dump$`)
+
+var india = func() *time.Location {
+	if l, err := time.LoadLocation("Asia/Kolkata"); err == nil {
+		return l
+	}
+	return time.FixedZone("IST", 5*3600+1800)
+}()
+
+type File struct {
+	Name      string    `json:"name"`
+	Size      int64     `json:"size"`
+	CreatedAt time.Time `json:"createdAt"`
+	Kind      string    `json:"kind"`
+}
+
+// Store runs the PostgreSQL tools against one database and keeps the backups in one folder.
+type Store struct {
+	dir   string
+	pgBin string
+	dbURL string // without the password
+	pass  string
+}
+
+func NewStore(dir, pgBin, databaseURL string) (*Store, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	u, err := url.Parse(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse DATABASE_URL: %w", err)
+	}
+	pass := ""
+	if u.User != nil {
+		pass, _ = u.User.Password()
+		u.User = url.User(u.User.Username())
+	}
+	// The password goes to the tools in PGPASSWORD, never on their command line.
+	return &Store{dir: abs, pgBin: pgBin, dbURL: u.String(), pass: pass}, nil
+}
+
+func (s *Store) Dir() string { return s.dir }
+
+// tool finds pg_dump, pg_restore or psql: in PG_BIN when set, otherwise on PATH.
+func (s *Store) tool(name string) (string, error) {
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if s.pgBin != "" {
+		p := filepath.Join(s.pgBin, name)
+		if _, err := os.Stat(p); err != nil {
+			return "", fmt.Errorf("%s was not found in PG_BIN (%s)", name, s.pgBin)
+		}
+		return p, nil
+	}
+	p, err := exec.LookPath(name)
+	if err != nil {
+		return "", fmt.Errorf("%s was not found; set PG_BIN in backend\\.env to the PostgreSQL bin folder", name)
+	}
+	return p, nil
+}
+
+// Check reports what stops backups from working, or nil when the tools are there.
+func (s *Store) Check() error {
+	for _, t := range []string{"pg_dump", "pg_restore", "psql"} {
+		if _, err := s.tool(t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) command(ctx context.Context, tool string, args ...string) (*exec.Cmd, error) {
+	p, err := s.tool(tool)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, p, args...)
+	cmd.Env = append(os.Environ(), "PGPASSWORD="+s.pass, "PGCONNECT_TIMEOUT=10")
+	return cmd, nil
+}
+
+// run runs a tool and turns a failure into an error carrying the end of its message.
+func run(cmd *exec.Cmd) error {
+	var stderr tail
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return toolError(cmd, err, stderr.String())
+	}
+	return nil
+}
+
+func toolError(cmd *exec.Cmd, err error, stderr string) error {
+	msg := strings.TrimSpace(stderr)
+	if msg == "" {
+		msg = err.Error()
+	}
+	return fmt.Errorf("%s: %s", filepath.Base(cmd.Path), msg)
+}
+
+// tail keeps the last 4 KB written to it: enough of a tool's error message.
+type tail struct{ b []byte }
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > 4096 {
+		t.b = t.b[len(t.b)-4096:]
+	}
+	return len(p), nil
+}
+
+func (t *tail) String() string { return string(t.b) }
+
+func kindOf(name string) string {
+	for _, p := range prefixes {
+		if strings.HasPrefix(name, p.prefix) {
+			return p.kind
+		}
+	}
+	return KindUploaded
+}
+
+// List returns the backups, newest first.
+func (s *Store) List() ([]File, error) {
+	entries, err := os.ReadDir(s.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return []File{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	files := []File{}
+	for _, e := range entries {
+		if e.IsDir() || !validName.MatchString(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, File{Name: e.Name(), Size: info.Size(), CreatedAt: info.ModTime(), Kind: kindOf(e.Name())})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].CreatedAt.After(files[j].CreatedAt) })
+	return files, nil
+}
+
+// Path returns the full path of an existing backup, or os.ErrNotExist.
+func (s *Store) Path(name string) (string, error) {
+	if !validName.MatchString(name) {
+		return "", os.ErrNotExist
+	}
+	p := filepath.Join(s.dir, name)
+	info, err := os.Stat(p)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", os.ErrNotExist
+	}
+	return p, nil
+}
+
+func (s *Store) newName(prefix string) string {
+	return prefix + time.Now().In(india).Format("2006-01-02_150405") + ".dump"
+}
+
+// Create writes a new backup of the whole database and returns it.
+func (s *Store) Create(ctx context.Context, prefix string) (File, error) {
+	if err := os.MkdirAll(s.dir, 0o750); err != nil {
+		return File{}, err
+	}
+	name := s.newName(prefix)
+	p := filepath.Join(s.dir, name)
+	part := p + ".part"
+	cmd, err := s.command(ctx, "pg_dump", "--format=custom", "--no-owner", "--file="+part, "--dbname="+s.dbURL)
+	if err != nil {
+		return File{}, err
+	}
+	if err := run(cmd); err != nil {
+		os.Remove(part)
+		return File{}, err
+	}
+	if err := os.Rename(part, p); err != nil {
+		os.Remove(part)
+		return File{}, err
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return File{}, err
+	}
+	return File{Name: name, Size: info.Size(), CreatedAt: info.ModTime(), Kind: kindOf(name)}, nil
+}
+
+// Save keeps an uploaded file as a backup, after checking that pg_restore can read it.
+func (s *Store) Save(ctx context.Context, original string, body io.Reader) (File, error) {
+	if err := os.MkdirAll(s.dir, 0o750); err != nil {
+		return File{}, err
+	}
+	name := s.newName("uploaded-")
+	if base := cleanBase(original); base != "" {
+		name = strings.TrimSuffix(name, ".dump") + "-" + base + ".dump"
+	}
+	p := filepath.Join(s.dir, name)
+	part := p + ".part"
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+	if err != nil {
+		return File{}, err
+	}
+	_, err = io.Copy(f, body)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(part)
+		return File{}, err
+	}
+	if err := s.Verify(ctx, part); err != nil {
+		os.Remove(part)
+		return File{}, ErrNotBackup
+	}
+	if err := os.Rename(part, p); err != nil {
+		os.Remove(part)
+		return File{}, err
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return File{}, err
+	}
+	return File{Name: name, Size: info.Size(), CreatedAt: info.ModTime(), Kind: KindUploaded}, nil
+}
+
+// ErrNotBackup means a file is not a pg_dump custom-format backup.
+var ErrNotBackup = errors.New("not a database backup")
+
+var unsafeChars = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
+
+// cleanBase turns an uploaded file's name into a short safe part of the stored name.
+func cleanBase(original string) string {
+	base := strings.TrimSuffix(filepath.Base(strings.ReplaceAll(original, "\\", "/")), filepath.Ext(original))
+	base = strings.Trim(unsafeChars.ReplaceAllString(base, "_"), "_-")
+	if len(base) > 60 {
+		base = base[:60]
+	}
+	return base
+}
+
+// Verify checks that pg_restore can read a file's table of contents.
+func (s *Store) Verify(ctx context.Context, path string) error {
+	cmd, err := s.command(ctx, "pg_restore", "--list", path)
+	if err != nil {
+		return err
+	}
+	cmd.Stdout = io.Discard
+	return run(cmd)
+}
+
+func (s *Store) Delete(name string) error {
+	p, err := s.Path(name)
+	if err != nil {
+		return err
+	}
+	return os.Remove(p)
+}
+
+// restorePrefix empties the database inside the restore's transaction. The public schema is made
+// again as PostgreSQL makes it, so tables added by migrations newer than the backup go too and
+// those migrations simply run again afterwards.
+const restorePrefix = `\set ON_ERROR_STOP on
+SET client_min_messages = warning;
+BEGIN;
+DROP SCHEMA IF EXISTS public CASCADE;
+CREATE SCHEMA public;
+ALTER SCHEMA public OWNER TO pg_database_owner;
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+`
+
+// Restore replaces the whole database with a backup, in one transaction: pg_restore turns the
+// backup into SQL and psql runs it after emptying the database. COMMIT is sent only once
+// pg_restore has finished without error, so a broken backup changes nothing.
+func (s *Store) Restore(ctx context.Context, name string) error {
+	p, err := s.Path(name)
+	if err != nil {
+		return err
+	}
+	if err := s.Verify(ctx, p); err != nil {
+		return ErrNotBackup
+	}
+	dump, err := s.command(ctx, "pg_restore", "--no-owner", "--file=-", p)
+	if err != nil {
+		return err
+	}
+	apply, err := s.command(ctx, "psql", "--no-psqlrc", "--quiet", "--set=ON_ERROR_STOP=1", "--dbname="+s.dbURL)
+	if err != nil {
+		return err
+	}
+	out, err := dump.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var dumpErr, applyErr tail
+	dump.Stderr = &dumpErr
+	apply.Stderr = &applyErr
+	apply.Stdout = io.Discard
+
+	pr, pw := io.Pipe()
+	apply.Stdin = pr
+	if err := apply.Start(); err != nil {
+		return err
+	}
+	if err := dump.Start(); err != nil {
+		pw.CloseWithError(err)
+		apply.Wait() //nolint:errcheck // the start error is what matters
+		return err
+	}
+	feed := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(pw, restorePrefix)
+		if err == nil {
+			_, err = io.Copy(pw, out)
+		}
+		if err != nil {
+			// psql stopped reading; pg_restore would wait forever to write the rest.
+			dump.Process.Kill() //nolint:errcheck // it may have ended already
+		}
+		if werr := dump.Wait(); err == nil && werr != nil {
+			err = toolError(dump, werr, dumpErr.String())
+		}
+		if err == nil {
+			_, err = io.WriteString(pw, "\nCOMMIT;\n")
+		}
+		if err != nil {
+			// psql reaches the end of its input inside the open transaction and rolls it back.
+			pw.CloseWithError(err)
+		} else {
+			pw.Close()
+		}
+		feed <- err
+	}()
+	aerr := apply.Wait()
+	pr.Close() // unblock the feeder if psql stopped early
+	ferr := <-feed
+	if aerr != nil {
+		return toolError(apply, aerr, applyErr.String())
+	}
+	return ferr
+}

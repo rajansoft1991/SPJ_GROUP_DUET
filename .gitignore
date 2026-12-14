@@ -7,6 +7,8 @@
 # Go
 backend/bin/
 backend/tmp/
+# Database Backup screen files (BACKUP_DIR)
+backend/backups/
 
 # Node / Next.js
 node_modules/

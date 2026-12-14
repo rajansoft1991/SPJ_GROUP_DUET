@@ -5,11 +5,15 @@
 # for a backup straight away.
 set -eu
 umask 077
+# The api service (user 10001) lists, downloads and restores these files on the Database Backup screen.
+API_UID=10001
+chown "$API_UID:$API_UID" /backups
 
 dump() {
 	file="/backups/spj-$(date +%Y-%m-%d_%H%M).dump"
 	if pg_dump -Fc -f "$file.part"; then
 		mv "$file.part" "$file"
+		chown "$API_UID:$API_UID" "$file"
 		echo "backup written: $file ($(du -h "$file" | cut -f1))"
 	else
 		rm -f "$file.part"

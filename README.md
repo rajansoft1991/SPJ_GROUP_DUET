@@ -108,6 +108,7 @@ Under **Administration** in each company. It needs the permission for the whole 
 | Branches | Add locations, edit them, close them. One head office per company. |
 | Company settings | Legal details, GSTIN, financial year. Modules follow the company's types of business; a group admin can switch one on or off for the company. |
 | Audit log | Changes to access and settings, and the sign-ins of people who work in the company, in plain words. Filter by kind, search, load older entries. |
+| Database Backup | Super admins only. Make a backup of the whole database (every company), download it, upload a backup made earlier, restore one, or delete old ones. Restoring replaces everything in the database with the backup; you type RESTORE to confirm, and a safety copy of the current data is made first (listed as *Before a restore*). If the restore fails part way, nothing changes. Everyone using the app sees "please wait" for those moments, and afterwards they may need to sign in again. The files are kept in `BACKUP_DIR` (default `backend\backups`); locally the API needs `PG_BIN`, the folder with `pg_dump`, `pg_restore` and `psql`, which `scripts\dev-db.ps1 init` writes into `backend\.env`. Every backup, download, upload, restore and delete is in the audit log. |
 
 The rule everywhere is **admin of that level**:
 
@@ -424,7 +425,7 @@ sudo docker compose run --rm api -setup \
 
 `-state` is the head office state (Jharkhand, Bihar or any other); `-gstin` is optional and has to match the state. `-types` takes one or more of ENGINEERING, FABRICATION, FOOD_PROCESSING, RETAIL, WHOLESALE, EXPORT, IMPORT, CONSULTING and TRANSPORT, comma-separated, the first being primary. `-group-code` and `-group-name` default to SPJ and SPJ GROUP (Santan Parwati). Run in a terminal without these flags, the setup asks for each answer instead.
 
-**Backups.** The `backup` service writes `deploy/backups/spj-YYYY-MM-DD_HHMM.dump` every day at `BACKUP_TIME` (India time, default 02:30) and keeps `BACKUP_KEEP_DAYS` days (default 14). Copy that folder to another machine or cloud storage regularly, because a backup on the same server is lost with the server.
+**Backups.** The `backup` service writes `deploy/backups/spj-YYYY-MM-DD_HHMM.dump` every day at `BACKUP_TIME` (India time, default 02:30) and keeps `BACKUP_KEEP_DAYS` days (default 14). Copy that folder to another machine or cloud storage regularly, because a backup on the same server is lost with the server. The *Database Backup* screen shows these daily backups too, so a super admin can download or restore one from the browser.
 
 ```bash
 sudo docker compose exec backup /bin/sh /backup.sh now      # a backup straight away
