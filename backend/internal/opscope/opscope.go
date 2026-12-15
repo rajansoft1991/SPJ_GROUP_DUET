@@ -218,6 +218,146 @@ func CheckSource(ps *authz.PermissionSet, resource string, saved uuid.UUID, save
 		"Your right to edit entries at " + savedName + ", where this one is saved, comes only from a category, sub-category or type grant. An administrator needs to review your access there first."}
 }
 
+// Scoped refuses, when enforced, an action at a branch that the user holds only through a
+// category, sub-category or type grant. Imports use it for the second right they need: an import
+// creates drafts, so it needs CREATE as well as IMPORT, both through grants whose place is stated
+// and both at the branch each draft goes to. Off, it allows everything; callers keep their
+// ordinary CanAt check for that mode.
+func Scoped(ps *authz.PermissionSet, resource string, action authz.Action, branch uuid.UUID, branchName string) error {
+	if !Enforced() || ps.CanScoped(resource, action, branch) {
+		return nil
+	}
+	return &Error{http.StatusForbidden, "access_review", "",
+		"Your right to " + verb(action) + " here comes only from a category, sub-category or type grant, which does not say which company or branch it covers. An administrator needs to review your access to " + branchName + " first."}
+}
+
+// Can reports the right the rule asks for at a branch: while enforced, only grants whose place
+// is stated count; otherwise the ordinary CanAt. It says nothing about the branch being open or
+// the type being mapped there, so it suits a right that does not depend on them, such as
+// correcting an unlinked draft, which may move to another branch or type.
+func Can(ps *authz.PermissionSet, resource string, a authz.Action, branch uuid.UUID) bool {
+	if Enforced() {
+		return ps.CanScoped(resource, a, branch)
+	}
+	return ps.CanAt(resource, a, branch)
+}
+
+// Eligible reports whether the server would accept the action at the branch for the type, as
+// Check decides it, so detail pages offer only what a save will accept. Off, it is the ordinary
+// CanAt, as before. The amount limit is not part of it; the server still checks that.
+func Eligible(ctx context.Context, q Querier, ps *authz.PermissionSet, resource string, a authz.Action,
+	branch, typeID uuid.UUID) (bool, error) {
+	if !ps.CanAt(resource, a, branch) {
+		return false, nil
+	}
+	if !Enforced() {
+		return true, nil
+	}
+	err := check(ctx, q, ps, resource, a, branch, "", typeID)
+	var oe *Error
+	if errors.As(err, &oe) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Together reports whether all the actions are allowed at one branch through grants whose place
+// is stated: the working branch when one is chosen, otherwise any branch. Lists use it while
+// enforced for buttons that need two rights at the same branch, such as import (IMPORT and
+// CREATE).
+func Together(s *authz.Scope, resource string, actions ...authz.Action) bool {
+	ps := s.Perms
+	all := func(b uuid.UUID) bool {
+		for _, a := range actions {
+			if !ps.CanScoped(resource, a, b) {
+				return false
+			}
+		}
+		return true
+	}
+	if s.Branch != nil {
+		return all(*s.Branch)
+	}
+	wide := true
+	for _, a := range actions {
+		if ps.ScopedGrants[resource]&a != a {
+			wide = false
+		}
+	}
+	if wide {
+		return true
+	}
+	for b := range ps.ScopedBranchGrants {
+		if all(b) {
+			return true
+		}
+	}
+	return false
+}
+
+// Offered reports whether a list offers a button that needs all the actions on a covered
+// entry. While enforced it is Together. Off, each action counts on its own, at the working
+// branch or any branch, as lists did before.
+func Offered(s *authz.Scope, resource string, actions ...authz.Action) bool {
+	if Enforced() {
+		return Together(s, resource, actions...)
+	}
+	for _, a := range actions {
+		if s.Perms.Can(resource, a) {
+			continue
+		}
+		if s.Branch != nil {
+			if !s.Perms.CanAt(resource, a, *s.Branch) {
+				return false
+			}
+			continue
+		}
+		if _, ids := s.Perms.Branches(resource, a); len(ids) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// Entry decides the action buttons of one saved entry from its own branch and type, the way the
+// server decides the actions themselves. Off, every answer is the ordinary CanAt at that branch,
+// as before. Err keeps the first database error.
+type Entry struct {
+	ctx    context.Context
+	q      Querier
+	ps     *authz.PermissionSet
+	branch uuid.UUID
+	typeID uuid.UUID
+	Err    error
+}
+
+// ForEntry starts the decisions for an entry saved at branch with typeID.
+func ForEntry(ctx context.Context, q Querier, ps *authz.PermissionSet, branch, typeID uuid.UUID) *Entry {
+	return &Entry{ctx: ctx, q: q, ps: ps, branch: branch, typeID: typeID}
+}
+
+// Eligible is the package Eligible at the entry's branch and type: for approving it, and for
+// making another entry from it that keeps its branch and type (a note, an order, an invoice, a
+// goods receipt, a bill).
+func (e *Entry) Eligible(resource string, a authz.Action) bool {
+	ok, err := Eligible(e.ctx, e.q, e.ps, resource, a, e.branch, e.typeID)
+	if err != nil && e.Err == nil {
+		e.Err = err
+	}
+	return ok
+}
+
+// Edit decides correcting a draft. A draft that keeps its source's branch and type (linked) can
+// only be saved where it is, so it must be eligible there. An unlinked draft may move to another
+// branch or type, so a closed branch or an unmapped type does not stop its correction; it needs
+// the edit right at the branch where it is saved, which the server checks first.
+func (e *Entry) Edit(resource string, linked bool) bool {
+	if linked {
+		return e.Eligible(resource, authz.Edit)
+	}
+	return e.ps.CanAt(resource, authz.Edit, e.branch) && Can(e.ps, resource, authz.Edit, e.branch)
+}
+
 // LinkedBranch refuses moving an entry made from another document (a quotation, an order, a
 // goods receipt) to another branch: it keeps its source's branch. Applies in both modes, as
 // the type lock already does.
@@ -256,6 +396,8 @@ func verb(a authz.Action) string {
 		return "edit"
 	case authz.Approve:
 		return "approve"
+	case authz.Import:
+		return "import"
 	}
 	return "work"
 }

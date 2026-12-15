@@ -156,11 +156,18 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 	}
 	at := func(a authz.Action) bool { return q.perms.CanAt(resBill, a, v.Branch.ID) }
 	draft, posted := v.Status == "draft", v.Status == "posted"
+	// Edit, approve and a debit note follow the server's own decision for this bill's branch and
+	// type (docs/OPERATIONAL_VIEWS.md, section 5). Off, each is the ordinary right, as before.
+	e := opscope.ForEntry(q.ctx, tx, q.perms, v.Branch.ID, v.BusinessType.ID)
 	v.Can = map[string]bool{
-		"edit": draft && at(authz.Edit), "delete": draft && at(authz.Delete), "approve": draft && at(authz.Approve),
-		"cancel": posted && at(authz.Delete), "print": at(authz.Print),
-		"note": posted && q.perms.CanAt("purchase.debit_note", authz.Create, v.Branch.ID),
+		"edit": draft && e.Edit(resBill, v.Linked), "delete": draft && at(authz.Delete),
+		"approve": draft && e.Eligible(resBill, authz.Approve),
+		"cancel":  posted && at(authz.Delete), "print": at(authz.Print),
+		"note": posted && e.Eligible("purchase.debit_note", authz.Create),
 		"pay":  posted && paid < total && q.perms.CanAt(resPayment, authz.Create, v.Branch.ID),
+	}
+	if e.Err != nil {
+		return nil, e.Err
 	}
 	return v, nil
 }
@@ -426,9 +433,9 @@ func (h *Handler) listBills(w http.ResponseWriter, r *http.Request) {
 		"items": list, "total": total, "page": page, "pageSize": size, "counts": counts, "postedValue": postedValue, "outstanding": outstanding,
 		"today": tax.Today().Format(tax.DateLayout),
 		"can": map[string]bool{
-			"create":   anywhere(q.scope, resBill, authz.Create),
+			"create":   opscope.Offered(q.scope, resBill, authz.Create),
 			"download": anywhere(q.scope, resBill, authz.Download),
-			"import":   anywhere(q.scope, resBill, authz.Import) && anywhere(q.scope, resBill, authz.Create),
+			"import":   opscope.Offered(q.scope, resBill, authz.Import, authz.Create),
 		},
 	})
 }

@@ -740,11 +740,18 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 		}
 	}
 	draft, posted := v.Status == "draft", v.Status == "posted"
+	// Edit, approve and a credit note follow the server's own decision for this invoice's branch
+	// and type (docs/OPERATIONAL_VIEWS.md, section 5). Off, each is the ordinary right, as before.
+	e := opscope.ForEntry(q.ctx, tx, q.perms, v.Branch.ID, v.BusinessType.ID)
 	v.Can = map[string]bool{
-		"edit": draft && at(authz.Edit), "delete": draft && at(authz.Delete), "approve": draft && at(authz.Approve),
-		"cancel": posted && at(authz.Delete), "print": at(authz.Print), "email": posted && at(authz.Print),
-		"note":    posted && q.perms.CanAt("sales.credit_note", authz.Create, v.Branch.ID),
+		"edit": draft && e.Edit(resInvoice, v.Linked), "delete": draft && at(authz.Delete),
+		"approve": draft && e.Eligible(resInvoice, authz.Approve),
+		"cancel":  posted && at(authz.Delete), "print": at(authz.Print), "email": posted && at(authz.Print),
+		"note":    posted && e.Eligible("sales.credit_note", authz.Create),
 		"receive": posted && paid < total && q.perms.CanAt(resPayment, authz.Create, v.Branch.ID),
+	}
+	if e.Err != nil {
+		return nil, e.Err
 	}
 	return v, nil
 }
@@ -959,9 +966,9 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"items": list, "total": total, "page": page, "pageSize": size, "counts": counts, "postedValue": postedValue, "outstanding": outstanding,
 		"can": map[string]bool{
-			"create":   anywhere(q.scope, resInvoice, authz.Create),
+			"create":   opscope.Offered(q.scope, resInvoice, authz.Create),
 			"download": anywhere(q.scope, resInvoice, authz.Download),
-			"import":   anywhere(q.scope, resInvoice, authz.Import) && anywhere(q.scope, resInvoice, authz.Create),
+			"import":   opscope.Offered(q.scope, resInvoice, authz.Import, authz.Create),
 		},
 	})
 }

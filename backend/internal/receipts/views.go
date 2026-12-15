@@ -13,6 +13,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
 
@@ -155,12 +156,20 @@ func (h *Handler) load(q *req, tx pgx.Tx, id uuid.UUID) (*receiptView, error) {
 	for _, b := range v.Bills {
 		live = live || b.Status != "cancelled"
 	}
+	// A goods receipt keeps its order's branch and type, and so does a bill made from it: edit,
+	// approve and bill follow the server's own decision there (docs/OPERATIONAL_VIEWS.md,
+	// section 5). Off, each is the ordinary right, as before.
+	e := opscope.ForEntry(q.ctx, tx, q.perms, v.Branch.ID, v.BusinessType.ID)
 	v.Can = map[string]bool{
-		"edit": draft && at(authz.Edit), "delete": draft && at(authz.Delete), "approve": draft && at(authz.Approve),
-		"cancel": posted && !live && at(authz.Delete), "print": at(authz.Print),
-		"bill":      posted && leftToBill && q.perms.CanAt(resBill, authz.Create, v.Branch.ID),
+		"edit": draft && e.Edit(resource, true), "delete": draft && at(authz.Delete),
+		"approve": draft && e.Eligible(resource, authz.Approve),
+		"cancel":  posted && !live && at(authz.Delete), "print": at(authz.Print),
+		"bill":      posted && leftToBill && e.Eligible(resBill, authz.Create),
 		"openOrder": q.perms.CanAt(resOrder, authz.Read, v.Branch.ID),
 		"openBill":  q.perms.CanAt(resBill, authz.Read, v.Branch.ID),
+	}
+	if e.Err != nil {
+		return nil, e.Err
 	}
 	return v, nil
 }
@@ -373,7 +382,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"items": list, "total": total, "page": page, "pageSize": size, "counts": counts, "unbilledValue": unbilledValue,
-		"can": map[string]bool{"create": anywhere(q.scope, resource, authz.Create)},
+		"can": map[string]bool{"create": opscope.Offered(q.scope, resource, authz.Create)},
 	})
 }
 

@@ -1016,8 +1016,12 @@ Step 00-B built views **04 Business Type Wise**, **05 Company Wise** (the defaul
 Wise**, one shared eligibility rule for invoices, bills, quotations and orders (also checked at
 credit/debit notes and goods receipts), scoped approval limits, and an administrator review
 script. The rule is switched off by default (`OPERATIONAL_SCOPE`); compatibility mode keeps the
-old behaviour except that linked drafts keep their source's Branch and Type. The other seven views are future
-work, each needing separate approval. Details, status of G1 to G7 and limitations:
+old behaviour except that linked drafts keep their source's Branch and Type. Correction round 2
+added: open entry forms keep their work through a same-Company switch, a cleared Branch or Type
+must be chosen again before saving, CSV imports need scoped IMPORT and CREATE at each row's Branch,
+detail and list buttons follow the server's own decision, and the review script covers notes and
+goods receipts and keeps setup, grant review and document checks apart. G1 stays partial. The
+other seven views are future work, each needing separate approval. Details, status of G1 to G7 and limitations:
 [OPERATIONAL_VIEWS.md](OPERATIONAL_VIEWS.md).
 
 ---

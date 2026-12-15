@@ -277,6 +277,14 @@ func (h *Handler) importBills(w http.ResponseWriter, r *http.Request) {
 					Message: "You cannot create bills at " + p.branch.Name + "."})
 				continue
 			}
+			// An import makes drafts, so under the operational scope rule it needs CREATE as well as
+			// IMPORT, both through grants whose place is stated, at the branch this draft goes to.
+			if err := opscope.Scoped(q.perms, resBill, authz.Create, p.branch.ID, p.branch.Name); err != nil {
+				var oe *opscope.Error
+				errors.As(err, &oe)
+				errs = append(errs, importError{Row: g.Rows[0].N, Column: "Branch code", Message: oe.Message})
+				continue
+			}
 			k := p.in.SupplierID.String() + "|" + p.invNo + "|" + p.invFY
 			if row, dup := seen[k]; dup {
 				errs = append(errs, importError{Row: g.Rows[0].N, Column: "Supplier invoice no",

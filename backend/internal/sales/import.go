@@ -274,6 +274,14 @@ func (h *Handler) importInvoices(w http.ResponseWriter, r *http.Request) {
 					Message: "You cannot create invoices at " + p.branch.Name + "."})
 				continue
 			}
+			// An import makes drafts, so under the operational scope rule it needs CREATE as well as
+			// IMPORT, both through grants whose place is stated, at the branch this draft goes to.
+			if err := opscope.Scoped(q.perms, resInvoice, authz.Create, p.branch.ID, p.branch.Name); err != nil {
+				var oe *opscope.Error
+				errors.As(err, &oe)
+				errs = append(errs, importError{Row: g.Rows[0].N, Column: "Branch code", Message: oe.Message})
+				continue
+			}
 			if p.ref != "" {
 				var dup *string
 				err := tx.QueryRow(q.ctx, `SELECT COALESCE(invoice_no, 'a draft') FROM sales_invoices

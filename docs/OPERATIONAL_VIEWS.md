@@ -109,17 +109,40 @@ notice says so. A different user signing in on the same browser drops every cach
 the session, and never reuses the previous user's context.
 
 **Never a silent switch.** A stored Branch that is no longer allowed is cleared, never replaced by
-another Branch, not even the only one left. A user limited to some Branches with nothing stored
-gets their Branch only when there is exactly one; with several they choose ("Choose a branch" in
-the top bar). A stored Type no longer mapped is cleared and must be chosen again.
+another Branch, not even the only one left, and this holds for a company-wide user too: after such
+a clearing the Branch stays unselected ("Choose a branch") until the user picks one. Only first use
+is different: a user limited to some Branches with nothing stored gets their Branch when there is
+exactly one; with several they choose. A company-wide user with nothing stored starts at company
+level, which stays usable for reports and admin. A stored Type no longer mapped is cleared and must
+be chosen again.
+
+**A pending choice blocks saving.** A new entry opened while the Branch (or, at a Branch with
+several Types, the Type) is pending shows the choice and an instruction, and Save draft and Save
+and approve are disabled, so nothing is sent until the user chooses; the instruction goes as soon
+as the choice is made, and the saved ids are exactly the chosen ones. Ordinary first use is
+unchanged: a single valid Branch or a single mapped Type is still taken without asking, and the API
+still derives a valid omitted Type as before (section 5).
 
 **Switching.** Changing Branch or line of business in the same Company does not remount the page:
-lists follow the context through their query keys, and an open form keeps its own Branch, Type and
-typed work, with a note when the working context differs. Changing Company leaves the page, so it
-asks first when any form has unsaved work (invoices, bills, orders, journals, payments, stock
-documents, notes and goods receipts), and closing the tab warns. Deep links to a document open that
-document; its own branch and type are shown and kept, and the server checks them again on save and
-approval.
+lists follow the context through their query keys. The entry forms (invoices, bills, quotations and
+orders, journals, payments, stock documents, notes and goods receipts) load their options, their
+document and its source for the Company as a whole, not for the working Branch, and once a form is
+open it stays open whatever the new working Branch allows. So a same-Company switch keeps the
+form's own Branch, Type and every change, with a note when the working context differs. If some
+other open editor would lose its work, the switch asks first and changes nothing until the user
+confirms; Cancel keeps the context, the form, the stored context and the address as they were.
+Changing Company leaves the page, so it asks first when any form has unsaved work, and closing the
+tab warns. A different signed-in user always gets a fresh page.
+
+**What counts as unsaved.** A form compares what it would save now with what it had when first
+touched, so adding or removing a line and changes made only with pickers count, not only typing;
+an untouched new form and a just-saved form do not warn.
+
+**Rights that change while a form is open.** The form checks the user's current rights at its own
+Branch. If the right to create (or, for a saved draft, edit) there has gone, the form says so and
+Save is disabled; it never moves the entry to another Branch, and the server refuses such a save
+anyway. Deep links to a document open that document; its own Branch and Type are shown and kept,
+and the server checks them again on save and approval.
 
 **Entry forms** (sales invoice, purchase bill, quotation and orders) start from the context
 ([form-context.ts](../frontend/src/lib/form-context.ts)): an existing document keeps its branch and
@@ -132,6 +155,20 @@ otherwise the user chooses. Type choices show their classification.
 **Action buttons** follow the server: while enforced, Create, Edit, Approve and Import of the
 covered documents count only scoped rights ([permissions.ts](../frontend/src/lib/permissions.ts)),
 so a right that comes only from a category, sub-category or type grant shows no button there.
+Detail pages take their buttons from the flags the server returns with the document, which the
+server works out at the document's own Branch and Type, the same way it decides the action
+(`opscope.Entry`):
+
+| Button | While enforced | Off |
+|---|---|---|
+| Edit a draft not made from another document | scoped Edit where it is saved; a closed Branch or unmapped Type does not hide it, since the draft can be corrected to another Branch or Type | ordinary right |
+| Edit a linked draft, a note or a goods receipt | the full rule at the saved (source) Branch and Type | ordinary right |
+| Approve | the full rule at the saved Branch and Type (the amount limit is still checked on approval) | ordinary right |
+| Credit/debit note, convert, receive, bill from goods receipt | the full rule for the new document at the source's Branch and Type | ordinary right |
+| Delete, cancel, print, history, open source | unchanged | unchanged |
+
+Lists offer New and Import the same way: New needs the scoped right at the working Branch (or any
+Branch at company level); Import needs scoped IMPORT and scoped CREATE at one and the same Branch.
 
 ## 5. Server rule (eligibility)
 
@@ -187,19 +224,26 @@ compatibility mode they never claim a block that does not happen, the selector f
 | Approval limit | highest of all grants, as before | only grants whose place is stated |
 | Editing a draft saved where the right is only ambiguous | allowed | refused `access_review` |
 | CSV import row without a Type column | Primary Type | as "No Type sent" above, per row |
+| CSV import rights | ordinary IMPORT and CREATE at each row's Branch | scoped IMPORT and scoped CREATE at each row's Branch; any refused row refuses the whole file, nothing is saved |
 | Linked draft changes Branch or Type | refused | refused |
 | Notes and goods receipts | as before | rule checked at create, edit and approval |
 | Lists, reports, dashboard | unchanged | unchanged |
 
 Before switching it on, an administrator runs the read-only review
-([operational-scope-review.sql](../scripts/operational-scope-review.sql)):
+([operational-scope-review.sql](../scripts/operational-scope-review.sql)). It has three separate
+parts:
 
-1. active Branches with no mapping;
-2. active category, sub-category and type grants (need an explicit scope);
-3. drafts whose Branch and Type are not mapped (would be refused on approval);
-4. issued documents whose Branch and Type are not mapped (history, kept as it is).
+- **A. Branch setup:** active Branches with no usable Type (nothing mapped, or only Types in the
+  Recycle Bin); mapping rows that point at a Type in the Recycle Bin; closed Branches.
+- **B. Grant review (people):** active category, sub-category and type grants, which need an
+  explicit scope. This part is about users and does not look at documents.
+- **C. Document checks**, at the Branch and Type the server checks: invoices, bills, quotations and
+  orders at their own; credit/debit notes at their invoice's or bill's; goods receipts at their
+  purchase order's. **C1 draft blockers** lists drafts that would be refused (closed Branch, no
+  usable mapping, Type in the Recycle Bin, Type not mapped at the Branch); **C2 history** counts
+  issued entries in the same state, for information only.
 
-The script changes nothing. Mappings are set by an administrator in Group Business; grants are
+The script runs in a read-only transaction that is rolled back, and changes nothing. Mappings are set by an administrator in Group Business; grants are
 reviewed by an administrator. Nothing is auto-filled and no existing Company is modified.
 
 ## 6. Legacy grants (known limitation)
@@ -211,7 +255,7 @@ grant therefore cannot say which Company or Branch it covers, and today it opens
 - in the new paths (selector, form options, action buttons, the enforced rule and approval limits)
   they do not count, and the Branch is shown as "Access review needed";
 - the user keeps lists and reports as before (G4: reporting is separate);
-- affected users are listed by section 2 of the review script.
+- affected users are listed by part B of the review script.
 
 **G1 is not fully isolated.** Reports, lists and modules outside the covered documents (invoices,
 bills, quotations, orders, notes, goods receipts) still follow the old grant logic. Giving those grants an explicit scope needs a schema and
@@ -239,6 +283,8 @@ working context. No consolidated or cross-Company report is added (view 10 is fu
 | Branch mappings and scope in `/me` | [engine.go](../backend/internal/authz/engine.go) (`Companies`), [authz.go](../backend/internal/authz/authz.go) (`Branch.Types`, `Branch.Scoped`, `Company.ScopedAll`) |
 | Scoped rights | [authz.go](../backend/internal/authz/authz.go) (`ScopedGrants`, `CanScoped`), [engine.go](../backend/internal/authz/engine.go) (`scopedGrantsCTE`) |
 | Eligibility rule, scoped limits, source and linked checks | [opscope.go](../backend/internal/opscope/opscope.go) (`Check`, `CheckLimit`, `CheckSource`, `LinkedBranch`) |
+| Button decisions and import rights | [opscope.go](../backend/internal/opscope/opscope.go) (`Entry`, `Eligible`, `Can`, `Offered`, `Together`, `Scoped`) |
+| Entry form tests (real forms, switching, pending choices) | [entry-forms.test.tsx](../frontend/src/components/entry-forms.test.tsx); server [round2_test.go](../backend/internal/opscope/round2_test.go) |
 | Applied in | sales [invoices.go](../backend/internal/sales/invoices.go), purchase [bills.go](../backend/internal/purchase/bills.go) and [views.go](../backend/internal/purchase/views.go), [orders.go](../backend/internal/orders/orders.go), [convert.go](../backend/internal/orders/convert.go), [views.go](../backend/internal/orders/views.go), goods receipt › bill and goods receipts [receipts.go](../backend/internal/receipts/receipts.go), notes [notes.go](../backend/internal/notes/notes.go), imports [sales/import.go](../backend/internal/sales/import.go), [purchase/import.go](../backend/internal/purchase/import.go) |
 | Switch | `OPERATIONAL_SCOPE` in [config.go](../backend/internal/config/config.go) |
 | Admin review | [operational-scope-review.sql](../scripts/operational-scope-review.sql) |
@@ -265,7 +311,7 @@ decision.
 
 | Decision | Status | What is in place and tested |
 |---|---|---|
-| G1 Delegated access | **Partial** (not fully isolated) | When enforced, create, edit, approve, import and approval limits of invoices, bills, quotations and orders, and create, edit and approve of credit/debit notes and goods receipts, count only scoped grants; edits need the right where the draft is saved. Legacy grants are not rewritten; reports, lists and other modules unchanged. |
+| G1 Delegated access | **Partial** (not fully isolated) | When enforced, create, edit, approve, import and approval limits of invoices, bills, quotations and orders, and create, edit and approve of credit/debit notes and goods receipts, count only scoped grants; edits need the right where the draft is saved; CSV imports need scoped IMPORT and CREATE at each row's Branch; detail and list buttons follow the same decisions. Legacy grants are not rewritten; reports, lists and other modules unchanged. |
 | G2 Branch readiness | **Partial** | When enforced, an unmapped Branch allows no business entry or approval for the covered documents; admin-only head office stays usable at company level. Compatibility mode keeps the Primary fallback. |
 | G3 Empty mapping / explicit All | **Partial** | Empty mapping means none. Company level is not "all branches" for entries and not "all business types"; a stored "All Types" list is not built. |
 | G4 Entry vs reporting | **Partial** | Mapping limits entry and approval only; reports untouched, labelled with what they cover. |
@@ -283,4 +329,11 @@ decision.
   mapping and the operator's scoped grant at that Branch; review both before switching on.
 - Screenshots of the selector were not taken in the test environment (no browser could be
   installed there); desktop (1280 px) and phone (375 px) were checked with component tests in
-  jsdom, which do not test visual layout.
+  jsdom, which do not test visual layout or a real browser's event order.
+- The Approve button does not know the amount limit; an approval above the limit is still refused
+  by the server with its own message.
+- The source lookups that fill a new credit/debit note or goods receipt use the ordinary right
+  (they only read); the form and the server apply the scoped rule.
+- The review script reports; it cannot tell which grant review or which mapping fix is right. Those
+  stay administrator decisions, and G1 stays partial until legacy grants get an explicit scope
+  (a separate, approved design).
