@@ -140,6 +140,10 @@ export type BranchesResponse = {
   companyTypes: BranchType[];
   canCreate: boolean;
   canEdit: boolean;
+  /** Whether the caller may give or take away the head office designation. */
+  canDesignate: boolean;
+  /** Whether entries at a branch need a ticked business (the operational scope rule is enforced). */
+  businessRuleEnforced: boolean;
 };
 
 export type ModuleRow = { code: string; name: string; enabled: boolean; inherited: boolean; override: boolean | null; sources: string[] };
