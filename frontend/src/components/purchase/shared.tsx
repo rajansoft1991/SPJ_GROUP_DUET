@@ -16,6 +16,8 @@ export function PurchasePage(props: {
   children: React.ReactNode;
   /** No page header: the page draws its own. */
   bare?: boolean;
+  /** An entry form: opens with View at any branch, because the form keeps its own branch. */
+  entry?: boolean;
 }) {
   return <ModulePage module="purchase" {...props} />;
 }

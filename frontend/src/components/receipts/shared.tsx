@@ -16,6 +16,8 @@ export function ReceiptPage(props: {
   actions?: React.ReactNode;
   children: React.ReactNode;
   bare?: boolean;
+  /** An entry form: opens with View at any branch, because the form keeps its own branch. */
+  entry?: boolean;
 }) {
   return <ModulePage module="purchase" resource={RECEIPT_RESOURCE} {...props} />;
 }

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { ShieldAlert, TriangleAlert } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, errorMessage } from "@/lib/api";
 import { visibleMenu } from "@/lib/menu";
 import { loadContext, revalidate, saveContext, type OperationalContext } from "@/lib/operational-context";
@@ -174,7 +174,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 branch and type and say so when the working context differs. */}
             <div className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
               <ContextNotice />
-              {children}
+              {/* Keyed by the signed-in user: another user never inherits an open form or its work. */}
+              <Fragment key={userId ?? ""}>{children}</Fragment>
             </div>
           </main>
           <footer className="border-t">

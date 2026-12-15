@@ -16,6 +16,8 @@ export function OrderPage(props: {
   actions?: React.ReactNode;
   children: React.ReactNode;
   bare?: boolean;
+  /** An entry form: opens with View at any branch, because the form keeps its own branch. */
+  entry?: boolean;
 }) {
   const { kind, ...rest } = props;
   return <ModulePage module={kind.module} resource={kind.resource} {...rest} />;

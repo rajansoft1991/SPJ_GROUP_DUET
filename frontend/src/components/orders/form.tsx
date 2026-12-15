@@ -34,24 +34,27 @@ import { Select, Switch, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { ENTRY_TEXT, useEntryContext } from "@/lib/form-context";
-import { useUnsavedChanges } from "@/lib/unsaved";
+import { ENTRY_TEXT, useEntryContext, useKeepOpen } from "@/lib/form-context";
+import { useTrackedChanges } from "@/lib/unsaved";
 import { PageHeader } from "@/components/shell/page-header";
 import { CustomerDialog } from "@/components/sales/customers";
 import { SupplierDialog } from "@/components/purchase/suppliers";
+import { KeepOpen } from "@/components/documents/shared";
 import { addDays, fieldErrors, formError, Loaded, Lookup, moduleLabel, OrderPage } from "./shared";
 
 /** New quotation or order, or a draft to edit. */
 export function OrderFormView({ kind: key, orderId }: { kind: OrderKindKey; orderId?: string }) {
   const k = ORDER_KINDS[key];
-  const { perms, branchId, href } = useCompany();
-  const order = useOrders<Order>(k, orderId ?? "", { enabled: !!orderId });
-  const canStart = orderId ? true : can(perms, k.resource, "CREATE", branchId);
-  const options = useOrders<OrderOptions>(k, "options", { enabled: canStart });
+  const { perms, href } = useCompany();
+  // The form keeps its own branch, so nothing here follows the working branch: changing it in the
+  // top bar never reloads, unmounts or replaces an open entry (docs/OPERATIONAL_VIEWS.md).
+  const order = useOrders<Order>(k, orderId ?? "", { enabled: !!orderId, anyBranch: true });
+  const canStart = useKeepOpen(orderId ? true : can(perms, k.resource, "CREATE"));
+  const options = useOrders<OrderOptions>(k, "options", { enabled: canStart, anyBranch: true });
   const title = orderId ? `Edit draft ${k.noun}` : `New ${k.noun}`;
 
   return (
-    <OrderPage kind={k} title={title} bare>
+    <OrderPage kind={k} title={title} bare entry>
       <PageHeader
         title={title}
         crumbs={[
@@ -62,25 +65,27 @@ export function OrderFormView({ kind: key, orderId }: { kind: OrderKindKey; orde
       />
       {!canStart ? (
         <Alert tone="error" title={`You cannot create ${k.title.toLowerCase()} here`}>
-          Your roles do not include creating {k.title.toLowerCase()}
-          {branchId ? " at the branch chosen in the top bar" : ""}.
+          Your roles do not include creating {k.title.toLowerCase()} at any branch of this company.
         </Alert>
       ) : orderId ? (
         <Loaded query={order} rows={8}>
-          {(o) =>
-            !o.can.edit ? (
-              <Alert tone="error" title={`This ${k.noun} cannot be edited`}>
-                {o.status === "draft" ? `Your roles do not include editing ${k.title.toLowerCase()} at ${o.branch.name}.` : "Only drafts can be edited."}{" "}
-                <Link href={href(orderHref(k, o.id))} className="text-primary hover:underline">
-                  Open it
-                </Link>
-              </Alert>
-            ) : (
+          {(o) => (
+            <KeepOpen
+              open={o.can.edit}
+              closed={
+                <Alert tone="error" title={`This ${k.noun} cannot be edited`}>
+                  {o.status === "draft" ? `Your roles do not include editing ${k.title.toLowerCase()} at ${o.branch.name}.` : "Only drafts can be edited."}{" "}
+                  <Link href={href(orderHref(k, o.id))} className="text-primary hover:underline">
+                    Open it
+                  </Link>
+                </Alert>
+              }
+            >
               <Loaded query={options} rows={8}>
                 {(opts) => <OrderForm key={o.version} k={k} options={opts} order={o} onReload={() => order.refetch()} />}
               </Loaded>
-            )
-          }
+            </KeepOpen>
+          )}
         </Loaded>
       ) : (
         <Loaded query={options} rows={8}>
@@ -119,11 +124,10 @@ type PickedParty = Omit<Party, "creditDays"> & { creditDays?: number };
 function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: OrderOptions; order?: Order; onReload?: () => void }) {
   const { perms, href } = useCompany();
   const router = useRouter();
-  const { call, refresh } = useOrdersCall(k);
+  const { call, refresh } = useOrdersCall(k, { anyBranch: true });
   const purchase = k.module === "purchase";
-  const entry = useEntryContext(options, order ? { ...order, linked: !!order.source } : undefined);
+  const entry = useEntryContext(options, order ? { ...order, linked: !!order.source } : undefined, k.resource);
   const { branches, branchId, setBranchId, typeId, setTypeId } = entry;
-  const [dirty, setDirty] = useState(false);
   const [party, setParty] = useState<PickedParty | null>(order ? { ...order.party, id: order.partyId } : null);
   const [orderDate, setOrderDate] = useState(order?.orderDate ?? options.today);
   const [untilDate, setUntilDate] = useState(order?.untilDate ?? addDays(options.today, DEFAULT_DAYS[k.key]));
@@ -158,7 +162,7 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
     [lines, intra, noGst],
   );
   const totals = computeTotals(amounts.filter((a): a is LineAmounts => a !== null), reverseCharge);
-  const canApprove = can(perms, k.resource, "APPROVE", branchId || null);
+  const canApprove = !!branchId && can(perms, k.resource, "APPROVE", branchId);
   const canAddParty = can(perms, purchase ? "purchase.supplier" : "sales.customer", "CREATE");
 
   const pickParty = (c: PickedParty) => {
@@ -167,24 +171,26 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
   };
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
+  // What would be saved: sent on save, and compared to find unsaved work.
+  const body = {
+    branchId: branchId || null,
+    businessTypeId: typeId || null,
+    partyId: party?.id ?? null,
+    orderDate,
+    untilDate,
+    placeOfSupply: pos,
+    reverseCharge,
+    reference,
+    notes,
+    version: order?.version ?? 0,
+    lines: lines.map((l) => ({
+      itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate,
+      discountPct: l.discountPct, gstRate: noGst ? "0.00" : l.gstRate,
+    })),
+  };
+
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
-      const body = {
-        branchId: branchId || null,
-        businessTypeId: typeId || null,
-        partyId: party?.id ?? null,
-        orderDate,
-        untilDate,
-        placeOfSupply: pos,
-        reverseCharge,
-        reference,
-        notes,
-        version: order?.version ?? 0,
-        lines: lines.map((l) => ({
-          itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate,
-          discountPct: l.discountPct, gstRate: noGst ? "0.00" : l.gstRate,
-        })),
-      };
       const { id } = order
         ? await call<{ id: string }>(order.id, "PUT", body)
         : await call<{ id: string }>("", "POST", body, { "Idempotency-Key": idempotencyKey });
@@ -204,7 +210,11 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
     },
   });
 
-  useUnsavedChanges(dirty && !save.isSuccess);
+  const tracked = useTrackedChanges(body, save.isSuccess);
+  // Nothing is sent while the branch or type still has to be chosen, or may no longer be used.
+  const submit = (approve: boolean) => {
+    if (!entry.blocked && !save.isPending) save.mutate(approve);
+  };
   const errors = fieldErrors(save.error);
   const general = formError(save.error, [...FORM_FIELDS, ...Object.keys(errors).filter((e) => e.startsWith("lines."))]);
   const stale = save.error instanceof ApiError && save.error.code === "stale";
@@ -213,11 +223,11 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
 
   return (
     <form
-      onChangeCapture={() => setDirty(true)}
+      {...tracked.formProps}
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(false);
+        submit(false);
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
@@ -397,6 +407,11 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
             {(entry.refused || entry.pendingText) && (
               <Alert tone="error" className="sm:col-span-2" title="Choose the branch for this entry">
                 {entry.refused ?? entry.pendingText}
+              </Alert>
+            )}
+            {entry.revokedText && (
+              <Alert tone="error" className="sm:col-span-2" title="This entry cannot be saved here now">
+                {entry.revokedText}
               </Alert>
             )}
             {entry.compatText && (
@@ -671,11 +686,11 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
           <Link href={href(orderHref(k, order?.id ?? ""))} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={entry.blocked} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending} onClick={() => save.mutate(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || entry.blocked} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

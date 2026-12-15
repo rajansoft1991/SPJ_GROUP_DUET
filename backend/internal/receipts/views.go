@@ -480,7 +480,7 @@ func (h *Handler) source(w http.ResponseWriter, r *http.Request) {
 				Ordered: tax.FormatFixed(l.qty, tax.ScaleQty), Received: tax.FormatFixed(l.received, tax.ScaleQty),
 				Left: tax.FormatFixed(max(l.qty-l.received, 0), tax.ScaleQty), Rate: tax.Money(l.rate)})
 		}
-		out = map[string]any{"id": o.id, "number": o.number, "date": o.date.Format(tax.DateLayout), "branch": o.branchNm,
+		out = map[string]any{"id": o.id, "number": o.number, "date": o.date.Format(tax.DateLayout), "branch": o.branchNm, "branchId": o.branch,
 			"supplier": o.supplier, "lines": lines, "today": tax.Today().Format(tax.DateLayout)}
 		return nil
 	})

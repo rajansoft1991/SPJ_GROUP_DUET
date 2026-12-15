@@ -30,22 +30,25 @@ import { Select, Switch, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { ENTRY_TEXT, useEntryContext } from "@/lib/form-context";
-import { useUnsavedChanges } from "@/lib/unsaved";
+import { ENTRY_TEXT, useEntryContext, useKeepOpen } from "@/lib/form-context";
+import { useTrackedChanges } from "@/lib/unsaved";
 import { PageHeader } from "@/components/shell/page-header";
 import { SupplierDialog, type PickedSupplier } from "./suppliers";
+import { KeepOpen } from "@/components/documents/shared";
 import { addDays, fieldErrors, formError, Loaded, Lookup, PurchasePage, supplierStateLabel } from "./shared";
 
 /** New bill, or a draft to edit. */
 export function BillFormView({ billId }: { billId?: string }) {
-  const { perms, branchId, href } = useCompany();
-  const bill = usePurchase<Bill>(`bills/${billId}`, { enabled: !!billId });
-  const canStart = billId ? true : can(perms, "purchase.bill", "CREATE", branchId);
-  const options = usePurchase<BillOptions>("bills/options", { enabled: canStart });
+  const { perms, href } = useCompany();
+  // The form keeps its own branch, so nothing here follows the working branch: changing it in the
+  // top bar never reloads, unmounts or replaces an open entry (docs/OPERATIONAL_VIEWS.md).
+  const bill = usePurchase<Bill>(`bills/${billId}`, { enabled: !!billId, anyBranch: true });
+  const canStart = useKeepOpen(billId ? true : can(perms, "purchase.bill", "CREATE"));
+  const options = usePurchase<BillOptions>("bills/options", { enabled: canStart, anyBranch: true });
   const title = billId ? "Edit draft bill" : "New purchase bill";
 
   return (
-    <PurchasePage resource="purchase.bill" title={title} bare>
+    <PurchasePage resource="purchase.bill" title={title} bare entry>
       <PageHeader
         title={title}
         crumbs={[
@@ -56,24 +59,27 @@ export function BillFormView({ billId }: { billId?: string }) {
       />
       {!canStart ? (
         <Alert tone="error" title="You cannot book bills here">
-          Your roles do not include creating purchase bills{branchId ? " at the branch chosen in the top bar" : ""}.
+          Your roles do not include creating purchase bills at any branch of this company.
         </Alert>
       ) : billId ? (
         <Loaded query={bill} rows={8}>
-          {(b) =>
-            !b.can.edit ? (
-              <Alert tone="error" title="This bill cannot be edited">
-                {b.status === "draft" ? "Your roles do not include editing bills at " + b.branch.name + "." : "Only drafts can be edited."}{" "}
-                <Link href={href(`purchase/bills/${b.id}`)} className="text-primary hover:underline">
-                  Open the bill
-                </Link>
-              </Alert>
-            ) : (
+          {(b) => (
+            <KeepOpen
+              open={b.can.edit}
+              closed={
+                <Alert tone="error" title="This bill cannot be edited">
+                  {b.status === "draft" ? "Your roles do not include editing bills at " + b.branch.name + "." : "Only drafts can be edited."}{" "}
+                  <Link href={href(`purchase/bills/${b.id}`)} className="text-primary hover:underline">
+                    Open the bill
+                  </Link>
+                </Alert>
+              }
+            >
               <Loaded query={options} rows={8}>
                 {(o) => <BillForm key={b.version} options={o} bill={b} onReload={() => bill.refetch()} />}
               </Loaded>
-            )
-          }
+            </KeepOpen>
+          )}
         </Loaded>
       ) : (
         <Loaded query={options} rows={8}>
@@ -113,10 +119,9 @@ const ZERO = "0.00";
 function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bill; onReload?: () => void }) {
   const { perms, href } = useCompany();
   const router = useRouter();
-  const { call, refresh } = usePurchaseCall();
-  const entry = useEntryContext(options, bill ? { ...bill, linked: bill.linked } : undefined);
+  const { call, refresh } = usePurchaseCall({ anyBranch: true });
+  const entry = useEntryContext(options, bill ? { ...bill, linked: bill.linked } : undefined, "purchase.bill");
   const { branches, branchId, setBranchId, typeId, setTypeId } = entry;
-  const [dirty, setDirty] = useState(false);
   const [supplier, setSupplier] = useState<PickedSupplier | null>(bill ? { ...bill.supplier, id: bill.supplierId, creditDays: 0 } : null);
   const [invoiceNo, setInvoiceNo] = useState(bill?.supplierInvoiceNo ?? "");
   const [invoiceDate, setInvoiceDate] = useState(bill?.supplierInvoiceDate ?? "");
@@ -157,7 +162,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
   );
   const totals = computeTotals(amounts.filter((a): a is LineAmounts => a !== null), reverseCharge);
   const gst = totals.cgst + totals.sgst + totals.igst;
-  const canApprove = can(perms, "purchase.bill", "APPROVE", branchId || null);
+  const canApprove = !!branchId && can(perms, "purchase.bill", "APPROVE", branchId);
   const canAddSupplier = can(perms, "purchase.supplier", "CREATE");
 
   const dueFrom = (base: string, s: PickedSupplier | null) => {
@@ -169,26 +174,28 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
   };
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
+  // What would be saved: sent on save, and compared to find unsaved work.
+  const body = {
+    branchId: branchId || null,
+    businessTypeId: typeId || null,
+    supplierId: supplier?.id ?? null,
+    supplierInvoiceNo: invoiceNo,
+    supplierInvoiceDate: invoiceDate,
+    billDate,
+    dueDate,
+    placeOfSupply: place,
+    reverseCharge,
+    reference,
+    notes,
+    version: bill?.version ?? 0,
+    lines: lines.map((l) => ({
+      itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate,
+      discountPct: l.discountPct, gstRate: rateOf(l), receiptLineNo: l.receiptLineNo,
+    })),
+  };
+
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
-      const body = {
-        branchId: branchId || null,
-        businessTypeId: typeId || null,
-        supplierId: supplier?.id ?? null,
-        supplierInvoiceNo: invoiceNo,
-        supplierInvoiceDate: invoiceDate,
-        billDate,
-        dueDate,
-        placeOfSupply: place,
-        reverseCharge,
-        reference,
-        notes,
-        version: bill?.version ?? 0,
-        lines: lines.map((l) => ({
-          itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate,
-          discountPct: l.discountPct, gstRate: rateOf(l), receiptLineNo: l.receiptLineNo,
-        })),
-      };
       const { id } = bill
         ? await call<{ id: string }>(`bills/${bill.id}`, "PUT", body)
         : await call<{ id: string }>("bills", "POST", body, { "Idempotency-Key": idempotencyKey });
@@ -208,7 +215,11 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
     },
   });
 
-  useUnsavedChanges(dirty && !save.isSuccess);
+  const tracked = useTrackedChanges(body, save.isSuccess);
+  // Nothing is sent while the branch or type still has to be chosen, or may no longer be used.
+  const submit = (approve: boolean) => {
+    if (!entry.blocked && !save.isPending) save.mutate(approve);
+  };
   const errors = fieldErrors(save.error);
   const general = formError(save.error, [...FORM_FIELDS, ...Object.keys(errors).filter((k) => k.startsWith("lines."))]);
   const stale = save.error instanceof ApiError && save.error.code === "stale";
@@ -216,11 +227,11 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
 
   return (
     <form
-      onChangeCapture={() => setDirty(true)}
+      {...tracked.formProps}
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(false);
+        submit(false);
       }}
       onKeyDown={(e) => {
         // Enter in a field must not save the whole bill by accident.
@@ -395,6 +406,11 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
             {(entry.refused || entry.pendingText) && (
               <Alert tone="error" className="sm:col-span-2" title="Choose the branch for this entry">
                 {entry.refused ?? entry.pendingText}
+              </Alert>
+            )}
+            {entry.revokedText && (
+              <Alert tone="error" className="sm:col-span-2" title="This entry cannot be saved here now">
+                {entry.revokedText}
               </Alert>
             )}
             {entry.compatText && (
@@ -694,11 +710,11 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
           <Link href={href(bill ? `purchase/bills/${bill.id}` : "purchase/bills")} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={entry.blocked} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending} onClick={() => save.mutate(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || entry.blocked} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

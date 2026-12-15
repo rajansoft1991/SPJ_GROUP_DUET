@@ -1,7 +1,7 @@
 "use client";
 
 import type { BusinessTypeOption } from "./form-context";
-import { formatFixed, parseFixed, useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State } from "./documents";
+import { formatFixed, parseFixed, useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State, type CallOpts, type QueryOpts } from "./documents";
 
 export * from "./documents";
 
@@ -182,13 +182,13 @@ export type ImportedBill = {
 // ---------- Data hooks ----------
 
 /** Reads a purchase endpoint of the current company, in the working branch. */
-export function usePurchase<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
+export function usePurchase<T>(path: string, opts: QueryOpts = {}) {
   return useModuleQuery<T>("purchase", path, opts);
 }
 
 /** Calls a purchase endpoint and, on success, refreshes every purchase query of the company. */
-export function usePurchaseCall() {
-  return useModuleCall("purchase");
+export function usePurchaseCall(opts: CallOpts = {}) {
+  return useModuleCall("purchase", opts);
 }
 
 /** Sum of the GST heads of a bill or line, in exact paise, as "1234.50". */

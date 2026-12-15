@@ -127,8 +127,8 @@ export function allBranches(me: MeResponse) {
 
 /**
  * What still has to be chosen before business entries can be made in the working context:
- * "branch" when a branch-limited user has several branches and none is validly chosen, or their
- * remembered branch is no longer available; "type" when the remembered line of business is no
+ * "branch" when a branch-limited user has several branches and none is validly chosen, or the
+ * remembered branch (of any user, company-wide ones included) is no longer available; "type" when the remembered line of business is no
  * longer valid at the branch. null when nothing is pending.
  */
 export type Pending = "branch" | "type" | null;
@@ -158,14 +158,23 @@ export function revalidate(
     if (usable.some((b) => b.id === saved!.branchId)) branchId = saved!.branchId!;
     else notice = "The branch you last worked in is no longer available to you, so it was cleared. Choose where you are working before making entries.";
   }
-  if (!branchId && !c.allBranches) {
-    // A branch-limited user: take the only branch when nothing was remembered, else they choose.
-    if (!hadBranch && usable.length === 1) branchId = usable[0].id;
-    else if (usable.length) pending = "branch";
+  const dropped = hadBranch && !branchId; // the remembered branch was invalidated
+  if (!branchId) {
+    if (!hadBranch && !c.allBranches && usable.length === 1) {
+      // First use (nothing remembered) by a branch-limited user with one branch: nothing to choose.
+      branchId = usable[0].id;
+    } else if (usable.length && (dropped || !c.allBranches)) {
+      // They choose: a branch-limited user with several branches, or anyone whose remembered
+      // branch was dropped. A company-wide user is not moved to another branch either, even when
+      // only one is left: company level after an invalidation is not a choice they made. Their
+      // deliberate company-level choice (branchId null remembered) stays company level.
+      pending = "branch";
+    }
   }
 
   let typeId: string | null = null;
-  const wanted = saved?.typeId ?? null;
+  // A type was chosen for the remembered branch; once that branch is gone it is not carried over.
+  const wanted = dropped ? null : (saved?.typeId ?? null);
   const r = resolveType(c, branchId, wanted);
   if (r.state === "set") typeId = r.typeId;
   else if (wanted && branchId && !notice) {

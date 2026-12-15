@@ -30,22 +30,25 @@ import { Select, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { ENTRY_TEXT, useEntryContext } from "@/lib/form-context";
-import { useUnsavedChanges } from "@/lib/unsaved";
+import { ENTRY_TEXT, useEntryContext, useKeepOpen } from "@/lib/form-context";
+import { useTrackedChanges } from "@/lib/unsaved";
 import { PageHeader } from "@/components/shell/page-header";
 import { CustomerDialog, type PickedCustomer } from "./customers";
+import { KeepOpen } from "@/components/documents/shared";
 import { addDays, fieldErrors, formError, Loaded, Lookup, SalesPage } from "./shared";
 
 /** New invoice, or a draft to edit. */
 export function InvoiceFormView({ invoiceId }: { invoiceId?: string }) {
-  const { perms, branchId, href } = useCompany();
-  const invoice = useSales<Invoice>(`invoices/${invoiceId}`, { enabled: !!invoiceId });
-  const canStart = invoiceId ? true : can(perms, "sales.invoice", "CREATE", branchId);
-  const options = useSales<InvoiceOptions>("invoices/options", { enabled: canStart });
+  const { perms, href } = useCompany();
+  // The form keeps its own branch, so nothing here follows the working branch: changing it in the
+  // top bar never reloads, unmounts or replaces an open entry (docs/OPERATIONAL_VIEWS.md).
+  const invoice = useSales<Invoice>(`invoices/${invoiceId}`, { enabled: !!invoiceId, anyBranch: true });
+  const canStart = useKeepOpen(invoiceId ? true : can(perms, "sales.invoice", "CREATE"));
+  const options = useSales<InvoiceOptions>("invoices/options", { enabled: canStart, anyBranch: true });
   const title = invoiceId ? "Edit draft invoice" : "New sales invoice";
 
   return (
-    <SalesPage resource="sales.invoice" title={title} bare>
+    <SalesPage resource="sales.invoice" title={title} bare entry>
       <PageHeader
         title={title}
         crumbs={[
@@ -56,24 +59,27 @@ export function InvoiceFormView({ invoiceId }: { invoiceId?: string }) {
       />
       {!canStart ? (
         <Alert tone="error" title="You cannot create invoices here">
-          Your roles do not include creating sales invoices{branchId ? " at the branch chosen in the top bar" : ""}.
+          Your roles do not include creating sales invoices at any branch of this company.
         </Alert>
       ) : invoiceId ? (
         <Loaded query={invoice} rows={8}>
-          {(inv) =>
-            !inv.can.edit ? (
-              <Alert tone="error" title="This invoice cannot be edited">
-                {inv.status === "draft" ? "Your roles do not include editing invoices at " + inv.branch.name + "." : "Only drafts can be edited."}{" "}
-                <Link href={href(`sales/invoices/${inv.id}`)} className="text-primary hover:underline">
-                  Open the invoice
-                </Link>
-              </Alert>
-            ) : (
+          {(inv) => (
+            <KeepOpen
+              open={inv.can.edit}
+              closed={
+                <Alert tone="error" title="This invoice cannot be edited">
+                  {inv.status === "draft" ? "Your roles do not include editing invoices at " + inv.branch.name + "." : "Only drafts can be edited."}{" "}
+                  <Link href={href(`sales/invoices/${inv.id}`)} className="text-primary hover:underline">
+                    Open the invoice
+                  </Link>
+                </Alert>
+              }
+            >
               <Loaded query={options} rows={8}>
                 {(o) => <InvoiceForm key={inv.version} options={o} invoice={inv} onReload={() => invoice.refetch()} />}
               </Loaded>
-            )
-          }
+            </KeepOpen>
+          )}
         </Loaded>
       ) : (
         <Loaded query={options} rows={8}>
@@ -107,10 +113,9 @@ const FORM_FIELDS = ["branchId", "businessTypeId", "customerId", "invoiceDate", 
 function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; invoice?: Invoice; onReload?: () => void }) {
   const { perms, href } = useCompany();
   const router = useRouter();
-  const { call, refresh } = useSalesCall();
-  const entry = useEntryContext(options, invoice ? { ...invoice, linked: invoice.linked } : undefined);
+  const { call, refresh } = useSalesCall({ anyBranch: true });
+  const entry = useEntryContext(options, invoice ? { ...invoice, linked: invoice.linked } : undefined, "sales.invoice");
   const { branches, branchId, setBranchId, typeId, setTypeId } = entry;
-  const [dirty, setDirty] = useState(false);
   const [customer, setCustomer] = useState<PickedCustomer | null>(
     invoice ? { ...invoice.customer, id: invoice.customerId, creditDays: 0 } : null,
   );
@@ -143,7 +148,7 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
     [lines, intra],
   );
   const totals = computeTotals(amounts.filter((a): a is LineAmounts => a !== null));
-  const canApprove = can(perms, "sales.invoice", "APPROVE", branchId || null);
+  const canApprove = !!branchId && can(perms, "sales.invoice", "APPROVE", branchId);
   const canAddCustomer = can(perms, "sales.customer", "CREATE");
 
   const pickCustomer = (c: PickedCustomer) => {
@@ -153,20 +158,22 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
   };
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
+  // What would be saved: sent on save, and compared to find unsaved work.
+  const body = {
+    branchId: branchId || null,
+    businessTypeId: typeId || null,
+    customerId: customer?.id ?? null,
+    invoiceDate,
+    dueDate,
+    placeOfSupply: pos,
+    reference,
+    notes,
+    version: invoice?.version ?? 0,
+    lines: lines.map((l) => ({ itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate, discountPct: l.discountPct, gstRate: l.gstRate })),
+  };
+
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
-      const body = {
-        branchId: branchId || null,
-        businessTypeId: typeId || null,
-        customerId: customer?.id ?? null,
-        invoiceDate,
-        dueDate,
-        placeOfSupply: pos,
-        reference,
-        notes,
-        version: invoice?.version ?? 0,
-        lines: lines.map((l) => ({ itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate, discountPct: l.discountPct, gstRate: l.gstRate })),
-      };
       const { id } = invoice
         ? await call<{ id: string }>(`invoices/${invoice.id}`, "PUT", body)
         : await call<{ id: string }>("invoices", "POST", body, { "Idempotency-Key": idempotencyKey });
@@ -186,7 +193,11 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
     },
   });
 
-  useUnsavedChanges(dirty && !save.isSuccess);
+  const tracked = useTrackedChanges(body, save.isSuccess);
+  // Nothing is sent while the branch or type still has to be chosen, or may no longer be used.
+  const submit = (approve: boolean) => {
+    if (!entry.blocked && !save.isPending) save.mutate(approve);
+  };
   const errors = fieldErrors(save.error);
   const general = formError(save.error, [...FORM_FIELDS, ...Object.keys(errors).filter((k) => k.startsWith("lines."))]);
   const stale = save.error instanceof ApiError && save.error.code === "stale";
@@ -194,11 +205,11 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
 
   return (
     <form
-      onChangeCapture={() => setDirty(true)}
+      {...tracked.formProps}
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(false);
+        submit(false);
       }}
       onKeyDown={(e) => {
         // Enter in a field must not save the whole invoice by accident.
@@ -339,6 +350,11 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
             {(entry.refused || entry.pendingText) && (
               <Alert tone="error" className="sm:col-span-2" title="Choose the branch for this entry">
                 {entry.refused ?? entry.pendingText}
+              </Alert>
+            )}
+            {entry.revokedText && (
+              <Alert tone="error" className="sm:col-span-2" title="This entry cannot be saved here now">
+                {entry.revokedText}
               </Alert>
             )}
             {entry.compatText && (
@@ -613,11 +629,11 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
           <Link href={href(invoice ? `sales/invoices/${invoice.id}` : "sales/invoices")} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={entry.blocked} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending} onClick={() => save.mutate(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || entry.blocked} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

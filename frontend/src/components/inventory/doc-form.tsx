@@ -32,22 +32,25 @@ import { Select, Textarea } from "@/components/ui/controls";
 import { Alert, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { useDirtyForm } from "@/lib/unsaved";
-import { refusedText, startBranch } from "@/lib/form-context";
+import { useTrackedChanges } from "@/lib/unsaved";
+import { refusedText, startBranch, useBranchGuard, useKeepOpen } from "@/lib/form-context";
+import { KeepOpen } from "@/components/documents/shared";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, formError, InventoryPage, Loaded, Lookup, Segmented, useSeesCost } from "./shared";
 
 /** New adjustment or transfer, or a draft to edit. */
 export function StockDocFormView({ kind, docId }: { kind: StockDocKind; docId?: string }) {
   const k = DOC_KIND[kind];
-  const { perms, branchId, href } = useCompany();
-  const doc = useInventory<StockDoc>(`${kind}s/${docId}`, { enabled: !!docId });
-  const canStart = docId ? true : can(perms, k.resource, "CREATE", branchId);
-  const options = useInventory<StockDocOptions>(`${kind}s/options`, { enabled: canStart });
+  const { perms, href } = useCompany();
+  // The form keeps its own branch, so nothing here follows the working branch: changing it in the
+  // top bar never reloads, unmounts or replaces an open entry (docs/OPERATIONAL_VIEWS.md).
+  const doc = useInventory<StockDoc>(`${kind}s/${docId}`, { enabled: !!docId, anyBranch: true });
+  const canStart = useKeepOpen(docId ? true : can(perms, k.resource, "CREATE"));
+  const options = useInventory<StockDocOptions>(`${kind}s/options`, { enabled: canStart, anyBranch: true });
   const title = docId ? `Edit draft ${k.noun}` : `New stock ${k.noun}`;
 
   return (
-    <InventoryPage resource={k.resource} title={title} bare>
+    <InventoryPage resource={k.resource} title={title} bare entry>
       <PageHeader
         title={title}
         crumbs={[
@@ -58,24 +61,27 @@ export function StockDocFormView({ kind, docId }: { kind: StockDocKind; docId?: 
       />
       {!canStart ? (
         <Alert tone="error" title={`You cannot make ${k.noun}s here`}>
-          Your roles do not include creating stock {k.noun}s{branchId ? " at the branch chosen in the top bar" : ""}.
+          Your roles do not include creating stock {k.noun}s at any branch of this company.
         </Alert>
       ) : docId ? (
         <Loaded query={doc} rows={8}>
-          {(d) =>
-            !d.can.edit ? (
-              <Alert tone="error" title={`This ${k.noun} cannot be edited`}>
-                {d.status === "draft" ? `Your roles do not include editing ${k.noun}s at ${d.branch.name}.` : "Only drafts can be edited."}{" "}
-                <Link href={href(`${k.path}/${d.id}`)} className="text-primary hover:underline">
-                  Open it
-                </Link>
-              </Alert>
-            ) : (
+          {(d) => (
+            <KeepOpen
+              open={d.can.edit}
+              closed={
+                <Alert tone="error" title={`This ${k.noun} cannot be edited`}>
+                  {d.status === "draft" ? `Your roles do not include editing ${k.noun}s at ${d.branch.name}.` : "Only drafts can be edited."}{" "}
+                  <Link href={href(`${k.path}/${d.id}`)} className="text-primary hover:underline">
+                    Open it
+                  </Link>
+                </Alert>
+              }
+            >
               <Loaded query={options} rows={8}>
                 {(o) => <DocForm key={d.version} kind={kind} options={o} doc={d} onReload={() => doc.refetch()} />}
               </Loaded>
-            )
-          }
+            </KeepOpen>
+          )}
         </Loaded>
       ) : (
         <Loaded query={options} rows={8}>
@@ -123,11 +129,15 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
   // Without the right to see costs there are no rates or values: the server values lines at the purchase price.
   const cost = useSeesCost();
   const router = useRouter();
-  const { call, refresh } = useInventoryCall();
-  const branches = options.branches.filter((b) => (doc ? b.canEdit : b.canCreate));
+  const { call, refresh } = useInventoryCall({ anyBranch: true });
+  const allowed = options.branches.filter((b) => (doc ? b.canEdit : b.canCreate));
   // Never moves to another branch by itself (docs/OPERATIONAL_VIEWS.md, context resolution).
-  const [start] = useState(() => (doc ? { branchId: doc.branch.id, refused: false } : startBranch(branches, workingBranch, pending)));
+  const [start] = useState(() => (doc ? { branchId: doc.branch.id, refused: false } : startBranch(allowed, workingBranch, pending)));
   const [branchId, setBranchId] = useState(start.branchId);
+  // The entry's own branch stays listed when the user may no longer use it, with the reason.
+  const own = options.branches.find((b) => b.id === branchId);
+  const branches = own && !allowed.includes(own) ? [...allowed, own] : allowed;
+  const branchGuard = useBranchGuard(k.resource, branchId, !!doc, options.branches);
   const [toBranchId, setToBranchId] = useState(doc?.toBranch?.id ?? "");
   const [date, setDate] = useState(doc?.date ?? options.today);
   const [reason, setReason] = useState<Reason | "">(doc?.reason ?? (transfer ? "" : "count"));
@@ -151,7 +161,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
   const otherState = transfer && !!from && !!to && from.stateCode !== to.stateCode;
   /** A branch in the transfer has no GSTIN for its state, which a tax invoice to another state needs. */
   const missingGstin = otherState ? [from, to].find((b) => !b.hasGstin) : undefined;
-  const canApprove = can(perms, k.resource, "APPROVE", branchId || null);
+  const canApprove = !!branchId && can(perms, k.resource, "APPROVE", branchId);
   const opening = reason === "opening";
 
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -174,7 +184,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
     const found = await Promise.all(
       lines.map((l) =>
         api<{ items: DocItemOption[] }>(`/c/${companyId}/inventory/${kind}s/items?q=${encodeURIComponent(l.code)}&branch=${branch}`, {
-          branchId: workingBranch,
+          branchId: null, // the stock at the entry's own branch (the query names it), not the working one
         })
           .then((r) => [l.itemId, r.items.find((it) => it.id === l.itemId)?.onHand ?? null] as const)
           .catch(() => [l.itemId, null] as const),
@@ -184,23 +194,25 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
     setLines((ls) => ls.map((l) => ({ ...l, onHand: map.get(l.itemId) ?? null })));
   };
 
+  // What would be saved: sent on save, and compared to find unsaved work.
+  const body = {
+    branchId: branchId || null,
+    toBranchId: transfer ? toBranchId || null : null,
+    date,
+    reason: transfer ? "" : reason,
+    reference,
+    notes,
+    version: doc?.version ?? 0,
+    lines: lines.map((l) => ({
+      itemId: l.itemId,
+      quantity: removes(l) ? `-${l.quantity.trim()}` : l.quantity,
+      rate: transfer ? "" : l.rate,
+      note: l.note,
+    })),
+  };
+
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
-      const body = {
-        branchId: branchId || null,
-        toBranchId: transfer ? toBranchId || null : null,
-        date,
-        reason: transfer ? "" : reason,
-        reference,
-        notes,
-        version: doc?.version ?? 0,
-        lines: lines.map((l) => ({
-          itemId: l.itemId,
-          quantity: removes(l) ? `-${l.quantity.trim()}` : l.quantity,
-          rate: transfer ? "" : l.rate,
-          note: l.note,
-        })),
-      };
       const { id } = doc
         ? await call<{ id: string }>(`${kind}s/${doc.id}`, "PUT", body)
         : await call<{ id: string }>(`${kind}s`, "POST", body, { "Idempotency-Key": idempotencyKey });
@@ -226,7 +238,11 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
   const lineError = (i: number, f: string) => errors[`lines.${i}.${f}`];
 
   // Unsaved work is kept when the working context changes, and asked about before leaving.
-  const guard = useDirtyForm(save.isSuccess);
+  const guard = useTrackedChanges(body, save.isSuccess);
+  // Nothing is sent while the branch still has to be chosen, or may no longer be used.
+  const submit = (approve: boolean) => {
+    if (!branchGuard.blocked && !save.isPending) save.mutate(approve);
+  };
 
   return (
     <form
@@ -234,7 +250,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(false);
+        submit(false);
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
@@ -250,6 +266,11 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
         </Alert>
       ) : (
         general && <Alert tone="error">{general}</Alert>
+      )}
+      {branchGuard.revokedText && (
+        <Alert tone="error" title="This entry cannot be saved here now">
+          {branchGuard.revokedText}
+        </Alert>
       )}
 
       <Card>
@@ -470,6 +491,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
                     autoFocus={!doc}
                     className="h-9 text-[0.8125rem]"
                     placeholder={lines.length >= 200 ? "A document can have up to 200 lines" : "Search goods by name, code or HSN to add a line…"}
+                    anyBranch
                     path={(q) => `${kind}s/items?q=${encodeURIComponent(q)}&branch=${branchId}`}
                     onPick={(it) => {
                       if (lines.length >= 200) return;
@@ -560,11 +582,11 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
           <Link href={href(doc ? `${k.path}/${doc.id}` : k.path)} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={branchGuard.blocked} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending} onClick={() => save.mutate(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || branchGuard.blocked} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

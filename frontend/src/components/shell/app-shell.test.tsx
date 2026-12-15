@@ -43,10 +43,14 @@ const { AppShell } = await import("./app-shell");
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 let mounts = 0;
-/** Stands in for an open journal or payment editor with unsaved typing. */
-function Editor({ dirty = false }: { dirty?: boolean }) {
+/**
+ * Stands in for an open editor with unsaved typing. `stable`: it keeps its work through a
+ * same-company switch (as the real entry forms do, see entry-forms.test.tsx); an editor not marked
+ * so is protected by a question instead.
+ */
+function Editor({ dirty = false, stable = true }: { dirty?: boolean; stable?: boolean }) {
   const { branchId, pending } = useCompany();
-  useUnsavedChanges(dirty);
+  useUnsavedChanges(dirty, stable);
   useEffect(() => {
     mounts++;
   }, []);
@@ -58,13 +62,13 @@ function Editor({ dirty = false }: { dirty?: boolean }) {
   );
 }
 
-function renderShell(dirty = false) {
+function renderShell(dirty = false, stable = true) {
   const qc = new QueryClient();
   // A new element each time, so a rerender reaches the shell as a refetch would.
   const ui = () => (
     <QueryClientProvider client={qc}>
       <AppShell>
-        <Editor dirty={dirty} />
+        <Editor dirty={dirty} stable={stable} />
       </AppShell>
     </QueryClientProvider>
   );
@@ -94,6 +98,25 @@ describe("app shell", () => {
     expect(working().branchId).toBe("b-rn");
     expect((screen.getByLabelText("narration") as HTMLInputElement).value).toBe("Freight for Palamu");
     expect(mounts).toBe(1);
+  });
+
+  it("an editor that would not survive a same-company switch is asked about; cancelling changes nothing", async () => {
+    const u = userEvent.setup();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    renderShell(true, false);
+    const stored = { s: { ...sessionStorage }, l: { ...localStorage } };
+    await u.type(screen.getByLabelText("narration"), "Keep me");
+    await openSelector(u);
+    await u.click(within(panel()).getByRole("button", { name: /Sri Durga Fertilizer Agency/ }));
+    await u.click(within(panel()).getByRole("button", { name: /Ranchi \(OVRN\)/ }));
+    expect(confirm).toHaveBeenCalled();
+    expect(working().branchId).toBeNull();
+    expect({ ...sessionStorage }).toEqual(stored.s);
+    expect({ ...localStorage }).toEqual(stored.l);
+    expect((screen.getByLabelText("narration") as HTMLInputElement).value).toBe("Keep me");
+    confirm.mockReturnValue(true);
+    await u.click(within(panel()).getByRole("button", { name: /Ranchi \(OVRN\)/ }));
+    expect(working().branchId).toBe("b-rn");
   });
 
   it("switching company with unsaved work asks first; cancelling changes nothing", async () => {

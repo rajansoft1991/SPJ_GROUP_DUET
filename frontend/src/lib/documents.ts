@@ -44,11 +44,29 @@ export type ImportedParty = { row: number; code: string; name: string; gstin: st
 
 // ---------- Data hooks ----------
 
+export type QueryOpts = {
+  enabled?: boolean;
+  keepPrevious?: boolean;
+  /**
+   * Not tied to the working branch: no X-Branch-ID is sent and the cache key leaves it out, so
+   * changing the working branch neither refetches nor unmounts what depends on it. Entry forms
+   * use this for their options, the document they edit and its source: an open entry keeps its
+   * own branch whatever the top bar says, and the server checks the entry's own branch.
+   */
+  anyBranch?: boolean;
+};
+
+export type CallOpts = {
+  /** Sends no working branch: the server checks the branch named in the request itself. */
+  anyBranch?: boolean;
+};
+
 /** Reads an endpoint of a document module of the current company, in the working branch. */
-export function useModuleQuery<T>(module: DocumentModule, path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
-  const { companyId, branchId } = useCompany();
+export function useModuleQuery<T>(module: DocumentModule, path: string, opts: QueryOpts = {}) {
+  const { companyId, branchId: working } = useCompany();
+  const branchId = opts.anyBranch ? null : working;
   return useQuery({
-    queryKey: [module, companyId, branchId, path],
+    queryKey: [module, companyId, opts.anyBranch ? "any-branch" : branchId, path],
     queryFn: ({ signal }) => api<T>(`/c/${companyId}/${module}/${path}`, { signal, branchId }),
     enabled: opts.enabled ?? true,
     placeholderData: opts.keepPrevious ? keepPreviousData : undefined,
@@ -57,8 +75,9 @@ export function useModuleQuery<T>(module: DocumentModule, path: string, opts: { 
 }
 
 /** Calls an endpoint of a document module and, on success, refreshes every query of that module. */
-export function useModuleCall(module: DocumentModule) {
-  const { companyId, branchId } = useCompany();
+export function useModuleCall(module: DocumentModule, opts: CallOpts = {}) {
+  const { companyId, branchId: working } = useCompany();
+  const branchId = opts.anyBranch ? null : working;
   const qc = useQueryClient();
   const call = useCallback(
     <T,>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown, headers?: Record<string, string>) =>

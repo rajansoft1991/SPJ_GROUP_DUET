@@ -3,7 +3,7 @@
 import type { BusinessTypeOption } from "./form-context";
 import type { EInvoicePrint } from "./einvoice";
 import type { EWayBillPrint } from "./ewaybill";
-import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State } from "./documents";
+import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State, type CallOpts, type QueryOpts } from "./documents";
 
 export * from "./documents";
 
@@ -184,11 +184,11 @@ export type ItemOption = { id: string; code: string; name: string; hsn: string; 
 // ---------- Data hooks ----------
 
 /** Reads a sales endpoint of the current company, in the working branch. */
-export function useSales<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
+export function useSales<T>(path: string, opts: QueryOpts = {}) {
   return useModuleQuery<T>("sales", path, opts);
 }
 
 /** Calls a sales endpoint and, on success, refreshes every sales query of the company. */
-export function useSalesCall() {
-  return useModuleCall("sales");
+export function useSalesCall(opts: CallOpts = {}) {
+  return useModuleCall("sales", opts);
 }

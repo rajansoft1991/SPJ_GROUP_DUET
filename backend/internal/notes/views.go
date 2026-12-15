@@ -541,7 +541,7 @@ func (h *Handler) source(k *kind) http.HandlerFunc {
 					GSTRate: tax.FormatFixed(l.gst, tax.ScalePct), Taxable: tax.Money(l.taxable),
 					ReturnLeft: tax.FormatFixed(max(l.qty-l.usedQty, 0), tax.ScaleQty), CreditLeft: tax.Money(max(l.taxable-l.usedTaxable, 0))})
 			}
-			out = map[string]any{"id": d.id, "number": d.number, "date": d.date.Format(tax.DateLayout), "branch": d.branchNm,
+			out = map[string]any{"id": d.id, "number": d.number, "date": d.date.Format(tax.DateLayout), "branch": d.branchNm, "branchId": d.branch,
 				"party": d.party, "placeOfSupply": d.pos, "placeOfSupplyName": tax.StateName(d.pos), "supplyType": supply(d.intra),
 				"reverseCharge": d.reverse, "lines": lines, "reasons": reasons, "today": tax.Today().Format(tax.DateLayout)}
 			return nil

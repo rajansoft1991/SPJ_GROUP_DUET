@@ -31,8 +31,9 @@ import { Select, Textarea } from "@/components/ui/controls";
 import { Alert, Card, CardBody, CardHeader, Skeleton } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { useDirtyForm } from "@/lib/unsaved";
-import { refusedText, startBranch } from "@/lib/form-context";
+import { useTrackedChanges } from "@/lib/unsaved";
+import { refusedText, startBranch, useBranchGuard, useKeepOpen } from "@/lib/form-context";
+import { KeepOpen } from "@/components/documents/shared";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, FinancePage, formatDate, formError, Loaded, Lookup, Segmented } from "./shared";
 
@@ -42,16 +43,18 @@ const isPositive = (s: string) => /[1-9]/.test(s) && !s.startsWith("-");
 
 /** New receipt or payment, or a draft to edit. A new one can start from an invoice or bill: ?kind, branch, party, partyName, doc, amount. */
 export function PaymentFormView({ paymentId }: { paymentId?: string }) {
-  const { perms, branchId, href } = useCompany();
+  const { perms, href } = useCompany();
+  // The form keeps its own branch, so nothing here follows the working branch: changing it in the
+  // top bar never reloads, unmounts or replaces an open entry (docs/OPERATIONAL_VIEWS.md).
   const params = useSearchParams();
-  const payment = useFinance<Payment>(`payments/${paymentId}`, { enabled: !!paymentId });
-  const canStart = paymentId ? true : can(perms, "finance.payment", "CREATE", branchId);
-  const options = useFinance<PaymentOptions>("payments/options", { enabled: canStart });
+  const payment = useFinance<Payment>(`payments/${paymentId}`, { enabled: !!paymentId, anyBranch: true });
+  const canStart = useKeepOpen(paymentId ? true : can(perms, "finance.payment", "CREATE"));
+  const options = useFinance<PaymentOptions>("payments/options", { enabled: canStart, anyBranch: true });
   const kind = (params.get("kind") === "payment" ? "payment" : "receipt") as PaymentKind;
   const title = paymentId ? "Edit draft" : kind === "receipt" ? "Record a receipt" : "Pay a supplier";
 
   return (
-    <FinancePage resource="finance.payment" title={title} bare>
+    <FinancePage resource="finance.payment" title={title} bare entry>
       <PageHeader
         title={title}
         crumbs={[
@@ -62,26 +65,29 @@ export function PaymentFormView({ paymentId }: { paymentId?: string }) {
       />
       {!canStart ? (
         <Alert tone="error" title="You cannot record payments or receipts here">
-          Your roles do not include creating payments and receipts{branchId ? " at the branch chosen in the top bar" : ""}.
+          Your roles do not include creating payments and receipts at any branch of this company.
         </Alert>
       ) : paymentId ? (
         <Loaded query={payment} rows={8}>
-          {(d) =>
-            !d.can.edit ? (
-              <Alert tone="error" title="This cannot be edited">
-                {d.status === "draft"
-                  ? `Your roles do not include editing payments and receipts at ${d.branch.name}.`
-                  : "Only drafts can be edited. An approved one can be allocated to other invoices or bills, or cancelled."}{" "}
-                <Link href={href(`finance/payments/${d.id}`)} className="text-primary hover:underline">
-                  Open it
-                </Link>
-              </Alert>
-            ) : (
+          {(d) => (
+            <KeepOpen
+              open={d.can.edit}
+              closed={
+                <Alert tone="error" title="This cannot be edited">
+                  {d.status === "draft"
+                    ? `Your roles do not include editing payments and receipts at ${d.branch.name}.`
+                    : "Only drafts can be edited. An approved one can be allocated to other invoices or bills, or cancelled."}{" "}
+                  <Link href={href(`finance/payments/${d.id}`)} className="text-primary hover:underline">
+                    Open it
+                  </Link>
+                </Alert>
+              }
+            >
               <Loaded query={options} rows={8}>
                 {(o) => <PaymentForm key={d.version} options={o} payment={d} kind={d.kind} onReload={() => payment.refetch()} />}
               </Loaded>
-            )
-          }
+            </KeepOpen>
+          )}
         </Loaded>
       ) : (
         <Loaded query={options} rows={8}>
@@ -140,18 +146,22 @@ function PaymentForm({
 }) {
   const { perms, branchId: workingBranch, pending, company, href } = useCompany();
   const router = useRouter();
-  const { call, refresh } = useFinanceCall();
-  const branches = options.branches.filter((b) => (payment ? b.canEdit : b.canCreate));
+  const { call, refresh } = useFinanceCall({ anyBranch: true });
+  const allowed = options.branches.filter((b) => (payment ? b.canEdit : b.canCreate));
   // A payment opened for a document starts at its branch; otherwise the working branch, never
   // another one by itself (docs/OPERATIONAL_VIEWS.md, context resolution).
   const [first] = useState(() =>
     payment
       ? { branchId: payment.branch.id, refused: false }
-      : branches.some((b) => b.id === start?.branch)
+      : allowed.some((b) => b.id === start?.branch)
         ? { branchId: start!.branch, refused: false }
-        : startBranch(branches, workingBranch, pending),
+        : startBranch(allowed, workingBranch, pending),
   );
   const [branchId, setBranchId] = useState(first.branchId);
+  // The entry's own branch stays listed when the user may no longer use it, with the reason.
+  const own = options.branches.find((b) => b.id === branchId);
+  const branches = own && !allowed.includes(own) ? [...allowed, own] : allowed;
+  const branchGuard = useBranchGuard("finance.payment", branchId, !!payment, options.branches);
   const [party, setParty] = useState<{ id: string; name: string } | null>(
     payment ? { id: payment.party.id, name: payment.party.name } : (start?.party ?? null),
   );
@@ -169,7 +179,7 @@ function PaymentForm({
   const [tdsBase, setTdsBase] = useState(payment?.tdsSection ? payment.tdsBase : "");
   const [tdsAmount, setTdsAmount] = useState(payment?.tdsSection ? payment.tdsAmount : "");
   const [idempotencyKey] = useState(() => crypto.randomUUID());
-  const canApprove = can(perms, "finance.payment", "APPROVE", branchId || null);
+  const canApprove = !!branchId && can(perms, "finance.payment", "APPROVE", branchId);
   const future = date > options.today;
   const party_ = kind === "receipt" ? "customer" : "supplier";
 
@@ -178,7 +188,7 @@ function PaymentForm({
   const startContext = payment ? `${payment.party.id}|${payment.branch.id}` : `${start?.party?.id ?? ""}|${start?.branch ?? ""}`;
   const docs = useFinance<OpenDocuments>(
     `payments/open-documents?kind=${kind}&party=${party?.id ?? ""}&branch=${branchId}${payment ? `&payment=${payment.id}` : ""}`,
-    { enabled: !!party && !!branchId },
+    { enabled: !!party && !!branchId, anyBranch: true }, // the entry's own branch, not the working one
   );
   const [edited, setEdited] = useState<{ context: string; map: Record<string, string> } | null>(null);
   let allocs: Record<string, string> = {};
@@ -203,29 +213,31 @@ function PaymentForm({
   const suggested = ratePct !== null && basePaise !== null ? tdsOn(basePaise, ratePct) : null;
   const tdsPaise = !withTDS ? ZERO : tdsAmount.trim() === "" ? suggested : amount(tdsAmount);
 
+  // What would be saved: sent on save, and compared to find unsaved work.
+  const body = {
+    kind,
+    branchId: branchId || null,
+    partyId: party?.id ?? null,
+    accountId: accountId || null,
+    date,
+    amount: total,
+    mode,
+    instrumentNo: mode === "cash" ? "" : instrumentNo,
+    instrumentDate: mode === "cash" ? "" : instrumentDate,
+    reference,
+    narration,
+    tdsSection: withTDS ? tdsSection : "",
+    tdsRate: withTDS ? tdsRate : "",
+    tdsBase: withTDS ? (tdsBase.trim() === "" ? total : tdsBase) : "",
+    tdsAmount: withTDS ? tdsAmount : "",
+    version: payment?.version ?? 0,
+    allocations: Object.entries(allocs)
+      .filter(([, v]) => v.trim() !== "")
+      .map(([docId, v]) => ({ docId, amount: v })),
+  };
+
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
-      const body = {
-        kind,
-        branchId: branchId || null,
-        partyId: party?.id ?? null,
-        accountId: accountId || null,
-        date,
-        amount: total,
-        mode,
-        instrumentNo: mode === "cash" ? "" : instrumentNo,
-        instrumentDate: mode === "cash" ? "" : instrumentDate,
-        reference,
-        narration,
-        tdsSection: withTDS ? tdsSection : "",
-        tdsRate: withTDS ? tdsRate : "",
-        tdsBase: withTDS ? (tdsBase.trim() === "" ? total : tdsBase) : "",
-        tdsAmount: withTDS ? tdsAmount : "",
-        version: payment?.version ?? 0,
-        allocations: Object.entries(allocs)
-          .filter(([, v]) => v.trim() !== "")
-          .map(([docId, v]) => ({ docId, amount: v })),
-      };
       const { id } = payment
         ? await call<{ id: string }>(`payments/${payment.id}`, "PUT", body)
         : await call<{ id: string }>("payments", "POST", body, { "Idempotency-Key": idempotencyKey });
@@ -257,7 +269,11 @@ function PaymentForm({
   const stale = save.error instanceof ApiError && save.error.code === "stale";
 
   // Unsaved work is kept when the working context changes, and asked about before leaving.
-  const guard = useDirtyForm(save.isSuccess);
+  const guard = useTrackedChanges(body, save.isSuccess);
+  // Nothing is sent while the branch still has to be chosen, or may no longer be used.
+  const submit = (approve: boolean) => {
+    if (!branchGuard.blocked && !save.isPending) save.mutate(approve);
+  };
 
   return (
     <form
@@ -265,7 +281,7 @@ function PaymentForm({
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(false);
+        submit(false);
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
@@ -281,6 +297,11 @@ function PaymentForm({
         </Alert>
       ) : (
         general && <Alert tone="error">{general}</Alert>
+      )}
+      {branchGuard.revokedText && (
+        <Alert tone="error" title="This entry cannot be saved here now">
+          {branchGuard.revokedText}
+        </Alert>
       )}
 
       {!payment && (
@@ -630,11 +651,11 @@ function PaymentForm({
           <Link href={href(payment ? `finance/payments/${payment.id}` : "finance/payments")} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={branchGuard.blocked} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || future} onClick={() => save.mutate(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || future || branchGuard.blocked} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

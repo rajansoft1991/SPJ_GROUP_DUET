@@ -28,21 +28,24 @@ import { Select, Textarea } from "@/components/ui/controls";
 import { Alert, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { useDirtyForm } from "@/lib/unsaved";
-import { refusedText, startBranch } from "@/lib/form-context";
+import { useTrackedChanges } from "@/lib/unsaved";
+import { refusedText, startBranch, useBranchGuard, useKeepOpen } from "@/lib/form-context";
+import { KeepOpen } from "@/components/documents/shared";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, FinancePage, formError, Loaded, Lookup } from "./shared";
 
 /** New journal voucher, or a draft to edit. */
 export function JournalFormView({ entryId }: { entryId?: string }) {
-  const { perms, branchId, href } = useCompany();
-  const entry = useFinance<Journal>(`journals/${entryId}`, { enabled: !!entryId });
-  const canStart = entryId ? true : can(perms, "finance.journal", "CREATE", branchId);
-  const options = useFinance<JournalOptions>("journals/options", { enabled: canStart });
+  const { perms, href } = useCompany();
+  // The form keeps its own branch, so nothing here follows the working branch: changing it in the
+  // top bar never reloads, unmounts or replaces an open entry (docs/OPERATIONAL_VIEWS.md).
+  const entry = useFinance<Journal>(`journals/${entryId}`, { enabled: !!entryId, anyBranch: true });
+  const canStart = useKeepOpen(entryId ? true : can(perms, "finance.journal", "CREATE"));
+  const options = useFinance<JournalOptions>("journals/options", { enabled: canStart, anyBranch: true });
   const title = entryId ? "Edit draft journal" : "New journal voucher";
 
   return (
-    <FinancePage resource="finance.journal" title={title} bare>
+    <FinancePage resource="finance.journal" title={title} bare entry>
       <PageHeader
         title={title}
         crumbs={[
@@ -53,28 +56,31 @@ export function JournalFormView({ entryId }: { entryId?: string }) {
       />
       {!canStart ? (
         <Alert tone="error" title="You cannot make journal vouchers here">
-          Your roles do not include creating journal entries{branchId ? " at the branch chosen in the top bar" : ""}.
+          Your roles do not include creating journal entries at any branch of this company.
         </Alert>
       ) : entryId ? (
         <Loaded query={entry} rows={8}>
-          {(d) =>
-            !d.can.edit ? (
-              <Alert tone="error" title="This entry cannot be edited">
-                {d.source !== "manual"
-                  ? "It was posted by a document; change or cancel that document instead."
-                  : d.status === "draft"
-                    ? `Your roles do not include editing journal entries at ${d.branch.name}.`
-                    : "Only drafts can be edited. An approved journal can be cancelled and made again."}{" "}
-                <Link href={href(`finance/journals/${d.id}`)} className="text-primary hover:underline">
-                  Open it
-                </Link>
-              </Alert>
-            ) : (
+          {(d) => (
+            <KeepOpen
+              open={d.can.edit}
+              closed={
+                <Alert tone="error" title="This entry cannot be edited">
+                  {d.source !== "manual"
+                    ? "It was posted by a document; change or cancel that document instead."
+                    : d.status === "draft"
+                      ? `Your roles do not include editing journal entries at ${d.branch.name}.`
+                      : "Only drafts can be edited. An approved journal can be cancelled and made again."}{" "}
+                  <Link href={href(`finance/journals/${d.id}`)} className="text-primary hover:underline">
+                    Open it
+                  </Link>
+                </Alert>
+              }
+            >
               <Loaded query={options} rows={8}>
                 {(o) => <JournalForm key={d.version} options={o} entry={d} onReload={() => entry.refetch()} />}
               </Loaded>
-            )
-          }
+            </KeepOpen>
+          )}
         </Loaded>
       ) : (
         <Loaded query={options} rows={8}>
@@ -105,11 +111,15 @@ const ZERO = BigInt(0);
 function JournalForm({ options, entry, onReload }: { options: JournalOptions; entry?: Journal; onReload?: () => void }) {
   const { perms, branchId: workingBranch, pending, company, href } = useCompany();
   const router = useRouter();
-  const { call, refresh } = useFinanceCall();
-  const branches = options.branches.filter((b) => (entry ? b.canEdit : b.canCreate));
+  const { call, refresh } = useFinanceCall({ anyBranch: true });
+  const allowed = options.branches.filter((b) => (entry ? b.canEdit : b.canCreate));
   // Never moves to another branch by itself (docs/OPERATIONAL_VIEWS.md, context resolution).
-  const [start] = useState(() => (entry ? { branchId: entry.branch.id, refused: false } : startBranch(branches, workingBranch, pending)));
+  const [start] = useState(() => (entry ? { branchId: entry.branch.id, refused: false } : startBranch(allowed, workingBranch, pending)));
   const [branchId, setBranchId] = useState(start.branchId);
+  // The entry's own branch stays listed when the user may no longer use it, with the reason.
+  const own = options.branches.find((b) => b.id === branchId);
+  const branches = own && !allowed.includes(own) ? [...allowed, own] : allowed;
+  const branchGuard = useBranchGuard("finance.journal", branchId, !!entry, options.branches);
   const [date, setDate] = useState(entry?.date ?? options.today);
   const [narration, setNarration] = useState(entry?.narration ?? "");
   const [reference, setReference] = useState(entry?.reference ?? "");
@@ -127,7 +137,7 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
   );
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const accounts = new Map(options.accounts.map((a) => [a.id, a]));
-  const canApprove = can(perms, "finance.journal", "APPROVE", branchId || null);
+  const canApprove = !!branchId && can(perms, "finance.journal", "APPROVE", branchId);
   const future = date > options.today;
 
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -147,22 +157,24 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
     else if (gap < ZERO) setLine(l.key, { debit: formatFixed(-gap, 2), credit: "" });
   };
 
+  // What would be saved: sent on save, and compared to find unsaved work.
+  const body = {
+    branchId: branchId || null,
+    date,
+    narration,
+    reference,
+    version: entry?.version ?? 0,
+    lines: lines.map((l) => ({
+      accountId: l.accountId || null,
+      partyId: accounts.get(l.accountId)?.partyType ? (l.party?.id ?? null) : null,
+      debit: l.debit,
+      credit: l.credit,
+      narration: l.narration,
+    })),
+  };
+
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
-      const body = {
-        branchId: branchId || null,
-        date,
-        narration,
-        reference,
-        version: entry?.version ?? 0,
-        lines: lines.map((l) => ({
-          accountId: l.accountId || null,
-          partyId: accounts.get(l.accountId)?.partyType ? (l.party?.id ?? null) : null,
-          debit: l.debit,
-          credit: l.credit,
-          narration: l.narration,
-        })),
-      };
       const { id } = entry
         ? await call<{ id: string }>(`journals/${entry.id}`, "PUT", body)
         : await call<{ id: string }>("journals", "POST", body, { "Idempotency-Key": idempotencyKey });
@@ -188,7 +200,11 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
   const lineError = (i: number, f: string) => errors[`lines.${i}.${f}`];
 
   // Unsaved work is kept when the working context changes, and asked about before leaving.
-  const guard = useDirtyForm(save.isSuccess);
+  const guard = useTrackedChanges(body, save.isSuccess);
+  // Nothing is sent while the branch still has to be chosen, or may no longer be used.
+  const submit = (approve: boolean) => {
+    if (!branchGuard.blocked && !save.isPending) save.mutate(approve);
+  };
 
   return (
     <form
@@ -196,7 +212,7 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(false);
+        submit(false);
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
@@ -212,6 +228,11 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
         </Alert>
       ) : (
         general && <Alert tone="error">{general}</Alert>
+      )}
+      {branchGuard.revokedText && (
+        <Alert tone="error" title="This entry cannot be saved here now">
+          {branchGuard.revokedText}
+        </Alert>
       )}
 
       <Card>
@@ -451,11 +472,11 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
           <Link href={href(entry ? `finance/journals/${entry.id}` : "finance/journals")} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={branchGuard.blocked} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || future} onClick={() => save.mutate(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || future || branchGuard.blocked} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

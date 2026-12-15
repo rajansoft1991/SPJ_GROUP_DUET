@@ -17,7 +17,7 @@ import {
 } from "@/lib/operational-context";
 import { rememberCompany } from "@/lib/session";
 import type { Branch, Company, TypePath } from "@/lib/types";
-import { confirmLeave } from "@/lib/unsaved";
+import { confirmLeave, confirmSwitch } from "@/lib/unsaved";
 import { cn } from "@/lib/utils";
 import { Alert } from "@/components/ui/display";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/overlay";
@@ -62,7 +62,10 @@ export function ContextSelector({ className, full }: { className?: string; full?
 
   const apply = (ctx: OperationalContext) => {
     if (ctx.companyId === company.id) {
-      // The same company: the page stays; open forms keep their own branch and type.
+      // The same company: the page stays, and entry forms keep their own branch, type and work.
+      // A form that would not survive the change (none today) is asked about first; cancelling
+      // changes nothing: context, form, storage and URL stay as they were.
+      if (!confirmSwitch()) return;
       setOpen(false);
       setOperational(ctx);
       return;
