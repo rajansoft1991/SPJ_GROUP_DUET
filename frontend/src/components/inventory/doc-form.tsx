@@ -33,7 +33,7 @@ import { Alert, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { useTrackedChanges } from "@/lib/unsaved";
-import { refusedText, startBranch, useBranchGuard, useKeepOpen } from "@/lib/form-context";
+import { refusedText, startBranch, useBranchGuard, useKeepOpen, withOwnBranch } from "@/lib/form-context";
 import { KeepOpen } from "@/components/documents/shared";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, formError, InventoryPage, Loaded, Lookup, Segmented, useSeesCost } from "./shared";
@@ -135,9 +135,8 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
   const [start] = useState(() => (doc ? { branchId: doc.branch.id, refused: false } : startBranch(allowed, workingBranch, pending)));
   const [branchId, setBranchId] = useState(start.branchId);
   // The entry's own branch stays listed when the user may no longer use it, with the reason.
-  const own = options.branches.find((b) => b.id === branchId);
-  const branches = own && !allowed.includes(own) ? [...allowed, own] : allowed;
-  const branchGuard = useBranchGuard(k.resource, branchId, !!doc, options.branches);
+  const branches = withOwnBranch(allowed, options.branches, branchId, company);
+  const branchGuard = useBranchGuard(k.resource, branchId, !!doc, options.branches, true);
   const [toBranchId, setToBranchId] = useState(doc?.toBranch?.id ?? "");
   const [date, setDate] = useState(doc?.date ?? options.today);
   const [reason, setReason] = useState<Reason | "">(doc?.reason ?? (transfer ? "" : "count"));

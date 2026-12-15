@@ -138,10 +138,27 @@ tab warns. A different signed-in user always gets a fresh page.
 touched, so adding or removing a line and changes made only with pickers count, not only typing;
 an untouched new form and a just-saved form do not warn.
 
-**Rights that change while a form is open.** The form checks the user's current rights at its own
-Branch. If the right to create (or, for a saved draft, edit) there has gone, the form says so and
-Save is disabled; it never moves the entry to another Branch, and the server refuses such a save
-anyway. Deep links to a document open that document; its own Branch and Type are shown and kept,
+**Rights that change while a form is open.** The form checks its own Branch against both the
+user's current rights and the refreshed options list, in whichever order they change. The server
+leaves out of that list any Branch where the user may neither make nor edit the entry, so a
+missing row counts as lost access, never as a pass; the row is only used for the Branch's name in
+the message. While the Branch is lost, the select keeps showing it, marked "not available" (it
+never shows another Branch while the entry still holds this one), what was typed is kept, and
+Save draft, Save and approve and a submit by Enter or by script send nothing. An unlinked draft or
+new entry moves only when the user deliberately picks an allowed Branch; a document made from
+another document keeps its locked Branch and says why. The same check runs in journals,
+payments and stock documents. Changing only the working Branch in the top bar is not a loss of
+access to the open entry's own Branch, and changes nothing in the form.
+
+**Line of business checked at every save.** For invoices, bills, quotations and orders the Type
+is checked against the current options, not only the state when the form opened. With the rule
+on, a Type that is missing, or no longer mapped at the Branch, disables both save actions with
+the reason until a valid Type is chosen; the select shows the Type that would be sent, marked
+"not available here" when it is no longer valid, and a Type chosen here stays visible. A linked
+document's Type is never changed for the user: it shows why it cannot be saved. With the rule
+off, the documented compatibility stays: any Type of the Company is accepted, and an omitted Type
+takes the primary on the server; what the select shows is always what is sent. The server checks
+and its fallback for a valid omitted Type are unchanged. Deep links to a document open that document; its own Branch and Type are shown and kept,
 and the server checks them again on save and approval.
 
 **Entry forms** (sales invoice, purchase bill, quotation and orders) start from the context
@@ -284,7 +301,7 @@ working context. No consolidated or cross-Company report is added (view 10 is fu
 | Scoped rights | [authz.go](../backend/internal/authz/authz.go) (`ScopedGrants`, `CanScoped`), [engine.go](../backend/internal/authz/engine.go) (`scopedGrantsCTE`) |
 | Eligibility rule, scoped limits, source and linked checks | [opscope.go](../backend/internal/opscope/opscope.go) (`Check`, `CheckLimit`, `CheckSource`, `LinkedBranch`) |
 | Button decisions and import rights | [opscope.go](../backend/internal/opscope/opscope.go) (`Entry`, `Eligible`, `Can`, `Offered`, `Together`, `Scoped`) |
-| Entry form tests (real forms, switching, pending choices) | [entry-forms.test.tsx](../frontend/src/components/entry-forms.test.tsx); server [round2_test.go](../backend/internal/opscope/round2_test.go) |
+| Entry form tests (real forms, switching, pending choices, options refreshed while open) | [entry-forms.test.tsx](../frontend/src/components/entry-forms.test.tsx); server [round2_test.go](../backend/internal/opscope/round2_test.go) |
 | Applied in | sales [invoices.go](../backend/internal/sales/invoices.go), purchase [bills.go](../backend/internal/purchase/bills.go) and [views.go](../backend/internal/purchase/views.go), [orders.go](../backend/internal/orders/orders.go), [convert.go](../backend/internal/orders/convert.go), [views.go](../backend/internal/orders/views.go), goods receipt › bill and goods receipts [receipts.go](../backend/internal/receipts/receipts.go), notes [notes.go](../backend/internal/notes/notes.go), imports [sales/import.go](../backend/internal/sales/import.go), [purchase/import.go](../backend/internal/purchase/import.go) |
 | Switch | `OPERATIONAL_SCOPE` in [config.go](../backend/internal/config/config.go) |
 | Admin review | [operational-scope-review.sql](../scripts/operational-scope-review.sql) |
@@ -330,6 +347,10 @@ decision.
 - Screenshots of the selector were not taken in the test environment (no browser could be
   installed there); desktop (1280 px) and phone (375 px) were checked with component tests in
   jsdom, which do not test visual layout or a real browser's event order.
+- Notes and goods receipts take their Branch from the source document, not from an options list,
+  so on screen they are judged by the user's live rights alone; the server checks them again.
+- A form learns of lost access or a changed mapping only when its rights or options are refetched
+  (a refocus, a reload or another refetch); until then the server is the check.
 - The Approve button does not know the amount limit; an approval above the limit is still refused
   by the server with its own message.
 - The source lookups that fill a new credit/debit note or goods receipt use the ordinary right

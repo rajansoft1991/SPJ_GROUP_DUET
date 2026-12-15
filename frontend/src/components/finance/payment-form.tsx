@@ -32,7 +32,7 @@ import { Alert, Card, CardBody, CardHeader, Skeleton } from "@/components/ui/dis
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { useTrackedChanges } from "@/lib/unsaved";
-import { refusedText, startBranch, useBranchGuard, useKeepOpen } from "@/lib/form-context";
+import { refusedText, startBranch, useBranchGuard, useKeepOpen, withOwnBranch } from "@/lib/form-context";
 import { KeepOpen } from "@/components/documents/shared";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, FinancePage, formatDate, formError, Loaded, Lookup, Segmented } from "./shared";
@@ -159,9 +159,8 @@ function PaymentForm({
   );
   const [branchId, setBranchId] = useState(first.branchId);
   // The entry's own branch stays listed when the user may no longer use it, with the reason.
-  const own = options.branches.find((b) => b.id === branchId);
-  const branches = own && !allowed.includes(own) ? [...allowed, own] : allowed;
-  const branchGuard = useBranchGuard("finance.payment", branchId, !!payment, options.branches);
+  const branches = withOwnBranch(allowed, options.branches, branchId, company);
+  const branchGuard = useBranchGuard("finance.payment", branchId, !!payment, options.branches, true);
   const [party, setParty] = useState<{ id: string; name: string } | null>(
     payment ? { id: payment.party.id, name: payment.party.name } : (start?.party ?? null),
   );

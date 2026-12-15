@@ -409,6 +409,11 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
                 {entry.refused ?? entry.pendingText}
               </Alert>
             )}
+            {entry.typeText && (
+              <Alert tone="error" className="sm:col-span-2" title="Choose the line of business for this entry">
+                {entry.typeText}
+              </Alert>
+            )}
             {entry.revokedText && (
               <Alert tone="error" className="sm:col-span-2" title="This entry cannot be saved here now">
                 {entry.revokedText}

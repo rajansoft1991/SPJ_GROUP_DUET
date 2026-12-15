@@ -30,6 +30,10 @@ export function installServer() {
     on(method: string, path: RegExp, reply: Reply, status?: number) {
       routes.push({ method, path, reply, status });
     },
+    /** Replaces the answer to a route from now on, as when the server's data changes (a refetch then sees it). */
+    replace(method: string, path: RegExp, reply: Reply, status?: number) {
+      routes.unshift({ method, path, reply, status });
+    },
     /** The answer to any other GET (lists and lookups). */
     otherwise(reply: Reply) {
       fallback = reply;

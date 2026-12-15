@@ -14,7 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { saveContext } from "@/lib/operational-context";
 import type { Action, Company, MeResponse, PermissionsResponse } from "@/lib/types";
 import { hasUnsavedChanges } from "@/lib/unsaved";
-import { branchRights, docOptions, journalOptions, noteSource, orderSource, paymentOptions, stockOptions, type Rights } from "@/test/forms";
+import { branchRights, docOptions, journalOptions, noteSource, offered, orderSource, paymentOptions, stockOptions, type Rights } from "@/test/forms";
 import { installServer } from "@/test/server";
 import { me, T, world } from "@/test/world";
 
@@ -72,6 +72,8 @@ type Spec = {
   /** Has its own branch and type fields (item 2). */
   typed?: boolean;
   search?: string;
+  /** The options route the form reads (refreshed in the round 3 cases). */
+  options?: RegExp;
   /** Fills the fields the browser itself requires, so that a save is refused only by the rule under test. */
   fill?: (u: ReturnType<typeof userEvent.setup>) => Promise<void>;
 };
@@ -85,11 +87,11 @@ async function pickItem(u: ReturnType<typeof userEvent.setup>) {
 
 const SPECS: Spec[] = [
   {
-    name: "sales invoice", resource: "sales.invoice", page: () => <InvoiceFormView />, text: "Notes", typed: true, create: /\/sales\/invoices$/, press: addLine,
+    name: "sales invoice", options: /\/sales\/invoices\/options$/, resource: "sales.invoice", page: () => <InvoiceFormView />, text: "Notes", typed: true, create: /\/sales\/invoices$/, press: addLine,
     serve: (s, c, r, e) => s.on("GET", /\/sales\/invoices\/options$/, docOptions(c, r, e)),
   },
   {
-    name: "purchase bill", resource: "purchase.bill", page: () => <BillFormView />, text: "Notes", typed: true, create: /\/purchase\/bills$/, press: addLine,
+    name: "purchase bill", options: /\/purchase\/bills\/options$/, resource: "purchase.bill", page: () => <BillFormView />, text: "Notes", typed: true, create: /\/purchase\/bills$/, press: addLine,
     fill: async (u) => {
       await u.type(field("Invoice number"), "SUP-9");
       fireEvent.change(field("Invoice date"), { target: { value: "2026-12-14" } });
@@ -97,27 +99,27 @@ const SPECS: Spec[] = [
     serve: (s, c, r, e) => s.on("GET", /\/purchase\/bills\/options$/, docOptions(c, r, e)),
   },
   {
-    name: "quotation", resource: "sales.quotation", page: () => <OrderFormView kind="quotation" />, text: "Notes", typed: true, create: /\/sales\/quotations$/, press: addLine,
+    name: "quotation", options: /\/sales\/quotations\/options$/, resource: "sales.quotation", page: () => <OrderFormView kind="quotation" />, text: "Notes", typed: true, create: /\/sales\/quotations$/, press: addLine,
     serve: (s, c, r, e) => s.on("GET", /\/sales\/quotations\/options$/, docOptions(c, r, e)),
   },
   {
-    name: "sales order", resource: "sales.order", page: () => <OrderFormView kind="sales_order" />, text: "Notes", typed: true, create: /\/sales\/orders$/, press: addLine,
+    name: "sales order", options: /\/sales\/orders\/options$/, resource: "sales.order", page: () => <OrderFormView kind="sales_order" />, text: "Notes", typed: true, create: /\/sales\/orders$/, press: addLine,
     serve: (s, c, r, e) => s.on("GET", /\/sales\/orders\/options$/, docOptions(c, r, e)),
   },
   {
-    name: "purchase order", resource: "purchase.order", page: () => <OrderFormView kind="purchase_order" />, text: "Notes", typed: true, create: /\/purchase\/orders$/, press: addLine,
+    name: "purchase order", options: /\/purchase\/orders\/options$/, resource: "purchase.order", page: () => <OrderFormView kind="purchase_order" />, text: "Notes", typed: true, create: /\/purchase\/orders$/, press: addLine,
     serve: (s, c, r, e) => s.on("GET", /\/purchase\/orders\/options$/, docOptions(c, r, e)),
   },
   {
-    name: "journal", resource: "finance.journal", page: () => <JournalFormView />, text: "Narration", create: /\/finance\/journals$/, press: addLine,
+    name: "journal", options: /\/finance\/journals\/options$/, resource: "finance.journal", page: () => <JournalFormView />, text: "Narration", create: /\/finance\/journals$/, press: addLine,
     serve: (s, c, r) => s.on("GET", /\/finance\/journals\/options$/, journalOptions(c, r)),
   },
   {
-    name: "payment", resource: "finance.payment", page: () => <PaymentFormView />, text: "Narration", create: /\/finance\/payments$/,
+    name: "payment", options: /\/finance\/payments\/options$/, resource: "finance.payment", page: () => <PaymentFormView />, text: "Narration", create: /\/finance\/payments$/,
     serve: (s, c, r) => s.on("GET", /\/finance\/payments\/options$/, paymentOptions(c, r)),
   },
   {
-    name: "stock adjustment", resource: "inventory.stock_adjustment", page: () => <StockDocFormView kind="adjustment" />, text: "Notes", create: /\/inventory\/adjustments$/, press: pickItem,
+    name: "stock adjustment", options: /\/inventory\/adjustments\/options$/, resource: "inventory.stock_adjustment", page: () => <StockDocFormView kind="adjustment" />, text: "Notes", create: /\/inventory\/adjustments$/, press: pickItem,
     serve: (s, c, r) => {
       s.on("GET", /\/inventory\/adjustments\/options$/, stockOptions(c, r));
       s.on("GET", /\/inventory\/adjustments\/items/, { items: [{ id: "i1", code: "UR45", name: "Urea 45kg", hsn: "3102", unit: "BAG", rate: "266.50", onHand: "40" }] });
@@ -156,7 +158,7 @@ function renderPage(spec: Spec) {
     </QueryClientProvider>
   );
   const r = render(ui());
-  return { ...r, again: () => r.rerender(ui()) };
+  return { ...r, qc, again: () => r.rerender(ui()) };
 }
 
 const panel = () => screen.getByTestId("context-panel");
@@ -395,5 +397,268 @@ describe.each([
     const body = server.mutations()[0].body as { branchId: string; businessTypeId: string | null };
     expect(body.branchId).toBe("b-pc");
     expect(body.businessTypeId).toBe(enforced ? T.cement.typeId : T.cement.typeId);
+  });
+});
+
+// ---------- Round 3 ----------
+// The options query is refreshed (or replaced) while the form is open, as the server answers it:
+// a branch the user may no longer use has no row at all. Synthetic data only.
+
+/** Palamu (OVPL) carries only Fertilizer Retail (F); Palamu Cement (OVPC) carries Cement (C). */
+const apF = (c: Company) => ({ ...c, branches: c.branches.map((b) => (b.id === "b-pl" ? { ...b, types: [T.fret.typeId] } : b)) });
+const both: Rights = { "b-pl": ALL, "b-pc": ALL };
+const onlyPC: Rights = { "b-pc": ALL };
+const select = (name: RegExp) => screen.getByRole("combobox", { name }) as HTMLSelectElement;
+const shown = (s: HTMLSelectElement) => ({ id: s.value, text: s.selectedOptions[0]?.textContent ?? "" });
+const saveButtons = () => [screen.getByRole("button", { name: /save draft/i }), ...screen.queryAllByRole("button", { name: /save and approve/i })];
+const formOf = (label: string) => field(label).closest("form") as HTMLFormElement;
+type Body = { branchId: string | null; businessTypeId: string | null; notes?: string };
+
+/** Tries every way of saving: both buttons, and a submit of the form itself (Enter or a script). */
+async function trySave(u: ReturnType<typeof userEvent.setup>, label: string) {
+  for (const b of saveButtons()) await u.click(b);
+  fireEvent.submit(formOf(label));
+}
+
+/** Refetches every query, as a refocus or an invalidation would, and lets the answers render. */
+async function refetchAll(qc: QueryClient) {
+  await act(async () => {
+    await qc.refetchQueries();
+    await new Promise((r) => setTimeout(r, 0)); // the query cache tells its observers on a timer
+  });
+}
+const refreshOptions = (s: ReturnType<typeof renderPage>) => refetchAll(s.qc);
+
+describe.each([
+  ["mobile 375px", 375],
+  ["desktop 1280px", 1280],
+])("round 3 at %s", (_l, width) => {
+  beforeEach(() => {
+    window.innerWidth = width;
+  });
+
+  describe.each(TYPED.map((s) => [s.name, s] as const))("%s", (_n, spec) => {
+    describe.each([["permissions first"], ["options first"], ["both together"]])("item 1: Palamu lost while open, %s", (order) => {
+      it("keeps the text, shows Palamu as not available, sends nothing, and saves only after a deliberate allowed branch", async () => {
+        const { server, c } = setup(spec, both, { company: apF });
+        saveContext("u1", { view: "company", companyId: "c-sdfa", branchId: "b-pl", typeId: T.fret.typeId });
+        const u = userEvent.setup();
+        const s = renderPage(spec);
+        await u.type(await findField("Notes"), "Palamu freight");
+        await spec.fill?.(u);
+        expect(shown(select(/branch/i)).id).toBe("b-pl");
+        const permsNow = () => {
+          h.perms = branchRights(c, spec.resource, onlyPC, { operationalScope: "enforce" });
+        };
+        const optionsNow = () => server.replace("GET", spec.options!, offered(docOptions(c, onlyPC, true)));
+        if (order === "permissions first") {
+          permsNow();
+          act(() => s.again());
+          optionsNow();
+          await refreshOptions(s);
+        } else if (order === "options first") {
+          optionsNow();
+          await refreshOptions(s);
+          permsNow();
+          act(() => s.again());
+        } else {
+          permsNow();
+          optionsNow();
+          await refreshOptions(s);
+          act(() => s.again());
+        }
+        expect(field("Notes").value).toBe("Palamu freight");
+        const branch = shown(select(/branch/i));
+        expect(branch.id).toBe("b-pl");
+        expect(branch.text).toMatch(/^Palamu \(OVPL\): not available$/);
+        expect(screen.getByText(/can no longer make this entry at Palamu \(OVPL\)/i)).toBeTruthy();
+        for (const b of saveButtons()) expect((b as HTMLButtonElement).disabled).toBe(true);
+        await trySave(u, "Notes");
+        expect(server.mutations()).toHaveLength(0);
+
+        await u.selectOptions(select(/branch/i), "b-pc");
+        expect(shown(select(/branch/i))).toEqual({ id: "b-pc", text: "Palamu Cement" });
+        expect(screen.queryByText(/can no longer make this entry/i)).toBeNull();
+        await u.click(screen.getByRole("button", { name: /save draft/i }));
+        await waitFor(() => expect(server.mutations()).toHaveLength(1));
+        const body = server.mutations()[0].body as Body;
+        expect(body.branchId).toBe("b-pc");
+        expect(body.businessTypeId).toBe(T.cement.typeId);
+        expect(body.notes).toBe("Palamu freight");
+      });
+    });
+
+    it("item 1 control: options refreshed with Palamu still allowed saves at Palamu / Fertilizer Retail", async () => {
+      const { server, c } = setup(spec, both, { company: apF });
+      saveContext("u1", { view: "company", companyId: "c-sdfa", branchId: "b-pl", typeId: T.fret.typeId });
+      const u = userEvent.setup();
+      const s = renderPage(spec);
+      await u.type(await findField("Notes"), "Palamu freight");
+      await spec.fill?.(u);
+      server.replace("GET", spec.options!, offered(docOptions(c, both, true)));
+      await refreshOptions(s);
+      expect(shown(select(/branch/i))).toEqual({ id: "b-pl", text: "Palamu" });
+      await u.click(screen.getByRole("button", { name: /save draft/i }));
+      await waitFor(() => expect(server.mutations()).toHaveLength(1));
+      const body = server.mutations()[0].body as Body;
+      expect([body.branchId, body.businessTypeId]).toEqual(["b-pl", T.fret.typeId]);
+    });
+
+    describe.each([
+      ["enforce", true],
+      ["off", false],
+    ])("item 2A (%s): the only mapped type at Palamu changes from F to C while open", (_m, enforced) => {
+      it(enforced ? "shows F as not available, sends nothing, then saves exactly the chosen C" : "keeps F as shown and sent (compatibility), with the note", async () => {
+        const { server, c } = setup(spec, both, { company: apF, enforced });
+        saveContext("u1", { view: "company", companyId: "c-sdfa", branchId: "b-pl", typeId: T.fret.typeId });
+        const u = userEvent.setup();
+        const s = renderPage(spec);
+        await u.type(await findField("Notes"), "Palamu freight");
+        await spec.fill?.(u);
+        const toC = { ...c, branches: c.branches.map((b) => (b.id === "b-pl" ? { ...b, types: [T.cement.typeId] } : b)) };
+        server.replace("GET", spec.options!, offered(docOptions(toC, both, enforced)));
+        await refreshOptions(s);
+        expect(field("Notes").value).toBe("Palamu freight");
+        const type = shown(select(/line of business/i));
+        expect(type.id).toBe(T.fret.typeId); // what is shown is what would be sent
+        if (enforced) {
+          expect(type.text).toMatch(/Fertilizer Retail.*: not available here$/);
+          expect(screen.getByText(/Fertilizer Retail is no longer set up at Palamu/i)).toBeTruthy();
+          for (const b of saveButtons()) expect((b as HTMLButtonElement).disabled).toBe(true);
+          await trySave(u, "Notes");
+          expect(server.mutations()).toHaveLength(0);
+          await u.selectOptions(select(/line of business/i), T.cement.typeId);
+          expect(screen.queryByText(/no longer set up at Palamu/i)).toBeNull();
+        } else {
+          expect(type.text).not.toMatch(/not available/);
+          expect(screen.getByText(/Compatibility mode: this line of business is not set up at this branch/i)).toBeTruthy();
+        }
+        await u.click(screen.getByRole("button", { name: /save draft/i }));
+        await waitFor(() => expect(server.mutations()).toHaveLength(1));
+        const body = server.mutations()[0].body as Body;
+        expect([body.branchId, body.businessTypeId]).toEqual(["b-pl", enforced ? T.cement.typeId : T.fret.typeId]);
+        expect(shown(select(/line of business/i)).id).toBe(body.businessTypeId);
+      });
+    });
+
+    describe.each([
+      ["enforce", true],
+      ["off", false],
+    ])("item 2B (%s): a branch with two types chosen in the form", (_m, enforced) => {
+      for (const start of ["fresh at company level", "remembered Palamu Cement"] as const) {
+        const offType = start.startsWith("fresh") ? T.fret.typeId : T.cement.typeId; // off: the primary, or the type kept (any company type is accepted)
+      it(`${start}: ${enforced ? "no type is sent until one is chosen" : "the type shown is the type sent, as documented"}`, async () => {
+          // Palamu here carries MFMS and Fertilizer Retail.
+          const { server } = setup(spec, both, { wide: start.startsWith("fresh"), enforced });
+          saveContext(
+            "u1",
+            start.startsWith("fresh")
+              ? { view: "company", companyId: "c-sdfa", branchId: null, typeId: null }
+              : { view: "company", companyId: "c-sdfa", branchId: "b-pc", typeId: T.cement.typeId },
+          );
+          const u = userEvent.setup();
+          renderPage(spec);
+          await u.type(await findField("Notes"), "Two lines here");
+          await spec.fill?.(u);
+          await u.selectOptions(select(/branch/i), "b-pl");
+          const type = select(/line of business/i);
+          if (enforced) {
+            expect(shown(type).id).toBe("");
+            expect(screen.getByText(/Choose the line of business for this entry before saving/i)).toBeTruthy();
+            for (const b of saveButtons()) expect((b as HTMLButtonElement).disabled).toBe(true);
+            await trySave(u, "Notes");
+            expect(server.mutations()).toHaveLength(0);
+            await u.selectOptions(type, T.mfms.typeId);
+          } else {
+            expect(shown(type).id).toBe(offType);
+          }
+          await u.click(screen.getByRole("button", { name: /save draft/i }));
+          await waitFor(() => expect(server.mutations()).toHaveLength(1));
+          const body = server.mutations()[0].body as Body;
+          expect([body.branchId, body.businessTypeId]).toEqual(["b-pl", enforced ? T.mfms.typeId : offType]);
+          expect(shown(select(/line of business/i)).id).toBe(body.businessTypeId);
+        });
+      }
+    });
+  });
+
+  const GUARDED: [string, (c: Company, r: Rights) => unknown][] = [
+    ["journal", (c, r) => offered(journalOptions(c, r))],
+    ["payment", (c, r) => offered(paymentOptions(c, r))],
+    ["stock adjustment", (c, r) => ({ ...offered(stockOptions(c, r)), toBranches: stockOptions(c, r).toBranches })],
+  ];
+  describe.each(GUARDED)("%s (branch guard)", (name, build) => {
+    const spec = SPECS.find((s) => s.name === name)!;
+    for (const order of ["permissions first", "options first"] as const) {
+      it(`item 1: Palamu lost while open, ${order}: text kept, Palamu shown as not available, nothing sent`, async () => {
+        const { server, c } = setup(spec, both);
+        saveContext("u1", { view: "company", companyId: "c-sdfa", branchId: "b-pl", typeId: T.mfms.typeId });
+        const u = userEvent.setup();
+        const s = renderPage(spec);
+        await u.type(await findField(spec.text), "Palamu freight");
+        if (order === "permissions first") {
+          h.perms = branchRights(c, spec.resource, onlyPC, { operationalScope: "enforce" });
+          act(() => s.again());
+        }
+        server.replace("GET", spec.options!, build(c, onlyPC));
+        await refreshOptions(s);
+        expect(field(spec.text).value).toBe("Palamu freight");
+        const branch = shown(select(/branch/i));
+        expect(branch).toEqual({ id: "b-pl", text: "Palamu (OVPL): not available" });
+        expect(screen.getByText(/can no longer make this entry at Palamu \(OVPL\)/i)).toBeTruthy();
+        expect((screen.getByRole("button", { name: /save draft/i }) as HTMLButtonElement).disabled).toBe(true);
+        await trySave(u, spec.text);
+        expect(server.mutations()).toHaveLength(0);
+        await u.selectOptions(select(/branch/i), "b-pc");
+        expect(shown(select(/branch/i))).toEqual({ id: "b-pc", text: "Palamu Cement" });
+        expect((screen.getByRole("button", { name: /save draft/i }) as HTMLButtonElement).disabled).toBe(false);
+      });
+    }
+  });
+});
+
+describe("round 3: existing drafts whose branch is lost", () => {
+  const fretDraft = { ...draft, businessType: { id: T.fret.typeId, name: T.fret.type } };
+  async function open(linked: boolean) {
+    const spec = SPECS[0];
+    const { server, c } = setup(spec, both, { company: apF });
+    server.on("GET", /\/sales\/invoices\/inv-1$/, { ...fretDraft, linked });
+    server.on("PUT", /\/sales\/invoices\/inv-1$/, { id: "inv-1" });
+    saveContext("u1", { view: "company", companyId: "c-sdfa", branchId: "b-pl", typeId: T.fret.typeId });
+    const u = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <AppShell>
+          <InvoiceFormView invoiceId="inv-1" />
+        </AppShell>
+      </QueryClientProvider>,
+    );
+    await u.type(await findField("Notes"), " and freight");
+    server.replace("GET", spec.options!, offered(docOptions(c, onlyPC, true)));
+    await refetchAll(qc);
+    return { server, u };
+  }
+
+  it("a linked draft keeps its branch locked, says why, and sends nothing", async () => {
+    const { server, u } = await open(true);
+    const b = select(/branch/i);
+    expect(b.disabled).toBe(true);
+    expect(shown(b)).toEqual({ id: "b-pl", text: "Palamu (OVPL): not available" });
+    expect(screen.getByText(/can no longer edit this entry at Palamu \(OVPL\)/i)).toBeTruthy();
+    expect(field("Notes").value).toBe("Existing and freight");
+    await trySave(u, "Notes");
+    expect(server.mutations()).toHaveLength(0);
+  });
+
+  it("an unlinked draft can still be corrected to an allowed branch, deliberately", async () => {
+    const { server, u } = await open(false);
+    await trySave(u, "Notes");
+    expect(server.mutations()).toHaveLength(0);
+    await u.selectOptions(select(/branch/i), "b-pc");
+    await u.click(screen.getByRole("button", { name: /save draft/i }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    const body = server.mutations()[0].body as Body;
+    expect([body.branchId, body.businessTypeId, body.notes]).toEqual(["b-pc", T.cement.typeId, "Existing and freight"]);
   });
 });

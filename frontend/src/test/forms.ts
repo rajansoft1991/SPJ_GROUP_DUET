@@ -25,6 +25,14 @@ export function docOptions(c: Company, rights: Rights, enforced = true) {
   };
 }
 
+/**
+ * As the server answers options: branches where the user may neither make nor edit the entry are
+ * left out (sales/invoices.go and the other options handlers), so a lost branch has no row at all.
+ */
+export function offered<O extends { branches: { canCreate: boolean; canEdit: boolean }[] }>(o: O): O {
+  return { ...o, branches: o.branches.filter((b) => b.canCreate || b.canEdit) };
+}
+
 const plainBranches = (c: Company, rights: Rights) =>
   c.branches.map((b) => ({
     id: b.id, code: b.code, name: b.name, stateCode: "20", hasGstin: true,

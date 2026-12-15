@@ -29,7 +29,7 @@ import { Alert, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { useTrackedChanges } from "@/lib/unsaved";
-import { refusedText, startBranch, useBranchGuard, useKeepOpen } from "@/lib/form-context";
+import { refusedText, startBranch, useBranchGuard, useKeepOpen, withOwnBranch } from "@/lib/form-context";
 import { KeepOpen } from "@/components/documents/shared";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, FinancePage, formError, Loaded, Lookup } from "./shared";
@@ -117,9 +117,8 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
   const [start] = useState(() => (entry ? { branchId: entry.branch.id, refused: false } : startBranch(allowed, workingBranch, pending)));
   const [branchId, setBranchId] = useState(start.branchId);
   // The entry's own branch stays listed when the user may no longer use it, with the reason.
-  const own = options.branches.find((b) => b.id === branchId);
-  const branches = own && !allowed.includes(own) ? [...allowed, own] : allowed;
-  const branchGuard = useBranchGuard("finance.journal", branchId, !!entry, options.branches);
+  const branches = withOwnBranch(allowed, options.branches, branchId, company);
+  const branchGuard = useBranchGuard("finance.journal", branchId, !!entry, options.branches, true);
   const [date, setDate] = useState(entry?.date ?? options.today);
   const [narration, setNarration] = useState(entry?.narration ?? "");
   const [reference, setReference] = useState(entry?.reference ?? "");

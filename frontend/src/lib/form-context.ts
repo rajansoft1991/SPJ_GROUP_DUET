@@ -27,6 +27,8 @@ export type BusinessTypeOption = { id: string; name: string; subCategory: string
 
 type BranchOption = { id: string; name: string; code: string; canCreate: boolean; canEdit: boolean; types: string[] };
 type FormOptions = { branches: BranchOption[]; businessTypes: BusinessTypeOption[]; enforced: boolean };
+/** A branch row of an entry form; unavailable marks the entry's own branch when it may no longer be used. */
+export type EntryBranch = BranchOption & { unavailable?: boolean };
 
 /** The type choices at a branch: only its mapped types while the rule is on. */
 export function typesAt(options: FormOptions, branchId: string): BusinessTypeOption[] {
@@ -98,20 +100,64 @@ export function useEntryContext(
     setType((t) => (typesAt(options, id).some((x) => x.id === t) ? t : awaitingType ? "" : startType(options, id, workingType)));
   };
 
-  // Rights are read live (they can change while the form is open): an entry is never saved at a
-  // branch where the user may no longer make or edit it. The server checks again on save.
-  const revokedBranch =
-    resource && branchId && !can(perms, resource, doc ? "EDIT" : "CREATE", branchId) ? options.branches.find((b) => b.id === branchId) : undefined;
+  // Whether the entry's own branch still takes this entry is worked out from the branch itself:
+  // its row in the refreshed options (the server leaves out branches where the user may neither
+  // make nor edit the entry) and the user's live rights. A missing row is a loss of access, never a
+  // pass: the row only gives the branch's name for the message. The server checks again on save.
+  const row = options.branches.find((b) => b.id === branchId);
+  const rowAllows = !!row && (doc ? row.canEdit : row.canCreate);
+  const rightAllows = !resource || can(perms, resource, doc ? "EDIT" : "CREATE", branchId);
+  const revoked = !!branchId && !(rowAllows && rightAllows);
+  const known = row ?? company.branches.find((b) => b.id === branchId) ?? (doc && doc.branch.id === branchId ? doc.branch : undefined);
+  const ownName: { name: string; code?: string } = {
+    name: known?.name ?? "this branch",
+    code: known && "code" in known && typeof known.code === "string" ? known.code : undefined,
+  };
 
   // The entry's own branch stays listed (and selected) even when the user may no longer use it
-  // there, so the form shows it with the reason instead of silently showing another branch.
-  const own = options.branches.find((b) => b.id === branchId);
-  const branches = own && !allowed.some((b) => b.id === own.id) ? [...allowed, own] : allowed;
+  // there, marked as not available, so the select never shows another branch while the entry still
+  // holds this one. The user moves it only by choosing an allowed branch.
+  const branches: EntryBranch[] =
+    branchId && !allowed.some((b) => b.id === branchId)
+      ? [
+          ...allowed,
+          {
+            ...(row ?? { id: branchId, code: ownName.code ?? "", canCreate: false, canEdit: false, types: [] }),
+            name: `${ownName.name}${ownName.code ? ` (${ownName.code})` : ""}: not available`,
+            unavailable: true,
+          },
+        ]
+      : allowed;
 
   const choices = branchId ? typesAt(options, branchId) : options.businessTypes;
-  const branch = options.branches.find((b) => b.id === branchId);
+  const branch = row;
   const notReady = options.enforced && !!branch && branch.types.length === 0;
   const workingName = company.branches.find((b) => b.id === workingBranch);
+
+  // The line of business is checked against the current options at every render, not only when
+  // the form opened: a type no longer mapped at the branch (rule on), a type missing, or a type no
+  // longer known, blocks saving until a valid one is chosen. With the rule off an omitted type
+  // still takes the company's primary on the server, as documented.
+  const typeKnown = options.businessTypes.find((t) => t.id === typeId);
+  const typeValid = options.enforced ? !!typeId && choices.some((t) => t.id === typeId) : !typeId || !!typeKnown;
+  const typeBlocked = !!branchId && !revoked && !notReady && !awaitingType && !typeValid;
+  const typeName = typeKnown ? typeKnown.name : "The line of business last chosen";
+  const typeText = !typeBlocked
+    ? null
+    : locked
+      ? `This entry keeps the line of business of the document it was made from (${typeName}), which is no longer set up at ${ownName.name}. It cannot be saved until an administrator sets it up again.`
+      : typeId
+        ? `${typeName} is no longer set up at ${ownName.name}. Choose a line of business that is, before saving.`
+        : `Choose the line of business for this entry before saving.`;
+  // The type select lists the current value even when it is not a valid choice, marked as such,
+  // so what is shown is always what would be sent.
+  const typeRows = choices.map((t) => ({ id: t.id, label: typeLabel({ type: t.name, subCategory: t.subCategory, category: t.category }), unavailable: false }));
+  if (typeId && !choices.some((t) => t.id === typeId))
+    typeRows.push({
+      id: typeId,
+      label: `${typeKnown ? typeLabel({ type: typeKnown.name, subCategory: typeKnown.subCategory, category: typeKnown.category }) : "Line of business"}: not available here`,
+      unavailable: true,
+    });
 
   // The working context changed after the form opened (no remount): the form keeps its own.
   const differs = !doc && !!workingBranch && !!branchId && (workingBranch !== branchId || (!!workingType && !!typeId && workingType !== typeId));
@@ -123,9 +169,9 @@ export function useEntryContext(
     typeId,
     setTypeId,
     /** Type choices for the select, with their classification so equal names stay apart. */
-    typeChoices: choices.map((t) => ({ id: t.id, label: typeLabel({ type: t.name, subCategory: t.subCategory, category: t.category }) })),
-    /** Show the type select: several choices, or none valid yet, or a document whose type is fixed. */
-    showType: choices.length > 1 || (!!branchId && !choices.some((t) => t.id === typeId)) || locked || awaitingType,
+    typeChoices: typeRows,
+    /** Show the type select: several choices, none valid yet, a fixed type, or one the user has just chosen here. */
+    showType: choices.length > 1 || (!!branchId && !choices.some((t) => t.id === typeId)) || locked || awaitingType || typeBlocked || typeChosen,
     typeLocked: locked,
     branchLocked: locked,
     /** The chosen branch has no type of business mapped, so entries cannot be made there. */
@@ -136,7 +182,7 @@ export function useEntryContext(
      * deliberately, a branch where the user may no longer make this entry, or a branch not set up.
      * The forms disable their save buttons and send nothing while this is true.
      */
-    blocked: !branchId || awaitingType || !!revokedBranch || notReady,
+    blocked: !branchId || awaitingType || revoked || notReady || typeBlocked,
     /** Sentence for the form when the working branch does not allow this entry, else null. */
     refused: start.refused && !branchId && workingName ? `You cannot make this entry at ${workingName.name} (${workingName.code}), your working branch. Choose a branch below, or change your working context.` : null,
     /** Sentence while a branch or line of business must still be chosen here; gone once chosen. */
@@ -147,7 +193,9 @@ export function useEntryContext(
           ? "The line of business you last used is no longer valid at this branch. Choose it again below."
           : null,
     /** Sentence when the user may no longer make or edit this entry at its branch. */
-    revokedText: revokedBranch ? revokedText(revokedBranch, !!doc) : null,
+    revokedText: revoked ? revokedText(ownName, !!doc, !row) : null,
+    /** Sentence while the line of business is missing or no longer valid here; gone once chosen. */
+    typeText,
     /** Sentence when the working context changed after this form opened. */
     differsText: differs ? "Your working context changed after this form opened. This entry stays at the branch and line of business shown here." : null,
     /** Compatibility mode: where this form accepts what the selector would not, say so. */
@@ -163,18 +211,51 @@ export function useEntryContext(
   };
 }
 
-export function revokedText(b: { name: string; code?: string }, editing: boolean) {
-  return `You can no longer ${editing ? "edit this entry" : "make this entry"} at ${b.name}${b.code ? ` (${b.code})` : ""}: your access changed after this form opened. What you typed is kept, but it cannot be saved there. Choose another branch, or ask an administrator.`;
+export function revokedText(b: { name: string; code?: string }, editing: boolean, gone = false) {
+  const why = gone ? "it is no longer offered to you for this entry" : "your access changed after this form opened";
+  return `You can no longer ${editing ? "edit this entry" : "make this entry"} at ${b.name}${b.code ? ` (${b.code})` : ""}: ${why}. What you typed is kept, but it cannot be saved there. Choose another branch, or ask an administrator.`;
 }
 
 /**
- * For forms that pick their branch without useEntryContext (journals, payments, stock documents):
- * whether saving is blocked at the chosen branch, and why. Rights are read live, as above.
+ * For forms that pick their branch without useEntryContext (journals, payments, stock documents,
+ * notes, goods receipts): whether saving is blocked at the chosen branch, and why. Rights are read
+ * live, as above. Where the rows come from the form's refreshed options (they carry canCreate and
+ * canEdit), a branch missing from them, or no longer allowing the entry, blocks saving too: a
+ * failed lookup is never a pass. Notes and goods receipts pass a single row for their source's
+ * branch, with no flags, and are judged by the live rights alone.
  */
-export function useBranchGuard(resource: string, branchId: string, editing: boolean, branches: { id: string; name: string; code?: string }[]) {
-  const { perms } = useCompany();
-  const b = branchId && !can(perms, resource, editing ? "EDIT" : "CREATE", branchId) ? branches.find((x) => x.id === branchId) : undefined;
-  return { blocked: !branchId || !!b, revokedText: b ? revokedText(b, editing) : null };
+export function useBranchGuard(
+  resource: string,
+  branchId: string,
+  editing: boolean,
+  branches: { id: string; name: string; code?: string; canCreate?: boolean; canEdit?: boolean }[],
+  fromOptions = false,
+) {
+  const { perms, company } = useCompany();
+  const row = branches.find((x) => x.id === branchId);
+  const rowAllows = fromOptions ? !!row && !!(editing ? row.canEdit : row.canCreate) : true;
+  const revoked = !!branchId && !(rowAllows && can(perms, resource, editing ? "EDIT" : "CREATE", branchId));
+  const known = row ?? company.branches.find((x) => x.id === branchId);
+  const name = { name: known?.name ?? "this branch", code: known?.code };
+  return { blocked: !branchId || revoked, revokedText: revoked ? revokedText(name, editing, fromOptions && !row) : null };
+}
+
+/**
+ * The branch list of a form that picks its own branch: the allowed branches, plus the entry's own
+ * branch when it is no longer allowed (or no longer offered), marked as not available, so the
+ * select keeps showing the branch the entry still holds and never another one.
+ */
+export function withOwnBranch<B extends { id: string; name: string; code?: string }>(
+  allowed: B[],
+  all: B[],
+  branchId: string,
+  company: { branches: { id: string; name: string; code: string }[] },
+): (B & { unavailable?: boolean })[] {
+  if (!branchId || allowed.some((b) => b.id === branchId)) return allowed;
+  const row = all.find((b) => b.id === branchId);
+  const known = row ?? company.branches.find((b) => b.id === branchId);
+  const label = `${known?.name ?? "This branch"}${known?.code ? ` (${known.code})` : ""}: not available`;
+  return [...allowed, { ...(row ?? ({ id: branchId, code: known?.code ?? "" } as unknown as B)), name: label, unavailable: true }];
 }
 
 /**
