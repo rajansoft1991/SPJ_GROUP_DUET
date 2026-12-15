@@ -65,14 +65,20 @@ func run() error {
 	flag.StringVar(&in.LegalName, "legal-name", "", "setup: company's legal name")
 	flag.StringVar(&in.ShortName, "short-name", "", "setup: company's short name (defaults to the legal name)")
 	flag.StringVar(&in.GSTIN, "gstin", "", "setup: company GSTIN (optional)")
-	flag.StringVar(&in.State, "state", "", "setup: head office state, for example Jharkhand or Bihar")
-	flag.StringVar(&in.City, "city", "", "setup: head office city")
+	flag.StringVar(&in.State, "state", "", "setup: the company's GST state, for example Jharkhand or Bihar")
+	headOffice := flag.String("head-office", "", "setup: yes to make a head office now, no (the default) for none; asked in a terminal")
+	flag.StringVar(&in.City, "city", "", "setup: head office city, used only with -head-office yes")
 	flag.StringVar(&types, "types", "", "setup: comma-separated business types, the first is primary")
 	flag.StringVar(&in.AdminEmail, "admin-email", "", "setup: super admin's email")
 	flag.StringVar(&in.AdminName, "admin-name", "", "setup: super admin's full name")
 	flag.Parse()
 	if *setup {
-		askSetup(&in, &types)
+		askSetup(&in, &types, headOffice)
+		choice, _, err := seed.ParseHeadOfficeChoice(*headOffice)
+		if err != nil {
+			return err
+		}
+		in.HeadOffice = choice
 	}
 	in.Types = strings.Split(types, ",")
 
@@ -98,6 +104,12 @@ func run() error {
 		}
 		fmt.Printf("\nSetup done. Sign in at %s with:\n  Email:    %s\n  Password: %s\n\n"+
 			"This password is shown only once and must be changed at first sign-in.\n", cfg.AppBaseURL, res.AdminEmail, res.TempPassword)
+		if res.HeadOffice {
+			fmt.Println("The company has a head office (code HO). Add its other branches from the admin screens.")
+		} else {
+			fmt.Println("The company has no head office and no branch yet. Add its first branch from the admin screens; it is an ordinary branch.\n" +
+				"A head office is optional: an administrator can make one branch the head office later with Make head office.")
+		}
 		return nil
 	}
 	// Stock moves written before costing existed get their value at weighted average cost.
@@ -268,8 +280,9 @@ func run() error {
 }
 
 // askSetup asks on the terminal for whatever the setup flags left empty, so the first company can be
-// made by answering questions. Without a terminal nothing is asked and the setup reports what is missing.
-func askSetup(in *seed.SetupInput, types *string) {
+// made by answering questions. Without a terminal nothing is asked and the setup reports what is
+// missing; an unanswered head office question then means no head office.
+func askSetup(in *seed.SetupInput, types *string, headOffice *string) {
 	if st, err := os.Stdin.Stat(); err != nil || st.Mode()&os.ModeCharDevice == 0 {
 		return
 	}
@@ -286,9 +299,24 @@ func askSetup(in *seed.SetupInput, types *string) {
 	ask(&in.CompanyCode, "Company code (2 to 10 capital letters or digits, e.g. SPJT)")
 	ask(&in.LegalName, "Company legal name")
 	ask(&in.ShortName, "Short name (optional)")
-	ask(&in.State, "Head office state (e.g. Jharkhand or Bihar)")
-	ask(&in.City, "Head office city")
+	ask(&in.State, "Company GST state (e.g. Jharkhand or Bihar)")
 	ask(&in.GSTIN, "Company GSTIN (optional)")
+	// A head office is optional and is never assumed (ORG-01): only a yes makes one. A value given
+	// with -head-office is never asked again: an invalid one is refused by the caller, not replaced.
+	given := strings.TrimSpace(*headOffice) != ""
+	for !given {
+		ask(headOffice, "Make a head office now? yes or no (Enter means no; a head office can be chosen later)")
+		if _, _, err := seed.ParseHeadOfficeChoice(*headOffice); err == nil {
+			break
+		}
+		fmt.Println("Please answer yes or no.")
+		*headOffice = ""
+	}
+	if yes, _, _ := seed.ParseHeadOfficeChoice(*headOffice); yes {
+		ask(&in.City, "Head office city")
+	} else if strings.TrimSpace(*headOffice) == "" {
+		*headOffice = "no"
+	}
 	if strings.TrimSpace(*types) == "" {
 		fmt.Println("Business types: " + strings.Join(seed.TypeCodes(), ", "))
 	}

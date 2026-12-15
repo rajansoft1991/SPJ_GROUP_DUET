@@ -36,6 +36,8 @@ func (h *Handler) groupRoutes(r chi.Router) {
 		r.Get("/companies/{targetID}/branches", h.groupBranches)
 		r.Post("/companies/{targetID}/branches", h.groupAddBranch)
 		r.Put("/companies/{targetID}/branches/{branchID}", h.groupEditBranch)
+		r.Put("/companies/{targetID}/branches/{branchID}/classification", h.groupClassifyBranch)
+		r.Get("/head-offices", h.groupHeadOffices)
 		r.Put("/companies/{targetID}/locations", h.setCompanyLocations)
 		r.Post("/locations", h.createLocation)
 		r.Put("/locations/{locationID}", h.updateLocation)
@@ -739,8 +741,9 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		ShortName       string `json:"shortName"`
 		TaxID           string `json:"taxId"`
 		FiscalYearStart int    `json:"fiscalYearStart"`
-		// HeadOffice is optional: without it the company starts with no location, and the first
-		// location mapped to it later becomes its head office.
+		// HeadOffice is optional (ORG-01): without it the company starts with no head office and no
+		// location, and keeps none until an administrator explicitly makes one of its branches the
+		// head office. Mapping branches to it later never makes one.
 		HeadOffice *struct {
 			// LocationID picks a location the group already has; otherwise a new one is made.
 			LocationID *uuid.UUID `json:"locationId"`
@@ -819,7 +822,7 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if ho == nil {
-			q.audit(tx, "group.company_created", "company", id.String(), map[string]any{"code": in.Code, "company": in.ShortName, "headOffice": "not yet"})
+			q.audit(tx, "group.company_created", "company", id.String(), map[string]any{"code": in.Code, "company": in.ShortName, "headOffice": "none"})
 			return nil
 		}
 		loc := uuid.Nil
@@ -848,7 +851,13 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 			branchID, id, loc); err != nil {
 			return err
 		}
-		q.audit(tx, "group.company_created", "company", id.String(), map[string]any{"code": in.Code, "company": in.ShortName})
+		q.audit(tx, "group.company_created", "company", id.String(), map[string]any{"code": in.Code, "company": in.ShortName, "headOffice": "chosen"})
+		var b branchRef
+		if err := tx.QueryRow(q.ctx, `SELECT id, code, name FROM branches WHERE id = $1`, branchID).Scan(&b.ID, &b.Code, &b.Name); err != nil {
+			return err
+		}
+		q.auditHead(tx, id, b, map[string]any{"company": in.ShortName, "previousKind": nil, "newKind": headOffice,
+			"how": "chosen when the company was added", "previousHeadOffice": nil, "newHeadOffice": b})
 		return nil
 	})
 	var le errLocation

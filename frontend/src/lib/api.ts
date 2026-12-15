@@ -9,6 +9,8 @@ export class ApiError extends Error {
     public code: string,
     message: string,
     public fields?: Record<string, string>,
+    /** Structured facts to show before a decision, such as the head offices a change takes away. */
+    public details?: unknown,
   ) {
     super(message);
   }
@@ -77,7 +79,7 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const e = data?.error ?? {};
-    throw new ApiError(res.status, e.code ?? "error", e.message ?? "The request failed. Please try again.", e.fields);
+    throw new ApiError(res.status, e.code ?? "error", e.message ?? "The request failed. Please try again.", e.fields, e.details);
   }
   return data as T;
 }
