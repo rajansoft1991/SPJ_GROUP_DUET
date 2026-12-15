@@ -16,7 +16,7 @@ import {
 } from "@/lib/admin";
 import { BRANCH_KIND_LABEL } from "@/lib/types";
 import { BranchDialog, BranchTypes } from "./organisation";
-import { HEAD_OFFICE_OPTIONAL, HeadOfficeReview, HeadRemovalConfirm, needsHeadConfirm } from "./head-office";
+import { HEAD_OFFICE_OPTIONAL, HeadOfficeReview, type HeadRemoval, HeadRemovalConfirm, needsHeadConfirm } from "./head-office";
 import { errorMessage } from "@/lib/api";
 import { STATES } from "@/lib/documents";
 import { cn } from "@/lib/utils";
@@ -312,6 +312,7 @@ function LocationsDialog({ d, company, onClose }: { d: GroupSetup; company: Grou
           base={base}
           company={company.shortName}
           canDesignate={!!list.data?.canDesignate}
+          businessRuleEnforced={!!list.data?.businessRuleEnforced}
           onClose={() => setEditing(null)}
         />
       )}
@@ -1002,7 +1003,7 @@ function BranchCompaniesDialog({ d, location, onClose }: { d: GroupSetup; locati
   const { call, refresh } = useAdminCall();
   const [ids, setIds] = useState(location.companies.filter((c) => c.isActive).map((c) => c.companyId));
   const save = useMutation({
-    mutationFn: (confirmHeadOfficeRemoval: boolean) =>
+    mutationFn: (confirmHeadOfficeRemoval: HeadRemoval[]) =>
       call(`group/locations/${location.id}/companies`, "PUT", { companyIds: ids, confirmHeadOfficeRemoval }),
     onSuccess: () => {
       toast.success(`Companies at ${location.name} saved.`);
@@ -1023,7 +1024,7 @@ function BranchCompaniesDialog({ d, location, onClose }: { d: GroupSetup; locati
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={() => save.mutate(false)} loading={save.isPending}>
+          <Button onClick={() => save.mutate([])} loading={save.isPending}>
             Save companies
           </Button>
         </>
@@ -1042,7 +1043,7 @@ function BranchCompaniesDialog({ d, location, onClose }: { d: GroupSetup; locati
           error={errors.companyIds}
         />
       </div>
-      <HeadRemovalConfirm error={save.error} loading={save.isPending} onConfirm={() => save.mutate(true)} onCancel={() => save.reset()} />
+      <HeadRemovalConfirm error={save.error} loading={save.isPending} onConfirm={(confirmed) => save.mutate(confirmed)} onCancel={() => save.reset()} />
     </FormDialog>
   );
 }
@@ -1053,7 +1054,7 @@ function CompanyBranchesDialog({ d, company, onClose }: { d: GroupSetup; company
   const mine = (l: GroupLocation) => l.companies.find((c) => c.companyId === company.id);
   const [ids, setIds] = useState(d.locations.filter((l) => mine(l)?.isActive).map((l) => l.id));
   const save = useMutation({
-    mutationFn: (confirmHeadOfficeRemoval: boolean) =>
+    mutationFn: (confirmHeadOfficeRemoval: HeadRemoval[]) =>
       call(`group/companies/${company.id}/locations`, "PUT", { locationIds: ids, confirmHeadOfficeRemoval }),
     onSuccess: () => {
       toast.success(`Branches of ${company.shortName} saved.`);
@@ -1073,7 +1074,7 @@ function CompanyBranchesDialog({ d, company, onClose }: { d: GroupSetup; company
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={() => save.mutate(false)} loading={save.isPending}>
+          <Button onClick={() => save.mutate([])} loading={save.isPending}>
             Save branches
           </Button>
         </>
@@ -1102,7 +1103,7 @@ function CompanyBranchesDialog({ d, company, onClose }: { d: GroupSetup; company
           error={errors.locationIds}
         />
       </div>
-      <HeadRemovalConfirm error={save.error} loading={save.isPending} onConfirm={() => save.mutate(true)} onCancel={() => save.reset()} />
+      <HeadRemovalConfirm error={save.error} loading={save.isPending} onConfirm={(confirmed) => save.mutate(confirmed)} onCancel={() => save.reset()} />
     </FormDialog>
   );
 }

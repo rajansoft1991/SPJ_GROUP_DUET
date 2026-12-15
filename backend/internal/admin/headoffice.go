@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,12 +48,76 @@ type headChange struct {
 	How     string // closed, unmapped or reopened
 }
 
-// errHeadConfirm asks the person to confirm before a head office loses its designation.
-type errHeadConfirm struct{ names []string }
+// Changes that take away a head office designation, as named in a confirmation.
+const (
+	removeByUnmap = "unmap" // the company stops working at the location
+	removeByClose = "close" // the branch is closed in its edit form
+)
+
+// headRemoval is one head office designation that a change takes away: the company, its branch
+// and the change. A confirmation lists exactly these, so it never covers another branch.
+type headRemoval struct {
+	CompanyID uuid.UUID `json:"companyId"`
+	BranchID  uuid.UUID `json:"branchId"`
+	Change    string    `json:"change"`
+}
+
+// headRemovalInfo is a headRemoval with the names the person needs to see.
+type headRemovalInfo struct {
+	headRemoval
+	Company string `json:"company"`
+	Code    string `json:"code"`
+	Name    string `json:"name"`
+}
+
+// errHeadConfirm asks the person to confirm the exact head office designations a change would take
+// away, read under lock. Stale means a confirmation was sent but no longer matches.
+type errHeadConfirm struct {
+	items []headRemovalInfo
+	stale bool
+}
+
+func (e errHeadConfirm) names() []string {
+	n := make([]string, 0, len(e.items))
+	for _, it := range e.items {
+		n = append(n, fmt.Sprintf("%s (%s) is the head office of %s", it.Name, it.Code, it.Company))
+	}
+	return n
+}
 
 func (e errHeadConfirm) Error() string {
-	return strings.Join(e.names, "; ") + ": closing or taking away a head office removes its head office designation. " +
+	if len(e.items) == 0 {
+		return "The head offices changed after you confirmed: this change no longer takes away a head office. Nothing was changed. Save again to go ahead."
+	}
+	msg := strings.Join(e.names(), "; ") + ": closing or taking away a head office removes its head office designation. " +
 		"The company continues without a head office and no other branch becomes one. All records are kept. Confirm to go ahead."
+	if e.stale {
+		msg = "The head offices changed after you confirmed, so nothing was changed. " + msg
+	}
+	return msg
+}
+
+// confirmRemovals goes ahead only when the confirmation names exactly the head office
+// designations that the change takes away now: the same companies, branches and change, read
+// inside the write transaction under the company locks. Anything else, including a confirmation
+// that names a designation which has moved or gone, is refused with the current list and changes
+// nothing.
+func confirmRemovals(found []headRemovalInfo, confirmed []headRemoval) error {
+	want := map[headRemoval]bool{}
+	for _, c := range confirmed {
+		want[c] = true
+	}
+	match := len(want) == len(found)
+	for _, f := range found {
+		match = match && want[f.headRemoval]
+	}
+	if match {
+		return nil
+	}
+	slices.SortFunc(found, func(a, b headRemovalInfo) int {
+		return strings.Compare(a.Company+a.Code, b.Company+b.Code)
+	})
+	return errHeadConfirm{items: found, stale: len(confirmed) > 0}
 }
 
 // errHeadExists says another open head office is in the way of the change.
@@ -77,7 +142,18 @@ func (q *req) canDesignate() bool {
 // lockCompany serialises head office changes of one company, so two requests cannot both find
 // no head office and both make one. The unique index is the last line of defence.
 func lockCompany(ctx context.Context, tx pgx.Tx, company uuid.UUID) error {
-	_, err := tx.Exec(ctx, `SELECT 1 FROM companies WHERE id = $1 FOR UPDATE`, company)
+	return lockCompanies(ctx, tx, []uuid.UUID{company})
+}
+
+// lockCompanies locks the companies in one fixed order (by id), so requests that touch several
+// companies never wait on each other in a circle. Every change of a branch's kind or open state
+// (create, edit, close, reopen, attach, detach and classification) takes these locks before it
+// reads the branches it changes, so it always works on the stored state of the moment.
+func lockCompanies(ctx context.Context, tx pgx.Tx, companies []uuid.UUID) error {
+	if len(companies) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `SELECT 1 FROM companies WHERE id = ANY($1) ORDER BY id FOR UPDATE`, companies)
 	return err
 }
 
@@ -126,7 +202,11 @@ func writeHeadErr(w http.ResponseWriter, err error) bool {
 	var he errHeadExists
 	switch {
 	case errors.As(err, &hc):
-		httpx.FailFields(w, http.StatusConflict, "head_office_confirm", hc.Error(), map[string]string{"headOffices": strings.Join(hc.names, "; ")})
+		items := hc.items
+		if items == nil {
+			items = []headRemovalInfo{}
+		}
+		httpx.FailDetails(w, http.StatusConflict, "head_office_confirm", hc.Error(), map[string]any{"removals": items, "stale": hc.stale})
 	case errors.As(err, &he):
 		httpx.FailFields(w, http.StatusConflict, "head_office_exists", he.Error(), map[string]string{
 			"currentId": he.current.ID.String(), "currentCode": he.current.Code, "currentName": he.current.Name,

@@ -280,7 +280,7 @@ payroll, POS and so on) reference the **Company's own branch row**, never the Lo
 | Branch Identity | `branches.id` | **Company-specific.** Stock, document numbers, vouchers, payroll and branch-level grants all hang on this id. | [00035_shared_locations.sql:1-5](../backend/internal/db/migrations/00035_shared_locations.sql#L1-L5) |
 | Branch Kind | `branches.kind` (head office, branch, plant, warehouse, store, office) | **Independent per Company.** New and mapped locations are `branch`. A head office is optional; at most one active head office per Company, enforced by a partial unique index and checked under a company lock. Only a Company or Group administrator sets it (Section B, rules 23 to 28). | [00038_one_head_office.sql](../backend/internal/db/migrations/00038_one_head_office.sql), [headoffice.go:168](../backend/internal/admin/headoffice.go#L168), [company.go:209](../backend/internal/admin/company.go#L209) |
 | GSTIN | `branches.gstin` | **Independent per Company.** Blank means the Company's own GSTIN is used. Its state code must match the Location's state. | [00019_einvoice.sql:14](../backend/internal/db/migrations/00019_einvoice.sql#L14), [company.go:127-150](../backend/internal/admin/company.go#L127-L150) |
-| Branch Status | `branches.is_active` | **Independent per Company.** Taking a Company off a Location closes only its branch row; its records stay. Closing or unmapping the head office needs an explicit confirmation; the row then becomes a closed ordinary branch and no other branch is promoted. Reopening never restores the head office designation. | [locations.go:140-200](../backend/internal/admin/locations.go#L140) |
+| Branch Status | `branches.is_active` | **Independent per Company.** Taking a Company off a Location closes only its branch row; its records stay. Closing or unmapping the head office needs an explicit confirmation of that exact Company, branch and change, checked again under the company lock when saved; the row then becomes a closed ordinary branch and no other branch is promoted. Reopening never restores the head office designation. | [locations.go:140-200](../backend/internal/admin/locations.go#L140) |
 | Business Type Mapping | `branch_business_types` | **Independent per Company branch row.** Descriptive only (Section D4). | [company.go:153-180](../backend/internal/admin/company.go#L153-L180) |
 | Location deletion | `locations.deleted_at` | A Location can be deleted (soft delete, restorable from the Recycle Bin) only if no Company has ever had a branch there. | [locations.go:345-376](../backend/internal/admin/locations.go#L345-L376) |
 
@@ -334,8 +334,12 @@ erDiagram
     COMPANY_BUSINESS_TYPE ||--o{ BRANCH_BUSINESS_TYPE : "carried by zero or more branches"
 ```
 
-The mapping is descriptive today: it is shown on the branch screens and checked when saved, but it
-does not limit menus, modules, documents or permissions (Section D4).
+What the mapping limits today depends on the operational scope rule (`OPERATIONAL_SCOPE`, default
+off). With the rule off it is shown on the branch screens and checked when saved, but it limits no
+menu, module, document or permission. With the rule enforced it also decides which Types sales
+invoices, quotations, orders, purchase bills, credit/debit notes and goods receipts can be entered
+and approved with at the branch, and a branch with no mapping takes none of them; it still limits
+no menu, module, report or other document (Section D4).
 
 What the data model supports:
 
@@ -434,6 +438,16 @@ Checked in the code on 14 December 2026, for decisions G6a and G6b.
   (Step ORG-01, which removed PR 29's "first Location mapped becomes the head office"). Group
   administrators see every current head office and how it was set under *Head offices to review*
   ([headoffice.go:295](../backend/internal/admin/headoffice.go#L295)).
+- The first Company made by `api -setup` follows the same rule (ORG-01 correction round 1): by
+  default it has no head office, no Location and no branch; a head office is made only when the
+  person answers yes (`-head-office yes`, or yes at the terminal question). A city or address is
+  never taken as that answer. Its first branch, added from the admin screens, is an ordinary
+  branch ([setup.go](../backend/internal/seed/setup.go)).
+- Every change of a branch's kind or open state (create, edit, close, reopen, mapping in either
+  direction, and Make head office / Convert to branch) first locks the Companies concerned in id
+  order, then reads the stored state and checks it before writing. A confirmation to take away a
+  head office names the exact Company, branch and change, and is refused if what the change would
+  take away is different when it is saved (ORG-01 correction round 1).
 - A Category, Sub-Category or Type can be deleted only when nothing is under it, no Company uses
   it, and no role or grant is tied to it
   ([group.go:541-600](../backend/internal/admin/group.go#L541-L600)). Deleting marks the row
@@ -447,7 +461,7 @@ Checked in the code on 14 December 2026, for decisions G6a and G6b.
 |---|---|---|
 | Company create and type save | Backend validation, [group.go:687-714](../backend/internal/admin/group.go#L687-L714) | The chosen list has at least one Type, and the Primary is in the list |
 | Saving the types | [group.go:716-732](../backend/internal/admin/group.go#L716-L732) | In one transaction: removes dropped Types, clears every primary flag, then sets exactly one |
-| First Company from `api -setup` | [setup.go:102-106](../backend/internal/seed/setup.go#L102-L106) | The first chosen Type is Primary |
+| First Company from `api -setup` | [setup.go:126-131](../backend/internal/seed/setup.go#L126-L131) | The first chosen Type is Primary |
 | Database | unique index `one_primary_type` | **At most one** Primary per Company. It does not stop a Company from having none. |
 
 Behaviour when Types change:
@@ -531,19 +545,26 @@ only one of those Types.** Checked by reading the code and by a test on the clou
 
 ### D4. Branch Business Type mapping
 
-The mapping is **descriptive (informational) only**. It is stored, validated against the Company's
-Types, shown on the branch lists and in the Whole tree view, and audited. Only the admin screens
-read it ([company.go:67-80](../backend/internal/admin/company.go#L67-L80),
+The mapping is stored, validated against the Company's Types, shown on the branch lists and in the
+Whole tree view, and audited. What it limits depends on the operational scope rule
+(`OPERATIONAL_SCOPE`, default off): with the rule off it is informational only; with the rule
+enforced it limits entry and approval of the documents listed below. Before Step 00-B only the
+admin screens read it ([company.go:67-80](../backend/internal/admin/company.go#L67-L80),
 [locations.go:70](../backend/internal/admin/locations.go#L70),
 [group.go:312](../backend/internal/admin/group.go#L312)).
 
 Since Step 00-B it also decides which Types the operational views and the invoice, bill and order
-forms offer at the branch, and, only when `OPERATIONAL_SCOPE=enforce`, which Types those three
-documents may be entered and approved with ([OPERATIONAL_VIEWS.md](OPERATIONAL_VIEWS.md)).
+forms offer at the branch, and, only when `OPERATIONAL_SCOPE=enforce`, which Types sales
+invoices, quotations, orders, purchase bills, credit/debit notes and goods receipts may be entered
+and approved with: a branch with no mapping takes none of them (422 `branch_not_ready`), and a
+Type not mapped there is refused (422 `type_not_at_branch`)
+([opscope.go:150-194](../backend/internal/opscope/opscope.go#L150-L194),
+[OPERATIONAL_VIEWS.md](OPERATIONAL_VIEWS.md)). A head office is not needed for this: a Company
+with no head office still needs a valid mapping on each branch where those documents are entered.
 
-It does **not** currently restrict: menus, screens, modules,
-dashboards, API operations, transaction entry, sales, purchase, inventory, accounting, reports or
-user permissions. With the rule off (the default), an empty mapping still has no effect on entry.
+In either mode it does **not** restrict: menus, screens, modules, dashboards, reports, other
+transactions (journals, payments, stock, POS, payroll, production) or user permissions in
+general. With the rule off (the default), an empty mapping has no effect on entry.
 
 ### D5. Module configuration and inheritance
 
@@ -588,7 +609,7 @@ an owner decision, the decision is named.
 | E1 | **No Business-Type isolation inside a Company.** A grant at Type, Sub-Category or Category level opens the whole Company (all branches, all Types, all documents, all reports) of every Company that has that Type. Conflicts with G1. Step 00-B: when the rule is enforced, such grants no longer count for entry, edit, approval and approval limits of invoices, bills, quotations and orders, or for credit/debit notes and goods receipts; everything else unchanged. G1 is not fully isolated. | D3, [engine.go:145-203](../backend/internal/authz/engine.go#L145-L203) |
 | E2 | **"Exactly one Primary" is enforced by the application only.** The database allows zero Primary Types for a Company (for example after a direct SQL change). All Companies on the cloud test database have exactly one today. | D2 |
 | E3 | **Removing a Type that documents use fails with a general error** ("Something went wrong") instead of a clear message. Data stays correct because the save is rolled back. | D2 |
-| E4 | **Branch Business Type mapping is descriptive only.** It restricts nothing, and an empty mapping has no effect. Conflicts with G2, G3 and G4. Step 00-B: read for invoices, bills, quotations, orders, notes and goods receipts when the rule is enforced. | D4 |
+| E4 | **Branch Business Type mapping limits entry only when the operational scope rule is enforced.** With `OPERATIONAL_SCOPE` off (the default) it restricts nothing and an empty mapping has no effect, which conflicts with G2, G3 and G4. With it enforced, sales invoices, quotations, orders, purchase bills, credit/debit notes and goods receipts need a mapped Type at the branch, and an unmapped branch takes none of them; other records, menus, modules and reports are not limited. | D4 |
 | E5 | **Modules are per Company, not per branch or per Type.** A Company with a manufacturing Type and a trading Type shows Manufacturing to every user of the Company whose role allows it, at every branch. | D5 |
 | E6 | **Many records carry no Business Type** (journals, payments, stock, POS, payroll, production, masters). This is not in itself a gap: G6a rules out a universal mandatory Type field. Which records need a business attribution is an open design detail (G6a). | C6 |
 | E7 | **Resolved by Step ORG-01:** one active head office per Company is now a database constraint (partial unique index). Head offices set before ORG-01 have no recorded origin, because kind changes were not audited before. | C2 |

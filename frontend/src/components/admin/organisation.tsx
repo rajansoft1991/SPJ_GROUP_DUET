@@ -18,7 +18,7 @@ import { Checkbox, ConfirmDialog, EmptyState, FormDialog, Select, Switch, Table,
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { AdminPage, fieldErrors, formatDate, formError, Loaded } from "./shared";
-import { ConvertToBranchDialog, HEAD_OFFICE_OPTIONAL, HeadRemovalConfirm, MakeHeadOfficeDialog, needsHeadConfirm } from "./head-office";
+import { ConvertToBranchDialog, HEAD_OFFICE_OPTIONAL, type HeadRemoval, HeadRemovalConfirm, MakeHeadOfficeDialog, needsHeadConfirm } from "./head-office";
 
 // ---------- Branches ----------
 
@@ -101,6 +101,7 @@ export function BranchesView() {
           branch={editing === "new" ? null : editing}
           types={branches.data?.companyTypes ?? []}
           canDesignate={!!branches.data?.canDesignate}
+          businessRuleEnforced={!!branches.data?.businessRuleEnforced}
           onClose={() => setEditing(null)}
         />
       )}
@@ -132,6 +133,7 @@ export function BranchDialog({
   base = "branches",
   company,
   canDesignate = false,
+  businessRuleEnforced = false,
 }: {
   branch: BranchRow | null;
   /** The company's types of business, to tick the ones run at this branch. */
@@ -141,6 +143,8 @@ export function BranchDialog({
   company?: string;
   /** Whether the caller may give or take away the head office designation. */
   canDesignate?: boolean;
+  /** Whether entries at a branch need a ticked business (operational scope rule enforced). */
+  businessRuleEnforced?: boolean;
 }) {
   const { call, refresh } = useAdminCall();
   const [code, setCode] = useState(branch?.code ?? "");
@@ -152,15 +156,42 @@ export function BranchDialog({
   const [typeIds, setTypeIds] = useState<string[]>(branch?.types.map((t) => t.id) ?? []);
   const [designate, setDesignate] = useState<"make" | "convert" | null>(null);
   const isHead = branch?.kind === "head_office";
+  // What is saved now, to tell unsaved edits apart (ORG-01 round 1): the head office actions save
+  // only the classification, so they wait until the other edits are saved or discarded.
+  const current = { code, name, kind, address: { ...emptyAddress, ...address }, gstin, isActive, typeIds: [...typeIds].sort() };
+  const [saved, setSaved] = useState(() => ({
+    code: branch?.code ?? "",
+    name: branch?.name ?? "",
+    kind: branch?.kind ?? "branch",
+    address: { ...emptyAddress, ...branch?.address },
+    gstin: branch?.gstin ?? "",
+    isActive: branch?.isActive ?? true,
+    typeIds: (branch?.types.map((t) => t.id) ?? []).sort(),
+  }));
+  const dirty = JSON.stringify(current) !== JSON.stringify(saved);
+  const discard = () => {
+    setCode(saved.code);
+    setName(saved.name);
+    setKind(saved.kind);
+    setAddress(saved.address);
+    setGstin(saved.gstin);
+    setIsActive(saved.isActive);
+    setTypeIds(saved.typeIds);
+    save.reset();
+  };
   const save = useMutation({
-    mutationFn: (confirmHeadOfficeRemoval: boolean) =>
+    // stay: saved from the head office panel, so the dialog stays open for the head office action.
+    // confirm: the head office designations the person confirmed taking away, exactly as the server named them.
+    mutationFn: ({ confirm }: { confirm: HeadRemoval[]; stay: boolean }) =>
       branch
-        ? call(`${base}/${branch.id}`, "PUT", { code, name, kind, address, gstin, isActive, typeIds, confirmHeadOfficeRemoval })
+        ? call(`${base}/${branch.id}`, "PUT", { code, name, kind, address, gstin, isActive, typeIds, confirmHeadOfficeRemoval: confirm })
         : call(base, "POST", { code, name, kind, address, gstin, typeIds }),
-    onSuccess: () => {
+    onSuccess: (_, { confirm, stay }) => {
       toast.success(branch ? `${name} saved.` : `${name} added.`);
       refresh(true); // the branch picker in the top bar lists branches too
-      onClose();
+      // Closing the head office also removed its designation, so the panel's choices no longer apply.
+      if (stay && confirm.length === 0) setSaved(current);
+      else onClose();
     },
   });
   const errors = fieldErrors(save.error);
@@ -195,7 +226,7 @@ export function BranchDialog({
         className="space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate(false);
+          save.mutate({ confirm: [], stay: false });
         }}
       >
         {general && <Alert tone="error">{general}</Alert>}
@@ -254,15 +285,28 @@ export function BranchDialog({
               </p>
             </div>
             {isHead ? (
-              <Button type="button" variant="outline" size="sm" onClick={() => setDesignate("convert")}>
+              <Button type="button" variant="outline" size="sm" disabled={dirty} onClick={() => setDesignate("convert")}>
                 Convert to branch
               </Button>
             ) : (
               branch.isActive && (
-                <Button type="button" variant="outline" size="sm" onClick={() => setDesignate("make")}>
+                <Button type="button" variant="outline" size="sm" disabled={dirty} onClick={() => setDesignate("make")}>
                   Make head office
                 </Button>
               )
+            )}
+            {dirty && (isHead || branch.isActive) && (
+              <div role="status" className="flex w-full flex-wrap items-center gap-2 border-t pt-3 text-[0.8125rem]">
+                <span className="min-w-0 flex-1 text-muted-foreground">
+                  You have unsaved changes. Save or discard them before changing the head office.
+                </span>
+                <Button type="button" variant="ghost" size="sm" onClick={discard} disabled={save.isPending}>
+                  Discard changes
+                </Button>
+                <Button type="button" size="sm" loading={save.isPending} onClick={() => save.mutate({ confirm: [], stay: true })}>
+                  Save changes
+                </Button>
+              </div>
             )}
           </div>
         )}
@@ -272,7 +316,13 @@ export function BranchDialog({
             {errors.typeIds ? (
               <span className="text-destructive">{errors.typeIds}</span>
             ) : (
-              "Tick the types of business this company runs here. It is a label only and does not limit any screen."
+              <>
+                Tick the types of business this company runs here.{" "}
+                {businessRuleEnforced
+                  ? "The business rule is on: sales invoices, quotations, orders, purchase bills, credit and debit notes and goods receipts can be entered or approved here only for a ticked business, and a location with none ticked takes none of them."
+                  : "The business rule is off, so these ticks do not limit entries yet. When it is switched on, sales invoices, quotations, orders, purchase bills, credit and debit notes and goods receipts can be entered or approved here only for a ticked business."}{" "}
+                A head office is not needed for this.
+              </>
             )}
           </p>
           {types.length === 0 ? (
@@ -349,12 +399,17 @@ export function BranchDialog({
           </div>
         )}
       </form>
-      <HeadRemovalConfirm error={save.error} loading={save.isPending} onConfirm={() => save.mutate(true)} onCancel={() => save.reset()} />
+      <HeadRemovalConfirm
+        error={save.error}
+        loading={save.isPending}
+        onConfirm={(confirm) => save.mutate({ confirm, stay: save.variables?.stay ?? false })}
+        onCancel={() => save.reset()}
+      />
       {branch && designate === "make" && (
-        <MakeHeadOfficeDialog branch={branch} base={base} company={company} onClose={() => (setDesignate(null), onClose())} />
+        <MakeHeadOfficeDialog branch={branch} base={base} company={company} onClose={() => setDesignate(null)} onDone={onClose} />
       )}
       {branch && designate === "convert" && (
-        <ConvertToBranchDialog branch={branch} base={base} company={company} onClose={() => (setDesignate(null), onClose())} />
+        <ConvertToBranchDialog branch={branch} base={base} company={company} onClose={() => setDesignate(null)} onDone={onClose} />
       )}
     </FormDialog>
   );

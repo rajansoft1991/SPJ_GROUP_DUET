@@ -26,10 +26,18 @@ type SetupInput struct {
 	CompanyCode          string
 	LegalName, ShortName string
 	GSTIN                string
-	State, City          string
-	Types                []string // business type codes; the first is primary
-	AdminEmail           string
-	AdminName            string
+	// State is the company's GST state; the GSTIN, when given, has to belong to it.
+	State string
+	// HeadOffice is the explicit choice to make a head office now (ORG-01). Without it the company
+	// starts with no head office and no location; branches added later are ordinary branches, and
+	// an administrator can make one the head office with Make head office. It is never inferred
+	// from an address or a city.
+	HeadOffice bool
+	// City is the head office's city, used only with HeadOffice.
+	City       string
+	Types      []string // business type codes; the first is primary
+	AdminEmail string
+	AdminName  string
 }
 
 // SetupResult is what the person running the setup needs to sign in.
@@ -37,6 +45,7 @@ type SetupResult struct {
 	CompanyID    uuid.UUID
 	AdminEmail   string
 	TempPassword string
+	HeadOffice   bool // whether a head office was made
 }
 
 var (
@@ -44,11 +53,26 @@ var (
 	setupGroup = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,29}$`)
 )
 
+// ParseHeadOfficeChoice reads the -head-office answer: yes or no. Empty means not answered.
+func ParseHeadOfficeChoice(s string) (choice, answered bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "":
+		return false, false, nil
+	case "yes", "y":
+		return true, true, nil
+	case "no", "n":
+		return false, true, nil
+	}
+	return false, false, fmt.Errorf("setup: -head-office: answer yes or no, not %q", s)
+}
+
 // ErrAlreadySetUp means the database already holds an organisation.
 var ErrAlreadySetUp = errors.New("setup: this database already has a company group; add companies from the admin screens instead")
 
-// Setup creates the first group, the standard business categories and roles, one company with its
-// head office, and a super admin with a one-time password, on an empty production database.
+// Setup creates the first group, the standard business categories and roles, one company, and a
+// super admin with a one-time password, on an empty production database. The company gets a head
+// office (a location and a head office branch) only when in.HeadOffice says so; by default it has
+// none and no location, and its first branch is added from the admin screens as an ordinary branch.
 func Setup(ctx context.Context, pool *pgxpool.Pool, in SetupInput) (SetupResult, error) {
 	var res SetupResult
 	in, err := normaliseSetup(in)
@@ -106,15 +130,17 @@ func Setup(ctx context.Context, pool *pgxpool.Pool, in SetupInput) (SetupResult,
 				return err
 			}
 		}
-		addr := map[string]string{"line1": "", "line2": "", "city": in.City, "state": in.State, "postalCode": ""}
-		loc, err := ensureLocation(ctx, tx, groupID, "HO", headOfficeName(in.City), addr)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'HO', $4, 'head_office', $5)`,
-			newID(), companyID, loc, headOfficeName(in.City), addr); err != nil {
-			return err
+		if in.HeadOffice {
+			addr := map[string]string{"line1": "", "line2": "", "city": in.City, "state": in.State, "postalCode": ""}
+			loc, err := ensureLocation(ctx, tx, groupID, "HO", headOfficeName(in.City), addr)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'HO', $4, 'head_office', $5)`,
+				newID(), companyID, loc, headOfficeName(in.City), addr); err != nil {
+				return err
+			}
 		}
 		if err := ledger.EnsureChart(ctx, tx, companyID); err != nil {
 			return err
@@ -131,7 +157,7 @@ func Setup(ctx context.Context, pool *pgxpool.Pool, in SetupInput) (SetupResult,
 	if err != nil {
 		return res, err
 	}
-	return SetupResult{CompanyID: companyID, AdminEmail: in.AdminEmail, TempPassword: pw}, nil
+	return SetupResult{CompanyID: companyID, AdminEmail: in.AdminEmail, TempPassword: pw, HeadOffice: in.HeadOffice}, nil
 }
 
 func normaliseSetup(in SetupInput) (SetupInput, error) {

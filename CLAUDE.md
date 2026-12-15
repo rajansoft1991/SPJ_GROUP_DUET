@@ -100,6 +100,29 @@ level or a separate entity):
   Office, and never invent an address or GSTIN for one.
 - Plant, Warehouse, Store and Office classifications are never converted automatically.
 
+Head Office (permanent owner rule, Step ORG-01, 15 December 2026, inside Level 6, not a new
+level or a separate entity):
+
+> Head Office is an optional company-specific classification within Branch / Location. A company may operate with zero or one active Head Office. No branch or location shall automatically become a Head Office because of creation, mapping order, reactivation or absence of another Head Office. Head Office designation requires an explicit authorised user action.
+
+- Every new or mapped location starts as an ordinary Branch. Mapping order, the first location,
+  reopening a closed branch and a Company having no Head Office never create one.
+- At most one **active** Head Office per Company, enforced by the database
+  (`branches_one_active_head_office`) and by the application under a company lock.
+- Only a Company or Group administrator designates, converts, transfers or removes a Head Office,
+  each with an explicit action and confirmation, and every change is audited
+  (`settings.branch_classification`). Removing a Head Office never promotes another branch.
+- A Company without a Head Office works normally. Never use the first branch as a stand-in Head
+  Office, and never invent an address or GSTIN for one.
+- Plant, Warehouse, Store and Office classifications are never converted automatically.
+- The first Company made by `api -setup` follows the same rule: no Head Office, location or
+  branch unless the person explicitly answers yes (`-head-office yes`); an address or city is
+  never taken as that answer.
+- Code that changes a branch's kind or open state locks the Companies concerned in id order
+  (`lockCompanies`) before it reads and checks the stored state. A confirmation to take away a
+  Head Office names the exact Company, branch and change (`confirmHeadOfficeRemoval`) and is
+  refused if what the save would take away has changed.
+
 Multi-industry vision: Trading, Manufacturing, Petroleum, Fertilizer, Cement, Transport,
 Warehousing, Agriculture, Retail, Services, Construction, Hospitality, Export, Import and future
 industries, each independently extensible within this architecture. Categories, Sub-Categories and
@@ -114,8 +137,13 @@ make (G). In short, today:
 
 - A grant at Type, Sub-Category or Category level opens the **whole Company**, and every Company
   with that Type (conflicts with G1). A role assignment names exactly one level.
-- Branch Business Type mapping is **descriptive only**; it restricts nothing, and an empty mapping
-  has no effect (conflicts with G2 to G4).
+- Branch Business Type mapping depends on the operational scope rule (`OPERATIONAL_SCOPE`,
+  default off). **Off:** it restricts no entry, and an empty mapping has no effect (conflicts with
+  G2 to G4). **Enforce:** sales invoices, quotations, orders, purchase bills, credit/debit notes
+  and goods receipts can be entered and approved at a branch only for a mapped Type, and a branch
+  with no mapping takes none of them (422 `branch_not_ready`). A head office is not needed for
+  this: a company with no head office needs a valid mapping on each operating branch. Everything
+  else (menus, modules, other documents, reports) is not limited by the mapping in either mode.
 - Sales invoices, purchase bills and orders take the Primary Type when none is chosen only while
   the operational scope rule is off (`OPERATIONAL_SCOPE`, default off). Linked documents keep the
   source's Type; draft edits keep their own (docs/OPERATIONAL_VIEWS.md).

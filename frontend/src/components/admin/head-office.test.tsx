@@ -97,7 +97,8 @@ describe("MakeHeadOfficeDialog", () => {
 });
 
 describe("HeadRemovalConfirm", () => {
-  const confirm = new ApiError(409, "head_office_confirm", "Confirm", { headOffices: "Ranchi office (RNC) is the head office" });
+  const ranchi = { companyId: "c-1", branchId: "b-1", change: "unmap", company: "SPJ Trading", code: "RNC", name: "Ranchi office" };
+  const confirm = new ApiError(409, "head_office_confirm", "Confirm", undefined, { removals: [ranchi], stale: false });
 
   it("appears only for the server's confirmation request", () => {
     expect(needsHeadConfirm(confirm)).toBe(true);
@@ -107,12 +108,47 @@ describe("HeadRemovalConfirm", () => {
     expect(container.textContent).toBe("");
   });
 
-  it("names the head office and repeats the save only on confirm", async () => {
+  it("names each head office and confirms exactly those, by company, branch and change", async () => {
     const onConfirm = vi.fn();
     wrap(<HeadRemovalConfirm error={confirm} onConfirm={onConfirm} onCancel={vi.fn()} />);
-    expect(screen.getByText("Ranchi office (RNC) is the head office.")).toBeTruthy();
+    expect(screen.getByText(/Ranchi office \(RNC\) is the head office of SPJ Trading\. Taking it away removes the designation\./)).toBeTruthy();
     expect(screen.getByText(/no other branch becomes one, and all records are kept/)).toBeTruthy();
+    expect(screen.queryByText(/changed after you confirmed/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Remove designation" }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm).toHaveBeenCalledWith([{ companyId: "c-1", branchId: "b-1", change: "unmap" }]);
+  });
+
+  it("shows the revised list when the head offices changed after confirming", async () => {
+    const patna = { companyId: "c-1", branchId: "b-2", change: "unmap", company: "SPJ Trading", code: "PAT", name: "Patna branch" };
+    const onConfirm = vi.fn();
+    wrap(
+      <HeadRemovalConfirm
+        error={new ApiError(409, "head_office_confirm", "Changed", undefined, { removals: [patna], stale: true })}
+        onConfirm={onConfirm}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/changed after you confirmed, so nothing was changed/)).toBeTruthy();
+    expect(screen.getByText(/Patna branch \(PAT\) is the head office of SPJ Trading/)).toBeTruthy();
+    expect(screen.queryByText(/Ranchi office/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Remove designation" }));
+    expect(onConfirm).toHaveBeenCalledWith([{ companyId: "c-1", branchId: "b-2", change: "unmap" }]);
+  });
+
+  it("says so when the change no longer takes away a head office, and saves again with nothing confirmed", async () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    wrap(
+      <HeadRemovalConfirm
+        error={new ApiError(409, "head_office_confirm", "Changed", undefined, { removals: [], stale: true })}
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />,
+    );
+    expect(screen.getByText(/no longer takes away a head office/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Save again" }));
+    expect(onConfirm).toHaveBeenCalledWith([]);
+    expect(onCancel).not.toHaveBeenCalled();
   });
 });

@@ -34,7 +34,7 @@ go build -o bin\api.exe .\cmd\api
 .\bin\api.exe
 ```
 
-**Your own first company.** On an empty database, create the first company, its head office and the super admin by answering a few questions (company code, legal name, state, city, GSTIN, business types, admin email and name). It prints a one-time password to sign in with; you choose your own at first sign-in. Then add more companies, branches, types of business, users and roles from the admin screens.
+**Your own first company.** On an empty database, create the first company and the super admin by answering a few questions (company code, legal name, GST state, GSTIN, whether to make a head office now, business types, admin email and name). A head office is optional and the default answer is no: the company then starts with no head office and no branch, and its first branch, added from the admin screens, is an ordinary branch. It prints a one-time password to sign in with; you choose your own at first sign-in. Then add more companies, branches, types of business, users and roles from the admin screens.
 
 ```powershell
 cd backend
@@ -432,16 +432,16 @@ sudo docker compose up -d --build
 sudo docker compose ps          # every service should say Up; api and web say (healthy)
 ```
 
-**4. Create the first company and the super admin.** This works only on an empty database. It adds the standard roles, the business types you choose (with their category), one company with its head office, the chart of accounts, and a super admin. It prints a one-time password, which has to be changed at first sign-in. More companies, branches, users and roles are added from the admin screens.
+**4. Create the first company and the super admin.** This works only on an empty database. It adds the standard roles, the business types you choose (with their category), one company, the chart of accounts, and a super admin. The company gets a head office only if you answer yes (`-head-office yes`); by default it has no head office, no location and no branch, and you add its first branch from the admin screens as an ordinary branch (a head office can be chosen later with *Make head office*). It prints a one-time password, which has to be changed at first sign-in. More companies, branches, users and roles are added from the admin screens.
 
 ```bash
 sudo docker compose run --rm api -setup \
   -company-code SPJT -legal-name "SPJ Traders Private Limited" -short-name "SPJ Traders" \
-  -state Jharkhand -city Ranchi -gstin 20ABCDE1234F1Z5 -types WHOLESALE \
+  -state Jharkhand -gstin 20ABCDE1234F1Z5 -types WHOLESALE -head-office no \
   -admin-email you@yourcompany.in -admin-name "Your Name"
 ```
 
-`-state` is the head office state (Jharkhand, Bihar or any other); `-gstin` is optional and has to match the state. `-types` takes one or more of ENGINEERING, FABRICATION, FOOD_PROCESSING, RETAIL, WHOLESALE, EXPORT, IMPORT, CONSULTING and TRANSPORT, comma-separated, the first being primary. `-group-code` and `-group-name` default to SPJ and SPJ GROUP (Santan Parwati). Run in a terminal without these flags, the setup asks for each answer instead.
+`-state` is the company's GST state (Jharkhand, Bihar or any other); `-gstin` is optional and has to match the state. `-head-office` is `no` (the default when it is left out without a terminal) or `yes`; only `yes` makes a head office, named "Head office, <city>" with code HO, at `-city`. A city or address alone never makes one. To make one at setup: `-head-office yes -city Ranchi`. `-types` takes one or more of ENGINEERING, FABRICATION, FOOD_PROCESSING, RETAIL, WHOLESALE, EXPORT, IMPORT, CONSULTING and TRANSPORT, comma-separated, the first being primary. `-group-code` and `-group-name` default to SPJ and SPJ GROUP (Santan Parwati). Run in a terminal without these flags, the setup asks for each answer instead.
 
 **Backups.** The `backup` service writes `deploy/backups/spj-YYYY-MM-DD_HHMM.dump` every day at `BACKUP_TIME` (India time, default 02:30) and keeps `BACKUP_KEEP_DAYS` days (default 14). Copy that folder to another machine or cloud storage regularly, because a backup on the same server is lost with the server. The *Database Backup* screen shows these daily backups too, so a super admin can download or restore one from the browser.
 

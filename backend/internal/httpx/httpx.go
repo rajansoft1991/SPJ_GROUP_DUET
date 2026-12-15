@@ -20,6 +20,9 @@ type Error struct {
 	Code    string            `json:"code"`
 	Message string            `json:"message"`
 	Fields  map[string]string `json:"fields,omitempty"`
+	// Details carries structured facts a person must see before deciding, such as the exact head
+	// office designations a change would take away.
+	Details any `json:"details,omitempty"`
 }
 
 func JSON(w http.ResponseWriter, status int, v any) {
@@ -32,6 +35,11 @@ func JSON(w http.ResponseWriter, status int, v any) {
 
 func Fail(w http.ResponseWriter, status int, code, message string) {
 	JSON(w, status, map[string]Error{"error": {Code: code, Message: message}})
+}
+
+// FailDetails is Fail with structured details for the client to show and send back.
+func FailDetails(w http.ResponseWriter, status int, code, message string, details any) {
+	JSON(w, status, map[string]Error{"error": {Code: code, Message: message, Details: details}})
 }
 
 func FailFields(w http.ResponseWriter, status int, code, message string, fields map[string]string) {

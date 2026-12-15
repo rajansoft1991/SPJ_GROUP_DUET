@@ -32,6 +32,23 @@ export function needsHeadConfirm(err: unknown): err is ApiError {
   return err instanceof ApiError && err.status === 409 && err.code === "head_office_confirm";
 }
 
+/**
+ * One head office designation a change takes away: the company, its branch and the change. A
+ * confirmation sends back exactly the list the server named, so it never covers another branch.
+ */
+export type HeadRemoval = { companyId: string; branchId: string; change: "unmap" | "close" };
+type HeadRemovalInfo = HeadRemoval & { company: string; code: string; name: string };
+
+/** The exact list the server asks to confirm, and whether it changed since the last confirmation. */
+export function headRemovals(err: unknown): { removals: HeadRemovalInfo[]; stale: boolean } | null {
+  if (!needsHeadConfirm(err)) return null;
+  const d = (err.details ?? {}) as { removals?: HeadRemovalInfo[]; stale?: boolean };
+  return { removals: d.removals ?? [], stale: !!d.stale };
+}
+
+/** Only the ids and change go back to the server. */
+const asConfirmation = (list: HeadRemovalInfo[]): HeadRemoval[] => list.map(({ companyId, branchId, change }) => ({ companyId, branchId, change }));
+
 /** The server found another open head office and needs the replacement confirmed. */
 function headExists(err: unknown): Ref | null {
   if (!(err instanceof ApiError) || err.status !== 409 || err.code !== "head_office_exists" || !err.fields) return null;
@@ -46,8 +63,19 @@ function ReasonField({ value, onChange }: { value: string; onChange: (v: string)
   );
 }
 
-/** Head office to ordinary branch. base is the admin path of the company's branch list. */
-export function ConvertToBranchDialog({ branch, base, company, onClose }: { branch: Ref; base: string; company?: string; onClose: () => void }) {
+type DialogProps = {
+  branch: Ref;
+  /** The admin path of the company's branch list. */
+  base: string;
+  company?: string;
+  /** Cancel, X or Escape: only this dialog closes; nothing is sent. */
+  onClose: () => void;
+  /** After the change was saved. Defaults to onClose. */
+  onDone?: () => void;
+};
+
+/** Head office to ordinary branch. */
+export function ConvertToBranchDialog({ branch, base, company, onClose, onDone = onClose }: DialogProps) {
   const { call, refresh } = useAdminCall();
   const [reason, setReason] = useState("");
   const save = useMutation({
@@ -55,7 +83,7 @@ export function ConvertToBranchDialog({ branch, base, company, onClose }: { bran
     onSuccess: () => {
       toast.success(`${branch.name} is now a branch${company ? ` of ${company}` : ""}. The company has no head office.`);
       refresh(true);
-      onClose();
+      onDone();
     },
   });
   return (
@@ -76,7 +104,7 @@ export function ConvertToBranchDialog({ branch, base, company, onClose }: { bran
 }
 
 /** Branch to head office. When another head office is open, it asks again, showing both. */
-export function MakeHeadOfficeDialog({ branch, base, company, onClose }: { branch: Ref; base: string; company?: string; onClose: () => void }) {
+export function MakeHeadOfficeDialog({ branch, base, company, onClose, onDone = onClose }: DialogProps) {
   const { call, refresh } = useAdminCall();
   const [reason, setReason] = useState("");
   const [current, setCurrent] = useState<Ref | null>(null);
@@ -86,7 +114,7 @@ export function MakeHeadOfficeDialog({ branch, base, company, onClose }: { branc
     onSuccess: (_, replace) => {
       toast.success(replace && current ? `${branch.name} is now the head office. ${current.name} is now a branch.` : `${branch.name} is now the head office.`);
       refresh(true);
-      onClose();
+      onDone();
     },
     onError: (e) => {
       const cur = headExists(e);
@@ -131,7 +159,11 @@ export function MakeHeadOfficeDialog({ branch, base, company, onClose }: { branc
   );
 }
 
-/** Asks before a save that closes or takes away a head office, then repeats it confirmed. */
+/**
+ * Asks before a save that closes or takes away a head office, naming each one, then repeats the
+ * save confirming exactly those. When the head offices changed after the last confirmation, it
+ * says so and shows the current list; nothing was changed in the meantime.
+ */
 export function HeadRemovalConfirm({
   error,
   loading,
@@ -140,22 +172,50 @@ export function HeadRemovalConfirm({
 }: {
   error: unknown;
   loading?: boolean;
-  onConfirm: () => void;
+  onConfirm: (confirmed: HeadRemoval[]) => void;
   onCancel: () => void;
 }) {
-  if (!needsHeadConfirm(error)) return null;
+  const asked = headRemovals(error);
+  if (!asked) return null;
+  const { removals, stale } = asked;
+  if (removals.length === 0) {
+    return (
+      <ConfirmDialog
+        open
+        onOpenChange={(o) => !o && onCancel()}
+        title="The head offices changed"
+        confirmLabel="Save again"
+        loading={loading}
+        onConfirm={() => onConfirm([])}
+      >
+        <p>Another change took effect after you confirmed. This save no longer takes away a head office, and nothing was changed yet.</p>
+      </ConfirmDialog>
+    );
+  }
   return (
     <ConfirmDialog
       open
       onOpenChange={(o) => !o && onCancel()}
-      title="Remove the head office designation?"
+      title={removals.length > 1 ? "Remove these head office designations?" : "Remove the head office designation?"}
       confirmLabel="Remove designation"
       destructive
       loading={loading}
-      onConfirm={onConfirm}
+      onConfirm={() => onConfirm(asConfirmation(removals))}
     >
-      <p>{error.fields?.headOffices ?? error.message}.</p>
-      <p>It stops being the head office. The company continues without a head office, no other branch becomes one, and all records are kept.</p>
+      {stale && (
+        <Alert tone="error">The head offices changed after you confirmed, so nothing was changed. Check the list below before you confirm again.</Alert>
+      )}
+      <ul className="list-disc space-y-1 pl-5">
+        {removals.map((r) => (
+          <li key={r.branchId}>
+            {r.name} ({r.code}) is the head office of {r.company}. {r.change === "close" ? "Closing it" : "Taking it away"} removes the designation.
+          </li>
+        ))}
+      </ul>
+      <p>
+        {removals.length > 1 ? "Each company continues" : "The company continues"} without a head office, no other branch becomes one, and all records are
+        kept.
+      </p>
     </ConfirmDialog>
   );
 }
