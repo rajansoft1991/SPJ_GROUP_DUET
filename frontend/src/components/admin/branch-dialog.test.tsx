@@ -14,7 +14,7 @@ import { ApiError } from "@/lib/api";
 
 const h = vi.hoisted(() => ({ call: vi.fn(), refresh: vi.fn() }));
 vi.mock("@/lib/admin", async (orig) => ({ ...(await orig<typeof import("@/lib/admin")>()), useAdminCall: () => ({ call: h.call, refresh: h.refresh }) }));
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
 const { BranchDialog } = await import("./organisation");
 
@@ -125,15 +125,18 @@ describe.each([
     expect(onClose).not.toHaveBeenCalled();
     expectEdits(editor);
     await waitFor(() => expect(within(editor).getByRole("button", { name: action })).toHaveProperty("disabled", false));
+    // Round 2: the saved name is used from now on, in the heading and in the action's dialog.
+    const after = new RegExp(dialog.source.replace("Patna branch", "Patna main branch"));
+    expect(screen.getByRole("dialog", { name: "Edit Patna main branch" })).toBe(editor);
 
     await userEvent.click(within(editor).getByRole("button", { name: action }));
-    await userEvent.click(within(nested(dialog)).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: dialog })).toBeNull());
+    await userEvent.click(within(nested(after)).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: after })).toBeNull());
     expectEdits(editor);
     expect(h.call).toHaveBeenCalledTimes(1);
 
     await userEvent.click(within(editor).getByRole("button", { name: action }));
-    await userEvent.click(within(nested(dialog)).getByRole("button", { name: confirm }));
+    await userEvent.click(within(nested(after)).getByRole("button", { name: confirm }));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(h.call).toHaveBeenCalledTimes(2);
     expect(h.call.mock.calls[1][0]).toBe("branches/b-pat/classification");

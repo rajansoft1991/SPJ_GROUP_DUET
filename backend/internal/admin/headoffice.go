@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"spjerp/internal/audit"
 	"spjerp/internal/authz"
@@ -358,8 +359,9 @@ type headOfficeRow struct {
 	IsActive      bool            `json:"isActive"`
 	Address       json.RawMessage `json:"address"`
 	Location      string          `json:"location"`
-	// Origin is "recorded" when the audit log shows who made it the head office, otherwise
-	// "unknown". Nothing is guessed.
+	// Origin is "recorded" when the audit log shows who made it the head office, "setup" when it
+	// was chosen with api -setup (no user existed then, so none is named), otherwise "unknown".
+	// Nothing is guessed.
 	Origin   string     `json:"origin"`
 	SetBy    string     `json:"setBy,omitempty"`
 	SetAt    *time.Time `json:"setAt,omitempty"`
@@ -377,10 +379,21 @@ func (h *Handler) groupHeadOffices(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := h.pool.Query(q.ctx, `
+	list, err := headOfficeRows(q.ctx, h.pool, q.nodes.group.ID)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"headOffices": list, "canEdit": q.actor.can(q.nodes.group, "admin.company", authz.Edit)})
+}
+
+// headOfficeRows reads the group's head offices with how each one got the designation.
+func headOfficeRows(ctx context.Context, pool *pgxpool.Pool, group uuid.UUID) ([]headOfficeRow, error) {
+	rows, err := pool.Query(ctx, `
 		SELECT g.name, c.id, c.short_name, c.status = 'active', b.id, b.code, b.name, b.kind, b.is_active,
 		       COALESCE(b.address, '{}'), l.code || ' ' || l.name,
 		       a.at, COALESCE(u.full_name, ''), COALESCE(a.details->>'how', ''), COALESCE(a.details->>'reason', ''),
+		       COALESCE(a.details->>'source', '') = 'setup' AND a.user_id IS NULL,
 		       EXISTS (SELECT 1 FROM audit_log x WHERE x.action = 'group.company_created' AND x.entity_id = c.id::text
 		                  AND x.details->>'headOffice' IN ('not yet', 'none'))
 		  FROM branches b
@@ -393,26 +406,24 @@ func (h *Handler) groupHeadOffices(w http.ResponseWriter, r *http.Request) {
 		                      ORDER BY y.at DESC LIMIT 1) a ON true
 		  LEFT JOIN users u ON u.id = a.user_id
 		 WHERE c.group_id = $1 AND b.kind = 'head_office'
-		 ORDER BY c.short_name, b.is_active DESC, b.name`, q.nodes.group.ID)
+		 ORDER BY c.short_name, b.is_active DESC, b.name`, group)
 	if err != nil {
-		httpx.Internal(w, r, err)
-		return
+		return nil, err
 	}
-	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (headOfficeRow, error) {
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (headOfficeRow, error) {
 		var o headOfficeRow
 		var addr []byte
+		var setup bool
 		err := row.Scan(&o.Group, &o.CompanyID, &o.Company, &o.CompanyActive, &o.BranchID, &o.Code, &o.Name, &o.Kind, &o.IsActive,
-			&addr, &o.Location, &o.SetAt, &o.SetBy, &o.SetHow, &o.SetCause, &o.AddedWithoutHeadOffice)
+			&addr, &o.Location, &o.SetAt, &o.SetBy, &o.SetHow, &o.SetCause, &setup, &o.AddedWithoutHeadOffice)
 		o.Address = addr
 		o.Origin = "unknown"
-		if o.SetAt != nil {
+		switch {
+		case o.SetAt != nil && setup:
+			o.Origin = "setup"
+		case o.SetAt != nil:
 			o.Origin = "recorded"
 		}
 		return o, err
 	})
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"headOffices": list, "canEdit": q.actor.can(q.nodes.group, "admin.company", authz.Edit)})
 }

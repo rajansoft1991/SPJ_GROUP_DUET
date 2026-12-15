@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { MapPin, Pencil, Plus, Undo2 } from "lucide-react";
 import { toast } from "sonner";
@@ -125,6 +125,10 @@ export function BranchTypes({ names }: { names: string[] }) {
 
 const emptyAddress: Address = { line1: "", line2: "", city: "", state: "", postalCode: "" };
 
+/** The editable fields of a location, as sent and as saved. */
+type BranchForm = { code: string; name: string; kind: BranchKind; address: Address; gstin: string; isActive: boolean; typeIds: string[] };
+const sameForm = (a: BranchForm, b: BranchForm) => JSON.stringify(a) === JSON.stringify(b);
+
 /** Adds or edits a location. base is the admin path of the list: this company's, or another company's in the group setup. */
 export function BranchDialog({
   branch,
@@ -155,11 +159,25 @@ export function BranchDialog({
   const [isActive, setIsActive] = useState(branch?.isActive ?? true);
   const [typeIds, setTypeIds] = useState<string[]>(branch?.types.map((t) => t.id) ?? []);
   const [designate, setDesignate] = useState<"make" | "convert" | null>(null);
-  const isHead = branch?.kind === "head_office";
+  // The branch as the server last accepted it (ORG-01 round 2): headings, prompts and the head office
+  // actions use it, so a rename, a close or a removed designation saved in place shows at once,
+  // without remounting the editor or touching newer unsaved edits.
+  const [accepted, setAccepted] = useState(() => ({
+    code: branch?.code ?? "",
+    name: branch?.name ?? "",
+    kind: branch?.kind ?? "branch",
+    isActive: branch?.isActive ?? true,
+  }));
+  const isHead = accepted.kind === "head_office";
   // What is saved now, to tell unsaved edits apart (ORG-01 round 1): the head office actions save
   // only the classification, so they wait until the other edits are saved or discarded.
-  const current = { code, name, kind, address: { ...emptyAddress, ...address }, gstin, isActive, typeIds: [...typeIds].sort() };
-  const [saved, setSaved] = useState(() => ({
+  const current: BranchForm = { code, name, kind, address: { ...emptyAddress, ...address }, gstin, isActive, typeIds: [...typeIds].sort() };
+  // The latest form, read when a save answers: the answer must never stand for edits made after it was sent.
+  const latest = useRef(current);
+  useEffect(() => {
+    latest.current = current;
+  });
+  const [saved, setSaved] = useState<BranchForm>(() => ({
     code: branch?.code ?? "",
     name: branch?.name ?? "",
     kind: branch?.kind ?? "branch",
@@ -168,7 +186,7 @@ export function BranchDialog({
     isActive: branch?.isActive ?? true,
     typeIds: (branch?.types.map((t) => t.id) ?? []).sort(),
   }));
-  const dirty = JSON.stringify(current) !== JSON.stringify(saved);
+  const dirty = !sameForm(current, saved);
   const discard = () => {
     setCode(saved.code);
     setName(saved.name);
@@ -180,20 +198,33 @@ export function BranchDialog({
     save.reset();
   };
   const save = useMutation({
+    // sent: the exact form as it was when Save was pressed (ORG-01 round 2). The request carries it,
+    // and a success marks exactly it as saved, never the form as it is when the answer arrives.
     // stay: saved from the head office panel, so the dialog stays open for the head office action.
     // confirm: the head office designations the person confirmed taking away, exactly as the server named them.
-    mutationFn: ({ confirm }: { confirm: HeadRemoval[]; stay: boolean }) =>
+    mutationFn: ({ sent, confirm }: { sent: BranchForm; confirm: HeadRemoval[]; stay: boolean }) =>
       branch
-        ? call(`${base}/${branch.id}`, "PUT", { code, name, kind, address, gstin, isActive, typeIds, confirmHeadOfficeRemoval: confirm })
-        : call(base, "POST", { code, name, kind, address, gstin, typeIds }),
-    onSuccess: (_, { confirm, stay }) => {
-      toast.success(branch ? `${name} saved.` : `${name} added.`);
+        ? call(`${base}/${branch.id}`, "PUT", { ...sent, confirmHeadOfficeRemoval: confirm })
+        : call(base, "POST", { code: sent.code, name: sent.name, kind: sent.kind, address: sent.address, gstin: sent.gstin, typeIds: sent.typeIds }),
+    onSuccess: (_, { sent, confirm, stay }) => {
+      toast.success(branch ? `${sent.name} saved.` : `${sent.name} added.`);
       refresh(true); // the branch picker in the top bar lists branches too
-      // Closing the head office also removed its designation, so the panel's choices no longer apply.
-      if (stay && confirm.length === 0) setSaved(current);
-      else onClose();
+      // Closing the head office also removed its designation: the location is an ordinary branch now.
+      const kindNow: BranchKind = confirm.length > 0 && sent.kind === "head_office" ? "branch" : sent.kind;
+      const savedNow = { ...sent, kind: kindNow };
+      setSaved(savedNow);
+      setAccepted({ code: sent.code, name: sent.name, kind: kindNow, isActive: sent.isActive });
+      if (kindNow !== sent.kind) setKind((k) => (k === sent.kind ? kindNow : k));
+      // Close only when nothing was changed after Save was pressed; otherwise those changes stay unsaved here.
+      const later = !sameForm(latest.current, sent);
+      if (!branch || (!stay && !later)) onClose();
+      else if (later) toast.info("Saved what you sent. Your later changes are not saved yet.");
     },
   });
+  const submit = (stay: boolean, confirm: HeadRemoval[] = []) => {
+    if (save.isPending) return; // one write at a time, from the button or the keyboard
+    save.mutate({ sent: { ...current, address: { ...current.address }, typeIds: [...current.typeIds] }, confirm, stay });
+  };
   const errors = fieldErrors(save.error);
   const general = needsHeadConfirm(save.error)
     ? null
@@ -209,13 +240,13 @@ export function BranchDialog({
     <FormDialog
       open
       onOpenChange={(o) => !o && onClose()}
-      title={branch ? `Edit ${branch.name}` : company ? `Add a location to ${company}` : "Add a location"}
+      title={branch ? `Edit ${accepted.name}` : company ? `Add a location to ${company}` : "Add a location"}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button form="branch-form" type="submit" loading={save.isPending}>
+          <Button form="branch-form" type="submit" loading={save.isPending} disabled={designate !== null}>
             {branch ? "Save" : "Add location"}
           </Button>
         </>
@@ -226,9 +257,11 @@ export function BranchDialog({
         className="space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate({ confirm: [], stay: false });
+          submit(false);
         }}
       >
+        {/* Editing waits while a save is on its way, so what is sent is what gets marked as saved. */}
+        <fieldset disabled={save.isPending} className="m-0 min-w-0 space-y-4 border-0 p-0">
         {general && <Alert tone="error">{general}</Alert>}
         {branch && branch.sharedWith.length > 0 && (
           <Alert tone="info">
@@ -279,23 +312,23 @@ export function BranchDialog({
               <p className="text-[0.8125rem] text-muted-foreground">
                 {isHead
                   ? "This location is the head office of the company."
-                  : branch.isActive
+                  : accepted.isActive
                     ? "Head office is optional. Make this location the head office only if it really is one."
                     : "Open this location first to make it the head office."}
               </p>
             </div>
             {isHead ? (
-              <Button type="button" variant="outline" size="sm" disabled={dirty} onClick={() => setDesignate("convert")}>
+              <Button type="button" variant="outline" size="sm" disabled={dirty || save.isPending} onClick={() => setDesignate("convert")}>
                 Convert to branch
               </Button>
             ) : (
-              branch.isActive && (
-                <Button type="button" variant="outline" size="sm" disabled={dirty} onClick={() => setDesignate("make")}>
+              accepted.isActive && (
+                <Button type="button" variant="outline" size="sm" disabled={dirty || save.isPending} onClick={() => setDesignate("make")}>
                   Make head office
                 </Button>
               )
             )}
-            {dirty && (isHead || branch.isActive) && (
+            {(dirty || save.isPending) && (isHead || accepted.isActive) && (
               <div role="status" className="flex w-full flex-wrap items-center gap-2 border-t pt-3 text-[0.8125rem]">
                 <span className="min-w-0 flex-1 text-muted-foreground">
                   You have unsaved changes. Save or discard them before changing the head office.
@@ -303,7 +336,7 @@ export function BranchDialog({
                 <Button type="button" variant="ghost" size="sm" onClick={discard} disabled={save.isPending}>
                   Discard changes
                 </Button>
-                <Button type="button" size="sm" loading={save.isPending} onClick={() => save.mutate({ confirm: [], stay: true })}>
+                <Button type="button" size="sm" loading={save.isPending} onClick={() => submit(true)}>
                   Save changes
                 </Button>
               </div>
@@ -398,18 +431,23 @@ export function BranchDialog({
             <Switch id="br-active" checked={isActive} onCheckedChange={setIsActive} />
           </div>
         )}
+        </fieldset>
       </form>
       <HeadRemovalConfirm
         error={save.error}
         loading={save.isPending}
-        onConfirm={(confirm) => save.mutate({ confirm, stay: save.variables?.stay ?? false })}
+        onConfirm={(confirm) => {
+          // The confirmation is for the request it answers, so it goes with that same submitted form.
+          const v = save.variables;
+          if (v && !save.isPending) save.mutate({ sent: v.sent, confirm, stay: v.stay });
+        }}
         onCancel={() => save.reset()}
       />
       {branch && designate === "make" && (
-        <MakeHeadOfficeDialog branch={branch} base={base} company={company} onClose={() => setDesignate(null)} onDone={onClose} />
+        <MakeHeadOfficeDialog branch={{ id: branch.id, code: accepted.code, name: accepted.name }} base={base} company={company} onClose={() => setDesignate(null)} onDone={onClose} />
       )}
       {branch && designate === "convert" && (
-        <ConvertToBranchDialog branch={branch} base={base} company={company} onClose={() => setDesignate(null)} onDone={onClose} />
+        <ConvertToBranchDialog branch={{ id: branch.id, code: accepted.code, name: accepted.name }} base={base} company={company} onClose={() => setDesignate(null)} onDone={onClose} />
       )}
     </FormDialog>
   );

@@ -232,7 +232,8 @@ type HeadOfficeRow = {
   isActive: boolean;
   address: Address;
   location: string;
-  origin: "recorded" | "unknown";
+  /** recorded: an administrator's audited change; setup: chosen with api -setup, before any user existed; unknown: no record. */
+  origin: "recorded" | "setup" | "unknown";
   setBy?: string;
   setAt?: string;
   setHow?: string;
@@ -299,6 +300,11 @@ export function HeadOfficeReview() {
                           {h.setHow ? `${h.setHow[0].toUpperCase()}${h.setHow.slice(1)}` : "Made head office"} by {h.setBy || "an administrator"}
                           {h.setAt && `, ${formatDate(h.setAt)}`}
                           {h.setCause && <div className="text-muted-foreground">Reason: {h.setCause}</div>}
+                        </>
+                      ) : h.origin === "setup" ? (
+                        <>
+                          Chosen at first setup (api -setup){h.setAt && `, ${formatDate(h.setAt)}`}
+                          <div className="text-muted-foreground">No user is named: the setup command runs before anyone signs in.</div>
                         </>
                       ) : (
                         <>Not recorded (unknown)</>

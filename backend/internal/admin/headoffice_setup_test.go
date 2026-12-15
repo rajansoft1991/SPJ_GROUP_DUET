@@ -59,6 +59,13 @@ func setupInput() seed.SetupInput {
 		State: "Bihar", GSTIN: "10ABCDE1234F1Z5", Types: []string{"WHOLESALE"}, AdminEmail: "owner@example.com", AdminName: "Synthetic Owner"}
 }
 
+func poolExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func count(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) int {
 	t.Helper()
 	var n int
@@ -81,6 +88,7 @@ func TestSetupDefaultHasNoHeadOffice(t *testing.T) {
 		t.Fatal(err)
 	}
 	want(t, "result says no head office", res.HeadOffice, false)
+	want(t, "no head office designation event", count(t, pool, `SELECT count(*) FROM audit_log WHERE action = 'settings.branch_classification'`), 0)
 	want(t, "branches", count(t, pool, `SELECT count(*) FROM branches`), 0)
 	want(t, "locations", count(t, pool, `SELECT count(*) FROM locations`), 0)
 	want(t, "company", count(t, pool, `SELECT count(*) FROM companies WHERE id = $1 AND tax_id = '10ABCDE1234F1Z5'`, res.CompanyID), 1)
@@ -136,6 +144,48 @@ func TestSetupHeadOfficeOnlyWhenChosen(t *testing.T) {
 	}
 	want(t, "head office", fmt.Sprint(code, " ", kind, " ", name), "HO head_office Head office, Patna")
 	want(t, "one branch", count(t, pool, `SELECT count(*) FROM branches`), 1)
+
+	// Round 2: the explicit choice is in the audit trail, written in the same transaction, with a
+	// truthful setup origin, no user, no address or browser, and no secret.
+	var branchID uuid.UUID
+	var userID, ip, agent *string
+	var details map[string]any
+	var raw string
+	if err := pool.QueryRow(ctx, `SELECT b.id, a.user_id::text, host(a.ip), a.user_agent, a.details, a.details::text
+		  FROM audit_log a JOIN branches b ON b.id::text = a.entity_id
+		 WHERE a.action = 'settings.branch_classification' AND a.entity = 'branch' AND a.company_id = $1 AND a.branch_id = b.id`, res.CompanyID).
+		Scan(&branchID, &userID, &ip, &agent, &details, &raw); err != nil {
+		t.Fatal(err)
+	}
+	want(t, "one designation event", count(t, pool, `SELECT count(*) FROM audit_log WHERE action = 'settings.branch_classification'`), 1)
+	want(t, "no user, address or browser", userID == nil && ip == nil && agent == nil, true)
+	want(t, "details", fmt.Sprint(details), fmt.Sprint(map[string]any{"branch": "Head office, Patna", "branchCode": "HO", "company": "Synthetic Traders",
+		"how": seed.SetupHeadOfficeHow, "newKind": "head_office", "previousKind": nil, "source": "setup"}))
+	for _, secret := range []string{"owner@example.com", res.TempPassword, "password"} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("audit details hold %q", secret)
+		}
+	}
+
+	// The review list names the setup origin truthfully; a head office with no record stays unknown.
+	poolExec(t, pool, `INSERT INTO companies (id, group_id, code, legal_name, short_name, base_currency, fiscal_year_start)
+		SELECT $1, group_id, 'OLDC', 'Older company', 'Older', 'INR', 4 FROM companies WHERE id = $2`, uuid.New(), res.CompanyID)
+	poolExec(t, pool, `INSERT INTO branches (id, company_id, location_id, code, name, kind, address)
+		SELECT $1, c.id, b.location_id, 'OHO', 'Older head office', 'head_office', '{}' FROM companies c, branches b WHERE c.code = 'OLDC' AND b.id = $2`,
+		uuid.New(), branchID)
+	var group uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT group_id FROM companies WHERE id = $1`, res.CompanyID).Scan(&group); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := headOfficeRows(ctx, pool, group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range rows {
+		got[r.Code] = fmt.Sprintf("%s|%s|%s|%v", r.Origin, r.SetHow, r.SetBy, r.SetAt != nil)
+	}
+	want(t, "review list", got, map[string]string{"HO": "setup|" + seed.SetupHeadOfficeHow + "||true", "OHO": "unknown|||false"})
 }
 
 func TestHeadOfficeChoice(t *testing.T) {

@@ -3,6 +3,7 @@ package seed
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -136,9 +137,26 @@ func Setup(ctx context.Context, pool *pgxpool.Pool, in SetupInput) (SetupResult,
 			if err != nil {
 				return err
 			}
+			branchID := newID()
 			if _, err := tx.Exec(ctx,
 				`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'HO', $4, 'head_office', $5)`,
-				newID(), companyID, loc, headOfficeName(in.City), addr); err != nil {
+				branchID, companyID, loc, headOfficeName(in.City), addr); err != nil {
+				return err
+			}
+			// The explicit choice is recorded like every other head office designation (ORG-01 round 2),
+			// in this same transaction. The setup command runs before any user exists, so no user,
+			// address or browser is recorded: source "setup" says where the choice was made.
+			details, err := json.Marshal(map[string]any{
+				"company": in.ShortName, "branch": headOfficeName(in.City), "branchCode": "HO",
+				"previousKind": nil, "newKind": "head_office", "how": SetupHeadOfficeHow, "source": "setup",
+			})
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO audit_log (user_id, company_id, branch_id, action, entity, entity_id, details)
+				 VALUES (NULL, $1, $2, 'settings.branch_classification', 'branch', $3, $4)`,
+				companyID, branchID, branchID.String(), details); err != nil {
 				return err
 			}
 		}
@@ -159,6 +177,9 @@ func Setup(ctx context.Context, pool *pgxpool.Pool, in SetupInput) (SetupResult,
 	}
 	return SetupResult{CompanyID: companyID, AdminEmail: in.AdminEmail, TempPassword: pw, HeadOffice: in.HeadOffice}, nil
 }
+
+// SetupHeadOfficeHow is how the audit log describes a head office chosen with api -setup.
+const SetupHeadOfficeHow = "chosen at first setup"
 
 func normaliseSetup(in SetupInput) (SetupInput, error) {
 	in.GroupCode = strings.ToUpper(strings.TrimSpace(in.GroupCode))

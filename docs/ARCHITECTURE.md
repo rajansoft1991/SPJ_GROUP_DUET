@@ -278,10 +278,10 @@ payroll, POS and so on) reference the **Company's own branch row**, never the Lo
 | Address | `locations.address`, copied to `branches.address` | **Shared and synchronised**, like the code. | same as above |
 | Who may change code, name or address | | From a Company's branch screen, only a Group administrator can change them when another Company also uses the Location, because the change reaches every Company there. | [company.go:331-336](../backend/internal/admin/company.go#L331-L336) |
 | Branch Identity | `branches.id` | **Company-specific.** Stock, document numbers, vouchers, payroll and branch-level grants all hang on this id. | [00035_shared_locations.sql:1-5](../backend/internal/db/migrations/00035_shared_locations.sql#L1-L5) |
-| Branch Kind | `branches.kind` (head office, branch, plant, warehouse, store, office) | **Independent per Company.** New and mapped locations are `branch`. A head office is optional; at most one active head office per Company, enforced by a partial unique index and checked under a company lock. Only a Company or Group administrator sets it (Section B, rules 23 to 28). | [00038_one_head_office.sql](../backend/internal/db/migrations/00038_one_head_office.sql), [headoffice.go:168](../backend/internal/admin/headoffice.go#L168), [company.go:209](../backend/internal/admin/company.go#L209) |
+| Branch Kind | `branches.kind` (head office, branch, plant, warehouse, store, office) | **Independent per Company.** New and mapped locations are `branch`. A head office is optional; at most one active head office per Company, enforced by a partial unique index and checked under a company lock. Only a Company or Group administrator sets it (Section B, rules 23 to 28). | [00038_one_head_office.sql](../backend/internal/db/migrations/00038_one_head_office.sql), [headoffice.go:153](../backend/internal/admin/headoffice.go#L153), [company.go:209](../backend/internal/admin/company.go#L209) |
 | GSTIN | `branches.gstin` | **Independent per Company.** Blank means the Company's own GSTIN is used. Its state code must match the Location's state. | [00019_einvoice.sql:14](../backend/internal/db/migrations/00019_einvoice.sql#L14), [company.go:127-150](../backend/internal/admin/company.go#L127-L150) |
 | Branch Status | `branches.is_active` | **Independent per Company.** Taking a Company off a Location closes only its branch row; its records stay. Closing or unmapping the head office needs an explicit confirmation of that exact Company, branch and change, checked again under the company lock when saved; the row then becomes a closed ordinary branch and no other branch is promoted. Reopening never restores the head office designation. | [locations.go:140-200](../backend/internal/admin/locations.go#L140) |
-| Business Type Mapping | `branch_business_types` | **Independent per Company branch row.** Descriptive only (Section D4). | [company.go:153-180](../backend/internal/admin/company.go#L153-L180) |
+| Business Type Mapping | `branch_business_types` | **Independent per Company branch row.** Limits entries only with `OPERATIONAL_SCOPE=enforce`; with `off` (the default) it is descriptive (Section D4). A head office is not needed for it. | [company.go:153-180](../backend/internal/admin/company.go#L153-L180) |
 | Location deletion | `locations.deleted_at` | A Location can be deleted (soft delete, restorable from the Recycle Bin) only if no Company has ever had a branch there. | [locations.go:345-376](../backend/internal/admin/locations.go#L345-L376) |
 
 History, not a rule: when migration 00035 created `locations`, it **merged existing branches of
@@ -437,12 +437,15 @@ Checked in the code on 14 December 2026, for decisions G6a and G6b.
   any order, adds ordinary branches; a head office exists only after an administrator chooses one
   (Step ORG-01, which removed PR 29's "first Location mapped becomes the head office"). Group
   administrators see every current head office and how it was set under *Head offices to review*
-  ([headoffice.go:295](../backend/internal/admin/headoffice.go#L295)).
+  ([headoffice.go:296](../backend/internal/admin/headoffice.go#L296)).
 - The first Company made by `api -setup` follows the same rule (ORG-01 correction round 1): by
   default it has no head office, no Location and no branch; a head office is made only when the
   person answers yes (`-head-office yes`, or yes at the terminal question). A city or address is
   never taken as that answer. Its first branch, added from the admin screens, is an ordinary
-  branch ([setup.go](../backend/internal/seed/setup.go)).
+  branch ([setup.go](../backend/internal/seed/setup.go)). A yes is audited in the same
+  transaction as `settings.branch_classification` with `source: setup` and no user (none exists
+  yet); *Head offices to review* shows it as chosen at first setup. A no writes no designation
+  event. Head offices with no record stay "unknown" (correction round 2).
 - Every change of a branch's kind or open state (create, edit, close, reopen, mapping in either
   direction, and Make head office / Convert to branch) first locks the Companies concerned in id
   order, then reads the stored state and checks it before writing. A confirmation to take away a
@@ -461,7 +464,7 @@ Checked in the code on 14 December 2026, for decisions G6a and G6b.
 |---|---|---|
 | Company create and type save | Backend validation, [group.go:687-714](../backend/internal/admin/group.go#L687-L714) | The chosen list has at least one Type, and the Primary is in the list |
 | Saving the types | [group.go:716-732](../backend/internal/admin/group.go#L716-L732) | In one transaction: removes dropped Types, clears every primary flag, then sets exactly one |
-| First Company from `api -setup` | [setup.go:126-131](../backend/internal/seed/setup.go#L126-L131) | The first chosen Type is Primary |
+| First Company from `api -setup` | [setup.go:127-132](../backend/internal/seed/setup.go#L127-L132) | The first chosen Type is Primary |
 | Database | unique index `one_primary_type` | **At most one** Primary per Company. It does not stop a Company from having none. |
 
 Behaviour when Types change:
