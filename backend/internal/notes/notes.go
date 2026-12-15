@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"spjerp/internal/opscope"
 	"strings"
 	"time"
 
@@ -181,6 +182,12 @@ func (h *Handler) check(q *req, tx pgx.Tx, k *kind, p *parsedNote, action authz.
 	}
 	if !q.perms.CanAt(k.resource, action, d.branch) {
 		return forbidden(fmt.Sprintf("You cannot %s %ss at %s.", verb(action), k.label, d.branchNm))
+	}
+	// A note keeps its document's branch and line of business. When enforced, the document's
+	// combination must still be mapped and the right there must come from a grant whose place is
+	// stated, at this note's own create, edit and approval.
+	if err := opscope.Check(q.ctx, tx, q.perms, k.resource, action, d.branch, d.branchNm, d.typeID); err != nil {
+		return err
 	}
 	if p.date.Before(d.date) {
 		return invalid(map[string]string{"noteDate": fmt.Sprintf("It cannot be before the %s date, %s.", k.docLabel, d.date.Format("2 Jan 2006"))})
@@ -435,7 +442,7 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 			if s.date.After(tax.Today()) {
 				return conflict("future", "This "+k.label+" is dated in the future. Edit its date first.")
 			}
-			if err := q.perms.CheckLimitText(k.resource, s.branch, s.total); err != nil {
+			if err := opscope.CheckLimit(q.perms, k.resource, s.branch, s.total); err != nil {
 				return err
 			}
 			// Other notes may have been approved since this draft was saved: check the limits again.

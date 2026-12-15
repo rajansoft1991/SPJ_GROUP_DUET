@@ -69,6 +69,7 @@ export function ReportFilters({
   const filtered = !!(get("from") || get("to") || get("asOf") || get("branch"));
   return (
     <Card className="mb-6 flex flex-wrap items-center gap-2 p-4 print:hidden">
+      <ReportScope get={get} branches={branches} />
       {children}
       {period ? (
         <>
@@ -118,6 +119,23 @@ export function ReportFilters({
         )}
       </div>
     </Card>
+  );
+}
+
+/**
+ * Says what a report covers, so a report is never read as limited to the working line of
+ * business: reports follow the user's rights and the branch chosen, never the branch mapping
+ * or the line of business (docs/OPERATIONAL_VIEWS.md, reporting).
+ */
+export function ReportScope({ get, branches }: { get: (k: string) => string; branches: Branch[] }) {
+  const { company, branchId } = useCompany();
+  const chosen = branchId ?? get("branch");
+  const b = chosen ? (company.branches.find((x) => x.id === chosen) ?? branches.find((x) => x.id === chosen)) : undefined;
+  const where = b ? b.name : company.allBranches ? "All branches" : "All the branches you can see";
+  return (
+    <p data-testid="report-scope" className="basis-full text-xs text-muted-foreground">
+      Covers: {where}. Every line of business is included; reports are not limited by the working line of business.
+    </p>
   );
 }
 

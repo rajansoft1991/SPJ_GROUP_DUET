@@ -46,6 +46,11 @@ type Config struct {
 	// BackupDir is where database backups are written and read (BACKUP_DIR, default "backups"
 	// next to where the API runs).
 	BackupDir string
+	// OperationalScope turns on the operational scope rule for sales invoices, purchase bills
+	// and orders (OPERATIONAL_SCOPE=enforce): branch mapping and stated grant scope are then
+	// required (docs/OPERATIONAL_VIEWS.md). Off unless set, so live data is not restricted before
+	// an administrator has reviewed it with scripts/operational-scope-review.sql.
+	OperationalScope bool
 }
 
 func (c Config) IsDev() bool { return c.Env == "development" }
@@ -100,6 +105,7 @@ func Load(envFile string) (Config, error) {
 	}
 	cfg.MFAKey = key
 	cfg.MFAForAdmins = get("MFA_FOR_ADMINS", "false") == "true"
+	cfg.OperationalScope = get("OPERATIONAL_SCOPE", "off") == "enforce"
 	if !cfg.IsDev() && cfg.SeedDemo {
 		errs = append(errs, errors.New("SEED_DEMO must be false outside development"))
 	}

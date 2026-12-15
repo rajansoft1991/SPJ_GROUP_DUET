@@ -62,6 +62,14 @@ type Branch struct {
 	Code string    `json:"code"`
 	Name string    `json:"name"`
 	Kind string    `json:"kind"`
+	// Types lists the types of business mapped to this branch (branch_business_types). Empty
+	// means none is set up: the branch is not ready for business entries (G2, G3).
+	Types []uuid.UUID `json:"types"`
+	// Scoped is true when a grant names this branch, its company or its group: a place the
+	// user may work that the grant itself states (G1). A branch reached only through a
+	// category, sub-category or type grant is not scoped; it needs an access review before
+	// operational views offer it for business entries.
+	Scoped bool `json:"scoped"`
 }
 
 // TypePath is one of the company's types of business with its place in the tree.
@@ -93,7 +101,11 @@ type Company struct {
 	Types       []TypePath `json:"types"`
 	Branches    []Branch   `json:"branches"`    // the branches this user may work in
 	AllBranches bool       `json:"allBranches"` // true when a company-wide grant applies
-	Grants      []Grant    `json:"grants"`
+	// ScopedAll is true when a grant at the company or its group (or super admin) covers it:
+	// company-wide access whose place the grant states. A category, sub-category or type grant
+	// also gives AllBranches today, but not ScopedAll.
+	ScopedAll bool    `json:"scopedAll"`
+	Grants    []Grant `json:"grants"`
 }
 
 func (c *Company) hasBranch(id uuid.UUID) bool {
@@ -116,10 +128,19 @@ type PermissionSet struct {
 	Modules      []string
 	Grants       map[string]Action               // company-wide
 	BranchGrants map[uuid.UUID]map[string]Action // limited to one branch
+	// ScopedGrants and ScopedBranchGrants hold the same rights counting only grants whose place
+	// is stated: at the company, its group, a branch, or a user exception in the company. Rights
+	// that come only from a category, sub-category or type grant are left out. Operational views
+	// and the operational scope check use these (see docs/OPERATIONAL_VIEWS.md).
+	ScopedGrants       map[string]Action
+	ScopedBranchGrants map[uuid.UUID]map[string]Action
 	// Limits holds the approval limits in paise: by screen, then by where the role is granted
 	// (uuid.Nil for the whole company). NoLimit means a grant there has none. A screen missing
 	// from the map has no limit anywhere.
 	Limits map[string]map[uuid.UUID]int64
+	// ScopedLimits holds the same limits counting only grants whose place is stated, as
+	// ScopedGrants does. Approvals checked under the operational scope rule use these.
+	ScopedLimits map[string]map[uuid.UUID]int64
 	// Own lists the screens the user may work on for their own records only: every role that
 	// lets them see the screen grants it for own records, and no exception allows more.
 	Own map[string]bool
@@ -148,10 +169,19 @@ const NoLimit int64 = -1
 // ok is false when there is no limit. It takes the highest limit among the grants that let them
 // approve there.
 func (p *PermissionSet) ApprovalLimit(resource string, branch uuid.UUID) (limit int64, ok bool) {
+	return p.approvalLimit(p.Limits, resource, branch)
+}
+
+// ScopedApprovalLimit is ApprovalLimit counting only grants whose place is stated.
+func (p *PermissionSet) ScopedApprovalLimit(resource string, branch uuid.UUID) (limit int64, ok bool) {
+	return p.approvalLimit(p.ScopedLimits, resource, branch)
+}
+
+func (p *PermissionSet) approvalLimit(limits map[string]map[uuid.UUID]int64, resource string, branch uuid.UUID) (limit int64, ok bool) {
 	if p.SuperAdmin {
 		return 0, false
 	}
-	l, found := p.Limits[resource]
+	l, found := limits[resource]
 	if !found {
 		return 0, false
 	}
@@ -188,6 +218,16 @@ var LimitLabels = map[string]string{
 // in paise. The error is an httpx.Problem (403 approval_limit) naming both amounts.
 func (p *PermissionSet) CheckLimit(resource string, branch uuid.UUID, amount int64) error {
 	limit, ok := p.ApprovalLimit(resource, branch)
+	return limitProblem(resource, limit, ok, amount)
+}
+
+// CheckScopedLimit is CheckLimit counting only grants whose place is stated.
+func (p *PermissionSet) CheckScopedLimit(resource string, branch uuid.UUID, amount int64) error {
+	limit, ok := p.ScopedApprovalLimit(resource, branch)
+	return limitProblem(resource, limit, ok, amount)
+}
+
+func limitProblem(resource string, limit int64, ok bool, amount int64) error {
 	if !ok || amount <= limit {
 		return nil
 	}
@@ -236,6 +276,13 @@ func (p *PermissionSet) CanAt(resource string, a Action, branch uuid.UUID) bool 
 	return p.Can(resource, a) || p.BranchGrants[branch][resource]&a == a
 }
 
+// CanScoped reports whether the action is allowed at a branch through a grant whose place is
+// stated (company, group, branch or a user exception), ignoring rights that come only from a
+// category, sub-category or type grant.
+func (p *PermissionSet) CanScoped(resource string, a Action, branch uuid.UUID) bool {
+	return p.ScopedGrants[resource]&a == a || p.ScopedBranchGrants[branch][resource]&a == a
+}
+
 // Branches returns where the action is allowed: all=true for the whole company,
 // otherwise the list of branches (empty = nowhere). Used to set app.branch_ids for RLS.
 func (p *PermissionSet) Branches(resource string, a Action) (all bool, ids []uuid.UUID) {
@@ -249,6 +296,11 @@ func (p *PermissionSet) Branches(resource string, a Action) (all bool, ids []uui
 	}
 	return false, ids
 }
+
+// OperationalScope reports the server's operational scope mode for the web app ("enforce" or
+// "off"), so screens can say which rule applies. main sets it from OPERATIONAL_SCOPE; authz
+// cannot import opscope, which builds on it.
+var OperationalScope = func() string { return "off" }
 
 // View is the JSON returned to the web app.
 func (p *PermissionSet) View() map[string]any {
@@ -264,15 +316,30 @@ func (p *PermissionSet) View() map[string]any {
 		}
 		branchPerms[b.String()] = m
 	}
+	scoped := map[string][]string{}
+	for r, a := range p.ScopedGrants {
+		scoped[r] = a.Names()
+	}
+	scopedBranch := map[string]map[string][]string{}
+	for b, g := range p.ScopedBranchGrants {
+		m := map[string][]string{}
+		for r, a := range g {
+			m[r] = a.Names()
+		}
+		scopedBranch[b.String()] = m
+	}
 	return map[string]any{
-		"company":           p.Company,
-		"version":           p.Version,
-		"superAdmin":        p.SuperAdmin,
-		"groupAdmin":        p.GroupAdmin,
-		"modules":           p.Modules,
-		"permissions":       perms,
-		"branchPermissions": branchPerms,
-		"ownOnly":           p.ownList(),
+		"operationalScope":        OperationalScope(),
+		"scopedPermissions":       scoped,
+		"scopedBranchPermissions": scopedBranch,
+		"company":                 p.Company,
+		"version":                 p.Version,
+		"superAdmin":              p.SuperAdmin,
+		"groupAdmin":              p.GroupAdmin,
+		"modules":                 p.Modules,
+		"permissions":             perms,
+		"branchPermissions":       branchPerms,
+		"ownOnly":                 p.ownList(),
 	}
 }
 
@@ -291,6 +358,11 @@ func (p *PermissionSet) ownList() []string {
 // CheckLimitText is CheckLimit for an amount written in rupees ("12500.00"), as documents keep it.
 func (p *PermissionSet) CheckLimitText(resource string, branch uuid.UUID, amount string) error {
 	return p.CheckLimit(resource, branch, paiseOf(amount))
+}
+
+// CheckScopedLimitText is CheckScopedLimit for an amount written in rupees.
+func (p *PermissionSet) CheckScopedLimitText(resource string, branch uuid.UUID, amount string) error {
+	return p.CheckScopedLimit(resource, branch, paiseOf(amount))
 }
 
 // paiseOf reads rupees with up to two decimals as paise; anything unreadable is 0.

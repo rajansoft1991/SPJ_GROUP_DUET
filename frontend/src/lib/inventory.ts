@@ -1,6 +1,6 @@
 "use client";
 
-import { formatAmount, useModuleCall, useModuleQuery, type DocumentStatus, type State } from "./documents";
+import { formatAmount, useModuleCall, useModuleQuery, type DocumentStatus, type State, type CallOpts, type QueryOpts } from "./documents";
 import type { EWayBillPrint } from "./ewaybill";
 
 export * from "./documents";
@@ -287,13 +287,13 @@ export type DocItemOption = { id: string; code: string; name: string; hsn: strin
 // ---------- Data hooks ----------
 
 /** Reads an inventory endpoint of the current company, in the working branch. */
-export function useInventory<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
+export function useInventory<T>(path: string, opts: QueryOpts = {}) {
   return useModuleQuery<T>("inventory", path, opts);
 }
 
 /** Calls an inventory endpoint and, on success, refreshes every inventory query of the company. */
-export function useInventoryCall() {
-  return useModuleCall("inventory");
+export function useInventoryCall(opts: CallOpts = {}) {
+  return useModuleCall("inventory", opts);
 }
 
 // ---------- Quantities ----------

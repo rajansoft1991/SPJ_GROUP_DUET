@@ -34,19 +34,24 @@ import { Checkbox, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { useTrackedChanges } from "@/lib/unsaved";
+import { useBranchGuard, useKeepOpen } from "@/lib/form-context";
+import { KeepOpen } from "@/components/documents/shared";
 import { PageHeader } from "@/components/shell/page-header";
 import { addressText, fieldErrors, formatDate, formError, Loaded, Lookup, moduleLabel, NotePage } from "./shared";
 
 /** New credit or debit note, or a draft to edit. A new one starts from ?document= or a pick of the document. */
 export function NoteFormView({ kind: key, noteId }: { kind: NoteKindKey; noteId?: string }) {
   const k = NOTE_KINDS[key];
-  const { perms, branchId, href } = useCompany();
-  const note = useNotes<Note>(k, noteId ?? "", { enabled: !!noteId });
-  const canStart = noteId ? true : can(perms, k.resource, "CREATE", branchId);
+  const { perms, href } = useCompany();
+  // The note keeps its source's branch, so nothing here follows the working branch: changing it in
+  // the top bar never reloads, unmounts or replaces an open entry (docs/OPERATIONAL_VIEWS.md).
+  const note = useNotes<Note>(k, noteId ?? "", { enabled: !!noteId, anyBranch: true });
+  const canStart = useKeepOpen(noteId ? true : can(perms, k.resource, "CREATE"));
   const title = noteId ? `Edit draft ${k.noun}` : `New ${k.noun}`;
 
   return (
-    <NotePage kind={k} title={title} bare>
+    <NotePage kind={k} title={title} bare entry>
       <PageHeader
         title={title}
         crumbs={[
@@ -57,23 +62,25 @@ export function NoteFormView({ kind: key, noteId }: { kind: NoteKindKey; noteId?
       />
       {!canStart ? (
         <Alert tone="error" title={`You cannot create ${k.title.toLowerCase()} here`}>
-          Your roles do not include creating {k.title.toLowerCase()}
-          {branchId ? " at the branch chosen in the top bar" : ""}.
+          Your roles do not include creating {k.title.toLowerCase()} at any branch of this company.
         </Alert>
       ) : noteId ? (
         <Loaded query={note} rows={8}>
-          {(n) =>
-            !n.can.edit ? (
-              <Alert tone="error" title={`This ${k.noun} cannot be edited`}>
-                {n.status === "draft" ? `Your roles do not include editing ${k.title.toLowerCase()} at ${n.branch.name}.` : "Only drafts can be edited."}{" "}
-                <Link href={href(noteHref(k, n.id))} className="text-primary hover:underline">
-                  Open it
-                </Link>
-              </Alert>
-            ) : (
+          {(n) => (
+            <KeepOpen
+              open={n.can.edit}
+              closed={
+                <Alert tone="error" title={`This ${k.noun} cannot be edited`}>
+                  {n.status === "draft" ? `Your roles do not include editing ${k.title.toLowerCase()} at ${n.branch.name}.` : "Only drafts can be edited."}{" "}
+                  <Link href={href(noteHref(k, n.id))} className="text-primary hover:underline">
+                    Open it
+                  </Link>
+                </Alert>
+              }
+            >
               <SourceLoader k={k} docId={n.document.id} note={n} onReload={() => note.refetch()} />
-            )
-          }
+            </KeepOpen>
+          )}
         </Loaded>
       ) : (
         <NewNote k={k} />
@@ -125,7 +132,7 @@ function NewNote({ k }: { k: NoteKind }) {
 }
 
 function SourceLoader({ k, docId, note, onReload, onChangeDoc }: { k: NoteKind; docId: string; note?: Note; onReload?: () => void; onChangeDoc?: () => void }) {
-  const source = useNotes<NoteSource>(k, `documents/${docId}${note ? `?note=${note.id}` : ""}`);
+  const source = useNotes<NoteSource>(k, `documents/${docId}${note ? `?note=${note.id}` : ""}`, { anyBranch: true });
   return (
     <>
       {source.isError && onChangeDoc && (
@@ -159,7 +166,10 @@ function NoteForm({
 }) {
   const { perms, href } = useCompany();
   const router = useRouter();
-  const { call, refresh } = useNotesCall(k);
+  const { call, refresh } = useNotesCall(k, { anyBranch: true });
+  // The note's branch is its source document's (a draft keeps its own): rights are checked there.
+  const branchId = note?.branch.id ?? source.branchId ?? "";
+  const branchGuard = useBranchGuard(k.resource, branchId, !!note, [{ id: branchId, name: note?.branch.name ?? source.branch }]);
   const [noteDate, setNoteDate] = useState(note?.noteDate ?? source.today);
   const [reason, setReason] = useState<NoteReason>(note?.reason ?? "return");
   const [notes, setNotes] = useState(note?.notes ?? "");
@@ -189,7 +199,7 @@ function NoteForm({
   );
   const picked = lines.filter((d) => d.on);
   const totals = computeTotals(amounts.filter((a): a is LineAmounts => a !== null), source.reverseCharge);
-  const canApprove = can(perms, k.resource, "APPROVE");
+  const canApprove = !!branchId && can(perms, k.resource, "APPROVE", branchId);
 
   // A ticked line starts with what is left to return at the invoice rate; for a price note, with the
   // invoice quantity and an empty rate, which is the difference per unit.
@@ -204,16 +214,18 @@ function NoteForm({
     );
   const setLine = (lineNo: number, patch: Partial<LineDraft>) => setLines((ls) => ls.map((d) => (d.lineNo === lineNo ? { ...d, ...patch } : d)));
 
+  // What would be saved: sent on save, and compared to find unsaved work.
+  const body = {
+    docId: source.id,
+    noteDate,
+    reason,
+    notes,
+    version: note?.version ?? 0,
+    lines: picked.map((d) => ({ docLineNo: d.lineNo, quantity: d.quantity, rate: d.rate })),
+  };
+
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
-      const body = {
-        docId: source.id,
-        noteDate,
-        reason,
-        notes,
-        version: note?.version ?? 0,
-        lines: picked.map((d) => ({ docLineNo: d.lineNo, quantity: d.quantity, rate: d.rate })),
-      };
       const { id } = note
         ? await call<{ id: string }>(note.id, "PUT", body)
         : await call<{ id: string }>("", "POST", body, { "Idempotency-Key": idempotencyKey });
@@ -243,12 +255,20 @@ function NoteForm({
   };
   const p = source.party;
 
+  // Unsaved work is kept when the working context changes, and asked about before leaving.
+  const guard = useTrackedChanges(body, save.isSuccess);
+  // Nothing is sent where the user may no longer make or edit this note.
+  const submit = (approve: boolean) => {
+    if (!branchGuard.blocked && !save.isPending) save.mutate(approve);
+  };
+
   return (
     <form
+      {...guard.formProps}
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(false);
+        submit(false);
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
@@ -264,6 +284,11 @@ function NoteForm({
         </Alert>
       ) : (
         general && <Alert tone="error">{general}</Alert>
+      )}
+      {branchGuard.revokedText && (
+        <Alert tone="error" title="This entry cannot be saved here now">
+          {branchGuard.revokedText}
+        </Alert>
       )}
       {errors.docId && <Alert tone="error">{errors.docId}</Alert>}
 
@@ -468,11 +493,11 @@ function NoteForm({
           <Link href={href(noteHref(k, note?.id ?? ""))} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={picked.length === 0} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={picked.length === 0 || branchGuard.blocked} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || picked.length === 0} onClick={() => save.mutate(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || picked.length === 0 || branchGuard.blocked} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

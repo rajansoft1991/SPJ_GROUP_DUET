@@ -5,8 +5,8 @@ import { ChevronsLeft, ChevronsRight } from "lucide-react";
 import { usePreferences } from "@/lib/preferences";
 import { cn } from "@/lib/utils";
 import { SheetContent, Sheet, Tooltip } from "@/components/ui/overlay";
-import { BranchPicker } from "./branch-picker";
 import { useCompany, useShell } from "./context";
+import { ContextSelector } from "./context-selector";
 import { Logo } from "./logo";
 import { NavTree } from "./nav-tree";
 
@@ -70,7 +70,7 @@ export function MobileNav() {
           </Link>
         </div>
         <div className="border-b border-sidebar-border p-3 md:hidden">
-          <BranchPicker className="w-full max-w-none" />
+          <ContextSelector full />
         </div>
         <nav className="scrollbar-thin flex-1 overflow-y-auto px-3 py-4">
           <NavTree onNavigate={() => setMobileNavOpen(false)} />

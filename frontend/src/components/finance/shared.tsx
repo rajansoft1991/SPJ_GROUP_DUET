@@ -17,6 +17,8 @@ export function FinancePage(props: {
   actions?: React.ReactNode;
   children: React.ReactNode;
   bare?: boolean;
+  /** An entry form: opens with View at any branch, because the form keeps its own branch. */
+  entry?: boolean;
 }) {
   return <ModulePage module="finance" {...props} />;
 }

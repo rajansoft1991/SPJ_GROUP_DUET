@@ -15,6 +15,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
 
@@ -200,10 +201,20 @@ func (h *Handler) load(q *req, tx pgx.Tx, k *kind, id uuid.UUID) (*orderView, er
 	at := func(a authz.Action) bool { return q.perms.CanAt(k.resource, a, v.Branch.ID) }
 	draft, posted := v.Status == "draft", v.Status == "posted"
 	open := posted && v.ConvertedTo == nil
+	// Edit, approve, convert and receive follow the server's own decision for this entry's branch
+	// and type (docs/OPERATIONAL_VIEWS.md, section 5). Off, each is the ordinary right, as before.
+	e := opscope.ForEntry(q.ctx, tx, q.perms, v.Branch.ID, v.BusinessType.ID)
+	linked := false
+	if draft && opscope.Enforced() {
+		if err := tx.QueryRow(q.ctx, `SELECT source_id IS NOT NULL FROM orders WHERE id = $1`, id).Scan(&linked); err != nil {
+			return nil, err
+		}
+	}
 	v.Can = map[string]bool{
-		"edit": draft && at(authz.Edit), "delete": draft && at(authz.Delete), "approve": draft && at(authz.Approve),
-		"cancel": open && at(authz.Delete), "print": at(authz.Print),
-		"convert": open && q.perms.CanAt(targetResource(k), authz.Create, v.Branch.ID),
+		"edit": draft && e.Edit(k.resource, linked), "delete": draft && at(authz.Delete),
+		"approve": draft && e.Eligible(k.resource, authz.Approve),
+		"cancel":  open && at(authz.Delete), "print": at(authz.Print),
+		"convert": open && e.Eligible(targetResource(k), authz.Create),
 	}
 	// A purchase order can also be received in parts, until every goods line has come in.
 	if k == purchaseOrder {
@@ -225,7 +236,10 @@ func (h *Handler) load(q *req, tx pgx.Tx, k *kind, id uuid.UUID) (*orderView, er
 			return nil, err
 		}
 		v.Can["receive"] = posted && left && (v.ConvertedTo == nil || v.ConvertedTo.Type == "goods_receipt") &&
-			q.perms.CanAt(resReceipt, authz.Create, v.Branch.ID)
+			e.Eligible(resReceipt, authz.Create)
+	}
+	if e.Err != nil {
+		return nil, e.Err
 	}
 	return v, nil
 }
@@ -466,7 +480,7 @@ func (h *Handler) list(k *kind) http.HandlerFunc {
 		httpx.JSON(w, http.StatusOK, map[string]any{
 			"items": list, "total": total, "page": page, "pageSize": size, "counts": counts, "openValue": openValue,
 			"can": map[string]bool{
-				"create":   anywhere(q.scope, k.resource, authz.Create),
+				"create":   opscope.Offered(q.scope, k.resource, authz.Create),
 				"download": anywhere(q.scope, k.resource, authz.Download),
 			},
 		})
@@ -559,7 +573,10 @@ func (h *Handler) options(k *kind) http.HandlerFunc {
 			StateCode string    `json:"stateCode"`
 			CanCreate bool      `json:"canCreate"`
 			CanEdit   bool      `json:"canEdit"`
+			// Types are the lines of business mapped to the branch (see the sales invoice options).
+			Types []uuid.UUID `json:"types"`
 		}
+		enforced := opscope.Enforced()
 		ids := make([]uuid.UUID, 0, len(q.perms.Company.Branches))
 		for _, b := range q.perms.Company.Branches {
 			ids = append(ids, b.ID)
@@ -584,22 +601,18 @@ func (h *Handler) options(k *kind) http.HandlerFunc {
 			b.StateCode = tax.BranchState(state, gstin)
 			b.CanCreate = q.perms.CanAt(k.resource, authz.Create, b.ID)
 			b.CanEdit = q.perms.CanAt(k.resource, authz.Edit, b.ID)
+			b.Types = opscope.BranchMapping(q.perms, b.ID)
+			if enforced {
+				b.CanCreate = b.CanCreate && q.perms.CanScoped(k.resource, authz.Create, b.ID)
+				b.CanEdit = b.CanEdit && q.perms.CanScoped(k.resource, authz.Edit, b.ID)
+			}
 			if b.CanCreate || b.CanEdit {
 				branches = append(branches, b)
 			}
 		}
 		rows.Close()
-		type typeOpt struct {
-			ID      uuid.UUID `json:"id"`
-			Name    string    `json:"name"`
-			Primary bool      `json:"primary"`
-		}
-		types := []typeOpt{}
-		for _, t := range q.perms.Company.Types {
-			types = append(types, typeOpt{t.TypeID, t.Type, t.Primary})
-		}
 		httpx.JSON(w, http.StatusOK, map[string]any{
-			"branches": branches, "businessTypes": types, "states": tax.States, "gstRates": tax.Rates(),
+			"branches": branches, "businessTypes": opscope.Types(q.perms), "enforced": enforced, "states": tax.States, "gstRates": tax.Rates(),
 			"today": tax.Today().Format(tax.DateLayout),
 		})
 	}

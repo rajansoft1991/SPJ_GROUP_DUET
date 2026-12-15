@@ -1,8 +1,9 @@
 "use client";
 
+import type { BusinessTypeOption } from "./form-context";
 import type { EInvoicePrint } from "./einvoice";
 import type { EWayBillPrint } from "./ewaybill";
-import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State } from "./documents";
+import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State, type CallOpts, type QueryOpts } from "./documents";
 
 export * from "./documents";
 
@@ -118,6 +119,8 @@ export type Invoice = {
   status: InvoiceStatus;
   branch: { id: string; code: string; name: string };
   businessType: { id: string; name: string };
+  /** Made from another document: keeps that document's type of business. */
+  linked: boolean;
   customerId: string;
   customer: CustomerSnapshot;
   invoiceDate: string;
@@ -165,10 +168,12 @@ export type PrintResponse = {
   ewaybill?: EWayBillPrint | null;
 };
 
-export type BranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean };
+export type BranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean; types: string[] };
 export type InvoiceOptions = {
   branches: BranchOption[];
-  businessTypes: { id: string; name: string; primary: boolean }[];
+  businessTypes: BusinessTypeOption[];
+  /** The operational scope rule is switched on at the server (OPERATIONAL_SCOPE=enforce). */
+  enforced: boolean;
   states: State[];
   gstRates: string[];
   today: string;
@@ -179,11 +184,11 @@ export type ItemOption = { id: string; code: string; name: string; hsn: string; 
 // ---------- Data hooks ----------
 
 /** Reads a sales endpoint of the current company, in the working branch. */
-export function useSales<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
+export function useSales<T>(path: string, opts: QueryOpts = {}) {
   return useModuleQuery<T>("sales", path, opts);
 }
 
 /** Calls a sales endpoint and, on success, refreshes every sales query of the company. */
-export function useSalesCall() {
-  return useModuleCall("sales");
+export function useSalesCall(opts: CallOpts = {}) {
+  return useModuleCall("sales", opts);
 }

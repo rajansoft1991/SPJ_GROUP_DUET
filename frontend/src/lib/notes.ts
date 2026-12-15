@@ -1,7 +1,7 @@
 "use client";
 
 import type { EInvoicePrint } from "./einvoice";
-import { useModuleCall, useModuleQuery, type Address, type DocumentStatus } from "./documents";
+import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type CallOpts, type QueryOpts } from "./documents";
 
 export * from "./documents";
 
@@ -172,6 +172,8 @@ export type NoteSource = {
   number: string | null;
   date: string;
   branch: string;
+  /** The source document's branch: the note is made, approved and checked there. */
+  branchId: string;
   party: NoteParty;
   placeOfSupply: string;
   placeOfSupplyName: string;
@@ -183,12 +185,12 @@ export type NoteSource = {
 };
 
 /** Reads a note endpoint: path is under the kind, like "123" or "documents/abc". */
-export function useNotes<T>(k: NoteKind, path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
+export function useNotes<T>(k: NoteKind, path: string, opts: QueryOpts = {}) {
   return useModuleQuery<T>(k.module, !path ? k.path : path.startsWith("?") ? k.path + path : `${k.path}/${path}`, opts);
 }
 
-export function useNotesCall(k: NoteKind) {
-  const { call, refresh } = useModuleCall(k.module);
+export function useNotesCall(k: NoteKind, opts: CallOpts = {}) {
+  const { call, refresh } = useModuleCall(k.module, opts);
   return {
     call: <T,>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown, headers?: Record<string, string>) =>
       call<T>(path ? `${k.path}/${path}` : k.path, method, body, headers),

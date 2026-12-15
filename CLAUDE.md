@@ -116,7 +116,12 @@ make (G). In short, today:
   with that Type (conflicts with G1). A role assignment names exactly one level.
 - Branch Business Type mapping is **descriptive only**; it restricts nothing, and an empty mapping
   has no effect (conflicts with G2 to G4).
-- Sales invoices and purchase bills silently take the Primary Type when none is chosen.
+- Sales invoices, purchase bills and orders take the Primary Type when none is chosen only while
+  the operational scope rule is off (`OPERATIONAL_SCOPE`, default off). Linked documents keep the
+  source's Type; draft edits keep their own (docs/OPERATIONAL_VIEWS.md).
+- Operational views: only 04 Business Type Wise, 05 Company Wise (default) and 07 Branch Wise are
+  built. 01, 02, 03, 06, 08, 09 and 10 are future views, each needing separate owner approval
+  (search `TODO(operational-views)`).
 - Locations are owned by the Group and their code, name and address are synchronised across
   Companies (conflicts with G7).
 - Bank accounts are company-level with no owner Branch or per-user operating right; there is no

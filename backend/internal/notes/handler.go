@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"spjerp/internal/opscope"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -163,6 +164,9 @@ func (q *req) audit(db audit.Execer, action, entityID string, details map[string
 }
 
 func fail(w http.ResponseWriter, r *http.Request, err error) {
+	if opscope.Write(w, err) {
+		return
+	}
 	var ce *clientError
 	var locked *ledger.LockedError
 	switch {

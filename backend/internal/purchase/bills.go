@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -75,6 +76,8 @@ type parsedBill struct {
 	ref       string
 	notes     string
 	typeID    uuid.UUID
+	keepType  *uuid.UUID // a draft's stored type: an edit that names none keeps it
+	linked    bool       // made from an order or a goods receipt: keeps the source's type
 	intra     bool
 	branch    branchRow
 	supplier  json.RawMessage
@@ -268,16 +271,10 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedBill, action authz.Action,
 		return err
 	}
 
-	if p.in.BusinessTypeID == nil {
-		err = tx.QueryRow(q.ctx, `SELECT business_type_id FROM company_business_types WHERE company_id = $1 AND is_primary`, q.company).Scan(&p.typeID)
-	} else {
-		err = tx.QueryRow(q.ctx, `SELECT business_type_id FROM company_business_types WHERE company_id = $1 AND business_type_id = $2`,
-			q.company, *p.in.BusinessTypeID).Scan(&p.typeID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return invalid(map[string]string{"businessTypeId": "Choose one of the company's lines of business."})
-		}
-	}
-	if err != nil {
+	// The line of business: the one chosen, a draft's own (fixed when it came from an order or a
+	// goods receipt), or by the common rule the branch's only one; checked when enforced.
+	if p.typeID, err = opscope.ResolveType(q.ctx, tx, q.perms, resBill, action, p.branch.ID, p.branch.Name,
+		p.in.BusinessTypeID, p.keepType, p.linked); err != nil {
 		return err
 	}
 
@@ -434,16 +431,19 @@ type billState struct {
 	total    string
 	date     time.Time
 	receipt  *uuid.UUID
+	typeID   uuid.UUID
+	linked   bool
 }
 
 func lockBill(q *req, tx pgx.Tx, id uuid.UUID) (billState, error) {
 	var s billState
 	err := tx.QueryRow(q.ctx, `
 		SELECT p.status, p.version, p.branch_id, b.name, p.bill_no, p.supplier->>'name', p.supplier_invoice_no, p.total::text, p.bill_date,
-		       p.receipt_id
+		       p.receipt_id, p.business_type_id, (p.order_id IS NOT NULL OR p.receipt_id IS NOT NULL)
 		  FROM purchase_bills p JOIN branches b ON b.id = p.branch_id
 		 WHERE p.id = $1 AND p.deleted_at IS NULL FOR UPDATE OF p`, id).
-		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.number, &s.supplier, &s.invNo, &s.total, &s.date, &s.receipt)
+		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.number, &s.supplier, &s.invNo, &s.total, &s.date, &s.receipt,
+			&s.typeID, &s.linked)
 	return s, err
 }
 
@@ -478,6 +478,15 @@ func (h *Handler) updateBill(w http.ResponseWriter, r *http.Request) {
 			return conflict("stale", "Someone else saved this bill after you opened it. Reload it to see their changes.")
 		}
 		p.receipt = s.receipt
+		// Changing a saved entry needs the right where it is saved, and one made from another
+		// document keeps that document's branch.
+		if err := opscope.CheckSource(q.perms, resBill, s.branch, s.branchNm); err != nil {
+			return err
+		}
+		if err := opscope.LinkedBranch(s.linked, s.branch, p.in.BranchID); err != nil {
+			return err
+		}
+		p.keepType, p.linked = &s.typeID, s.linked
 		if err := h.resolve(q, tx, p, authz.Edit, id); err != nil {
 			return err
 		}
@@ -534,7 +543,11 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 		if s.status != "draft" {
 			return conflict("not_draft", "This bill is already approved.")
 		}
-		if err := q.perms.CheckLimitText(resBill, s.branch, s.total); err != nil {
+		// The mapping or the user's access may have changed since the draft was saved.
+		if err := opscope.Check(q.ctx, tx, q.perms, resBill, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
+			return err
+		}
+		if err := opscope.CheckLimit(q.perms, resBill, s.branch, s.total); err != nil {
 			return err
 		}
 		if s.date.After(tax.Today()) {

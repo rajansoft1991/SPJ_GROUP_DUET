@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
+	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
 
@@ -128,10 +129,17 @@ func (h *Handler) load(q *req, tx pgx.Tx, k *kind, id uuid.UUID) (*noteView, err
 	}
 	at := func(a authz.Action) bool { return q.perms.CanAt(k.resource, a, v.Branch.ID) }
 	draft, posted := v.Status == "draft", v.Status == "posted"
+	// A note keeps its document's branch and type, so edit and approve follow the server's own
+	// decision there (docs/OPERATIONAL_VIEWS.md, section 5). Off, each is the ordinary right.
+	e := opscope.ForEntry(q.ctx, tx, q.perms, v.Branch.ID, v.BusinessType.ID)
 	v.Can = map[string]bool{
-		"edit": draft && at(authz.Edit), "delete": draft && at(authz.Delete), "approve": draft && at(authz.Approve),
-		"cancel": posted && at(authz.Delete), "print": at(authz.Print),
+		"edit": draft && e.Edit(k.resource, true), "delete": draft && at(authz.Delete),
+		"approve": draft && e.Eligible(k.resource, authz.Approve),
+		"cancel":  posted && at(authz.Delete), "print": at(authz.Print),
 		"openDocument": q.perms.CanAt(k.docResource, authz.Read, v.Branch.ID),
+	}
+	if e.Err != nil {
+		return nil, e.Err
 	}
 	return v, nil
 }
@@ -361,7 +369,7 @@ func (h *Handler) list(k *kind) http.HandlerFunc {
 			"items": list, "total": total, "page": page, "pageSize": size, "counts": counts, "postedValue": postedValue,
 			"reasons": reasons,
 			"can": map[string]bool{
-				"create":   anywhere(q.scope, k.resource, authz.Create),
+				"create":   opscope.Offered(q.scope, k.resource, authz.Create),
 				"download": anywhere(q.scope, k.resource, authz.Download),
 			},
 		})
@@ -541,7 +549,7 @@ func (h *Handler) source(k *kind) http.HandlerFunc {
 					GSTRate: tax.FormatFixed(l.gst, tax.ScalePct), Taxable: tax.Money(l.taxable),
 					ReturnLeft: tax.FormatFixed(max(l.qty-l.usedQty, 0), tax.ScaleQty), CreditLeft: tax.Money(max(l.taxable-l.usedTaxable, 0))})
 			}
-			out = map[string]any{"id": d.id, "number": d.number, "date": d.date.Format(tax.DateLayout), "branch": d.branchNm,
+			out = map[string]any{"id": d.id, "number": d.number, "date": d.date.Format(tax.DateLayout), "branch": d.branchNm, "branchId": d.branch,
 				"party": d.party, "placeOfSupply": d.pos, "placeOfSupplyName": tax.StateName(d.pos), "supplyType": supply(d.intra),
 				"reverseCharge": d.reverse, "lines": lines, "reasons": reasons, "today": tax.Today().Format(tax.DateLayout)}
 			return nil

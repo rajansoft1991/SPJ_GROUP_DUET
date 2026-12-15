@@ -1,6 +1,7 @@
 "use client";
 
-import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type State } from "./documents";
+import type { BusinessTypeOption } from "./form-context";
+import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type State, type CallOpts, type QueryOpts } from "./documents";
 
 export * from "./documents";
 
@@ -186,8 +187,10 @@ export type OrderPrint = {
 };
 
 export type OrderOptions = {
-  branches: { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean }[];
-  businessTypes: { id: string; name: string; primary: boolean }[];
+  branches: { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean; types: string[] }[];
+  businessTypes: BusinessTypeOption[];
+  /** The operational scope rule is switched on at the server (OPERATIONAL_SCOPE=enforce). */
+  enforced: boolean;
   states: State[];
   gstRates: string[];
   today: string;
@@ -196,12 +199,12 @@ export type OrderOptions = {
 export type ItemOption = { id: string; code: string; name: string; hsn: string; unit: string; rate: string; gstRate: string };
 
 /** Reads an order endpoint: path is under the kind, like "123" or "options". */
-export function useOrders<T>(k: OrderKind, path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
+export function useOrders<T>(k: OrderKind, path: string, opts: QueryOpts = {}) {
   return useModuleQuery<T>(k.module, !path ? k.path : path.startsWith("?") ? k.path + path : `${k.path}/${path}`, opts);
 }
 
-export function useOrdersCall(k: OrderKind) {
-  const { call, refresh } = useModuleCall(k.module);
+export function useOrdersCall(k: OrderKind, opts: CallOpts = {}) {
+  const { call, refresh } = useModuleCall(k.module, opts);
   return {
     call: <T,>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown, headers?: Record<string, string>) =>
       call<T>(path ? `${k.path}/${path}` : k.path, method, body, headers),

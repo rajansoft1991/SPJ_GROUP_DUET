@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -225,6 +226,12 @@ func (h *Handler) check(q *req, tx pgx.Tx, p *parsedReceipt, action authz.Action
 	}
 	if !q.perms.CanAt(resource, action, o.branch) {
 		return forbidden(fmt.Sprintf("You cannot %s goods receipts at %s.", verb(action), o.branchNm))
+	}
+	// A goods receipt keeps its order's branch and line of business. When enforced, that
+	// combination must still be mapped and the right there must come from a grant whose place is
+	// stated, at the receipt's own create, edit and approval.
+	if err := opscope.Check(q.ctx, tx, q.perms, resource, action, o.branch, o.branchNm, o.typeID); err != nil {
+		return err
 	}
 	if p.date.Before(o.date) {
 		return invalid(map[string]string{"receiptDate": fmt.Sprintf("It cannot be before the order date, %s.", o.date.Format("2 Jan 2006"))})
@@ -660,6 +667,15 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 		}
 		if !q.perms.CanAt(resBill, authz.Create, s.branch) {
 			return forbidden("You cannot create purchase bills at " + s.branchNm + ".")
+		}
+		// The bill keeps the receipt's branch and line of business; when enforced, the pair must
+		// still be eligible for creating a bill.
+		var typeID uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT business_type_id FROM goods_receipts WHERE id = $1`, id).Scan(&typeID); err != nil {
+			return err
+		}
+		if err := opscope.Check(q.ctx, tx, q.perms, resBill, authz.Create, s.branch, s.branchNm, typeID); err != nil {
+			return err
 		}
 		var reverse, active bool
 		var supply string
