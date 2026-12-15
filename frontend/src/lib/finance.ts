@@ -1,6 +1,6 @@
 "use client";
 
-import { formatAmount, useModuleCall, useModuleQuery, type DocumentStatus } from "./documents";
+import { formatAmount, useModuleCall, useModuleQuery, type DocumentStatus, type CallOpts, type QueryOpts } from "./documents";
 
 export * from "./documents";
 
@@ -452,13 +452,13 @@ export type StatementResponse<T> = {
 // ---------- Data hooks ----------
 
 /** Reads a finance endpoint of the current company, in the working branch. */
-export function useFinance<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
+export function useFinance<T>(path: string, opts: QueryOpts = {}) {
   return useModuleQuery<T>("finance", path, opts);
 }
 
 /** Calls a finance endpoint and, on success, refreshes every finance query of the company. */
-export function useFinanceCall() {
-  return useModuleCall("finance");
+export function useFinanceCall(opts: CallOpts = {}) {
+  return useModuleCall("finance", opts);
 }
 
 /** Reads a financial statement: /reports/finance/{path}. */

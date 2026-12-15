@@ -26,6 +26,7 @@ import (
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/opscope"
 )
 
 // kind describes one of the three order documents.
@@ -153,6 +154,9 @@ func (q *req) audit(db audit.Execer, action, entityID string, details map[string
 func fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ce *clientError
 	var locked *ledger.LockedError
+	if opscope.Write(w, err) {
+		return
+	}
 	switch {
 	case errors.As(err, &ce):
 		if len(ce.fields) > 0 {

@@ -34,22 +34,27 @@ import { Select, Switch, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { ENTRY_TEXT, useEntryContext, useKeepOpen } from "@/lib/form-context";
+import { useTrackedChanges } from "@/lib/unsaved";
 import { PageHeader } from "@/components/shell/page-header";
 import { CustomerDialog } from "@/components/sales/customers";
 import { SupplierDialog } from "@/components/purchase/suppliers";
+import { KeepOpen } from "@/components/documents/shared";
 import { addDays, fieldErrors, formError, Loaded, Lookup, moduleLabel, OrderPage } from "./shared";
 
 /** New quotation or order, or a draft to edit. */
 export function OrderFormView({ kind: key, orderId }: { kind: OrderKindKey; orderId?: string }) {
   const k = ORDER_KINDS[key];
-  const { perms, branchId, href } = useCompany();
-  const order = useOrders<Order>(k, orderId ?? "", { enabled: !!orderId });
-  const canStart = orderId ? true : can(perms, k.resource, "CREATE", branchId);
-  const options = useOrders<OrderOptions>(k, "options", { enabled: canStart });
+  const { perms, href } = useCompany();
+  // The form keeps its own branch, so nothing here follows the working branch: changing it in the
+  // top bar never reloads, unmounts or replaces an open entry (docs/OPERATIONAL_VIEWS.md).
+  const order = useOrders<Order>(k, orderId ?? "", { enabled: !!orderId, anyBranch: true });
+  const canStart = useKeepOpen(orderId ? true : can(perms, k.resource, "CREATE"));
+  const options = useOrders<OrderOptions>(k, "options", { enabled: canStart, anyBranch: true });
   const title = orderId ? `Edit draft ${k.noun}` : `New ${k.noun}`;
 
   return (
-    <OrderPage kind={k} title={title} bare>
+    <OrderPage kind={k} title={title} bare entry>
       <PageHeader
         title={title}
         crumbs={[
@@ -60,25 +65,27 @@ export function OrderFormView({ kind: key, orderId }: { kind: OrderKindKey; orde
       />
       {!canStart ? (
         <Alert tone="error" title={`You cannot create ${k.title.toLowerCase()} here`}>
-          Your roles do not include creating {k.title.toLowerCase()}
-          {branchId ? " at the branch chosen in the top bar" : ""}.
+          Your roles do not include creating {k.title.toLowerCase()} at any branch of this company.
         </Alert>
       ) : orderId ? (
         <Loaded query={order} rows={8}>
-          {(o) =>
-            !o.can.edit ? (
-              <Alert tone="error" title={`This ${k.noun} cannot be edited`}>
-                {o.status === "draft" ? `Your roles do not include editing ${k.title.toLowerCase()} at ${o.branch.name}.` : "Only drafts can be edited."}{" "}
-                <Link href={href(orderHref(k, o.id))} className="text-primary hover:underline">
-                  Open it
-                </Link>
-              </Alert>
-            ) : (
+          {(o) => (
+            <KeepOpen
+              open={o.can.edit}
+              closed={
+                <Alert tone="error" title={`This ${k.noun} cannot be edited`}>
+                  {o.status === "draft" ? `Your roles do not include editing ${k.title.toLowerCase()} at ${o.branch.name}.` : "Only drafts can be edited."}{" "}
+                  <Link href={href(orderHref(k, o.id))} className="text-primary hover:underline">
+                    Open it
+                  </Link>
+                </Alert>
+              }
+            >
               <Loaded query={options} rows={8}>
                 {(opts) => <OrderForm key={o.version} k={k} options={opts} order={o} onReload={() => order.refetch()} />}
               </Loaded>
-            )
-          }
+            </KeepOpen>
+          )}
         </Loaded>
       ) : (
         <Loaded query={options} rows={8}>
@@ -115,13 +122,12 @@ const FORM_FIELDS = ["branchId", "businessTypeId", "partyId", "orderDate", "unti
 type PickedParty = Omit<Party, "creditDays"> & { creditDays?: number };
 
 function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: OrderOptions; order?: Order; onReload?: () => void }) {
-  const { perms, branchId: workingBranch, href } = useCompany();
+  const { perms, href } = useCompany();
   const router = useRouter();
-  const { call, refresh } = useOrdersCall(k);
+  const { call, refresh } = useOrdersCall(k, { anyBranch: true });
   const purchase = k.module === "purchase";
-  const branches = options.branches.filter((b) => (order ? b.canEdit : b.canCreate));
-  const [branchId, setBranchId] = useState(order?.branch.id ?? (branches.find((b) => b.id === workingBranch) ?? branches[0])?.id ?? "");
-  const [typeId, setTypeId] = useState(order?.businessType.id ?? options.businessTypes.find((t) => t.primary)?.id ?? "");
+  const entry = useEntryContext(options, order ? { ...order, linked: !!order.source } : undefined, k.resource);
+  const { branches, branchId, setBranchId, typeId, setTypeId } = entry;
   const [party, setParty] = useState<PickedParty | null>(order ? { ...order.party, id: order.partyId } : null);
   const [orderDate, setOrderDate] = useState(order?.orderDate ?? options.today);
   const [untilDate, setUntilDate] = useState(order?.untilDate ?? addDays(options.today, DEFAULT_DAYS[k.key]));
@@ -156,7 +162,7 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
     [lines, intra, noGst],
   );
   const totals = computeTotals(amounts.filter((a): a is LineAmounts => a !== null), reverseCharge);
-  const canApprove = can(perms, k.resource, "APPROVE", branchId || null);
+  const canApprove = !!branchId && can(perms, k.resource, "APPROVE", branchId);
   const canAddParty = can(perms, purchase ? "purchase.supplier" : "sales.customer", "CREATE");
 
   const pickParty = (c: PickedParty) => {
@@ -165,24 +171,26 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
   };
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
+  // What would be saved: sent on save, and compared to find unsaved work.
+  const body = {
+    branchId: branchId || null,
+    businessTypeId: typeId || null,
+    partyId: party?.id ?? null,
+    orderDate,
+    untilDate,
+    placeOfSupply: pos,
+    reverseCharge,
+    reference,
+    notes,
+    version: order?.version ?? 0,
+    lines: lines.map((l) => ({
+      itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate,
+      discountPct: l.discountPct, gstRate: noGst ? "0.00" : l.gstRate,
+    })),
+  };
+
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
-      const body = {
-        branchId: branchId || null,
-        businessTypeId: typeId || null,
-        partyId: party?.id ?? null,
-        orderDate,
-        untilDate,
-        placeOfSupply: pos,
-        reverseCharge,
-        reference,
-        notes,
-        version: order?.version ?? 0,
-        lines: lines.map((l) => ({
-          itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate,
-          discountPct: l.discountPct, gstRate: noGst ? "0.00" : l.gstRate,
-        })),
-      };
       const { id } = order
         ? await call<{ id: string }>(order.id, "PUT", body)
         : await call<{ id: string }>("", "POST", body, { "Idempotency-Key": idempotencyKey });
@@ -202,6 +210,11 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
     },
   });
 
+  const tracked = useTrackedChanges(body, save.isSuccess);
+  // Nothing is sent while the branch or type still has to be chosen, or may no longer be used.
+  const submit = (approve: boolean) => {
+    if (!entry.blocked && !save.isPending) save.mutate(approve);
+  };
   const errors = fieldErrors(save.error);
   const general = formError(save.error, [...FORM_FIELDS, ...Object.keys(errors).filter((e) => e.startsWith("lines."))]);
   const stale = save.error instanceof ApiError && save.error.code === "stale";
@@ -210,10 +223,11 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
 
   return (
     <form
+      {...tracked.formProps}
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(false);
+        submit(false);
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
@@ -360,9 +374,10 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
         <Card>
           <CardHeader title={k.singular} description={order?.number ?? `The number is given when the ${k.noun} is approved.`} />
           <CardBody className="grid gap-4 sm:grid-cols-2">
-            <Field label={purchase ? "Receiving branch" : "Branch"} htmlFor="ord-branch" error={errors.branchId}>
-              <Select id="ord-branch" value={branchId} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
+            <Field label={purchase ? "Receiving branch" : "Branch"} htmlFor="ord-branch" error={errors.branchId} hint={entry.branchLocked ? ENTRY_TEXT.locked : undefined}>
+              <Select id="ord-branch" value={branchId} disabled={entry.branchLocked} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
                 {branches.length === 0 && <option value="">No branch available</option>}
+                {branches.length > 0 && !branchId && <option value="">Choose a branch</option>}
                 {branches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
@@ -370,18 +385,49 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
                 ))}
               </Select>
             </Field>
-            {options.businessTypes.length > 1 ? (
-              <Field label="Line of business" htmlFor="ord-type" error={errors.businessTypeId}>
-                <Select id="ord-type" value={typeId} onChange={(e) => setTypeId(e.target.value)}>
-                  {options.businessTypes.map((t) => (
+            {entry.showType ? (
+              <Field label="Line of business" htmlFor="ord-type" error={errors.businessTypeId} hint={entry.typeLocked ? ENTRY_TEXT.locked : undefined}>
+                <Select id="ord-type" value={typeId} disabled={entry.typeLocked} aria-invalid={!!errors.businessTypeId} onChange={(e) => setTypeId(e.target.value)}>
+                  {!entry.typeChoices.some((t) => t.id === typeId) && <option value="">{entry.typeLocked ? "" : "Choose a line of business"}</option>}
+                  {entry.typeChoices.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.name}
+                      {t.label}
                     </option>
                   ))}
                 </Select>
               </Field>
             ) : (
               <div className="hidden sm:block" />
+            )}
+            {(entry.notReady || entry.noBranch) && (
+              <Alert tone="error" className="sm:col-span-2" title={entry.noBranch ? "No branch available" : "This branch is not set up yet"}>
+                {entry.noBranch ? ENTRY_TEXT.noBranch : ENTRY_TEXT.notReady}
+              </Alert>
+            )}
+            {(entry.refused || entry.pendingText) && (
+              <Alert tone="error" className="sm:col-span-2" title="Choose the branch for this entry">
+                {entry.refused ?? entry.pendingText}
+              </Alert>
+            )}
+            {entry.typeText && (
+              <Alert tone="error" className="sm:col-span-2" title="Choose the line of business for this entry">
+                {entry.typeText}
+              </Alert>
+            )}
+            {entry.revokedText && (
+              <Alert tone="error" className="sm:col-span-2" title="This entry cannot be saved here now">
+                {entry.revokedText}
+              </Alert>
+            )}
+            {entry.compatText && (
+              <Alert tone="info" className="sm:col-span-2" title="Compatibility mode">
+                {entry.compatText}
+              </Alert>
+            )}
+            {entry.differsText && (
+              <Alert tone="info" className="sm:col-span-2">
+                {entry.differsText}
+              </Alert>
             )}
             <Field label="Date" htmlFor="ord-date" error={errors.orderDate}>
               <Input
@@ -645,11 +691,11 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
           <Link href={href(orderHref(k, order?.id ?? ""))} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={entry.blocked} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending} onClick={() => save.mutate(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || entry.blocked} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

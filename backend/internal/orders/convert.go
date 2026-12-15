@@ -14,6 +14,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
 
@@ -90,6 +91,11 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 			if !q.perms.CanAt(res, authz.Create, s.branch) {
 				return forbidden(fmt.Sprintf("You cannot create %s at %s.", map[string]string{
 					salesOrder.resource: "sales orders", resInvoice: "sales invoices", resBill: "purchase bills"}[res], s.branchNm))
+			}
+			// The new draft keeps this document's branch and line of business; when enforced, the
+			// pair must still be eligible for creating it.
+			if err := opscope.Check(q.ctx, tx, q.perms, res, authz.Create, s.branch, s.branchNm, s.typeID); err != nil {
+				return err
 			}
 			var partyID uuid.UUID
 			if err := tx.QueryRow(q.ctx, `SELECT COALESCE(customer_id, supplier_id) FROM orders WHERE id = $1`, id).Scan(&partyID); err != nil {

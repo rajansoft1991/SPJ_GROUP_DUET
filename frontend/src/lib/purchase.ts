@@ -1,6 +1,7 @@
 "use client";
 
-import { formatFixed, parseFixed, useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State } from "./documents";
+import type { BusinessTypeOption } from "./form-context";
+import { formatFixed, parseFixed, useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State, type CallOpts, type QueryOpts } from "./documents";
 
 export * from "./documents";
 
@@ -100,6 +101,8 @@ export type Bill = {
   status: BillStatus;
   branch: { id: string; code: string; name: string };
   businessType: { id: string; name: string };
+  /** Made from another document: keeps that document's type of business. */
+  linked: boolean;
   billDate: string;
   supplierId: string;
   supplier: SupplierSnapshot;
@@ -148,10 +151,12 @@ export type BillPrint = {
   branch: { name: string; address: Record<string, string>; stateCode: string; state: string };
 };
 
-export type BranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean };
+export type BranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean; types: string[] };
 export type BillOptions = {
   branches: BranchOption[];
-  businessTypes: { id: string; name: string; primary: boolean }[];
+  businessTypes: BusinessTypeOption[];
+  /** The operational scope rule is switched on at the server (OPERATIONAL_SCOPE=enforce). */
+  enforced: boolean;
   states: State[];
   gstRates: string[];
   today: string;
@@ -177,13 +182,13 @@ export type ImportedBill = {
 // ---------- Data hooks ----------
 
 /** Reads a purchase endpoint of the current company, in the working branch. */
-export function usePurchase<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
+export function usePurchase<T>(path: string, opts: QueryOpts = {}) {
   return useModuleQuery<T>("purchase", path, opts);
 }
 
 /** Calls a purchase endpoint and, on success, refreshes every purchase query of the company. */
-export function usePurchaseCall() {
-  return useModuleCall("purchase");
+export function usePurchaseCall(opts: CallOpts = {}) {
+  return useModuleCall("purchase", opts);
 }
 
 /** Sum of the GST heads of a bill or line, in exact paise, as "1234.50". */

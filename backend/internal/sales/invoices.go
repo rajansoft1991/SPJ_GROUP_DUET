@@ -17,6 +17,7 @@ import (
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -57,19 +58,21 @@ type parsedLine struct {
 }
 
 type parsedInvoice struct {
-	in      invoiceInput
-	date    time.Time
-	due     time.Time
-	lines   []parsedLine
-	pos     string
-	ref     string
-	notes   string
-	typeID  uuid.UUID
-	intra   bool
-	branch  branchRow
-	cust    json.RawMessage
-	amounts []tax.Line
-	totals  tax.Totals
+	in       invoiceInput
+	date     time.Time
+	due      time.Time
+	lines    []parsedLine
+	pos      string
+	ref      string
+	notes    string
+	typeID   uuid.UUID
+	keepType *uuid.UUID // a draft's stored type: an edit that names none keeps it
+	linked   bool       // made from an order: keeps the order's type
+	intra    bool
+	branch   branchRow
+	cust     json.RawMessage
+	amounts  []tax.Line
+	totals   tax.Totals
 }
 
 // parse checks what can be checked without the database.
@@ -203,16 +206,10 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 	}
 	p.intra = p.pos == p.branch.StateCode
 
-	if p.in.BusinessTypeID == nil {
-		err = tx.QueryRow(q.ctx, `SELECT business_type_id FROM company_business_types WHERE company_id = $1 AND is_primary`, q.company).Scan(&p.typeID)
-	} else {
-		err = tx.QueryRow(q.ctx, `SELECT business_type_id FROM company_business_types WHERE company_id = $1 AND business_type_id = $2`,
-			q.company, *p.in.BusinessTypeID).Scan(&p.typeID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return invalid(map[string]string{"businessTypeId": "Choose one of the company's lines of business."})
-		}
-	}
-	if err != nil {
+	// The line of business: the one chosen, a draft's own, or (by the common rule) the branch's
+	// only one; checked against the branch's mapping and the user's scope when enforced.
+	if p.typeID, err = opscope.ResolveType(q.ctx, tx, q.perms, resInvoice, action, p.branch.ID, p.branch.Name,
+		p.in.BusinessTypeID, p.keepType, p.linked); err != nil {
 		return err
 	}
 
@@ -361,15 +358,18 @@ type invoiceState struct {
 	customer string
 	total    string
 	date     time.Time
+	typeID   uuid.UUID
+	linked   bool
 }
 
 func lockInvoice(q *req, tx pgx.Tx, id uuid.UUID) (invoiceState, error) {
 	var s invoiceState
 	err := tx.QueryRow(q.ctx, `
-		SELECT i.status, i.version, i.branch_id, b.name, i.invoice_no, i.customer->>'name', i.total::text, i.invoice_date
+		SELECT i.status, i.version, i.branch_id, b.name, i.invoice_no, i.customer->>'name', i.total::text, i.invoice_date,
+		       i.business_type_id, i.order_id IS NOT NULL
 		  FROM sales_invoices i JOIN branches b ON b.id = i.branch_id
 		 WHERE i.id = $1 AND i.deleted_at IS NULL FOR UPDATE OF i`, id).
-		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.number, &s.customer, &s.total, &s.date)
+		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.number, &s.customer, &s.total, &s.date, &s.typeID, &s.linked)
 	return s, err
 }
 
@@ -403,6 +403,15 @@ func (h *Handler) updateInvoice(w http.ResponseWriter, r *http.Request) {
 		if in.Version != s.version {
 			return conflict("stale", "Someone else saved this invoice after you opened it. Reload it to see their changes.")
 		}
+		// Changing a saved entry needs the right where it is saved, and one made from another
+		// document keeps that document's branch.
+		if err := opscope.CheckSource(q.perms, resInvoice, s.branch, s.branchNm); err != nil {
+			return err
+		}
+		if err := opscope.LinkedBranch(s.linked, s.branch, p.in.BranchID); err != nil {
+			return err
+		}
+		p.keepType, p.linked = &s.typeID, s.linked
 		if err := h.resolve(q, tx, p, authz.Edit); err != nil {
 			return err
 		}
@@ -453,7 +462,11 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		if s.status != "draft" {
 			return conflict("not_draft", "This invoice is already approved.")
 		}
-		if err := q.perms.CheckLimitText(resInvoice, s.branch, s.total); err != nil {
+		// The mapping or the user's access may have changed since the draft was saved.
+		if err := opscope.Check(q.ctx, tx, q.perms, resInvoice, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
+			return err
+		}
+		if err := opscope.CheckLimit(q.perms, resInvoice, s.branch, s.total); err != nil {
 			return err
 		}
 		if s.date.After(tax.Today()) {
@@ -633,6 +646,7 @@ type invoiceView struct {
 	Status         string              `json:"status"`
 	Branch         ref                 `json:"branch"`
 	BusinessType   ref                 `json:"businessType"`
+	Linked         bool                `json:"linked"` // made from an order: keeps the order's type of business
 	CustomerID     uuid.UUID           `json:"customerId"`
 	Customer       json.RawMessage     `json:"customer"`
 	InvoiceDate    string              `json:"invoiceDate"`
@@ -673,7 +687,7 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 	v := &invoiceView{}
 	var total, paid int64
 	err := tx.QueryRow(q.ctx, `
-		SELECT i.id, i.invoice_no, i.status, b.id, b.code, b.name, t.id, t.name, i.customer_id, i.customer,
+		SELECT i.id, i.invoice_no, i.status, b.id, b.code, b.name, t.id, t.name, i.order_id IS NOT NULL, i.customer_id, i.customer,
 		       to_char(i.invoice_date, 'YYYY-MM-DD'), to_char(i.due_date, 'YYYY-MM-DD'), i.place_of_supply, i.supply_type,
 		       COALESCE(i.reference, ''), COALESCE(i.notes, ''), i.subtotal::text, i.cgst::text, i.sgst::text, i.igst::text,
 		       i.round_off::text, i.total::text, i.amount_paid::text, i.amount_credited::text, (i.total * 100)::bigint, ((i.amount_paid + i.amount_credited) * 100)::bigint,
@@ -687,7 +701,7 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 		  LEFT JOIN users pu     ON pu.id = i.posted_by
 		  LEFT JOIN users xu     ON xu.id = i.cancelled_by
 		 WHERE i.id = $1 AND i.deleted_at IS NULL`, id).
-		Scan(&v.ID, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &v.BusinessType.ID, &v.BusinessType.Name,
+		Scan(&v.ID, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &v.BusinessType.ID, &v.BusinessType.Name, &v.Linked,
 			&v.CustomerID, &v.Customer, &v.InvoiceDate, &v.DueDate, &v.PlaceOfSupply, &v.SupplyType, &v.Reference, &v.Notes,
 			&v.Subtotal, &v.CGST, &v.SGST, &v.IGST, &v.RoundOff, &v.Total, &v.AmountPaid, &v.AmountCredited, &total, &paid, &v.PrintCount, &v.Version,
 			&v.CreatedBy, &v.CreatedAt, &v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason)
@@ -726,11 +740,18 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 		}
 	}
 	draft, posted := v.Status == "draft", v.Status == "posted"
+	// Edit, approve and a credit note follow the server's own decision for this invoice's branch
+	// and type (docs/OPERATIONAL_VIEWS.md, section 5). Off, each is the ordinary right, as before.
+	e := opscope.ForEntry(q.ctx, tx, q.perms, v.Branch.ID, v.BusinessType.ID)
 	v.Can = map[string]bool{
-		"edit": draft && at(authz.Edit), "delete": draft && at(authz.Delete), "approve": draft && at(authz.Approve),
-		"cancel": posted && at(authz.Delete), "print": at(authz.Print), "email": posted && at(authz.Print),
-		"note":    posted && q.perms.CanAt("sales.credit_note", authz.Create, v.Branch.ID),
+		"edit": draft && e.Edit(resInvoice, v.Linked), "delete": draft && at(authz.Delete),
+		"approve": draft && e.Eligible(resInvoice, authz.Approve),
+		"cancel":  posted && at(authz.Delete), "print": at(authz.Print), "email": posted && at(authz.Print),
+		"note":    posted && e.Eligible("sales.credit_note", authz.Create),
 		"receive": posted && paid < total && q.perms.CanAt(resPayment, authz.Create, v.Branch.ID),
+	}
+	if e.Err != nil {
+		return nil, e.Err
 	}
 	return v, nil
 }
@@ -945,9 +966,9 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"items": list, "total": total, "page": page, "pageSize": size, "counts": counts, "postedValue": postedValue, "outstanding": outstanding,
 		"can": map[string]bool{
-			"create":   anywhere(q.scope, resInvoice, authz.Create),
+			"create":   opscope.Offered(q.scope, resInvoice, authz.Create),
 			"download": anywhere(q.scope, resInvoice, authz.Download),
-			"import":   anywhere(q.scope, resInvoice, authz.Import) && anywhere(q.scope, resInvoice, authz.Create),
+			"import":   opscope.Offered(q.scope, resInvoice, authz.Import, authz.Create),
 		},
 	})
 }
@@ -963,7 +984,12 @@ func (h *Handler) invoiceOptions(w http.ResponseWriter, r *http.Request) {
 		StateCode string    `json:"stateCode"`
 		CanCreate bool      `json:"canCreate"`
 		CanEdit   bool      `json:"canEdit"`
+		// Types are the lines of business mapped to the branch. When the operational scope
+		// rule is enforced, only these can be chosen, and canCreate/canEdit count only grants
+		// whose place is stated.
+		Types []uuid.UUID `json:"types"`
 	}
+	enforced := opscope.Enforced()
 	ids := make([]uuid.UUID, 0, len(q.perms.Company.Branches))
 	for _, b := range q.perms.Company.Branches {
 		ids = append(ids, b.ID)
@@ -991,23 +1017,19 @@ func (h *Handler) invoiceOptions(w http.ResponseWriter, r *http.Request) {
 		}
 		b.CanCreate = q.perms.CanAt(resInvoice, authz.Create, b.ID)
 		b.CanEdit = q.perms.CanAt(resInvoice, authz.Edit, b.ID)
+		b.Types = opscope.BranchMapping(q.perms, b.ID)
+		if enforced {
+			b.CanCreate = b.CanCreate && q.perms.CanScoped(resInvoice, authz.Create, b.ID)
+			b.CanEdit = b.CanEdit && q.perms.CanScoped(resInvoice, authz.Edit, b.ID)
+		}
 		if b.CanCreate || b.CanEdit {
 			branches = append(branches, b)
 		}
 	}
 	rows.Close()
-	type typeOpt struct {
-		ID      uuid.UUID `json:"id"`
-		Name    string    `json:"name"`
-		Primary bool      `json:"primary"`
-	}
-	types := []typeOpt{}
-	for _, t := range q.perms.Company.Types {
-		types = append(types, typeOpt{t.TypeID, t.Type, t.Primary})
-	}
 	rates := tax.Rates()
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"branches": branches, "businessTypes": types, "states": tax.States, "gstRates": rates,
+		"branches": branches, "businessTypes": opscope.Types(q.perms), "enforced": enforced, "states": tax.States, "gstRates": rates,
 		"today": tax.Today().Format(dateLayout),
 	})
 }

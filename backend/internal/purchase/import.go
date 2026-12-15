@@ -13,6 +13,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
+	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
 
@@ -255,6 +256,11 @@ func (h *Handler) importBills(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if err := h.resolve(q, tx, p, authz.Import, uuid.Nil); err != nil {
+				var oe *opscope.Error
+				if errors.As(err, &oe) { // the operational scope rule, when enforced
+					errs = append(errs, importError{Row: g.Rows[0].N, Message: oe.Message})
+					continue
+				}
 				var ce *clientError
 				if !errors.As(err, &ce) {
 					return err
@@ -269,6 +275,14 @@ func (h *Handler) importBills(w http.ResponseWriter, r *http.Request) {
 			if !q.perms.CanAt(resBill, authz.Create, p.branch.ID) {
 				errs = append(errs, importError{Row: g.Rows[0].N, Column: "Branch code",
 					Message: "You cannot create bills at " + p.branch.Name + "."})
+				continue
+			}
+			// An import makes drafts, so under the operational scope rule it needs CREATE as well as
+			// IMPORT, both through grants whose place is stated, at the branch this draft goes to.
+			if err := opscope.Scoped(q.perms, resBill, authz.Create, p.branch.ID, p.branch.Name); err != nil {
+				var oe *opscope.Error
+				errors.As(err, &oe)
+				errs = append(errs, importError{Row: g.Rows[0].N, Column: "Branch code", Message: oe.Message})
 				continue
 			}
 			k := p.in.SupplierID.String() + "|" + p.invNo + "|" + p.invFY

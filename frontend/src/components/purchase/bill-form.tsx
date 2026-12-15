@@ -30,20 +30,25 @@ import { Select, Switch, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { ENTRY_TEXT, useEntryContext, useKeepOpen } from "@/lib/form-context";
+import { useTrackedChanges } from "@/lib/unsaved";
 import { PageHeader } from "@/components/shell/page-header";
 import { SupplierDialog, type PickedSupplier } from "./suppliers";
+import { KeepOpen } from "@/components/documents/shared";
 import { addDays, fieldErrors, formError, Loaded, Lookup, PurchasePage, supplierStateLabel } from "./shared";
 
 /** New bill, or a draft to edit. */
 export function BillFormView({ billId }: { billId?: string }) {
-  const { perms, branchId, href } = useCompany();
-  const bill = usePurchase<Bill>(`bills/${billId}`, { enabled: !!billId });
-  const canStart = billId ? true : can(perms, "purchase.bill", "CREATE", branchId);
-  const options = usePurchase<BillOptions>("bills/options", { enabled: canStart });
+  const { perms, href } = useCompany();
+  // The form keeps its own branch, so nothing here follows the working branch: changing it in the
+  // top bar never reloads, unmounts or replaces an open entry (docs/OPERATIONAL_VIEWS.md).
+  const bill = usePurchase<Bill>(`bills/${billId}`, { enabled: !!billId, anyBranch: true });
+  const canStart = useKeepOpen(billId ? true : can(perms, "purchase.bill", "CREATE"));
+  const options = usePurchase<BillOptions>("bills/options", { enabled: canStart, anyBranch: true });
   const title = billId ? "Edit draft bill" : "New purchase bill";
 
   return (
-    <PurchasePage resource="purchase.bill" title={title} bare>
+    <PurchasePage resource="purchase.bill" title={title} bare entry>
       <PageHeader
         title={title}
         crumbs={[
@@ -54,24 +59,27 @@ export function BillFormView({ billId }: { billId?: string }) {
       />
       {!canStart ? (
         <Alert tone="error" title="You cannot book bills here">
-          Your roles do not include creating purchase bills{branchId ? " at the branch chosen in the top bar" : ""}.
+          Your roles do not include creating purchase bills at any branch of this company.
         </Alert>
       ) : billId ? (
         <Loaded query={bill} rows={8}>
-          {(b) =>
-            !b.can.edit ? (
-              <Alert tone="error" title="This bill cannot be edited">
-                {b.status === "draft" ? "Your roles do not include editing bills at " + b.branch.name + "." : "Only drafts can be edited."}{" "}
-                <Link href={href(`purchase/bills/${b.id}`)} className="text-primary hover:underline">
-                  Open the bill
-                </Link>
-              </Alert>
-            ) : (
+          {(b) => (
+            <KeepOpen
+              open={b.can.edit}
+              closed={
+                <Alert tone="error" title="This bill cannot be edited">
+                  {b.status === "draft" ? "Your roles do not include editing bills at " + b.branch.name + "." : "Only drafts can be edited."}{" "}
+                  <Link href={href(`purchase/bills/${b.id}`)} className="text-primary hover:underline">
+                    Open the bill
+                  </Link>
+                </Alert>
+              }
+            >
               <Loaded query={options} rows={8}>
                 {(o) => <BillForm key={b.version} options={o} bill={b} onReload={() => bill.refetch()} />}
               </Loaded>
-            )
-          }
+            </KeepOpen>
+          )}
         </Loaded>
       ) : (
         <Loaded query={options} rows={8}>
@@ -109,12 +117,11 @@ const FORM_FIELDS = [
 const ZERO = "0.00";
 
 function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bill; onReload?: () => void }) {
-  const { perms, branchId: workingBranch, href } = useCompany();
+  const { perms, href } = useCompany();
   const router = useRouter();
-  const { call, refresh } = usePurchaseCall();
-  const branches = options.branches.filter((b) => (bill ? b.canEdit : b.canCreate));
-  const [branchId, setBranchId] = useState(bill?.branch.id ?? (branches.find((b) => b.id === workingBranch) ?? branches[0])?.id ?? "");
-  const [typeId, setTypeId] = useState(bill?.businessType.id ?? options.businessTypes.find((t) => t.primary)?.id ?? "");
+  const { call, refresh } = usePurchaseCall({ anyBranch: true });
+  const entry = useEntryContext(options, bill ? { ...bill, linked: bill.linked } : undefined, "purchase.bill");
+  const { branches, branchId, setBranchId, typeId, setTypeId } = entry;
   const [supplier, setSupplier] = useState<PickedSupplier | null>(bill ? { ...bill.supplier, id: bill.supplierId, creditDays: 0 } : null);
   const [invoiceNo, setInvoiceNo] = useState(bill?.supplierInvoiceNo ?? "");
   const [invoiceDate, setInvoiceDate] = useState(bill?.supplierInvoiceDate ?? "");
@@ -155,7 +162,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
   );
   const totals = computeTotals(amounts.filter((a): a is LineAmounts => a !== null), reverseCharge);
   const gst = totals.cgst + totals.sgst + totals.igst;
-  const canApprove = can(perms, "purchase.bill", "APPROVE", branchId || null);
+  const canApprove = !!branchId && can(perms, "purchase.bill", "APPROVE", branchId);
   const canAddSupplier = can(perms, "purchase.supplier", "CREATE");
 
   const dueFrom = (base: string, s: PickedSupplier | null) => {
@@ -167,26 +174,28 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
   };
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
+  // What would be saved: sent on save, and compared to find unsaved work.
+  const body = {
+    branchId: branchId || null,
+    businessTypeId: typeId || null,
+    supplierId: supplier?.id ?? null,
+    supplierInvoiceNo: invoiceNo,
+    supplierInvoiceDate: invoiceDate,
+    billDate,
+    dueDate,
+    placeOfSupply: place,
+    reverseCharge,
+    reference,
+    notes,
+    version: bill?.version ?? 0,
+    lines: lines.map((l) => ({
+      itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate,
+      discountPct: l.discountPct, gstRate: rateOf(l), receiptLineNo: l.receiptLineNo,
+    })),
+  };
+
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
-      const body = {
-        branchId: branchId || null,
-        businessTypeId: typeId || null,
-        supplierId: supplier?.id ?? null,
-        supplierInvoiceNo: invoiceNo,
-        supplierInvoiceDate: invoiceDate,
-        billDate,
-        dueDate,
-        placeOfSupply: place,
-        reverseCharge,
-        reference,
-        notes,
-        version: bill?.version ?? 0,
-        lines: lines.map((l) => ({
-          itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate,
-          discountPct: l.discountPct, gstRate: rateOf(l), receiptLineNo: l.receiptLineNo,
-        })),
-      };
       const { id } = bill
         ? await call<{ id: string }>(`bills/${bill.id}`, "PUT", body)
         : await call<{ id: string }>("bills", "POST", body, { "Idempotency-Key": idempotencyKey });
@@ -206,6 +215,11 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
     },
   });
 
+  const tracked = useTrackedChanges(body, save.isSuccess);
+  // Nothing is sent while the branch or type still has to be chosen, or may no longer be used.
+  const submit = (approve: boolean) => {
+    if (!entry.blocked && !save.isPending) save.mutate(approve);
+  };
   const errors = fieldErrors(save.error);
   const general = formError(save.error, [...FORM_FIELDS, ...Object.keys(errors).filter((k) => k.startsWith("lines."))]);
   const stale = save.error instanceof ApiError && save.error.code === "stale";
@@ -213,10 +227,11 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
 
   return (
     <form
+      {...tracked.formProps}
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(false);
+        submit(false);
       }}
       onKeyDown={(e) => {
         // Enter in a field must not save the whole bill by accident.
@@ -358,9 +373,10 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
         <Card>
           <CardHeader title="Bill" description={bill?.number ?? "Our bill number is given when the bill is approved."} />
           <CardBody className="grid gap-4 sm:grid-cols-2">
-            <Field label="Received at branch" htmlFor="pb-branch" error={errors.branchId}>
-              <Select id="pb-branch" value={branchId} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
+            <Field label="Received at branch" htmlFor="pb-branch" error={errors.branchId} hint={entry.branchLocked ? ENTRY_TEXT.locked : undefined}>
+              <Select id="pb-branch" value={branchId} disabled={entry.branchLocked} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
                 {branches.length === 0 && <option value="">No branch available</option>}
+                {branches.length > 0 && !branchId && <option value="">Choose a branch</option>}
                 {branches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
@@ -368,18 +384,49 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                 ))}
               </Select>
             </Field>
-            {options.businessTypes.length > 1 ? (
-              <Field label="Line of business" htmlFor="pb-type" error={errors.businessTypeId}>
-                <Select id="pb-type" value={typeId} onChange={(e) => setTypeId(e.target.value)}>
-                  {options.businessTypes.map((t) => (
+            {entry.showType ? (
+              <Field label="Line of business" htmlFor="pb-type" error={errors.businessTypeId} hint={entry.typeLocked ? ENTRY_TEXT.locked : undefined}>
+                <Select id="pb-type" value={typeId} disabled={entry.typeLocked} aria-invalid={!!errors.businessTypeId} onChange={(e) => setTypeId(e.target.value)}>
+                  {!entry.typeChoices.some((t) => t.id === typeId) && <option value="">{entry.typeLocked ? "" : "Choose a line of business"}</option>}
+                  {entry.typeChoices.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.name}
+                      {t.label}
                     </option>
                   ))}
                 </Select>
               </Field>
             ) : (
               <div className="hidden sm:block" />
+            )}
+            {(entry.notReady || entry.noBranch) && (
+              <Alert tone="error" className="sm:col-span-2" title={entry.noBranch ? "No branch available" : "This branch is not set up yet"}>
+                {entry.noBranch ? ENTRY_TEXT.noBranch : ENTRY_TEXT.notReady}
+              </Alert>
+            )}
+            {(entry.refused || entry.pendingText) && (
+              <Alert tone="error" className="sm:col-span-2" title="Choose the branch for this entry">
+                {entry.refused ?? entry.pendingText}
+              </Alert>
+            )}
+            {entry.typeText && (
+              <Alert tone="error" className="sm:col-span-2" title="Choose the line of business for this entry">
+                {entry.typeText}
+              </Alert>
+            )}
+            {entry.revokedText && (
+              <Alert tone="error" className="sm:col-span-2" title="This entry cannot be saved here now">
+                {entry.revokedText}
+              </Alert>
+            )}
+            {entry.compatText && (
+              <Alert tone="info" className="sm:col-span-2" title="Compatibility mode">
+                {entry.compatText}
+              </Alert>
+            )}
+            {entry.differsText && (
+              <Alert tone="info" className="sm:col-span-2">
+                {entry.differsText}
+              </Alert>
             )}
             <Field label="Bill date" htmlFor="pb-date" error={errors.billDate} hint="The day it is booked in our books.">
               <Input
@@ -668,11 +715,11 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
           <Link href={href(bill ? `purchase/bills/${bill.id}` : "purchase/bills")} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={entry.blocked} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending} onClick={() => save.mutate(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || entry.blocked} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

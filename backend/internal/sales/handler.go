@@ -22,6 +22,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/mail"
+	"spjerp/internal/opscope"
 )
 
 const (
@@ -141,6 +142,9 @@ func (q *req) audit(db audit.Execer, action, entity, entityID string, details ma
 func fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ce *clientError
 	var locked *ledger.LockedError
+	if opscope.Write(w, err) {
+		return
+	}
 	switch {
 	case errors.As(err, &ce):
 		if len(ce.fields) > 0 {

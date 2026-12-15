@@ -28,18 +28,23 @@ import { Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { useTrackedChanges } from "@/lib/unsaved";
+import { useBranchGuard, useKeepOpen } from "@/lib/form-context";
 import { PageHeader } from "@/components/shell/page-header";
+import { KeepOpen } from "@/components/documents/shared";
 import { addressText, fieldErrors, formatDate, formError, Loaded, Lookup, ReceiptPage } from "./shared";
 
 /** New goods receipt, or a draft to edit. A new one starts from ?order= or a pick of the purchase order. */
 export function ReceiptFormView({ receiptId }: { receiptId?: string }) {
-  const { perms, branchId, href } = useCompany();
-  const receipt = useReceipts<Receipt>(receiptId ?? "", { enabled: !!receiptId });
-  const canStart = receiptId ? true : can(perms, RECEIPT_RESOURCE, "CREATE", branchId);
+  const { perms, href } = useCompany();
+  // The receipt keeps its order's branch, so nothing here follows the working branch: changing it
+  // in the top bar never reloads, unmounts or replaces an open entry (docs/OPERATIONAL_VIEWS.md).
+  const receipt = useReceipts<Receipt>(receiptId ?? "", { enabled: !!receiptId, anyBranch: true });
+  const canStart = useKeepOpen(receiptId ? true : can(perms, RECEIPT_RESOURCE, "CREATE"));
   const title = receiptId ? "Edit draft goods receipt" : "New goods receipt";
 
   return (
-    <ReceiptPage title={title} bare>
+    <ReceiptPage title={title} bare entry>
       <PageHeader
         title={title}
         crumbs={[
@@ -50,22 +55,25 @@ export function ReceiptFormView({ receiptId }: { receiptId?: string }) {
       />
       {!canStart ? (
         <Alert tone="error" title="You cannot create goods receipts here">
-          Your roles do not include creating goods receipts{branchId ? " at the branch chosen in the top bar" : ""}.
+          Your roles do not include creating goods receipts at any branch of this company.
         </Alert>
       ) : receiptId ? (
         <Loaded query={receipt} rows={8}>
-          {(g) =>
-            !g.can.edit ? (
-              <Alert tone="error" title="This goods receipt cannot be edited">
-                {g.status === "draft" ? `Your roles do not include editing goods receipts at ${g.branch.name}.` : "Only drafts can be edited."}{" "}
-                <Link href={href(receiptHref(g.id))} className="text-primary hover:underline">
-                  Open it
-                </Link>
-              </Alert>
-            ) : (
+          {(g) => (
+            <KeepOpen
+              open={g.can.edit}
+              closed={
+                <Alert tone="error" title="This goods receipt cannot be edited">
+                  {g.status === "draft" ? `Your roles do not include editing goods receipts at ${g.branch.name}.` : "Only drafts can be edited."}{" "}
+                  <Link href={href(receiptHref(g.id))} className="text-primary hover:underline">
+                    Open it
+                  </Link>
+                </Alert>
+              }
+            >
               <SourceLoader orderId={g.order.id} receipt={g} onReload={() => receipt.refetch()} />
-            )
-          }
+            </KeepOpen>
+          )}
         </Loaded>
       ) : (
         <NewReceipt />
@@ -117,7 +125,7 @@ function NewReceipt() {
 }
 
 function SourceLoader({ orderId, receipt, onReload, onChangeOrder }: { orderId: string; receipt?: Receipt; onReload?: () => void; onChangeOrder?: () => void }) {
-  const source = useReceipts<OrderSource>(`orders/${orderId}${receipt ? `?receipt=${receipt.id}` : ""}`);
+  const source = useReceipts<OrderSource>(`orders/${orderId}${receipt ? `?receipt=${receipt.id}` : ""}`, { anyBranch: true });
   return (
     <>
       {source.isError && onChangeOrder && (
@@ -148,7 +156,10 @@ function ReceiptForm({
 }) {
   const { perms, href } = useCompany();
   const router = useRouter();
-  const { call, refresh } = useReceiptsCall();
+  const { call, refresh } = useReceiptsCall({ anyBranch: true });
+  // The receipt's branch is its order's (a draft keeps its own): rights are checked there.
+  const branchId = receipt?.branch.id ?? source.branchId ?? "";
+  const branchGuard = useBranchGuard(RECEIPT_RESOURCE, branchId, !!receipt, [{ id: branchId, name: receipt?.branch.name ?? source.branch }]);
   const [receiptDate, setReceiptDate] = useState(receipt?.receiptDate ?? source.today);
   const [challanNo, setChallanNo] = useState(receipt?.challanNo ?? "");
   const [challanDate, setChallanDate] = useState(receipt?.challanDate ?? "");
@@ -178,21 +189,23 @@ function ReceiptForm({
   );
   const picked = source.lines.filter((l) => (qty[l.lineNo] ?? "").trim() !== "");
   const total = picked.reduce((t, l) => t + (values.get(l.lineNo) ?? ZERO), ZERO);
-  const canApprove = can(perms, RECEIPT_RESOURCE, "APPROVE");
+  const canApprove = !!branchId && can(perms, RECEIPT_RESOURCE, "APPROVE", branchId);
   const allLeft = () => setQty(Object.fromEntries(source.lines.map((l) => [l.lineNo, parseFixed(l.left, 3) === ZERO ? "" : trimZeros(l.left)])));
+
+  // What would be saved: sent on save, and compared to find unsaved work.
+  const body = {
+    orderId: source.id,
+    receiptDate,
+    challanNo,
+    challanDate,
+    vehicleNo,
+    notes,
+    version: receipt?.version ?? 0,
+    lines: picked.map((l) => ({ orderLineNo: l.lineNo, quantity: qty[l.lineNo].trim() })),
+  };
 
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
-      const body = {
-        orderId: source.id,
-        receiptDate,
-        challanNo,
-        challanDate,
-        vehicleNo,
-        notes,
-        version: receipt?.version ?? 0,
-        lines: picked.map((l) => ({ orderLineNo: l.lineNo, quantity: qty[l.lineNo].trim() })),
-      };
       const { id } = receipt
         ? await call<{ id: string }>(receipt.id, "PUT", body)
         : await call<{ id: string }>("", "POST", body, { "Idempotency-Key": idempotencyKey });
@@ -222,12 +235,20 @@ function ReceiptForm({
   };
   const s = source.supplier;
 
+  // Unsaved work is kept when the working context changes, and asked about before leaving.
+  const guard = useTrackedChanges(body, save.isSuccess);
+  // Nothing is sent where the user may no longer make or edit this receipt.
+  const submit = (approve: boolean) => {
+    if (!branchGuard.blocked && !save.isPending) save.mutate(approve);
+  };
+
   return (
     <form
+      {...guard.formProps}
       className="space-y-6 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(false);
+        submit(false);
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
@@ -243,6 +264,11 @@ function ReceiptForm({
         </Alert>
       ) : (
         general && <Alert tone="error">{general}</Alert>
+      )}
+      {branchGuard.revokedText && (
+        <Alert tone="error" title="This entry cannot be saved here now">
+          {branchGuard.revokedText}
+        </Alert>
       )}
       {errors.orderId && <Alert tone="error">{errors.orderId}</Alert>}
 
@@ -419,11 +445,11 @@ function ReceiptForm({
           <Link href={href(receiptHref(receipt?.id ?? ""))} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={picked.length === 0} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={picked.length === 0 || branchGuard.blocked} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || picked.length === 0} onClick={() => save.mutate(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || picked.length === 0 || branchGuard.blocked} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

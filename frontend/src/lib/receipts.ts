@@ -1,6 +1,6 @@
 "use client";
 
-import { useModuleCall, useModuleQuery, type Address, type DocumentStatus } from "./documents";
+import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type CallOpts, type QueryOpts } from "./documents";
 
 export * from "./documents";
 
@@ -131,18 +131,20 @@ export type OrderSource = {
   number: string;
   date: string;
   branch: string;
+  /** The order's branch: the receipt is made, approved and checked there. */
+  branchId: string;
   supplier: ReceiptSupplier;
   lines: OrderSourceLine[];
   today: string;
 };
 
 /** Reads a receipt endpoint: path is under /purchase/receipts, like "123" or "?status=draft". */
-export function useReceipts<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
+export function useReceipts<T>(path: string, opts: QueryOpts = {}) {
   return useModuleQuery<T>("purchase", !path ? RECEIPTS_PATH : path.startsWith("?") ? RECEIPTS_PATH + path : `${RECEIPTS_PATH}/${path}`, opts);
 }
 
-export function useReceiptsCall() {
-  const { call, refresh } = useModuleCall("purchase");
+export function useReceiptsCall(opts: CallOpts = {}) {
+  const { call, refresh } = useModuleCall("purchase", opts);
   return {
     call: <T,>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown, headers?: Record<string, string>) =>
       call<T>(path ? `${RECEIPTS_PATH}/${path}` : RECEIPTS_PATH, method, body, headers),

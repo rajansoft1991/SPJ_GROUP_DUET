@@ -17,6 +17,18 @@ import { PageHeader, type Crumb } from "@/components/shell/page-header";
 
 export const MODULE_LABEL: Record<DocumentModule, string> = { sales: "Sales", purchase: "Purchase", inventory: "Inventory", finance: "Finance", reports: "Reports", hr: "HR", payroll: "Payroll", manufacturing: "Manufacturing", pos: "Point of sale" };
 
+/**
+ * Keeps an open form on screen once it has been shown, even when the flag that let it open turns
+ * false later (a document's edit flag after a refetch, a right after the permission list was
+ * refreshed): replacing an open form with a notice would lose what was typed. The form then
+ * blocks saving itself, with the reason, and the server checks again on save.
+ */
+export function KeepOpen({ open, closed, children }: { open: boolean; closed: React.ReactNode; children: React.ReactNode }) {
+  const [was, setWas] = useState(open);
+  if (open && !was) setWas(true);
+  return <>{open || was ? children : closed}</>;
+}
+
 /** Frame of every page of a document module: needs the module and View on the resource, here or at some branch. */
 export function ModulePage({
   module,
@@ -27,6 +39,7 @@ export function ModulePage({
   actions,
   children,
   bare,
+  entry,
 }: {
   module: DocumentModule;
   resource: string;
@@ -37,8 +50,15 @@ export function ModulePage({
   children: React.ReactNode;
   /** No page header: the page draws its own. */
   bare?: boolean;
+  /**
+   * An entry form (new or draft). It keeps its own branch whatever the top bar says, so it needs
+   * View at some branch, not at the working one: changing the working branch must never replace
+   * an open entry with this notice and lose what was typed.
+   */
+  entry?: boolean;
 }) {
-  const { company, perms, href, branchId } = useCompany();
+  const { company, perms, href, branchId: working } = useCompany();
+  const branchId = entry ? null : working;
   useDocumentTitle(`${title} · ${company.name} · SPJ GROUP ERP`);
   const on = moduleEnabled(perms, module);
   if (!on || !can(perms, resource, "VIEW", branchId)) {
@@ -139,6 +159,7 @@ export function Pager({ page, pageSize, total, onPage }: { page: number; pageSiz
  */
 export function Lookup<T extends { id: string }>({
   module,
+  anyBranch,
   id,
   path,
   render,
@@ -154,6 +175,8 @@ export function Lookup<T extends { id: string }>({
   autoFocus,
 }: {
   module: DocumentModule;
+  /** Not tied to the working branch (an entry form that passes its own branch in the path). */
+  anyBranch?: boolean;
   id: string;
   path: (q: string) => string;
   render: (item: T) => React.ReactNode;
@@ -174,7 +197,7 @@ export function Lookup<T extends { id: string }>({
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const q = useDebounced(value.trim(), 200);
-  const res = useModuleQuery<{ items: T[] }>(module, path(q), { enabled: open, keepPrevious: true });
+  const res = useModuleQuery<{ items: T[] }>(module, path(q), { enabled: open, keepPrevious: true, anyBranch });
   const items = res.data?.items ?? [];
   const listId = useId();
   const close = () => setOpen(false);
