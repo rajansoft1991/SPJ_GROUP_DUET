@@ -5,8 +5,9 @@ import { ChevronDown } from "lucide-react";
 import { DASHBOARD } from "@/lib/menu";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
-import { useCompany } from "./context";
+import { useCompany, useNav } from "./context";
 import { useIsActive } from "./nav-tree";
+import { BusinessContext } from "./menu-style";
 
 const tab =
   "inline-flex h-9 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium text-muted-foreground outline-none transition-colors hover:bg-hover hover:text-foreground data-[state=open]:bg-hover data-[state=open]:text-foreground [&_svg]:size-4";
@@ -14,7 +15,8 @@ const tabActive = "text-primary hover:text-primary";
 
 /** Horizontal menu bar under the top bar: one dropdown per module, with a short description per page. */
 export function HorizontalMenu() {
-  const { menu, href } = useCompany();
+  const { href } = useCompany();
+  const { menu } = useNav();
   const isActive = useIsActive();
   const DashIcon = DASHBOARD.icon;
   const dashActive = isActive(DASHBOARD.path);
@@ -27,6 +29,7 @@ export function HorizontalMenu() {
           {DASHBOARD.title}
           {dashActive && <ActiveBar />}
         </Link>
+        <BusinessContext compact className="mx-2 max-w-[18rem] shrink-0" />
         {menu.map((g) => {
           const Icon = g.icon;
           const active = g.items.some((i) => isActive(i.path));
@@ -39,11 +42,12 @@ export function HorizontalMenu() {
                 {active && <ActiveBar />}
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" sideOffset={8} className="w-80 p-1.5">
+                {g.note && <p className="px-2.5 pb-1.5 pt-1 text-[0.75rem] leading-snug text-muted-foreground">{g.note}</p>}
                 {g.items.map((item) => {
                   const ItemIcon = item.icon;
                   const itemActive = isActive(item.path);
                   return (
-                    <DropdownMenuItem key={item.path} asChild className="items-start gap-3 px-2.5 py-2">
+                    <DropdownMenuItem key={item.key} asChild className="items-start gap-3 px-2.5 py-2">
                       <Link href={href(item.path)} aria-current={itemActive ? "page" : undefined}>
                         <span
                           className={cn(

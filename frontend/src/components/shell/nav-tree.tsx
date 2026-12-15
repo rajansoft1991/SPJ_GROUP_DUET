@@ -15,15 +15,18 @@ import {
   DropdownMenuTrigger,
   Tooltip,
 } from "@/components/ui/overlay";
-import { useCompany } from "./context";
+import { useCompany, useNav } from "./context";
 
-const SECTION_OF: Record<string, string> = { reports: "Insights", admin: "System" };
+const SECTION_OF: Record<string, string> = { reports: "Insights", group: "System", admin: "System" };
 
-/** Splits the menu into labelled sections: Modules, Insights (reports), System (administration). */
+/**
+ * Splits the menu into labelled sections. Modules menu: Modules, Insights (reports), System
+ * (group business and administration). Business menu: each group carries its own section.
+ */
 function sections(menu: MenuGroup[]) {
   const out: { label: string; groups: MenuGroup[] }[] = [];
   for (const g of menu) {
-    const label = SECTION_OF[g.key] ?? "Modules";
+    const label = g.section ?? SECTION_OF[g.key] ?? "Modules";
     const last = out[out.length - 1];
     if (last?.label === label) last.groups.push(g);
     else out.push({ label, groups: [g] });
@@ -46,7 +49,8 @@ const itemActive = "bg-primary/10 font-medium text-primary hover:bg-primary/12 h
 
 /** Navigation used by the vertical sidebar (expanded or collapsed) and the mobile drawer. */
 export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean; onNavigate?: () => void }) {
-  const { menu, href } = useCompany();
+  const { href } = useCompany();
+  const { menu } = useNav();
   const isActive = useIsActive();
   const pathname = usePathname();
 
@@ -143,10 +147,15 @@ function ExpandedGroup({
         )}
       >
         <ul className="ml-[1.3rem] overflow-hidden border-l pl-2.5">
+          {group.note && (
+            <li className="mt-1 px-2.5 text-[0.71875rem] leading-snug text-muted-foreground" data-testid={`note-${group.key}`}>
+              {group.note}
+            </li>
+          )}
           {group.items.map((item) => {
             const active = isActive(item.path);
             return (
-              <li key={item.path} className="first:mt-1 last:mb-1">
+              <li key={item.key} className="first:mt-1 last:mb-1">
                 <Link
                   href={href(item.path)}
                   onClick={onNavigate}
@@ -198,7 +207,7 @@ function CollapsedGroup({ group, onNavigate }: { group: MenuGroup; onNavigate?: 
           const ItemIcon = item.icon;
           const active = isActive(item.path);
           return (
-            <DropdownMenuItem key={item.path} asChild className={cn(active && "bg-primary/10 text-primary [&_svg]:text-primary")}>
+            <DropdownMenuItem key={item.key} asChild className={cn(active && "bg-primary/10 text-primary [&_svg]:text-primary")}>
               <Link href={href(item.path)} onClick={onNavigate}>
                 <ItemIcon />
                 {item.title}

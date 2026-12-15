@@ -1,22 +1,24 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { Building2, CornerDownLeft, Monitor, Moon, PanelLeft, PanelTop, Search, Sun, type LucideIcon } from "lucide-react";
+import { Building2, CornerDownLeft, LayoutGrid, Monitor, Moon, PanelLeft, PanelTop, Search, Sun, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DASHBOARD } from "@/lib/menu";
+import { BUSINESS_ICON, searchEntries } from "@/lib/navigation";
 import { usePreferences } from "@/lib/preferences";
 import { rememberCompany } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { Kbd } from "@/components/ui/display";
 import { Dialog, DialogContent } from "@/components/ui/overlay";
-import { useCompany, useShell } from "./context";
+import { useCompany, useNav, useShell } from "./context";
 
 type Command = { id: string; group: string; title: string; hint?: string; icon: LucideIcon; run: () => void };
 
 /** Ctrl+K / ⌘K: jump to any page the user can open, switch company, or change appearance. */
 export function CommandPalette() {
   const { paletteOpen, setPaletteOpen } = useShell();
-  const { menu, href, me, company } = useCompany();
+  const { perms, href, me, company, branchId } = useCompany();
+  const { style, setStyle } = useNav();
   const { update, prefs } = usePreferences();
   const router = useRouter();
   const [query, setQuery] = useState("");
@@ -37,10 +39,9 @@ export function CommandPalette() {
   const commands = useMemo<Command[]>(() => {
     const go = (path: string) => () => router.push(path);
     const list: Command[] = [{ id: "dash", group: "Pages", title: DASHBOARD.title, icon: DASHBOARD.icon, run: go(href(DASHBOARD.path)) }];
-    for (const g of menu) {
-      for (const i of g.items) {
-        list.push({ id: i.path, group: "Pages", title: i.title, hint: g.title, icon: i.icon, run: go(href(i.path)) });
-      }
+    // Every page and new-entry form once, whatever menu style is shown (same table as both menus).
+    for (const { item, hint } of searchEntries(perms, { branchId })) {
+      list.push({ id: item.key, group: item.create ? "New entry" : "Pages", title: item.title, hint, icon: item.icon, run: go(href(item.path)) });
     }
     for (const c of me.companies) {
       if (c.id === company.id) continue;
@@ -60,12 +61,15 @@ export function CommandPalette() {
       { id: "t-light", group: "Appearance", title: "Light theme", icon: Sun, run: () => update({ theme: "light" }) },
       { id: "t-dark", group: "Appearance", title: "Dark theme", icon: Moon, run: () => update({ theme: "dark" }) },
       { id: "t-system", group: "Appearance", title: "System theme", icon: Monitor, run: () => update({ theme: "system" }) },
+      style === "business"
+        ? { id: "m-modules", group: "Appearance", title: "Use Modules menu", icon: LayoutGrid, run: () => setStyle("modules") }
+        : { id: "m-business", group: "Appearance", title: "Use Business menu", icon: BUSINESS_ICON, run: () => setStyle("business") },
       prefs.layout === "vertical"
         ? { id: "l-h", group: "Appearance", title: "Use horizontal menu", icon: PanelTop, run: () => update({ layout: "horizontal" }) }
         : { id: "l-v", group: "Appearance", title: "Use vertical sidebar", icon: PanelLeft, run: () => update({ layout: "vertical" }) },
     );
     return list;
-  }, [menu, href, me.companies, company.id, router, update, prefs.layout]);
+  }, [perms, branchId, href, me.companies, company.id, router, update, prefs.layout, style, setStyle]);
 
   const q = query.trim().toLowerCase();
   const results = q ? commands.filter((c) => `${c.title} ${c.hint ?? ""} ${c.group}`.toLowerCase().includes(q)) : commands;

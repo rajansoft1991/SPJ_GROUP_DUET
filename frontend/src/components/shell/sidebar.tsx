@@ -9,6 +9,7 @@ import { useCompany, useShell } from "./context";
 import { ContextSelector } from "./context-selector";
 import { Logo } from "./logo";
 import { NavTree } from "./nav-tree";
+import { BusinessContext, MenuStyleSwitch } from "./menu-style";
 
 export const SIDEBAR_WIDTH = "lg:pl-64";
 export const SIDEBAR_WIDTH_COLLAPSED = "lg:pl-[4.5rem]";
@@ -33,7 +34,8 @@ export function Sidebar() {
         </Link>
       </div>
 
-      <nav className={cn("scrollbar-thin flex-1 overflow-y-auto overflow-x-hidden py-4", collapsed ? "px-3" : "px-3")}>
+      <nav aria-label="Main menu" className={cn("scrollbar-thin flex-1 overflow-y-auto overflow-x-hidden py-4", collapsed ? "px-3" : "px-3")}>
+        {!collapsed && <BusinessContext className="mb-4" />}
         <NavTree collapsed={collapsed} />
       </nav>
 
@@ -72,7 +74,12 @@ export function MobileNav() {
         <div className="border-b border-sidebar-border p-3 md:hidden">
           <ContextSelector full />
         </div>
-        <nav className="scrollbar-thin flex-1 overflow-y-auto px-3 py-4">
+        {/* The menu style is here on every screen size, without going through Settings. */}
+        <div className="border-b border-sidebar-border p-3">
+          <MenuStyleSwitch full className="flex-wrap" />
+        </div>
+        <nav aria-label="Main menu" className="scrollbar-thin flex-1 overflow-y-auto px-3 py-4">
+          <BusinessContext className="mb-4" />
           <NavTree onNavigate={() => setMobileNavOpen(false)} />
         </nav>
       </SheetContent>

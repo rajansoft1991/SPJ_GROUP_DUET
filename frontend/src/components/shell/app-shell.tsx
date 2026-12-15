@@ -7,6 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, errorMessage } from "@/lib/api";
 import { visibleMenu } from "@/lib/menu";
+import { DEFAULT_MENU_STYLE, loadMenuStyle, menuFor, saveMenuStyle, type MenuStyle } from "@/lib/navigation";
 import { loadContext, revalidate, saveContext, type OperationalContext } from "@/lib/operational-context";
 import { usePreferences } from "@/lib/preferences";
 import { PreferencesSync, rememberCompany, useMe, usePermissions } from "@/lib/session";
@@ -15,7 +16,7 @@ import { Button, buttonClass } from "@/components/ui/button";
 import { ShellSkeleton } from "./shell-skeleton";
 import { Customizer } from "./appearance";
 import { CommandPalette } from "./command-palette";
-import { CompanyContext, ShellContext, type CompanyContextValue } from "./context";
+import { CompanyContext, NavContext, ShellContext, type CompanyContextValue, type NavValue } from "./context";
 import { ContextNotice } from "./context-selector";
 import { HorizontalMenu } from "./horizontal-menu";
 import { MobileNav, Sidebar, SIDEBAR_WIDTH, SIDEBAR_WIDTH_COLLAPSED } from "./sidebar";
@@ -34,6 +35,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [chosen, setChosen] = useState<Record<string, OperationalContext>>({});
   const [dismissed, setDismissed] = useState<Record<string, string>>({});
+  // Menu style chosen in this page's life, by user and group (the saved choice seeds it).
+  const [styles, setStyles] = useState<Record<string, MenuStyle>>({});
   const qc = useQueryClient();
   const userRef = useRef<string | null>(null);
 
@@ -124,6 +127,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, [me.data, perms.data, companyId, branchId, setBranchId, typeId, operational, setOperational, pending, operationalScope, notice, dismissContextNotice]);
 
+  // The menu style: the user's own last choice for this group, else Modules. Changing it only
+  // changes navigation (NavContext): the company context, the address and the page stay as they are.
+  const groupId = perms.data?.company.groupId ?? null;
+  const styleId = userId && groupId ? `${userId}:${groupId}` : null;
+  const savedStyle = styleId ? (styles[styleId] ?? loadMenuStyle(userId!, groupId!)) : null;
+  const style = savedStyle ?? DEFAULT_MENU_STYLE;
+  const setStyle = useCallback(
+    (s: MenuStyle) => {
+      if (!userId || !groupId) return;
+      setStyles((m) => ({ ...m, [`${userId}:${groupId}`]: s }));
+      saveMenuStyle(userId, groupId, s);
+    },
+    [userId, groupId],
+  );
+  const nav = useMemo<NavValue>(
+    () => ({ style, chosen: savedStyle !== null, setStyle, menu: menuFor(style, perms.data, operational ? { branchId } : null) }),
+    [style, savedStyle, setStyle, perms.data, operational, branchId],
+  );
+
   // A pending password change or two-step setup also makes company calls fail with 403; the effect above
   // redirects, so show the skeleton rather than flashing "no access". Waiting for `me`
   // keeps the two cases apart when the permissions call finishes first.
@@ -155,39 +177,41 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <ShellContext.Provider value={ui}>
       <CompanyContext.Provider value={ctx}>
-        <PreferencesSync me={me.data} />
-        <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[70] focus:rounded-md focus:bg-card focus:px-3 focus:py-2 focus:shadow">
-          Skip to content
-        </a>
-        {vertical && <Sidebar />}
-        <div
-          className={cn(
-            "flex min-h-screen flex-col transition-[padding] duration-200 ease-out",
-            vertical && (collapsed ? SIDEBAR_WIDTH_COLLAPSED : SIDEBAR_WIDTH),
-          )}
-        >
-          <TopNav />
-          {!vertical && <HorizontalMenu />}
-          <main id="main" className="flex-1">
-            {/* Not keyed by the working context: changing branch or line of business must not discard
-                an open form. Lists follow the context through their query keys; forms keep their own
-                branch and type and say so when the working context differs. */}
-            <div className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-              <ContextNotice />
-              {/* Keyed by the signed-in user: another user never inherits an open form or its work. */}
-              <Fragment key={userId ?? ""}>{children}</Fragment>
-            </div>
-          </main>
-          <footer className="border-t">
-            <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-4 px-4 py-3 text-xs text-muted-foreground sm:px-6 lg:px-8">
-              <span>© {new Date().getFullYear()} SPJ GROUP (Santan Parwati)</span>
-              <span>SPJ GROUP ERP 0.1 · Phase 1</span>
-            </div>
-          </footer>
-        </div>
-        <MobileNav />
-        <Customizer />
-        <CommandPalette />
+        <NavContext.Provider value={nav}>
+          <PreferencesSync me={me.data} />
+          <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[70] focus:rounded-md focus:bg-card focus:px-3 focus:py-2 focus:shadow">
+            Skip to content
+          </a>
+          {vertical && <Sidebar />}
+          <div
+            className={cn(
+              "flex min-h-screen flex-col transition-[padding] duration-200 ease-out",
+              vertical && (collapsed ? SIDEBAR_WIDTH_COLLAPSED : SIDEBAR_WIDTH),
+            )}
+          >
+            <TopNav />
+            {!vertical && <HorizontalMenu />}
+            <main id="main" className="flex-1">
+              {/* Not keyed by the working context: changing branch or line of business must not discard
+                  an open form. Lists follow the context through their query keys; forms keep their own
+                  branch and type and say so when the working context differs. */}
+              <div className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+                <ContextNotice />
+                {/* Keyed by the signed-in user: another user never inherits an open form or its work. */}
+                <Fragment key={userId ?? ""}>{children}</Fragment>
+              </div>
+            </main>
+            <footer className="border-t">
+              <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-4 px-4 py-3 text-xs text-muted-foreground sm:px-6 lg:px-8">
+                <span>© {new Date().getFullYear()} SPJ GROUP (Santan Parwati)</span>
+                <span>SPJ GROUP ERP 0.1 · Phase 1</span>
+              </div>
+            </footer>
+          </div>
+          <MobileNav />
+          <Customizer />
+          <CommandPalette />
+        </NavContext.Provider>
       </CompanyContext.Provider>
     </ShellContext.Provider>
   );
