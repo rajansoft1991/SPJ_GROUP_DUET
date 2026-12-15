@@ -39,7 +39,7 @@ are not changed here. Rajan's decisions G1 to G7 and the Head Office rule stand 
 
 | Category | Complete and verified | Partial | Missing | Planned | Blocked | Covered elsewhere | Total |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Organisation and system | 3 | 3 | 0 | 2 | 0 | 0 | 8 |
+| Organisation and system | 4 | 3 | 0 | 1 | 0 | 0 | 8 |
 | Party | 0 | 2 | 6 | 0 | 0 | 0 | 8 |
 | Products and items | 0 | 1 | 7 | 0 | 0 | 0 | 8 |
 | Accounting and banking | 0 | 4 | 1 | 0 | 0 | 0 | 5 |
@@ -49,7 +49,7 @@ are not changed here. Rajan's decisions G1 to G7 and the Head Office rule stand 
 | People and production | 0 | 3 | 4 | 0 | 0 | 2 | 9 |
 | Business-specific (one path per business category, later) | 0 | 0 | 15 | 0 | 0 | 0 | 15 |
 | Universal data transition | 0 | 0 | 0 | 0 | 1 | 0 | 1 |
-| **All** | **3** | **21** | **41** | **2** | **1** | **5** | **73** |
+| **All** | **4** | **21** | **41** | **1** | **1** | **5** | **73** |
 
 ## 4. Register
 
@@ -63,7 +63,7 @@ The six locked levels are not changed by this register.
 | MR-ORG-02 | Business category, sub-category, type | Classification levels 2-4 | `business_categories`, `business_sub_categories`, `business_types`; Group Business pages; ARCHITECTURE.md | Org record | Group | Group (unchanged) | code, name, parent, modules | ORG-01 | Group Business, selector | AP: group admin | - | - | Existing tests | Complete and verified |
 | MR-ORG-03 | Company | Legal entity; accounts stay separate per company | `companies` (legal_name, short_name, tax_id, base_currency, fiscal_year_start, costing_method); no address, state, PAN or contact fields | Org record | Group | Group | + registered address, state, PAN, GSTIN per registration, contacts | ORG-01 | Group Companies, Company | AP | P2 | MASTER-06 | Address and state saved; reports unchanged | Partial |
 | MR-ORG-04 | Branch / location | Where work happens; one company's own record (G7) | `branches` + group-level `locations` (old shared design still running); `branches.gstin`, `kind` | Org record | Company branch on a group location | Company-owned location (G7), no sync between companies | code, name, address, GSTIN, kind, business types | ORG-03 | Branches, Group Branches, selector | AP / CO admin.branch | P2 | Separate ORG PR (needs approval) | Two companies at one address stay independent | Planned |
-| MR-ORG-05 | Head Office (optional) | At most one active HO, only by explicit choice | PR 33 (ORG-01) in review, not merged | Org record | Company | Company | is_head_office flag | ORG-04 | Branches | CO admin.branch | P1 | PR 33 | PR 33 tests | Planned |
+| MR-ORG-05 | Head Office (optional) | At most one active HO, only by explicit choice | PR 33 (ORG-01) merged 15 Dec: migration `00038_one_head_office.sql`, `backend/internal/admin/headoffice*_test.go`, `frontend/src/components/admin/head-office.test.tsx` | Org record | Company | Company (unchanged) | head office choice per company | ORG-04 | Branches | CO admin.branch | - | - | PR 33 tests | Complete and verified |
 | MR-ORG-06 | Financial year and periods | Year-end closing and locking; never part of a master's identity | `companies.fiscal_year_start`, `fiscal_closings`; no FY or period master | Setting | Company | Company | start month, closed periods, lock dates | ORG-03 | Year-end closing, all vouchers | CO finance.closing | P2 | MASTER-06 | Closed period refuses posting; masters unaffected by FY | Partial |
 | MR-ORG-07 | Document number series | Voucher numbering per company, branch, document, FY | `number_series` counters only; no prefix/format screen | Setting | Company + branch + FY | Company + branch + FY | prefix, padding, next number, reset rule | ORG-04, ORG-06 | All vouchers | CO admin.company | P3 | MASTER-06 | Format change never renumbers saved documents | Partial |
 | MR-ORG-08 | Users, roles, permissions, approval limits | Who may do what, where | `users`, `roles`, `role_permissions`, `role_assignments`, `role_approval_limits`, overrides; admin pages and tests | Access | Company (+ branch/type scope) | Unchanged; master rights added by MASTER-02 | role, resource, action, scope | ORG-01..04 | Users, Roles | CO admin.user / admin.role | - | - | Existing tests | Complete and verified |
