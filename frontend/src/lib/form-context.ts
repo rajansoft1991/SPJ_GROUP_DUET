@@ -69,7 +69,7 @@ export function refusedText(refused: boolean, company: { branches: { id: string;
 
 export function useEntryContext(
   options: FormOptions,
-  doc?: { branch: { id: string; name?: string }; businessType: { id: string }; linked: boolean },
+  doc?: { branch: { id: string; name?: string; code?: string }; businessType: { id: string }; linked: boolean; can?: { edit: boolean } },
   /** The form's resource: checks the user's current rights at the entry's own branch. */
   resource?: string,
 ) {
@@ -108,6 +108,16 @@ export function useEntryContext(
   const rowAllows = !!row && (doc ? row.canEdit : row.canCreate);
   const rightAllows = !resource || can(perms, resource, doc ? "EDIT" : "CREATE", branchId);
   const revoked = !!branchId && !(rowAllows && rightAllows);
+  // A saved draft is changed where it is saved: the server needs EDIT at that branch (CheckSource:
+  // the ordinary right, and while the rule is on only a grant whose place is stated) whatever new
+  // branch is chosen. So that right is tracked on its own, from the user's live rights at the saved
+  // branch and the document's own edit flag as last fetched: a known denial from either blocks
+  // saving, and choosing another branch never lifts it. The options row is not used here: a branch
+  // that is closed or no longer mapped may be missing from the options while the draft can still be
+  // corrected from it.
+  const sourceEdit = !doc || ((!resource || can(perms, resource, "EDIT", doc.branch.id)) && doc.can?.edit !== false);
+  const sourceKnown = doc ? (options.branches.find((b) => b.id === doc.branch.id) ?? company.branches.find((b) => b.id === doc.branch.id) ?? doc.branch) : undefined;
+  const sourceName = sourceKnown ? `${sourceKnown.name ?? "the branch where it is saved"}${sourceKnown.code ? ` (${sourceKnown.code})` : ""}` : "";
   const known = row ?? company.branches.find((b) => b.id === branchId) ?? (doc && doc.branch.id === branchId ? doc.branch : undefined);
   const ownName: { name: string; code?: string } = {
     name: known?.name ?? "this branch",
@@ -182,7 +192,7 @@ export function useEntryContext(
      * deliberately, a branch where the user may no longer make this entry, or a branch not set up.
      * The forms disable their save buttons and send nothing while this is true.
      */
-    blocked: !branchId || awaitingType || revoked || notReady || typeBlocked,
+    blocked: !branchId || awaitingType || revoked || notReady || typeBlocked || !sourceEdit,
     /** Sentence for the form when the working branch does not allow this entry, else null. */
     refused: start.refused && !branchId && workingName ? `You cannot make this entry at ${workingName.name} (${workingName.code}), your working branch. Choose a branch below, or change your working context.` : null,
     /** Sentence while a branch or line of business must still be chosen here; gone once chosen. */
@@ -193,7 +203,11 @@ export function useEntryContext(
           ? "The line of business you last used is no longer valid at this branch. Choose it again below."
           : null,
     /** Sentence when the user may no longer make or edit this entry at its branch. */
-    revokedText: revoked ? revokedText(ownName, !!doc, !row) : null,
+    revokedText: !sourceEdit
+      ? `You can no longer edit this saved draft at ${sourceName}, where it is saved. Choosing another branch cannot restore it: the draft is changed where it is saved. What you typed is kept, but it cannot be saved until your access there is restored.`
+      : revoked
+        ? revokedText(ownName, !!doc, !row)
+        : null,
     /** Sentence while the line of business is missing or no longer valid here; gone once chosen. */
     typeText,
     /** Sentence when the working context changed after this form opened. */

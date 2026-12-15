@@ -150,6 +150,16 @@ another document keeps its locked Branch and says why. The same check runs in jo
 payments and stock documents. Changing only the working Branch in the top bar is not a loss of
 access to the open entry's own Branch, and changes nothing in the form.
 
+**A saved draft is changed where it is saved.** Editing an existing, unlinked draft also needs
+EDIT at the Branch where it is saved, whatever new Branch is chosen (the server's source check:
+the ordinary right, and while the rule is on only a grant whose place is stated). The form tracks
+that right on its own, from the user's live rights at the saved Branch and the document's own edit
+flag as last fetched; a known denial from either disables both saves and any submit, with the
+reason that choosing another Branch cannot restore it, and what was typed is kept. Saving comes
+back when access there is restored. The options list is not used for this: a saved Branch that is
+closed or no longer mapped may be missing from it while the user may still correct the draft. New
+entries have no saved Branch and still move only on a deliberate allowed choice.
+
 **Line of business checked at every save.** For invoices, bills, quotations and orders the Type
 is checked against the current options, not only the state when the form opened. With the rule
 on, a Type that is missing, or no longer mapped at the Branch, disables both save actions with

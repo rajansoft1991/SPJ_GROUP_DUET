@@ -662,3 +662,173 @@ describe("round 3: existing drafts whose branch is lost", () => {
     expect([body.branchId, body.businessTypeId, body.notes]).toEqual(["b-pc", T.cement.typeId, "Existing and freight"]);
   });
 });
+
+// ---------- Round 4 ----------
+// A saved, unlinked draft needs EDIT where it is saved (the server's CheckSource), whatever
+// branch is chosen as its new destination. Rights, the document's own edit flag and the options
+// are refetched while the editor stays mounted. Synthetic data only.
+
+const viewOnlyPL: Rights = { "b-pl": ["VIEW"], "b-pc": ALL };
+const baseLines = draft.lines;
+const DRAFTS = [
+  {
+    name: "sales invoice",
+    spec: SPECS[0],
+    doc: { ...draft, businessType: { id: T.fret.typeId, name: T.fret.type }, linked: false },
+    path: /\/sales\/invoices\/inv-1$/,
+    page: () => <InvoiceFormView invoiceId="inv-1" />,
+  },
+  {
+    name: "purchase bill",
+    spec: SPECS[1],
+    doc: {
+      ...draft, id: "inv-1", billDate: "2026-12-10", supplierId: "su1", supplier: draft.customer, supplierInvoiceNo: "SUP-1", supplierInvoiceDate: "2026-12-09",
+      reverseCharge: false, receipt: null, businessType: { id: T.fret.typeId, name: T.fret.type }, linked: false, lines: baseLines,
+    },
+    path: /\/purchase\/bills\/inv-1$/,
+    page: () => <BillFormView billId="inv-1" />,
+  },
+  {
+    name: "sales order",
+    spec: SPECS[3],
+    doc: {
+      ...draft, id: "inv-1", kind: "sales_order", orderDate: "2026-12-10", untilDate: "2026-12-20", partyId: "cu1", party: draft.customer, reverseCharge: false,
+      source: null, convertedTo: null, businessType: { id: T.fret.typeId, name: T.fret.type }, lines: baseLines,
+      can: { edit: true, delete: true, approve: true, cancel: false, print: true, convert: false },
+    },
+    path: /\/sales\/orders\/inv-1$/,
+    page: () => <OrderFormView kind="sales_order" orderId="inv-1" />,
+  },
+];
+
+async function openSaved(d: (typeof DRAFTS)[number], enforced: boolean) {
+  const { server, c } = setup(d.spec, both, { company: apF, enforced });
+  server.on("GET", d.path, d.doc);
+  server.on("PUT", d.path, { id: "inv-1" });
+  saveContext("u1", { view: "company", companyId: "c-sdfa", branchId: "b-pl", typeId: T.fret.typeId });
+  const u = userEvent.setup();
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const ui = () => (
+    <QueryClientProvider client={qc}>
+      <AppShell>{d.page()}</AppShell>
+    </QueryClientProvider>
+  );
+  const r = render(ui());
+  await u.type(await findField("Notes"), " and freight");
+  const mode = { operationalScope: enforced ? ("enforce" as const) : ("off" as const) };
+  return {
+    server, u, c, qc,
+    /** The user's rights change (EDIT at Palamu revoked, or restored). */
+    rights: (rights: Rights) => {
+      h.perms = branchRights(c, d.spec.resource, rights, mode);
+      act(() => r.rerender(ui()));
+    },
+    /** The server's answers change: the document's own edit flag (same version) and the options. */
+    serverData: async (rights: Rights, canEdit: boolean) => {
+      server.replace("GET", d.path, { ...d.doc, can: { ...d.doc.can, edit: canEdit } });
+      server.replace("GET", d.spec.options!, offered(docOptions(c, rights, enforced)));
+      await refetchAll(qc);
+    },
+  };
+}
+
+const SOURCE_TEXT = /choosing another branch cannot restore it/i;
+
+describe.each([
+  ["enforce", true],
+  ["off", false],
+])("round 4 (%s mode): saved draft, EDIT revoked where it is saved", (_m, enforced) => {
+  describe.each(DRAFTS.map((d) => [d.name, d] as const))("%s", (_n, d) => {
+    for (const order of ["rights first", "document first", "after the destination was chosen"] as const) {
+      it(`${order}: choosing Palamu Cement does not unlock saving; restored access does, with exact ids`, async () => {
+        const s = await openSaved(d, enforced);
+        if (order === "after the destination was chosen") await s.u.selectOptions(select(/branch/i), "b-pc");
+        if (order === "document first") {
+          await s.serverData(viewOnlyPL, false);
+          s.rights(viewOnlyPL);
+        } else {
+          s.rights(viewOnlyPL);
+          await s.serverData(viewOnlyPL, false);
+        }
+        if (order !== "after the destination was chosen") {
+          for (const b of saveButtons()) expect((b as HTMLButtonElement).disabled).toBe(true);
+          await s.u.selectOptions(select(/branch/i), "b-pc");
+        }
+        expect(shown(select(/branch/i))).toEqual({ id: "b-pc", text: "Palamu Cement" });
+        expect(field("Notes").value).toBe("Existing and freight");
+        await trySave(s.u, "Notes");
+        expect(s.server.mutations()).toHaveLength(0);
+        for (const b of saveButtons()) expect((b as HTMLButtonElement).disabled).toBe(true);
+        expect(screen.getByText(SOURCE_TEXT)).toBeTruthy();
+
+        // Access comes back: the rights and the document's flag both allow editing at Palamu.
+        s.rights(both);
+        await s.serverData(both, true);
+        expect(screen.queryByText(SOURCE_TEXT)).toBeNull();
+        expect(field("Notes").value).toBe("Existing and freight");
+        await s.u.click(screen.getByRole("button", { name: /save draft/i }));
+        await waitFor(() => expect(s.server.mutations()).toHaveLength(1));
+        const call = s.server.mutations()[0];
+        expect(call.method).toBe("PUT");
+        const body = call.body as Body;
+        // Rule on: Cement, the type mapped at Palamu Cement. Off: the draft's own type is kept, as
+        // documented (any type of the company is accepted), and the select shows what is sent.
+        expect([body.branchId, body.businessTypeId, body.notes]).toEqual(["b-pc", enforced ? T.cement.typeId : T.fret.typeId, "Existing and freight"]);
+        const typeSelect = screen.queryByRole("combobox", { name: /line of business/i }) as HTMLSelectElement | null;
+        if (typeSelect) expect(typeSelect.value).toBe(body.businessTypeId);
+      });
+    }
+
+    it("rights alone revoked (the document not refetched yet) already blocks saving", async () => {
+      const s = await openSaved(d, enforced);
+      s.rights(viewOnlyPL);
+      await s.u.selectOptions(select(/branch/i), "b-pc");
+      await trySave(s.u, "Notes");
+      expect(s.server.mutations()).toHaveLength(0);
+      expect(screen.getByText(SOURCE_TEXT)).toBeTruthy();
+    });
+
+    it("the document's refetched edit flag alone (rights unchanged) already blocks saving", async () => {
+      const s = await openSaved(d, enforced);
+      await s.serverData(both, false);
+      await s.u.selectOptions(select(/branch/i), "b-pc");
+      await trySave(s.u, "Notes");
+      expect(s.server.mutations()).toHaveLength(0);
+      expect(screen.getByText(SOURCE_TEXT)).toBeTruthy();
+    });
+
+    it("control: EDIT kept at Palamu but Palamu no longer offered (row gone) still allows a deliberate correction", async () => {
+      const s = await openSaved(d, enforced);
+      // Palamu's row is gone from the options (closed, or its mapping no longer fits); the right to
+      // edit where the draft is saved and the document's own flag are unchanged.
+      s.server.replace("GET", d.spec.options!, { ...docOptions(s.c, both, enforced), branches: docOptions(s.c, both, enforced).branches.filter((b) => b.id !== "b-pl") });
+      await refetchAll(s.qc);
+      await s.u.selectOptions(select(/branch/i), "b-pc");
+      expect(screen.queryByText(SOURCE_TEXT)).toBeNull();
+      await s.u.click(screen.getByRole("button", { name: /save draft/i }));
+      await waitFor(() => expect(s.server.mutations()).toHaveLength(1));
+      expect((s.server.mutations()[0].body as Body).branchId).toBe("b-pc");
+    });
+  });
+});
+
+describe("round 4: a new entry still moves deliberately (no saved source)", () => {
+  it("a new invoice whose branch is lost saves at the chosen allowed branch", async () => {
+    const spec = SPECS[0];
+    const { server, c } = setup(spec, both, { company: apF });
+    saveContext("u1", { view: "company", companyId: "c-sdfa", branchId: "b-pl", typeId: T.fret.typeId });
+    const u = userEvent.setup();
+    const s = renderPage(spec);
+    await u.type(await findField("Notes"), "New one");
+    h.perms = branchRights(c, spec.resource, viewOnlyPL, { operationalScope: "enforce" });
+    act(() => s.again());
+    server.replace("GET", spec.options!, offered(docOptions(c, viewOnlyPL, true)));
+    await refreshOptions(s);
+    await u.selectOptions(select(/branch/i), "b-pc");
+    expect(screen.queryByText(SOURCE_TEXT)).toBeNull();
+    await u.click(screen.getByRole("button", { name: /save draft/i }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].method).toBe("POST");
+    expect((server.mutations()[0].body as Body).branchId).toBe("b-pc");
+  });
+});
