@@ -41,7 +41,8 @@ The same Company, Branch and Type chosen through any built view give **exactly t
 | 10 | Consolidated View | several Companies, Branches or lines of business at once (multi-business reporting), reporting only | **Future** | separate approval |
 
 There is no fourth built view, no placeholder tab and no hidden route for 01, 02, 03, 06, 08, 09
-or 10. The searchable marker `TODO(operational-views)` sits at the shared selector definition
+or 10. The Business / Modules menu switch (MASTER-01) is not a view: it regroups the same
+menu entries and never changes the operational context; View 09 Module Wise stays future. The searchable marker `TODO(operational-views)` sits at the shared selector definition
 ([context-selector.tsx](../frontend/src/components/shell/context-selector.tsx)).
 
 ## 3. The built views

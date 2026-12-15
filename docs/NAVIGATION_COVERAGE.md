@@ -1,0 +1,141 @@
+# SPJ_GROUP_DUET: Navigation inventory and menu coverage (MASTER-01)
+
+Status: delivered in MASTER-01 (navigation only). Generated from `frontend/src/lib/menu.ts` and checked by
+`frontend/src/lib/navigation.test.ts`; if this table and the code ever differ, the code and its tests win and this
+file must be corrected in the same PR.
+
+## 1. What this covers
+
+- Every page a user can open from a menu (51) and every direct new-entry link (14).
+- Each one is defined once, in `DESTINATIONS` or `ACTIONS_NEW` in `frontend/src/lib/menu.ts`, with a stable key.
+- The Modules menu (`MENU`), the Business menu (`businessMenu` in `frontend/src/lib/navigation.ts`), the dashboard
+  and search (`searchEntries`) are all derived from those two tables. Nothing is defined twice.
+- The menu style changes only how these are grouped. It grants nothing: each entry is shown only when the same rule
+  as before allows it, and the server still checks every request.
+
+## 2. Rules every entry follows (as tested)
+
+| Rule | Where it is enforced | Test |
+| --- | --- | --- |
+| A page shows only if its module is on for the company and the user has VIEW (company-wide or at some branch) | `mayOpen` in `lib/menu.ts` | navigation.test.ts "rights decide" |
+| Administration pages need a company-wide VIEW grant; a branch-only grant never opens them | `mayOpen` | "administration needs a company-wide right" |
+| Group Business pages need a group administrator; Backups need a super admin | `mayOpen` | same |
+| A new-entry link shows only if its list page is open to the user AND CREATE holds at the working branch (same rule as the page's own Add button) | `mayCreate` in `lib/navigation.ts` | "branch-limited", "entry without VIEW", "type grant alone" |
+| Read, create, edit, approve, export and print stay separate rights. Menus offer only open (VIEW) and new (CREATE). Approve, edit, export and print are actions on a record inside its page, each checked on its own right | page toolbars, server | existing page tests |
+| Both menus show exactly the same pages for every user | derived from one table | "both menus hold exactly the same pages", `same()` checks |
+| No duplicate keys, no duplicate search results, no empty group | | "keys are unique", "search lists each page and entry once" |
+| No link to an unbuilt feature: every entry has its own built screen, never the generic placeholder frame | `src/app/c/[companyId]/...` | "no link to an unbuilt feature" |
+| Business > Vouchers > Sales invoice and Modules > Sales > Sales invoices > Add open the same editor (`sales/invoices/new`) | `ACTIONS_NEW[].of` | "each create entry point opens the editor its own page's Add button opens", menu-switch.test.tsx |
+
+## 3. Pages (51)
+
+Scope words: "Follows the working branch" = rows follow the branch chosen in the selector; at company level, every
+branch the user may see; never filtered by line of business. "Whole company" = the same rows whatever branch is chosen.
+"This company only" = a master owned by this company, shared by its branches and lines of business, not by other companies.
+
+| Key | Title | Path | Action | Resource | Permission needed | Actual data scope | Modules placement | Business placement | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sales.quotations | Quotations | `sales/quotations` | Open list/page | `sales.quotation` | sales.quotation VIEW; module `sales` on | Follows the working branch | Sales | Orders & workflows | Built, in both menus |
+| sales.orders | Sales orders | `sales/orders` | Open list/page | `sales.order` | sales.order VIEW; module `sales` on | Follows the working branch | Sales | Orders & workflows | Built, in both menus |
+| sales.invoices | Sales invoices | `sales/invoices` | Open list/page | `sales.invoice` | sales.invoice VIEW; module `sales` on | Follows the working branch | Sales | Registers | Built, in both menus |
+| sales.credit-notes | Credit notes | `sales/credit-notes` | Open list/page | `sales.credit_note` | sales.credit_note VIEW; module `sales` on | Follows the working branch | Sales | Registers | Built, in both menus |
+| sales.einvoices | E-invoices | `sales/einvoices` | Open list/page | `sales.invoice` | sales.invoice VIEW; module `sales` on | Follows the working branch | Sales | Compliance & closing | Built, in both menus |
+| sales.ewaybills | E-way bills | `sales/ewaybills` | Open list/page | `sales.invoice` | sales.invoice VIEW; module `sales` on | Follows the working branch | Sales | Compliance & closing | Built, in both menus |
+| sales.customers | Customers | `sales/customers` | Open list/page | `sales.customer` | sales.customer VIEW; module `sales` on | This company only | Sales | Masters | Built, in both menus |
+| purchase.orders | Purchase orders | `purchase/orders` | Open list/page | `purchase.order` | purchase.order VIEW; module `purchase` on | Follows the working branch | Purchase | Orders & workflows | Built, in both menus |
+| purchase.receipts | Goods receipts | `purchase/receipts` | Open list/page | `purchase.goods_receipt` | purchase.goods_receipt VIEW; module `purchase` on | Follows the working branch | Purchase | Orders & workflows | Built, in both menus |
+| purchase.bills | Purchase bills | `purchase/bills` | Open list/page | `purchase.bill` | purchase.bill VIEW; module `purchase` on | Follows the working branch | Purchase | Registers | Built, in both menus |
+| purchase.debit-notes | Debit notes | `purchase/debit-notes` | Open list/page | `purchase.debit_note` | purchase.debit_note VIEW; module `purchase` on | Follows the working branch | Purchase | Registers | Built, in both menus |
+| purchase.suppliers | Suppliers | `purchase/suppliers` | Open list/page | `purchase.supplier` | purchase.supplier VIEW; module `purchase` on | This company only | Purchase | Masters | Built, in both menus |
+| inventory.items | Items | `inventory/items` | Open list/page | `inventory.item` | inventory.item VIEW; module `inventory` on | This company only | Inventory | Masters | Built, in both menus |
+| inventory.transfers | Stock transfers | `inventory/transfers` | Open list/page | `inventory.stock_transfer` | inventory.stock_transfer VIEW; module `inventory` on | Follows the working branch | Inventory | Registers | Built, in both menus |
+| inventory.adjustments | Stock adjustments | `inventory/adjustments` | Open list/page | `inventory.stock_adjustment` | inventory.stock_adjustment VIEW; module `inventory` on | Follows the working branch | Inventory | Registers | Built, in both menus |
+| inventory.ledger | Stock ledger | `inventory/ledger` | Open list/page | `inventory.stock_ledger` | inventory.stock_ledger VIEW; module `inventory` on | Follows the working branch | Inventory | Registers | Built, in both menus |
+| manufacturing.boms | Bills of materials | `manufacturing/boms` | Open list/page | `manufacturing.bom` | manufacturing.bom VIEW; module `manufacturing` on | This company only | Manufacturing | Masters | Built, in both menus |
+| manufacturing.production | Production orders | `manufacturing/production` | Open list/page | `manufacturing.production_order` | manufacturing.production_order VIEW; module `manufacturing` on | Follows the working branch | Manufacturing | Orders & workflows | Built, in both menus |
+| pos.sales | POS sales | `pos/sales` | Open list/page | `pos.sale` | pos.sale VIEW; module `pos` on | Follows the working branch | Point of sale | Registers | Built, in both menus |
+| pos.returns | Counter returns | `pos/returns` | Open list/page | `pos.sale` | pos.sale VIEW; module `pos` on | Follows the working branch | Point of sale | Registers | Built, in both menus |
+| pos.sessions | Cash sessions | `pos/sessions` | Open list/page | `pos.session` | pos.session VIEW; module `pos` on | Follows the working branch | Point of sale | Orders & workflows | Built, in both menus |
+| finance.journals | Journal entries | `finance/journals` | Open list/page | `finance.journal` | finance.journal VIEW; module `finance` on | Follows the working branch | Finance | Registers | Built, in both menus |
+| finance.accounts | Chart of accounts | `finance/accounts` | Open list/page | `finance.account` | finance.account VIEW; module `finance` on | This company only | Finance | Masters | Built, in both menus |
+| finance.payments | Payments and receipts | `finance/payments` | Open list/page | `finance.payment` | finance.payment VIEW; module `finance` on | Follows the working branch | Finance | Registers | Built, in both menus |
+| finance.tds | TDS register | `finance/tds` | Open list/page | `finance.payment` | finance.payment VIEW; module `finance` on | Follows the working branch | Finance | Registers | Built, in both menus |
+| finance.bank | Bank reconciliation | `finance/bank` | Open list/page | `finance.bank` | finance.bank VIEW; module `finance` on | Whole company | Finance | Compliance & closing | Built, in both menus |
+| finance.closing | Year-end closing | `finance/closing` | Open list/page | `finance.period` | finance.period VIEW; module `finance` on | Whole company | Finance | Compliance & closing | Built, in both menus |
+| hr.employees | Employees | `hr/employees` | Open list/page | `hr.employee` | hr.employee VIEW; module `hr` on | Follows the working branch | HR | Masters | Built, in both menus |
+| hr.attendance | Attendance | `hr/attendance` | Open list/page | `hr.attendance` | hr.attendance VIEW; module `hr` on | Follows the working branch | HR | HR & payroll | Built, in both menus |
+| hr.leave | Leave | `hr/leave` | Open list/page | `hr.leave` | hr.leave VIEW; module `hr` on | Follows the working branch | HR | HR & payroll | Built, in both menus |
+| payroll.runs | Payroll runs | `payroll/runs` | Open list/page | `payroll.run` | payroll.run VIEW; module `payroll` on | Follows the working branch | Payroll | HR & payroll | Built, in both menus |
+| payroll.payslips | Payslips | `payroll/payslips` | Open list/page | `payroll.payslip` | payroll.payslip VIEW; module `payroll` on | Follows the working branch | Payroll | HR & payroll | Built, in both menus |
+| payroll.settings | Payroll rules | `payroll/settings` | Open list/page | `payroll.run` | payroll.run VIEW; module `payroll` on | Whole company | Payroll | Masters | Built, in both menus |
+| reports.sales | Sales reports | `reports/sales` | Open list/page | `reports.sales` | reports.sales VIEW; module `reports` on | Follows the working branch | Reports | Reports | Built, in both menus |
+| reports.purchase | Purchase reports | `reports/purchase` | Open list/page | `reports.purchase` | reports.purchase VIEW; module `reports` on | Follows the working branch | Reports | Reports | Built, in both menus |
+| reports.inventory | Inventory reports | `reports/inventory` | Open list/page | `reports.inventory` | reports.inventory VIEW; module `reports` on | Follows the working branch | Reports | Reports | Built, in both menus |
+| reports.finance | Financial statements | `reports/finance` | Open list/page | `reports.finance` | reports.finance VIEW; module `reports` on | Follows the working branch | Reports | Reports | Built, in both menus |
+| reports.gst | GST returns | `reports/gst` | Open list/page | `reports.gst` | reports.gst VIEW; module `reports` on | Follows the working branch | Reports | Reports | Built, in both menus |
+| group.group | Group Company | `admin/group` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |
+| group.categories | Business Category | `admin/business-categories` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |
+| group.sub-categories | Business Sub-Category | `admin/sub-categories` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |
+| group.types | Type of Business | `admin/business-types` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |
+| group.companies | Company | `admin/group-companies` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |
+| group.branches | Branch Location | `admin/group-branches` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |
+| admin.company | Company settings | `admin/company` | Open list/page | `admin.company` | admin.company VIEW (company-wide grant only); module `admin` on | Whole company | Administration | Administration | Built, in both menus |
+| admin.branches | This company's branches | `admin/branches` | Open list/page | `admin.branch` | admin.branch VIEW (company-wide grant only); module `admin` on | Whole company | Administration | Administration | Built, in both menus |
+| admin.users | Users and access | `admin/users` | Open list/page | `admin.user` | admin.user VIEW (company-wide grant only); module `admin` on | Whole company | Administration | Administration | Built, in both menus |
+| admin.roles | Roles | `admin/roles` | Open list/page | `admin.role` | admin.role VIEW (company-wide grant only); module `admin` on | Whole company | Administration | Administration | Built, in both menus |
+| admin.audit | Audit log | `admin/audit` | Open list/page | `admin.audit` | admin.audit VIEW (company-wide grant only); module `admin` on | Whole company | Administration | Administration | Built, in both menus |
+| admin.recycle-bin | Recycle Bin | `admin/recycle-bin` | Open list/page | `admin.recycle_bin` | admin.recycle_bin VIEW (company-wide grant only); module `admin` on | Whole company | Administration | Administration | Built, in both menus |
+| admin.backups | Database Backup | `admin/backups` | Open list/page | `admin.company` | Super admin; module `admin` on | Whole database | Administration | Administration | Built, in both menus |
+
+## 4. New-entry links (14)
+
+Each opens the same editor route as the Add button on its list page. In the Business menu they come first in their
+section ("Vouchers & transactions" or "Orders & workflows"); in search they appear under "New entry".
+
+| Key | Title | Path | Action | Resource | Permission needed | Actual data scope | Modules placement | Business placement | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| new.sales-invoice | Sales invoice | `sales/invoices/new` | Create (new entry) | `sales.invoice` | VIEW on its list + CREATE at the working branch; module `sales` on | Follows the working branch | Sales › Sales invoices › Add | Vouchers & transactions | Built, same editor as Add |
+| new.purchase-bill | Purchase bill | `purchase/bills/new` | Create (new entry) | `purchase.bill` | VIEW on its list + CREATE at the working branch; module `purchase` on | Follows the working branch | Purchase › Purchase bills › Add | Vouchers & transactions | Built, same editor as Add |
+| new.receipt | Receipt | `finance/payments/new?kind=receipt` | Create (new entry) | `finance.payment` | VIEW on its list + CREATE at the working branch; module `finance` on | Follows the working branch | Finance › Payments and receipts › Add | Vouchers & transactions | Built, same editor as Add |
+| new.payment | Payment | `finance/payments/new?kind=payment` | Create (new entry) | `finance.payment` | VIEW on its list + CREATE at the working branch; module `finance` on | Follows the working branch | Finance › Payments and receipts › Add | Vouchers & transactions | Built, same editor as Add |
+| new.journal | Journal | `finance/journals/new` | Create (new entry) | `finance.journal` | VIEW on its list + CREATE at the working branch; module `finance` on | Follows the working branch | Finance › Journal entries › Add | Vouchers & transactions | Built, same editor as Add |
+| new.stock-transfer | Stock transfer | `inventory/transfers/new` | Create (new entry) | `inventory.stock_transfer` | VIEW on its list + CREATE at the working branch; module `inventory` on | Follows the working branch | Inventory › Stock transfers › Add | Vouchers & transactions | Built, same editor as Add |
+| new.stock-adjustment | Stock adjustment | `inventory/adjustments/new` | Create (new entry) | `inventory.stock_adjustment` | VIEW on its list + CREATE at the working branch; module `inventory` on | Follows the working branch | Inventory › Stock adjustments › Add | Vouchers & transactions | Built, same editor as Add |
+| new.credit-note | Credit note | `sales/credit-notes/new` | Create (new entry) | `sales.credit_note` | VIEW on its list + CREATE at the working branch; module `sales` on | Follows the working branch | Sales › Credit notes › Add | Vouchers & transactions | Built, same editor as Add |
+| new.debit-note | Debit note | `purchase/debit-notes/new` | Create (new entry) | `purchase.debit_note` | VIEW on its list + CREATE at the working branch; module `purchase` on | Follows the working branch | Purchase › Debit notes › Add | Vouchers & transactions | Built, same editor as Add |
+| new.pos-sale | POS sale | `pos/sales/new` | Create (new entry) | `pos.sale` | VIEW on its list + CREATE at the working branch; module `pos` on | Follows the working branch | Point of sale › POS sales › Add | Vouchers & transactions | Built, same editor as Add |
+| new.quotation | New quotation | `sales/quotations/new` | Create (new entry) | `sales.quotation` | VIEW on its list + CREATE at the working branch; module `sales` on | Follows the working branch | Sales › Quotations › Add | Orders & workflows | Built, same editor as Add |
+| new.sales-order | New sales order | `sales/orders/new` | Create (new entry) | `sales.order` | VIEW on its list + CREATE at the working branch; module `sales` on | Follows the working branch | Sales › Sales orders › Add | Orders & workflows | Built, same editor as Add |
+| new.purchase-order | New purchase order | `purchase/orders/new` | Create (new entry) | `purchase.order` | VIEW on its list + CREATE at the working branch; module `purchase` on | Follows the working branch | Purchase › Purchase orders › Add | Orders & workflows | Built, same editor as Add |
+| new.goods-receipt | New goods receipt | `purchase/receipts/new` | Create (new entry) | `purchase.goods_receipt` | VIEW on its list + CREATE at the working branch; module `purchase` on | Follows the working branch | Purchase › Goods receipts › Add | Orders & workflows | Built, same editor as Add |
+
+## 5. Routes deliberately not in either menu (with reason)
+
+| Route | Why it is not a menu entry |
+| --- | --- |
+| `dashboard` | Pinned at the top of both menus (not a section entry). |
+| `account` | Reached from the user menu (top right), for every signed-in user. |
+| `*/[id]` detail pages (invoices, bills, orders, quotations, notes, receipts, journals, payments, transfers, adjustments, POS sales and returns, POS sessions, production orders, payroll runs, accounts, users, roles) | Need a record id; opened from a row of their list. |
+| `*/[id]/edit` | Need a draft record id; opened from the record, only when the server says it may be edited. |
+| `*/[id]/print` | Need a record id; opened from the record's Print action (PRINT right). |
+| `payroll/payslips/[runId]/[employeeId]` | Opened from a payroll run. |
+| `[module]/[resource]` (generic frame) | Shows "Page not found" for any address that is not a defined page; no menu links to it. |
+| `select-company`, sign-in, password and two-step pages | Outside a company; not part of the company menus. |
+
+## 6. Creates that are not shortcuts (with reason)
+
+These masters and records are created inside their own page (a dialog or a step of another document), not on a
+separate route, so the menus offer the page and the page offers New:
+customers, suppliers, items, chart of accounts, employees, BOMs, production orders, payroll runs, POS sessions,
+POS returns (from a POS sale), e-invoices and e-way bills (from a sales invoice), bank reconciliation and year-end
+closing (inside their pages), leave requests, leave types and attendance (inside their pages). Adding a separate route for any of
+them is a later, separate change and is not part of MASTER-01.
+
+## 7. Known gaps found during the inventory (not changed here)
+
+- Leave types are managed inside the Leave page (Add a leave type), not as their own menu entry. That is fine for
+  now; the register records it as Covered elsewhere (MR-PPL-03).
+- The units, payment modes, TDS sections, note reasons, adjustment reasons and Indian state list are fixed lists in
+  code, not masters. See the register.
+- Payment and receipt share one list page; in the Business menu the two new-entry links do not show as "active"
+  while their editor is open (the list page does). Cosmetic only.
