@@ -132,65 +132,70 @@ type errLocation struct{ field, msg string }
 func (e errLocation) Error() string { return e.msg }
 
 // attach opens the location for the company: it reopens the company's branch there, or adds one.
-// A company made without a head office gets one this way: the first location it opens becomes it.
-func attach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (bool, error) {
-	var hasHead bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM branches WHERE company_id = $1 AND kind = 'head_office' AND is_active)`,
-		company).Scan(&hasHead); err != nil {
-		return false, err
-	}
-	var bid uuid.UUID
+// Opening never makes a head office (ORG-01): a new branch is an ordinary branch, whatever the
+// order of mapping and whether or not the company has a head office. A reopened branch keeps its
+// own kind (plant, warehouse, store, office or branch). A closed former head office reopens as an
+// ordinary branch, returned in taken, so it never takes the designation back without an explicit
+// choice.
+func attach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (opened bool, taken *headChange, err error) {
+	var b branchRef
 	var active bool
-	err := tx.QueryRow(ctx, `SELECT id, is_active FROM branches WHERE company_id = $1 AND location_id = $2`, company, loc).Scan(&bid, &active)
+	var kind, short string
+	err = tx.QueryRow(ctx, `SELECT b.id, b.code, b.name, b.is_active, b.kind, c.short_name FROM branches b JOIN companies c ON c.id = b.company_id
+		WHERE b.company_id = $1 AND b.location_id = $2`, company, loc).Scan(&b.ID, &b.Code, &b.Name, &active, &kind, &short)
 	if err == nil {
 		if active {
-			return false, nil
+			return false, nil, nil
 		}
-		if hasHead {
-			_, err = tx.Exec(ctx, `UPDATE branches SET is_active = true WHERE id = $1`, bid)
-		} else {
-			_, err = tx.Exec(ctx, `UPDATE branches SET is_active = true, kind = 'head_office' WHERE id = $1`, bid)
+		if kind == headOffice {
+			_, err = tx.Exec(ctx, `UPDATE branches SET is_active = true, kind = 'branch' WHERE id = $1`, b.ID)
+			return true, &headChange{Company: company, Short: short, Branch: b, How: "reopened as a branch"}, err
 		}
-		return true, err
+		_, err = tx.Exec(ctx, `UPDATE branches SET is_active = true WHERE id = $1`, b.ID)
+		return true, nil, err
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
+		return false, nil, err
 	}
-	var code, short, other string
+	var code, other string
 	if err := tx.QueryRow(ctx, `SELECT l.code, c.short_name, COALESCE((SELECT b.name FROM branches b WHERE b.company_id = c.id AND b.code = l.code), '')
 		  FROM locations l, companies c WHERE l.id = $1 AND c.id = $2`, loc, company).Scan(&code, &short, &other); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if other != "" {
-		return false, errLocation{"companyIds", fmt.Sprintf("%s already has a location with code %s (%s). Change one of the codes first.", short, code, other)}
-	}
-	kind := "branch"
-	if !hasHead {
-		kind = "head_office"
+		return false, nil, errLocation{"companyIds", fmt.Sprintf("%s already has a location with code %s (%s). Change one of the codes first.", short, code, other)}
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO branches (id, company_id, location_id, code, name, kind, address)
-		SELECT $1, $2, l.id, l.code, l.name, $4, l.address FROM locations l WHERE l.id = $3`,
-		uuid.Must(uuid.NewV7()), company, loc, kind)
-	return true, err
+		SELECT $1, $2, l.id, l.code, l.name, 'branch', l.address FROM locations l WHERE l.id = $3`,
+		uuid.Must(uuid.NewV7()), company, loc)
+	return true, nil, err
 }
 
-// detach closes the company's branch at the location. Its records stay; the head office cannot go.
-func detach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (bool, error) {
-	var kind, short, name string
+// detach closes the company's branch at the location; its records stay. Closing the head office
+// needs confirmHead: it then becomes an ordinary closed branch, the company continues without a
+// head office, and no other branch is promoted (ORG-01). Without confirmHead it returns
+// errHeadConfirm and changes nothing.
+func detach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID, confirmHead bool) (bool, *headChange, error) {
+	var b branchRef
+	var kind, short string
 	var active bool
-	err := tx.QueryRow(ctx, `SELECT b.kind, b.is_active, c.short_name, b.name FROM branches b JOIN companies c ON c.id = b.company_id
-		WHERE b.company_id = $1 AND b.location_id = $2`, company, loc).Scan(&kind, &active, &short, &name)
+	err := tx.QueryRow(ctx, `SELECT b.id, b.code, b.name, b.kind, b.is_active, c.short_name FROM branches b JOIN companies c ON c.id = b.company_id
+		WHERE b.company_id = $1 AND b.location_id = $2`, company, loc).Scan(&b.ID, &b.Code, &b.Name, &kind, &active, &short)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !active) {
-		return false, nil
+		return false, nil, nil
 	}
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	if kind == "head_office" {
-		return false, errLocation{"companyIds", fmt.Sprintf("%s is the head office of %s, so it cannot be taken away from it. Make another location its head office first.", name, short)}
+	if kind == headOffice {
+		if !confirmHead {
+			return false, nil, errHeadConfirm{[]string{fmt.Sprintf("%s (%s) is the head office of %s", b.Name, b.Code, short)}}
+		}
+		_, err = tx.Exec(ctx, `UPDATE branches SET is_active = false, kind = 'branch' WHERE id = $1`, b.ID)
+		return true, &headChange{Company: company, Short: short, Branch: b, How: "unmapped"}, err
 	}
-	_, err = tx.Exec(ctx, `UPDATE branches SET is_active = false WHERE company_id = $1 AND location_id = $2`, company, loc)
-	return true, err
+	_, err = tx.Exec(ctx, `UPDATE branches SET is_active = false WHERE id = $1`, b.ID)
+	return true, nil, err
 }
 
 // writeLocationErr answers a failed change: a field problem, a clash of codes, or a server error.
@@ -199,6 +204,7 @@ func writeLocationErr(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.As(err, &le):
 		invalid(w, map[string]string{le.field: le.msg})
+	case writeHeadErr(w, err):
 	case isUnique(err):
 		invalid(w, map[string]string{"code": "A company at this location already has another location with this code."})
 	default:
@@ -254,7 +260,7 @@ func (h *Handler) createLocation(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for _, c := range in.CompanyIDs {
-			if _, err := attach(q.ctx, tx, c, id); err != nil {
+			if _, _, err := attach(q.ctx, tx, c, id); err != nil {
 				return err
 			}
 		}
@@ -378,6 +384,8 @@ func (h *Handler) deleteLocation(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) setLocationCompanies(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		CompanyIDs []uuid.UUID `json:"companyIds"`
+		// ConfirmHeadOfficeRemoval confirms taking away a company whose head office is here.
+		ConfirmHeadOfficeRemoval bool `json:"confirmHeadOfficeRemoval"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -408,25 +416,37 @@ func (h *Handler) setLocationCompanies(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		added, removed := 0, 0
+		var taken []headChange
+		var confirm errHeadConfirm
 		for _, c := range all {
+			var changed bool
+			var t *headChange
 			if slices.Contains(in.CompanyIDs, c) {
-				changed, err := attach(q.ctx, tx, c, id)
-				if err != nil {
-					return err
-				}
-				if changed {
-					added++
-				}
+				changed, t, err = attach(q.ctx, tx, c, id)
 			} else {
-				changed, err := detach(q.ctx, tx, c, id)
-				if err != nil {
-					return err
-				}
-				if changed {
-					removed++
-				}
+				changed, t, err = detach(q.ctx, tx, c, id, in.ConfirmHeadOfficeRemoval)
+			}
+			var hc errHeadConfirm
+			if errors.As(err, &hc) {
+				confirm.names = append(confirm.names, hc.names...)
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if t != nil {
+				taken = append(taken, *t)
+			}
+			if changed && slices.Contains(in.CompanyIDs, c) {
+				added++
+			} else if changed {
+				removed++
 			}
 		}
+		if len(confirm.names) > 0 {
+			return confirm
+		}
+		q.auditTaken(tx, taken)
 		q.audit(tx, "group.location_companies", "location", id.String(), map[string]any{"location": name, "added": added, "removed": removed})
 		return nil
 	})
@@ -442,6 +462,8 @@ func (h *Handler) setLocationCompanies(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) setCompanyLocations(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		LocationIDs []uuid.UUID `json:"locationIds"`
+		// ConfirmHeadOfficeRemoval confirms taking away the company's head office.
+		ConfirmHeadOfficeRemoval bool `json:"confirmHeadOfficeRemoval"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -469,21 +491,17 @@ func (h *Handler) setCompanyLocations(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		added, removed := 0, 0
-		// Ticked locations open in the order given, so for a company without a head office
-		// the first one becomes it; then the rest close.
-		order := slices.Compact(slices.Clone(in.LocationIDs))
+		var taken []headChange
+		// The order of the ticked locations makes no difference: every newly opened one is an
+		// ordinary branch (ORG-01).
 		for _, l := range all {
-			if !slices.Contains(order, l) {
-				order = append(order, l)
-			}
-		}
-		for _, l := range order {
 			var changed bool
+			var t *headChange
 			open := slices.Contains(in.LocationIDs, l)
 			if open {
-				changed, err = attach(q.ctx, tx, company, l)
+				changed, t, err = attach(q.ctx, tx, company, l)
 			} else {
-				changed, err = detach(q.ctx, tx, company, l)
+				changed, t, err = detach(q.ctx, tx, company, l, in.ConfirmHeadOfficeRemoval)
 			}
 			if err != nil {
 				if le, ok := err.(errLocation); ok {
@@ -491,6 +509,9 @@ func (h *Handler) setCompanyLocations(w http.ResponseWriter, r *http.Request) {
 					return le
 				}
 				return err
+			}
+			if t != nil {
+				taken = append(taken, *t)
 			}
 			if changed {
 				if open {
@@ -500,6 +521,7 @@ func (h *Handler) setCompanyLocations(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		q.auditTaken(tx, taken)
 		q.audit(tx, "group.company_locations", "company", company.String(), map[string]any{"company": short, "added": added, "removed": removed})
 		return nil
 	})

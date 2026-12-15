@@ -84,6 +84,22 @@ Section G):
   operating permission, paying account and expense attribution stay separate; no cross-company use.
 - **G7 Locations:** Company-owned, as above.
 
+Head Office (permanent owner rule, Step ORG-01, 15 December 2026, inside Level 6, not a new
+level or a separate entity):
+
+> Head Office is an optional company-specific classification within Branch / Location. A company may operate with zero or one active Head Office. No branch or location shall automatically become a Head Office because of creation, mapping order, reactivation or absence of another Head Office. Head Office designation requires an explicit authorised user action.
+
+- Every new or mapped location starts as an ordinary Branch. Mapping order, the first location,
+  reopening a closed branch and a Company having no Head Office never create one.
+- At most one **active** Head Office per Company, enforced by the database
+  (`branches_one_active_head_office`) and by the application under a company lock.
+- Only a Company or Group administrator designates, converts, transfers or removes a Head Office,
+  each with an explicit action and confirmation, and every change is audited
+  (`settings.branch_classification`). Removing a Head Office never promotes another branch.
+- A Company without a Head Office works normally. Never use the first branch as a stand-in Head
+  Office, and never invent an address or GSTIN for one.
+- Plant, Warehouse, Store and Office classifications are never converted automatically.
+
 Multi-industry vision: Trading, Manufacturing, Petroleum, Fertilizer, Cement, Transport,
 Warehousing, Agriculture, Retail, Services, Construction, Hospitality, Export, Import and future
 industries, each independently extensible within this architecture. Categories, Sub-Categories and

@@ -18,6 +18,7 @@ import { Checkbox, ConfirmDialog, EmptyState, FormDialog, Select, Switch, Table,
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { AdminPage, fieldErrors, formatDate, formError, Loaded } from "./shared";
+import { ConvertToBranchDialog, HEAD_OFFICE_OPTIONAL, HeadRemovalConfirm, MakeHeadOfficeDialog, needsHeadConfirm } from "./head-office";
 
 // ---------- Branches ----------
 
@@ -43,7 +44,7 @@ export function BranchesView() {
           data.branches.length === 0 ? (
             <Card>
               <EmptyState icon={<MapPin />} title="No branch yet">
-                A group admin maps a branch to this company from Group Business, Branch Location. The first one mapped becomes its head office.
+                A group admin maps a branch to this company from Group Business, Branch Location. {HEAD_OFFICE_OPTIONAL}
               </EmptyState>
             </Card>
           ) : (
@@ -96,7 +97,12 @@ export function BranchesView() {
         }
       </Loaded>
       {editing && (
-        <BranchDialog branch={editing === "new" ? null : editing} types={branches.data?.companyTypes ?? []} onClose={() => setEditing(null)} />
+        <BranchDialog
+          branch={editing === "new" ? null : editing}
+          types={branches.data?.companyTypes ?? []}
+          canDesignate={!!branches.data?.canDesignate}
+          onClose={() => setEditing(null)}
+        />
       )}
     </AdminPage>
   );
@@ -125,6 +131,7 @@ export function BranchDialog({
   onClose,
   base = "branches",
   company,
+  canDesignate = false,
 }: {
   branch: BranchRow | null;
   /** The company's types of business, to tick the ones run at this branch. */
@@ -132,6 +139,8 @@ export function BranchDialog({
   onClose: () => void;
   base?: string;
   company?: string;
+  /** Whether the caller may give or take away the head office designation. */
+  canDesignate?: boolean;
 }) {
   const { call, refresh } = useAdminCall();
   const [code, setCode] = useState(branch?.code ?? "");
@@ -141,10 +150,12 @@ export function BranchDialog({
   const [gstin, setGstin] = useState(branch?.gstin ?? "");
   const [isActive, setIsActive] = useState(branch?.isActive ?? true);
   const [typeIds, setTypeIds] = useState<string[]>(branch?.types.map((t) => t.id) ?? []);
+  const [designate, setDesignate] = useState<"make" | "convert" | null>(null);
+  const isHead = branch?.kind === "head_office";
   const save = useMutation({
-    mutationFn: () =>
+    mutationFn: (confirmHeadOfficeRemoval: boolean) =>
       branch
-        ? call(`${base}/${branch.id}`, "PUT", { code, name, kind, address, gstin, isActive, typeIds })
+        ? call(`${base}/${branch.id}`, "PUT", { code, name, kind, address, gstin, isActive, typeIds, confirmHeadOfficeRemoval })
         : call(base, "POST", { code, name, kind, address, gstin, typeIds }),
     onSuccess: () => {
       toast.success(branch ? `${name} saved.` : `${name} added.`);
@@ -153,8 +164,15 @@ export function BranchDialog({
     },
   });
   const errors = fieldErrors(save.error);
-  const general = formError(save.error, ["code", "name", "kind", "isActive", "address.line1", "address.line2", "address.city", "address.state", "address.postalCode", "gstin", "typeIds"]);
+  const general = needsHeadConfirm(save.error)
+    ? null
+    : formError(save.error, ["code", "name", "kind", "isActive", "address.line1", "address.line2", "address.city", "address.state", "address.postalCode", "gstin", "typeIds"]);
   const addr = (k: keyof Address) => (e: React.ChangeEvent<HTMLInputElement>) => setAddress((a) => ({ ...a, [k]: e.target.value }));
+  // A new location is a branch unless head office is chosen on purpose. An existing location gets or
+  // loses the head office designation only through Make head office or Convert to branch (ORG-01).
+  const kindChoices = (Object.keys(BRANCH_KIND_LABEL) as BranchKind[]).filter((k) =>
+    branch ? (isHead ? k === "head_office" : k !== "head_office") : k !== "head_office" || canDesignate,
+  );
 
   return (
     <FormDialog
@@ -177,7 +195,7 @@ export function BranchDialog({
         className="space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate();
+          save.mutate(false);
         }}
       >
         {general && <Alert tone="error">{general}</Alert>}
@@ -203,15 +221,51 @@ export function BranchDialog({
             <Input id="br-name" required maxLength={80} autoFocus value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
           </Field>
         </div>
-        <Field label="Kind" htmlFor="br-kind" error={errors.kind}>
-          <Select id="br-kind" value={kind} aria-invalid={!!errors.kind} onChange={(e) => setKind(e.target.value as BranchKind)}>
-            {Object.entries(BRANCH_KIND_LABEL).map(([k, label]) => (
+        <Field
+          label="Kind"
+          htmlFor="br-kind"
+          error={errors.kind}
+          hint={
+            isHead
+              ? "This is the head office. Use Convert to branch below to remove the designation."
+              : branch
+                ? undefined
+                : `New locations are branches by default. ${HEAD_OFFICE_OPTIONAL}`
+          }
+        >
+          <Select id="br-kind" value={kind} disabled={isHead} aria-invalid={!!errors.kind} onChange={(e) => setKind(e.target.value as BranchKind)}>
+            {kindChoices.map((k) => (
               <option key={k} value={k}>
-                {label}
+                {BRANCH_KIND_LABEL[k]}
               </option>
             ))}
           </Select>
         </Field>
+        {branch && canDesignate && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+            <div className="min-w-0">
+              <p className="text-sm font-medium">Head office</p>
+              <p className="text-[0.8125rem] text-muted-foreground">
+                {isHead
+                  ? "This location is the head office of the company."
+                  : branch.isActive
+                    ? "Head office is optional. Make this location the head office only if it really is one."
+                    : "Open this location first to make it the head office."}
+              </p>
+            </div>
+            {isHead ? (
+              <Button type="button" variant="outline" size="sm" onClick={() => setDesignate("convert")}>
+                Convert to branch
+              </Button>
+            ) : (
+              branch.isActive && (
+                <Button type="button" variant="outline" size="sm" onClick={() => setDesignate("make")}>
+                  Make head office
+                </Button>
+              )
+            )}
+          </div>
+        )}
         <fieldset className="space-y-2">
           <legend className="text-sm font-medium">Business at this location</legend>
           <p className="text-[0.8125rem] text-muted-foreground">
@@ -285,13 +339,23 @@ export function BranchDialog({
                 Open
               </label>
               <p className="text-[0.8125rem] text-muted-foreground">
-                {errors.isActive ?? "A closed location keeps its history but cannot be chosen for new work."}
+                {errors.isActive ??
+                  (isHead
+                    ? "A closed location keeps its history but cannot be chosen for new work. Closing the head office removes its head office designation; no other branch becomes one."
+                    : "A closed location keeps its history but cannot be chosen for new work.")}
               </p>
             </div>
             <Switch id="br-active" checked={isActive} onCheckedChange={setIsActive} />
           </div>
         )}
       </form>
+      <HeadRemovalConfirm error={save.error} loading={save.isPending} onConfirm={() => save.mutate(true)} onCancel={() => save.reset()} />
+      {branch && designate === "make" && (
+        <MakeHeadOfficeDialog branch={branch} base={base} company={company} onClose={() => (setDesignate(null), onClose())} />
+      )}
+      {branch && designate === "convert" && (
+        <ConvertToBranchDialog branch={branch} base={base} company={company} onClose={() => (setDesignate(null), onClose())} />
+      )}
     </FormDialog>
   );
 }

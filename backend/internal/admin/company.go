@@ -110,6 +110,8 @@ func (h *Handler) writeBranches(w http.ResponseWriter, r *http.Request, q *req, 
 		"companyTypes": types,
 		"canCreate":    canCreate,
 		"canEdit":      canEdit,
+		// canDesignate: whether the caller may give or take away the head office designation.
+		"canDesignate": canEdit && q.canDesignate(),
 	})
 }
 
@@ -122,6 +124,8 @@ type branchInput struct {
 	IsActive *bool   `json:"isActive"`
 	// TypeIDs are the company's types of business run at the branch; left out, they stay as they are.
 	TypeIDs *[]uuid.UUID `json:"typeIds"`
+	// ConfirmHeadOfficeRemoval confirms closing the head office, which removes its designation.
+	ConfirmHeadOfficeRemoval bool `json:"confirmHeadOfficeRemoval"`
 }
 
 func (in *branchInput) check(creating bool) map[string]string {
@@ -193,18 +197,6 @@ func checkAddress(a *address, f map[string]string) {
 	}
 }
 
-// branchConflict reports a second head office, which the company may not have.
-func (h *Handler) branchConflict(q *req, kind string, except uuid.UUID) (bool, error) {
-	if kind != "head_office" {
-		return false, nil
-	}
-	var n int
-	err := h.pool.QueryRow(q.ctx,
-		`SELECT count(*) FROM branches WHERE company_id = $1 AND kind = 'head_office' AND is_active AND id <> $2`,
-		q.company, except).Scan(&n)
-	return n > 0, err
-}
-
 func (h *Handler) createBranch(w http.ResponseWriter, r *http.Request) {
 	q, ok := h.load(w, r)
 	if !ok {
@@ -231,12 +223,10 @@ func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		}
 		return
 	}
-	if clash, err := h.branchConflict(q, in.Kind, uuid.Nil); err != nil || clash {
-		if err != nil {
-			httpx.Internal(w, r, err)
-		} else {
-			invalid(w, map[string]string{"kind": "This company already has a head office."})
-		}
+	// A new location is an ordinary branch unless the person chose head office, which only a
+	// company or group administrator may do (ORG-01).
+	if in.Kind == headOffice && !q.canDesignate() {
+		invalid(w, map[string]string{"kind": "Only a company or group administrator can add a head office. Add it as a branch."})
 		return
 	}
 	id, err := uuid.NewV7()
@@ -246,6 +236,16 @@ func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 	}
 	addr, _ := json.Marshal(in.Address)
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if in.Kind == headOffice {
+			if err := lockCompany(q.ctx, tx, q.company); err != nil {
+				return err
+			}
+			if cur, err := currentHead(q.ctx, tx, q.company); err != nil {
+				return err
+			} else if cur != nil {
+				return errLocation{"kind", fmt.Sprintf("%s (%s) is already the head office. Add this location as a branch; to move the head office, use Make head office on it afterwards.", cur.Name, cur.Code)}
+			}
+		}
 		// A new location is kept for the whole group, so other companies can be added to it later.
 		var group uuid.UUID
 		if err := tx.QueryRow(q.ctx, `SELECT group_id FROM companies WHERE id = $1`, q.company).Scan(&group); err != nil {
@@ -270,7 +270,16 @@ func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		if err := writeBranchTypes(q, tx, id, in.TypeIDs); err != nil {
 			return err
 		}
-		q.audit(tx, "settings.branch_created", "branch", id.String(), map[string]any{"branch": in.Name, "code": in.Code})
+		q.audit(tx, "settings.branch_created", "branch", id.String(), map[string]any{"branch": in.Name, "code": in.Code, "kind": in.Kind})
+		if in.Kind == headOffice {
+			var short string
+			if err := tx.QueryRow(q.ctx, `SELECT short_name FROM companies WHERE id = $1`, q.company).Scan(&short); err != nil {
+				return err
+			}
+			b := branchRef{ID: id, Code: in.Code, Name: in.Name}
+			q.auditHead(tx, q.company, b, map[string]any{"company": short, "previousKind": nil, "newKind": headOffice,
+				"how": "added as head office", "previousHeadOffice": nil, "newHeadOffice": b})
+		}
 		return nil
 	})
 	if err != nil {
@@ -339,23 +348,36 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 	if in.IsActive != nil {
 		active = *in.IsActive
 	}
-	if !active && in.Kind == "head_office" {
-		invalid(w, map[string]string{"isActive": "The head office cannot be closed. Make another location the head office first."})
+	// The head office designation is given or taken away only by the explicit head office action
+	// (ORG-01), so the general edit can neither make a head office nor turn one into another kind.
+	// Closing the head office is allowed after confirmation and removes the designation; reopening
+	// a closed former head office makes it an ordinary branch.
+	kind, taken := in.Kind, ""
+	if (oldKind == headOffice) != (in.Kind == headOffice) {
+		if oldKind == headOffice {
+			invalid(w, map[string]string{"kind": "This is the head office. Use Convert to branch to remove the head office designation."})
+		} else {
+			invalid(w, map[string]string{"kind": "Use Make head office to give this location the head office designation."})
+		}
 		return
+	}
+	if oldKind == headOffice && oldActive != active {
+		if !q.canDesignate() {
+			invalid(w, map[string]string{"isActive": "Only a company or group administrator can close or reopen a head office."})
+			return
+		}
+		if !active && !in.ConfirmHeadOfficeRemoval {
+			writeHeadErr(w, errHeadConfirm{[]string{fmt.Sprintf("%s (%s) is the head office", oldName, oldCode)}})
+			return
+		}
+		kind = "branch"
+		taken = map[bool]string{false: "closed", true: "reopened as a branch"}[active]
 	}
 	if ok, err := h.checkBranchTypes(q, in.TypeIDs); err != nil || !ok {
 		if err != nil {
 			httpx.Internal(w, r, err)
 		} else {
 			invalid(w, map[string]string{"typeIds": "Choose types of business this company has."})
-		}
-		return
-	}
-	if clash, err := h.branchConflict(q, in.Kind, bid); err != nil || (clash && active) {
-		if err != nil {
-			httpx.Internal(w, r, err)
-		} else {
-			invalid(w, map[string]string{"kind": "This company already has a head office."})
 		}
 		return
 	}
@@ -367,8 +389,15 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		}
 		if _, err := tx.Exec(q.ctx,
 			`UPDATE branches SET kind = $2, is_active = $3, gstin = NULLIF($4, '') WHERE id = $1`,
-			bid, in.Kind, active, in.GSTIN); err != nil {
+			bid, kind, active, in.GSTIN); err != nil {
 			return err
+		}
+		if taken != "" {
+			var short string
+			if err := tx.QueryRow(q.ctx, `SELECT short_name FROM companies WHERE id = $1`, q.company).Scan(&short); err != nil {
+				return err
+			}
+			q.auditTaken(tx, []headChange{{Company: q.company, Short: short, Branch: branchRef{ID: bid, Code: in.Code, Name: in.Name}, How: taken}})
 		}
 		if err := writeBranchTypes(q, tx, bid, in.TypeIDs); err != nil {
 			return err
@@ -382,6 +411,9 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		}
 		if oldActive != active {
 			details["active"] = active
+		}
+		if oldKind != kind {
+			details["kind"], details["previousKind"] = kind, oldKind
 		}
 		if in.TypeIDs != nil {
 			details["types"] = len(*in.TypeIDs)
