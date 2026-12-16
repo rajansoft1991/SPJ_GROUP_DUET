@@ -118,6 +118,7 @@ jobs:
       - name: Historical regression, baseline and candidate, clean and upgrade
         env:
           REGRESSION_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+          SPJ_CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           createdb spj_test
           status=0

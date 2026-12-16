@@ -59,6 +59,8 @@ need() { [ -n "${SRC[$1]:-}" ] || build "$1" "$2"; }
 
 {
   echo "candidate=$(git -C "$ROOT" rev-parse HEAD)"
+  # On a pull request CI checks out a merge of the branch into main; this names the branch head too.
+  [ -n "${SPJ_CANDIDATE_HEAD:-}" ] && echo "candidateHead=$SPJ_CANDIDATE_HEAD"
   echo "baseline=$BASELINE"
   echo "previous=$(git -C "$ROOT" rev-parse "$PREVIOUS")"
   echo "older=$(git -C "$ROOT" rev-parse "$OLDER")"

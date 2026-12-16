@@ -40,7 +40,7 @@ func TestPR12_SandboxEInvoiceAndEWayBill(t *testing.T) {
 	branch := newBranch(t, a, "SPJT", "Maharashtra", "27", "Mumbai")
 	item := mkItem(t, a, "SPJT", unique("EI"), "8418", "NOS", "30000", "20000", "18")
 	sup := mkSupplier(t, a, "SPJT", "27")
-	approve(t, a, pre+"/purchase/bills/"+mkBill(t, a, "SPJT", branch, sup, line{item, "8418", "NOS", "5", "20000", "18"}))
+	approve(t, a, pre+"/purchase/bills/"+mkBill(t, a, "SPJT", branch, sup, line{item, "8418", "NOS", "8", "20000", "18"}))
 	buyer := mkRegisteredCustomer(t, a, "SPJT", "20")
 	inv := mkInvoice(t, a, "SPJT", branch, buyer, line{item, "8418", "NOS", "2", "30000", "18"})
 	// A draft cannot be e-invoiced.
@@ -73,6 +73,33 @@ func TestPR12_SandboxEInvoiceAndEWayBill(t *testing.T) {
 	if st, _ := a.status("POST", pre+"/sales/ewaybills/invoice/"+inv2+"/generate", map[string]any{"transMode": "1", "distanceKm": 10,
 		"vehicleNo": "NOT A VEHICLE", "vehicleType": "R"}); st < 400 {
 		t.Errorf("an e-way bill with a bad vehicle number: %d, want a refusal", st)
+	}
+	// #13: an inter-state stock transfer over the threshold (3 x 20,000 plus IGST) gets its own e-way
+	// bill. It leaves a Maharashtra branch with a three-letter code for a new Bihar branch.
+	mh3 := newBranchN(t, a, "SPJT", "Maharashtra", "27", "Thane", 3)
+	approve(t, a, pre+"/purchase/bills/"+mkBill(t, a, "SPJT", mh3, sup, line{item, "8418", "NOS", "6", "20000", "18"}))
+	to := newBranch(t, a, "SPJT", "Bihar", "10", "Patna")
+	transfer := func(from string) string {
+		tr := a.call("POST", pre+"/inventory/transfers", map[string]any{"branchId": from, "toBranchId": to, "date": today(),
+			"lines": []map[string]any{{"itemId": item, "quantity": "3", "rate": "20000"}}}, http.StatusCreated).P("id").S()
+		approve(t, a, pre+"/inventory/transfers/"+tr)
+		return tr
+	}
+	ewb := map[string]any{"transMode": "1", "distanceKm": 1700, "vehicleNo": "MH12AB1234", "vehicleType": "R"}
+	tr := transfer(mh3)
+	a.call("POST", pre+"/sales/ewaybills/transfer/"+tr+"/generate", ewb, http.StatusOK)
+	if no := findText(a.get(pre+"/sales/ewaybills/transfer/"+tr), "ewbNo"); len(no) != 12 {
+		t.Errorf("transfer e-way bill number %q, want 12 digits", no)
+	}
+	// Observation (pre-existing): a transfer from a branch with a four-letter code is numbered
+	// CODE/TI/YYYY/NNNN, 17 characters, and the portal takes at most 16.
+	tr4 := transfer(branch)
+	number := a.get(pre + "/inventory/transfers/" + tr4).P("number").S()
+	st, code := a.status("POST", pre+"/sales/ewaybills/transfer/"+tr4+"/generate", ewb)
+	if st == http.StatusOK {
+		t.Logf("OBSERVATION TRANSFER-NUMBER not reproduced: transfer %s (%d characters) got its e-way bill", number, len(number))
+	} else {
+		t.Logf("OBSERVATION TRANSFER-NUMBER REPRODUCED: transfer %s (%d characters) from a four-letter branch cannot get an e-way bill (%d %s)", number, len(number), st, code)
 	}
 	// Cancel the e-invoice.
 	a.call("POST", pre+"/sales/einvoices/invoice/"+inv+"/cancel", map[string]any{"reason": "2", "remark": "Regression cancel"}, http.StatusOK)

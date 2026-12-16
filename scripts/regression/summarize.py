@@ -16,7 +16,7 @@ RUNS = ["baseline-clean", "baseline-upgrade", "candidate-clean", "candidate-upgr
 
 def normalise(obs):
     """Drop per-run detail (random branch codes, the order of parallel statuses) so runs compare."""
-    obs = re.sub(r"counter sale \S+", "counter sale <number>", obs)
+    obs = re.sub(r"(counter sale|transfer) [A-Z0-9]+/\S+", r"\1 <number>", obs)
     return re.sub(r"\[([\d ]+)\]", lambda m: "[" + " ".join(sorted(m.group(1).split())) + "]", obs)
 
 

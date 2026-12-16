@@ -15,10 +15,25 @@ func newBranch(t *testing.T, c *client, company, state, stateCode, city string) 
 	t.Helper()
 	// Four characters: a longer branch code makes counter sale numbers too long for the e-invoice
 	// portal (see the observation in docs/REGRESSION_MATRIX.md).
-	code := unique("B")[:4]
+	return newBranchN(t, c, company, state, stateCode, city, 4)
+}
+
+// newBranchN adds a branch whose code has n characters, trying another code if one is taken.
+func newBranchN(t *testing.T, c *client, company, state, stateCode, city string, n int) string {
+	t.Helper()
 	pin := map[string]string{"27": "400001", "20": "834001", "10": "800001"}[stateCode]
-	return c.call("POST", co(company)+"/admin/branches", map[string]any{"code": code, "name": "Regression " + city + " " + code, "kind": "branch",
-		"address": map[string]string{"line1": "1 Test Road", "city": city, "state": state, "postalCode": pin}, "gstin": gstin(stateCode)}, http.StatusCreated).P("id").S()
+	for try := 0; ; try++ {
+		code := unique("B")[:n]
+		body := map[string]any{"code": code, "name": "Regression " + city + " " + code, "kind": "branch",
+			"address": map[string]string{"line1": "1 Test Road", "city": city, "state": state, "postalCode": pin}, "gstin": gstin(stateCode)}
+		if try < 5 {
+			if st, _ := c.status("POST", co(company)+"/admin/branches", body); st != http.StatusCreated {
+				continue
+			}
+			return c.get(co(company)+"/admin/branches").P("branches").Find("code", code).P("id").S()
+		}
+		return c.call("POST", co(company)+"/admin/branches", body, http.StatusCreated).P("id").S()
+	}
 }
 
 // mkEmployee adds an employee; with ids true it gets a synthetic UAN and ESI IP number.
@@ -45,6 +60,7 @@ func TestPR08_HRAttendanceLeavePayroll(t *testing.T) {
 	ej := mkEmployee(t, a, "SPJT", jh, "25000", "10000", "5000", true)
 	eb := mkEmployee(t, a, "SPJT", bh, "25000", "10000", "5000", false)
 	small := mkEmployee(t, a, "SPJT", jh, "12000", "4000", "2000", true)
+	rich := mkEmployee(t, a, "SPJT", jh, "300000", "100000", "100000", true)
 	emp := a.get(pre + "/hr/employees/" + ej)
 	if !strings.Contains(emp.S(), "1990-08-15") {
 		t.Errorf("the date of birth did not come back (#23): %s", clip([]byte(emp.S())))
@@ -72,6 +88,16 @@ func TestPR08_HRAttendanceLeavePayroll(t *testing.T) {
 	}
 	if pf := findMoney(sj, "pf", "pfEmployee"); pf != 1800 {
 		t.Errorf("PF on basic 25,000 (ceiling 15,000): %.2f, want 1800.00", pf)
+	}
+	// #15: TDS from the income-tax slabs (new regime). The year's salary is what was paid so far plus
+	// this month and the months left (no earlier run here): at 5 lakh a month that is well over the
+	// rebate limit and tax is due; at 40,000 a month it is inside the rebate and none is.
+	sr := slip(rj, rich)
+	if tds := sr.P("payslip.tds").F(); tds <= 0 || !sr.P("payslip.taxCalc").Exists() {
+		t.Errorf("TDS at 5,00,000 a month: %.2f, want more than 0; tds %s taxCalc %s", tds, sr.P("payslip.tds").S(), sr.P("payslip.taxCalc").S())
+	}
+	if tds := sj.P("payslip.tds"); !tds.Exists() || tds.F() != 0 {
+		t.Errorf("TDS at 40,000 a month: %s, want 0", tds.S())
 	}
 	sb := slip(rb, eb)
 	if pt := findMoney(sb, "pt", "professionalTax"); pt < 83 || pt > 84 {
