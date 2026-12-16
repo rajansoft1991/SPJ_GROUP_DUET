@@ -18,7 +18,7 @@ Each policy has one home. Link to it, never copy it.
 | Short mandatory checklist for every session | [AGENTS.md](../AGENTS.md), with a pointer in [CLAUDE.md](../CLAUDE.md) |
 | The locked six levels, G1 to G7, Head Office and views | [CLAUDE.md](../CLAUDE.md), [ARCHITECTURE.md](ARCHITECTURE.md), [OPERATIONAL_VIEWS.md](OPERATIONAL_VIEWS.md) |
 
-## 1. Authority
+## Authority
 
 - **Equal eligibility.** CLAUDE, CODEX-1 and CODEX-2 may each implement, correct, test, analyse, take over incomplete
   work and independently review work they did not author. None is permanently limited to review.
@@ -41,7 +41,7 @@ F01, generation 1, on `docs/f01-step-00c-continuity` from main `b2794c220c5ceafa
 checking that PR #34 and PR #35 were merged. If F01 is interrupted, any session, including a returning CLAUDE
 session, reconfirms the current assignment with Rajan before writing again. The F01 PR description holds its handoff.
 
-## 2. The coordination thread
+## The coordination thread
 
 After activation there is **one persistent GitHub coordination thread for the whole programme**, preferably a
 dedicated Issue that Rajan creates and designates. Task PRs, handoffs, review results and changes of writer are linked
@@ -61,7 +61,7 @@ that starts with these words. Agents may share Rajan's GitHub account, so the au
 owner record. Every agent comment therefore starts with `[AGENT <session ID>]`. If in doubt whether Rajan wrote a
 record, ask Rajan before writing. The latest valid owner record for a task wins. Generations only increase.
 
-## 3. Start, resume and push
+## Start, resume and push
 
 Do these steps in order. [AGENTS.md](../AGENTS.md) carries the short version.
 
@@ -89,7 +89,7 @@ Do these steps in order. [AGENTS.md](../AGENTS.md) carries the short version.
 
 State flow, Definition of DONE and split tasks are in the [guide](FOUNDATION_GUIDE.md#one-task-at-a-time).
 
-## 4. Interruption and transfer
+## Interruption and transfer
 
 **Pause.** Rajan posts `OWNER PAUSE` with a higher generation, writer NONE, the last known checkpoint and the reason.
 The outgoing job stops where possible. Anyone may then verify the remote tip read-only.
@@ -118,7 +118,7 @@ returns the same task ID for correction only after `OWNER CORRECTION`.
 This is a manual coordination process. It cannot block concurrent pushes, recover edits that were never pushed, or
 replace a database backup. Technical branch controls are F02. The practical handover drill is F03.
 
-## 5. Owner record templates
+## Owner record templates
 
 The assignment, writer checkpoint and close record templates are in the
 [guide](FOUNDATION_GUIDE.md#evidence-handoff-and-resumption). The four below complete the set. Fill every field. Use
@@ -149,13 +149,13 @@ Reviewed SHA that failed / failed criteria / branch and PR to continue
 Scope of the correction only / proof / stop condition
 ~~~
 
-## 6. Recording the approved guide
+## Recording the approved guide
 
 After Rajan approves and merges F01, the F01 close record names the merge commit and the path
 `docs/FOUNDATION_GUIDE.md`. That commit is the approved guide revision. Every later change to the guide needs its own
 assignment, review and merge, and its close record names the new revision. The guide stays the only ordered checklist.
 
-## 7. Simulations (hypothetical only)
+## Simulations (hypothetical only)
 
 Every row below is an invented example. No assignment, push or review happened. `A`, `B`, `C`, `D` stand for verified
 full remote commit SHAs. Sessions use invented suffixes.
