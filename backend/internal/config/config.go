@@ -8,7 +8,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/mail"
+	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,6 +58,13 @@ type Config struct {
 
 func (c Config) IsDev() bool { return c.Env == "development" }
 
+// Profiles are the allowed APP_ENV values. Staging and production run on a server for real people,
+// so their settings are checked harder (see checkDeployed).
+var Profiles = []string{"development", "test", "staging", "production"}
+
+// IsDeployed reports whether the profile runs on a server: staging or production.
+func (c Config) IsDeployed() bool { return c.Env == "staging" || c.Env == "production" }
+
 // Load reads .env (if present) without overriding variables already set, then builds the config.
 func Load(envFile string) (Config, error) {
 	if err := loadDotEnv(envFile); err != nil {
@@ -70,7 +80,7 @@ func Load(envFile string) (Config, error) {
 		return d
 	}
 
-	port, _ := strconv.Atoi(get("SMTP_PORT", "587"))
+	port, portErr := strconv.Atoi(get("SMTP_PORT", "587"))
 	cfg := Config{
 		Env:          get("APP_ENV", "development"),
 		HTTPAddr:     get("HTTP_ADDR", ":8080"),
@@ -106,10 +116,92 @@ func Load(envFile string) (Config, error) {
 	cfg.MFAKey = key
 	cfg.MFAForAdmins = get("MFA_FOR_ADMINS", "false") == "true"
 	cfg.OperationalScope = get("OPERATIONAL_SCOPE", "off") == "enforce"
+	if !slices.Contains(Profiles, cfg.Env) {
+		errs = append(errs, fmt.Errorf("APP_ENV must be one of %s, not %q", strings.Join(Profiles, ", "), cfg.Env))
+	}
+	// The server images set REQUIRE_SERVER_PROFILE=true, so an APP_ENV that is missing or empty there
+	// cannot fall back to development.
+	if get("REQUIRE_SERVER_PROFILE", "false") == "true" {
+		if raw := strings.TrimSpace(os.Getenv("APP_ENV")); raw != "staging" && raw != "production" {
+			shown := "it is not set"
+			if raw != "" {
+				shown = fmt.Sprintf("not %q", raw)
+			}
+			errs = append(errs, fmt.Errorf("APP_ENV must be staging or production on a server (REQUIRE_SERVER_PROFILE=true); %s", shown))
+		}
+	}
+	if cfg.AccessTTL <= 0 && !hasErr(errs, "ACCESS_TOKEN_TTL") {
+		errs = append(errs, errors.New("ACCESS_TOKEN_TTL must be a positive duration, for example 15m"))
+	}
+	if cfg.RefreshTTL <= 0 && !hasErr(errs, "REFRESH_TOKEN_TTL") {
+		errs = append(errs, errors.New("REFRESH_TOKEN_TTL must be a positive duration, for example 168h"))
+	}
+	if cfg.SMTP.Host != "" {
+		if portErr != nil || port < 1 || port > 65535 {
+			errs = append(errs, errors.New("SMTP_PORT must be a whole number from 1 to 65535 when SMTP_HOST is set"))
+		}
+		if _, err := mail.ParseAddress(cfg.MailFrom); err != nil {
+			errs = append(errs, errors.New("MAIL_FROM must be a sender address such as SPJ Group <erp@example.com> when SMTP_HOST is set"))
+		}
+	}
 	if !cfg.IsDev() && cfg.SeedDemo {
 		errs = append(errs, errors.New("SEED_DEMO must be false outside development"))
 	}
+	if cfg.IsDeployed() {
+		errs = append(errs, checkDeployed(cfg, get("MFA_ENCRYPTION_KEY", ""))...)
+	}
 	return cfg, errors.Join(errs...)
+}
+
+func hasErr(errs []error, key string) bool {
+	for _, e := range errs {
+		if strings.HasPrefix(e.Error(), key+":") {
+			return true
+		}
+	}
+	return false
+}
+
+// checkDeployed refuses development defaults and placeholder secrets in staging and production. It
+// names the setting, never its value.
+func checkDeployed(cfg Config, mfaRaw string) []error {
+	var errs []error
+	if !cfg.CookieSecure {
+		errs = append(errs, fmt.Errorf("COOKIE_SECURE must be true in %s", cfg.Env))
+	}
+	u, err := url.Parse(cfg.AppBaseURL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || isLocalHost(u.Hostname()) {
+		errs = append(errs, fmt.Errorf("APP_BASE_URL must be the public https address in %s, not a local or http one", cfg.Env))
+	}
+	if len(cfg.JWTSecret) >= 32 && looksLikePlaceholder(cfg.JWTSecret) {
+		errs = append(errs, fmt.Errorf("JWT_SECRET looks like a placeholder: make a random one (openssl rand -hex 32)"))
+	}
+	if len(cfg.MFAKey) == 32 && looksLikePlaceholder(cfg.MFAKey) {
+		errs = append(errs, fmt.Errorf("MFA_ENCRYPTION_KEY looks like a placeholder: make a random one (openssl rand -hex 32)"))
+	}
+	if cfg.SMTP.Host != "" && strings.Contains(strings.ToLower(cfg.MailFrom), ".local>") {
+		errs = append(errs, fmt.Errorf("MAIL_FROM must be a real sender address when mail is on in %s", cfg.Env))
+	}
+	if mfaRaw != "" && mfaRaw == string(cfg.JWTSecret) {
+		errs = append(errs, errors.New("MFA_ENCRYPTION_KEY and JWT_SECRET must be different secrets"))
+	}
+	return errs
+}
+
+func isLocalHost(h string) bool {
+	h = strings.ToLower(h)
+	return h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") ||
+		h == "127.0.0.1" || h == "::1" || h == "0.0.0.0"
+}
+
+// looksLikePlaceholder catches typed or repeated values such as CHANGE_ME, xxxx… or abab…: a random
+// secret of 32 bytes or more almost always holds many more than 8 different bytes.
+func looksLikePlaceholder(b []byte) bool {
+	seen := map[byte]bool{}
+	for _, c := range b {
+		seen[c] = true
+	}
+	return len(seen) < 8
 }
 
 // mfaKey reads MFA_ENCRYPTION_KEY: 32 bytes written as 64 hex characters or as base64.

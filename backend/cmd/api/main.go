@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -90,6 +91,17 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Serving takes its port first, so a busy port stops the start before any database work.
+	var ln net.Listener
+	if !*setup && !*migrateOnly {
+		if ln, err = httpx.Listen(cfg.HTTPAddr); err != nil {
+			return err
+		}
+		defer ln.Close()
+	}
+	if err := db.Preflight(ctx, cfg.DatabaseURL); err != nil {
+		return err
+	}
 	if err := db.Migrate(cfg.DatabaseURL); err != nil {
 		return err
 	}
@@ -265,7 +277,7 @@ func run() error {
 	errc := make(chan error, 1)
 	go func() {
 		slog.Info("API listening", "addr", cfg.HTTPAddr, "env", cfg.Env)
-		errc <- srv.ListenAndServe()
+		errc <- srv.Serve(ln)
 	}()
 
 	select {

@@ -2,12 +2,17 @@
   "name": "frontend",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": "^22.22.2"
+  },
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "eslint",
-    "test": "vitest run"
+    "preinstall": "node scripts/check-node.mjs",
+    "dev": "node scripts/check-node.mjs && next dev",
+    "build": "node scripts/check-node.mjs && next build",
+    "start": "node scripts/check-node.mjs && next start",
+    "lint": "node scripts/check-node.mjs && eslint",
+    "typecheck": "node scripts/check-node.mjs && next typegen && tsc --noEmit",
+    "test": "node scripts/check-node.mjs && vitest run"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.13",
