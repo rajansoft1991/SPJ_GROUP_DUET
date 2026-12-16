@@ -1,0 +1,68 @@
+SPJ_GROUP_DUET | F01 | Step 00-C
+Multi-Agent Collaboration & Project Continuity
+Repository  https://github.com/rajansoft1991/SPJ_GROUP_DUET
+Owner  Rajan Jaiswal
+Attachment  FOUNDATION_GUIDE.md, F01 review copy v1.0, 16 December 2026
+
+I am Rajan. I assign Claude Duet one documentation task. Establish a reliable handoff process so Claude Duet, Codex Account 1 and Codex Account 2 can each develop, test, take over incomplete work and independently review other agents' work. A new session must be able to continue from GitHub with no private chat history.
+
+This replaces the earlier Step 00-C setup prompt. Preserve the locked business decisions. Use the attached Foundation Guide as the F00–F35 planning baseline for this draft PR. Please write repository documentation in plain English and report back to me in short Hinglish.
+
+1. Check the starting point before writing
+
+Read the actual remote main, open PRs, relevant reviews, root CLAUDE.md, docs/ARCHITECTURE.md, docs/OPERATIONAL_VIEWS.md, applicable AGENTS.md files and the entire attached guide. Check for existing F01 work. Do not duplicate a branch, PR, policy or task queue. If the attachment is missing and the same revision is unavailable in the repository, ask for it. Never reconstruct the queue from memory.
+
+F00 is verified. PR #34 was reviewed at 104255a8707c133cb8425f34ccee5718e93af451 and merged at 97da5ee59b8c686980ed49f3f8f78f39626ada61. Main CI passed at https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/49831518397. Verify the merge and its presence in current main. The historical hashes are evidence only.
+
+PR #35 (MASTER-02) was already assigned before this process. Last independently reviewed head was 1e6a928c7ea985b8a8113081ad558af410a8d9e0. Check its actual state now. If merged, verify the merge, current main, changed scope and checks. Flag any unreviewed changes or unresolved failure before proceeding. If it is still open with no explicit hold or other disposition from me, report its status read-only and wait. Never update, close or merge either PR in this task. Do not start MASTER-03.
+
+2. Assignment and permitted scope
+
+For this first setup only, my direct instruction authorises CLAUDE as the sole writer of F01 once the checks above pass. Use generation 1 for a genuinely new assignment. Identify the session uniquely, record the actual starting full main SHA and use a separate clean branch such as docs/f01-step-00c-continuity. If an earlier assignment exists, verify the current owner instruction instead of restarting generation 1. After interruption, reconfirm the current assignment with me before writing again until the shared process is active. I will arrange an independent review. Do not appoint yourself or claim a reviewer has accepted.
+
+Open one draft PR against main. Only these five paths are in scope.
+
+- AGENTS.md at the repository root. Add a short mandatory start, resume and pre-push checklist.
+- CLAUDE.md at the repository root. Add a short pointer to the same rules. Preserve existing instructions and protections.
+- docs/FOUNDATION_GUIDE.md. Include the supplied guide, preserving all 36 IDs, order, proof requirements, department worksheet and decisions. Compare any existing version before updating. Preserve newer approved decisions and report material differences.
+- docs/CONTINUITY.md. Define one shared operating procedure, ownership, interruption recovery and simulations.
+- docs/HANDOFF.md. Supply a concise reusable template for the actual task branch, including a link to the owner record.
+
+Link both entry files to the same guide, continuity procedure and handoff. Keep the guide as the only ordered checklist. Use one source for each policy and link to it. Keep the template clearly separate from live authority. Preserve frontend/AGENTS.md and all other nested instructions.
+
+No application, test, CI, script, schema, migration, seed, configuration, live data, deployment, permission or branch protection changes. No real takeover drill, account switching, credential sharing, creation of Issues, posting of comments or other external actions beyond the authorised documentation branch and its draft PR. Never push to main, force push, reset destructively, delete branches or merge. No F02 or other task in this assignment.
+
+3. Rules for every agent
+
+- CLAUDE, CODEX-1 and CODEX-2 have equal eligibility for implementation, corrections, testing, analysis, takeover and independent review. None is permanently limited to review. I choose exactly one active task, one writer with a unique session and an independent reviewer. Only the current assigned writer edits. A reviewer may inspect and test in isolation, with no tracked edits or pushes. Contributors cannot independently approve their own work. If all three contributed, use a separate qualified reviewer. I alone decide reassignment, acceptance, merge and release.
+- After I activate the process, use ONE persistent owner-designated GitHub coordination thread for the whole programme. Prefer a dedicated Issue. Link task PRs and handoffs there. Do not create competing threads for each task. Explain how to find the canonical URL after designation. If it is unavailable or not yet designated, do not infer authority. Give me the title, opening text and exact activation instructions privately in your final reply.
+- Only my latest valid explicit assignment in that thread grants writing rights. Include task ID, predecessor and evidence, increasing generation, status, writer and unique session, independent reviewer, permitted branch, full starting SHA, expected remote checkpoint, current main, previous PR, scope, exclusions, proof and stop condition. Keep separate session labels even if accounts share one GitHub identity. Labels do not enforce repository permissions.
+- Follow QUEUED → ACTIVE → REVIEW → OWNER ACCEPTED → DONE. Only ACTIVE allows implementation. Failed review returns the same task for correction after my assignment. PAUSED or BLOCKED stops implementation and later tasks. WIP describes a checkpoint only. Split steps run sequentially. Never start the next ID automatically. After F35 wait for my release decision.
+- Before starting, resuming, editing and pushing, recheck assignment, generation, scope, session, branch, remote tip and handoff. Use a clean isolated checkout. On stale or conflicting state, preserve work and report read-only. Record current main changes and review their effect before integrating anything.
+
+4. Save recoverable progress and handle usage limits
+
+Commit each small coherent change with an updated branch handoff. Push early and before lengthy checks or planned breaks when safe. Aim for a recoverable checkpoint every 15–20 minutes of active work where feasible. Draft WIP is acceptable. Verify local and remote full SHA match after each push. The remote commit identifies the handoff. Report its SHA separately after pushing. Never claim a local commit or a chat reply is a remote checkpoint.
+
+Include task, owner record URL, generation, writer/session, branch, base, PR, previous checkpoint, completed work, files, pending work, exact next action, tests passed/failed/not run, tested SHA, blockers, unpushed or unknown work, data impact, rollback and reviewer. Exclude secrets, private business data, local configuration, backups and build output.
+
+A usage limit, silence or reset never transfers authority. Pause the old job where possible. I explicitly transfer responsibility with a higher generation, a new session and a fresh branch from the last verified remote checkpoint. Keep the former draft PR and branch intact. The successor reads the actual diff, commits, comments, tests and handoff before continuing only the missing work. Identify one current merge candidate.
+
+If nothing was pushed, the missing work is unknown. Recover it where possible or ask me whether to redo only the missing part. A returning writer must recheck authority before doing anything. Keep late pushes separate for comparison. Never overwrite or automatically merge both versions. Git cannot recover unseen edits or replace a database backup.
+
+5. Protect the project
+
+Keep the approved six levels in order.
+Group of Companies → Business Category → Business Sub-Category → Type of Business → Company → Branch / Location.
+
+Preserve G1–G7 including G6a/b, optional Head Office with zero or one active HO, operational views 04/05/07, Business and Modules navigation, group-wide reusable definitions independent of financial year and protected company-specific facts. Never add a seventh level. Preserve separate access checks. Distinguish approved target policy from current implementation and unresolved decisions. No new business policy or outside ERP references.
+
+6. Verification and handoff to Rajan
+
+Use clearly labelled hypothetical examples only. Show CLAUDE → CODEX-2 → CLAUDE on fresh assignments, with CODEX-1 independently reviewing work it did not author. Also show CODEX-1 implementing with an independent reviewer. Cover missing assignment, a limit before and after push, a stale writer returning after reset, a late push, failed review, a head change after review and a read-only reviewer. Show who may act, the starting checkpoint, what to preserve and when to stop. Real branch controls are F02. The actual drill is F03.
+
+Check all links, the full F00–F35 sequence, exactly one shared assignment process, consistency of both entry files, preserved architecture, git diff --check and the entire PR file list against current main. Verify the pushed SHA, branch, draft status and CI results. Report any unavailable or pending check honestly. If GitHub write access is unavailable, provide the proposed file contents and clearly mark the work unpushed.
+
+Return the draft PR URL, branch, base and head full SHA, changed paths, checks, simulation outcomes, limitations and the next independent review request. Provide ready-to-copy owner templates for activation, assignment, pause, transfer, correction, checkpoint and closure. Include the approved guide path and how to record its merged revision after approval. For code or document changes DONE requires independent review of the latest SHA, my approval, merge confirmation, post-merge checks and a durable close record. Evidence-only tasks use their approved proof. Any new commit needs review again.
+
+Stop at F01 review. Do not activate the process yourself, merge, or begin another task.
