@@ -1,0 +1,77 @@
+"use client";
+
+import Link from "next/link";
+import { ArrowRight, Database } from "lucide-react";
+import { useMasters, type MasterDashboard, type MasterRights } from "@/lib/masters";
+import { buttonClass } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/controls";
+import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
+import { useCompany } from "@/components/shell/context";
+import { AdminPage, Loaded } from "@/components/admin/shared";
+
+/** One line on what the user may do with a group master. */
+export function rightsLabel(can: MasterRights) {
+  if (can.create && can.edit) return "You may add and change entries";
+  if (can.edit) return "You may change entries";
+  if (can.create) return "You may add entries";
+  return "View only";
+}
+
+/**
+ * Master Dashboard (MASTER-02): the group's shared masters. Group-scoped: every company of the
+ * group sees the same lists. Only masters the user may view are shown, and it never grants anything.
+ */
+export function MasterDashboardView() {
+  return (
+    <AdminPage
+      resource="master.uom"
+      section="Masters"
+      title="Master Dashboard"
+      description="Masters kept once for the whole group and shared by every company in it."
+    >
+      <DashboardBody />
+    </AdminPage>
+  );
+}
+
+function DashboardBody() {
+  const query = useMasters<MasterDashboard>("");
+  const { href } = useCompany();
+  return (
+    <Loaded query={query}>
+      {(d) => (
+        <div className="space-y-4">
+          <Alert tone="info" title={`Group: ${d.group.name}`}>
+            {d.group.companies === 1 ? "1 company uses" : `${d.group.companies} companies use`} these lists. A change made here
+            shows in every company of the group at once, so adding or changing an entry needs the right given at the group itself.
+          </Alert>
+          {d.masters.length === 0 ? (
+            <Card>
+              <EmptyState icon={<Database />} title="No group masters to show">
+                You do not have the right to view any group master yet.
+              </EmptyState>
+            </Card>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              {d.masters.map((m) => (
+                <Card key={m.key} className="flex flex-col" data-master={m.key}>
+                  <CardHeader title={m.title} description={rightsLabel(m.can)} />
+                  <CardBody className="flex flex-1 flex-col gap-4">
+                    <div className="flex flex-wrap gap-2">
+                      <Badge tone="success">{m.active} active</Badge>
+                      <Badge tone="neutral">{m.inactive} inactive</Badge>
+                    </div>
+                    <Link href={href(m.path)} className={buttonClass("outline", "sm", "mt-auto self-start")}>
+                      Open {m.title}
+                      <ArrowRight />
+                    </Link>
+                  </CardBody>
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </Loaded>
+  );
+}

@@ -10,7 +10,7 @@
  */
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
-  CreditCard, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, Percent, Receipt,
+  CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, Percent, Receipt, Ruler,
   ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Tags, Trash2, Truck, Undo2, UserRound, Users,
   Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
@@ -24,15 +24,18 @@ import type { PermissionsResponse } from "./types";
  * - company: the whole company, whatever branch is chosen.
  * - company-master: a master owned by this company, shared by its branches and lines of business,
  *   not by other companies (not yet group-wide; see docs/MASTER_REGISTER.md).
+ * - group-master: a group master (MASTER-02), one list shared by every company of the group;
+ *   viewing needs its VIEW right, changing it needs the right given at the group itself.
  * - group: the whole group of companies (group administrators).
  * - platform: the whole database (super admins).
  */
-export type DataScope = "branch" | "company" | "company-master" | "group" | "platform";
+export type DataScope = "branch" | "company" | "company-master" | "group-master" | "group" | "platform";
 
 export const SCOPE_LABEL: Record<DataScope, string> = {
   branch: "Follows the working branch",
   company: "Whole company",
   "company-master": "This company only",
+  "group-master": "Shared by the group's companies",
   group: "Whole group",
   platform: "Whole database",
 };
@@ -182,6 +185,10 @@ export const DESTINATIONS: Destination[] = [
   d("reports", "reports", "branch", { key: "reports.inventory", title: "Inventory reports", path: "reports/inventory", resource: "reports.inventory", icon: Warehouse, description: "Stock levels, ageing and valuation." }),
   d("reports", "reports", "branch", { key: "reports.finance", title: "Financial statements", path: "reports/finance", resource: "reports.finance", icon: ScrollText, description: "Trial balance, profit and loss, balance sheet." }),
   d("reports", "reports", "branch", { key: "reports.gst", title: "GST returns", path: "reports/gst", resource: "reports.gst", icon: Receipt, description: "GSTR-1 and GSTR-3B for a month." }),
+  // Group masters (MASTER-02): one list for every company of the group. No one holds these rights
+  // until they are given; changing a list needs the right given at the group itself.
+  d("admin", "masters", "group-master", { key: "masters.dashboard", title: "Master Dashboard", path: "masters", resource: "master.uom", icon: Database, description: "The group's shared masters, with what each holds and what you may change." }),
+  d("admin", "masters", "group-master", { key: "masters.units", title: "Units of measure", path: "masters/units", resource: "master.uom", icon: Ruler, description: "Units such as NOS, KGS and LTR, one list for every company of the group." }),
   // Group Business (group administrators)
   d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, description: "The group's name and the whole tree from categories down to branches." }),
   d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Top level such as Trading or Services, with default modules." }),
@@ -243,6 +250,8 @@ const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })
   { key: "hr", title: "HR", module: "hr", icon: UserRound, sectionId: "modules" },
   { key: "payroll", title: "Payroll", module: "payroll", icon: Wallet, sectionId: "modules" },
   { key: "reports", title: "Reports", module: "reports", icon: ChartColumn, sectionId: "insights" },
+  // Group masters sit under Setup, beside the Business menu's Masters (MASTER-02).
+  { key: "masters", title: "Masters", module: "admin", icon: Database, business: "masters", sectionId: "setup" },
   // Group Business sits under the Organisation heading: navigation only, the levels and rights are unchanged.
   { key: "group", title: "Group Business", module: "admin", icon: Network, business: "group", sectionId: "organisation" },
   { key: "admin", title: "Administration", module: "admin", icon: Settings, business: "admin", sectionId: "system" },

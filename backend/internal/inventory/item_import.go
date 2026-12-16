@@ -12,6 +12,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
+	"spjerp/internal/masters"
 	"spjerp/internal/tax"
 )
 
@@ -50,7 +51,7 @@ type importedItem struct {
 func (h *Handler) itemTemplate(w http.ResponseWriter, r *http.Request) {
 	data := csvimport.Template(itemColumns,
 		[]string{"", "MS pipe 25 mm", "Goods", "7306", "NOS", "450", "380", "18", "20"},
-		[]string{"CEM-PPC", "Cement PPC 50 kg", "Goods", "2523", "BAGS", "390", "345", "28", "100"},
+		[]string{"CEM-PPC", "Cement PPC 50 kg", "Goods", "2523", "BAG", "390", "345", "28", "100"},
 		[]string{"", "Pipe cutting charges", "Service", "998898", "NOS", "50", "", "18", ""})
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="item-import-template.csv"`)
@@ -152,6 +153,16 @@ func (h *Handler) importItems(w http.ResponseWriter, r *http.Request) {
 					s.bad = true
 				} else if !errors.Is(err, pgx.ErrNoRows) {
 					return err
+				}
+			}
+			if !s.bad {
+				ok, err := masters.UnitActive(q.ctx, tx, q.company, s.p.in.Unit)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					add(s.out.Row, "Unit", unitMissing(s.p.in.Unit))
+					s.bad = true
 				}
 			}
 			if s.bad {
