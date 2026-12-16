@@ -1,0 +1,28 @@
+SPJ_GROUP_DUET | Foundation Guide amendment | Six sequential batches
+
+Rajan's decision is to organise the remaining 34 Foundation steps into six batches. Prepare one documentation-only draft PR for this amendment. Keep PR #36 and its reviewed history untouched.
+
+Before writing, verify that F01 has passed independent review, merged, been checked on main, closed and activated. Read the approved guide, continuity rules, handoff, entry files and current coordination thread. Follow the existing assignment rules for this amendment. If the confirmed owner assignment is missing, return the exact proposed OWNER ASSIGNMENT for Rajan, using verified facts and clearly identifying any unknown fields. Wait read-only for his confirmation. Do not grant yourself authority.
+
+Use this exact grouping in docs/FOUNDATION_GUIDE.md. Keep every existing step, proof requirement and dependency in its original order.
+
+B01   F02–F06   5 steps   GitHub protection, handover drill, technical baseline, tools and environments
+B02   F07–F11   5 steps   Integration checks, backup, migration, database roles and readiness
+B03   F12–F17   6 steps   Module boundaries, APIs, organisation integrity and shared masters
+B04   F18–F23   6 steps   Departments, responsibilities, module design and business access rules
+B05   F24–F29   6 steps   Access enforcement, sessions, audit, browser and data handling
+B06   F30–F35   6 steps   Release controls, diagnostics, performance, accessibility and final review
+
+Update docs/CONTINUITY.md, docs/HANDOFF.md, AGENTS.md and CLAUDE.md only where necessary for consistency. Keep the guide as the only ordered queue. Preserve all business decisions and locked architecture.
+
+Operating rules to document
+
+1. One owner assignment can authorise one whole batch. Specify permitted work and exclusions for each ID, one writer session and an independent reviewer. Never run two implementation steps at once. No extra prompt between ordinary steps once the preceding proof passes within the authorised scope.
+2. For each ID, record its checkpoint, changes or decision, checks, exact evidence, risks and remaining work. Use the existing branch handoff for tracked work. Evidence-only tasks need no artificial commit. Mark verified intermediate work as awaiting batch review. Reserve DONE for independent review, owner acceptance and applicable merge and post-merge checks.
+3. Stop before any unmet dependency, failed proof, required independent decision or owner approval. Keep explicit gates such as repository settings, the disposable drill, recovery before migration, G7 design before rehearsal, department approvals and sensitive access changes. A batch assignment alone never authorises live data changes, deployment, credentials or repository settings.
+4. Default to one combined draft PR for compatible changes and one consolidated review with a separate result per ID. When risk or dependencies require a separate review or merge, split the PR within the same batch, keep one current candidate, and preserve the remaining IDs. Close F30 through F34 and all earlier IDs before independent F35 review. Rajan alone decides foundation acceptance and release separately.
+5. Preserve all F01 protections. Track batch, current ID, last verified ID, evidence links, held decisions and next action. A transfer resumes from verified work. REVIEW, PAUSE and BLOCKED freeze writing. Only a confirmed owner assignment restores writing. Recheck affected IDs after corrections and invalidate stale verdicts on head changes. Never start another batch automatically.
+
+Show a short hypothetical example of advancing within a batch, stopping at an approval, resuming after transfer and closing with per-ID evidence. Verify 34 unique IDs, no gaps or overlap, minimum five IDs per batch, consistent templates, working links, diff and CI.
+
+Report the draft PR URL, full SHA, checks and an owner-ready B01 assignment draft. Do not start B01, change application code, run a live drill, alter settings, post owner records, merge or activate the amendment. Stop for independent review.
