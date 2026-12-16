@@ -32,10 +32,7 @@ func TestMFAKey(t *testing.T) {
 // Two-step sign-in is optional for everyone until MFA_FOR_ADMINS is set, in every environment.
 func TestMFAForAdminsOffByDefault(t *testing.T) {
 	for _, env := range []string{"development", "production"} {
-		t.Setenv("APP_ENV", env)
-		t.Setenv("DATABASE_URL", "postgres://u:p@localhost/x")
-		t.Setenv("JWT_SECRET", strings.Repeat("x", 40))
-		t.Setenv("MFA_ENCRYPTION_KEY", strings.Repeat("ab", 32))
+		setProfile(t, env)
 		t.Setenv("MFA_FOR_ADMINS", "")
 		cfg, err := Load("does-not-exist.env")
 		if err != nil {
