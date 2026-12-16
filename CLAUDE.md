@@ -183,8 +183,8 @@ Do not re-ask the owner a decided policy; ask only about details marked undecide
 
 ## Shared agent process
 
-Several agents (CLAUDE, CODEX-1, CODEX-2) may work on this repository, one writer at a time. Before any change, and
-again on resume and before every push, follow [AGENTS.md](AGENTS.md). The ordered task list is the
-[Foundation Guide](docs/FOUNDATION_GUIDE.md), the authority, takeover and checkpoint rules are in the
-[continuity procedure](docs/CONTINUITY.md), and the branch record uses the [handoff template](docs/HANDOFF.md). The
-process applies only after the owner has merged it and posted the activation record in the coordination thread.
+Several agents (CLAUDE, CODEX-1, CODEX-2) may work on this repository: one develops, any one other reviews, and the
+owner merges. Before any change, and again on resume and before every push, follow [AGENTS.md](AGENTS.md). The
+ordered task list is the [Foundation Guide](docs/FOUNDATION_GUIDE.md), the workflow, checkpoint and handover rules are
+in the [continuity procedure](docs/CONTINUITY.md), and each batch branch keeps a handoff file from the
+[handoff template](docs/HANDOFF.md).

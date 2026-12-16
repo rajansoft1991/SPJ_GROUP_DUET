@@ -1,15 +1,15 @@
 # SPJ_GROUP_DUET foundation work guide
 
-**F01 proposal, based on the supplied review copy v1.0 of 16 December 2026.** This guide defines the sequence. A current owner assignment is required for any implementation. **Approved revision:** none yet. After Rajan approves and merges F01, the close record names the merge commit and this path, as set out in [the continuity procedure](CONTINUITY.md#recording-the-approved-guide). Until then this file is a proposal under review. **Amendment F01-A (proposed):** Rajan's decision of 16 December 2026 groups F02 to F35 into six sequential batches, B01 to B06. Every step, proof and dependency stays as it was, in the same order.
+**Approved revision:** the version on main. F01 ([PR #36](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/36)) set up this guide, amendment F01-A ([PR #37](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/37)) grouped F02 to F35 into six sequential batches, B01 to B06, and amendment F01-B (proposed) simplifies the collaboration workflow. Every batch, step, proof and dependency stays as it was, in the same order.
 Scope covers architecture, technology, department structure and security. This queue ends at foundation readiness. Product features, industry workflows, accounting rules, document redesign, form counts and production cutover need a later plan.
 
 ## Start here every time
 
 **F00 evidence.** Rajan confirmed the merge of [PR #34](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/34). Codex independently reviewed `104255a8707c133cb8425f34ccee5718e93af451` and verified the [merged commit](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/97da5ee59b8c686980ed49f3f8f78f39626ada61) on 16 December 2026. The merged tree matched the reviewed tree. [Main CI](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/49831518397) passed, as did 73 targeted post-merge tests. Desktop and mobile checks with synthetic responses retained draft fields and the current page. The short search label and a small mobile width discrepancy remain observations. This record is historical evidence. Verify current GitHub state on each assignment. Never reset to a recorded SHA.
 
-**Transition to F01.** [PR #35](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/35) is the pre-existing MASTER-02 assignment. Its separate review does not authorise other master work. Before starting F01 verify that Rajan has finished that assignment or explicitly put it on hold. Never run both assignments together. Checked when F01 started on 16 December 2026: Rajan merged PR #35 at [`b2794c220c5ceafa3d7352c7233e8fe26a150e75`](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/b2794c220c5ceafa3d7352c7233e8fe26a150e75), its tree is identical to the reviewed head `1e6a928c7ea985b8a8113081ad558af410a8d9e0`, and [main CI](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/49849618757) passed. This is historical evidence too. F01 is Step 00-C, a documentation-only setup. After setup, the latest owner record identifies the current task. Keep new master builds, including MASTER-03, and new industry development outside F00–F35 pending Rajan's separate release decision after F35.
+**Transition to F01.** [PR #35](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/35) is the pre-existing MASTER-02 assignment. Its separate review does not authorise other master work. Before starting F01 verify that Rajan has finished that assignment or explicitly put it on hold. Never run both assignments together. Checked when F01 started on 16 December 2026: Rajan merged PR #35 at [`b2794c220c5ceafa3d7352c7233e8fe26a150e75`](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/b2794c220c5ceafa3d7352c7233e8fe26a150e75), its tree is identical to the reviewed head `1e6a928c7ea985b8a8113081ad558af410a8d9e0`, and [main CI](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/49849618757) passed. This is historical evidence too. F01 is Step 00-C, a documentation-only setup. After setup, the open batch PR and its handoff file identify the current batch and ID. Keep new master builds, including MASTER-03, and new industry development outside F00–F35 pending Rajan's separate release decision after F35.
 
-Use [CLAUDE.md](../CLAUDE.md), [the locked architecture](ARCHITECTURE.md) and [the operational view rules](OPERATIONAL_VIEWS.md). Read applicable directory instructions, including [the frontend instructions](../frontend/AGENTS.md). Once Step 00-C is approved, read [root AGENTS.md](../AGENTS.md), [the continuity procedure](CONTINUITY.md) and [the task branch handoff](HANDOFF.md) before changes. If this plan differs from an approved decision, preserve the decision, identify the discrepancy and obtain an owner ruling. Avoid duplicating policy in multiple files.
+Use [CLAUDE.md](../CLAUDE.md), [the locked architecture](ARCHITECTURE.md) and [the operational view rules](OPERATIONAL_VIEWS.md). Read applicable directory instructions, including [the frontend instructions](../frontend/AGENTS.md). Read [root AGENTS.md](../AGENTS.md), [the continuity procedure](CONTINUITY.md) and the batch handoff file ([template](HANDOFF.md)) before changes. If this plan differs from an approved decision, preserve the decision, identify the discrepancy and obtain an owner ruling. Avoid duplicating policy in multiple files.
 
 ### Non-negotiable boundaries
 
@@ -17,23 +17,23 @@ Use [CLAUDE.md](../CLAUDE.md), [the locked architecture](ARCHITECTURE.md) and [t
 2. Keep the current modular application and shared Go API, PostgreSQL store and Next.js client. Separate responsibilities through interfaces, ownership, tests and traceable decisions. Require a measured need before adding infrastructure, splitting services, introducing a generic configuration engine or implementing offline writes.
 3. Keep shared definitions within one authorised group, independent of company selection and financial year. Protect organisation-owned and private operational data. Access never follows from a menu, a department name, a primary type, a module toggle or a shared address.
 4. Keep this work synthetic and reversible. No production access, live migrations, data cleanup, real account changes, credential sharing or deployment under a planning task. Use isolated fixtures for tests. The owner must approve any future live change separately.
-5. Treat an evidence gap as unverified. If a control already exists, demonstrate it and document the result instead of replacing it. Every proposed implementation choice requires approval for its specific scope.
+5. Treat an evidence gap as unverified. If a control already exists, demonstrate it and document the result instead of replacing it. Stay inside the current batch's scope; a choice outside it needs Rajan's decision.
 
 ## One task at a time
 
-All three agents, CLAUDE, CODEX-1 and CODEX-2, are eligible for development, testing, takeover and review. Exactly one assigned session writes at a time, one independent reviewer checks the result, and only Rajan authorises changes of writer and decides merges. The [continuity procedure](CONTINUITY.md) is the single source for authority, the coordination thread, programme state, who records each state, branch tips, checkpoints, the start, resume, edit and push checks, interruption, transfer and every record template. Never infer permission from possessing a checkout.
+Any one active agent develops, any one other active agent reviews and gives the technical approval, and Rajan merges: **Develop → Review → Merge → Next batch.** CODEX-1 and CODEX-2 are interchangeable, and one review is enough. An agent never approves a candidate it wrote commits for. The [continuity procedure](CONTINUITY.md) is the single source for roles, checkpoints, review, interruption and handover. Continuity lives in the batch branch, its commits, its draft PR and its handoff file.
 
-**State sequence.** QUEUED → ACTIVE → REVIEW → OWNER ACCEPTED → DONE, with BLOCKED and PAUSED freezing implementation, including later IDs, as defined in the [continuity procedure](CONTINUITY.md#programme-state). Inside an authorised batch an ID whose proof has passed is VERIFIED, awaiting batch review. VERIFIED is not DONE. A failed review returns the same ID for correction. A split item may use sequential suffixes such as F18a and F18b. Only one suffix may be active. The parent stays open until every agreed part passes. No automatic promotion.
+**States.** Inside a batch an ID whose proof has passed is VERIFIED, awaiting batch review. VERIFIED is not DONE; an ID becomes DONE when Rajan merges the PR it was reviewed in. An ID that Rajan defers with a recorded accepted risk is PENDING: it is neither VERIFIED nor DONE, never reported as either, and does not block the next ID, the batch review, the merge or the next batch. A PENDING ID is excluded from every PASS or FAIL verdict and stays PENDING until its proof actually passes. F02 is the only PENDING ID. A failed review returns the failed IDs, and any later IDs that depend on them, to the developer on the same branch for re-verification. A split item may use sequential suffixes such as F18a and F18b; the parent stays open until every agreed part passes.
 
-**Batches.** One owner assignment can authorise one whole batch from the [ordered queue](#ordered-queue), with one writer session, one independent reviewer, and the permitted work and exclusions for each ID. The writer works through the IDs one at a time, in order, and moves to the next ID without a new prompt once the preceding ID's proof has passed inside the authorised scope. It stops at every gate listed with the batch that is still unmet; a gate already satisfied by a recorded owner approval does not stop it again, and the permanent restrictions below are never inside a batch. How batches are assigned, checkpointed, reviewed and transferred is in the [continuity procedure](CONTINUITY.md#batches).
+**Batches.** One batch is one branch and one draft PR from the [ordered queue](#ordered-queue). The developer works through the IDs one at a time, in order, and moves to the next ID without a new prompt once the preceding ID's proof has passed. Where a gate below needs an owner decision, the developer asks Rajan once, records the answer and continues; a decision already recorded does not stop it again. The permanent restrictions below are never done by an agent. After Rajan merges a batch and post-merge main CI is green, the next batch starts without a new approval unless Rajan says to hold. Failed or pending post-merge main CI blocks the next batch.
 
-**Definition of DONE.** Every ID requires the stated proof, an independent result on the latest full SHA, owner approval and a durable close record. For changed files require the agreed checks, merge confirmation and a post-merge check against current main. For policy, access settings or evidence-only steps record the approved decision or observed control, reviewer, date and reference without manufacturing an empty code PR. A new commit invalidates earlier final sign-off until its changes are reviewed. For any prerequisite already complete, apply this same proof instead of silently skipping it.
+**Definition of DONE.** Every ID requires the stated proof, a PASS from one reviewer who wrote none of its commits on the latest full SHA, green CI, Rajan's merge of the PR it was reviewed in, and a check that merged main carries the reviewed changes and its post-merge CI is green. For policy, access settings or evidence-only steps, record the decision or observed control, the date and the evidence in the batch handoff, without manufacturing an empty code change. A new commit voids an earlier PASS until it is reviewed. For any prerequisite already complete, apply this same proof instead of silently skipping it.
 
 These rules coordinate people and agents. Technical branch controls and access checks require separate verification. Git history does not back up a database.
 
 ## Ordered queue
 
-Each row depends on the preceding row. F00 has no predecessor. Between batches the preceding row must be DONE: a batch starts only after every ID of the batch before it is DONE. Inside an authorised batch the next ID may start once the preceding ID is VERIFIED, awaiting batch review, or already DONE, unless a gate below is still unmet. Every batch also keeps the permanent restrictions: no live data change, deployment, credential change or repository setting under a batch assignment. The suggested lead is a responsibility, not an agent assignment. Inspect before changing. Deliver the smallest change that meets the proof.
+Each row depends on the preceding row. F00 has no predecessor. Between batches the preceding row must be DONE: a batch starts only after every ID of the batch before it is DONE or PENDING with an accepted risk. Inside a batch the next ID may start once the preceding ID is VERIFIED, awaiting batch review, DONE or PENDING with an accepted risk, unless a gate below is still unmet. Every batch also keeps the permanent restrictions: no live data change, deployment, credential change or repository setting by an agent. The suggested lead is a responsibility, not an agent assignment. Inspect before changing. Deliver the smallest change that meets the proof.
 
 | Batch | Steps | Total | Work |
 |---|---|---|---|
@@ -53,7 +53,7 @@ Each row depends on the preceding row. F00 has no predecessor. Between batches t
 
 ### B01 · F02–F06 · 5 steps · GitHub protection, handover drill, technical baseline, tools and environments
 
-Gates: F02 changes repository settings only through Rajan; agents read and record them. F03 runs only in the owner-approved disposable workspace with three live sessions. F04's deployment size, device mix and recovery targets come from Rajan. No live data, deployment, credentials or repository settings.
+Gates: F02 is PENDING with an owner-accepted risk, as recorded in the [continuity procedure](CONTINUITY.md#f02-branch-protection-pending-owner-accepted-risk); it does not block F03 to F06. Repository settings change only through Rajan; agents read and record them. F03 runs only in the owner-approved disposable workspace with three sessions, which may run one after another; no two Codex logins are needed at the same time. F04's deployment size, device mix and recovery targets come from Rajan. No live data, deployment, credentials or repository settings.
 
 | ID | Scoped work | Proof required to close |
 |---|---|---|
@@ -90,7 +90,7 @@ Gates: F14 (G7 design) is approved by Rajan before F15 rehearses it. Live G7 con
 
 ### B04 · F18–F23 · 6 steps · Departments, responsibilities, module design and business access rules
 
-Gates: F18 and F20 need Rajan's signed approval. F22 plans conversion of existing grants for review; it never rewrites them. F23 changes no live flag.
+Gates: F18 and F20 need Rajan's decision, recorded in the handoff. F22 plans conversion of existing grants for review; it never rewrites them. F23 changes no live flag.
 
 | ID | Scoped work | Proof required to close |
 |---|---|---|
@@ -116,7 +116,7 @@ Gates: Sensitive access changes and the MFA, audit-retention and incident polici
 
 ### B06 · F30–F35 · 6 steps · Release controls, diagnostics, performance, accessibility and final review
 
-Gates: F32 uses owner-approved targets. F30 to F34, and every earlier ID, are DONE before F35 starts. F35 needs its own confirmed owner assignment for an independent review of the final revision; it never starts automatically when F34 closes. Rajan alone decides foundation acceptance and, separately, any release.
+Gates: F32 uses owner-approved targets. B06 stays one PR. It is reviewed and merged once F30 to F34 are VERIFIED, and merged main and its post-merge CI are checked. Then the developer waits for Rajan's instruction for F35. F35 is an evidence-only review of the merged revision; the reviewer records the F35 verdict on the same B06 PR, naming the merged main SHA and listing every PENDING ID with its risk. At that point every earlier ID is DONE or PENDING with an accepted risk. Rajan's written decision to accept or hold the foundation closes F35. There is no separate F35 PR, and nothing starts after F35. Rajan alone decides any release.
 
 | ID | Scoped work | Proof required to close |
 |---|---|---|
@@ -150,7 +150,7 @@ For every team record a named owner, responsible department ID, company placemen
 
 ### Decisions to obtain only when relevant
 
-- F02–F04. Establish which identities can approve a protected change, the actual deployment topology, peak load, recovery time and acceptable data loss. Do not treat AI labels as independent GitHub identities.
+- F02 is deferred: PENDING with an accepted risk. F03–F04. Establish the actual deployment topology, peak load, recovery time and acceptable data loss. Do not treat AI labels as independent GitHub identities.
 - F14–F16. Confirm location code uniqueness and treatment of historical rows while preserving independent ownership and existing IDs.
 - F18–F21. Confirm who owns common department definitions, which assignments can span teams, how central staff are placed and whether a head office also operates. Never convert the first branch to HO by default.
 - F22–F24. Keep same-business Retail and Wholesale coexistence as an open G5 decision until approved. Do not enforce a blanket one-Type-per-Branch rule. A company without HO remains valid. G6a handling without HO is a separate future policy decision.
@@ -158,13 +158,13 @@ For every team record a named owner, responsible department ID, company placemen
 
 ## Evidence, handoff and resumption
 
-The record templates (activation, assignment, pause, acceptance, close, writer checkpoint, review, blocked and verdict) and the branch handoff rules are in the [continuity procedure](CONTINUITY.md#record-templates). Use them in the designated coordination thread after setup. Avoid confidential data. Examples are templates only and do not transfer authority.
+Keep evidence for each ID in the batch handoff file ([template](HANDOFF.md)) and the PR description, as set out in the [continuity procedure](CONTINUITY.md). Avoid confidential data.
 
-**Fresh-agent instruction.** Read this guide and the current programme state in the coordination thread. Identify the earliest unclosed task and its proof. If no valid ACTIVE assignment names your session, or the scope, generation, branch, expected tip or predecessor does not match, stay read-only and report. Otherwise do only that task, or, under a batch assignment, the current ID and then the next ID of that batch once the proof passes. Publish evidence, request independent review at the end of the batch or at a gate, and stop. Never start another batch or an unassigned ID yourself.
+**Fresh-agent instruction.** Read this guide, the [continuity procedure](CONTINUITY.md) and the open batch PR with its handoff file. If you are the developer, check that the remote tip matches the PR head and the last recorded SHA, continue with the current ID, and go on through the batch. If you are the reviewer, review the latest head and publish PASS or FAIL on the PR for each ID that is not PENDING. Never start another batch or an ID outside the current batch yourself.
 
 ### Technical anchors
 
-These are starting points for review. Recheck current paths and behaviour at the assigned revision.
+These are starting points for review. Recheck current paths and behaviour at the current revision.
 
 - Governance and controls — [CI](../.github/workflows/ci.yml), [architecture limitations and owner decisions](ARCHITECTURE.md), [operational scope review](../scripts/operational-scope-review.sql).
 - Build and hosting — [Go module](../backend/go.mod), [web manifest](../frontend/package.json), [API startup](../backend/cmd/api/main.go), [database transactions](../backend/internal/db/db.go), [deployment](../deploy/docker-compose.yml), [backup service](../deploy/backup.sh).
