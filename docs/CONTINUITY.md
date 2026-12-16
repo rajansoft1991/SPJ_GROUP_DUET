@@ -5,7 +5,8 @@ able to continue from GitHub alone, with no private chat history.
 
 **Status: proposed (F01), not active.** It becomes active only after Rajan approves F01, merges it, verifies main and
 posts the activation record described below. Until then the only authority is Rajan's current, explicit instruction
-for one task, and this file grants nothing.
+for one task, and this file grants nothing. The owner-approved change that records the canonical thread URL also
+updates this status line.
 
 Each policy has one home. Link to it, never copy it.
 
