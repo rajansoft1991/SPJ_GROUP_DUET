@@ -139,7 +139,7 @@ Use these templates in the designated coordination thread after setup. Avoid con
 OWNER ASSIGNMENT
 Task ID / approved predecessor / predecessor evidence URL
 Generation / ACTIVE or PAUSED / writer label and unique session / independent reviewer
-Branch / starting full remote SHA / current main / predecessor PR
+Branch / starting full remote SHA / expected remote checkpoint / current main / predecessor PR
 Permitted files and actions / exclusions / success criteria / stop condition
 
 WRITER CHECKPOINT
