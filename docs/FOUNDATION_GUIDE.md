@@ -1,0 +1,140 @@
+# SPJ_GROUP_DUET foundation work guide
+
+**F01 proposal, based on the supplied review copy v1.0 of 16 December 2026.** This guide defines the sequence. A current owner assignment is required for any implementation. **Approved revision:** none yet. After Rajan approves and merges F01, the close record names the merge commit and this path, as set out in [the continuity procedure](CONTINUITY.md#recording-the-approved-guide). Until then this file is a proposal under review.
+Scope covers architecture, technology, department structure and security. This queue ends at foundation readiness. Product features, industry workflows, accounting rules, document redesign, form counts and production cutover need a later plan.
+
+## Start here every time
+
+**F00 evidence.** Rajan confirmed the merge of [PR #34](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/34). Codex independently reviewed `104255a8707c133cb8425f34ccee5718e93af451` and verified the [merged commit](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/97da5ee59b8c686980ed49f3f8f78f39626ada61) on 16 December 2026. The merged tree matched the reviewed tree. [Main CI](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/49831518397) passed, as did 73 targeted post-merge tests. Desktop and mobile checks with synthetic responses retained draft fields and the current page. The short search label and a small mobile width discrepancy remain observations. This record is historical evidence. Verify current GitHub state on each assignment. Never reset to a recorded SHA.
+
+**Transition to F01.** [PR #35](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/35) is the pre-existing MASTER-02 assignment. Its separate review does not authorise other master work. Before starting F01 verify that Rajan has finished that assignment or explicitly put it on hold. Never run both assignments together. Checked when F01 started on 16 December 2026: Rajan merged PR #35 at [`b2794c220c5ceafa3d7352c7233e8fe26a150e75`](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/b2794c220c5ceafa3d7352c7233e8fe26a150e75), its tree is identical to the reviewed head `1e6a928c7ea985b8a8113081ad558af410a8d9e0`, and [main CI](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/49849618757) passed. This is historical evidence too. F01 is Step 00-C, a documentation-only setup. After setup, the latest owner record identifies the current task. Keep new master builds, including MASTER-03, and new industry development outside F00–F35 pending Rajan's separate release decision after F35.
+
+Use [CLAUDE.md](../CLAUDE.md), [the locked architecture](ARCHITECTURE.md) and [the operational view rules](OPERATIONAL_VIEWS.md). Read applicable directory instructions, including [the frontend instructions](../frontend/AGENTS.md). Once Step 00-C is approved, read [root AGENTS.md](../AGENTS.md), [the continuity procedure](CONTINUITY.md) and [the task branch handoff](HANDOFF.md) before changes. If this plan differs from an approved decision, preserve the decision, identify the discrepancy and obtain an owner ruling. Avoid duplicating policy in multiple files.
+
+### Non-negotiable boundaries
+
+1. Keep the six levels in order. Group of Companies → Business Category → Business Sub-Category → Type of Business → Company → Branch / Location. Preserve G1–G7, G6a/b, optional Head Office, the one-active-HO rule and operational views 04, 05 and 07. A department, login, role, module, view or financial year cannot become a seventh level.
+2. Keep the current modular application and shared Go API, PostgreSQL store and Next.js client. Separate responsibilities through interfaces, ownership, tests and traceable decisions. Require a measured need before adding infrastructure, splitting services, introducing a generic configuration engine or implementing offline writes.
+3. Keep shared definitions within one authorised group, independent of company selection and financial year. Protect organisation-owned and private operational data. Access never follows from a menu, a department name, a primary type, a module toggle or a shared address.
+4. Keep this work synthetic and reversible. No production access, live migrations, data cleanup, real account changes, credential sharing or deployment under a planning task. Use isolated fixtures for tests. The owner must approve any future live change separately.
+5. Treat an evidence gap as unverified. If a control already exists, demonstrate it and document the result instead of replacing it. Every proposed implementation choice requires approval for its specific scope.
+
+## One task at a time
+
+All three agents, CLAUDE, CODEX-1 and CODEX-2, are eligible for development, testing, takeover and review. Exactly one assigned session writes at a time, one independent reviewer checks the result, and only Rajan authorises changes of writer and decides merges. The [continuity procedure](CONTINUITY.md) is the single source for authority, the coordination thread, programme state, who records each state, branch tips, checkpoints, the start, resume, edit and push checks, interruption, transfer and every record template. Never infer permission from possessing a checkout.
+
+**State sequence.** QUEUED → ACTIVE → REVIEW → OWNER ACCEPTED → DONE, with BLOCKED and PAUSED freezing implementation, including later IDs, as defined in the [continuity procedure](CONTINUITY.md#programme-state). A failed review returns the same ID for correction. A split item may use sequential suffixes such as F18a and F18b. Only one suffix may be active. The parent stays open until every agreed part passes. No automatic promotion.
+
+**Definition of DONE.** Every ID requires the stated proof, an independent result on the latest full SHA, owner approval and a durable close record. For changed files require the agreed checks, merge confirmation and a post-merge check against current main. For policy, access settings or evidence-only steps record the approved decision or observed control, reviewer, date and reference without manufacturing an empty code PR. A new commit invalidates earlier final sign-off until its changes are reviewed. For any prerequisite already complete, apply this same proof instead of silently skipping it.
+
+These rules coordinate people and agents. Technical branch controls and access checks require separate verification. Git history does not back up a database.
+
+## Ordered queue
+
+Each row depends on the preceding row being DONE. F00 has no predecessor. The suggested lead is a responsibility, not an agent assignment. Phases are for planning only. Inspect before changing. Deliver the smallest change that meets the proof.
+
+### A. Close existing work and protect continuity
+
+| ID | Scoped work | Proof required to close |
+|---|---|---|
+| F00 | Independently review the current PR #34 correction before requesting more work. Keep navigation and register corrections separate from any new master build. | Verify actual scope labels, one active menu item including query-based routes, stable section identity after reordering, and accurate register evidence and HO permissions. Verify switching keeps unsaved state on desktop and mobile. Record reviewed and merged SHA. |
+| F01 | Step 00-C. Establish one set of instructions and handoff fields for all three agents. Link this guide and register its approved version. | Show one task assignment and a simulated takeover in both directions. Cover missing assignment, interrupted work before and after push, an outdated returning writer and independent review. Mark simulations explicitly. |
+| F02 | Owner verifies repository rights and protects main. Separate human merge approval from agent review. | Check effective rules for PR-only updates, required checks, stale approvals, force pushes, deletion and bypass. Confirm the owner still has a valid merge path. If only one GitHub identity exists, document the real limit and resolve it before claiming independent enforced approvals. |
+| F03 | Run one non-production handover drill in an approved disposable workspace with a harmless text change. | First writer pushes A, second starts from A on a fresh branch and pushes B, third independently verifies B. Simulate a late A update and no checkpoint. Returning first writer recognises supersession. Verify each session can actually read the common record. |
+| F04 | Record the approved technical baseline and information owners. Map trust boundaries from browser and gateway through API, DB, files, workers and diagnostics. | Record runtime versions, environment owners, data classes, current permissions, dependencies, unknowns, intended deployment size, expected device mix and approved recovery targets. Use no secret values. |
+
+### B. Reproducible build, database and recovery
+
+| ID | Scoped work | Proof required to close |
+|---|---|---|
+| F05 | Define one supported local, CI and container toolchain. Check Go module and npm lock integrity, dev dependencies, startup prerequisites, hostname and port agreement. | Fresh isolated setup installs, types, tests and builds on supported Node and Go versions. Missing PostgreSQL produces an actionable preflight message. A busy port leaves unrelated applications untouched. Repeat start and stop safely. |
+| F06 | Separate development, test, staging and production settings and secret ownership. Inventory runtime and recovery secrets without exposing them. | Demonstrate independent synthetic environments. Production profile rejects missing or incompatible required settings, development seed and unsafe defaults. Show key rotation and recovery responsibilities using dummy material. |
+| F07 | Create a disposable PostgreSQL integration baseline and minimal automated release checks. | Test clean schema setup, existing HO safeguards, frontend verification, scoped API smoke test, and previous-version compatibility on a throwaway DB. Failed tests prevent promotion. Explicitly record skipped suites. |
+| F08 | Prove existing backup and recovery before structural changes. Define retention, encryption, separate storage, verification and recovery ownership. | Restore a synthetic backup to a separate DB. Compare schema revision, row counts, references, permissions and audit continuity. Measure recovery time and data loss against owner targets. Prove handling of unreadable backup and failure without replacing the source. |
+| F09 | Separate schema migration and historical backfill from normal service runtime. Define controlled release and recovery paths. | Test previous release upgrade, two starters, interrupted work, immutable migration history and two restarts. Prove no duplicate backfill or silent schema change during ordinary startup. Include a tested recovery path for incompatible upgrades. |
+| F10 | Separate migration, ordinary application and maintenance database credentials with minimum required powers. Preserve existing transaction-local scope. | Verify each role on clean setup and upgrade. Ordinary app cannot change schema, administer roles or perform unrestricted restoration. Confirm startup, scoped reads/writes, privileged maintenance and rollback through their intended paths. |
+| F11 | Separate process liveness from DB and schema readiness. Document startup failure handling, compatible versions and traffic admission. | Healthy process with unavailable DB or mismatched schema stays unready. A correctly upgraded service becomes ready through direct and proxied checks. Diagnostics identify the failing layer without disclosing configuration. |
+
+### C. Organisation and architecture boundaries
+
+| ID | Scoped work | Proof required to close |
+|---|---|---|
+| F12 | Assign each API package, table family and client area one accountable owner. Define shared interfaces, dependency direction and authorised cross-module reads. | Publish a dependency diagram and allowed edges. Verify at least one dependency check. Keep shared services reusable, prevent circular dependencies and require review of writes across ownership boundaries. |
+| F13 | Introduce a versioned API contract and client compatibility test starting with identity, context, permissions and department metadata. | Check path, verb, input validation, payload, pagination, errors, permission expectations and backward compatibility against registered routes. Inventory remaining scoped routes and close uncovered foundation routes in sequential substeps. |
+| F14 | G7 design only. Map company-owned Level 6 identity and dependencies before changing storage. | Use two companies at one address, two branches of one company and an inactive link. Define code uniqueness, unchanged branch IDs, reference mapping, audit, owner review and reversal. No name-based merges. |
+| F15 | Rehearse G7 separation in isolation and verify the approved implementation against synthetic fixtures. | Change one company's address, code, status and access independently. Show other company unchanged. Preserve branch IDs, historical links, closed state, optional HO and one active HO maximum. Reconcile counts and demonstrate rollback. Live conversion is outside this task. |
+| F16 | Strengthen organisation integrity and lifecycle rules. Cover company/type membership, exactly one valid primary, inactive references and safe change errors. | Creation, replacement, concurrent change, deactivation and failed update leave one valid primary for every required company. Reject invalid parent links, preserve referenced history and explain blocked edits. |
+| F17 | Define ownership for group-wide definitions and company or branch facts. Keep financial year out of shared master identity. | Prove a synthetic definition across two firms, two years and a new branch, plus isolation from another group. Demonstrate independent local settings and restricted editing. No catalogue or specialist implementation. |
+
+### D. Department structure and delegated access
+
+| ID | Scoped work | Proof required to close |
+|---|---|---|
+| F18 | Define Department, Designation, employee membership, reporting line, company placement, branch assignment, business type and security role separately. | Owner approves a glossary and a diagram. Show same department label in two firms, a central team, a branch team, a transfer and an admin-only HO. No seventh level, implicit reporting access or compulsory HO. |
+| F19 | Decide reusable department and designation definitions versus local assignment. Define stable IDs, validity dates, status, ownership and change history. | Demonstrate a rename, inactive reference, ambiguous old text, department-specific designation and transfer with historical attribution retained. Reject cross-group links. Keep unconfirmed mappings in review. No bulk data rewrite. |
+| F20 | Define the department and module responsibility matrix below. Assign business owner, approver and data steward for each area. | Resolve conflicting responsibilities, temporary delegation, substitute expiry, employee exit, central review and escalation. Identify broad access that needs individual approval. Owner signs the completed matrix. |
+| F21 | G6 architecture only. Separate module enablement, business applicability, allowed resources, visible navigation and user permission. | Same account and scope give the same rights in both menu styles, search and views 04/05/07. Module disabled or missing authorisation blocks the action server-side. A department change alone grants nothing. |
+| F22 | G1 access model. Keep role, grant scope, company, eligible branches, business selection, exceptions and expiry associated. Plan conversion of existing assignments explicitly. | Review synthetic same-type companies A and B and branches X and Y. A Type grant for A/X cannot grant B/Y. A branch-specific exception stays local. Deny, expiry and delegation limits work. Unclear old grants require review. |
+| F23 | G2–G5 readiness and reporting boundaries. Verify entry restrictions and separately authorised read/report access in each supported scope mode. | Empty mapping permits setup but no covered business action when enforced. No silent Primary substitution there. A separate read grant cannot write. Show impact of both settings and a safe rollout plan. No live flag change. |
+| F24 | Apply a common access matrix to backend, data access and user-facing surfaces. Validate each sensitive resource family in sequence. | Direct requests, details, lists, search, totals, exports, print, attachments, dashboards and background jobs obey their own action and data scope. Prove group, company, branch, type and own-record boundaries including missing context. |
+
+### E. Security assurance and operational proof
+
+| ID | Scoped work | Proof required to close |
+|---|---|---|
+| F25 | Validate sign-in, administrator MFA policy, recovery, session renewal, revocation, inactivity and shared-device logout. | With synthetic identities, prove privileged setup is required where approved, recovery is audited and prior sessions lose access under the documented policy. Test two tabs and user changes on the same device. |
+| F26 | Verify authorisation changes and caching across running instances. Include stale session, revoked access, disabled user and expiry. | Demonstrate the approved revocation interval on each supported topology, including after restart. Test the second instance before approving multi-instance operation. Record single-instance limits if that is the only approved deployment. |
+| F27 | Define mandatory audit events and failure handling for role changes, scope changes, sensitive reads, exports, administrative actions and recovery. | Trace actor, time, scope, result and correlation ID from request to redacted evidence. Verify tamper restrictions, retention and a missed-event alert. Demonstrate the approved response to an audit-store failure on sensitive changes. |
+| F28 | Verify browser, API and network boundaries. Review trusted ingress, HTTPS, cookies, request origin, response headers and cache controls. | Test the deployed topology in staging. Validate approved browser and gateway paths. Unauthorised or malformed requests leave no unintended state. Sensitive content is absent after logout. |
+| F29 | Review file, import, export, email, log and backup data handling as separate data flows. | Prove permitted types and sizes, controlled storage, per-request download rights, redaction, expiry and restricted recovery access using harmless fixtures. Verify exported fields respect the user's data permissions. |
+| F30 | Secure the build and release chain. Review dependency policy, checksums, CI token rights, action pinning, secrets detection, inventory and artifact provenance. | Review a clean build and a deliberately failed policy check in isolation. Trace a release to its commit, dependency lock and checksum. Every accepted exception needs an owner and expiry. |
+| F31 | Establish support diagnostics and incident ownership. Include failed sign-in, access denials, app errors, slow requests, DB pool, backup failures and readiness. | A synthetic incident can be traced by request ID across layers. Alert reaches the designated test receiver. Provide a redacted support bundle, escalation, containment and recovery steps. |
+| F32 | Test reliability and capacity before adding infrastructure. Use owner-approved concurrency and data-volume targets. | Record p50 and p95 response times, error rate, DB use, resource limits and recovery after disruption. Confirm bounded retries, no duplicated sensitive changes and no wrong-context results. Optimise only measured bottlenecks. |
+| F33 | Confirm platform parity and accessibility on representative desktop, tablet and phone sessions. | Evidence from real browsers covers keyboard, focus, zoom, screen widths, touch, network interruption, unsaved state and safe user switching. Label simulated widths separately. No new product features. |
+| F34 | Run a combined release rehearsal on the final candidate with synthetic data. Repeat recovery after privilege, ownership and schema changes. | Verify fresh install, upgrade, access matrix, handover, readiness, failure recovery and rollback together. Reconcile references, access and audit. Record recovery metrics, deployed revision and signed exceptions. |
+| F35 | Independent foundation review and owner decision. | Review all preceding close records and unresolved risks, including earlier passes invalidated by later changes. Close material gaps first. Owner accepts or holds the foundation in writing. Stop here. No automatic business work or production release. |
+
+## Department responsibility worksheet for F18–F24
+
+These rows describe responsibilities to classify. They do not create departments, menu pages, software modules, new business types or permissions. Confirm the actual teams and combine roles where appropriate without silently combining incompatible authorisations.
+
+| Responsibility area | Boundary to document | Evidence to require |
+|---|---|---|
+| Group administration | Group setup, shared definitions and oversight | No implied unrestricted operational access across companies |
+| Company and branch administration | Local organisation, location custody and staff placement | Same address never synchronises another company's edits |
+| HR and payroll | Employee records, reporting lines and separately restricted payroll | HR assignment does not reveal compensation by default |
+| Master data stewardship | Creation, edit, retirement and duplicate review of group definitions | Local consumer can use approved references without acquiring global edit rights |
+| Sales and customer service | Customer-facing resources and approved read scope | Branch-specific, own-record and supervisory visibility are distinct |
+| Procurement | Supplier data and authorised procurement access | Supplier data access does not confer payment authority |
+| Inventory and stores | Branch locations, stock access and sensitive cost visibility | Store staff do not inherit cost visibility or other sites via a label |
+| Production and operations | Site teams and restricted operational configuration | Company enablement and actual operator rights are checked separately |
+| Counter and field teams | Device, shift, session and working branch | Shared-device sign-out clears the prior user's context |
+| Finance and treasury | Company vs branch accounts, operation versus oversight | A shared account confers no automatic right to use it. No cross-company rights |
+| Compliance, reporting and audit | Independent inspection, export and sensitive fields | Report access does not grant editing or unrestricted export |
+| IT, identity and recovery | Account administration, deployment, backup and emergency access | Privileged actions are attributable, independently reviewed and time-bounded |
+
+For every team record a named owner, responsible department ID, company placement, allowed branches, applicable business context, job designation, resource, allowed action, grant source, effective dates, reviewer, disallowed combinations, evidence and revocation procedure. A shared template may be reused. Actual appointments and entitlements remain scoped.
+
+### Decisions to obtain only when relevant
+
+- F02–F04. Establish which identities can approve a protected change, the actual deployment topology, peak load, recovery time and acceptable data loss. Do not treat AI labels as independent GitHub identities.
+- F14–F16. Confirm location code uniqueness and treatment of historical rows while preserving independent ownership and existing IDs.
+- F18–F21. Confirm who owns common department definitions, which assignments can span teams, how central staff are placed and whether a head office also operates. Never convert the first branch to HO by default.
+- F22–F24. Keep same-business Retail and Wholesale coexistence as an open G5 decision until approved. Do not enforce a blanket one-Type-per-Branch rule. A company without HO remains valid. G6a handling without HO is a separate future policy decision.
+- F25–F34. Record sensitive-role MFA, emergency access, audit-retention and incident-response expectations. Use approved targets, never invented service guarantees.
+
+## Evidence, handoff and resumption
+
+The record templates (activation, assignment, pause, acceptance, close, writer checkpoint, review, blocked and verdict) and the branch handoff rules are in the [continuity procedure](CONTINUITY.md#record-templates). Use them in the designated coordination thread after setup. Avoid confidential data. Examples are templates only and do not transfer authority.
+
+**Fresh-agent instruction.** Read this guide and the current programme state in the coordination thread. Identify the earliest unclosed task and its proof. If no valid ACTIVE assignment names your session, or the scope, generation, branch, expected tip or predecessor does not match, stay read-only and report. Otherwise do only that task. Publish evidence, request independent review and stop. Never start the next ID yourself.
+
+### Technical anchors
+
+These are starting points for review. Recheck current paths and behaviour at the assigned revision.
+
+- Governance and controls — [CI](../.github/workflows/ci.yml), [architecture limitations and owner decisions](ARCHITECTURE.md), [operational scope review](../scripts/operational-scope-review.sql).
+- Build and hosting — [Go module](../backend/go.mod), [web manifest](../frontend/package.json), [API startup](../backend/cmd/api/main.go), [database transactions](../backend/internal/db/db.go), [deployment](../deploy/docker-compose.yml), [backup service](../deploy/backup.sh).
+- Organisation and teams — [membership](../backend/internal/db/migrations/00002_organisation.sql), [location handling](../backend/internal/admin/locations.go), [HO rule](../backend/internal/db/migrations/00038_one_head_office.sql), [employee schema](../backend/internal/db/migrations/00015_hr_payroll.sql), [role model](../backend/internal/db/migrations/00003_access.sql).
+- Access and assurance — [company scope](../backend/internal/authz/http.go), [grants](../backend/internal/authz/engine.go), [scope eligibility](../backend/internal/opscope/opscope.go), [security settings](../backend/internal/config/config.go), [request handling](../backend/internal/httpx/httpx.go), [audit writer](../backend/internal/audit/audit.go).
+- Reference standards for review only — [GitHub branch rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches), [PostgreSQL row security](https://www.postgresql.org/docs/17/ddl-rowsecurity.html), [OWASP authorisation](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html), [OWASP ASVS](https://owasp.org/www-project-application-security-verification-standard/), [NIST SSDF](https://csrc.nist.gov/pubs/sp/800/218/final). This plan does not claim certification.
