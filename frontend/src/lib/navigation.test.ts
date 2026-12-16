@@ -23,7 +23,10 @@ const full = () => p({ permissions: every(["VIEW", "CREATE", "EDIT", "APPROVE"])
 const keys = (groups: { items: { key: string; create?: boolean }[] }[], creates = false) =>
   groups.flatMap((g) => g.items.filter((i) => !!i.create === creates).map((i) => i.key));
 
-/** The Modules menu exactly as it was before MASTER-01 (routes, titles, order): bookmarks keep working. */
+/**
+ * The Modules menu as it was before MASTER-01 (routes, titles, order), so bookmarks keep working.
+ * MASTER-02 adds one group, Masters (the group masters), and changes no existing route.
+ */
 const LEGACY = [
   "Sales:sales/quotations,sales/orders,sales/invoices,sales/credit-notes,sales/einvoices,sales/ewaybills,sales/customers",
   "Purchase:purchase/orders,purchase/receipts,purchase/bills,purchase/debit-notes,purchase/suppliers",
@@ -34,6 +37,7 @@ const LEGACY = [
   "HR:hr/employees,hr/attendance,hr/leave",
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
   "Reports:reports/sales,reports/purchase,reports/inventory,reports/finance,reports/gst",
+  "Masters:masters,masters/units",
   "Group Business:admin/group,admin/business-categories,admin/sub-categories,admin/business-types,admin/group-companies,admin/group-branches",
   "Administration:admin/company,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups",
 ];
@@ -82,6 +86,8 @@ describe("one table of pages", () => {
     // Masters say honestly that they are this company's own.
     const masters = b.find((g) => g.title === "Masters")!;
     expect(masters.note).toMatch(/this company's/);
+    expect(masters.note).toMatch(/Group masters/);
+    expect(masters.items.filter((i) => i.scope === "group-master").map((i) => i.key)).toEqual(["masters.dashboard", "masters.units"]);
     expect(masters.items.filter((i) => i.scope === "company-master").map((i) => i.key)).toEqual(
       ["sales.customers", "purchase.suppliers", "inventory.items", "manufacturing.boms", "finance.accounts"],
     );
@@ -307,7 +313,7 @@ describe("sections by stable id (point 3)", () => {
       expect(org.label).toBe("Organisation");
       expect(org.groups.map((g) => g.title)).toEqual(["Group Business"]);
     }
-    expect(navSections(visibleMenu(full())).map((s) => s.id)).toEqual(["modules", "insights", "organisation", "system"]);
+    expect(navSections(visibleMenu(full())).map((s) => s.id)).toEqual(["modules", "insights", "setup", "organisation", "system"]);
     expect(navSections(businessMenu(full(), { branchId: "b-pl" })).map((s) => s.id)).toEqual(["daily", "insights", "setup", "organisation", "system"]);
   });
 
@@ -315,7 +321,7 @@ describe("sections by stable id (point 3)", () => {
     const m = visibleMenu(full());
     const reordered = [m[0], m.find((g) => g.key === "reports")!, ...m.filter((g) => g.key !== "reports" && g !== m[0])];
     const s = navSections(reordered);
-    expect(s.map((x) => x.id)).toEqual(["modules", "insights", "organisation", "system"]);
+    expect(s.map((x) => x.id)).toEqual(["modules", "insights", "setup", "organisation", "system"]);
     expect(new Set(s.map((x) => x.id)).size).toBe(s.length);
     expect(s[0].groups.map((g) => g.key)).toEqual(["sales", "purchase", "inventory", "manufacturing", "pos", "finance", "hr", "payroll"]);
     expect(orderedGroups(reordered).map((g) => g.key)).toEqual(orderedGroups(m).map((g) => g.key));

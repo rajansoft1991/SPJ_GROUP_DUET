@@ -29,7 +29,7 @@ export const BUSINESS_SECTIONS: SectionDef[] = [
   { key: "people", title: "HR & payroll", icon: Users, section: "daily", note: "Rows follow the working branch." },
   { key: "compliance", title: "Compliance & closing", icon: Gavel, section: "daily", note: "E-invoices and e-way bills follow the working branch; bank and closing cover the whole company." },
   { key: "reports", title: "Reports", icon: ChartColumn, section: "insights", note: "Rows follow the working branch, not the line of business." },
-  { key: "masters", title: "Masters", icon: Database, section: "setup", note: "Company masters: shared by this company's branches and lines of business only, not yet by other companies." },
+  { key: "masters", title: "Masters", icon: Database, section: "setup", note: "Company masters are shared by this company's branches and lines of business only, not yet by other companies. Group masters, such as Units of measure, are one list for every company of the group." },
   { key: "group", title: "Group Business", icon: Network, section: "organisation", note: "The whole group of companies." },
   { key: "admin", title: "Administration", icon: Settings, section: "system", note: "Company-wide settings." },
 ];

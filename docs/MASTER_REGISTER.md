@@ -45,7 +45,7 @@ are not changed here. Rajan's decisions G1 to G7 and the Head Office rule stand 
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Organisation and system | 4 | 3 | 0 | 1 | 0 | 0 | 8 |
 | Party | 0 | 3 | 7 | 0 | 0 | 0 | 10 |
-| Products and items | 0 | 2 | 9 | 0 | 0 | 0 | 11 |
+| Products and items | 1 | 2 | 8 | 0 | 0 | 0 | 11 |
 | Accounting and banking | 0 | 4 | 2 | 0 | 0 | 0 | 6 |
 | Tax and geography | 0 | 5 | 4 | 0 | 0 | 1 | 10 |
 | Inventory and logistics | 0 | 1 | 3 | 0 | 0 | 2 | 6 |
@@ -53,7 +53,7 @@ are not changed here. Rajan's decisions G1 to G7 and the Head Office rule stand 
 | People and production | 0 | 3 | 5 | 0 | 0 | 2 | 10 |
 | Business-specific (one path per business category, later) | 0 | 0 | 15 | 0 | 0 | 0 | 15 |
 | Universal data transition | 0 | 0 | 0 | 0 | 1 | 0 | 1 |
-| **All** | **4** | **24** | **50** | **1** | **1** | **5** | **85** |
+| **All** | **5** | **24** | **49** | **1** | **1** | **5** | **85** |
 
 ## 4. Register
 
@@ -94,7 +94,7 @@ Target: one Party identity per group with roles (customer, supplier, transporter
 | ID | Master | Purpose | Evidence (code today) | Classification | Actual scope | Target scope | Key fields | Depends on | Affected screens | Access (target) | Priority | Proposed PR | Acceptance tests | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | MR-PRD-01 | Item | What is bought, sold, stocked or made | `items` (code, name, hsn_code free text, unit free text, sale/purchase price, gst_rate, kind goods/service, reorder_level) | Reusable definition + company facts | Company | Group definition; company prices and ledgers | code, name, kind, UoM, HSN/SAC, GST rate, category, brand | PRD-02, TAX-02, TAX-03 | Items, all vouchers, POS | MD master.item; CO inventory.item | P1 | MASTER-05 | Planned (not run): Existing documents keep their item after mapping | Partial |
-| MR-PRD-02 | Unit of Measure | Correct quantities everywhere (BAG, KGS, TON, QTL, LTR...) | Fixed list in `backend/internal/inventory/items.go` (NOS, PCS, ..., OTH); items store the text | Reusable definition (reference) | Code | Group (seeded with today's codes) | code, name, decimals, GST UQC code, active | MASTER-02 | Items (first consumer), all lines | MD master.uom | P0 | MASTER-02 | Planned (not run): Today's codes seeded 1:1; items keep their unit; an inactive unit is refused on new items only | Missing |
+| MR-PRD-02 | Unit of Measure | Correct quantities everywhere (BAG, KGS, TON, QTL, LTR...) | MASTER-02: table `units_of_measure` (migration `00039_units_of_measure.sql`), one list per group, seeded 1:1 with the 24 codes of the old fixed list in the same order (each new group gets them too), plus any code an item already used; Masters > Units of measure screen; the Item form and the item import accept only active units (`backend/internal/inventory/items.go`, `item_import.go`); an item keeps its saved unit | Reusable definition (reference) | Group | Group (unchanged) | code, name, active, order; still to add: decimals and a separate GST UQC code (MASTER-05) | MASTER-02 | Items (first consumer), all lines | MD master.uom (VIEW, CREATE, EDIT; given to no one by default; adding or changing needs the right given at the group) | P0 | MASTER-02 | Executed: `backend/internal/masters/masters_db_test.go` (seeded 1:1, rights at the group, shared in one group only, item form and import use active units, row policy), `frontend/src/components/masters/masters.test.tsx` (dashboard, buttons follow rights, rename, inactive, history) | Complete and verified |
 | MR-PRD-03 | Unit conversion | Bag to kg, ton to quintal, per item | None | Reusable definition | - | Group (per item or global) | from unit, to unit, factor, item (optional) | PRD-02 | Items, lines, stock | MD master.uom | P1 | MASTER-05 | Planned (not run): Conversion never changes saved quantities | Missing |
 | MR-PRD-04 | Item category and brand | Grouping for reports and rules | None | Reusable definition | - | Group | name, parent, brand | PRD-01 | Items, reports | MD master.item | P1 | MASTER-05 | Planned (not run): category tree has no cycles; deactivating a category hides it from new items only; a report by category totals to the same figure as the ungrouped report | Missing |
 | MR-PRD-05 | Price list / rate card | Different rates by party, branch or date | Single `sale_price`/`purchase_price` on item | Operational fact | Company | Company (+ branch, date range) | list, item, UoM, rate, from/to | PRD-01, PTY-02 | Invoices, orders, POS | CO sales.price | P2 | MASTER-05 | Planned (not run): Rate picked by date; saved documents unchanged | Missing |
@@ -279,7 +279,7 @@ Every entry of the MASTER-01 checklist has its own ID, or is combined into one, 
 
 | Order | PR | What it delivers | Why in this order |
 | --- | --- | --- | --- |
-| 1 | **MASTER-02: universal access foundation + Unit of Measure** | Master Dashboard shell (group-scoped, design in `docs/MASTER_DASHBOARD_DESIGN.md`), new master resources and actions (view, create, edit, deactivate, approve change) given to no one by default, audit and recycle bin for masters, and the first real master: Unit of Measure (MR-PRD-02) seeded 1:1 from today's fixed list, used by the Item form as its first consumer | Every later master reuses the same access, audit and screens. UoM is small, has no money effect and has a real consumer |
+| 1 | **MASTER-02: universal access foundation + Unit of Measure** | Master Dashboard shell (group-scoped, design in `docs/MASTER_DASHBOARD_DESIGN.md`), new master resources and actions (view, create, edit, deactivate, approve change) given to no one by default, audit and recycle bin for masters, and the first real master: Unit of Measure (MR-PRD-02) seeded 1:1 from today's fixed list, used by the Item form as its first consumer. **Built in the MASTER-02 draft PR:** Master Dashboard, resource `master.uom` (view, create, edit; given to no one), audit of every change with before and after, and Unit of Measure with the Item form. Not built, on purpose: deactivate and approve-change as separate actions (deactivating needs EDIT; no approval step yet), and the Recycle Bin, because units are never deleted, only made inactive. | Every later master reuses the same access, audit and screens. UoM is small, has no money effect and has a real consumer |
 | 2 | MASTER-03: reference data | States (TAX-01), GST rates (TAX-02), HSN/SAC (TAX-03), TDS (TAX-04), payment modes (ACC-05), note and adjustment reasons (COM-04, INV-03), POS tenders (COM-06), freight and delivery terms (COM-07) | Parties and items depend on them |
 | 3 | MASTER-04: Party | Party identity with roles, addresses and contacts, bank details with change approval, payment terms, credit limit (PTY-*, including party groups PTY-09 and registrations PTY-10, COM-01, COM-02) for new records | Biggest duplication today |
 | 4 | MASTER-05: Items | Group item definitions, conversions, categories, brands, price lists, batches, godowns, manufacturer, attributes and alternate codes (PRD-*, INV-01, PPL-08) | Needs UoM and HSN |
