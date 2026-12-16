@@ -24,7 +24,8 @@ Rajan's current, explicit instruction.
 6. **Never** push to main, force push, merge, delete branches, commit secrets or real data, or touch live data,
    deployment, credentials or repository settings. A usage limit transfers nothing.
 7. **Stop at the boundary.** In a batch, record each ID as VERIFIED and go on to the next ID only when its proof passed;
-   post BLOCKED at every gate. Post REVIEW with the tested full SHA. Writing is frozen from that moment until a newer
+   post BLOCKED at every unmet gate, never again at one already satisfied. Evidence-only work keeps the branch tip
+   unchanged. Post REVIEW with the tested full SHA. Writing is frozen from that moment until a newer
    owner record. Never start another batch or an unassigned ID.
 
 Preserve the six locked levels in order, G1 to G7 including G6a and G6b, the optional Head Office with at most one

@@ -25,7 +25,7 @@ All three agents, CLAUDE, CODEX-1 and CODEX-2, are eligible for development, tes
 
 **State sequence.** QUEUED → ACTIVE → REVIEW → OWNER ACCEPTED → DONE, with BLOCKED and PAUSED freezing implementation, including later IDs, as defined in the [continuity procedure](CONTINUITY.md#programme-state). Inside an authorised batch an ID whose proof has passed is VERIFIED, awaiting batch review. VERIFIED is not DONE. A failed review returns the same ID for correction. A split item may use sequential suffixes such as F18a and F18b. Only one suffix may be active. The parent stays open until every agreed part passes. No automatic promotion.
 
-**Batches.** One owner assignment can authorise one whole batch from the [ordered queue](#ordered-queue), with one writer session, one independent reviewer, and the permitted work and exclusions for each ID. The writer works through the IDs one at a time, in order, and moves to the next ID without a new prompt once the preceding ID's proof has passed inside the authorised scope. It stops at every gate listed with the batch. How batches are assigned, checkpointed, reviewed and transferred is in the [continuity procedure](CONTINUITY.md#batches).
+**Batches.** One owner assignment can authorise one whole batch from the [ordered queue](#ordered-queue), with one writer session, one independent reviewer, and the permitted work and exclusions for each ID. The writer works through the IDs one at a time, in order, and moves to the next ID without a new prompt once the preceding ID's proof has passed inside the authorised scope. It stops at every gate listed with the batch that is still unmet; a gate already satisfied by a recorded owner approval does not stop it again, and the permanent restrictions below are never inside a batch. How batches are assigned, checkpointed, reviewed and transferred is in the [continuity procedure](CONTINUITY.md#batches).
 
 **Definition of DONE.** Every ID requires the stated proof, an independent result on the latest full SHA, owner approval and a durable close record. For changed files require the agreed checks, merge confirmation and a post-merge check against current main. For policy, access settings or evidence-only steps record the approved decision or observed control, reviewer, date and reference without manufacturing an empty code PR. A new commit invalidates earlier final sign-off until its changes are reviewed. For any prerequisite already complete, apply this same proof instead of silently skipping it.
 
@@ -33,7 +33,7 @@ These rules coordinate people and agents. Technical branch controls and access c
 
 ## Ordered queue
 
-Each row depends on the preceding row. F00 has no predecessor. Between batches the preceding row must be DONE: a batch starts only after every ID of the batch before it is DONE. Inside an authorised batch the next ID may start once the preceding ID is VERIFIED, awaiting batch review, unless a gate below needs an independent decision or owner approval first. The suggested lead is a responsibility, not an agent assignment. Inspect before changing. Deliver the smallest change that meets the proof.
+Each row depends on the preceding row. F00 has no predecessor. Between batches the preceding row must be DONE: a batch starts only after every ID of the batch before it is DONE. Inside an authorised batch the next ID may start once the preceding ID is VERIFIED, awaiting batch review, or already DONE, unless a gate below is still unmet. Every batch also keeps the permanent restrictions: no live data change, deployment, credential change or repository setting under a batch assignment. The suggested lead is a responsibility, not an agent assignment. Inspect before changing. Deliver the smallest change that meets the proof.
 
 | Batch | Steps | Total | Work |
 |---|---|---|---|
@@ -60,7 +60,6 @@ Gates: F02 changes repository settings only through Rajan; agents read and recor
 | F02 | Owner verifies repository rights and protects main. Separate human merge approval from agent review. | Check effective rules for PR-only updates, required checks, stale approvals, force pushes, deletion and bypass. Confirm the owner still has a valid merge path. If only one GitHub identity exists, document the real limit and resolve it before claiming independent enforced approvals. |
 | F03 | Run one non-production handover drill in an approved disposable workspace with a harmless text change. | First writer pushes A, second starts from A on a fresh branch and pushes B, third independently verifies B. Simulate a late A update and no checkpoint. Returning first writer recognises supersession. Verify each session can actually read the common record. |
 | F04 | Record the approved technical baseline and information owners. Map trust boundaries from browser and gateway through API, DB, files, workers and diagnostics. | Record runtime versions, environment owners, data classes, current permissions, dependencies, unknowns, intended deployment size, expected device mix and approved recovery targets. Use no secret values. |
-
 | F05 | Define one supported local, CI and container toolchain. Check Go module and npm lock integrity, dev dependencies, startup prerequisites, hostname and port agreement. | Fresh isolated setup installs, types, tests and builds on supported Node and Go versions. Missing PostgreSQL produces an actionable preflight message. A busy port leaves unrelated applications untouched. Repeat start and stop safely. |
 | F06 | Separate development, test, staging and production settings and secret ownership. Inventory runtime and recovery secrets without exposing them. | Demonstrate independent synthetic environments. Production profile rejects missing or incompatible required settings, development seed and unsafe defaults. Show key rotation and recovery responsibilities using dummy material. |
 
@@ -109,7 +108,6 @@ Gates: Sensitive access changes and the MFA, audit-retention and incident polici
 | ID | Scoped work | Proof required to close |
 |---|---|---|
 | F24 | Apply a common access matrix to backend, data access and user-facing surfaces. Validate each sensitive resource family in sequence. | Direct requests, details, lists, search, totals, exports, print, attachments, dashboards and background jobs obey their own action and data scope. Prove group, company, branch, type and own-record boundaries including missing context. |
-
 | F25 | Validate sign-in, administrator MFA policy, recovery, session renewal, revocation, inactivity and shared-device logout. | With synthetic identities, prove privileged setup is required where approved, recovery is audited and prior sessions lose access under the documented policy. Test two tabs and user changes on the same device. |
 | F26 | Verify authorisation changes and caching across running instances. Include stale session, revoked access, disabled user and expiry. | Demonstrate the approved revocation interval on each supported topology, including after restart. Test the second instance before approving multi-instance operation. Record single-instance limits if that is the only approved deployment. |
 | F27 | Define mandatory audit events and failure handling for role changes, scope changes, sensitive reads, exports, administrative actions and recovery. | Trace actor, time, scope, result and correlation ID from request to redacted evidence. Verify tamper restrictions, retention and a missed-event alert. Demonstrate the approved response to an audit-store failure on sensitive changes. |
@@ -118,7 +116,7 @@ Gates: Sensitive access changes and the MFA, audit-retention and incident polici
 
 ### B06 · F30–F35 · 6 steps · Release controls, diagnostics, performance, accessibility and final review
 
-Gates: F32 uses owner-approved targets. F30 to F34, and every earlier ID, are closed before the independent F35 review. Rajan alone decides foundation acceptance and, separately, any release.
+Gates: F32 uses owner-approved targets. F30 to F34, and every earlier ID, are DONE before F35 starts. F35 needs its own confirmed owner assignment for an independent review of the final revision; it never starts automatically when F34 closes. Rajan alone decides foundation acceptance and, separately, any release.
 
 | ID | Scoped work | Proof required to close |
 |---|---|---|

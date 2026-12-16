@@ -11,14 +11,14 @@ here. Never try to write this commit's own SHA: a commit cannot contain its own 
 | Field | Writer's entry |
 |---|---|
 | Task ID and approved predecessor evidence | |
-| Batch, current ID and last VERIFIED ID (or none) | |
+| Batch, current ID, completed IDs (VERIFIED or DONE) and last VERIFIED ID (or none) | |
 | Per ID: checkpoint, changes or decision, checks, evidence, risks, remaining work, status (VERIFIED, awaiting batch review) | |
-| Decisions held and gates waiting | |
+| Gates satisfied (with links), gates still unmet and decisions held | |
 | Assignment permalink, kind and generation | |
 | Writer label and unique session | |
 | Independent reviewer and contributors so far (excluded from sign-off) | |
 | Branch and PR (or `pending` before the PR exists) | |
-| Starting full SHA and observed main SHA | |
+| Starting full SHA, observed main SHA and each inspected full SHA | |
 | Previous verified checkpoint (full SHA, or `ABSENT` for the first push) | |
 | Previous branches and PRs preserved | |
 | Status (WIP or REVIEW), approved scope and exclusions | |
