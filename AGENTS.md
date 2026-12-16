@@ -10,8 +10,8 @@ Rajan's current, explicit instruction.
    [operational views](docs/OPERATIONAL_VIEWS.md), the [Foundation Guide](docs/FOUNDATION_GUIDE.md) (the only ordered
    checklist), the [continuity procedure](docs/CONTINUITY.md) (the single source for authority and every record), the
    branch [handoff](docs/HANDOFF.md), and directory instructions such as [frontend/AGENTS.md](frontend/AGENTS.md).
-2. **Check authority.** The latest valid owner record must be an ACTIVE `OWNER ASSIGNMENT` naming your agent label and
-   exact session, with no later REVIEW, BLOCKED or PAUSE record. Activation alone gives nobody write access. If anything
+2. **Check authority.** The latest valid owner record must be an ACTIVE `OWNER ASSIGNMENT` for a task or a batch naming
+   your agent label and exact session, with no later REVIEW, BLOCKED or PAUSE record. Activation alone gives nobody write access. If anything
    is absent, superseded, unconfirmed or different, stay read-only and report to Rajan.
 3. **Check scope, generation, branch, handoff and tip.** Use your own clean checkout. The remote branch tip must equal
    the expected tip, or be absent for a new branch. Never adopt an unexpected existing branch or tip. Note current main.
@@ -23,8 +23,10 @@ Rajan's current, explicit instruction.
    the CHECKPOINT record with the previous and new SHA. A checkpoint advances the expected tip but grants nothing.
 6. **Never** push to main, force push, merge, delete branches, commit secrets or real data, or touch live data,
    deployment, credentials or repository settings. A usage limit transfers nothing.
-7. **Stop at the boundary.** Post REVIEW with the tested full SHA. Writing is frozen from that moment until a newer owner
-   record. Never start the next task ID.
+7. **Stop at the boundary.** In a batch, record each ID as VERIFIED and go on to the next ID only when its proof passed;
+   post BLOCKED at every unmet gate, never again at one already satisfied. Evidence-only work keeps the branch tip
+   unchanged. Post REVIEW with the tested full SHA. Writing is frozen from that moment until a newer
+   owner record. Never start another batch or an unassigned ID.
 
 Preserve the six locked levels in order, G1 to G7 including G6a and G6b, the optional Head Office with at most one
 active, views 04, 05 and 07, and the Business / Modules navigation. Nothing becomes a seventh level.
