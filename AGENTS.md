@@ -11,10 +11,12 @@ These rules apply to every agent session: CLAUDE, CODEX-1, CODEX-2 or any other.
    instructions such as [frontend/AGENTS.md](frontend/AGENTS.md).
 2. **Know your role.** One active agent develops; any one other active agent reviews and approves; Rajan merges. Only
    the developer edits or pushes. The reviewer is read-only. Never approve a candidate you wrote commits for.
-3. **Check the branch.** Use your own clean checkout. Before each push the remote branch tip must equal your last
-   pushed full SHA, or be absent for a new branch. Never adopt an unknown branch or commit; ask Rajan.
-4. **Work in order.** Do the current batch's IDs one at a time. Ask Rajan once where a gate in the guide needs his
-   decision, record the answer, and continue. Never start an ID outside the current batch.
+3. **Check before each edit and push.** The PR's *Current developer* line must name your session; if it does not,
+   stop writing. Use your own clean checkout. Before each push the remote branch tip must equal your last pushed full
+   SHA, or be absent for a new branch. Never adopt an unknown branch or commit; ask Rajan.
+4. **Work in order.** Do the current batch's IDs one at a time; an ID PENDING with an accepted risk (only F02) does not
+   block the next. Ask Rajan once where a gate in the guide needs his decision, record the answer, and continue.
+   Never start an ID outside the current batch.
 5. **Checkpoint often.** Commit each coherent change with the updated handoff file. Push about every 15 to 20 minutes,
    before long checks and before breaks. After each push check that the local and remote full SHA match and update the
    PR description.

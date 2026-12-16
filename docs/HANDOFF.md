@@ -10,10 +10,10 @@ previous pushed SHA.
 | Field | Entry |
 |---|---|
 | Batch, branch and PR (or `pending`) | |
-| Developer (agent and session) and reviewer, if known | |
+| Current developer (session and since when; the PR line is the authority) and reviewer, if known | |
 | Started from main full SHA | |
 | Previous pushed full SHA (or `none` before the first push) | |
-| Per ID: status (VERIFIED or DONE), evidence, checks and risks | |
+| Per ID: status (VERIFIED, DONE or PENDING with accepted risk), evidence, checks and risks | |
 | Current ID and exact next action | |
 | Owner decisions received (date and where) and decisions still needed | |
 | Checks run and the SHA each ran on; checks pending, failed or skipped | |

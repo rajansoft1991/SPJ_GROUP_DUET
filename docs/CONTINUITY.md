@@ -27,7 +27,8 @@ Each policy has one home. Link to it, never copy it.
 | Reviewer | Any one other active agent | Reviews and gives the technical approval (PASS) or FAIL |
 | Owner | Rajan | Merges, and gives the owner decisions that a gate in the guide asks for |
 
-- **One developer at a time.** Only the developer edits tracked files or pushes. The reviewer is read-only: it may
+- **One developer at a time.** Only the agent named on the PR's *Current developer* line edits tracked files or
+  pushes. The reviewer is read-only: it may
   check out and test in its own workspace, but makes no tracked edits, pushes or PR updates.
 - **One reviewer is enough.** CODEX-1 and CODEX-2 are interchangeable. Never require two reviews or two approvals. An
   agent that reaches its usage limit is replaced by another active agent, which continues from the PR.
@@ -46,7 +47,10 @@ Each policy has one home. Link to it, never copy it.
 Continuity is the batch branch, its commits, its draft PR and its handoff file. Nothing else is mandatory: no
 coordination Issue, no generation numbers, no assignment, checkpoint or verdict comments.
 
-- **One branch and one draft PR per batch,** created from current main, for example `batch/b01-foundation`.
+- **One branch and one draft PR per batch,** created from current main, for example `batch/b01-foundation`. B06 uses
+  two PRs, one after the other (see the [guide](FOUNDATION_GUIDE.md#b06--f30f35--6-steps--release-controls-diagnostics-performance-accessibility-and-final-review)).
+- **The first line of the PR description** is `Current developer: <session label> since <UTC time>`. It is the only
+  place that says who may write.
 - **The handoff file** `docs/handoffs/<batch ID>.md`, built from the [template](HANDOFF.md), is updated in each
   checkpoint commit. It says who is developing, where the batch stands and what comes next.
 - **The PR description** carries the same current status in short, plus the latest pushed full SHA and its CI result.
@@ -56,16 +60,19 @@ coordination Issue, no generation numbers, no assignment, checkpoint or verdict 
 1. **Start.** After the previous batch is merged, the next batch in the [guide](FOUNDATION_GUIDE.md#ordered-queue)
    starts without a new approval, unless Rajan has said to hold. One active agent takes it as developer. Create the
    branch from current main. Before the first push, check that no remote branch of that name exists; if one does, do
-   not adopt it, and ask Rajan.
-2. **Work through the IDs in order.** The current ID is the first ID of the batch that is not yet VERIFIED or DONE in
-   the handoff. When its proof passes, mark it VERIFIED, awaiting review, with its evidence, and go on to the next ID
-   without asking again. Evidence-only IDs, such as reading a setting, need no code change; record the evidence in the
-   handoff.
+   not adopt it, and ask Rajan. Open the draft PR right after the first push, with the *Current developer* line.
+2. **Work through the IDs in order.** The current ID is the first ID of the batch that is not yet VERIFIED, DONE or
+   PENDING with an accepted risk in the handoff (states are in the
+   [guide](FOUNDATION_GUIDE.md#one-task-at-a-time)). When its proof passes, mark it VERIFIED, awaiting review, with
+   its evidence, and go on to the next ID without asking again. Evidence-only IDs, such as reading a setting, need no
+   code change; record the evidence in the handoff.
 3. **Gates.** Where the guide names an owner decision for an ID, ask Rajan once, record his answer, and continue. Until
    he answers, work only on what does not depend on it. A permanent restriction (live data, deployment, credentials,
    repository settings) is never done by an agent; Rajan does it and the agent records the result.
-4. **Before each push** check that the remote branch tip equals your last pushed full SHA, or is absent for a new
-   branch. If it is anything else, stop and ask Rajan. Never adopt an unknown commit.
+4. **Before each edit and each push** check that the PR's *Current developer* line names your own session; before
+   the PR exists, check instead that the remote branch is still absent. Before each push also check that the remote
+   branch tip equals your last pushed full SHA, or is absent for a new branch. If any check fails, stop writing and
+   ask Rajan. Never adopt an unknown commit.
 
 ## Checkpoints
 
@@ -78,8 +85,8 @@ coordination Issue, no generation numbers, no assignment, checkpoint or verdict 
 
 ## Review
 
-1. When every ID of the batch is VERIFIED, push the last checkpoint, confirm CI is green, mark the PR ready for review
-   and name the tested full SHA.
+1. When every ID in the PR is VERIFIED or PENDING with an accepted risk, push the last checkpoint, confirm CI is
+   green, mark the PR ready for review and name the tested full SHA.
 2. The reviewer reads the PR, the handoff, the diff and the CI, runs any check it needs, and posts one review on the PR
    for that exact full SHA, with PASS or FAIL for each ID.
 3. On FAIL the developer fixes it on the same branch and PR and asks again. No new approval from Rajan is needed.
@@ -87,18 +94,22 @@ coordination Issue, no generation numbers, no assignment, checkpoint or verdict 
 
 ## Merge
 
-Rajan merges after a PASS on the latest head and green CI. After the merge, every ID in the batch is DONE. The
-developer checks main CI after the merge, and then the next batch starts.
+Rajan merges after a PASS on the latest head and green CI. After the merge every VERIFIED ID in the PR is DONE, and a
+PENDING ID stays PENDING. The developer checks main CI after the merge, and then the next batch starts. In B06 the
+merge of the first PR starts F35, and nothing starts after the F35 merge.
 
 ## Interruption and handover
 
-- **New session or new developer.** When the developer stops (usage limit, reset, or Rajan's choice), another active
-  agent may continue. It reads the PR description, the handoff, the commits and the CI, and checks that the remote tip
-  equals the last SHA the handoff or PR names. If it matches, it notes in the PR that it is now the developer and
-  continues on the same branch. If there is a commit nobody recorded, it stops and asks Rajan.
-- **A developer that has been replaced** stops writing. If it comes back, it reads the PR first and continues only if
-  the PR still names it as developer.
-- **Unpushed work** is invisible to everyone else and counts as lost unless its author can still push it.
+- **Taking over.** Another active agent may become the developer only when the current developer has stopped (usage
+  limit, reset or no longer available) or Rajan says so. It reads the PR description, the handoff, the commits and the
+  CI, and checks that the remote tip equals the last SHA they name. If a commit is not recorded, it stops and asks
+  Rajan. Otherwise, before any edit, it changes the *Current developer* line to its own session and the time, then
+  continues on the same branch.
+- **The replaced developer** stops writing as soon as the line no longer names it, even with work in progress, and never
+  pushes to that branch again. If it still holds unpushed work, it describes that work in a PR comment, without pushing,
+  and the current developer decides whether to redo it. It becomes the developer again only by the same takeover step.
+- **Two developers.** If two agents both believe they are the developer, both stop writing and ask Rajan.
+- **Unpushed work** is invisible to everyone else and counts as lost unless the current developer redoes it.
 - **Changing the reviewer** needs no approval: the new reviewer reviews the latest head from the PR.
 
 ## Rules that always apply
@@ -120,13 +131,15 @@ agent works through one GitHub identity, so GitHub cannot tell agents apart or e
 on every pull request and on pushes to main.
 
 Until F02 is done, "no direct push to main" and "no force push" are workflow rules that every agent follows; GitHub
-does not enforce them. F02 does not block the other IDs or the later batches. It becomes VERIFIED when Rajan applies
-the protection and an agent reads the effective rules, or Rajan records the accepted risk again at F35.
+does not enforce them. F02 does not block F03 to F06, the B01 review and merge, or the later batches; B01 continues
+from F03. F02 stays PENDING after the B01 merge. It becomes VERIFIED when Rajan applies the protection and an agent
+reads the effective rules; otherwise the F35 PR lists it and Rajan decides on the risk there.
 
 ## Simple example (hypothetical)
 
 1. CLAUDE creates `batch/b0X` from main and pushes A with the handoff, then B. Each push updates the PR.
 2. CLAUDE reaches its usage limit after B. CODEX-2 reads the PR and handoff, finds the remote tip is B as recorded,
-   notes in the PR that it is now the developer, and pushes C.
+   changes the *Current developer* line to itself, and pushes C. When CLAUDE comes back it sees the line, writes
+   nothing and does not push.
 3. CODEX-1 reviews C: FAIL on one ID. CODEX-2 fixes it with D. CODEX-1 reviews D: PASS. CI is green.
 4. Rajan merges. Every ID in the batch is DONE, and the next batch starts.

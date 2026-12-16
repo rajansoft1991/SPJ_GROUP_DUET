@@ -17,23 +17,23 @@ Use [CLAUDE.md](../CLAUDE.md), [the locked architecture](ARCHITECTURE.md) and [t
 2. Keep the current modular application and shared Go API, PostgreSQL store and Next.js client. Separate responsibilities through interfaces, ownership, tests and traceable decisions. Require a measured need before adding infrastructure, splitting services, introducing a generic configuration engine or implementing offline writes.
 3. Keep shared definitions within one authorised group, independent of company selection and financial year. Protect organisation-owned and private operational data. Access never follows from a menu, a department name, a primary type, a module toggle or a shared address.
 4. Keep this work synthetic and reversible. No production access, live migrations, data cleanup, real account changes, credential sharing or deployment under a planning task. Use isolated fixtures for tests. The owner must approve any future live change separately.
-5. Treat an evidence gap as unverified. If a control already exists, demonstrate it and document the result instead of replacing it. Every proposed implementation choice requires approval for its specific scope.
+5. Treat an evidence gap as unverified. If a control already exists, demonstrate it and document the result instead of replacing it. Stay inside the current batch's scope; a choice outside it needs Rajan's decision.
 
 ## One task at a time
 
 Any one active agent develops, any one other active agent reviews and gives the technical approval, and Rajan merges: **Develop → Review → Merge → Next batch.** CODEX-1 and CODEX-2 are interchangeable, and one review is enough. An agent never approves a candidate it wrote commits for. The [continuity procedure](CONTINUITY.md) is the single source for roles, checkpoints, review, interruption and handover. Continuity lives in the batch branch, its commits, its draft PR and its handoff file.
 
-**States.** Inside a batch an ID whose proof has passed is VERIFIED, awaiting batch review. VERIFIED is not DONE. A failed review returns the ID to the developer on the same branch. A split item may use sequential suffixes such as F18a and F18b; the parent stays open until every agreed part passes.
+**States.** Inside a batch an ID whose proof has passed is VERIFIED, awaiting batch review. VERIFIED is not DONE; an ID becomes DONE when Rajan merges the PR it was reviewed in. An ID that Rajan defers with a recorded accepted risk is PENDING: it is neither VERIFIED nor DONE, never reported as either, and does not block the next ID, the batch review, the merge or the next batch. It stays PENDING until its proof passes. F02 is the only PENDING ID. A failed review returns the ID to the developer on the same branch. A split item may use sequential suffixes such as F18a and F18b; the parent stays open until every agreed part passes.
 
 **Batches.** One batch is one branch and one draft PR from the [ordered queue](#ordered-queue). The developer works through the IDs one at a time, in order, and moves to the next ID without a new prompt once the preceding ID's proof has passed. Where a gate below needs an owner decision, the developer asks Rajan once, records the answer and continues; a decision already recorded does not stop it again. The permanent restrictions below are never done by an agent. After Rajan merges a batch, the next batch starts without a new approval unless Rajan says to hold.
 
-**Definition of DONE.** Every ID requires the stated proof, a PASS from one reviewer who wrote none of its commits on the latest full SHA, green CI, and Rajan's merge of the batch PR, followed by a check of main CI. For policy, access settings or evidence-only steps, record the decision or observed control, the date and the evidence in the batch handoff, without manufacturing an empty code change. A new commit voids an earlier PASS until it is reviewed. For any prerequisite already complete, apply this same proof instead of silently skipping it.
+**Definition of DONE.** Every ID requires the stated proof, a PASS from one reviewer who wrote none of its commits on the latest full SHA, green CI, and Rajan's merge of the PR it was reviewed in, followed by a check of main CI. For policy, access settings or evidence-only steps, record the decision or observed control, the date and the evidence in the batch handoff, without manufacturing an empty code change. A new commit voids an earlier PASS until it is reviewed. For any prerequisite already complete, apply this same proof instead of silently skipping it.
 
 These rules coordinate people and agents. Technical branch controls and access checks require separate verification. Git history does not back up a database.
 
 ## Ordered queue
 
-Each row depends on the preceding row. F00 has no predecessor. Between batches the preceding row must be DONE: a batch starts only after every ID of the batch before it is DONE. The one exception is F02, which is PENDING with an owner-accepted risk and does not block later IDs or batches. Inside an authorised batch the next ID may start once the preceding ID is VERIFIED, awaiting batch review, or already DONE, unless a gate below is still unmet. Every batch also keeps the permanent restrictions: no live data change, deployment, credential change or repository setting by an agent. The suggested lead is a responsibility, not an agent assignment. Inspect before changing. Deliver the smallest change that meets the proof.
+Each row depends on the preceding row. F00 has no predecessor. Between batches the preceding row must be DONE: a batch starts only after every ID of the batch before it is DONE or PENDING with an accepted risk. Inside a batch the next ID may start once the preceding ID is VERIFIED, awaiting batch review, DONE or PENDING with an accepted risk, unless a gate below is still unmet. Every batch also keeps the permanent restrictions: no live data change, deployment, credential change or repository setting by an agent. The suggested lead is a responsibility, not an agent assignment. Inspect before changing. Deliver the smallest change that meets the proof.
 
 | Batch | Steps | Total | Work |
 |---|---|---|---|
@@ -90,7 +90,7 @@ Gates: F14 (G7 design) is approved by Rajan before F15 rehearses it. Live G7 con
 
 ### B04 · F18–F23 · 6 steps · Departments, responsibilities, module design and business access rules
 
-Gates: F18 and F20 need Rajan's signed approval. F22 plans conversion of existing grants for review; it never rewrites them. F23 changes no live flag.
+Gates: F18 and F20 need Rajan's decision, recorded in the handoff. F22 plans conversion of existing grants for review; it never rewrites them. F23 changes no live flag.
 
 | ID | Scoped work | Proof required to close |
 |---|---|---|
@@ -116,7 +116,7 @@ Gates: Sensitive access changes and the MFA, audit-retention and incident polici
 
 ### B06 · F30–F35 · 6 steps · Release controls, diagnostics, performance, accessibility and final review
 
-Gates: F32 uses owner-approved targets. F30 to F34, and every earlier ID, are DONE before F35 starts. F35 starts only on Rajan's instruction, with an independent review of the final revision; it never starts automatically when F34 closes. F02 is VERIFIED, or its accepted risk recorded again, before F35 closes. Rajan alone decides foundation acceptance and, separately, any release.
+Gates: F32 uses owner-approved targets. B06 has two PRs, so the final review reads merged work. The first PR covers F30 to F34. After Rajan merges it, those IDs are DONE and F35 starts on a fresh branch, with no extra approval. At that point every earlier ID is DONE or PENDING with an accepted risk. The F35 PR lists every PENDING ID with its risk, and its reviewer wrote none of the F35 commits. Rajan's merge of the F35 PR, with his written decision to accept or hold the foundation and each PENDING risk, closes F35. Nothing starts after F35. Rajan alone decides any release.
 
 | ID | Scoped work | Proof required to close |
 |---|---|---|
@@ -150,7 +150,7 @@ For every team record a named owner, responsible department ID, company placemen
 
 ### Decisions to obtain only when relevant
 
-- F02–F04. Establish which identities can approve a protected change, the actual deployment topology, peak load, recovery time and acceptable data loss. Do not treat AI labels as independent GitHub identities.
+- F02 is deferred: PENDING with an accepted risk. F03–F04. Establish the actual deployment topology, peak load, recovery time and acceptable data loss. Do not treat AI labels as independent GitHub identities.
 - F14–F16. Confirm location code uniqueness and treatment of historical rows while preserving independent ownership and existing IDs.
 - F18–F21. Confirm who owns common department definitions, which assignments can span teams, how central staff are placed and whether a head office also operates. Never convert the first branch to HO by default.
 - F22–F24. Keep same-business Retail and Wholesale coexistence as an open G5 decision until approved. Do not enforce a blanket one-Type-per-Branch rule. A company without HO remains valid. G6a handling without HO is a separate future policy decision.
@@ -164,7 +164,7 @@ Keep evidence for each ID in the batch handoff file ([template](HANDOFF.md)) and
 
 ### Technical anchors
 
-These are starting points for review. Recheck current paths and behaviour at the assigned revision.
+These are starting points for review. Recheck current paths and behaviour at the current revision.
 
 - Governance and controls — [CI](../.github/workflows/ci.yml), [architecture limitations and owner decisions](ARCHITECTURE.md), [operational scope review](../scripts/operational-scope-review.sql).
 - Build and hosting — [Go module](../backend/go.mod), [web manifest](../frontend/package.json), [API startup](../backend/cmd/api/main.go), [database transactions](../backend/internal/db/db.go), [deployment](../deploy/docker-compose.yml), [backup service](../deploy/backup.sh).
