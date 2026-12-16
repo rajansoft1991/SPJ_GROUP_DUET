@@ -5,7 +5,8 @@ import { ChevronDown } from "lucide-react";
 import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL } from "@/lib/menu";
 import { orderedGroups } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
+import { NavMenuContent } from "./nav-menu-content";
 import { useCompany, useNav } from "./context";
 import { useActiveItem, useIsActive } from "./nav-tree";
 import { BusinessContext } from "./menu-style";
@@ -43,7 +44,7 @@ export function HorizontalMenu() {
                 <ChevronDown className="!size-3.5 opacity-60" />
                 {active && <ActiveBar />}
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" sideOffset={8} className="w-80 p-1.5">
+              <NavMenuContent align="start" sideOffset={8} className="w-80 p-1.5">
                 {g.note && <p className="px-2.5 pb-1.5 pt-1 text-[0.75rem] leading-snug text-muted-foreground">{g.note}</p>}
                 {g.items.map((item) => {
                   const ItemIcon = item.icon;
@@ -72,7 +73,7 @@ export function HorizontalMenu() {
                     </DropdownMenuItem>
                   );
                 })}
-              </DropdownMenuContent>
+              </NavMenuContent>
             </DropdownMenu>
           );
         })}

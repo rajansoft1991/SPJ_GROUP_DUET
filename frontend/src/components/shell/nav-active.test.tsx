@@ -334,3 +334,101 @@ describe("sections by stable id, rendered (point 3)", () => {
     }
   });
 });
+
+describe("correction round 2, point 1: navigation dropdowns fit the screen and scroll inside", () => {
+  let scrolled: HTMLElement[];
+  beforeEach(() => {
+    scrolled = [];
+    Element.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrolled.push(this);
+    } as Element["scrollIntoView"];
+  });
+  afterEach(() => {
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  });
+
+  /** The panel is capped at the height Radix measures between the trigger and the screen edge. */
+  function expectScrollablePanel(menu: HTMLElement) {
+    expect(menu.hasAttribute("data-nav-menu")).toBe(true);
+    expect(menu.className).toContain("max-h-[var(--radix-dropdown-menu-content-available-height)]");
+    expect(menu.className).toContain("overflow-y-auto");
+    expect(menu.className).not.toMatch(/max-h-\[\d|max-h-\d/); // no fixed desktop height
+  }
+
+  async function keyboardWalk(u: ReturnType<typeof userEvent.setup>, menu: HTMLElement) {
+    const items = within(menu).getAllByRole("menuitem");
+    await u.keyboard("{End}");
+    expect(document.activeElement).toBe(items[items.length - 1]);
+    expect(scrolled.at(-1)).toBe(items[items.length - 1]);
+    await u.keyboard("{Home}");
+    expect(document.activeElement).toBe(items[0]);
+    expect(scrolled.at(-1)).toBe(items[0]);
+    await u.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(items[1]);
+    expect(scrolled.at(-1)).toBe(items[1]);
+    return items;
+  }
+
+  it("horizontal, full menu: every permitted voucher is in the panel, End reaches the last one and keeps it in view, Enter opens it", async () => {
+    h.layout = "horizontal";
+    setup();
+    const u = userEvent.setup();
+    renderShell();
+    await screen.findByText("page");
+    const bar = screen.getByRole("navigation", { name: "Main navigation" });
+    await u.click(within(bar).getByRole("button", { name: /Vouchers & transactions/ }));
+    const menu = await screen.findByRole("menu");
+    expectScrollablePanel(menu);
+    const vouchers = businessMenu(h.perms, { branchId: "b-pl" }).find((g) => g.title === "Vouchers & transactions")!;
+    const shown = within(menu).getAllByRole("menuitem").map((i) => i.getAttribute("href"));
+    expect(shown).toEqual(vouchers.items.map((i) => `/c/c-sdfa/${i.path}`)); // nothing hidden, same order
+    for (const label of ["Stock adjustment", "Credit note", "Debit note", "POS sale"]) expect(within(menu).getByText(label)).toBeTruthy();
+    const items = await keyboardWalk(u, menu);
+    await u.keyboard("{End}");
+    expect(items.at(-1)!.textContent).toContain("POS sale");
+    await u.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull()); // Enter activates the link and closes the panel
+  });
+
+  it("horizontal: pointing at an item does not jump the panel, and Escape closes it back to its button", async () => {
+    h.layout = "horizontal";
+    setup();
+    const u = userEvent.setup();
+    renderShell();
+    await screen.findByText("page");
+    const bar = screen.getByRole("navigation", { name: "Main navigation" });
+    const trigger = within(bar).getByRole("button", { name: /Vouchers & transactions/ });
+    await u.click(trigger);
+    const menu = await screen.findByRole("menu");
+    await u.hover(within(menu).getAllByRole("menuitem")[3]);
+    expect(scrolled).toEqual([]);
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("collapsed sidebar flyout: same capped, scrolling panel and the same keyboard behaviour", async () => {
+    h.collapsed = true;
+    setup();
+    const u = userEvent.setup();
+    renderShell();
+    await screen.findByText("page");
+    await u.click(within(sidebar()).getByRole("button", { name: "Vouchers & transactions" }));
+    const menu = await screen.findByRole("menu");
+    expectScrollablePanel(menu);
+    await keyboardWalk(u, menu);
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
+  it("Modules menu style in the horizontal bar uses the same panel", async () => {
+    h.layout = "horizontal";
+    setup({ style: "modules" });
+    const u = userEvent.setup();
+    renderShell();
+    await screen.findByText("page");
+    const bar = screen.getByRole("navigation", { name: "Main navigation" });
+    await u.click(within(bar).getAllByRole("button", { expanded: false })[0]);
+    expectScrollablePanel(await screen.findByRole("menu"));
+  });
+});

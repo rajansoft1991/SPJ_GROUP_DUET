@@ -9,7 +9,6 @@ import { navSections, resolveActive } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -17,6 +16,7 @@ import {
   Tooltip,
 } from "@/components/ui/overlay";
 import { useCompany, useNav } from "./context";
+import { NavMenuContent } from "./nav-menu-content";
 
 /** Whether a fixed page (the dashboard) is the one shown. Menu items use useActiveItem instead. */
 export function useIsActive() {
@@ -234,7 +234,7 @@ function CollapsedGroup({ group, current, onNavigate }: { group: MenuGroup; curr
           </button>
         </DropdownMenuTrigger>
       </Tooltip>
-      <DropdownMenuContent side="right" align="start" sideOffset={14} className="w-60">
+      <NavMenuContent side="right" align="start" sideOffset={14} className="w-60">
         <DropdownMenuLabel className="flex items-center gap-2 text-foreground">
           <Icon className="size-4 text-muted-foreground" />
           {group.title}
@@ -260,7 +260,7 @@ function CollapsedGroup({ group, current, onNavigate }: { group: MenuGroup; curr
             </DropdownMenuItem>
           );
         })}
-      </DropdownMenuContent>
+      </NavMenuContent>
     </DropdownMenu>
   );
 }
