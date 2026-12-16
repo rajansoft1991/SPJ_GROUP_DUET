@@ -369,15 +369,33 @@ func newClient(t *testing.T, base string) *client {
 	return &client{t: t, base: base, hc: &http.Client{Jar: jar, Timeout: 60 * time.Second}}
 }
 
-// login signs in a demo user on the API under test and fails the test if that does not work.
+// sessions keeps one signed-in cookie jar per demo user for the whole run: the API allows 20
+// sign-ins a minute from one address and 10 per account in 15 minutes, and the suite must not
+// trip its own brute-force limits.
+var sessions = map[string]http.CookieJar{}
+
+// login returns a client signed in as a demo user on the API under test, reusing the user's
+// session when it still works, and fails the test if signing in does not work.
 func login(t *testing.T, email string) *client {
 	t.Helper()
+	if jar, ok := sessions[email]; ok {
+		c := &client{t: t, base: env.base, hc: &http.Client{Jar: jar, Timeout: 60 * time.Second}, who: email}
+		if st, _ := c.do("GET", "/me", nil); st == http.StatusOK {
+			return c
+		}
+		if st, _ := c.do("POST", "/auth/refresh", nil); st == http.StatusOK {
+			if st, _ := c.do("GET", "/me", nil); st == http.StatusOK {
+				return c
+			}
+		}
+	}
 	c := newClient(t, env.base)
 	c.who = email
 	st, body := c.do("POST", "/auth/login", map[string]string{"email": email, "password": demoPassword})
 	if st != http.StatusOK {
 		t.Fatalf("sign-in as %s: %d %s", email, st, body)
 	}
+	sessions[email] = c.hc.Jar
 	return c
 }
 
