@@ -12,7 +12,7 @@ previous pushed SHA.
 | Batch, branch and PR (or `pending`) | |
 | Current developer (session and since when; the PR line is the authority) and reviewer, if known | |
 | Started from main full SHA | |
-| Previous pushed full SHA (or `none` before the first push) | |
+| Previous pushed full SHA (after a takeover, the starting SHA; `none` before the first push) | |
 | Per ID: status (VERIFIED, DONE or PENDING with accepted risk), evidence, checks and risks | |
 | Current ID and exact next action | |
 | Owner decisions received (date and where) and decisions still needed | |
