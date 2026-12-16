@@ -24,44 +24,15 @@ jobs:
       - uses: actions/checkout@v4
       # PostgreSQL 17 comes from the PostgreSQL project's own apt repository, checked against its published
       # signing key, and runs on the runner itself: no Docker Hub image, so its pull limits cannot stop CI.
-      # Same database as before: PostgreSQL 17 on localhost:5432, user postgres, database spj_group_duet.
+      # The job makes its own temporary cluster on a free localhost port and removes it at the end. It
+      # never stops or drops another cluster or service and never removes an apt source it did not add
+      # (scripts/ci/pg17-cluster.sh). Later steps find the port in SPJ_PG_PORT (and PGPORT).
       - name: PostgreSQL 17 from apt.postgresql.org
-        env:
-          PGDG_KEY_FINGERPRINT: B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
-        run: |
-          set -euo pipefail
-          key="$RUNNER_TEMP/apt.postgresql.org.asc"
-          curl -fsSL --retry 3 -o "$key" https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          got=$(gpg --show-keys --with-colons "$key" | awk -F: '/^fpr/ {print $10; exit}')
-          if [ "$got" != "$PGDG_KEY_FINGERPRINT" ]; then
-            echo "PostgreSQL apt signing key has fingerprint $got, expected $PGDG_KEY_FINGERPRINT"; exit 1
-          fi
-          sudo install -d -m 0755 /usr/share/postgresql-common/pgdg
-          sudo install -m 0644 "$key" /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
-          # The runner image may already list this repository with another key path; keep one entry only.
-          for f in $(grep -rl 'apt.postgresql.org' /etc/apt/sources.list.d/ || true); do
-            [ "$f" = /etc/apt/sources.list.d/pgdg.list ] || sudo rm -f "$f"
-          done
-          . /etc/os-release
-          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
-            | sudo tee /etc/apt/sources.list.d/pgdg.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17
-          # Use only the cluster made below on port 5432; stop anything the packages started.
-          sudo systemctl stop postgresql || true
-          for c in $(pg_lsclusters -h | awk '{print $1"/"$2}'); do sudo pg_dropcluster --stop "${c%/*}" "${c#*/}"; done
-          bin=/usr/lib/postgresql/17/bin
-          "$bin/postgres" --version | grep -E 'PostgreSQL\) 17\.'
-          echo "$bin" >> "$GITHUB_PATH"
-          printf 'postgres\n' > "$RUNNER_TEMP/pgpw"
-          "$bin/initdb" -D "$RUNNER_TEMP/pg17" -U postgres --auth=scram-sha-256 --pwfile="$RUNNER_TEMP/pgpw" \
-            --encoding=UTF8 --locale=C.UTF-8 >/dev/null
-          rm "$RUNNER_TEMP/pgpw"
-          "$bin/pg_ctl" -D "$RUNNER_TEMP/pg17" -l "$RUNNER_TEMP/pg17.log" -w \
-            -o "-p 5432 -c listen_addresses=localhost -k $RUNNER_TEMP" start
-          export PGPASSWORD=postgres
-          "$bin/createdb" -h localhost -U postgres spj_group_duet
-          "$bin/psql" -h localhost -U postgres -d spj_group_duet -Atc 'SHOW server_version' | grep -E '^17\.'
+        working-directory: .
+        run: scripts/ci/pg17-cluster.sh install
+      - name: Temporary PostgreSQL 17 cluster for this job
+        working-directory: .
+        run: scripts/ci/pg17-cluster.sh start
       - uses: actions/setup-go@v5
         with:
           go-version-file: backend/go.mod
@@ -76,37 +47,53 @@ jobs:
         run: go build ./...
       - name: Unit tests
         run: go test ./...
+      # Database tests below are mandatory: SPJ_REQUIRE_DB_TESTS=1 turns a missing target into a failure,
+      # and require-ran.sh fails the step when a test was skipped or did not run. Test databases must have
+      # "test" in their name and be on localhost (internal/testdb).
       - name: Head office database tests (ORG-01)
         env:
-          PGPASSWORD: postgres
-          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_test?sslmode=disable
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
         run: |
-          createdb -h localhost -U postgres spj_test
-          go test -count=1 -v -run 'HeadOffice|Mapping|Reopen|Closing|FailedReplacement|Simultaneous|IndexStops|Stale|Confirmation|EditWaits|Setup' ./internal/admin/
+          createdb spj_test
+          go test -count=1 -v -run 'HeadOffice|Mapping|Reopen|Closing|FailedReplacement|Simultaneous|IndexStops|Stale|Confirmation|EditWaits|Setup' ./internal/admin/ | tee headoffice.log
+          ../scripts/ci/require-ran.sh headoffice.log
       - name: Master database tests (MASTER-02)
         env:
-          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_test?sslmode=disable
-        run: go test -count=1 -v ./internal/masters/
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+        run: |
+          go test -count=1 -v ./internal/masters/ | tee masters.log
+          ../scripts/ci/require-ran.sh masters.log
       - name: Start-up preflight and sign-in key rotation on PostgreSQL 17 (F05, F06; must not skip)
         env:
-          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_test?sslmode=disable
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
         run: |
           go test -count=1 -v -run '^TestPreflightRealDatabase$' ./internal/db/ | tee preflight.log
           go test -count=1 -v -run '^TestJWTSecretRotationKeepsUnrevokedSessions$' ./internal/auth/ | tee rotation.log
-          if grep -q -- '--- SKIP' preflight.log rotation.log; then echo "A database test was skipped"; exit 1; fi
-          grep -q -- '--- PASS: TestPreflightRealDatabase' preflight.log
-          grep -q -- '--- PASS: TestJWTSecretRotationKeepsUnrevokedSessions' rotation.log
+          ../scripts/ci/require-ran.sh preflight.log TestPreflightRealDatabase
+          ../scripts/ci/require-ran.sh rotation.log TestJWTSecretRotationKeepsUnrevokedSessions
       - name: Migrations and demo seed on PostgreSQL 17
         env:
           APP_ENV: development
-          DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_group_duet?sslmode=disable
+          DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_demo_test?sslmode=disable
           JWT_SECRET: ci-only-secret-0123456789abcdefghijklmnop
           SEED_DEMO: "true"
-        run: go run ./cmd/api -env /dev/null -migrate-only
+        run: |
+          createdb spj_demo_test
+          go run ./cmd/api -env /dev/null -migrate-only
       - name: Demo units cover the demo items (after the demo seed)
         env:
-          DEMO_DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_group_duet?sslmode=disable
-        run: go test -count=1 -v -run TestDemoUnits ./internal/seed/
+          SPJ_REQUIRE_DB_TESTS: "1"
+          DEMO_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_demo_test?sslmode=disable
+        run: |
+          go test -count=1 -v -run TestDemoUnits ./internal/seed/ | tee demounits.log
+          ../scripts/ci/require-ran.sh demounits.log TestDemoUnitsCoverItems
+      - name: Remove this job's PostgreSQL cluster
+        if: always()
+        working-directory: .
+        run: scripts/ci/pg17-cluster.sh stop
 
   frontend:
     name: Frontend

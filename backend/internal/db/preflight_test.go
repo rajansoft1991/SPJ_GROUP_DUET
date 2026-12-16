@@ -3,7 +3,7 @@ package db
 import (
 	"context"
 	"net"
-	"os"
+	"spjerp/internal/testdb"
 	"strings"
 	"testing"
 
@@ -59,10 +59,7 @@ func TestPreflightRealDatabase(t *testing.T) {
 
 func testURL(t *testing.T) string {
 	t.Helper()
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
+	url := testdb.URL(t, "TEST_DATABASE_URL")
 	return url
 }
 

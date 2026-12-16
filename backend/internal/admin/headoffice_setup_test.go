@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
+	"spjerp/internal/testdb"
 	"strings"
 	"testing"
 
@@ -21,17 +21,14 @@ import (
 
 func emptyDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	base := os.Getenv("TEST_DATABASE_URL")
-	if base == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
+	base := testdb.URL(t, "TEST_DATABASE_URL")
 	ctx := context.Background()
 	admin, err := pgxpool.New(ctx, base)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(admin.Close)
-	name := "spj_setup_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
+	name := "spj_setup_test_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatal(err)
 	}
