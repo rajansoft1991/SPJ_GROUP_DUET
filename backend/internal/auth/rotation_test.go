@@ -19,7 +19,8 @@ func rotationService(jwtKey, mfaKey string) *Service {
 	}}
 }
 
-// Rotating JWT_SECRET signs everyone out: tokens signed with the old key are refused, new ones work.
+// Rotating JWT_SECRET refuses access tokens signed with the old key; new ones work. It does not sign anyone
+// out: an unrevoked session's refresh token still gets a new access token (rotation_db_test.go).
 func TestRotatingJWTSecretRefusesOldTokens(t *testing.T) {
 	oldSvc := rotationService("dummy-old-jwt-key-0123456789abcdefghij", "dummy-mfa-key-0123456789abcdefgh")
 	newSvc := rotationService("dummy-new-jwt-key-9876543210zyxwvutsrq", "dummy-mfa-key-0123456789abcdefgh")

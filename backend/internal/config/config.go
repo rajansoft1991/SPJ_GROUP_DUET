@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/mail"
 	"net/url"
 	"os"
 	"slices"
@@ -79,7 +80,7 @@ func Load(envFile string) (Config, error) {
 		return d
 	}
 
-	port, _ := strconv.Atoi(get("SMTP_PORT", "587"))
+	port, portErr := strconv.Atoi(get("SMTP_PORT", "587"))
 	cfg := Config{
 		Env:          get("APP_ENV", "development"),
 		HTTPAddr:     get("HTTP_ADDR", ":8080"),
@@ -118,6 +119,31 @@ func Load(envFile string) (Config, error) {
 	if !slices.Contains(Profiles, cfg.Env) {
 		errs = append(errs, fmt.Errorf("APP_ENV must be one of %s, not %q", strings.Join(Profiles, ", "), cfg.Env))
 	}
+	// The server images set REQUIRE_SERVER_PROFILE=true, so an APP_ENV that is missing or empty there
+	// cannot fall back to development.
+	if get("REQUIRE_SERVER_PROFILE", "false") == "true" {
+		if raw := strings.TrimSpace(os.Getenv("APP_ENV")); raw != "staging" && raw != "production" {
+			shown := "it is not set"
+			if raw != "" {
+				shown = fmt.Sprintf("not %q", raw)
+			}
+			errs = append(errs, fmt.Errorf("APP_ENV must be staging or production on a server (REQUIRE_SERVER_PROFILE=true); %s", shown))
+		}
+	}
+	if cfg.AccessTTL <= 0 && !hasErr(errs, "ACCESS_TOKEN_TTL") {
+		errs = append(errs, errors.New("ACCESS_TOKEN_TTL must be a positive duration, for example 15m"))
+	}
+	if cfg.RefreshTTL <= 0 && !hasErr(errs, "REFRESH_TOKEN_TTL") {
+		errs = append(errs, errors.New("REFRESH_TOKEN_TTL must be a positive duration, for example 168h"))
+	}
+	if cfg.SMTP.Host != "" {
+		if portErr != nil || port < 1 || port > 65535 {
+			errs = append(errs, errors.New("SMTP_PORT must be a whole number from 1 to 65535 when SMTP_HOST is set"))
+		}
+		if _, err := mail.ParseAddress(cfg.MailFrom); err != nil {
+			errs = append(errs, errors.New("MAIL_FROM must be a sender address such as SPJ Group <erp@example.com> when SMTP_HOST is set"))
+		}
+	}
 	if !cfg.IsDev() && cfg.SeedDemo {
 		errs = append(errs, errors.New("SEED_DEMO must be false outside development"))
 	}
@@ -125,6 +151,15 @@ func Load(envFile string) (Config, error) {
 		errs = append(errs, checkDeployed(cfg, get("MFA_ENCRYPTION_KEY", ""))...)
 	}
 	return cfg, errors.Join(errs...)
+}
+
+func hasErr(errs []error, key string) bool {
+	for _, e := range errs {
+		if strings.HasPrefix(e.Error(), key+":") {
+			return true
+		}
+	}
+	return false
 }
 
 // checkDeployed refuses development defaults and placeholder secrets in staging and production. It

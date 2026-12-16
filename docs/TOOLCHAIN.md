@@ -39,7 +39,8 @@ cd backend
 go mod download; go mod verify; go mod tidy -diff
 go vet ./...
 go build -o bin\api.exe .\cmd\api
-go test ./...                     # database tests run when TEST_DATABASE_URL is set
+go test ./...                     # database tests run only when TEST_DATABASE_URL is set; then add -p 1,
+                                  # because they share that one database and migrate it
 cd ..\frontend
 npm ci                            # installs exactly package-lock.json; fails if it disagrees with package.json
 npm run typecheck                 # next typegen, then tsc
@@ -110,4 +111,5 @@ Run in the same kind of disposable Linux container with official Node builds unp
 | Node 22.14.0: `npm run lint`, `npm test` | each stopped at once with the message above, exit 1 |
 | Node 22.24.0 (npm 10.9.9), fresh copy, empty npm cache: `npm ci` | 527 packages including development packages; lock file unchanged (same SHA-256 before and after) |
 | Node 22.24.0: `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` | all passed; 399 of 399 tests in 12 files, `context-selector.test.tsx` 22 of 22 |
+| Go, whole backend after round 1, throwaway database, `go test -p 1 ./...` | 20 packages ok, 0 failed; only `TestDemoUnitsCoverItems` skipped (it needs the demo database, which CI provides). Without `-p 1` two packages migrated the shared database at once and one failed, so the setup line now says `-p 1` |
 | `frontend/Dockerfile` on `node:22.24.0-alpine` | not built here: the container has the Docker client but no Docker engine; CI does not build images |

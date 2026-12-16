@@ -14,7 +14,9 @@ RUN apk add --no-cache postgresql17-client
 COPY --from=build /out/api /usr/local/bin/api
 USER app
 WORKDIR /home/app
-ENV HTTP_ADDR=:8080
+# A server must say APP_ENV=staging or production; a missing or empty one stops the API instead of
+# running as development.
+ENV HTTP_ADDR=:8080 REQUIRE_SERVER_PROFILE=true
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
   CMD wget -qO- http://127.0.0.1:8080/api/v1/health >/dev/null || exit 1

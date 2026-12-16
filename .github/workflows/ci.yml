@@ -59,6 +59,15 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_test?sslmode=disable
         run: go test -count=1 -v ./internal/masters/
+      - name: Start-up preflight and sign-in key rotation on PostgreSQL 17 (F05, F06; must not skip)
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_test?sslmode=disable
+        run: |
+          go test -count=1 -v -run '^TestPreflightRealDatabase$' ./internal/db/ | tee preflight.log
+          go test -count=1 -v -run '^TestJWTSecretRotationKeepsUnrevokedSessions$' ./internal/auth/ | tee rotation.log
+          if grep -q -- '--- SKIP' preflight.log rotation.log; then echo "A database test was skipped"; exit 1; fi
+          grep -q -- '--- PASS: TestPreflightRealDatabase' preflight.log
+          grep -q -- '--- PASS: TestJWTSecretRotationKeepsUnrevokedSessions' rotation.log
       - name: Migrations and demo seed on PostgreSQL 17
         env:
           APP_ENV: development
