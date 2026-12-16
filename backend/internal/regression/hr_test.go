@@ -13,9 +13,12 @@ import (
 // newBranch adds a branch with a synthetic GSTIN to a demo company.
 func newBranch(t *testing.T, c *client, company, state, stateCode, city string) string {
 	t.Helper()
-	code := unique("B")[:5]
+	// Four characters: a longer branch code makes counter sale numbers too long for the e-invoice
+	// portal (see the observation in docs/REGRESSION_MATRIX.md).
+	code := unique("B")[:4]
+	pin := map[string]string{"27": "400001", "20": "834001", "10": "800001"}[stateCode]
 	return c.call("POST", co(company)+"/admin/branches", map[string]any{"code": code, "name": "Regression " + city + " " + code, "kind": "branch",
-		"address": map[string]string{"line1": "1 Test Road", "city": city, "state": state, "postalCode": "834001"}, "gstin": gstin(stateCode)}, http.StatusCreated).P("id").S()
+		"address": map[string]string{"line1": "1 Test Road", "city": city, "state": state, "postalCode": pin}, "gstin": gstin(stateCode)}, http.StatusCreated).P("id").S()
 }
 
 // mkEmployee adds an employee; with ids true it gets a synthetic UAN and ESI IP number.

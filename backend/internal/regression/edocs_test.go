@@ -1,0 +1,131 @@
+package regression
+
+// E-invoices and e-way bills through the built-in sandbox provider (#12, #13), including the B2B
+// counter sale e-invoice (#23). No outside service is called.
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+func mkRegisteredCustomer(t *testing.T, c *client, company, stateCode string) string {
+	t.Helper()
+	code := unique("RG")
+	return c.call("POST", co(company)+"/sales/customers", map[string]any{
+		"code": code, "name": "Regression buyer " + code, "stateCode": stateCode, "gstin": gstin(stateCode),
+		"address": map[string]string{"line1": "3 Test Road", "city": "Ranchi", "postalCode": "834001"}, "creditDays": 30,
+	}, http.StatusCreated).P("id").S()
+}
+
+// sandboxEDocs turns on sandbox e-invoices and e-way bills for a company until the test ends.
+func sandboxEDocs(t *testing.T, a *client, company string) {
+	t.Helper()
+	pre := co(company)
+	ok(t, a, "PUT", pre+"/admin/company/einvoice", map[string]any{"enabled": true, "appliesFrom": "2026-04-01", "mode": "sandbox"})
+	ok(t, a, "PUT", pre+"/admin/company/ewaybill", map[string]any{"enabled": true, "threshold": "50000", "mode": "sandbox"})
+	t.Cleanup(func() {
+		a.do("PUT", pre+"/admin/company/einvoice", map[string]any{"enabled": false, "mode": "sandbox"})
+		a.do("PUT", pre+"/admin/company/ewaybill", map[string]any{"enabled": false, "threshold": "50000", "mode": "sandbox"})
+	})
+}
+
+func TestPR12_SandboxEInvoiceAndEWayBill(t *testing.T) {
+	need(t)
+	a := login(t, "admin@spj.local")
+	pre := co("SPJT")
+	sandboxEDocs(t, a, "SPJT")
+	branch := newBranch(t, a, "SPJT", "Maharashtra", "27", "Mumbai")
+	item := mkItem(t, a, "SPJT", unique("EI"), "8418", "NOS", "30000", "20000", "18")
+	sup := mkSupplier(t, a, "SPJT", "27")
+	approve(t, a, pre+"/purchase/bills/"+mkBill(t, a, "SPJT", branch, sup, line{item, "8418", "NOS", "5", "20000", "18"}))
+	buyer := mkRegisteredCustomer(t, a, "SPJT", "20")
+	inv := mkInvoice(t, a, "SPJT", branch, buyer, line{item, "8418", "NOS", "2", "30000", "18"})
+	// A draft cannot be e-invoiced.
+	if st, _ := a.status("POST", pre+"/sales/einvoices/invoice/"+inv+"/generate", nil); st < 400 {
+		t.Errorf("e-invoicing a draft: %d, want a refusal", st)
+	}
+	approve(t, a, pre+"/sales/invoices/"+inv)
+	e := a.call("POST", pre+"/sales/einvoices/invoice/"+inv+"/generate", nil, http.StatusOK)
+	t.Logf("e-invoice: %s", clip([]byte(e.S())))
+	got := a.get(pre + "/sales/einvoices/invoice/" + inv)
+	irn := findText(got, "irn")
+	if len(irn) != 64 {
+		t.Errorf("IRN %q, want 64 characters", irn)
+	}
+	// Generating again gives the same IRN, not a second one.
+	a.do("POST", pre+"/sales/einvoices/invoice/"+inv+"/generate", nil)
+	if again := findText(a.get(pre+"/sales/einvoices/invoice/"+inv), "irn"); again != irn {
+		t.Errorf("a second generation changed the IRN: %q then %q", irn, again)
+	}
+	// E-way bill for the 70,800 consignment.
+	w := a.call("POST", pre+"/sales/ewaybills/invoice/"+inv+"/generate", map[string]any{"transMode": "1", "distanceKm": 1500,
+		"vehicleNo": "MH12AB1234", "vehicleType": "R"}, http.StatusOK)
+	t.Logf("e-way bill: %s", clip([]byte(w.S())))
+	if no := findText(a.get(pre+"/sales/ewaybills/invoice/"+inv), "ewbNo"); len(no) != 12 {
+		t.Errorf("e-way bill number %q, want 12 digits", no)
+	}
+	// A bad vehicle number is refused.
+	inv2 := mkInvoice(t, a, "SPJT", branch, buyer, line{item, "8418", "NOS", "2", "30000", "18"})
+	approve(t, a, pre+"/sales/invoices/"+inv2)
+	if st, _ := a.status("POST", pre+"/sales/ewaybills/invoice/"+inv2+"/generate", map[string]any{"transMode": "1", "distanceKm": 10,
+		"vehicleNo": "NOT A VEHICLE", "vehicleType": "R"}); st < 400 {
+		t.Errorf("an e-way bill with a bad vehicle number: %d, want a refusal", st)
+	}
+	// Cancel the e-invoice.
+	a.call("POST", pre+"/sales/einvoices/invoice/"+inv+"/cancel", map[string]any{"reason": "2", "remark": "Regression cancel"}, http.StatusOK)
+}
+
+func TestPR23_CounterSaleEInvoice(t *testing.T) {
+	need(t)
+	a := login(t, "admin@spj.local")
+	pre := co("SPJR")
+	sandboxEDocs(t, a, "SPJR")
+	branch := newBranch(t, a, "SPJR", "Maharashtra", "27", "Thane")
+	item := mkItem(t, a, "SPJR", unique("CE"), "8516", "NOS", "11800", "8000", "18")
+	sup := mkSupplier(t, a, "SPJR", "27")
+	approve(t, a, pre+"/purchase/bills/"+mkBill(t, a, "SPJR", branch, sup, line{item, "8516", "NOS", "3", "8000", "18"}))
+	// The counter takes a registered buyer's address from the customer master.
+	buyerGSTIN := gstin("27")
+	code := unique("RG")
+	a.call("POST", pre+"/sales/customers", map[string]any{"code": code, "name": "Regression buyer " + code, "stateCode": "27", "gstin": buyerGSTIN,
+		"address": map[string]string{"line1": "4 Test Road", "city": "Thane", "postalCode": "400601"}, "creditDays": 0}, http.StatusCreated)
+	ses := a.call("POST", pre+"/pos/sessions", map[string]any{"branchId": branch, "openingCash": "0"}, http.StatusCreated).P("id").S()
+	sale := a.call("POST", pre+"/pos/sales", map[string]any{"idempotencyKey": uuid.NewString(), "sessionId": ses, "customerName": "Regression buyer",
+		"customerGstin": buyerGSTIN, "placeOfSupply": "27", "lines": []map[string]string{{"itemId": item, "qty": "1", "price": "11800"}},
+		"upi": "11800", "paymentRef": "UPI-REG-1"}, http.StatusCreated).P("id").S()
+	a.call("POST", pre+"/sales/einvoices/pos-sale/"+sale+"/generate", nil, http.StatusOK)
+	if irn := findText(a.get(pre+"/sales/einvoices/pos-sale/"+sale), "irn"); len(irn) != 64 {
+		t.Errorf("counter sale IRN %q, want 64 characters", irn)
+	}
+}
+
+// findText returns the first string value under the name anywhere in a response.
+func findText(j J, name string) string {
+	var walk func(v any) (string, bool)
+	walk = func(v any) (string, bool) {
+		switch x := v.(type) {
+		case map[string]any:
+			if val, ok := x[name]; ok {
+				if s := (J{val}).S(); s != "" {
+					return s, true
+				}
+			}
+			for _, val := range x {
+				if s, ok := walk(val); ok {
+					return s, true
+				}
+			}
+		case []any:
+			for _, val := range x {
+				if s, ok := walk(val); ok {
+					return s, true
+				}
+			}
+		}
+		return "", false
+	}
+	s, _ := walk(j.v)
+	return s
+}
