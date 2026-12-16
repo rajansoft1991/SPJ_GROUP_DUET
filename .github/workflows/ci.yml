@@ -95,6 +95,48 @@ jobs:
         working-directory: .
         run: scripts/ci/pg17-cluster.sh stop
 
+  regression:
+    name: Regression (F07)
+    runs-on: ubuntu-latest
+    steps:
+      # Full history: the runner builds the pre-B02 baseline and two earlier releases from their commits.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: PostgreSQL 17 from apt.postgresql.org
+        run: scripts/ci/pg17-cluster.sh install
+      - name: Temporary PostgreSQL 17 cluster for this job
+        run: scripts/ci/pg17-cluster.sh start
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      # One test binary from this commit runs against the PR #40 baseline and this candidate, each on an
+      # empty database and on one seeded by an earlier release (scripts/regression/run.sh). Every run
+      # makes and drops its own *_test database. A failed or skipped (not N/A) candidate test, or a run
+      # that did not finish, fails this step (scripts/regression/summarize.py).
+      - name: Historical regression, baseline and candidate, clean and upgrade
+        env:
+          REGRESSION_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+        run: |
+          createdb spj_test
+          status=0
+          scripts/regression/run.sh regression-results || status=$?
+          python3 scripts/regression/summarize.py regression-results > /dev/null || status=1
+          cat regression-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          cat regression-results/summary.md
+          exit $status
+      - name: Keep the regression results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-results
+          path: regression-results/
+          if-no-files-found: warn
+      - name: Remove this job's PostgreSQL cluster
+        if: always()
+        run: scripts/ci/pg17-cluster.sh stop
+
   frontend:
     name: Frontend
     runs-on: ubuntu-latest
