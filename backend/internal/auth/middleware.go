@@ -31,6 +31,12 @@ func FromContext(ctx context.Context) *Principal {
 	return p
 }
 
+// WithPrincipal returns ctx carrying p, as Authenticate does after checking a token. Database
+// tests of other packages use it to drive real handlers as a given user.
+func WithPrincipal(ctx context.Context, p *Principal) context.Context {
+	return context.WithValue(ctx, ctxKey{}, p)
+}
+
 const (
 	accessCookie  = "access_token"
 	refreshCookie = "refresh_token"
