@@ -124,3 +124,46 @@ func TestPR33_ExplicitHeadOfficeSafeguards(t *testing.T) {
 		t.Logf("OBSERVATION #33 INCONCLUSIVE: %d %s", st, ecode)
 	}
 }
+
+// #7 and #26: the six-level tree (group, category, sub-category, type, company, branch) and each
+// classification level kept as its own list; a node in use cannot be removed, an unused one goes to
+// the group recycle bin and comes back.
+func TestPR07_SixLevelTreeAndGroupLevels(t *testing.T) {
+	need(t)
+	a := login(t, "admin@spj.local")
+	grp := co("SPJT") + "/admin/group"
+	g := a.get(grp + "/")
+	if g.P("companies").Len() < 5 || g.P("categories").Len() < 3 {
+		t.Fatalf("group tree: %d companies, %d categories", g.P("companies").Len(), g.P("categories").Len())
+	}
+	cat := a.call("POST", grp+"/nodes", map[string]any{"level": "category", "code": "REG_" + unique("C")[:5], "name": "Regression category"}, http.StatusCreated).P("id").S()
+	sub := a.call("POST", grp+"/nodes", map[string]any{"level": "subCategory", "parentId": cat, "code": "REG_" + unique("S")[:5], "name": "Regression sub-category"}, http.StatusCreated).P("id").S()
+	typ := a.call("POST", grp+"/nodes", map[string]any{"level": "type", "parentId": sub, "code": "REG_" + unique("T")[:5], "name": "Regression type"}, http.StatusCreated).P("id").S()
+	// A type cannot hang directly under a category.
+	if st, _ := a.status("POST", grp+"/nodes", map[string]any{"level": "type", "parentId": cat, "code": "REG_" + unique("B")[:5], "name": "Bad"}); st < 400 {
+		t.Errorf("a type under a category: %d, want a refusal", st)
+	}
+	// A type in use by a company cannot be removed.
+	if st, _ := a.status("DELETE", grp+"/nodes/type/"+typeID(t, g, "WHOLESALE"), nil); st < 400 {
+		t.Errorf("removing a type in use: %d, want a refusal", st)
+	}
+	ok(t, a, "DELETE", grp+"/nodes/type/"+typ, nil)
+	bin := a.get(grp + "/recycle-bin")
+	if !strings.Contains(bin.S(), typ) {
+		t.Fatalf("the removed type is not in the group recycle bin: %s", clip([]byte(bin.S())))
+	}
+	ok(t, a, "POST", grp+"/recycle-bin/type/"+typ+"/restore", nil)
+	found := false
+	for _, c := range a.get(grp + "/").P("categories").Arr() {
+		if c.P("id").S() == cat && strings.Contains(c.S(), typ) {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("the restored type is not back under its sub-category")
+	}
+	// Only group administrators edit the tree.
+	if st, _ := login(t, "priya@spj.local").status("POST", grp+"/nodes", map[string]any{"level": "category", "code": "REG_" + unique("P")[:5], "name": "No"}); st != http.StatusForbidden {
+		t.Errorf("a company admin adding a category: %d, want 403", st)
+	}
+}

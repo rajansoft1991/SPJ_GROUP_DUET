@@ -5,6 +5,7 @@ package regression
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -98,6 +99,25 @@ func TestPR23_CounterSaleEInvoice(t *testing.T) {
 	a.call("POST", pre+"/sales/einvoices/pos-sale/"+sale+"/generate", nil, http.StatusOK)
 	if irn := findText(a.get(pre+"/sales/einvoices/pos-sale/"+sale), "irn"); len(irn) != 64 {
 		t.Errorf("counter sale IRN %q, want 64 characters", irn)
+	}
+
+	// Observation found by this suite: with a five-letter branch code the counter sale number has
+	// 17 characters, one more than the e-invoice portal takes, so its e-invoice is refused.
+	long := unique("W")[:5]
+	lb := a.call("POST", pre+"/admin/branches", map[string]any{"code": long, "name": "Regression long code " + long, "kind": "branch",
+		"address": map[string]string{"line1": "9 Test Road", "city": "Thane", "state": "Maharashtra", "postalCode": "400601"},
+		"gstin":   gstin("27")}, http.StatusCreated).P("id").S()
+	approve(t, a, pre+"/purchase/bills/"+mkBill(t, a, "SPJR", lb, sup, line{item, "8516", "NOS", "1", "8000", "18"}))
+	ls := a.call("POST", pre+"/pos/sessions", map[string]any{"branchId": lb, "openingCash": "0"}, http.StatusCreated).P("id").S()
+	lsale := a.call("POST", pre+"/pos/sales", map[string]any{"idempotencyKey": uuid.NewString(), "sessionId": ls, "customerName": "Regression buyer",
+		"customerGstin": buyerGSTIN, "placeOfSupply": "27", "lines": []map[string]string{{"itemId": item, "qty": "1", "price": "11800"}},
+		"upi": "11800", "paymentRef": "UPI-REG-2"}, http.StatusCreated)
+	st, out := a.do("POST", pre+"/sales/einvoices/pos-sale/"+lsale.P("id").S()+"/generate", nil)
+	no := findText(a.get(pre+"/pos/sales/"+lsale.P("id").S()), "number")
+	if st == http.StatusUnprocessableEntity && strings.Contains(string(out), `"field":"number"`) {
+		t.Logf("OBSERVATION POS-NUMBER REPRODUCED: counter sale %s (%d characters) at a five-letter branch cannot be e-invoiced (%d)", no, len(no), st)
+	} else {
+		t.Logf("OBSERVATION POS-NUMBER NOT REPRODUCED: %s gave %d", no, st)
 	}
 }
 
