@@ -23,7 +23,7 @@ targets are in [Owner targets](#owner-targets).
 | API runtime image | `alpine:3.22` with `postgresql17-client` | `backend/Dockerfile` |
 | Node (web) | 22.24.0 everywhere (`frontend/.nvmrc`; CI and `node:22.24.0-alpine` images); 22.22.2 is the oldest the lock file allows (F05 round 1) | `frontend/.nvmrc`, `.github/workflows`, `frontend/Dockerfile` |
 | Next.js / React | 16.5.1 / 19.3.1 | `frontend/package.json` |
-| PostgreSQL | 17 (local, CI `postgres:17`, server `postgres:17-alpine`) | README, workflow, `deploy/docker-compose.yml` |
+| PostgreSQL | 17 (local; CI from `apt.postgresql.org` on the runner; server `postgres:17-alpine`) | README, workflow, `deploy/docker-compose.yml` |
 | HTTPS proxy | Caddy 2 (`caddy:2-alpine`) | `deploy/docker-compose.yml` |
 | Main Go libraries | chi 5.5.0, golang-jwt 5.4.0, pgx 5.13.0, goose 3.30.2, x/crypto 0.61.0, uuid 1.6.0 | `backend/go.mod` |
 | Database migrations | 40 goose migrations, applied by the API at start | `backend/internal/db/migrations` |

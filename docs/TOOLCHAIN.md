@@ -9,7 +9,7 @@ One toolchain for the developer PC, CI and the server images. Versions come from
 |---|---|---|---|
 | Go | 1.27.4 from `backend/go.mod` (an older Go downloads it by itself, `GOTOOLCHAIN=auto`) | `go-version-file: backend/go.mod` | `golang:1.27-alpine` |
 | Node and npm | Node 22.24.0 with its npm (`frontend/.nvmrc`); any 22 from 22.22.2 runs | `node-version-file: frontend/.nvmrc` | `node:22.24.0-alpine` |
-| PostgreSQL | 17, own cluster on port 5433 (`scripts/dev-db.ps1`) | `postgres:17` service on 5432 | `postgres:17-alpine`; API image has `postgresql17-client` |
+| PostgreSQL | 17, own cluster on port 5433 (`scripts/dev-db.ps1`) | PostgreSQL 17 from `apt.postgresql.org` (signing key fingerprint checked), run on the runner on 5432; no Docker Hub image | `postgres:17-alpine`; API image has `postgresql17-client` |
 
 ### Why Node 22.24.0
 
@@ -112,4 +112,5 @@ Run in the same kind of disposable Linux container with official Node builds unp
 | Node 22.24.0 (npm 10.9.9), fresh copy, empty npm cache: `npm ci` | 527 packages including development packages; lock file unchanged (same SHA-256 before and after) |
 | Node 22.24.0: `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` | all passed; 399 of 399 tests in 12 files, `context-selector.test.tsx` 22 of 22 |
 | Go, whole backend after round 1, throwaway database, `go test -p 1 ./...` | 20 packages ok, 0 failed; only `TestDemoUnitsCoverItems` skipped (it needs the demo database, which CI provides). Without `-p 1` two packages migrated the shared database at once and one failed, so the setup line now says `-p 1` |
+| CI database after Docker Hub refused `postgres:17` (429 on five attempts of run 49895626645) | the Backend job now installs PostgreSQL 17 from the PostgreSQL project's apt repository after checking its signing key fingerprint, and starts it on the runner with the same user, password, port and database as before; every test step is unchanged. Production images unchanged |
 | `frontend/Dockerfile` on `node:22.24.0-alpine` | not built here: the container has the Docker client but no Docker engine; CI does not build images |

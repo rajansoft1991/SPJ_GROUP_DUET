@@ -20,20 +20,48 @@ jobs:
     defaults:
       run:
         working-directory: backend
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: spj_group_duet
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     steps:
       - uses: actions/checkout@v4
+      # PostgreSQL 17 comes from the PostgreSQL project's own apt repository, checked against its published
+      # signing key, and runs on the runner itself: no Docker Hub image, so its pull limits cannot stop CI.
+      # Same database as before: PostgreSQL 17 on localhost:5432, user postgres, database spj_group_duet.
+      - name: PostgreSQL 17 from apt.postgresql.org
+        env:
+          PGDG_KEY_FINGERPRINT: B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/apt.postgresql.org.asc"
+          curl -fsSL --retry 3 -o "$key" https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          got=$(gpg --show-keys --with-colons "$key" | awk -F: '/^fpr/ {print $10; exit}')
+          if [ "$got" != "$PGDG_KEY_FINGERPRINT" ]; then
+            echo "PostgreSQL apt signing key has fingerprint $got, expected $PGDG_KEY_FINGERPRINT"; exit 1
+          fi
+          sudo install -d -m 0755 /usr/share/postgresql-common/pgdg
+          sudo install -m 0644 "$key" /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          # The runner image may already list this repository with another key path; keep one entry only.
+          for f in $(grep -rl 'apt.postgresql.org' /etc/apt/sources.list.d/ || true); do
+            [ "$f" = /etc/apt/sources.list.d/pgdg.list ] || sudo rm -f "$f"
+          done
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17
+          # Use only the cluster made below on port 5432; stop anything the packages started.
+          sudo systemctl stop postgresql || true
+          for c in $(pg_lsclusters -h | awk '{print $1"/"$2}'); do sudo pg_dropcluster --stop "${c%/*}" "${c#*/}"; done
+          bin=/usr/lib/postgresql/17/bin
+          "$bin/postgres" --version | grep -E 'PostgreSQL\) 17\.'
+          echo "$bin" >> "$GITHUB_PATH"
+          printf 'postgres\n' > "$RUNNER_TEMP/pgpw"
+          "$bin/initdb" -D "$RUNNER_TEMP/pg17" -U postgres --auth=scram-sha-256 --pwfile="$RUNNER_TEMP/pgpw" \
+            --encoding=UTF8 --locale=C.UTF-8 >/dev/null
+          rm "$RUNNER_TEMP/pgpw"
+          "$bin/pg_ctl" -D "$RUNNER_TEMP/pg17" -l "$RUNNER_TEMP/pg17.log" -w \
+            -o "-p 5432 -c listen_addresses=localhost -k $RUNNER_TEMP" start
+          export PGPASSWORD=postgres
+          "$bin/createdb" -h localhost -U postgres spj_group_duet
+          "$bin/psql" -h localhost -U postgres -d spj_group_duet -Atc 'SHOW server_version' | grep -E '^17\.'
       - uses: actions/setup-go@v5
         with:
           go-version-file: backend/go.mod
