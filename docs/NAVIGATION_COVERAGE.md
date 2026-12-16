@@ -33,8 +33,8 @@ Scope words: "Follows the working branch" = rows follow the branch chosen in the
 branch the user may see; never filtered by line of business. "Whole company" = the same rows whatever branch is chosen.
 "This company only" = a master owned by this company, shared by its branches and lines of business, not by other companies.
 
-| Key | Title | Path | Action | Resource | Permission needed | Actual data scope | Modules placement | Business placement | Status |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Key | Title | Path | Action | Resource | Permission needed | List scope | Entry scope (label shown) | Modules placement | Business placement | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | sales.quotations | Quotations | `sales/quotations` | Open list/page | `sales.quotation` | sales.quotation VIEW; module `sales` on | Follows the working branch | Sales | Orders & workflows | Built, in both menus |
 | sales.orders | Sales orders | `sales/orders` | Open list/page | `sales.order` | sales.order VIEW; module `sales` on | Follows the working branch | Sales | Orders & workflows | Built, in both menus |
 | sales.invoices | Sales invoices | `sales/invoices` | Open list/page | `sales.invoice` | sales.invoice VIEW; module `sales` on | Follows the working branch | Sales | Registers | Built, in both menus |
@@ -92,22 +92,47 @@ branch the user may see; never filtered by line of business. "Whole company" = t
 Each opens the same editor route as the Add button on its list page. In the Business menu they come first in their
 section ("Vouchers & transactions" or "Orders & workflows"); in search they appear under "New entry".
 
-| Key | Title | Path | Action | Resource | Permission needed | Actual data scope | Modules placement | Business placement | Status |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| new.sales-invoice | Sales invoice | `sales/invoices/new` | Create (new entry) | `sales.invoice` | VIEW on its list + CREATE at the working branch; module `sales` on | Follows the working branch | Sales › Sales invoices › Add | Vouchers & transactions | Built, same editor as Add |
-| new.purchase-bill | Purchase bill | `purchase/bills/new` | Create (new entry) | `purchase.bill` | VIEW on its list + CREATE at the working branch; module `purchase` on | Follows the working branch | Purchase › Purchase bills › Add | Vouchers & transactions | Built, same editor as Add |
-| new.receipt | Receipt | `finance/payments/new?kind=receipt` | Create (new entry) | `finance.payment` | VIEW on its list + CREATE at the working branch; module `finance` on | Follows the working branch | Finance › Payments and receipts › Add | Vouchers & transactions | Built, same editor as Add |
-| new.payment | Payment | `finance/payments/new?kind=payment` | Create (new entry) | `finance.payment` | VIEW on its list + CREATE at the working branch; module `finance` on | Follows the working branch | Finance › Payments and receipts › Add | Vouchers & transactions | Built, same editor as Add |
-| new.journal | Journal | `finance/journals/new` | Create (new entry) | `finance.journal` | VIEW on its list + CREATE at the working branch; module `finance` on | Follows the working branch | Finance › Journal entries › Add | Vouchers & transactions | Built, same editor as Add |
-| new.stock-transfer | Stock transfer | `inventory/transfers/new` | Create (new entry) | `inventory.stock_transfer` | VIEW on its list + CREATE at the working branch; module `inventory` on | Follows the working branch | Inventory › Stock transfers › Add | Vouchers & transactions | Built, same editor as Add |
-| new.stock-adjustment | Stock adjustment | `inventory/adjustments/new` | Create (new entry) | `inventory.stock_adjustment` | VIEW on its list + CREATE at the working branch; module `inventory` on | Follows the working branch | Inventory › Stock adjustments › Add | Vouchers & transactions | Built, same editor as Add |
-| new.credit-note | Credit note | `sales/credit-notes/new` | Create (new entry) | `sales.credit_note` | VIEW on its list + CREATE at the working branch; module `sales` on | Follows the working branch | Sales › Credit notes › Add | Vouchers & transactions | Built, same editor as Add |
-| new.debit-note | Debit note | `purchase/debit-notes/new` | Create (new entry) | `purchase.debit_note` | VIEW on its list + CREATE at the working branch; module `purchase` on | Follows the working branch | Purchase › Debit notes › Add | Vouchers & transactions | Built, same editor as Add |
-| new.pos-sale | POS sale | `pos/sales/new` | Create (new entry) | `pos.sale` | VIEW on its list + CREATE at the working branch; module `pos` on | Follows the working branch | Point of sale › POS sales › Add | Vouchers & transactions | Built, same editor as Add |
-| new.quotation | New quotation | `sales/quotations/new` | Create (new entry) | `sales.quotation` | VIEW on its list + CREATE at the working branch; module `sales` on | Follows the working branch | Sales › Quotations › Add | Orders & workflows | Built, same editor as Add |
-| new.sales-order | New sales order | `sales/orders/new` | Create (new entry) | `sales.order` | VIEW on its list + CREATE at the working branch; module `sales` on | Follows the working branch | Sales › Sales orders › Add | Orders & workflows | Built, same editor as Add |
-| new.purchase-order | New purchase order | `purchase/orders/new` | Create (new entry) | `purchase.order` | VIEW on its list + CREATE at the working branch; module `purchase` on | Follows the working branch | Purchase › Purchase orders › Add | Orders & workflows | Built, same editor as Add |
-| new.goods-receipt | New goods receipt | `purchase/receipts/new` | Create (new entry) | `purchase.goods_receipt` | VIEW on its list + CREATE at the working branch; module `purchase` on | Follows the working branch | Purchase › Goods receipts › Add | Orders & workflows | Built, same editor as Add |
+**List scope and entry scope are different things.** The list a user opens follows the working branch. Where a new
+entry is made depends on its form, and each new-entry link says so in a short label (sidebar, horizontal menu, mobile
+drawer and search all show the same label, and screen readers read it with its one-line explanation):
+
+| Label (`EntryScope`) | Meaning | Entries |
+| --- | --- | --- |
+| Branch and line of business (`branch-type`) | Starts at the working branch with its line of business when valid there; otherwise the user chooses. Saves `business_type_id` | Sales invoice, purchase bill, quotation, sales order, purchase order |
+| Branch only (`branch`) | Starts at the working branch; records no line of business | Receipt, payment, journal, stock transfer, stock adjustment |
+| From its source document (`source`) | Takes the branch and line of business of the invoice, bill or order it is made against | Credit note, debit note, goods receipt |
+| Your cash session's store (`cash-session`) | Made at the store of the user's own open cash session, not the working branch; records no line of business | POS sale |
+
+The label is fixed per entry: it does not change with OPERATIONAL_SCOPE (off or enforce), with or without a working
+branch, or with a branch that has no business types. `navigation.test.ts` "where each new entry is made" derives each
+label from the form's source and checks this.
+
+**One current item.** Both menus and the mobile drawer mark the current page through one resolver
+(`resolveActive` in `lib/navigation.ts`): an exact match of path and query wins (so `finance/payments/new?kind=payment`
+marks "Payment", and a missing `kind` counts as receipt, as the form does); otherwise the longest list path that the
+address sits under (detail and edit pages mark their list). Only one item ever carries `aria-current="page"`, and a
+group the user opened by hand stays open. Tested in `components/shell/nav-active.test.tsx`.
+
+**Sections by id.** Business-menu sections are grouped by a stable `sectionId` (Daily work, Modules, Insights, Setup,
+Organisation, System), not by label, so reordering or renaming a module group never makes two sections share a key.
+Group Business sits under Organisation; the move is navigation only and changes no right or scope.
+
+| Key | Title | Path | Action | Resource | Permission needed | List scope | Entry scope (label shown) | Modules placement | Business placement | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| new.sales-invoice | Sales invoice | `sales/invoices/new` | Create (new entry) | `sales.invoice` | VIEW on its list + CREATE at the working branch; module `sales` on | Follows the working branch | `branch-type`: Branch and line of business | Sales › Sales invoices › Add | Vouchers & transactions | Built, same editor as Add |
+| new.purchase-bill | Purchase bill | `purchase/bills/new` | Create (new entry) | `purchase.bill` | VIEW on its list + CREATE at the working branch; module `purchase` on | Follows the working branch | `branch-type`: Branch and line of business | Purchase › Purchase bills › Add | Vouchers & transactions | Built, same editor as Add |
+| new.receipt | Receipt | `finance/payments/new?kind=receipt` | Create (new entry) | `finance.payment` | VIEW on its list + CREATE at the working branch; module `finance` on | Follows the working branch | `branch`: Branch only | Finance › Payments and receipts › Add | Vouchers & transactions | Built, same editor as Add |
+| new.payment | Payment | `finance/payments/new?kind=payment` | Create (new entry) | `finance.payment` | VIEW on its list + CREATE at the working branch; module `finance` on | Follows the working branch | `branch`: Branch only | Finance › Payments and receipts › Add | Vouchers & transactions | Built, same editor as Add |
+| new.journal | Journal | `finance/journals/new` | Create (new entry) | `finance.journal` | VIEW on its list + CREATE at the working branch; module `finance` on | Follows the working branch | `branch`: Branch only | Finance › Journal entries › Add | Vouchers & transactions | Built, same editor as Add |
+| new.stock-transfer | Stock transfer | `inventory/transfers/new` | Create (new entry) | `inventory.stock_transfer` | VIEW on its list + CREATE at the working branch; module `inventory` on | Follows the working branch | `branch`: Branch only (moves stock out of the working branch) | Inventory › Stock transfers › Add | Vouchers & transactions | Built, same editor as Add |
+| new.stock-adjustment | Stock adjustment | `inventory/adjustments/new` | Create (new entry) | `inventory.stock_adjustment` | VIEW on its list + CREATE at the working branch; module `inventory` on | Follows the working branch | `branch`: Branch only | Inventory › Stock adjustments › Add | Vouchers & transactions | Built, same editor as Add |
+| new.credit-note | Credit note | `sales/credit-notes/new` | Create (new entry) | `sales.credit_note` | VIEW on its list + CREATE at the working branch; module `sales` on | Follows the working branch | `source`: From its source document (the invoice) | Sales › Credit notes › Add | Vouchers & transactions | Built, same editor as Add |
+| new.debit-note | Debit note | `purchase/debit-notes/new` | Create (new entry) | `purchase.debit_note` | VIEW on its list + CREATE at the working branch; module `purchase` on | Follows the working branch | `source`: From its source document (the bill) | Purchase › Debit notes › Add | Vouchers & transactions | Built, same editor as Add |
+| new.pos-sale | POS sale | `pos/sales/new` | Create (new entry) | `pos.sale` | VIEW on its list + CREATE at the working branch; module `pos` on | Follows the working branch | `cash-session`: Your cash session's store (not the working branch) | Point of sale › POS sales › Add | Vouchers & transactions | Built, same editor as Add |
+| new.quotation | New quotation | `sales/quotations/new` | Create (new entry) | `sales.quotation` | VIEW on its list + CREATE at the working branch; module `sales` on | Follows the working branch | `branch-type`: Branch and line of business | Sales › Quotations › Add | Orders & workflows | Built, same editor as Add |
+| new.sales-order | New sales order | `sales/orders/new` | Create (new entry) | `sales.order` | VIEW on its list + CREATE at the working branch; module `sales` on | Follows the working branch | `branch-type`: Branch and line of business | Sales › Sales orders › Add | Orders & workflows | Built, same editor as Add |
+| new.purchase-order | New purchase order | `purchase/orders/new` | Create (new entry) | `purchase.order` | VIEW on its list + CREATE at the working branch; module `purchase` on | Follows the working branch | `branch-type`: Branch and line of business | Purchase › Purchase orders › Add | Orders & workflows | Built, same editor as Add |
+| new.goods-receipt | New goods receipt | `purchase/receipts/new` | Create (new entry) | `purchase.goods_receipt` | VIEW on its list + CREATE at the working branch; module `purchase` on | Follows the working branch | `source`: From its source document (the purchase order) | Purchase › Goods receipts › Add | Orders & workflows | Built, same editor as Add |
 
 ## 5. Routes deliberately not in either menu (with reason)
 
@@ -137,5 +162,5 @@ them is a later, separate change and is not part of MASTER-01.
   now; the register records it as Covered elsewhere (MR-PPL-03).
 - The units, payment modes, TDS sections, note reasons, adjustment reasons and Indian state list are fixed lists in
   code, not masters. See the register.
-- Payment and receipt share one list page; in the Business menu the two new-entry links do not show as "active"
-  while their editor is open (the list page does). Cosmetic only.
+- Fixed in PR 34 round 1: payment and receipt share one list page, and the new-entry links did not show as current
+  while their editor was open; the shared resolver now marks the exact link.

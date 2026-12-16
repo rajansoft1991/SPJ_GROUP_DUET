@@ -4,7 +4,7 @@
  * grants access, changes the working context, the address or an open page.
  */
 import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, FilePlus2, Gavel, Network, ScrollText, Settings, Users, type LucideIcon } from "lucide-react";
-import { ACTIONS_NEW, DESTINATIONS, MENU, mayOpen, visibleMenu, type BusinessSection, type MenuGroup, type MenuItem } from "./menu";
+import { ACTIONS_NEW, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, mayOpen, visibleMenu, type BusinessSection, type MenuGroup, type MenuItem, type SectionId } from "./menu";
 import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
 import type { Company, PermissionsResponse } from "./types";
@@ -19,19 +19,19 @@ export const MENU_STYLES: { id: MenuStyle; label: string; hint: string }[] = [
   { id: "modules", label: "Modules", hint: "The familiar Sales, Purchase, Inventory, Finance and other module lists." },
 ];
 
-type SectionDef = { key: BusinessSection; title: string; icon: LucideIcon; label: string; note: string };
+type SectionDef = { key: BusinessSection; title: string; icon: LucideIcon; section: SectionId; note: string };
 
-/** Business menu sections, in order. The label groups them in the sidebar. */
+/** Business menu groups, in order, each under a sidebar section (NAV_SECTIONS). */
 export const BUSINESS_SECTIONS: SectionDef[] = [
-  { key: "vouchers", title: "Vouchers & transactions", icon: FilePlus2, label: "Daily work", note: "Opens the same entry form as the module page. The entry takes the working branch and line of business." },
-  { key: "orders", title: "Orders & workflows", icon: ClipboardList, label: "Daily work", note: "Quotations, orders, receipts against orders, production and cash sessions." },
-  { key: "registers", title: "Registers", icon: ScrollText, label: "Daily work", note: "Rows follow the working branch, not the line of business." },
-  { key: "people", title: "HR & payroll", icon: Users, label: "Daily work", note: "Rows follow the working branch." },
-  { key: "compliance", title: "Compliance & closing", icon: Gavel, label: "Daily work", note: "E-invoices and e-way bills follow the working branch; bank and closing cover the whole company." },
-  { key: "reports", title: "Reports", icon: ChartColumn, label: "Insights", note: "Rows follow the working branch, not the line of business." },
-  { key: "masters", title: "Masters", icon: Database, label: "Setup", note: "Company masters: shared by this company's branches and lines of business only, not yet by other companies." },
-  { key: "admin", title: "Administration", icon: Settings, label: "System", note: "Company-wide settings." },
-  { key: "group", title: "Group Business", icon: Network, label: "System", note: "The whole group of companies." },
+  { key: "vouchers", title: "Vouchers & transactions", icon: FilePlus2, section: "daily", note: "Each opens the module's own form. The label says where the entry is made: branch and line of business, branch only, from its source document, or your cash session's store." },
+  { key: "orders", title: "Orders & workflows", icon: ClipboardList, section: "daily", note: "Quotations and orders take a branch and line of business; a goods receipt takes its order's. Lists follow the working branch." },
+  { key: "registers", title: "Registers", icon: ScrollText, section: "daily", note: "Rows follow the working branch, not the line of business." },
+  { key: "people", title: "HR & payroll", icon: Users, section: "daily", note: "Rows follow the working branch." },
+  { key: "compliance", title: "Compliance & closing", icon: Gavel, section: "daily", note: "E-invoices and e-way bills follow the working branch; bank and closing cover the whole company." },
+  { key: "reports", title: "Reports", icon: ChartColumn, section: "insights", note: "Rows follow the working branch, not the line of business." },
+  { key: "masters", title: "Masters", icon: Database, section: "setup", note: "Company masters: shared by this company's branches and lines of business only, not yet by other companies." },
+  { key: "group", title: "Group Business", icon: Network, section: "organisation", note: "The whole group of companies." },
+  { key: "admin", title: "Administration", icon: Settings, section: "system", note: "Company-wide settings." },
 ];
 
 /** Whether the user may start a new entry of this kind in the working context. */
@@ -59,7 +59,7 @@ export function businessMenu(p: PermissionsResponse | undefined, ctx: Pick<Opera
       void _b;
       return item;
     });
-    return { key: `business.${s.key}`, title: s.title, module: "business", icon: s.icon, section: s.label, note: s.note, items: [...creates, ...pages] };
+    return { key: `business.${s.key}`, title: s.title, module: "business", icon: s.icon, sectionId: s.section, note: s.note, items: [...creates, ...pages] };
   }).filter((g) => g.items.length > 0);
 }
 
@@ -73,8 +73,84 @@ export function searchEntries(p: PermissionsResponse | undefined, ctx: Pick<Oper
   if (!p) return [];
   const out: { item: MenuItem; hint: string }[] = [];
   for (const g of visibleMenu(p)) for (const i of g.items) out.push({ item: i, hint: g.title });
-  for (const a of ACTIONS_NEW) if (mayCreate(p, a, ctx?.branchId ?? null)) out.push({ item: a, hint: "New entry" });
+  for (const a of ACTIONS_NEW) if (mayCreate(p, a, ctx?.branchId ?? null)) out.push({ item: a, hint: ENTRY_LABEL[a.entry] });
   return out;
+}
+
+/**
+ * The menu split into sidebar sections, grouped once by stable section id (never by label), in
+ * NAV_SECTIONS order; within a section the groups keep the menu's order. Groups with no items and
+ * sections with no groups are left out. A group whose section id is unknown is not hidden: it goes
+ * under a final "Other" heading and is listed by unclassifiedGroups, which the tests keep empty.
+ */
+export type NavSection = { id: SectionId | "other"; label: string; groups: MenuGroup[] };
+
+export function navSections(menu: MenuGroup[]): NavSection[] {
+  const known = new Set<string>(NAV_SECTIONS.map((s) => s.id));
+  const out: NavSection[] = NAV_SECTIONS.map((s) => ({ ...s, groups: [] }));
+  const other: NavSection = { id: "other", label: "Other", groups: [] };
+  for (const g of menu) {
+    if (g.items.length === 0) continue;
+    (known.has(g.sectionId) ? out.find((s) => s.id === g.sectionId)! : other).groups.push(g);
+  }
+  return [...out, other].filter((s) => s.groups.length > 0);
+}
+
+/** Groups without a known section (should be none). */
+export function unclassifiedGroups(menu: MenuGroup[]): string[] {
+  const known = new Set<string>(NAV_SECTIONS.map((s) => s.id));
+  return menu.filter((g) => !known.has(g.sectionId)).map((g) => g.key);
+}
+
+/** The groups in the order the sidebar shows them; the horizontal menu uses the same order. */
+export const orderedGroups = (menu: MenuGroup[]) => navSections(menu).flatMap((s) => s.groups);
+
+// ---------- Which item is current ----------
+
+/**
+ * Query values a form reads with a default, normalised as the form reads them: the payments form
+ * treats anything but kind=payment as a receipt (components/finance/payment-form.tsx).
+ */
+const QUERY_DEFAULTS: Record<string, Record<string, (v: string | null) => string>> = {
+  "finance/payments/new": { kind: (v) => (v === "payment" ? "payment" : "receipt") },
+};
+
+/**
+ * The one item of a rendered menu that matches the address, and its group. Used by every menu
+ * (sidebar, collapsed flyout, horizontal bar, mobile drawer) so they always agree.
+ *
+ * - an item whose path is the address exactly wins, and its query values must match too (read with
+ *   the form's own default); extra query values in the address are ignored
+ * - otherwise the item whose path is the longest prefix of the address: a list stays current on its
+ *   detail and edit pages, and on its New page when no shortcut for it is shown (Modules menu)
+ * - create shortcuts match only exactly; ties keep the first item in menu order
+ *
+ * @param path the address below the company, without a leading slash, e.g. "sales/invoices/new"
+ */
+export function resolveActive(menu: MenuGroup[], path: string, search: URLSearchParams | string = ""): { groupKey: string; itemKey: string } | null {
+  const params = typeof search === "string" ? new URLSearchParams(search) : search;
+  const here = path.replace(/^\/+|\/+$/g, "");
+  let best: { groupKey: string; itemKey: string; score: number } | null = null;
+  for (const g of menu) {
+    for (const i of g.items) {
+      const [itemPath, itemQuery = ""] = i.path.split("?");
+      let score = -1;
+      if (here === itemPath) {
+        const wanted = new URLSearchParams(itemQuery);
+        const read = QUERY_DEFAULTS[itemPath] ?? {};
+        let ok = true;
+        wanted.forEach((v, k) => {
+          const actual = read[k] ? read[k](params.get(k)) : params.get(k);
+          if (actual !== v) ok = false;
+        });
+        if (ok) score = 10_000 + itemPath.length + [...wanted.keys()].length;
+      } else if (!i.create && here.startsWith(`${itemPath}/`)) {
+        score = itemPath.length;
+      }
+      if (score >= 0 && (!best || score > best.score)) best = { groupKey: g.key, itemKey: i.key, score };
+    }
+  }
+  return best && { groupKey: best.groupKey, itemKey: best.itemKey };
 }
 
 /** Every page key in both menus, for coverage checks. */

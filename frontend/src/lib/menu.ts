@@ -37,6 +37,36 @@ export const SCOPE_LABEL: Record<DataScope, string> = {
   platform: "Whole database",
 };
 
+/**
+ * Where a new entry is made, from what its form and the server actually do (not from the list it
+ * belongs to). Lists follow the working branch (DataScope); an entry may not:
+ * - branch-type: starts at the working branch and records a line of business (invoice, bill,
+ *   quotation, sales order, purchase order)
+ * - branch: starts at the working branch and records no line of business (receipt, payment,
+ *   journal, stock transfer, stock adjustment)
+ * - source: made against an invoice, bill or order and takes that document's branch and line of
+ *   business, whatever the working context (credit note, debit note, goods receipt)
+ * - cash-session: made in the user's own open cash session, at that session's store, whatever the
+ *   working branch; no line of business (POS sale)
+ */
+export type EntryScope = "branch-type" | "branch" | "source" | "cash-session";
+
+/** Short label shown beside a new-entry shortcut. */
+export const ENTRY_LABEL: Record<EntryScope, string> = {
+  "branch-type": "Branch and line of business",
+  branch: "Branch only",
+  source: "From its source document",
+  "cash-session": "Your cash session's store",
+};
+
+/** One sentence on where the entry is made, shown in the horizontal menu and search. */
+export const ENTRY_HINT: Record<EntryScope, string> = {
+  "branch-type": "Starts at the working branch with its line of business when valid there; otherwise you choose.",
+  branch: "Starts at the working branch. Records no line of business.",
+  source: "Takes the branch and line of business of the invoice, bill or order it is made against.",
+  "cash-session": "Made at the store of your own open cash session, not the working branch. Records no line of business.",
+};
+
 /** Where a page sits in the Business menu (sections are built in lib/navigation.ts). */
 export type BusinessSection = "vouchers" | "orders" | "registers" | "people" | "compliance" | "reports" | "masters" | "admin" | "group";
 
@@ -58,7 +88,25 @@ export type MenuItem = {
   scope: DataScope;
   /** A direct create entry point (opens the same editor as the page's own Add button). */
   create?: boolean;
+  /** For a create entry point: where the new entry is made (may differ from the list's scope). */
+  entry?: EntryScope;
 };
+
+/**
+ * Sidebar sections. A section is a heading only: it never grants access or changes data. Ids are
+ * stable and separate from the shown label, so two sections may share a label and a group can be
+ * moved without breaking React keys. Shown in this order; a section with no groups is left out.
+ */
+export type SectionId = "daily" | "modules" | "insights" | "setup" | "organisation" | "system";
+
+export const NAV_SECTIONS: { id: SectionId; label: string }[] = [
+  { id: "daily", label: "Daily work" },
+  { id: "modules", label: "Modules" },
+  { id: "insights", label: "Insights" },
+  { id: "setup", label: "Setup" },
+  { id: "organisation", label: "Organisation" },
+  { id: "system", label: "System" },
+];
 
 export type MenuGroup = {
   key: string;
@@ -66,8 +114,8 @@ export type MenuGroup = {
   module: string;
   icon: LucideIcon;
   items: MenuItem[];
-  /** Sidebar section label; the Modules menu uses Modules, Insights and System. */
-  section?: string;
+  /** Stable id of the sidebar section the group sits under (a heading only, never a right). */
+  sectionId: SectionId;
   /** One line on what the group's rows cover (Business menu). */
   note?: string;
 };
@@ -148,48 +196,49 @@ export const DESTINATIONS: Destination[] = [
  * Direct create entry points: each opens exactly the editor route that its page's own Add button
  * opens (same form, validation, numbering and API). Shown when the user may CREATE there.
  */
-export type CreateAction = MenuItem & { create: true; module: string; business: BusinessSection; /** Key of the page it belongs to. */ of: string };
+export type CreateAction = MenuItem & { create: true; entry: EntryScope; module: string; business: BusinessSection; /** Key of the page it belongs to. */ of: string };
 
-const n = (of: string, x: Pick<MenuItem, "key" | "title" | "path" | "description"> & { icon?: LucideIcon; business?: BusinessSection }): CreateAction => {
+const n = (of: string, entry: EntryScope, x: Pick<MenuItem, "key" | "title" | "path" | "description"> & { icon?: LucideIcon; business?: BusinessSection }): CreateAction => {
   const page = DESTINATIONS.find((p) => p.key === of);
   if (!page) throw new Error(`menu: no page ${of}`);
   return {
     ...x, icon: x.icon ?? FilePlus2, resource: page.resource, scope: page.scope, module: page.module,
-    business: x.business ?? "vouchers", of, create: true,
+    business: x.business ?? "vouchers", of, create: true, entry,
   };
 };
 
 /** In the Business menu's order: the most frequent first. */
 export const ACTIONS_NEW: CreateAction[] = [
-  n("sales.invoices", { key: "new.sales-invoice", title: "Sales invoice", path: "sales/invoices/new", icon: Receipt, description: "New tax invoice (the same form as Sales invoices › New)." }),
-  n("purchase.bills", { key: "new.purchase-bill", title: "Purchase bill", path: "purchase/bills/new", icon: Receipt, description: "New supplier bill (the same form as Purchase bills › New)." }),
-  n("finance.payments", { key: "new.receipt", title: "Receipt", path: "finance/payments/new?kind=receipt", icon: HandCoins, description: "Money received (the same form as Payments and receipts › Record a receipt)." }),
-  n("finance.payments", { key: "new.payment", title: "Payment", path: "finance/payments/new?kind=payment", icon: Banknote, description: "Money paid (the same form as Payments and receipts › Pay a supplier)." }),
-  n("finance.journals", { key: "new.journal", title: "Journal", path: "finance/journals/new", icon: BookOpen, description: "New journal entry (the same form as Journal entries › New)." }),
-  n("inventory.transfers", { key: "new.stock-transfer", title: "Stock transfer", path: "inventory/transfers/new", icon: ArrowLeftRight, description: "Move stock to another branch (the same form as Stock transfers › New)." }),
-  n("inventory.adjustments", { key: "new.stock-adjustment", title: "Stock adjustment", path: "inventory/adjustments/new", icon: SlidersHorizontal, description: "Correct stock (the same form as Stock adjustments › New)." }),
-  n("sales.credit-notes", { key: "new.credit-note", title: "Credit note", path: "sales/credit-notes/new", icon: Undo2, description: "Sales return or price cut (the same form as Credit notes › New)." }),
-  n("purchase.debit-notes", { key: "new.debit-note", title: "Debit note", path: "purchase/debit-notes/new", icon: Undo2, description: "Purchase return or price cut (the same form as Debit notes › New)." }),
-  n("pos.sales", { key: "new.pos-sale", title: "POS sale", path: "pos/sales/new", icon: Store, description: "Counter sale (the same screen as POS sales › New sale)." }),
-  n("sales.quotations", { key: "new.quotation", title: "New quotation", path: "sales/quotations/new", business: "orders", description: "The same form as Quotations › New." }),
-  n("sales.orders", { key: "new.sales-order", title: "New sales order", path: "sales/orders/new", business: "orders", description: "The same form as Sales orders › New." }),
-  n("purchase.orders", { key: "new.purchase-order", title: "New purchase order", path: "purchase/orders/new", business: "orders", description: "The same form as Purchase orders › New." }),
-  n("purchase.receipts", { key: "new.goods-receipt", title: "New goods receipt", path: "purchase/receipts/new", business: "orders", description: "The same form as Goods receipts › New." }),
+  n("sales.invoices", "branch-type", { key: "new.sales-invoice", title: "Sales invoice", path: "sales/invoices/new", icon: Receipt, description: "New tax invoice (the same form as Sales invoices › New)." }),
+  n("purchase.bills", "branch-type", { key: "new.purchase-bill", title: "Purchase bill", path: "purchase/bills/new", icon: Receipt, description: "New supplier bill (the same form as Purchase bills › New)." }),
+  n("finance.payments", "branch", { key: "new.receipt", title: "Receipt", path: "finance/payments/new?kind=receipt", icon: HandCoins, description: "Money received (the same form as Payments and receipts › Record a receipt)." }),
+  n("finance.payments", "branch", { key: "new.payment", title: "Payment", path: "finance/payments/new?kind=payment", icon: Banknote, description: "Money paid (the same form as Payments and receipts › Pay a supplier)." }),
+  n("finance.journals", "branch", { key: "new.journal", title: "Journal", path: "finance/journals/new", icon: BookOpen, description: "New journal entry (the same form as Journal entries › New)." }),
+  n("inventory.transfers", "branch", { key: "new.stock-transfer", title: "Stock transfer", path: "inventory/transfers/new", icon: ArrowLeftRight, description: "Move stock from the working branch to another branch (the same form as Stock transfers › New)." }),
+  n("inventory.adjustments", "branch", { key: "new.stock-adjustment", title: "Stock adjustment", path: "inventory/adjustments/new", icon: SlidersHorizontal, description: "Correct stock (the same form as Stock adjustments › New)." }),
+  n("sales.credit-notes", "source", { key: "new.credit-note", title: "Credit note", path: "sales/credit-notes/new", icon: Undo2, description: "Sales return or price cut (the same form as Credit notes › New)." }),
+  n("purchase.debit-notes", "source", { key: "new.debit-note", title: "Debit note", path: "purchase/debit-notes/new", icon: Undo2, description: "Purchase return or price cut (the same form as Debit notes › New)." }),
+  n("pos.sales", "cash-session", { key: "new.pos-sale", title: "POS sale", path: "pos/sales/new", icon: Store, description: "Counter sale (the same screen as POS sales › New sale)." }),
+  n("sales.quotations", "branch-type", { key: "new.quotation", title: "New quotation", path: "sales/quotations/new", business: "orders", description: "The same form as Quotations › New." }),
+  n("sales.orders", "branch-type", { key: "new.sales-order", title: "New sales order", path: "sales/orders/new", business: "orders", description: "The same form as Sales orders › New." }),
+  n("purchase.orders", "branch-type", { key: "new.purchase-order", title: "New purchase order", path: "purchase/orders/new", business: "orders", description: "The same form as Purchase orders › New." }),
+  n("purchase.receipts", "source", { key: "new.goods-receipt", title: "New goods receipt", path: "purchase/receipts/new", business: "orders", description: "The same form as Goods receipts › New." }),
 ];
 
 /** The Modules menu: module groups in their familiar order (routes and bookmarks unchanged). */
 const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })[] = [
-  { key: "sales", title: "Sales", module: "sales", icon: ShoppingCart },
-  { key: "purchase", title: "Purchase", module: "purchase", icon: ShoppingBag },
-  { key: "inventory", title: "Inventory", module: "inventory", icon: Package },
-  { key: "manufacturing", title: "Manufacturing", module: "manufacturing", icon: Factory },
-  { key: "pos", title: "Point of sale", module: "pos", icon: Store },
-  { key: "finance", title: "Finance", module: "finance", icon: Landmark },
-  { key: "hr", title: "HR", module: "hr", icon: UserRound },
-  { key: "payroll", title: "Payroll", module: "payroll", icon: Wallet },
-  { key: "reports", title: "Reports", module: "reports", icon: ChartColumn },
-  { key: "group", title: "Group Business", module: "admin", icon: Network, business: "group" },
-  { key: "admin", title: "Administration", module: "admin", icon: Settings, business: "admin" },
+  { key: "sales", title: "Sales", module: "sales", icon: ShoppingCart, sectionId: "modules" },
+  { key: "purchase", title: "Purchase", module: "purchase", icon: ShoppingBag, sectionId: "modules" },
+  { key: "inventory", title: "Inventory", module: "inventory", icon: Package, sectionId: "modules" },
+  { key: "manufacturing", title: "Manufacturing", module: "manufacturing", icon: Factory, sectionId: "modules" },
+  { key: "pos", title: "Point of sale", module: "pos", icon: Store, sectionId: "modules" },
+  { key: "finance", title: "Finance", module: "finance", icon: Landmark, sectionId: "modules" },
+  { key: "hr", title: "HR", module: "hr", icon: UserRound, sectionId: "modules" },
+  { key: "payroll", title: "Payroll", module: "payroll", icon: Wallet, sectionId: "modules" },
+  { key: "reports", title: "Reports", module: "reports", icon: ChartColumn, sectionId: "insights" },
+  // Group Business sits under the Organisation heading: navigation only, the levels and rights are unchanged.
+  { key: "group", title: "Group Business", module: "admin", icon: Network, business: "group", sectionId: "organisation" },
+  { key: "admin", title: "Administration", module: "admin", icon: Settings, business: "admin", sectionId: "system" },
 ];
 
 function strip(x: Destination): MenuItem {

@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { ChevronDown } from "lucide-react";
-import { DASHBOARD } from "@/lib/menu";
+import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL } from "@/lib/menu";
+import { orderedGroups } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
 import { useCompany, useNav } from "./context";
-import { useIsActive } from "./nav-tree";
+import { useActiveItem, useIsActive } from "./nav-tree";
 import { BusinessContext } from "./menu-style";
 
 const tab =
@@ -18,6 +19,7 @@ export function HorizontalMenu() {
   const { href } = useCompany();
   const { menu } = useNav();
   const isActive = useIsActive();
+  const current = useActiveItem(menu);
   const DashIcon = DASHBOARD.icon;
   const dashActive = isActive(DASHBOARD.path);
 
@@ -30,12 +32,12 @@ export function HorizontalMenu() {
           {dashActive && <ActiveBar />}
         </Link>
         <BusinessContext compact className="mx-2 max-w-[18rem] shrink-0" />
-        {menu.map((g) => {
+        {orderedGroups(menu).map((g) => {
           const Icon = g.icon;
-          const active = g.items.some((i) => isActive(i.path));
+          const active = current?.groupKey === g.key;
           return (
             <DropdownMenu key={g.key} modal={false}>
-              <DropdownMenuTrigger className={cn(tab, active && tabActive, "relative")}>
+              <DropdownMenuTrigger className={cn(tab, active && tabActive, "relative")} data-active-group={active ? "" : undefined}>
                 <Icon />
                 {g.title}
                 <ChevronDown className="!size-3.5 opacity-60" />
@@ -45,7 +47,7 @@ export function HorizontalMenu() {
                 {g.note && <p className="px-2.5 pb-1.5 pt-1 text-[0.75rem] leading-snug text-muted-foreground">{g.note}</p>}
                 {g.items.map((item) => {
                   const ItemIcon = item.icon;
-                  const itemActive = isActive(item.path);
+                  const itemActive = active && current?.itemKey === item.key;
                   return (
                     <DropdownMenuItem key={item.key} asChild className="items-start gap-3 px-2.5 py-2">
                       <Link href={href(item.path)} aria-current={itemActive ? "page" : undefined}>
@@ -60,6 +62,11 @@ export function HorizontalMenu() {
                         <span className="min-w-0">
                           <span className={cn("block font-medium", itemActive && "text-primary")}>{item.title}</span>
                           <span className="block text-[0.78125rem] leading-snug text-muted-foreground">{item.description}</span>
+                          {item.entry && (
+                            <span className="mt-0.5 block text-[0.75rem] leading-snug text-muted-foreground" data-testid={`entry-${item.key}`}>
+                              <span className="font-medium text-foreground/80">{ENTRY_LABEL[item.entry]}.</span> {ENTRY_HINT[item.entry]}
+                            </span>
+                          )}
                         </span>
                       </Link>
                     </DropdownMenuItem>

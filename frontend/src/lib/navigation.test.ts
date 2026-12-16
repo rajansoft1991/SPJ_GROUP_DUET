@@ -3,8 +3,10 @@
  * same pages under the same rights, and a menu style never adds access. Synthetic data only.
  */
 import { describe, expect, it } from "vitest";
-import { ACTIONS_NEW, DESTINATIONS, MENU, visibleMenu } from "./menu";
-import { businessMenu, contextSummary, loadMenuStyle, menuFor, saveMenuStyle, searchEntries } from "./navigation";
+import { ACTIONS_NEW, DESTINATIONS, ENTRY_HINT, ENTRY_LABEL, MENU, NAV_SECTIONS, visibleMenu, type EntryScope, type MenuGroup } from "./menu";
+import {
+  BUSINESS_SECTIONS, businessMenu, contextSummary, loadMenuStyle, menuFor, navSections, orderedGroups, resolveActive, saveMenuStyle, searchEntries, unclassifiedGroups,
+} from "./navigation";
 import type { Action, PermissionsResponse } from "./types";
 import { perms, T, world } from "@/test/world";
 
@@ -73,7 +75,7 @@ describe("one table of pages", () => {
   it("Business groups daily work by purpose, frequent entries first", () => {
     const b = businessMenu(full(), { branchId: null });
     expect(b.map((g) => g.title)).toEqual([
-      "Vouchers & transactions", "Orders & workflows", "Registers", "HR & payroll", "Compliance & closing", "Reports", "Masters", "Administration", "Group Business",
+      "Vouchers & transactions", "Orders & workflows", "Registers", "HR & payroll", "Compliance & closing", "Reports", "Masters", "Group Business", "Administration",
     ]);
     expect(b[0].items.slice(0, 6).map((i) => i.title)).toEqual(["Sales invoice", "Purchase bill", "Receipt", "Payment", "Journal", "Stock transfer"]);
     expect(b.find((g) => g.title === "Registers")!.items.map((i) => i.path)).toContain("sales/invoices");
@@ -194,5 +196,137 @@ describe("no link to an unbuilt feature", () => {
       const file = `src/app/c/[companyId]/${x.path.split("?")[0]}/page.tsx`;
       expect(existsSync(file), `${x.key}: ${file}`).toBe(true);
     }
+  });
+});
+
+// ---------- Correction round 1 ----------
+
+/** The entry's form, read from its route: what it sends and where its branch comes from. */
+async function formOf(path: string) {
+  const { readFileSync } = await import("node:fs");
+  const page = readFileSync(`src/app/c/[companyId]/${path.split("?")[0]}/page.tsx`, "utf8");
+  const mod = page.match(/from "@\/components\/([a-z/-]+)"/)![1];
+  return readFileSync(`src/components/${mod}.tsx`, "utf8");
+}
+
+describe("where each new entry is made (point 1)", () => {
+  it("every shortcut states its own entry scope, worked out from what its form actually does", async () => {
+    for (const a of ACTIONS_NEW) {
+      const src = await formOf(a.path);
+      const sendsType = /businessTypeId/.test(src);
+      const working = /startBranch\(|useEntryContext\(/.test(src);
+      const fromSource = /params\.get\("(order|document)"\)/.test(src);
+      const session = /cash session/i.test(src);
+      const actual: EntryScope = sendsType && working ? "branch-type" : working ? "branch" : fromSource ? "source" : session ? "cash-session" : (null as never);
+      expect(a.entry, `${a.key}: ${a.path}`).toBe(actual);
+    }
+  });
+
+  it("the fourteen shortcuts split 5 / 5 / 3 / 1, and only the five typed entries promise a line of business", () => {
+    const by = (e: EntryScope) => ACTIONS_NEW.filter((a) => a.entry === e).map((a) => a.key);
+    expect(by("branch-type")).toEqual(["new.sales-invoice", "new.purchase-bill", "new.quotation", "new.sales-order", "new.purchase-order"]);
+    expect(by("branch")).toEqual(["new.receipt", "new.payment", "new.journal", "new.stock-transfer", "new.stock-adjustment"]);
+    expect(by("source")).toEqual(["new.credit-note", "new.debit-note", "new.goods-receipt"]);
+    expect(by("cash-session")).toEqual(["new.pos-sale"]);
+    for (const e of ["branch", "cash-session"] as EntryScope[]) expect(`${ENTRY_LABEL[e]} ${ENTRY_HINT[e]}`).toMatch(/no line of business|Branch only/);
+    for (const e of ["branch", "source", "cash-session"] as EntryScope[]) expect(ENTRY_HINT[e]).not.toMatch(/working line of business|its line of business when valid/);
+  });
+
+  it("no section note promises a line of business to every entry; masters stay labelled company masters", () => {
+    for (const s of BUSINESS_SECTIONS) expect(s.note).not.toMatch(/entry takes the working branch and line of business/i);
+    expect(BUSINESS_SECTIONS.find((s) => s.key === "masters")!.note).toMatch(/^Company masters/);
+  });
+
+  it("labels do not change with the context: with or without a branch or line of business, rule off or enforced", () => {
+    const branchAll = full();
+    for (const off of [true, false]) {
+      const q = p({ permissions: branchAll.permissions, scopedPermissions: branchAll.scopedPermissions }, off);
+      for (const branchId of [null, "b-pl", "b-gw"]) {
+        const creates = businessMenu(q, { branchId }).flatMap((g) => g.items.filter((i) => i.create));
+        expect(creates.length, `${off} ${branchId}`).toBe(14);
+        for (const i of creates) expect(i.entry).toBe(ACTIONS_NEW.find((a) => a.key === i.key)!.entry);
+        const hints = searchEntries(q, { branchId }).filter((e) => e.item.create).map((e) => [e.item.key, e.hint]);
+        expect(Object.fromEntries(hints)).toEqual(Object.fromEntries(ACTIONS_NEW.map((a) => [a.key, ENTRY_LABEL[a.entry]])));
+      }
+    }
+  });
+
+  it("a list's scope and its shortcut's entry scope are kept apart", () => {
+    const note = ACTIONS_NEW.find((a) => a.key === "new.credit-note")!;
+    expect(note.scope).toBe("branch"); // the Credit notes list follows the working branch
+    expect(note.entry).toBe("source"); // a new note takes its invoice's branch
+    expect(ACTIONS_NEW.find((a) => a.key === "new.pos-sale")!.entry).toBe("cash-session");
+  });
+});
+
+describe("one current item (point 2)", () => {
+  const business = businessMenu(full(), { branchId: "b-pl" });
+  const modules = menuFor("modules", full(), null);
+  const at = (menu: MenuGroup[], path: string, q = "") => resolveActive(menu, path, q)?.itemKey ?? null;
+
+  it("each of the 14 shortcuts is the one current item on its own page in Business", () => {
+    for (const a of ACTIONS_NEW) {
+      const [path, q] = a.path.split("?");
+      expect(at(business, path, q ?? ""), a.path).toBe(a.key);
+    }
+  });
+
+  it("payments: the form's own default (receipt) without a kind, either kind with extra values, and a changed kind on the same path", () => {
+    expect(at(business, "finance/payments/new")).toBe("new.receipt");
+    expect(at(business, "finance/payments/new", "kind=receipt&party=p1&amount=10")).toBe("new.receipt");
+    expect(at(business, "finance/payments/new", "kind=payment&party=s1")).toBe("new.payment");
+    expect(at(business, "finance/payments/new", "kind=other")).toBe("new.receipt"); // the form reads it as a receipt
+    expect(at(business, "finance/payments")).toBe("finance.payments");
+    expect(at(business, "finance/payments/x1/edit")).toBe("finance.payments");
+  });
+
+  it("detail and edit fall back to the list; New falls back to the list in Modules, which has no shortcut", () => {
+    expect(at(business, "sales/invoices/i1")).toBe("sales.invoices");
+    expect(at(business, "sales/invoices/i1/edit")).toBe("sales.invoices");
+    expect(at(business, "sales/orders/new")).toBe("new.sales-order");
+    expect(at(business, "sales/orders/o1")).toBe("sales.orders");
+    expect(at(modules, "sales/invoices/new")).toBe("sales.invoices");
+    expect(at(modules, "finance/payments/new", "kind=payment")).toBe("finance.payments");
+    expect(at(modules, "purchase/receipts/new", "order=o1")).toBe("purchase.receipts");
+    expect(at(business, "dashboard")).toBeNull();
+    expect(at(business, "sales/invoicesx")).toBeNull(); // a prefix must end at a slash
+  });
+
+  it("a shortcut the user may not use is not current; its list is", () => {
+    const viewOnly = p({ permissions: every(["VIEW"]), scopedPermissions: every(["VIEW"]) });
+    expect(at(businessMenu(viewOnly, { branchId: "b-pl" }), "sales/invoices/new")).toBe("sales.invoices");
+  });
+});
+
+describe("sections by stable id (point 3)", () => {
+  it("every group has a known section; Group Business sits under Organisation in both menus", () => {
+    expect(unclassifiedGroups(MENU)).toEqual([]);
+    expect(unclassifiedGroups(businessMenu(full(), { branchId: "b-pl" }))).toEqual([]);
+    for (const menu of [visibleMenu(full()), businessMenu(full(), { branchId: "b-pl" })]) {
+      const org = navSections(menu).find((s) => s.id === "organisation")!;
+      expect(org.label).toBe("Organisation");
+      expect(org.groups.map((g) => g.title)).toEqual(["Group Business"]);
+    }
+    expect(navSections(visibleMenu(full())).map((s) => s.id)).toEqual(["modules", "insights", "organisation", "system"]);
+    expect(navSections(businessMenu(full(), { branchId: "b-pl" })).map((s) => s.id)).toEqual(["daily", "insights", "setup", "organisation", "system"]);
+  });
+
+  it("separated groups of one section are grouped once, in the approved order, each group once", () => {
+    const m = visibleMenu(full());
+    const reordered = [m[0], m.find((g) => g.key === "reports")!, ...m.filter((g) => g.key !== "reports" && g !== m[0])];
+    const s = navSections(reordered);
+    expect(s.map((x) => x.id)).toEqual(["modules", "insights", "organisation", "system"]);
+    expect(new Set(s.map((x) => x.id)).size).toBe(s.length);
+    expect(s[0].groups.map((g) => g.key)).toEqual(["sales", "purchase", "inventory", "manufacturing", "pos", "finance", "hr", "payroll"]);
+    expect(orderedGroups(reordered).map((g) => g.key)).toEqual(orderedGroups(m).map((g) => g.key));
+  });
+
+  it("two sections may share a label; ids still keep them apart, and an unknown id is shown under Other, never hidden", () => {
+    const m = visibleMenu(full());
+    const odd = [...m, { ...m[0], key: "x", title: "X", sectionId: "nowhere" as never }];
+    expect(unclassifiedGroups(odd)).toEqual(["x"]);
+    expect(navSections(odd).at(-1)).toMatchObject({ id: "other", label: "Other" });
+    expect(new Set(NAV_SECTIONS.map((x) => x.id)).size).toBe(NAV_SECTIONS.length);
+    expect(navSections([{ ...m[0], items: [] }])).toEqual([]); // no empty section
   });
 });
