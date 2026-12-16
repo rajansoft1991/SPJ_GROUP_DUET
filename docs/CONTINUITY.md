@@ -63,26 +63,33 @@ Canonical coordination thread: _not yet designated_.
 
 **Owner records** are thread comments that start with `OWNER ACTIVATION`, `OWNER ASSIGNMENT`, `OWNER PAUSE`,
 `OWNER ACCEPTED` or `CLOSE RECORD`. **Agent records** start with `[AGENT <session ID>]` followed by `CHECKPOINT`,
-`REVIEW`, `BLOCKED` or `VERDICT`. Agents never write a comment that starts with an owner keyword.
+`REVIEW`, `BLOCKED` or `VERDICT`. Agents never write a comment that starts with an owner keyword. Rajan blocks or
+stops work with `OWNER PAUSE` and its reason. There is no separate owner block record.
 
 **Owner confirmation on a shared account.** Agents may post from Rajan's GitHub account, so the author name never proves
 who wrote a record. An owner record is valid only when it is in the canonical thread, starts with an owner keyword, no
 agent record claims it, and, for any record that grants or restores writing, Rajan has also confirmed it by its
-permalink directly to the named session, in that session's own conversation with Rajan. A record that only stops
-writing (PAUSE, or an owner BLOCKED note) takes effect at once without confirmation, because stopping is always safe.
-If authorship is still in doubt, stay read-only and ask Rajan.
+permalink directly to the named session, in that session's own conversation with Rajan. Confirmation only decides
+whether the named session may write. Stopping never waits for it: an `OWNER PAUSE`, or any newer owner record that
+does not name you, such as an assignment to another session, stops you at once, even though you cannot see whether
+Rajan confirmed it to the incoming session. If records conflict or authorship is in doubt, stay read-only and ask
+Rajan.
 
 ## Programme state
 
 There is **one current programme state across all tasks**. It is read from the valid records in the thread with this
 precedence:
 
-1. Owner records outrank agent records. Agent records never grant or restore writing.
-2. Among owner records, the higher generation wins. Generations only increase, across the whole programme. A record
-   whose generation is not higher than the latest valid one is ignored and reported.
-3. A stop record (writer REVIEW, writer or owner BLOCKED, owner PAUSE) freezes all writing as soon as it is posted, even
-   if the latest assignment still reads ACTIVE.
-4. Only an owner record posted after the stop, with a higher generation, restores writing.
+1. **Owner generations.** Every owner record (ACTIVATION, ASSIGNMENT, PAUSE, ACCEPTED, CLOSE RECORD) takes the next
+   generation after the latest owner record, across the whole programme. For example, after a g5 assignment come
+   g6 `OWNER ACCEPTED`, then g7 `CLOSE RECORD`, so the next task's assignment is g8 at the earliest. An owner record
+   whose generation is not higher than the latest one is ignored and reported.
+2. **Agent records.** CHECKPOINT, REVIEW, BLOCKED and VERDICT carry the generation of the assignment they work under
+   and link that assignment. They never advance the owner generation and never grant or restore writing.
+3. **Stops.** Writing stops at once when the writer posts REVIEW or BLOCKED, when Rajan posts `OWNER PAUSE`, or when any
+   newer owner record does not name the writing session, even if an older assignment still reads ACTIVE.
+4. **Restart.** Only an `OWNER ASSIGNMENT` with state ACTIVE, a generation higher than every earlier owner record,
+   posted after the latest stop, and confirmed to the named session, authorises writing. Nothing else does.
 
 `OWNER ACTIVATION` alone sets writer NONE and no task ACTIVE. At most one task is ACTIVE at a time. Nothing starts the
 next task automatically.
@@ -92,11 +99,11 @@ next task automatically.
 | QUEUED | Chosen but not started | Rajan | ACTIVATION or ASSIGNMENT record | None |
 | ACTIVE | One named session may write | Rajan | `OWNER ASSIGNMENT` naming task, generation, session, branch and tips | Named session only |
 | REVIEW | The writer submitted a candidate | The writer | `[AGENT <session>] REVIEW` with the tested full SHA, plus the PR description | None, from the moment it is posted |
-| BLOCKED | Work cannot go on | The writer or Rajan | `[AGENT <session>] BLOCKED` or an owner note, with reason and last verified tip | None |
-| PAUSED | Rajan stopped work | Rajan | `OWNER PAUSE` with a higher generation | None |
-| ACTIVE again | Resumption or correction | Rajan | A new `OWNER ASSIGNMENT` with a higher generation | Named session only |
-| OWNER ACCEPTED | Rajan accepts one exact candidate | Rajan | `OWNER ACCEPTED` naming the reviewed full SHA and the PASS verdict | None |
-| DONE | Merged or evidence-only decision recorded and checked | Rajan | `CLOSE RECORD` with merged SHA and post-merge check | None |
+| BLOCKED | The writer cannot go on | The writer | `[AGENT <session>] BLOCKED` with reason and last verified tip | None |
+| PAUSED | Rajan stopped or blocked work | Rajan | `OWNER PAUSE` with a higher generation and the reason | None |
+| ACTIVE again | Resumption, correction or transfer | Rajan | A new confirmed `OWNER ASSIGNMENT` with a higher generation | Named session only |
+| OWNER ACCEPTED | Rajan accepts one exact candidate | Rajan | `OWNER ACCEPTED` with the next generation, naming the reviewed full SHA and the PASS verdict | None |
+| DONE | Merged or evidence-only decision recorded and checked | Rajan | `CLOSE RECORD` with the next generation, merged SHA and post-merge check | None |
 
 A verdict and an acceptance belong to the exact full SHA they name. If the PR head or the merge candidate changes, both
 are void and a fresh review is needed. A failed verdict returns the same task ID for correction only after a new owner
@@ -141,11 +148,12 @@ assignment. Definition of DONE and its proof are in the [guide](FOUNDATION_GUIDE
 
 ## Start, resume, edit and push
 
-Run these checks at the start, on every resume, before the first edit of each working period, and before every push.
+Run these checks at the start, on every resume, before every edit and before every push.
 [AGENTS.md](../AGENTS.md) carries the short version.
 
-1. **Authority.** Read the current programme state. The latest valid owner record must be an ACTIVE assignment that
-   names your agent label and exact session, with no later stop record. Otherwise stay read-only and report.
+1. **Authority.** Read the current programme state. The latest owner record must be a confirmed ACTIVE assignment
+   that names your agent label and exact session, with no later stop record and no newer owner record. Otherwise stop
+   at once, stay read-only and report.
 2. **Scope and generation.** Your task, generation, scope and exclusions match that record.
 3. **Branch and tip.** Use your own clean, isolated checkout. A remote lookup succeeds, and the assigned branch's remote
    tip equals the expected tip (`ABSENT` means the lookup returns no branch). Note current main. If main moved since the starting SHA, record the drift and
@@ -179,8 +187,9 @@ personal scripts or unrelated files. Never rotate credentials automatically. Rep
 
 ## Interruption, correction and transfer
 
-- **Pause.** Rajan posts `OWNER PAUSE` with a higher generation and writer NONE. The outgoing job stops where possible.
-  Anyone may verify the remote tip read-only.
+- **Pause or owner block.** Rajan posts `OWNER PAUSE` with a higher generation, writer NONE and the reason. The writer
+  finds it at its next check, before its next edit or push, and stops there: it makes no further edit and no push, and
+  reports any unpushed work. Anyone may verify the remote tip read-only.
 - **Resumption or same-session correction.** Rajan posts a new `OWNER ASSIGNMENT` with a higher generation, kind
   RESUME or CORRECTION, naming the **same** writer and the **same** session, the same branch, and the verified current
   tip as both starting SHA and expected tip. Work continues on that branch.
@@ -192,14 +201,15 @@ personal scripts or unrelated files. Never rotate credentials automatically. Rep
 - **Nothing was pushed.** Unpushed edits are invisible to every other workspace and count as unknown. Rajan decides
   whether the original writer recovers them or the successor redoes the missing part from a known revision.
 - **Returning writer.** A session that was paused, superseded or reset starts read-only and rereads the programme state
-  before anything else, even if its local work looks newer. If it pushes anyway, that is a late push.
+  before anything else, even if its local work looks newer. A newer assignment to someone else stops it even if it
+  cannot see that assignment's confirmation. If it pushes anyway, that is a late push.
 
 This is a manual coordination process. It cannot block concurrent pushes, recover edits that were never pushed, or
 replace a database backup. Technical branch controls are F02. The practical handover drill is F03.
 
 ## Record templates
 
-Every writing grant uses the one complete `OWNER ASSIGNMENT` template. Repeat every field each time. No field is
+Every writing grant uses the one complete `OWNER ASSIGNMENT` template. Every owner record takes the next owner generation. Agent records keep their assignment's generation. Repeat every field each time. No field is
 inherited from an earlier record. Use full SHAs and keep confidential data out.
 
 ~~~text
@@ -207,13 +217,13 @@ OWNER ACTIVATION
 Process: Step 00-C, approved at merge commit <full SHA>, docs/CONTINUITY.md
 Guide: docs/FOUNDATION_GUIDE.md at <full SHA>
 This Issue is the single coordination thread for F00-F35
-Generation: <n> / writer NONE / no task ACTIVE
+Owner generation <n> / writer NONE / no task ACTIVE
 Next intended task: <ID> QUEUED (writing starts only with an OWNER ASSIGNMENT)
 
 OWNER ASSIGNMENT
 Kind: NEW / RESUME / CORRECTION / TRANSFER
 Task ID / approved predecessor / predecessor evidence URL
-Generation <n, higher than every earlier record> / state ACTIVE
+Owner generation <next after the latest owner record> / state ACTIVE / confirmed to the session
 Writer label and unique session / independent reviewer / contributors excluded from sign-off
 Branch: <name> new or existing / starting full SHA / expected remote tip <full SHA or ABSENT>
 Current main full SHA / current PR or pending / previous PRs and branches to preserve
@@ -221,33 +231,33 @@ Superseded sessions (TRANSFER only, else none)
 Permitted files and actions / exclusions / proof required / stop condition
 
 OWNER PAUSE
-Task / generation <n+1> / state PAUSED / writer NONE
+Task / owner generation <next> / state PAUSED / writer NONE
 Paused session / last verified remote tip / branch / PR
-Reason / what may continue read-only / next owner decision
+Reason (pause or block) / what may continue read-only / next owner decision
 
 OWNER ACCEPTED
-Task / generation / reviewed full SHA / PASS verdict link / reviewer
+Task / owner generation <next> / reviewed full SHA / PASS verdict link / reviewer
 Accepted for merge as that exact SHA only / residual risks accepted
 
 CLOSE RECORD
-Task / generation / reviewed SHA / CI and evidence URLs / residual risks
+Task / owner generation <next> / reviewed SHA / CI and evidence URLs / residual risks
 Independent verdict / owner acceptance / merged SHA or evidence-only decision
 Post-merge verification / date / DONE or BLOCKED / next eligible ID (not started automatically)
 
 [AGENT <session>] CHECKPOINT
-Task / generation / assignment permalink / branch / PR or pending
+Task / assignment generation (not advanced) / assignment permalink / branch / PR or pending
 Previous tip <full SHA or ABSENT> / new verified tip <full SHA>
 Checks run on the new tip / pending checks / handoff permalink / exact next action
 
 [AGENT <session>] REVIEW
-Task / generation / assignment permalink / tested full SHA / PR / CI link
+Task / assignment generation (not advanced) / assignment permalink / tested full SHA / PR / CI link
 Proof met / known gaps / writing now frozen
 
 [AGENT <session>] BLOCKED
-Task / generation / last verified tip / what blocks / what would unblock
+Task / assignment generation (not advanced) / assignment permalink / last verified tip / what blocks / what would unblock
 
 [AGENT <session>] VERDICT PASS or FAIL
-Task / reviewed full SHA / checks run / failed criteria / confirmation of no contribution
+Task / assignment generation (not advanced) / assignment permalink / reviewed full SHA / checks run / failed criteria / confirmation of no contribution
 ~~~
 
 ## Recording the approved guide
@@ -266,14 +276,16 @@ Every row is an invented example. No assignment, push or review happened. Letter
 | 1 | CLAUDE writes, limit after push | g2 NEW (after activation g1): `CLAUDE-20270105-a` on new `f99-a`. Pushes A, then B (A advances to B by checkpoint), then hits its limit. | M → ABSENT, then A, then B | `f99-a` and its draft PR | Limit reached. Authority does not move. |
 | 2 | Transfer to CODEX-2 | g4 TRANSFER (after g3 PAUSE): `CODEX-2-20270105-b` on new `f99-b`. CODEX-1 reviewer. | B → ABSENT | `f99-a` and its PR untouched | CODEX-2 pushes C and posts REVIEW. |
 | 3 | Transfer back to CLAUDE after failed review | CODEX-1 fails C. g5 TRANSFER: new session `CLAUDE-20270106-c` on new `f99-c`. | C → ABSENT | `f99-a`, `f99-b` and their PRs | CLAUDE pushes D with the correction only and posts REVIEW. CODEX-1, who wrote none of A to D and supplied no source, reviews D. Rajan decides. |
-| 4 | CODEX-1 implements | A later task, g6 NEW: `CODEX-1-20270107-a`. Reviewer is whichever of CLAUDE or CODEX-2 contributed nothing. | M → ABSENT | Earlier tasks' records | CODEX-1 posts REVIEW. The reviewer reports on that exact SHA. |
+| 4 | CODEX-1 implements | A later task, g8 NEW, after g6 `OWNER ACCEPTED` and g7 `CLOSE RECORD` for F99: `CODEX-1-20270107-a`. Reviewer is whichever of CLAUDE or CODEX-2 contributed nothing. | M → ABSENT | Earlier tasks' records | CODEX-1 posts REVIEW. The reviewer reports on that exact SHA. |
 | 5 | Missing assignment | Nobody may write. | none | Everything | Immediately. Read-only report to Rajan. |
 | 6 | Limit before any push | `CLAUDE-20270105-a` stops before its first push. Nobody writes until Rajan decides. | M → ABSENT (still) | Whatever CLAUDE can still recover locally | The work is unknown. Rajan chooses recovery or a redo from M. |
-| 7 | Stale writer returns after reset | `CLAUDE-20270105-a` after g4 went to CODEX-2. It may only read. | none | `f99-b` and CODEX-2's work | At once: it sees it is superseded and does not write. |
+| 7 | Writer returns after transfer | `CLAUDE-20270105-a` comes back after g4 TRANSFER named CODEX-2. It cannot see Rajan's confirmation to CODEX-2. It may only read. | none | `f99-b` and CODEX-2's work | At once: a newer owner record does not name it, so it does not write. |
 | 8 | Late push | `CLAUDE-20270105-a` pushes B2 to `f99-a` after the transfer. | none | B2 stays on `f99-a`. `f99-b` is not touched. | CODEX-2 compares B2 and adds reviewed missing changes only if Rajan agrees. One merge candidate remains. |
 | 9 | Failed review, same session | CODEX-1 fails C while `CODEX-2-20270105-b` is still the same live session. g5 CORRECTION names that same session (instead of row 3). | C → C | C and the review notes | CODEX-2 pushes the fix on `f99-b` and posts REVIEW again. A new session would instead be row 3. |
 | 10 | Head changes after review | A commit lands on `f99-c` after CODEX-1 passed D. | D → new head | The old verdict as history | The PASS is void. A fresh review of the new head is needed before Rajan decides. |
 | 11 | Reviewer-only session | CODEX-1 as reviewer checks out D in its own workspace and runs tests. | D (read-only) | Branch and PR unchanged | It posts its VERDICT with the tested SHA. It never edits or pushes. |
+| 12 | Pause between two edits | Under g2, `CLAUDE-20270105-a` edits one file. Before its next edit it rechecks and finds g3 `OWNER PAUSE`. Writer NONE. | A → A (no new push) | `f99-a` at A; the first edit stays local and is reported as unpushed | Before the second edit. Only a confirmed g4 assignment (RESUME for the same session, or TRANSFER) restarts writing. |
+| 13 | Conflicting reassignment | Under g2, `CLAUDE-20270105-a` finds g3 `OWNER ASSIGNMENT` TRANSFER naming `CODEX-2-20270105-b`. It cannot see whether Rajan confirmed g3. | A → A | `f99-a` and its PR | At once. It stops, reports, and does not push again. |
 
 ### One task end to end
 
@@ -281,20 +293,20 @@ Every row is an invented example. No assignment, push or review happened. Letter
 |---|---|---|---|---|
 | 1 | `OWNER ACTIVATION` g1 | NONE | none | Activation record |
 | 2 | `OWNER ASSIGNMENT` g2 NEW for F99, confirmed to the session | `CLAUDE-20270105-a` | `f99-a` · ABSENT | Assignment record, `ls-remote` empty |
-| 3 | First push | `CLAUDE-20270105-a` | `f99-a` · A | CHECKPOINT ABSENT → A, PR pending, then draft PR opened |
-| 4 | Second push | `CLAUDE-20270105-a` | `f99-a` · B | CHECKPOINT A → B, handoff permalink at B |
+| 3 | First push | `CLAUDE-20270105-a` | `f99-a` · A | CHECKPOINT (g2) ABSENT → A, PR pending, then draft PR opened |
+| 4 | Second push | `CLAUDE-20270105-a` | `f99-a` · B | CHECKPOINT (g2) A → B, handoff permalink at B |
 | 5 | Third push C succeeds, session ends before reporting | `CLAUDE-20270105-a` (no live session) | `f99-a` · B recorded, C on remote | Remote tip C, no CHECKPOINT for C |
 | 6 | `OWNER PAUSE` g3, then read-only reconciliation | NONE | `f99-a` · unresolved | B is an ancestor of C, diff in scope, handoff in C names g2 and previous tip B. Report to Rajan. |
-| 7 | `OWNER ASSIGNMENT` g4 TRANSFER from verified C | `CODEX-2-20270105-b` | `f99-b` · ABSENT | Assignment names C as starting SHA and preserves `f99-a` and its PR |
-| 8 | CODEX-2 pushes D | `CODEX-2-20270105-b` | `f99-b` · D | CHECKPOINT ABSENT → D |
-| 9 | Old CLAUDE session returns | `CODEX-2-20270105-b` (CLAUDE read-only) | `f99-b` · D | CLAUDE sees g4 does not name it. Any push of its own stays on `f99-a`. |
-| 10 | CODEX-2 posts REVIEW on D | NONE (frozen at once) | `f99-b` · D | REVIEW record, tested SHA D, CI link |
-| 11 | CODEX-1 VERDICT FAIL on D | NONE | `f99-b` · D | VERDICT record with failed criteria |
-| 12 | `OWNER ASSIGNMENT` g5 TRANSFER after the failed review | `CLAUDE-20270106-c` | `f99-c` · ABSENT | Starting SHA D, preserve `f99-a`, `f99-b` and their PRs |
-| 13 | CLAUDE pushes E, runs the final checks, posts REVIEW | NONE after REVIEW | `f99-c` · E | CHECKPOINT ABSENT → E, REVIEW with tested SHA E and CI link |
-| 14 | CODEX-1 VERDICT PASS on E | NONE | `f99-c` · E | CODEX-1 wrote nothing in A to E |
-| 15 | `OWNER ACCEPTED` for E, Rajan merges, post-merge check | NONE | main · merge commit F | Acceptance names E. A new commit after E would void it. |
-| 16 | `CLOSE RECORD` DONE | NONE | none | Merged SHA F and the post-merge check. F100 is not started automatically. |
+| 7 | `OWNER ASSIGNMENT` g4 TRANSFER from verified C, confirmed to CODEX-2 | `CODEX-2-20270105-b` | `f99-b` · ABSENT | Assignment names C as starting SHA and preserves `f99-a` and its PR |
+| 8 | CODEX-2 pushes D | `CODEX-2-20270105-b` | `f99-b` · D | CHECKPOINT (g4) ABSENT → D |
+| 9 | Old CLAUDE session returns | `CODEX-2-20270105-b` (CLAUDE read-only) | `f99-b` · D | CLAUDE sees g4 does not name it and stops without seeing its confirmation. Any push of its own stays on `f99-a`. |
+| 10 | CODEX-2 posts REVIEW on D | NONE (frozen at once) | `f99-b` · D | REVIEW (g4), tested SHA D, CI link |
+| 11 | CODEX-1 VERDICT FAIL on D | NONE | `f99-b` · D | VERDICT (g4) with failed criteria |
+| 12 | `OWNER ASSIGNMENT` g5 TRANSFER after the failed review, confirmed to the new session | `CLAUDE-20270106-c` | `f99-c` · ABSENT | Starting SHA D, preserve `f99-a`, `f99-b` and their PRs |
+| 13 | CLAUDE pushes E, runs the final checks, posts REVIEW | NONE after REVIEW | `f99-c` · E | CHECKPOINT (g5) ABSENT → E, REVIEW (g5) with tested SHA E and CI link |
+| 14 | CODEX-1 VERDICT PASS on E | NONE | `f99-c` · E | VERDICT (g5). CODEX-1 wrote nothing in A to E |
+| 15 | `OWNER ACCEPTED` g6 for E, Rajan merges, post-merge check | NONE | main · merge commit F | Acceptance names E. A new commit after E would void it. |
+| 16 | `CLOSE RECORD` g7 DONE | NONE | none | Merged SHA F and the post-merge check. The next assignment is g8 at the earliest. F100 is not started automatically. |
 
 ### First push not reported
 
