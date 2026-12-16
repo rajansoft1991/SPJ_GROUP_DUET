@@ -101,7 +101,7 @@ func TestPR16_InvoicePDFEmailAndImport(t *testing.T) {
 	// CSV import: a preview changes nothing; the commit makes the invoices as drafts.
 	items := a.get(pre + "/inventory/items").P("items")
 	code := items.Find("id", item).P("code").S()
-	custCode := a.get(pre + "/sales/customers").P("items").Find("id", cust).P("code").S()
+	custCode := a.get(pre+"/sales/customers").P("items").Find("id", cust).P("code").S()
 	csv := "Invoice key,Branch code,Customer code,Customer GSTIN,Invoice date,Due date,Place of supply,Reference,Notes,Item code,Description,HSN/SAC,Quantity,Unit,Rate,Discount %,GST %\n" +
 		"K1,HO," + custCode + ",," + today() + ",,,REGR,," + code + ",,,2,,,,\n"
 	before := a.get(pre + "/sales/invoices").P("counts.draft").F()
@@ -121,16 +121,16 @@ func TestPR17_ImportCustomersSuppliersBills(t *testing.T) {
 	cc, sc := unique("IC"), unique("IS")
 	head := "Code,Name,GSTIN,State,Address line 1,Address line 2,City,PIN,Email,Phone,Credit days\n"
 	a.call("POST", pre+"/sales/customers/import", map[string]any{"csv": head + cc + ",Imported customer,,Jharkhand,Main Road,,Ranchi,834001,,,15\n", "commit": true}, http.StatusOK)
-	if !a.get(pre + "/sales/customers").P("items").Find("code", cc).Exists() {
+	if !a.get(pre+"/sales/customers").P("items").Find("code", cc).Exists() {
 		t.Error("the imported customer is missing")
 	}
 	g := gstin("20")
 	a.call("POST", pre+"/purchase/suppliers/import", map[string]any{"csv": head + sc + ",Imported supplier," + g + ",,Main Road,,Ranchi,834001,,,15\n", "commit": true}, http.StatusOK)
-	if !a.get(pre + "/purchase/suppliers").P("items").Find("code", sc).Exists() {
+	if !a.get(pre+"/purchase/suppliers").P("items").Find("code", sc).Exists() {
 		t.Fatal("the imported supplier is missing")
 	}
 	item := mkItem(t, a, "SPJT", unique("R17"), "7306", "NOS", "500", "300", "18")
-	code := a.get(pre + "/inventory/items").P("items").Find("id", item).P("code").S()
+	code := a.get(pre+"/inventory/items").P("items").Find("id", item).P("code").S()
 	bills := "Bill key,Branch code,Supplier code,Supplier GSTIN,Supplier invoice no,Supplier invoice date,Bill date,Due date,Place of supply,Reverse charge,Reference,Notes,Item code,Description,HSN/SAC,Quantity,Unit,Rate,Discount %,GST %\n" +
 		"B1,HO," + sc + ",," + unique("SI") + "," + today() + ",,,,N,,," + code + ",,,3,,300,,18\n"
 	before := a.get(pre + "/purchase/bills").P("counts.draft").F()
@@ -164,7 +164,7 @@ func TestPR18_TransfersInTransitItemImportIGST(t *testing.T) {
 	ic := unique("II")
 	a.call("POST", pre+"/inventory/items/import", map[string]any{"csv": "Code,Name,Kind,HSN/SAC,Unit,Sale price,Purchase price,GST %,Reorder level\n" +
 		ic + ",Imported pipe,Goods,7306,NOS,450,380,18,20\n", "commit": true}, http.StatusOK)
-	if !a.get(pre + "/inventory/items").P("items").Find("code", ic).Exists() {
+	if !a.get(pre+"/inventory/items").P("items").Find("code", ic).Exists() {
 		t.Error("the imported item is missing")
 	}
 
