@@ -6,7 +6,7 @@ file must be corrected in the same PR.
 
 ## 1. What this covers
 
-- Every page a user can open from a menu (51) and every direct new-entry link (14).
+- Every page a user can open from a menu (53: 51 from MASTER-01 plus the two group-master pages of MASTER-02) and every direct new-entry link (14).
 - Each one is defined once, in `DESTINATIONS` or `ACTIONS_NEW` in `frontend/src/lib/menu.ts`, with a stable key.
 - The Modules menu (`MENU`), the Business menu (`businessMenu` in `frontend/src/lib/navigation.ts`), the dashboard
   and search (`searchEntries`) are all derived from those two tables. Nothing is defined twice.
@@ -27,11 +27,12 @@ file must be corrected in the same PR.
 | No link to an unbuilt feature: every entry has its own built screen, never the generic placeholder frame | `src/app/c/[companyId]/...` | "no link to an unbuilt feature" |
 | Business > Vouchers > Sales invoice and Modules > Sales > Sales invoices > Add open the same editor (`sales/invoices/new`) | `ACTIONS_NEW[].of` | "each create entry point opens the editor its own page's Add button opens", menu-switch.test.tsx |
 
-## 3. Pages (51)
+## 3. Pages (53)
 
 Scope words: "Follows the working branch" = rows follow the branch chosen in the selector; at company level, every
 branch the user may see; never filtered by line of business. "Whole company" = the same rows whatever branch is chosen.
 "This company only" = a master owned by this company, shared by its branches and lines of business, not by other companies.
+"Shared by the group's companies" = a group master (MASTER-02): one list for every company of the group; changing it needs the right given at the group itself.
 
 | Key | Title | Path | Action | Resource | Permission needed | List scope | Entry scope (label shown) | Modules placement | Business placement | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -73,6 +74,8 @@ branch the user may see; never filtered by line of business. "Whole company" = t
 | reports.inventory | Inventory reports | `reports/inventory` | Open list/page | `reports.inventory` | reports.inventory VIEW; module `reports` on | Follows the working branch | Reports | Reports | Built, in both menus |
 | reports.finance | Financial statements | `reports/finance` | Open list/page | `reports.finance` | reports.finance VIEW; module `reports` on | Follows the working branch | Reports | Reports | Built, in both menus |
 | reports.gst | GST returns | `reports/gst` | Open list/page | `reports.gst` | reports.gst VIEW; module `reports` on | Follows the working branch | Reports | Reports | Built, in both menus |
+| masters.dashboard | Master Dashboard | `masters` | Open list/page | `master.uom` | master.uom VIEW (company-wide grant only); module `admin` on | Shared by the group's companies | Masters | Masters | Built in MASTER-02, in both menus |
+| masters.units | Units of measure | `masters/units` | Open list/page | `master.uom` | master.uom VIEW (company-wide grant only); module `admin` on; Add, Rename and Make inactive need CREATE or EDIT given at the group | Shared by the group's companies | Masters | Masters | Built in MASTER-02, in both menus |
 | group.group | Group Company | `admin/group` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |
 | group.categories | Business Category | `admin/business-categories` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |
 | group.sub-categories | Business Sub-Category | `admin/sub-categories` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |

@@ -55,6 +55,10 @@ jobs:
         run: |
           createdb -h localhost -U postgres spj_test
           go test -count=1 -v -run 'HeadOffice|Mapping|Reopen|Closing|FailedReplacement|Simultaneous|IndexStops|Stale|Confirmation|EditWaits|Setup' ./internal/admin/
+      - name: Master database tests (MASTER-02)
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_test?sslmode=disable
+        run: go test -count=1 -v ./internal/masters/
       - name: Migrations and demo seed on PostgreSQL 17
         env:
           APP_ENV: development
@@ -62,6 +66,10 @@ jobs:
           JWT_SECRET: ci-only-secret-0123456789abcdefghijklmnop
           SEED_DEMO: "true"
         run: go run ./cmd/api -env /dev/null -migrate-only
+      - name: Demo units cover the demo items (after the demo seed)
+        env:
+          DEMO_DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_group_duet?sslmode=disable
+        run: go test -count=1 -v -run TestDemoUnits ./internal/seed/
 
   frontend:
     name: Frontend

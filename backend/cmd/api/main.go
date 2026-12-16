@@ -32,6 +32,7 @@ import (
 	"spjerp/internal/ledger"
 	"spjerp/internal/mail"
 	"spjerp/internal/manufacturing"
+	"spjerp/internal/masters"
 	"spjerp/internal/notes"
 	"spjerp/internal/opscope"
 	"spjerp/internal/orders"
@@ -150,6 +151,7 @@ func run() error {
 	notesH := notes.NewHandler(pool)
 	receiptsH := receipts.NewHandler(pool)
 	recycleH := recyclebin.NewHandler(pool)
+	mastersH := masters.NewHandler(pool)
 	opscope.SetEnforce(cfg.OperationalScope)
 	authz.OperationalScope = func() string {
 		if opscope.Enforced() {
@@ -245,6 +247,7 @@ func run() error {
 						einvoiceH.EWBRoutes(r)
 						backupH.Routes(r)
 						recycleH.Routes(r)
+						mastersH.Routes(r)
 					})
 				})
 			})

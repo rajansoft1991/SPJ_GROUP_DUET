@@ -155,6 +155,11 @@ make (G). In short, today:
 - Masters (customers, suppliers, items, accounts, BOMs) are owned by one Company today. The target
   of group-level reusable definitions plus company facts is recorded in docs/MASTER_REGISTER.md and
   docs/MASTER_DASHBOARD_DESIGN.md; it is not built, and changing ownership needs separate approval.
+- Group masters (MASTER-02, `backend/internal/masters`): the first is Units of measure, one list per
+  group (`units_of_measure`, row policy by group). Right `master.uom` (VIEW, CREATE, EDIT) is given
+  to no one by default; adding or changing a unit needs the right given at the group itself. Units
+  are made inactive, never deleted; items keep their saved unit and new or changed units must be
+  active. The company masters above are unchanged.
 
 Do not present a limitation as a business rule, or a future requirement as built. Recording the
 owner's decisions changes no runtime behaviour: building any of them needs its own approved scope.

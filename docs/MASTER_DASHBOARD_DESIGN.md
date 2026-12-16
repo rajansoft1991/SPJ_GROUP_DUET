@@ -1,7 +1,8 @@
 # SPJ_GROUP_DUET: Master Dashboard and Admin Panel (design, MASTER-01)
 
-Status: **design only**. Nothing here is built. The first build step is MASTER-02 (see `docs/MASTER_REGISTER.md`,
-section 5), which needs Rajan's review of this design first.
+Status: **first part built in MASTER-02 (draft PR, waiting for Rajan's review)**: the Master Dashboard page, the
+right `master.uom` and the Unit of Measure master with its screen. Everything else here is still design only. See
+section 8 for exactly what MASTER-02 built and where it differs from this design.
 
 ## 1. Why two separate places
 
@@ -89,11 +90,11 @@ given today. New master rights are given to no one by default.
 
 ## 5. How users reach it
 
-- A "Master Dashboard" entry in both menu styles (Masters section in Business; Administration group in Modules),
-  shown only to users holding at least one master right. MASTER-01 adds no such link, because the page is not built.
+- A "Master Dashboard" entry in both menu styles (Masters section in Business; its own Masters group under Setup in
+  Modules), shown only to users holding at least one master right. MASTER-02 adds it with the Units of measure page.
 - The company Masters pages (Customers, Suppliers, Items, Accounts) keep working unchanged until MASTER-07 is approved.
 
-## 6. Acceptance tests for MASTER-02 (planned, not run)
+## 6. Acceptance tests for MASTER-02 (now executed, see section 8)
 
 - A user with no master right sees no Master Dashboard link and gets 403 from every master API.
 - A user of group A never sees, searches or opens group B's masters.
@@ -109,3 +110,37 @@ View 02 (Business Category Wise: Category › Sub-Category › Type › Company 
 approval (see `docs/OPERATIONAL_VIEWS.md`). Example of the path it would show, with synthetic names:
 Domestic Trade › Fertilizer Trading › Wholesale › Company A › Palamu. A category choice must never widen rights and
 must end in the same context (company, branch, type) as view 04 or 05.
+
+## 8. What MASTER-02 built (draft PR)
+
+| Part | Built | Where |
+| --- | --- | --- |
+| Master Dashboard | Group name, how many companies share the lists, one card per master the user may view, with active and inactive counts and what the user may do | `frontend/src/components/masters/dashboard.tsx`, API `GET /c/{company}/masters` |
+| Right | Resource `master.uom` (module admin) with VIEW, CREATE, EDIT. No role holds it after the migration, and a new setup or demo seed gives no role a group master right (round 1: before, the "*" pattern of GROUP_ADMIN and COMPANY_ADMIN picked it up on a fresh setup), so only a super admin can give it first. Viewing follows the ordinary company-wide VIEW right; adding or changing a unit needs CREATE or EDIT given at the group itself, because one change shows in every company | migration `00039_units_of_measure.sql`, `backend/internal/masters/masters.go` |
+| Unit of Measure | One list per group (table `units_of_measure`, row policy by group). Seeded with the 24 codes of the old fixed list in the same order, for every group and for each new group, plus any code an item already used, so no saved item or document changes. Add, rename, make inactive, make active again, history. Migration `00040_units_revision.sql` adds a version to each unit and adds again any code an item uses that is missing from its group's list | `frontend/src/components/masters/units.tsx`, API `/c/{company}/masters/units` |
+| Item form | Offers and accepts only active units; an item keeps the unit it has; the item import checks units the same way | `backend/internal/inventory/items.go`, `item_import.go` |
+| Audit | Every add, rename and status change, with before and after, in the audit log (kind "Masters") and in the unit's history from any company of the group | `masters.go` |
+| Changes from two companies | Each unit has a version. A rename sends the name and the version it was made from; making a unit inactive or active again sends only the status and the version, so it never writes back an old name. If the version is not the current one the server refuses with 409 `changed_meanwhile`, changes nothing, writes no audit entry and sends the unit as it is now; the screen keeps what the user typed, shows the unit as it is now, reads the list again and offers to save again on purpose. A save that changes nothing (same name after spaces are tidied, same status) writes nothing, so the last editor, time, version and history stay as they were | `masters.go`, `units.tsx` |
+| Search | Up to 60 characters of any script (Hindi included), cut by character, never by byte; `%`, `_` and `\` are searched as themselves; longer or broken text gets a clear 400, never a 500 | `masters.go` |
+| Tests | 11 database tests on PostgreSQL (5 from the first round, 6 from correction round 1), 1 demo seed test, 18 screen tests | `backend/internal/masters/masters_db_test.go`, `masters_round1_db_test.go`, `backend/internal/seed/demo_units_db_test.go`, `frontend/src/components/masters/masters.test.tsx` |
+
+Differences from the design above, on purpose:
+
+- **Modules menu**: the pages sit in their own Masters group under Setup, not inside Administration, so a master right
+  never shows the Administration group.
+- **No Recycle Bin for units**: a unit is never deleted, only made inactive, because items and documents store its code.
+- **No separate deactivate or approve-change action yet**: making a unit inactive needs EDIT; no second person is needed
+  for a unit (no money effect). These come with the masters that need them (Party bank details in MASTER-04).
+- **Not yet**: decimals per unit and a configurable GST UQC per unit (MASTER-05). A unit's code is not always the GST
+  unit (UQC) that an e-invoice sends: the existing e-invoice mapping (`einvoice.UQC`) sends PKT as PAC and any code GST
+  does not list as OTH. MASTER-02 keeps that mapping as it is.
+- **Codes**: the Add form puts letters in capitals and nothing else. A code with a digit, space or punctuation (KG25),
+  or longer than 8 letters, is refused with a message under the field and nothing is sent; it is never shortened or
+  changed into another code.
+- **Demo data** (fixed in correction round 1): the demo setup makes items with unit PKT after the list is seeded, so it
+  now adds every code its items use to the demo group's own list, on a clean setup and again on a repeated seed. Other
+  groups keep exactly the standard 24. No item or document code is changed. Migration 00040 does the same for a
+  database seeded before this fix.
+- **Not checked in a real browser**: the 1280 px and 375 px layouts, error messages and row actions were checked only by
+  screen tests, because the browser available to Claude cannot open a local address. They still need a look on a real
+  desktop and phone.

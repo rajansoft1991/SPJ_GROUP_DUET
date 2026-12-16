@@ -15,6 +15,7 @@ import (
 
 	"spjerp/internal/auth"
 	"spjerp/internal/db"
+	"spjerp/internal/masters"
 )
 
 // DemoPassword is the password of every seeded test user. Development data only;
@@ -204,7 +205,32 @@ func demoDocuments(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := demoPOS(ctx, pool); err != nil {
 		return err
 	}
-	return demoFinance(ctx, pool)
+	if err := demoFinance(ctx, pool); err != nil {
+		return err
+	}
+	return demoUnits(ctx, pool)
+}
+
+// demoUnits puts on the demo group's Units of measure list every unit its demo items use (PKT is
+// not one of the 24 standard units), on a first run and on every later run. Other groups keep the
+// standard list; no item or document is changed.
+func demoUnits(ctx context.Context, pool *pgxpool.Pool) error {
+	var group, adminID uuid.UUID
+	var companies []uuid.UUID
+	err := pool.QueryRow(ctx, `
+		SELECT g.id, (SELECT id FROM users WHERE email = 'admin@spj.local'), array_agg(c.id)
+		  FROM company_groups g JOIN companies c ON c.group_id = g.id
+		 WHERE g.code = 'SPJ' GROUP BY g.id`).Scan(&group, &adminID, &companies)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return nil
+		}
+		return err
+	}
+	return db.InCompanyTx(ctx, pool, adminID, companies, nil, func(tx pgx.Tx) error {
+		_, err := masters.AddUnitsInUse(ctx, tx, group)
+		return err
+	})
 }
 
 func seed(ctx context.Context, tx pgx.Tx, hash string) error {
@@ -287,6 +313,9 @@ func addRoles(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, roleIDs map[str
 				   JOIN resources r ON r.id = ra.resource_id
 				   JOIN actions a   ON a.id = ra.action_id
 				  WHERE r.code LIKE $2 AND ($3::text[] IS NULL OR a.code = ANY($3))
+				    -- Group master rights (master.*) are given to no role by default: a pattern such
+				    -- as "*" never includes them; only a role that names one exactly gets it.
+				    AND (r.code NOT LIKE 'master.%' OR r.code = $2)
 				 ON CONFLICT DO NOTHING`,
 				id, strings.ReplaceAll(p.pattern, "*", "%"), p.actions); err != nil {
 				return added, err

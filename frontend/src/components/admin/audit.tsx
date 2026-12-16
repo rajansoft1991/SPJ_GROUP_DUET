@@ -2,10 +2,11 @@
 
 import { useDeferredValue, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Banknote, ChevronDown, Factory, Globe, IdCard, KeyRound, Landmark, Package, Receipt, ReceiptText, ScrollText, Search, Settings, ShieldCheck, Store, UserCog } from "lucide-react";
+import { Banknote, ChevronDown, Database, Factory, Globe, IdCard, KeyRound, Landmark, Package, Receipt, ReceiptText, ScrollText, Search, Settings, ShieldCheck, Store, UserCog } from "lucide-react";
 import { api } from "@/lib/api";
 import { COSTING_LABEL, type AuditEntry, type AuditResponse, type CostingMethod } from "@/lib/admin";
 import { formatAmount } from "@/lib/documents";
+import { unitChanges } from "@/lib/masters";
 import { cn, formatDateTime, timeAgo } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/controls";
@@ -14,9 +15,9 @@ import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { AdminPage, Loaded, Segmented } from "./shared";
 
-type Kind = "" | "auth" | "access" | "role" | "settings" | "sales" | "purchase" | "inventory" | "finance" | "hr" | "payroll" | "manufacturing" | "pos";
+type Kind = "" | "auth" | "access" | "role" | "settings" | "sales" | "purchase" | "inventory" | "finance" | "hr" | "payroll" | "manufacturing" | "pos" | "master";
 
-const KIND_ICON = { auth: KeyRound, access: UserCog, role: ShieldCheck, settings: Settings, sales: Receipt, purchase: ReceiptText, inventory: Package, finance: Landmark, hr: IdCard, payroll: Banknote, manufacturing: Factory, pos: Store } as const;
+const KIND_ICON = { auth: KeyRound, access: UserCog, role: ShieldCheck, settings: Settings, sales: Receipt, purchase: ReceiptText, inventory: Package, finance: Landmark, hr: IdCard, payroll: Banknote, manufacturing: Factory, pos: Store, master: Database } as const;
 
 const str = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : "");
 
@@ -302,6 +303,14 @@ function describe(e: AuditEntry): string {
       return `Cancelled production order ${str(d.number)}: ${str(d.reason)}`;
     case "manufacturing.production_order_printed":
       return `Printed a production order${Number(d.copy) > 1 ? ` (copy ${str(d.copy)})` : ""}`;
+    case "master.uom_created":
+      return `Added unit ${str(d.code)} (${str(d.name)}) for the whole group`;
+    case "master.uom_updated":
+    case "master.uom_deactivated":
+    case "master.uom_reactivated": {
+      const parts = unitChanges(e.action, d);
+      return `Unit ${str(d.code)}: ${parts.length ? parts.join(" and ") : "saved"} for the whole group`;
+    }
     default: {
       const m = /^inventory\.stock_(adjustment|transfer)_(created|updated|approved|cancelled|deleted|printed)$/.exec(e.action);
       if (m) {
@@ -374,6 +383,7 @@ export function AuditView() {
               { value: "payroll", label: "Payroll" },
               { value: "manufacturing", label: "Manufacturing" },
               { value: "pos", label: "Point of sale" },
+              { value: "master", label: "Masters" },
             ]}
           />
           <div className="relative lg:w-80">
@@ -479,3 +489,6 @@ function AuditItem({ e }: { e: AuditEntry }) {
     </li>
   );
 }
+
+/** The words for one audit entry, for tests. */
+export { describe as auditEntryText };

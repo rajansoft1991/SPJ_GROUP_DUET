@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/masters"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -46,17 +48,28 @@ type item struct {
 	UpdatedAt     *time.Time        `json:"updatedAt"`
 }
 
-// Units offered by the item form: the GST unit quantity codes most used, plus JOB for services.
-var units = []struct {
-	Code string `json:"code"`
-	Name string `json:"name"`
-}{
-	{"NOS", "Numbers"}, {"PCS", "Pieces"}, {"SET", "Sets"}, {"PRS", "Pairs"}, {"DOZ", "Dozens"},
-	{"KGS", "Kilograms"}, {"GMS", "Grams"}, {"TON", "Tonnes"}, {"QTL", "Quintals"},
-	{"LTR", "Litres"}, {"MLT", "Millilitres"}, {"MTR", "Metres"}, {"CMS", "Centimetres"},
-	{"SQM", "Square metres"}, {"SQF", "Square feet"}, {"BOX", "Boxes"}, {"CTN", "Cartons"},
-	{"BAG", "Bags"}, {"PAC", "Packs"}, {"ROL", "Rolls"}, {"BTL", "Bottles"}, {"UNT", "Units"},
-	{"JOB", "Jobs (services)"}, {"OTH", "Others"},
+// Units come from the group's Unit of Measure master (MASTER-02, package masters). An item keeps the
+// unit it was saved with even when that unit is later deactivated; a new or changed unit must be
+// an active unit of the group.
+
+// checkUnit refuses a unit that is not an active unit of the company's group. old is the item's
+// unit on file ("" for a new item); keeping it is always allowed.
+func checkUnit(ctx context.Context, tx pgx.Tx, company uuid.UUID, unit, old string) error {
+	if unit == old {
+		return nil
+	}
+	ok, err := masters.UnitActive(ctx, tx, company, unit)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return invalid(map[string]string{"unit": unitMissing(unit)})
+	}
+	return nil
+}
+
+func unitMissing(unit string) string {
+	return fmt.Sprintf("%s is not an active unit in the Units of measure list. Choose one from the list, or ask someone who keeps that list to add it.", unit)
 }
 
 // itemFilter: $1 search, $2 kind, $3 status, $4 working branch, $5 low stock only.
@@ -120,9 +133,14 @@ func (h *Handler) listItems(w http.ResponseWriter, r *http.Request) {
 	page = max(page, 1)
 	const size = 50
 	var list []item
+	var units []masters.UnitChoice
 	var total, lowCount int
 	args := []any{f.search, f.kind, f.status, q.scope.Branch, f.low}
 	err := h.tx(q, resItem, authz.View, func(tx pgx.Tx) error {
+		var err error
+		if units, err = masters.ActiveUnits(q.ctx, tx, q.company); err != nil {
+			return err
+		}
 		if err := tx.QueryRow(q.ctx, `SELECT count(*) `+itemFrom, args...).Scan(&total); err != nil {
 			return err
 		}
@@ -141,6 +159,9 @@ func (h *Handler) listItems(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, r, err)
 		return
+	}
+	if units == nil {
+		units = []masters.UnitChoice{}
 	}
 	cost := q.seesCost()
 	if !cost {
@@ -355,6 +376,9 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 	}
 	var code string
 	err = h.tx(q, resItem, authz.Create, func(tx pgx.Tx) error {
+		if err := checkUnit(q.ctx, tx, q.company, p.in.Unit, ""); err != nil {
+			return err
+		}
 		code = p.in.Code
 		if code == "" { // next free ITM001 or SRV001 style code
 			prefix := map[string]string{"goods": "ITM", "service": "SRV"}[p.in.Kind]
@@ -429,6 +453,9 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 		}
 		if old.moved && old.unit != p.in.Unit {
 			return invalid(map[string]string{"unit": fmt.Sprintf("This item has stock movements recorded in %s, so its unit cannot change.", old.unit)})
+		}
+		if err := checkUnit(q.ctx, tx, q.company, p.in.Unit, old.unit); err != nil {
+			return err
 		}
 		if !q.seesCost() { // the form had no purchase price to show, so keep the one on file
 			v, err := tax.ParseFixed(old.purchase, tax.ScaleMoney)
