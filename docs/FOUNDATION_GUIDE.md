@@ -65,7 +65,7 @@ Gates: F02 is PENDING with an owner-accepted risk, as recorded in the [continuit
 
 ### B02 · F07–F11 · 5 steps · Integration checks, backup, migration, database roles and readiness
 
-Gates: F08 proves recovery before F09 changes how migrations run. F10's credential split is designed and tested on throwaway databases; changing live credentials needs separate owner approval.
+Gates: F08 proves recovery before F09 changes how migrations run. F08 measures against the owner's recovery targets and carried-forward requirements in the [technical baseline](TECHNICAL_BASELINE.md#owner-targets). F10's credential split is designed and tested on throwaway databases; changing live credentials needs separate owner approval.
 
 | ID | Scoped work | Proof required to close |
 |---|---|---|
@@ -116,7 +116,7 @@ Gates: Sensitive access changes and the MFA, audit-retention and incident polici
 
 ### B06 · F30–F35 · 6 steps · Release controls, diagnostics, performance, accessibility and final review
 
-Gates: F32 uses owner-approved targets. B06 stays one PR. It is reviewed and merged once F30 to F34 are VERIFIED, and merged main and its post-merge CI are checked. Then the developer waits for Rajan's instruction for F35. F35 is an evidence-only review of the merged revision; the reviewer records the F35 verdict on the same B06 PR, naming the merged main SHA and listing every PENDING ID with its risk. At that point every earlier ID is DONE or PENDING with an accepted risk. Rajan's written decision to accept or hold the foundation closes F35. There is no separate F35 PR, and nothing starts after F35. Rajan alone decides any release.
+Gates: F32, F33 and F34 use the owner-approved targets and carried-forward requirements in the [technical baseline](TECHNICAL_BASELINE.md#owner-targets). B06 stays one PR. It is reviewed and merged once F30 to F34 are VERIFIED, and merged main and its post-merge CI are checked. Then the developer waits for Rajan's instruction for F35. F35 is an evidence-only review of the merged revision; the reviewer records the F35 verdict on the same B06 PR, naming the merged main SHA and listing every PENDING ID with its risk. At that point every earlier ID is DONE or PENDING with an accepted risk. Rajan's written decision to accept or hold the foundation closes F35. There is no separate F35 PR, and nothing starts after F35. Rajan alone decides any release.
 
 | ID | Scoped work | Proof required to close |
 |---|---|---|

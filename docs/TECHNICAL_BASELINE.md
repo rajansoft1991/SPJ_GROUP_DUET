@@ -1,8 +1,8 @@
 # SPJ_GROUP_DUET · Technical baseline (F04)
 
 Recorded for B01 step F04 from the repository at `batch/b01-foundation` (main `b1378c6` plus B01 docs). It describes
-what the code and setup files say today. It is not a deployment and holds no secret values. Owner targets are marked as
-waiting until Rajan gives them.
+what the code and setup files say today. It is not a deployment and holds no secret values. Rajan's approved
+targets are in [Owner targets](#owner-targets).
 
 ## Information and environment owners
 
@@ -74,16 +74,52 @@ Backups hold every class above except the server secrets, and are useless for tw
 
 ## Owner targets
 
-| Item | Value | Source |
-|---|---|---|
-| Intended deployment size | Waiting for Rajan | |
-| Expected device mix | Waiting for Rajan | |
-| Recovery time objective (RTO) | Waiting for Rajan | |
-| Acceptable data loss (RPO) | Waiting for Rajan. Today's setup gives up to about 24 hours (one daily backup) | `deploy/docker-compose.yml` |
+Approved by Rajan on 2026-12-16 (19:53Z, in his chat with the developer) as design and acceptance targets. They are
+planning targets, never hard-coded limits, and nothing here claims they are met: capacity and recovery are proven only
+by the test evidence in the steps carried forward below.
+
+| Item | Target |
+|---|---|
+| Deployment size | 100 companies, 500 branches, 500 registered users, 100 concurrent users |
+| Deployment shape | One server at first; the design must allow later vertical and horizontal scaling without major redesign |
+| Devices | Desktop, laptop, tablet and mobile on Windows, macOS, Linux, Android and iOS |
+| Browsers | Chrome, Edge, Firefox and Safari; responsive, touch-friendly, different screen resolutions |
+| Recovery time (RTO) | At most 2 hours |
+| Acceptable data loss (RPO) | At most 15 minutes |
+| Backups | Daily automated full backup; PostgreSQL continuous WAL archiving with point-in-time recovery planned; independent off-server storage; integrity verification and periodic restore drills |
+| Guidelines | Keep the modular architecture; avoid unnecessary infrastructure and overengineering |
+
+### Gaps against the targets today
+
+- **RPO.** Only one full `pg_dump` a day (02:30 India time), so up to about 24 hours of data can be lost. No WAL
+  archiving or point-in-time recovery.
+- **Off-server storage.** Backups stay in `deploy/backups` on the same server.
+- **Verification.** No automatic integrity check or restore drill of the daily backups.
+- **RTO and capacity.** Never measured. The database pool is fixed at 20 connections (`internal/db`) and permission sets
+  are cached in each API process's memory, which matters for running more than one API process.
+- **Browsers.** No recorded test on Safari, Firefox, iOS or Android.
+
+### Carried forward
+
+| Step | Requirement from these targets |
+|---|---|
+| F08 | Add WAL archiving and plan point-in-time recovery to within 15 minutes; keep a copy off the server; verify backup integrity; restore a synthetic backup to a separate database and measure recovery time against 2 hours and data loss against 15 minutes. |
+| F32 | Load test with synthetic data at 100 companies, 500 branches, 500 users and 100 concurrent users on one server; record p50 and p95, errors, database use and resources; size the server from measurements; show what must change for a second API process. |
+| F33 | Test the device and browser list above on real browsers, labelling simulated widths separately. |
+| F34 | Repeat recovery in the release rehearsal and record measured recovery time and data loss against the targets. |
+
+### Infrastructure dependencies and resource estimate
+
+Dependencies on one server: Docker with Compose, PostgreSQL 17, the API and web images, Caddy for HTTPS (needs a DNS
+name and ports 80 and 443), outbound SMTP if mail is on, outbound access to the GSP for live e-invoicing, and storage
+off the server for backups and WAL archives (an object store or another machine).
+
+Starting estimate, unmeasured until F32: 4 vCPU, 8 GB RAM, 100 GB SSD for the server, plus off-server storage for at
+least 14 daily backups and the WAL between them. F32 confirms or replaces these figures.
 
 ## Unknowns
 
 - Exact Go, Node and PostgreSQL patch versions on Rajan's PC.
-- Server host, size and operating system; no server exists yet.
-- Whether any backup leaves the server (off-site copy); the compose setup keeps them on the same disk.
+- Server host, provider and operating system; no server exists yet.
+- Where the off-server backup storage will be.
 - Which GSP will be used for Live e-invoicing.
