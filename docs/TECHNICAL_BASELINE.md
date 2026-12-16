@@ -21,7 +21,7 @@ targets are in [Owner targets](#owner-targets).
 |---|---|---|
 | Go (API) | 1.27.4; build image `golang:1.27-alpine` | `backend/go.mod`, `backend/Dockerfile` |
 | API runtime image | `alpine:3.22` with `postgresql17-client` | `backend/Dockerfile` |
-| Node (web) | 22 (CI and `node:22-alpine` images); README asks for 22+ | `.github/workflows`, `frontend/Dockerfile` |
+| Node (web) | 22.24.0 everywhere (`frontend/.nvmrc`; CI and `node:22.24.0-alpine` images); 22.22.2 is the oldest the lock file allows (F05 round 1) | `frontend/.nvmrc`, `.github/workflows`, `frontend/Dockerfile` |
 | Next.js / React | 16.5.1 / 19.3.1 | `frontend/package.json` |
 | PostgreSQL | 17 (local, CI `postgres:17`, server `postgres:17-alpine`) | README, workflow, `deploy/docker-compose.yml` |
 | HTTPS proxy | Caddy 2 (`caddy:2-alpine`) | `deploy/docker-compose.yml` |

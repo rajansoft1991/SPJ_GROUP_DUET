@@ -14,7 +14,7 @@ The organisation model has six levels: **Group of Companies → Business Categor
 
 ## Run it locally
 
-You need Go 1.27+, Node 22+, and the PostgreSQL 17 binaries (the script defaults to `D:\PostgreSQL-17\pgsql\bin`; pass `-PgBin` or set `PG_BIN` to use another folder).
+You need Go 1.27+, Node 22.24.0 (the tested release in `frontend\.nvmrc`; any Node 22 from 22.22.2 also works, and npm stops early with a clear message on an older one), and the PostgreSQL 17 binaries (the script defaults to `D:\PostgreSQL-17\pgsql\bin`; pass `-PgBin` or set `PG_BIN` to use another folder).
 
 **1. Database.** It runs as a separate cluster on port **5433**, so it never touches a PostgreSQL server you already run on 5432.
 
@@ -26,7 +26,7 @@ You need Go 1.27+, Node 22+, and the PostgreSQL 17 binaries (the script defaults
 .\scripts\dev-db.ps1 reset    # empties the spj_group_duet database and deletes the old spj_erp one (asks you to type RESET) and sets SEED_DEMO=false
 ```
 
-**2. API** on the port in `HTTP_ADDR` (default `:8080`; this machine's `backend\.env` uses `:8081`, because another project holds 8080). It applies migrations at start. Demo data is loaded only when `backend\.env` has `SEED_DEMO=true`; it is off by default.
+**2. API** on the port in `HTTP_ADDR` (default `:8080`; if another program holds that port, set another one in `backend\.env`, for example `:8081`). It applies migrations at start. Demo data is loaded only when `backend\.env` has `SEED_DEMO=true`; it is off by default.
 
 ```powershell
 cd backend
@@ -43,7 +43,7 @@ cd backend
 
 To start over, stop the API, run `.\scripts\dev-db.ps1 reset`, and run the setup again.
 
-**3. Web** on http://localhost:3000. It forwards `/api/*` to the API (`API_URL`, default `http://localhost:8080`; set it in `frontend\.env.local` when the API runs on another port, as it does here with `API_URL=http://localhost:8081`).
+**3. Web** on http://localhost:3000. It forwards `/api/*` to the API (`API_URL`, default `http://localhost:8080`; set it in `frontend\.env.local` to the same port as `HTTP_ADDR`, for example `API_URL=http://localhost:8081` for `HTTP_ADDR=:8081`; [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md) shows how to read both).
 
 ```powershell
 cd frontend
