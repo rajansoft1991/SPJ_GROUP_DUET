@@ -177,8 +177,9 @@ Run these checks at the start, on every resume, before every edit and before eve
 1. **Authority.** Read the current programme state. The latest owner record must be a confirmed ACTIVE assignment
    that names your agent label and exact session, with no later stop record and no newer owner record. Otherwise stop
    at once, stay read-only and report.
-2. **Scope and generation.** Your task or batch, current ID, generation, scope and exclusions match that record, and
-   every ID before the current one in the batch is VERIFIED under this batch or DONE by an earlier valid close record.
+2. **Scope and generation.** Your task or batch, generation, scope and exclusions match that record. In a batch, derive
+   the current ID as in [Batches](#batches) rule 2: at the entry check it must equal the assignment's entry ID; at every
+   later check it follows from the valid progress under this generation.
 3. **Branch and tip.** Use your own clean, isolated checkout. A remote lookup succeeds, and the assigned branch's remote
    tip equals the expected tip (`ABSENT` means the lookup returns no branch). Note current main. If main moved since the starting SHA, record the drift and
    review its effect before integrating anything.
@@ -219,10 +220,24 @@ gates. These rules add to everything above; nothing here weakens an F01 protecti
    one independent reviewer, and for every ID its permitted work, exclusions and gates. Only one ID is current at a
    time; two implementation steps never run at once. When the current ID's proof passes inside the authorised scope,
    the writer records it and starts the next ID of the same batch without asking again.
-2. **Which ID is current.** The current ID is the first ID in the assignment's ordered list that has neither a VERIFIED
-   CHECKPOINT linked to this batch's assignments nor a DONE close record. Every assignment after the first one in a
-   batch also states the current or restart ID and lists the completed IDs with their evidence links. If the stated ID
-   and the derived ID differ, the session stays read-only and reports.
+2. **Which ID is current.** Every batch assignment names an *entry ID* (the start or restart ID), its ordered scope,
+   the completed IDs it keeps with their evidence links, and any failed or affected IDs it supersedes (rule 7). *Valid
+   progress* for an ID is a DONE close record, a VERIFIED CHECKPOINT that the current assignment lists as kept, or a
+   VERIFIED CHECKPOINT posted later under the current generation. A VERIFIED CHECKPOINT that the current assignment
+   supersedes is history and not progress.
+   - *Entry check.* At the first check under a generation, the session rebuilds the entry point from the approved
+     evidence the assignment lists. The first ID in the ordered scope without valid progress must equal the entry ID.
+     The entry ID is checked only here.
+   - *Later checks.* The current ID is the first ID in the ordered scope without valid progress. It moves forward as
+     the writer posts VERIFIED CHECKPOINTs, and is never again compared with the entry ID.
+   - *Resume.* After an interruption, the session repeats the entry check from the evidence the assignment lists, then
+     replays in order the valid CHECKPOINTs posted under this generation. The result is the current ID.
+   - *Contradiction.* Writing stops, read-only with a report, when the evidence genuinely disagrees: the derived entry
+     point differs from the entry ID; a kept ID has no working evidence link; a VERIFIED CHECKPOINT is for an ID
+     outside the scope or out of order; an earlier generation's VERIFIED CHECKPOINT in scope is neither kept nor
+     superseded by the assignment; or two CHECKPOINTs give different tips for one push.
+   - *End of scope.* When every authorised ID has valid progress, there is no current ID. The writer pushes the last
+     checkpoint, posts REVIEW and stops. No next batch or unassigned ID starts.
 3. **Record every ID.** For each ID the writer records its checkpoint, its changes or decision, the checks run, the exact
    evidence, its risks and what remains. Tracked work uses the branch handoff and a CHECKPOINT record. An
    evidence-only ID needs no commit: its CHECKPOINT follows "Inspected revision and branch tip are separate" above. A
@@ -240,11 +255,25 @@ gates. These rules add to everything above; nothing here weakens an F01 protecti
    stay DONE and are not reopened; the IDs not yet closed stay in the batch. In B06, F30 to F34 and every earlier ID
    are DONE before F35 starts, and F35 needs its own confirmed assignment for an independent review of the final
    revision; it never starts automatically. Rajan alone decides foundation acceptance and, separately, any release.
-6. **Track the batch.** Every CHECKPOINT, handoff and PR description shows the batch, the current ID, the last
-   VERIFIED ID, the evidence links, the decisions held and the next action. A transfer resumes from the last verified
-   work. REVIEW, PAUSE and BLOCKED freeze writing, and only a confirmed owner assignment restores it. After a
-   correction, every affected ID is checked again, and a head change voids every verdict on the old head. The next
-   batch never starts automatically.
+6. **Track the batch.** Every CHECKPOINT, handoff and PR description shows the batch, the derived current ID, the last
+   VERIFIED ID, the evidence links, the decisions held and the next action. A transfer resumes from the entry point
+   its assignment names (rule 2). REVIEW, PAUSE and BLOCKED freeze writing, and only a confirmed owner assignment
+   restores it. A head change voids every verdict on the old head. The next batch never starts automatically.
+7. **Correction after a failed review.** A VERDICT FAIL grants no writing, even when every ID already has a VERIFIED
+   CHECKPOINT. Writing restarts only with a newer confirmed `OWNER ASSIGNMENT`, kind CORRECTION for the same live
+   session or TRANSFER for a new one, that names:
+   - the failed IDs, and the affected open IDs (later IDs whose work or proof depends on a failed ID);
+   - the entry ID, which is the earliest failed or affected ID;
+   - the unaffected IDs it keeps, each with its evidence link, and the satisfied gates, each with its link.
+
+   For progress, that assignment supersedes the earlier VERIFIED status of every named failed and affected ID. The old
+   CHECKPOINTs and the FAIL verdict stay in the thread as history; nobody edits or deletes them. The writer starts at
+   the entry ID, rechecks each affected ID's dependencies on the corrected work, and posts a new VERIFIED CHECKPOINT
+   for each one under the new generation; unchanged work may be re-verified evidence-only, with the tip unchanged.
+   Kept evidence stays valid. DONE records stay DONE and are never named as failed or affected. Every gate still
+   applies: an unmet gate stops again, and a gate counts as satisfied only when this assignment links its record.
+   When every authorised ID has valid progress again, the writer posts REVIEW on the new head. Any earlier PASS is
+   void for that head, and a fresh VERDICT on the new full SHA covers every ID in the candidate.
 
 ## Interruption, correction and transfer
 
@@ -253,7 +282,8 @@ gates. These rules add to everything above; nothing here weakens an F01 protecti
   reports any unpushed work. Anyone may verify the remote tip read-only.
 - **Resumption or same-session correction.** Rajan posts a new `OWNER ASSIGNMENT` with a higher generation, kind
   RESUME or CORRECTION, naming the **same** writer and the **same** session, the same branch, and the verified current
-  tip as both starting SHA and expected tip. Work continues on that branch. If nothing was pushed yet, the
+  tip as both starting SHA and expected tip. Work continues on that branch. In a batch, a correction after a failed
+  review also follows [Batches](#batches) rule 7. If nothing was pushed yet, the
   assignment keeps the original starting SHA and expected tip `ABSENT` instead (see "Resuming before the first push").
 - **Transfer.** Any change of writer, and any replacement session for the same agent, is a TRANSFER, also after a
   failed review. Rajan posts `OWNER ASSIGNMENT` kind TRANSFER with the same task ID, a higher generation, a unique new
@@ -286,7 +316,8 @@ OWNER ASSIGNMENT
 Kind: NEW / RESUME / CORRECTION / TRANSFER
 Task ID or batch ID / approved predecessor / predecessor evidence URL
 Batch IDs in order, or none: for each ID its permitted work, exclusions and gates
-Current or restart ID / completed IDs with evidence links (VERIFIED or DONE) / gates already satisfied, with links / pending decisions
+Entry ID (start or restart; checked once at entry) / completed IDs kept, with evidence links (VERIFIED or DONE)
+Failed and affected IDs superseded, after a FAIL (else none) / gates already satisfied, with links / pending decisions
 Owner generation <next after the latest owner record> / state ACTIVE / confirmed to the session
 Writer label and unique session / independent reviewer / contributors excluded from sign-off
 Branch: <name> new or existing / starting full SHA / expected remote tip <full SHA or ABSENT>
@@ -310,7 +341,7 @@ Post-merge verification / date / DONE or BLOCKED for each ID / IDs still open in
 
 [AGENT <session>] CHECKPOINT
 Task / assignment generation (not advanced) / assignment permalink / branch / PR or pending
-Batch / current ID / last VERIFIED ID / this ID's status, evidence and risks
+Batch / derived current ID / last VERIFIED ID / this ID's status, evidence and risks
 Inspected full SHA / previous tip <full SHA or ABSENT> / new tip <full SHA or ABSENT; unchanged for evidence-only work>
 Checks run on the new tip / pending checks / handoff permalink or pending / PR or pending / exact next action
 
@@ -393,25 +424,41 @@ Hypothetical batch B9 with invented IDs F91 to F95. F93 has a gate: owner approv
 | 2 | F91 is evidence-only. Proof passes | `CLAUDE-20270110-a` | `b9-a` · ABSENT | CHECKPOINT (g8) F91 VERIFIED: inspected M, tip ABSENT → ABSENT, handoff and PR pending, evidence links, no commit |
 | 3 | F92 first push A, proof passes | `CLAUDE-20270110-a` | `b9-a` · A | CHECKPOINT (g8) ABSENT → A, F92 VERIFIED, handoff lists F91 and F92 |
 | 4 | F93 needs Rajan's approval of a design | NONE (frozen) | `b9-a` · A | BLOCKED (g8) current ID F93, waits for owner approval |
-| 5 | `OWNER ASSIGNMENT` g9 TRANSFER from A with the approval linked, confirmed to CODEX-2 | `CODEX-2-20270111-b` | `b9-b` · ABSENT | Starting SHA A, restart ID F93, completed F91 and F92 with links, F93 gate satisfied, `b9-a` preserved |
+| 5 | `OWNER ASSIGNMENT` g9 TRANSFER from A with the approval linked, confirmed to CODEX-2 | `CODEX-2-20270111-b` | `b9-b` · ABSENT | Starting SHA A, entry ID F93, F91 and F92 kept with links, F93 gate satisfied, `b9-a` preserved |
 | 6 | F93, F94, F95 pushed as B, C, D, each proof passes | `CODEX-2-20270111-b` | `b9-b` · D | CHECKPOINT (g9) per push, each ID VERIFIED |
 | 7 | REVIEW on D | NONE (frozen) | `b9-b` · D | REVIEW (g9) with proof per ID |
 | 8 | CODEX-1 VERDICT on D | NONE | `b9-b` · D | PASS for F91 to F95, one line of evidence each |
 | 9 | `OWNER ACCEPTED` g10 for D, Rajan merges, post-merge check | NONE | main · merge E | Acceptance names D and the five IDs |
 | 10 | `CLOSE RECORD` g11 | NONE | none | F91 to F95 DONE, each with its evidence link. B10 is not started automatically. |
 
-### A batch before its first push
+### A batch resumed before its first push
 
-Hypothetical, with the real B01 IDs but invented sessions and letters. M is main.
+Hypothetical, with the real B01 IDs but invented sessions, letters and links. M is main. The "Current ID" column is
+the derived value after each step.
 
-| Step | Event | Writer | Branch · expected tip | Evidence |
-|---|---|---|---|---|
-| 1 | `OWNER ASSIGNMENT` g20 NEW for B01, starting SHA M, confirmed | `CLAUDE-20270201-a` | `b01-a` · ABSENT | Successful `ls-remote` returns no branch |
-| 2 | F02 is evidence-only: repository rules read | `CLAUDE-20270201-a` | `b01-a` · ABSENT | CHECKPOINT (g20) F02 VERIFIED: inspected M, tip ABSENT → ABSENT, settings evidence permalink, handoff and PR pending |
-| 3 | F03 needs Rajan's approval of the disposable drill | NONE (frozen) | `b01-a` · ABSENT | BLOCKED (g20) current ID F03, waits for owner approval |
-| 4 | Rajan approves and posts `OWNER ASSIGNMENT` g21 RESUME for the same session, confirmed | `CLAUDE-20270201-a` | `b01-a` · ABSENT | Same starting SHA M, restart ID F03, completed F02 with link, F03 gate satisfied. A fresh lookup still finds no branch |
-| 5 | The drill runs on its own branches `drill/f03-*`, never on `b01-a` | `CLAUDE-20270201-a` with the drill sessions | `b01-a` · ABSENT | CHECKPOINT (g21) F03 VERIFIED: inspected drill SHAs, B01 tip ABSENT → ABSENT |
-| 6 | F04 first push A | `CLAUDE-20270201-a` | `b01-a` · A | Pre-push lookup evidence in the first handoff, CHECKPOINT (g21) ABSENT → A |
+| Step | Event | Writer | Branch · expected tip | Current ID | Evidence |
+|---|---|---|---|---|---|
+| 1 | `OWNER ASSIGNMENT` g20 NEW for B01, entry ID F02, starting SHA M, confirmed | `CLAUDE-20270201-a` | `b01-a` · ABSENT | F02 (entry check passes) | Successful `ls-remote` returns no branch |
+| 2 | F02 is evidence-only: repository rules read | `CLAUDE-20270201-a` | `b01-a` · ABSENT | F03 | CHECKPOINT (g20) F02 VERIFIED: inspected M, tip ABSENT → ABSENT, settings evidence permalink, handoff and PR pending |
+| 3 | F03 needs Rajan's approval of the disposable drill | NONE (frozen) | `b01-a` · ABSENT | F03 | BLOCKED (g20) current ID F03, waits for owner approval |
+| 4 | Rajan approves and posts `OWNER ASSIGNMENT` g21 RESUME for the same session, confirmed | `CLAUDE-20270201-a` | `b01-a` · ABSENT | F03 (entry check passes) | Same starting SHA M, entry ID F03, F02 kept with its link, F03, F04 and F06 gates satisfied with links. A fresh lookup still finds no branch |
+| 5 | The drill runs on its own branches `drill/f03-*`, never on `b01-a` | `CLAUDE-20270201-a` with the drill sessions | `b01-a` · ABSENT | F04 | CHECKPOINT (g21) F03 VERIFIED: inspected drill SHAs, B01 tip ABSENT → ABSENT |
+| 6 | Same session, same g21: F04 first edit, then first push A | `CLAUDE-20270201-a` | `b01-a` · A | F04 until verified | Rechecks derive F04 from F02 (kept) and F03 (g21); the entry ID F03 is not compared again. Pre-push lookup evidence in the first handoff, CHECKPOINT (g21) ABSENT → A |
+| 7 | F04 proof passes | `CLAUDE-20270201-a` | `b01-a` · A | F05 | CHECKPOINT (g21) F04 VERIFIED on A |
+
+### Correction after a failed review
+
+Hypothetical, continuing the example above.
+
+| Step | Event | Writer | Branch · expected tip | Current ID | Evidence |
+|---|---|---|---|---|---|
+| 1 | F05 and F06 pushed as B and C, each VERIFIED | `CLAUDE-20270201-a` | `b01-a` · C | none (scope complete) | CHECKPOINTs (g21): F02 to F06 all VERIFIED |
+| 2 | REVIEW on C | NONE (frozen) | `b01-a` · C | none | REVIEW (g21) with proof per ID |
+| 3 | Reviewer VERDICT on C: F05 FAIL, the others PASS. F06's profile checks rely on F05's start-up checks | NONE | `b01-a` · C | none | VERDICT (g21). The FAIL grants no writing |
+| 4 | `OWNER ASSIGNMENT` g22 CORRECTION for the same live session, confirmed | `CLAUDE-20270201-a` | `b01-a` · C | F05 (entry check passes) | Starting SHA and expected tip C. Failed F05, affected F06, entry ID F05, F02 to F04 kept with links, gates linked |
+| 5 | F05 fixed and pushed as D | `CLAUDE-20270201-a` | `b01-a` · D | F06 | CHECKPOINT (g22) C → D, F05 VERIFIED. The g21 CHECKPOINTs for F05 and F06 stay as history |
+| 6 | F06 rechecked against D: dependency and proof rerun, no change needed | `CLAUDE-20270201-a` | `b01-a` · D | none (scope complete) | CHECKPOINT (g22) F06 VERIFIED evidence-only: inspected D, tip D → D |
+| 7 | REVIEW on D | NONE (frozen) | `b01-a` · D | none | REVIEW (g22). The PASSes on C are void for D; a fresh VERDICT on D covers F02 to F06. B02 does not start |
 
 ### Closing B06 and F35
 
