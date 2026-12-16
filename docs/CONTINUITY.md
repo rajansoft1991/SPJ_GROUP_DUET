@@ -141,13 +141,15 @@ Run these checks at the start, on every resume, before the first edit of each wo
    tip (`ABSENT` for a new branch). Note current main. If main moved since the starting SHA, record the drift and
    review its effect before integrating anything.
 4. **Handoff.** The in-branch handoff matches the last CHECKPOINT. For a new branch there is none yet.
-5. **Instructions.** Read every applicable instruction file, including [frontend/AGENTS.md](../frontend/AGENTS.md) for
-   frontend work.
+5. **Instructions and history.** Read every applicable instruction file, including
+   [frontend/AGENTS.md](../frontend/AGENTS.md) for frontend work, and the actual change so far: diff, commits, tests,
+   review comments and what remains.
 
 If any check fails, preserve everything, edit nothing and report. While working, change only what the task allows, use
 synthetic data only, and preserve the locked architecture and accepted work. Never edit another writer's working tree.
-Never push to main, force push, reset destructively, delete branches or merge. Never commit secrets, private business
-data, local settings, backups or build output.
+Keep one task branch and one proposed merge candidate. Never push to main, force push, reset destructively, delete
+branches or merge. Never commit secrets, private business data, local settings, backups, build output, untracked
+personal scripts or unrelated files. Never rotate credentials automatically. Report WIP and every failed or unrun check.
 
 ## Checkpoints and the handoff
 
@@ -220,7 +222,7 @@ Accepted for merge as that exact SHA only / residual risks accepted
 CLOSE RECORD
 Task / generation / reviewed SHA / CI and evidence URLs / residual risks
 Independent verdict / owner acceptance / merged SHA or evidence-only decision
-Post-merge verification / date / DONE or BLOCKED / next task not started automatically
+Post-merge verification / date / DONE or BLOCKED / next eligible ID (not started automatically)
 
 [AGENT <session>] CHECKPOINT
 Task / generation / assignment permalink / branch / PR or pending

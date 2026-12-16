@@ -21,19 +21,11 @@ Use [CLAUDE.md](../CLAUDE.md), [the locked architecture](ARCHITECTURE.md) and [t
 
 ## One task at a time
 
-All three agents, CLAUDE, CODEX-1 and CODEX-2, are eligible for development, testing, takeover and review. Rajan selects exactly one writer and an independent reviewer per assigned item. An agent that contributed to a change cannot independently approve that change. A reviewer has read-only authority. If all three contributed, use a separate qualified reviewer. Only Rajan authorises changes of writer and decides merges.
+All three agents, CLAUDE, CODEX-1 and CODEX-2, are eligible for development, testing, takeover and review. Exactly one assigned session writes at a time, one independent reviewer checks the result, and only Rajan authorises changes of writer and decides merges. The [continuity procedure](CONTINUITY.md) is the single source for authority, the coordination thread, programme state, who records each state, branch tips, checkpoints, the start, resume, edit and push checks, interruption, transfer and every record template. Never infer permission from possessing a checkout.
 
-**Live record.** Until Step 00-C is active, require the owner's current explicit assignment for F00 and F01. At F01 designate a single owner-controlled GitHub coordination thread for this programme, with links to task PRs and earlier approvals. Continue to use that thread across transfers. Keep this guide as the ordered checklist. Record changing status in the thread so an old branch copy cannot supersede the owner's latest assignment. Add the guide link to both agent entry points as part of that approved step. Never infer permission from possessing a checkout.
-
-**State sequence.** QUEUED → ACTIVE → REVIEW → OWNER ACCEPTED → DONE. A failed review returns the same ID for correction. BLOCKED or PAUSED freezes implementation, including later IDs. A split item may use sequential suffixes such as F18a and F18b. Only one suffix may be active. The parent stays open until every agreed part passes. No automatic promotion.
+**State sequence.** QUEUED → ACTIVE → REVIEW → OWNER ACCEPTED → DONE, with BLOCKED and PAUSED freezing implementation, including later IDs, as defined in the [continuity procedure](CONTINUITY.md#programme-state). A failed review returns the same ID for correction. A split item may use sequential suffixes such as F18a and F18b. Only one suffix may be active. The parent stays open until every agreed part passes. No automatic promotion.
 
 **Definition of DONE.** Every ID requires the stated proof, an independent result on the latest full SHA, owner approval and a durable close record. For changed files require the agreed checks, merge confirmation and a post-merge check against current main. For policy, access settings or evidence-only steps record the approved decision or observed control, reviewer, date and reference without manufacturing an empty code PR. A new commit invalidates earlier final sign-off until its changes are reviewed. For any prerequisite already complete, apply this same proof instead of silently skipping it.
-
-**Before starting.** Verify repository, current main, approved predecessor and latest assignment. Match task, scope, generation, branch, starting SHA, agent and session. Use a clean isolated checkout per writer. Never edit someone else's working tree. Do not include untracked personal scripts or unrelated files. Read the actual change, tests, review comments and what remains. If the record cannot be read or differs from the session, stop writes.
-
-**While working.** Keep one task branch and one proposed merge candidate. Commit small coherent changes, including a short handoff, and push to that branch early and before breaks or long checks when safe. Recheck ownership and remote head before every push. Verify the resulting full SHA remotely. Report WIP and failed or unrun checks. No direct main push, destructive reset, force push, unapproved merge or deletion. Never commit secrets, local configuration, backups or real data.
-
-**Limit or interruption.** Pause the former job if possible. A limit does not transfer authority. Rajan issues a higher generation, new session and fresh branch from the last verified remote commit. Keep previous branches and PRs for comparison. A late push stays separate. Compare and review any missing work before integration. Do not merge both copies. Unpushed edits are unknown to another workspace. Recover them or ask the owner whether to redo the missing portion. A returning agent starts read-only until the latest assignment explicitly names it. Never rotate credentials automatically.
 
 These rules coordinate people and agents. Technical branch controls and access checks require separate verification. Git history does not back up a database.
 
@@ -133,28 +125,9 @@ For every team record a named owner, responsible department ID, company placemen
 
 ## Evidence, handoff and resumption
 
-Use these templates in the designated coordination thread after setup. Avoid confidential data. Examples are templates only and do not transfer authority.
+The record templates (activation, assignment, pause, acceptance, close, writer checkpoint, review, blocked and verdict) and the branch handoff rules are in the [continuity procedure](CONTINUITY.md#record-templates). Use them in the designated coordination thread after setup. Avoid confidential data. Examples are templates only and do not transfer authority.
 
-~~~text
-OWNER ASSIGNMENT
-Task ID / approved predecessor / predecessor evidence URL
-Generation / ACTIVE or PAUSED / writer label and unique session / independent reviewer
-Branch / starting full remote SHA / expected remote checkpoint / current main / predecessor PR
-Permitted files and actions / exclusions / success criteria / stop condition
-
-WRITER CHECKPOINT
-Task / generation / verified remote SHA / PR / handoff location
-Changed boundaries / completed criteria / exact remaining action
-Checks and tested SHA / failed and unrun checks / blockers
-Unpushed work or unknown state / compatibility and rollback
-
-CLOSE RECORD
-Task / generation / reviewed SHA / CI and evidence URLs / residual risks
-Independent verdict / owner approval / merged SHA or evidence-only decision
-Post-merge verification / date / DONE or BLOCKED / next eligible ID
-~~~
-
-**Fresh-agent instruction.** Read this guide and the latest owner assignment. Identify the earliest unclosed task and its proof. If the assignment, session, remote checkpoint or predecessor does not match, stay read-only and report. Otherwise do only that task. Publish evidence, request independent review and stop. Never start the next ID yourself.
+**Fresh-agent instruction.** Read this guide and the current programme state in the coordination thread. Identify the earliest unclosed task and its proof. If no valid ACTIVE assignment names your session, or the scope, generation, branch, expected tip or predecessor does not match, stay read-only and report. Otherwise do only that task. Publish evidence, request independent review and stop. Never start the next ID yourself.
 
 ### Technical anchors
 
