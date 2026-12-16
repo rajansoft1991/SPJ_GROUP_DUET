@@ -119,13 +119,23 @@ assignment. Definition of DONE and its proof are in the [guide](FOUNDATION_GUIDE
   assignment is needed for B, B to C and so on. A checkpoint never grants authority. It only records progress under
   the assignment that already does.
 - **PR not yet open.** Before the draft PR exists, the PR field in records and handoffs reads `pending`.
-- **Push succeeded but was not reported.** If the remote tip is a commit the last record does not name, it is never
-  trusted automatically. The session that finds it stays read-only and reconciles: is the last recorded tip an
-  ancestor of the remote tip, is the diff inside the assigned scope, does the in-branch handoff name the assigned
-  session and generation and the previous tip, and do the commits look like the assigned writer's work? If the same
-  session made that commit, can show it locally, and its assignment is unchanged, it posts the missing CHECKPOINT and
-  continues. In every other case it reports the findings and Rajan decides with a new assignment that names the
-  expected tip. Unresolved differences always go to Rajan.
+- **Push succeeded but was not reported.** If the remote tip is a commit that no record names, it is never trusted
+  automatically. The session that finds it stays read-only and reconciles, and a failed remote lookup proves nothing,
+  so it pushes nothing until a lookup succeeds.
+  - *Later push* (the last recorded tip is a full SHA X): X must be an ancestor of the remote tip, the diff from X must
+    be inside the assigned scope, and the in-branch handoff must name the assigned session, the generation and the
+    previous tip X.
+  - *First push* (the expected tip was `ABSENT`): `ABSENT` means the branch did not exist and is not a commit, so it
+    cannot be an ancestor. Instead all of these must hold: the remote lookup succeeded and returned the branch; the
+    assignment says `new` and no earlier record shows the branch existing before it, so its prior absence is
+    verified; the assignment's starting SHA is an ancestor of the remote tip; the diff from the starting SHA is inside
+    the assigned scope; the first in-branch handoff names that assignment, its generation and session, and previous
+    tip `ABSENT`; and the finding session passes the authority check now. On a transfer branch the handoff may carry
+    the predecessor's handoff as history, but its current entry must belong to the transfer assignment.
+  - *Who may continue.* Only the same session that made the push, if it can show the commit locally and its
+    assignment is unchanged, posts the missing CHECKPOINT (previous tip X or `ABSENT`, PR or `pending`) and continues.
+    A replacement session, any other session, or any doubtful evidence leaves the branch untouched, reports read-only
+    and waits for Rajan, who decides with a new assignment that names the expected tip.
 - **Late push.** A push from a superseded session stays on its own branch. Nobody adopts, force-updates or merges it.
   The current writer may compare it and bring in reviewed missing changes only after Rajan agrees.
 
@@ -137,10 +147,10 @@ Run these checks at the start, on every resume, before the first edit of each wo
 1. **Authority.** Read the current programme state. The latest valid owner record must be an ACTIVE assignment that
    names your agent label and exact session, with no later stop record. Otherwise stay read-only and report.
 2. **Scope and generation.** Your task, generation, scope and exclusions match that record.
-3. **Branch and tip.** Use your own clean, isolated checkout. The assigned branch and its remote tip equal the expected
-   tip (`ABSENT` for a new branch). Note current main. If main moved since the starting SHA, record the drift and
+3. **Branch and tip.** Use your own clean, isolated checkout. A remote lookup succeeds, and the assigned branch's remote
+   tip equals the expected tip (`ABSENT` means the lookup returns no branch). Note current main. If main moved since the starting SHA, record the drift and
    review its effect before integrating anything.
-4. **Handoff.** The in-branch handoff matches the last CHECKPOINT. For a new branch there is none yet.
+4. **Handoff.** The in-branch handoff matches the last CHECKPOINT. On a new branch there is none before the first push.
 5. **Instructions and history.** Read every applicable instruction file, including
    [frontend/AGENTS.md](../frontend/AGENTS.md) for frontend work, and the actual change so far: diff, commits, tests,
    review comments and what remains.
@@ -285,3 +295,12 @@ Every row is an invented example. No assignment, push or review happened. Letter
 | 14 | CODEX-1 VERDICT PASS on E | NONE | `f99-c` · E | CODEX-1 wrote nothing in A to E |
 | 15 | `OWNER ACCEPTED` for E, Rajan merges, post-merge check | NONE | main · merge commit F | Acceptance names E. A new commit after E would void it. |
 | 16 | `CLOSE RECORD` DONE | NONE | none | Merged SHA F and the post-merge check. F100 is not started automatically. |
+
+### First push not reported
+
+| Step | Event | Writer | Branch · expected tip | Evidence |
+|---|---|---|---|---|
+| 1 | `OWNER ASSIGNMENT` g2 NEW, branch `f98-a` new, starting SHA M, confirmed to the session | `CLAUDE-20270108-a` | `f98-a` · ABSENT | Assignment record, successful `ls-remote` returns no branch |
+| 2 | First push A succeeds, then the session ends. No CHECKPOINT and no PR exist. | `CLAUDE-20270108-a` (no live session) | `f98-a` · ABSENT recorded, A on remote | Remote tip A only |
+| 3a | The same session returns, can show A locally, and g2 is still the latest owner record | `CLAUDE-20270108-a` | `f98-a` · A after its check | M is an ancestor of A, diff M..A in scope, handoff in A names g2, the session and previous tip ABSENT. It posts CHECKPOINT ABSENT → A with PR `pending`, then opens the draft PR. |
+| 3b | Instead, a replacement session `CLAUDE-20270109-b` finds A | NONE | `f98-a` · unresolved | It runs the same comparison read-only, preserves `f98-a`, reports, and waits for Rajan's new assignment. |
