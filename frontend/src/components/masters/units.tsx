@@ -4,9 +4,10 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { History, Pencil, Plus, Ruler } from "lucide-react";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
 import {
-  UNIT_ACTION, useMasters, useMastersCall, type UnitHistoryEntry, type UnitOfMeasure, type UnitStatus, type UnitsResponse,
+  UNIT_ACTION, unitChanges, unitCodeProblem, useMasters, useMastersCall,
+  type UnitHistoryEntry, type UnitOfMeasure, type UnitState, type UnitStatus, type UnitsResponse,
 } from "@/lib/masters";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog, EmptyState, FormDialog, Table, TD, TH, THead, TR } from "@/components/ui/controls";
@@ -63,6 +64,7 @@ function UnitsBody() {
             aria-label="Search units"
             placeholder="Search code or name"
             className="h-8 w-52"
+            maxLength={60}
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
@@ -140,20 +142,59 @@ function UnitsBody() {
   );
 }
 
+/** The unit as it is now when someone else changed it first (HTTP 409), or null for any other error. */
+function changedMeanwhile(err: unknown): UnitState | null {
+  if (!(err instanceof ApiError) || err.status !== 409 || err.code !== "changed_meanwhile") return null;
+  const d = err.details as Partial<UnitState> | undefined;
+  return d && typeof d.version === "number" ? (d as UnitState) : null;
+}
+
+/** Tells the user what the unit is now, after someone else changed it, and that nothing of theirs was saved. */
+function ChangedMeanwhile({ now, what }: { now: UnitState; what: string }) {
+  return (
+    <Alert tone="error" title="Someone else changed this unit">
+      It is now named {now.name} and is {now.active ? "active" : "inactive"}. Your {what} was not saved. Check it, then save again if you still want
+      it.
+    </Alert>
+  );
+}
+
 function UnitDialog({ unit, onClose }: { unit: UnitOfMeasure | null; onClose: () => void }) {
   const { call, refresh } = useMastersCall();
   const [code, setCode] = useState(unit?.code ?? "");
   const [name, setName] = useState(unit?.name ?? "");
+  const [tried, setTried] = useState(false);
+  // The version the rename is made from. After someone else's change it moves to theirs, so that
+  // saving again is a deliberate choice made after seeing the unit as it is now.
+  const [version, setVersion] = useState(unit?.version ?? 0);
+  const [now, setNow] = useState<UnitState | null>(null);
+  const codeProblem = unit ? null : unitCodeProblem(code, tried);
   const save = useMutation({
-    mutationFn: () => (unit ? call(`units/${unit.id}`, "PUT", { name }) : call("units", "POST", { code, name })),
+    mutationFn: () =>
+      unit ? call<UnitState>(`units/${unit.id}`, "PUT", { name, version }) : call("units", "POST", { code: code.trim(), name }),
     onSuccess: () => {
-      toast.success(unit ? `${unit.code} renamed.` : `${code} added for every company of the group.`);
+      toast.success(unit ? `${unit.code} renamed.` : `${code.trim()} added for every company of the group.`);
       refresh();
       onClose();
     },
+    onError: (e) => {
+      const current = changedMeanwhile(e);
+      if (current) {
+        setNow(current);
+        setVersion(current.version);
+        refresh();
+      }
+    },
   });
+  const submit = () => {
+    setTried(true);
+    if (!unit && unitCodeProblem(code, true)) return;
+    save.mutate();
+  };
+  const conflict = now && changedMeanwhile(save.error) ? now : null;
   const errors = fieldErrors(save.error);
-  const general = formError(save.error, ["code", "name"]);
+  const general = conflict ? null : formError(save.error, ["code", "name"]);
+  const codeError = codeProblem ?? errors.code;
   return (
     <FormDialog
       open
@@ -165,35 +206,36 @@ function UnitDialog({ unit, onClose }: { unit: UnitOfMeasure | null; onClose: ()
           <Button variant="ghost" disabled={save.isPending} onClick={onClose}>
             Cancel
           </Button>
-          <Button loading={save.isPending} onClick={() => save.mutate()}>
-            {unit ? "Save name" : "Add unit"}
+          <Button loading={save.isPending} onClick={submit}>
+            {conflict ? "Save my name anyway" : unit ? "Save name" : "Add unit"}
           </Button>
         </>
       }
     >
       <form
         className="space-y-4"
+        noValidate
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate();
+          submit();
         }}
       >
+        {conflict && <ChangedMeanwhile now={conflict} what="new name" />}
         {general && <Alert tone="error">{general}</Alert>}
         <Field
           label="Code"
           htmlFor="uom-code"
-          error={errors.code}
+          error={codeError}
           hint={unit ? "A unit's code cannot change: items and documents store it." : "2 to 8 capital letters, such as KGS. It cannot change later."}
         >
           <Input
             id="uom-code"
             className="font-mono uppercase"
-            maxLength={8}
             required
             disabled={!!unit}
             value={code}
-            aria-invalid={!!errors.code}
-            onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z]/g, ""))}
+            aria-invalid={!!codeError}
+            onChange={(e) => setCode(e.target.value.toUpperCase())}
           />
         </Field>
         <Field label="Name" htmlFor="uom-name" error={errors.name}>
@@ -207,25 +249,41 @@ function UnitDialog({ unit, onClose }: { unit: UnitOfMeasure | null; onClose: ()
 
 function SwitchDialog({ unit, onClose }: { unit: UnitOfMeasure; onClose: () => void }) {
   const { call, refresh } = useMastersCall();
+  const [version, setVersion] = useState(unit.version);
+  const [now, setNow] = useState<UnitState | null>(null);
+  // Only the status is sent: the name is left as it is, whoever changed it last.
   const save = useMutation({
-    mutationFn: () => call(`units/${unit.id}`, "PUT", { name: unit.name, isActive: !unit.active }),
+    mutationFn: () => call<UnitState>(`units/${unit.id}`, "PUT", { isActive: !unit.active, version }),
     onSuccess: () => {
       toast.success(unit.active ? `${unit.code} is now inactive.` : `${unit.code} is active again.`);
       refresh();
       onClose();
     },
-    onError: (e) => toast.error(errorMessage(e)),
+    onError: (e) => {
+      const current = changedMeanwhile(e);
+      if (current) {
+        setNow(current);
+        setVersion(current.version);
+        refresh();
+        return;
+      }
+      toast.error(errorMessage(e));
+    },
   });
+  const conflict = now && changedMeanwhile(save.error) ? now : null;
+  const already = conflict && conflict.active === !unit.active;
   return (
     <ConfirmDialog
       open
       onOpenChange={(o) => !o && !save.isPending && onClose()}
       title={unit.active ? `Make ${unit.code} inactive?` : `Make ${unit.code} active again?`}
-      confirmLabel={unit.active ? "Make inactive" : "Make active"}
+      confirmLabel={conflict ? (unit.active ? "Make inactive anyway" : "Make active anyway") : unit.active ? "Make inactive" : "Make active"}
       destructive={unit.active}
       loading={save.isPending}
       onConfirm={() => save.mutate()}
     >
+      {conflict && <ChangedMeanwhile now={conflict} what={unit.active ? "change to inactive" : "change to active"} />}
+      {already && <p>It is already {conflict.active ? "active" : "inactive"}, so saving again changes nothing.</p>}
       {unit.active ? (
         <>
           <p>New items in every company of the group will no longer offer {unit.code}.</p>
@@ -238,11 +296,19 @@ function SwitchDialog({ unit, onClose }: { unit: UnitOfMeasure; onClose: () => v
   );
 }
 
+/**
+ * The words after the action's own label in the history: the new name for an added unit, and every
+ * other change the entry made, so an entry that renamed a unit and changed its status shows both.
+ */
 function describe(e: UnitHistoryEntry) {
-  const name = e.details.name as { from?: string; to?: string } | undefined;
-  if (e.action === "master.uom_updated" && name) return `${name.from} → ${name.to}`;
   if (e.action === "master.uom_created") return String(e.details.name ?? "");
-  return "";
+  const name = e.details.name as { from?: unknown; to?: unknown } | undefined;
+  const rename = name && typeof name === "object" ? `${String(name.from ?? "")} → ${String(name.to ?? "")}` : "";
+  if (e.action === "master.uom_updated") {
+    const status = unitChanges(e.action, e.details).filter((p) => !p.startsWith("renamed"));
+    return [rename, ...status].filter(Boolean).join(", and ");
+  }
+  return rename ? `and renamed ${rename}` : "";
 }
 
 function HistoryDialog({ unit, onClose }: { unit: UnitOfMeasure; onClose: () => void }) {

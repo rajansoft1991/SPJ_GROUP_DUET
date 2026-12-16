@@ -21,7 +21,7 @@ const { MasterDashboardView, rightsLabel } = await import("./dashboard");
 const { UnitsView } = await import("./units");
 
 const unit = (code: string, name: string, active = true, items = 0): UnitOfMeasure => ({
-  id: `u-${code}`, code, name, sortOrder: 1, active, items, updatedAt: null,
+  id: `u-${code}`, code, name, sortOrder: 1, active, items, updatedAt: null, version: 3,
 });
 const VIEW: MasterRights = { view: true, create: false, edit: false };
 const EDIT: MasterRights = { view: true, create: true, edit: true };
@@ -114,7 +114,7 @@ describe("Units of measure", () => {
     show(<UnitsView />);
     await userEvent.click(await screen.findByRole("button", { name: /Add unit/ }));
     const dialog = screen.getByRole("dialog");
-    await userEvent.type(within(dialog).getByLabelText("Code"), "box1");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "box");
     await userEvent.type(within(dialog).getByLabelText("Name"), "Boxes");
     await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
     expect(await within(dialog).findByText("The group already has the unit BOX.")).toBeTruthy();
@@ -133,7 +133,7 @@ describe("Units of measure", () => {
     await userEvent.type(name, "Kilogram");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save name" }));
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
-    expect(server.mutations()[0]).toMatchObject({ method: "PUT", path: "/c/c-sdfa/masters/units/u-KGS", body: { name: "Kilogram" } });
+    expect(server.mutations()[0]).toMatchObject({ method: "PUT", path: "/c/c-sdfa/masters/units/u-KGS", body: { name: "Kilogram", version: 3 } });
   });
 
   it("makes a unit inactive only after asking, and says items keep it; nothing is deleted", async () => {
@@ -146,7 +146,9 @@ describe("Units of measure", () => {
     expect(server.mutations()).toHaveLength(0);
     await userEvent.click(within(dialog).getByRole("button", { name: "Make inactive" }));
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
-    expect(server.mutations()[0]).toMatchObject({ method: "PUT", body: { name: "Numbers", isActive: false } });
+    expect(server.mutations()[0]).toMatchObject({ method: "PUT", body: { isActive: false, version: 3 } });
+    // Only the status is sent, so a name someone else saved meanwhile is kept.
+    expect(Object.keys(server.mutations()[0].body as object).sort()).toEqual(["isActive", "version"]);
     expect(server.calls.some((c) => c.method === "DELETE")).toBe(false);
   });
 
@@ -164,5 +166,157 @@ describe("Units of measure", () => {
     expect(await within(dialog).findByText("Made inactive")).toBeTruthy();
     expect(within(dialog).getByText("Bag → Bags")).toBeTruthy();
     expect(within(dialog).getByText(/from A2/)).toBeTruthy();
+  });
+
+  // PR 35 round 1: codes are refused, never cut or changed into another valid code.
+  async function openAdd() {
+    server.on("GET", /\/masters\/units\?/, list(EDIT));
+    show(<UnitsView />);
+    await userEvent.click(await screen.findByRole("button", { name: /Add unit/ }));
+    return screen.getByRole("dialog");
+  }
+
+  it("refuses KG25 with a visible message, keeps what was typed and sends nothing", async () => {
+    const dialog = await openAdd();
+    const code = within(dialog).getByLabelText("Code") as HTMLInputElement;
+    await userEvent.type(code, "KG25");
+    expect(code.value).toBe("KG25");
+    expect(within(dialog).getByText(/Use only the letters A to Z/)).toBeTruthy();
+    expect(code.getAttribute("aria-invalid")).toBe("true");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Bag of 25 kg");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    expect(server.mutations()).toHaveLength(0);
+    expect(code.value).toBe("KG25");
+  });
+
+  it("refuses punctuation and spaces inside a code", async () => {
+    const dialog = await openAdd();
+    const code = within(dialog).getByLabelText("Code") as HTMLInputElement;
+    for (const bad of ["K.G", "KG-S", "K G", "KG/"]) {
+      await userEvent.clear(code);
+      await userEvent.type(code, bad);
+      expect(code.value).toBe(bad);
+      expect(within(dialog).getByText(/Use only the letters A to Z/)).toBeTruthy();
+    }
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Anything");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    expect(server.mutations()).toHaveLength(0);
+  });
+
+  it("does not cut a pasted code that is too long into another code", async () => {
+    const dialog = await openAdd();
+    const code = within(dialog).getByLabelText("Code") as HTMLInputElement;
+    await userEvent.click(code);
+    await userEvent.paste("KILOGRAMS");
+    expect(code.value).toBe("KILOGRAMS");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Kilograms");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    expect(within(dialog).getByText("Use 2 to 8 letters; this has 9.")).toBeTruthy();
+    expect(server.mutations()).toHaveLength(0);
+    // Too short and empty are refused the same way.
+    await userEvent.clear(code);
+    await userEvent.type(code, "K");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    expect(within(dialog).getByText("Use 2 to 8 letters; this has 1.")).toBeTruthy();
+    await userEvent.clear(code);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    expect(within(dialog).getByText("Enter 2 to 8 capital letters, such as KGS.")).toBeTruthy();
+    expect(server.mutations()).toHaveLength(0);
+  });
+
+  it("puts a valid lower-case code in capitals and adds it", async () => {
+    server.on("POST", /\/masters\/units$/, { id: "u-KGS" }, 201);
+    const dialog = await openAdd();
+    await userEvent.type(within(dialog).getByLabelText("Code"), " kgs ");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Kilograms");
+    expect(within(dialog).queryByText(/Use only the letters/)).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0]).toMatchObject({ method: "POST", body: { code: "KGS", name: "Kilograms" } });
+  });
+
+  // PR 35 round 1: a change made from an older view is refused by the server, shown, and can be made again on purpose.
+  const now = { id: "u-KGS", code: "KGS", name: "Kilo grams", active: false, version: 5 };
+  const stale = { error: { code: "changed_meanwhile", message: "Someone else changed this unit after you opened it.", details: now } };
+
+  it("keeps the typed name when someone else changed the unit first, and saves it again only on purpose", async () => {
+    server.on("GET", /\/masters\/units\?/, list(EDIT));
+    server.on("PUT", /\/masters\/units\/u-KGS$/, stale, 409);
+    show(<UnitsView />);
+    await userEvent.click(await screen.findByRole("button", { name: "Rename KGS" }));
+    const dialog = screen.getByRole("dialog");
+    const name = within(dialog).getByLabelText("Name") as HTMLInputElement;
+    await userEvent.clear(name);
+    await userEvent.type(name, "Kilogram");
+    const lists = () => server.calls.filter((c) => c.method === "GET" && c.path.includes("/masters/units?")).length;
+    const before = lists();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save name" }));
+    expect(await within(dialog).findByText(/It is now named Kilo grams and is inactive/)).toBeTruthy();
+    expect(name.value).toBe("Kilogram");
+    // The list behind the dialog is read again, so it shows the unit as it is now.
+    await waitFor(() => expect(lists()).toBeGreaterThan(before));
+    expect(server.mutations()).toHaveLength(1);
+    server.replace("PUT", /\/masters\/units\/u-KGS$/, { ...now, name: "Kilogram", version: 6 });
+    expect(server.mutations()[0].body).toEqual({ name: "Kilogram", version: 3 });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save my name anyway" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(2));
+    expect(server.mutations()[1].body).toEqual({ name: "Kilogram", version: 5 });
+  });
+
+  it("shows the unit as it is now when a status change was made from an older view, and retries on purpose", async () => {
+    server.on("GET", /\/masters\/units\?/, list(EDIT));
+    server.on("PUT", /\/masters\/units\/u-NOS$/, { error: { ...stale.error, details: { ...now, id: "u-NOS", code: "NOS", name: "Pieces", active: true } } }, 409);
+    show(<UnitsView />);
+    await userEvent.click(await screen.findByRole("button", { name: "Make NOS inactive" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Make inactive" }));
+    expect(await within(dialog).findByText(/It is now named Pieces and is active/)).toBeTruthy();
+    server.replace("PUT", /\/masters\/units\/u-NOS$/, { id: "u-NOS", code: "NOS", name: "Pieces", active: false, version: 6 });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Make inactive anyway" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(2));
+    expect(server.mutations().map((m) => m.body)).toEqual([{ isActive: false, version: 3 }, { isActive: false, version: 5 }]);
+  });
+
+  it("names every change of an entry that renamed a unit and changed its status", async () => {
+    server.on("GET", /\/masters\/units\?/, list(VIEW, [unit("BAG", "Large bags", false)]));
+    server.on("GET", /\/masters\/units\/u-BAG\/history$/, {
+      history: [
+        {
+          at: "2026-12-16T11:00:00Z",
+          action: "master.uom_deactivated",
+          details: { code: "BAG", version: 4, name: { from: "Bags", to: "Large bags" }, active: { from: true, to: false } },
+          userName: "Synthetic Editor",
+          company: "A2",
+        },
+      ],
+    });
+    show(<UnitsView />);
+    await userEvent.click(await screen.findByRole("button", { name: "History of BAG" }));
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByText("and renamed Bags → Large bags")).toBeTruthy();
+    expect(within(dialog).getByText(/Made inactive/)).toBeTruthy();
+  });
+});
+
+describe("unit change words", () => {
+  it("lists the name and the status of combined, new and older entries", async () => {
+    const { unitChanges } = await import("@/lib/masters");
+    expect(unitChanges("master.uom_deactivated", { code: "BAG", name: { from: "Bags", to: "Large bags" }, active: { from: true, to: false } })).toEqual([
+      "renamed from Bags to Large bags",
+      "made inactive",
+    ]);
+    expect(unitChanges("master.uom_reactivated", { code: "BAG" })).toEqual(["made active again"]);
+    expect(unitChanges("master.uom_updated", { code: "BAG", name: { from: "Bag", to: "Bags" } })).toEqual(["renamed from Bag to Bags"]);
+    expect(unitChanges("master.uom_created", { code: "BAG", name: "Bags" })).toEqual(["added as Bags"]);
+  });
+
+  it("audit log names both changes of a combined entry, and the status of an older one", async () => {
+    const { auditEntryText } = await import("@/components/admin/audit");
+    const entry = (action: string, details: Record<string, unknown>) => ({ action, details }) as unknown as Parameters<typeof auditEntryText>[0];
+    expect(auditEntryText(entry("master.uom_deactivated", { code: "BAG", name: { from: "Bags", to: "Large bags" }, active: { from: true, to: false } }))).toBe(
+      "Unit BAG: renamed from Bags to Large bags and made inactive for the whole group",
+    );
+    expect(auditEntryText(entry("master.uom_reactivated", { code: "BAG" }))).toBe("Unit BAG: made active again for the whole group");
+    expect(auditEntryText(entry("master.uom_updated", { code: "BAG", name: { from: "Bag", to: "Bags" } }))).toBe("Unit BAG: renamed from Bag to Bags for the whole group");
   });
 });

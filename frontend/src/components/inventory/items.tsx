@@ -365,7 +365,7 @@ function ItemDialog({
               onChange={(e) => setHsn(e.target.value.replace(/\D/g, ""))}
             />
           </Field>
-          <Field label="Unit" htmlFor="it-unit" error={errors.unit} hint={fixed ? "Fixed: stock is counted in it." : "From the group's Units of measure list (also the GST unit code)."}>
+          <Field label="Unit" htmlFor="it-unit" error={errors.unit} hint={fixed ? "Fixed: stock is counted in it." : "From the group's Units of measure list. An e-invoice sends the matching GST unit, which can differ: PKT goes as PAC, and a code GST does not list goes as OTH."}>
             <Input
               id="it-unit"
               required

@@ -178,6 +178,16 @@ func unitID(t *testing.T, w *world, group uuid.UUID, code string) uuid.UUID {
 	return id
 }
 
+// ver is the unit's current version, which a change must name.
+func ver(t *testing.T, w *world, id uuid.UUID) int {
+	t.Helper()
+	var v int
+	if err := w.pool.QueryRow(context.Background(), `SELECT version FROM units_of_measure WHERE id = $1`, id).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
 func can(out map[string]any) map[string]any {
 	c, _ := out["can"].(map[string]any)
 	return c
@@ -231,7 +241,7 @@ func TestUnitRights(t *testing.T) {
 		t.Fatalf("a company grant changed a group master: %d", status)
 	}
 	bag := unitID(t, w, w.gA, "BAG")
-	if status, _ := w.call("companyEditor", http.MethodPut, w.a1, "/masters/units/"+bag.String(), map[string]any{"name": "Sacks"}); status != http.StatusForbidden {
+	if status, _ := w.call("companyEditor", http.MethodPut, w.a1, "/masters/units/"+bag.String(), map[string]any{"name": "Sacks", "version": ver(t, w, bag)}); status != http.StatusForbidden {
 		t.Fatalf("a company grant renamed a group unit: %d", status)
 	}
 	status, out = w.call("groupEditor", http.MethodGet, w.a1, "/masters", nil)
@@ -261,16 +271,16 @@ func TestUnitSharedInGroupOnly(t *testing.T) {
 		t.Fatalf("group B sees group A's unit: %v", codes(t, out))
 	}
 	mt := unitID(t, w, w.gA, "MT")
-	if status, _ := w.call("otherGroup", http.MethodPut, w.b1, "/masters/units/"+mt.String(), map[string]any{"name": "Taken", "isActive": false}); status != http.StatusNotFound {
+	if status, _ := w.call("otherGroup", http.MethodPut, w.b1, "/masters/units/"+mt.String(), map[string]any{"name": "Taken", "isActive": false, "version": 1}); status != http.StatusNotFound {
 		t.Fatalf("group B changed group A's unit: %d", status)
 	}
 	if status, _ := w.call("otherGroup", http.MethodGet, w.b1, "/masters/units/"+mt.String()+"/history", nil); status != http.StatusNotFound {
 		t.Fatalf("group B read group A's history: %d", status)
 	}
-	if status, out := w.call("groupEditor", http.MethodPut, w.a1, "/masters/units/"+mt.String(), map[string]any{"code": "MTS", "name": "Metric tonnes"}); status != http.StatusUnprocessableEntity {
+	if status, out := w.call("groupEditor", http.MethodPut, w.a1, "/masters/units/"+mt.String(), map[string]any{"code": "MTS", "name": "Metric tonnes", "version": ver(t, w, mt)}); status != http.StatusUnprocessableEntity {
 		t.Fatalf("code change: %d %v", status, out)
 	}
-	if status, out := w.call("groupEditor", http.MethodPut, w.a2, "/masters/units/"+mt.String(), map[string]any{"name": "Metric tonnes", "isActive": false}); status != http.StatusOK {
+	if status, out := w.call("groupEditor", http.MethodPut, w.a2, "/masters/units/"+mt.String(), map[string]any{"name": "Metric tonnes", "isActive": false, "version": ver(t, w, mt)}); status != http.StatusOK {
 		t.Fatalf("deactivate: %d %v", status, out)
 	}
 	_, out = w.call("itemsOnly", http.MethodGet, w.a1, "/inventory/items", nil)
@@ -307,7 +317,7 @@ func TestItemFormUsesUnits(t *testing.T) {
 	}
 	id := out["id"].(string)
 	bag := unitID(t, w, w.gA, "BAG")
-	if status, out := w.call("groupEditor", http.MethodPut, w.a1, "/masters/units/"+bag.String(), map[string]any{"name": "Bags", "isActive": false}); status != http.StatusOK {
+	if status, out := w.call("groupEditor", http.MethodPut, w.a1, "/masters/units/"+bag.String(), map[string]any{"name": "Bags", "isActive": false, "version": ver(t, w, bag)}); status != http.StatusOK {
 		t.Fatalf("deactivate BAG: %d %v", status, out)
 	}
 	item["name"] = "Synthetic urea 45 kg"

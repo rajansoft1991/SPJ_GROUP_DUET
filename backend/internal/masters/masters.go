@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -181,6 +182,8 @@ type Unit struct {
 	Active    bool       `json:"active"`
 	Items     int        `json:"items"` // items of this company that use it
 	UpdatedAt *time.Time `json:"updatedAt"`
+	// Version goes up by one with each change. A change names the version it was made from.
+	Version int `json:"version"`
 }
 
 func (h *Handler) listUnits(w http.ResponseWriter, r *http.Request) {
@@ -189,16 +192,17 @@ func (h *Handler) listUnits(w http.ResponseWriter, r *http.Request) {
 	if status != "inactive" && status != "all" {
 		status = "active"
 	}
-	search := strings.TrimSpace(r.URL.Query().Get("q"))
-	if len(search) > 40 {
-		search = search[:40]
+	search, ok := searchTerm(r.URL.Query().Get("q"))
+	if !ok {
+		httpx.Fail(w, http.StatusBadRequest, "bad_search", fmt.Sprintf("Search with up to %d characters of text.", MaxSearch))
+		return
 	}
 	var list []Unit
 	var can rights
 	err := h.tx(q, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
 			SELECT u.id, u.code, u.name, u.sort_order, u.is_active,
-			       (SELECT count(*) FROM items i WHERE i.unit = u.code), u.updated_at
+			       (SELECT count(*) FROM items i WHERE i.unit = u.code), u.updated_at, u.version
 			  FROM units_of_measure u
 			 WHERE u.group_id = $1
 			   AND ($2 = 'all' OR u.is_active = ($2 = 'active'))
@@ -209,7 +213,7 @@ func (h *Handler) listUnits(w http.ResponseWriter, r *http.Request) {
 		}
 		list, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Unit, error) {
 			var u Unit
-			err := r.Scan(&u.ID, &u.Code, &u.Name, &u.SortOrder, &u.Active, &u.Items, &u.UpdatedAt)
+			err := r.Scan(&u.ID, &u.Code, &u.Name, &u.SortOrder, &u.Active, &u.Items, &u.UpdatedAt, &u.Version)
 			return u, err
 		})
 		if err != nil {
@@ -226,6 +230,24 @@ func (h *Handler) listUnits(w http.ResponseWriter, r *http.Request) {
 		list = []Unit{}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"units": list, "can": can})
+}
+
+// MaxSearch is the longest search accepted, in characters: a whole unit name (60) fits.
+const MaxSearch = 60
+
+// searchTerm turns the search box into a LIKE pattern part. Spaces are tidied, the characters
+// that LIKE treats specially are matched as themselves, and length is counted in characters, never
+// bytes, so a Hindi name is never cut through a letter. A search longer than a name, or one that
+// is not valid text, is refused rather than shortened.
+func searchTerm(raw string) (string, bool) {
+	if !utf8.ValidString(raw) {
+		return "", false
+	}
+	s := strings.Join(strings.Fields(raw), " ")
+	if utf8.RuneCountInString(s) > MaxSearch {
+		return "", false
+	}
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s), true
 }
 
 type unitInput struct {
@@ -312,29 +334,65 @@ func (h *Handler) createUnit(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "code": in.Code})
 }
 
+// unitChange is a change to one unit. Only the fields sent are changed: a status change leaves
+// the name as it is now, and a rename leaves the status. Version is the version the change was
+// made from; a change from an older version is refused (409) with the unit as it is now.
+type unitChange struct {
+	Code     *string `json:"code"`
+	Name     *string `json:"name"`
+	IsActive *bool   `json:"isActive"`
+	Version  *int    `json:"version"`
+}
+
+// unitState is a unit as it is now, as sent back after a change or with a conflict.
+type unitState struct {
+	ID      uuid.UUID `json:"id"`
+	Code    string    `json:"code"`
+	Name    string    `json:"name"`
+	Active  bool      `json:"active"`
+	Version int       `json:"version"`
+}
+
+type conflict struct{ now unitState }
+
+func (conflict) Error() string { return "conflict" }
+
 func (h *Handler) updateUnit(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "unitID"))
 	if err != nil {
 		httpx.Fail(w, http.StatusNotFound, "not_found", "This unit was not found.")
 		return
 	}
-	var in unitInput
+	var in unitChange
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
-	if f := in.check(false); len(f) > 0 {
-		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
+	if in.Version == nil || *in.Version < 1 {
+		httpx.Fail(w, http.StatusBadRequest, "version_required", "Open the unit again and repeat the change.")
 		return
 	}
-	q := begin(r)
-	err = h.tx(q, func(tx pgx.Tx) error {
-		var old struct {
-			code, name string
-			active     bool
+	if in.Name == nil && in.IsActive == nil {
+		httpx.Fail(w, http.StatusBadRequest, "nothing_to_change", "Send a new name or a new status.")
+		return
+	}
+	if in.Name != nil {
+		name := strings.Join(strings.Fields(*in.Name), " ")
+		if n := utf8.RuneCountInString(name); n < 2 || n > 60 {
+			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+				map[string]string{"name": "Use 2 to 60 characters."})
+			return
 		}
-		// The group filter and the row policy both keep other groups' units out.
-		if err := tx.QueryRow(q.ctx, `SELECT code, name, is_active FROM units_of_measure WHERE id = $1 AND group_id = $2 FOR UPDATE`,
-			id, q.group).Scan(&old.code, &old.name, &old.active); err != nil {
+		in.Name = &name
+	}
+	q := begin(r)
+	var now unitState
+	err = h.tx(q, func(tx pgx.Tx) error {
+		var old unitState
+		// The group filter and the row policy both keep other groups' units out. The row lock makes
+		// the version check and the write one step: a second change waits, then sees the new version.
+		if err := tx.QueryRow(q.ctx, `SELECT id, code, name, is_active, version FROM units_of_measure
+			 WHERE id = $1 AND group_id = $2 FOR UPDATE`,
+			id, q.group).Scan(&old.ID, &old.Code, &old.Name, &old.Active, &old.Version); err != nil {
 			return err
 		}
 		can, err := q.rights(tx)
@@ -344,43 +402,58 @@ func (h *Handler) updateUnit(w http.ResponseWriter, r *http.Request) {
 		if !can.Edit {
 			return forbidden("Changing a unit changes it for every company of the group, so it needs the right to edit units given at the group.")
 		}
-		if in.Code != "" && in.Code != old.code {
+		if in.Code != nil && strings.ToUpper(strings.TrimSpace(*in.Code)) != old.Code {
 			return fieldErrors{"code": "A unit's code cannot change: items and documents store it."}
 		}
-		active := old.active
-		if in.IsActive != nil {
-			active = *in.IsActive
+		now = old
+		if in.Name != nil {
+			now.Name = *in.Name
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE units_of_measure SET name = $2, is_active = $3, updated_by = $4, updated_at = now() WHERE id = $1`,
-			id, in.Name, active, q.p.UserID); err != nil {
+		if in.IsActive != nil {
+			now.Active = *in.IsActive
+		}
+		nameChanged, activeChanged := now.Name != old.Name, now.Active != old.Active
+		if !nameChanged && !activeChanged {
+			now = old // nothing to save: no write, so the last editor, time, version and history stay true
+			return nil
+		}
+		if *in.Version != old.Version {
+			return conflict{now: old}
+		}
+		if err := tx.QueryRow(q.ctx, `UPDATE units_of_measure
+			   SET name = $2, is_active = $3, updated_by = $4, updated_at = now(), version = version + 1
+			 WHERE id = $1 RETURNING version`,
+			id, now.Name, now.Active, q.p.UserID).Scan(&now.Version); err != nil {
 			return err
 		}
-		details := map[string]any{"code": old.code}
-		changed := false
-		if old.name != in.Name {
-			details["name"] = map[string]string{"from": old.name, "to": in.Name}
-			changed = true
-		}
+		// One entry per change, naming every field that changed.
+		details := map[string]any{"code": old.Code, "version": now.Version}
 		action := "master.uom_updated"
-		if old.active != active {
-			details["active"] = map[string]bool{"from": old.active, "to": active}
-			changed = true
-			if active {
+		if nameChanged {
+			details["name"] = map[string]string{"from": old.Name, "to": now.Name}
+		}
+		if activeChanged {
+			details["active"] = map[string]bool{"from": old.Active, "to": now.Active}
+			if now.Active {
 				action = "master.uom_reactivated"
 			} else {
 				action = "master.uom_deactivated"
 			}
 		}
-		if changed {
-			q.audit(tx, action, id.String(), details)
-		}
+		q.audit(tx, action, id.String(), details)
 		return nil
 	})
+	var c conflict
+	if errors.As(err, &c) {
+		httpx.FailDetails(w, http.StatusConflict, "changed_meanwhile",
+			"Someone else changed this unit after you opened it. Check how it is now, then save again if you still want your change.", c.now)
+		return
+	}
 	if err != nil {
 		reply(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"id": id})
+	httpx.JSON(w, http.StatusOK, now)
 }
 
 type historyRow struct {
@@ -466,4 +539,19 @@ func UnitActive(ctx context.Context, tx pgx.Tx, company uuid.UUID, code string) 
 		                WHERE u.group_id = (SELECT group_id FROM companies WHERE id = $1) AND u.code = $2 AND u.is_active)`,
 		company, code).Scan(&ok)
 	return ok, err
+}
+
+// AddUnitsInUse adds to the group's list every unit code that an item of the group uses and the
+// list does not have yet, with the code as its name, after the list (the rule of migration 00039).
+// A unit already on the list is left as it is, active or not. It returns how many were added. tx
+// must see the items of every company of the group (db.InCompanyTx with all of them).
+func AddUnitsInUse(ctx context.Context, tx pgx.Tx, group uuid.UUID) (int64, error) {
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO units_of_measure (group_id, code, name, sort_order)
+		SELECT c.group_id, i.unit, i.unit, 100
+		  FROM items i JOIN companies c ON c.id = i.company_id
+		 WHERE c.group_id = $1 AND i.unit ~ '^[A-Z]{2,8}$'
+		 GROUP BY c.group_id, i.unit
+		ON CONFLICT (group_id, code) DO NOTHING`, group)
+	return tag.RowsAffected(), err
 }

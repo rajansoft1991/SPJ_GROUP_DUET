@@ -66,6 +66,10 @@ jobs:
           JWT_SECRET: ci-only-secret-0123456789abcdefghijklmnop
           SEED_DEMO: "true"
         run: go run ./cmd/api -env /dev/null -migrate-only
+      - name: Demo units cover the demo items (after the demo seed)
+        env:
+          DEMO_DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_group_duet?sslmode=disable
+        run: go test -count=1 -v -run TestDemoUnits ./internal/seed/
 
   frontend:
     name: Frontend

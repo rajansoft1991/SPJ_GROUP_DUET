@@ -6,6 +6,7 @@ import { Banknote, ChevronDown, Database, Factory, Globe, IdCard, KeyRound, Land
 import { api } from "@/lib/api";
 import { COSTING_LABEL, type AuditEntry, type AuditResponse, type CostingMethod } from "@/lib/admin";
 import { formatAmount } from "@/lib/documents";
+import { unitChanges } from "@/lib/masters";
 import { cn, formatDateTime, timeAgo } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/controls";
@@ -304,14 +305,12 @@ function describe(e: AuditEntry): string {
       return `Printed a production order${Number(d.copy) > 1 ? ` (copy ${str(d.copy)})` : ""}`;
     case "master.uom_created":
       return `Added unit ${str(d.code)} (${str(d.name)}) for the whole group`;
-    case "master.uom_updated": {
-      const n = (d.name ?? {}) as { from?: unknown; to?: unknown };
-      return `Renamed unit ${str(d.code)} from ${str(n.from)} to ${str(n.to)}`;
-    }
+    case "master.uom_updated":
     case "master.uom_deactivated":
-      return `Made unit ${str(d.code)} inactive for the whole group`;
-    case "master.uom_reactivated":
-      return `Made unit ${str(d.code)} active again for the whole group`;
+    case "master.uom_reactivated": {
+      const parts = unitChanges(e.action, d);
+      return `Unit ${str(d.code)}: ${parts.length ? parts.join(" and ") : "saved"} for the whole group`;
+    }
     default: {
       const m = /^inventory\.stock_(adjustment|transfer)_(created|updated|approved|cancelled|deleted|printed)$/.exec(e.action);
       if (m) {
@@ -490,3 +489,6 @@ function AuditItem({ e }: { e: AuditEntry }) {
     </li>
   );
 }
+
+/** The words for one audit entry, for tests. */
+export { describe as auditEntryText };
