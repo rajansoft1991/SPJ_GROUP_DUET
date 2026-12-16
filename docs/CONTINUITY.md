@@ -133,16 +133,20 @@ assignment. Definition of DONE and its proof are in the [guide](FOUNDATION_GUIDE
     be inside the assigned scope, and the in-branch handoff must name the assigned session, the generation and the
     previous tip X.
   - *First push* (the expected tip was `ABSENT`): `ABSENT` means the branch did not exist and is not a commit, so it
-    cannot be an ancestor. Instead all of these must hold: the remote lookup succeeded and returned the branch; the
-    assignment says `new` and no earlier record shows the branch existing before it, so its prior absence is
-    verified; the assignment's starting SHA is an ancestor of the remote tip; the diff from the starting SHA is inside
-    the assigned scope; the first in-branch handoff names that assignment, its generation and session, and previous
-    tip `ABSENT`; and the finding session passes the authority check now. On a transfer branch the handoff may carry
-    the predecessor's handoff as history, but its current entry must belong to the transfer assignment.
+    cannot be an ancestor. The lack of an earlier record of the branch never proves that it was absent. Prior absence
+    counts only with evidence of a successful remote lookup made just before the first push that found no such
+    branch. The writer preserves that evidence in the handoff of the first checkpoint commit: the lookup command, its
+    successful exit, the empty result and the UTC time. All of these must then hold: the remote lookup now succeeds
+    and returns the branch; that pre-push lookup evidence is in the first handoff; the assignment's starting SHA is an
+    ancestor of the remote tip; the diff from the starting SHA is inside the assigned scope; the first in-branch
+    handoff names that assignment, its generation and session, and previous tip `ABSENT`; and the finding session
+    passes the authority check now. On a transfer branch the handoff may carry the predecessor's handoff as history,
+    but its current entry, including the lookup evidence, must belong to the transfer assignment.
   - *Who may continue.* Only the same session that made the push, if it can show the commit locally and its
     assignment is unchanged, posts the missing CHECKPOINT (previous tip X or `ABSENT`, PR or `pending`) and continues.
-    A replacement session, any other session, or any doubtful evidence leaves the branch untouched, reports read-only
-    and waits for Rajan, who decides with a new assignment that names the expected tip.
+    A replacement session, any other session, missing or uncertain lookup evidence, or any other doubtful evidence
+    leaves the branch untouched: the session stays read-only, reports, and waits for Rajan's decision, given as a new
+    assignment that names the expected tip.
 - **Late push.** A push from a superseded session stays on its own branch. Nobody adopts, force-updates or merges it.
   The current writer may compare it and bring in reviewed missing changes only after Rajan agrees.
 
@@ -314,5 +318,6 @@ Every row is an invented example. No assignment, push or review happened. Letter
 |---|---|---|---|---|
 | 1 | `OWNER ASSIGNMENT` g2 NEW, branch `f98-a` new, starting SHA M, confirmed to the session | `CLAUDE-20270108-a` | `f98-a` · ABSENT | Assignment record, successful `ls-remote` returns no branch |
 | 2 | First push A succeeds, then the session ends. No CHECKPOINT and no PR exist. | `CLAUDE-20270108-a` (no live session) | `f98-a` · ABSENT recorded, A on remote | Remote tip A only |
-| 3a | The same session returns, can show A locally, and g2 is still the latest owner record | `CLAUDE-20270108-a` | `f98-a` · A after its check | M is an ancestor of A, diff M..A in scope, handoff in A names g2, the session and previous tip ABSENT. It posts CHECKPOINT ABSENT → A with PR `pending`, then opens the draft PR. |
+| 3a | The same session returns, can show A locally, and g2 is still the latest owner record | `CLAUDE-20270108-a` | `f98-a` · A after its check | M is an ancestor of A, diff M..A in scope, handoff in A names g2, the session and previous tip ABSENT, and records the successful pre-push lookup that found no `f98-a`. It posts CHECKPOINT ABSENT → A with PR `pending`, then opens the draft PR. |
 | 3b | Instead, a replacement session `CLAUDE-20270109-b` finds A | NONE | `f98-a` · unresolved | It runs the same comparison read-only, preserves `f98-a`, reports, and waits for Rajan's new assignment. |
+| 3c | Instead, the handoff in A has no record of the pre-push lookup, or the lookup is recorded as failed or unclear. No other record mentions `f98-a`. | NONE | `f98-a` · unresolved | Having no earlier record of `f98-a` proves nothing. Even the same session stays read-only, preserves `f98-a`, reports the missing evidence and waits for Rajan's decision. |
