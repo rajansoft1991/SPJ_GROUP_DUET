@@ -234,7 +234,7 @@ describe("where each new entry is made (point 1)", () => {
     expect(by("branch")).toEqual(["new.receipt", "new.payment", "new.journal", "new.stock-transfer", "new.stock-adjustment"]);
     expect(by("source")).toEqual(["new.credit-note", "new.debit-note", "new.goods-receipt"]);
     expect(by("cash-session")).toEqual(["new.pos-sale"]);
-    for (const e of ["branch", "cash-session"] as EntryScope[]) expect(`${ENTRY_LABEL[e]} ${ENTRY_HINT[e]}`).toMatch(/no line of business|Branch only/);
+    for (const e of ["branch", "cash-session"] as EntryScope[]) expect(ENTRY_HINT[e]).toMatch(/No business type is recorded/);
     for (const e of ["branch", "source", "cash-session"] as EntryScope[]) expect(ENTRY_HINT[e]).not.toMatch(/working line of business|its line of business when valid/);
   });
 

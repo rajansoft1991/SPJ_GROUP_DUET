@@ -42,15 +42,22 @@ export const SCOPE_LABEL: Record<DataScope, string> = {
 
 /**
  * Where a new entry is made, from what its form and the server actually do (not from the list it
- * belongs to). Lists follow the working branch (DataScope); an entry may not:
- * - branch-type: starts at the working branch and records a line of business (invoice, bill,
- *   quotation, sales order, purchase order)
- * - branch: starts at the working branch and records no line of business (receipt, payment,
- *   journal, stock transfer, stock adjustment)
- * - source: made against an invoice, bill or order and takes that document's branch and line of
- *   business, whatever the working context (credit note, debit note, goods receipt)
- * - cash-session: made in the user's own open cash session, at that session's store, whatever the
- *   working branch; no line of business (POS sale)
+ * belongs to). Lists follow the working branch (DataScope); an entry may not. A working branch is
+ * not always selected (company level, or a branch still to be chosen), so no hint promises one.
+ * - branch-type (invoice, bill, quotation, sales order, purchase order). Branch: the working branch
+ *   when one is selected and allows the entry; at company level, the user's only allowed branch;
+ *   otherwise empty for the user to choose (a working branch that does not allow it is refused
+ *   visibly). Type (form-context.ts startType, opscope.ResolveType): the working type when valid at
+ *   that branch; else the branch's sole mapped type; else, rule off, the company's primary type is
+ *   preselected, and rule enforced, it is left empty to choose. A pending branch or type is never
+ *   filled in: the form waits for a deliberate choice. So the user checks both on the form.
+ * - branch (receipt, payment, journal, stock transfer, stock adjustment): the same branch start,
+ *   and no business type is recorded.
+ * - source (credit note, debit note, goods receipt): takes the branch and business type of the
+ *   invoice, bill or order it is made against, whatever the working context.
+ * - cash-session (POS sale): the store of the cashier's own open cash session. A selected working
+ *   branch filters which open sessions are offered (the counter query sends X-Branch-ID; pos/sales.go
+ *   counter); the session supplies the posted store. No business type is recorded.
  */
 export type EntryScope = "branch-type" | "branch" | "source" | "cash-session";
 
@@ -62,12 +69,12 @@ export const ENTRY_LABEL: Record<EntryScope, string> = {
   "cash-session": "Your cash session's store",
 };
 
-/** One sentence on where the entry is made, shown in the horizontal menu and search. */
+/** Where the entry is made, in a line or two: horizontal menu, sidebar and search (screen readers too). */
 export const ENTRY_HINT: Record<EntryScope, string> = {
-  "branch-type": "Starts at the working branch with its line of business when valid there; otherwise you choose.",
-  branch: "Starts at the working branch. Records no line of business.",
-  source: "Takes the branch and line of business of the invoice, bill or order it is made against.",
-  "cash-session": "Made at the store of your own open cash session, not the working branch. Records no line of business.",
+  "branch-type": "Check the branch and business type on the form. A type may be preselected.",
+  branch: "Check the branch on the form; it may be preselected. No business type is recorded.",
+  source: "Takes the branch and business type of the invoice, bill or order it is made against.",
+  "cash-session": "Uses your open cash session's store. A selected branch filters available sessions. No business type is recorded.",
 };
 
 /** Where a page sits in the Business menu (sections are built in lib/navigation.ts). */
