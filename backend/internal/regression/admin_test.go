@@ -122,7 +122,7 @@ func TestPR35_UnitsWithHistoryAndConcurrentSaves(t *testing.T) {
 	if rows != 1 || made != 1 {
 		t.Errorf("four submissions of one new unit made %d rows (%d successes), want 1", rows, made)
 	}
-	u := a.get(pre + "?q=" + code).P("units").Find("code", code)
+	u := a.get(pre+"?q="+code).P("units").Find("code", code)
 	id, ver := u.P("id").S(), atoi(u.P("version").S())
 	// Two edits at once from the same version: one wins, the other is told it changed.
 	names := []string{"Regression bundle one", "Regression bundle two"}

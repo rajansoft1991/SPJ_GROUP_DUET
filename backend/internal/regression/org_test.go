@@ -40,7 +40,7 @@ func TestPR29_CompanyWithoutHeadOfficeThenExplicitMapping(t *testing.T) {
 	// A location made at group level and mapped to the company becomes its branch, not its head office.
 	lc := unique("L")[:4]
 	a.call("POST", grp+"/locations", map[string]any{"code": lc, "name": "Regression depot " + lc,
-		"address": map[string]string{"line1": "5 Test Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"},
+		"address":    map[string]string{"line1": "5 Test Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"},
 		"companyIds": []string{id}}, http.StatusCreated)
 	bl := a.get(grp + "/companies/" + id + "/branches").P("branches")
 	if bl.Len() != 1 {
