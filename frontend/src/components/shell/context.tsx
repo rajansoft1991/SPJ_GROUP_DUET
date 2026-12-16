@@ -2,6 +2,7 @@
 
 import { createContext, useContext } from "react";
 import type { MenuGroup } from "@/lib/menu";
+import type { MenuStyle } from "@/lib/navigation";
 import type { OperationalContext, Pending, ScopeMode } from "@/lib/operational-context";
 import type { Company, MeResponse, PermissionsResponse } from "@/lib/types";
 
@@ -10,6 +11,7 @@ export type CompanyContextValue = {
   company: Company;
   perms: PermissionsResponse;
   me: MeResponse;
+  /** The Modules menu the user may see (whatever menu style is shown; see useNav). */
   menu: MenuGroup[];
   /** Working branch, sent as X-Branch-ID. null = company level for a user with company-wide
    * access; for a branch-limited user null means no branch is chosen yet (see pending), never
@@ -56,5 +58,26 @@ export const ShellContext = createContext<ShellUI | null>(null);
 export function useShell() {
   const ctx = useContext(ShellContext);
   if (!ctx) throw new Error("useShell must be used inside the app shell");
+  return ctx;
+}
+
+/**
+ * The menu style shown (Business or Modules) and the menu it gives. Kept apart from the company
+ * context on purpose: switching style re-renders only the navigation, never an open page or form.
+ */
+export type NavValue = {
+  style: MenuStyle;
+  /** False until the user picks a style themselves (then the default, Modules, is shown). */
+  chosen: boolean;
+  setStyle: (style: MenuStyle) => void;
+  /** The groups of the style shown, already limited to what the user may open. */
+  menu: MenuGroup[];
+};
+
+export const NavContext = createContext<NavValue | null>(null);
+
+export function useNav() {
+  const ctx = useContext(NavContext);
+  if (!ctx) throw new Error("useNav must be used inside the app shell");
   return ctx;
 }

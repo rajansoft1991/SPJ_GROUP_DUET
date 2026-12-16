@@ -1,36 +1,24 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { ChevronRight } from "lucide-react";
-import { useEffect, useState } from "react";
-import { DASHBOARD, type MenuGroup } from "@/lib/menu";
+import { useEffect, useId, useMemo, useState } from "react";
+import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL, type MenuGroup, type MenuItem } from "@/lib/menu";
+import { navSections, resolveActive } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   Tooltip,
 } from "@/components/ui/overlay";
-import { useCompany } from "./context";
+import { useCompany, useNav } from "./context";
+import { NavMenuContent } from "./nav-menu-content";
 
-const SECTION_OF: Record<string, string> = { reports: "Insights", admin: "System" };
-
-/** Splits the menu into labelled sections: Modules, Insights (reports), System (administration). */
-function sections(menu: MenuGroup[]) {
-  const out: { label: string; groups: MenuGroup[] }[] = [];
-  for (const g of menu) {
-    const label = SECTION_OF[g.key] ?? "Modules";
-    const last = out[out.length - 1];
-    if (last?.label === label) last.groups.push(g);
-    else out.push({ label, groups: [g] });
-  }
-  return out;
-}
-
+/** Whether a fixed page (the dashboard) is the one shown. Menu items use useActiveItem instead. */
 export function useIsActive() {
   const pathname = usePathname();
   const { href } = useCompany();
@@ -40,17 +28,53 @@ export function useIsActive() {
   };
 }
 
+/**
+ * The one current item of the menu being shown, and its group: the same shared resolver for the
+ * sidebar, the collapsed flyout, the horizontal bar and the mobile drawer, so at most one item is
+ * marked current and its group is the active one.
+ */
+export function useActiveItem(menu: MenuGroup[]) {
+  const pathname = usePathname();
+  const search = useSearchParams();
+  const { href } = useCompany();
+  const base = href("");
+  const query = search?.toString() ?? "";
+  return useMemo(() => {
+    const path = pathname.startsWith(base) ? pathname.slice(base.length) : "";
+    return resolveActive(menu, path, query);
+  }, [menu, pathname, base, query]);
+}
+
+/**
+ * Where a new entry is made, for a create shortcut: a short visible label, and the full sentence as
+ * the link's accessible description (the link's name stays the entry's title).
+ */
+export function EntryTag({ item, id, className }: { item: MenuItem; id: string; className?: string }) {
+  if (!item.entry) return null;
+  return (
+    <>
+      <span aria-hidden className={cn("block truncate text-[0.6875rem] leading-tight text-muted-foreground", className)} data-testid={`entry-${item.key}`} title={ENTRY_HINT[item.entry]}>
+        {ENTRY_LABEL[item.entry]}
+      </span>
+      <span id={id} hidden>
+        {ENTRY_LABEL[item.entry]}. {ENTRY_HINT[item.entry]}
+      </span>
+    </>
+  );
+}
+
 const itemBase =
   "group/item flex h-[var(--nav-item-h)] w-full items-center gap-3 rounded-md px-2.5 text-sm text-sidebar-foreground transition-colors hover:bg-hover hover:text-foreground";
 const itemActive = "bg-primary/10 font-medium text-primary hover:bg-primary/12 hover:text-primary";
 
 /** Navigation used by the vertical sidebar (expanded or collapsed) and the mobile drawer. */
 export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean; onNavigate?: () => void }) {
-  const { menu, href } = useCompany();
+  const { href } = useCompany();
+  const { menu } = useNav();
   const isActive = useIsActive();
   const pathname = usePathname();
-
-  const activeGroup = menu.find((g) => g.items.some((i) => isActive(i.path)))?.key;
+  const active = useActiveItem(menu);
+  const activeGroup = active?.groupKey;
   const [open, setOpen] = useState<Set<string>>(() => new Set(activeGroup ? [activeGroup] : []));
 
   // Open the group of the page being shown after any navigation.
@@ -87,14 +111,21 @@ export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean
         </Tooltip>
       </div>
 
-      {sections(menu).map((section) => (
-        <div key={section.label} className="space-y-1">
+      {navSections(menu).map((section) => (
+        <div key={section.id} className="space-y-1" data-section={section.id}>
           {collapsed ? <div className="mx-auto mb-2 h-px w-6 bg-border" /> : <SectionLabel>{section.label}</SectionLabel>}
           {section.groups.map((g) =>
             collapsed ? (
-              <CollapsedGroup key={g.key} group={g} onNavigate={onNavigate} />
+              <CollapsedGroup key={g.key} group={g} current={active?.groupKey === g.key ? active.itemKey : null} onNavigate={onNavigate} />
             ) : (
-              <ExpandedGroup key={g.key} group={g} open={open.has(g.key)} onToggle={() => toggle(g.key)} onNavigate={onNavigate} />
+              <ExpandedGroup
+                key={g.key}
+                group={g}
+                current={active?.groupKey === g.key ? active.itemKey : null}
+                open={open.has(g.key)}
+                onToggle={() => toggle(g.key)}
+                onNavigate={onNavigate}
+              />
             ),
           )}
         </div>
@@ -111,18 +142,21 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 
 function ExpandedGroup({
   group,
+  current,
   open,
   onToggle,
   onNavigate,
 }: {
   group: MenuGroup;
+  /** Key of the current item when it is in this group. */
+  current: string | null;
   open: boolean;
   onToggle: () => void;
   onNavigate?: () => void;
 }) {
   const { href } = useCompany();
-  const isActive = useIsActive();
-  const hasActive = group.items.some((i) => isActive(i.path));
+  const uid = useId();
+  const hasActive = current !== null;
   const Icon = group.icon;
   return (
     <div>
@@ -130,6 +164,7 @@ function ExpandedGroup({
         type="button"
         onClick={onToggle}
         aria-expanded={open}
+        data-active-group={hasActive ? "" : undefined}
         className={cn(itemBase, hasActive && !open && "text-primary")}
       >
         <Icon className={cn("size-[1.125rem] shrink-0", hasActive && "text-primary")} />
@@ -143,22 +178,32 @@ function ExpandedGroup({
         )}
       >
         <ul className="ml-[1.3rem] overflow-hidden border-l pl-2.5">
+          {group.note && (
+            <li className="mt-1 px-2.5 text-[0.71875rem] leading-snug text-muted-foreground" data-testid={`note-${group.key}`}>
+              {group.note}
+            </li>
+          )}
           {group.items.map((item) => {
-            const active = isActive(item.path);
+            const active = item.key === current;
             return (
-              <li key={item.path} className="first:mt-1 last:mb-1">
+              <li key={item.key} className="first:mt-1 last:mb-1">
                 <Link
                   href={href(item.path)}
                   onClick={onNavigate}
                   tabIndex={open ? undefined : -1}
                   aria-current={active ? "page" : undefined}
+                  aria-describedby={item.entry ? `${uid}-${item.key}` : undefined}
                   className={cn(
-                    "relative flex h-[calc(var(--nav-item-h)-0.25rem)] items-center rounded-md px-2.5 text-[0.84375rem] text-muted-foreground transition-colors hover:bg-hover hover:text-foreground",
+                    "relative flex items-center rounded-md px-2.5 text-[0.84375rem] text-muted-foreground transition-colors hover:bg-hover hover:text-foreground",
+                    item.entry ? "min-h-[calc(var(--nav-item-h)-0.25rem)] py-1" : "h-[calc(var(--nav-item-h)-0.25rem)]",
                     active && "bg-primary/8 font-medium text-primary hover:text-primary",
                   )}
                 >
                   {active && <span className="absolute -left-[0.72rem] top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-primary" />}
-                  <span className="truncate">{item.title}</span>
+                  <span className="min-w-0">
+                    <span className="block truncate">{item.title}</span>
+                    <EntryTag item={item} id={`${uid}-${item.key}`} className="font-normal" />
+                  </span>
                 </Link>
               </li>
             );
@@ -170,10 +215,10 @@ function ExpandedGroup({
 }
 
 /** Collapsed sidebar: an icon that opens the group's pages as a flyout menu. */
-function CollapsedGroup({ group, onNavigate }: { group: MenuGroup; onNavigate?: () => void }) {
+function CollapsedGroup({ group, current, onNavigate }: { group: MenuGroup; current: string | null; onNavigate?: () => void }) {
   const { href } = useCompany();
-  const isActive = useIsActive();
-  const hasActive = group.items.some((i) => isActive(i.path));
+  const uid = useId();
+  const hasActive = current !== null;
   const Icon = group.icon;
   return (
     <DropdownMenu modal={false}>
@@ -182,13 +227,14 @@ function CollapsedGroup({ group, onNavigate }: { group: MenuGroup; onNavigate?: 
           <button
             type="button"
             aria-label={group.title}
+            data-active-group={hasActive ? "" : undefined}
             className={cn(itemBase, "justify-center px-0 data-[state=open]:bg-hover", hasActive && itemActive)}
           >
             <Icon className="size-[1.125rem]" />
           </button>
         </DropdownMenuTrigger>
       </Tooltip>
-      <DropdownMenuContent side="right" align="start" sideOffset={14} className="w-60">
+      <NavMenuContent side="right" align="start" sideOffset={14} className="w-60">
         <DropdownMenuLabel className="flex items-center gap-2 text-foreground">
           <Icon className="size-4 text-muted-foreground" />
           {group.title}
@@ -196,17 +242,25 @@ function CollapsedGroup({ group, onNavigate }: { group: MenuGroup; onNavigate?: 
         <DropdownMenuSeparator />
         {group.items.map((item) => {
           const ItemIcon = item.icon;
-          const active = isActive(item.path);
+          const active = item.key === current;
           return (
-            <DropdownMenuItem key={item.path} asChild className={cn(active && "bg-primary/10 text-primary [&_svg]:text-primary")}>
-              <Link href={href(item.path)} onClick={onNavigate}>
+            <DropdownMenuItem key={item.key} asChild className={cn(active && "bg-primary/10 text-primary [&_svg]:text-primary")}>
+              <Link
+                href={href(item.path)}
+                onClick={onNavigate}
+                aria-current={active ? "page" : undefined}
+                aria-describedby={item.entry ? `${uid}-${item.key}` : undefined}
+              >
                 <ItemIcon />
-                {item.title}
+                <span className="min-w-0">
+                  <span className="block truncate">{item.title}</span>
+                  <EntryTag item={item} id={`${uid}-${item.key}`} />
+                </span>
               </Link>
             </DropdownMenuItem>
           );
         })}
-      </DropdownMenuContent>
+      </NavMenuContent>
     </DropdownMenu>
   );
 }

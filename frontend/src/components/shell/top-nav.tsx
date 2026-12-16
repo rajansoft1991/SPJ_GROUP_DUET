@@ -11,6 +11,7 @@ import { useCompany, useShell } from "./context";
 import { ContextSelector } from "./context-selector";
 import { Logo } from "./logo";
 import { CustomizerButton, NotificationsMenu, ThemeMenu, UserMenu } from "./menus";
+import { MenuStyleSwitch } from "./menu-style";
 
 export function TopNav() {
   const { prefs, update } = usePreferences();
@@ -48,6 +49,9 @@ export function TopNav() {
         <ContextSelector />
 
         <div className="flex-1" />
+
+        {/* Phones have it at the top of the menu drawer. */}
+        <MenuStyleSwitch className="mr-1.5 hidden md:flex" />
 
         <button
           type="button"

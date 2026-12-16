@@ -146,6 +146,15 @@ make (G). In short, today:
 - Modules are decided once per Company (union of its Types, then the Company's own on, off or
   follow switch), not per branch or per Type.
 - Only general modules exist; no industry-specific module is built yet.
+- Navigation has one source: every page and new-entry link is defined once in
+  `frontend/src/lib/menu.ts` (stable keys); the Modules menu, the Business menu, the dashboard and
+  search are derived from it (docs/NAVIGATION_COVERAGE.md). The Business / Modules switch changes
+  navigation only: it grants nothing, never changes the URL, the working context or an open page,
+  and is remembered per user and group in this browser only (no cross-device sync). It is not
+  View 09.
+- Masters (customers, suppliers, items, accounts, BOMs) are owned by one Company today. The target
+  of group-level reusable definitions plus company facts is recorded in docs/MASTER_REGISTER.md and
+  docs/MASTER_DASHBOARD_DESIGN.md; it is not built, and changing ownership needs separate approval.
 
 Do not present a limitation as a business rule, or a future requirement as built. Recording the
 owner's decisions changes no runtime behaviour: building any of them needs its own approved scope.

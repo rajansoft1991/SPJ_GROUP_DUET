@@ -2,11 +2,14 @@
 
 import Link from "next/link";
 import { ChevronDown } from "lucide-react";
-import { DASHBOARD } from "@/lib/menu";
+import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL } from "@/lib/menu";
+import { orderedGroups } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
-import { useCompany } from "./context";
-import { useIsActive } from "./nav-tree";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
+import { NavMenuContent } from "./nav-menu-content";
+import { useCompany, useNav } from "./context";
+import { useActiveItem, useIsActive } from "./nav-tree";
+import { BusinessContext } from "./menu-style";
 
 const tab =
   "inline-flex h-9 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium text-muted-foreground outline-none transition-colors hover:bg-hover hover:text-foreground data-[state=open]:bg-hover data-[state=open]:text-foreground [&_svg]:size-4";
@@ -14,8 +17,10 @@ const tabActive = "text-primary hover:text-primary";
 
 /** Horizontal menu bar under the top bar: one dropdown per module, with a short description per page. */
 export function HorizontalMenu() {
-  const { menu, href } = useCompany();
+  const { href } = useCompany();
+  const { menu } = useNav();
   const isActive = useIsActive();
+  const current = useActiveItem(menu);
   const DashIcon = DASHBOARD.icon;
   const dashActive = isActive(DASHBOARD.path);
 
@@ -27,23 +32,25 @@ export function HorizontalMenu() {
           {DASHBOARD.title}
           {dashActive && <ActiveBar />}
         </Link>
-        {menu.map((g) => {
+        <BusinessContext compact className="mx-2 max-w-[18rem] shrink-0" />
+        {orderedGroups(menu).map((g) => {
           const Icon = g.icon;
-          const active = g.items.some((i) => isActive(i.path));
+          const active = current?.groupKey === g.key;
           return (
             <DropdownMenu key={g.key} modal={false}>
-              <DropdownMenuTrigger className={cn(tab, active && tabActive, "relative")}>
+              <DropdownMenuTrigger className={cn(tab, active && tabActive, "relative")} data-active-group={active ? "" : undefined}>
                 <Icon />
                 {g.title}
                 <ChevronDown className="!size-3.5 opacity-60" />
                 {active && <ActiveBar />}
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" sideOffset={8} className="w-80 p-1.5">
+              <NavMenuContent align="start" sideOffset={8} className="w-80 p-1.5">
+                {g.note && <p className="px-2.5 pb-1.5 pt-1 text-[0.75rem] leading-snug text-muted-foreground">{g.note}</p>}
                 {g.items.map((item) => {
                   const ItemIcon = item.icon;
-                  const itemActive = isActive(item.path);
+                  const itemActive = active && current?.itemKey === item.key;
                   return (
-                    <DropdownMenuItem key={item.path} asChild className="items-start gap-3 px-2.5 py-2">
+                    <DropdownMenuItem key={item.key} asChild className="items-start gap-3 px-2.5 py-2">
                       <Link href={href(item.path)} aria-current={itemActive ? "page" : undefined}>
                         <span
                           className={cn(
@@ -56,12 +63,17 @@ export function HorizontalMenu() {
                         <span className="min-w-0">
                           <span className={cn("block font-medium", itemActive && "text-primary")}>{item.title}</span>
                           <span className="block text-[0.78125rem] leading-snug text-muted-foreground">{item.description}</span>
+                          {item.entry && (
+                            <span className="mt-0.5 block text-[0.75rem] leading-snug text-muted-foreground" data-testid={`entry-${item.key}`}>
+                              <span className="font-medium text-foreground/80">{ENTRY_LABEL[item.entry]}.</span> {ENTRY_HINT[item.entry]}
+                            </span>
+                          )}
                         </span>
                       </Link>
                     </DropdownMenuItem>
                   );
                 })}
-              </DropdownMenuContent>
+              </NavMenuContent>
             </DropdownMenu>
           );
         })}
