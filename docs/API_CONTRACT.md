@@ -65,6 +65,15 @@ departments is built or promised in B03.
   stricter access, removing a status or error code, removing or retyping a response field,
   making a response field nullable or optional, a new enum value in a response, a new required
   request field, removing an allowed request value.
+- The comparison follows use, not names. For each endpoint the old request schema is compared
+  with the new request schema, and the old schema of each response status with the new schema of
+  the same status, through nested schemas, arrays and maps, so pointing an endpoint at another
+  existing schema is compared too. Responses may not lose or loosen a field. Requests must still
+  take every body old callers sent: no request field removed (unknown fields are refused), no
+  narrower type, no nullable or optional field becoming non-null or required, no value
+  restriction added or tightened. A schema used both ways (such as `Preferences`) gets both
+  rules. A narrower response value or type, a wider request type, a request field made optional
+  or nullable, and a new optional request field are compatible.
 - Unknown request fields are refused (400 `bad_request`). Unsafe methods need the
   `X-Requested-With` header (403 `csrf`). Errors are
   `{"error":{"code","message","fields"?,"details"?,"reasons"?}}`; `reasons` comes only with 503
@@ -79,7 +88,8 @@ departments is built or promised in B03.
 | Codes reached elsewhere | `backend/cmd/api` `TestCoveredByTestsExist`, `backend/internal/backup` `TestGuardAnswers` | a `coveredBy` entry naming a test that does not exist; the restore guard no longer answering 503 `restoring` or `not_ready` with the Error body |
 | Client types | `backend/cmd/api` `TestClientTypesMatchContract` | a frontend type reading a field the contract lacks, expecting non-null or always-present where the contract allows null or absence, or missing an enum value; a request type sending a value the contract refuses |
 | Route inventory | `backend/cmd/api` `TestRouteInventory` | a contract endpoint not registered or with other access or scope; a frontend call to a path no route serves; an unclassified middleware; API_ROUTES.md out of date |
-| No breaking change | `backend/internal/apicontract` `TestNoBreakingChange` | any change in the list above against the copy of contract.json on `main` (skipped with a note while main has no copy, until B03 merges) |
+| No breaking change | `backend/internal/apicontract` `TestNoBreakingChange` | any change in the list above against the copy of contract.json on `main`; while main has no copy, it runs against the PR's own contract and the rules are proven by the next row |
+| Breaking-change rules on the real contract | `backend/internal/apicontract` `TestBreakingOnCurrentContract` | one change at a time to the current v1 contract, named schemas kept: `auth.login` 200 pointed at `Preferences`, its request at `EmailRequest`, `LoginRequest.email` retyped or narrowed to one value, `LoginRequest.password` removed or made required, `Preferences.theme` narrowed (also a request body) not reported; or a compatible change (new optional field, response-only enum narrowed, same shape under a new name) reported. Runs on every PR without main |
 | Checker self-tests | `backend/internal/apicontract` | the validator, breaking-change rules, TypeScript reader or route matcher stop catching their synthetic cases |
 
 The server test covers, per endpoint: allowed; not signed in (401 `unauthenticated`); not a

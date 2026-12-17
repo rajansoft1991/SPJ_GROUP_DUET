@@ -292,9 +292,17 @@ func (c *Contract) ValidateSchema(name string, v any, at string) []string {
 }
 
 // Breaking lists the changes from old to new that would break a client or caller of version
-// old: an endpoint or response removed or changed, a response field removed, retyped, made
-// nullable or optional, a request field added as required or an allowed value removed, or
-// stricter access.
+// old: an endpoint or response removed or changed, stricter access, or a change to the schema an
+// endpoint actually uses for its request or for one of its responses.
+//
+// Schemas are matched by use, not by name: for every endpoint, the old request schema is compared
+// with the new request schema, and the old schema of each response status with the new schema of
+// the same status, field by field and through nested schemas, arrays and maps. A response may not
+// lose a field or loosen one (retyped, nullable, may be absent, a value the old client does not
+// know). A request must still accept every body the old one accepted: no new required field, no
+// field removed (request bodies are decoded with unknown fields refused), no narrower type, no
+// field that was nullable or optional becoming non-null or required, and no value restriction
+// added or tightened. A named schema that no endpoint uses any more is not itself a break.
 func Breaking(old, new *Contract) []string {
 	var out []string
 	add := func(format string, a ...any) { out = append(out, fmt.Sprintf(format, a...)) }
@@ -322,6 +330,9 @@ func Breaking(old, new *Contract) []string {
 			}
 			if (or.Schema == "") != (nr.Schema == "") {
 				add("%s %d: body added or removed", oe.ID, or.Status)
+			} else if or.Schema != "" {
+				d := differ{old: old, new: new, seen: map[string]bool{}}
+				out = append(out, d.response(fmt.Sprintf("%s %d response", oe.ID, or.Status), or.Schema, nr.Schema)...)
 			}
 			for _, code := range or.Codes {
 				if !contains(nr.Codes, code) {
@@ -334,82 +345,52 @@ func Breaking(old, new *Contract) []string {
 				add("%s: new success status %d", oe.ID, nr.Status)
 			}
 		}
-		if oe.Request != "" || ne.Request != "" {
-			if (oe.Request == "") != (ne.Request == "") {
-				add("%s: request body added or removed", oe.ID)
-			}
-		}
-	}
-	// Schemas are compared by how they are used: response schemas may not lose or loosen a
-	// field; request schemas may not gain a required field or lose an allowed value.
-	resp, req := map[string]bool{}, map[string]bool{}
-	var mark func(c *Contract, name string, into map[string]bool)
-	mark = func(c *Contract, name string, into map[string]bool) {
-		if into[name] {
-			return
-		}
-		into[name] = true
-		for _, f := range c.Schemas[name].Fields {
-			for g := &f; g != nil; g = g.Items {
-				if g.Type == "ref" {
-					mark(c, g.Ref, into)
-				}
-			}
-		}
-	}
-	for _, e := range old.Endpoints {
-		for _, r := range e.Responses {
-			if r.Schema != "" {
-				mark(old, r.Schema, resp)
-			}
-		}
-		if e.Request != "" {
-			mark(old, e.Request, req)
-		}
-	}
-	for _, name := range sortedKeys(old.Schemas) {
-		ns, ok := new.Schemas[name]
-		if !ok {
-			add("schema %s removed", name)
-			continue
-		}
-		prev := old.Schemas[name]
-		if resp[name] {
-			for _, k := range sortedKeys(prev.Fields) {
-				nf, ok := ns.Fields[k]
-				if !ok {
-					add("%s.%s: response field removed", name, k)
-					continue
-				}
-				out = append(out, looser(name+"."+k, prev.Fields[k], nf)...)
-			}
-		}
-		if req[name] {
-			for _, k := range sortedKeys(ns.Fields) {
-				of, ok := prev.Fields[k]
-				if !ok && !ns.Fields[k].Optional {
-					add("%s.%s: new required request field", name, k)
-				}
-				if ok {
-					for _, v := range of.Enum {
-						if len(ns.Fields[k].Enum) > 0 && !contains(ns.Fields[k].Enum, v) {
-							add("%s.%s: request value %q no longer allowed", name, k, v)
-						}
-					}
-				}
-			}
+		switch {
+		case oe.Request == "" && ne.Request == "":
+		case (oe.Request == "") != (ne.Request == ""):
+			add("%s: request body added or removed", oe.ID)
+		default:
+			d := differ{old: old, new: new, seen: map[string]bool{}}
+			out = append(out, d.request(oe.ID+" request", oe.Request, ne.Request)...)
 		}
 	}
 	sort.Strings(out)
 	return out
 }
 
-// looser reports a response field that a client of old can no longer rely on.
-func looser(at string, o, n Field) []string {
+// differ compares the schema an endpoint used in old with the one it uses in new.
+type differ struct {
+	old, new *Contract
+	seen     map[string]bool // schema pairs already compared, so recursive schemas end
+}
+
+// response reports what a client reading old schema o can no longer rely on in new schema n.
+func (d differ) response(at, o, n string) []string {
+	k := "r:" + o + ">" + n
+	if d.seen[k] {
+		return nil
+	}
+	d.seen[k] = true
+	oldS, newS := d.old.Schemas[o], d.new.Schemas[n]
 	var out []string
-	if o.Type != n.Type || o.Ref != n.Ref {
-		out = append(out, fmt.Sprintf("%s: type %s%s became %s%s", at, o.Type, o.Ref, n.Type, n.Ref))
-		return out
+	if o != n {
+		at += " (" + o + " to " + n + ")"
+	}
+	for _, f := range sortedKeys(oldS.Fields) {
+		nf, ok := newS.Fields[f]
+		if !ok {
+			out = append(out, at+"."+f+": response field removed")
+			continue
+		}
+		out = append(out, d.respField(at+"."+f, oldS.Fields[f], nf)...)
+	}
+	return out
+}
+
+func (d differ) respField(at string, o, n Field) []string {
+	var out []string
+	if !respType(o.Type, n.Type) {
+		return append(out, fmt.Sprintf("%s: type %s became %s", at, o.Type, n.Type))
 	}
 	if n.Nullable && !o.Nullable {
 		out = append(out, at+": became nullable")
@@ -418,20 +399,90 @@ func looser(at string, o, n Field) []string {
 		out = append(out, at+": may now be absent")
 	}
 	if len(o.Enum) > 0 {
+		if len(n.Enum) == 0 {
+			out = append(out, at+": no longer limited to known values")
+		}
 		for _, v := range n.Enum {
 			if !contains(o.Enum, v) {
 				out = append(out, fmt.Sprintf("%s: new value %q a client of the old version does not know", at, v))
 			}
 		}
-		if len(n.Enum) == 0 {
-			out = append(out, at+": no longer limited to known values")
-		}
+	}
+	if o.Type == "ref" {
+		out = append(out, d.response(at, o.Ref, n.Ref)...)
 	}
 	if o.Items != nil && n.Items != nil {
-		out = append(out, looser(at+"[]", *o.Items, *n.Items)...)
+		out = append(out, d.respField(at+"[]", *o.Items, *n.Items)...)
 	}
 	return out
 }
+
+// request reports bodies a caller of old schema o sent that new schema n would refuse.
+func (d differ) request(at, o, n string) []string {
+	k := "q:" + o + ">" + n
+	if d.seen[k] {
+		return nil
+	}
+	d.seen[k] = true
+	oldS, newS := d.old.Schemas[o], d.new.Schemas[n]
+	var out []string
+	if o != n {
+		at += " (" + o + " to " + n + ")"
+	}
+	for _, f := range sortedKeys(oldS.Fields) {
+		nf, ok := newS.Fields[f]
+		if !ok {
+			out = append(out, at+"."+f+": request field removed; unknown fields are refused, so old callers fail")
+			continue
+		}
+		out = append(out, d.reqField(at+"."+f, oldS.Fields[f], nf)...)
+	}
+	for _, f := range sortedKeys(newS.Fields) {
+		if _, ok := oldS.Fields[f]; !ok && !newS.Fields[f].Optional {
+			out = append(out, at+"."+f+": new required request field")
+		}
+	}
+	return out
+}
+
+func (d differ) reqField(at string, o, n Field) []string {
+	var out []string
+	if !reqType(o.Type, n.Type) {
+		return append(out, fmt.Sprintf("%s: type %s became %s", at, o.Type, n.Type))
+	}
+	if o.Nullable && !n.Nullable {
+		out = append(out, at+": null no longer accepted")
+	}
+	if o.Optional && !n.Optional {
+		out = append(out, at+": became required")
+	}
+	if len(n.Enum) > 0 {
+		if len(o.Enum) == 0 {
+			out = append(out, fmt.Sprintf("%s: now limited to %v", at, n.Enum))
+		}
+		for _, v := range o.Enum {
+			if !contains(n.Enum, v) {
+				out = append(out, fmt.Sprintf("%s: request value %q no longer allowed", at, v))
+			}
+		}
+	}
+	if o.Type == "ref" {
+		out = append(out, d.request(at, o.Ref, n.Ref)...)
+	}
+	if o.Items != nil && n.Items != nil {
+		out = append(out, d.reqField(at+"[]", *o.Items, *n.Items)...)
+	}
+	return out
+}
+
+// respType: a response may keep its type or narrow it (string to uuid or timestamp, number to
+// integer); a client of old still reads it.
+func respType(o, n string) bool {
+	return o == n || (o == "string" && (n == "uuid" || n == "timestamp")) || (o == "number" && n == "integer")
+}
+
+// reqType: a request may keep its type or widen it, so everything old callers sent is still taken.
+func reqType(o, n string) bool { return respType(n, o) }
 
 func contains(xs []string, s string) bool {
 	for _, x := range xs {

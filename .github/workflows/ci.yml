@@ -53,13 +53,13 @@ jobs:
       - name: Module boundaries (F12; must not skip)
         run: |
           go test -count=1 -v ./internal/archcheck/ | tee archcheck.log
-          ../scripts/ci/require-ran.sh archcheck.log TestRepositoryBoundaries TestModulesDocDiagram TestCheckCatchesViolations TestScanReadsSource
+          ../scripts/ci/require-ran.sh archcheck.log TestRepositoryBoundaries TestModulesDocDiagram TestCheckCatchesViolations TestScanReadsSource TestScanWriteForms
       - name: API contract, client types and route inventory (F13; must not skip)
         run: |
-          go test -count=1 -v -run '^(TestParseRejectsMalformed|TestValidateSchema|TestBreaking|TestClientMismatches|TestScanAndMatch|TestContractFileIsWellFormed)$' ./internal/apicontract/ | tee apicontract.log
+          go test -count=1 -v -run '^(TestParseRejectsMalformed|TestValidateSchema|TestBreaking|TestBreakingOnCurrentContract|TestClientMismatches|TestScanAndMatch|TestContractFileIsWellFormed)$' ./internal/apicontract/ | tee apicontract.log
           go test -count=1 -v -run '^(TestRouteInventory|TestClientTypesMatchContract|TestCoveredByTestsExist)$' ./cmd/api/ | tee routes.log
           go test -count=1 -v -run '^TestGuardAnswers$' ./internal/backup/ | tee guard.log
-          ../scripts/ci/require-ran.sh apicontract.log TestParseRejectsMalformed TestValidateSchema TestBreaking TestClientMismatches TestScanAndMatch TestContractFileIsWellFormed
+          ../scripts/ci/require-ran.sh apicontract.log TestParseRejectsMalformed TestValidateSchema TestBreaking TestBreakingOnCurrentContract TestClientMismatches TestScanAndMatch TestContractFileIsWellFormed
           ../scripts/ci/require-ran.sh routes.log TestRouteInventory TestClientTypesMatchContract TestCoveredByTestsExist
           ../scripts/ci/require-ran.sh guard.log TestGuardAnswers
       # A v1 change that would break a v1 client fails here. Until B03 merges, main has no contract
@@ -72,7 +72,11 @@ jobs:
             SPJ_CONTRACT_BASE="$RUNNER_TEMP/contract-main.json" go test -count=1 -v -run '^TestNoBreakingChange$' ./internal/apicontract/ | tee breaking.log
             ../scripts/ci/require-ran.sh breaking.log TestNoBreakingChange
           else
-            echo "main has no API contract yet; the comparison starts once B03 is merged."
+            echo "main has no API contract yet; the comparison against main starts once B03 is merged."
+            echo "TestBreakingOnCurrentContract above already ran the breaking-change rules on this contract; the comparison code runs here on the PR's own contract as well."
+            cp internal/apicontract/contract.json "$RUNNER_TEMP/contract-self.json"
+            SPJ_CONTRACT_BASE="$RUNNER_TEMP/contract-self.json" go test -count=1 -v -run '^TestNoBreakingChange$' ./internal/apicontract/ | tee breaking.log
+            ../scripts/ci/require-ran.sh breaking.log TestNoBreakingChange
           fi
       # Database tests below are mandatory: SPJ_REQUIRE_DB_TESTS=1 turns a missing target into a failure,
       # and require-ran.sh fails the step when a test was skipped or did not run. Test databases must have

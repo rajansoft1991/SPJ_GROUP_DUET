@@ -223,3 +223,125 @@ func TestContractFileIsWellFormed(t *testing.T) {
 		t.Fatalf("contract = %s %s with %d endpoints and %d gaps", c.Version, c.Base, len(c.Endpoints), len(c.Gaps))
 	}
 }
+
+// TestBreakingOnCurrentContract changes the real v1 contract one thing at a time, keeping every
+// named schema present, so the comparison must follow the schema each endpoint actually uses
+// (Correction Round 1 of PR #42, finding 2). It needs no copy of main, so it runs on every PR,
+// including the first one where main has no contract yet.
+func TestBreakingOnCurrentContract(t *testing.T) {
+	raw, err := os.ReadFile("contract.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := mustParse(t, string(raw))
+	change := func(f func(m map[string]any)) *Contract {
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		f(m)
+		b, _ := json.Marshal(m)
+		return mustParse(t, string(b))
+	}
+	fields := func(m map[string]any, schema string) map[string]any {
+		return m["schemas"].(map[string]any)[schema].(map[string]any)["fields"].(map[string]any)
+	}
+	login := func(m map[string]any) map[string]any {
+		for _, e := range m["endpoints"].([]any) {
+			if e.(map[string]any)["id"] == "auth.login" {
+				return e.(map[string]any)
+			}
+		}
+		t.Fatal("auth.login is not in the contract")
+		return nil
+	}
+	status := func(e map[string]any, code float64) map[string]any {
+		for _, r := range e["responses"].([]any) {
+			if r.(map[string]any)["status"] == code {
+				return r.(map[string]any)
+			}
+		}
+		t.Fatalf("no response %v", code)
+		return nil
+	}
+	if b := Breaking(old, change(func(map[string]any) {})); len(b) != 0 {
+		t.Fatalf("unchanged contract reported breaking: %v", b)
+	}
+	breaking := []struct {
+		name, want string
+		f          func(m map[string]any)
+	}{
+		{"auth.login 200 LoginResponse to Preferences", "auth.login 200 response (LoginResponse to Preferences).challenge: response field removed",
+			func(m map[string]any) { status(login(m), 200)["schema"] = "Preferences" }},
+		{"auth.login request LoginRequest to EmailRequest", "auth.login request (LoginRequest to EmailRequest).password: request field removed",
+			func(m map[string]any) { login(m)["request"] = "EmailRequest" }},
+		{"LoginRequest.email string to number", "auth.login request.email: type string became number",
+			func(m map[string]any) { fields(m, "LoginRequest")["email"] = map[string]any{"type": "number"} }},
+		{"LoginRequest.password removed", "auth.login request.password: request field removed",
+			func(m map[string]any) { delete(fields(m, "LoginRequest"), "password") }},
+		{"LoginRequest.email narrowed to one value", "auth.login request.email: now limited to [a@example.test]",
+			func(m map[string]any) {
+				fields(m, "LoginRequest")["email"] = map[string]any{"type": "string", "enum": []any{"a@example.test"}}
+			}},
+		{"positive control: Preferences.theme removed", ".theme: response field removed",
+			func(m map[string]any) { delete(fields(m, "Preferences"), "theme") }},
+		{"enum narrowed on a schema that is also a request body", "me.preferences.put request.theme: request value \"system\" no longer allowed",
+			func(m map[string]any) {
+				fields(m, "Preferences")["theme"] = map[string]any{"type": "string", "enum": []any{"dark", "light"}}
+			}},
+		{"request field became required", "auth.login request.password: became required",
+			func(m map[string]any) {
+				fields(m, "LoginRequest")["password"] = map[string]any{"type": "string", "optional": true}
+			}},
+	}
+	for _, c := range breaking {
+		t.Run("breaking/"+c.name, func(t *testing.T) {
+			o, n := old, change(c.f)
+			if c.name == "request field became required" {
+				o, n = n, old // optional in the old version, required in the new
+			}
+			b := Breaking(o, n)
+			found := false
+			for _, x := range b {
+				if strings.Contains(x, c.want) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("want a finding containing %q, got %v", c.want, b)
+			}
+		})
+	}
+	compatible := []struct {
+		name string
+		f    func(m map[string]any)
+	}{
+		{"new optional request field", func(m map[string]any) {
+			fields(m, "LoginRequest")["remember"] = map[string]any{"type": "boolean", "optional": true}
+		}},
+		{"request field becomes optional", func(m map[string]any) {
+			fields(m, "LoginRequest")["password"] = map[string]any{"type": "string", "optional": true}
+		}},
+		{"request field accepts null", func(m map[string]any) {
+			fields(m, "LoginRequest")["email"] = map[string]any{"type": "string", "nullable": true}
+		}},
+		{"new response field", func(m map[string]any) {
+			fields(m, "LoginResponse")["hint"] = map[string]any{"type": "string", "optional": true}
+		}},
+		{"response-only enum narrowed", func(m map[string]any) {
+			fields(m, "Branch")["kind"] = map[string]any{"type": "string", "enum": []any{"branch", "head_office"}}
+		}},
+		{"same shape under a new name", func(m map[string]any) {
+			s := m["schemas"].(map[string]any)
+			s["SignInRequest"] = s["LoginRequest"]
+			login(m)["request"] = "SignInRequest"
+		}},
+	}
+	for _, c := range compatible {
+		t.Run("compatible/"+c.name, func(t *testing.T) {
+			if b := Breaking(old, change(c.f)); len(b) != 0 {
+				t.Fatalf("compatible change reported breaking: %v", b)
+			}
+		})
+	}
+}
