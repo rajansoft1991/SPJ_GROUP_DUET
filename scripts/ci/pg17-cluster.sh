@@ -5,19 +5,31 @@
 #   pg17-cluster.sh start     make and start a temporary cluster owned by this job, on a free port
 #   pg17-cluster.sh stop      stop and delete that cluster and the files this script added
 #
-# Only resources this script creates are touched: it never stops, drops or reconfigures a cluster or
-# service it did not create, and never removes an apt source it did not add. The job's cluster lives
-# under $SPJ_PG_ROOT (default $RUNNER_TEMP/spj-pg17) and listens on localhost only. "start" writes
-# SPJ_PG_PORT, SPJ_PG_ROOT, SPJ_PG_BIN and the PGHOST/PGPORT/PGUSER/PGPASSWORD defaults to $GITHUB_ENV
-# (or prints them when run outside Actions), and puts the PostgreSQL 17 programs on $GITHUB_PATH.
+# Ownership: the first install or start makes a new directory with mktemp under $RUNNER_TEMP
+# (spj-pg17.XXXXXX), writes a random owner mark into it and records SPJ_PG_ROOT and SPJ_PG_OWNER in
+# $GITHUB_ENV. Every file the script adds outside that directory (apt source, key, createcluster
+# drop-in) is listed in the directory's "created" record, and only when the file did not exist before.
+# "stop" acts only when SPJ_PG_ROOT carries the matching owner mark; otherwise it refuses and changes
+# nothing. It removes only the listed files, and if a running cluster does not stop it keeps the
+# cluster's directory and fails. It never stops, drops or reconfigures a cluster or service it did not
+# create. The cluster listens on localhost only. "start" writes SPJ_PG_PORT, SPJ_PG_ROOT, SPJ_PG_BIN
+# and the PGHOST/PGPORT/PGUSER/PGPASSWORD defaults to $GITHUB_ENV (or prints them outside Actions),
+# and puts the PostgreSQL 17 programs on $GITHUB_PATH.
 # Synthetic CI credentials only: user postgres, password postgres, scram-sha-256.
+#
+# scripts/ci/pg17-cluster_test.sh tests this script with harmless stubs; SPJ_CI_ETC moves the system
+# paths under a sandbox for that test only.
 set -euo pipefail
 
 PGDG_KEY_FINGERPRINT=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
-OUR_LIST=/etc/apt/sources.list.d/spj-ci-pgdg.list
-OUR_KEY=/usr/share/keyrings/spj-ci-pgdg.asc
-OUR_CREATECLUSTER=/etc/postgresql-common/createcluster.d/spj-ci-no-main-cluster.conf
-ROOT="${SPJ_PG_ROOT:-${RUNNER_TEMP:-/tmp}/spj-pg17}"
+ETC="${SPJ_CI_ETC:-}"
+OUR_LIST="$ETC/etc/apt/sources.list.d/spj-ci-pgdg.list"
+OUR_KEY="$ETC/usr/share/keyrings/spj-ci-pgdg.asc"
+OUR_CREATECLUSTER="$ETC/etc/postgresql-common/createcluster.d/spj-ci-no-main-cluster.conf"
+OS_RELEASE="${ETC:+$ETC/etc/os-release}"; OS_RELEASE="${OS_RELEASE:-/etc/os-release}"
+TMPBASE="${RUNNER_TEMP:-/tmp}"
+MARK=.spj-ci-owner
+ROOT=""
 BIN="${SPJ_PG_BIN:-/usr/lib/postgresql/17/bin}"
 MAJOR="${SPJ_PG_MAJOR:-17}"  # only a local dry run on another major sets this
 
@@ -25,11 +37,39 @@ emit() { # name value
   if [ -n "${GITHUB_ENV:-}" ]; then echo "$1=$2" >> "$GITHUB_ENV"; else echo "export $1=$2"; fi
 }
 
+# owned DIR: true when DIR carries this job's owner mark.
+owned() {
+  [ -n "${SPJ_PG_OWNER:-}" ] && [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/$MARK" ] \
+    && [ "$(cat "$1/$MARK")" = "$SPJ_PG_OWNER" ]
+}
+
+# use_root: reuse this job's directory from an earlier step, or make a new one.
+use_root() {
+  if [ -n "${SPJ_PG_ROOT:-}" ] && owned "$SPJ_PG_ROOT"; then ROOT="$SPJ_PG_ROOT"; return; fi
+  ROOT="$(mktemp -d "$TMPBASE/spj-pg17.XXXXXX")"
+  SPJ_PG_OWNER="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  printf '%s' "$SPJ_PG_OWNER" > "$ROOT/$MARK"
+  : > "$ROOT/created"
+  export SPJ_PG_ROOT="$ROOT"
+  emit SPJ_PG_ROOT "$ROOT"
+  emit SPJ_PG_OWNER "$SPJ_PG_OWNER"
+}
+
+# add_file PATH: write stdin to PATH only if PATH does not exist yet, and record it as ours.
+add_file() {
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    echo "$1 already exists; leaving it as it is"; cat >/dev/null; return 0
+  fi
+  sudo install -d -m 0755 "$(dirname "$1")"
+  sudo tee "$1" >/dev/null
+  echo "$1" >> "$ROOT/created"
+}
+
 install_pg() {
+  use_root
   # Stop the packages from creating their own "main" cluster: a job-owned drop-in file, removed by stop.
-  sudo install -d -m 0755 "$(dirname "$OUR_CREATECLUSTER")"
-  echo 'create_main_cluster = false' | sudo tee "$OUR_CREATECLUSTER" >/dev/null
-  if grep -rqs 'apt\.postgresql\.org' /etc/apt/sources.list /etc/apt/sources.list.d/; then
+  echo 'create_main_cluster = false' | add_file "$OUR_CREATECLUSTER"
+  if grep -rqs 'apt\.postgresql\.org' "$ETC/etc/apt/sources.list" "$ETC/etc/apt/sources.list.d/"; then
     echo "apt.postgresql.org is already configured on this runner; using that entry unchanged."
   else
     key="$(mktemp)"
@@ -38,11 +78,11 @@ install_pg() {
     if [ "$got" != "$PGDG_KEY_FINGERPRINT" ]; then
       echo "PostgreSQL apt signing key has fingerprint $got, expected $PGDG_KEY_FINGERPRINT"; exit 1
     fi
-    sudo install -m 0644 "$key" "$OUR_KEY"
+    add_file "$OUR_KEY" < "$key"
     rm -f "$key"
-    . /etc/os-release
+    . "$OS_RELEASE"
     echo "deb [signed-by=$OUR_KEY] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
-      | sudo tee "$OUR_LIST" >/dev/null
+      | add_file "$OUR_LIST"
   fi
   sudo apt-get update
   sudo apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17
@@ -62,7 +102,8 @@ free_port() {
 }
 
 start_pg() {
-  [ ! -e "$ROOT" ] || { echo "$ROOT already exists; refusing to reuse it"; exit 1; }
+  use_root
+  [ ! -e "$ROOT/data" ] || { echo "$ROOT/data already exists; refusing to reuse it"; exit 1; }
   mkdir -p "$ROOT/sock"
   port=$(free_port)
   printf 'postgres\n' > "$ROOT/pw"
@@ -87,12 +128,32 @@ start_pg() {
 }
 
 stop_pg() {
-  if [ -d "$ROOT/data" ]; then
-    "$BIN/pg_ctl" -D "$ROOT/data" -m fast -w stop || true
-    rm -rf "$ROOT"
+  if [ -z "${SPJ_PG_ROOT:-}" ]; then echo "no cluster or files were made by this job; nothing to remove"; return 0; fi
+  if ! owned "$SPJ_PG_ROOT"; then
+    echo "$SPJ_PG_ROOT does not carry this job's owner mark; refusing to stop or remove anything there"
+    return 1
   fi
-  sudo rm -f "$OUR_CREATECLUSTER"
-  if [ -f "$OUR_LIST" ]; then sudo rm -f "$OUR_LIST" "$OUR_KEY"; fi
+  ROOT="$SPJ_PG_ROOT"
+  case "$ROOT" in "$TMPBASE"/spj-pg17.*) ;; *) echo "$ROOT is not a job directory under $TMPBASE; refusing"; return 1 ;; esac
+  local kept=0
+  if [ -d "$ROOT/data" ]; then
+    local st=0
+    "$BIN/pg_ctl" -D "$ROOT/data" status >/dev/null 2>&1 || st=$?
+    if [ $st -eq 0 ]; then
+      if ! "$BIN/pg_ctl" -D "$ROOT/data" -m fast -w stop; then
+        echo "the cluster in $ROOT/data did not stop; keeping its files"
+        kept=1
+      fi
+    fi
+  fi
+  # Remove only the files this job created, and only while they are still there.
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if [ -e "$f" ]; then sudo rm -f "$f"; fi
+  done < "$ROOT/created"
+  : > "$ROOT/created"
+  if [ $kept -eq 1 ]; then return 1; fi
+  rm -rf "$ROOT"
 }
 
 case "${1:-}" in

@@ -27,6 +27,9 @@ jobs:
       # The job makes its own temporary cluster on a free localhost port and removes it at the end. It
       # never stops or drops another cluster or service and never removes an apt source it did not add
       # (scripts/ci/pg17-cluster.sh). Later steps find the port in SPJ_PG_PORT (and PGPORT).
+      - name: Test cluster script ownership checks (stubs only)
+        working-directory: .
+        run: scripts/ci/pg17-cluster_test.sh
       - name: PostgreSQL 17 from apt.postgresql.org
         working-directory: .
         run: scripts/ci/pg17-cluster.sh install
@@ -315,6 +318,9 @@ jobs:
           path: ${{ runner.temp }}/recovery-material/
           retention-days: 3
           if-no-files-found: error
+      - name: Remove the files this job added
+        if: always()
+        run: scripts/ci/pg17-cluster.sh stop
 
   recovery-restore:
     name: Recovery drill, restore on a separate runner (F08)
@@ -361,6 +367,9 @@ jobs:
           name: recovery-report
           path: ${{ runner.temp }}/recovery-report/
           if-no-files-found: warn
+      - name: Remove the files this job added
+        if: always()
+        run: scripts/ci/pg17-cluster.sh stop
 
   frontend:
     name: Frontend
