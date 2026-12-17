@@ -13,6 +13,7 @@ package readiness
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -32,7 +33,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 
+	spjdb "spjerp/internal/db"
 	"spjerp/internal/testdb"
 )
 
@@ -181,12 +185,48 @@ func (e *env) vars(port int, dbURL string) []string {
 // release runs "api -release" with the demo data, straight to the database; extra flags follow.
 func (e *env) release(flags ...string) {
 	e.t.Helper()
+	if out, err := e.tryRelease(flags...); err != nil {
+		e.t.Fatalf("api -release: %v\n%s", err, out)
+	}
+}
+
+// tryRelease runs "api -release" and returns its output and error, for a release that must fail.
+func (e *env) tryRelease(flags ...string) (string, error) {
+	e.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, e.api, append([]string{"-env", os.DevNull, "-release"}, flags...)...)
 	cmd.Env = e.vars(freePort(e.t), e.admin)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		e.t.Fatalf("api -release: %v\n%s", err, out)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// migrateTo brings the disposable database to one version with the real migration files of this
+// source tree (goose up or down), the way a database of that release looks.
+func (e *env) migrateTo(version int64) {
+	e.t.Helper()
+	sqlDB, err := sql.Open("pgx", e.admin)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	goose.SetBaseFS(os.DirFS("../db"))
+	defer goose.SetBaseFS(nil)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		e.t.Fatal(err)
+	}
+	current, err := goose.GetDBVersion(sqlDB)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if current > version {
+		err = goose.DownTo(sqlDB, "migrations", version)
+	} else {
+		err = goose.UpTo(sqlDB, "migrations", version)
+	}
+	if err != nil {
+		e.t.Fatalf("migrate from %d to %d: %v", current, version, err)
 	}
 }
 
@@ -426,7 +466,6 @@ func TestReadinessSchemaMismatchAndUpgrade(t *testing.T) {
 		reason            string
 		release           bool
 	}{
-		{"older schema", `DELETE FROM goose_db_version WHERE version_id = (SELECT max(version_id) FROM goose_db_version)`, "", ReleasePending, true},
 		{"unfinished historical updates", `DELETE FROM release_state`, "", BackfillPending, true},
 		{"newer schema", `INSERT INTO goose_db_version (version_id, is_applied) VALUES (99999, true)`, `DELETE FROM goose_db_version WHERE version_id = 99999`, SchemaNewer, false},
 		{"historical updates recorded for an earlier schema", `UPDATE release_state SET schema_version = schema_version - 1`, "", BackfillPending, true},
@@ -456,6 +495,176 @@ func TestReadinessSchemaMismatchAndUpgrade(t *testing.T) {
 				t.Errorf("login after the fix: %d %s", a.code, a.body)
 			}
 		})
+	}
+	if !p.alive() {
+		t.Fatalf("the API stopped:\n%s", p.log())
+	}
+}
+
+// versions returns the newest migration version in this build and the one before it.
+func versions(t *testing.T) (previous, latest int64) {
+	t.Helper()
+	v, err := spjdb.MigrationVersions()
+	if err != nil || len(v) < 2 {
+		t.Fatalf("migration versions: %v %v", v, err)
+	}
+	return v[len(v)-2], v[len(v)-1]
+}
+
+// schemaFacts reads what an upgrade must keep: the newest applied version, the demo installation
+// records, the table's privileges and a few row counts. Missing tables read as "absent".
+func schemaFacts(t *testing.T, c *pgx.Conn) map[string]string {
+	t.Helper()
+	one := func(q string) string {
+		var v *string
+		if err := c.QueryRow(context.Background(), q).Scan(&v); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		if v == nil {
+			return "absent"
+		}
+		return *v
+	}
+	f := map[string]string{
+		"version": one(`SELECT max(version_id)::text FROM goose_db_version WHERE is_applied`),
+		"table":   one(`SELECT to_regclass('public.demo_installations')::text`),
+	}
+	if f["table"] == "absent" {
+		return f
+	}
+	f["marker"] = one(`SELECT coalesce(string_agg(group_id::text || '@' || seeded_at::text, ',' ORDER BY group_id), 'none') FROM demo_installations`)
+	f["acl"] = one(`SELECT coalesce(relacl::text, 'default') FROM pg_class WHERE oid = 'public.demo_installations'::regclass`)
+	f["app writes"] = one(`SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_app') THEN 'no erp_app role'
+		ELSE has_table_privilege('erp_app', 'public.demo_installations', 'INSERT')::text || ',' ||
+		     has_table_privilege('erp_app', 'public.demo_installations', 'UPDATE')::text || ',' ||
+		     has_table_privilege('erp_app', 'public.demo_installations', 'DELETE')::text END`)
+	f["rows"] = one(`SELECT (SELECT count(*) FROM company_groups) || ' groups, ' || (SELECT count(*) FROM companies) || ' companies, ' ||
+		(SELECT count(*) FROM users) || ' users, ' || (SELECT count(*) FROM goose_db_version) || ' version records'`)
+	return f
+}
+
+// CR1b-1. The schema of the previous build, made with the real migration files: by the up steps
+// on a new database, and by the newest migration's own down step under a running API. Either way
+// the API does not serve it (it refuses to start, or answers 503 and refuses sign-in), the
+// supported release upgrades it, and a second release changes nothing: the demo record, its
+// privileges and the data stay as they are.
+func TestReadinessUpgradeFromPrecedingSchema(t *testing.T) {
+	previous, latest := versions(t)
+	prev, last := strconv.FormatInt(previous, 10), strconv.FormatInt(latest, 10)
+	e := setup(t, "preceding")
+	e.migrateTo(previous)
+	admin, err := pgx.Connect(context.Background(), e.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	if f := schemaFacts(t, admin); f["version"] != prev || f["table"] != "absent" {
+		t.Fatalf("not the preceding schema: %v", f)
+	}
+	if out := e.start(e.admin).exited(t); !strings.Contains(out, "schema is at version "+prev) || !strings.Contains(out, "api -release") {
+		t.Errorf("start on the preceding schema: no actionable reason:\n%s", out)
+	}
+
+	e.release()
+	upgraded := schemaFacts(t, admin)
+	if upgraded["version"] != last || upgraded["table"] == "absent" || strings.Count(upgraded["marker"], "@") != 1 {
+		t.Fatalf("upgrade did not reach the newest schema with one demo record: %v", upgraded)
+	}
+	if upgraded["app writes"] != "false,false,false" {
+		t.Errorf("the runtime login can write demo records: %s", upgraded["app writes"])
+	}
+	p := e.start(e.admin)
+	e.waitReady(p.base, 200, "")
+	if a := e.do("POST", p.base, "/auth/login", login); a.code != 200 {
+		t.Errorf("login after the upgrade: %d %s", a.code, a.body)
+	}
+	e.release("-while-serving")
+	e.waitReady(p.base, 200, "")
+	if again := schemaFacts(t, admin); fmt.Sprint(again) != fmt.Sprint(upgraded) {
+		t.Errorf("a second release changed the database:\nbefore %v\nafter  %v", upgraded, again)
+	}
+
+	// Under the running API: the newest migration's down step gives the preceding schema back.
+	e.migrateTo(previous)
+	if f := schemaFacts(t, admin); f["version"] != prev || f["table"] != "absent" {
+		t.Fatalf("the down step did not give the preceding schema: %v", f)
+	}
+	a := e.waitReady(p.base, 503, ReleasePending)
+	if msg := fmt.Sprint(a.m["reasons"]); !strings.Contains(msg, "api -release") {
+		t.Errorf("no actionable message: %s", a.body)
+	}
+	if a := e.do("POST", p.base, "/auth/login", login); a.code != 503 || a.errCode() != "not_ready" {
+		t.Errorf("login on the preceding schema: %d %s", a.code, a.body)
+	}
+	if a := e.do("GET", p.base, "/health", ""); a.code != 503 || a.errCode() != ReleasePending {
+		t.Errorf("health on the preceding schema: %d %s", a.code, a.body)
+	}
+	e.release("-while-serving")
+	e.waitReady(p.base, 200, "")
+	if a := e.do("POST", p.base, "/auth/login", login); a.code != 200 {
+		t.Errorf("login after the upgrade under the running API: %d %s", a.code, a.body)
+	}
+	reup := schemaFacts(t, admin)
+	// The down step drops the demo record with its table; the release does not invent one again
+	// (no backfill), so the record is "none" and the privileges are those of the first upgrade.
+	if reup["version"] != last || reup["marker"] != "none" || reup["acl"] != upgraded["acl"] || reup["app writes"] != upgraded["app writes"] {
+		t.Errorf("upgrade under the running API: %v (first upgrade %v)", reup, upgraded)
+	}
+	e.release("-while-serving")
+	e.waitReady(p.base, 200, "")
+	if again := schemaFacts(t, admin); fmt.Sprint(again) != fmt.Sprint(reup) {
+		t.Errorf("a second release changed the database:\nbefore %v\nafter  %v", reup, again)
+	}
+	t.Logf("preceding schema %s upgraded to %s; second release unchanged: %v", prev, last, upgraded)
+	if !p.alive() {
+		t.Fatalf("the API stopped:\n%s", p.log())
+	}
+}
+
+// CR1b-1. Drift is not an older schema: the newest version record is missing while its table is
+// there. The API is not ready, the release stops with the database's own error and changes
+// nothing, and only restoring the exact record makes it ready again. Nothing is ignored.
+func TestReadinessSchemaDriftIsNotMasked(t *testing.T) {
+	previous, latest := versions(t)
+	e := setup(t, "drift")
+	e.release()
+	p := e.start(e.admin)
+	e.waitReady(p.base, 200, "")
+	admin, err := pgx.Connect(context.Background(), e.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	if _, err := admin.Exec(context.Background(), `DELETE FROM goose_db_version WHERE version_id = $1`, latest); err != nil {
+		t.Fatal(err)
+	}
+	drifted := schemaFacts(t, admin)
+	if drifted["version"] != strconv.FormatInt(previous, 10) || drifted["table"] == "absent" {
+		t.Fatalf("not the drift case: %v", drifted)
+	}
+	e.waitReady(p.base, 503, ReleasePending)
+	if a := e.do("POST", p.base, "/auth/login", login); a.code != 503 || a.errCode() != "not_ready" {
+		t.Errorf("login while drifted: %d %s", a.code, a.body)
+	}
+
+	out, err := e.tryRelease("-while-serving")
+	if err == nil {
+		t.Fatalf("release accepted a drifted schema:\n%s", out)
+	}
+	if !strings.Contains(out, "migrations stopped") || !strings.Contains(out, fmt.Sprintf("%05d_", latest)) || !strings.Contains(out, "SQLSTATE") {
+		t.Errorf("release did not stop with the database's error for migration %d:\n%s", latest, out)
+	}
+	if got := schemaFacts(t, admin); fmt.Sprint(got) != fmt.Sprint(drifted) {
+		t.Errorf("the refused release changed the database:\nbefore %v\nafter  %v", drifted, got)
+	}
+	e.waitReady(p.base, 503, ReleasePending)
+
+	if _, err := admin.Exec(context.Background(), `INSERT INTO goose_db_version (version_id, is_applied) VALUES ($1, true)`, latest); err != nil {
+		t.Fatal(err)
+	}
+	e.waitReady(p.base, 200, "")
+	if a := e.do("POST", p.base, "/auth/login", login); a.code != 200 {
+		t.Errorf("login after restoring the record: %d %s", a.code, a.body)
 	}
 	if !p.alive() {
 		t.Fatalf("the API stopped:\n%s", p.log())
