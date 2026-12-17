@@ -107,7 +107,7 @@ or production configuration.
 | Encryption | Encrypted in transit (TLS or SSH) and at rest on the off-server store, with the key kept apart from the backups and its holder named. A lost key makes the backups useless |
 | Integrity | SHA-256 recorded for each dump, `pg_restore --list` on each dump, `pg_verifybackup` on each base backup, and a daily check that the archiver has no failures (`pg_stat_archiver`) |
 | Restore drills | Monthly: restore the latest dump to a separate server and run point-in-time recovery to a chosen time, comparing as the F08 drill does and recording elapsed time and loss. Also after any PostgreSQL major upgrade |
-| Roles | Database roles are cluster objects: a dump does not carry them, a base backup does. Restoring a dump onto a new server creates role `erp_app` first (`deploy/restore.sh`). F10 adds further roles and updates this |
+| Roles | Database roles are cluster objects: a dump does not carry them, a base backup does. Restoring a dump onto a new server creates role `erp_app` first (`deploy/restore.sh`). With separate logins (F10, [DATABASE_ROLES.md](DATABASE_ROLES.md)), run `deploy/db-roles.sql` on the new database before the restore, restore with the maintenance login, then run `api -release`, which grants the runtime login again |
 | Ownership | Rajan (owner) decides storage, keys and who may restore; the person running the server carries out backups, checks and drills and reports failures the same day. Named people to be recorded when the server is set up |
 
 ## Limits of this evidence
