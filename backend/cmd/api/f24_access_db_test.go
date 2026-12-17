@@ -42,15 +42,22 @@ type f24Fixture struct {
 	cbMain   uuid.UUID
 	t1, t2   uuid.UUID
 	readAll  uuid.UUID
+	writer   uuid.UUID
+	group    uuid.UUID
 	foreign  map[string]string // label -> id of a record the CA/MAIN reader must not see
 	own      string            // the CA/MAIN invoice the reader may see
+	itemA    string
+	custA    string
+	draft    string // a draft invoice at CA/SIDE
+	accExp   string
+	accBank  string
 	password string
 }
 
 type f24Route struct{ method, path string }
 
 // Markers of records outside CA/MAIN. Amounts are rates or totals that appear only in them.
-var f24Secret = []string{"F24MARKSIDE", "F24MARKCB", "F24MARKJV", "61937", "52846", "73519"}
+var f24Secret = []string{"F24MARKSIDE", "F24MARKCB", "F24MARKJV", "F24MARKBILL", "F24MARKEMP", "61937", "52846", "73519", "48271", "39157", "193084"}
 
 // Marker of the CA/MAIN record the reader may see (the positive control).
 const f24Own = "F24MAINOK"
@@ -90,6 +97,7 @@ func newF24Fixture(t *testing.T) *f24Fixture {
 	f := &f24Fixture{t: t, ctx: ctx, pool: pool, foreign: map[string]string{}, password: "Synthetic-F24-Pass-1"}
 
 	g, cat, sub := uuid.New(), uuid.New(), uuid.New()
+	f.group = g
 	f.t1, f.t2 = uuid.New(), uuid.New()
 	f.run(`INSERT INTO company_groups (id, code, name) VALUES ($1, 'SYNF', 'Synthetic F24 group')`, g)
 	f.run(`INSERT INTO business_categories (id, group_id, code, name) VALUES ($1, $2, 'F24_TRADE', 'Synthetic trade')`, cat, g)
@@ -126,6 +134,13 @@ func newF24Fixture(t *testing.T) *f24Fixture {
 		  FROM resource_actions ra JOIN resources r ON r.id = ra.resource_id JOIN modules m ON m.id = r.module_id
 		  JOIN actions a ON a.id = ra.action_id
 		 WHERE m.code <> 'admin' AND a.code IN ('VIEW', 'READ', 'PRINT', 'DOWNLOAD')`, f.readAll)
+	f.writer = uuid.New()
+	f.run(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $2, 'F24_WRITE', 'Synthetic writer')`, f.writer, g)
+	f.run(`INSERT INTO role_permissions (role_id, resource_id, action_id)
+		SELECT $1, r.id, a.id FROM resources r, actions a
+		 WHERE (r.code = 'sales.invoice' AND a.code IN ('VIEW', 'READ', 'CREATE', 'EDIT', 'APPROVE', 'DELETE', 'PRINT'))
+		    OR (r.code = 'finance.journal' AND a.code IN ('VIEW', 'READ', 'CREATE', 'APPROVE'))
+		    OR (r.code IN ('sales.customer', 'inventory.item', 'finance.account') AND a.code IN ('VIEW', 'READ'))`, f.writer)
 	hash, err := auth.HashPassword(f.password)
 	if err != nil {
 		t.Fatal(err)
@@ -137,6 +152,14 @@ func newF24Fixture(t *testing.T) *f24Fixture {
 	f.user("future", "company_id", f.ca, "tomorrow", "")
 	f.user("closed", "branch_id", f.caShut, "", "")
 	f.user("typeonly", "business_type_id", f.t2, "", "")
+	adminRole := uuid.New()
+	f.run(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $2, 'F24_CO_ADMIN', 'Synthetic company administrator')`, adminRole, g)
+	f.run(`INSERT INTO role_permissions (role_id, resource_id, action_id)
+		SELECT $1, ra.resource_id, ra.action_id FROM resource_actions ra`, adminRole)
+	aid := f.user("coadmin", "company_id", f.ca, "", "")
+	f.run(`UPDATE role_assignments SET role_id = $1 WHERE user_id = $2`, adminRole, aid)
+	wid := f.user("mainwriter", "branch_id", f.caMain, "", "")
+	f.run(`UPDATE role_assignments SET role_id = $1 WHERE user_id = $2`, f.writer, wid)
 
 	t.Setenv("DATABASE_URL", dbURL)
 	t.Setenv("JWT_SECRET", "f24-access-test-secret-0123456789abcdef")
@@ -251,6 +274,7 @@ func (f *f24Fixture) seed() {
 		return id
 	}
 	itemA, custA := masters(f.ca, "A")
+	f.itemA, f.custA = itemA, custA
 	itemB, custB := masters(f.cb, "B")
 	f.own = invoice(f.ca, f.caMain, itemA, custA, f24Own, "100")
 	f.foreign["CA/SIDE invoice"] = invoice(f.ca, f.caSide, itemA, custA, "F24MARKSIDE", "61937")
@@ -265,9 +289,35 @@ func (f *f24Fixture) seed() {
 	}
 	exp := account("F24EXP", "Synthetic expense", "indirect_expenses")
 	bank := account("F24BNK", "Synthetic bank", "cash_bank")
+	f.accExp, f.accBank = exp, bank
+	st0, b0 := call(t, admin, f.ts.URL, "POST", base+"/sales/invoices", map[string]any{"branchId": f.caSide.String(), "customerId": custA,
+		"invoiceDate": today, "dueDate": today, "reference": "F24MARKSIDE", "notes": "F24MARKSIDE",
+		"lines": []map[string]any{{"itemId": itemA, "description": "F24MARKSIDE", "hsn": "7306", "unit": "NOS", "quantity": "1", "rate": "61937", "gstRate": "0"}}}, nil)
+	f.draft = must(st0, b0, "draft at CA/SIDE")
+	f.foreign["CA/SIDE draft"] = f.draft
 	st, b := call(t, admin, f.ts.URL, "POST", base+"/finance/journals", map[string]any{"branchId": f.caSide.String(), "date": today, "narration": "F24MARKJV",
 		"lines": []map[string]any{{"accountId": exp, "debit": "73519"}, {"accountId": bank, "credit": "73519"}}}, nil)
 	f.foreign["CA/SIDE journal"] = must(st, b, "journal")
+
+	st, b = call(t, admin, f.ts.URL, "POST", base+"/purchase/suppliers", map[string]any{"code": "F24SUP", "name": "Synthetic supplier", "stateCode": "20",
+		"gstin": testGSTIN("20", 24), "address": map[string]string{"line1": "2 Synthetic Road", "city": "Ranchi", "postalCode": "834001"}, "creditDays": 30}, nil)
+	sup := must(st, b, "supplier")
+	st, b = call(t, admin, f.ts.URL, "POST", base+"/purchase/bills", map[string]any{"branchId": f.caSide.String(), "supplierId": sup,
+		"supplierInvoiceNo": "F24SI1", "supplierInvoiceDate": today, "billDate": today, "dueDate": today, "notes": "F24MARKBILL",
+		"lines": []map[string]any{{"itemId": itemA, "hsn": "7306", "unit": "NOS", "quantity": "4", "rate": "48271", "gstRate": "0", "description": "F24MARKBILL"}}}, nil)
+	bill := must(st, b, "bill at CA/SIDE")
+	f.foreign["CA/SIDE bill"] = bill
+	_, vb := call(t, admin, f.ts.URL, "GET", base+"/purchase/bills/"+bill, nil, nil)
+	var ver struct {
+		Version int `json:"version"`
+	}
+	_ = json.Unmarshal(vb, &ver)
+	st, b = call(t, admin, f.ts.URL, "POST", base+"/purchase/bills/"+bill+"/approve", map[string]any{"version": ver.Version}, nil)
+	must(st, b, "approve bill")
+	st, b = call(t, admin, f.ts.URL, "POST", base+"/hr/employees", map[string]any{"code": "F24E1", "name": "F24MARKEMP Synthetic", "branchId": f.caSide.String(),
+		"designation": "Clerk", "department": "Accounts", "joiningDate": "2026-04-01", "birthDate": "1990-08-15",
+		"salary": map[string]any{"basic": "39157", "hra": "0", "special": "0", "pf": false, "esi": false, "pt": false, "taxRegime": "new"}}, nil)
+	f.foreign["CA/SIDE employee"] = must(st, b, "employee at CA/SIDE")
 }
 
 var f24Param = regexp.MustCompile(`\{[^}]+\}`)
@@ -333,10 +383,13 @@ func TestF24AccessSweep(t *testing.T) {
 				seen[s] = true
 			}
 		}
-		for _, s := range []string{"F24MARKSIDE", "F24MARKJV", "61937", "73519"} {
+		for _, s := range []string{"F24MARKSIDE", "F24MARKJV", "F24MARKEMP", "61937", "73519", "48271", "39157", "193084"} {
 			if !seen[s] {
 				t.Errorf("no CA route shows %s to the super admin; the sweep would not detect a leak of it", s)
 			}
+		}
+		if _, b := call(t, admin, f.ts.URL, "GET", ca+"/purchase/bills/"+f.foreign["CA/SIDE bill"], nil, nil); !strings.Contains(string(b), "F24MARKBILL") {
+			t.Error("the super admin does not see F24MARKBILL on the bill itself")
 		}
 		if st, b := call(t, reader, f.ts.URL, "GET", ca+"/sales/invoices/"+f.own, nil, hdrMain); st != 200 || !strings.Contains(string(b), f24Own) {
 			t.Errorf("reader opens its own branch's invoice: %d, own marker shown %v", st, strings.Contains(string(b), f24Own))
@@ -472,6 +525,141 @@ func TestF24AccessSweep(t *testing.T) {
 					t.Errorf("%s GET %s: %d, want 403 and nothing shown", key, p, st)
 				}
 			}
+		}
+	})
+
+	t.Run("7 a writer limited to CA/MAIN cannot write at CA/SIDE or in CB, and a refusal leaves nothing", func(t *testing.T) {
+		w := f.login("mainwriter")
+		today := time.Now().Format("2006-01-02")
+		inv := func(br uuid.UUID) map[string]any {
+			return map[string]any{"branchId": br.String(), "customerId": f.custA, "invoiceDate": today, "dueDate": today,
+				"lines": []map[string]any{{"itemId": f.itemA, "description": "Synthetic line", "hsn": "7306", "unit": "NOS", "quantity": "1", "rate": "100", "gstRate": "0"}}}
+		}
+		jv := func(br uuid.UUID) map[string]any {
+			return map[string]any{"branchId": br.String(), "date": today, "narration": "Synthetic",
+				"lines": []map[string]any{{"accountId": f.accExp, "debit": "10"}, {"accountId": f.accBank, "credit": "10"}}}
+		}
+		// Positive control: the writer can work at its own branch.
+		st, b := call(t, w, f.ts.URL, "POST", ca+"/sales/invoices", inv(f.caMain), hdrMain)
+		if st != http.StatusCreated {
+			t.Fatalf("positive control, invoice at CA/MAIN: %d %s", st, b)
+		}
+		mine := f24ID(b)
+		var ver struct {
+			Version int `json:"version"`
+		}
+		_, vb := call(t, w, f.ts.URL, "GET", ca+"/sales/invoices/"+mine, nil, hdrMain)
+		_ = json.Unmarshal(vb, &ver)
+		moveMine := inv(f.caSide)
+		moveMine["version"] = ver.Version
+		if st, b := call(t, w, f.ts.URL, "POST", ca+"/finance/journals", jv(f.caMain), hdrMain); st != http.StatusCreated {
+			t.Fatalf("positive control, journal at CA/MAIN: %d %s", st, b)
+		}
+		skip := map[string]bool{"audit_log": true, "sessions": true}
+		type try struct {
+			label, method, path string
+			body                any
+			hdr                 map[string]string
+		}
+		tries := []try{
+			{"invoice at CA/SIDE, header MAIN", "POST", ca + "/sales/invoices", inv(f.caSide), hdrMain},
+			{"invoice at CA/SIDE, no header", "POST", ca + "/sales/invoices", inv(f.caSide), nil},
+			{"invoice at closed CA/SHUT", "POST", ca + "/sales/invoices", inv(f.caShut), hdrMain},
+			{"invoice at CB/MAIN (same code) in CA", "POST", ca + "/sales/invoices", inv(f.cbMain), hdrMain},
+			{"invoice in CB", "POST", cb + "/sales/invoices", inv(f.cbMain), nil},
+			{"invoice, working branch CA/SIDE", "POST", ca + "/sales/invoices", inv(f.caSide), map[string]string{"X-Branch-ID": f.caSide.String()}},
+			{"edit the CA/SIDE draft", "PUT", ca + "/sales/invoices/" + f.draft, inv(f.caSide), hdrMain},
+			{"move the CA/SIDE draft to MAIN", "PUT", ca + "/sales/invoices/" + f.draft, inv(f.caMain), hdrMain},
+			{"move own draft to CA/SIDE", "PUT", ca + "/sales/invoices/" + mine, moveMine, hdrMain},
+			{"approve the CA/SIDE draft", "POST", ca + "/sales/invoices/" + f.draft + "/approve", map[string]any{}, hdrMain},
+			{"delete the CA/SIDE draft", "DELETE", ca + "/sales/invoices/" + f.draft, nil, hdrMain},
+			{"journal at CA/SIDE", "POST", ca + "/finance/journals", jv(f.caSide), hdrMain},
+			{"journal at CB/MAIN in CA", "POST", ca + "/finance/journals", jv(f.cbMain), hdrMain},
+		}
+		for _, x := range tries {
+			before := snapshot(t, f.pool)
+			st, b := call(t, w, f.ts.URL, x.method, x.path, x.body, x.hdr)
+			after := snapshot(t, f.pool)
+			if st < 400 || st >= 500 {
+				t.Errorf("%s: %d %s, want a refusal", x.label, st, b)
+			}
+			for _, tb := range changed(before, after) {
+				if !skip[tb] {
+					t.Errorf("%s: refused with %d but changed table %s", x.label, st, tb)
+				}
+			}
+			if l := f24Leak(b); len(l) > 0 {
+				t.Errorf("LEAK %s: shows %v", x.label, l)
+			}
+			t.Logf("%-40s %d %s", x.label, st, strings.TrimSpace(string(b)))
+		}
+	})
+
+	t.Run("8 a company administrator of CA cannot administer CB, the group, its own access or shared roles", func(t *testing.T) {
+		a := f.login("coadmin")
+		var target, cbUser string
+		if err := f.pool.QueryRow(f.ctx, `SELECT id::text FROM users WHERE email = 'expired.f24@example.invalid'`).Scan(&target); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.pool.QueryRow(f.ctx, `SELECT id::text FROM users WHERE email = 'cbreader.f24@example.invalid'`).Scan(&cbUser); err != nil {
+			t.Fatal(err)
+		}
+		var self string
+		if err := f.pool.QueryRow(f.ctx, `SELECT id::text FROM users WHERE email = 'coadmin.f24@example.invalid'`).Scan(&self); err != nil {
+			t.Fatal(err)
+		}
+		grant := func(user, level string, at uuid.UUID) map[string]any {
+			return map[string]any{"userId": user, "roleId": f.readAll.String(), "level": level, "targetId": at.String()}
+		}
+		// Positive control: a grant at its own company's branch, then its removal.
+		if st, b := call(t, a, f.ts.URL, "POST", ca+"/admin/grants", grant(target, "branch", f.caMain), nil); st != http.StatusCreated {
+			t.Fatalf("positive control, grant at CA/MAIN: %d %s", st, b)
+		}
+		var gid string
+		if err := f.pool.QueryRow(f.ctx, `SELECT ra.id::text FROM role_assignments ra JOIN users u ON u.id = ra.user_id
+			WHERE u.email = 'expired.f24@example.invalid' AND ra.branch_id = $1`, f.caMain).Scan(&gid); err != nil {
+			t.Fatal(err)
+		}
+		if st, b := call(t, a, f.ts.URL, "DELETE", ca+"/admin/grants/"+gid, nil, nil); st >= 300 {
+			t.Fatalf("positive control, remove the grant: %d %s", st, b)
+		}
+		var cbGrant string
+		if err := f.pool.QueryRow(f.ctx, `SELECT ra.id::text FROM role_assignments ra JOIN users u ON u.id = ra.user_id
+			WHERE u.email = 'cbreader.f24@example.invalid'`).Scan(&cbGrant); err != nil {
+			t.Fatal(err)
+		}
+		skip := map[string]bool{"audit_log": true, "sessions": true}
+		tries := []struct {
+			label, method, path string
+			body                any
+		}{
+			{"grant at the group", "POST", ca + "/admin/grants", grant(target, "group", f.group)},
+			{"grant at CB", "POST", ca + "/admin/grants", grant(target, "company", f.cb)},
+			{"grant at CB/MAIN (same code)", "POST", ca + "/admin/grants", grant(target, "branch", f.cbMain)},
+			{"grant at a type", "POST", ca + "/admin/grants", grant(target, "type", f.t2)},
+			{"grant to itself", "POST", ca + "/admin/grants", grant(self, "branch", f.caMain)},
+			{"remove CB's grant", "DELETE", ca + "/admin/grants/" + cbGrant, nil},
+			{"change the shared role's permissions", "PUT", ca + "/admin/roles/" + f.readAll.String() + "/permissions", map[string]any{"permissions": map[string][]string{"admin.user": {"VIEW"}}}},
+			{"rename the shared role", "PUT", ca + "/admin/roles/" + f.readAll.String(), map[string]any{"name": "Renamed"}},
+			{"delete the shared role", "DELETE", ca + "/admin/roles/" + f.readAll.String(), nil},
+			{"edit CB's branch", "PUT", ca + "/admin/branches/" + f.cbMain.String(), map[string]any{"name": "Renamed", "kind": "branch", "address": map[string]string{"line1": "1 Synthetic Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}}},
+			{"open CB's users", "GET", cb + "/admin/users", nil},
+			{"edit CB's company", "PUT", cb + "/admin/company", map[string]any{"name": "Renamed"}},
+			{"disable CB's user", "PUT", ca + "/admin/users/" + cbUser + "/status", map[string]any{"status": "disabled"}},
+		}
+		for _, x := range tries {
+			before := snapshot(t, f.pool)
+			st, b := call(t, a, f.ts.URL, x.method, x.path, x.body, nil)
+			after := snapshot(t, f.pool)
+			if st < 400 || st >= 500 {
+				t.Errorf("%s: %d %s, want a refusal", x.label, st, b)
+			}
+			for _, tb := range changed(before, after) {
+				if !skip[tb] {
+					t.Errorf("%s: refused with %d but changed table %s", x.label, st, tb)
+				}
+			}
+			t.Logf("%-40s %d %s", x.label, st, strings.TrimSpace(string(b)))
 		}
 	})
 
