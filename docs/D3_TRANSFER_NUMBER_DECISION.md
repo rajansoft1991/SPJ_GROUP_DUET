@@ -43,11 +43,17 @@ no renumbering of old documents, no live portal call.
    and old formats can never produce the same text.
 4. **Concurrency:** unchanged mechanism (row lock on `number_series`); the test runs parallel approvals and
    checks no gap or repeat.
-5. **Old records:** issued numbers, e-way bills and counters are never rewritten. A transfer already
-   approved with a 17-character number keeps it; its e-way bill can only be made by hand on the portal.
-   A read-only report lists such transfers for review.
-6. **Retry:** a refused e-way bill writes nothing and uses no number, so the request can be retried after
-   the fix with the same transfer number; retry never issues a new number.
+5. **Old records:** issued numbers, e-way bills and counters are never rewritten. A future-only
+   numbering change does not help a transfer already approved with a 17-character number: that number
+   still fails the portal's length rule, so this system cannot make its e-way bill, now or after the
+   change. Such transfers need a separate decision (for example a business procedure agreed with the
+   tax adviser); this proposal does not claim any portal workaround, manual or otherwise, because none
+   has been verified. A read-only report lists them for that decision.
+6. **Retry:** a refused e-way bill writes nothing and the transfer keeps its number. Retrying helps only
+   when the refusal was for something that can change (for example a provider that did not answer)
+   and the transfer number itself is valid (16 characters or fewer): the same number is sent again and
+   retry never issues a new number. A retry of a transfer whose number is over 16 characters is refused
+   again for the same reason and is not offered as a fix.
 7. **Same number on both:** the test asserts the accepted number is identical on the transfer, the e-way
    bill row and the request payload.
 

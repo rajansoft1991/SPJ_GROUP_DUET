@@ -76,6 +76,11 @@ candidate-upgrade-main42 32 PASS, no differences, no blockers. The same run give
 [50110838110](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/50110838110) on `63a7b79`
 (all of B04) gives the same counts for all three sets, no differences, no blockers. CODE-LOCK-01 adds observation D3 and a
 second POS-NUMBER line (new three- and five-letter branch codes are refused); see the B04 handoff.
+Correction Round 1: CI run
+[50128613831](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/50128613831) on `61c3039` gives the
+same counts for all three sets, no differences, no blockers. `TestPR12_SandboxEInvoiceAndEWayBill` now asserts
+the known D3 refusal (422 `validation` on the 17-character transfer number) and fails if it stops or changes;
+`TestD3TransferNumbers` keeps the legacy three-character path and the rollover case (`docs/D3_TRANSFER_NUMBER_DECISION.md`).
 
 ## Counts (CI run 49919094913)
 
