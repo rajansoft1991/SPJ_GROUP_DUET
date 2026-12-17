@@ -1,6 +1,6 @@
 # B02 known defects (pre-existing, for the owner's decision)
 
-Found or confirmed by the F07 regression suite. Each one reproduces on the pre-B02 baseline
+Found or confirmed by the F07 regression suite (D4 by the Frontend `masters` tests). Each one reproduces on the pre-B02 baseline
 `b0bbb3862084b7b5503113d5cbd46477f47ca247` as well as on the B02 candidate, so none is a B02
 regression. None is fixed in B02, because each changes business behaviour outside F07–F11. Synthetic
 data only; the tests keep reproducing them, so a later fix will show in the regression results.
@@ -36,8 +36,23 @@ data only; the tests keep reproducing them, so a later fix will show in the regr
   built as branch code plus a suffix can also pass 16 characters at long codes.
 - **Decision needed:** a branch code length rule, or numbering that fits the portal limit, in a later batch.
 
+## D4 · Units form sends extra saves while one is pending (#35, form side)
+
+- **Reproduce:** Frontend `masters` tests "Units form while a save is still on its way" hold the
+  server's answer back, then press Enter again in the actual Units form. Adding a unit with Enter
+  pressed three times sends three POSTs; renaming sends one PUT per Enter, and the name field takes
+  typing while the rename is pending. Found in correction round 1 (Codex review of `7c28b33`).
+- **Cause:** `frontend/src/components/masters/units.tsx` blocks the Save button while saving, but the
+  form's Enter handler calls `save.mutate()` without checking `save.isPending`, and the inputs stay
+  enabled. The file is the same on the pre-B02 baseline `b0bbb38`.
+- **Impact:** no data is lost: the server keeps one unit and refuses the extra rename as changed
+  meanwhile (`TestPR35`). The user can see a "someone else changed this unit" message caused by their
+  own second Enter, and a name typed while the rename is pending is not the one saved.
+- **Decision needed:** a small form fix (ignore a submit while pending, lock the fields meanwhile) in a
+  later batch. The tests are marked `fails` and will turn red when the fix lands, to be unmarked then.
+
 ## Not reproduced
 
-- **#35 slow Units save:** four parallel creates of one code made one row and three refusals; two
-  simultaneous edits gave one success and one 409. `TestPR35_UnitsWithHistoryAndConcurrentSaves` keeps
-  checking this.
+- **#35 slow Units save, server side:** four parallel creates of one code made one row and three
+  refusals; two simultaneous edits gave one success and one 409.
+  `TestPR35_UnitsWithHistoryAndConcurrentSaves` keeps checking this. The form side is D4 above.

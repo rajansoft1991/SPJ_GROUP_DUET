@@ -116,9 +116,12 @@ jobs:
           cache-dependency-path: backend/go.sum
       # One test binary from this commit runs against the PR #40 baseline and this candidate, each on an
       # empty database and on one seeded by an earlier release (scripts/regression/run.sh). Every run
-      # makes and drops its own *_test database. A failed or skipped (not N/A) candidate test, or a run
-      # that did not finish, fails this step (scripts/regression/summarize.py). The candidate-roles runs
-      # serve the candidate with separate owner, runtime and maintenance logins (F10).
+      # makes and drops its own *_test database. All seven runs and every required test must report; a
+      # failed or skipped test or subtest, an unjustified N/A, or a run that did not finish fails this
+      # step (scripts/regression/summarize.py). The candidate-roles runs serve the candidate with
+      # separate owner, runtime and maintenance logins (F10).
+      - name: Summary rules on synthetic results
+        run: python3 scripts/regression/summarize_test.py
       - name: Historical regression, baseline and candidate, clean and upgrade
         env:
           REGRESSION_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable

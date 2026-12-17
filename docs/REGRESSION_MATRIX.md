@@ -17,10 +17,15 @@ replacement is tested instead.
   and candidate-roles-upgrade: the candidate served by a runtime login that reads and writes rows
   only, released by a separate owner and backed up by a maintenance login
   ([DATABASE_ROLES.md](DATABASE_ROLES.md)), so seven runs in all. Each run creates and drops its own `*_test`
-  database; `internal/testdb` refuses any target that is not a local database with `test` in its name.
+  database; `internal/testdb` refuses any target whose name lacks `test` as a separate word, or whose
+  URL does not itself name a local server (no empty host, no remote `hostaddr` or `PGHOSTADDR`, no service).
 - **Classification:** `scripts/regression/summarize.py` sorts every test into PASS, FAIL, N/A (reason
-  starts `N/A:`) or SKIPPED (any other skip). A candidate FAIL or SKIPPED, or a run that did not finish,
-  fails CI job "Regression (F07)" and blocks promotion.
+  starts `N/A:`) or SKIPPED (any other skip). By default (CI) all seven runs are required; a subset only
+  with an explicit `--runs`. In baseline and candidate runs alike, a missing run file, a run that did not
+  finish, a test from `scripts/regression/required-tests.txt` that did not report, a FAIL or SKIPPED test
+  or subtest, or an N/A anywhere but `TestUpgradeKeepsPreviousReleaseData` on a clean-install run fails CI
+  job "Regression (F07)" and blocks promotion. `scripts/regression/summarize_test.py` checks these rules
+  on synthetic input first.
 - **Other automated checks referred to below:** Backend CI unit and database tests (`go test ./...`,
   the head office, master, preflight, key rotation and demo-unit steps), and Frontend CI `npm test`
   (Vitest).
@@ -87,7 +92,7 @@ are covered by document checks. No PR is FAIL. Gaps and observations are listed 
 | #32 | Operational views 04, 05 and 07 | Same; compatibility and enforce scope modes | `TestPR32`; `docs/OPERATIONAL_VIEWS.md` in the document check | Type-grant-only user refused in enforce mode (403 `access_review`), allowed in compatibility mode | PASS ×2 | PASS ×3 | |
 | #33 | Optional head office, explicit classification | Same | `TestPR33_ExplicitHeadOfficeSafeguards`; Backend head office database tests; Frontend `head-office`, `branch-dialog`, `branch-pending` | Non-admin refused; second head office without replace refused (409) and count stays 1; replace and demote audited | PASS ×2 | PASS ×3 | Observation #33 (Hindi reason) reproduced, below |
 | #34 | Business / Modules switch, navigation inventory, master register | Same | `TestPR34_MasterRegister`; Frontend `menu-switch`, `nav-active`, `app-shell`, `context-selector`; document check | Register listed for admins, refused for a cashier; menu switch and context switching work | PASS ×2 | PASS ×3 | |
-| #35 | Units of measure master | Same | `TestPR35_UnitsWithHistoryAndConcurrentSaves`; Backend master database tests; Frontend `masters` | Four parallel creates make one row; concurrent edit gives one 409; history kept; save without version refused | PASS ×2 | PASS ×3 | Observation #35 not reproduced, below |
+| #35 | Units of measure master | Same | `TestPR35_UnitsWithHistoryAndConcurrentSaves`; Backend master database tests; Frontend `masters` | Four parallel creates make one row; concurrent edit gives one 409; history kept; save without version refused. The actual Units form with a held-back answer: repeated Enter sends a second and third save and the name stays editable (D4) | PASS ×2 | PASS ×3 | Server side not reproduced; form side reproduced as pre-existing D4, below |
 | #36 | Multi-agent collaboration and continuity (documents) | `docs/CONTINUITY.md`, `docs/HANDOFF.md` | Document check | Files exist, links resolve | PASS ×2 | PASS ×3 | |
 | #37 | Foundation Guide in six batches (documents) | `docs/FOUNDATION_GUIDE.md` | Document check | Files exist, links resolve | PASS ×2 | PASS ×3 | |
 | #39 | Simplified workflow (documents) | `AGENTS.md`, `CLAUDE.md`, `docs/CONTINUITY.md` | Document check | Files exist, links resolve | PASS ×2 | PASS ×3 | |
@@ -101,7 +106,8 @@ B02 regression. None is fixed in B02 (outside its scope); each needs the owner's
 | ID | What happens | Reproduction (test) | Impact | Status |
 |---|---|---|---|---|
 | #33 Hindi reason | A head office change reason in Hindi of 149 letters is refused as "over 300 characters" | `TestPR33` logs `OBSERVATION #33 REPRODUCED` | The length check counts bytes, not letters, so a Devanagari reason is limited to about 100 letters | Reproduced, pre-existing |
-| #35 slow Units save | Repeated create or simultaneous edit during a slow save | `TestPR35` logs the statuses | Four parallel creates give one row and three refusals; simultaneous edits give one 409 | Not reproduced |
+| #35 slow Units save, server | Repeated create or simultaneous edit during a slow save | `TestPR35` logs the statuses | Four parallel creates give one row and three refusals; simultaneous edits give one 409 | Not reproduced |
+| D4 #35 slow Units save, form | In the Units form, with the server's answer held back, each extra Enter sends one more save, and the name can be edited while a rename is pending | Frontend `masters` test "Units form while a save is still on its way" (marked `fails` until fixed); same `units.tsx` on `b0bbb38` | The server keeps one unit (the extra creates are refused as duplicates) and refuses the extra rename as changed meanwhile, so no data is lost, but the user sees a confusing message, and a name typed while pending is not what was saved | Reproduced, pre-existing (UI) |
 | POS-NUMBER | A counter sale at a branch with a five-letter code is numbered with 17 characters, and the e-invoice portal takes at most 16 | `TestPR23_CounterSaleEInvoice` logs `OBSERVATION POS-NUMBER REPRODUCED` | B2B counter sales at such branches cannot be e-invoiced; three- and four-letter codes work | Reproduced, pre-existing |
 | TRANSFER-NUMBER | A stock transfer from a branch with a four-letter code is numbered with 17 characters and cannot get an e-way bill | `TestPR12` logs `OBSERVATION TRANSFER-NUMBER REPRODUCED` | Inter-state transfers over the threshold from such branches cannot get an e-way bill; three-letter codes work | Reproduced, pre-existing (first recorded at `7527595`) |
 
