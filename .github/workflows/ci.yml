@@ -121,7 +121,7 @@ jobs:
           go test -count=1 -v -run '^TestDemoTopUpNeedsProvenance$' ./internal/seed/ | tee demoprov.log
           ../scripts/ci/require-ran.sh demoprov.log TestDemoTopUpNeedsProvenance
           go test -count=1 -v ./internal/f20matrix/ | tee f20.log
-          ../scripts/ci/require-ran.sh f20.log TestTemplate TestSmallOrganisationAndEscalation TestDelegation TestExitAndTransfer TestCentralReviewAndBroadAccess TestConflictsFollowScope TestDelegationThirtyDayLimit TestTransferKeepsTheNewPlacement TestConflictsAggregateRights TestDecisionShowsScopeAmountRiskAndLimits TestDelegationStaysWithItsSourceHolding TestConflictsFromEffectiveRights TestDecisionFollowsKindAndRisk
+          ../scripts/ci/require-ran.sh f20.log TestTemplate TestSmallOrganisationAndEscalation TestDelegation TestExitAndTransfer TestCentralReviewAndBroadAccess TestConflictsFollowScope TestDelegationThirtyDayLimit TestTransferKeepsTheNewPlacement TestConflictsAggregateRights TestDecisionShowsScopeAmountRiskAndLimits TestDelegationStaysWithItsSourceHolding TestConflictsFromEffectiveRights TestDecisionFollowsKindAndRisk TestKindIdentityDecidesRiskAndPolicy TestOwnerMatrixKindsAreSensitive TestDelegationSourceMustBeUnique
           go test -count=1 -v ./internal/f22access/ | tee f22.log
           ../scripts/ci/require-ran.sh f22.log TestNoCrossProduct TestEmptyMeansNoneAndAllIsExplicit TestBranchExceptionStaysLocal TestDenyAndExpiry TestDelegationLimits TestExceptionsAreBoundToResourceAndBranch TestDelegationKeepsTheSourceLimits TestMissingTypeContextFailsClosed TestBusinessWorkNeedsItsType TestMalformedExceptionNeverAllows
       - name: Master database tests (MASTER-02, F17)

@@ -147,8 +147,10 @@ func TestDecisionFollowsKindAndRisk(t *testing.T) {
 	if d := m.Decide(day(5), Finance, "petty-expense", alphaDLT, "M1", amount, Policy{Levels: map[string]int{"payment": 2}}); !reflect.DeepEqual(d.Approvers, []string{"M1"}) {
 		t.Fatalf("the payment policy changed a routine kind: %+v", d)
 	}
-	if d := m.Decide(day(5), Finance, "", alphaDLT, "M1", amount, Policy{}); d.Risk != "sensitive" || d.Approver != "B1" {
-		t.Fatalf("unnamed kind in a sensitive area: %+v, want treated as sensitive", d)
+	// CR2 made this stricter: a missing kind is refused (no approver at all), so it can never be
+	// approved by the maker or with fewer levels than the real kind needs.
+	if d := m.Decide(day(5), Finance, "", alphaDLT, "M1", amount, Policy{}); d.Risk != "refused" || d.Approver != "" || !d.Escalate {
+		t.Fatalf("unnamed kind in a sensitive area: %+v, want refused", d)
 	}
 	if d := m.Decide(day(5), Finance, "payment", alphaDLT, "M1", amount, Policy{Levels: map[string]int{"payment": 4}}); !d.Escalate {
 		t.Fatalf("more levels than approvers: %+v, want escalate", d)

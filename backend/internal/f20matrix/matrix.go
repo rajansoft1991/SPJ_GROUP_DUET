@@ -12,7 +12,9 @@ package f20matrix
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -79,17 +81,84 @@ var Template = map[Duty][]Perm{
 	Reviewer:       {View, Print, Export},
 }
 
-// Sensitive lists, per area, the work that needs an independent approver (owner policy F20 point 5
-// and 9). An area not listed keeps routine single-level work; one person may hold several duties.
+// Sensitive lists, per area, the identifiers of the work that needs an independent approver (owner
+// policy F20 point 5 and 9; the owner matrix in docs/F20_RESPONSIBILITY_MATRIX.md shows the same
+// identifiers). An area not listed has no sensitive work; one person may hold several duties.
 var Sensitive = map[Area][]string{
-	GroupAdmin:     {"privilege escalation", "shared definition retirement"},
-	CompanyAdmin:   {"head office designation", "branch closure"},
-	HRPayroll:      {"salary change", "payroll approval"},
-	MasterData:     {"critical master change", "duplicate merge"},
-	Procurement:    {"purchase cost change", "supplier bank details"},
-	InventoryStore: {"stock write-off", "cost visibility"},
-	Finance:        {"payment", "bank account change", "journal reversal"},
-	ITIdentity:     {"role change", "emergency access", "restore"},
+	GroupAdmin:     {"privilege-escalation", "shared-definition-retirement"},
+	CompanyAdmin:   {"head-office-designation", "branch-closure"},
+	HRPayroll:      {"salary-change", "payroll-approval"},
+	MasterData:     {"critical-master-change", "duplicate-merge"},
+	Procurement:    {"purchase-cost-change", "supplier-bank-details"},
+	InventoryStore: {"stock-write-off", "cost-visibility"},
+	Finance:        {"payment", "bank-account-change", "journal-reversal"},
+	ITIdentity:     {"role-change", "emergency-access", "restore"},
+}
+
+// Routine lists, per area, the identifiers of known routine work (CR2): single level, and the maker
+// may approve it. Any other kind is not routine: a kind that is on neither list is refused.
+var Routine = map[Area][]string{
+	Finance:      {"petty-expense"},
+	SalesService: {"quotation"},
+}
+
+// kindID is the one accepted form of a kind identifier: lower case letters and digits in words
+// joined by single hyphens. It is matched exactly; nothing is trimmed or folded, so "Payment",
+// "PAYMENT" or "payment " is not "payment" and is refused rather than read as some other kind.
+var kindID = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
+
+func in(xs []string, x string) bool {
+	for _, y := range xs {
+		if y == x {
+			return true
+		}
+	}
+	return false
+}
+
+// known says whether id is a sensitive or routine kind of any area.
+func known(id string) bool {
+	for _, a := range Areas {
+		if in(Sensitive[a], id) || in(Routine[a], id) {
+			return true
+		}
+	}
+	return false
+}
+
+// Classify is the one place a kind of work gets its risk (CR2): "sensitive" or "routine" when the
+// kind is exactly one of the area's identifiers, otherwise "refused" with the reason. A missing,
+// malformed, unknown or other-area kind is refused, never treated as routine.
+func Classify(area Area, kind string) (risk, reason string) {
+	switch {
+	case kind == "":
+		return "refused", "no kind of work given"
+	case !kindID.MatchString(kind):
+		return "refused", fmt.Sprintf("%q is not a known kind identifier (lower case words joined by hyphens, matched exactly)", kind)
+	case in(Sensitive[area], kind):
+		return "sensitive", ""
+	case in(Routine[area], kind):
+		return "routine", ""
+	case known(kind):
+		return "refused", fmt.Sprintf("%q is not a kind of work in %s", kind, area)
+	}
+	return "refused", fmt.Sprintf("%q is not a known kind identifier in %s", kind, area)
+}
+
+// CheckPolicy lists what is wrong with a policy (CR2): a key that is not exactly a known kind
+// identifier, or a level below one. A policy with any problem is not used.
+func CheckPolicy(p Policy) []string {
+	var out []string
+	for k, n := range p.Levels {
+		if !kindID.MatchString(k) || !known(k) {
+			out = append(out, fmt.Sprintf("policy key %q is not a known kind identifier", k))
+		}
+		if n < 1 {
+			out = append(out, fmt.Sprintf("policy level %d for %q is below one", n, k))
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Scope is where a duty applies: one branch, a whole company (Branch "") or the whole group
@@ -203,7 +272,7 @@ type Matrix struct {
 
 // Finding is something the matrix check reports for a person to decide. Nothing is changed by it.
 type Finding struct {
-	Kind   string // self-approval, conflict, delegation-beyond-scope, delegation-over-limit, renewal-not-owner, exit-review, broad-access, escalate, entry-in-review
+	Kind   string // self-approval, conflict, delegation-beyond-scope, delegation-ambiguous-source, delegation-over-limit, renewal-not-owner, exit-review, broad-access, escalate, entry-in-review
 	Person string
 	Area   Area
 	Scope  Scope
@@ -273,18 +342,40 @@ func minLimit(a, b *int64) *int64 {
 	return b
 }
 
-// source is the delegator's holding a delegation is bound to, if the binding is valid: the holding
-// exists, belongs to the delegator, has the same area and duty and covers the delegation's scope.
-func (m Matrix) source(d Delegation) (Holding, bool) {
+// Source outcomes of a delegation (CR2).
+const (
+	SourceOK        = "ok"
+	SourceMissing   = "missing"   // no source named, or no holding has the ID
+	SourceAmbiguous = "ambiguous" // more than one holding has the ID
+	SourceMismatch  = "mismatch"  // the holding is not the delegator's with the same area, duty and scope
+)
+
+// source resolves the delegator's holding a delegation is bound to. It is resolved only when
+// exactly one holding has the ID (CR2), so the result never depends on the order of the holdings;
+// two or more make the source ambiguous and the delegation gives nothing. The holding must belong
+// to the delegator, have the same area and duty and cover the delegation's scope. It also returns
+// how many holdings have the ID.
+func (m Matrix) source(d Delegation) (Holding, string, int) {
 	if d.Source == "" {
-		return Holding{}, false
+		return Holding{}, SourceMissing, 0
 	}
-	for _, h := range m.Holdings {
-		if h.ID == d.Source {
-			return h, h.Person == d.From && h.Area == d.Area && h.Duty == d.Duty && h.Scope.Covers(d.Scope)
+	var h Holding
+	n := 0
+	for _, x := range m.Holdings {
+		if x.ID == d.Source {
+			h = x
+			n++
 		}
 	}
-	return Holding{}, false
+	switch {
+	case n == 0:
+		return Holding{}, SourceMissing, 0
+	case n > 1:
+		return Holding{}, SourceAmbiguous, n
+	case h.Person != d.From || h.Area != d.Area || h.Duty != d.Duty || !h.Scope.Covers(d.Scope):
+		return h, SourceMismatch, 1
+	}
+	return h, SourceOK, 1
 }
 
 // Effective is every holding in force on the date: direct holdings of people still in place, and
@@ -305,8 +396,8 @@ func (m Matrix) Effective(at time.Time) []Holding {
 		if m.left(d.To, d.ToEmployment, at) {
 			continue
 		}
-		src, ok := m.source(d)
-		if !ok || !src.activeOn(at) || m.left(src.Person, src.Employment, at) {
+		src, st, _ := m.source(d)
+		if st != SourceOK || !src.activeOn(at) || m.left(src.Person, src.Employment, at) {
 			continue
 		}
 		out = append(out, Holding{Person: d.To, Employment: d.ToEmployment, Area: d.Area, Duty: d.Duty, Scope: d.Scope, From: d.Start, To: &end, Limit: minLimit(src.Limit, d.Limit), Via: d.ID})
@@ -341,22 +432,10 @@ type Policy struct {
 	Levels map[string]int
 }
 
-// RiskOf says whether a kind of work in an area is sensitive: it is when the kind is on the area's
-// sensitive list. A kind that is not named ("") in an area that has sensitive work is treated as
-// sensitive, so a missing kind never makes work routine.
+// RiskOf is the risk Classify gives: "sensitive", "routine" or "refused".
 func RiskOf(area Area, kind string) string {
-	if len(Sensitive[area]) == 0 {
-		return "routine"
-	}
-	if kind == "" {
-		return "sensitive"
-	}
-	for _, k := range Sensitive[area] {
-		if k == kind {
-			return "sensitive"
-		}
-	}
-	return "routine"
+	r, _ := Classify(area, kind)
+	return r
 }
 
 // Decision is a synthetic approval decision: the work's area, kind, scope, amount and risk, the
@@ -368,7 +447,8 @@ type Decision struct {
 	Kind      string
 	Scope     Scope
 	Amount    int64
-	Risk      string // "sensitive" or "routine", from the kind (RiskOf)
+	Risk      string // "sensitive", "routine" or "refused", from the kind (Classify)
+	Reason    string // why the decision was refused (CR2)
 	Needed    int    // approvals the policy asks for
 	Approver  string
 	Approvers []string
@@ -381,10 +461,19 @@ type Decision struct {
 // Decide walks the escalation path (branch, company, group) and picks approvers whose limit covers
 // the amount, as many as the company policy asks for the kind, each a different person. Sensitive
 // work is never approved by its maker; routine work may be, because one person may make and
-// approve routine work (owner policy F20 point 5).
+// approve routine work (owner policy F20 point 5). A kind Classify refuses, or a policy with any
+// problem (CheckPolicy), gives no approver and escalates with the reason (CR2).
 func (m Matrix) Decide(at time.Time, area Area, kind string, s Scope, maker string, amount int64, p Policy) Decision {
-	d := Decision{Area: area, Kind: kind, Scope: s, Amount: amount, Risk: RiskOf(area, kind), Needed: 1}
-	if n := p.Levels[kind]; n > 1 {
+	d := Decision{Area: area, Kind: kind, Scope: s, Amount: amount, Needed: 1}
+	d.Risk, d.Reason = Classify(area, kind)
+	if probs := CheckPolicy(p); d.Risk != "refused" && len(probs) > 0 {
+		d.Risk, d.Reason = "refused", strings.Join(probs, "; ")
+	}
+	if d.Risk == "refused" {
+		d.Needed, d.Escalate = 0, true
+		return d
+	}
+	if n, ok := p.Levels[kind]; ok {
 		d.Needed = n
 	}
 	levels := []Scope{s, {Company: s.Company}, {Company: "*"}}
@@ -557,11 +646,13 @@ func (m Matrix) Check(at time.Time) []Finding {
 	}
 	// Delegations that would go beyond the delegator's own holding never take effect.
 	for _, d := range m.Delegations {
-		h, ok := m.source(d)
+		h, st, n := m.source(d)
 		switch {
-		case !ok && (d.Source == "" || h.ID == ""):
+		case st == SourceMissing:
 			out = append(out, Finding{"delegation-beyond-scope", d.From, d.Area, d.Scope, fmt.Sprintf("delegation %s to %s is not bound to one holding of the delegator; it gives nothing", d.ID, d.To), d.ID})
-		case !ok || d.Start.Before(h.From) || (h.To != nil && d.Expiry.After(*h.To)):
+		case st == SourceAmbiguous:
+			out = append(out, Finding{"delegation-ambiguous-source", d.From, d.Area, d.Scope, fmt.Sprintf("delegation %s to %s names source %s, which matches %d holdings; it gives nothing until the source is one holding", d.ID, d.To, d.Source, n), d.ID})
+		case st == SourceMismatch || d.Start.Before(h.From) || (h.To != nil && d.Expiry.After(*h.To)):
 			out = append(out, Finding{"delegation-beyond-scope", d.From, d.Area, d.Scope, fmt.Sprintf("delegation %s to %s gives more than the delegator holds", d.ID, d.To), d.ID})
 		}
 	}
