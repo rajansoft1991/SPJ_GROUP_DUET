@@ -194,6 +194,11 @@ type Options struct {
 	// login the release runs as, the release grants it its runtime rights and checks it holds no
 	// more (F10). Empty, or the same login, means one login for everything.
 	RuntimeRole string
+	// SeparateRoles says that the logins are separate (config.SeparateRoles: MIGRATION_DATABASE_URL
+	// or MAINTENANCE_DATABASE_URL differs from DATABASE_URL), the same rule the serving API checks.
+	// The release then refuses to run as the runtime login or as a login that does not own the
+	// database (dbroles.Check, R2-2).
+	SeparateRoles bool
 	// WhileServing lets the release run while this build's API is connected to the database. Only
 	// the in-app restore (which has already turned business requests away) and an operator who
 	// knows the API is not serving business requests set it; otherwise the release refuses (R1-4).
@@ -225,6 +230,13 @@ func Run(ctx context.Context, o Options) (Result, error) {
 		return res, fmt.Errorf("connect for the release: %w", err)
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
+	// A login setup the release must not run with (no runtime login; with separate logins the
+	// runtime login itself, a login that does not own the database, or a runtime login with more
+	// than row rights) stops the release first: before it reads the schema, takes the safety
+	// backup, grants, migrates or writes the release log (F10, R1-5, R2-2).
+	if err := dbroles.Check(ctx, conn, o.RuntimeRole, o.SeparateRoles); err != nil {
+		return res, err
+	}
 	wait := o.LockWait
 	if wait <= 0 {
 		wait = 15 * time.Minute
@@ -242,11 +254,6 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	}
 	if len(res.Before.Unknown) > 0 || res.Before.Backfills > BackfillVersion {
 		return res, res.Before.Problem()
-	}
-	// A separate runtime login with more than row rights stops the release before the safety
-	// backup, the grants and the migrations (F10, R1-5).
-	if err := dbroles.Check(ctx, conn, o.RuntimeRole); err != nil {
-		return res, err
 	}
 	// Migrations commit one at a time, so writers must be stopped first: a release never runs
 	// under a serving API (the maintenance window, docs/RELEASE.md).

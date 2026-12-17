@@ -12,11 +12,22 @@ When only `DATABASE_URL` is set, one login does all three jobs, as before F10. T
 local development database and the current Docker setup run today. The API still starts, and says
 in its log that it serves with the schema owner's login (a warning on a deployed server).
 
-As soon as the logins are separate (`MIGRATION_DATABASE_URL` or `MAINTENANCE_DATABASE_URL` differs
-from `DATABASE_URL`), ownership is no exception: a runtime login that is a superuser, owns the
-database or owns any object in `public` is refused like any other excess right, by the start and
-by the release. The release checks this before it takes the safety backup, grants anything or
-applies a migration, so a refused release changes nothing.
+The logins are separate as soon as `MIGRATION_DATABASE_URL` or `MAINTENANCE_DATABASE_URL` differs
+from `DATABASE_URL`. This one rule decides both what the serving API checks and what the release
+checks:
+
+- **Serving.** Ownership is no exception: a runtime login that is a superuser, owns the database or
+  owns any object in `public` is refused like any other excess right.
+- **Release** (`-release`, `-setup` and the release after an in-app restore). Before it reads the
+  schema, takes the safety backup, grants anything, applies a migration or writes the release log,
+  it refuses to run as the runtime login (for example `DATABASE_URL` and a maintenance connection
+  set but no `MIGRATION_DATABASE_URL`), as a login that neither owns the database nor is a superuser,
+  or when the runtime login holds more than row rights. A refused release changes nothing.
+
+With one login for everything (neither `MIGRATION_DATABASE_URL` nor `MAINTENANCE_DATABASE_URL` set,
+or both equal to `DATABASE_URL`) the release runs as that login, as before F10. In every mode a
+`DATABASE_URL` that is empty or not a connection string names no runtime login, and the release
+refuses before changing anything.
 
 ## Settings
 
@@ -26,7 +37,9 @@ applies a migration, so a refused release changes nothing.
 | `MIGRATION_DATABASE_URL` | `DATABASE_URL` | Owner: used by `-release` and `-setup` |
 | `MAINTENANCE_DATABASE_URL` | `MIGRATION_DATABASE_URL` | Maintenance: backups and restores |
 
-The logins are separate as soon as `MIGRATION_DATABASE_URL` differs from `DATABASE_URL`. Then:
+With separate logins (`MIGRATION_DATABASE_URL` or `MAINTENANCE_DATABASE_URL` differs from
+`DATABASE_URL`), the release needs `MIGRATION_DATABASE_URL` set to the owner's login; serving needs
+only `DATABASE_URL` and `MAINTENANCE_DATABASE_URL`. Then:
 
 - every release grants the runtime login exactly the rights above, and refuses a runtime login
   that holds more;
@@ -122,6 +135,13 @@ an earlier release (41ac3c5), and proves:
   connections, is upgraded, the runtime login is granted again, readiness turns green, the restore
   is in the audit trail and the runtime login's scoped reads and writes and denied operations are
   as before;
+- with separate logins, through the real CLI on a fresh and on an older database, the release
+  refuses with the database, the safety backups and the release log unchanged when `DATABASE_URL`
+  is the owner and a maintenance connection is set without `MIGRATION_DATABASE_URL`, when the
+  release would run as the runtime login, when it would run as a login that does not own the
+  database, and when `DATABASE_URL` is not a connection string; the documented release as the owner
+  and serving with the runtime and maintenance connections then work
+  (`TestRolesSplitModeReleaseIdentity`);
 - one login for everything still releases and serves.
 
 The regression harness also serves this build with separate logins (`candidate-roles-clean` and

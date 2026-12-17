@@ -92,23 +92,41 @@ func Grant(ctx context.Context, conn *pgx.Conn, runtime string) error {
 	return st.Problem(true)
 }
 
-// Check refuses, before the release changes anything, a separate runtime login that holds more
-// than row rights, the owner's rights included. It changes nothing; one login for everything (the
-// connection's own login is the runtime login) passes.
-func Check(ctx context.Context, conn *pgx.Conn, runtime string) error {
+// Check refuses, before the release changes anything, a login setup the release must not run with.
+// It changes nothing.
+//
+//   - No runtime login (DATABASE_URL empty or not a connection string): always refused.
+//   - Separate logins (separate: MIGRATION_DATABASE_URL or MAINTENANCE_DATABASE_URL differs from
+//     DATABASE_URL, the same rule the serving API applies): the release must not run as the
+//     runtime login, must run as a login that owns the database or is a superuser (the owner, or
+//     the maintenance login acting as the owner), and the runtime login must hold no more than row
+//     rights, the owner's rights included (R1-5, R2-2).
+//   - One login for everything (not separate, the connection's own login is the runtime login):
+//     passes, as before F10.
+func Check(ctx context.Context, conn *pgx.Conn, runtime string, separate bool) error {
 	if runtime == "" {
-		return nil
+		return errors.New("DATABASE_URL names no login (it is empty or not a valid connection string), so the runtime login is unknown. Nothing was changed")
 	}
 	var current string
-	var exists bool
-	if err := conn.QueryRow(ctx, `SELECT current_user, EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, runtime).Scan(&current, &exists); err != nil {
+	var exists, owner bool
+	if err := conn.QueryRow(ctx, `SELECT current_user, EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1),
+		(SELECT rolsuper FROM pg_roles WHERE rolname = current_user)
+		OR (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()) = current_user`, runtime).Scan(&current, &exists, &owner); err != nil {
 		return err
 	}
 	if current == runtime {
+		if separate {
+			return fmt.Errorf("separate logins are configured (MIGRATION_DATABASE_URL or MAINTENANCE_DATABASE_URL differs from DATABASE_URL), "+
+				"but the release would run as the runtime login %q. Set MIGRATION_DATABASE_URL to the schema owner's login (docs/DATABASE_ROLES.md). Nothing was changed", runtime)
+		}
 		return nil
 	}
+	if !owner {
+		return fmt.Errorf("the release would run as %q, which neither owns the database nor is a superuser; set MIGRATION_DATABASE_URL to the schema owner's login "+
+			"(docs/DATABASE_ROLES.md). Nothing was changed", current)
+	}
 	if !exists {
-		return fmt.Errorf("the runtime login %q in DATABASE_URL does not exist; create it with deploy/db-roles.sql (docs/DATABASE_ROLES.md)", runtime)
+		return fmt.Errorf("the runtime login %q in DATABASE_URL does not exist; create it with deploy/db-roles.sql (docs/DATABASE_ROLES.md). Nothing was changed", runtime)
 	}
 	st, err := inspectRole(ctx, conn, runtime)
 	if err != nil {

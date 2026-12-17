@@ -107,6 +107,11 @@ func TestRestoreKeepsAcceptedWrites(t *testing.T) {
 		if n > 0 {
 			break
 		}
+		select {
+		case w := <-wrote:
+			t.Fatalf("the write finished before it waited on the lock: %d %s", w.code, w.body)
+		default:
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("the write never reached the database")
 		}

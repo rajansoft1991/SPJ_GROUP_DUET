@@ -322,7 +322,7 @@ func (w *world) fingerprint(skip ...string) map[string]string {
 		}
 		out[tb] = v
 	}
-	out["~columns"] = scalar[string](w.t, p, `SELECT md5(string_agg(table_name || '.' || column_name || ':' || data_type, ',' ORDER BY table_name, column_name))
+	out["~columns"] = scalar[string](w.t, p, `SELECT coalesce(md5(string_agg(table_name || '.' || column_name || ':' || data_type, ',' ORDER BY table_name, column_name)), '')
 		FROM information_schema.columns WHERE table_schema = 'public'`)
 	return out
 }
@@ -803,4 +803,62 @@ func (c *client) json(method, path string, body any, want int, into any) {
 func (c *client) login(email string) {
 	c.t.Helper()
 	c.json("POST", "/auth/login", map[string]string{"email": email, "password": demoPassword}, http.StatusOK, nil)
+}
+
+// One split-mode rule for serving and the release (R2-2, F10). Once MIGRATION_DATABASE_URL or
+// MAINTENANCE_DATABASE_URL differs from DATABASE_URL the logins are separate, and the release
+// refuses, before its safety backup, grants, migrations or log row, to run as the runtime login,
+// as a login that neither owns the database nor is a superuser, or with no runtime login at all.
+// Run through the real CLI on a fresh database and on one made by the earlier release.
+func TestRolesSplitModeReleaseIdentity(t *testing.T) {
+	for _, upgraded := range []bool{false, true} {
+		name := "split_fresh"
+		if upgraded {
+			name = "split_old"
+		}
+		t.Run(name, func(t *testing.T) {
+			w := roleWorld(t, name, upgraded)
+			// A login with no rights of its own: the maintenance login without the owner's role.
+			mu, _ := url.Parse(w.maintenance)
+			q := mu.Query()
+			q.Del("options")
+			mu.RawQuery = q.Encode()
+			plainMaint := mu.String()
+			for _, c := range []struct {
+				name string
+				vars map[string]string
+				want string
+			}{
+				{"owner as DATABASE_URL with a maintenance connection and no MIGRATION_DATABASE_URL",
+					map[string]string{"DATABASE_URL": w.owner, "MAINTENANCE_DATABASE_URL": w.maintenance}, "runtime login"},
+				{"runtime as DATABASE_URL with a maintenance connection and no MIGRATION_DATABASE_URL",
+					map[string]string{"DATABASE_URL": w.runtime, "MAINTENANCE_DATABASE_URL": w.maintenance}, "runtime login"},
+				{"a release login that does not own the database",
+					map[string]string{"DATABASE_URL": w.runtime, "MIGRATION_DATABASE_URL": plainMaint, "MAINTENANCE_DATABASE_URL": w.maintenance}, "owns the database"},
+				{"no valid runtime login",
+					map[string]string{"DATABASE_URL": "not a connection string", "MIGRATION_DATABASE_URL": w.owner, "MAINTENANCE_DATABASE_URL": w.maintenance}, "DATABASE_URL"},
+			} {
+				before := w.fingerprint()
+				out, err := w.run(w.api, c.vars, "-release")
+				if err == nil || !strings.Contains(out, c.want) {
+					t.Errorf("%s: release not refused with %q: %v\n%s", c.name, c.want, err, out)
+				}
+				same(t, c.name, before, w.fingerprint())
+				if entries, _ := os.ReadDir(w.backupDir); len(entries) != 0 {
+					t.Errorf("%s: the refused release took a safety backup", c.name)
+					for _, e := range entries {
+						_ = os.Remove(filepath.Join(w.backupDir, e.Name()))
+					}
+				}
+			}
+			// The documented paths still work: the release as the owner, serving with the runtime
+			// login and the maintenance connection, and one login for everything.
+			w.release(!upgraded)
+			w.companies()
+			s := w.serve(nil)
+			s.healthy(t)
+			s.stop()
+			w.checkRuntime(t)
+		})
+	}
 }

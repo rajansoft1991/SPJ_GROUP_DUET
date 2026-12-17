@@ -234,7 +234,7 @@ jobs:
           echo "runner: $RUNNER_NAME, $("$SPJ_PG_BIN/postgres" --version)"
           go test -count=1 -v -timeout 20m ./internal/dbroles/ | tee "$RUNNER_TEMP/roles.log"
           ../scripts/ci/require-ran.sh "$RUNNER_TEMP/roles.log" TestRolesFreshDatabase TestRolesUpgradedDatabase \
-            TestRolesOverPrivilegedRuntimeRefused TestRolesSingleLoginStillWorks TestRolesExcessRefusedBeforeMigrations TestRolesPreSplitBackupRestoredInApp
+            TestRolesOverPrivilegedRuntimeRefused TestRolesSingleLoginStillWorks TestRolesExcessRefusedBeforeMigrations TestRolesPreSplitBackupRestoredInApp TestRolesSplitModeReleaseIdentity
           echo '```' >> "$GITHUB_STEP_SUMMARY"; grep -E '^(--- |ok|FAIL)' "$RUNNER_TEMP/roles.log" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
       - name: Remove this job's PostgreSQL cluster
         if: always()

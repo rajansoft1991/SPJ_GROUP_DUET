@@ -134,7 +134,7 @@ func run() error {
 	runtimeRole := dbroles.UserOf(cfg.DatabaseURL)
 	if *setup || *releaseFlag {
 		opts := release.Options{DatabaseURL: cfg.MigrationDatabaseURL, BackupDir: cfg.BackupDir, PGBin: cfg.PGBin, NoBackup: *noBackup,
-			LockWait: *lockWait, RuntimeRole: runtimeRole, WhileServing: *whileServing}
+			LockWait: *lockWait, RuntimeRole: runtimeRole, SeparateRoles: cfg.SeparateRoles(), WhileServing: *whileServing}
 		if *releaseFlag && cfg.SeedDemo {
 			opts.Seed = seed.Demo
 			opts.Note = "with the demo seed"
@@ -245,7 +245,7 @@ func run() error {
 		// A backup made by an older version of the app gets the same release steps as an upgrade,
 		// under the release lock. The restore already kept a safety copy of what it replaced.
 		if _, err := release.Run(ctx, release.Options{DatabaseURL: cfg.MaintenanceDatabaseURL, BackupDir: cfg.BackupDir, PGBin: cfg.PGBin,
-			NoBackup: true, LockWait: *lockWait, Note: "after an in-app restore", RuntimeRole: runtimeRole, WhileServing: true}); err != nil {
+			NoBackup: true, LockWait: *lockWait, Note: "after an in-app restore", RuntimeRole: runtimeRole, SeparateRoles: cfg.SeparateRoles(), WhileServing: true}); err != nil {
 			return err
 		}
 		engine.BumpEpoch()
