@@ -644,6 +644,7 @@ func TestReleaseFailedUpgradeAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	keep := fingerprint(t, p) // the database as it stood when the release began
+	from := schemaMax(t, p)
 	out, err := e.run(t, e.api, url, dir, false, "-release")
 	if err == nil || !strings.Contains(out, "migrations stopped") || !strings.Contains(out, "before-release-") {
 		t.Fatalf("release with migration 39 blocked: %v\n%s", err, out)
@@ -651,10 +652,17 @@ func TestReleaseFailedUpgradeAndRollback(t *testing.T) {
 	if n := scalar[int64](t, p, `SELECT count(*) FROM information_schema.columns WHERE table_name = 'units_of_measure'`); n != 1 {
 		t.Errorf("the failed migration changed the table in its way (%d columns)", n)
 	}
-	if got := schemaMax(t, p); got >= 39 {
-		t.Errorf("schema %d after the failed release", got)
+	// Migrations commit one at a time: 37 and 38 stay applied, so the database is partly upgraded
+	// and is neither the earlier release's schema nor this build's.
+	mid := schemaMax(t, p)
+	if mid >= 39 || mid <= from {
+		t.Errorf("schema %d after the failed release (from %d), want the migrations before 39 kept", mid, from)
 	}
-	// The earlier release still starts on it.
+	if out := e.start(t, e.api, url, dir).refused(t); !strings.Contains(out, "migration(s) pending") {
+		t.Errorf("this build started on the partly upgraded database:\n%s", out)
+	}
+	// Release 41ac3c5 has no compatibility check of its own and starts even on the partly upgraded
+	// schema; that is why docs/RELEASE.md says to restore the safety backup before starting it.
 	old := e.start(t, e.previous, url, t.TempDir())
 	old.healthy(t)
 	old.stop()
@@ -687,4 +695,74 @@ func TestReleaseFailedUpgradeAndRollback(t *testing.T) {
 	s := e.start(t, e.api, url, dir)
 	s.healthy(t)
 	s.stop()
+}
+
+// The backfill record must match the schema it was written for and come from this build or an
+// older one: a record left from an earlier schema, or one written by a newer build, must not let
+// start-up serve (R1-4, F09).
+func TestReleaseChecksBackfillRecordAgainstSchema(t *testing.T) {
+	e := setupEnv(t)
+	url := e.createDB(t, "marker")
+	p := pool(t, url)
+	dir := t.TempDir()
+	e.mustRun(t, e.api, url, dir, false, "-release")
+	ctx := context.Background()
+
+	// A record left from an earlier schema (as after migrations applied outside the release).
+	if _, err := p.Exec(ctx, `UPDATE release_state SET schema_version = schema_version - 1`); err != nil {
+		t.Fatal(err)
+	}
+	out := e.start(t, e.api, url, dir).refused(t)
+	if !strings.Contains(out, "historical data updates") || !strings.Contains(out, "api -release") {
+		t.Errorf("start with a backfill record from an earlier schema:\n%s", out)
+	}
+	e.mustRun(t, e.api, url, dir, false, "-release")
+	if got, want := scalar[int64](t, p, `SELECT schema_version FROM release_state`), buildTarget(t); got != want {
+		t.Errorf("backfill record after the release: schema %d, want %d", got, want)
+	}
+	s := e.start(t, e.api, url, dir)
+	s.healthy(t)
+	s.stop()
+
+	// A record written by a newer build's backfills.
+	if _, err := p.Exec(ctx, fmt.Sprintf(`UPDATE release_state SET version = %d`, BackfillVersion+1)); err != nil {
+		t.Fatal(err)
+	}
+	before := fingerprint(t, p)
+	out = e.start(t, e.api, url, dir).refused(t)
+	if !strings.Contains(out, "newer than this build") {
+		t.Errorf("start with a newer backfill record:\n%s", out)
+	}
+	out, err := e.run(t, e.api, url, dir, false, "-release")
+	if err == nil || !strings.Contains(out, "newer than this build") {
+		t.Errorf("release with a newer backfill record: %v\n%s", err, out)
+	}
+	sameFingerprint(t, "refused start and release", before, fingerprint(t, p))
+}
+
+// The release runs in a maintenance window: while this build's API is still serving the database
+// it refuses and changes nothing; once the API is stopped it runs (R1-4, F09).
+func TestReleaseNeedsServingAPIStopped(t *testing.T) {
+	e := setupEnv(t)
+	url := e.createDB(t, "window")
+	p := pool(t, url)
+	dir := t.TempDir()
+	e.mustRun(t, e.api, url, dir, false, "-release")
+	s := e.start(t, e.api, url, dir)
+	s.healthy(t)
+	logs := scalar[int64](t, p, `SELECT count(*) FROM release_log`)
+	before := fingerprint(t, p, "sessions")
+	out, err := e.run(t, e.api, url, dir, false, "-release")
+	if err == nil || !strings.Contains(out, "still serving") {
+		t.Errorf("release while the API serves: %v\n%s", err, out)
+	}
+	sameFingerprint(t, "release refused while serving", before, fingerprint(t, p, "sessions"))
+	if got := scalar[int64](t, p, `SELECT count(*) FROM release_log`); got != logs {
+		t.Errorf("the refused release logged a run")
+	}
+	s.stop()
+	e.mustRun(t, e.api, url, dir, false, "-release")
+	if got := scalar[int64](t, p, `SELECT count(*) FROM release_log`); got != logs+1 {
+		t.Errorf("release after the API stopped: %d log rows, want %d", got, logs+1)
+	}
 }

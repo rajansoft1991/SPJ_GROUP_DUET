@@ -452,12 +452,13 @@ sudo docker compose exec backup /bin/sh /backup.sh now      # a backup straight 
 sudo ./restore.sh backups/spj-2026-12-13_0230.dump          # put a backup back (asks you to type RESTORE; keeps the old database as spj_before_restore_<time>)
 ```
 
-**Updating to a new version.** Take a backup, pull and build, run the release command (it takes its own safety backup, applies migrations and historical updates, and can be run again safely), then start. If the release stops, the old version keeps running; its message says what to do, and [docs/RELEASE.md](docs/RELEASE.md) shows how to roll back.
+**Updating to a new version.** This needs a short maintenance window: take a backup, pull and build, stop the API and the web app, run the release command (it takes its own safety backup, applies migrations and historical updates, and can be run again safely), then start. The release refuses to run while the API is still serving. Migrations are applied one at a time and each stays applied, so a release that stops part-way leaves the database partly upgraded: keep the API stopped, then run the release again after fixing the cause, or roll back with the safety backup before starting the old version ([docs/RELEASE.md](docs/RELEASE.md)).
 
 ```bash
 sudo docker compose exec backup /bin/sh /backup.sh now
 git pull
 sudo docker compose build
+sudo docker compose stop api web
 sudo docker compose run --rm api -release
 sudo docker compose up -d
 ```

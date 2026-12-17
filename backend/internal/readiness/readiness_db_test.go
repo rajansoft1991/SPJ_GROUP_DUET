@@ -178,12 +178,12 @@ func (e *env) vars(port int, dbURL string) []string {
 		"BACKUP_DIR=" + e.backupDir, "PG_BIN=" + os.Getenv("SPJ_PG_BIN"), "SEED_DEMO=true", "DATABASE_URL=" + dbURL, "READY_CHECK_INTERVAL=300ms"}
 }
 
-// release runs "api -release" with the demo data, straight to the database.
-func (e *env) release() {
+// release runs "api -release" with the demo data, straight to the database; extra flags follow.
+func (e *env) release(flags ...string) {
 	e.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, e.api, "-env", os.DevNull, "-release")
+	cmd := exec.CommandContext(ctx, e.api, append([]string{"-env", os.DevNull, "-release"}, flags...)...)
 	cmd.Env = e.vars(freePort(e.t), e.admin)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		e.t.Fatalf("api -release: %v\n%s", err, out)
@@ -423,6 +423,8 @@ func TestReadinessSchemaMismatchAndUpgrade(t *testing.T) {
 		{"older schema", `DELETE FROM goose_db_version WHERE version_id = (SELECT max(version_id) FROM goose_db_version)`, "", ReleasePending, true},
 		{"unfinished historical updates", `DELETE FROM release_state`, "", BackfillPending, true},
 		{"newer schema", `INSERT INTO goose_db_version (version_id, is_applied) VALUES (99999, true)`, `DELETE FROM goose_db_version WHERE version_id = 99999`, SchemaNewer, false},
+		{"historical updates recorded for an earlier schema", `UPDATE release_state SET schema_version = schema_version - 1`, "", BackfillPending, true},
+		{"historical updates from a newer build", `UPDATE release_state SET version = version + 1`, `UPDATE release_state SET version = version - 1`, SchemaNewer, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			exec(t, c.change)
@@ -437,7 +439,9 @@ func TestReadinessSchemaMismatchAndUpgrade(t *testing.T) {
 				t.Errorf("health while the schema does not match: %d %s", a.code, a.body)
 			}
 			if c.release {
-				e.release() // the successful upgrade
+				// The successful upgrade, run while this API is connected but serving no business
+				// request (it answers 503), which -while-serving allows (docs/RELEASE.md).
+				e.release("-while-serving")
 			} else {
 				exec(t, c.fix)
 			}

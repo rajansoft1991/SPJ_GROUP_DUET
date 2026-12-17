@@ -50,6 +50,9 @@ type Status struct {
 	Pending   []int64 // in this build, not applied
 	Unknown   []int64 // applied, not in this build: a newer build upgraded the database
 	Backfills int     // backfill version finished, 0 for none
+	// BackfillSchema is the schema version the backfill record was written for; a record from
+	// another schema version does not count as finished (R1-4).
+	BackfillSchema int64
 }
 
 // Current is the highest applied migration version, 0 for none.
@@ -81,6 +84,9 @@ func (s Status) Problem() error {
 	case len(s.Unknown) > 0:
 		return fmt.Errorf("%w: it has migration %s, which this build (schema %d) does not know. Start the release that upgraded it, "+
 			"or restore the safety backup taken before that upgrade (docs/RELEASE.md)", ErrNewerDatabase, list(s.Unknown), s.Target())
+	case s.Backfills > BackfillVersion:
+		return fmt.Errorf("%w: its historical data updates are at version %d and this build knows %d. Start the release that ran them, "+
+			"or restore the safety backup taken before that upgrade (docs/RELEASE.md)", ErrNewerDatabase, s.Backfills, BackfillVersion)
 	case len(s.Applied) == 0:
 		return fmt.Errorf("%w: the database has no SPJ_GROUP_DUET schema yet. Run %q (or \"api -setup\" for the first company) before starting the API",
 			ErrNotReady, Command)
@@ -90,6 +96,9 @@ func (s Status) Problem() error {
 	case s.Backfills < BackfillVersion:
 		return fmt.Errorf("%w: the historical data updates for this build (version %d) have not finished. Run %q to finish them",
 			ErrNotReady, BackfillVersion, Command)
+	case s.BackfillSchema != s.Current():
+		return fmt.Errorf("%w: the historical data updates were recorded for schema %d but the schema is now %d, so they may not cover it. Run %q to finish them",
+			ErrNotReady, s.BackfillSchema, s.Current(), Command)
 	}
 	return nil
 }
@@ -133,7 +142,7 @@ func Inspect(ctx context.Context, q db.Querier) (Status, error) {
 		return s, err
 	}
 	if exists {
-		err := q.QueryRow(ctx, `SELECT version FROM release_state WHERE step = $1`, backfillStep).Scan(&s.Backfills)
+		err := q.QueryRow(ctx, `SELECT version, schema_version FROM release_state WHERE step = $1`, backfillStep).Scan(&s.Backfills, &s.BackfillSchema)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return s, err
 		}
@@ -168,7 +177,18 @@ type Options struct {
 	// login the release runs as, the release grants it its runtime rights and checks it holds no
 	// more (F10). Empty, or the same login, means one login for everything.
 	RuntimeRole string
+	// WhileServing lets the release run while this build's API is connected to the database. Only
+	// the in-app restore (which has already turned business requests away) and an operator who
+	// knows the API is not serving business requests set it; otherwise the release refuses (R1-4).
+	WhileServing bool
 }
+
+// ServingAppName is the application_name the serving API's connections carry, so that a release
+// can see that the API is still running (db.OpenServing sets it).
+const ServingAppName = db.ServingAppName
+
+// ErrServing marks a release refused because the API still serves the database.
+var ErrServing = errors.New("the API is still serving this database")
 
 // Result is what a release run did.
 type Result struct {
@@ -203,8 +223,21 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	if res.Before, err = Inspect(ctx, conn); err != nil {
 		return res, err
 	}
-	if len(res.Before.Unknown) > 0 {
+	if len(res.Before.Unknown) > 0 || res.Before.Backfills > BackfillVersion {
 		return res, res.Before.Problem()
+	}
+	// Migrations commit one at a time, so writers must be stopped first: a release never runs
+	// under a serving API (the maintenance window, docs/RELEASE.md).
+	if !o.WhileServing {
+		var n int
+		if err := conn.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND application_name = $1 AND pid <> pg_backend_pid()`, ServingAppName).Scan(&n); err != nil {
+			return res, fmt.Errorf("check for a running API: %w", err)
+		}
+		if n > 0 {
+			return res, fmt.Errorf("%w (%d connection(s)), so nothing was changed. Stop the API and the web app first "+
+				"(docker compose stop api web), run %q, then start them again (docs/RELEASE.md)", ErrServing, n, Command)
+		}
 	}
 	if len(res.Before.Pending) > 0 && len(res.Before.Applied) > 0 && !o.NoBackup {
 		store, err := backup.NewStore(o.BackupDir, o.PGBin, o.DatabaseURL)

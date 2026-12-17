@@ -63,6 +63,7 @@ func run() error {
 	migrateOnly := flag.Bool("migrate-only", false, "older name for -release")
 	noBackup := flag.Bool("no-backup", false, "release: skip the safety backup before migrations (only when another backup exists)")
 	lockWait := flag.Duration("lock-wait", 15*time.Minute, "release: how long to wait for another release to finish")
+	whileServing := flag.Bool("while-serving", false, "release: run even though the API is connected (only when it serves no business requests)")
 	setup := flag.Bool("setup", false, "create the first group, company and super admin on an empty database, then exit")
 	var in seed.SetupInput
 	var types string
@@ -120,7 +121,7 @@ func run() error {
 	}
 	if *setup || *releaseFlag {
 		opts := release.Options{DatabaseURL: cfg.MigrationDatabaseURL, BackupDir: cfg.BackupDir, PGBin: cfg.PGBin, NoBackup: *noBackup,
-			LockWait: *lockWait, RuntimeRole: runtimeRole}
+			LockWait: *lockWait, RuntimeRole: runtimeRole, WhileServing: *whileServing}
 		if *releaseFlag && cfg.SeedDemo {
 			opts.Seed = seed.Demo
 			opts.Note = "with the demo seed"
@@ -160,7 +161,7 @@ func run() error {
 	}
 	// Ordinary start-up changes neither the schema nor historical data: a database that is behind,
 	// ahead of or not finished for this build is refused with what to run (F09).
-	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	pool, err := db.OpenServing(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
 	}
@@ -231,7 +232,7 @@ func run() error {
 		// A backup made by an older version of the app gets the same release steps as an upgrade,
 		// under the release lock. The restore already kept a safety copy of what it replaced.
 		if _, err := release.Run(ctx, release.Options{DatabaseURL: cfg.MaintenanceDatabaseURL, BackupDir: cfg.BackupDir, PGBin: cfg.PGBin,
-			NoBackup: true, LockWait: *lockWait, Note: "after an in-app restore", RuntimeRole: runtimeRole}); err != nil {
+			NoBackup: true, LockWait: *lockWait, Note: "after an in-app restore", RuntimeRole: runtimeRole, WhileServing: true}); err != nil {
 			return err
 		}
 		engine.BumpEpoch()

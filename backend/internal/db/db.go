@@ -24,6 +24,10 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse DATABASE_URL: %w", err)
 	}
+	return openConfig(ctx, cfg)
+}
+
+func openConfig(ctx context.Context, cfg *pgxpool.Config) (*pgxpool.Pool, error) {
 	cfg.MaxConns = 20
 	cfg.MaxConnIdleTime = 5 * time.Minute
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -37,6 +41,22 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("connect to database: %w", err)
 	}
 	return pool, nil
+}
+
+// ServingAppName is the application_name of the serving API's connections; the release command
+// refuses to run while any are open (F09, R1-4).
+const ServingAppName = "spj_group_duet_api"
+
+// OpenServing opens the serving API's pool: as Open, with its connections named ServingAppName
+// and one kept open, so a release can always see that the API is running.
+func OpenServing(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("parse DATABASE_URL: %w", err)
+	}
+	cfg.ConnConfig.RuntimeParams["application_name"] = ServingAppName
+	cfg.MinConns = 1
+	return openConfig(ctx, cfg)
 }
 
 // Migrate applies every pending migration embedded in the binary.

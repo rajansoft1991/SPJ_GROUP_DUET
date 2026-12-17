@@ -17,7 +17,7 @@ sentence an operator can act on.
 | `database_unavailable` | PostgreSQL does not answer within 3 seconds | Start PostgreSQL or restore the network. The API keeps running and becomes ready by itself. |
 | `schema_missing` | The database has no SPJ_GROUP_DUET schema | Run `api -release` (or `api -setup`). |
 | `release_pending` | The schema is older than this build | Run `api -release`; it takes a safety backup first ([RELEASE.md](RELEASE.md)). |
-| `backfill_pending` | The historical data updates have not finished | Run `api -release`. |
+| `backfill_pending` | The historical data updates have not finished, or were recorded for another schema version | Run `api -release` with the API stopped, or `-while-serving` while it answers 503 ([RELEASE.md](RELEASE.md)). |
 | `schema_newer` | A newer build upgraded the database | Start that build, or restore the safety backup taken before the upgrade. |
 | `schema_unreadable` | The schema version could not be read | See the API log. |
 | `restoring` | An in-app restore is running | Wait; it becomes ready when the restore and its release finish. |
