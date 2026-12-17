@@ -298,6 +298,61 @@ describe("Units of measure", () => {
   });
 });
 
+describe("Units form while a save is still on its way (#35, B02 correction round 1)", () => {
+  // The server's answer is held back until the test releases it, so the form is seen while the save
+  // is pending: Enter pressed again and the name edited meanwhile. One save only should reach the
+  // server, and nothing typed while it is pending should be lost unseen.
+  //
+  // Known pre-existing defect D4 (docs/evidence/b02/defects.md): the form sends a second and third
+  // save for each extra Enter, and the name stays editable while the rename is pending. The same
+  // units.tsx is on the pre-B02 baseline b0bbb38. B02 does not change the form; these tests state the
+  // right behaviour and are marked "fails" so that they turn red, as a reminder, once D4 is fixed.
+  function held() {
+    let release: (v: unknown) => void = () => {};
+    const answer = new Promise((r) => (release = r));
+    return { answer, release };
+  }
+  const list = { units: [unit("NOS", "Numbers", true, 4), unit("KGS", "Kilograms")], can: EDIT };
+
+  it.fails("D4: sends one rename for repeated Enter while the first is pending, and keeps the name fixed meanwhile", async () => {
+    const h = held();
+    server.on("GET", /\/masters\/units\?/, list);
+    server.on("PUT", /\/masters\/units\/u-KGS$/, () => h.answer.then(() => ({ id: "u-KGS" })));
+    show(<UnitsView />);
+    await userEvent.click(await screen.findByRole("button", { name: "Rename KGS" }));
+    const dialog = screen.getByRole("dialog");
+    const name = within(dialog).getByLabelText("Name") as HTMLInputElement;
+    await userEvent.clear(name);
+    await userEvent.type(name, "Kilogram{Enter}");
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    await userEvent.type(name, "{Enter}{Enter}");
+    await userEvent.type(name, "s");
+    const editedWhilePending = name.value;
+    h.release(null);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(server.mutations()).toHaveLength(1);
+    expect(server.mutations()[0]).toMatchObject({ body: { name: "Kilogram", version: 3 } });
+    // The name field takes no typing while the rename is pending, so what was saved is what was shown.
+    expect(editedWhilePending).toBe("Kilogram");
+  });
+
+  it.fails("D4: sends one new unit for repeated Enter while the first is pending", async () => {
+    const h = held();
+    server.on("GET", /\/masters\/units\?/, list);
+    server.on("POST", /\/masters\/units$/, () => h.answer.then(() => ({ id: "u-BOX" })));
+    show(<UnitsView />);
+    await userEvent.click(await screen.findByRole("button", { name: /Add unit/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "box");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Boxes{Enter}");
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    await userEvent.type(within(dialog).getByLabelText("Name"), "{Enter}{Enter}");
+    h.release(null);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(server.mutations()).toEqual([expect.objectContaining({ method: "POST", body: { code: "BOX", name: "Boxes" } })]);
+  });
+});
+
 describe("unit change words", () => {
   it("lists the name and the status of combined, new and older entries", async () => {
     const { unitChanges } = await import("@/lib/masters");

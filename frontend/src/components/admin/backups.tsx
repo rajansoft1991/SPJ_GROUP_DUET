@@ -136,7 +136,7 @@ function BackupsBody() {
                     <TR key={f.name}>
                       <TD>
                         <div className="font-medium break-all">{f.name}</div>
-                        <Badge tone={f.kind === "beforeRestore" ? "warning" : f.kind === "uploaded" ? "outline" : "neutral"}>
+                        <Badge tone={f.kind === "beforeRestore" || f.kind === "beforeRelease" ? "warning" : f.kind === "uploaded" ? "outline" : "neutral"}>
                           {BACKUP_KIND[f.kind]}
                         </Badge>
                       </TD>

@@ -9,8 +9,8 @@ package seed
 import (
 	"context"
 	"errors"
-	"os"
 	"slices"
+	"spjerp/internal/testdb"
 	"testing"
 
 	"github.com/google/uuid"
@@ -24,10 +24,7 @@ var standard = []string{"NOS", "PCS", "SET", "PRS", "DOZ", "KGS", "GMS", "TON", 
 	"SQM", "SQF", "BOX", "CTN", "BAG", "PAC", "ROL", "BTL", "UNT", "JOB", "OTH"}
 
 func TestDemoUnitsCoverItems(t *testing.T) {
-	url := os.Getenv("DEMO_DATABASE_URL")
-	if url == "" {
-		t.Skip("DEMO_DATABASE_URL is not set")
-	}
+	url := testdb.URL(t, "DEMO_DATABASE_URL")
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, url)
 	if err != nil {

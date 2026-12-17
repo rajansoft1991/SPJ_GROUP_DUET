@@ -37,7 +37,7 @@ targets are in [Owner targets](#owner-targets).
    reached directly by Caddy, so it sees the real client address for sign-in limits and the audit log.
 3. **API.** Sign-in with passwords and JWT access and refresh tokens in cookies (`COOKIE_SECURE=true` on the server);
    optional two-step sign-in with secrets encrypted by `MFA_ENCRYPTION_KEY`; permission checks in `internal/authz`;
-   operational scope rule switchable by `OPERATIONAL_SCOPE`. Health at `/api/v1/health`.
+   operational scope rule switchable by `OPERATIONAL_SCOPE`. Health at `/api/v1/health`, with `/api/v1/health/live` and `/api/v1/health/ready` from F11 ([HEALTH.md](HEALTH.md)).
 4. **API to database.** One connection string. Locally it signs in as the cluster superuser `postgres`; on the server as
    `spj`, which the official image creates as a superuser. No separate least-privilege role yet (B02 F10).
 5. **Files.** Database backups: the daily `backup` service writes `pg_dump` files to `deploy/backups`, kept

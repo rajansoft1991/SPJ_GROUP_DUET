@@ -8,7 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
+	"spjerp/internal/testdb"
 	"testing"
 	"time"
 
@@ -21,10 +21,7 @@ import (
 
 func rotationPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
+	url := testdb.URL(t, "TEST_DATABASE_URL")
 	if err := db.Migrate(url); err != nil {
 		t.Fatal(err)
 	}

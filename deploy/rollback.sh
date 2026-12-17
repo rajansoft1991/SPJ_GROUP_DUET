@@ -1,0 +1,200 @@
+#!/bin/sh
+# Goes back to an earlier SPJ_GROUP_DUET release with the safety backup taken before an upgrade.
+# Run from this (the newer) version's deploy folder, after building the earlier version's images
+# (docs/RELEASE.md, "Rollback"):
+#   ./rollback.sh backups/before-release-2026-12-17_101500.dump <earlier commit>
+#
+# Never use the earlier version's own restore.sh for this: before B02 it drops the database first.
+# This script never runs a release (no migration forward), never drops the current database and
+# admits no writer before the earlier version has been checked against the restored data:
+#   1. checks that the spj-api and spj-web images were built from the commit, and finds the schema
+#      that commit's migrations end at (git, in this repository);
+#   2. stops api, web and caddy, restores the backup into a staging database and refuses unless the
+#      backup is at exactly that schema;
+#   3. runs the earlier build's own start-up steps (-migrate-only) on the staging copy and refuses
+#      unless it succeeds without changing the schema;
+#   4. only then renames the current database to spj_before_restore_<time> and puts the staging copy
+#      in its place;
+#   5. starts the earlier API alone, waits for its health check and checks the schema again; only
+#      then starts web and caddy.
+# A failure before step 4 changes nothing. Any failure in step 5 (the API not starting or not
+# healthy, or a Docker or database command failing) stops the API, checks that it is stopped and
+# only then puts the database as it was back. If it cannot be sure (the API not confirmed stopped,
+# Docker or the database not answering, the earlier database missing, or putting it back failing),
+# it changes nothing more, keeps every copy and prints the state and the steps to finish by hand.
+# web and caddy stay stopped on every failure; with no earlier database there is nothing to put
+# back, and the script says that too.
+set -eu
+
+file="${1:-}"
+ref="${2:-}"
+if [ -z "$file" ] || [ ! -f "$file" ] || [ -z "$ref" ]; then
+	echo "usage: ./rollback.sh backups/before-release-YYYY-MM-DD_HHMMSS.dump <earlier commit>" >&2
+	exit 1
+fi
+label=org.spj-group-duet.commit
+repo=$(cd .. && pwd)
+commit=$(git -C "$repo" rev-parse --verify -q "$ref^{commit}" 2>/dev/null) || {
+	echo "$ref is not a commit in this repository; nothing was changed." >&2
+	exit 1
+}
+schema=$(git -C "$repo" ls-tree --name-only "$commit" backend/internal/db/migrations/ |
+	sed -n 's#^.*/0*\([0-9][0-9]*\)_[^/]*\.sql$#\1#p' | sort -n | tail -1)
+case "$schema" in
+	"" | *[!0-9]*) echo "no migrations found in $ref; nothing was changed." >&2; exit 1 ;;
+esac
+for image in spj-api spj-web; do
+	built=$(docker image inspect "$image" --format "{{ index .Config.Labels \"$label\" }}" 2>/dev/null || true)
+	if [ "$built" != "$commit" ]; then
+		echo "The $image image was not built from $commit (its $label label is '${built}')." >&2
+		echo "Build the earlier version's images first, as docs/RELEASE.md shows. Nothing was changed." >&2
+		exit 1
+	fi
+done
+
+printf 'This replaces ALL data in the database with %s and goes back to %s (schema %s). Type ROLLBACK to go on: ' "$file" "$commit" "$schema"
+read -r answer
+[ "$answer" = "ROLLBACK" ] || { echo "Stopped; nothing changed."; exit 1; }
+
+db() { docker compose exec -T -e SPJ_DB=spj -e PGUSER=spj db "$@"; }
+stopped() {
+	echo "The API, web and caddy stay stopped. To serve this (newer) version again, rebuild its images with" >&2
+	echo "docker compose build and start them with docker compose up -d." >&2
+}
+cleanup() { docker compose exec -T db rm -f /tmp/spj-restore.dump /tmp/spj-restore-db.sh >/dev/null 2>&1 || true; }
+
+docker compose up -d db
+# No writer may run from here until the earlier version has been checked: caddy too, so nothing
+# outside reaches the API while it starts.
+docker compose stop api web caddy
+docker compose exec -T db sh -c 'until pg_isready -U spj -d postgres >/dev/null; do sleep 1; done'
+docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh
+docker compose cp "$file" db:/tmp/spj-restore.dump
+
+if ! out=$(db sh /tmp/spj-restore-db.sh stage /tmp/spj-restore.dump "$schema"); then
+	echo "$out"
+	cleanup
+	echo "Rollback stopped; the database was not changed." >&2
+	stopped
+	exit 1
+fi
+echo "$out"
+staging=$(printf '%s\n' "$out" | sed -n 's/^STAGING=//p')
+discard() { db sh /tmp/spj-restore-db.sh discard "$staging" >/dev/null 2>&1 || true; cleanup; }
+
+# The earlier build's own start-up steps (its migrations, which must find nothing to do, and its
+# historical updates) on the staging copy, with the API's settings but pointed at that database.
+# The connection string stays inside the container.
+if ! docker compose run --rm --no-deps -T --entrypoint /bin/sh api -c '
+	u=$DATABASE_URL; q=
+	case $u in *\?*) q="?${u#*\?}"; u=${u%%\?*} ;; esac
+	DATABASE_URL="${u%/*}/$1$q" exec api -migrate-only' sh "$staging"; then
+	discard
+	echo "The earlier version could not start on the restored copy; the database was not changed." >&2
+	stopped
+	exit 1
+fi
+v=$(db sh /tmp/spj-restore-db.sh version "$staging")
+if [ "$v" != "$schema" ]; then
+	discard
+	echo "The earlier version changed the restored copy's schema from $schema to $v; the database was not changed." >&2
+	stopped
+	exit 1
+fi
+
+if ! out=$(db sh /tmp/spj-restore-db.sh swap "$staging"); then
+	echo "$out"
+	discard
+	echo "Rollback stopped; the database was not changed." >&2
+	stopped
+	exit 1
+fi
+echo "$out"
+fallback=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK=//p')
+fallback_oid=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK_OID=//p')
+
+# From here the restored copy has the live name. Every command below is checked: under set -e an
+# unchecked failure would end the script with the copy live and nothing put back (Correction
+# Round 3). Any failure goes to recover, the one way out.
+
+# api_stopped succeeds only when Docker answers and lists no running api container.
+api_stopped() {
+	ids=$(docker compose ps --status running -q api 2>/dev/null) || return 1
+	[ -z "$ids" ]
+}
+# manual ends the script without changing anything more, when it cannot be sure that a step is
+# safe: it says what state things are in and how to finish by hand. Nothing is dropped.
+manual() {
+	echo "ROLLBACK NOT FINISHED: $1. Nothing more was changed automatically." >&2
+	if state=$(db sh /tmp/spj-restore-db.sh list 2>/dev/null) && [ -n "$state" ]; then
+		echo "Databases now: $(printf '%s\n' "$state" | tr '\n' ' ')" >&2
+	else
+		echo "The databases could not be listed (Docker or the database is not answering)." >&2
+	fi
+	echo "Database spj should be the restored backup (schema $schema) and may not be usable by this version." >&2
+	if [ -n "$fallback" ]; then
+		echo "The database as it was before the rollback is kept, unchanged, as $fallback (oid ${fallback_oid:-unknown})." >&2
+		echo "Keep web and caddy stopped. To put it back by hand:" >&2
+		echo "  1. sudo docker compose stop api, then check that sudo docker compose ps --status running api lists nothing" >&2
+		echo "  2. sudo docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh" >&2
+		echo "  3. sudo docker compose exec -T -e SPJ_DB=spj -e PGUSER=spj db sh /tmp/spj-restore-db.sh rollback $fallback ${fallback_oid}" >&2
+		echo "  4. rebuild this (newer) version's images and start them, as docs/RELEASE.md (Rollback) says" >&2
+	else
+		echo "There was no earlier database, so there is nothing to put back. Keep web and caddy stopped." >&2
+	fi
+	echo "Nothing has been dropped. See docs/RELEASE.md, Rollback." >&2
+	exit 1
+}
+# recover handles every failure after the swap, the same way: stop the API, make sure it is stopped
+# (so nothing writes to either database), and only then put the earlier database back by name.
+# web and caddy are never started.
+recover() {
+	echo "The earlier version did not start on the restored database: $1." >&2
+	docker compose stop api || true
+	api_stopped || manual "the API could not be confirmed stopped, so the database was not put back"
+	if [ -z "$fallback" ]; then
+		cleanup
+		echo "There was no earlier database, so nothing was put back." >&2
+		stopped
+		exit 1
+	fi
+	if ! back=$(db sh /tmp/spj-restore-db.sh rollback "$fallback" "$fallback_oid"); then
+		manual "putting $fallback back failed (see the message above)"
+	fi
+	echo "$back" | grep -v '^FAILED='
+	cleanup
+	echo "So the database was put back as it was. Nothing was dropped." >&2
+	stopped
+	exit 1
+}
+
+rc=0
+docker compose up -d api || rc=$?
+[ "$rc" = 0 ] || recover "starting the API failed (docker compose up exited $rc)"
+healthy=""
+# SPJ_ROLLBACK_WAIT: seconds to wait for the earlier API's health check (default 120).
+for _ in $(seq $(( ${SPJ_ROLLBACK_WAIT:-120} / 2 ))); do
+	if docker compose exec -T api wget -qO- http://127.0.0.1:8080/api/v1/health >/dev/null 2>&1; then
+		healthy=yes
+		break
+	fi
+	sleep 2
+done
+[ -n "$healthy" ] || recover "its health check did not pass"
+rc=0
+v=$(db sh /tmp/spj-restore-db.sh version spj) || rc=$?
+[ "$rc" = 0 ] || recover "the schema check failed (exit $rc)"
+[ "$v" = "$schema" ] || recover "the database is at schema $v, not $schema"
+cleanup
+rc=0
+docker compose up -d web caddy || rc=$?
+if [ "$rc" != 0 ]; then
+	echo "The earlier version serves on the restored database, but starting web and caddy failed (exit $rc)." >&2
+	echo "Start them with sudo docker compose up -d web caddy. The earlier database is kept as ${fallback:-(none)}." >&2
+	exit 1
+fi
+echo "Rolled back to $commit (schema $schema) with $file."
+if [ -n "$fallback" ]; then
+	echo "The database as it was before is kept as $fallback. Once you have checked the earlier version, remove it with:"
+	echo "  docker compose exec db dropdb -U spj $fallback"
+fi

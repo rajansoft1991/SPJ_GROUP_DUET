@@ -3,7 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
-	"os"
+	"spjerp/internal/testdb"
 	"sync"
 	"testing"
 
@@ -22,10 +22,7 @@ var migrateOnce sync.Once
 
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
+	url := testdb.URL(t, "TEST_DATABASE_URL")
 	var merr error
 	migrateOnce.Do(func() { merr = db.Migrate(url) })
 	if merr != nil {

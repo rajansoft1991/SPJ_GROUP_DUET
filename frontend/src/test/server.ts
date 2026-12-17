@@ -21,7 +21,8 @@ export function installServer() {
     calls.push(call);
     const r = routes.find((x) => x.method === method && x.path.test(path)) ?? (method === "GET" && fallback !== undefined ? { method, path: /./, reply: fallback } : undefined);
     if (!r) return new Response(JSON.stringify({ error: { code: "not_found", message: "Not found in test server." } }), { status: 404 });
-    const data = typeof r.reply === "function" ? (r.reply as (c: Call) => unknown)(call) : r.reply;
+    // A reply function may return a promise, to hold the answer back while a test acts on the form.
+    const data = await (typeof r.reply === "function" ? (r.reply as (c: Call) => unknown)(call) : r.reply);
     return new Response(JSON.stringify(data ?? {}), { status: r.status ?? 200, headers: { "Content-Type": "application/json" } });
   });
   globalThis.fetch = fetchMock as unknown as typeof fetch;

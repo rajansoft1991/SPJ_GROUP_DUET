@@ -24,44 +24,18 @@ jobs:
       - uses: actions/checkout@v4
       # PostgreSQL 17 comes from the PostgreSQL project's own apt repository, checked against its published
       # signing key, and runs on the runner itself: no Docker Hub image, so its pull limits cannot stop CI.
-      # Same database as before: PostgreSQL 17 on localhost:5432, user postgres, database spj_group_duet.
+      # The job makes its own temporary cluster on a free localhost port and removes it at the end. It
+      # never stops or drops another cluster or service and never removes an apt source it did not add
+      # (scripts/ci/pg17-cluster.sh). Later steps find the port in SPJ_PG_PORT (and PGPORT).
+      - name: Test cluster script ownership checks (stubs only)
+        working-directory: .
+        run: scripts/ci/pg17-cluster_test.sh
       - name: PostgreSQL 17 from apt.postgresql.org
-        env:
-          PGDG_KEY_FINGERPRINT: B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
-        run: |
-          set -euo pipefail
-          key="$RUNNER_TEMP/apt.postgresql.org.asc"
-          curl -fsSL --retry 3 -o "$key" https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          got=$(gpg --show-keys --with-colons "$key" | awk -F: '/^fpr/ {print $10; exit}')
-          if [ "$got" != "$PGDG_KEY_FINGERPRINT" ]; then
-            echo "PostgreSQL apt signing key has fingerprint $got, expected $PGDG_KEY_FINGERPRINT"; exit 1
-          fi
-          sudo install -d -m 0755 /usr/share/postgresql-common/pgdg
-          sudo install -m 0644 "$key" /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
-          # The runner image may already list this repository with another key path; keep one entry only.
-          for f in $(grep -rl 'apt.postgresql.org' /etc/apt/sources.list.d/ || true); do
-            [ "$f" = /etc/apt/sources.list.d/pgdg.list ] || sudo rm -f "$f"
-          done
-          . /etc/os-release
-          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
-            | sudo tee /etc/apt/sources.list.d/pgdg.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17
-          # Use only the cluster made below on port 5432; stop anything the packages started.
-          sudo systemctl stop postgresql || true
-          for c in $(pg_lsclusters -h | awk '{print $1"/"$2}'); do sudo pg_dropcluster --stop "${c%/*}" "${c#*/}"; done
-          bin=/usr/lib/postgresql/17/bin
-          "$bin/postgres" --version | grep -E 'PostgreSQL\) 17\.'
-          echo "$bin" >> "$GITHUB_PATH"
-          printf 'postgres\n' > "$RUNNER_TEMP/pgpw"
-          "$bin/initdb" -D "$RUNNER_TEMP/pg17" -U postgres --auth=scram-sha-256 --pwfile="$RUNNER_TEMP/pgpw" \
-            --encoding=UTF8 --locale=C.UTF-8 >/dev/null
-          rm "$RUNNER_TEMP/pgpw"
-          "$bin/pg_ctl" -D "$RUNNER_TEMP/pg17" -l "$RUNNER_TEMP/pg17.log" -w \
-            -o "-p 5432 -c listen_addresses=localhost -k $RUNNER_TEMP" start
-          export PGPASSWORD=postgres
-          "$bin/createdb" -h localhost -U postgres spj_group_duet
-          "$bin/psql" -h localhost -U postgres -d spj_group_duet -Atc 'SHOW server_version' | grep -E '^17\.'
+        working-directory: .
+        run: scripts/ci/pg17-cluster.sh install
+      - name: Temporary PostgreSQL 17 cluster for this job
+        working-directory: .
+        run: scripts/ci/pg17-cluster.sh start
       - uses: actions/setup-go@v5
         with:
           go-version-file: backend/go.mod
@@ -76,37 +50,333 @@ jobs:
         run: go build ./...
       - name: Unit tests
         run: go test ./...
+      # Database tests below are mandatory: SPJ_REQUIRE_DB_TESTS=1 turns a missing target into a failure,
+      # and require-ran.sh fails the step when a test was skipped or did not run. Test databases must have
+      # "test" in their name and be on localhost (internal/testdb).
       - name: Head office database tests (ORG-01)
         env:
-          PGPASSWORD: postgres
-          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_test?sslmode=disable
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
         run: |
-          createdb -h localhost -U postgres spj_test
-          go test -count=1 -v -run 'HeadOffice|Mapping|Reopen|Closing|FailedReplacement|Simultaneous|IndexStops|Stale|Confirmation|EditWaits|Setup' ./internal/admin/
+          createdb spj_test
+          go test -count=1 -v -run 'HeadOffice|Mapping|Reopen|Closing|FailedReplacement|Simultaneous|IndexStops|Stale|Confirmation|EditWaits|Setup' ./internal/admin/ | tee headoffice.log
+          ../scripts/ci/require-ran.sh headoffice.log
       - name: Master database tests (MASTER-02)
         env:
-          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_test?sslmode=disable
-        run: go test -count=1 -v ./internal/masters/
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+        run: |
+          go test -count=1 -v ./internal/masters/ | tee masters.log
+          ../scripts/ci/require-ran.sh masters.log
       - name: Start-up preflight and sign-in key rotation on PostgreSQL 17 (F05, F06; must not skip)
         env:
-          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_test?sslmode=disable
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
         run: |
           go test -count=1 -v -run '^TestPreflightRealDatabase$' ./internal/db/ | tee preflight.log
           go test -count=1 -v -run '^TestJWTSecretRotationKeepsUnrevokedSessions$' ./internal/auth/ | tee rotation.log
-          if grep -q -- '--- SKIP' preflight.log rotation.log; then echo "A database test was skipped"; exit 1; fi
-          grep -q -- '--- PASS: TestPreflightRealDatabase' preflight.log
-          grep -q -- '--- PASS: TestJWTSecretRotationKeepsUnrevokedSessions' rotation.log
+          ../scripts/ci/require-ran.sh preflight.log TestPreflightRealDatabase
+          ../scripts/ci/require-ran.sh rotation.log TestJWTSecretRotationKeepsUnrevokedSessions
       - name: Migrations and demo seed on PostgreSQL 17
         env:
           APP_ENV: development
-          DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_group_duet?sslmode=disable
+          DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_demo_test?sslmode=disable
           JWT_SECRET: ci-only-secret-0123456789abcdefghijklmnop
           SEED_DEMO: "true"
-        run: go run ./cmd/api -env /dev/null -migrate-only
+        run: |
+          createdb spj_demo_test
+          go run ./cmd/api -env /dev/null -migrate-only
       - name: Demo units cover the demo items (after the demo seed)
         env:
-          DEMO_DATABASE_URL: postgres://postgres:postgres@localhost:5432/spj_group_duet?sslmode=disable
-        run: go test -count=1 -v -run TestDemoUnits ./internal/seed/
+          SPJ_REQUIRE_DB_TESTS: "1"
+          DEMO_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_demo_test?sslmode=disable
+        run: |
+          go test -count=1 -v -run TestDemoUnits ./internal/seed/ | tee demounits.log
+          ../scripts/ci/require-ran.sh demounits.log TestDemoUnitsCoverItems
+      - name: Remove this job's PostgreSQL cluster
+        if: always()
+        working-directory: .
+        run: scripts/ci/pg17-cluster.sh stop
+
+  regression:
+    name: Regression (F07)
+    runs-on: ubuntu-latest
+    steps:
+      # Full history: the runner builds the pre-B02 baseline and two earlier releases from their commits.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: PostgreSQL 17 from apt.postgresql.org
+        run: scripts/ci/pg17-cluster.sh install
+      - name: Temporary PostgreSQL 17 cluster for this job
+        run: scripts/ci/pg17-cluster.sh start
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      # One test binary from this commit runs against the PR #40 baseline and this candidate, each on an
+      # empty database and on one seeded by an earlier release (scripts/regression/run.sh). Every run
+      # makes and drops its own *_test database. All seven runs and every required test must report; a
+      # failed or skipped test or subtest, an unjustified N/A, or a run that did not finish fails this
+      # step (scripts/regression/summarize.py). The candidate-roles runs serve the candidate with
+      # separate owner, runtime and maintenance logins (F10).
+      - name: Summary rules on synthetic results
+        run: python3 scripts/regression/summarize_test.py
+      - name: Historical regression, baseline and candidate, clean and upgrade
+        env:
+          REGRESSION_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+          SPJ_CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          createdb spj_test
+          status=0
+          scripts/regression/run.sh regression-results || status=$?
+          python3 scripts/regression/summarize.py regression-results > /dev/null || status=1
+          cat regression-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          cat regression-results/summary.md
+          exit $status
+      - name: Keep the regression results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-results
+          path: regression-results/
+          if-no-files-found: warn
+      - name: Remove this job's PostgreSQL cluster
+        if: always()
+        run: scripts/ci/pg17-cluster.sh stop
+
+  # F09 release command: migrations and historical backfills run only in "api -release", never in an
+  # ordinary start. Process-level tests on throwaway *_test databases: clean install, upgrade from an
+  # earlier release (41ac3c5, schema 36), concurrent starters, a release killed inside a migration and
+  # inside the backfills, a database newer than the build, a failed upgrade with rollback from the
+  # safety backup, and deploy/rollback.sh back to the release B02 started from (b0bbb38, PR #40) with
+  # that release's real build behind a stand-in for docker. Each test makes and drops its own databases.
+  release:
+    name: Release command (F09)
+    runs-on: ubuntu-latest
+    env:
+      SPJ_PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: PostgreSQL 17 from apt.postgresql.org
+        run: scripts/ci/pg17-cluster.sh install
+      - name: Temporary PostgreSQL 17 cluster for this job
+        run: scripts/ci/pg17-cluster.sh start
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Build this API, the earlier release (41ac3c5) and the release B02 started from (b0bbb38)
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/older" 41ac3c5
+          (cd "$RUNNER_TEMP/older/backend" && go build -o "$RUNNER_TEMP/api-older" ./cmd/api)
+          git worktree add --detach "$RUNNER_TEMP/base" b0bbb3862084b7b5503113d5cbd46477f47ca247
+          (cd "$RUNNER_TEMP/base/backend" && go build -o "$RUNNER_TEMP/api-base" ./cmd/api)
+          (cd backend && go build -o "$RUNNER_TEMP/api-candidate" ./cmd/api)
+      - name: Release, start-up, interruption and rollback tests (must not skip)
+        working-directory: backend
+        shell: bash
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          RELEASE_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+        run: |
+          createdb spj_test
+          export SPJ_RELEASE_API="$RUNNER_TEMP/api-candidate" SPJ_RELEASE_PREVIOUS_API="$RUNNER_TEMP/api-older" SPJ_RELEASE_BASE_API="$RUNNER_TEMP/api-base"
+          echo "runner: $RUNNER_NAME, $("$SPJ_PG_BIN/postgres" --version)"
+          go test -count=1 -v -timeout 20m ./internal/release/ | tee "$RUNNER_TEMP/release.log"
+          ../scripts/ci/require-ran.sh "$RUNNER_TEMP/release.log" TestReleaseCleanInstall TestReleaseUpgradeFromPreviousRelease \
+            TestReleaseConcurrentStarters TestReleaseInterruptedMigrationResumes TestReleaseInterruptedBackfillResumes \
+            TestReleaseRefusesNewerDatabase TestReleaseFailedUpgradeAndRollback TestRestoreScript TestRollbackScript TestReleaseChecksBackfillRecordAgainstSchema TestReleaseNeedsServingAPIStopped
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; grep -E '^(--- |ok|FAIL)' "$RUNNER_TEMP/release.log" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove this job's PostgreSQL cluster
+        if: always()
+        run: scripts/ci/pg17-cluster.sh stop
+
+  # F10 separate database logins: deploy/db-roles.sql makes an owner (migrations), a runtime login
+  # (the serving API: row reads and writes only) and a maintenance login (backups and restores as the
+  # owner) on throwaway *_test databases, fresh and upgraded from an earlier release (41ac3c5). The
+  # tests prove permitted and denied operations, company scope on a reused connection, backup, restore
+  # and rollback by the maintenance login only, the in-app backup screen, refusal of an over-privileged
+  # runtime login, and that one login for everything still works. Logins and databases are dropped.
+  roles:
+    name: Database roles (F10)
+    runs-on: ubuntu-latest
+    env:
+      SPJ_PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: PostgreSQL 17 from apt.postgresql.org
+        run: scripts/ci/pg17-cluster.sh install
+      - name: Temporary PostgreSQL 17 cluster for this job
+        run: scripts/ci/pg17-cluster.sh start
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Build this API and the earlier release (41ac3c5)
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/older" 41ac3c5
+          (cd "$RUNNER_TEMP/older/backend" && go build -o "$RUNNER_TEMP/api-older" ./cmd/api)
+          (cd backend && go build -o "$RUNNER_TEMP/api-candidate" ./cmd/api)
+      - name: Owner, runtime and maintenance login tests (must not skip)
+        working-directory: backend
+        shell: bash
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          ROLES_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+        run: |
+          createdb spj_test
+          export SPJ_ROLES_API="$RUNNER_TEMP/api-candidate" SPJ_ROLES_PREVIOUS_API="$RUNNER_TEMP/api-older"
+          echo "runner: $RUNNER_NAME, $("$SPJ_PG_BIN/postgres" --version)"
+          go test -count=1 -v -timeout 20m ./internal/dbroles/ | tee "$RUNNER_TEMP/roles.log"
+          ../scripts/ci/require-ran.sh "$RUNNER_TEMP/roles.log" TestRolesFreshDatabase TestRolesUpgradedDatabase \
+            TestRolesOverPrivilegedRuntimeRefused TestRolesSingleLoginStillWorks TestRolesExcessRefusedBeforeMigrations TestRolesPreSplitBackupRestoredInApp TestRolesSplitModeReleaseIdentity
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; grep -E '^(--- |ok|FAIL)' "$RUNNER_TEMP/roles.log" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove this job's PostgreSQL cluster
+        if: always()
+        run: scripts/ci/pg17-cluster.sh stop
+
+  # F11 liveness and readiness: this build on throwaway *_test databases through a TCP relay the test
+  # cuts and restores (no PostgreSQL server is stopped). A failed start stops the process; a database
+  # lost after start leaves it live but not ready, business requests refused, recovering by itself,
+  # directly and through a reverse proxy; schema mismatches and a restore make it unready until fixed.
+  readiness:
+    name: Readiness (F11)
+    runs-on: ubuntu-latest
+    env:
+      SPJ_PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@v4
+      - name: PostgreSQL 17 from apt.postgresql.org
+        run: scripts/ci/pg17-cluster.sh install
+      - name: Temporary PostgreSQL 17 cluster for this job
+        run: scripts/ci/pg17-cluster.sh start
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Build this API
+        run: (cd backend && go build -o "$RUNNER_TEMP/api-candidate" ./cmd/api)
+      - name: Liveness, readiness, lost database, schema mismatch and restore tests (must not skip)
+        working-directory: backend
+        shell: bash
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          READY_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+        run: |
+          createdb spj_test
+          export SPJ_READY_API="$RUNNER_TEMP/api-candidate"
+          echo "runner: $RUNNER_NAME, $("$SPJ_PG_BIN/postgres" --version)"
+          go test -count=1 -v -timeout 20m ./internal/readiness/ | tee "$RUNNER_TEMP/ready.log"
+          ../scripts/ci/require-ran.sh "$RUNNER_TEMP/ready.log" TestReadinessStartupFailureStopsTheProcess \
+            TestReadinessLostDatabaseAfterStart TestReadinessSchemaMismatchAndUpgrade TestReadinessDuringRestore \
+            TestReadyWhenEverythingAnswers TestEachReason TestLiveNeverPingsAndRecoveryNeedsNoRestart TestGateDoesNotFloodTheDatabase \
+            TestRestoreKeepsAcceptedWrites TestRestoreWithFailedReleaseStaysBlocked TestRestoreBlockSurvivesRestart TestOlderProbeDoesNotReplaceNewerResult TestCancelledCheckKeepsState
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; grep -E '^(--- |ok|FAIL)' "$RUNNER_TEMP/ready.log" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove this job's PostgreSQL cluster
+        if: always()
+        run: scripts/ci/pg17-cluster.sh stop
+
+  # F08 recovery drill in two jobs on two separate runners. The first builds a seeded PostgreSQL 17
+  # source with WAL archiving, takes a physical base backup and the application's own backup, writes
+  # timestamped synthetic journals around a target time and then loses the source without a clean
+  # shutdown. Only the backup material leaves that runner, as a short-lived artifact. The second
+  # runner, a different machine, restores it: logical restore, point-in-time recovery, recovery to
+  # the latest archived WAL, and bad or missing material. Each job makes its own throwaway clusters
+  # with initdb on free ports and never touches the runner's own PostgreSQL service.
+  recovery-source:
+    name: Recovery drill, source (F08)
+    runs-on: ubuntu-latest
+    env:
+      SPJ_PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@v4
+      - name: PostgreSQL 17 from apt.postgresql.org
+        run: scripts/ci/pg17-cluster.sh install
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Build the API and the drill
+        working-directory: backend
+        run: |
+          go build -o "$RUNNER_TEMP/spj-api" ./cmd/api
+          go test -c -o "$RUNNER_TEMP/recovery.test" ./internal/recovery
+      - name: Source, base backup, WAL archive, application backup, then loss (must not skip)
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          SPJ_RECOVERY_PHASE: source
+        run: |
+          export SPJ_RECOVERY_API="$RUNNER_TEMP/spj-api" SPJ_RECOVERY_DIR="$RUNNER_TEMP/recovery-material" SPJ_RECOVERY_REPORT="$RUNNER_TEMP/recovery-report"
+          echo "source runner: $RUNNER_NAME, boot id $(cat /proc/sys/kernel/random/boot_id), $("$SPJ_PG_BIN/postgres" --version)"
+          "$RUNNER_TEMP/recovery.test" -test.v -test.count=1 -test.timeout 20m 2>&1 | tee "$RUNNER_TEMP/source.log"
+          status=${PIPESTATUS[0]}
+          if grep -q -- '--- SKIP' "$RUNNER_TEMP/source.log" && ! grep -q -- '--- PASS: TestF08Source' "$RUNNER_TEMP/source.log"; then echo "the source phase did not run"; exit 1; fi
+          cat "$RUNNER_TEMP/recovery-report/report-source.md" | tee -a "$GITHUB_STEP_SUMMARY" || true
+          exit $status
+      - name: Hand the backup material to the restore runner
+        uses: actions/upload-artifact@v4
+        with:
+          name: recovery-material
+          path: ${{ runner.temp }}/recovery-material/
+          retention-days: 3
+          if-no-files-found: error
+      - name: Remove the files this job added
+        if: always()
+        run: scripts/ci/pg17-cluster.sh stop
+
+  recovery-restore:
+    name: Recovery drill, restore on a separate runner (F08)
+    runs-on: ubuntu-latest
+    needs: recovery-source
+    env:
+      SPJ_PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@v4
+      - name: PostgreSQL 17 from apt.postgresql.org
+        run: scripts/ci/pg17-cluster.sh install
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Build the API and the drill
+        working-directory: backend
+        run: |
+          go build -o "$RUNNER_TEMP/spj-api" ./cmd/api
+          go test -c -o "$RUNNER_TEMP/recovery.test" ./internal/recovery
+      - name: Fetch the backup material
+        uses: actions/download-artifact@v4
+        with:
+          name: recovery-material
+          path: ${{ runner.temp }}/recovery-material
+      - name: Logical restore, point-in-time recovery, recovery to latest, bad material (must not skip)
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          SPJ_RECOVERY_PHASE: restore
+        run: |
+          export SPJ_RECOVERY_API="$RUNNER_TEMP/spj-api" SPJ_RECOVERY_DIR="$RUNNER_TEMP/recovery-material" SPJ_RECOVERY_REPORT="$RUNNER_TEMP/recovery-report"
+          echo "restore runner: $RUNNER_NAME, boot id $(cat /proc/sys/kernel/random/boot_id), $("$SPJ_PG_BIN/postgres" --version)"
+          "$RUNNER_TEMP/recovery.test" -test.v -test.count=1 -test.timeout 30m 2>&1 | tee "$RUNNER_TEMP/restore.log"
+          status=${PIPESTATUS[0]}
+          for t in TestF08LogicalRestore TestF08PointInTimeRecovery TestF08RecoveryToLatest TestF08BadPhysicalMaterial; do
+            grep -q -- "--- PASS: $t" "$RUNNER_TEMP/restore.log" || { echo "$t did not pass"; status=1; }
+          done
+          cat "$RUNNER_TEMP/recovery-report/report-restore.md" | tee -a "$GITHUB_STEP_SUMMARY" || true
+          exit $status
+      - name: Keep the drill report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: recovery-report
+          path: ${{ runner.temp }}/recovery-report/
+          if-no-files-found: warn
+      - name: Remove the files this job added
+        if: always()
+        run: scripts/ci/pg17-cluster.sh stop
 
   frontend:
     name: Frontend

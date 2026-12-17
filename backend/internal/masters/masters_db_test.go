@@ -13,8 +13,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
+	"spjerp/internal/testdb"
 	"strings"
 	"sync"
 	"testing"
@@ -37,10 +37,7 @@ var errDone = errors.New("done")
 
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
+	url := testdb.URL(t, "TEST_DATABASE_URL")
 	var merr error
 	migrateOnce.Do(func() { merr = db.Migrate(url) })
 	if merr != nil {

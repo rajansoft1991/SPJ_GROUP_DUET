@@ -49,11 +49,28 @@ type Config struct {
 	// BackupDir is where database backups are written and read (BACKUP_DIR, default "backups"
 	// next to where the API runs).
 	BackupDir string
+	// ReadyInterval is how often readiness is checked in the background (F11).
+	ReadyInterval time.Duration
 	// OperationalScope turns on the operational scope rule for sales invoices, purchase bills
 	// and orders (OPERATIONAL_SCOPE=enforce): branch mapping and stated grant scope are then
 	// required (docs/OPERATIONAL_VIEWS.md). Off unless set, so live data is not restricted before
 	// an administrator has reviewed it with scripts/operational-scope-review.sql.
 	OperationalScope bool
+	// MigrationDatabaseURL is the schema owner's connection, used only by "api -release" and
+	// "api -setup" (MIGRATION_DATABASE_URL). Empty means DATABASE_URL: one login does everything,
+	// as before F10 (docs/DATABASE_ROLES.md).
+	MigrationDatabaseURL string
+	// MaintenanceDatabaseURL is the connection for backups and restores (MAINTENANCE_DATABASE_URL),
+	// normally the maintenance login acting as the owner (options=-c role=<owner>). Empty means
+	// MIGRATION_DATABASE_URL, then DATABASE_URL.
+	MaintenanceDatabaseURL string
+}
+
+// SeparateRoles reports whether the logins are separate: an owner (MIGRATION_DATABASE_URL) or a
+// maintenance connection (MAINTENANCE_DATABASE_URL) other than DATABASE_URL is configured. Serving
+// needs only DATABASE_URL and MAINTENANCE_DATABASE_URL (docs/DATABASE_ROLES.md).
+func (c Config) SeparateRoles() bool {
+	return c.MigrationDatabaseURL != c.DatabaseURL || c.MaintenanceDatabaseURL != c.DatabaseURL
 }
 
 func (c Config) IsDev() bool { return c.Env == "development" }
@@ -101,7 +118,12 @@ func Load(envFile string) (Config, error) {
 		SeedDemo:  get("SEED_DEMO", "false") == "true",
 		PGBin:     get("PG_BIN", ""),
 		BackupDir: get("BACKUP_DIR", "backups"),
+		// ReadyInterval is how often the API checks database and schema readiness in the
+		// background (READY_CHECK_INTERVAL, default 5s; F11).
+		ReadyInterval: duration("READY_CHECK_INTERVAL", "5s"),
 	}
+	cfg.MigrationDatabaseURL = get("MIGRATION_DATABASE_URL", cfg.DatabaseURL)
+	cfg.MaintenanceDatabaseURL = get("MAINTENANCE_DATABASE_URL", cfg.MigrationDatabaseURL)
 
 	if cfg.DatabaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL is required"))
