@@ -129,7 +129,7 @@ func TestPR08_HRAttendanceLeavePayroll(t *testing.T) {
 	_, tpl, _ := a.raw("GET", pre+"/hr/employees/import/template", nil)
 	t.Logf("employee import template: %s", clip(tpl))
 	a.call("POST", pre+"/hr/employees/import", map[string]any{"csv": strings.SplitN(string(tpl), "\n", 2)[0] + "\n" +
-		code + ",Imported worker,HO,Clerk,Stores,,,01-04-2026,,01-01-1992,,,,,,,15000,5000,0,Yes,Yes,Yes,New,\n", "commit": true}, http.StatusOK)
+		code + ",Imported worker," + demoCode("SPJT", "HO") + ",Clerk,Stores,,,01-04-2026,,01-01-1992,,,,,,,15000,5000,0,Yes,Yes,Yes,New,\n", "commit": true}, http.StatusOK)
 	if !strings.Contains(a.get(pre+"/hr/employees?search="+code).S(), code) {
 		t.Error("the imported employee is missing")
 	}

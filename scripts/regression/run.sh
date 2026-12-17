@@ -15,6 +15,9 @@
 #   candidate-upgrade-main41  the candidate on a database seeded by 0fd5b14 (the next real upgrade)
 # summarize.py --main41 compares main41-clean with candidate-clean and main41-upgrade with
 # candidate-upgrade-main41. The historical baselines above are unchanged.
+# The same comparison against PR #42 merged main (B03, the pre-B04 main), also only when named:
+#   main42-clean, main42-upgrade (seeded by b0bbb38), candidate-upgrade-main42 (seeded by 7a8b44a);
+# summarize.py --main42 compares them the same way.
 #
 # Every run creates and drops its own *_test database through REGRESSION_DATABASE_URL, which must
 # name a disposable server (the testdb guard refuses anything else). Nothing here touches a real
@@ -35,6 +38,7 @@ BASELINE=b0bbb3862084b7b5503113d5cbd46477f47ca247   # PR #40 merged main, the pr
 PREVIOUS=b1378c6                                    # the release before the baseline (PR #39)
 OLDER=41ac3c5                                       # PR #27, first release with its own database
 MAIN41=0fd5b14fff470bf1f7a7c96e55ee0c2fd652e22a     # PR #41 merged main (B02), for the separate B03 comparison
+MAIN42=7a8b44a8b447589b87a72dcc054fb8eb9872a51d     # PR #42 merged main (B03), the pre-B04 comparison
 
 ROOT=$(git rev-parse --show-toplevel)
 mkdir -p "$OUT"
@@ -76,6 +80,7 @@ need() { [ -n "${SRC[$1]:-}" ] || build "$1" "$2"; }
   echo "previous=$(git -C "$ROOT" rev-parse "$PREVIOUS")"
   echo "older=$(git -C "$ROOT" rev-parse "$OLDER")"
   echo "main41=$MAIN41"
+  echo "main42=$MAIN42"
   echo "go=$(go env GOVERSION)"
   echo "postgres=$(psql "$REGRESSION_DATABASE_URL" -Atc 'show server_version' 2>/dev/null || echo unknown)"
   echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -95,6 +100,9 @@ for run in "${RUNS[@]}"; do
     main41-clean)            need main41 "$MAIN41";     api=main41;    mode=clean;   prev= ;;
     main41-upgrade)          need main41 "$MAIN41"; need baseline "$BASELINE"; api=main41; mode=upgrade; prev=baseline ;;
     candidate-upgrade-main41) need main41 "$MAIN41";    api=candidate; mode=upgrade; prev=main41; prevrel=1 ;;
+    main42-clean)            need main42 "$MAIN42";     api=main42;    mode=clean;   prev= ;;
+    main42-upgrade)          need main42 "$MAIN42"; need baseline "$BASELINE"; api=main42; mode=upgrade; prev=baseline ;;
+    candidate-upgrade-main42) need main42 "$MAIN42";    api=candidate; mode=upgrade; prev=main42; prevrel=1 ;;
     *) echo "unknown run: $run" >&2; exit 2 ;;
   esac
   echo "== $run"
