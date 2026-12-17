@@ -1,6 +1,6 @@
 # F18 · Department vocabulary, glossary and diagram (owner gate 1)
 
-Status: design for Rajan's confirmation (owner gate 1). Nothing here changes data, access or the six-level organisation. It follows Rajan's owner policy of 2026-12-17 16:15Z, recorded in [B04_OWNER_POLICY.md](B04_OWNER_POLICY.md). All examples are synthetic: no real employee, appointment or company is named.
+Status: approved by Rajan at owner gate 1 on 2026-12-17 16:54Z ("Approve", developer chat). Nothing here changes data, access or the six-level organisation. It follows Rajan's owner policy of 2026-12-17 16:15Z, recorded in [B04_OWNER_POLICY.md](B04_OWNER_POLICY.md). All examples are synthetic: no real employee, appointment or company is named.
 
 ## Where people sit
 
@@ -98,4 +98,4 @@ Synthetic Group with two companies of the same group: **Alpha Traders** (Trading
 
 ## Owner gate 1
 
-Rajan confirms this glossary, the rules, the diagram and the four recommendations, or names the changes. The confirmation is recorded in the B04 handoff with its date and place.
+Approved by Rajan on 2026-12-17 16:54Z in the developer chat, with the four recommendations. Recorded in the B04 handoff.

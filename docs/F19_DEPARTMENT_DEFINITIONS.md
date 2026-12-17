@@ -1,6 +1,6 @@
 # F19 · Shared definitions and local assignments
 
-Status: design with an executable rehearsal. Nothing here changes live data, a migration or access. It builds on the F18 glossary ([F18_DEPARTMENTS_GLOSSARY.md](F18_DEPARTMENTS_GLOSSARY.md), owner gate 1) and Rajan's owner policy of 2026-12-17 ([B04_OWNER_POLICY.md](B04_OWNER_POLICY.md)). If gate 1 changes the glossary, this design follows it. Synthetic data only.
+Status: design with an executable rehearsal. Nothing here changes live data, a migration or access. It builds on the F18 glossary ([F18_DEPARTMENTS_GLOSSARY.md](F18_DEPARTMENTS_GLOSSARY.md), owner gate 1) and Rajan's owner policy of 2026-12-17 ([B04_OWNER_POLICY.md](B04_OWNER_POLICY.md)). Gate 1 approved the glossary on 2026-12-17 16:54Z. Synthetic data only.
 
 ## Decision: what is shared and what is local
 
