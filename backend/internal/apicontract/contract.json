@@ -1,0 +1,172 @@
+{
+ "version": "v1",
+ "base": "/api/v1",
+ "rules": [
+  "Every path is under /api/v1. A change that would break a client of v1 (an endpoint, status or error code removed, a response field removed, retyped, made nullable or optional, a new required request field, an allowed request value removed, or stricter access) is not allowed in v1; it needs a v2 path and contract.",
+  "Adding an endpoint, an optional request field, a response field or a new error code is compatible. A new response field is added to this file in the same change, because the server test rejects fields the contract does not list.",
+  "Requests and responses are JSON with camelCase names. Unknown request fields are refused with 400 bad_request (the server decodes strictly). Unsafe methods need the X-Requested-With header (403 csrf).",
+  "Errors have the Error body: error.code is stable and machine readable, error.message is for people, error.fields maps a request field to its problem.",
+  "Access: public needs nothing; session needs a valid access token (cookie spj_access or Authorization: Bearer); password-current also refuses a user who must change their password (403 password_change_required); mfa-ready also refuses a user who must set up two-step sign-in (403 mfa_setup_required).",
+  "Scope company: /c/{companyID} needs a grant that reaches the company (403 no_access; a malformed id is 404 not_found). An X-Branch-ID header must name a branch the user may work in (403 no_branch_access). A selection, menu or header never widens rights.",
+  "Writes lists the tables a successful call may change. A refused call changes nothing, and a read changes nothing."
+ ],
+ "gaps": [
+  "Department metadata: SPJ_GROUP_DUET has no departments today (employees carry a free-text department in HR only). No identity, context or permissions response carries department fields. Departments are B04 (F18 onwards). The minimum B03 contract is that v1 promises no department field; B04 may add departments only as new optional or additive fields (for example a departments list on a company or in the permissions answer), which v1 clients ignore.",
+  "Pagination: none of the foundation endpoints is paged; each returns the whole answer for the signed-in user.",
+  "Module routes under /c/{companyID} (sales, purchase, inventory and the rest) are inventoried in docs/API_ROUTES.md but are not in this contract yet; each module's contract belongs to the batch that changes it."
+ ],
+ "schemas": {
+  "Error": {
+   "doc": "Every error answer.",
+   "fields": {"error": {"type": "ref", "ref": "ErrorBody"}}
+  },
+  "ErrorBody": {
+   "fields": {
+    "code": {"type": "string"},
+    "message": {"type": "string"},
+    "fields": {"type": "map", "items": {"type": "string"}, "optional": true},
+    "details": {"type": "object", "optional": true}
+   }
+  },
+  "Profile": {
+   "client": "lib/types.ts#Profile",
+   "fields": {
+    "id": {"type": "uuid"},
+    "email": {"type": "string"},
+    "fullName": {"type": "string"},
+    "phone": {"type": "string", "nullable": true},
+    "isSuperAdmin": {"type": "boolean"},
+    "mustChangePassword": {"type": "boolean"},
+    "passwordChangedAt": {"type": "timestamp"},
+    "lastLoginAt": {"type": "timestamp", "nullable": true},
+    "defaultCompanyId": {"type": "uuid", "nullable": true},
+    "preferences": {"type": "object", "doc": "The saved Preferences, or {} before the first save; fields may be missing."},
+    "mfaEnabled": {"type": "boolean"},
+    "mfaRequired": {"type": "boolean"},
+    "mfaSetupRequired": {"type": "boolean"}
+   }
+  },
+  "Branch": {
+   "client": "lib/types.ts#Branch",
+   "fields": {
+    "id": {"type": "uuid"},
+    "code": {"type": "string"},
+    "name": {"type": "string"},
+    "kind": {"type": "string", "enum": ["branch", "head_office", "office", "plant", "store", "warehouse"]},
+    "types": {"type": "array", "items": {"type": "uuid"}, "doc": "Types of business mapped to the branch; empty means not ready for business entries (G2, G3)."},
+    "scoped": {"type": "boolean"}
+   }
+  },
+  "TypePath": {
+   "client": "lib/types.ts#TypePath",
+   "fields": {
+    "categoryId": {"type": "uuid"},
+    "category": {"type": "string"},
+    "subCategoryId": {"type": "uuid"},
+    "subCategory": {"type": "string"},
+    "typeId": {"type": "uuid"},
+    "type": {"type": "string"},
+    "primary": {"type": "boolean"}
+   }
+  },
+  "Grant": {
+   "client": "lib/types.ts#Grant",
+   "fields": {
+    "role": {"type": "string"},
+    "level": {"type": "string", "enum": ["branch", "category", "company", "group", "platform", "subCategory", "type"]},
+    "at": {"type": "string"}
+   }
+  },
+  "Company": {
+   "client": "lib/types.ts#Company",
+   "fields": {
+    "id": {"type": "uuid"},
+    "code": {"type": "string"},
+    "name": {"type": "string"},
+    "legalName": {"type": "string"},
+    "currency": {"type": "string"},
+    "groupId": {"type": "uuid"},
+    "group": {"type": "string"},
+    "types": {"type": "array", "items": {"type": "ref", "ref": "TypePath"}},
+    "branches": {"type": "array", "items": {"type": "ref", "ref": "Branch"}, "doc": "The branches this user may work in."},
+    "allBranches": {"type": "boolean"},
+    "scopedAll": {"type": "boolean"},
+    "grants": {"type": "array", "items": {"type": "ref", "ref": "Grant"}}
+   }
+  },
+  "MeResponse": {
+   "client": "lib/types.ts#MeResponse",
+   "fields": {
+    "user": {"type": "ref", "ref": "Profile"},
+    "companies": {"type": "array", "items": {"type": "ref", "ref": "Company"}, "doc": "Empty while a password change or two-step setup is pending."}
+   }
+  },
+  "Preferences": {
+   "client": "lib/preference-defaults.ts#Preferences",
+   "fields": {
+    "theme": {"type": "string", "enum": ["dark", "light", "system"]},
+    "accent": {"type": "string", "enum": ["blue", "emerald", "indigo", "orange", "rose", "slate", "teal", "violet"]},
+    "layout": {"type": "string", "enum": ["horizontal", "vertical"]},
+    "sidebarCollapsed": {"type": "boolean"},
+    "density": {"type": "string", "enum": ["comfortable", "compact"]},
+    "radius": {"type": "string", "enum": ["large", "medium", "none", "small"]}
+   }
+  },
+  "PermissionsResponse": {
+   "client": "lib/types.ts#PermissionsResponse",
+   "fields": {
+    "company": {"type": "ref", "ref": "Company"},
+    "version": {"type": "string", "doc": "Changes when the user's rights change; the client reloads on a new value."},
+    "superAdmin": {"type": "boolean"},
+    "groupAdmin": {"type": "boolean"},
+    "modules": {"type": "array", "items": {"type": "string"}},
+    "permissions": {"type": "map", "items": {"type": "array", "items": {"type": "string", "enum": ["APPROVE", "CREATE", "DELETE", "DOWNLOAD", "EDIT", "IMPORT", "PRINT", "READ", "VIEW"]}}},
+    "branchPermissions": {"type": "map", "items": {"type": "map", "items": {"type": "array", "items": {"type": "string", "enum": ["APPROVE", "CREATE", "DELETE", "DOWNLOAD", "EDIT", "IMPORT", "PRINT", "READ", "VIEW"]}}}},
+    "scopedPermissions": {"type": "map", "items": {"type": "array", "items": {"type": "string", "enum": ["APPROVE", "CREATE", "DELETE", "DOWNLOAD", "EDIT", "IMPORT", "PRINT", "READ", "VIEW"]}}},
+    "scopedBranchPermissions": {"type": "map", "items": {"type": "map", "items": {"type": "array", "items": {"type": "string", "enum": ["APPROVE", "CREATE", "DELETE", "DOWNLOAD", "EDIT", "IMPORT", "PRINT", "READ", "VIEW"]}}}},
+    "ownOnly": {"type": "array", "items": {"type": "string"}},
+    "operationalScope": {"type": "string", "enum": ["enforce", "off"]}
+   }
+  }
+ },
+ "endpoints": [
+  {
+   "id": "me", "method": "GET", "path": "/me", "access": "session", "scope": "none",
+   "permission": "none: every signed-in user reads their own profile and the companies they may open",
+   "responses": [
+    {"status": 200, "schema": "MeResponse", "when": "signed in"},
+    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session"}
+   ],
+   "writes": [], "pagination": "none",
+   "compatibility": "v1 since B03. companies is empty while a password change or two-step setup is pending.",
+   "clients": ["app/(auth)/change-password/page.tsx", "app/(auth)/login/login-form.tsx", "app/(auth)/setup-two-step/page.tsx", "lib/session.tsx"]
+  },
+  {
+   "id": "me.preferences.put", "method": "PUT", "path": "/me/preferences", "access": "session", "scope": "none",
+   "permission": "none: a user saves only their own preferences",
+   "request": "Preferences",
+   "responses": [
+    {"status": 200, "schema": "Preferences", "when": "saved; the answer is what was saved"},
+    {"status": 400, "schema": "Error", "codes": ["bad_request"], "when": "a value outside the allowed list, an unknown field or a body that is not JSON"},
+    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "not signed in"},
+    {"status": 403, "schema": "Error", "codes": ["csrf"], "when": "no X-Requested-With header"}
+   ],
+   "writes": ["users"], "pagination": "none",
+   "compatibility": "v1 since B03. Every field is required and replaces the saved value.",
+   "clients": ["lib/session.tsx"]
+  },
+  {
+   "id": "company.me.permissions", "method": "GET", "path": "/c/{companyID}/me/permissions", "access": "mfa-ready", "scope": "company",
+   "permission": "any grant that reaches the company; the answer lists only the user's own rights there",
+   "responses": [
+    {"status": 200, "schema": "PermissionsResponse", "when": "the user has access to the company (and to the branch in X-Branch-ID, if sent)"},
+    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "not signed in"},
+    {"status": 403, "schema": "Error", "codes": ["mfa_setup_required", "no_access", "no_branch_access", "password_change_required"], "when": "no grant reaches the company, the branch is not the user's, or a password change or two-step setup is pending"},
+    {"status": 404, "schema": "Error", "codes": ["not_found"], "when": "the company id is not a UUID"}
+   ],
+   "writes": [], "pagination": "none",
+   "compatibility": "v1 since B03. version changes when rights change.",
+   "clients": ["lib/session.tsx"]
+  }
+ ]
+}

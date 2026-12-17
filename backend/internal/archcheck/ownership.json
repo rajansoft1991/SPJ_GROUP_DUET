@@ -112,6 +112,7 @@
  "packages": {
   "cmd/api": "composition",
   "internal/admin": "organisation",
+  "internal/apicontract": "operations",
   "internal/archcheck": "operations",
   "internal/audit": "platform",
   "internal/auth": "identity",
