@@ -194,11 +194,11 @@ func TestHierarchyNodeRaces(t *testing.T) {
 			name := fmt.Sprintf("%s delete and %s create, %s", c.parentLevel, c.childLevel, order)
 			var parent uuid.UUID
 			if c.parentLevel == "category" {
-				parent = newNode("category", nil, fmt.Sprintf("RC%d", run))
+				parent = newNode("category", nil, fmt.Sprintf("RACE_CAT_%d", run))
 			} else {
-				parent = newNode("subCategory", &category, fmt.Sprintf("RS%d", run))
+				parent = newNode("subCategory", &category, fmt.Sprintf("RACE_SUB_%d", run))
 			}
-			childCode := fmt.Sprintf("RX%d", run)
+			childCode := fmt.Sprintf("RACE_CHILD_%d", run)
 			var auditBefore int
 			pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action IN ('group.node_created', 'group.node_deleted')`).Scan(&auditBefore)
 
@@ -268,8 +268,8 @@ func TestHierarchyNodeRaces(t *testing.T) {
 
 	// Restore from the recycle bin races a delete of the parent the same way: restoring a deleted
 	// type while its sub-category is being deleted must not leave the type active under it.
-	sub := newNode("subCategory", &category, "RSR")
-	ty := newNode("type", &sub, "RTR")
+	sub := newNode("subCategory", &category, "RACE_SUB_R")
+	ty := newNode("type", &sub, "RACE_TYPE_R")
 	if st, b, err := send("DELETE", "/nodes/type/"+ty.String(), nil); err != nil || st != 204 {
 		t.Fatalf("delete type: %d %s %v", st, b, err)
 	}

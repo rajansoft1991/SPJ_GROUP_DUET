@@ -19,11 +19,15 @@ func newBranch(t *testing.T, c *client, company, state, stateCode, city string) 
 }
 
 // newBranchN adds a branch whose code has n characters, trying another code if one is taken.
+// A 4-character code comes from code4, which no other call in the run repeats.
 func newBranchN(t *testing.T, c *client, company, state, stateCode, city string, n int) string {
 	t.Helper()
 	pin := map[string]string{"27": "400001", "20": "834001", "10": "800001"}[stateCode]
 	for try := 0; ; try++ {
 		code := unique("B")[:n]
+		if n == 4 {
+			code = code4("B")
+		}
 		body := map[string]any{"code": code, "name": "Regression " + city + " " + code, "kind": "branch",
 			"address": map[string]string{"line1": "1 Test Road", "city": city, "state": state, "postalCode": pin}, "gstin": gstin(stateCode)}
 		if try < 5 {

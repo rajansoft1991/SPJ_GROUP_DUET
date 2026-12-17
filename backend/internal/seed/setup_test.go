@@ -8,7 +8,7 @@ import (
 )
 
 func TestSetupInput(t *testing.T) {
-	ok := SetupInput{GroupCode: "spj", GroupName: "SPJ Group", CompanyCode: "spjt", LegalName: "SPJ Traders",
+	ok := SetupInput{GroupCode: "spjg", GroupName: "SPJ Group", CompanyCode: "spjt", LegalName: "SPJ Traders",
 		State: "jharkhand", GSTIN: "20abcde1234f1z5", Types: []string{" wholesale ", ""},
 		AdminEmail: "Owner@Example.com", AdminName: "Rajan"}
 	in, err := normaliseSetup(ok)
@@ -29,6 +29,37 @@ func TestSetupInput(t *testing.T) {
 	bad.State = "Nowhere"
 	if _, err := normaliseSetup(bad); err == nil {
 		t.Fatal("unknown state accepted")
+	}
+
+	// CODE-LOCK-01: setup codes follow the same rules as the screens.
+	for _, c := range []struct{ group, company, ho string }{
+		{"SPJ", "SPJT", ""}, {"SPJGX", "SPJT", ""}, {"1SPJ", "SPJT", ""},
+		{"SPJG", "SPJ", ""}, {"SPJG", "SPJTX", ""}, {"SPJG", "SP-T", ""},
+	} {
+		bad = ok
+		bad.GroupCode, bad.CompanyCode = c.group, c.company
+		if _, err := normaliseSetup(bad); err == nil {
+			t.Fatalf("codes %+v accepted", c)
+		}
+	}
+	ho := ok
+	ho.HeadOffice = true
+	if _, err := normaliseSetup(ho); err == nil {
+		t.Fatal("head office without a code accepted")
+	}
+	ho.HeadOfficeCode = "ho"
+	if _, err := normaliseSetup(ho); err == nil {
+		t.Fatal("2-character head office code accepted")
+	}
+	ho.HeadOfficeCode = " ho01 "
+	got, err := normaliseSetup(ho)
+	if err != nil || got.HeadOfficeCode != "HO01" {
+		t.Fatalf("head office code: %q %v", got.HeadOfficeCode, err)
+	}
+	noHO := ok
+	noHO.HeadOfficeCode = "HO01"
+	if _, err := normaliseSetup(noHO); err == nil {
+		t.Fatal("head office code without a head office accepted")
 	}
 }
 

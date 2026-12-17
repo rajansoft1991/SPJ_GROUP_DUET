@@ -499,7 +499,7 @@ func (a *api) signIn(t *testing.T) (company, branch string) {
 			brs, _ := co["branches"].([]any)
 			for _, y := range brs {
 				b, _ := y.(map[string]any)
-				if b["code"] == "HO" {
+				if b["code"] == "HO" || b["code"] == "HOMB" { // HOMB on a new install since CODE-LOCK-01 (B04)
 					branch, _ = b["id"].(string)
 				}
 			}

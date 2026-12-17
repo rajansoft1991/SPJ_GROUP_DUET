@@ -132,7 +132,7 @@ func TestPR17_ImportCustomersSuppliersBills(t *testing.T) {
 	item := mkItem(t, a, "SPJT", unique("R17"), "7306", "NOS", "500", "300", "18")
 	code := a.get(pre+"/inventory/items").P("items").Find("id", item).P("code").S()
 	bills := "Bill key,Branch code,Supplier code,Supplier GSTIN,Supplier invoice no,Supplier invoice date,Bill date,Due date,Place of supply,Reverse charge,Reference,Notes,Item code,Description,HSN/SAC,Quantity,Unit,Rate,Discount %,GST %\n" +
-		"B1,HO," + sc + ",," + unique("SI") + "," + today() + ",,,,N,,," + code + ",,,3,,300,,18\n"
+		"B1," + demoCode("SPJT", "HO") + "," + sc + ",," + unique("SI") + "," + today() + ",,,,N,,," + code + ",,,3,,300,,18\n"
 	before := a.get(pre + "/purchase/bills").P("counts.draft").F()
 	a.call("POST", pre+"/purchase/bills/import", map[string]any{"csv": bills, "commit": true}, http.StatusOK)
 	eqMoney(t, "draft bills after the import", a.get(pre+"/purchase/bills").P("counts.draft").F()-before, 1)
@@ -171,7 +171,7 @@ func TestPR18_TransfersInTransitItemImportIGST(t *testing.T) {
 	// Two new branches with GSTINs, in Maharashtra and Bihar: a transfer between them is an
 	// inter-state supply with IGST.
 	mkBranch := func(state, stateCode, city string) string {
-		code := unique("B")[:5]
+		code := code4("B")
 		return a.call("POST", pre+"/admin/branches", map[string]any{"code": code, "name": "Regression " + city + " " + code, "kind": "branch",
 			"address": map[string]string{"line1": "1 Test Road", "city": city, "state": state, "postalCode": "800001"}, "gstin": gstin(stateCode)}, http.StatusCreated).P("id").S()
 	}
