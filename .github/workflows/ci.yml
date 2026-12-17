@@ -110,13 +110,14 @@ jobs:
         run: |
           go test -count=1 -v -run '^(TestPrimaryBusinessType|TestHierarchyNodeRaces)$' ./cmd/api/ | tee primary.log
           ../scripts/ci/require-ran.sh primary.log TestPrimaryBusinessType TestHierarchyNodeRaces
-      - name: B04 evidence on PostgreSQL 17 (CODE-LOCK-01, F19, F21, F22; must not skip)
+      - name: B04 evidence on PostgreSQL 17 (CODE-LOCK-01, F19, F21, F22, F23; must not skip)
         env:
           SPJ_REQUIRE_DB_TESTS: "1"
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+          SPJ_PG_BIN: /usr/lib/postgresql/17/bin
         run: |
-          go test -count=1 -v -run '^(TestCodeLock|TestF19Rehearsal|TestF21ModuleDecisionPath|TestF22ConversionDryRun)$' ./cmd/api/ | tee b04.log
-          ../scripts/ci/require-ran.sh b04.log TestCodeLock TestF19Rehearsal TestF21ModuleDecisionPath TestF22ConversionDryRun
+          go test -count=1 -v -run '^(TestCodeLock|TestF19Rehearsal|TestF21ModuleDecisionPath|TestF22ConversionDryRun|TestF23ScopeModes)$' ./cmd/api/ | tee b04.log
+          ../scripts/ci/require-ran.sh b04.log TestCodeLock TestF19Rehearsal TestF21ModuleDecisionPath TestF22ConversionDryRun TestF23ScopeModes
           go test -count=1 -v ./internal/f20matrix/ | tee f20.log
           ../scripts/ci/require-ran.sh f20.log TestTemplate TestSmallOrganisationAndEscalation TestDelegation TestExitAndTransfer TestCentralReviewAndBroadAccess TestConflictsFollowScope
           go test -count=1 -v ./internal/f22access/ | tee f22.log
