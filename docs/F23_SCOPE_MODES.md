@@ -24,7 +24,7 @@ TWO1 to both. Each row is a real sales invoice request through the API.
 | Admin-only head office, no type | 201, primary used | 422 `branch_not_ready` |
 | Branch mapped to BULK_GOODS only, no type | 201, **primary RETAIL_GOODS** (not mapped there) | 201 BULK_GOODS (the one mapped type) |
 | Branch mapped to BULK_GOODS only, type RETAIL_GOODS | 201 | 422 `type_not_at_branch` |
-| Branch mapped to both, no type | 201, primary used | 422 `validation` (choose a type) |
+| Branch mapped to both, no type | 201, primary used | 422 `validation` on `businessTypeId` (choose a type) |
 | Branch mapped to both, type BULK_GOODS | 201 | 201 |
 | UNM1 after an administrator maps BULK_GOODS | n/a | 201 BULK_GOODS |
 | Setup with empty mapping (company master, branch mapping) | allowed | allowed |
@@ -35,15 +35,55 @@ TWO1 to both. Each row is a real sales invoice request through the API.
 | Company common bank and ONE1 branch bank, side by side (G6b) | allowed | 201 for both journals |
 
 Every refused request in `enforce` left no invoice and used no document number
-(`sales_invoices` count and `number_series` unchanged, checked after each refusal).
+(`sales_invoices` count and `number_series` unchanged, checked after each refusal). Since CR1
+every cell asserts its exact status and error code; the earlier `422 *` wildcard is gone.
+
+## CR1 additions (Codex Final Correction Round 1, item 7)
+
+Same test, subtests 7 to 13, both modes. A refused action is checked against `state`: every
+invoice with its status and number, the number series, journal entries and lines, and stock
+moves. No product change was needed for these cases: they passed on the CR1 code as written, so
+the gap was evidence, not behaviour.
+
+| Case | `off` (today) | `enforce` | Subtest |
+|---|---|---|---|
+| Positive control: approver with a company grant approves drafts at TWO1 (BULK_GOODS) and ONE1 | 200 | 200, a number each; 2 journal entries and stock moves added | 7 |
+| Draft made at TWO1 as BULK_GOODS, then an administrator maps TWO1 to RETAIL_GOODS only, then approve | 200 (the mapping is not rechecked) | 422 `type_not_at_branch`; draft stays draft with no number; `state` unchanged | 8, 13 |
+| Closed branch that is still mapped | 422 `validation` (`branchId`) | 422 `validation` (`branchId`); nothing written | 9, 13 |
+| Type the company does not have | 422 `validation` (`businessTypeId`) | 422 `validation`; nothing written | 9, 13 |
+| Administrator maps a type the company does not have | 422 `validation` (`typeIds`), mapping unchanged | same | 9 |
+| Put a mapped type in the recycle bin | refused by the database at commit (`invalid_link`); type and mapping unchanged | same (database rule, both modes) | 9 |
+| Company with no head office (COMN, branch NHO1 mapped to RETAIL_GOODS) | 201 | 201 RETAIL_GOODS | 10 |
+| Report-only users (company reader, ONE1 branch reader) try to enter or approve | 403 `forbidden`; `state` unchanged | 403 `forbidden`; `state` unchanged | 11, 13 |
+| Sales report, company reader | documents and total equal every posted invoice of the day | same | 12, 13 |
+| Sales report, reader whose grant is ONE1 only | only ONE1 rows; documents and total equal ONE1's posted invoices | same | 12, 13 |
+| Sales report by type after TWO1 was remapped | invoices posted at TWO1 as BULK_GOODS stay under BULK_GOODS | same | 12, 13 |
+
+Reports are narrowed by the reader's grant (row-level security on the branches the grant
+covers), not by the operational scope rule (G4: reporting is separate). A 200 is not taken as
+proof: the test compares rows, document counts and totals with the posted invoices themselves.
+
+**Explicit All.** There is no "All" option in branch mapping today: a branch runs exactly the
+types mapped to it, and an empty mapping means none (G3). B04 adds none. The explicit way to make
+every type eligible at a branch is to map each one (TWO1 in the matrix). "All" for grants is
+explicit at the company or group level (company grant: subtests 3, 7); the F22 model's
+explicit-All rule is in `backend/internal/f22access/model_test.go` ("empty means none and All is
+explicit"). An "All types" mapping flag, if wanted, is a later product decision.
+
+**Not covered here.** Purchase bills, orders, notes and receipts use the same `opscope` calls
+(`opscope.Check` at approval), but this test drives sales invoices only; the per-package unit tests
+are in `backend/internal/opscope`. No live flag was changed; B05 enforcement is not started.
 
 ## Proof against the guide
 
+All references are to `TestF23ScopeModes` in `backend/cmd/api/f23_scope_db_test.go`.
+
 | Proof required | Result |
 |---|---|
-| Empty mapping permits setup but no covered business action when enforced | Customer added and branch mapped while empty; every entry at UNM1/HO01 refused with 422 until the mapping is set |
-| No silent Primary substitution there | With `enforce`, no request without a type got the primary: one mapped type is used, two need a choice, none is refused |
-| A separate read grant cannot write | 403 in both modes, no row written; list and report stay 200 (G4: reporting separate) |
+| Empty mapping permits setup but no covered business action when enforced | Subtest 3: customer added and branch mapped while empty; every entry at UNM1/HO01 refused with 422 `branch_not_ready` until the mapping is set |
+| No silent Primary substitution there | Subtest 3: with `enforce`, no request without a type got the primary: one mapped type is used, two need a choice (422 `validation`), none is refused |
+| A separate read grant cannot write | Subtests 1, 4, 11, 13: 403 in both modes, `state` unchanged; reports return the reader's rows and totals (subtest 12, 13) |
+| Approval rechecks the rule | Subtest 8 (enforce refuses after remapping), subtest 7 (positive control), subtest 13 (off) |
 | Impact of both settings | Matrix above, plus the read-only impact report below |
 | Safe rollout plan | Below |
 | No live flag change | The test sets the mode only inside its own process and resets it on exit |

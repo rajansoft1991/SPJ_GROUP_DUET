@@ -111,6 +111,23 @@ func TestF23ScopeModes(t *testing.T) {
 	one := branch("ONE1", "branch", bulk)
 	two := branch("TWO1", "branch", retail, bulk)
 	ho := branch("HO01", "head_office")
+	// CR1 fixtures: a branch mapped to a type someone may try to put in the recycle bin, a closed
+	// branch that is still mapped, a type the company does not have, and a second company with no
+	// head office.
+	dead, other := uuid.New(), uuid.New()
+	run(`INSERT INTO business_types (id, sub_category_id, code, name) VALUES ($1, $3, 'DEAD_GOODS', 'Retired goods'), ($2, $3, 'OTHER_GOODS', 'Other goods')`, dead, other, sub)
+	run(`INSERT INTO company_business_types (company_id, business_type_id) VALUES ($1, $2)`, co, dead)
+	ded := branch("DED1", "branch", dead)
+	cls := branch("CLS1", "branch", bulk)
+	run(`UPDATE branches SET is_active = false WHERE id = $1`, cls)
+	coN := uuid.New()
+	insertCompany(t, pool, coN, g, "COMN", "Synthetic No Head Office", retail)
+	run(`UPDATE companies SET tax_id = '20AAAAA0000A1Z5' WHERE id = $1`, coN)
+	nhoLoc, nho := uuid.New(), uuid.New()
+	run(`INSERT INTO locations (id, group_id, code, name) VALUES ($1, $2, 'NHO1', 'NHO1')`, nhoLoc, g)
+	run(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'NHO1', 'NHO1', 'branch',
+		'{"line1": "3 Synthetic Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}')`, nho, coN, nhoLoc)
+	run(`INSERT INTO branch_business_types (branch_id, company_id, business_type_id) VALUES ($1, $2, $3)`, nho, coN, retail)
 
 	role := func(code string, perms map[string][]string) uuid.UUID {
 		id := uuid.New()
@@ -138,6 +155,10 @@ func TestF23ScopeModes(t *testing.T) {
 	user("reader", "company_id", reader, co)
 	user("typeonly", "business_type_id", entry, bulk)
 	user("accountant", "company_id", fin, co)
+	approve := role("SALES_APPROVE", map[string][]string{"sales.invoice": {"VIEW", "READ", "APPROVE"}, "reports.sales": {"VIEW"}})
+	user("approver", "company_id", approve, co)
+	user("onereader", "branch_id", reader, one)
+	run(`INSERT INTO role_assignments (id, user_id, role_id, company_id) SELECT $1, id, $2, $3 FROM users WHERE email = 'clerk.f23@example.invalid'`, uuid.New(), entry, coN)
 	run(`INSERT INTO users (id, email, full_name, password_hash, is_super_admin) VALUES ($1, 'admin.f23@example.invalid', 'Synthetic admin', $2, true)`, uuid.New(), hash)
 
 	serve := func(mode string) (*httptest.Server, func(string) *http.Client) {
@@ -231,8 +252,8 @@ func TestF23ScopeModes(t *testing.T) {
 		{label: "unmapped branch, type BULK_GOODS", br: unm, typ: &bulk, off: "201 BULK_GOODS", enf: "422 branch_not_ready"},
 		{label: "admin-only head office, no type", br: ho, off: "201 RETAIL_GOODS", enf: "422 branch_not_ready"},
 		{label: "branch mapped to BULK_GOODS only, no type", br: one, off: "201 RETAIL_GOODS", enf: "201 BULK_GOODS"},
-		{label: "branch mapped to BULK_GOODS only, type RETAIL_GOODS", br: one, typ: &retail, off: "201 RETAIL_GOODS", enf: "422 *"},
-		{label: "branch mapped to both, no type", br: two, off: "201 RETAIL_GOODS", enf: "422 *"},
+		{label: "branch mapped to BULK_GOODS only, type RETAIL_GOODS", br: one, typ: &retail, off: "201 RETAIL_GOODS", enf: "422 type_not_at_branch"},
+		{label: "branch mapped to both, no type", br: two, off: "201 RETAIL_GOODS", enf: "422 validation"},
 		{label: "branch mapped to both, type BULK_GOODS", br: two, typ: &bulk, off: "201 BULK_GOODS", enf: "201 BULK_GOODS"},
 	}
 	result := func(st int, code, typ string) string {
@@ -241,12 +262,7 @@ func TestF23ScopeModes(t *testing.T) {
 		}
 		return strings.TrimSpace(strconv.Itoa(st) + " " + code)
 	}
-	match := func(got, want string) bool {
-		if strings.HasSuffix(want, " *") {
-			return strings.HasPrefix(got, strings.TrimSuffix(want, "*"))
-		}
-		return got == want
-	}
+	match := func(got, want string) bool { return got == want }
 	numbers := func() int {
 		return count(`SELECT coalesce(sum(next_no), 0)::int FROM number_series WHERE company_id = $1`, co)
 	}
@@ -404,4 +420,287 @@ func TestF23ScopeModes(t *testing.T) {
 			t.Errorf("company and branch bank accounts side by side: %d, want 2", n)
 		}
 	})
+
+	// ---- CR1 (Codex Final Correction Round 1, item 7) ----------------------------------------
+	// state is what a refused action must leave as it was: every invoice with its status and
+	// number, the number series, journals and stock.
+	state := func() string {
+		var out string
+		if err := pool.QueryRow(ctx, `SELECT concat_ws('|',
+			(SELECT count(*) FROM sales_invoices),
+			(SELECT coalesce(string_agg(id::text || ':' || status || ':' || coalesce(invoice_no, ''), ',' ORDER BY id), '') FROM sales_invoices),
+			(SELECT coalesce(sum(next_no), 0) FROM number_series),
+			(SELECT count(*) FROM journal_entries), (SELECT count(*) FROM journal_lines), (SELECT count(*) FROM stock_moves))`).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	draft := func(cl *http.Client, br uuid.UUID, typ *uuid.UUID) (int, string, string) {
+		t.Helper()
+		body := map[string]any{"branchId": br.String(), "customerId": cust, "invoiceDate": today, "dueDate": today,
+			"lines": []map[string]any{{"itemId": item, "description": "Synthetic line", "hsn": "7306", "unit": "NOS", "quantity": "1", "rate": "100", "gstRate": "18"}}}
+		if typ != nil {
+			body["businessTypeId"] = typ.String()
+		}
+		st, b := call(t, cl, ts.URL, "POST", base+"/sales/invoices", body, nil)
+		return st, codeOf(b), idOf(b)
+	}
+	approveAs := func(cl *http.Client, id string) (int, string, string) {
+		t.Helper()
+		st, b := call(t, cl, ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{}, nil)
+		var x struct {
+			Number string `json:"number"`
+		}
+		_ = json.Unmarshal(b, &x)
+		return st, codeOf(b), x.Number
+	}
+	mapBranch := func(cl *http.Client, br uuid.UUID, code string, types ...uuid.UUID) (int, string) {
+		t.Helper()
+		ids := []string{}
+		for _, ty := range types {
+			ids = append(ids, ty.String())
+		}
+		st, b := call(t, cl, ts.URL, "PUT", base+"/admin/branches/"+br.String(), map[string]any{"code": code, "name": code, "kind": "branch",
+			"address": map[string]string{"line1": "1 Synthetic Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"},
+			"typeIds": ids}, nil)
+		return st, codeOf(b)
+	}
+	type report struct {
+		Report struct {
+			Rows []struct {
+				Code      string `json:"code"`
+				Documents int    `json:"documents"`
+				Total     string `json:"total"`
+			} `json:"rows"`
+			Documents int    `json:"documents"`
+			Total     string `json:"total"`
+		} `json:"report"`
+	}
+	readReport := func(cl *http.Client, url, groupBy string) (int, report) {
+		t.Helper()
+		var rp report
+		st, b := call(t, cl, url, "GET", base+"/reports/sales?groupBy="+groupBy+"&from="+today+"&to="+today, nil, nil)
+		_ = json.Unmarshal(b, &rp)
+		return st, rp
+	}
+	posted := func(where string, args ...any) (int, string) {
+		var n int
+		var total string
+		if err := pool.QueryRow(ctx, `SELECT count(*)::int, coalesce(sum(total), 0)::numeric(18,2)::text FROM sales_invoices
+			WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL AND invoice_date = $2::date`+where, append([]any{co, today}, args...)...).Scan(&n, &total); err != nil {
+			t.Fatal(err)
+		}
+		return n, total
+	}
+	admin := login("admin")
+	approver := login("approver")
+	var draftA, draftB, draftC string
+
+	t.Run("7 positive control: an authorised approval at a mapped branch takes a number, posts the books and moves stock", func(t *testing.T) {
+		var st int
+		var code string
+		st, code, draftA = draft(clerk, two, &bulk)
+		if st != http.StatusCreated {
+			t.Fatalf("draft A at TWO1 BULK_GOODS: %d %s", st, code)
+		}
+		st, code, draftC = draft(clerk, one, nil)
+		if st != http.StatusCreated {
+			t.Fatalf("draft C at ONE1: %d %s", st, code)
+		}
+		before := state()
+		jn, sm := count(`SELECT count(*) FROM journal_entries`), count(`SELECT count(*) FROM stock_moves`)
+		for _, id := range []string{draftA, draftC} {
+			if st, code, number := approveAs(approver, id); st != http.StatusOK || number == "" {
+				t.Fatalf("enforce, authorised approval: %d %s %q, want 200 with a number", st, code, number)
+			}
+		}
+		if state() == before || count(`SELECT count(*) FROM journal_entries`) != jn+2 || count(`SELECT count(*) FROM stock_moves`) <= sm {
+			t.Fatal("the authorised approvals did not post journals and stock")
+		}
+	})
+
+	t.Run("8 approval after remapping: a draft made while mapped is refused once the type is unmapped, and nothing changes", func(t *testing.T) {
+		var st int
+		var code string
+		st, code, draftB = draft(clerk, two, &bulk)
+		if st != http.StatusCreated {
+			t.Fatalf("draft B at TWO1 BULK_GOODS: %d %s", st, code)
+		}
+		if st, code := mapBranch(admin, two, "TWO1", retail); st != http.StatusNoContent {
+			t.Fatalf("administrator remaps TWO1 to RETAIL_GOODS only: %d %s", st, code)
+		}
+		before := state()
+		if st, code, _ := approveAs(approver, draftB); st != http.StatusUnprocessableEntity || code != "type_not_at_branch" {
+			t.Errorf("enforce, approve after remapping: %d %s, want 422 type_not_at_branch", st, code)
+		}
+		if state() != before {
+			t.Error("the refused approval changed an invoice, a number, a journal or stock")
+		}
+		var status string
+		var no *string
+		_ = pool.QueryRow(ctx, `SELECT status, invoice_no FROM sales_invoices WHERE id = $1`, draftB).Scan(&status, &no)
+		if status != "draft" || no != nil {
+			t.Errorf("draft B after the refusal: %s %v, want draft with no number", status, no)
+		}
+	})
+
+	t.Run("9 invalid or inactive mappings refuse the entry with their own code and write nothing", func(t *testing.T) {
+		cases := []struct {
+			label string
+			br    uuid.UUID
+			typ   *uuid.UUID
+			want  string
+		}{
+			{"closed branch that is still mapped", cls, &bulk, "422 validation"},
+			{"type the company does not have", one, &other, "422 validation"},
+		}
+		for _, c := range cases {
+			before := state()
+			st, code, _ := draft(clerk, c.br, c.typ)
+			if got := strconv.Itoa(st) + " " + code; got != c.want {
+				t.Errorf("enforce, %s: %s, want %s", c.label, got, c.want)
+			}
+			if state() != before {
+				t.Errorf("enforce, %s: the refusal wrote something", c.label)
+			}
+			t.Logf("enforce  | %-62s | %d %s", c.label, st, code)
+		}
+		// A mapped type cannot be put in the recycle bin while a company has it: the database
+		// refuses at commit, so a mapping never points at a deleted type.
+		if _, err := pool.Exec(ctx, `UPDATE business_types SET deleted_at = now() WHERE id = $1`, dead); err == nil || !strings.Contains(err.Error(), "invalid_link") {
+			t.Errorf("deleting a type mapped at DED1: %v, want the invalid_link refusal", err)
+		}
+		if count(`SELECT count(*) FROM business_types WHERE id = $1 AND deleted_at IS NULL`, dead) != 1 || count(`SELECT count(*) FROM branch_business_types WHERE branch_id = $1`, ded) != 1 {
+			t.Error("the refused delete changed the type or the mapping")
+		}
+		// An administrator cannot map a type the company does not have.
+		var mapped int
+		mapped = count(`SELECT count(*) FROM branch_business_types WHERE branch_id = $1`, one)
+		if st, code := mapBranch(admin, one, "ONE1", other); st != http.StatusUnprocessableEntity || code != "validation" {
+			t.Errorf("mapping a type the company does not have: %d %s, want 422 validation", st, code)
+		}
+		if count(`SELECT count(*) FROM branch_business_types WHERE branch_id = $1`, one) != mapped {
+			t.Error("the refused mapping changed the branch's types")
+		}
+	})
+
+	t.Run("10 a company with no head office works at its mapped branch", func(t *testing.T) {
+		baseN := "/c/" + coN.String()
+		st, b := call(t, clerk, ts.URL, "POST", baseN+"/inventory/items", map[string]any{"code": "F23ITEMN", "name": "Synthetic item N", "kind": "goods",
+			"hsn": "7306", "unit": "NOS", "salePrice": "100", "purchasePrice": "60", "gstRate": "18", "reorderLevel": "0"}, nil)
+		if st != http.StatusCreated {
+			t.Fatalf("item in COMN: %d %s", st, b)
+		}
+		itemN := idOf(b)
+		st, b = call(t, clerk, ts.URL, "POST", baseN+"/sales/customers", map[string]any{"code": "F23CUSN", "name": "Synthetic customer N", "stateCode": "20",
+			"address": map[string]string{"line1": "1 Synthetic Road", "city": "Ranchi", "postalCode": "834001"}, "creditDays": 30}, nil)
+		if st != http.StatusCreated {
+			t.Fatalf("customer in COMN: %d %s", st, b)
+		}
+		if n := count(`SELECT count(*) FROM branches WHERE company_id = $1 AND kind = 'head_office'`, coN); n != 0 {
+			t.Fatalf("COMN has %d head offices, want 0", n)
+		}
+		st, b = call(t, clerk, ts.URL, "POST", baseN+"/sales/invoices", map[string]any{"branchId": nho.String(), "customerId": idOf(b), "invoiceDate": today, "dueDate": today,
+			"lines": []map[string]any{{"itemId": itemN, "description": "Synthetic line", "hsn": "7306", "unit": "NOS", "quantity": "1", "rate": "100", "gstRate": "18"}}}, nil)
+		var typ string
+		_ = pool.QueryRow(ctx, `SELECT business_type_id::text FROM sales_invoices WHERE id = $1`, idOf(b)).Scan(&typ)
+		if st != http.StatusCreated || typ != retail.String() {
+			t.Errorf("enforce, COMN with no head office, entry at NHO1: %d %s, want 201 RETAIL_GOODS", st, b)
+		}
+	})
+
+	t.Run("11 report-only users are denied entry and approval and change nothing", func(t *testing.T) {
+		for _, key := range []string{"reader", "onereader"} {
+			cl := login(key)
+			before := state()
+			if st, code, _ := draft(cl, one, &bulk); st != http.StatusForbidden || code != "forbidden" {
+				t.Errorf("enforce, %s enters: %d %s, want 403 forbidden", key, st, code)
+			}
+			if st, code, _ := approveAs(cl, draftB); st != http.StatusForbidden || code != "forbidden" {
+				t.Errorf("enforce, %s approves: %d %s, want 403 forbidden", key, st, code)
+			}
+			if state() != before {
+				t.Errorf("enforce, %s: a refused action changed something", key)
+			}
+		}
+	})
+
+	reportScope := func(t *testing.T, mode string) {
+		// Company-wide reader: every posted invoice of the day, totals equal to the documents.
+		wantN, wantTotal := posted("")
+		st, rp := readReport(login("reader"), ts.URL, "branch")
+		if st != 200 || rp.Report.Documents != wantN || rp.Report.Total != wantTotal {
+			t.Errorf("%s, company reader: %d, %d documents %s, want %d %s", mode, st, rp.Report.Documents, rp.Report.Total, wantN, wantTotal)
+		}
+		// Branch reader at ONE1: only ONE1's rows and totals.
+		oneN, oneTotal := posted(" AND branch_id = $3", one)
+		st, rp = readReport(login("onereader"), ts.URL, "branch")
+		if st != 200 || rp.Report.Documents != oneN || rp.Report.Total != oneTotal {
+			t.Errorf("%s, ONE1 reader: %d, %d documents %s, want %d %s", mode, st, rp.Report.Documents, rp.Report.Total, oneN, oneTotal)
+		}
+		for _, r := range rp.Report.Rows {
+			if r.Code != "ONE1" {
+				t.Errorf("%s, ONE1 reader sees branch %s", mode, r.Code)
+			}
+		}
+		// History: invoice A was posted at TWO1 as BULK_GOODS before TWO1 was remapped; the report
+		// keeps it under BULK_GOODS.
+		bulkN, bulkTotal := posted(" AND business_type_id = $3", bulk)
+		st, rp = readReport(login("reader"), ts.URL, "type")
+		found := false
+		for _, r := range rp.Report.Rows {
+			if r.Code == "BULK_GOODS" {
+				found = r.Documents == bulkN && r.Total == bulkTotal
+			}
+		}
+		if st != 200 || !found || bulkN < 2 {
+			t.Errorf("%s, report by type after remapping: %d %+v, want BULK_GOODS %d %s", mode, st, rp.Report.Rows, bulkN, bulkTotal)
+		}
+		t.Logf("%-8s | report: company %d docs %s; ONE1 reader %d docs %s; BULK_GOODS (incl. TWO1 before remap) %d docs %s", mode, wantN, wantTotal, oneN, oneTotal, bulkN, bulkTotal)
+	}
+	t.Run("12 enforce: reports follow the reader's branch grant and keep history after remapping", func(t *testing.T) { reportScope(t, "enforce") })
+
+	// The same CR1 cases with the rule off (today's default), for the side-by-side matrix.
+	ts.Close()
+	ts, login = serve("off")
+	clerk, admin, approver = login("clerk"), login("admin"), login("approver")
+	t.Run("13 off: the same cases show today's behaviour", func(t *testing.T) {
+		before := state()
+		st, code, number := approveAs(approver, draftB)
+		if st != http.StatusOK || number == "" || state() == before {
+			t.Errorf("off, approve after remapping: %d %s %q, want 200 (today the mapping is not rechecked)", st, code, number)
+		}
+		t.Logf("off      | %-62s | %d %s", "approve after remapping", st, code)
+		cases := []struct {
+			label string
+			br    uuid.UUID
+			typ   *uuid.UUID
+			want  string
+		}{
+			{"closed branch that is still mapped", cls, &bulk, "422 validation"},
+			{"type the company does not have", one, &other, "422 validation"},
+		}
+		for _, c := range cases {
+			st, code, _ := draft(clerk, c.br, c.typ)
+			if got := strconv.Itoa(st) + " " + code; got != c.want {
+				t.Errorf("off, %s: %s, want %s", c.label, got, c.want)
+			}
+			t.Logf("off      | %-62s | %d %s", c.label, st, code)
+		}
+		for _, key := range []string{"reader", "onereader"} {
+			cl := login(key)
+			before := state()
+			if st, code, _ := draft(cl, one, &bulk); st != http.StatusForbidden || code != "forbidden" {
+				t.Errorf("off, %s enters: %d %s, want 403 forbidden", key, st, code)
+			}
+			if st, code, _ := approveAs(cl, draftC); st != http.StatusForbidden || code != "forbidden" {
+				t.Errorf("off, %s approves: %d %s, want 403 forbidden", key, st, code)
+			}
+			if state() != before {
+				t.Errorf("off, %s: a refused action changed something", key)
+			}
+		}
+		reportScope(t, "off")
+	})
+	ts.Close()
 }
