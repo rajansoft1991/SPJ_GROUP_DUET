@@ -1,0 +1,9 @@
+1. company becomes part of the unit's identity: CAUGHT | masters_shared_db_test.go:130: units_of_measure has column "company_id": company is part of a shared definition
+2. financial year becomes part of the unit's key: CAUGHT | masters_shared_db_test.go:157: units_of_measure has 1 other unique indexes
+3. using a unit changes its definition: CAUGHT | masters_shared_db_test.go:258: using BRL in two companies, two years and a new branch changed or copied it: [{ID:01a28404-5279-7cf3-9030-e61fae188669 Group:7cd89340-e9eb-4f15-9de3-e11faa55d2f3 Code:BRL Name:Barrels Activ
+4. a company grant edits the group's unit: CAUGHT | masters_shared_db_test.go:269: companyEditor changed the group's BRL: 200
+5. an item right opens the master: CAUGHT | masters_shared_db_test.go:200: stockA1 used BRL and also opened the master: 200
+6. master screen reads every company of the group: CAUGHT | masters_shared_db_test.go:329: A1 sees 3 items on BRL, want its own 2
+7. an item takes a unit that is not its group's: CAUGHT | masters_shared_db_test.go:294: group B used group A's BRL: 201 map[code:ITM001 id:01a28404-7688-7bf4-8b88-39a3692dab58]
+8. a local setting reaches another company's branch: CAUGHT | masters_shared_db_test.go:359: A1 set a level at A2's branch: 204
+restored copy: PASS | ok  	spjerp/internal/masters	0.936s

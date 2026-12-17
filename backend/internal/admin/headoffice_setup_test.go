@@ -165,8 +165,11 @@ func TestSetupHeadOfficeOnlyWhenChosen(t *testing.T) {
 	}
 
 	// The review list names the setup origin truthfully; a head office with no record stays unknown.
-	poolExec(t, pool, `INSERT INTO companies (id, group_id, code, legal_name, short_name, base_currency, fiscal_year_start)
-		SELECT $1, group_id, 'OLDC', 'Older company', 'Older', 'INR', 4 FROM companies WHERE id = $2`, uuid.New(), res.CompanyID)
+	var setupGroup uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT group_id FROM companies WHERE id = $1`, res.CompanyID).Scan(&setupGroup); err != nil {
+		t.Fatal(err)
+	}
+	insertCompany(t, pool, uuid.New(), setupGroup, "OLDC", "Older company", uuid.Nil)
 	poolExec(t, pool, `INSERT INTO branches (id, company_id, location_id, code, name, kind, address)
 		SELECT $1, c.id, b.location_id, 'OHO', 'Older head office', 'head_office', '{}' FROM companies c, branches b WHERE c.code = 'OLDC' AND b.id = $2`,
 		uuid.New(), branchID)

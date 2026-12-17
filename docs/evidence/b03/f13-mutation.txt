@@ -1,0 +1,46 @@
+F13 mutation proof, 2026-12-17T11:25:08Z, isolated copy of batch/b03-foundation at 2c06e70 plus uncommitted F13 work
+
+== 1. Server renames Profile.fullName to full_name (a breaking server change) ==
+--- FAIL: TestFoundationContract (1.95s)
+    contract_db_test.go:160: me: allowed: $.user.fullName: missing
+    contract_db_test.go:160: me: allowed: $.user.full_name: not in the contract (add it to Profile)
+    contract_db_test.go:160: me: no grant still reads itself, with no companies: $.user.fullName: missing
+    contract_db_test.go:160: me: no grant still reads itself, with no companies: $.user.full_name: not in the contract (add it to Profile)
+    contract_db_test.go:160: me: password change pending: $.user.fullName: missing
+    contract_db_test.go:160: me: password change pending: $.user.full_name: not in the contract (add it to Profile)
+FAIL
+
+== 2. Contract drops Profile.phone, which the client reads ==
+--- FAIL: TestClientTypesMatchContract (0.01s)
+    routes_test.go:115: Profile.phone (client Profile): the client uses a field the contract does not have
+FAIL
+FAIL	spjerp/cmd/api	0.229s
+FAIL
+--- FAIL: TestNoBreakingChange (0.00s)
+    apicontract_test.go:212: breaking change to API v1: Profile.phone: response field removed
+FAIL
+FAIL	spjerp/internal/apicontract	0.003s
+FAIL
+
+== 3. Contract makes a branch kind nullable and adds a kind (looser promise) ==
+--- FAIL: TestNoBreakingChange (0.00s)
+    apicontract_test.go:212: breaking change to API v1: Branch.kind: became nullable
+    apicontract_test.go:212: breaking change to API v1: Branch.kind: new value "depot" a client of the old version does not know
+FAIL
+FAIL	spjerp/internal/apicontract	0.003s
+--- FAIL: TestClientTypesMatchContract (0.01s)
+    routes_test.go:115: Branch.kind (client Branch): the contract allows null but the client type does not
+    routes_test.go:115: Branch.kind (client Branch): the server may send "depot", which the client type does not know
+FAIL
+FAIL	spjerp/cmd/api	0.291s
+
+== 4. Frontend calls a path no route serves ==
+--- FAIL: TestRouteInventory (0.61s)
+    routes_test.go:80: lib/f13-probe.ts calls /me/departments, which no registered route serves
+FAIL
+FAIL	spjerp/cmd/api	0.833s
+FAIL
+
+== 5. Restored copy ==
+ok  	spjerp/cmd/api	5.090s
+ok  	spjerp/internal/apicontract	0.005s

@@ -108,12 +108,30 @@ func (h *Handler) groupBinRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		// The parent check above ran outside the transaction; lock the parent chain and check it
+		// again, as a create does, so a delete of the parent at the same time cannot leave this
+		// row restored under a deleted parent (F16).
+		if level == "subCategory" || level == "type" {
+			var parent uuid.UUID
+			if err := tx.QueryRow(q.ctx, `SELECT `+nodeTable[level].parent+` FROM `+t.table+` WHERE id = $1`, id).Scan(&parent); err != nil {
+				return err
+			}
+			if ok, err := lockParentChain(q, tx, level, parent); err != nil {
+				return err
+			} else if !ok {
+				return errParentGone
+			}
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE `+t.table+` SET deleted_at = NULL, deleted_by = NULL WHERE id = $1`, id); err != nil {
 			return err
 		}
 		q.audit(tx, "group."+level+"_restored", level, id.String(), map[string]any{"code": it.Code, "name": it.Name})
 		return nil
 	})
+	if errors.Is(err, errParentGone) {
+		httpx.Fail(w, http.StatusConflict, "cannot_restore", "What it sits under is in the Recycle Bin too. Put that back first.")
+		return
+	}
 	if err != nil {
 		if isUnique(err) {
 			httpx.Fail(w, http.StatusConflict, "cannot_restore", "Another "+t.label+" now uses the same code. Change that code first.")

@@ -64,6 +64,7 @@ type world struct {
 	a1, a2 uuid.UUID // companies of group A
 	b1     uuid.UUID // company of group B
 	users  map[string]uuid.UUID
+	engine *authz.Engine
 }
 
 func (w *world) sql(q string, args ...any) {
@@ -114,8 +115,7 @@ func newWorld(t *testing.T) *world {
 		id, g uuid.UUID
 		code  string
 	}{{w.a1, w.gA, "A1"}, {w.a2, w.gA, "A2"}, {w.b1, w.gB, "B1"}} {
-		w.sql(`INSERT INTO companies (id, group_id, code, legal_name, short_name, base_currency, fiscal_year_start)
-			VALUES ($1, $2, $3, $4, $4, 'INR', 4)`, c.id, c.g, c.code, "Synthetic "+c.code)
+		insertCompany(t, pool, c.id, c.g, c.code, "Synthetic "+c.code, uuid.Nil)
 		w.sql(`INSERT INTO company_modules (company_id, module_id, enabled)
 			SELECT $1, id, true FROM modules WHERE code IN ('admin', 'inventory')`, c.id)
 	}
@@ -130,6 +130,7 @@ func newWorld(t *testing.T) *world {
 	w.user("otherGroup", editB, "groupB")
 
 	engine := authz.NewEngine(pool)
+	w.engine = engine
 	r := chi.NewRouter()
 	r.Route("/c/{companyID}", func(r chi.Router) {
 		r.Use(engine.CompanyScope)

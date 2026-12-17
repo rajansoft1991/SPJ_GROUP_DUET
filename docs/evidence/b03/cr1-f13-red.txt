@@ -1,0 +1,19 @@
+--- PASS: TestBreaking (0.00s)
+--- FAIL: TestBreakingOnCurrentContract (0.03s)
+    --- FAIL: TestBreakingOnCurrentContract/breaking/auth.login_200_LoginResponse_to_Preferences (0.00s)
+    --- FAIL: TestBreakingOnCurrentContract/breaking/auth.login_request_LoginRequest_to_EmailRequest (0.00s)
+    --- FAIL: TestBreakingOnCurrentContract/breaking/LoginRequest.email_string_to_number (0.00s)
+    --- FAIL: TestBreakingOnCurrentContract/breaking/LoginRequest.password_removed (0.00s)
+    --- FAIL: TestBreakingOnCurrentContract/breaking/LoginRequest.email_narrowed_to_one_value (0.00s)
+    --- PASS: TestBreakingOnCurrentContract/breaking/positive_control:_Preferences.theme_removed (0.00s)
+    --- FAIL: TestBreakingOnCurrentContract/breaking/enum_narrowed_on_a_schema_that_is_also_a_request_body (0.00s)
+    --- FAIL: TestBreakingOnCurrentContract/breaking/request_field_became_required (0.00s)
+    --- PASS: TestBreakingOnCurrentContract/compatible/new_optional_request_field (0.00s)
+    --- PASS: TestBreakingOnCurrentContract/compatible/request_field_becomes_optional (0.00s)
+    --- PASS: TestBreakingOnCurrentContract/compatible/request_field_accepts_null (0.00s)
+    --- PASS: TestBreakingOnCurrentContract/compatible/new_response_field (0.00s)
+    --- PASS: TestBreakingOnCurrentContract/compatible/response-only_enum_narrowed (0.00s)
+    --- PASS: TestBreakingOnCurrentContract/compatible/same_shape_under_a_new_name (0.00s)
+FAIL
+FAIL	spjerp/internal/apicontract	0.029s
+FAIL

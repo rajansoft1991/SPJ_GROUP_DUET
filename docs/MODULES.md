@@ -1,0 +1,578 @@
+# Module ownership and dependencies (F12)
+
+This page says which module owns each Go package, database table and frontend area of
+SPJ_GROUP_DUET, which dependencies between modules are allowed, and how a new one is reviewed.
+Owners are modules or technical responsibilities, not people. The source of truth is
+`backend/internal/archcheck/ownership.json`; everything under "Generated" below comes from that
+file, and a test fails when this page and the file differ.
+
+## The check
+
+`backend/internal/archcheck` reads the code and compares it with the ownership file:
+
+- Go packages and their imports, from the source files (test files left out).
+- Tables, by applying the Up part of every migration in order.
+- SQL in Go string literals, in any letter case: `INSERT INTO`, `UPDATE`, `DELETE FROM`,
+  `MERGE INTO` and every table in a `TRUNCATE` list are writes, `FROM` and `JOIN` are reads. A
+  table may be bare or double-quoted, with or without `ONLY` and a bare or quoted `public.`
+  schema. A literal that ends in a write keyword (`"update " + t`), or puts a format verb where
+  the table goes (`fmt.Sprintf("UPDATE %s SET ...", t)`, `DELETE FROM "%s"`), builds its table at
+  run time and marks a dynamic writer. `FOR UPDATE`, `FOR NO KEY UPDATE` and `ON CONFLICT ... DO
+  UPDATE` name no table and are ignored; an `UPDATE %s` with no `SET` is taken for a message, not
+  SQL.
+- Every file under `frontend/src`.
+
+Run it with `cd backend && go test ./internal/archcheck/`. CI runs it in the Backend job and
+`scripts/ci/require-ran.sh` makes sure the boundary test ran. It needs no database.
+
+It fails when:
+
+1. A package, table or frontend file has no owner, or the file names one that no longer exists.
+2. A package imports a package of another module and that module call is not listed.
+3. A listed call goes up or sideways in the layer order (a module may only call a lower layer),
+   or the module calls form a cycle.
+4. A package reads a table of another module that is not listed for that pair of modules.
+5. A package writes a table of another module without a listed exception with a reason.
+6. A package builds the table of a write at run time and is not listed as a dynamic writer.
+7. A listed call, read or exception is no longer used, so the file cannot keep stale permissions.
+
+`TestCheckCatchesViolations` proves each failure on a small made-up project (a forbidden edge
+between two business modules, an upward call, a cycle, unowned and stale entries, unreviewed
+reads and writes) and that the permitted dependencies pass. `TestScanReadsSource` proves the
+scanner on a made-up source tree. `TestScanWriteForms` runs real Go source through `Scan` and
+`Check`: quoted, schema-qualified, lowercase, `ONLY`, `MERGE`, multi-table `TRUNCATE` (also when
+only the second table is another module's) and dynamic writes by format verb or concatenation
+each fail, and the same forms on the package's own table, reads, row locks, upserts and an error
+message pass.
+
+Limits of a static scan. It reads only string literals, one at a time. It does not see SQL that
+is joined from several constants or variables (beyond the dynamic forms above), read from a file
+or built by a query builder; a table in a schema other than `public`; a write made inside a
+database function, trigger or rule; or SQL hidden in a comment inside the literal. A literal that
+is not SQL but reads like a write to a known table (`"update branches"`) counts as a write.
+Review covers what the scan cannot: a new way of building SQL, a new function or trigger that
+writes another module's table, or a new schema needs the same reviewed entry in the ownership file.
+
+## Layers and allowed calls
+
+| Layer | Modules |
+|---|---|
+| 0 | platform (config, db, httpx, audit, mail, testdb) |
+| 1 | shared libraries (tax, pdfdoc, csvimport) |
+| 2 | identity and access (auth, authz, opscope) |
+| 3 | shared engines: ledger engine, stock engine, GST e-invoice and e-way bill, shared masters |
+| 4 | business modules: organisation setup, accounting, inventory and manufacturing, sales and POS, purchase, orders and notes, HR and payroll, reports |
+| 5 | operations (backup, release, readiness, dbroles, seed, recovery, regression, archcheck) |
+| 6 | API composition (`cmd/api`) |
+
+Business modules do not import each other. When two business modules work together today they
+do it through a shared engine (journals through the ledger engine, stock through the stock
+engine) or through reviewed table reads and writes listed below.
+
+## Shared interfaces
+
+These are the reusable services a module should call instead of writing another module's tables:
+
+- **platform:** `db` (pool, transactions), `httpx` (JSON, errors, request helpers), `audit`
+  (audit trail), `config`, `mail`.
+- **shared libraries:** `tax` (money, GST maths), `pdfdoc` (document PDFs), `csvimport`.
+- **identity:** `auth` (session and principal), `authz` (permission and scope checks, approval
+  limits), `opscope` (company, branch and business type selection for an entry).
+- **ledger engine:** `ledger` posting, voiding and chart setup.
+- **stock engine:** `stock` moves, FIFO layers, costing method and costs.
+- **tax compliance:** `einvoice` settings and generation of e-invoices and e-way bills.
+- **shared masters:** `masters` units of measure.
+
+## Reviewing a cross-module dependency
+
+1. Prefer a call to a shared interface above. A new import between two business modules is not
+   allowed; move the shared part into an engine or platform package instead.
+2. If a read or write of another module's table is still needed, add it to `ownership.json` in
+   the same pull request: a read goes under `reads` with the exact tables, a write under
+   `write_exceptions` (or `dynamic_writers`) with the reason.
+3. The reviewer checks that the owning module's rules (validation, audit, posting) still hold
+   for the new access, and that it widens no one's rights. The check then stops anyone adding the
+   same kind of access without the same review.
+4. Regenerate this page with
+   `go test ./internal/archcheck/ -run TestModulesDocDiagram -update`.
+
+## Existing exceptions and new violations
+
+Everything listed in `ownership.json` when F12 drew the boundaries is an existing dependency and
+is marked "Existing, reviewed at F12" where it is an exception. F12 changes no behaviour, so
+these stay as they are. The ones worth fixing later are:
+
+- Every document module writes `number_series` itself instead of through one numbering service.
+- `admin` writes user and role tables directly; `finance` writes ledger tables directly.
+- `orders` creates invoices and bills; `finance` and `notes` update invoice and bill balances;
+  `stock` writes costs onto documents and the costing method onto `companies`.
+- The recycle bin restores and purges rows of many modules through one table list.
+- Shared engines and `identity` read business and organisation tables (posting sources and scope
+  resolution).
+- `seed` writes demo data across modules; it is for local setup only.
+
+Anything that is not in the file is a new violation and fails CI.
+
+## Generated
+
+<!-- archcheck:diagram:begin -->
+```mermaid
+flowchart TD
+  subgraph L6["Layer 6"]
+    composition["API composition"]
+  end
+  subgraph L5["Layer 5"]
+    operations["Operations"]
+  end
+  subgraph L4["Layer 4"]
+    accounting["Accounting"]
+    hr["HR and payroll"]
+    inventory["Inventory and manufacturing"]
+    organisation["Organisation setup"]
+    purchase["Purchase"]
+    reports["Reports"]
+    sales["Sales and point of sale"]
+    trade_documents["Orders and notes"]
+  end
+  subgraph L3["Layer 3"]
+    ledger_engine["Ledger engine"]
+    masters["Shared masters"]
+    stock_engine["Stock engine"]
+    tax_compliance["GST e-invoice and e-way bill"]
+  end
+  subgraph L2["Layer 2"]
+    identity["Identity and access"]
+  end
+  subgraph L1["Layer 1"]
+    shared_libraries["Shared libraries"]
+  end
+  subgraph L0["Layer 0"]
+    client_shell["Client shell"]
+    platform["Platform services"]
+  end
+  accounting --> identity
+  accounting --> ledger_engine
+  accounting --> platform
+  accounting --> shared_libraries
+  accounting --> tax_compliance
+  composition --> accounting
+  composition --> hr
+  composition --> identity
+  composition --> inventory
+  composition --> masters
+  composition --> operations
+  composition --> organisation
+  composition --> platform
+  composition --> purchase
+  composition --> reports
+  composition --> sales
+  composition --> tax_compliance
+  composition --> trade_documents
+  hr --> identity
+  hr --> ledger_engine
+  hr --> platform
+  hr --> shared_libraries
+  identity --> platform
+  inventory --> identity
+  inventory --> ledger_engine
+  inventory --> masters
+  inventory --> platform
+  inventory --> shared_libraries
+  inventory --> stock_engine
+  inventory --> tax_compliance
+  ledger_engine --> platform
+  ledger_engine --> shared_libraries
+  masters --> identity
+  masters --> platform
+  operations --> identity
+  operations --> ledger_engine
+  operations --> masters
+  operations --> platform
+  operations --> shared_libraries
+  operations --> stock_engine
+  organisation --> identity
+  organisation --> platform
+  organisation --> shared_libraries
+  organisation --> stock_engine
+  organisation --> tax_compliance
+  purchase --> identity
+  purchase --> ledger_engine
+  purchase --> platform
+  purchase --> shared_libraries
+  purchase --> stock_engine
+  reports --> identity
+  reports --> platform
+  reports --> shared_libraries
+  reports --> stock_engine
+  sales --> identity
+  sales --> ledger_engine
+  sales --> platform
+  sales --> shared_libraries
+  sales --> stock_engine
+  sales --> tax_compliance
+  stock_engine --> platform
+  stock_engine --> shared_libraries
+  tax_compliance --> identity
+  tax_compliance --> platform
+  tax_compliance --> shared_libraries
+  trade_documents --> identity
+  trade_documents --> ledger_engine
+  trade_documents --> platform
+  trade_documents --> shared_libraries
+  trade_documents --> stock_engine
+  trade_documents --> tax_compliance
+```
+
+### Ownership
+
+**Client shell** (`client-shell`, layer 0). Frontend only: the app frame, navigation, menus, shared UI and document widgets, the API client and the test harness. Not part of the Go call graph.
+
+- Go packages: none
+- Tables: none
+- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api.ts`, `lib/documents.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
+
+**Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
+
+- Go packages: `internal/audit`, `internal/config`, `internal/db`, `internal/httpx`, `internal/mail`, `internal/testdb`
+- Tables: `audit_log`
+- Frontend: `app/c/[companyId]/admin/audit`
+
+**Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout and CSV import parsing. No tables.
+
+- Go packages: `internal/csvimport`, `internal/pdfdoc`, `internal/tax`
+- Tables: none
+- Frontend: none
+
+**Identity and access** (`identity`, layer 2). Sign-in, sessions, passwords, MFA, roles, permissions and the operational scope check (company, branch and business type selection).
+
+- Go packages: `internal/auth`, `internal/authz`, `internal/opscope`
+- Tables: `actions`, `mfa_challenges`, `mfa_recovery_codes`, `password_history`, `password_reset_tokens`, `resource_actions`, `resources`, `role_approval_limits`, `role_assignments`, `role_permissions`, `roles`, `sessions`, `user_permission_overrides`, `users`
+- Frontend: `app/(auth)/change-password`, `app/(auth)/forgot-password`, `app/(auth)/layout.tsx`, `app/(auth)/login`, `app/(auth)/reset-password`, `app/(auth)/setup-two-step`, `app/c/[companyId]/account`, `app/c/[companyId]/admin/roles`, `app/c/[companyId]/admin/users`, `app/select-company`, `components/account`, `components/auth`, `lib/context-steps.ts`, `lib/entry-context.test.tsx`, `lib/form-context.ts`, `lib/operational-context.ts`, `lib/password-policy.ts`, `lib/permissions.ts`, `lib/preference-defaults.ts`, `lib/preferences.tsx`, `lib/session.tsx`, `proxy.ts`
+
+**Ledger engine** (`ledger-engine`, layer 3). Posts balanced journals for every module and keeps the chart of accounts and journal tables.
+
+- Go packages: `internal/ledger`
+- Tables: `accounts`, `journal_entries`, `journal_lines`
+- Frontend: none
+
+**Shared masters** (`masters`, layer 3). Group-wide master definitions, starting with units of measure.
+
+- Go packages: `internal/masters`
+- Tables: `units_of_measure`
+- Frontend: `app/c/[companyId]/masters`, `components/masters`, `lib/masters.ts`
+
+**Stock engine** (`stock-engine`, layer 3). Records stock moves, FIFO layers and costs for every module that moves stock.
+
+- Go packages: `internal/stock`
+- Tables: `stock_costs`, `stock_layers`, `stock_moves`
+- Frontend: none
+
+**GST e-invoice and e-way bill** (`tax-compliance`, layer 3). E-invoice and e-way bill settings and records for sales and stock documents.
+
+- Go packages: `internal/einvoice`
+- Tables: `einvoice_settings`, `einvoices`, `ewaybill_settings`, `ewaybills`
+- Frontend: `app/c/[companyId]/sales/einvoices`, `app/c/[companyId]/sales/ewaybills`, `components/einvoice`, `components/ewaybill`, `lib/einvoice.ts`, `lib/ewaybill.ts`
+
+**Accounting** (`accounting`, layer 4). Payments and allocations, bank reconciliation, manual journals, account maintenance, fiscal closing and GST credit opening.
+
+- Go packages: `internal/finance`
+- Tables: `bank_clearances`, `bank_reconciliations`, `fiscal_closings`, `gst_credit_opening`, `payment_allocations`, `payments`
+- Frontend: `app/c/[companyId]/finance`, `components/finance`, `lib/finance.ts`
+
+**HR and payroll** (`hr`, layer 4). Employees, attendance, leave and payroll.
+
+- Go packages: `internal/hr`
+- Tables: `attendance`, `employees`, `leave_requests`, `leave_types`, `payroll_runs`, `payroll_settings`, `payslips`
+- Frontend: `app/c/[companyId]/hr`, `app/c/[companyId]/payroll`, `components/hr`, `components/payroll`, `lib/hr.ts`
+
+**Inventory and manufacturing** (`inventory`, layer 4). Items, stock levels, stock documents, bills of materials and production orders.
+
+- Go packages: `internal/inventory`, `internal/manufacturing`
+- Tables: `bom_lines`, `boms`, `item_branch_levels`, `items`, `production_order_lines`, `production_order_outputs`, `production_orders`, `stock_doc_lines`, `stock_docs`
+- Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `components/inventory`, `components/manufacturing`, `lib/inventory.ts`, `lib/manufacturing.ts`
+
+**Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
+
+- Go packages: `internal/admin`, `internal/g7rehearsal`, `internal/recyclebin`
+- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `locations`, `modules`, `number_series`
+- Frontend: `app/c/[companyId]/admin`, `components/admin`, `lib/admin.ts`, `lib/recyclebin.ts`
+
+**Purchase** (`purchase`, layer 4). Suppliers, goods receipts and purchase bills.
+
+- Go packages: `internal/purchase`, `internal/receipts`
+- Tables: `goods_receipt_lines`, `goods_receipts`, `purchase_bill_lines`, `purchase_bills`, `suppliers`
+- Frontend: `app/c/[companyId]/purchase`, `components/purchase`, `components/receipts`, `lib/purchase.ts`, `lib/receipts.ts`
+
+**Reports** (`reports`, layer 4). Read-only financial, GST, sales, purchase and inventory reports.
+
+- Go packages: `internal/reports`
+- Tables: none
+- Frontend: `app/c/[companyId]/reports`, `components/reports`, `lib/reports.ts`
+
+**Sales and point of sale** (`sales`, layer 4). Customers, sales invoices, document mail and point-of-sale sessions, sales and returns.
+
+- Go packages: `internal/pos`, `internal/sales`
+- Tables: `customers`, `document_emails`, `pos_return_lines`, `pos_returns`, `pos_sale_lines`, `pos_sales`, `pos_sessions`, `sales_invoice_lines`, `sales_invoices`
+- Frontend: `app/c/[companyId]/pos`, `app/c/[companyId]/sales`, `components/pos`, `components/sales`, `lib/pos.ts`, `lib/sales.ts`
+
+**Orders and notes** (`trade-documents`, layer 4). Quotations, sales and purchase orders, and credit and debit notes against sales and purchase documents.
+
+- Go packages: `internal/notes`, `internal/orders`
+- Tables: `note_lines`, `notes`, `order_lines`, `orders`
+- Frontend: `app/c/[companyId]/purchase/debit-notes`, `app/c/[companyId]/purchase/orders`, `app/c/[companyId]/sales/credit-notes`, `app/c/[companyId]/sales/orders`, `app/c/[companyId]/sales/quotations`, `components/notes`, `components/orders`, `lib/notes.ts`, `lib/orders.ts`
+
+**Operations** (`operations`, layer 5). Backup and restore, release and upgrade checks, readiness, database roles, demo seed data, recovery and regression evidence, and this boundary check.
+
+- Go packages: `internal/apicontract`, `internal/archcheck`, `internal/backup`, `internal/dbroles`, `internal/readiness`, `internal/recovery`, `internal/regression`, `internal/release`, `internal/seed`
+- Tables: `release_log`, `release_state`, `restore_pending`
+- Frontend: `app/c/[companyId]/admin/backups`, `lib/backup.ts`
+
+**API composition** (`composition`, layer 6). The API binary: wires every module's handlers into the versioned router.
+
+- Go packages: `cmd/api`
+- Tables: none
+- Frontend: none
+
+### Allowed calls (Go imports between modules)
+
+| From | To | For |
+|---|---|---|
+| accounting | identity | sign-in, permission and operational scope checks |
+| accounting | ledger-engine | journal posting |
+| accounting | platform | database, HTTP, configuration and audit helpers |
+| accounting | shared-libraries | money and GST maths, PDF and CSV helpers |
+| accounting | tax-compliance | e-invoice and e-way bill settings and generation |
+| composition | accounting | mounts the module's HTTP handlers |
+| composition | hr | mounts the module's HTTP handlers |
+| composition | identity | mounts the module's HTTP handlers |
+| composition | inventory | mounts the module's HTTP handlers |
+| composition | masters | mounts the module's HTTP handlers |
+| composition | operations | health, readiness and backup handlers |
+| composition | organisation | mounts the module's HTTP handlers |
+| composition | platform | mounts the module's HTTP handlers |
+| composition | purchase | mounts the module's HTTP handlers |
+| composition | reports | mounts the module's HTTP handlers |
+| composition | sales | mounts the module's HTTP handlers |
+| composition | tax-compliance | mounts the module's HTTP handlers |
+| composition | trade-documents | mounts the module's HTTP handlers |
+| hr | identity | sign-in, permission and operational scope checks |
+| hr | ledger-engine | journal posting |
+| hr | platform | database, HTTP, configuration and audit helpers |
+| hr | shared-libraries | money and GST maths, PDF and CSV helpers |
+| identity | platform | database, HTTP, configuration and audit helpers |
+| inventory | identity | sign-in, permission and operational scope checks |
+| inventory | ledger-engine | journal posting |
+| inventory | masters | unit of measure lookups |
+| inventory | platform | database, HTTP, configuration and audit helpers |
+| inventory | shared-libraries | money and GST maths, PDF and CSV helpers |
+| inventory | stock-engine | stock moves and costing |
+| inventory | tax-compliance | e-invoice and e-way bill settings and generation |
+| ledger-engine | platform | database, HTTP, configuration and audit helpers |
+| ledger-engine | shared-libraries | money and GST maths, PDF and CSV helpers |
+| masters | identity | sign-in, permission and operational scope checks |
+| masters | platform | database, HTTP, configuration and audit helpers |
+| operations | identity | backup handlers' permission checks and demo users |
+| operations | ledger-engine | release backfill and demo chart of accounts |
+| operations | masters | demo seed data |
+| operations | platform | database, HTTP, configuration and audit helpers |
+| operations | shared-libraries | money and GST maths, PDF and CSV helpers |
+| operations | stock-engine | release backfill and demo stock adjustments |
+| organisation | identity | sign-in, permission and operational scope checks |
+| organisation | platform | database, HTTP, configuration and audit helpers |
+| organisation | shared-libraries | money and GST maths, PDF and CSV helpers |
+| organisation | stock-engine | company costing method setting (stock.SetCostingMethod) |
+| organisation | tax-compliance | company e-invoice and e-way bill settings screen |
+| purchase | identity | sign-in, permission and operational scope checks |
+| purchase | ledger-engine | journal posting |
+| purchase | platform | database, HTTP, configuration and audit helpers |
+| purchase | shared-libraries | money and GST maths, PDF and CSV helpers |
+| purchase | stock-engine | stock moves and costing |
+| reports | identity | sign-in, permission and operational scope checks |
+| reports | platform | database, HTTP, configuration and audit helpers |
+| reports | shared-libraries | money and GST maths, PDF and CSV helpers |
+| reports | stock-engine | stock moves and costing |
+| sales | identity | sign-in, permission and operational scope checks |
+| sales | ledger-engine | journal posting |
+| sales | platform | database, HTTP, configuration and audit helpers |
+| sales | shared-libraries | money and GST maths, PDF and CSV helpers |
+| sales | stock-engine | stock moves and costing |
+| sales | tax-compliance | e-invoice and e-way bill settings and generation |
+| stock-engine | platform | database, HTTP, configuration and audit helpers |
+| stock-engine | shared-libraries | money and GST maths, PDF and CSV helpers |
+| tax-compliance | identity | sign-in, permission and operational scope checks |
+| tax-compliance | platform | database, HTTP, configuration and audit helpers |
+| tax-compliance | shared-libraries | money and GST maths, PDF and CSV helpers |
+| trade-documents | identity | sign-in, permission and operational scope checks |
+| trade-documents | ledger-engine | journal posting |
+| trade-documents | platform | database, HTTP, configuration and audit helpers |
+| trade-documents | shared-libraries | money and GST maths, PDF and CSV helpers |
+| trade-documents | stock-engine | stock moves and costing |
+| trade-documents | tax-compliance | e-invoice and e-way bill settings and generation |
+
+### Allowed reads of another module's tables
+
+| From | To | Tables | For |
+|---|---|---|---|
+| accounting | hr | payroll_runs | party balances, allocations and GST credit from source documents |
+| accounting | identity | users | user names on documents and audit views |
+| accounting | inventory | items, production_orders, stock_doc_lines, stock_docs | party balances, allocations and GST credit from source documents |
+| accounting | ledger-engine | accounts, journal_entries, journal_lines | journal and account balances |
+| accounting | organisation | branches, companies | company, branch and business type context |
+| accounting | purchase | goods_receipts, purchase_bill_lines, purchase_bills, suppliers | party balances, allocations and GST credit from source documents |
+| accounting | sales | customers, pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, sales_invoice_lines, sales_invoices | party balances, allocations and GST credit from source documents |
+| accounting | trade-documents | note_lines, notes | party balances, allocations and GST credit from source documents |
+| hr | identity | users | user names on documents and audit views |
+| hr | ledger-engine | journal_entries | journal and account balances |
+| hr | organisation | branches, companies | company, branch and business type context |
+| identity | organisation | branch_business_types, branches, business_categories, business_sub_categories, business_types, companies, company_business_types, company_groups, modules | scope resolution: grants by group, category, sub-category, type, company and branch |
+| inventory | identity | users | user names on documents and audit views |
+| inventory | ledger-engine | journal_entries | journal and account balances |
+| inventory | organisation | branches, companies | company, branch and business type context |
+| inventory | stock-engine | stock_costs, stock_layers, stock_moves | stock quantities and costs |
+| ledger-engine | accounting | fiscal_closings, payment_allocations, payments | posting sources: reads the documents it turns into journals |
+| ledger-engine | hr | payroll_runs, payslips | posting sources: reads the documents it turns into journals |
+| ledger-engine | inventory | items, production_orders, stock_doc_lines, stock_docs | posting sources: reads the documents it turns into journals |
+| ledger-engine | organisation | branches, companies | company, branch and business type context |
+| ledger-engine | purchase | goods_receipt_lines, goods_receipts, purchase_bill_lines, purchase_bills | posting sources: reads the documents it turns into journals |
+| ledger-engine | sales | pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, sales_invoice_lines, sales_invoices | posting sources: reads the documents it turns into journals |
+| ledger-engine | stock-engine | stock_moves | posting sources: reads the documents it turns into journals |
+| ledger-engine | trade-documents | note_lines, notes | posting sources: reads the documents it turns into journals |
+| masters | identity | actions, resources, role_assignments, role_permissions, users | who may edit shared masters |
+| masters | inventory | items | units in use by items before a unit is closed |
+| masters | organisation | companies, company_groups | company, branch and business type context |
+| masters | platform | audit_log | audit history |
+| operations | identity | actions, resource_actions, resources, roles, users | user names on documents and audit views |
+| operations | inventory | boms, items, stock_docs | release backfill and demo seed checks |
+| operations | ledger-engine | accounts, journal_entries | release backfill and demo seed checks |
+| operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, modules | company, branch and business type context |
+| operations | purchase | suppliers | release backfill and demo seed checks |
+| operations | sales | customers | release backfill and demo seed checks |
+| operations | stock-engine | stock_moves | release backfill and demo seed checks |
+| organisation | identity | actions, password_reset_tokens, resource_actions, resources, role_approval_limits, role_assignments, role_permissions, roles, user_permission_overrides, users | user and role administration screens |
+| organisation | inventory | boms, items, production_orders | recycle bin lists deleted documents and masters |
+| organisation | platform | audit_log | audit history |
+| organisation | purchase | goods_receipts, purchase_bills | recycle bin lists deleted documents and masters |
+| organisation | sales | sales_invoices | recycle bin lists deleted documents and masters |
+| organisation | trade-documents | notes, orders | recycle bin lists deleted documents and masters |
+| purchase | identity | users | user names on documents and audit views |
+| purchase | inventory | items | item details and stock documents |
+| purchase | organisation | branches, business_types, companies | company, branch and business type context |
+| purchase | trade-documents | order_lines, orders | goods receipts and bills created from purchase orders |
+| reports | inventory | item_branch_levels, items | report data |
+| reports | ledger-engine | accounts, journal_entries | report data |
+| reports | organisation | branches, business_types, companies | company, branch and business type context |
+| reports | sales | sales_invoices | report data |
+| reports | stock-engine | stock_moves | report data |
+| reports | trade-documents | note_lines, notes | report data |
+| sales | identity | users | user names on documents and audit views |
+| sales | inventory | items | item details and stock documents |
+| sales | ledger-engine | journal_entries | journal and account balances |
+| sales | organisation | branches, business_types, companies | company, branch and business type context |
+| stock-engine | inventory | item_branch_levels, items, production_order_lines, production_order_outputs, production_orders, stock_doc_lines, stock_docs | stock sources: reads the documents it turns into stock moves |
+| stock-engine | organisation | branches, companies | company, branch and business type context |
+| stock-engine | purchase | goods_receipt_lines, goods_receipts, purchase_bill_lines, purchase_bills | stock sources: reads the documents it turns into stock moves |
+| stock-engine | sales | pos_return_lines, pos_returns, pos_sale_lines, pos_sales, sales_invoice_lines, sales_invoices | stock sources: reads the documents it turns into stock moves |
+| stock-engine | trade-documents | note_lines, notes | stock sources: reads the documents it turns into stock moves |
+| tax-compliance | identity | users | user names on documents and audit views |
+| tax-compliance | inventory | items, stock_doc_lines, stock_docs | source documents for e-invoices and e-way bills |
+| tax-compliance | organisation | branches, companies | company, branch and business type context |
+| tax-compliance | sales | customers, pos_sale_lines, pos_sales, sales_invoice_lines, sales_invoices | source documents for e-invoices and e-way bills |
+| tax-compliance | trade-documents | note_lines, notes | source documents for e-invoices and e-way bills |
+| trade-documents | identity | users | user names on documents and audit views |
+| trade-documents | inventory | items | item details and stock documents |
+| trade-documents | organisation | branches, business_types, companies | company, branch and business type context |
+| trade-documents | purchase | goods_receipt_lines, goods_receipts, purchase_bills | order conversion and notes against invoices and bills |
+| trade-documents | sales | sales_invoices | order conversion and notes against invoices and bills |
+
+### Existing cross-module writes (reviewed exceptions)
+
+| Package | Table | Owner | Reason |
+|---|---|---|---|
+| internal/admin | role_approval_limits | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
+| internal/admin | role_assignments | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
+| internal/admin | role_permissions | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
+| internal/admin | roles | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
+| internal/admin | user_permission_overrides | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
+| internal/admin | users | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
+| internal/finance | accounts | ledger-engine | Manual journals, voiding and account maintenance write the ledger tables directly instead of through the ledger engine. Existing, reviewed at F12. |
+| internal/finance | journal_entries | ledger-engine | Manual journals, voiding and account maintenance write the ledger tables directly instead of through the ledger engine. Existing, reviewed at F12. |
+| internal/finance | journal_lines | ledger-engine | Manual journals, voiding and account maintenance write the ledger tables directly instead of through the ledger engine. Existing, reviewed at F12. |
+| internal/orders | sales_invoices | sales | Converting an order creates the invoice or bill in the same transaction. Existing, reviewed at F12. |
+| internal/orders | sales_invoice_lines | sales | Converting an order creates the invoice or bill in the same transaction. Existing, reviewed at F12. |
+| internal/orders | purchase_bills | purchase | Converting an order creates the invoice or bill in the same transaction. Existing, reviewed at F12. |
+| internal/orders | purchase_bill_lines | purchase | Converting an order creates the invoice or bill in the same transaction. Existing, reviewed at F12. |
+| internal/stock | companies | organisation | Costing method change (stock.SetCostingMethod) updates companies.costing_method. Existing, reviewed at F12. |
+| internal/stock | production_orders | inventory | Costing writes computed unit costs back onto stock and production documents. Existing, reviewed at F12. |
+| internal/stock | production_order_lines | inventory | Costing writes computed unit costs back onto stock and production documents. Existing, reviewed at F12. |
+| internal/stock | production_order_outputs | inventory | Costing writes computed unit costs back onto stock and production documents. Existing, reviewed at F12. |
+| internal/stock | stock_doc_lines | inventory | Costing writes computed unit costs back onto stock and production documents. Existing, reviewed at F12. |
+| internal/finance | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
+| internal/hr | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
+| internal/inventory | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
+| internal/manufacturing | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
+| internal/notes | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
+| internal/orders | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
+| internal/pos | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
+| internal/purchase | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
+| internal/receipts | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
+| internal/sales | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
+| internal/seed | audit_log | platform | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | bom_lines | inventory | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | boms | inventory | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | branches | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | business_categories | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | business_category_modules | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | business_sub_categories | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | business_type_modules | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | business_types | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | companies | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | company_business_types | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | company_groups | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | customers | sales | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | items | inventory | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | journal_entries | ledger-engine | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | journal_lines | ledger-engine | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | locations | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | number_series | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | production_order_lines | inventory | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | production_orders | inventory | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | role_assignments | identity | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | role_permissions | identity | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | roles | identity | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | stock_doc_lines | inventory | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | stock_docs | inventory | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | suppliers | purchase | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/seed | users | identity | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+
+### Writes whose table is chosen at run time
+
+| Package | Table | Owner | Reason |
+|---|---|---|---|
+| internal/admin | business_categories | organisation | One handler serves the three classification levels and their module lists; the table comes from a fixed map in group.go and recyclebin.go. Same module. |
+| internal/admin | business_sub_categories | organisation | One handler serves the three classification levels and their module lists; the table comes from a fixed map in group.go and recyclebin.go. Same module. |
+| internal/admin | business_types | organisation | One handler serves the three classification levels and their module lists; the table comes from a fixed map in group.go and recyclebin.go. Same module. |
+| internal/admin | business_category_modules | organisation | One handler serves the three classification levels and their module lists; the table comes from a fixed map in group.go and recyclebin.go. Same module. |
+| internal/admin | business_sub_category_modules | organisation | One handler serves the three classification levels and their module lists; the table comes from a fixed map in group.go and recyclebin.go. Same module. |
+| internal/admin | business_type_modules | organisation | One handler serves the three classification levels and their module lists; the table comes from a fixed map in group.go and recyclebin.go. Same module. |
+| internal/admin | locations | organisation | One handler serves the three classification levels and their module lists; the table comes from a fixed map in group.go and recyclebin.go. Same module. |
+| internal/finance | sales_invoices | sales | Payment allocation updates amount_paid on the invoice or bill; the table comes from a fixed map in payments.go. Existing cross-module write, reviewed at F12. |
+| internal/finance | purchase_bills | purchase | Payment allocation updates amount_paid on the invoice or bill; the table comes from a fixed map in payments.go. Existing cross-module write, reviewed at F12. |
+| internal/notes | sales_invoices | sales | A note updates amount_credited on the invoice or bill it is against; the table comes from the note kind. Existing cross-module write, reviewed at F12. |
+| internal/notes | purchase_bills | purchase | A note updates amount_credited on the invoice or bill it is against; the table comes from the note kind. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | orders | trade-documents | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | sales_invoices | sales | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | notes | trade-documents | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | goods_receipts | purchase | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | purchase_bills | purchase | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | payments | accounting | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | journal_entries | ledger-engine | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | stock_docs | inventory | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | payroll_runs | hr | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | production_orders | inventory | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | customers | sales | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | suppliers | purchase | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | items | inventory | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | accounts | ledger-engine | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | boms | inventory | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/recyclebin | roles | identity | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+<!-- archcheck:diagram:end -->

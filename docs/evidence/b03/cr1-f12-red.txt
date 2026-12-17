@@ -1,0 +1,21 @@
+--- FAIL: TestScanWriteForms (0.37s)
+    --- PASS: TestScanWriteForms/fails/bare (0.34s)
+    --- FAIL: TestScanWriteForms/fails/quoted (0.00s)
+    --- FAIL: TestScanWriteForms/fails/quoted_schema_and_table (0.00s)
+    --- PASS: TestScanWriteForms/fails/lowercase (0.00s)
+    --- PASS: TestScanWriteForms/fails/delete_only (0.00s)
+    --- FAIL: TestScanWriteForms/fails/merge (0.00s)
+    --- FAIL: TestScanWriteForms/fails/truncate_second_target (0.00s)
+    --- FAIL: TestScanWriteForms/fails/truncate_table_only_quoted_list (0.00s)
+    --- FAIL: TestScanWriteForms/fails/dynamic_format_verb (0.00s)
+    --- FAIL: TestScanWriteForms/fails/dynamic_quoted_format_verb (0.00s)
+    --- FAIL: TestScanWriteForms/fails/dynamic_lowercase_tail (0.00s)
+    --- FAIL: TestScanWriteForms/fails/dynamic_truncate_tail (0.00s)
+    --- PASS: TestScanWriteForms/passes/own_table_every_form (0.00s)
+    --- PASS: TestScanWriteForms/passes/reads_and_locks_are_not_writes (0.00s)
+    --- PASS: TestScanWriteForms/passes/no_key_update (0.00s)
+    --- PASS: TestScanWriteForms/passes/upsert_names_no_table (0.00s)
+    --- PASS: TestScanWriteForms/passes/error_message_is_not_SQL (0.00s)
+FAIL
+FAIL	spjerp/internal/archcheck	0.369s
+FAIL

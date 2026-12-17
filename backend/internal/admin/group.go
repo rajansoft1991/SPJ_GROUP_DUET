@@ -428,9 +428,59 @@ func (in *nodeInput) check(creating bool) map[string]string {
 	return f
 }
 
+// primaryProblem recognises the database's F16 check (migration 00044): a transaction that would
+// leave a company without exactly one valid primary type of business fails as a whole at
+// commit. It returns the field and the message to show, or empty strings for any other error.
+// Nothing is chosen in the user's place: the change is refused and the fields say why.
+func primaryProblem(err error) (field, msg string) {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.ConstraintName != "company_primary_business_type" {
+		return "", ""
+	}
+	switch pgErr.Detail {
+	case "no_primary":
+		return "primaryTypeId", "Choose which type is the main one."
+	case "invalid_primary":
+		return "primaryTypeId", "The main type of business was deleted or is not in this group. Choose another main type."
+	default:
+		return "typeIds", "A type of business was deleted or is not in this group. Remove it or choose another."
+	}
+}
+
 func isUnique(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// Outcomes of a create or delete decided inside its transaction (F16).
+var (
+	errParentGone    = errors.New("parent deleted")
+	errNodeGone      = errors.New("node deleted")
+	errNodeChildren  = errors.New("node has children")
+	errNodeCompanies = errors.New("type used by companies")
+	errNodeUses      = errors.New("node tied to roles or grants")
+)
+
+// lockParentChain locks, FOR SHARE, the parent of a new sub-category (its category) or of a new
+// type (its sub-category and that sub-category's category) and reports whether the chain is still
+// open and in the group. A soft delete takes a stronger row lock, so the two cannot interleave.
+func lockParentChain(q *req, tx pgx.Tx, level string, parent uuid.UUID) (bool, error) {
+	var sql string
+	switch level {
+	case "subCategory":
+		sql = `SELECT 1 FROM business_categories k WHERE k.id = $1 AND k.group_id = $2 AND k.deleted_at IS NULL FOR SHARE`
+	case "type":
+		sql = `SELECT 1 FROM business_sub_categories s JOIN business_categories k ON k.id = s.category_id
+		        WHERE s.id = $1 AND k.group_id = $2 AND s.deleted_at IS NULL AND k.deleted_at IS NULL FOR SHARE OF s, k`
+	default:
+		return false, nil
+	}
+	var one int
+	err := tx.QueryRow(q.ctx, sql, parent, q.nodes.group.ID).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (h *Handler) createNode(w http.ResponseWriter, r *http.Request) {
@@ -468,6 +518,16 @@ func (h *Handler) createNode(w http.ResponseWriter, r *http.Request) {
 	}
 	id := uuid.Must(uuid.NewV7())
 	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		// The check above ran outside the transaction. Lock the parent chain against a delete
+		// running at the same time and check it again: a delete that committed first is seen here,
+		// and a delete that comes later waits for this insert and then finds the child (F16).
+		if in.Level != "category" {
+			if ok, err := lockParentChain(q, tx, in.Level, parent); err != nil {
+				return err
+			} else if !ok {
+				return errParentGone
+			}
+		}
 		if _, err := tx.Exec(q.ctx, `INSERT INTO `+t.table+` (id, `+t.parent+`, code, name, sort_order) VALUES ($1, $2, $3, $4, $5)`,
 			id, parent, in.Code, in.Name, in.SortOrder); err != nil {
 			return err
@@ -475,6 +535,10 @@ func (h *Handler) createNode(w http.ResponseWriter, r *http.Request) {
 		q.audit(tx, "group.node_created", in.Level, id.String(), map[string]any{"code": in.Code, "name": in.Name})
 		return nil
 	})
+	if errors.Is(err, errParentGone) {
+		invalid(w, map[string]string{"parentId": "Where it belongs was deleted meanwhile. Choose another place."})
+		return
+	}
 	if isUnique(err) {
 		invalid(w, map[string]string{"code": "This code is already used here."})
 		return
@@ -551,7 +615,6 @@ func (h *Handler) deleteNode(w http.ResponseWriter, r *http.Request) {
 	}
 	t := nodeTable[level]
 	col := levelColumn[level]
-	var children, companies, uses int
 	var childSQL string
 	switch level {
 	case "category":
@@ -561,36 +624,70 @@ func (h *Handler) deleteNode(w http.ResponseWriter, r *http.Request) {
 	default:
 		childSQL = `SELECT count(*) FROM company_business_types WHERE business_type_id = $1`
 	}
-	if err := h.pool.QueryRow(q.ctx, childSQL, id).Scan(&children); err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	if level == "type" {
-		companies, children = children, 0
-	}
-	if err := h.pool.QueryRow(q.ctx,
-		`SELECT (SELECT count(*) FROM role_assignments WHERE `+col+` = $1) + (SELECT count(*) FROM roles WHERE `+col+` = $1 AND deleted_at IS NULL)`, id).Scan(&uses); err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	switch {
-	case children > 0:
-		httpx.Fail(w, http.StatusConflict, "in_use", "Move or delete what is under it first.")
-		return
-	case companies > 0:
-		httpx.Fail(w, http.StatusConflict, "in_use", "Companies use this type of business. Change their types first.")
-		return
-	case uses > 0:
-		httpx.Fail(w, http.StatusConflict, "in_use", "Roles or grants are tied to it. Remove them first.")
-		return
-	}
 	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		// Lock the companies that use a type under this node before the node itself, in the same
+		// order the commit check uses (company, then chain), so a company edit running at the same
+		// time finishes first or waits; the commit check then refuses whichever would leave a
+		// company with a deleted type (F16).
+		if _, err := tx.Exec(q.ctx, `SELECT 1 FROM companies WHERE id IN (
+			SELECT cbt.company_id FROM company_business_types cbt
+			  JOIN business_types t ON t.id = cbt.business_type_id
+			  JOIN business_sub_categories s ON s.id = t.sub_category_id
+			 WHERE t.id = $1 OR s.id = $1 OR s.category_id = $1) ORDER BY id FOR SHARE`, id); err != nil {
+			return err
+		}
+		// Lock the node itself, then count what is under it inside the transaction. A create of a
+		// child holds the node FOR SHARE until it commits, so the count here sees that child; a
+		// create that starts later waits for this delete and then finds the node deleted (F16).
+		var one int
+		if err := tx.QueryRow(q.ctx, `SELECT 1 FROM `+t.table+` WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE`, id).Scan(&one); errors.Is(err, pgx.ErrNoRows) {
+			return errNodeGone
+		} else if err != nil {
+			return err
+		}
+		var children, companies, uses int
+		if err := tx.QueryRow(q.ctx, childSQL, id).Scan(&children); err != nil {
+			return err
+		}
+		if level == "type" {
+			companies, children = children, 0
+		}
+		if err := tx.QueryRow(q.ctx,
+			`SELECT (SELECT count(*) FROM role_assignments WHERE `+col+` = $1) + (SELECT count(*) FROM roles WHERE `+col+` = $1 AND deleted_at IS NULL)`, id).Scan(&uses); err != nil {
+			return err
+		}
+		switch {
+		case children > 0:
+			return errNodeChildren
+		case companies > 0:
+			return errNodeCompanies
+		case uses > 0:
+			return errNodeUses
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE `+t.table+` SET deleted_at = now(), deleted_by = $2 WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "group.node_deleted", level, id.String(), nil)
 		return nil
 	})
+	switch {
+	case errors.Is(err, errNodeGone):
+		httpx.Fail(w, http.StatusNotFound, "not_found", "Not found.")
+		return
+	case errors.Is(err, errNodeChildren):
+		httpx.Fail(w, http.StatusConflict, "in_use", "Move or delete what is under it first.")
+		return
+	case errors.Is(err, errNodeCompanies):
+		httpx.Fail(w, http.StatusConflict, "in_use", "Companies use this type of business. Change their types first.")
+		return
+	case errors.Is(err, errNodeUses):
+		httpx.Fail(w, http.StatusConflict, "in_use", "Roles or grants are tied to it. Remove them first.")
+		return
+	}
+	if f, _ := primaryProblem(err); f != "" {
+		httpx.Fail(w, http.StatusConflict, "in_use", "Companies use a type of business here. Change their types first.")
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -716,6 +813,11 @@ func (h *Handler) checkTypes(q *req, in companyTypesInput, f map[string]string) 
 }
 
 func writeTypes(q *req, tx pgx.Tx, company uuid.UUID, in companyTypesInput) error {
+	// One edit of a company's types at a time: a second edit waits and then replaces the first
+	// whole, instead of failing on the one-primary index halfway through.
+	if _, err := tx.Exec(q.ctx, `SELECT 1 FROM companies WHERE id = $1 FOR UPDATE`, company); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(q.ctx, `DELETE FROM company_business_types WHERE company_id = $1 AND NOT (business_type_id = ANY($2))`, company, in.TypeIDs); err != nil {
 		return err
 	}
@@ -865,6 +967,10 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		invalid(w, map[string]string{le.field: le.msg})
 		return
 	}
+	if f, msg := primaryProblem(err); f != "" {
+		invalid(w, map[string]string{f: msg})
+		return
+	}
 	if isUnique(err) {
 		invalid(w, map[string]string{"code": "Another company in the group has this code."})
 		return
@@ -924,6 +1030,10 @@ func (h *Handler) saveCompanyTypes(w http.ResponseWriter, r *http.Request) {
 		q.audit(tx, "group.company_types_saved", "company", id.String(), map[string]any{"company": name, "types": len(in.TypeIDs)})
 		return nil
 	})
+	if f, msg := primaryProblem(err); f != "" {
+		invalid(w, map[string]string{f: msg})
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -964,6 +1074,10 @@ func (h *Handler) setCompanyStatus(w http.ResponseWriter, r *http.Request) {
 		q.audit(tx, "group.company_status", "company", id.String(), map[string]any{"company": name, "status": in.Status})
 		return nil
 	})
+	if f, _ := primaryProblem(err); f != "" {
+		invalid(w, map[string]string{"status": "This company has no valid main type of business. Save its types of business first."})
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return

@@ -1,0 +1,35 @@
+=== RUN   TestHierarchyNodeRaces
+2026/12/17 14:48:48 INFO release: applying migrations from=0 to=44 count=44
+2026/12/17 14:48:49 INFO readiness: ready
+2026/12/17 14:48:49 INFO http method=POST path=/api/v1/auth/login status=200 ms=236 request_id=vm/MOgMv7dyv1-000001
+2026/12/17 14:48:49 INFO http method=POST path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes status=201 ms=14 request_id=vm/MOgMv7dyv1-000002
+2026/12/17 14:48:49 INFO http method=POST path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes status=201 ms=46 request_id=vm/MOgMv7dyv1-000003
+2026/12/17 14:48:49 INFO http method=DELETE path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes/category/01a2847a-2ed1-740d-837c-a4602abe07b4 status=204 ms=24 request_id=vm/MOgMv7dyv1-000004
+    hierarchy_race_db_test.go:248: category delete and subCategory create, create first: 1 active child(ren) under a deleted parent (create 201 {"id":"01a2847a-2edf-7031-9f6a-373ea7af66da"}
+        , delete 204 )
+2026/12/17 14:48:49 INFO http method=POST path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes status=201 ms=16 request_id=vm/MOgMv7dyv1-000005
+2026/12/17 14:48:49 INFO http method=POST path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes status=201 ms=22 request_id=vm/MOgMv7dyv1-000007
+2026/12/17 14:48:49 INFO http method=DELETE path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes/category/01a2847a-2f1a-786d-b9a7-68d5f88484ca status=204 ms=44 request_id=vm/MOgMv7dyv1-000006
+    hierarchy_race_db_test.go:248: category delete and subCategory create, delete first: 1 active child(ren) under a deleted parent (create 201 {"id":"01a2847a-2f37-7911-9129-1d40f001247c"}
+        , delete 204 )
+2026/12/17 14:48:49 INFO http method=POST path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes status=201 ms=10 request_id=vm/MOgMv7dyv1-000008
+2026/12/17 14:48:49 INFO http method=DELETE path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes/subCategory/01a2847a-2f56-7bad-8edf-16d760081fc6 status=204 ms=22 request_id=vm/MOgMv7dyv1-000010
+2026/12/17 14:48:49 INFO http method=POST path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes status=201 ms=44 request_id=vm/MOgMv7dyv1-000009
+    hierarchy_race_db_test.go:248: subCategory delete and type create, create first: 1 active child(ren) under a deleted parent (create 201 {"id":"01a2847a-2f65-7682-991a-5e6ebd8a6fc2"}
+        , delete 204 )
+2026/12/17 14:48:49 INFO http method=POST path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes status=201 ms=8 request_id=vm/MOgMv7dyv1-000011
+2026/12/17 14:48:49 INFO http method=POST path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes status=201 ms=21 request_id=vm/MOgMv7dyv1-000013
+2026/12/17 14:48:49 INFO http method=DELETE path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes/subCategory/01a2847a-2f92-7777-b0ba-6e8ea193779a status=204 ms=43 request_id=vm/MOgMv7dyv1-000012
+    hierarchy_race_db_test.go:248: subCategory delete and type create, delete first: 1 active child(ren) under a deleted parent (create 201 {"id":"01a2847a-2fae-78da-9fc3-e25afa590c29"}
+        , delete 204 )
+2026/12/17 14:48:49 INFO http method=POST path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes status=201 ms=3 request_id=vm/MOgMv7dyv1-000014
+2026/12/17 14:48:49 INFO http method=POST path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes status=201 ms=4 request_id=vm/MOgMv7dyv1-000015
+2026/12/17 14:48:49 INFO http method=DELETE path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes/type/01a2847a-2fcb-7e15-b8e6-131bc4c463a8 status=204 ms=5 request_id=vm/MOgMv7dyv1-000016
+2026/12/17 14:48:49 INFO http method=POST path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/recycle-bin/type/01a2847a-2fcb-7e15-b8e6-131bc4c463a8/restore status=204 ms=23 request_id=vm/MOgMv7dyv1-000018
+2026/12/17 14:48:49 INFO http method=DELETE path=/api/v1/c/14973e8e-79be-444a-97c7-7222a899cef7/admin/group/nodes/subCategory/01a2847a-2fc7-70ff-823b-b2332f5e7d0f status=204 ms=45 request_id=vm/MOgMv7dyv1-000017
+    hierarchy_race_db_test.go:295: restore race: 1 invalid chain(s) (delete 204 , restore 204 )
+    hierarchy_race_db_test.go:298: restore race: delete 204 , restore 204 
+--- FAIL: TestHierarchyNodeRaces (1.42s)
+FAIL
+FAIL	spjerp/cmd/api	1.666s
+FAIL

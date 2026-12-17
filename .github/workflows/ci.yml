@@ -50,6 +50,34 @@ jobs:
         run: go build ./...
       - name: Unit tests
         run: go test ./...
+      - name: Module boundaries (F12; must not skip)
+        run: |
+          go test -count=1 -v ./internal/archcheck/ | tee archcheck.log
+          ../scripts/ci/require-ran.sh archcheck.log TestRepositoryBoundaries TestModulesDocDiagram TestCheckCatchesViolations TestScanReadsSource TestScanWriteForms
+      - name: API contract, client types and route inventory (F13; must not skip)
+        run: |
+          go test -count=1 -v -run '^(TestParseRejectsMalformed|TestValidateSchema|TestBreaking|TestBreakingOnCurrentContract|TestClientMismatches|TestScanAndMatch|TestContractFileIsWellFormed)$' ./internal/apicontract/ | tee apicontract.log
+          go test -count=1 -v -run '^(TestRouteInventory|TestClientTypesMatchContract|TestCoveredByTestsExist)$' ./cmd/api/ | tee routes.log
+          go test -count=1 -v -run '^TestGuardAnswers$' ./internal/backup/ | tee guard.log
+          ../scripts/ci/require-ran.sh apicontract.log TestParseRejectsMalformed TestValidateSchema TestBreaking TestBreakingOnCurrentContract TestClientMismatches TestScanAndMatch TestContractFileIsWellFormed
+          ../scripts/ci/require-ran.sh routes.log TestRouteInventory TestClientTypesMatchContract TestCoveredByTestsExist
+          ../scripts/ci/require-ran.sh guard.log TestGuardAnswers
+      # A v1 change that would break a v1 client fails here. Until B03 merges, main has no contract
+      # to compare with, which the step says and does not count as a pass of the comparison.
+      - name: No breaking API change against main (F13)
+        run: |
+          git fetch --depth=1 origin main
+          if git cat-file -e FETCH_HEAD:backend/internal/apicontract/contract.json 2>/dev/null; then
+            git show FETCH_HEAD:backend/internal/apicontract/contract.json > "$RUNNER_TEMP/contract-main.json"
+            SPJ_CONTRACT_BASE="$RUNNER_TEMP/contract-main.json" go test -count=1 -v -run '^TestNoBreakingChange$' ./internal/apicontract/ | tee breaking.log
+            ../scripts/ci/require-ran.sh breaking.log TestNoBreakingChange
+          else
+            echo "main has no API contract yet; the comparison against main starts once B03 is merged."
+            echo "TestBreakingOnCurrentContract above already ran the breaking-change rules on this contract; the comparison code runs here on the PR's own contract as well."
+            cp internal/apicontract/contract.json "$RUNNER_TEMP/contract-self.json"
+            SPJ_CONTRACT_BASE="$RUNNER_TEMP/contract-self.json" go test -count=1 -v -run '^TestNoBreakingChange$' ./internal/apicontract/ | tee breaking.log
+            ../scripts/ci/require-ran.sh breaking.log TestNoBreakingChange
+          fi
       # Database tests below are mandatory: SPJ_REQUIRE_DB_TESTS=1 turns a missing target into a failure,
       # and require-ran.sh fails the step when a test was skipped or did not run. Test databases must have
       # "test" in their name and be on localhost (internal/testdb).
@@ -61,13 +89,35 @@ jobs:
           createdb spj_test
           go test -count=1 -v -run 'HeadOffice|Mapping|Reopen|Closing|FailedReplacement|Simultaneous|IndexStops|Stale|Confirmation|EditWaits|Setup' ./internal/admin/ | tee headoffice.log
           ../scripts/ci/require-ran.sh headoffice.log
-      - name: Master database tests (MASTER-02)
+      - name: API contract on PostgreSQL 17 (F13; must not skip)
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+        run: |
+          go test -count=1 -v -run '^TestFoundationContract$' ./cmd/api/ | tee contract.log
+          ../scripts/ci/require-ran.sh contract.log TestFoundationContract
+      - name: G7 location rehearsal on PostgreSQL 17 (F15; rehearsal only, must not skip)
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+        run: |
+          go test -count=1 -v -run '^TestG7Rehearsal$' ./cmd/api/ | tee g7.log
+          ../scripts/ci/require-ran.sh g7.log TestG7Rehearsal
+      - name: Primary type of business integrity on PostgreSQL 17 (F16, must not skip)
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+        run: |
+          go test -count=1 -v -run '^(TestPrimaryBusinessType|TestHierarchyNodeRaces)$' ./cmd/api/ | tee primary.log
+          ../scripts/ci/require-ran.sh primary.log TestPrimaryBusinessType TestHierarchyNodeRaces
+      - name: Master database tests (MASTER-02, F17)
         env:
           SPJ_REQUIRE_DB_TESTS: "1"
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
         run: |
           go test -count=1 -v ./internal/masters/ | tee masters.log
           ../scripts/ci/require-ran.sh masters.log
+          ../scripts/ci/require-ran.sh masters.log TestUnitSharedAcrossCompaniesYearsAndBranch
       - name: Start-up preflight and sign-in key rotation on PostgreSQL 17 (F05, F06; must not skip)
         env:
           SPJ_REQUIRE_DB_TESTS: "1"
@@ -140,6 +190,26 @@ jobs:
         with:
           name: regression-results
           path: regression-results/
+          if-no-files-found: warn
+      # B03: a separate comparison against PR #41 merged main (0fd5b14), clean setup and upgrade. It never
+      # replaces the seven historical runs above; any result that differs from main blocks promotion.
+      - name: Comparison against PR #41 merged main, clean and upgrade (B03)
+        env:
+          REGRESSION_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+          SPJ_CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          status=0
+          scripts/regression/run.sh main41-results main41-clean main41-upgrade candidate-clean candidate-upgrade-main41 || status=$?
+          python3 scripts/regression/summarize.py main41-results --main41 > /dev/null || status=1
+          cat main41-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          cat main41-results/summary.md
+          exit $status
+      - name: Keep the PR #41 main comparison results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: main41-comparison-results
+          path: main41-results/
           if-no-files-found: warn
       - name: Remove this job's PostgreSQL cluster
         if: always()

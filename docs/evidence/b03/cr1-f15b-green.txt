@@ -1,0 +1,69 @@
+=== RUN   TestG7Rehearsal
+2026/12/17 14:43:51 INFO release: applying migrations from=0 to=44 count=44
+2026/12/17 14:43:51 INFO readiness: ready
+2026/12/17 14:43:52 INFO http method=POST path=/api/v1/auth/login status=200 ms=225 request_id=vm/BEphA6qivg-000001
+2026/12/17 14:43:52 INFO http method=PUT path=/api/v1/c/3c368d07-1022-4339-b8e1-fbcc00715441/admin/branches/1f06a40d-ea21-42eb-88cb-7c28f248cabb status=204 ms=13 request_id=vm/BEphA6qivg-000002
+    g7_rehearsal_db_test.go:129: before conversion (today's shared model): editing Beta Fuels' Ranchi address also changed Alpha Traders' to {"city": "Ranchi", "line1": "1A Main Road", "line2": "", "state": "Jharkhand", "postalCode": "834001"}
+    g7_rehearsal_db_test.go:134: history before conversion: GYA/2526/0007 company BETA branch GYA closed branch-company-match t id 3c648f41-6c3f-57db-840c-3ecba774fbcb date 2026-01-15 posted subtotal 1000.00 tax 180.00 total 1180.00 line 50.000 LTR x 20.00 = 1180.00 stock inventory.stock_adjustment:OPEN-GYA/2526/0007:200.000:t:t sales.invoice:GYA/2526/0007:-50.000:t:t balance 150.000
+    g7_rehearsal_db_test.go:134: history before conversion: RNC/2627/0003 company BETA branch RNC open branch-company-match t id 4d2432da-1ce9-52c2-8332-ee825d5228e5 date 2026-05-10 posted subtotal 1200.00 tax 216.00 total 1416.00 line 12.500 LTR x 96.00 = 1416.00 stock inventory.stock_adjustment:OPEN-RNC/2627/0003:100.000:t:t sales.invoice:RNC/2627/0003:-12.500:t:t balance 87.500
+    g7_rehearsal_db_test.go:145: preflight Synthetic Group: 6 locations, 7 branches, 3 owned by one company, 2 shared, 1 unlinked, 0 blocking
+    g7_rehearsal_db_test.go:160: ambiguous group stopped with nothing changed: g7 rehearsal stopped: 2 ambiguous record(s), nothing was changed: - deleted_in_use JSR (Jamshedpur): the location is in the recycle bin but branches still point to it - drift BKR (Bokaro): branch BKR (Bokaro Old Name) of Epsilon Mills differs from its location in code, name or address
+    g7_rehearsal_db_test.go:176: an error at each stage (schema, split, reconciled) left the database exactly as it was
+    g7_rehearsal_db_test.go:190: a reference changed inside the conversion (Beta's Gaya number series) was caught by the reconciliation; nothing was changed
+    g7_rehearsal_db_test.go:210: intentional mismatch (Gaya invoice total) caught by the reconciliation on sales_invoices; nothing was changed
+    g7_rehearsal_db_test.go:210: intentional mismatch (Ranchi stock quantity) caught by the reconciliation on stock_moves; nothing was changed
+    g7_rehearsal_db_test.go:210: intentional mismatch (Gaya invoice moved to Ranchi) caught by the reconciliation on sales_invoices; nothing was changed
+    g7_rehearsal_db_test.go:237: ending the database connection after the split and reconciliation, before commit, left the database exactly as it was
+    g7_rehearsal_db_test.go:257: conversion: 10 location rows (6 original, 4 new), 7 company-owned, 2 retired, 1 unassigned; 7 branches, ids unchanged; 4 branches repointed
+    g7_rehearsal_db_test.go:275: reconciled Alpha Traders branch_business_types.branch_id: 4 rows, fingerprint equal before and after
+    g7_rehearsal_db_test.go:275: reconciled Alpha Traders branches: 4 branches, 4 open, 1 head office, fingerprint equal before and after
+    g7_rehearsal_db_test.go:275: reconciled Alpha Traders number_series.branch_id: 4 rows, fingerprint equal before and after
+    g7_rehearsal_db_test.go:275: reconciled Alpha Traders role_assignments.branch_id: 1 rows, fingerprint equal before and after
+    g7_rehearsal_db_test.go:275: reconciled Beta Fuels branch_business_types.branch_id: 3 rows, fingerprint equal before and after
+    g7_rehearsal_db_test.go:275: reconciled Beta Fuels branches: 3 branches, 1 open, 1 head office, fingerprint equal before and after
+    g7_rehearsal_db_test.go:275: reconciled Beta Fuels number_series.branch_id: 3 rows, fingerprint equal before and after
+    g7_rehearsal_db_test.go:275: reconciled Beta Fuels role_assignments.branch_id: 1 rows, fingerprint equal before and after
+    g7_rehearsal_db_test.go:275: reconciled Beta Fuels sales_invoices.branch_id: 2 rows, fingerprint equal before and after
+    g7_rehearsal_db_test.go:275: reconciled Beta Fuels stock_moves.branch_id: 4 rows, fingerprint equal before and after
+    g7_rehearsal_db_test.go:292: history after conversion: both invoices, their lines and stock moves keep company Beta, their branch, ids, amounts, quantities and links; Gaya stays closed on a location now owned by Beta; Ranchi was repointed to Beta's own copy
+    g7_rehearsal_db_test.go:299: unchanged by the conversion: branch ids, branch rows apart from location_id, every reference to a branch, the second group, the ambiguous group, earlier audit entries, every business table
+    g7_rehearsal_db_test.go:317: review list for an administrator: DTG shared_split, HZB unlinked, RNC shared_split
+    g7_rehearsal_db_test.go:323: audit: one entry per split location (2) and one for the conversion
+    g7_rehearsal_db_test.go:333: second run: already converted, no row added or changed
+    g7_rehearsal_db_test.go:341: history after the second run and after the reversal: equal to the seeded values
+    g7_rehearsal_db_test.go:345: reversal: schema and every table equal to the start (only the rehearsal's own audit entries added); a second reversal is refused
+    g7_rehearsal_db_test.go:379: a branch moved after the conversion blocks the reversal
+    g7_rehearsal_db_test.go:393: two groups converted, the first reversed alone: it is back to its start while the second stays converted; reversing the second returns the whole database to its start
+2026/12/17 14:43:53 INFO http method=PUT path=/api/v1/c/daf1b2f8-c920-4271-8baf-e06cc6d5f5f7/admin/group/locations/9fe5ff47-c7e4-4a91-acff-26a87d6b8877 status=204 ms=11 request_id=vm/BEphA6qivg-000003
+    g7_rehearsal_db_test.go:445: retired Ranchi original renamed through the location screen: reversal refused (original_changed), nothing changed
+2026/12/17 14:43:53 INFO http method=DELETE path=/api/v1/c/daf1b2f8-c920-4271-8baf-e06cc6d5f5f7/admin/group/locations/9fe5ff47-c7e4-4a91-acff-26a87d6b8877 status=204 ms=7 request_id=vm/BEphA6qivg-000004
+    g7_rehearsal_db_test.go:451: retired Ranchi original deleted through the location screen: reversal refused (original_deleted), nothing changed
+    g7_rehearsal_db_test.go:456: retired Ranchi original reopened: reversal refused (original_changed), nothing changed
+    g7_rehearsal_db_test.go:461: retired Ranchi original given to a company of the second group: reversal refused (original_changed, added), nothing changed
+    g7_rehearsal_db_test.go:466: retired Ranchi original moved to the second group: reversal refused (original_changed), nothing changed
+    g7_rehearsal_db_test.go:472: split record whose original row is missing: reversal refused (original_missing), nothing changed
+    g7_rehearsal_db_test.go:477: split record whose company copy is missing: reversal refused (copy_missing), nothing changed
+    g7_rehearsal_db_test.go:481: moved branch that no longer exists: reversal refused (branch_missing), nothing changed
+    g7_rehearsal_db_test.go:508: after the edits were undone the reversal ran cleanly: every branch on an open location of its own group, every table equal to its start apart from the location screen's two audit entries
+2026/12/17 14:43:53 INFO http method=PUT path=/api/v1/c/3c368d07-1022-4339-b8e1-fbcc00715441/admin/branches/1f06a40d-ea21-42eb-88cb-7c28f248cabb status=204 ms=10 request_id=vm/BEphA6qivg-000005
+    g7_rehearsal_db_test.go:524: Beta Fuels changed its Ranchi code (RNC to RNB), name, address and GSTIN through the API; Alpha Traders' Ranchi branch is unchanged
+2026/12/17 14:43:53 INFO http method=PUT path=/api/v1/c/daf1b2f8-c920-4271-8baf-e06cc6d5f5f7/admin/branches/3af1769e-eea1-4286-b9bf-4d8323cc500d status=204 ms=9 request_id=vm/BEphA6qivg-000006
+    g7_rehearsal_db_test.go:532: same address: renaming Alpha's Palamu fertilizer location left its Palamu head office at the same address unchanged
+2026/12/17 14:43:53 INFO http method=PUT path=/api/v1/c/3c368d07-1022-4339-b8e1-fbcc00715441/admin/branches/0c241fb5-9785-4598-83e2-ce3079030b84 status=204 ms=7 request_id=vm/BEphA6qivg-000007
+    g7_rehearsal_db_test.go:543: status: reopening Beta's closed Daltonganj branch (an explicit action) left Alpha's Daltonganj unchanged
+2026/12/17 14:43:53 INFO http method=PUT path=/api/v1/c/daf1b2f8-c920-4271-8baf-e06cc6d5f5f7/admin/branches/59b5fc1e-3ac6-4796-811c-4376c51aff01 status=204 ms=8 request_id=vm/BEphA6qivg-000008
+    g7_rehearsal_db_test.go:555: Alpha Traders changed its Daltonganj code (DTG to DTA), name and address and closed it; Beta Fuels' Daltonganj is unchanged and still open
+2026/12/17 14:43:53 INFO http method=POST path=/api/v1/c/3c368d07-1022-4339-b8e1-fbcc00715441/admin/grants status=201 ms=4 request_id=vm/BEphA6qivg-000009
+2026/12/17 14:43:53 INFO http method=POST path=/api/v1/auth/login status=200 ms=74 request_id=vm/BEphA6qivg-000010
+2026/12/17 14:43:53 INFO http method=GET path=/api/v1/c/3c368d07-1022-4339-b8e1-fbcc00715441/me/permissions status=200 ms=12 request_id=vm/BEphA6qivg-000011
+2026/12/17 14:43:53 INFO http method=GET path=/api/v1/c/daf1b2f8-c920-4271-8baf-e06cc6d5f5f7/me/permissions status=403 ms=0 request_id=vm/BEphA6qivg-000012
+    g7_rehearsal_db_test.go:573: access: a branch grant at Beta's Ranchi opens that branch only; the same user is refused at Alpha (403)
+2026/12/17 14:43:53 INFO http method=POST path=/api/v1/c/daf1b2f8-c920-4271-8baf-e06cc6d5f5f7/admin/grants status=201 ms=3 request_id=vm/BEphA6qivg-000013
+2026/12/17 14:43:53 INFO http method=GET path=/api/v1/c/daf1b2f8-c920-4271-8baf-e06cc6d5f5f7/me/permissions status=200 ms=10 request_id=vm/BEphA6qivg-000014
+2026/12/17 14:43:53 INFO http method=GET path=/api/v1/c/3c368d07-1022-4339-b8e1-fbcc00715441/me/permissions status=200 ms=10 request_id=vm/BEphA6qivg-000015
+    g7_rehearsal_db_test.go:592: access: a later grant at Alpha's Palamu fertilizer location opens only that branch at Alpha; the user's Beta access is unchanged
+    g7_rehearsal_db_test.go:615: codes: Beta cannot reuse its closed code GYA or Alpha its own RNC; Beta may use Alpha's PLM (unique per company)
+    g7_rehearsal_db_test.go:625: reversal after edits refused, nothing changed: g7 reversal refused: 2 location(s) changed after the conversion, nothing was changed: - edited DTA (Daltonganj Retail): a company's copy was edited after the conversion - edited RNB (Ranchi Fuel Depot): a company's copy was edited after the conversion
+--- PASS: TestG7Rehearsal (2.86s)
+PASS
+ok  	spjerp/cmd/api	3.096s
