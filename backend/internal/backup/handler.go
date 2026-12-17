@@ -35,10 +35,16 @@ type Handler struct {
 
 	mu        sync.Mutex  // one backup or restore at a time
 	restoring atomic.Bool // set while a restore runs: every other request waits outside
+	// inFlight counts requests inside Guard, the restore request itself included. A restore sets
+	// restoring first and then waits for the others to finish, so no write is accepted after the
+	// safety copy.
+	inFlight atomic.Int64
+	// drainWait is how long a restore waits for running requests before giving up unchanged.
+	drainWait time.Duration
 }
 
 func NewHandler(pool *pgxpool.Pool, store *Store, afterRestore func(context.Context) error) *Handler {
-	return &Handler{pool: pool, store: store, afterRestore: afterRestore}
+	return &Handler{pool: pool, store: store, afterRestore: afterRestore, drainWait: time.Minute}
 }
 
 // Guard turns requests away while a restore replaces the database under them.
@@ -47,6 +53,10 @@ func (h *Handler) Restoring() bool { return h.restoring.Load() }
 
 func (h *Handler) Guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Count the request before looking at the flag: a restore sets the flag before it counts, so
+		// one of the two always sees the other.
+		h.inFlight.Add(1)
+		defer h.inFlight.Add(-1)
 		if h.restoring.Load() {
 			w.Header().Set("Retry-After", "30")
 			httpx.Fail(w, http.StatusServiceUnavailable, "restoring",
@@ -55,6 +65,19 @@ func (h *Handler) Guard(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// drain waits until the restore request is the only one inside Guard. It reports false when other
+// requests are still running after drainWait.
+func (h *Handler) drain(ctx context.Context) bool {
+	deadline := time.Now().Add(h.drainWait)
+	for h.inFlight.Load() > 1 {
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return true
 }
 
 // Routes mounts /admin/backups inside /c/{companyID}. Backups hold every company of every
@@ -244,9 +267,20 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), longJob)
 	defer cancel()
 
+	// Turn new requests away and let running ones finish, so that every write the app accepted is in
+	// the safety copy and none is made after it.
+	h.restoring.Store(true)
+	if !h.drain(ctx) {
+		h.restoring.Store(false)
+		httpx.Fail(w, http.StatusConflict, "busy",
+			"Nothing was restored, because other requests were still running. Please try again in a minute.")
+		return
+	}
+
 	// A copy of today's data first, so a restore of the wrong file can be undone.
 	safety, err := h.store.Create(ctx, "before-restore-")
 	if err != nil {
+		h.restoring.Store(false)
 		slog.Error("backup before restore", "err", err)
 		httpx.Fail(w, http.StatusInternalServerError, "backup_failed",
 			"Nothing was restored, because the backup of the current data could not be made: "+err.Error())
@@ -259,7 +293,6 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 		who["by"] = p.Email
 	}
 
-	h.restoring.Store(true)
 	err = h.store.Restore(ctx, name)
 	if err == nil {
 		// Connections opened before the restore may remember the old tables.

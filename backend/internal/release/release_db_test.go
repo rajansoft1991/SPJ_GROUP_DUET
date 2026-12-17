@@ -659,7 +659,8 @@ func TestReleaseFailedUpgradeAndRollback(t *testing.T) {
 	old.healthy(t)
 	old.stop()
 
-	// Rollback: restore the safety backup into a fresh database, as deploy/restore.sh does.
+	// Rollback: restore the safety backup into a fresh database (the supported script path is
+	// TestRestoreScript).
 	b := backups(t, dir)
 	if len(b) != 1 {
 		t.Fatalf("safety backups: %v", b)

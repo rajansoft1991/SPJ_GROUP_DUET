@@ -449,7 +449,7 @@ sudo docker compose ps          # every service should say Up; api and web say (
 
 ```bash
 sudo docker compose exec backup /bin/sh /backup.sh now      # a backup straight away
-sudo ./restore.sh backups/spj-2026-12-13_0230.dump          # put a backup back (asks you to type RESTORE)
+sudo ./restore.sh backups/spj-2026-12-13_0230.dump          # put a backup back (asks you to type RESTORE; keeps the old database as spj_before_restore_<time>)
 ```
 
 **Updating to a new version.** Take a backup, pull and build, run the release command (it takes its own safety backup, applies migrations and historical updates, and can be run again safely), then start. If the release stops, the old version keeps running; its message says what to do, and [docs/RELEASE.md](docs/RELEASE.md) shows how to roll back.
@@ -505,7 +505,7 @@ frontend/src/
   components/finance/      chart of accounts, account ledger, journals, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns
   lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, orders.ts, inventory.ts, finance.ts, reports.ts, hr.ts, manufacturing.ts, pos.ts
 scripts/dev-db.ps1         local PostgreSQL cluster
-deploy/                    server setup: docker-compose.yml, Caddyfile (HTTPS), backup.sh, restore.sh, .env.example
+deploy/                    server setup: docker-compose.yml, Caddyfile (HTTPS), backup.sh, restore.sh (+ restore-db.sh), .env.example
 ```
 
 Sales invoices, quotations, sales orders, customers, purchase orders, purchase bills, suppliers, the four inventory screens, the sales, purchase and inventory reports, journal entries, the chart of accounts, payments and receipts, bank reconciliation, year-end closing, the financial statements, GST returns, the HR and payroll screens, the manufacturing screens and the point-of-sale screens have their real screens.

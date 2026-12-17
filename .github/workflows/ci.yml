@@ -185,7 +185,7 @@ jobs:
           go test -count=1 -v -timeout 20m ./internal/release/ | tee "$RUNNER_TEMP/release.log"
           ../scripts/ci/require-ran.sh "$RUNNER_TEMP/release.log" TestReleaseCleanInstall TestReleaseUpgradeFromPreviousRelease \
             TestReleaseConcurrentStarters TestReleaseInterruptedMigrationResumes TestReleaseInterruptedBackfillResumes \
-            TestReleaseRefusesNewerDatabase TestReleaseFailedUpgradeAndRollback
+            TestReleaseRefusesNewerDatabase TestReleaseFailedUpgradeAndRollback TestRestoreScript
           echo '```' >> "$GITHUB_STEP_SUMMARY"; grep -E '^(--- |ok|FAIL)' "$RUNNER_TEMP/release.log" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
       - name: Remove this job's PostgreSQL cluster
         if: always()
@@ -271,7 +271,8 @@ jobs:
           go test -count=1 -v -timeout 20m ./internal/readiness/ | tee "$RUNNER_TEMP/ready.log"
           ../scripts/ci/require-ran.sh "$RUNNER_TEMP/ready.log" TestReadinessStartupFailureStopsTheProcess \
             TestReadinessLostDatabaseAfterStart TestReadinessSchemaMismatchAndUpgrade TestReadinessDuringRestore \
-            TestReadyWhenEverythingAnswers TestEachReason TestLiveNeverPingsAndRecoveryNeedsNoRestart TestGateDoesNotFloodTheDatabase
+            TestReadyWhenEverythingAnswers TestEachReason TestLiveNeverPingsAndRecoveryNeedsNoRestart TestGateDoesNotFloodTheDatabase \
+            TestRestoreKeepsAcceptedWrites
           echo '```' >> "$GITHUB_STEP_SUMMARY"; grep -E '^(--- |ok|FAIL)' "$RUNNER_TEMP/ready.log" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
       - name: Remove this job's PostgreSQL cluster
         if: always()
