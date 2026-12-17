@@ -212,3 +212,82 @@ func TestScanReadsSource(t *testing.T) {
 	check("dynamic", f.Dynamic, "internal/sales")
 	check("frontend", f.FrontendAreas, "lib/sales.ts")
 }
+
+// TestScanWriteForms runs real Go source through Scan and then Check (Correction Round 1 of
+// PR #42). Purchase owns bills and payments, sales owns invoices. Each unsafe form must fail the
+// check, including when only the second TRUNCATE target is another module's; each legitimate form
+// must pass.
+func TestScanWriteForms(t *testing.T) {
+	own := Ownership{
+		Modules:  []Module{{ID: "platform", Layer: 0}, {ID: "sales", Layer: 2}, {ID: "purchase", Layer: 2}},
+		Packages: map[string]string{"internal/sales": "sales", "internal/purchase": "purchase"},
+		Tables:   map[string]string{"invoices": "sales", "bills": "purchase", "payments": "purchase"},
+	}
+	run := func(t *testing.T, body string) []Violation {
+		t.Helper()
+		root := t.TempDir()
+		write := func(rel, s string) {
+			p := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("backend/internal/db/migrations/00001_a.sql", "-- +goose Up\nCREATE TABLE invoices (id int);\nCREATE TABLE bills (id int);\nCREATE TABLE payments (id int);\n")
+		write("backend/internal/purchase/p.go", "package purchase\nconst own = `UPDATE bills SET id = 1; TRUNCATE payments`\n")
+		write("backend/internal/sales/s.go", "package sales\nimport \"fmt\"\nvar _ = fmt.Sprint\n"+body+"\n")
+		write("frontend/src/.keep", "")
+		f, err := Scan(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.FrontendAreas = nil
+		return Check(own, f)
+	}
+	bad := []struct{ name, src, want string }{
+		{"bare", "const q = `UPDATE bills SET id=4`", "unreviewed-write"},
+		{"quoted", "const q = `UPDATE \"bills\" SET id=4`", "unreviewed-write"},
+		{"quoted schema and table", "const q = `INSERT INTO \"public\".\"bills\" (id) VALUES (4)`", "unreviewed-write"},
+		{"lowercase", "const q = \"update bills set id=4\"", "unreviewed-write"},
+		{"delete only", "const q = `delete from only bills where id=4`", "unreviewed-write"},
+		{"merge", "const q = `MERGE INTO bills b USING invoices i ON true WHEN MATCHED THEN DELETE`", "unreviewed-write"},
+		{"truncate second target", "const q = `TRUNCATE invoices, payments`", "unreviewed-write"},
+		{"truncate table only quoted list", "const q = `truncate table only invoices, \"bills\"`", "unreviewed-write"},
+		{"dynamic format verb", "func f(t string) string { return fmt.Sprintf(\"UPDATE %s SET id=4\", t) }", "unreviewed-dynamic-write"},
+		{"dynamic quoted format verb", "func f(t string) string { return fmt.Sprintf(`delete from \"%s\" where id=4`, t) }", "unreviewed-dynamic-write"},
+		{"dynamic lowercase tail", "func f(t string) string { return \"update \" + t + \" set id=4\" }", "unreviewed-dynamic-write"},
+		{"dynamic truncate tail", "func f(t string) string { return \"TRUNCATE \" + t }", "unreviewed-dynamic-write"},
+	}
+	for _, c := range bad {
+		t.Run("fails/"+c.name, func(t *testing.T) {
+			got := kinds(run(t, c.src))
+			if strings.Join(got, ",") != c.want {
+				t.Fatalf("want [%s], got %v", c.want, run(t, c.src))
+			}
+		})
+	}
+	good := []struct{ name, src string }{
+		{"own table every form", "const q = `UPDATE \"invoices\" SET id=4; update public.invoices set id=5; INSERT INTO \"public\".\"invoices\" VALUES (1); truncate table only invoices; delete from invoices`"},
+		{"reads and locks are not writes", "const q = `SELECT id FROM bills JOIN payments p ON true FOR UPDATE`"},
+		{"no key update", "const q = `SELECT id FROM invoices FOR NO KEY UPDATE`"},
+		{"upsert names no table", "const q = `INSERT INTO invoices (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = 2`"},
+		{"error message is not SQL", "func f(n string, e error) error { return fmt.Errorf(\"update %s: %w\", n, e) }"},
+	}
+	for _, c := range good {
+		t.Run("passes/"+c.name, func(t *testing.T) {
+			vs := run(t, c.src)
+			// A read of another module's table is its own finding; this test is about writes.
+			var w []Violation
+			for _, v := range vs {
+				if v.Kind != "unlisted-read" {
+					w = append(w, v)
+				}
+			}
+			if len(w) != 0 {
+				t.Fatalf("legitimate SQL should pass, got %v", w)
+			}
+		})
+	}
+}

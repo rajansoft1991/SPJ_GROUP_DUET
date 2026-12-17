@@ -12,9 +12,14 @@ file, and a test fails when this page and the file differ.
 
 - Go packages and their imports, from the source files (test files left out).
 - Tables, by applying the Up part of every migration in order.
-- SQL in Go string literals: `INSERT INTO`, `UPDATE`, `DELETE FROM` and `TRUNCATE` are writes,
-  `FROM` and `JOIN` are reads. A literal that ends in a write keyword (the table is added at run
-  time) marks a dynamic writer.
+- SQL in Go string literals, in any letter case: `INSERT INTO`, `UPDATE`, `DELETE FROM`,
+  `MERGE INTO` and every table in a `TRUNCATE` list are writes, `FROM` and `JOIN` are reads. A
+  table may be bare or double-quoted, with or without `ONLY` and a bare or quoted `public.`
+  schema. A literal that ends in a write keyword (`"update " + t`), or puts a format verb where
+  the table goes (`fmt.Sprintf("UPDATE %s SET ...", t)`, `DELETE FROM "%s"`), builds its table at
+  run time and marks a dynamic writer. `FOR UPDATE`, `FOR NO KEY UPDATE` and `ON CONFLICT ... DO
+  UPDATE` name no table and are ignored; an `UPDATE %s` with no `SET` is taken for a message, not
+  SQL.
 - Every file under `frontend/src`.
 
 Run it with `cd backend && go test ./internal/archcheck/`. CI runs it in the Backend job and
@@ -34,7 +39,19 @@ It fails when:
 `TestCheckCatchesViolations` proves each failure on a small made-up project (a forbidden edge
 between two business modules, an upward call, a cycle, unowned and stale entries, unreviewed
 reads and writes) and that the permitted dependencies pass. `TestScanReadsSource` proves the
-scanner on a made-up source tree.
+scanner on a made-up source tree. `TestScanWriteForms` runs real Go source through `Scan` and
+`Check`: quoted, schema-qualified, lowercase, `ONLY`, `MERGE`, multi-table `TRUNCATE` (also when
+only the second table is another module's) and dynamic writes by format verb or concatenation
+each fail, and the same forms on the package's own table, reads, row locks, upserts and an error
+message pass.
+
+Limits of a static scan. It reads only string literals, one at a time. It does not see SQL that
+is joined from several constants or variables (beyond the dynamic forms above), read from a file
+or built by a query builder; a table in a schema other than `public`; a write made inside a
+database function, trigger or rule; or SQL hidden in a comment inside the literal. A literal that
+is not SQL but reads like a write to a known table (`"update branches"`) counts as a write.
+Review covers what the scan cannot: a new way of building SQL, a new function or trigger that
+writes another module's table, or a new schema needs the same reviewed entry in the ownership file.
 
 ## Layers and allowed calls
 

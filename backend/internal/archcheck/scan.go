@@ -32,15 +32,53 @@ func LoadOwnership(path string) (Ownership, error) {
 	return o, nil
 }
 
+// ident is one table name as SQL writes it: bare or double-quoted, optionally under the public
+// schema (also bare or quoted). The name itself is group 1 of the pattern.
+const ident = `(?:"?public"?\s*\.\s*)?"?([a-z_][a-z0-9_]*)"?`
+
 var (
-	// A write names its table straight after the keyword. ON CONFLICT ... DO UPDATE SET and
-	// FOR UPDATE name no table, and the table filter drops them.
-	writeRe = regexp.MustCompile(`(?i)\b(insert\s+into|update|delete\s+from|truncate(?:\s+table)?)\s+(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)`)
+	// A write names its table straight after the keyword, in any letter case. ON CONFLICT ... DO
+	// UPDATE SET and FOR UPDATE name no table, and the table filter drops them.
+	writeRe = regexp.MustCompile(`(?i)\b(?:insert\s+into|update|delete\s+from|merge\s+into)\s+(?:only\s+)?` + ident)
+	// TRUNCATE takes a list of tables; every one of them is a write target.
+	truncateRe = regexp.MustCompile(`(?i)\btruncate\s+(?:table\s+)?((?:(?:only\s+)?` + identNoGroup + `\s*,\s*)*(?:only\s+)?` + identNoGroup + `)`)
+	truncItem  = regexp.MustCompile(`(?i)^\s*(?:only\s+)?` + ident + `\s*$`)
 	// A read is FROM or JOIN. DELETE FROM is a write and is skipped.
-	readRe = regexp.MustCompile(`(?i)\b(delete\s+)?(from|join)\s+(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)`)
-	// A literal that ends in a write keyword builds its table at run time.
-	dynamicRe = regexp.MustCompile(`(?:INSERT INTO|UPDATE|DELETE FROM)\s+$`)
+	readRe = regexp.MustCompile(`(?i)\b(delete\s+)?(?:from|join)\s+(?:only\s+)?` + ident)
+	// A literal that ends in a write keyword builds its table at run time ("UPDATE " + t), in any
+	// letter case. FOR UPDATE, FOR NO KEY UPDATE and DO UPDATE lock or upsert and name no table.
+	dynamicTailRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])(insert\s+into|update|delete\s+from|merge\s+into|truncate(?:\s+table)?)(?:\s+only)?\s*$`)
+	lockTailRe    = regexp.MustCompile(`(?i)\b(?:for|do|key)\s+update\s*$`)
+	// A format verb in the target place builds the table at run time too
+	// (fmt.Sprintf("UPDATE %s SET ...", t)). UPDATE needs its SET so that an error message such as
+	// "update %s: %w" is not taken for SQL.
+	dynamicVerbRe = regexp.MustCompile(`(?i)\b(?:insert\s+into|delete\s+from|merge\s+into|truncate(?:\s+table)?)\s+(?:only\s+)?"?%[a-z]|\bupdate\s+(?:only\s+)?"?%[a-z]"?\s+set\b`)
 )
+
+// identNoGroup is ident without its capture group, for use inside a list.
+const identNoGroup = `(?:"?public"?\s*\.\s*)?"?[a-z_][a-z0-9_]*"?`
+
+// sqlFacts returns the tables one string literal writes and reads, and whether it builds a write
+// target at run time. It is the whole of the static SQL reading; see docs/MODULES.md for its limits.
+func sqlFacts(s string) (writes, reads []string, dynamic bool) {
+	for _, m := range writeRe.FindAllStringSubmatch(s, -1) {
+		writes = append(writes, strings.ToLower(m[1]))
+	}
+	for _, m := range truncateRe.FindAllStringSubmatch(s, -1) {
+		for _, item := range strings.Split(m[1], ",") {
+			if t := truncItem.FindStringSubmatch(item); t != nil {
+				writes = append(writes, strings.ToLower(t[1]))
+			}
+		}
+	}
+	for _, m := range readRe.FindAllStringSubmatch(s, -1) {
+		if m[1] == "" {
+			reads = append(reads, strings.ToLower(m[2]))
+		}
+	}
+	dynamic = dynamicVerbRe.MatchString(s) || (dynamicTailRe.MatchString(s) && !lockTailRe.MatchString(s))
+	return writes, reads, dynamic
+}
 
 // Scan gathers the facts from the repository root (the directory holding backend/ and frontend/).
 func Scan(root string) (Facts, error) {
@@ -100,17 +138,18 @@ func Scan(root string) (Facts, error) {
 			if err != nil {
 				return true
 			}
-			for _, m := range writeRe.FindAllStringSubmatch(s, -1) {
-				if t := strings.ToLower(m[2]); known[t] {
+			w, r, dyn := sqlFacts(s)
+			for _, t := range w {
+				if known[t] {
 					addTo(writes, pkg, t)
 				}
 			}
-			for _, m := range readRe.FindAllStringSubmatch(s, -1) {
-				if t := strings.ToLower(m[3]); m[1] == "" && known[t] {
+			for _, t := range r {
+				if known[t] {
 					addTo(reads, pkg, t)
 				}
 			}
-			if dynamicRe.MatchString(s) {
+			if dyn {
 				dynamic[pkg] = true
 			}
 			return true
