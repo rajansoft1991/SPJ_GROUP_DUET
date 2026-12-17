@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"os"
 	"testing"
 	"time"
 
@@ -33,6 +34,14 @@ type upgradeFacts struct {
 const upgradeDate = "2026-04-02"
 
 func preparePrevious() error {
+	// Since F09 a build runs migrations and the demo seed only in its release step, so a previous
+	// release from F09 on (PR #41 main, the B03 comparison) is released first. Older previous
+	// releases migrate at start, and their runs are unchanged.
+	if os.Getenv("SPJ_REGRESSION_PREVIOUS_RELEASE") == "1" {
+		if out, err := releaseAPI(env.previous, env.dbURL); err != nil {
+			return fmt.Errorf("release step: %w\n%s", err, out)
+		}
+	}
 	p, err := startAPI(env.previous, env.dbURL, true, nil)
 	if err != nil {
 		if p != nil {

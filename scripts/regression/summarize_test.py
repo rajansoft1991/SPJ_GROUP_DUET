@@ -107,6 +107,47 @@ class Summarize(unittest.TestCase):
         bad = subprocess.run([sys.executable, str(SUMMARIZE), str(d), "--runs", "nonsense"], capture_output=True, text=True)
         self.assertNotEqual(bad.returncode, 0)
 
+    @staticmethod
+    def main41_dir(changes=None, missing=()):
+        d = pathlib.Path(tempfile.mkdtemp())
+        for run in ["main41-clean", "main41-upgrade", "candidate-clean", "candidate-upgrade-main41"]:
+            if run in missing:
+                continue
+            r = good(run)
+            r.update((changes or {}).get(run, {}))
+            (d / f"{run}.json").write_text(events(r))
+        return d
+
+    def test_main41_comparison(self):
+        d = self.main41_dir()
+        p = subprocess.run([sys.executable, str(SUMMARIZE), str(d), "--main41"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout[-500:])
+        s = json.loads((d / "summary.json").read_text())
+        self.assertEqual(s["main41ToCandidateChanges"], [])
+        self.assertIn("PR #41 main", s["mode"])
+        full = subprocess.run([sys.executable, str(SUMMARIZE), str(d)], capture_output=True, text=True)
+        self.assertEqual(full.returncode, 1, "the comparison never stands in for the seven historical runs")
+
+    def test_main41_missing_run_blocks(self):
+        d = self.main41_dir(missing=["candidate-upgrade-main41"])
+        p = subprocess.run([sys.executable, str(SUMMARIZE), str(d), "--main41"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1)
+
+    def test_main41_difference_is_listed_and_blocks(self):
+        extra = "TestOnlyOnMain"
+        d = self.main41_dir({"main41-upgrade": {extra: "pass"}, "candidate-upgrade-main41": {extra: ("skip", "N/A: gone")}})
+        p = subprocess.run([sys.executable, str(SUMMARIZE), str(d), "--main41"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1)
+        s = json.loads((d / "summary.json").read_text())
+        self.assertEqual([c["test"] for c in s["main41ToCandidateChanges"]], [extra])
+        self.assertTrue(any("PR #41 main" in b for b in s["blockers"]), s["blockers"])
+
+    def test_main41_with_runs_refused(self):
+        d = self.main41_dir()
+        p = subprocess.run([sys.executable, str(SUMMARIZE), str(d), "--main41", "--runs", "candidate-clean"],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

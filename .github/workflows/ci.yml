@@ -187,6 +187,26 @@ jobs:
           name: regression-results
           path: regression-results/
           if-no-files-found: warn
+      # B03: a separate comparison against PR #41 merged main (0fd5b14), clean setup and upgrade. It never
+      # replaces the seven historical runs above; any result that differs from main blocks promotion.
+      - name: Comparison against PR #41 merged main, clean and upgrade (B03)
+        env:
+          REGRESSION_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+          SPJ_CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          status=0
+          scripts/regression/run.sh main41-results main41-clean main41-upgrade candidate-clean candidate-upgrade-main41 || status=$?
+          python3 scripts/regression/summarize.py main41-results --main41 > /dev/null || status=1
+          cat main41-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          cat main41-results/summary.md
+          exit $status
+      - name: Keep the PR #41 main comparison results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: main41-comparison-results
+          path: main41-results/
+          if-no-files-found: warn
       - name: Remove this job's PostgreSQL cluster
         if: always()
         run: scripts/ci/pg17-cluster.sh stop

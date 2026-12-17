@@ -36,6 +36,25 @@ replacement is tested instead.
   [49920141811](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/49920141811) on the matrix
   commit gave the same counts ([summary](evidence/b02/regression-ci-49920141811.md)).
 
+## B03: separate comparison against PR #41 merged main
+
+The seven historical runs and their baselines above are unchanged. B03 adds a second, separate set in
+the same CI job (step "Comparison against PR #41 merged main, clean and upgrade (B03)"), with its own
+results folder:
+
+| Run | API | Database |
+|---|---|---|
+| main41-clean | PR #41 merged main `0fd5b14` | empty |
+| main41-upgrade | `0fd5b14` | seeded by the pre-B02 baseline `b0bbb38` |
+| candidate-clean | the candidate | empty |
+| candidate-upgrade-main41 | the candidate | seeded by `0fd5b14` (released first, since F09 builds migrate only in their release step) |
+
+`summarize.py --main41` requires all four and lists every test whose result differs between
+main41-clean and candidate-clean, or main41-upgrade and candidate-upgrade-main41; any difference blocks
+promotion, as do the usual rules. Local result on PostgreSQL 16 (candidate `59f1e07` plus this change):
+main41-clean 31 PASS + 1 N/A, main41-upgrade 32 PASS, candidate-clean 31 PASS + 1 N/A,
+candidate-upgrade-main41 32 PASS, no differences, no blockers. The CI result is in the B03 handoff.
+
 ## Counts (CI run 49919094913)
 
 | Run | PASS | FAIL | SKIPPED | N/A |

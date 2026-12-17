@@ -6,6 +6,11 @@ Classification per test: PASS, FAIL, N/A (skip message starts "N/A:") or SKIPPED
 
 Usage: summarize.py OUT_DIR                 full mode: all seven runs are required (CI)
        summarize.py OUT_DIR --runs a,b      explicit subset: only the named runs are required
+       summarize.py OUT_DIR --main41        the separate B03 comparison against PR #41 merged main:
+                                            main41-clean, main41-upgrade, candidate-clean and
+                                            candidate-upgrade-main41 are required, and any result
+                                            that differs between main and the candidate is listed
+                                            and blocks promotion
 
 Promotion is blocked (exit 1), in baseline and candidate runs alike, when a required run file is
 missing or empty, the run did not finish cleanly, a test in required-tests.txt is missing, a test or
@@ -21,6 +26,8 @@ import sys
 
 RUNS = ["baseline-clean", "baseline-upgrade", "candidate-clean", "candidate-upgrade", "candidate-upgrade-older",
         "candidate-roles-clean", "candidate-roles-upgrade"]
+MAIN41_RUNS = ["main41-clean", "main41-upgrade", "candidate-clean", "candidate-upgrade-main41"]
+MAIN41_PAIRS = [("main41-clean", "candidate-clean"), ("main41-upgrade", "candidate-upgrade-main41")]
 
 
 CLEAN_ONLY_NA = {"TestUpgradeKeepsPreviousReleaseData"}
@@ -78,13 +85,19 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
     ap.add_argument("--runs", help="explicit subset of runs to require, comma separated (default: all seven)")
+    ap.add_argument("--main41", action="store_true", help="the separate comparison against PR #41 merged main")
     a = ap.parse_args()
     out = pathlib.Path(a.out)
     wanted = RUNS
     mode = "full (all seven runs required)"
+    if a.main41 and a.runs:
+        print("--main41 and --runs cannot be combined", file=sys.stderr)
+        return 2
+    if a.main41:
+        wanted, mode = MAIN41_RUNS, "PR #41 main comparison: " + ", ".join(MAIN41_RUNS)
     if a.runs:
         wanted = [r.strip() for r in a.runs.split(",") if r.strip()]
-        unknown = [r for r in wanted if r not in RUNS]
+        unknown = [r for r in wanted if r not in RUNS + MAIN41_RUNS]
         if unknown or not wanted:
             print(f"unknown run names: {', '.join(unknown) or '(none given)'}", file=sys.stderr)
             return 2
@@ -123,6 +136,17 @@ def main():
         c = runs.get("candidate-clean", {}).get("tests", {}).get(n, {}).get("result")
         if b and c and b != c:
             changes.append({"test": n, "baseline": b, "candidate": c})
+    main41 = []
+    for left, right in MAIN41_PAIRS:
+        if left not in runs or right not in runs:
+            continue
+        for n in sorted(set(runs[left]["tests"]) | set(runs[right]["tests"])):
+            m = runs[left]["tests"].get(n, {}).get("result", "missing")
+            c = runs[right]["tests"].get(n, {}).get("result", "missing")
+            if m != c:
+                main41.append({"test": n, "main": left, "candidate": right, "mainResult": m, "candidateResult": c})
+                if a.main41:
+                    blockers.append(f"{right}: {n} is {c}, PR #41 main ({left}) is {m}")
     observations = sorted({o for r in runs.values() for t in r["tests"].values() for o in t["observations"]})
 
     targets = {}
@@ -130,6 +154,7 @@ def main():
     if tf.exists():
         targets = dict(l.split("=", 1) for l in tf.read_text().splitlines() if "=" in l)
     summary = {"mode": mode, "targets": targets, "counts": counts, "baselineToCandidateChanges": changes,
+               "main41ToCandidateChanges": main41,
                "observations": observations, "blockers": blockers,
                "results": {n: {run: runs[run]["tests"].get(n, {}).get("result", "-") for run in runs} for n in names}}
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
@@ -145,6 +170,9 @@ def main():
         md.append(f"- {run}: " + ", ".join(f"{k} {v}" for k, v in sorted(c.items())))
     md += ["", "## Baseline to candidate changes", ""]
     md += [f"- {c['test']}: {c['baseline']} -> {c['candidate']}" for c in changes] or ["- none"]
+    if a.main41:
+        md += ["", "## PR #41 main to candidate changes", ""]
+        md += [f"- {c['test']}: {c['main']} {c['mainResult']} -> {c['candidate']} {c['candidateResult']}" for c in main41] or ["- none"]
     md += ["", "## Not-applicable reasons", ""]
     na = sorted({f"{n}: {t['reason']}" for r in runs.values() for n, t in r["tests"].items() if t["result"] == "N/A"})
     md += [f"- {x}" for x in na] or ["- none"]
