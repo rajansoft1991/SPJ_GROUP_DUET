@@ -245,7 +245,7 @@ flowchart TD
 
 **Identity and access** (`identity`, layer 2). Sign-in, sessions, passwords, MFA, roles, permissions and the operational scope check (company, branch and business type selection).
 
-- Go packages: `internal/auth`, `internal/authz`, `internal/opscope`
+- Go packages: `internal/auth`, `internal/authz`, `internal/f20matrix`, `internal/opscope`
 - Tables: `actions`, `mfa_challenges`, `mfa_recovery_codes`, `password_history`, `password_reset_tokens`, `resource_actions`, `resources`, `role_approval_limits`, `role_assignments`, `role_permissions`, `roles`, `sessions`, `user_permission_overrides`, `users`
 - Frontend: `app/(auth)/change-password`, `app/(auth)/forgot-password`, `app/(auth)/layout.tsx`, `app/(auth)/login`, `app/(auth)/reset-password`, `app/(auth)/setup-two-step`, `app/c/[companyId]/account`, `app/c/[companyId]/admin/roles`, `app/c/[companyId]/admin/users`, `app/select-company`, `components/account`, `components/auth`, `lib/context-steps.ts`, `lib/entry-context.test.tsx`, `lib/form-context.ts`, `lib/operational-context.ts`, `lib/password-policy.ts`, `lib/permissions.ts`, `lib/preference-defaults.ts`, `lib/preferences.tsx`, `lib/session.tsx`, `proxy.ts`
 

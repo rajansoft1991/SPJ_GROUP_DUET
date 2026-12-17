@@ -126,6 +126,7 @@
   "internal/einvoice": "tax-compliance",
   "internal/finance": "accounting",
   "internal/f19rehearsal": "hr",
+  "internal/f20matrix": "identity",
   "internal/g7rehearsal": "organisation",
   "internal/hr": "hr",
   "internal/httpx": "platform",
