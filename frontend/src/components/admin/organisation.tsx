@@ -17,6 +17,7 @@ import { useCompany } from "@/components/shell/context";
 import { Checkbox, ConfirmDialog, EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
+import { CODE_LOCKED, codeHint, useCodeCheck } from "@/lib/codes";
 import { AdminPage, fieldErrors, formatDate, formError, Loaded } from "./shared";
 import { ConvertToBranchDialog, HEAD_OFFICE_OPTIONAL, type HeadRemoval, HeadRemovalConfirm, MakeHeadOfficeDialog, needsHeadConfirm } from "./head-office";
 
@@ -226,6 +227,8 @@ export function BranchDialog({
     save.mutate({ sent: { ...current, address: { ...current.address }, typeIds: [...current.typeIds] }, confirm, stay });
   };
   const errors = fieldErrors(save.error);
+  // A new branch code is checked as it is typed (CODE-LOCK-01); an existing one is locked.
+  const codeCheck = useCodeCheck("branch", code, branch ? null : `${base}/code-available`);
   const general = needsHeadConfirm(save.error)
     ? null
     : formError(save.error, ["code", "name", "kind", "isActive", "address.line1", "address.line2", "address.city", "address.state", "address.postalCode", "gstin", "typeIds"]);
@@ -270,15 +273,17 @@ export function BranchDialog({
           </Alert>
         )}
         <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
-          <Field label="Code" htmlFor="br-code" error={errors.code} hint="Up to 4 letters keeps bill numbers short.">
+          <Field label="Code" htmlFor="br-code" error={errors.code ?? codeCheck.message} hint={branch ? CODE_LOCKED : codeHint("branch")}>
             <Input
               id="br-code"
               className="font-mono uppercase"
               required
-              maxLength={10}
+              readOnly={!!branch}
+              aria-readonly={!!branch}
               value={code}
-              aria-invalid={!!errors.code}
-              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              aria-invalid={!!(errors.code ?? codeCheck.message)}
+              onChange={(e) => !branch && setCode(e.target.value.toUpperCase())}
+              onBlur={() => !branch && codeCheck.flush()}
             />
           </Field>
           <Field label="Name" htmlFor="br-name" error={errors.name}>

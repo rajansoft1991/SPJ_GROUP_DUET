@@ -22,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox, ConfirmDialog, EmptyState, FormDialog, Table, TD, TH, THead, TR, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
+import { CODE_LOCKED } from "@/lib/codes";
 import { fieldErrors, formatDate, formError, Loaded, Lookup, MfgPage, Segmented, useDebounced } from "./shared";
 import { LinesEditor, linesCost, newKey, type EditLine } from "./lines-editor";
 
@@ -236,8 +237,16 @@ function BomDialog({ data, onClose }: { data?: BomResponse; onClose: () => void 
       >
         {general && <Alert tone="error">{general}</Alert>}
         <div className="grid gap-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
-          <Field label="Code" htmlFor="bom-code" error={errors.code} hint={b ? undefined : "Blank gives the next BOM number."}>
-            <Input id="bom-code" maxLength={30} disabled={readOnly} value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} />
+          <Field label="Code" htmlFor="bom-code" error={errors.code} hint={b ? CODE_LOCKED : "Blank gives the next BOM number."}>
+            <Input
+              id="bom-code"
+              maxLength={30}
+              disabled={readOnly}
+              readOnly={!!b}
+              aria-readonly={!!b}
+              value={code}
+              onChange={(e) => !b && setCode(e.target.value.toUpperCase())}
+            />
           </Field>
           <Field label="Name" htmlFor="bom-name" error={errors.name}>
             <Input id="bom-name" required maxLength={120} disabled={readOnly} value={name} onChange={(e) => setName(e.target.value)} placeholder="Heavy duty bracket, batch of 10" />

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox, ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
+import { CODE_LOCKED, codeHint, useCodeCheck } from "@/lib/codes";
 import { fieldErrors, formError } from "./shared";
 import { GroupPage } from "./group";
 
@@ -368,6 +369,9 @@ function NodeForm({ d, edit, onClose }: { d: GroupSetup; edit: { level: NodeLeve
     onError: () => refresh(true), // a new node may exist even if its modules failed
   });
   const errors = fieldErrors(save.error);
+  // A new code is checked as it is typed, inside its parent (CODE-LOCK-01); an existing one is locked.
+  const codePath = node || (!isCat && !parentId) ? null : `group/code-available?level=${edit.level}${isCat ? "" : `&parentId=${parentId}`}`;
+  const codeCheck = useCodeCheck(edit.level, code, codePath);
   const general = formError(save.error, ["code", "name", "sortOrder", "parentId"]);
 
   return (
@@ -426,16 +430,17 @@ function NodeForm({ d, edit, onClose }: { d: GroupSetup; edit: { level: NodeLeve
           </Field>
         )}
         <div className="grid gap-4 sm:grid-cols-[12rem_minmax(0,1fr)_7rem]">
-          <Field label="Code" htmlFor="node-code" error={errors.code} hint={node ? "Fixed" : "e.g. FIXED_PUMP"}>
+          <Field label="Code" htmlFor="node-code" error={errors.code ?? codeCheck.message} hint={node ? CODE_LOCKED : `${codeHint(edit.level)} e.g. FIXED_PUMP`}>
             <Input
               id="node-code"
               className="font-mono uppercase"
               required
-              maxLength={30}
-              disabled={!!node}
+              readOnly={!!node}
+              aria-readonly={!!node}
               value={code}
-              aria-invalid={!!errors.code}
-              onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "_"))}
+              aria-invalid={!!(errors.code ?? codeCheck.message)}
+              onChange={(e) => !node && setCode(e.target.value.toUpperCase())}
+              onBlur={() => !node && codeCheck.flush()}
             />
           </Field>
           <Field label="Name" htmlFor="node-name" error={errors.name}>

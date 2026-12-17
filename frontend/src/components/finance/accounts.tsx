@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState, FormDialog, Select, Switch, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
+import { CODE_LOCKED } from "@/lib/codes";
 import { useCompany } from "@/components/shell/context";
 import { Balance, fieldErrors, FinancePage, formatDate, formError, Loaded, Segmented, useDebounced } from "./shared";
 
@@ -309,7 +310,7 @@ function AccountDialog({ account, groups, onClose }: { account: Account | null; 
       >
         {general && <Alert tone="error">{general}</Alert>}
         <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
-          <Field label="Code" htmlFor="ac-code" error={errors.code}>
+          <Field label="Code" htmlFor="ac-code" error={errors.code} hint={account ? CODE_LOCKED : undefined}>
             <Input
               id="ac-code"
               required
@@ -317,9 +318,11 @@ function AccountDialog({ account, groups, onClose }: { account: Account | null; 
               maxLength={10}
               placeholder="5240"
               autoFocus={!account}
+              readOnly={!!account}
+              aria-readonly={!!account}
               value={code}
               aria-invalid={!!errors.code}
-              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              onChange={(e) => !account && setCode(e.target.value.toUpperCase())}
             />
           </Field>
           <Field label="Name" htmlFor="ac-name" error={errors.name}>
