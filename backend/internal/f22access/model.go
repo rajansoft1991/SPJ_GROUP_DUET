@@ -57,6 +57,15 @@ type Grant struct {
 	DelegatedFrom string
 }
 
+// UntypedSetup lists the setup resources of this model that legitimately take no business type,
+// such as masters and administration (CR1b). Every other resource is business work: a call to it
+// must carry its business type. All types is a permission selection; it never supplies a missing
+// type.
+var UntypedSetup = []string{"admin.company", "admin.branch", "admin.user", "admin.role", "masters.unit", "inventory.item", "finance.account"}
+
+// NeedsType reports whether a call to resource must carry a business type.
+func NeedsType(resource string) bool { return !slices.Contains(UntypedSetup, resource) }
+
 // Deny is a user-level deny that beats every grant in its company.
 type Deny struct {
 	User, Company, Resource, Action string
@@ -138,8 +147,9 @@ func covers(outer, inner Set) bool {
 }
 
 // Allows decides one request. A grant applies only when every part of the request lies inside
-// the same grant: its company, one of its branches and one of its types. A call without type
-// context needs a grant over All types (fail closed). Exceptions apply to their own resource at
+// the same grant: its company, one of its branches and one of its types. Business work without
+// its type is refused even under All types; untyped setup work (UntypedSetup) needs a grant over
+// All types (fail closed). Exceptions apply to their own resource at
 // their own branch only; a user deny wins over everything in its company. A delegation answers
 // only what its source grant would answer for the delegator at that moment.
 func (m *Model) Allows(r Request) bool {
@@ -197,7 +207,10 @@ func (m *Model) grantAllows(g *Grant, r Request) bool {
 	if (r.Branch == "" && !g.Branches.All) || (r.Branch != "" && !g.Branches.Has(r.Branch)) {
 		return false
 	}
-	if (r.Type == "" && !g.Types.All) || (r.Type != "" && !g.Types.Has(r.Type)) {
+	if r.Type == "" && (NeedsType(r.Resource) || !g.Types.All) {
+		return false
+	}
+	if r.Type != "" && !g.Types.Has(r.Type) {
 		return false
 	}
 	ok := slices.Contains(g.Actions[r.Resource], r.Action)
@@ -212,7 +225,9 @@ func (m *Model) grantAllows(g *Grant, r Request) bool {
 		if slices.Contains(e.Deny, r.Action) {
 			deny = true
 		}
-		if e.Resource != "" && slices.Contains(e.Allow, r.Action) {
+		// Only a well-formed exception can allow: it names a resource and one branch of this
+		// grant in its company. A blank, unknown or foreign branch never allows (CR1b).
+		if m.exceptionValid(g, e) && slices.Contains(e.Allow, r.Action) {
 			allow = true
 		}
 	}
@@ -235,6 +250,12 @@ func (m *Model) grantAllows(g *Grant, r Request) bool {
 	return true
 }
 
+// exceptionValid reports whether an exception may add actions: it names a resource and a branch
+// that belongs to the grant's company and is one of the grant's branches.
+func (m *Model) exceptionValid(g *Grant, e Exception) bool {
+	return e.Resource != "" && e.Branch != "" && m.BranchOf[e.Branch] == g.Company && g.Branches.Has(e.Branch)
+}
+
 // Review lists what needs an administrator's review instead of being widened: exceptions that
 // name no resource or lie outside the grant's branches, delegations whose source is gone or no
 // longer covers them, and delegated approval limits above the source's.
@@ -246,7 +267,10 @@ func (m *Model) Review(at time.Time) []string {
 			if e.Resource == "" {
 				out = append(out, "grant "+g.ID+": exception at "+e.Branch+" names no resource; it only denies until reviewed")
 			}
-			if m.BranchOf[e.Branch] != g.Company || !g.Branches.Has(e.Branch) {
+			switch {
+			case e.Branch == "":
+				out = append(out, "grant "+g.ID+": exception names no branch; it allows nothing")
+			case m.BranchOf[e.Branch] != g.Company || !g.Branches.Has(e.Branch):
 				out = append(out, "grant "+g.ID+": exception at "+e.Branch+" is not a branch of the grant; it has no effect")
 			}
 		}
