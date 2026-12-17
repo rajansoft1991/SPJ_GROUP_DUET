@@ -72,7 +72,9 @@ merged main, clean and upgrade (B04)"), with its own results folder and artifact
 [50108498959](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/50108498959) on `627aec6`:
 main42-clean 31 PASS + 1 N/A, main42-upgrade 32 PASS, candidate-clean 31 PASS + 1 N/A,
 candidate-upgrade-main42 32 PASS, no differences, no blockers. The same run gives the seven runs
-(31 + 1 N/A clean, 32 upgrade) and the PR #41 set unchanged. CODE-LOCK-01 adds observation D3 and a
+(31 + 1 N/A clean, 32 upgrade) and the PR #41 set unchanged. CI run
+[50110838110](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/50110838110) on `63a7b79`
+(all of B04) gives the same counts for all three sets, no differences, no blockers. CODE-LOCK-01 adds observation D3 and a
 second POS-NUMBER line (new three- and five-letter branch codes are refused); see the B04 handoff.
 
 ## Counts (CI run 49919094913)
