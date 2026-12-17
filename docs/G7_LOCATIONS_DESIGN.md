@@ -1,5 +1,9 @@
 # G7 company-owned locations: design for Rajan's approval (F14)
 
+**Approved by Rajan on 2026-12-17 at 11:36:21 UTC ("Approve all three") for revision `8a9ca25`:**
+Option A storage, codes unique per company with closed codes reserved, and historical exceptions
+kept and listed for review (section 9). F15 rehearses exactly this design.
+
 Design only. Nothing in this document changes storage, data or behaviour. F15 (an isolated
 rehearsal on a disposable database with synthetic data) starts only after Rajan approves the
 three choices in section 9. No live conversion is authorised.
