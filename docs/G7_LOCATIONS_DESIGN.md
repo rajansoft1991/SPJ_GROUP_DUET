@@ -103,6 +103,20 @@ B-RNC, A-DTG, B-DTG). Documents, journals, stock, number series, grants, head of
 audit rows changed: 0. New audit entries: one per split location (2) and one for the
 unassigned list.
 
+History in the rehearsal (Correction Round 1 of PR #42): `TestG7Rehearsal` seeds synthetic,
+non-zero history for Beta at closed B-GYA (posted invoice GYA/2526/0007, 50.000 LTR at 20.00,
+total 1180.00; opening stock 200.000 and the invoice's issue of 50.000, balance 150.000) and at
+B-RNC, which the split repoints (posted invoice RNC/2627/0003, 12.500 LTR at 96.00, total 1416.00;
+opening 100.000, issue 12.500, balance 87.500). Company, branch, invoice id, date, status,
+amounts, line quantity and rate, the stock moves' link to the invoice and branch, the balance and
+B-GYA's closed status are checked against these values before conversion, after each refused
+attempt, after the conversion (B-GYA stays closed on a location now owned by Beta; B-RNC points
+to Beta's own copy), after the second run and after the reversal. Three intentional mismatches
+made inside the conversion (the Gaya total, a Ranchi stock quantity, the Gaya invoice moved to
+Ranchi) are each caught by the per-company reconciliation and roll everything back. Invoice
+lines carry no branch, so they are covered by the whole-table checks of each step rather than
+the in-transaction reconciliation.
+
 ## 5. Codes
 
 - Unique per company among its open and closed locations: A-RNC and B-RNC can both be RNC.

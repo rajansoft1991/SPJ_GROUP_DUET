@@ -129,6 +129,10 @@ func TestG7Rehearsal(t *testing.T) {
 	t.Logf("before conversion (today's shared model): editing Beta Fuels' Ranchi address also changed Alpha Traders' to %s", aAddr)
 
 	start := g7State(t, pool)
+	history := expectHistory(t, pool, w, "before conversion")
+	for _, h := range history {
+		t.Logf("history before conversion: %s", h)
+	}
 
 	// 2. Preflight is read-only and reports the design's counts.
 	rep, _, err := g7rehearsal.Preflight(ctx, pool, w.group["G1"])
@@ -184,6 +188,27 @@ func TestG7Rehearsal(t *testing.T) {
 	}
 	expectState(t, pool, start, "after the reconciliation stop")
 	t.Log("a reference changed inside the conversion (Beta's Gaya number series) was caught by the reconciliation; nothing was changed")
+	// Intentional mismatches in the seeded history: a total on the closed Gaya branch's invoice and a
+	// stock quantity on the repointed Ranchi branch, each changed inside the conversion.
+	for _, m := range []struct{ what, table, sql string }{
+		{"Gaya invoice total", "sales_invoices", `UPDATE sales_invoices SET total = total + 1 WHERE invoice_no = 'GYA/2526/0007'`},
+		{"Ranchi stock quantity", "stock_moves", `UPDATE stock_moves SET qty = qty - 1 WHERE doc_no = 'RNC/2627/0003'`},
+		{"Gaya invoice moved to Ranchi", "sales_invoices", `UPDATE sales_invoices SET branch_id = '` + w.br["B-RNC"].String() + `' WHERE invoice_no = 'GYA/2526/0007'`},
+	} {
+		_, err = g7rehearsal.Convert(ctx, pool, w.group["G1"], g7rehearsal.Options{Actor: "f15-test", Stage: func(at string, tx pgx.Tx) error {
+			if at == "split" {
+				_, err := tx.Exec(ctx, m.sql)
+				return err
+			}
+			return nil
+		}})
+		if err == nil || !strings.Contains(err.Error(), "reconciliation failed") || !strings.Contains(err.Error(), m.table) {
+			t.Fatalf("reconciliation did not catch %s: %v", m.what, err)
+		}
+		expectState(t, pool, start, "after the "+m.what+" stop")
+		expectHistory(t, pool, w, "after the "+m.what+" stop")
+		t.Logf("intentional mismatch (%s) caught by the reconciliation on %s; nothing was changed", m.what, m.table)
+	}
 	reached, release := make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
@@ -250,6 +275,21 @@ func TestG7Rehearsal(t *testing.T) {
 			t.Logf("reconciled %s %s: %s, fingerprint equal before and after", w.coName[co], k, v)
 		}
 	}
+	expectHistory(t, pool, w, "after conversion")
+	var gyaLoc, rncLoc, rncFrom uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT location_id FROM branches WHERE id = $1`, w.br["B-GYA"]).Scan(&gyaLoc); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT m.from_location_id, b.location_id FROM g7_branch_moves m JOIN branches b ON b.id = m.branch_id WHERE m.branch_id = $1`, w.br["B-RNC"]).Scan(&rncFrom, &rncLoc); err != nil {
+		t.Fatal(err)
+	}
+	var gyaOwner, rncOwner uuid.UUID
+	pool.QueryRow(ctx, `SELECT company_id FROM locations WHERE id = $1`, gyaLoc).Scan(&gyaOwner)
+	pool.QueryRow(ctx, `SELECT company_id FROM locations WHERE id = $1`, rncLoc).Scan(&rncOwner)
+	if gyaOwner != w.co["B"] || rncOwner != w.co["B"] || rncLoc == rncFrom {
+		t.Fatalf("history branches: Gaya location owned by %s, Ranchi repointed %v and owned by %s", gyaOwner, rncLoc != rncFrom, rncOwner)
+	}
+	t.Log("history after conversion: both invoices, their lines and stock moves keep company Beta, their branch, ids, amounts, quantities and links; Gaya stays closed on a location now owned by Beta; Ranchi was repointed to Beta's own copy")
 	after := g7Fingerprints(t, pool, w)
 	for _, k := range []string{"branch ids", "branch rows without location", "references to branches", "second group", "ambiguous group", "audit before conversion", "business tables"} {
 		if before[k] != after[k] {
@@ -289,6 +329,7 @@ func TestG7Rehearsal(t *testing.T) {
 		t.Fatalf("second run: %+v %v", res2, err)
 	}
 	expectState(t, pool, mid, "after the second run")
+	expectHistory(t, pool, w, "after the second run")
 	t.Log("second run: already converted, no row added or changed")
 
 	// 7. Reversal returns schema and data exactly to the start.
@@ -296,6 +337,8 @@ func TestG7Rehearsal(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectState(t, pool, start, "after the reversal")
+	expectHistory(t, pool, w, "after the reversal")
+	t.Log("history after the second run and after the reversal: equal to the seeded values")
 	if err := g7rehearsal.Reverse(ctx, pool, w.group["G1"], "f15-test"); !errors.Is(err, g7rehearsal.ErrNotConverted) {
 		t.Fatalf("second reversal: %v", err)
 	}
@@ -697,7 +740,78 @@ func seedG7World(t *testing.T, pool *pgxpool.Pool) g7World {
 	exec(`INSERT INTO users (id, email, full_name, password_hash) VALUES ($1, 'g7.past@example.invalid', 'Synthetic past user', $2)`, other, hash)
 	exec(`INSERT INTO role_assignments (id, user_id, role_id, branch_id) VALUES ($1, $2, $3, $4), ($5, $2, $3, $6)`,
 		uuid.New(), other, w.role, w.br["A-RNC"], uuid.New(), w.br["B-GYA"])
+	// History: posted invoices and stock at Beta's closed Gaya branch and at Beta's Ranchi branch,
+	// which the split repoints to a new location (Correction Round 1 of PR #42, finding 4).
+	cust, item := uuid.New(), uuid.New()
+	exec(`INSERT INTO customers (id, company_id, code, name, state_code, address) VALUES ($1, $2, 'SYNC1', 'Synthetic Customer', '20', '{"city": "Gaya"}')`, cust, w.co["B"])
+	exec(`INSERT INTO items (id, company_id, code, name, hsn_code, unit, sale_price, gst_rate) VALUES ($1, $2, 'SYNLUB', 'Synthetic Lubricant', '2710', 'LTR', 20, 18)`, item, w.co["B"])
+	for _, h := range g7HistorySeed {
+		inv := uuid.NewSHA1(uuid.NameSpaceOID, []byte(h.invoiceNo))
+		exec(`INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_no, invoice_date, due_date, customer_id, customer,
+				place_of_supply, supply_type, subtotal, cgst, sgst, igst, round_off, total, status, created_by, posted_by, posted_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $6::date + 30, $7, '{"name": "Synthetic Customer"}', '20', 'intra', $8, $9, $9, 0, 0, $10, 'posted', $11, $11, $6::date)`,
+			inv, w.co["B"], w.br[h.branch], types["G1Petroleum"], h.invoiceNo, h.date, cust, h.subtotal, h.tax, h.total, super)
+		exec(`INSERT INTO sales_invoice_lines (invoice_id, line_no, company_id, item_id, description, hsn_code, quantity, unit, rate, taxable, gst_rate, cgst, sgst, igst, total)
+			VALUES ($1, 1, $2, $3, 'Synthetic Lubricant', '2710', $4, 'LTR', $5, $6, 18, $7, $7, 0, $8)`, inv, w.co["B"], item, h.qty, h.rate, h.subtotal, h.tax, h.total)
+		exec(`INSERT INTO stock_moves (company_id, branch_id, item_id, move_date, doc_type, doc_id, doc_no, line_no, qty, rate, narration, created_by)
+			VALUES ($1, $2, $3, $4::date - 10, 'inventory.stock_adjustment', $5, $6, 1, $7, $8, 'Synthetic opening stock', $9)`,
+			w.co["B"], w.br[h.branch], item, h.date, uuid.NewSHA1(uuid.NameSpaceOID, []byte("open-"+h.invoiceNo)), "OPEN-"+h.invoiceNo, h.opening, h.rate, super)
+		exec(`INSERT INTO stock_moves (company_id, branch_id, item_id, move_date, doc_type, doc_id, doc_no, line_no, qty, rate, narration, created_by)
+			VALUES ($1, $2, $3, $4, 'sales.invoice', $5, $6, 1, -($7::numeric), $8, 'Synthetic Customer', $9)`, w.co["B"], w.br[h.branch], item, h.date, inv, h.invoiceNo, h.qty, h.rate, super)
+	}
 	return w
+}
+
+// g7HistorySeed is the synthetic history of Beta's closed Gaya branch and its Ranchi branch.
+var g7HistorySeed = []struct {
+	branch, invoiceNo, date         string
+	qty, rate, subtotal, tax, total string
+	opening                         string
+}{
+	{"B-GYA", "GYA/2526/0007", "2026-01-15", "50.000", "20.00", "1000.00", "90.00", "1180.00", "200.000"},
+	{"B-RNC", "RNC/2627/0003", "2026-05-10", "12.500", "96.00", "1200.00", "108.00", "1416.00", "100.000"},
+}
+
+// g7History lists, in plain words, Beta's invoices and stock at the two branches with their company,
+// branch, document ids, amounts, quantities, links and the branch's status, so that the test can
+// compare them before and after each step and against the values that were seeded.
+func g7History(t *testing.T, pool *pgxpool.Pool, w g7World) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `
+		SELECT concat_ws(' ', i.invoice_no, 'company', co.code, 'branch', b.code, CASE WHEN b.is_active THEN 'open' ELSE 'closed' END,
+		         'branch-company-match', b.company_id = i.company_id, 'id', i.id, 'date', i.invoice_date, i.status,
+		         'subtotal', i.subtotal, 'tax', i.cgst + i.sgst, 'total', i.total, 'line', l.quantity, l.unit, 'x', l.rate, '=', l.total,
+		         'stock', (SELECT string_agg(concat_ws(':', m.doc_type, m.doc_no, m.qty, m.doc_id = i.id OR m.doc_no = 'OPEN-' || i.invoice_no, m.branch_id = i.branch_id), ' ' ORDER BY m.move_date)
+		                     FROM stock_moves m WHERE m.company_id = i.company_id AND (m.doc_id = i.id OR m.doc_no = 'OPEN-' || i.invoice_no)),
+		         'balance', (SELECT sum(m.qty) FROM stock_moves m WHERE m.branch_id = i.branch_id AND m.item_id = l.item_id))
+		  FROM sales_invoices i JOIN sales_invoice_lines l ON l.invoice_id = i.id JOIN branches b ON b.id = i.branch_id JOIN companies co ON co.id = i.company_id
+		 WHERE i.branch_id IN ($1, $2) ORDER BY i.invoice_no`, w.br["B-GYA"], w.br["B-RNC"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// expectHistory checks g7History against the seeded values.
+func expectHistory(t *testing.T, pool *pgxpool.Pool, w g7World, when string) []string {
+	t.Helper()
+	got := g7History(t, pool, w)
+	want := []string{
+		"GYA/2526/0007 company BETA branch GYA closed branch-company-match t id " + uuid.NewSHA1(uuid.NameSpaceOID, []byte("GYA/2526/0007")).String() +
+			" date 2026-01-15 posted subtotal 1000.00 tax 180.00 total 1180.00 line 50.000 LTR x 20.00 = 1180.00" +
+			" stock inventory.stock_adjustment:OPEN-GYA/2526/0007:200.000:t:t sales.invoice:GYA/2526/0007:-50.000:t:t balance 150.000",
+		"RNC/2627/0003 company BETA branch RNC open branch-company-match t id " + uuid.NewSHA1(uuid.NameSpaceOID, []byte("RNC/2627/0003")).String() +
+			" date 2026-05-10 posted subtotal 1200.00 tax 216.00 total 1416.00 line 12.500 LTR x 96.00 = 1416.00" +
+			" stock inventory.stock_adjustment:OPEN-RNC/2627/0003:100.000:t:t sales.invoice:RNC/2627/0003:-12.500:t:t balance 87.500",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("%s: invoice and stock history\n got: %v\nwant: %v", when, got, want)
+	}
+	return got
 }
 
 // g7State fingerprints the schema and every table, leaving out only the rehearsal's own audit entries.
