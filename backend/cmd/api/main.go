@@ -115,10 +115,11 @@ func run() error {
 	} else if err := db.Preflight(ctx, cfg.DatabaseURL); err != nil {
 		return err
 	}
-	runtimeRole := ""
-	if cfg.SeparateRoles() {
-		runtimeRole = dbroles.UserOf(cfg.DatabaseURL)
-	}
+	// The serving login. The release and the release after an in-app restore grant it its rights
+	// and refuse it when it holds more; both do nothing when it is the login they run as. At serve
+	// time the grant runs through the maintenance connection (acting as the owner), so the owner's
+	// own credentials are never needed by the serving process (F10, R1-5).
+	runtimeRole := dbroles.UserOf(cfg.DatabaseURL)
 	if *setup || *releaseFlag {
 		opts := release.Options{DatabaseURL: cfg.MigrationDatabaseURL, BackupDir: cfg.BackupDir, PGBin: cfg.PGBin, NoBackup: *noBackup,
 			LockWait: *lockWait, RuntimeRole: runtimeRole, WhileServing: *whileServing}
@@ -175,7 +176,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if err := roles.Problem(); err != nil {
+	if err := roles.Problem(cfg.SeparateRoles()); err != nil {
 		return err
 	}
 	if roles.Owner {

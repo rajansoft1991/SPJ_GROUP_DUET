@@ -616,10 +616,15 @@ func TestRolesOverPrivilegedRuntimeRefused(t *testing.T) {
 		{`ALTER ROLE ` + r + ` BYPASSRLS`, `ALTER ROLE ` + r + ` NOBYPASSRLS`, "BYPASSRLS"},
 		{`GRANT CREATE ON SCHEMA public TO ` + r, `REVOKE CREATE ON SCHEMA public FROM ` + r, "schema public"},
 		{`GRANT ` + pgx.Identifier{w.ownerRole}.Sanitize() + ` TO ` + r, `REVOKE ` + pgx.Identifier{w.ownerRole}.Sanitize() + ` FROM ` + r, "owner's role"},
+		// Ownership is no blanket exception once the logins are separate (R1-5).
+		{`ALTER ROLE ` + r + ` SUPERUSER`, `ALTER ROLE ` + r + ` NOSUPERUSER`, "is a superuser"},
+		{`ALTER DATABASE ` + w.dbName + ` OWNER TO ` + r, `ALTER DATABASE ` + w.dbName + ` OWNER TO ` + pgx.Identifier{w.ownerRole}.Sanitize(), "owns the database"},
+		{`CREATE TABLE public.f10_owned (i int); ALTER TABLE public.f10_owned OWNER TO ` + r, `DROP TABLE public.f10_owned`, "owns objects in schema public"},
 	} {
 		if _, err := admin.Exec(context.Background(), grant.on); err != nil {
 			t.Fatal(err)
 		}
+		logs := scalar[int64](t, admin, `SELECT count(*) FROM release_log`)
 		out := w.serve(nil).refused(t)
 		if !strings.Contains(out, "has rights it must not have") || !strings.Contains(out, grant.want) {
 			t.Errorf("start with %q: not refused with the reason:\n%s", grant.on, out)
@@ -628,12 +633,105 @@ func TestRolesOverPrivilegedRuntimeRefused(t *testing.T) {
 			!strings.Contains(out, grant.want) {
 			t.Errorf("release with %q: %v\n%s", grant.on, err, out)
 		}
+		if got := scalar[int64](t, admin, `SELECT count(*) FROM release_log`); got != logs {
+			t.Errorf("release with %q ran before refusing (%d log rows, %d before)", grant.on, got, logs)
+		}
 		if _, err := admin.Exec(context.Background(), grant.off); err != nil {
 			t.Fatal(err)
 		}
 	}
 	s := w.serve(nil)
 	s.healthy(t)
+}
+
+// On an older database, a runtime login with the owner's rights stops the release before the
+// safety backup, the grants and the migrations: the schema is left as it was (R1-5).
+func TestRolesExcessRefusedBeforeMigrations(t *testing.T) {
+	w := roleWorld(t, "excess_old", true)
+	admin := w.pool(w.admin, 1)
+	r := pgx.Identifier{w.runtimeRole}.Sanitize()
+	if _, err := admin.Exec(context.Background(), `ALTER ROLE `+r+` SUPERUSER`); err != nil {
+		t.Fatal(err)
+	}
+	before := w.fingerprint()
+	out, err := w.run(w.api, map[string]string{"MIGRATION_DATABASE_URL": w.owner, "DATABASE_URL": w.runtime}, "-release")
+	if err == nil || !strings.Contains(out, "is a superuser") {
+		t.Errorf("release with a superuser runtime login: %v\n%s", err, out)
+	}
+	same(t, "refused release", before, w.fingerprint())
+	if entries, _ := os.ReadDir(w.backupDir); len(entries) != 0 {
+		t.Errorf("the refused release took a safety backup")
+	}
+	if _, err := admin.Exec(context.Background(), `ALTER ROLE `+r+` NOSUPERUSER`); err != nil {
+		t.Fatal(err)
+	}
+	w.release(false)
+	s := w.serve(nil)
+	s.healthy(t)
+}
+
+// A backup made before the logins were separated (schema 36, no rights for the runtime login),
+// restored from the Database Backup screen of an API serving with only the runtime and
+// maintenance connections (docs/DATABASE_ROLES.md): the release after the restore grants the
+// runtime login again, without the owner's connection, and the API serves as before (R1-5).
+func TestRolesPreSplitBackupRestoredInApp(t *testing.T) {
+	w := roleWorld(t, "presplit", true)
+	ctx := context.Background()
+	old, err := backup.NewStore(w.backupDir, w.pgBin, w.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre, err := old.Create(ctx, "pre-split-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := w.pool(w.admin, 2)
+	if n := scalar[int64](t, admin, `SELECT count(*) FROM information_schema.role_table_grants WHERE grantee = $1`, w.runtimeRole); n != 0 {
+		t.Fatalf("the earlier release's database already grants the runtime login %d rights", n)
+	}
+	w.release(false)
+	w.companies()
+	s := w.serve(nil) // DATABASE_URL and MAINTENANCE_DATABASE_URL only, as the documentation says
+	s.healthy(t)
+	c := newClient(t, s.base)
+	c.login("admin@spj.local")
+	c.json("POST", "/c/"+w.companyA.String()+"/admin/backups/"+pre.Name+"/restore", map[string]string{"confirm": "RESTORE"}, http.StatusOK, nil)
+	// The release after the restore grants the runtime login its own rights again and checks it
+	// holds no more; without that it would work only through its membership of erp_app.
+	if n := scalar[int64](t, admin, `SELECT count(*) FROM information_schema.role_table_grants WHERE grantee = $1 AND table_name = 'customers'`, w.runtimeRole); n == 0 {
+		t.Error("the release after restoring the pre-split backup did not grant the runtime login")
+	}
+	if !strings.Contains(s.log(), "after an in-app restore") && scalar[int64](t, admin, `SELECT count(*) FROM release_log WHERE note = 'after an in-app restore'`) == 0 {
+		t.Error("no release ran after the restore")
+	}
+	if got, want := scalar[int64](t, admin, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`), scalar[int64](t, admin, `SELECT schema_version FROM release_state`); got != want {
+		t.Errorf("after the restore: schema %d, release record for %d", got, want)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	code := 0
+	for time.Now().Before(deadline) {
+		if resp, err := http.Get(s.base + "/health/ready"); err == nil {
+			code = resp.StatusCode
+			resp.Body.Close()
+			if code == http.StatusOK {
+				break
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if code != http.StatusOK {
+		t.Fatalf("readiness after restoring the pre-split backup: %d\n%s", code, s.log())
+	}
+	c = newClient(t, s.base)
+	c.login("admin@spj.local")
+	if n := scalar[int64](t, admin, `SELECT count(*) FROM audit_log WHERE action = 'backup.restored' AND entity_id = $1`, pre.Name); n == 0 {
+		t.Error("the restore of the pre-split backup is not in the audit trail")
+	}
+	w.checkRuntime(t)
+	s.stop()
+	if strings.Contains(s.log(), w.ownerRole+":") {
+		t.Error("the serving API's log shows the owner's credentials")
+	}
 }
 
 // Without MIGRATION_DATABASE_URL one login does everything, as before F10: it still starts and

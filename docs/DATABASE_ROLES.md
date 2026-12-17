@@ -12,6 +12,12 @@ When only `DATABASE_URL` is set, one login does all three jobs, as before F10. T
 local development database and the current Docker setup run today. The API still starts, and says
 in its log that it serves with the schema owner's login (a warning on a deployed server).
 
+As soon as the logins are separate (`MIGRATION_DATABASE_URL` or `MAINTENANCE_DATABASE_URL` differs
+from `DATABASE_URL`), ownership is no exception: a runtime login that is a superuser, owns the
+database or owns any object in `public` is refused like any other excess right, by the start and
+by the release. The release checks this before it takes the safety backup, grants anything or
+applies a migration, so a refused release changes nothing.
+
 ## Settings
 
 | Variable | Default | Login |
@@ -74,7 +80,11 @@ separate or not.
 
 - A backup taken by the maintenance login (acting as the owner) holds every company's data.
 - A restore runs in one transaction as the owner, so every object stays owned by the owner, and
-  the release that follows it grants the runtime login again.
+  the release that follows it grants the runtime login again and checks it holds no more. In the
+  serving API that release runs through the maintenance connection acting as the owner, so the API
+  needs only `DATABASE_URL` and `MAINTENANCE_DATABASE_URL`, never the owner's own credentials. This
+  includes a backup made before the logins were separated, which holds no rights for the runtime
+  login.
 - A backup taken before the logins were separated holds default privileges for the login that ran
   the migrations then. A restore by a login that is not a superuser leaves those entries out; the
   release that follows sets the owner's default privileges again.
@@ -102,8 +112,16 @@ an earlier release (41ac3c5), and proves:
 - on the upgraded database, the release's safety backup restored by the maintenance login gives
   back the earlier release's database, the earlier release starts on it, and the release goes
   forward again;
-- a runtime login with CREATEROLE, BYPASSRLS, CREATE on `public` or membership of the owner is
-  refused by the start and by the release;
+- a runtime login with CREATEROLE, BYPASSRLS, CREATE on `public`, membership of the owner,
+  superuser, ownership of the database or ownership of a table in `public` is refused by the start
+  and by the release, and the refused release logs no run;
+- on an older database, a superuser runtime login stops the release before the safety backup and
+  the migrations, with the database unchanged;
+- a backup made before the logins were separated (schema 36, no rights for the runtime login),
+  restored from the Database Backup screen of an API serving with only the runtime and maintenance
+  connections, is upgraded, the runtime login is granted again, readiness turns green, the restore
+  is in the audit trail and the runtime login's scoped reads and writes and denied operations are
+  as before;
 - one login for everything still releases and serves.
 
 The regression harness also serves this build with separate logins (`candidate-roles-clean` and

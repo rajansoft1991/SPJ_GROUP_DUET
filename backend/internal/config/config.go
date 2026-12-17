@@ -66,8 +66,12 @@ type Config struct {
 	MaintenanceDatabaseURL string
 }
 
-// SeparateRoles reports whether the serving API uses its own runtime login, not the owner's.
-func (c Config) SeparateRoles() bool { return c.MigrationDatabaseURL != c.DatabaseURL }
+// SeparateRoles reports whether the logins are separate: an owner (MIGRATION_DATABASE_URL) or a
+// maintenance connection (MAINTENANCE_DATABASE_URL) other than DATABASE_URL is configured. Serving
+// needs only DATABASE_URL and MAINTENANCE_DATABASE_URL (docs/DATABASE_ROLES.md).
+func (c Config) SeparateRoles() bool {
+	return c.MigrationDatabaseURL != c.DatabaseURL || c.MaintenanceDatabaseURL != c.DatabaseURL
+}
 
 func (c Config) IsDev() bool { return c.Env == "development" }
 

@@ -1,8 +1,9 @@
 // Package dbroles keeps the database logins apart (F10): the owner runs migrations, the runtime
 // login serves the API with row-level reads and writes only, and the maintenance login takes and
 // restores backups by acting as the owner. deploy/db-roles.sql creates the logins once; every
-// release grants the runtime login what it needs (Grant), and every start checks that the
-// runtime login holds nothing more (Inspect).
+// release refuses a separate runtime login with more than row rights before it changes anything
+// (Check), then grants it what it needs (Grant), and every start checks that it holds nothing more
+// (Inspect). With separate logins, superuser, database or object ownership is refused too.
 package dbroles
 
 import (
@@ -88,7 +89,35 @@ func Grant(ctx context.Context, conn *pgx.Conn, runtime string) error {
 	if err != nil {
 		return err
 	}
-	return st.Problem()
+	return st.Problem(true)
+}
+
+// Check refuses, before the release changes anything, a separate runtime login that holds more
+// than row rights, the owner's rights included. It changes nothing; one login for everything (the
+// connection's own login is the runtime login) passes.
+func Check(ctx context.Context, conn *pgx.Conn, runtime string) error {
+	if runtime == "" {
+		return nil
+	}
+	var current string
+	var exists bool
+	if err := conn.QueryRow(ctx, `SELECT current_user, EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, runtime).Scan(&current, &exists); err != nil {
+		return err
+	}
+	if current == runtime {
+		return nil
+	}
+	if !exists {
+		return fmt.Errorf("the runtime login %q in DATABASE_URL does not exist; create it with deploy/db-roles.sql (docs/DATABASE_ROLES.md)", runtime)
+	}
+	st, err := inspectRole(ctx, conn, runtime)
+	if err != nil {
+		return err
+	}
+	if err := st.Problem(true); err != nil {
+		return fmt.Errorf("%w. Nothing was changed", err)
+	}
+	return nil
 }
 
 func idents(names []string) string {
@@ -103,19 +132,29 @@ func idents(names []string) string {
 type Status struct {
 	Role string
 	// Owner is true when the login is a superuser, owns the database or owns objects in it: one
-	// login for everything, as before F10. Allowed, but every start says so.
-	Owner bool
+	// login for everything, as before F10. Allowed only when the logins are not separate, and
+	// every start says so. OwnerWhy says which.
+	Owner    bool
+	OwnerWhy []string
 	// Excess lists rights a runtime login must not have. Empty for a least-privilege login.
 	Excess []string
 }
 
-// Problem returns an error when a separate runtime login holds more than it should.
-func (s Status) Problem() error {
-	if s.Owner || len(s.Excess) == 0 {
+// Problem returns an error when the runtime login holds more than it should. With separate logins
+// (separate true) the owner's rights count too; with one login for everything an owner is
+// accepted as before F10.
+func (s Status) Problem(separate bool) error {
+	excess := s.Excess
+	if separate {
+		excess = append(append([]string{}, s.OwnerWhy...), excess...)
+	} else if s.Owner {
+		return nil
+	}
+	if len(excess) == 0 {
 		return nil
 	}
 	return fmt.Errorf("the runtime database login %q has rights it must not have: %s. Fix it with deploy/db-roles.sql (docs/DATABASE_ROLES.md)",
-		s.Role, strings.Join(s.Excess, "; "))
+		s.Role, strings.Join(excess, "; "))
 }
 
 // Inspect reports on the login of the connection.
@@ -149,6 +188,14 @@ func inspectRole(ctx context.Context, q interface {
 		return s, fmt.Errorf("inspect database login %q: %w", role, err)
 	}
 	s.Owner = super || dbOwner || ownsObjects
+	for _, x := range []struct {
+		is   bool
+		what string
+	}{{super, "is a superuser"}, {dbOwner, "owns the database"}, {ownsObjects, "owns objects in schema public"}} {
+		if x.is {
+			s.OwnerWhy = append(s.OwnerWhy, x.what)
+		}
+	}
 	for _, x := range []struct {
 		bad  bool
 		what string

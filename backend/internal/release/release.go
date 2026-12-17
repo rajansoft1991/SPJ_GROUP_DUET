@@ -226,6 +226,11 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	if len(res.Before.Unknown) > 0 || res.Before.Backfills > BackfillVersion {
 		return res, res.Before.Problem()
 	}
+	// A separate runtime login with more than row rights stops the release before the safety
+	// backup, the grants and the migrations (F10, R1-5).
+	if err := dbroles.Check(ctx, conn, o.RuntimeRole); err != nil {
+		return res, err
+	}
 	// Migrations commit one at a time, so writers must be stopped first: a release never runs
 	// under a serving API (the maintenance window, docs/RELEASE.md).
 	if !o.WhileServing {
