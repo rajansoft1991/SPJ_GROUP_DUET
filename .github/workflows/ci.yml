@@ -50,6 +50,10 @@ jobs:
         run: go build ./...
       - name: Unit tests
         run: go test ./...
+      - name: Module boundaries (F12; must not skip)
+        run: |
+          go test -count=1 -v ./internal/archcheck/ | tee archcheck.log
+          ../scripts/ci/require-ran.sh archcheck.log TestRepositoryBoundaries TestModulesDocDiagram TestCheckCatchesViolations TestScanReadsSource
       # Database tests below are mandatory: SPJ_REQUIRE_DB_TESTS=1 turns a missing target into a failure,
       # and require-ran.sh fails the step when a test was skipped or did not run. Test databases must have
       # "test" in their name and be on localhost (internal/testdb).

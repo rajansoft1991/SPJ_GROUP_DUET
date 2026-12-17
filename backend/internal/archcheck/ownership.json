@@ -1,0 +1,1786 @@
+{
+ "modules": [
+  {
+   "id": "platform",
+   "name": "Platform services",
+   "layer": 0,
+   "responsibility": "Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules."
+  },
+  {
+   "id": "shared-libraries",
+   "name": "Shared libraries",
+   "layer": 1,
+   "responsibility": "Pure helpers shared by modules: money and GST calculation, PDF layout and CSV import parsing. No tables."
+  },
+  {
+   "id": "identity",
+   "name": "Identity and access",
+   "layer": 2,
+   "responsibility": "Sign-in, sessions, passwords, MFA, roles, permissions and the operational scope check (company, branch and business type selection)."
+  },
+  {
+   "id": "ledger-engine",
+   "name": "Ledger engine",
+   "layer": 3,
+   "responsibility": "Posts balanced journals for every module and keeps the chart of accounts and journal tables."
+  },
+  {
+   "id": "stock-engine",
+   "name": "Stock engine",
+   "layer": 3,
+   "responsibility": "Records stock moves, FIFO layers and costs for every module that moves stock."
+  },
+  {
+   "id": "tax-compliance",
+   "name": "GST e-invoice and e-way bill",
+   "layer": 3,
+   "responsibility": "E-invoice and e-way bill settings and records for sales and stock documents."
+  },
+  {
+   "id": "masters",
+   "name": "Shared masters",
+   "layer": 3,
+   "responsibility": "Group-wide master definitions, starting with units of measure."
+  },
+  {
+   "id": "organisation",
+   "name": "Organisation setup",
+   "layer": 4,
+   "responsibility": "The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin."
+  },
+  {
+   "id": "accounting",
+   "name": "Accounting",
+   "layer": 4,
+   "responsibility": "Payments and allocations, bank reconciliation, manual journals, account maintenance, fiscal closing and GST credit opening."
+  },
+  {
+   "id": "inventory",
+   "name": "Inventory and manufacturing",
+   "layer": 4,
+   "responsibility": "Items, stock levels, stock documents, bills of materials and production orders."
+  },
+  {
+   "id": "sales",
+   "name": "Sales and point of sale",
+   "layer": 4,
+   "responsibility": "Customers, sales invoices, document mail and point-of-sale sessions, sales and returns."
+  },
+  {
+   "id": "purchase",
+   "name": "Purchase",
+   "layer": 4,
+   "responsibility": "Suppliers, goods receipts and purchase bills."
+  },
+  {
+   "id": "trade-documents",
+   "name": "Orders and notes",
+   "layer": 4,
+   "responsibility": "Quotations, sales and purchase orders, and credit and debit notes against sales and purchase documents."
+  },
+  {
+   "id": "hr",
+   "name": "HR and payroll",
+   "layer": 4,
+   "responsibility": "Employees, attendance, leave and payroll."
+  },
+  {
+   "id": "reports",
+   "name": "Reports",
+   "layer": 4,
+   "responsibility": "Read-only financial, GST, sales, purchase and inventory reports."
+  },
+  {
+   "id": "operations",
+   "name": "Operations",
+   "layer": 5,
+   "responsibility": "Backup and restore, release and upgrade checks, readiness, database roles, demo seed data, recovery and regression evidence, and this boundary check."
+  },
+  {
+   "id": "composition",
+   "name": "API composition",
+   "layer": 6,
+   "responsibility": "The API binary: wires every module's handlers into the versioned router."
+  },
+  {
+   "id": "client-shell",
+   "name": "Client shell",
+   "layer": 0,
+   "responsibility": "Frontend only: the app frame, navigation, menus, shared UI and document widgets, the API client and the test harness. Not part of the Go call graph."
+  }
+ ],
+ "packages": {
+  "cmd/api": "composition",
+  "internal/admin": "organisation",
+  "internal/archcheck": "operations",
+  "internal/audit": "platform",
+  "internal/auth": "identity",
+  "internal/authz": "identity",
+  "internal/backup": "operations",
+  "internal/config": "platform",
+  "internal/csvimport": "shared-libraries",
+  "internal/db": "platform",
+  "internal/dbroles": "operations",
+  "internal/einvoice": "tax-compliance",
+  "internal/finance": "accounting",
+  "internal/hr": "hr",
+  "internal/httpx": "platform",
+  "internal/inventory": "inventory",
+  "internal/ledger": "ledger-engine",
+  "internal/mail": "platform",
+  "internal/manufacturing": "inventory",
+  "internal/masters": "masters",
+  "internal/notes": "trade-documents",
+  "internal/opscope": "identity",
+  "internal/orders": "trade-documents",
+  "internal/pdfdoc": "shared-libraries",
+  "internal/pos": "sales",
+  "internal/purchase": "purchase",
+  "internal/readiness": "operations",
+  "internal/receipts": "purchase",
+  "internal/recovery": "operations",
+  "internal/recyclebin": "organisation",
+  "internal/regression": "operations",
+  "internal/release": "operations",
+  "internal/reports": "reports",
+  "internal/sales": "sales",
+  "internal/seed": "operations",
+  "internal/stock": "stock-engine",
+  "internal/tax": "shared-libraries",
+  "internal/testdb": "platform"
+ },
+ "tables": {
+  "accounts": "ledger-engine",
+  "actions": "identity",
+  "attendance": "hr",
+  "audit_log": "platform",
+  "bank_clearances": "accounting",
+  "bank_reconciliations": "accounting",
+  "bom_lines": "inventory",
+  "boms": "inventory",
+  "branch_business_types": "organisation",
+  "branches": "organisation",
+  "business_categories": "organisation",
+  "business_category_modules": "organisation",
+  "business_sub_categories": "organisation",
+  "business_sub_category_modules": "organisation",
+  "business_type_modules": "organisation",
+  "business_types": "organisation",
+  "companies": "organisation",
+  "company_business_types": "organisation",
+  "company_groups": "organisation",
+  "company_modules": "organisation",
+  "customers": "sales",
+  "document_emails": "sales",
+  "einvoice_settings": "tax-compliance",
+  "einvoices": "tax-compliance",
+  "employees": "hr",
+  "ewaybill_settings": "tax-compliance",
+  "ewaybills": "tax-compliance",
+  "fiscal_closings": "accounting",
+  "goods_receipt_lines": "purchase",
+  "goods_receipts": "purchase",
+  "gst_credit_opening": "accounting",
+  "item_branch_levels": "inventory",
+  "items": "inventory",
+  "journal_entries": "ledger-engine",
+  "journal_lines": "ledger-engine",
+  "leave_requests": "hr",
+  "leave_types": "hr",
+  "locations": "organisation",
+  "mfa_challenges": "identity",
+  "mfa_recovery_codes": "identity",
+  "modules": "organisation",
+  "note_lines": "trade-documents",
+  "notes": "trade-documents",
+  "number_series": "organisation",
+  "order_lines": "trade-documents",
+  "orders": "trade-documents",
+  "password_history": "identity",
+  "password_reset_tokens": "identity",
+  "payment_allocations": "accounting",
+  "payments": "accounting",
+  "payroll_runs": "hr",
+  "payroll_settings": "hr",
+  "payslips": "hr",
+  "pos_return_lines": "sales",
+  "pos_returns": "sales",
+  "pos_sale_lines": "sales",
+  "pos_sales": "sales",
+  "pos_sessions": "sales",
+  "production_order_lines": "inventory",
+  "production_order_outputs": "inventory",
+  "production_orders": "inventory",
+  "purchase_bill_lines": "purchase",
+  "purchase_bills": "purchase",
+  "release_log": "operations",
+  "release_state": "operations",
+  "resource_actions": "identity",
+  "resources": "identity",
+  "restore_pending": "operations",
+  "role_approval_limits": "identity",
+  "role_assignments": "identity",
+  "role_permissions": "identity",
+  "roles": "identity",
+  "sales_invoice_lines": "sales",
+  "sales_invoices": "sales",
+  "sessions": "identity",
+  "stock_costs": "stock-engine",
+  "stock_doc_lines": "inventory",
+  "stock_docs": "inventory",
+  "stock_layers": "stock-engine",
+  "stock_moves": "stock-engine",
+  "suppliers": "purchase",
+  "units_of_measure": "masters",
+  "user_permission_overrides": "identity",
+  "users": "identity"
+ },
+ "frontend": {
+  "app/(auth)/change-password": "identity",
+  "app/(auth)/forgot-password": "identity",
+  "app/(auth)/layout.tsx": "identity",
+  "app/(auth)/login": "identity",
+  "app/(auth)/reset-password": "identity",
+  "app/(auth)/setup-two-step": "identity",
+  "app/c/[companyId]/[module]": "client-shell",
+  "app/c/[companyId]/account": "identity",
+  "app/c/[companyId]/admin": "organisation",
+  "app/c/[companyId]/admin/audit": "platform",
+  "app/c/[companyId]/admin/backups": "operations",
+  "app/c/[companyId]/admin/roles": "identity",
+  "app/c/[companyId]/admin/users": "identity",
+  "app/c/[companyId]/dashboard": "client-shell",
+  "app/c/[companyId]/finance": "accounting",
+  "app/c/[companyId]/hr": "hr",
+  "app/c/[companyId]/inventory": "inventory",
+  "app/c/[companyId]/layout.tsx": "client-shell",
+  "app/c/[companyId]/manufacturing": "inventory",
+  "app/c/[companyId]/masters": "masters",
+  "app/c/[companyId]/payroll": "hr",
+  "app/c/[companyId]/pos": "sales",
+  "app/c/[companyId]/purchase": "purchase",
+  "app/c/[companyId]/purchase/debit-notes": "trade-documents",
+  "app/c/[companyId]/purchase/orders": "trade-documents",
+  "app/c/[companyId]/reports": "reports",
+  "app/c/[companyId]/sales": "sales",
+  "app/c/[companyId]/sales/credit-notes": "trade-documents",
+  "app/c/[companyId]/sales/einvoices": "tax-compliance",
+  "app/c/[companyId]/sales/ewaybills": "tax-compliance",
+  "app/c/[companyId]/sales/orders": "trade-documents",
+  "app/c/[companyId]/sales/quotations": "trade-documents",
+  "app/favicon.ico": "client-shell",
+  "app/globals.css": "client-shell",
+  "app/layout.tsx": "client-shell",
+  "app/page.tsx": "client-shell",
+  "app/providers.tsx": "client-shell",
+  "app/select-company": "identity",
+  "components/account": "identity",
+  "components/admin": "organisation",
+  "components/auth": "identity",
+  "components/documents": "client-shell",
+  "components/einvoice": "tax-compliance",
+  "components/entry-forms.test.tsx": "client-shell",
+  "components/ewaybill": "tax-compliance",
+  "components/finance": "accounting",
+  "components/hr": "hr",
+  "components/inventory": "inventory",
+  "components/manufacturing": "inventory",
+  "components/masters": "masters",
+  "components/notes": "trade-documents",
+  "components/orders": "trade-documents",
+  "components/payroll": "hr",
+  "components/pos": "sales",
+  "components/purchase": "purchase",
+  "components/receipts": "purchase",
+  "components/reports": "reports",
+  "components/sales": "sales",
+  "components/shell": "client-shell",
+  "components/ui": "client-shell",
+  "components/views": "client-shell",
+  "lib/admin.ts": "organisation",
+  "lib/api.ts": "client-shell",
+  "lib/backup.ts": "operations",
+  "lib/context-steps.ts": "identity",
+  "lib/documents.ts": "client-shell",
+  "lib/einvoice.ts": "tax-compliance",
+  "lib/entry-context.test.tsx": "identity",
+  "lib/ewaybill.ts": "tax-compliance",
+  "lib/finance.ts": "accounting",
+  "lib/form-context.ts": "identity",
+  "lib/hr.ts": "hr",
+  "lib/inventory.ts": "inventory",
+  "lib/manufacturing.ts": "inventory",
+  "lib/masters.ts": "masters",
+  "lib/menu.ts": "client-shell",
+  "lib/navigation.test.ts": "client-shell",
+  "lib/navigation.ts": "client-shell",
+  "lib/notes.ts": "trade-documents",
+  "lib/operational-context.ts": "identity",
+  "lib/orders.ts": "trade-documents",
+  "lib/password-policy.ts": "identity",
+  "lib/permissions.ts": "identity",
+  "lib/pos.ts": "sales",
+  "lib/preference-defaults.ts": "identity",
+  "lib/preferences.tsx": "identity",
+  "lib/purchase.ts": "purchase",
+  "lib/receipts.ts": "purchase",
+  "lib/recyclebin.ts": "organisation",
+  "lib/reports.ts": "reports",
+  "lib/sales.ts": "sales",
+  "lib/session.tsx": "identity",
+  "lib/types.ts": "client-shell",
+  "lib/unsaved.ts": "client-shell",
+  "lib/use-document-title.ts": "client-shell",
+  "lib/utils.ts": "client-shell",
+  "proxy.ts": "identity",
+  "test": "client-shell"
+ },
+ "calls": [
+  {
+   "from": "accounting",
+   "to": "identity",
+   "via": "sign-in, permission and operational scope checks"
+  },
+  {
+   "from": "accounting",
+   "to": "ledger-engine",
+   "via": "journal posting"
+  },
+  {
+   "from": "accounting",
+   "to": "platform",
+   "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "accounting",
+   "to": "shared-libraries",
+   "via": "money and GST maths, PDF and CSV helpers"
+  },
+  {
+   "from": "accounting",
+   "to": "tax-compliance",
+   "via": "e-invoice and e-way bill settings and generation"
+  },
+  {
+   "from": "composition",
+   "to": "accounting",
+   "via": "mounts the module's HTTP handlers"
+  },
+  {
+   "from": "composition",
+   "to": "hr",
+   "via": "mounts the module's HTTP handlers"
+  },
+  {
+   "from": "composition",
+   "to": "identity",
+   "via": "mounts the module's HTTP handlers"
+  },
+  {
+   "from": "composition",
+   "to": "inventory",
+   "via": "mounts the module's HTTP handlers"
+  },
+  {
+   "from": "composition",
+   "to": "masters",
+   "via": "mounts the module's HTTP handlers"
+  },
+  {
+   "from": "composition",
+   "to": "operations",
+   "via": "health, readiness and backup handlers"
+  },
+  {
+   "from": "composition",
+   "to": "organisation",
+   "via": "mounts the module's HTTP handlers"
+  },
+  {
+   "from": "composition",
+   "to": "platform",
+   "via": "mounts the module's HTTP handlers"
+  },
+  {
+   "from": "composition",
+   "to": "purchase",
+   "via": "mounts the module's HTTP handlers"
+  },
+  {
+   "from": "composition",
+   "to": "reports",
+   "via": "mounts the module's HTTP handlers"
+  },
+  {
+   "from": "composition",
+   "to": "sales",
+   "via": "mounts the module's HTTP handlers"
+  },
+  {
+   "from": "composition",
+   "to": "tax-compliance",
+   "via": "mounts the module's HTTP handlers"
+  },
+  {
+   "from": "composition",
+   "to": "trade-documents",
+   "via": "mounts the module's HTTP handlers"
+  },
+  {
+   "from": "hr",
+   "to": "identity",
+   "via": "sign-in, permission and operational scope checks"
+  },
+  {
+   "from": "hr",
+   "to": "ledger-engine",
+   "via": "journal posting"
+  },
+  {
+   "from": "hr",
+   "to": "platform",
+   "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "hr",
+   "to": "shared-libraries",
+   "via": "money and GST maths, PDF and CSV helpers"
+  },
+  {
+   "from": "identity",
+   "to": "platform",
+   "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "inventory",
+   "to": "identity",
+   "via": "sign-in, permission and operational scope checks"
+  },
+  {
+   "from": "inventory",
+   "to": "ledger-engine",
+   "via": "journal posting"
+  },
+  {
+   "from": "inventory",
+   "to": "masters",
+   "via": "unit of measure lookups"
+  },
+  {
+   "from": "inventory",
+   "to": "platform",
+   "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "inventory",
+   "to": "shared-libraries",
+   "via": "money and GST maths, PDF and CSV helpers"
+  },
+  {
+   "from": "inventory",
+   "to": "stock-engine",
+   "via": "stock moves and costing"
+  },
+  {
+   "from": "inventory",
+   "to": "tax-compliance",
+   "via": "e-invoice and e-way bill settings and generation"
+  },
+  {
+   "from": "ledger-engine",
+   "to": "platform",
+   "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "ledger-engine",
+   "to": "shared-libraries",
+   "via": "money and GST maths, PDF and CSV helpers"
+  },
+  {
+   "from": "masters",
+   "to": "identity",
+   "via": "sign-in, permission and operational scope checks"
+  },
+  {
+   "from": "masters",
+   "to": "platform",
+   "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "operations",
+   "to": "identity",
+   "via": "backup handlers' permission checks and demo users"
+  },
+  {
+   "from": "operations",
+   "to": "ledger-engine",
+   "via": "release backfill and demo chart of accounts"
+  },
+  {
+   "from": "operations",
+   "to": "masters",
+   "via": "demo seed data"
+  },
+  {
+   "from": "operations",
+   "to": "platform",
+   "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "operations",
+   "to": "shared-libraries",
+   "via": "money and GST maths, PDF and CSV helpers"
+  },
+  {
+   "from": "operations",
+   "to": "stock-engine",
+   "via": "release backfill and demo stock adjustments"
+  },
+  {
+   "from": "organisation",
+   "to": "identity",
+   "via": "sign-in, permission and operational scope checks"
+  },
+  {
+   "from": "organisation",
+   "to": "platform",
+   "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "organisation",
+   "to": "shared-libraries",
+   "via": "money and GST maths, PDF and CSV helpers"
+  },
+  {
+   "from": "organisation",
+   "to": "stock-engine",
+   "via": "company costing method setting (stock.SetCostingMethod)"
+  },
+  {
+   "from": "organisation",
+   "to": "tax-compliance",
+   "via": "company e-invoice and e-way bill settings screen"
+  },
+  {
+   "from": "purchase",
+   "to": "identity",
+   "via": "sign-in, permission and operational scope checks"
+  },
+  {
+   "from": "purchase",
+   "to": "ledger-engine",
+   "via": "journal posting"
+  },
+  {
+   "from": "purchase",
+   "to": "platform",
+   "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "purchase",
+   "to": "shared-libraries",
+   "via": "money and GST maths, PDF and CSV helpers"
+  },
+  {
+   "from": "purchase",
+   "to": "stock-engine",
+   "via": "stock moves and costing"
+  },
+  {
+   "from": "reports",
+   "to": "identity",
+   "via": "sign-in, permission and operational scope checks"
+  },
+  {
+   "from": "reports",
+   "to": "platform",
+   "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "reports",
+   "to": "shared-libraries",
+   "via": "money and GST maths, PDF and CSV helpers"
+  },
+  {
+   "from": "reports",
+   "to": "stock-engine",
+   "via": "stock moves and costing"
+  },
+  {
+   "from": "sales",
+   "to": "identity",
+   "via": "sign-in, permission and operational scope checks"
+  },
+  {
+   "from": "sales",
+   "to": "ledger-engine",
+   "via": "journal posting"
+  },
+  {
+   "from": "sales",
+   "to": "platform",
+   "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "sales",
+   "to": "shared-libraries",
+   "via": "money and GST maths, PDF and CSV helpers"
+  },
+  {
+   "from": "sales",
+   "to": "stock-engine",
+   "via": "stock moves and costing"
+  },
+  {
+   "from": "sales",
+   "to": "tax-compliance",
+   "via": "e-invoice and e-way bill settings and generation"
+  },
+  {
+   "from": "stock-engine",
+   "to": "platform",
+   "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "stock-engine",
+   "to": "shared-libraries",
+   "via": "money and GST maths, PDF and CSV helpers"
+  },
+  {
+   "from": "tax-compliance",
+   "to": "identity",
+   "via": "sign-in, permission and operational scope checks"
+  },
+  {
+   "from": "tax-compliance",
+   "to": "platform",
+   "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "tax-compliance",
+   "to": "shared-libraries",
+   "via": "money and GST maths, PDF and CSV helpers"
+  },
+  {
+   "from": "trade-documents",
+   "to": "identity",
+   "via": "sign-in, permission and operational scope checks"
+  },
+  {
+   "from": "trade-documents",
+   "to": "ledger-engine",
+   "via": "journal posting"
+  },
+  {
+   "from": "trade-documents",
+   "to": "platform",
+   "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "trade-documents",
+   "to": "shared-libraries",
+   "via": "money and GST maths, PDF and CSV helpers"
+  },
+  {
+   "from": "trade-documents",
+   "to": "stock-engine",
+   "via": "stock moves and costing"
+  },
+  {
+   "from": "trade-documents",
+   "to": "tax-compliance",
+   "via": "e-invoice and e-way bill settings and generation"
+  }
+ ],
+ "reads": [
+  {
+   "from": "accounting",
+   "to": "hr",
+   "via": "party balances, allocations and GST credit from source documents",
+   "tables": [
+    "payroll_runs"
+   ]
+  },
+  {
+   "from": "accounting",
+   "to": "identity",
+   "via": "user names on documents and audit views",
+   "tables": [
+    "users"
+   ]
+  },
+  {
+   "from": "accounting",
+   "to": "inventory",
+   "via": "party balances, allocations and GST credit from source documents",
+   "tables": [
+    "items",
+    "production_orders",
+    "stock_doc_lines",
+    "stock_docs"
+   ]
+  },
+  {
+   "from": "accounting",
+   "to": "ledger-engine",
+   "via": "journal and account balances",
+   "tables": [
+    "accounts",
+    "journal_entries",
+    "journal_lines"
+   ]
+  },
+  {
+   "from": "accounting",
+   "to": "organisation",
+   "via": "company, branch and business type context",
+   "tables": [
+    "branches",
+    "companies"
+   ]
+  },
+  {
+   "from": "accounting",
+   "to": "purchase",
+   "via": "party balances, allocations and GST credit from source documents",
+   "tables": [
+    "goods_receipts",
+    "purchase_bill_lines",
+    "purchase_bills",
+    "suppliers"
+   ]
+  },
+  {
+   "from": "accounting",
+   "to": "sales",
+   "via": "party balances, allocations and GST credit from source documents",
+   "tables": [
+    "customers",
+    "pos_return_lines",
+    "pos_returns",
+    "pos_sale_lines",
+    "pos_sales",
+    "pos_sessions",
+    "sales_invoice_lines",
+    "sales_invoices"
+   ]
+  },
+  {
+   "from": "accounting",
+   "to": "trade-documents",
+   "via": "party balances, allocations and GST credit from source documents",
+   "tables": [
+    "note_lines",
+    "notes"
+   ]
+  },
+  {
+   "from": "hr",
+   "to": "identity",
+   "via": "user names on documents and audit views",
+   "tables": [
+    "users"
+   ]
+  },
+  {
+   "from": "hr",
+   "to": "ledger-engine",
+   "via": "journal and account balances",
+   "tables": [
+    "journal_entries"
+   ]
+  },
+  {
+   "from": "hr",
+   "to": "organisation",
+   "via": "company, branch and business type context",
+   "tables": [
+    "branches",
+    "companies"
+   ]
+  },
+  {
+   "from": "identity",
+   "to": "organisation",
+   "via": "scope resolution: grants by group, category, sub-category, type, company and branch",
+   "tables": [
+    "branch_business_types",
+    "branches",
+    "business_categories",
+    "business_sub_categories",
+    "business_types",
+    "companies",
+    "company_business_types",
+    "company_groups",
+    "modules"
+   ]
+  },
+  {
+   "from": "inventory",
+   "to": "identity",
+   "via": "user names on documents and audit views",
+   "tables": [
+    "users"
+   ]
+  },
+  {
+   "from": "inventory",
+   "to": "ledger-engine",
+   "via": "journal and account balances",
+   "tables": [
+    "journal_entries"
+   ]
+  },
+  {
+   "from": "inventory",
+   "to": "organisation",
+   "via": "company, branch and business type context",
+   "tables": [
+    "branches",
+    "companies"
+   ]
+  },
+  {
+   "from": "inventory",
+   "to": "stock-engine",
+   "via": "stock quantities and costs",
+   "tables": [
+    "stock_costs",
+    "stock_layers",
+    "stock_moves"
+   ]
+  },
+  {
+   "from": "ledger-engine",
+   "to": "accounting",
+   "via": "posting sources: reads the documents it turns into journals",
+   "tables": [
+    "fiscal_closings",
+    "payment_allocations",
+    "payments"
+   ]
+  },
+  {
+   "from": "ledger-engine",
+   "to": "hr",
+   "via": "posting sources: reads the documents it turns into journals",
+   "tables": [
+    "payroll_runs",
+    "payslips"
+   ]
+  },
+  {
+   "from": "ledger-engine",
+   "to": "inventory",
+   "via": "posting sources: reads the documents it turns into journals",
+   "tables": [
+    "items",
+    "production_orders",
+    "stock_doc_lines",
+    "stock_docs"
+   ]
+  },
+  {
+   "from": "ledger-engine",
+   "to": "organisation",
+   "via": "company, branch and business type context",
+   "tables": [
+    "branches",
+    "companies"
+   ]
+  },
+  {
+   "from": "ledger-engine",
+   "to": "purchase",
+   "via": "posting sources: reads the documents it turns into journals",
+   "tables": [
+    "goods_receipt_lines",
+    "goods_receipts",
+    "purchase_bill_lines",
+    "purchase_bills"
+   ]
+  },
+  {
+   "from": "ledger-engine",
+   "to": "sales",
+   "via": "posting sources: reads the documents it turns into journals",
+   "tables": [
+    "pos_return_lines",
+    "pos_returns",
+    "pos_sale_lines",
+    "pos_sales",
+    "pos_sessions",
+    "sales_invoice_lines",
+    "sales_invoices"
+   ]
+  },
+  {
+   "from": "ledger-engine",
+   "to": "stock-engine",
+   "via": "posting sources: reads the documents it turns into journals",
+   "tables": [
+    "stock_moves"
+   ]
+  },
+  {
+   "from": "ledger-engine",
+   "to": "trade-documents",
+   "via": "posting sources: reads the documents it turns into journals",
+   "tables": [
+    "note_lines",
+    "notes"
+   ]
+  },
+  {
+   "from": "masters",
+   "to": "identity",
+   "via": "who may edit shared masters",
+   "tables": [
+    "actions",
+    "resources",
+    "role_assignments",
+    "role_permissions",
+    "users"
+   ]
+  },
+  {
+   "from": "masters",
+   "to": "inventory",
+   "via": "units in use by items before a unit is closed",
+   "tables": [
+    "items"
+   ]
+  },
+  {
+   "from": "masters",
+   "to": "organisation",
+   "via": "company, branch and business type context",
+   "tables": [
+    "companies",
+    "company_groups"
+   ]
+  },
+  {
+   "from": "masters",
+   "to": "platform",
+   "via": "audit history",
+   "tables": [
+    "audit_log"
+   ]
+  },
+  {
+   "from": "operations",
+   "to": "identity",
+   "via": "user names on documents and audit views",
+   "tables": [
+    "actions",
+    "resource_actions",
+    "resources",
+    "roles",
+    "users"
+   ]
+  },
+  {
+   "from": "operations",
+   "to": "inventory",
+   "via": "release backfill and demo seed checks",
+   "tables": [
+    "boms",
+    "items",
+    "stock_docs"
+   ]
+  },
+  {
+   "from": "operations",
+   "to": "ledger-engine",
+   "via": "release backfill and demo seed checks",
+   "tables": [
+    "accounts",
+    "journal_entries"
+   ]
+  },
+  {
+   "from": "operations",
+   "to": "organisation",
+   "via": "company, branch and business type context",
+   "tables": [
+    "branches",
+    "business_categories",
+    "business_sub_categories",
+    "business_types",
+    "companies",
+    "company_groups",
+    "modules"
+   ]
+  },
+  {
+   "from": "operations",
+   "to": "purchase",
+   "via": "release backfill and demo seed checks",
+   "tables": [
+    "suppliers"
+   ]
+  },
+  {
+   "from": "operations",
+   "to": "sales",
+   "via": "release backfill and demo seed checks",
+   "tables": [
+    "customers"
+   ]
+  },
+  {
+   "from": "operations",
+   "to": "stock-engine",
+   "via": "release backfill and demo seed checks",
+   "tables": [
+    "stock_moves"
+   ]
+  },
+  {
+   "from": "organisation",
+   "to": "identity",
+   "via": "user and role administration screens",
+   "tables": [
+    "actions",
+    "password_reset_tokens",
+    "resource_actions",
+    "resources",
+    "role_approval_limits",
+    "role_assignments",
+    "role_permissions",
+    "roles",
+    "user_permission_overrides",
+    "users"
+   ]
+  },
+  {
+   "from": "organisation",
+   "to": "inventory",
+   "via": "recycle bin lists deleted documents and masters",
+   "tables": [
+    "boms",
+    "items",
+    "production_orders"
+   ]
+  },
+  {
+   "from": "organisation",
+   "to": "platform",
+   "via": "audit history",
+   "tables": [
+    "audit_log"
+   ]
+  },
+  {
+   "from": "organisation",
+   "to": "purchase",
+   "via": "recycle bin lists deleted documents and masters",
+   "tables": [
+    "goods_receipts",
+    "purchase_bills"
+   ]
+  },
+  {
+   "from": "organisation",
+   "to": "sales",
+   "via": "recycle bin lists deleted documents and masters",
+   "tables": [
+    "sales_invoices"
+   ]
+  },
+  {
+   "from": "organisation",
+   "to": "trade-documents",
+   "via": "recycle bin lists deleted documents and masters",
+   "tables": [
+    "notes",
+    "orders"
+   ]
+  },
+  {
+   "from": "purchase",
+   "to": "identity",
+   "via": "user names on documents and audit views",
+   "tables": [
+    "users"
+   ]
+  },
+  {
+   "from": "purchase",
+   "to": "inventory",
+   "via": "item details and stock documents",
+   "tables": [
+    "items"
+   ]
+  },
+  {
+   "from": "purchase",
+   "to": "organisation",
+   "via": "company, branch and business type context",
+   "tables": [
+    "branches",
+    "business_types",
+    "companies"
+   ]
+  },
+  {
+   "from": "purchase",
+   "to": "trade-documents",
+   "via": "goods receipts and bills created from purchase orders",
+   "tables": [
+    "order_lines",
+    "orders"
+   ]
+  },
+  {
+   "from": "reports",
+   "to": "inventory",
+   "via": "report data",
+   "tables": [
+    "item_branch_levels",
+    "items"
+   ]
+  },
+  {
+   "from": "reports",
+   "to": "ledger-engine",
+   "via": "report data",
+   "tables": [
+    "accounts",
+    "journal_entries"
+   ]
+  },
+  {
+   "from": "reports",
+   "to": "organisation",
+   "via": "company, branch and business type context",
+   "tables": [
+    "branches",
+    "business_types",
+    "companies"
+   ]
+  },
+  {
+   "from": "reports",
+   "to": "sales",
+   "via": "report data",
+   "tables": [
+    "sales_invoices"
+   ]
+  },
+  {
+   "from": "reports",
+   "to": "stock-engine",
+   "via": "report data",
+   "tables": [
+    "stock_moves"
+   ]
+  },
+  {
+   "from": "reports",
+   "to": "trade-documents",
+   "via": "report data",
+   "tables": [
+    "note_lines",
+    "notes"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "identity",
+   "via": "user names on documents and audit views",
+   "tables": [
+    "users"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "inventory",
+   "via": "item details and stock documents",
+   "tables": [
+    "items"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "ledger-engine",
+   "via": "journal and account balances",
+   "tables": [
+    "journal_entries"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "organisation",
+   "via": "company, branch and business type context",
+   "tables": [
+    "branches",
+    "business_types",
+    "companies"
+   ]
+  },
+  {
+   "from": "stock-engine",
+   "to": "inventory",
+   "via": "stock sources: reads the documents it turns into stock moves",
+   "tables": [
+    "item_branch_levels",
+    "items",
+    "production_order_lines",
+    "production_order_outputs",
+    "production_orders",
+    "stock_doc_lines",
+    "stock_docs"
+   ]
+  },
+  {
+   "from": "stock-engine",
+   "to": "organisation",
+   "via": "company, branch and business type context",
+   "tables": [
+    "branches",
+    "companies"
+   ]
+  },
+  {
+   "from": "stock-engine",
+   "to": "purchase",
+   "via": "stock sources: reads the documents it turns into stock moves",
+   "tables": [
+    "goods_receipt_lines",
+    "goods_receipts",
+    "purchase_bill_lines",
+    "purchase_bills"
+   ]
+  },
+  {
+   "from": "stock-engine",
+   "to": "sales",
+   "via": "stock sources: reads the documents it turns into stock moves",
+   "tables": [
+    "pos_return_lines",
+    "pos_returns",
+    "pos_sale_lines",
+    "pos_sales",
+    "sales_invoice_lines",
+    "sales_invoices"
+   ]
+  },
+  {
+   "from": "stock-engine",
+   "to": "trade-documents",
+   "via": "stock sources: reads the documents it turns into stock moves",
+   "tables": [
+    "note_lines",
+    "notes"
+   ]
+  },
+  {
+   "from": "tax-compliance",
+   "to": "identity",
+   "via": "user names on documents and audit views",
+   "tables": [
+    "users"
+   ]
+  },
+  {
+   "from": "tax-compliance",
+   "to": "inventory",
+   "via": "source documents for e-invoices and e-way bills",
+   "tables": [
+    "items",
+    "stock_doc_lines",
+    "stock_docs"
+   ]
+  },
+  {
+   "from": "tax-compliance",
+   "to": "organisation",
+   "via": "company, branch and business type context",
+   "tables": [
+    "branches",
+    "companies"
+   ]
+  },
+  {
+   "from": "tax-compliance",
+   "to": "sales",
+   "via": "source documents for e-invoices and e-way bills",
+   "tables": [
+    "customers",
+    "pos_sale_lines",
+    "pos_sales",
+    "sales_invoice_lines",
+    "sales_invoices"
+   ]
+  },
+  {
+   "from": "tax-compliance",
+   "to": "trade-documents",
+   "via": "source documents for e-invoices and e-way bills",
+   "tables": [
+    "note_lines",
+    "notes"
+   ]
+  },
+  {
+   "from": "trade-documents",
+   "to": "identity",
+   "via": "user names on documents and audit views",
+   "tables": [
+    "users"
+   ]
+  },
+  {
+   "from": "trade-documents",
+   "to": "inventory",
+   "via": "item details and stock documents",
+   "tables": [
+    "items"
+   ]
+  },
+  {
+   "from": "trade-documents",
+   "to": "organisation",
+   "via": "company, branch and business type context",
+   "tables": [
+    "branches",
+    "business_types",
+    "companies"
+   ]
+  },
+  {
+   "from": "trade-documents",
+   "to": "purchase",
+   "via": "order conversion and notes against invoices and bills",
+   "tables": [
+    "goods_receipt_lines",
+    "goods_receipts",
+    "purchase_bills"
+   ]
+  },
+  {
+   "from": "trade-documents",
+   "to": "sales",
+   "via": "order conversion and notes against invoices and bills",
+   "tables": [
+    "sales_invoices"
+   ]
+  }
+ ],
+ "write_exceptions": [
+  {
+   "package": "internal/admin",
+   "table": "role_approval_limits",
+   "reason": "User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/admin",
+   "table": "role_assignments",
+   "reason": "User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/admin",
+   "table": "role_permissions",
+   "reason": "User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/admin",
+   "table": "roles",
+   "reason": "User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/admin",
+   "table": "user_permission_overrides",
+   "reason": "User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/admin",
+   "table": "users",
+   "reason": "User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/finance",
+   "table": "accounts",
+   "reason": "Manual journals, voiding and account maintenance write the ledger tables directly instead of through the ledger engine. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/finance",
+   "table": "journal_entries",
+   "reason": "Manual journals, voiding and account maintenance write the ledger tables directly instead of through the ledger engine. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/finance",
+   "table": "journal_lines",
+   "reason": "Manual journals, voiding and account maintenance write the ledger tables directly instead of through the ledger engine. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/orders",
+   "table": "sales_invoices",
+   "reason": "Converting an order creates the invoice or bill in the same transaction. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/orders",
+   "table": "sales_invoice_lines",
+   "reason": "Converting an order creates the invoice or bill in the same transaction. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/orders",
+   "table": "purchase_bills",
+   "reason": "Converting an order creates the invoice or bill in the same transaction. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/orders",
+   "table": "purchase_bill_lines",
+   "reason": "Converting an order creates the invoice or bill in the same transaction. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/stock",
+   "table": "companies",
+   "reason": "Costing method change (stock.SetCostingMethod) updates companies.costing_method. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/stock",
+   "table": "production_orders",
+   "reason": "Costing writes computed unit costs back onto stock and production documents. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/stock",
+   "table": "production_order_lines",
+   "reason": "Costing writes computed unit costs back onto stock and production documents. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/stock",
+   "table": "production_order_outputs",
+   "reason": "Costing writes computed unit costs back onto stock and production documents. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/stock",
+   "table": "stock_doc_lines",
+   "reason": "Costing writes computed unit costs back onto stock and production documents. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/finance",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12."
+  },
+  {
+   "package": "internal/hr",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12."
+  },
+  {
+   "package": "internal/inventory",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12."
+  },
+  {
+   "package": "internal/manufacturing",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12."
+  },
+  {
+   "package": "internal/notes",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12."
+  },
+  {
+   "package": "internal/orders",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12."
+  },
+  {
+   "package": "internal/pos",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12."
+  },
+  {
+   "package": "internal/purchase",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12."
+  },
+  {
+   "package": "internal/receipts",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12."
+  },
+  {
+   "package": "internal/sales",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "audit_log",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "bom_lines",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "boms",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "branches",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "business_categories",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "business_category_modules",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "business_sub_categories",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "business_type_modules",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "business_types",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "companies",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "company_business_types",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "company_groups",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "customers",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "items",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "journal_entries",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "journal_lines",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "locations",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "number_series",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "production_order_lines",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "production_orders",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "role_assignments",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "role_permissions",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "roles",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "stock_doc_lines",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "stock_docs",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "suppliers",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/seed",
+   "table": "users",
+   "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  }
+ ],
+ "dynamic_writers": [
+  {
+   "package": "internal/admin",
+   "table": "business_categories",
+   "reason": "One handler serves the three classification levels and their module lists; the table comes from a fixed map in group.go and recyclebin.go. Same module."
+  },
+  {
+   "package": "internal/admin",
+   "table": "business_sub_categories",
+   "reason": "One handler serves the three classification levels and their module lists; the table comes from a fixed map in group.go and recyclebin.go. Same module."
+  },
+  {
+   "package": "internal/admin",
+   "table": "business_types",
+   "reason": "One handler serves the three classification levels and their module lists; the table comes from a fixed map in group.go and recyclebin.go. Same module."
+  },
+  {
+   "package": "internal/admin",
+   "table": "business_category_modules",
+   "reason": "One handler serves the three classification levels and their module lists; the table comes from a fixed map in group.go and recyclebin.go. Same module."
+  },
+  {
+   "package": "internal/admin",
+   "table": "business_sub_category_modules",
+   "reason": "One handler serves the three classification levels and their module lists; the table comes from a fixed map in group.go and recyclebin.go. Same module."
+  },
+  {
+   "package": "internal/admin",
+   "table": "business_type_modules",
+   "reason": "One handler serves the three classification levels and their module lists; the table comes from a fixed map in group.go and recyclebin.go. Same module."
+  },
+  {
+   "package": "internal/admin",
+   "table": "locations",
+   "reason": "One handler serves the three classification levels and their module lists; the table comes from a fixed map in group.go and recyclebin.go. Same module."
+  },
+  {
+   "package": "internal/finance",
+   "table": "sales_invoices",
+   "reason": "Payment allocation updates amount_paid on the invoice or bill; the table comes from a fixed map in payments.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/finance",
+   "table": "purchase_bills",
+   "reason": "Payment allocation updates amount_paid on the invoice or bill; the table comes from a fixed map in payments.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/notes",
+   "table": "sales_invoices",
+   "reason": "A note updates amount_credited on the invoice or bill it is against; the table comes from the note kind. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/notes",
+   "table": "purchase_bills",
+   "reason": "A note updates amount_credited on the invoice or bill it is against; the table comes from the note kind. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "orders",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "sales_invoices",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "notes",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "goods_receipts",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "purchase_bills",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "payments",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "journal_entries",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "stock_docs",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "payroll_runs",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "production_orders",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "customers",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "suppliers",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "items",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "accounts",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "boms",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/recyclebin",
+   "table": "roles",
+   "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  }
+ ]
+}
