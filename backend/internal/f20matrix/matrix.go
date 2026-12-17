@@ -121,13 +121,18 @@ func (s Scope) String() string {
 // permissions granted on top of the template, such as View sensitive.
 type Holding struct {
 	Person string
-	Area   Area
-	Duty   Duty
-	Scope  Scope
-	From   time.Time
-	To     *time.Time
-	Extra  []Perm
-	Via    string // "" for a direct holding, or the delegation that gave it
+	// Employment names the employment or placement the holding belongs to, so an exit or transfer
+	// ends only that one. "" belongs to every employment of the person.
+	Employment string
+	Area       Area
+	Duty       Duty
+	Scope      Scope
+	From       time.Time
+	To         *time.Time
+	Extra      []Perm
+	// Limit is the largest amount the holding may approve; nil sets no amount limit in this model.
+	Limit *int64
+	Via   string // "" for a direct holding, or the delegation that gave it
 }
 
 func (h Holding) activeOn(at time.Time) bool {
@@ -137,26 +142,48 @@ func (h Holding) activeOn(at time.Time) bool {
 // Perms is the holding's permissions.
 func (h Holding) Perms() []Perm { return append(append([]Perm{}, Template[h.Duty]...), h.Extra...) }
 
+// MaxDelegationDays is the owner-approved default (F20 recommendation 3): a delegation is in force
+// for at most 30 days from its start (day 1 to day 30) unless the business owner renews it.
+const MaxDelegationDays = 30
+
 // Delegation hands one duty to a substitute for a scope and dates. It never gives more than the
-// delegator holds on each day, and it stops by itself at Expiry or when revoked.
+// delegator holds on each day, and it stops by itself at Expiry (its last day), after 30 days
+// without a renewal by the business owner, when revoked (from that instant), or when the
+// delegator's own holding or the substitute's employment ends.
 type Delegation struct {
-	ID      string
-	From    string
-	To      string
-	Area    Area
-	Duty    Duty
-	Scope   Scope
-	Start   time.Time
-	Expiry  time.Time
-	Revoked *time.Time
+	ID   string
+	From string
+	To   string
+	// ToEmployment is the substitute's employment the delegation is given to; "" stops it at any
+	// exit or transfer of the substitute.
+	ToEmployment string
+	Area         Area
+	Duty         Duty
+	Scope        Scope
+	Start        time.Time
+	Expiry       time.Time
+	Revoked      *time.Time
+	Renewals     []Renewal
+	// Limit can lower the delegator's amount limit; it never raises it.
+	Limit *int64
+}
+
+// Renewal extends a delegation by at most another 30 days. It counts only when made by a business
+// owner of the area whose holding covers the delegation's scope, while the delegation is in force.
+type Renewal struct {
+	By    string
+	On    time.Time
+	Until time.Time
 }
 
 // Exit is the end of an employment by leaving or by transfer. From that date the person's holdings
 // in the old placement need review; history stays.
 type Exit struct {
 	Person string
-	On     time.Time
-	Kind   string // "exit" or "transfer"
+	// Employment is the employment or placement that ends; "" ends every employment of the person.
+	Employment string
+	On         time.Time
+	Kind       string // "exit" or "transfer"
 }
 
 // Matrix is a set of synthetic holdings, delegations and exits.
@@ -168,20 +195,74 @@ type Matrix struct {
 
 // Finding is something the matrix check reports for a person to decide. Nothing is changed by it.
 type Finding struct {
-	Kind   string // self-approval, delegation-beyond-scope, exit-review, broad-access, escalate, entry-in-review
+	Kind   string // self-approval, conflict, delegation-beyond-scope, delegation-over-limit, renewal-not-owner, exit-review, broad-access, escalate, entry-in-review
 	Person string
 	Area   Area
 	Scope  Scope
 	Detail string
+	Via    string // the delegation behind the finding, if any
 }
 
-func (m Matrix) exitOf(person string, at time.Time) (Exit, bool) {
+// left says whether an exit of person, on or before at, ends the given employment.
+func (m Matrix) left(person, employment string, at time.Time) bool {
 	for _, e := range m.Exits {
-		if e.Person == person && !at.Before(e.On) {
-			return e, true
+		if e.Person == person && !at.Before(e.On) && (e.Employment == "" || employment == "" || e.Employment == employment) {
+			return true
 		}
 	}
-	return Exit{}, false
+	return false
+}
+
+func (m Matrix) isOwner(person string, d Delegation, at time.Time) bool {
+	for _, h := range m.Holdings {
+		if h.Person == person && h.Area == d.Area && h.Duty == BusinessOwner && h.Scope.Covers(d.Scope) &&
+			h.activeOn(at) && !m.left(h.Person, h.Employment, at) {
+			return true
+		}
+	}
+	return false
+}
+
+// End is the last day the delegation can be in force under the 30-day default and the business
+// owner's renewals (before revocation and the delegator's own dates), the renewals that did not
+// count because their maker is not a business owner, and whether Expiry asks for longer.
+func (m Matrix) End(d Delegation) (end time.Time, notOwner []Renewal, overLimit bool) {
+	end = d.Start.AddDate(0, 0, MaxDelegationDays-1)
+	if d.Expiry.Before(end) {
+		end = d.Expiry
+	}
+	rs := append([]Renewal{}, d.Renewals...)
+	sort.SliceStable(rs, func(i, j int) bool { return rs[i].On.Before(rs[j].On) })
+	for _, r := range rs {
+		if !m.isOwner(r.By, d, r.On) {
+			notOwner = append(notOwner, r)
+			continue
+		}
+		if r.On.Before(d.Start) || r.On.After(end) {
+			continue // made before the start or after it ran out: no effect
+		}
+		next := r.Until
+		if max := end.AddDate(0, 0, MaxDelegationDays); next.After(max) {
+			next = max
+		}
+		if next.After(d.Expiry) {
+			next = d.Expiry
+		}
+		if next.After(end) {
+			end = next
+		}
+	}
+	return end, notOwner, d.Expiry.After(end)
+}
+
+func minLimit(a, b *int64) *int64 {
+	switch {
+	case a == nil:
+		return b
+	case b == nil || *a <= *b:
+		return a
+	}
+	return b
 }
 
 // Effective is every holding in force on the date: direct holdings of people still in place, and
@@ -190,22 +271,22 @@ func (m Matrix) exitOf(person string, at time.Time) (Exit, bool) {
 func (m Matrix) Effective(at time.Time) []Holding {
 	var out []Holding
 	for _, h := range m.Holdings {
-		if _, gone := m.exitOf(h.Person, at); h.activeOn(at) && !gone {
+		if h.activeOn(at) && !m.left(h.Person, h.Employment, at) {
 			out = append(out, h)
 		}
 	}
 	direct := append([]Holding{}, out...)
 	for _, d := range m.Delegations {
-		if at.Before(d.Start) || at.After(d.Expiry) || (d.Revoked != nil && !at.Before(*d.Revoked)) {
+		end, _, _ := m.End(d)
+		if at.Before(d.Start) || at.After(end) || (d.Revoked != nil && !at.Before(*d.Revoked)) {
 			continue
 		}
-		if _, gone := m.exitOf(d.To, at); gone {
+		if m.left(d.To, d.ToEmployment, at) {
 			continue
 		}
 		for _, h := range direct {
 			if h.Person == d.From && h.Area == d.Area && h.Duty == d.Duty && h.Scope.Covers(d.Scope) {
-				to := d.Expiry
-				out = append(out, Holding{Person: d.To, Area: d.Area, Duty: d.Duty, Scope: d.Scope, From: d.Start, To: &to, Via: d.ID})
+				out = append(out, Holding{Person: d.To, Employment: d.ToEmployment, Area: d.Area, Duty: d.Duty, Scope: d.Scope, From: d.Start, To: &end, Limit: minLimit(h.Limit, d.Limit), Via: d.ID})
 				break
 			}
 		}
@@ -232,6 +313,61 @@ func (m Matrix) Approvers(at time.Time, area Area, s Scope, maker string) []stri
 	return out
 }
 
+// Decision is a synthetic approval decision: the work's area, scope, amount and risk, the
+// approver chosen on the escalation path and that approver's limit, who was passed over and why,
+// and whether it has to escalate beyond the group. It decides nothing in the running application.
+type Decision struct {
+	Area     Area
+	Scope    Scope
+	Amount   int64
+	Risk     string // "sensitive" or "routine"
+	Approver string
+	Level    Scope
+	Limit    *int64
+	Skipped  []string
+	Escalate bool
+}
+
+// Decide picks the first approver on the escalation path (branch, company, group) who is not the
+// maker and whose limit covers the amount.
+func (m Matrix) Decide(at time.Time, area Area, s Scope, maker string, amount int64) Decision {
+	d := Decision{Area: area, Scope: s, Amount: amount, Risk: "routine"}
+	if len(Sensitive[area]) > 0 {
+		d.Risk = "sensitive"
+	}
+	levels := []Scope{s, {Company: s.Company}, {Company: "*"}}
+	eff := m.Effective(at)
+	for i, l := range levels {
+		if i > 0 && l == levels[i-1] {
+			continue
+		}
+		for _, h := range eff {
+			if h.Area != area || h.Duty != Approver || h.Scope != l || h.Person == maker {
+				continue
+			}
+			if h.Limit != nil && *h.Limit < amount {
+				d.Skipped = append(d.Skipped, fmt.Sprintf("%s: limit %d below %d", h.Person, *h.Limit, amount))
+				continue
+			}
+			d.Approver, d.Level, d.Limit = h.Person, l, h.Limit
+			return d
+		}
+	}
+	d.Escalate = true
+	return d
+}
+
+// Conflicts are pairs of duties one person may not hold in overlapping scopes of a sensitive
+// area, besides making and approving (reported as self-approval).
+var Conflicts = [][2]Duty{{Reviewer, Approver}, {Checker, Approver}, {Maker, Checker}, {Maker, Reviewer}}
+
+func narrower(a, b Scope) Scope {
+	if a.Covers(b) {
+		return b
+	}
+	return a
+}
+
 func has(ps []Perm, p Perm) bool {
 	for _, x := range ps {
 		if x == p {
@@ -253,11 +389,49 @@ func (m Matrix) Check(at time.Time) []Finding {
 		}
 		for _, ap := range eff {
 			if ap.Person == mk.Person && ap.Area == mk.Area && ap.Duty == Approver && (ap.Scope.Covers(mk.Scope) || mk.Scope.Covers(ap.Scope)) {
-				out = append(out, Finding{"self-approval", mk.Person, mk.Area, mk.Scope, "makes and approves sensitive work here; their own entries go to another approver"})
+				out = append(out, Finding{"self-approval", mk.Person, mk.Area, mk.Scope, "makes and approves sensitive work here; their own entries go to another approver", mk.Via + ap.Via})
 			}
 		}
 		if len(m.Approvers(at, mk.Area, mk.Scope, mk.Person)) == 0 {
-			out = append(out, Finding{"escalate", mk.Person, mk.Area, mk.Scope, "no independent approver at branch, company or group level"})
+			out = append(out, Finding{"escalate", mk.Person, mk.Area, mk.Scope, "no independent approver at branch, company or group level", ""})
+		}
+	}
+	// Other conflicting duties, from every holding in force, delegated ones included.
+	seen := map[string]bool{}
+	for _, a := range eff {
+		if len(Sensitive[a.Area]) == 0 {
+			continue
+		}
+		for _, b := range eff {
+			if a.Person != b.Person || a.Area != b.Area || !(a.Scope.Covers(b.Scope) || b.Scope.Covers(a.Scope)) {
+				continue
+			}
+			for _, c := range Conflicts {
+				if a.Duty != c[0] || b.Duty != c[1] {
+					continue
+				}
+				sc := narrower(a.Scope, b.Scope)
+				key := a.Person + "|" + string(a.Area) + "|" + sc.String() + "|" + string(c[0]) + "|" + string(c[1])
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				via := a.Via
+				if via == "" {
+					via = b.Via
+				}
+				out = append(out, Finding{"conflict", a.Person, a.Area, sc, fmt.Sprintf("holds %s and %s here; one of them goes to another person", c[0], c[1]), via})
+			}
+		}
+	}
+	// The 30-day default and renewals by the business owner only.
+	for _, d := range m.Delegations {
+		end, notOwner, over := m.End(d)
+		if over {
+			out = append(out, Finding{"delegation-over-limit", d.From, d.Area, d.Scope, fmt.Sprintf("delegation %s to %s asks for %s; in force only to %s unless the business owner renews it", d.ID, d.To, d.Expiry.Format("2006-01-02"), end.Format("2006-01-02")), d.ID})
+		}
+		for _, r := range notOwner {
+			out = append(out, Finding{"renewal-not-owner", r.By, d.Area, d.Scope, fmt.Sprintf("renewal of delegation %s on %s has no effect: only the business owner renews", d.ID, r.On.Format("2006-01-02")), d.ID})
 		}
 	}
 	// Delegations that would go beyond the delegator's own holding never take effect.
@@ -270,7 +444,7 @@ func (m Matrix) Check(at time.Time) []Finding {
 			}
 		}
 		if !ok {
-			out = append(out, Finding{"delegation-beyond-scope", d.From, d.Area, d.Scope, fmt.Sprintf("delegation %s to %s gives more than the delegator holds", d.ID, d.To)})
+			out = append(out, Finding{"delegation-beyond-scope", d.From, d.Area, d.Scope, fmt.Sprintf("delegation %s to %s gives more than the delegator holds", d.ID, d.To), d.ID})
 		}
 	}
 	// Exit or transfer: holdings that are still open after the date go to an access review.
@@ -279,19 +453,19 @@ func (m Matrix) Check(at time.Time) []Finding {
 			continue
 		}
 		for _, h := range m.Holdings {
-			if h.Person == e.Person && (h.To == nil || h.To.After(e.On)) {
-				out = append(out, Finding{"exit-review", h.Person, h.Area, h.Scope, fmt.Sprintf("%s on %s: end this %s holding; its history stays", e.Kind, e.On.Format("2006-01-02"), h.Duty)})
+			if h.Person == e.Person && (e.Employment == "" || h.Employment == "" || h.Employment == e.Employment) && !h.From.After(e.On) && (h.To == nil || !h.To.Before(e.On)) {
+				out = append(out, Finding{"exit-review", h.Person, h.Area, h.Scope, fmt.Sprintf("%s on %s: end this %s holding; its history stays", e.Kind, e.On.Format("2006-01-02"), h.Duty), ""})
 			}
 		}
 	}
 	for _, h := range eff {
 		// Broad access needs individual approval: group-wide approval or export, or sensitive views.
 		if (h.Scope.Company == "*" && (has(h.Perms(), Approve) || has(h.Perms(), Export) || has(h.Perms(), Deactivate))) || has(h.Perms(), ViewSensitive) {
-			out = append(out, Finding{"broad-access", h.Person, h.Area, h.Scope, "needs individual approval and periodic review"})
+			out = append(out, Finding{"broad-access", h.Person, h.Area, h.Scope, "needs individual approval and periodic review", h.Via})
 		}
 		// A reviewer never enters, edits or approves.
 		if h.Duty == Reviewer && (has(h.Extra, Create) || has(h.Extra, Edit) || has(h.Extra, Approve)) {
-			out = append(out, Finding{"entry-in-review", h.Person, h.Area, h.Scope, "a reviewer's holding may not add entry or approval rights"})
+			out = append(out, Finding{"entry-in-review", h.Person, h.Area, h.Scope, "a reviewer's holding may not add entry or approval rights", h.Via})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
