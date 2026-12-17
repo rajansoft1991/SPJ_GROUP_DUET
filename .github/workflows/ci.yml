@@ -231,6 +231,46 @@ jobs:
         if: always()
         run: scripts/ci/pg17-cluster.sh stop
 
+  # F11 liveness and readiness: this build on throwaway *_test databases through a TCP relay the test
+  # cuts and restores (no PostgreSQL server is stopped). A failed start stops the process; a database
+  # lost after start leaves it live but not ready, business requests refused, recovering by itself,
+  # directly and through a reverse proxy; schema mismatches and a restore make it unready until fixed.
+  readiness:
+    name: Readiness (F11)
+    runs-on: ubuntu-latest
+    env:
+      SPJ_PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@v4
+      - name: PostgreSQL 17 from apt.postgresql.org
+        run: scripts/ci/pg17-cluster.sh install
+      - name: Temporary PostgreSQL 17 cluster for this job
+        run: scripts/ci/pg17-cluster.sh start
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Build this API
+        run: (cd backend && go build -o "$RUNNER_TEMP/api-candidate" ./cmd/api)
+      - name: Liveness, readiness, lost database, schema mismatch and restore tests (must not skip)
+        working-directory: backend
+        shell: bash
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          READY_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+        run: |
+          createdb spj_test
+          export SPJ_READY_API="$RUNNER_TEMP/api-candidate"
+          echo "runner: $RUNNER_NAME, $("$SPJ_PG_BIN/postgres" --version)"
+          go test -count=1 -v -timeout 20m ./internal/readiness/ | tee "$RUNNER_TEMP/ready.log"
+          ../scripts/ci/require-ran.sh "$RUNNER_TEMP/ready.log" TestReadinessStartupFailureStopsTheProcess \
+            TestReadinessLostDatabaseAfterStart TestReadinessSchemaMismatchAndUpgrade TestReadinessDuringRestore \
+            TestReadyWhenEverythingAnswers TestEachReason TestLiveNeverPingsAndRecoveryNeedsNoRestart TestGateDoesNotFloodTheDatabase
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; grep -E '^(--- |ok|FAIL)' "$RUNNER_TEMP/ready.log" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove this job's PostgreSQL cluster
+        if: always()
+        run: scripts/ci/pg17-cluster.sh stop
+
   # F08 recovery drill in two jobs on two separate runners. The first builds a seeded PostgreSQL 17
   # source with WAL archiving, takes a physical base backup and the application's own backup, writes
   # timestamped synthetic journals around a target time and then loses the source without a clean

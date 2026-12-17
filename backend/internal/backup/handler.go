@@ -42,6 +42,9 @@ func NewHandler(pool *pgxpool.Pool, store *Store, afterRestore func(context.Cont
 }
 
 // Guard turns requests away while a restore replaces the database under them.
+// Restoring reports whether an in-app restore is running (readiness, F11).
+func (h *Handler) Restoring() bool { return h.restoring.Load() }
+
 func (h *Handler) Guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if h.restoring.Load() {

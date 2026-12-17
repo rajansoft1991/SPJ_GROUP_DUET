@@ -49,6 +49,8 @@ type Config struct {
 	// BackupDir is where database backups are written and read (BACKUP_DIR, default "backups"
 	// next to where the API runs).
 	BackupDir string
+	// ReadyInterval is how often readiness is checked in the background (F11).
+	ReadyInterval time.Duration
 	// OperationalScope turns on the operational scope rule for sales invoices, purchase bills
 	// and orders (OPERATIONAL_SCOPE=enforce): branch mapping and stated grant scope are then
 	// required (docs/OPERATIONAL_VIEWS.md). Off unless set, so live data is not restricted before
@@ -112,6 +114,9 @@ func Load(envFile string) (Config, error) {
 		SeedDemo:  get("SEED_DEMO", "false") == "true",
 		PGBin:     get("PG_BIN", ""),
 		BackupDir: get("BACKUP_DIR", "backups"),
+		// ReadyInterval is how often the API checks database and schema readiness in the
+		// background (READY_CHECK_INTERVAL, default 5s; F11).
+		ReadyInterval: duration("READY_CHECK_INTERVAL", "5s"),
 	}
 	cfg.MigrationDatabaseURL = get("MIGRATION_DATABASE_URL", cfg.DatabaseURL)
 	cfg.MaintenanceDatabaseURL = get("MAINTENANCE_DATABASE_URL", cfg.MigrationDatabaseURL)

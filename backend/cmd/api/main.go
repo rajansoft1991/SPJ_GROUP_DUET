@@ -39,6 +39,7 @@ import (
 	"spjerp/internal/orders"
 	"spjerp/internal/pos"
 	"spjerp/internal/purchase"
+	"spjerp/internal/readiness"
 	"spjerp/internal/receipts"
 	"spjerp/internal/recyclebin"
 	"spjerp/internal/release"
@@ -244,69 +245,78 @@ func run() error {
 		httpx.Fail(w, http.StatusNotFound, "not_found", "Not found.")
 	})
 
+	// Liveness and readiness are separate (F11, docs/HEALTH.md): /health/live never touches the
+	// database, /health/ready and the original /health check the database, the schema and any
+	// restore, and business requests wait outside while the API is not ready.
+	ready := readiness.New(readiness.Probes{
+		Ping:      pool.Ping,
+		Schema:    func(ctx context.Context) error { return release.Check(ctx, pool) },
+		Restoring: backupH.Restoring,
+	}, 3*time.Second)
+	ready.Check(ctx)
+	go ready.Run(ctx, cfg.ReadyInterval)
+
 	r.Route("/api/v1", func(r chi.Router) {
-		r.Use(backupH.Guard)
-		r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
-			if err := pool.Ping(r.Context()); err != nil {
-				httpx.Fail(w, http.StatusServiceUnavailable, "db_down", "Database unavailable.")
-				return
-			}
-			httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
-		})
-
-		r.Route("/auth", func(r chi.Router) {
-			r.Post("/login", authH.Login)
-			r.Post("/refresh", authH.Refresh)
-			r.Post("/logout", authH.Logout)
-			r.Post("/forgot-password", authH.ForgotPassword)
-			r.Post("/reset-password/verify", authH.VerifyReset)
-			r.Post("/reset-password", authH.ResetPassword)
-			r.Post("/mfa/verify", authH.VerifyMFA)
-			r.With(authSvc.Authenticate).Post("/change-password", authH.ChangePassword)
-		})
-
+		r.Get("/health/live", readiness.Live)
+		r.Get("/health/ready", ready.Ready)
+		r.Get("/health", ready.Health)
 		r.Group(func(r chi.Router) {
-			r.Use(authSvc.Authenticate)
-			r.Get("/me", authzH.Me)
-			r.Put("/me/preferences", authH.SavePreferences)
+			r.Use(backupH.Guard, ready.Gate)
+
+			r.Route("/auth", func(r chi.Router) {
+				r.Post("/login", authH.Login)
+				r.Post("/refresh", authH.Refresh)
+				r.Post("/logout", authH.Logout)
+				r.Post("/forgot-password", authH.ForgotPassword)
+				r.Post("/reset-password/verify", authH.VerifyReset)
+				r.Post("/reset-password", authH.ResetPassword)
+				r.Post("/mfa/verify", authH.VerifyMFA)
+				r.With(authSvc.Authenticate).Post("/change-password", authH.ChangePassword)
+			})
 
 			r.Group(func(r chi.Router) {
-				r.Use(auth.RequirePasswordCurrent)
-				r.Get("/me/mfa", authH.MFAStatus)
-				r.Post("/me/mfa/setup", authH.MFASetup)
-				r.Post("/me/mfa/enable", authH.MFAEnable)
-				r.Post("/me/mfa/disable", authH.MFADisable)
-				r.Post("/me/mfa/recovery-codes", authH.MFARecoveryCodes)
+				r.Use(authSvc.Authenticate)
+				r.Get("/me", authzH.Me)
+				r.Put("/me/preferences", authH.SavePreferences)
 
 				r.Group(func(r chi.Router) {
-					r.Use(auth.RequireMFAReady)
-					r.Get("/me/sessions", authH.Sessions)
-					r.Delete("/me/sessions/{sessionID}", authH.RevokeSession)
+					r.Use(auth.RequirePasswordCurrent)
+					r.Get("/me/mfa", authH.MFAStatus)
+					r.Post("/me/mfa/setup", authH.MFASetup)
+					r.Post("/me/mfa/enable", authH.MFAEnable)
+					r.Post("/me/mfa/disable", authH.MFADisable)
+					r.Post("/me/mfa/recovery-codes", authH.MFARecoveryCodes)
 
-					r.Route("/c/{companyID}", func(r chi.Router) {
-						r.Use(engine.CompanyScope)
-						r.Get("/me/permissions", authzH.Permissions)
-						adminH.Routes(r)
-						salesH.Routes(r)
-						purchaseH.Routes(r)
-						inventoryH.Routes(r)
-						hrH.Routes(r)
-						manufacturingH.Routes(r)
-						posH.Routes(r)
-						financeH.Routes(r)
-						reportsH.Routes(r)
-						ordersH.Routes(r)
-						notesH.Routes(r)
-						receiptsH.Routes(r)
-						einvoiceH.Routes(r)
-						einvoiceH.EWBRoutes(r)
-						backupH.Routes(r)
-						recycleH.Routes(r)
-						mastersH.Routes(r)
+					r.Group(func(r chi.Router) {
+						r.Use(auth.RequireMFAReady)
+						r.Get("/me/sessions", authH.Sessions)
+						r.Delete("/me/sessions/{sessionID}", authH.RevokeSession)
+
+						r.Route("/c/{companyID}", func(r chi.Router) {
+							r.Use(engine.CompanyScope)
+							r.Get("/me/permissions", authzH.Permissions)
+							adminH.Routes(r)
+							salesH.Routes(r)
+							purchaseH.Routes(r)
+							inventoryH.Routes(r)
+							hrH.Routes(r)
+							manufacturingH.Routes(r)
+							posH.Routes(r)
+							financeH.Routes(r)
+							reportsH.Routes(r)
+							ordersH.Routes(r)
+							notesH.Routes(r)
+							receiptsH.Routes(r)
+							einvoiceH.Routes(r)
+							einvoiceH.EWBRoutes(r)
+							backupH.Routes(r)
+							recycleH.Routes(r)
+							mastersH.Routes(r)
+						})
 					})
 				})
 			})
-		})
+		}) // backup guard and readiness gate
 	})
 
 	srv := &http.Server{
