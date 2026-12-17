@@ -238,6 +238,7 @@
   "stock_moves": "stock-engine",
   "suppliers": "purchase",
   "units_of_measure": "masters",
+  "demo_installations": "operations",
   "user_permission_overrides": "identity",
   "users": "identity"
  },

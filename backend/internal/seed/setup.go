@@ -50,6 +50,8 @@ type SetupResult struct {
 	AdminEmail   string
 	TempPassword string
 	HeadOffice   bool // whether a head office was made
+	// HeadOfficeCode is the head office's code as saved, when one was made.
+	HeadOfficeCode string
 }
 
 // ParseHeadOfficeChoice reads the -head-office answer: yes or no. Empty means not answered.
@@ -173,7 +175,11 @@ func Setup(ctx context.Context, pool *pgxpool.Pool, in SetupInput) (SetupResult,
 	if err != nil {
 		return res, err
 	}
-	return SetupResult{CompanyID: companyID, AdminEmail: in.AdminEmail, TempPassword: pw, HeadOffice: in.HeadOffice}, nil
+	out := SetupResult{CompanyID: companyID, AdminEmail: in.AdminEmail, TempPassword: pw, HeadOffice: in.HeadOffice}
+	if in.HeadOffice {
+		out.HeadOfficeCode = in.HeadOfficeCode
+	}
+	return out, nil
 }
 
 // SetupHeadOfficeHow is how the audit log describes a head office chosen with api -setup.

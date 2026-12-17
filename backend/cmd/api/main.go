@@ -150,7 +150,7 @@ func run() error {
 		fmt.Printf("\nSetup done. Sign in at %s with:\n  Email:    %s\n  Password: %s\n\n"+
 			"This password is shown only once and must be changed at first sign-in.\n", cfg.AppBaseURL, res.AdminEmail, res.TempPassword)
 		if res.HeadOffice {
-			fmt.Println("The company has a head office (code HO). Add its other branches from the admin screens.")
+			fmt.Printf("The company has a head office (code %s). Add its other branches from the admin screens.\n", res.HeadOfficeCode)
 		} else {
 			fmt.Println("The company has no head office and no branch yet. Add its first branch from the admin screens; it is an ordinary branch.\n" +
 				"A head office is optional: an administrator can make one branch the head office later with Make head office.")

@@ -324,7 +324,7 @@ flowchart TD
 **Operations** (`operations`, layer 5). Backup and restore, release and upgrade checks, readiness, database roles, demo seed data, recovery and regression evidence, and this boundary check.
 
 - Go packages: `internal/apicontract`, `internal/archcheck`, `internal/backup`, `internal/dbroles`, `internal/readiness`, `internal/recovery`, `internal/regression`, `internal/release`, `internal/seed`
-- Tables: `release_log`, `release_state`, `restore_pending`
+- Tables: `demo_installations`, `release_log`, `release_state`, `restore_pending`
 - Frontend: `app/c/[companyId]/admin/backups`, `lib/backup.ts`
 
 **API composition** (`composition`, layer 6). The API binary: wires every module's handlers into the versioned router.

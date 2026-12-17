@@ -30,13 +30,13 @@ var demoMfgItems = []struct {
 // demoManufacturing gives SPJ Engineering, once, the raw materials and the bracket it makes, opening
 // stock of the materials at the Nashik plant, a bill of materials for ten brackets and a draft
 // production order for twenty.
-func demoManufacturing(ctx context.Context, pool *pgxpool.Pool) error {
+func demoManufacturing(ctx context.Context, pool *pgxpool.Pool, group uuid.UUID) error {
 	var cid, adminID, prodID uuid.UUID
 	var startMonth int
 	err := pool.QueryRow(ctx, `
 		SELECT c.id, c.fiscal_year_start, (SELECT id FROM users WHERE email = 'admin@spj.local'),
 		       COALESCE((SELECT id FROM users WHERE email = 'production@spj.local'), (SELECT id FROM users WHERE email = 'admin@spj.local'))
-		  FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.code IN ('SPJ', 'SPJG') WHERE c.code = 'SPJE'`).
+		  FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.id = $1 WHERE c.code = 'SPJE'`, group).
 		Scan(&cid, &startMonth, &adminID, &prodID)
 	if err != nil {
 		if err == pgx.ErrNoRows {

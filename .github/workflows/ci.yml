@@ -116,8 +116,10 @@ jobs:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
           SPJ_PG_BIN: /usr/lib/postgresql/17/bin
         run: |
-          go test -count=1 -v -run '^(TestCodeLock|TestF19Rehearsal|TestF21ModuleDecisionPath|TestF22ConversionDryRun|TestF23ScopeModes)$' ./cmd/api/ | tee b04.log
-          ../scripts/ci/require-ran.sh b04.log TestCodeLock TestF19Rehearsal TestF21ModuleDecisionPath TestF22ConversionDryRun TestF23ScopeModes
+          go test -count=1 -v -run '^(TestCodeLock|TestSetupWithoutATerminal|TestF19Rehearsal|TestF21ModuleDecisionPath|TestF22ConversionDryRun|TestF23ScopeModes)$' ./cmd/api/ | tee b04.log
+          ../scripts/ci/require-ran.sh b04.log TestCodeLock TestSetupWithoutATerminal TestF19Rehearsal TestF21ModuleDecisionPath TestF22ConversionDryRun TestF23ScopeModes
+          go test -count=1 -v -run '^TestDemoTopUpNeedsProvenance$' ./internal/seed/ | tee demoprov.log
+          ../scripts/ci/require-ran.sh demoprov.log TestDemoTopUpNeedsProvenance
           go test -count=1 -v ./internal/f20matrix/ | tee f20.log
           ../scripts/ci/require-ran.sh f20.log TestTemplate TestSmallOrganisationAndEscalation TestDelegation TestExitAndTransfer TestCentralReviewAndBroadAccess TestConflictsFollowScope
           go test -count=1 -v ./internal/f22access/ | tee f22.log

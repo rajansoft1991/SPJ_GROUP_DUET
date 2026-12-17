@@ -26,6 +26,9 @@ const (
 func TestMain(m *testing.M) {
 	if os.Getenv(childFlag) == "1" {
 		os.Args = []string{"api", "-env", os.Getenv("SPJ_API_TEST_ENVFILE")}
+		if extra := os.Getenv("SPJ_API_TEST_ARGS"); extra != "" {
+			os.Args = append(os.Args, strings.Split(extra, "\n")...)
+		}
 		main() // exits 1 on error
 		os.Exit(0)
 	}

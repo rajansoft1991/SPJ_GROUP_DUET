@@ -34,12 +34,12 @@ var demoItemOrder = []string{"ITM001", "ITM002", "ITM003", "ITM004", "ITM005", "
 
 // demoInventory gives SPJ Trading, once, approved opening stock at its three branches and two
 // drafts by the Bhiwandi storekeeper waiting for approval: a transfer to Pune and a damage write-off.
-func demoInventory(ctx context.Context, pool *pgxpool.Pool) error {
+func demoInventory(ctx context.Context, pool *pgxpool.Pool, group uuid.UUID) error {
 	var cid, adminID, storeID uuid.UUID
 	var startMonth int
 	err := pool.QueryRow(ctx, `
 		SELECT c.id, c.fiscal_year_start, (SELECT id FROM users WHERE email = 'admin@spj.local'), (SELECT id FROM users WHERE email = 'store@spj.local')
-		  FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.code IN ('SPJ', 'SPJG') WHERE c.code = 'SPJT'`).
+		  FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.id = $1 WHERE c.code = 'SPJT'`, group).
 		Scan(&cid, &startMonth, &adminID, &storeID)
 	if err != nil {
 		if err == pgx.ErrNoRows {
