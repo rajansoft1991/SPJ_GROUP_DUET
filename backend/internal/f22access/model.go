@@ -38,6 +38,7 @@ type Exception struct {
 type Grant struct {
 	ID         string
 	User       string
+	Role       string // the role the grant came from, kept for review and audit
 	Company    string
 	Branches   Set
 	Types      Set
@@ -48,6 +49,9 @@ type Grant struct {
 	Revoked    *time.Time // the grant stops at this instant
 	// ApprovalLimit is the largest amount an APPROVE under this grant may carry; nil sets none.
 	ApprovalLimit *int64
+	// Limits are the role's approval limits per resource (the smallest unit, e.g. paise); a
+	// resource listed here uses its own limit in place of ApprovalLimit.
+	Limits map[string]int64
 	// DelegatedFrom names the delegator's grant; a delegation never exceeds it, at creation or
 	// at any use.
 	DelegatedFrom string
@@ -161,6 +165,28 @@ func (m *Model) denied(user string, r Request) bool {
 	return false
 }
 
+// limit is the approval limit of g for one resource: the role's limit for it, else ApprovalLimit.
+func (g *Grant) limit(resource string) *int64 {
+	if v, ok := g.Limits[resource]; ok {
+		return &v
+	}
+	return g.ApprovalLimit
+}
+
+// limitAbove reports whether a delegation's approval limit is above its source's, for the grant
+// as a whole or for any resource it carries.
+func limitAbove(g, src *Grant) bool {
+	if src.ApprovalLimit != nil && (g.ApprovalLimit == nil || *g.ApprovalLimit > *src.ApprovalLimit) {
+		return true
+	}
+	for res := range g.Actions {
+		if s, l := src.limit(res), g.limit(res); s != nil && (l == nil || *l > *s) {
+			return true
+		}
+	}
+	return false
+}
+
 // grantAllows says whether grant g, held by its own user, answers r.
 func (m *Model) grantAllows(g *Grant, r Request) bool {
 	if m.denied(g.User, r) || g.Company != r.Company || !m.valid(g, r.At) {
@@ -197,7 +223,7 @@ func (m *Model) grantAllows(g *Grant, r Request) bool {
 	if deny {
 		ok = false
 	}
-	if ok && r.Action == "APPROVE" && g.ApprovalLimit != nil && (r.Amount == nil || *r.Amount > *g.ApprovalLimit) {
+	if lim := g.limit(r.Resource); ok && r.Action == "APPROVE" && lim != nil && (r.Amount == nil || *r.Amount > *lim) {
 		ok = false
 	}
 	if !ok {
@@ -228,7 +254,7 @@ func (m *Model) Review(at time.Time) []string {
 			src := m.grant(g.DelegatedFrom)
 			if src == nil || (active(at, g.From, g.To) && !m.valid(g, at)) {
 				out = append(out, "grant "+g.ID+": its delegator grant is gone or no longer covers it")
-			} else if src.ApprovalLimit != nil && (g.ApprovalLimit == nil || *g.ApprovalLimit > *src.ApprovalLimit) {
+			} else if limitAbove(g, src) {
 				out = append(out, "grant "+g.ID+": approval limit above the delegator's; the delegator's applies")
 			}
 		}
@@ -263,7 +289,7 @@ func (m *Model) Delegate(d Grant, at time.Time, renewedByOwner bool) []string {
 			why = append(why, "ends after the delegator's own grant")
 		}
 	}
-	if src.ApprovalLimit != nil && (d.ApprovalLimit == nil || *d.ApprovalLimit > *src.ApprovalLimit) {
+	if limitAbove(&d, src) {
 		why = append(why, "approval limit above the delegator's")
 	}
 	// The source's own restrictions at the start: user denies and its exception denies.

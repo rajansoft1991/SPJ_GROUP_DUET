@@ -26,15 +26,22 @@ Every existing role assignment and user override gets exactly one outcome. Nothi
 
 | Today | Outcome | Proposal |
 |---|---|---|
-| Company grant | direct | Same company, branches All, types All (same reach) |
-| Branch grant | direct | That branch's company, that branch, types All (same reach; entry limits by branch mapping stay with F23) |
-| Group grant | direct | One grant per company of the group, listed; a company added later is not included until granted |
-| Category, sub-category or type grant | review | Candidates per company that has the type on its path, limited to the branches mapped to those types. Today such a grant opens every matching company whole, so a person chooses; none is converted |
+| Company grant | direct | Same company, branches All, types All (same reach). An inactive company: review |
+| Branch grant | direct | That branch's company, that branch, types All (same reach; entry limits by branch mapping stay with F23). A closed branch, an inactive company or a branch that cannot be resolved: review, nothing converted |
+| Group grant | direct | One grant per active company of the group, listed; inactive companies are named and left out; a company added later is not included until granted |
+| Category, sub-category or type grant | review | One candidate per (company, type) on the path, each with only that type's own open mapped branches (the actual combinations, never every type with every branch). Closed branches are named and left out. Today such a grant opens every matching company whole, so a person chooses; none is converted |
+| Grant that starts after the dry-run date | future | Not active on that date; its grants are shown with their start date |
 | User deny override | direct | User deny in that company |
 | User allow override | review | A person decides the role or branch it belongs to |
 | Grant or override already ended | expired | Not converted |
 
-`f22access.DryRun` reads the group in a READ ONLY transaction and returns the report; it cannot write.
+`f22access.DryRun` reads the group in a READ ONLY transaction and returns the report; it cannot write. Every query checks its iteration error, and the report reconciles: inputs = lines = sum of outcomes (`Report.Reconcile`), or the dry run fails.
+
+Identity and dates in the report:
+
+- **Scoped IDs.** A branch is `COMPANY/BRANCH` and a type is its path `CATEGORY/SUB_CATEGORY/TYPE`, so a branch code used by two companies, or a type code repeated under two sub-categories, never collide. `Report.BranchOf` lists each open branch with its company, to build the model.
+- **Role and limits.** Each proposed grant keeps its role code and the role's approval limits per resource (`role_approval_limits`, in paise); an APPROVE above the limit is refused, and a delegation may not carry a higher limit.
+- **Dates.** `valid_from` and `valid_to` are dates in the business time zone (IST), and `valid_to` is the last valid day. The grant runs from 00:00 IST on `valid_from` to 00:00 IST on the day after `valid_to` (the model's exclusive end), so the last day is kept. An override's `expires_at` is an instant and stays one.
 
 ## Dry-run evidence
 
@@ -47,7 +54,7 @@ Every existing role assignment and user override gets exactly one outcome. Nothi
 
 | Source | User | Given today at | Outcome | Proposed explicit grants |
 |---|---|---|---|---|
-| assignment | branch user | branch COMB/BRY1 | direct | COMB: branches BRY1, types all |
+| assignment | branch user | branch COMB/BRY1 | direct | COMB: branches COMB/BRY1, types all |
 | assignment | category user | category GENERAL_TRADE | review | COMA: BRX1, GOODS_TRADER; COMB: BRY1, GOODS_TRADER (2 companies: a person picks) |
 | assignment | company user | company COMA | direct | COMA: branches all, types all |
 | assignment | group user | group SYNA | direct | COMA and COMB: branches all, types all (listed) |
@@ -57,6 +64,22 @@ Every existing role assignment and user override gets exactly one outcome. Nothi
 | override | company user | company COMA | direct | deny inventory.item READ in COMA |
 
 The full report is printed in the test log (`Report.Markdown`).
+
+### CR1 cases
+
+`TestF22DryRunCases` (`backend/cmd/api/f22_dryrun_cases_db_test.go`, 7 of 7) on a fresh disposable database. Group SYNB: category CATONE, sub-categories SUBONE (types TRADE and FUELS) and SUBTWO (another TRADE); companies CO01 and CO02 both have a branch coded BR01; CO01 also has BR03 and a closed BR02; one type no company has. Role STORE_APPROVER (VIEW, APPROVE on inventory.item, limit 50000.00).
+
+| Case | Expected | Before (d94c5ff) | After |
+|---|---|---|---|
+| Assignment at closed branch CO01/BR02 | review, named, no panic | nil-pointer panic, no report | review: "branch CO01/BR02 is closed" |
+| Sub-category SUBONE | one candidate per type: TRADE at CO01/BR01, FUELS at CO01/BR03 | one grant: types FUELS, TRADE × branches "", BR01, BR03 (cross product, closed branch as empty code) | two candidates; FUELS work at BR01 refused; BR02 named as left out |
+| Branch BR01 at CO01 and at CO02 | kept apart | bare code BR01 for both | CO01/BR01 and CO02/BR01 |
+| TRADE under SUBTWO | its own type | bare code TRADE, same as SUBONE's | CATONE/SUBTWO/TRADE at CO02 only |
+| Type no company has | review, nothing proposed | review | review |
+| Assignment from 2027-02-01 (dry run 2027-01-10) | future, not active | direct | future |
+| valid_to 2027-01-10 | allowed 23:30 IST on 2027-01-10, refused 00:00 IST on 2027-01-11 | direct, but To at 00:00 UTC on the last day (last day lost) | both hold; first valid day allowed |
+| Role limit 50000.00 | APPROVE 40000 allowed, 60000 refused | no role or limit on the grant | role STORE_APPROVER, limit 5000000 paise; both hold |
+| Reconcile | 7 inputs, 7 outcomes | no count | 7 = 7 |
 
 ## What later steps do
 

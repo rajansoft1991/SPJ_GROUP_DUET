@@ -192,7 +192,7 @@ func TestF22ConversionDryRun(t *testing.T) {
 		if l := line("companyuser", "assignment"); l.Outcome != f22access.Direct || len(l.Proposed) != 1 || l.Proposed[0].Company != "COMA" || !l.Proposed[0].Branches.All {
 			t.Fatalf("company grant: %+v", l)
 		}
-		if l := line("branchuser", "assignment"); l.Outcome != f22access.Direct || l.Proposed[0].Company != "COMB" || strings.Join(l.Proposed[0].Branches.IDs, ",") != "BRY1" {
+		if l := line("branchuser", "assignment"); l.Outcome != f22access.Direct || l.Proposed[0].Company != "COMB" || strings.Join(l.Proposed[0].Branches.IDs, ",") != "COMB/BRY1" {
 			t.Fatalf("branch grant: %+v", l)
 		}
 		if l := line("groupuser", "assignment"); l.Outcome != f22access.Direct || len(l.Proposed) != 2 {
@@ -203,12 +203,12 @@ func TestF22ConversionDryRun(t *testing.T) {
 		}
 		for _, who := range []string{"typeuser", "catuser"} {
 			l := line(who, "assignment")
-			if l.Outcome != f22access.Review || len(l.Proposed) != 2 || !strings.Contains(l.Note, "2 companies") {
+			if l.Outcome != f22access.Review || len(l.Proposed) != 2 || !strings.Contains(l.Note, "over 2 company") {
 				t.Fatalf("%s: %+v", who, l)
 			}
 			for _, p := range l.Proposed {
-				want := map[string]string{"COMA": "BRX1", "COMB": "BRY1"}[p.Company]
-				if strings.Join(p.Branches.IDs, ",") != want || strings.Join(p.Types.IDs, ",") != "GOODS_TRADER" {
+				want := map[string]string{"COMA": "COMA/BRX1", "COMB": "COMB/BRY1"}[p.Company]
+				if strings.Join(p.Branches.IDs, ",") != want || strings.Join(p.Types.IDs, ",") != "GENERAL_TRADE/WHOLESALE/GOODS_TRADER" {
 					t.Fatalf("%s candidate %+v: want branches %s only (BRX2 is not mapped)", who, p, want)
 				}
 			}
@@ -226,7 +226,7 @@ func TestF22ConversionDryRun(t *testing.T) {
 		if chosen.Company != "COMA" {
 			t.Fatalf("first candidate %s", chosen.Company)
 		}
-		m := f22access.Model{BranchOf: map[string]string{"BRX1": "COMA", "BRX2": "COMA", "BRY1": "COMB"}}
+		m := f22access.Model{BranchOf: rep.BranchOf}
 		m.Grants = append(m.Grants, chosen)
 		for _, l := range rep.Lines {
 			if l.Outcome == f22access.Direct {
@@ -236,7 +236,7 @@ func TestF22ConversionDryRun(t *testing.T) {
 		}
 		at := date.Add(12 * time.Hour)
 		r := func(user, co, br, action string) f22access.Request {
-			return f22access.Request{User: user + ".f22@example.invalid", Company: co, Branch: br, Type: "GOODS_TRADER", Resource: "inventory.item", Action: action, At: at}
+			return f22access.Request{User: user + ".f22@example.invalid", Company: co, Branch: co + "/" + br, Type: "GENERAL_TRADE/WHOLESALE/GOODS_TRADER", Resource: "inventory.item", Action: action, At: at}
 		}
 		checks := []struct {
 			r    f22access.Request
