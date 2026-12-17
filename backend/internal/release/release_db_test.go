@@ -578,6 +578,12 @@ func TestReleaseInterruptedBackfillResumes(t *testing.T) {
 	admin := pool(t, e.admin)
 	dir := t.TempDir()
 	postings := scalar[int64](t, p, `SELECT count(*) FROM journal_entries`)
+	// Migration 00045 (CODE-LOCK-01) adds triggers to accounts, which the held lock below would
+	// block, so the schema is first brought to this build's target without the backfills: the
+	// release then has only its backfills left, and the kill lands inside them.
+	if err := db.Migrate(url); err != nil {
+		t.Fatal(err)
+	}
 	// The ledger backfill first makes sure each company has the standard chart of accounts.
 	release := holdLock(t, p, "accounts")
 	rel := e.start(t, e.api, url, dir, "-release")
