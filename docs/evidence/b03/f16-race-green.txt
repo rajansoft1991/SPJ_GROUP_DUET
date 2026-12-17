@@ -1,0 +1,83 @@
+=== RUN   TestHierarchyNodeRaces
+2026/12/17 15:10:03 INFO release: applying migrations from=0 to=44 count=44
+2026/12/17 15:10:04 INFO readiness: ready
+2026/12/17 15:10:04 INFO http method=POST path=/api/v1/auth/login status=200 ms=124 request_id=vm/nidfX6tfCA-000001
+2026/12/17 15:10:04 INFO http method=POST path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes status=201 ms=14 request_id=vm/nidfX6tfCA-000002
+2026/12/17 15:10:04 INFO http method=POST path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes status=201 ms=46 request_id=vm/nidfX6tfCA-000003
+2026/12/17 15:10:04 INFO http method=DELETE path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes/category/01a2848d-a1a6-73dd-95be-c13f1cea3d51 status=409 ms=24 request_id=vm/nidfX6tfCA-000004
+    hierarchy_race_db_test.go:257: category delete and subCategory create, create first: create committed (201), delete refused with 409 in_use; parent kept, child active, one audit entry
+2026/12/17 15:10:04 INFO http method=POST path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes status=201 ms=14 request_id=vm/nidfX6tfCA-000005
+2026/12/17 15:10:04 INFO http method=DELETE path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes/category/01a2848d-a1eb-76e5-a4db-cdeede9eebd2 status=204 ms=45 request_id=vm/nidfX6tfCA-000006
+2026/12/17 15:10:04 INFO http method=POST path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes status=422 ms=23 request_id=vm/nidfX6tfCA-000007
+    hierarchy_race_db_test.go:262: category delete and subCategory create, delete first: delete committed (204, parent kept in the recycle bin), create refused with 422 on parentId; no child row written, one audit entry
+2026/12/17 15:10:04 INFO http method=POST path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes status=201 ms=7 request_id=vm/nidfX6tfCA-000008
+2026/12/17 15:10:04 INFO http method=POST path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes status=201 ms=42 request_id=vm/nidfX6tfCA-000009
+2026/12/17 15:10:04 INFO http method=DELETE path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes/subCategory/01a2848d-a227-72de-99bc-4ff10706c428 status=409 ms=22 request_id=vm/nidfX6tfCA-000010
+    hierarchy_race_db_test.go:257: subCategory delete and type create, create first: create committed (201), delete refused with 409 in_use; parent kept, child active, one audit entry
+2026/12/17 15:10:04 INFO http method=POST path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes status=201 ms=8 request_id=vm/nidfX6tfCA-000011
+2026/12/17 15:10:04 INFO http method=DELETE path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes/subCategory/01a2848d-a25f-7e8f-8cce-855f79c0facc status=204 ms=44 request_id=vm/nidfX6tfCA-000012
+2026/12/17 15:10:04 INFO http method=POST path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes status=422 ms=23 request_id=vm/nidfX6tfCA-000013
+    hierarchy_race_db_test.go:262: subCategory delete and type create, delete first: delete committed (204, parent kept in the recycle bin), create refused with 422 on parentId; no child row written, one audit entry
+2026/12/17 15:10:04 INFO http method=POST path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes status=201 ms=9 request_id=vm/nidfX6tfCA-000014
+2026/12/17 15:10:04 INFO http method=POST path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes status=201 ms=10 request_id=vm/nidfX6tfCA-000015
+2026/12/17 15:10:04 INFO http method=DELETE path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes/type/01a2848d-a2a6-755c-b7d1-4b0a976c035d status=204 ms=7 request_id=vm/nidfX6tfCA-000016
+2026/12/17 15:10:04 INFO http method=DELETE path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/nodes/subCategory/01a2848d-a29c-7217-9477-c1e2bcfe2c42 status=204 ms=44 request_id=vm/nidfX6tfCA-000017
+2026/12/17 15:10:04 INFO http method=POST path=/api/v1/c/27b7cafc-dc84-4e23-bb44-96c1eea7f3cb/admin/group/recycle-bin/type/01a2848d-a2a6-755c-b7d1-4b0a976c035d/restore status=409 ms=23 request_id=vm/nidfX6tfCA-000018
+    hierarchy_race_db_test.go:300: restore of a type while its sub-category is deleted: delete committed (204), restore refused with 409 cannot_restore; the type stays in the recycle bin
+--- PASS: TestHierarchyNodeRaces (1.48s)
+=== RUN   TestHierarchyNodeRaces
+2026/12/17 15:10:04 INFO release: applying migrations from=0 to=44 count=44
+2026/12/17 15:10:05 INFO readiness: ready
+2026/12/17 15:10:05 INFO http method=POST path=/api/v1/auth/login status=200 ms=114 request_id=vm/nidfX6tfCA-000019
+2026/12/17 15:10:05 INFO http method=POST path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes status=201 ms=13 request_id=vm/nidfX6tfCA-000020
+2026/12/17 15:10:05 INFO http method=POST path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes status=201 ms=46 request_id=vm/nidfX6tfCA-000021
+2026/12/17 15:10:05 INFO http method=DELETE path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes/category/01a2848d-a660-76d5-963d-4596ec8dc2d7 status=409 ms=24 request_id=vm/nidfX6tfCA-000022
+    hierarchy_race_db_test.go:257: category delete and subCategory create, create first: create committed (201), delete refused with 409 in_use; parent kept, child active, one audit entry
+2026/12/17 15:10:05 INFO http method=POST path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes status=201 ms=14 request_id=vm/nidfX6tfCA-000023
+2026/12/17 15:10:05 INFO http method=DELETE path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes/category/01a2848d-a6a7-7237-9ff9-fc5488bc74e7 status=204 ms=44 request_id=vm/nidfX6tfCA-000024
+2026/12/17 15:10:05 INFO http method=POST path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes status=422 ms=23 request_id=vm/nidfX6tfCA-000025
+    hierarchy_race_db_test.go:262: category delete and subCategory create, delete first: delete committed (204, parent kept in the recycle bin), create refused with 422 on parentId; no child row written, one audit entry
+2026/12/17 15:10:05 INFO http method=POST path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes status=201 ms=10 request_id=vm/nidfX6tfCA-000026
+2026/12/17 15:10:05 INFO http method=POST path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes status=201 ms=42 request_id=vm/nidfX6tfCA-000027
+2026/12/17 15:10:05 INFO http method=DELETE path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes/subCategory/01a2848d-a6e3-78e2-aa32-ce11036bf5bb status=409 ms=22 request_id=vm/nidfX6tfCA-000028
+    hierarchy_race_db_test.go:257: subCategory delete and type create, create first: create committed (201), delete refused with 409 in_use; parent kept, child active, one audit entry
+2026/12/17 15:10:05 INFO http method=POST path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes status=201 ms=10 request_id=vm/nidfX6tfCA-000029
+2026/12/17 15:10:05 INFO http method=DELETE path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes/subCategory/01a2848d-a721-705e-a30c-f33f51326ce3 status=204 ms=43 request_id=vm/nidfX6tfCA-000030
+2026/12/17 15:10:05 INFO http method=POST path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes status=422 ms=22 request_id=vm/nidfX6tfCA-000031
+    hierarchy_race_db_test.go:262: subCategory delete and type create, delete first: delete committed (204, parent kept in the recycle bin), create refused with 422 on parentId; no child row written, one audit entry
+2026/12/17 15:10:05 INFO http method=POST path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes status=201 ms=9 request_id=vm/nidfX6tfCA-000032
+2026/12/17 15:10:05 INFO http method=POST path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes status=201 ms=9 request_id=vm/nidfX6tfCA-000033
+2026/12/17 15:10:05 INFO http method=DELETE path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes/type/01a2848d-a765-7601-b69d-a81cbcec4a12 status=204 ms=5 request_id=vm/nidfX6tfCA-000034
+2026/12/17 15:10:05 INFO http method=DELETE path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/nodes/subCategory/01a2848d-a75b-7d14-9684-43085f4a197b status=204 ms=43 request_id=vm/nidfX6tfCA-000035
+2026/12/17 15:10:05 INFO http method=POST path=/api/v1/c/5ca3621c-54f5-445a-b74e-9e1c440a9c7b/admin/group/recycle-bin/type/01a2848d-a765-7601-b69d-a81cbcec4a12/restore status=409 ms=22 request_id=vm/nidfX6tfCA-000036
+    hierarchy_race_db_test.go:300: restore of a type while its sub-category is deleted: delete committed (204), restore refused with 409 cannot_restore; the type stays in the recycle bin
+--- PASS: TestHierarchyNodeRaces (1.22s)
+=== RUN   TestHierarchyNodeRaces
+2026/12/17 15:10:05 INFO release: applying migrations from=0 to=44 count=44
+2026/12/17 15:10:06 INFO readiness: ready
+2026/12/17 15:10:06 INFO http method=POST path=/api/v1/auth/login status=200 ms=99 request_id=vm/nidfX6tfCA-000037
+2026/12/17 15:10:06 INFO http method=POST path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes status=201 ms=11 request_id=vm/nidfX6tfCA-000038
+2026/12/17 15:10:06 INFO http method=POST path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes status=201 ms=46 request_id=vm/nidfX6tfCA-000039
+2026/12/17 15:10:06 INFO http method=DELETE path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes/category/01a2848d-ab4f-7743-9f70-ba7f8479d7bd status=409 ms=24 request_id=vm/nidfX6tfCA-000040
+    hierarchy_race_db_test.go:257: category delete and subCategory create, create first: create committed (201), delete refused with 409 in_use; parent kept, child active, one audit entry
+2026/12/17 15:10:06 INFO http method=POST path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes status=201 ms=19 request_id=vm/nidfX6tfCA-000041
+2026/12/17 15:10:06 INFO http method=DELETE path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes/category/01a2848d-ab99-7823-86b3-3fb67df042ab status=204 ms=49 request_id=vm/nidfX6tfCA-000042
+2026/12/17 15:10:06 INFO http method=POST path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes status=422 ms=27 request_id=vm/nidfX6tfCA-000043
+    hierarchy_race_db_test.go:262: category delete and subCategory create, delete first: delete committed (204, parent kept in the recycle bin), create refused with 422 on parentId; no child row written, one audit entry
+2026/12/17 15:10:06 INFO http method=POST path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes status=201 ms=9 request_id=vm/nidfX6tfCA-000044
+2026/12/17 15:10:06 INFO http method=POST path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes status=201 ms=43 request_id=vm/nidfX6tfCA-000045
+2026/12/17 15:10:06 INFO http method=DELETE path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes/subCategory/01a2848d-abdc-70f7-9629-b3fc6f018ee4 status=409 ms=23 request_id=vm/nidfX6tfCA-000046
+    hierarchy_race_db_test.go:257: subCategory delete and type create, create first: create committed (201), delete refused with 409 in_use; parent kept, child active, one audit entry
+2026/12/17 15:10:06 INFO http method=POST path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes status=201 ms=10 request_id=vm/nidfX6tfCA-000047
+2026/12/17 15:10:06 INFO http method=DELETE path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes/subCategory/01a2848d-ac17-7653-9e70-3b9fc33c2247 status=204 ms=43 request_id=vm/nidfX6tfCA-000048
+2026/12/17 15:10:06 INFO http method=POST path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes status=422 ms=22 request_id=vm/nidfX6tfCA-000049
+    hierarchy_race_db_test.go:262: subCategory delete and type create, delete first: delete committed (204, parent kept in the recycle bin), create refused with 422 on parentId; no child row written, one audit entry
+2026/12/17 15:10:06 INFO http method=POST path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes status=201 ms=7 request_id=vm/nidfX6tfCA-000050
+2026/12/17 15:10:06 INFO http method=POST path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes status=201 ms=8 request_id=vm/nidfX6tfCA-000051
+2026/12/17 15:10:06 INFO http method=DELETE path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes/type/01a2848d-ac58-78f9-bf51-6052ff57d8da status=204 ms=6 request_id=vm/nidfX6tfCA-000052
+2026/12/17 15:10:06 INFO http method=DELETE path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/nodes/subCategory/01a2848d-ac4f-7ada-b4f6-5b39653c8282 status=204 ms=44 request_id=vm/nidfX6tfCA-000053
+2026/12/17 15:10:06 INFO http method=POST path=/api/v1/c/3635c558-31c2-4aa4-95b4-7440d5164d58/admin/group/recycle-bin/type/01a2848d-ac58-78f9-bf51-6052ff57d8da/restore status=409 ms=23 request_id=vm/nidfX6tfCA-000054
+    hierarchy_race_db_test.go:300: restore of a type while its sub-category is deleted: delete committed (204), restore refused with 409 cannot_restore; the type stays in the recycle bin
+--- PASS: TestHierarchyNodeRaces (1.26s)
+PASS
+ok  	spjerp/cmd/api	4.236s
