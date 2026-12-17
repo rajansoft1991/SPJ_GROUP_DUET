@@ -12,9 +12,9 @@ import (
 // day 30 and gone on day 31; revocation takes effect at its instant; when the delegator's own
 // holding ends early, the delegation ends with it.
 func TestDelegationThirtyDayLimit(t *testing.T) {
-	src := Holding{Person: "P2", Area: Finance, Duty: Approver, Scope: alpha, From: day(1)}
+	src := Holding{ID: "H2", Person: "P2", Area: Finance, Duty: Approver, Scope: alpha, From: day(1)}
 	owner := Holding{Person: "P20", Area: Finance, Duty: BusinessOwner, Scope: alpha, From: day(1)}
-	long := Delegation{ID: "D10", From: "P2", To: "P3", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(1), Expiry: day(45)}
+	long := Delegation{ID: "D10", Source: "H2", From: "P2", To: "P3", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(1), Expiry: day(45)}
 	m := Matrix{Holdings: []Holding{src, owner}, Delegations: []Delegation{long}}
 	if got := m.Approvers(day(30), Finance, alphaDLT, "PX"); !reflect.DeepEqual(got, []string{"P3", "P2"}) {
 		t.Fatalf("day 30 of a 45-day delegation: %v, want P3 still in force", got)
@@ -72,7 +72,7 @@ func TestDelegationThirtyDayLimit(t *testing.T) {
 	}
 
 	// Revocation: in force the day before, gone from the revocation instant.
-	rev := Delegation{ID: "D11", From: "P2", To: "P3", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(1), Expiry: day(30), Revoked: ptr(day(10))}
+	rev := Delegation{ID: "D11", Source: "H2", From: "P2", To: "P3", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(1), Expiry: day(30), Revoked: ptr(day(10))}
 	m.Delegations = []Delegation{rev}
 	if got := m.Approvers(day(9), Finance, alphaDLT, "PX"); !reflect.DeepEqual(got, []string{"P3", "P2"}) {
 		t.Fatalf("day before revocation: %v", got)
@@ -83,7 +83,7 @@ func TestDelegationThirtyDayLimit(t *testing.T) {
 	// Early termination: the delegator's holding ends on day 15, so the delegation ends with it.
 	short := src
 	short.To = ptr(day(15))
-	m = Matrix{Holdings: []Holding{short, owner}, Delegations: []Delegation{{ID: "D12", From: "P2", To: "P3", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(1), Expiry: day(30)}}}
+	m = Matrix{Holdings: []Holding{short, owner}, Delegations: []Delegation{{ID: "D12", Source: "H2", From: "P2", To: "P3", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(1), Expiry: day(30)}}}
 	if got := m.Approvers(day(15), Finance, alphaDLT, "PX"); !reflect.DeepEqual(got, []string{"P3", "P2"}) {
 		t.Fatalf("delegator's last day: %v", got)
 	}
@@ -115,10 +115,10 @@ func TestTransferKeepsTheNewPlacement(t *testing.T) {
 		t.Fatalf("exit review %v, want only the old placement", k)
 	}
 	// A delegation given to the person in the old employment stops with it; one in the new does not.
-	m.Holdings = append(m.Holdings, Holding{Person: "P31", Area: Finance, Duty: Approver, Scope: group, From: day(1)})
+	m.Holdings = append(m.Holdings, Holding{ID: "H31", Person: "P31", Area: Finance, Duty: Approver, Scope: group, From: day(1)})
 	m.Delegations = []Delegation{
-		{ID: "D13", From: "P31", To: "P30", ToEmployment: "E30-A", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(5), Expiry: day(20)},
-		{ID: "D14", From: "P31", To: "P30", ToEmployment: "E30-B", Area: Finance, Duty: Approver, Scope: Scope{Company: "BET1", Branch: "RNC1"}, Start: day(11), Expiry: day(20)},
+		{ID: "D13", Source: "H31", From: "P31", To: "P30", ToEmployment: "E30-A", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(5), Expiry: day(20)},
+		{ID: "D14", Source: "H31", From: "P31", To: "P30", ToEmployment: "E30-B", Area: Finance, Duty: Approver, Scope: Scope{Company: "BET1", Branch: "RNC1"}, Start: day(11), Expiry: day(20)},
 	}
 	if got := m.Approvers(day(12), Finance, alphaDLT, "PX"); !reflect.DeepEqual(got, []string{"P31"}) {
 		t.Fatalf("delegation to the old employment after the transfer: %v", got)
@@ -138,11 +138,11 @@ func TestConflictsAggregateRights(t *testing.T) {
 			{Person: "P43", Area: Finance, Duty: Reviewer, Scope: beta, From: day(1)},
 			{Person: "P43", Area: Finance, Duty: Approver, Scope: alpha, From: day(1)},
 			{Person: "P44", Area: Finance, Duty: Checker, Scope: alpha, From: day(1)},
-			{Person: "P42", Area: Finance, Duty: Approver, Scope: alpha, From: day(1)},
+			{ID: "H42", Person: "P42", Area: Finance, Duty: Approver, Scope: alpha, From: day(1)},
 			{Person: "P45", Area: SalesService, Duty: Reviewer, Scope: alpha, From: day(1)},
 			{Person: "P45", Area: SalesService, Duty: Approver, Scope: alpha, From: day(1)},
 		},
-		Delegations: []Delegation{{ID: "D15", From: "P42", To: "P44", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(1), Expiry: day(20)}},
+		Delegations: []Delegation{{ID: "D15", Source: "H42", From: "P42", To: "P44", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(1), Expiry: day(20)}},
 	}
 	k := kinds(m.Check(day(5)))
 	want := []string{"P40@finance-treasury@ALP1/DLT1", "P44@finance-treasury@ALP1/DLT1"}
@@ -163,29 +163,29 @@ func TestConflictsAggregateRights(t *testing.T) {
 func TestDecisionShowsScopeAmountRiskAndLimits(t *testing.T) {
 	m := Matrix{Holdings: []Holding{
 		{Person: "P1", Area: Finance, Duty: Maker, Scope: alphaDLT, From: day(1)},
-		{Person: "P50", Area: Finance, Duty: Approver, Scope: alphaDLT, From: day(1), Limit: ptrAmt(50_000)},
+		{ID: "H50", Person: "P50", Area: Finance, Duty: Approver, Scope: alphaDLT, From: day(1), Limit: ptrAmt(50_000)},
 		{Person: "P51", Area: Finance, Duty: Approver, Scope: alpha, From: day(1), Limit: ptrAmt(500_000)},
 		{Person: "P52", Area: Finance, Duty: Approver, Scope: group, From: day(1)},
 		{Person: "P53", Area: SalesService, Duty: Approver, Scope: alphaDLT, From: day(1), Limit: ptrAmt(10_000)},
 	}}
-	d := m.Decide(day(5), Finance, alphaDLT, "P1", 120_000)
+	d := m.Decide(day(5), Finance, "payment", alphaDLT, "P1", 120_000, Policy{})
 	if d.Approver != "P51" || d.Risk != "sensitive" || d.Scope != alphaDLT || d.Amount != 120_000 || d.Limit == nil || *d.Limit != 500_000 {
 		t.Fatalf("decision %+v, want P51 at company level with limit 500000", d)
 	}
 	if !reflect.DeepEqual(d.Skipped, []string{"P50: limit 50000 below 120000"}) {
 		t.Fatalf("skipped %v", d.Skipped)
 	}
-	if d := m.Decide(day(5), Finance, alphaDLT, "P1", 40_000); d.Approver != "P50" {
+	if d := m.Decide(day(5), Finance, "payment", alphaDLT, "P1", 40_000, Policy{}); d.Approver != "P50" {
 		t.Fatalf("small amount: %+v", d)
 	}
-	if d := m.Decide(day(5), Finance, alphaDLT, "P1", 900_000); d.Approver != "P52" || d.Limit != nil {
+	if d := m.Decide(day(5), Finance, "payment", alphaDLT, "P1", 900_000, Policy{}); d.Approver != "P52" || d.Limit != nil {
 		t.Fatalf("above company limit goes to group: %+v", d)
 	}
-	if d := m.Decide(day(5), SalesService, alphaDLT, "P1", 20_000); d.Approver != "" || d.Risk != "routine" || !d.Escalate {
+	if d := m.Decide(day(5), SalesService, "quotation", alphaDLT, "P1", 20_000, Policy{}); d.Approver != "" || d.Risk != "routine" || !d.Escalate {
 		t.Fatalf("no approver within limit: %+v", d)
 	}
 	// A delegation carries at most the delegator's limit.
-	m.Delegations = []Delegation{{ID: "D16", From: "P50", To: "P54", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(1), Expiry: day(20), Limit: ptrAmt(900_000)}}
+	m.Delegations = []Delegation{{ID: "D16", Source: "H50", From: "P50", To: "P54", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(1), Expiry: day(20), Limit: ptrAmt(900_000)}}
 	for _, h := range m.Effective(day(5)) {
 		if h.Person == "P54" && (h.Limit == nil || *h.Limit != 50_000) {
 			t.Fatalf("delegated limit %v, want the delegator's 50000", h.Limit)

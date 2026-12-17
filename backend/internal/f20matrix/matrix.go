@@ -120,6 +120,9 @@ func (s Scope) String() string {
 // Holding is one duty a person holds in an area and scope, with dates (To nil: open). Extra holds
 // permissions granted on top of the template, such as View sensitive.
 type Holding struct {
+	// ID names this one holding of one placement, so a delegation can be bound to it (CR1b). A
+	// later holding with the same duty and scope is a different holding with another ID.
+	ID     string
 	Person string
 	// Employment names the employment or placement the holding belongs to, so an exit or transfer
 	// ends only that one. "" belongs to every employment of the person.
@@ -151,9 +154,14 @@ const MaxDelegationDays = 30
 // without a renewal by the business owner, when revoked (from that instant), or when the
 // delegator's own holding or the substitute's employment ends.
 type Delegation struct {
-	ID   string
-	From string
-	To   string
+	ID string
+	// Source is the ID of the delegator's holding the delegation is made from (CR1b). It is in
+	// force only while that holding is; a replacement holding, even with the same duty and scope,
+	// never brings it back or changes its amount ceiling. No source, or an unknown one, gives
+	// nothing.
+	Source string
+	From   string
+	To     string
 	// ToEmployment is the substitute's employment the delegation is given to; "" stops it at any
 	// exit or transfer of the substitute.
 	ToEmployment string
@@ -265,9 +273,23 @@ func minLimit(a, b *int64) *int64 {
 	return b
 }
 
+// source is the delegator's holding a delegation is bound to, if the binding is valid: the holding
+// exists, belongs to the delegator, has the same area and duty and covers the delegation's scope.
+func (m Matrix) source(d Delegation) (Holding, bool) {
+	if d.Source == "" {
+		return Holding{}, false
+	}
+	for _, h := range m.Holdings {
+		if h.ID == d.Source {
+			return h, h.Person == d.From && h.Area == d.Area && h.Duty == d.Duty && h.Scope.Covers(d.Scope)
+		}
+	}
+	return Holding{}, false
+}
+
 // Effective is every holding in force on the date: direct holdings of people still in place, and
-// delegations that are started, not expired, not revoked and inside a direct holding of the
-// delegator on that date. A person who has left holds nothing, so their delegations stop too.
+// delegations that are started, not expired, not revoked and whose own source holding is in force
+// on that date. A person who has left holds nothing, so their delegations stop too.
 func (m Matrix) Effective(at time.Time) []Holding {
 	var out []Holding
 	for _, h := range m.Holdings {
@@ -275,7 +297,6 @@ func (m Matrix) Effective(at time.Time) []Holding {
 			out = append(out, h)
 		}
 	}
-	direct := append([]Holding{}, out...)
 	for _, d := range m.Delegations {
 		end, _, _ := m.End(d)
 		if at.Before(d.Start) || at.After(end) || (d.Revoked != nil && !at.Before(*d.Revoked)) {
@@ -284,12 +305,11 @@ func (m Matrix) Effective(at time.Time) []Holding {
 		if m.left(d.To, d.ToEmployment, at) {
 			continue
 		}
-		for _, h := range direct {
-			if h.Person == d.From && h.Area == d.Area && h.Duty == d.Duty && h.Scope.Covers(d.Scope) {
-				out = append(out, Holding{Person: d.To, Employment: d.ToEmployment, Area: d.Area, Duty: d.Duty, Scope: d.Scope, From: d.Start, To: &end, Limit: minLimit(h.Limit, d.Limit), Via: d.ID})
-				break
-			}
+		src, ok := m.source(d)
+		if !ok || !src.activeOn(at) || m.left(src.Person, src.Employment, at) {
+			continue
 		}
+		out = append(out, Holding{Person: d.To, Employment: d.ToEmployment, Area: d.Area, Duty: d.Duty, Scope: d.Scope, From: d.Start, To: &end, Limit: minLimit(src.Limit, d.Limit), Via: d.ID})
 	}
 	return out
 }
@@ -313,53 +333,138 @@ func (m Matrix) Approvers(at time.Time, area Area, s Scope, maker string) []stri
 	return out
 }
 
-// Decision is a synthetic approval decision: the work's area, scope, amount and risk, the
-// approver chosen on the escalation path and that approver's limit, who was passed over and why,
-// and whether it has to escalate beyond the group. It decides nothing in the running application.
-type Decision struct {
-	Area     Area
-	Scope    Scope
-	Amount   int64
-	Risk     string // "sensitive" or "routine"
-	Approver string
-	Level    Scope
-	Limit    *int64
-	Skipped  []string
-	Escalate bool
+// Policy is a synthetic company approval policy (F20: approval authority is configurable by
+// transaction type, amount and risk; routine work stays single level and a company turns on
+// multi-level approval only where it chooses). Levels gives, per transaction kind, how many
+// independent approvals the company chose; a kind not listed needs one.
+type Policy struct {
+	Levels map[string]int
 }
 
-// Decide picks the first approver on the escalation path (branch, company, group) who is not the
-// maker and whose limit covers the amount.
-func (m Matrix) Decide(at time.Time, area Area, s Scope, maker string, amount int64) Decision {
-	d := Decision{Area: area, Scope: s, Amount: amount, Risk: "routine"}
-	if len(Sensitive[area]) > 0 {
-		d.Risk = "sensitive"
+// RiskOf says whether a kind of work in an area is sensitive: it is when the kind is on the area's
+// sensitive list. A kind that is not named ("") in an area that has sensitive work is treated as
+// sensitive, so a missing kind never makes work routine.
+func RiskOf(area Area, kind string) string {
+	if len(Sensitive[area]) == 0 {
+		return "routine"
+	}
+	if kind == "" {
+		return "sensitive"
+	}
+	for _, k := range Sensitive[area] {
+		if k == kind {
+			return "sensitive"
+		}
+	}
+	return "routine"
+}
+
+// Decision is a synthetic approval decision: the work's area, kind, scope, amount and risk, the
+// approvers chosen on the escalation path with the first one's level and limit, who was passed
+// over and why, and whether it has to escalate beyond the group. It decides nothing in the running
+// application.
+type Decision struct {
+	Area      Area
+	Kind      string
+	Scope     Scope
+	Amount    int64
+	Risk      string // "sensitive" or "routine", from the kind (RiskOf)
+	Needed    int    // approvals the policy asks for
+	Approver  string
+	Approvers []string
+	Level     Scope
+	Limit     *int64
+	Skipped   []string
+	Escalate  bool
+}
+
+// Decide walks the escalation path (branch, company, group) and picks approvers whose limit covers
+// the amount, as many as the company policy asks for the kind, each a different person. Sensitive
+// work is never approved by its maker; routine work may be, because one person may make and
+// approve routine work (owner policy F20 point 5).
+func (m Matrix) Decide(at time.Time, area Area, kind string, s Scope, maker string, amount int64, p Policy) Decision {
+	d := Decision{Area: area, Kind: kind, Scope: s, Amount: amount, Risk: RiskOf(area, kind), Needed: 1}
+	if n := p.Levels[kind]; n > 1 {
+		d.Needed = n
 	}
 	levels := []Scope{s, {Company: s.Company}, {Company: "*"}}
 	eff := m.Effective(at)
+	chosen := map[string]bool{}
 	for i, l := range levels {
 		if i > 0 && l == levels[i-1] {
 			continue
 		}
 		for _, h := range eff {
-			if h.Area != area || h.Duty != Approver || h.Scope != l || h.Person == maker {
+			if h.Area != area || h.Duty != Approver || h.Scope != l || chosen[h.Person] {
+				continue
+			}
+			if h.Person == maker && d.Risk == "sensitive" {
+				d.Skipped = append(d.Skipped, fmt.Sprintf("%s: maker of sensitive work", h.Person))
 				continue
 			}
 			if h.Limit != nil && *h.Limit < amount {
 				d.Skipped = append(d.Skipped, fmt.Sprintf("%s: limit %d below %d", h.Person, *h.Limit, amount))
 				continue
 			}
-			d.Approver, d.Level, d.Limit = h.Person, l, h.Limit
-			return d
+			if len(d.Approvers) == 0 {
+				d.Approver, d.Level, d.Limit = h.Person, l, h.Limit
+			}
+			chosen[h.Person] = true
+			d.Approvers = append(d.Approvers, h.Person)
+			if len(d.Approvers) == d.Needed {
+				return d
+			}
+			break // one approval per level
 		}
 	}
 	d.Escalate = true
 	return d
 }
 
-// Conflicts are pairs of duties one person may not hold in overlapping scopes of a sensitive
-// area, besides making and approving (reported as self-approval).
-var Conflicts = [][2]Duty{{Reviewer, Approver}, {Checker, Approver}, {Maker, Checker}, {Maker, Reviewer}}
+// Function is what a set of rights lets a person do with sensitive work, whichever duty or extra
+// permission supplied it (CR1b): make (create or edit), check (verify), approve, or review (the
+// reviewer duty, an independent look at the work).
+type Function string
+
+const (
+	Make     Function = "make"
+	Check    Function = "check"
+	Approves Function = "approve"
+	Review   Function = "review"
+)
+
+// Functions is what a holding lets its holder do, from its effective permissions.
+func (h Holding) Functions() []Function {
+	ps := h.Perms()
+	var out []Function
+	if has(ps, Create) || has(ps, Edit) {
+		out = append(out, Make)
+	}
+	if has(ps, Verify) {
+		out = append(out, Check)
+	}
+	if has(ps, Approve) {
+		out = append(out, Approves)
+	}
+	if h.Duty == Reviewer {
+		out = append(out, Review)
+	}
+	return out
+}
+
+// Conflicts are pairs of functions one person may not have in overlapping scopes of a sensitive
+// area, from any holdings in force, delegated ones included; making and approving is reported as
+// self-approval.
+var Conflicts = [][2]Function{{Review, Approves}, {Check, Approves}, {Make, Check}, {Make, Review}}
+
+func hasF(fs []Function, f Function) bool {
+	for _, x := range fs {
+		if x == f {
+			return true
+		}
+	}
+	return false
+}
 
 func narrower(a, b Scope) Scope {
 	if a.Covers(b) {
@@ -381,33 +486,53 @@ func has(ps []Perm, p Perm) bool {
 func (m Matrix) Check(at time.Time) []Finding {
 	var out []Finding
 	eff := m.Effective(at)
-	// Self-approval: in a sensitive area a person who makes and approves in overlapping scopes needs
-	// another approver for their own work; when none is left at any level, it escalates.
+	// Self-approval: in a sensitive area a person who can make and approve in overlapping scopes,
+	// from any holdings, needs another approver for their own work; when none is left at any
+	// level, it escalates.
+	overlap := func(a, b Holding) bool {
+		return a.Person == b.Person && a.Area == b.Area && (a.Scope.Covers(b.Scope) || b.Scope.Covers(a.Scope))
+	}
+	via := func(a, b Holding) string {
+		if a.Via != "" {
+			return a.Via
+		}
+		return b.Via
+	}
+	seen := map[string]bool{}
 	for _, mk := range eff {
-		if mk.Duty != Maker || len(Sensitive[mk.Area]) == 0 {
+		if !hasF(mk.Functions(), Make) || len(Sensitive[mk.Area]) == 0 {
 			continue
 		}
 		for _, ap := range eff {
-			if ap.Person == mk.Person && ap.Area == mk.Area && ap.Duty == Approver && (ap.Scope.Covers(mk.Scope) || mk.Scope.Covers(ap.Scope)) {
-				out = append(out, Finding{"self-approval", mk.Person, mk.Area, mk.Scope, "makes and approves sensitive work here; their own entries go to another approver", mk.Via + ap.Via})
+			if !overlap(mk, ap) || !hasF(ap.Functions(), Approves) {
+				continue
 			}
+			sc := narrower(mk.Scope, ap.Scope)
+			key := "self|" + mk.Person + "|" + string(mk.Area) + "|" + sc.String()
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, Finding{"self-approval", mk.Person, mk.Area, sc, "makes and approves sensitive work here; their own entries go to another approver", via(mk, ap)})
 		}
-		if len(m.Approvers(at, mk.Area, mk.Scope, mk.Person)) == 0 {
+		key := "esc|" + mk.Person + "|" + string(mk.Area) + "|" + mk.Scope.String()
+		if !seen[key] && len(m.Approvers(at, mk.Area, mk.Scope, mk.Person)) == 0 {
+			seen[key] = true
 			out = append(out, Finding{"escalate", mk.Person, mk.Area, mk.Scope, "no independent approver at branch, company or group level", ""})
 		}
 	}
-	// Other conflicting duties, from every holding in force, delegated ones included.
-	seen := map[string]bool{}
+	// Other conflicting functions, from every holding in force, delegated ones included, whichever
+	// duty or extra permission supplied them.
 	for _, a := range eff {
 		if len(Sensitive[a.Area]) == 0 {
 			continue
 		}
 		for _, b := range eff {
-			if a.Person != b.Person || a.Area != b.Area || !(a.Scope.Covers(b.Scope) || b.Scope.Covers(a.Scope)) {
+			if !overlap(a, b) {
 				continue
 			}
 			for _, c := range Conflicts {
-				if a.Duty != c[0] || b.Duty != c[1] {
+				if !hasF(a.Functions(), c[0]) || !hasF(b.Functions(), c[1]) {
 					continue
 				}
 				sc := narrower(a.Scope, b.Scope)
@@ -416,11 +541,7 @@ func (m Matrix) Check(at time.Time) []Finding {
 					continue
 				}
 				seen[key] = true
-				via := a.Via
-				if via == "" {
-					via = b.Via
-				}
-				out = append(out, Finding{"conflict", a.Person, a.Area, sc, fmt.Sprintf("holds %s and %s here; one of them goes to another person", c[0], c[1]), via})
+				out = append(out, Finding{"conflict", a.Person, a.Area, sc, fmt.Sprintf("can %s and %s here; one of them goes to another person", c[0], c[1]), via(a, b)})
 			}
 		}
 	}
@@ -436,14 +557,11 @@ func (m Matrix) Check(at time.Time) []Finding {
 	}
 	// Delegations that would go beyond the delegator's own holding never take effect.
 	for _, d := range m.Delegations {
-		ok := false
-		for _, h := range m.Holdings {
-			if h.Person == d.From && h.Area == d.Area && h.Duty == d.Duty && h.Scope.Covers(d.Scope) &&
-				!d.Start.Before(h.From) && (h.To == nil || !d.Expiry.After(*h.To)) {
-				ok = true
-			}
-		}
-		if !ok {
+		h, ok := m.source(d)
+		switch {
+		case !ok && (d.Source == "" || h.ID == ""):
+			out = append(out, Finding{"delegation-beyond-scope", d.From, d.Area, d.Scope, fmt.Sprintf("delegation %s to %s is not bound to one holding of the delegator; it gives nothing", d.ID, d.To), d.ID})
+		case !ok || d.Start.Before(h.From) || (h.To != nil && d.Expiry.After(*h.To)):
 			out = append(out, Finding{"delegation-beyond-scope", d.From, d.Area, d.Scope, fmt.Sprintf("delegation %s to %s gives more than the delegator holds", d.ID, d.To), d.ID})
 		}
 	}

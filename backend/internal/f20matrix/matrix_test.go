@@ -83,8 +83,8 @@ func TestSmallOrganisationAndEscalation(t *testing.T) {
 }
 
 func TestDelegation(t *testing.T) {
-	base := []Holding{{Person: "P2", Area: Finance, Duty: Approver, Scope: alpha, From: day(1), To: ptr(day(25))}}
-	ok := Delegation{ID: "D1", From: "P2", To: "P3", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(10), Expiry: day(20)}
+	base := []Holding{{ID: "H2", Person: "P2", Area: Finance, Duty: Approver, Scope: alpha, From: day(1), To: ptr(day(25))}}
+	ok := Delegation{ID: "D1", Source: "H2", From: "P2", To: "P3", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(10), Expiry: day(20)}
 	m := Matrix{Holdings: base, Delegations: []Delegation{ok}}
 	if got := m.Approvers(day(15), Finance, alphaDLT, "PX"); !reflect.DeepEqual(got, []string{"P3", "P2"}) {
 		t.Fatalf("during the delegation: %v", got)
@@ -105,9 +105,9 @@ func TestDelegation(t *testing.T) {
 		t.Fatalf("a valid delegation gives no finding: %v", m.Check(day(13)))
 	}
 	// Beyond the delegator's scope (another company) or dates (after the delegator's holding ends).
-	other := Delegation{ID: "D2", From: "P2", To: "P3", Area: Finance, Duty: Approver, Scope: beta, Start: day(10), Expiry: day(20)}
-	late := Delegation{ID: "D3", From: "P2", To: "P3", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(20), Expiry: day(30)}
-	wrongDuty := Delegation{ID: "D4", From: "P2", To: "P3", Area: Finance, Duty: DataSteward, Scope: alpha, Start: day(10), Expiry: day(20)}
+	other := Delegation{ID: "D2", Source: "H2", From: "P2", To: "P3", Area: Finance, Duty: Approver, Scope: beta, Start: day(10), Expiry: day(20)}
+	late := Delegation{ID: "D3", Source: "H2", From: "P2", To: "P3", Area: Finance, Duty: Approver, Scope: alphaDLT, Start: day(20), Expiry: day(30)}
+	wrongDuty := Delegation{ID: "D4", Source: "H2", From: "P2", To: "P3", Area: Finance, Duty: DataSteward, Scope: alpha, Start: day(10), Expiry: day(20)}
 	m.Delegations = []Delegation{other, late, wrongDuty}
 	if got := m.Approvers(day(15), Finance, beta, "PX"); len(got) != 0 {
 		t.Fatalf("a delegation into another company took effect: %v", got)
@@ -123,11 +123,11 @@ func TestDelegation(t *testing.T) {
 func TestExitAndTransfer(t *testing.T) {
 	m := Matrix{
 		Holdings: []Holding{
-			{Person: "P4", Area: Procurement, Duty: Approver, Scope: alpha, From: day(1)},
+			{ID: "H4", Person: "P4", Area: Procurement, Duty: Approver, Scope: alpha, From: day(1)},
 			{Person: "P4", Area: Procurement, Duty: Maker, Scope: alphaDLT, From: day(1), To: ptr(day(9))},
 			{Person: "P6", Area: InventoryStore, Duty: Maker, Scope: alphaDLT, From: day(1)},
 		},
-		Delegations: []Delegation{{ID: "D5", From: "P4", To: "P5", Area: Procurement, Duty: Approver, Scope: alphaDLT, Start: day(5), Expiry: day(25)}},
+		Delegations: []Delegation{{ID: "D5", Source: "H4", From: "P4", To: "P5", Area: Procurement, Duty: Approver, Scope: alphaDLT, Start: day(5), Expiry: day(25)}},
 		Exits:       []Exit{{Person: "P4", On: day(10), Kind: "exit"}, {Person: "P6", On: day(10), Kind: "transfer"}},
 	}
 	if got := m.Approvers(day(8), Procurement, alphaDLT, "PX"); !reflect.DeepEqual(got, []string{"P5", "P4"}) {
