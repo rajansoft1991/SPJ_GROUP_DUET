@@ -19,14 +19,18 @@ type Set struct {
 
 func (s Set) Has(id string) bool { return s.All || slices.Contains(s.IDs, id) }
 
-// Exception changes one grant at one branch only. A deny removes actions there; an allow adds
-// actions there. Neither reaches another branch or company.
+// Exception changes one grant for one resource at one branch only. A deny removes actions there;
+// an allow adds actions there. Neither reaches another resource, branch or company. A deny wins
+// over an allow whatever their order. An exception that names no resource widens nothing: its
+// allows are ignored and its denies apply to every resource at the branch (fail closed), and
+// Review lists it.
 type Exception struct {
-	Branch  string
-	Deny    []string // actions removed at Branch
-	Allow   []string // actions added at Branch
-	Reason  string
-	Expires *time.Time
+	Branch   string
+	Resource string
+	Deny     []string // actions removed at Branch
+	Allow    []string // actions added at Branch
+	Reason   string
+	Expires  *time.Time
 }
 
 // Grant is one explicit assignment: what (role actions) and where (one company, its eligible
@@ -40,8 +44,12 @@ type Grant struct {
 	Actions    map[string][]string // resource -> actions of the role
 	Exceptions []Exception
 	From       time.Time
-	To         *time.Time
-	// DelegatedFrom names the delegator's grant; a delegation never exceeds it.
+	To         *time.Time // exclusive: the first instant the grant no longer applies
+	Revoked    *time.Time // the grant stops at this instant
+	// ApprovalLimit is the largest amount an APPROVE under this grant may carry; nil sets none.
+	ApprovalLimit *int64
+	// DelegatedFrom names the delegator's grant; a delegation never exceeds it, at creation or
+	// at any use.
 	DelegatedFrom string
 }
 
@@ -55,6 +63,7 @@ type Deny struct {
 type Request struct {
 	User, Company, Branch, Type, Resource, Action string
 	At                                            time.Time
+	Amount                                        *int64 // for APPROVE under a grant with a limit
 }
 
 // Model holds the grants, denies and the organisation they refer to.
@@ -81,7 +90,7 @@ func (m *Model) grant(id string) *Grant {
 // for a delegation, still covered by an active delegator grant of the same company, branches,
 // types and actions.
 func (m *Model) valid(g *Grant, at time.Time) bool {
-	if !active(at, g.From, g.To) {
+	if !active(at, g.From, g.To) || (g.Revoked != nil && !at.Before(*g.Revoked)) {
 		return false
 	}
 	for _, b := range g.Branches.IDs {
@@ -125,48 +134,106 @@ func covers(outer, inner Set) bool {
 }
 
 // Allows decides one request. A grant applies only when every part of the request lies inside
-// the same grant: its company, one of its branches and one of its types. Exceptions apply at
-// their own branch only; a user deny wins over everything in its company.
+// the same grant: its company, one of its branches and one of its types. A call without type
+// context needs a grant over All types (fail closed). Exceptions apply to their own resource at
+// their own branch only; a user deny wins over everything in its company. A delegation answers
+// only what its source grant would answer for the delegator at that moment.
 func (m *Model) Allows(r Request) bool {
-	for _, d := range m.Denies {
-		if d.User == r.User && d.Company == r.Company && d.Resource == r.Resource && d.Action == r.Action &&
-			(d.Expires == nil || r.At.Before(*d.Expires)) {
-			return false
-		}
-	}
 	if r.Branch != "" && m.BranchOf[r.Branch] != r.Company {
 		return false
 	}
 	for i := range m.Grants {
 		g := &m.Grants[i]
-		if g.User != r.User || g.Company != r.Company || !m.valid(g, r.At) {
-			continue
-		}
-		// A company-level call (no branch) needs a grant over all the company's branches; a
-		// branch-limited grant answers only at its own branches.
-		if (r.Branch == "" && !g.Branches.All) || (r.Branch != "" && !g.Branches.Has(r.Branch)) {
-			continue
-		}
-		if r.Type != "" && !g.Types.Has(r.Type) {
-			continue
-		}
-		ok := slices.Contains(g.Actions[r.Resource], r.Action)
-		for _, e := range g.Exceptions {
-			if e.Branch != r.Branch || (e.Expires != nil && !r.At.Before(*e.Expires)) {
-				continue
-			}
-			if slices.Contains(e.Deny, r.Action) {
-				ok = false
-			}
-			if slices.Contains(e.Allow, r.Action) {
-				ok = true
-			}
-		}
-		if ok {
+		if g.User == r.User && m.grantAllows(g, r) {
 			return true
 		}
 	}
 	return false
+}
+
+func (m *Model) denied(user string, r Request) bool {
+	for _, d := range m.Denies {
+		if d.User == user && d.Company == r.Company && d.Resource == r.Resource && d.Action == r.Action &&
+			(d.Expires == nil || r.At.Before(*d.Expires)) {
+			return true
+		}
+	}
+	return false
+}
+
+// grantAllows says whether grant g, held by its own user, answers r.
+func (m *Model) grantAllows(g *Grant, r Request) bool {
+	if m.denied(g.User, r) || g.Company != r.Company || !m.valid(g, r.At) {
+		return false
+	}
+	// A company-level call (no branch) needs a grant over all the company's branches; a
+	// branch-limited grant answers only at its own branches.
+	if (r.Branch == "" && !g.Branches.All) || (r.Branch != "" && !g.Branches.Has(r.Branch)) {
+		return false
+	}
+	if (r.Type == "" && !g.Types.All) || (r.Type != "" && !g.Types.Has(r.Type)) {
+		return false
+	}
+	ok := slices.Contains(g.Actions[r.Resource], r.Action)
+	allow, deny := false, false
+	for _, e := range g.Exceptions {
+		if e.Branch != r.Branch || (e.Expires != nil && !r.At.Before(*e.Expires)) {
+			continue
+		}
+		if e.Resource != "" && e.Resource != r.Resource {
+			continue
+		}
+		if slices.Contains(e.Deny, r.Action) {
+			deny = true
+		}
+		if e.Resource != "" && slices.Contains(e.Allow, r.Action) {
+			allow = true
+		}
+	}
+	// A delegation cannot widen itself with an exception of its own.
+	if allow && g.DelegatedFrom == "" {
+		ok = true
+	}
+	if deny {
+		ok = false
+	}
+	if ok && r.Action == "APPROVE" && g.ApprovalLimit != nil && (r.Amount == nil || *r.Amount > *g.ApprovalLimit) {
+		ok = false
+	}
+	if !ok {
+		return false
+	}
+	if g.DelegatedFrom != "" {
+		return m.grantAllows(m.grant(g.DelegatedFrom), r)
+	}
+	return true
+}
+
+// Review lists what needs an administrator's review instead of being widened: exceptions that
+// name no resource or lie outside the grant's branches, delegations whose source is gone or no
+// longer covers them, and delegated approval limits above the source's.
+func (m *Model) Review(at time.Time) []string {
+	var out []string
+	for i := range m.Grants {
+		g := &m.Grants[i]
+		for _, e := range g.Exceptions {
+			if e.Resource == "" {
+				out = append(out, "grant "+g.ID+": exception at "+e.Branch+" names no resource; it only denies until reviewed")
+			}
+			if m.BranchOf[e.Branch] != g.Company || !g.Branches.Has(e.Branch) {
+				out = append(out, "grant "+g.ID+": exception at "+e.Branch+" is not a branch of the grant; it has no effect")
+			}
+		}
+		if g.DelegatedFrom != "" {
+			src := m.grant(g.DelegatedFrom)
+			if src == nil || (active(at, g.From, g.To) && !m.valid(g, at)) {
+				out = append(out, "grant "+g.ID+": its delegator grant is gone or no longer covers it")
+			} else if src.ApprovalLimit != nil && (g.ApprovalLimit == nil || *g.ApprovalLimit > *src.ApprovalLimit) {
+				out = append(out, "grant "+g.ID+": approval limit above the delegator's; the delegator's applies")
+			}
+		}
+	}
+	return out
 }
 
 // MaxDelegation is the owner-approved default delegation limit (F20 recommendation 3).
@@ -194,6 +261,25 @@ func (m *Model) Delegate(d Grant, at time.Time, renewedByOwner bool) []string {
 		}
 		if src.To != nil && d.To.After(*src.To) {
 			why = append(why, "ends after the delegator's own grant")
+		}
+	}
+	if src.ApprovalLimit != nil && (d.ApprovalLimit == nil || *d.ApprovalLimit > *src.ApprovalLimit) {
+		why = append(why, "approval limit above the delegator's")
+	}
+	// The source's own restrictions at the start: user denies and its exception denies.
+	for res, acts := range d.Actions {
+		for _, a := range acts {
+			probeReq := Request{Company: d.Company, Resource: res, Action: a, At: d.From}
+			if m.denied(src.User, probeReq) {
+				why = append(why, "the delegator is denied "+a+" on "+res)
+				continue
+			}
+			for _, e := range src.Exceptions {
+				if (e.Resource == "" || e.Resource == res) && slices.Contains(e.Deny, a) && d.Branches.Has(e.Branch) &&
+					(e.Expires == nil || d.From.Before(*e.Expires)) {
+					why = append(why, "the delegator is denied "+a+" on "+res+" at "+e.Branch)
+				}
+			}
 		}
 	}
 	probe := d

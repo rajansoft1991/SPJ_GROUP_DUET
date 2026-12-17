@@ -123,7 +123,7 @@ jobs:
           go test -count=1 -v ./internal/f20matrix/ | tee f20.log
           ../scripts/ci/require-ran.sh f20.log TestTemplate TestSmallOrganisationAndEscalation TestDelegation TestExitAndTransfer TestCentralReviewAndBroadAccess TestConflictsFollowScope TestDelegationThirtyDayLimit TestTransferKeepsTheNewPlacement TestConflictsAggregateRights TestDecisionShowsScopeAmountRiskAndLimits
           go test -count=1 -v ./internal/f22access/ | tee f22.log
-          ../scripts/ci/require-ran.sh f22.log TestNoCrossProduct TestEmptyMeansNoneAndAllIsExplicit TestBranchExceptionStaysLocal TestDenyAndExpiry TestDelegationLimits
+          ../scripts/ci/require-ran.sh f22.log TestNoCrossProduct TestEmptyMeansNoneAndAllIsExplicit TestBranchExceptionStaysLocal TestDenyAndExpiry TestDelegationLimits TestExceptionsAreBoundToResourceAndBranch TestDelegationKeepsTheSourceLimits TestMissingTypeContextFailsClosed
       - name: Master database tests (MASTER-02, F17)
         env:
           SPJ_REQUIRE_DB_TESTS: "1"

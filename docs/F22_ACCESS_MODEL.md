@@ -11,13 +11,14 @@ One grant is one record. Its parts are never split apart and recombined, so a gr
 | Role | What: the resources and actions | Unchanged role catalogue |
 | Company | Where: exactly one company | A grant never names two companies; a group-wide grant becomes one grant per company, listed |
 | Eligible branches | Where inside the company | Named branches of that company, or All chosen on purpose; empty means none; a company-level call (no branch) needs All |
-| Business selection | Which types of business | Named types of that company, or All chosen on purpose; empty means none for typed work |
-| Exceptions | One branch only | Deny or extra actions at one branch; they never reach another branch or company; they may expire |
-| Expiry | From and to | Outside its dates the grant answers nothing |
-| Delegation | Names the delegator's grant | Never wider than that grant (company, branches, types, actions), ends no later than it, at most 30 days unless the business owner renews (F20), never re-delegated, never to oneself |
+| Business selection | Which types of business | Named types of that company, or All chosen on purpose; empty means none for typed work; a call without type context needs All (fail closed, CR1) |
+| Exceptions | One resource at one branch | Deny or extra actions for one resource at one branch; they never reach another resource, branch or company; a deny wins over an allow whatever the order; they may expire. An exception that names no resource only denies and is listed for review (CR1) |
+| Expiry | From and to | `To` is exclusive (the first instant the grant no longer applies); `Revoked` stops it at that instant. Outside its dates the grant answers nothing |
+| Approval limit | Largest amount for APPROVE | Kept with the grant; an approval above it, or without an amount, is refused (CR1) |
+| Delegation | Names the delegator's grant | Never wider than that grant (company, branches, types, actions, approval limit), ends no later than it, at most 30 days unless the business owner renews (F20), never re-delegated, never to oneself. At creation an action the delegator is denied is refused; at every use the delegation answers only what the source would answer for the delegator at that moment (its denies, exceptions, expiry, revocation and limit, including ones added later); the substitute's own exceptions cannot widen it (CR1). Same boundaries as F20: from day 0 to an exclusive end on day 30, in force on day 29, gone on day 30 |
 | User deny | One action in one company | Wins over every grant in that company until it expires |
 
-Code: `backend/internal/f22access/model.go`. Unit tests `model_test.go` (5 of 5): no cross-product between same-type companies A and B and branches X and Y; empty means none and All is explicit; a branch exception stays local and expires; deny and expiry; delegation limits.
+Code: `backend/internal/f22access/model.go`. Unit tests `model_test.go` (5 of 5): no cross-product between same-type companies A and B and branches X and Y; empty means none and All is explicit; a branch exception stays local and expires; deny and expiry; delegation limits. CR1 tests `model_cr1_test.go` (3): exceptions bound to resource and branch with deny precedence and review list; delegation held to the source's denies, exceptions, later restrictions, approval limit, expiry and revocation; missing type context fails closed. On d94c5ff an inventory exception allowed a payment action, a substitute viewed where the source was denied, and a type-limited grant answered a call without type context. `Model.Review` lists what needs review instead of widening.
 
 ## Conversion plan
 

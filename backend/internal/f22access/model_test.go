@@ -68,8 +68,8 @@ func TestBranchExceptionStaysLocal(t *testing.T) {
 	m := Model{BranchOf: branchOf, Grants: []Grant{
 		{ID: "g", User: "u", Company: "A", Branches: Set{All: true}, Types: Set{All: true}, Actions: map[string][]string{"inventory.item": {"VIEW"}}, From: at.AddDate(0, -1, 0),
 			Exceptions: []Exception{
-				{Branch: "X", Deny: []string{"VIEW"}, Reason: "audit hold"},
-				{Branch: "X2", Allow: []string{"CREATE"}, Reason: "covers the branch head", Expires: day(5)},
+				{Branch: "X", Resource: "inventory.item", Deny: []string{"VIEW"}, Reason: "audit hold"},
+				{Branch: "X2", Resource: "inventory.item", Allow: []string{"CREATE"}, Reason: "covers the branch head", Expires: day(5)},
 			}},
 		{ID: "b", User: "u", Company: "B", Branches: Set{All: true}, Types: Set{All: true}, Actions: map[string][]string{"inventory.item": {"VIEW"}}, From: at.AddDate(0, -1, 0)},
 	}}
