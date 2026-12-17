@@ -178,11 +178,13 @@ func (s *Service) Refresh(ctx context.Context, refresh string, meta ClientMeta) 
 		expires  time.Time
 		revoked  *time.Time
 		status   string
+		idleSecs float64
 	)
 	err := s.pool.QueryRow(ctx,
-		`SELECT s.id, s.user_id, s.expires_at, s.revoked_at, u.status
+		`SELECT s.id, s.user_id, s.expires_at, s.revoked_at, u.status,
+		        extract(epoch FROM now() - s.last_used_at)::float8
 		   FROM sessions s JOIN users u ON u.id = s.user_id
-		  WHERE s.refresh_hash = $1`, h).Scan(&sid, &uid, &expires, &revoked, &status)
+		  WHERE s.refresh_hash = $1`, h).Scan(&sid, &uid, &expires, &revoked, &status, &idleSecs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s.refreshWithPrevious(ctx, h, meta)
 	}
@@ -190,6 +192,10 @@ func (s *Service) Refresh(ctx context.Context, refresh string, meta ClientMeta) 
 		return nil, err
 	}
 	if revoked != nil || time.Now().After(expires) || status != "active" {
+		return nil, ErrInvalidToken
+	}
+	if s.idleExpired(time.Duration(idleSecs * float64(time.Second))) {
+		s.endIdle(ctx, uid, sid, meta)
 		return nil, ErrInvalidToken
 	}
 
@@ -600,4 +606,25 @@ func truncate(s string, n int) string {
 		return s[:n]
 	}
 	return s
+}
+
+// activityTouch is how often a session's last activity is written: at most once a minute per
+// session, so an idle sign-out can come up to this much later than SESSION_IDLE_TIMEOUT.
+const activityTouch = time.Minute
+
+// idleExpired is whether a session left this long without a request has passed the idle limit.
+func (s *Service) idleExpired(idle time.Duration) bool {
+	return s.cfg.IdleTimeout > 0 && idle > s.cfg.IdleTimeout
+}
+
+// endIdle ends a session that passed the idle limit, so neither its access token nor its refresh
+// token works again, and records it once.
+func (s *Service) endIdle(ctx context.Context, uid, sid uuid.UUID, meta ClientMeta) {
+	tag, err := s.pool.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, sid)
+	if err != nil || tag.RowsAffected() == 0 {
+		return
+	}
+	audit.Write(ctx, s.pool, audit.Entry{UserID: &uid, Action: "auth.session_idle_timeout", IP: meta.IP,
+		UserAgent: meta.UserAgent, Entity: "session", EntityID: sid.String(),
+		Details: map[string]any{"idleLimitMinutes": int(s.cfg.IdleTimeout.Minutes())}})
 }

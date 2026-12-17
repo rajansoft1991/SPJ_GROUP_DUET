@@ -42,6 +42,9 @@ func run() error {
 	whileServing := flag.Bool("while-serving", false, "release: run even though the API is connected (only when it serves no business requests)")
 	codeCheck := flag.Bool("code-check", false, "list identity codes made under older rules and codes used twice in one scope (read-only, CODE-LOCK-01), then exit; exit status 1 when a code is used twice")
 	orgCheck := flag.Bool("org-check", false, "list companies without exactly one valid primary type of business (read-only, F16), then exit; exit status 1 when any is listed")
+	mfaReset := flag.String("mfa-reset", "", "emergency recovery: remove two-step sign-in from the account with this email, sign it out everywhere and record it (needs -operator and -reason), then exit")
+	operator := flag.String("operator", "", "mfa-reset: the name of the person running it, recorded in the audit log")
+	reason := flag.String("reason", "", "mfa-reset: why, at least 10 characters, recorded in the audit log")
 	schemaVersion := flag.Bool("schema-version", false, "print the highest migration version in this build and exit (used by deploy/restore.sh)")
 	setup := flag.Bool("setup", false, "create the first group, company and super admin on an empty database, then exit")
 	var in seed.SetupInput
@@ -94,6 +97,9 @@ func run() error {
 	}
 	if *orgCheck {
 		return runOrgCheck(ctx, cfg.DatabaseURL)
+	}
+	if *mfaReset != "" {
+		return runMFAReset(ctx, cfg, *mfaReset, *operator, *reason)
 	}
 	// Serving takes its port first, so a busy port stops the start before any database work.
 	var ln net.Listener

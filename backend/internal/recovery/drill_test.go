@@ -384,7 +384,10 @@ func apiEnv(dbURL string, port int, seed bool, backupDir string) []string {
 	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "TZ=UTC",
 		"APP_ENV=development", "DATABASE_URL=" + dbURL, "JWT_SECRET=" + jwtSecret,
 		"HTTP_ADDR=127.0.0.1:" + strconv.Itoa(port), "APP_BASE_URL=http://127.0.0.1:" + strconv.Itoa(port),
-		"BACKUP_DIR=" + backupDir, "PG_BIN=" + cfg.pgBin, "SEED_DEMO=" + strconv.FormatBool(seed)}
+		"BACKUP_DIR=" + backupDir, "PG_BIN=" + cfg.pgBin, "SEED_DEMO=" + strconv.FormatBool(seed),
+		// The demo admin has no authenticator app; privileged two-step sign-in (on by default since
+		// B05 F25) is covered in cmd/api f25_signin_db_test.go.
+		"MFA_FOR_ADMINS=false"}
 }
 
 // migrateAndSeed runs the API's -migrate-only with the demo seed on an empty database.

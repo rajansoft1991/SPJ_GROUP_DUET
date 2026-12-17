@@ -25,13 +25,18 @@ type SMTP struct {
 }
 
 type Config struct {
-	Env          string
-	HTTPAddr     string
-	DatabaseURL  string
-	RedisURL     string
-	JWTSecret    []byte
-	AccessTTL    time.Duration
-	RefreshTTL   time.Duration
+	Env         string
+	HTTPAddr    string
+	DatabaseURL string
+	RedisURL    string
+	JWTSecret   []byte
+	AccessTTL   time.Duration
+	// RefreshTTL is the longest a session can last from sign-in (REFRESH_TOKEN_TTL, default 8h,
+	// owner decision 2026-12-17): renewing the access token never extends it.
+	RefreshTTL time.Duration
+	// IdleTimeout ends a session after this long with no request (SESSION_IDLE_TIMEOUT, default
+	// 15m, owner decision 2026-12-17).
+	IdleTimeout  time.Duration
 	AppBaseURL   string
 	CookieSecure bool
 	SMTP         SMTP
@@ -39,9 +44,10 @@ type Config struct {
 	SeedDemo     bool
 	// MFAKey encrypts the authenticator secrets kept for two-step sign-in (AES-256-GCM).
 	MFAKey []byte
-	// MFAForAdmins makes two-step sign-in compulsory for super admins, group admins and company
-	// admins (MFA_FOR_ADMINS). Off unless set to true: for now everyone signs in with a password,
-	// and two-step sign-in stays optional per user.
+	// MFAForAdmins makes two-step sign-in compulsory for privileged users (MFA_FOR_ADMINS): super
+	// admins, group and company admins, user and role administrators, financial approvers, payroll
+	// and sensitive HR administrators. On unless set to false (owner decision 2026-12-17, B05 F25);
+	// two-step sign-in stays optional for everyone else.
 	MFAForAdmins bool
 	// PGBin is the folder holding pg_dump, pg_restore and psql (PG_BIN). Empty means they are
 	// looked up on PATH. Database backups on the Administration screen need them.
@@ -110,7 +116,8 @@ func Load(envFile string) (Config, error) {
 		RedisURL:     get("REDIS_URL", ""),
 		JWTSecret:    []byte(get("JWT_SECRET", "")),
 		AccessTTL:    duration("ACCESS_TOKEN_TTL", "15m"),
-		RefreshTTL:   duration("REFRESH_TOKEN_TTL", "168h"),
+		RefreshTTL:   duration("REFRESH_TOKEN_TTL", "8h"),
+		IdleTimeout:  duration("SESSION_IDLE_TIMEOUT", "15m"),
 		AppBaseURL:   strings.TrimRight(get("APP_BASE_URL", "http://localhost:3000"), "/"),
 		CookieSecure: get("COOKIE_SECURE", "false") == "true",
 		SMTP: SMTP{
@@ -141,7 +148,7 @@ func Load(envFile string) (Config, error) {
 		errs = append(errs, err)
 	}
 	cfg.MFAKey = key
-	cfg.MFAForAdmins = get("MFA_FOR_ADMINS", "false") == "true"
+	cfg.MFAForAdmins = get("MFA_FOR_ADMINS", "true") != "false"
 	cfg.OperationalScope = get("OPERATIONAL_SCOPE", "off") == "enforce"
 	cfg.AccessScope = get("ACCESS_SCOPE", "off") == "enforce"
 	if !slices.Contains(Profiles, cfg.Env) {
@@ -162,7 +169,10 @@ func Load(envFile string) (Config, error) {
 		errs = append(errs, errors.New("ACCESS_TOKEN_TTL must be a positive duration, for example 15m"))
 	}
 	if cfg.RefreshTTL <= 0 && !hasErr(errs, "REFRESH_TOKEN_TTL") {
-		errs = append(errs, errors.New("REFRESH_TOKEN_TTL must be a positive duration, for example 168h"))
+		errs = append(errs, errors.New("REFRESH_TOKEN_TTL must be a positive duration, for example 8h"))
+	}
+	if cfg.IdleTimeout <= 0 && !hasErr(errs, "SESSION_IDLE_TIMEOUT") {
+		errs = append(errs, errors.New("SESSION_IDLE_TIMEOUT must be a positive duration, for example 15m"))
 	}
 	if cfg.SMTP.Host != "" {
 		if portErr != nil || port < 1 || port > 65535 {

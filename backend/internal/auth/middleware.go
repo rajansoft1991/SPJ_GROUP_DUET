@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -59,12 +60,14 @@ func (s *Service) Authenticate(next http.Handler) http.Handler {
 		}
 		p := &Principal{UserID: uid, SessionID: sid}
 		var status string
+		var idleSecs float64
 		err = s.pool.QueryRow(r.Context(),
 			`SELECT u.email, u.full_name, u.is_super_admin, u.must_change_password,
-			        `+s.mfaRequiredSQL()+` AND u.mfa_enabled_at IS NULL, u.perm_version, u.status
+			        `+s.mfaRequiredSQL()+` AND u.mfa_enabled_at IS NULL, u.perm_version, u.status,
+			        extract(epoch FROM now() - s.last_used_at)::float8
 			   FROM users u JOIN sessions s ON s.user_id = u.id
 			  WHERE u.id = $1 AND s.id = $2 AND s.revoked_at IS NULL AND s.expires_at > now()`, uid, sid).
-			Scan(&p.Email, &p.FullName, &p.SuperAdmin, &p.MustChangePassword, &p.MFASetupRequired, &p.PermVersion, &status)
+			Scan(&p.Email, &p.FullName, &p.SuperAdmin, &p.MustChangePassword, &p.MFASetupRequired, &p.PermVersion, &status, &idleSecs)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != "active") {
 			httpx.Fail(w, http.StatusUnauthorized, "session_ended", "Your session has ended. Please sign in again.")
 			return
@@ -72,6 +75,21 @@ func (s *Service) Authenticate(next http.Handler) http.Handler {
 		if err != nil {
 			httpx.Internal(w, r, err)
 			return
+		}
+		idle := time.Duration(idleSecs * float64(time.Second))
+		if s.idleExpired(idle) {
+			s.endIdle(r.Context(), uid, sid, meta(r))
+			httpx.Fail(w, http.StatusUnauthorized, "session_ended", "You were signed out after a period without activity. Please sign in again.")
+			return
+		}
+		if idle > activityTouch {
+			// Throttled: at most one write per session every activityTouch.
+			if _, err := s.pool.Exec(r.Context(),
+				`UPDATE sessions SET last_used_at = now() WHERE id = $1 AND last_used_at < now() - $2::interval`,
+				sid, activityTouch.String()); err != nil {
+				httpx.Internal(w, r, err)
+				return
+			}
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, p)))
 	})

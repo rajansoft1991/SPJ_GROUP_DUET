@@ -135,7 +135,7 @@ func TestValidMailSettingsLoadInEveryProfile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", env, err)
 		}
-		if cfg.SMTP.Port != 587 || cfg.AccessTTL.Minutes() != 15 || cfg.RefreshTTL.Hours() != 168 {
+		if cfg.SMTP.Port != 587 || cfg.AccessTTL.Minutes() != 15 || cfg.RefreshTTL.Hours() != 8 || cfg.IdleTimeout.Minutes() != 15 {
 			t.Errorf("%s: port %d, lifetimes %s and %s", env, cfg.SMTP.Port, cfg.AccessTTL, cfg.RefreshTTL)
 		}
 	}

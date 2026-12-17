@@ -130,8 +130,8 @@ jobs:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
           SPJ_PG_BIN: /usr/lib/postgresql/17/bin
         run: |
-          go test -count=1 -v -run '^(TestF24AccessSweep)$' ./cmd/api/ | tee b05.log
-          ../scripts/ci/require-ran.sh b05.log TestF24AccessSweep
+          go test -count=1 -v -run '^(TestF24AccessSweep|TestF25SignInAndRecovery)$' ./cmd/api/ | tee b05.log
+          ../scripts/ci/require-ran.sh b05.log TestF24AccessSweep TestF25SignInAndRecovery
       - name: Master database tests (MASTER-02, F17)
         env:
           SPJ_REQUIRE_DB_TESTS: "1"

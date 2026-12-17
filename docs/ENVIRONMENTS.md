@@ -25,7 +25,7 @@ These checks run before the API touches the database or its port, and name each 
 
 In every profile:
 
-- `ACCESS_TOKEN_TTL` or `REFRESH_TOKEN_TTL` that is not a duration, or is zero or negative.
+- `ACCESS_TOKEN_TTL`, `REFRESH_TOKEN_TTL` or `SESSION_IDLE_TIMEOUT` that is not a duration, or is zero or negative.
 - Mail switched on (`SMTP_HOST` set) with `SMTP_PORT` that is not a whole number from 1 to 65535, or a `MAIL_FROM`
   that is not a sender address such as `SPJ Group <erp@example.com>`.
 - `APP_ENV` that is not one of the four profiles, and, with `REQUIRE_SERVER_PROFILE=true`, one that is not

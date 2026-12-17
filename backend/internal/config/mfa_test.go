@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMFAKey(t *testing.T) {
@@ -29,8 +30,9 @@ func TestMFAKey(t *testing.T) {
 	}
 }
 
-// Two-step sign-in is optional for everyone until MFA_FOR_ADMINS is set, in every environment.
-func TestMFAForAdminsOffByDefault(t *testing.T) {
+// Two-step sign-in is compulsory for privileged users unless MFA_FOR_ADMINS=false, in every
+// environment (owner decision 2026-12-17, B05 F25).
+func TestMFAForAdminsOnByDefault(t *testing.T) {
 	for _, env := range []string{"development", "production"} {
 		setProfile(t, env)
 		t.Setenv("MFA_FOR_ADMINS", "")
@@ -38,12 +40,15 @@ func TestMFAForAdminsOffByDefault(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", env, err)
 		}
-		if cfg.MFAForAdmins {
-			t.Errorf("%s: MFA_FOR_ADMINS should be off unless set", env)
+		if !cfg.MFAForAdmins {
+			t.Errorf("%s: MFA_FOR_ADMINS should be on unless set to false", env)
 		}
-		t.Setenv("MFA_FOR_ADMINS", "true")
-		if cfg, _ = Load("does-not-exist.env"); !cfg.MFAForAdmins {
-			t.Errorf("%s: MFA_FOR_ADMINS=true should turn it on", env)
+		if cfg.IdleTimeout != 15*time.Minute || cfg.RefreshTTL != 8*time.Hour {
+			t.Errorf("%s: idle %s, longest session %s; want 15m and 8h", env, cfg.IdleTimeout, cfg.RefreshTTL)
+		}
+		t.Setenv("MFA_FOR_ADMINS", "false")
+		if cfg, _ = Load("does-not-exist.env"); cfg.MFAForAdmins {
+			t.Errorf("%s: MFA_FOR_ADMINS=false should turn it off", env)
 		}
 	}
 }

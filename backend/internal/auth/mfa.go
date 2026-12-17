@@ -474,14 +474,24 @@ func clearMFA(ctx context.Context, tx pgx.Tx, uid uuid.UUID) error {
 
 // ---- Administration ----
 
-// adminSQL is true for a user (aliased u) who is a super admin, or holds the Group Admin or
-// Company Admin role today.
+// adminSQL is true for a privileged user (aliased u), the users the owner made two-step sign-in
+// compulsory for (B05 decision 2, 2026-12-17): a super admin, or someone holding today a Group
+// Admin or Company Admin role, or a role that can change users or roles, approve payments,
+// journals, bank or period entries, change payroll, or change employee records.
 const adminSQL = `(u.is_super_admin OR EXISTS (SELECT 1 FROM role_assignments a JOIN roles r ON r.id = a.role_id
-	WHERE a.user_id = u.id AND r.is_system AND r.code IN ('GROUP_ADMIN', 'COMPANY_ADMIN')
-	  AND a.valid_from <= current_date AND (a.valid_to IS NULL OR a.valid_to >= current_date)))`
+	WHERE a.user_id = u.id AND r.deleted_at IS NULL
+	  AND a.valid_from <= current_date AND (a.valid_to IS NULL OR a.valid_to >= current_date)
+	  AND ((r.is_system AND r.code IN ('GROUP_ADMIN', 'COMPANY_ADMIN'))
+	    OR EXISTS (SELECT 1 FROM role_permissions rp JOIN resources res ON res.id = rp.resource_id
+	                 JOIN actions ac ON ac.id = rp.action_id
+	                WHERE rp.role_id = r.id AND (
+	                      (res.code IN ('admin.user', 'admin.role') AND ac.code IN ('CREATE', 'EDIT', 'DELETE', 'APPROVE', 'IMPORT'))
+	                   OR (res.code IN ('finance.payment', 'finance.journal', 'finance.bank', 'finance.period') AND ac.code = 'APPROVE')
+	                   OR (res.code IN ('payroll.run', 'payroll.payslip') AND ac.code IN ('CREATE', 'EDIT', 'DELETE', 'APPROVE', 'IMPORT'))
+	                   OR (res.code = 'hr.employee' AND ac.code IN ('EDIT', 'DELETE', 'APPROVE', 'IMPORT')))))))`
 
 // mfaRequiredSQL is whether two-step sign-in is compulsory for the user aliased u: switched on
-// for them by an admin, or because they are an admin and MFA_FOR_ADMINS is on.
+// for them by an admin, or because they are privileged and MFA_FOR_ADMINS is on (the default).
 func (s *Service) mfaRequiredSQL() string {
 	if s.cfg.MFAForAdmins {
 		return `(u.mfa_required OR ` + adminSQL + `)`
@@ -489,8 +499,8 @@ func (s *Service) mfaRequiredSQL() string {
 	return `u.mfa_required`
 }
 
-// AdminMFASQL is true for a user (aliased u) who must use two-step sign-in because of an admin
-// role, whatever their own switch says; false when MFA_FOR_ADMINS is off.
+// AdminMFASQL is true for a user (aliased u) who must use two-step sign-in because of a privileged
+// role, whatever their own switch says; false when MFA_FOR_ADMINS=false.
 func (s *Service) AdminMFASQL() string {
 	if s.cfg.MFAForAdmins {
 		return adminSQL
@@ -527,5 +537,51 @@ func (s *Service) ResetMFA(ctx context.Context, tx pgx.Tx, uid uuid.UUID, by str
 		"Hello %s,\n\n%s removed the authenticator app from your account, and every device was signed out.\n"+
 			"Sign in with your password and set up two-step sign-in again from My account.\n\n"+
 			"If you did not ask for this, contact your administrator at once.\n", name, by))
+	return nil
+}
+
+// ErrNoSuchUser is returned by EmergencyResetMFA for an email that matches no active account.
+var ErrNoSuchUser = errors.New("no active account has this email")
+
+// EmergencyResetMFA is the controlled emergency recovery for a privileged user who has lost both
+// the authenticator app and the recovery codes (B05 decision 2): run on the server console by
+// someone with database access, never from the web. It removes the app and recovery codes, signs
+// the user out everywhere, records who ran it and why, and mails the user; at the next sign-in a
+// privileged user must set two-step sign-in up again before anything else.
+func (s *Service) EmergencyResetMFA(ctx context.Context, email, operator, reason string) error {
+	reason, operator = strings.TrimSpace(reason), strings.TrimSpace(operator)
+	if len(reason) < 10 || operator == "" {
+		return errors.New("an operator name and a reason of at least 10 characters are required")
+	}
+	var uid uuid.UUID
+	var name string
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx,
+			`SELECT id, full_name FROM users WHERE lower(email) = lower($1) AND status = 'active' FOR UPDATE`,
+			strings.TrimSpace(email)).Scan(&uid, &name); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNoSuchUser
+			}
+			return err
+		}
+		if err := clearMFA(ctx, tx, uid); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, uid); err != nil {
+			return err
+		}
+		audit.Write(ctx, tx, audit.Entry{UserID: &uid, Action: "auth.mfa_emergency_reset", Entity: "user", EntityID: uid.String(),
+			Details: map[string]any{"by": operator, "reason": reason, "via": "server console"}})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.mail.Send(ctx, email, "Emergency reset of two-step sign-in for SPJ_GROUP_DUET", fmt.Sprintf(
+		"Hello %s,\n\n%s removed the authenticator app and recovery codes from your account on the server, "+
+			"and every device was signed out.\nSign in with your password and set up two-step sign-in again.\n\n"+
+			"If you did not ask for this, contact your administrator at once.\n", name, operator)); err != nil {
+		return fmt.Errorf("the reset is done, but the email to the user could not be sent: %w", err)
+	}
 	return nil
 }

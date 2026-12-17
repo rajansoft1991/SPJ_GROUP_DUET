@@ -179,7 +179,10 @@ func (e *env) vars(port int, dbURL string) []string {
 	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "TZ=UTC",
 		"APP_ENV=development", "JWT_SECRET=readiness-test-only-secret-0123456789abc",
 		"HTTP_ADDR=127.0.0.1:" + strconv.Itoa(port), "APP_BASE_URL=http://127.0.0.1:" + strconv.Itoa(port),
-		"BACKUP_DIR=" + e.backupDir, "PG_BIN=" + os.Getenv("SPJ_PG_BIN"), "SEED_DEMO=true", "DATABASE_URL=" + dbURL, "READY_CHECK_INTERVAL=300ms"}
+		"BACKUP_DIR=" + e.backupDir, "PG_BIN=" + os.Getenv("SPJ_PG_BIN"), "SEED_DEMO=true", "DATABASE_URL=" + dbURL, "READY_CHECK_INTERVAL=300ms",
+		// The demo super admin has no authenticator app; privileged two-step sign-in (on by default
+		// since B05 F25) is covered in cmd/api f25_signin_db_test.go.
+		"MFA_FOR_ADMINS=false"}
 }
 
 // release runs "api -release" with the demo data, straight to the database; extra flags follow.

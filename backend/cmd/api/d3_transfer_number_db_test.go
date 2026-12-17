@@ -122,6 +122,7 @@ func TestD3TransferNumbers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.MFAForAdmins = false // admin two-step sign-in (on by default since B05 F25) is covered by f25_signin_db_test.go
 	srv, err := newServer(cfg, pool, time.Minute, "")
 	if err != nil {
 		t.Fatal(err)
