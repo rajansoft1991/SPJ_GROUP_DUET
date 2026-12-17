@@ -37,7 +37,7 @@ var demoPurchasePrices = map[string]string{
 // demoPurchase gives each demo company suppliers, where it has none yet, and its demo items a
 // purchase price.
 func demoPurchase(ctx context.Context, pool *pgxpool.Pool) error {
-	rows, err := pool.Query(ctx, `SELECT c.id FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.code = 'SPJ'`)
+	rows, err := pool.Query(ctx, `SELECT c.id FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.code IN ('SPJ', 'SPJG')`)
 	if err != nil {
 		return err
 	}

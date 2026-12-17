@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
@@ -236,6 +237,10 @@ func (h *Handler) updateAccount(w http.ResponseWriter, r *http.Request) {
 		if in.Active != nil {
 			newActive = *in.Active
 		}
+		// A code is locked once created (CODE-LOCK-01): the edit may only repeat it.
+		if in.Code != code {
+			return invalid(map[string]string{"code": codes.MsgLocked})
+		}
 		if key != nil {
 			f := map[string]string{}
 			if in.Group != group {
@@ -254,10 +259,7 @@ func (h *Handler) updateAccount(w http.ResponseWriter, r *http.Request) {
 			id, in.Code, in.Name, in.Group, g.Nature, in.Description, newActive, q.p.UserID); err != nil {
 			return err
 		}
-		details := map[string]any{"code": in.Code, "name": in.Name}
-		if code != in.Code {
-			details["codeChange"] = map[string]string{"from": code, "to": in.Code}
-		}
+		details := map[string]any{"code": code, "name": in.Name}
 		if name != in.Name {
 			details["nameChange"] = map[string]string{"from": name, "to": in.Name}
 		}

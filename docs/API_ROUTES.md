@@ -12,12 +12,12 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-371 routes are registered under /api/v1; 21 are in the contract. 86 frontend call sites name a path whose module could not be worked out and are not checked.
+374 routes are registered under /api/v1; 21 are in the contract. 86 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
 | auth | 8 | 8 | 8 |
-| c/admin | 58 | 0 | 25 |
+| c/admin | 61 | 0 | 25 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 46 | 0 | 45 |
 | c/hr | 21 | 0 | 11 |
@@ -44,32 +44,35 @@ is a hint, not proof.
 | POST | `/auth/refresh` | public | none | in handler or none | auth.refresh | lib/api.ts |
 | POST | `/auth/reset-password` | public | none | in handler or none | auth.reset-password | app/(auth)/reset-password/reset-form.tsx |
 | POST | `/auth/reset-password/verify` | public | none | in handler or none | auth.reset-password.verify | app/(auth)/reset-password/reset-form.tsx |
-| GET | `/c/{companyID}/admin/audit` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, components/admin/audit.tsx |
-| GET | `/c/{companyID}/admin/backups` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
-| POST | `/c/{companyID}/admin/backups` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
+| GET | `/c/{companyID}/admin/audit` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts, components/admin/audit.tsx |
+| GET | `/c/{companyID}/admin/backups` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
+| POST | `/c/{companyID}/admin/backups` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
 | POST | `/c/{companyID}/admin/backups/upload` | mfa-ready | company | yes | not yet | lib/backup.ts |
 | DELETE | `/c/{companyID}/admin/backups/{name}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, lib/backup.ts |
 | GET | `/c/{companyID}/admin/backups/{name}/download` | mfa-ready | company | yes | not yet | lib/backup.ts |
 | POST | `/c/{companyID}/admin/backups/{name}/restore` | mfa-ready | company | yes | not yet | none found |
-| GET | `/c/{companyID}/admin/branches` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
-| POST | `/c/{companyID}/admin/branches` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
+| GET | `/c/{companyID}/admin/branches` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
+| POST | `/c/{companyID}/admin/branches` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
+| GET | `/c/{companyID}/admin/branches/code-available` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/admin/branches/{branchID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | PUT | `/c/{companyID}/admin/branches/{branchID}/classification` | mfa-ready | company | yes | not yet | none found |
-| GET | `/c/{companyID}/admin/catalogue` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
-| GET | `/c/{companyID}/admin/company` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
-| PUT | `/c/{companyID}/admin/company` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
+| GET | `/c/{companyID}/admin/catalogue` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
+| GET | `/c/{companyID}/admin/company` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
+| PUT | `/c/{companyID}/admin/company` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
 | PUT | `/c/{companyID}/admin/company/costing` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/admin/company/einvoice` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/admin/company/ewaybill` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/admin/company/modules` | mfa-ready | company | yes | not yet | none found |
-| GET | `/c/{companyID}/admin/grant-options` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
-| POST | `/c/{companyID}/admin/grants` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
+| GET | `/c/{companyID}/admin/grant-options` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
+| POST | `/c/{companyID}/admin/grants` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
 | DELETE | `/c/{companyID}/admin/grants/{grantID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
-| GET | `/c/{companyID}/admin/group` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
-| PUT | `/c/{companyID}/admin/group` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
+| GET | `/c/{companyID}/admin/group` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
+| PUT | `/c/{companyID}/admin/group` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
+| GET | `/c/{companyID}/admin/group/code-available` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/admin/group/companies` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/admin/group/companies/{targetID}/branches` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/admin/group/companies/{targetID}/branches` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/admin/group/companies/{targetID}/branches/code-available` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/admin/group/companies/{targetID}/branches/{branchID}` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/admin/group/companies/{targetID}/branches/{branchID}/classification` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/admin/group/companies/{targetID}/locations` | mfa-ready | company | yes | not yet | none found |
@@ -86,16 +89,16 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/admin/group/nodes/{level}/{nodeID}/modules` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/admin/group/recycle-bin` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/admin/group/recycle-bin/{level}/{id}/restore` | mfa-ready | company | yes | not yet | none found |
-| GET | `/c/{companyID}/admin/roles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
-| POST | `/c/{companyID}/admin/roles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
+| GET | `/c/{companyID}/admin/roles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
+| POST | `/c/{companyID}/admin/roles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
 | DELETE | `/c/{companyID}/admin/roles/{roleID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | GET | `/c/{companyID}/admin/roles/{roleID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | PUT | `/c/{companyID}/admin/roles/{roleID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | PUT | `/c/{companyID}/admin/roles/{roleID}/limits` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/admin/roles/{roleID}/own` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/admin/roles/{roleID}/permissions` | mfa-ready | company | yes | not yet | none found |
-| GET | `/c/{companyID}/admin/users` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
-| POST | `/c/{companyID}/admin/users` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
+| GET | `/c/{companyID}/admin/users` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
+| POST | `/c/{companyID}/admin/users` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
 | GET | `/c/{companyID}/admin/users/{userID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | PUT | `/c/{companyID}/admin/users/{userID}/mfa` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/admin/users/{userID}/mfa/reset` | mfa-ready | company | yes | not yet | none found |

@@ -8,7 +8,6 @@ package admin
 import (
 	"errors"
 	"net/http"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -18,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 )
@@ -27,6 +27,7 @@ func (h *Handler) groupRoutes(r chi.Router) {
 		r.Get("/", h.getGroup)
 		r.Put("/", h.renameGroup)
 		r.Post("/nodes", h.createNode)
+		r.Get("/code-available", h.groupCodeAvailable)
 		r.Put("/nodes/{level}/{nodeID}", h.updateNode)
 		r.Delete("/nodes/{level}/{nodeID}", h.deleteNode)
 		r.Put("/nodes/{level}/{nodeID}/modules", h.saveNodeModules)
@@ -35,6 +36,7 @@ func (h *Handler) groupRoutes(r chi.Router) {
 		r.Put("/companies/{targetID}/status", h.setCompanyStatus)
 		r.Get("/companies/{targetID}/branches", h.groupBranches)
 		r.Post("/companies/{targetID}/branches", h.groupAddBranch)
+		r.Get("/companies/{targetID}/branches/code-available", h.groupBranchCodeAvailable)
 		r.Put("/companies/{targetID}/branches/{branchID}", h.groupEditBranch)
 		r.Put("/companies/{targetID}/branches/{branchID}/classification", h.groupClassifyBranch)
 		r.Get("/head-offices", h.groupHeadOffices)
@@ -47,8 +49,6 @@ func (h *Handler) groupRoutes(r chi.Router) {
 		r.Post("/recycle-bin/{level}/{id}/restore", h.groupBinRestore)
 	})
 }
-
-var nodeCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,29}$`)
 
 // nodeTable describes the three editable levels of the tree.
 var nodeTable = map[string]struct{ table, parent, modules, label string }{
@@ -357,6 +357,8 @@ func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) renameGroup(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name string `json:"name"`
+		// Code may be sent back unchanged or left out; any other value is refused (CODE-LOCK-01).
+		Code *string `json:"code"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -371,12 +373,23 @@ func (h *Handler) renameGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		var stored string
+		if err := tx.QueryRow(q.ctx, `SELECT code FROM company_groups WHERE id = $1 FOR NO KEY UPDATE`, q.nodes.group.ID).Scan(&stored); err != nil {
+			return err
+		}
+		if !codes.Same(in.Code, stored) {
+			return errCodeLocked
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE company_groups SET name = $2 WHERE id = $1`, q.nodes.group.ID, in.Name); err != nil {
 			return err
 		}
 		q.audit(tx, "group.renamed", "group", q.nodes.group.ID.String(), map[string]any{"name": in.Name})
 		return nil
 	})
+	if errors.Is(err, errCodeLocked) {
+		invalid(w, map[string]string{"code": codes.MsgLocked})
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -406,18 +419,30 @@ func (h *Handler) nodeInGroup(q *req, level string, id uuid.UUID) (bool, error) 
 }
 
 type nodeInput struct {
-	Level     string     `json:"level"`
-	ParentID  *uuid.UUID `json:"parentId"`
-	Code      string     `json:"code"`
-	Name      string     `json:"name"`
-	SortOrder int        `json:"sortOrder"`
+	Level    string     `json:"level"`
+	ParentID *uuid.UUID `json:"parentId"`
+	// Code is given when adding. On an edit it may be left out or sent unchanged; a different
+	// code is refused, because a code is locked once it is created (CODE-LOCK-01).
+	Code      *string `json:"code"`
+	Name      string  `json:"name"`
+	SortOrder int     `json:"sortOrder"`
+	code      string  // the checked code of a new node
 }
 
-func (in *nodeInput) check(creating bool) map[string]string {
-	in.Code, in.Name = strings.ToUpper(strings.TrimSpace(in.Code)), strings.TrimSpace(in.Name)
+// check checks the input. Adding, level is the new node's level; editing, it is empty and the
+// code is compared with the stored one inside the transaction.
+func (in *nodeInput) check(level string) map[string]string {
+	in.Name = strings.TrimSpace(in.Name)
 	f := map[string]string{}
-	if creating && !nodeCode.MatchString(in.Code) {
-		f["code"] = "Use 2 to 30 capital letters, digits or underscores, starting with a letter."
+	if level != "" {
+		raw := ""
+		if in.Code != nil {
+			raw = *in.Code
+		}
+		var msg string
+		if in.code, msg = codes.Check(codes.Level(level), raw); msg != "" {
+			f["code"] = msg
+		}
 	}
 	if len(in.Name) < 2 || len(in.Name) > 80 {
 		f["name"] = "Use 2 to 80 characters."
@@ -450,6 +475,39 @@ func primaryProblem(err error) (field, msg string) {
 func isUnique(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// uniqueTable names the table whose unique index or scoped code check refused a write, from the
+// constraint name (for example branches_company_id_code_key or locations_code_in_scope).
+func uniqueTable(err error) string {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		return ""
+	}
+	for _, t := range []string{"company_groups", "companies", "branches", "locations", "business_categories", "business_sub_categories", "business_types"} {
+		if strings.HasPrefix(pgErr.ConstraintName, t+"_") {
+			return t
+		}
+	}
+	return ""
+}
+
+// legacyLocationMsg refuses a new branch at a location whose code was made under an older rule:
+// the branch would take that code, and new codes are exactly 4 letters or digits (CODE-LOCK-01).
+const legacyLocationMsg = "This location's code was made under an older rule, so a new branch cannot use it. Ask the group owner to review it."
+
+// errCodeLocked: an edit sent a code other than the stored one (CODE-LOCK-01). Nothing is written.
+var errCodeLocked = errors.New("code is locked after creation")
+
+// codeProblem names the database's CODE-LOCK-01 check (migration 00045) that refused a write:
+// code_format for a new code that does not meet its level's rule, code_locked for a changed code,
+// or empty for any other error. Both are backstops: the application checks first.
+func codeProblem(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23514" && (pgErr.ConstraintName == "code_format" || pgErr.ConstraintName == "code_locked") {
+		return pgErr.ConstraintName
+	}
+	return ""
 }
 
 // Outcomes of a create or delete decided inside its transaction (F16).
@@ -497,7 +555,7 @@ func (h *Handler) createNode(w http.ResponseWriter, r *http.Request) {
 		invalid(w, map[string]string{"level": "Choose category, sub-category or type of business."})
 		return
 	}
-	f := in.check(true)
+	f := in.check(in.Level)
 	parent := q.nodes.group.ID
 	if in.Level != "category" {
 		parentLevel := map[string]string{"subCategory": "category", "type": "subCategory"}[in.Level]
@@ -529,18 +587,18 @@ func (h *Handler) createNode(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if _, err := tx.Exec(q.ctx, `INSERT INTO `+t.table+` (id, `+t.parent+`, code, name, sort_order) VALUES ($1, $2, $3, $4, $5)`,
-			id, parent, in.Code, in.Name, in.SortOrder); err != nil {
+			id, parent, in.code, in.Name, in.SortOrder); err != nil {
 			return err
 		}
-		q.audit(tx, "group.node_created", in.Level, id.String(), map[string]any{"code": in.Code, "name": in.Name})
+		q.audit(tx, "group.node_created", in.Level, id.String(), map[string]any{"code": in.code, "name": in.Name})
 		return nil
 	})
 	if errors.Is(err, errParentGone) {
 		invalid(w, map[string]string{"parentId": "Where it belongs was deleted meanwhile. Choose another place."})
 		return
 	}
-	if isUnique(err) {
-		invalid(w, map[string]string{"code": "This code is already used here."})
+	if isUnique(err) || codeProblem(err) == "code_format" {
+		invalid(w, map[string]string{"code": map[bool]string{true: codes.MsgDuplicate, false: codes.Hint(codes.Level(in.Level))}[isUnique(err)]})
 		return
 	}
 	if err != nil {
@@ -582,18 +640,29 @@ func (h *Handler) updateNode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if f := in.check(false); len(f) > 0 {
+	if f := in.check(""); len(f) > 0 {
 		invalid(w, f)
 		return
 	}
 	t := nodeTable[level]
 	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		var stored string
+		if err := tx.QueryRow(q.ctx, `SELECT code FROM `+t.table+` WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&stored); err != nil {
+			return err
+		}
+		if !codes.Same(in.Code, stored) {
+			return errCodeLocked
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE `+t.table+` SET name = $2, sort_order = $3 WHERE id = $1`, id, in.Name, in.SortOrder); err != nil {
 			return err
 		}
 		q.audit(tx, "group.node_updated", level, id.String(), map[string]any{"name": in.Name, "sortOrder": in.SortOrder})
 		return nil
 	})
+	if errors.Is(err, errCodeLocked) || codeProblem(err) == "code_locked" {
+		invalid(w, map[string]string{"code": codes.MsgLocked})
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -776,8 +845,6 @@ func (h *Handler) saveNodeModules(w http.ResponseWriter, r *http.Request) {
 
 // ---- Companies of the group ----
 
-var companyCode = regexp.MustCompile(`^[A-Z0-9]{2,10}$`)
-
 type companyTypesInput struct {
 	TypeIDs []uuid.UUID `json:"typeIds"`
 	Primary uuid.UUID   `json:"primaryTypeId"`
@@ -862,20 +929,19 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	in.Code = strings.ToUpper(strings.TrimSpace(in.Code))
+	f := map[string]string{}
+	// CODE-LOCK-01: exactly 4 letters or digits, checked before uppercasing; never padded,
+	// cut or replaced. The head office code is checked on its own and is never filled in.
+	var msg string
+	if in.Code, msg = codes.Check(codes.Company, in.Code); msg != "" {
+		f["code"] = msg
+	}
 	in.LegalName, in.ShortName = strings.TrimSpace(in.LegalName), strings.TrimSpace(in.ShortName)
 	in.TaxID = strings.ToUpper(strings.TrimSpace(in.TaxID))
 	ho := in.HeadOffice
 	if ho != nil {
-		ho.Code, ho.Name = strings.ToUpper(strings.TrimSpace(ho.Code)), strings.TrimSpace(ho.Name)
+		ho.Name = strings.TrimSpace(ho.Name)
 		ho.State, ho.City = strings.TrimSpace(ho.State), strings.TrimSpace(ho.City)
-		if ho.Code == "" {
-			ho.Code = "HO"
-		}
-	}
-	f := map[string]string{}
-	if !companyCode.MatchString(in.Code) {
-		f["code"] = "Use 2 to 10 capital letters or digits."
 	}
 	if len(in.LegalName) < 2 || len(in.LegalName) > 160 {
 		f["legalName"] = "Use 2 to 160 characters."
@@ -890,8 +956,8 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		f["fiscalYearStart"] = "Choose a month."
 	}
 	if ho != nil && ho.LocationID == nil {
-		if !branchCode.MatchString(ho.Code) {
-			f["headOffice.code"] = "Use 2 to 10 capital letters or digits."
+		if ho.Code, msg = codes.Check(codes.Branch, ho.Code); msg != "" {
+			f["headOffice.code"] = msg
 		}
 		if len(ho.Name) < 2 || len(ho.Name) > 80 {
 			f["headOffice.name"] = "Use 2 to 80 characters."
@@ -929,18 +995,23 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		}
 		loc := uuid.Nil
 		if ho.LocationID != nil {
-			if err := tx.QueryRow(q.ctx, `SELECT id FROM locations WHERE id = $1 AND group_id = $2 AND deleted_at IS NULL`, *ho.LocationID, q.nodes.group.ID).Scan(&loc); err != nil {
+			var locCode string
+			if err := tx.QueryRow(q.ctx, `SELECT id, code FROM locations WHERE id = $1 AND group_id = $2 AND deleted_at IS NULL`, *ho.LocationID, q.nodes.group.ID).Scan(&loc, &locCode); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return errLocation{"headOffice.locationId", "Choose a location of this group."}
 				}
 				return err
 			}
+			// A new branch takes the location's code, so an older location whose code does not
+			// meet today's rule cannot become a new branch; it is left for the owner to review.
+			if !codes.Conforms(codes.Branch, locCode) {
+				return errLocation{"headOffice.locationId", legacyLocationMsg}
+			}
 		} else {
-			if other, err := codeTaken(q.ctx, tx, q.nodes.group.ID, ho.Code, uuid.Nil); err != nil {
+			if taken, err := codeTaken(q.ctx, tx, q.nodes.group.ID, ho.Code, uuid.Nil); err != nil {
 				return err
-			} else if other != "" {
-				return errLocation{"headOffice.code", "The group already has a location with this code: " + other +
-					". Choose that location as the head office, or use another code."}
+			} else if taken {
+				return errLocation{"headOffice.code", codes.MsgDuplicate}
 			}
 			loc = uuid.Must(uuid.NewV7())
 			if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)`,
@@ -971,8 +1042,18 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		invalid(w, map[string]string{f: msg})
 		return
 	}
+	// A duplicate is shown at the field whose code it is: the company's own, or the head office's
+	// (its location or branch). Nothing is written either way.
 	if isUnique(err) {
-		invalid(w, map[string]string{"code": "Another company in the group has this code."})
+		field := "code"
+		if t := uniqueTable(err); t == "locations" || t == "branches" {
+			field = "headOffice.code"
+		}
+		invalid(w, map[string]string{field: codes.MsgDuplicate})
+		return
+	}
+	if p := codeProblem(err); p != "" {
+		invalid(w, map[string]string{"code": codes.MsgFour})
 		return
 	}
 	if err != nil {

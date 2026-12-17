@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
 	"spjerp/internal/tax"
 )
@@ -442,6 +443,10 @@ func (h *Handler) updateEmployee(w http.ResponseWriter, r *http.Request) {
 			  tds_regime || '/' || old_regime_deductions::text || '/' || prev_employer_salary::text || '/' || prev_employer_tds::text
 			FROM employees WHERE id = $1 FOR UPDATE`, id).Scan(&oldBranch, &oldCode, &oldName, &oldBasic, &oldHRA, &oldSpecial, &oldTDS, &oldTax); err != nil {
 			return err
+		}
+		// A code is locked once created (CODE-LOCK-01): the edit may only repeat it.
+		if p.in.Code != oldCode {
+			return invalid(map[string]string{"code": codes.MsgLocked})
 		}
 		if !q.allowedAt(resEmployee, authz.Edit, oldBranch) || !q.allowedAt(resEmployee, authz.Edit, p.branch) {
 			return forbidden("You may not move employees to or from this branch.")

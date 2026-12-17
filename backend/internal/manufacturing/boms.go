@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
 	"spjerp/internal/tax"
 )
@@ -410,9 +411,13 @@ func (h *Handler) updateBOM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := h.companyTx(q, resBOM, authz.Edit, func(tx pgx.Tx) error {
-		var exists bool
-		if err := tx.QueryRow(q.ctx, `SELECT true FROM boms WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&exists); err != nil {
+		var stored string
+		if err := tx.QueryRow(q.ctx, `SELECT code FROM boms WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&stored); err != nil {
 			return err
+		}
+		// A code is locked once created (CODE-LOCK-01): the edit may only repeat it.
+		if p.code != stored {
+			return invalid(map[string]string{"code": codes.MsgLocked})
 		}
 		if err := checkGoods(q, tx, p.item, p.lines, "itemId"); err != nil {
 			return err

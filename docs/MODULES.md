@@ -237,9 +237,9 @@ flowchart TD
 - Tables: `audit_log`
 - Frontend: `app/c/[companyId]/admin/audit`
 
-**Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout and CSV import parsing. No tables.
+**Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
 
-- Go packages: `internal/csvimport`, `internal/pdfdoc`, `internal/tax`
+- Go packages: `internal/codes`, `internal/csvimport`, `internal/pdfdoc`, `internal/tax`
 - Tables: none
 - Frontend: none
 
@@ -444,7 +444,7 @@ flowchart TD
 | operations | identity | actions, resource_actions, resources, roles, users | user names on documents and audit views |
 | operations | inventory | boms, items, stock_docs | release backfill and demo seed checks |
 | operations | ledger-engine | accounts, journal_entries | release backfill and demo seed checks |
-| operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, modules | company, branch and business type context |
+| operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, locations, modules | company, branch and business type context |
 | operations | purchase | suppliers | release backfill and demo seed checks |
 | operations | sales | customers | release backfill and demo seed checks |
 | operations | stock-engine | stock_moves | release backfill and demo seed checks |

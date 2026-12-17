@@ -51,6 +51,7 @@ func (h *Handler) Routes(r chi.Router) {
 
 		r.With(need("admin.branch", authz.View)).Get("/branches", h.listBranches)
 		r.With(need("admin.branch", authz.Create)).Post("/branches", h.createBranch)
+		r.With(need("admin.branch", authz.Create)).Get("/branches/code-available", h.branchCodeAvailable)
 		r.With(need("admin.branch", authz.Edit)).Put("/branches/{branchID}", h.updateBranch)
 		r.With(need("admin.company", authz.Edit)).Put("/branches/{branchID}/classification", h.classifyBranch)
 

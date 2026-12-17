@@ -39,7 +39,7 @@ func demoInventory(ctx context.Context, pool *pgxpool.Pool) error {
 	var startMonth int
 	err := pool.QueryRow(ctx, `
 		SELECT c.id, c.fiscal_year_start, (SELECT id FROM users WHERE email = 'admin@spj.local'), (SELECT id FROM users WHERE email = 'store@spj.local')
-		  FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.code = 'SPJ' WHERE c.code = 'SPJT'`).
+		  FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.code IN ('SPJ', 'SPJG') WHERE c.code = 'SPJT'`).
 		Scan(&cid, &startMonth, &adminID, &storeID)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -70,7 +70,7 @@ func demoInventory(ctx context.Context, pool *pgxpool.Pool) error {
 				return err
 			}
 			if k[0] == 'b' {
-				branches[k[2:]] = id
+				branches[demoKey(k[2:])] = id
 			} else {
 				items[k[2:]] = id
 			}

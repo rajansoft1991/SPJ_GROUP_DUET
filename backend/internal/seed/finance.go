@@ -3,6 +3,7 @@ package seed
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,7 +30,7 @@ func demoFinance(ctx context.Context, pool *pgxpool.Pool) error {
 	var cid uuid.UUID
 	var startMonth int
 	err := pool.QueryRow(ctx, `
-		SELECT c.id, c.fiscal_year_start FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.code = 'SPJ' WHERE c.code = 'SPJT'`).
+		SELECT c.id, c.fiscal_year_start FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.code IN ('SPJ', 'SPJG') WHERE c.code = 'SPJT'`).
 		Scan(&cid, &startMonth)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -85,6 +86,9 @@ func demoFinance(ctx context.Context, pool *pgxpool.Pool) error {
 			if err := rows.Scan(&k, &id); err != nil {
 				rows.Close()
 				return err
+			}
+			if strings.HasPrefix(k, "b:") {
+				k = "b:" + demoKey(k[2:])
 			}
 			ids[k] = id
 		}

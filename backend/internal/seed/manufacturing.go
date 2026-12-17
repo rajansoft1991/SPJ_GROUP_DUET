@@ -36,7 +36,7 @@ func demoManufacturing(ctx context.Context, pool *pgxpool.Pool) error {
 	err := pool.QueryRow(ctx, `
 		SELECT c.id, c.fiscal_year_start, (SELECT id FROM users WHERE email = 'admin@spj.local'),
 		       COALESCE((SELECT id FROM users WHERE email = 'production@spj.local'), (SELECT id FROM users WHERE email = 'admin@spj.local'))
-		  FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.code = 'SPJ' WHERE c.code = 'SPJE'`).
+		  FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.code IN ('SPJ', 'SPJG') WHERE c.code = 'SPJE'`).
 		Scan(&cid, &startMonth, &adminID, &prodID)
 	if err != nil {
 		if err == pgx.ErrNoRows {

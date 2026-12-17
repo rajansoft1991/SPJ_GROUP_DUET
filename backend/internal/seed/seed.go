@@ -220,7 +220,7 @@ func demoUnits(ctx context.Context, pool *pgxpool.Pool) error {
 	err := pool.QueryRow(ctx, `
 		SELECT g.id, (SELECT id FROM users WHERE email = 'admin@spj.local'), array_agg(c.id)
 		  FROM company_groups g JOIN companies c ON c.group_id = g.id
-		 WHERE g.code = 'SPJ' GROUP BY g.id`).Scan(&group, &adminID, &companies)
+		 WHERE g.code IN ('SPJ', 'SPJG') GROUP BY g.id`).Scan(&group, &adminID, &companies)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil
@@ -238,7 +238,7 @@ func seed(ctx context.Context, tx pgx.Tx, hash string) error {
 
 	groupID := newID()
 	ids["group:SPJ"] = groupID
-	if _, err := tx.Exec(ctx, `INSERT INTO company_groups (id, code, name) VALUES ($1, 'SPJ', 'SPJ Group')`, groupID); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'SPJ Group')`, groupID, demoGroupCode); err != nil {
 		return err
 	}
 
@@ -264,12 +264,13 @@ func seed(ctx context.Context, tx pgx.Tx, hash string) error {
 		for _, b := range c.branches {
 			bid := newID()
 			ids["branch:"+c.code+"/"+b.code] = bid
-			loc, err := ensureLocation(ctx, tx, groupID, b.code, b.name, map[string]string{})
+			code := demoBranchCode[c.code+"/"+b.code]
+			loc, err := ensureLocation(ctx, tx, groupID, code, b.name, map[string]string{})
 			if err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO branches (id, company_id, location_id, code, name, kind) VALUES ($1,$2,$3,$4,$5,$6)`,
-				bid, cid, loc, b.code, b.name, b.kind); err != nil {
+				bid, cid, loc, code, b.name, b.kind); err != nil {
 				return err
 			}
 		}
@@ -329,7 +330,7 @@ func addRoles(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, roleIDs map[str
 // topUp adds the demo roles and users missing from an already seeded database, with their grants.
 func topUp(ctx context.Context, pool *pgxpool.Pool) error {
 	var groupID uuid.UUID
-	err := pool.QueryRow(ctx, `SELECT id FROM company_groups WHERE code = 'SPJ'`).Scan(&groupID)
+	err := pool.QueryRow(ctx, `SELECT id FROM company_groups WHERE code IN ('SPJ', 'SPJG')`).Scan(&groupID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // not the demo organisation: leave it alone
 	}
@@ -380,7 +381,7 @@ func topUp(ctx context.Context, pool *pgxpool.Pool) error {
 				rows.Close()
 				return err
 			}
-			ids[k] = id
+			ids[demoLegacyKey(k)] = id
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
@@ -425,12 +426,54 @@ func addUsers(ctx context.Context, tx pgx.Tx, hash string, ids, roleIDs map[stri
 	return added, nil
 }
 
+// Demo codes (CODE-LOCK-01). A new demo database gets codes that meet the new-code rule: the
+// database refuses any other new code (00045). The demo definitions keep their short keys (the
+// codes demo databases made before B04 hold, such as SPJT/HO), and a database seeded earlier keeps
+// its codes: lookups accept both, so topping up an older demo database works as before.
+const demoGroupCode = "SPJG"
+
+var demoBranchCode = map[string]string{
+	"SPJT/HO": "HOMB", "SPJT/PUN": "PUNE", "SPJT/BHW": "BHWD",
+	"SPJE/HO": "HONK", "SPJE/NSK": "NSKP",
+	"SPJF/HO": "HOPN", "SPJF/CHK": "CHKN", "SPJF/DEP": "DEPO",
+	"SPJR/HO": "HOTN", "SPJR/AND": "ANDH", "SPJR/THN": "THNE",
+	"SPJL/HO": "HONM",
+}
+
+// demoKey turns a demo branch code, new or old, into its short key (HOMB and HO are both HO).
+func demoKey(code string) string {
+	for k, v := range demoBranchCode {
+		if v == code {
+			return k[strings.Index(k, "/")+1:]
+		}
+	}
+	return code
+}
+
+// demoLegacyKey normalises an "level:code" or "branch:COMPANY/CODE" key read from the database.
+func demoLegacyKey(k string) string {
+	if k == "group:"+demoGroupCode {
+		return "group:SPJ"
+	}
+	if rest, ok := strings.CutPrefix(k, "branch:"); ok {
+		if c, b, ok := strings.Cut(rest, "/"); ok {
+			return "branch:" + c + "/" + demoKey(b)
+		}
+	}
+	return k
+}
+
 // ensureLocation returns the group's location with this code and name, adding it when it is new.
+// It reads first and inserts only a new one: the database checks every new location code
+// (CODE-LOCK-01, 00045), so an insert that would only meet an existing row is not tried.
 func ensureLocation(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, code, name string, address any) (uuid.UUID, error) {
 	var id uuid.UUID
-	err := tx.QueryRow(ctx, `
-		INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (group_id, code, name) WHERE deleted_at IS NULL DO UPDATE SET code = EXCLUDED.code
-		RETURNING id`, newID(), groupID, code, name, address).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT id FROM locations WHERE group_id = $1 AND code = $2 AND name = $3 AND deleted_at IS NULL`,
+		groupID, code, name).Scan(&id)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return id, err
+	}
+	err = tx.QueryRow(ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+		newID(), groupID, code, name, address).Scan(&id)
 	return id, err
 }

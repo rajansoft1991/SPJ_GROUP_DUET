@@ -40,20 +40,22 @@ func run() error {
 	noBackup := flag.Bool("no-backup", false, "release: skip the safety backup before migrations (only when another backup exists)")
 	lockWait := flag.Duration("lock-wait", 15*time.Minute, "release: how long to wait for another release to finish")
 	whileServing := flag.Bool("while-serving", false, "release: run even though the API is connected (only when it serves no business requests)")
+	codeCheck := flag.Bool("code-check", false, "list identity codes made under older rules and codes used twice in one scope (read-only, CODE-LOCK-01), then exit; exit status 1 when a code is used twice")
 	orgCheck := flag.Bool("org-check", false, "list companies without exactly one valid primary type of business (read-only, F16), then exit; exit status 1 when any is listed")
 	schemaVersion := flag.Bool("schema-version", false, "print the highest migration version in this build and exit (used by deploy/restore.sh)")
 	setup := flag.Bool("setup", false, "create the first group, company and super admin on an empty database, then exit")
 	var in seed.SetupInput
 	var types string
-	flag.StringVar(&in.GroupCode, "group-code", "SPJ", "setup: group code")
+	flag.StringVar(&in.GroupCode, "group-code", "", "setup: group code, exactly 4 characters starting with a letter (letters, digits or _)")
 	flag.StringVar(&in.GroupName, "group-name", "SPJ GROUP (Santan Parwati)", "setup: group name")
-	flag.StringVar(&in.CompanyCode, "company-code", "", "setup: company code, 2 to 10 capital letters or digits")
+	flag.StringVar(&in.CompanyCode, "company-code", "", "setup: company code, exactly 4 letters or digits")
 	flag.StringVar(&in.LegalName, "legal-name", "", "setup: company's legal name")
 	flag.StringVar(&in.ShortName, "short-name", "", "setup: company's short name (defaults to the legal name)")
 	flag.StringVar(&in.GSTIN, "gstin", "", "setup: company GSTIN (optional)")
 	flag.StringVar(&in.State, "state", "", "setup: the company's GST state, for example Jharkhand or Bihar")
 	headOffice := flag.String("head-office", "", "setup: yes to make a head office now, no (the default) for none; asked in a terminal")
 	flag.StringVar(&in.City, "city", "", "setup: head office city, used only with -head-office yes")
+	flag.StringVar(&in.HeadOfficeCode, "head-office-code", "", "setup: head office code, exactly 4 letters or digits, needed with -head-office yes")
 	flag.StringVar(&types, "types", "", "setup: comma-separated business types, the first is primary")
 	flag.StringVar(&in.AdminEmail, "admin-email", "", "setup: super admin's email")
 	flag.StringVar(&in.AdminName, "admin-name", "", "setup: super admin's full name")
@@ -87,6 +89,9 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if *codeCheck {
+		return runCodeCheck(ctx, cfg.DatabaseURL)
+	}
 	if *orgCheck {
 		return runOrgCheck(ctx, cfg.DatabaseURL)
 	}
@@ -240,7 +245,8 @@ func askSetup(in *seed.SetupInput, types *string, headOffice *string) {
 		*v = strings.TrimSpace(line)
 	}
 	fmt.Println("Setting up the first company. Press Enter to leave an optional answer blank.")
-	ask(&in.CompanyCode, "Company code (2 to 10 capital letters or digits, e.g. SPJT)")
+	ask(&in.GroupCode, "Group code (exactly 4 characters starting with a letter, e.g. GRP1)")
+	ask(&in.CompanyCode, "Company code (exactly 4 letters or digits, e.g. CO01)")
 	ask(&in.LegalName, "Company legal name")
 	ask(&in.ShortName, "Short name (optional)")
 	ask(&in.State, "Company GST state (e.g. Jharkhand or Bihar)")
@@ -257,6 +263,7 @@ func askSetup(in *seed.SetupInput, types *string, headOffice *string) {
 		*headOffice = ""
 	}
 	if yes, _, _ := seed.ParseHeadOfficeChoice(*headOffice); yes {
+		ask(&in.HeadOfficeCode, "Head office code (exactly 4 letters or digits, e.g. HO01)")
 		ask(&in.City, "Head office city")
 	} else if strings.TrimSpace(*headOffice) == "" {
 		*headOffice = "no"

@@ -65,7 +65,7 @@ var demoItems = []demoItem{
 func demoSales(ctx context.Context, pool *pgxpool.Pool) error {
 	rows, err := pool.Query(ctx, `
 		SELECT c.id, c.code, b.id, b.code, b.address IS NULL OR b.address = '{}'::jsonb
-		  FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.code = 'SPJ'
+		  FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.code IN ('SPJ', 'SPJG')
 		  JOIN branches b ON b.company_id = c.id`)
 	if err != nil {
 		return err
@@ -85,7 +85,7 @@ func demoSales(ctx context.Context, pool *pgxpool.Pool) error {
 			rows.Close()
 			return err
 		}
-		b.key = b.companyCode + "/" + bcode
+		b.key = b.companyCode + "/" + demoKey(bcode)
 		list = append(list, b)
 	}
 	rows.Close()

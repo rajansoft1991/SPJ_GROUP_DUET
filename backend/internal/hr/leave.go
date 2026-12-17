@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
 	"spjerp/internal/tax"
 )
@@ -148,6 +149,14 @@ func (h *Handler) saveLeaveType(w http.ResponseWriter, r *http.Request, id uuid.
 			_, err = tx.Exec(q.ctx, `INSERT INTO leave_types (id, company_id, code, name, annual_quota, paid, is_active)
 				VALUES ($1, $2, $3, $4, $5::numeric, $6, $7)`, id, q.company, in.Code, in.Name, tax.FormatFixed(quota, 1), in.Paid, active)
 		} else {
+			// A code is locked once created (CODE-LOCK-01): the edit may only repeat it.
+			var stored string
+			if err := tx.QueryRow(q.ctx, `SELECT code FROM leave_types WHERE id = $1 FOR UPDATE`, id).Scan(&stored); err != nil {
+				return err
+			}
+			if in.Code != stored {
+				return invalid(map[string]string{"code": codes.MsgLocked})
+			}
 			var tag pgconn.CommandTag
 			tag, err = tx.Exec(q.ctx, `UPDATE leave_types SET code = $2, name = $3, annual_quota = $4::numeric, paid = $5, is_active = $6
 				WHERE id = $1`, id, in.Code, in.Name, tax.FormatFixed(quota, 1), in.Paid, active)
