@@ -15,8 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// readOnlyTables are tables the runtime login may read but never write: the release records.
-var readOnlyTables = []string{"goose_db_version", "release_state", "release_log"}
+// readOnlyTables are tables the runtime login may read but never write: the release records and
+// the record of a restore whose release has not finished (migration 00043).
+var readOnlyTables = []string{"goose_db_version", "release_state", "release_log", "restore_pending"}
 
 // appendOnlyTables may be added to but not changed or emptied by the runtime login.
 var appendOnlyTables = []string{"audit_log"}

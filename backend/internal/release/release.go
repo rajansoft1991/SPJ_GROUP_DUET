@@ -157,24 +157,38 @@ func Check(ctx context.Context, q db.Querier) error {
 	if err != nil {
 		return fmt.Errorf("read the database's schema version: %w", err)
 	}
-	return s.Problem()
+	if err := s.Problem(); err != nil {
+		return err
+	}
+	// A restore whose release has not finished (R2-3): its row stays until a release finishes on
+	// this database, so a backup's own valid release records cannot reopen it, also after a
+	// restart. An error reading it counts as not ready.
+	var backup string
+	err = q.QueryRow(ctx, `SELECT backup FROM restore_pending ORDER BY restored_at LIMIT 1`).Scan(&backup)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("%w: %w: could not read whether a restore is unfinished (%v). Run %q", ErrNotReady, ErrRestorePending, err, Command)
+	}
+	return fmt.Errorf("%w: %w: the backup %s was restored but the release after it has not finished. Run %q (docs/RECOVERY.md)",
+		ErrNotReady, ErrRestorePending, backup, Command)
 }
 
-// VerifiedSince returns nil when this build can serve the database and a release has finished on
-// it at or after since (database clock): how the API knows that a restore whose own release failed
-// has been put right (R1-6). It changes nothing.
-func VerifiedSince(ctx context.Context, q db.Querier, since time.Time) error {
-	if err := Check(ctx, q); err != nil {
-		return err
+// ErrRestorePending marks a database restored from a backup whose release has not finished.
+var ErrRestorePending = errors.New("unfinished restore")
+
+// pendingRestores lists the restore_pending rows present now (none before migration 00043).
+func pendingRestores(ctx context.Context, conn *pgx.Conn) ([]string, error) {
+	var exists bool
+	if err := conn.QueryRow(ctx, `SELECT to_regclass('public.restore_pending') IS NOT NULL`).Scan(&exists); err != nil || !exists {
+		return nil, err
 	}
-	var ok bool
-	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM release_log WHERE finished_at >= $1)`, since).Scan(&ok); err != nil {
-		return err
+	rows, err := conn.Query(ctx, `SELECT id::text FROM restore_pending`)
+	if err != nil {
+		return nil, err
 	}
-	if !ok {
-		return fmt.Errorf("%w: no release has finished since the restore. Run %q", ErrNotReady, Command)
-	}
-	return nil
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // Options configure a release run.
@@ -251,6 +265,12 @@ func Run(ctx context.Context, o Options) (Result, error) {
 
 	if res.Before, err = Inspect(ctx, conn); err != nil {
 		return res, err
+	}
+	// The restores this release finishes: those recorded before it took the lock. A restore
+	// recorded later is left for the next release.
+	pending, err := pendingRestores(ctx, conn)
+	if err != nil {
+		return res, fmt.Errorf("read unfinished restores: %w", err)
 	}
 	if len(res.Before.Unknown) > 0 || res.Before.Backfills > BackfillVersion {
 		return res, res.Before.Problem()
@@ -331,14 +351,38 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	if res.Migrations == 0 && note == "" {
 		note = "nothing to apply; backfills checked"
 	}
-	if _, err := conn.Exec(ctx, `INSERT INTO release_log (started_at, from_version, to_version, migrations, backfill_version, safety_backup, note)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`, started, res.Before.Current(), res.After.Current(), res.Migrations, BackfillVersion, safety, note); err != nil {
-		return res, err
-	}
 	if res.After, err = Inspect(ctx, conn); err != nil {
 		return res, err
 	}
-	return res, res.After.Problem()
+	if err := res.After.Problem(); err != nil {
+		return res, err
+	}
+	if len(pending) > 0 {
+		note = strings.TrimPrefix(note+"; finishes a restore", "; ")
+	}
+	// The release record and the end of the restores it finished go in together: the database is
+	// served again only once both are written (R2-3).
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return res, err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck // no-op after commit
+	if _, err := tx.Exec(ctx, `INSERT INTO release_log (started_at, from_version, to_version, migrations, backfill_version, safety_backup, note)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`, started, res.Before.Current(), res.After.Current(), res.Migrations, BackfillVersion, safety, note); err != nil {
+		return res, err
+	}
+	if len(pending) > 0 {
+		if _, err := tx.Exec(ctx, `DELETE FROM restore_pending WHERE id::text = ANY($1)`, pending); err != nil {
+			return res, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return res, err
+	}
+	if len(pending) > 0 {
+		slog.Info("release: the restored database is finished and may be served", "restores", len(pending))
+	}
+	return res, nil
 }
 
 func orNone(s string) string {

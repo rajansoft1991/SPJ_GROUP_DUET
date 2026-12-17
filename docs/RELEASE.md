@@ -79,6 +79,13 @@ old nor the new version should write to it. So every release runs with the write
   safety backup. The migrations before it stay committed, so the database is partly upgraded and
   this build refuses to start on it. Fix the cause and run the release again, or roll back
   (below); no applied migration is ever edited.
+- **Restore not finished.** A restore (in the app, or `deploy/restore.sh`) records itself in
+  `restore_pending` in the same step that puts the restored data in place. Until a release has
+  finished on that database, start-up refuses and a running API turns business requests away
+  (`restore_incomplete`), even when the backup is of this schema and its own release records look
+  complete, and even after a restart. Only a finished release deletes the row (the restores it saw
+  when it took the lock), together with its `release_log` row; the API then drops every permission
+  it cached before the restore before it serves again.
 
 ## Rollback
 
@@ -186,7 +193,7 @@ PostgreSQL 17 against throwaway `spj_rel_*_test` databases, with this build and 
 | TestReleaseFailedUpgradeAndRollback | Migration 39 fails after 37 and 38 committed: 39 is rolled back, 37 and 38 stay, this build refuses the partly upgraded database; the safety backup restores to the pre-release database and the earlier release starts on it; after the fix the release completes |
 | TestReleaseChecksBackfillRecordAgainstSchema | A backfill record from an earlier schema makes start-up refuse until the release runs; one from a newer build is refused by start-up and the release, unchanged |
 | TestReleaseNeedsServingAPIStopped | While this build's API serves, the release refuses and changes nothing; after the API stops it runs |
-| TestRestoreScript | `deploy/restore.sh` as written: a bad file or a busy database changes nothing, a failed release puts the old database back, a good backup is restored and released with the old database kept |
+| TestRestoreScript | `deploy/restore.sh` as written: a bad file or a busy database changes nothing, a failed release puts the old database back (or, with no earlier database, keeps the services stopped and leaves the restored copy marked unfinished in `restore_pending`, so this version's API will not start on it), a good backup is restored and released with the old database kept and no unfinished mark left |
 
 The F07 regression harness now runs `-migrate-only` before starting each build, and the F08 drill
 does the same.

@@ -3,7 +3,8 @@
 # pg_restore and createdb are there) and is copied in by those scripts; it is not meant to be run by
 # hand.
 #
-#   restore-db.sh prepare DUMP           stage DUMP, then swap it in (restore.sh).
+#   restore-db.sh prepare DUMP           stage DUMP, mark it unfinished (restore_pending), then
+#                                        swap it in (restore.sh); the release clears the mark.
 #   restore-db.sh stage DUMP [SCHEMA]    check DUMP and restore it into a new staging database
 #                                        <db>_restore_<time>; with SCHEMA, refuse unless its highest
 #                                        applied migration is exactly SCHEMA. Prints STAGING=<name>.
@@ -99,10 +100,29 @@ discard() {
 	dropdb --if-exists --force "$staging"
 }
 
+# pending records the restore in the staging copy (table restore_pending, migration 00043), so
+# this version's API does not start on it until the release after the restore has finished, even if
+# that release fails or is never run (R2-3). Not used by rollback.sh: an earlier version does not
+# read it.
+pending() {
+	if ! psql -X -q -v ON_ERROR_STOP=1 -d "$1" -c "CREATE TABLE IF NOT EXISTS public.restore_pending (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  backup      text NOT NULL,
+  restored_at timestamptz NOT NULL DEFAULT now()
+); INSERT INTO public.restore_pending (backup) VALUES ('restore.sh');"; then
+		return 1
+	fi
+}
+
 prepare() {
 	out=$(stage "$1") || exit 1
 	echo "$out" | grep -v '^STAGING='
 	staging=$(printf '%s\n' "$out" | sed -n 's/^STAGING=//p')
+	if ! pending "$staging"; then
+		discard "$staging" >/dev/null 2>&1 || true
+		echo "could not mark the restored copy as unfinished; the live database was not changed." >&2
+		exit 1
+	fi
 	if ! (swap "$staging"); then
 		discard "$staging" >/dev/null 2>&1 || true
 		exit 1

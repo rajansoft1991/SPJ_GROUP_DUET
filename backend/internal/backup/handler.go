@@ -41,13 +41,16 @@ type Handler struct {
 	inFlight atomic.Int64
 	// drainWait is how long a restore waits for running requests before giving up unchanged.
 	drainWait time.Duration
-	// incomplete is set when a restore was committed but its release failed; it clears once
-	// verify finds the database ready and a release finished after failedAt (R1-6).
+	// incomplete is set when a restore was committed but its release has not finished: by a
+	// failed release after an in-app restore, or when the database carries a restore_pending row
+	// (MarkIncomplete). The row is the record that lasts across a restart (R1-6, R2-3); this flag
+	// only spares a query on every request. It clears once verify finds the row gone and the
+	// database ready, and then onReopen drops every permission cached before the restore.
 	incomplete atomic.Bool
-	failedAt   atomic.Value // time.Time, database clock
 	lastVerify atomic.Int64
-	verify     func(ctx context.Context, since time.Time) error
+	verify     func(ctx context.Context) error
 	onRestore  func(running bool)
+	onReopen   func()
 }
 
 func NewHandler(pool *pgxpool.Pool, store *Store, afterRestore func(context.Context) error) *Handler {
@@ -61,9 +64,21 @@ func (h *Handler) Restoring() bool { return h.restoring.Load() }
 // at once) and when it has ended, however it ended (running false: readiness checks again now).
 func (h *Handler) OnRestore(f func(running bool)) { h.onRestore = f }
 
-// SetVerify sets how a restore whose release failed is found put right: f returns nil once the
-// database is ready for this build and a release has finished since the given database time.
-func (h *Handler) SetVerify(f func(ctx context.Context, since time.Time) error) { h.verify = f }
+// SetVerify sets how an unfinished restore is found put right: f returns nil once the database is
+// ready for this build and no restore_pending row is left (release.Check).
+func (h *Handler) SetVerify(f func(ctx context.Context) error) { h.verify = f }
+
+// OnReopen sets what to call once an unfinished restore has been put right, before any business
+// request is let in again: the permission caches are dropped (R2-3).
+func (h *Handler) OnReopen(f func()) { h.onReopen = f }
+
+// MarkIncomplete holds business requests back until verify passes; readiness calls it when the
+// database carries a restore_pending row, however the restore was made.
+func (h *Handler) MarkIncomplete() {
+	if !h.incomplete.Swap(true) {
+		slog.Warn("restore: the database holds a restore whose release has not finished; business requests wait")
+	}
+}
 
 // RestoreIncomplete reports whether a restore was committed but its release failed and no
 // release has put it right since. It checks again each time and clears itself once verified.
@@ -77,12 +92,15 @@ func (h *Handler) RestoreIncomplete(ctx context.Context) bool {
 	if now-last < int64(time.Second) || !h.lastVerify.CompareAndSwap(last, now) {
 		return true
 	}
-	since, _ := h.failedAt.Load().(time.Time)
-	if h.verify == nil || h.verify(ctx, since) != nil {
+	if h.verify == nil || h.verify(ctx) != nil {
 		return true
 	}
+	// Permissions cached before the restore are dropped before the first request goes in.
+	if h.onReopen != nil {
+		h.onReopen()
+	}
 	if h.incomplete.CompareAndSwap(true, false) {
-		slog.Info("restore: a release has brought the restored database up to this build; serving again")
+		slog.Info("restore: a release has finished on the restored database; serving again")
 	}
 	return false
 }
@@ -341,18 +359,15 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 		who["by"] = p.Email
 	}
 
-	err = h.store.Restore(ctx, name)
+	err = h.store.RestorePending(ctx, name)
 	if err == nil {
 		// Connections opened before the restore may remember the old tables.
 		h.pool.Reset()
 		err = h.afterRestore(ctx)
 		if err != nil {
 			err = errors.Join(errAfter, err)
-			// The restore is committed but the database may not be ready for this build: business
-			// requests stay refused until a release has run since now (database clock).
-			at := time.Now()
-			_ = h.pool.QueryRow(ctx, `SELECT now()`).Scan(&at)
-			h.failedAt.Store(at)
+			// The restore is committed with its restore_pending row: business requests stay refused,
+			// here and after any restart, until a release has finished on the database.
 			h.incomplete.Store(true)
 		}
 	}

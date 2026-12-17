@@ -318,10 +318,27 @@ ALTER SCHEMA public OWNER TO pg_database_owner;
 GRANT USAGE ON SCHEMA public TO PUBLIC;
 `
 
+// PendingTable is the SQL that makes the restore_pending table when the restored backup is older
+// than migration 00043; the migration makes the same table.
+const PendingTable = `CREATE TABLE IF NOT EXISTS public.restore_pending (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  backup      text NOT NULL,
+  restored_at timestamptz NOT NULL DEFAULT now()
+);`
+
 // Restore replaces the whole database with a backup, in one transaction: pg_restore turns the
 // backup into SQL and psql runs it after emptying the database. COMMIT is sent only once
 // pg_restore has finished without error, so a broken backup changes nothing.
-func (s *Store) Restore(ctx context.Context, name string) error {
+func (s *Store) Restore(ctx context.Context, name string) error { return s.restore(ctx, name, false) }
+
+// RestorePending restores like Restore and, in the same transaction, records the restore in
+// restore_pending, so the database is not served until a release has finished on it, even if the
+// process stops between the commit and that release (R2-3, F11).
+func (s *Store) RestorePending(ctx context.Context, name string) error {
+	return s.restore(ctx, name, true)
+}
+
+func (s *Store) restore(ctx context.Context, name string, pending bool) error {
 	p, err := s.Path(name)
 	if err != nil {
 		return err
@@ -377,6 +394,10 @@ func (s *Store) Restore(ctx context.Context, name string) error {
 		}
 		if werr := dump.Wait(); err == nil && werr != nil {
 			err = toolError(dump, werr, dumpErr.String())
+		}
+		if err == nil && pending {
+			// The name passed validName, so it holds no quote.
+			_, err = io.WriteString(pw, "\n"+PendingTable+"\nINSERT INTO public.restore_pending (backup) VALUES ('"+name+"');\n")
 		}
 		if err == nil {
 			_, err = io.WriteString(pw, "\nCOMMIT;\n")

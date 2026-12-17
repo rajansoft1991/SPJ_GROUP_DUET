@@ -262,10 +262,20 @@ func run() error {
 	// Liveness and readiness are separate (F11, docs/HEALTH.md): /health/live never touches the
 	// database, /health/ready and the original /health check the database, the schema and any
 	// restore, and business requests wait outside while the API is not ready.
-	backupH.SetVerify(func(ctx context.Context, since time.Time) error { return release.VerifiedSince(ctx, pool, since) })
+	// An unfinished restore (a restore_pending row) keeps business requests out until a release
+	// has finished on the database, however the restore was made; when it has, every permission
+	// cached before the restore is dropped before the first request goes in (R2-3).
+	backupH.SetVerify(func(ctx context.Context) error { return release.Check(ctx, pool) })
+	backupH.OnReopen(engine.BumpEpoch)
 	ready := readiness.New(readiness.Probes{
-		Ping:       pool.Ping,
-		Schema:     func(ctx context.Context) error { return release.Check(ctx, pool) },
+		Ping: pool.Ping,
+		Schema: func(ctx context.Context) error {
+			err := release.Check(ctx, pool)
+			if errors.Is(err, release.ErrRestorePending) {
+				backupH.MarkIncomplete()
+			}
+			return err
+		},
 		Restoring:  backupH.Restoring,
 		Incomplete: backupH.RestoreIncomplete,
 	}, 3*time.Second)

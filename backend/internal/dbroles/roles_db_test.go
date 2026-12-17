@@ -701,7 +701,7 @@ func TestRolesPreSplitBackupRestoredInApp(t *testing.T) {
 	if n := scalar[int64](t, admin, `SELECT count(*) FROM information_schema.role_table_grants WHERE grantee = $1 AND table_name = 'customers'`, w.runtimeRole); n == 0 {
 		t.Error("the release after restoring the pre-split backup did not grant the runtime login")
 	}
-	if !strings.Contains(s.log(), "after an in-app restore") && scalar[int64](t, admin, `SELECT count(*) FROM release_log WHERE note = 'after an in-app restore'`) == 0 {
+	if !strings.Contains(s.log(), "after an in-app restore") && scalar[int64](t, admin, `SELECT count(*) FROM release_log WHERE note LIKE 'after an in-app restore%'`) == 0 {
 		t.Error("no release ran after the restore")
 	}
 	if got, want := scalar[int64](t, admin, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`), scalar[int64](t, admin, `SELECT schema_version FROM release_state`); got != want {

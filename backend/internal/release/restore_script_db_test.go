@@ -419,6 +419,13 @@ func TestRestoreScript(t *testing.T) {
 		if !strings.Contains(out, "no earlier database") || strings.Contains(out, "put back as it was") {
 			t.Errorf("the script does not say that there was nothing to put back:\n%s", out)
 		}
+		// The restored database carries the unfinished-restore record, so this version's API will
+		// not start on it until a release has finished (R2-3).
+		np := pool(t, none.url)
+		if n := scalar[int64](t, np, `SELECT count(*) FROM restore_pending`); n != 1 {
+			t.Errorf("unfinished-restore records in the restored database: %d, want 1", n)
+		}
+		np.Close()
 	})
 
 	t.Run("a good backup is restored, released and the old database kept", func(t *testing.T) {
@@ -433,6 +440,9 @@ func TestRestoreScript(t *testing.T) {
 		}
 		if got := schemaMax(t, p); got != buildTarget(t) {
 			t.Errorf("schema after the restore: %d, want %d", got, buildTarget(t))
+		}
+		if n := scalar[int64](t, p, `SELECT count(*) FROM restore_pending`); n != 0 {
+			t.Errorf("unfinished-restore records left after the release: %d", n)
 		}
 		var fallback string
 		for _, d := range r.derived(t) {
