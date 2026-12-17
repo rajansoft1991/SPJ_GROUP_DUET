@@ -452,7 +452,7 @@ sudo docker compose exec backup /bin/sh /backup.sh now      # a backup straight 
 sudo ./restore.sh backups/spj-2026-12-13_0230.dump          # put a backup back (asks you to type RESTORE; keeps the old database as spj_before_restore_<time>)
 ```
 
-**Updating to a new version.** This needs a short maintenance window: take a backup, pull and build, stop the API and the web app, run the release command (it takes its own safety backup, applies migrations and historical updates, and can be run again safely), then start. The release refuses to run while the API is still serving. Migrations are applied one at a time and each stays applied, so a release that stops part-way leaves the database partly upgraded: keep the API stopped, then run the release again after fixing the cause, or roll back with the safety backup before starting the old version ([docs/RELEASE.md](docs/RELEASE.md)).
+**Updating to a new version.** This needs a short maintenance window: take a backup, pull and build, stop the API and the web app, run the release command (it takes its own safety backup, applies migrations and historical updates, and can be run again safely), then start. The release refuses to run while the API is still serving. Migrations are applied one at a time and each stays applied, so a release that stops part-way leaves the database partly upgraded: keep the API stopped, then run the release again after fixing the cause, or go back to the earlier version with `deploy/rollback.sh` and the safety backup, never with the earlier version's own restore.sh ([docs/RELEASE.md](docs/RELEASE.md#rollback)).
 
 ```bash
 sudo docker compose exec backup /bin/sh /backup.sh now
@@ -506,7 +506,7 @@ frontend/src/
   components/finance/      chart of accounts, account ledger, journals, payments and receipts, bank reconciliation, year-end closing, financial statements, GST returns
   lib/                     API client, session, permissions, menu, preferences; documents.ts (money, states, data hooks), sales.ts, purchase.ts, orders.ts, inventory.ts, finance.ts, reports.ts, hr.ts, manufacturing.ts, pos.ts
 scripts/dev-db.ps1         local PostgreSQL cluster
-deploy/                    server setup: docker-compose.yml, Caddyfile (HTTPS), backup.sh, restore.sh (+ restore-db.sh), .env.example
+deploy/                    server setup: docker-compose.yml, Caddyfile (HTTPS), backup.sh, restore.sh and rollback.sh (+ restore-db.sh), .env.example
 ```
 
 Sales invoices, quotations, sales orders, customers, purchase orders, purchase bills, suppliers, the four inventory screens, the sales, purchase and inventory reports, journal entries, the chart of accounts, payments and receipts, bank reconciliation, year-end closing, the financial statements, GST returns, the HR and payroll screens, the manufacturing screens and the point-of-sale screens have their real screens.

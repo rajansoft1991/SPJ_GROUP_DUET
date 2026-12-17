@@ -37,12 +37,16 @@ import (
 
 type relEnv struct {
 	api, previous, pgBin string
-	admin                string // admin URL
+	// base is the build of the main commit B02 started from (PR #40, b0bbb38): the release a
+	// rollback goes back to (SPJ_RELEASE_BASE_API, used by TestRollbackScript).
+	base  string
+	admin string // admin URL
 }
 
 func setupEnv(t *testing.T) relEnv {
 	t.Helper()
-	e := relEnv{api: os.Getenv("SPJ_RELEASE_API"), previous: os.Getenv("SPJ_RELEASE_PREVIOUS_API"), pgBin: os.Getenv("SPJ_PG_BIN")}
+	e := relEnv{api: os.Getenv("SPJ_RELEASE_API"), previous: os.Getenv("SPJ_RELEASE_PREVIOUS_API"), pgBin: os.Getenv("SPJ_PG_BIN"),
+		base: os.Getenv("SPJ_RELEASE_BASE_API")}
 	if e.api == "" || e.previous == "" {
 		if os.Getenv("SPJ_REQUIRE_DB_TESTS") == "1" {
 			t.Fatal("SPJ_RELEASE_API and SPJ_RELEASE_PREVIOUS_API must be set: SPJ_REQUIRE_DB_TESTS=1 makes these tests mandatory")
@@ -668,7 +672,7 @@ func TestReleaseFailedUpgradeAndRollback(t *testing.T) {
 	old.stop()
 
 	// Rollback: restore the safety backup into a fresh database (the supported script path is
-	// TestRestoreScript).
+	// TestRollbackScript, back to the release B02 started from).
 	b := backups(t, dir)
 	if len(b) != 1 {
 		t.Fatalf("safety backups: %v", b)

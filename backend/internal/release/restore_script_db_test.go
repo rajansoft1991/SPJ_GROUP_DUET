@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,13 +20,41 @@ import (
 )
 
 const fakeDocker = `#!/usr/bin/env bash
-# Stand-in for "docker compose" in TestRestoreScript; see restore_script_db_test.go.
+# Stand-in for "docker" in TestRestoreScript and TestRollbackScript; see restore_script_db_test.go.
+# It is not Docker: commands for the database container run against the test's disposable server,
+# "run api" and "up api" run the build chosen by the test, and image labels come from FAKE_IMAGE_COMMIT.
 echo "$*" >> "$FAKE_LOG"
+if [ "$1" = image ]; then
+  [ "$2" = inspect ] || exit 2
+  printf '%s\n' "${FAKE_IMAGE_COMMIT:-}"
+  exit 0
+fi
 [ "$1" = compose ] || exit 2
 shift
 sub=$1; shift
+has_api() { case " $* " in *" api "*) return 0 ;; esac; return 1; }
+api_pid() { [ -s "$FAKE_SANDBOX/api.pid" ] && cat "$FAKE_SANDBOX/api.pid"; }
 case "$sub" in
-  up|stop) exit 0 ;;
+  up)
+    if [ -n "${FAKE_SERVE:-}" ] && has_api "$@"; then
+      pid=$(api_pid || true)
+      if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+        mkdir -p "$FAKE_SANDBOX"
+        "$FAKE_API_WRAPPER" serve >>"$FAKE_SANDBOX/api.log" 2>&1 &
+        echo $! > "$FAKE_SANDBOX/api.pid"
+      fi
+    fi
+    exit 0 ;;
+  stop)
+    if has_api "$@" || [ $# -eq 0 ]; then
+      pid=$(api_pid || true)
+      if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || true
+        for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+        rm -f "$FAKE_SANDBOX/api.pid"
+      fi
+    fi
+    exit 0 ;;
   cp)
     src=$1; dst=${2#db:}
     mkdir -p "$FAKE_SANDBOX$(dirname "$dst")" && cp "$src" "$FAKE_SANDBOX$dst" ;;
@@ -39,6 +68,11 @@ case "$sub" in
         shift 2
       else shift; fi
     done
+    if [ "$1" = api ]; then
+      pid=$(api_pid || true)
+      [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || exit 1
+      exec curl -fsS "http://127.0.0.1:$FAKE_API_PORT/api/v1/health"
+    fi
     [ "$1" = db ] || exit 2
     shift
     args=()
@@ -53,10 +87,17 @@ case "$sub" in
     done
     exec env "${envs[@]}" PGHOST="$FAKE_PGHOST" PGPORT="$FAKE_PGPORT" PGUSER="$FAKE_PGUSER" PGPASSWORD="$FAKE_PGPASSWORD" "${args[@]}" ;;
   run)
-    while [ "$1" = --rm ]; do shift; done
+    pre=()
+    while :; do
+      case "$1" in
+        --rm|--no-deps|-T) shift ;;
+        --entrypoint) pre=(--entrypoint "$2"); shift 2 ;;
+        *) break ;;
+      esac
+    done
     [ "$1" = api ] || exit 2
     shift
-    exec "$FAKE_API_WRAPPER" "$@" ;;
+    exec "$FAKE_API_WRAPPER" "${pre[@]}" "$@" ;;
   *) exit 2 ;;
 esac
 `
@@ -70,9 +111,15 @@ type restoreRig struct {
 	deploy   string
 	baseEnv  []string
 	adminURL *url.URL
+	port     int
+	extra    []string // more environment for the scripts, set per subtest
 }
 
-func newRestoreRig(t *testing.T, e relEnv) *restoreRig {
+func newRestoreRig(t *testing.T, e relEnv) *restoreRig { return newRestoreRigWith(t, e, e.api) }
+
+// newRestoreRigWith makes the rig with apiBin as the image's API: the build "docker compose run api"
+// and "docker compose up api" run.
+func newRestoreRigWith(t *testing.T, e relEnv, apiBin string) *restoreRig {
 	t.Helper()
 	if e.pgBin == "" {
 		t.Fatal("SPJ_PG_BIN is needed for pg_dump, pg_restore and psql")
@@ -99,13 +146,28 @@ func newRestoreRig(t *testing.T, e relEnv) *restoreRig {
 	}
 	backupDir := filepath.Join(r.dir, "backups")
 	_ = os.MkdirAll(backupDir, 0o755)
-	var wrapper strings.Builder
-	wrapper.WriteString("#!/usr/bin/env bash\nexec env -i")
-	for _, kv := range e.env(r.url, backupDir, freePort(t), false) {
-		wrapper.WriteString(" " + shellQuote(kv))
+	// The image's entrypoint is "api"; a run with --entrypoint gets a PATH where "api" is the build.
+	apiDir := filepath.Join(r.dir, "image")
+	if err := os.MkdirAll(apiDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	wrapper.WriteString(" " + shellQuote(e.api) + " -env /dev/null \"$@\"\n")
-	if err := os.WriteFile(filepath.Join(bin, "api-wrapper"), []byte(wrapper.String()), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(apiDir, "api"), []byte("#!/bin/sh\nexec "+shellQuote(apiBin)+" -env /dev/null \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.port = freePort(t)
+	var envs strings.Builder
+	for _, kv := range e.env(r.url, backupDir, r.port, false) {
+		if strings.HasPrefix(kv, "PATH=") {
+			kv = "PATH=" + apiDir + ":" + e.pgBin + ":/usr/bin:/bin"
+		}
+		envs.WriteString(" " + shellQuote(kv))
+	}
+	wrapper := "#!/usr/bin/env bash\n" +
+		"mode=run; [ \"$1\" = serve ] && { mode=serve; shift; }\n" +
+		"[ \"${FAKE_API_FAIL:-}\" = \"$mode\" ] && { echo \"stand-in failure of the API ($mode)\" >&2; exit 1; }\n" +
+		"if [ \"$1\" = --entrypoint ]; then ep=$2; shift 2; exec env -i" + envs.String() + " \"$ep\" \"$@\"; fi\n" +
+		"exec env -i" + envs.String() + " api \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "api-wrapper"), []byte(wrapper), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	pw, _ := u.User.Password()
@@ -118,8 +180,9 @@ func newRestoreRig(t *testing.T, e relEnv) *restoreRig {
 		"PATH=" + bin + ":" + e.pgBin + ":" + os.Getenv("PATH"), "HOME=" + r.dir, "TZ=UTC",
 		"FAKE_LOG=" + r.log, "FAKE_SANDBOX=" + filepath.Join(r.dir, "container"), "FAKE_DB=" + r.dbName,
 		"FAKE_PGHOST=" + host, "FAKE_PGPORT=" + u.Port(), "FAKE_PGUSER=" + u.User.Username(), "FAKE_PGPASSWORD=" + pw,
-		"FAKE_API_WRAPPER=" + filepath.Join(bin, "api-wrapper"),
+		"FAKE_API_WRAPPER=" + filepath.Join(bin, "api-wrapper"), "FAKE_API_PORT=" + strconv.Itoa(r.port),
 	}
+	t.Cleanup(func() { r.stopAPI() })
 	return r
 }
 
@@ -131,10 +194,48 @@ func (r *restoreRig) restore(t *testing.T, file string) (string, error) {
 	_ = os.Remove(r.log)
 	cmd := exec.Command("sh", "./restore.sh", file)
 	cmd.Dir = r.deploy
-	cmd.Env = r.baseEnv
+	cmd.Env = append(append([]string{}, r.baseEnv...), r.extra...)
 	cmd.Stdin = strings.NewReader("RESTORE\n")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// stopAPI stops a server the stand-in started for "docker compose up api".
+func (r *restoreRig) stopAPI() {
+	pidFile := filepath.Join(r.dir, "container", "api.pid")
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		return
+	}
+	if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
+		}
+	}
+	_ = os.Remove(pidFile)
+}
+
+// apiRunning reports whether a server started by the stand-in is still running.
+func (r *restoreRig) apiRunning() bool {
+	b, err := os.ReadFile(filepath.Join(r.dir, "container", "api.pid"))
+	if err != nil {
+		return false
+	}
+	return exec.Command("kill", "-0", strings.TrimSpace(string(b))).Run() == nil
+}
+
+// dropTarget removes the target database, for a restore onto a server with none.
+func (r *restoreRig) dropTarget(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	c, err := pgx.Connect(ctx, r.e.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	if _, err := c.Exec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %q WITH (FORCE)", r.dbName)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (r *restoreRig) dockerLog(t *testing.T) string {
@@ -270,6 +371,54 @@ func TestRestoreScript(t *testing.T) {
 			t.Errorf("want the failed restore kept for inspection once, got %v", r.derived(t))
 		}
 		r.dropDerived()
+	})
+
+	t.Run("an earlier version's image is refused before anything changes", func(t *testing.T) {
+		if e.base == "" {
+			t.Fatal("SPJ_RELEASE_BASE_API (the build of b0bbb38) is needed")
+		}
+		old := newRestoreRigWith(t, e, e.base)
+		e.mustRun(t, e.api, old.url, t.TempDir(), true, "-release")
+		op := pool(t, old.url)
+		before := fingerprint(t, op)
+		op.Reset()
+		out, err := old.restore(t, good)
+		if err == nil {
+			t.Fatalf("restore with the earlier image reported success:\n%s", out)
+		}
+		if !strings.Contains(out, "rollback.sh") {
+			t.Errorf("the refusal does not point to rollback.sh:\n%s", out)
+		}
+		if l := old.dockerLog(t); strings.Contains(l, "stop") || strings.Contains(l, "-release") {
+			t.Errorf("the script went on with the earlier image:\n%s", l)
+		}
+		sameFingerprint(t, "after a refused image", before, fingerprint(t, op))
+		if d := old.derived(t); len(d) != 0 {
+			t.Errorf("databases left behind: %v", d)
+		}
+	})
+
+	t.Run("a failed release with no earlier database keeps the services stopped", func(t *testing.T) {
+		none := newRestoreRig(t, e)
+		none.dropTarget(t)
+		blocked := e.prior(t, "rsnone")
+		bp := pool(t, blocked)
+		if _, err := bp.Exec(context.Background(), `CREATE TABLE units_of_measure (note text)`); err != nil {
+			t.Fatal(err)
+		}
+		file := none.dump(t, blocked, "none")
+		bp.Close()
+		out, err := none.restore(t, file)
+		if err == nil {
+			t.Fatalf("restore with a failing release reported success:\n%s", out)
+		}
+		log := none.dockerLog(t)
+		if i := strings.Index(log, "run --rm api -release"); i < 0 || strings.Contains(log[i:], "up -d api") {
+			t.Errorf("the services were started after the failed release:\n%s", log)
+		}
+		if !strings.Contains(out, "no earlier database") || strings.Contains(out, "put back as it was") {
+			t.Errorf("the script does not say that there was nothing to put back:\n%s", out)
+		}
 	})
 
 	t.Run("a good backup is restored, released and the old database kept", func(t *testing.T) {

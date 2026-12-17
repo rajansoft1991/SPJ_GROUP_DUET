@@ -64,6 +64,7 @@ func run() error {
 	noBackup := flag.Bool("no-backup", false, "release: skip the safety backup before migrations (only when another backup exists)")
 	lockWait := flag.Duration("lock-wait", 15*time.Minute, "release: how long to wait for another release to finish")
 	whileServing := flag.Bool("while-serving", false, "release: run even though the API is connected (only when it serves no business requests)")
+	schemaVersion := flag.Bool("schema-version", false, "print the highest migration version in this build and exit (used by deploy/restore.sh)")
 	setup := flag.Bool("setup", false, "create the first group, company and super admin on an empty database, then exit")
 	var in seed.SetupInput
 	var types string
@@ -81,6 +82,17 @@ func run() error {
 	flag.StringVar(&in.AdminName, "admin-name", "", "setup: super admin's full name")
 	flag.Parse()
 	*releaseFlag = *releaseFlag || *migrateOnly
+	if *schemaVersion {
+		v, err := db.MigrationVersions()
+		if err != nil {
+			return err
+		}
+		if len(v) == 0 {
+			return errors.New("this build has no migrations")
+		}
+		fmt.Println(v[len(v)-1])
+		return nil
+	}
 	if *setup {
 		askSetup(&in, &types, headOffice)
 		choice, _, err := seed.ParseHeadOfficeChoice(*headOffice)

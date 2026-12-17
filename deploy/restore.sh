@@ -9,6 +9,10 @@
 # migrations and historical updates) then runs on it. If the release fails, the database as it was is
 # put back and the restored copy is kept as spj_failed_restore_<time>. After a successful restore the
 # old database stays as spj_before_restore_<time> until you drop it (the command is printed).
+#
+# This script is for this version's images only. To go back to an earlier version with the safety
+# backup taken before an upgrade, use ./rollback.sh (docs/RELEASE.md); this script refuses an image
+# that has no release command, before anything is changed.
 set -eu
 
 file="${1:-}"
@@ -23,6 +27,15 @@ read -r answer
 db() { docker compose exec -T -e SPJ_DB=spj -e PGUSER=spj db "$@"; }
 
 docker compose up -d db
+# The API image must be this version: the restore ends with its release command. An earlier
+# version's image has none, and starting it on this version's database would be wrong.
+schema=$(docker compose run --rm --no-deps -T api -schema-version 2>/dev/null || true)
+case "$schema" in
+	"" | *[!0-9]*)
+		echo "The spj-api image is not this version of SPJ_GROUP_DUET (it has no release command)." >&2
+		echo "To go back to an earlier version use ./rollback.sh (docs/RELEASE.md). Nothing was changed." >&2
+		exit 1 ;;
+esac
 # No writer may run while the backup replaces the data: stop the API and web first.
 docker compose stop api web
 docker compose exec -T db sh -c 'until pg_isready -U spj -d postgres >/dev/null; do sleep 1; done'
@@ -44,14 +57,19 @@ fallback=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK=//p')
 # A backup from an earlier version gets this version's migrations and historical updates; the API
 # itself never changes the database when it starts (docs/RELEASE.md).
 if ! docker compose run --rm api -release; then
-	if [ -n "$fallback" ]; then
-		docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh
-		db sh /tmp/spj-restore-db.sh rollback "$fallback" || {
-			echo "Could not put $fallback back automatically. Keep the API stopped and see docs/RECOVERY.md." >&2
-			exit 1
-		}
-		cleanup
+	if [ -z "$fallback" ]; then
+		# There was no database before this restore, so there is nothing to put back. The API and web
+		# stay stopped: the restored database has not been released for this version.
+		echo "The release failed on the restored data. There was no earlier database, so nothing was put back." >&2
+		echo "The API and web stay stopped. Fix the cause and run: docker compose run --rm api -release, then docker compose up -d (docs/RECOVERY.md)." >&2
+		exit 1
 	fi
+	docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh
+	db sh /tmp/spj-restore-db.sh rollback "$fallback" || {
+		echo "Could not put $fallback back automatically. Keep the API stopped and see docs/RECOVERY.md." >&2
+		exit 1
+	}
+	cleanup
 	docker compose up -d api web
 	echo "The release failed on the restored data, so the database was put back as it was. See the messages above." >&2
 	exit 1

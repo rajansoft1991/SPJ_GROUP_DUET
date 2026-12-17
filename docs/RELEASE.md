@@ -83,18 +83,64 @@ old nor the new version should write to it. So every release runs with the write
 ## Rollback
 
 The safety backup is written to `BACKUP_DIR` as `before-release-YYYY-MM-DD_HHMMSS.dump` before any
-migration runs, and shows on the *Database Backup* screen as "Before an upgrade". To roll back:
+migration runs, and shows on the *Database Backup* screen as "Before an upgrade". It holds the
+database exactly as it was when the release began, so it goes with the release that ran before.
 
-1. Keep the API and web app stopped and go back to the earlier version's code or image.
-2. Restore that file with `deploy/restore.sh` (server), as for any backup. It restores into a
-   staging database first and keeps the partly upgraded one as `spj_before_restore_<time>`, so the
-   rollback itself can be undone. The file contains the database exactly as it was when the
-   release began.
-3. Start the earlier version.
+Going back to an earlier release uses **`deploy/rollback.sh` from this (the newer) version**. Do not
+use `deploy/restore.sh` for it: it is for this version's images, ends with this version's release
+(a forward migration) and refuses an earlier image before changing anything. Do not use the earlier
+version's own `restore.sh` either: before B02 it drops the database before restoring.
 
-Anything entered after the release is lost by a rollback, so take a fresh backup first if the new
-version has been used. Tested: the restored safety backup matches the pre-release database table
-by table and the earlier release (41ac3c5) starts on it.
+Server (Docker), with `<commit>` the earlier release to go back to (for the release B02 started
+from, `b0bbb3862084b7b5503113d5cbd46477f47ca247`):
+
+```bash
+ref=<commit>
+commit=$(git rev-parse "$ref")
+git worktree add ../spj-previous "$commit"            # the earlier code beside this checkout
+sudo docker build --label org.spj-group-duet.commit=$commit -t spj-api ../spj-previous/backend
+sudo docker build --label org.spj-group-duet.commit=$commit --build-arg API_URL=http://api:8080 \
+  -t spj-web ../spj-previous/frontend
+cd deploy
+sudo ./rollback.sh backups/before-release-YYYY-MM-DD_HHMMSS.dump "$commit"   # asks you to type ROLLBACK
+```
+
+The image names are the ones `docker-compose.yml` uses, so no compose change is needed; the label
+ties each image to the commit. `rollback.sh` then:
+
+1. refuses unless both images carry the commit's label, and reads the schema that commit's
+   migrations end at (40 for `b0bbb38`) from git;
+2. stops `api`, `web` and `caddy` (no writer and no outside request from here on), restores the file
+   into a staging database and refuses unless the backup is at exactly that schema;
+3. runs the earlier build's own start-up steps (`-migrate-only`: its migrations, which must find
+   nothing to do, and its historical updates) on the staging copy, and refuses unless that works and
+   the schema is unchanged;
+4. only then renames the current database to `spj_before_restore_<time>` (kept whole) and puts the
+   staging copy in its place;
+5. starts the earlier API alone, waits for its health check and checks the schema again; only then
+   starts `web` and `caddy`.
+
+It never runs `-release`. A failure in steps 1 to 3 changes nothing. A failure in step 5 stops the
+API and puts the database as it was back (the restored copy is kept as `spj_failed_restore_<time>`).
+In every failure the services stay stopped and the script says so, including when there was no
+earlier database and so nothing to put back. To serve the newer version again after a refused
+rollback, rebuild its images (`sudo docker compose build`) and `sudo docker compose up -d`.
+
+After a successful rollback the earlier version serves. To stay on it, check out that version
+(`git checkout "$commit"`), so a later `docker compose build` builds it and not the newer one; the
+newer database stays as `spj_before_restore_<time>` until you drop it (the command is printed).
+Anything entered after the release is lost by a rollback, so take a fresh backup first if the newer
+version has been used.
+
+Tested: `TestRollbackScript` runs `deploy/rollback.sh` as written, with the real build of `b0bbb38`
+behind a stand-in for `docker` (not Docker: commands for the database container go to a disposable
+PostgreSQL, `run api` and `up api` run that build). After the rollback the schema is 40, every table
+matches the database before the release, the earlier API reports healthy and the upgraded database
+is kept unchanged. It also covers an image from another commit, a backup of another schema, the
+earlier build failing on the staging copy, the earlier API not serving (database put back) and no
+earlier database (nothing put back, services stopped). `TestReleaseFailedUpgradeAndRollback` checks
+that the safety backup matches the pre-release database table by table and that release 41ac3c5
+starts on it.
 
 ## Upgrade procedure
 
