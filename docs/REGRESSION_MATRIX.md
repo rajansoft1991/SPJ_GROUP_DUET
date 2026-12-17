@@ -24,7 +24,9 @@ replacement is tested instead.
 - **Results recorded here:** CI run [49919094913](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/49919094913)
   on PostgreSQL 17.12, Go 1.27.4 ([summary](evidence/b02/regression-ci-49919094913.md)). "PASS ×2"
   means clean and upgrade runs both passed; the candidate column covers its three runs. The final
-  candidate rerun is recorded in [B02 handoff](handoffs/B02.md) and the PR.
+  candidate rerun is recorded in [B02 handoff](handoffs/B02.md) and the PR. Run
+  [49920141811](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/49920141811) on the matrix
+  commit gave the same counts ([summary](evidence/b02/regression-ci-49920141811.md)).
 
 ## Counts (CI run 49919094913)
 
