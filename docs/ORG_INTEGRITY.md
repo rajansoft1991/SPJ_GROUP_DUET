@@ -92,8 +92,8 @@ SHARE lock on `audit_log`, which both requests write last inside their transacti
 request is started, held there with its locks, the second is started and seen waiting, and only
 then is the gate released. Each run must end with no active child under a deleted parent, the
 parent row kept, and one audit entry for the change that committed. On the code before the fix
-all 5 runs commit an invalid chain (`docs/evidence/b03/f16-race-red.txt`); after it all 5 pass,
-3 repeated runs (`f16-race-green.txt`). Same CI step, required by name.
+all 5 runs commit an invalid chain (`docs/evidence/b03/cr1-f16-race-red.txt`); after it all 5 pass,
+3 repeated runs (`cr1-f16-race-green.txt`). Same CI step, required by name.
 
 Limits: the check runs at commit, so a bulk script that breaks and fixes rows in one transaction
 passes as long as it ends valid. Branch-level type mapping (`branch_business_types`) is unchanged.

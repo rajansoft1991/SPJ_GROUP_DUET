@@ -1,0 +1,6 @@
+    g7_rehearsal_db_test.go:402: retired Ranchi original renamed through the location screen: reversal not refused: <nil>
+--- FAIL: TestG7Rehearsal (1.93s)
+FAIL
+FAIL	spjerp/cmd/api	2.163s
+FAIL
+mutation original_deleted check off: FAIL (the final invalid-location check still refused, rolled back: 2 branch(es) would point to an invalid location)

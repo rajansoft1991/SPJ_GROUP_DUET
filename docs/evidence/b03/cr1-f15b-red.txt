@@ -1,0 +1,1 @@
+before (b885d7a fixture): 0 invoice or stock rows seeded; reconciliation listed no sales_invoices or stock_moves fingerprints
