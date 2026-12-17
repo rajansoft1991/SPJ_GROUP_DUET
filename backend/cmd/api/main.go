@@ -40,6 +40,7 @@ func run() error {
 	noBackup := flag.Bool("no-backup", false, "release: skip the safety backup before migrations (only when another backup exists)")
 	lockWait := flag.Duration("lock-wait", 15*time.Minute, "release: how long to wait for another release to finish")
 	whileServing := flag.Bool("while-serving", false, "release: run even though the API is connected (only when it serves no business requests)")
+	orgCheck := flag.Bool("org-check", false, "list companies without exactly one valid primary type of business (read-only, F16), then exit; exit status 1 when any is listed")
 	schemaVersion := flag.Bool("schema-version", false, "print the highest migration version in this build and exit (used by deploy/restore.sh)")
 	setup := flag.Bool("setup", false, "create the first group, company and super admin on an empty database, then exit")
 	var in seed.SetupInput
@@ -86,6 +87,9 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if *orgCheck {
+		return runOrgCheck(ctx, cfg.DatabaseURL)
+	}
 	// Serving takes its port first, so a busy port stops the start before any database work.
 	var ln net.Listener
 	if !*setup && !*releaseFlag {

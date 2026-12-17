@@ -724,8 +724,7 @@ func seedContractWorld(t *testing.T, pool *pgxpool.Pool) contractWorld {
 		id, g uuid.UUID
 		code  string
 	}{{w.a1, gA, "CTA" + tag}, {w.b1, gB, "CTB" + tag}} {
-		exec(`INSERT INTO companies (id, group_id, code, legal_name, short_name, base_currency, fiscal_year_start)
-			VALUES ($1, $2, $3, $4, $4, 'INR', 4)`, co.id, co.g, co.code, "Synthetic "+co.code)
+		insertCompany(t, pool, co.id, co.g, co.code, "Synthetic "+co.code, uuid.Nil)
 		exec(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code IN ('admin', 'inventory')`, co.id)
 	}
 	for _, b := range []struct {

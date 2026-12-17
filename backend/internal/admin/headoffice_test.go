@@ -50,8 +50,7 @@ func newOrg(t *testing.T, ctx context.Context, tx pgx.Tx) orgFixture {
 		id         uuid.UUID
 		code, name string
 	}{{f.a, "CA", "Company A"}, {f.b, "CB", "Company B"}} {
-		exec(t, ctx, tx, `INSERT INTO companies (id, group_id, code, legal_name, short_name, base_currency, fiscal_year_start)
-			VALUES ($1, $2, $3, $4, $4, 'INR', 4)`, c.id, f.group, c.code, c.name)
+		insertCompany(t, tx, c.id, f.group, c.code, c.name, uuid.Nil)
 	}
 	for _, code := range []string{"L1", "L2", "L3", "L4", "L5", "L6"} {
 		l := uuid.New()

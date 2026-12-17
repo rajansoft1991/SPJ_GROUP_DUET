@@ -49,8 +49,7 @@ func newRaceOrg(t *testing.T) *raceOrg {
 		id   uuid.UUID
 		code string
 	}{{o.a, "RA"}, {o.b, "RB"}, {o.c, "RC"}} {
-		o.sql(`INSERT INTO companies (id, group_id, code, legal_name, short_name, base_currency, fiscal_year_start)
-			VALUES ($1, $2, $3, $4, $4, 'INR', 4)`, c.id, o.group, c.code+tag, "Synthetic "+c.code)
+		insertCompany(t, pool, c.id, o.group, c.code+tag, "Synthetic "+c.code, uuid.Nil)
 		o.branches[c.id] = map[string]uuid.UUID{}
 	}
 	for _, code := range []string{"LA", "LB", "LC", "LD"} {

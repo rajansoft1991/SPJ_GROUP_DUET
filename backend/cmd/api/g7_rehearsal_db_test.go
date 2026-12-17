@@ -513,10 +513,8 @@ func seedG7World(t *testing.T, pool *pgxpool.Pool) g7World {
 		{"E", "G3", "EPS", "Epsilon Mills", "Trading", ""},
 	} {
 		w.co[c.key], w.coName[c.key] = uuid.New(), c.name
-		exec(`INSERT INTO companies (id, group_id, code, legal_name, short_name, base_currency, fiscal_year_start) VALUES ($1, $2, $3, $4, $4, 'INR', 4)`,
-			w.co[c.key], w.group[c.group], c.code, c.name)
+		insertCompany(t, pool, w.co[c.key], w.group[c.group], c.code, c.name, types[c.group+c.primary])
 		exec(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code IN ('admin', 'inventory')`, w.co[c.key])
-		exec(`INSERT INTO company_business_types (company_id, business_type_id, is_primary) VALUES ($1, $2, true)`, w.co[c.key], types[c.group+c.primary])
 		if c.other != "" {
 			exec(`INSERT INTO company_business_types (company_id, business_type_id) VALUES ($1, $2)`, w.co[c.key], types[c.group+c.other])
 		}
