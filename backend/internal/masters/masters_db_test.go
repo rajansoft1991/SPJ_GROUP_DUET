@@ -64,6 +64,7 @@ type world struct {
 	a1, a2 uuid.UUID // companies of group A
 	b1     uuid.UUID // company of group B
 	users  map[string]uuid.UUID
+	engine *authz.Engine
 }
 
 func (w *world) sql(q string, args ...any) {
@@ -129,6 +130,7 @@ func newWorld(t *testing.T) *world {
 	w.user("otherGroup", editB, "groupB")
 
 	engine := authz.NewEngine(pool)
+	w.engine = engine
 	r := chi.NewRouter()
 	r.Route("/c/{companyID}", func(r chi.Router) {
 		r.Use(engine.CompanyScope)

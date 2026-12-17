@@ -1,0 +1,83 @@
+
+== 1. server renames MFAStatus.recoveryCodesLeft to recovery_codes_left
+internal/auth/mfa.go:1
+--- FAIL: TestFoundationContract (16.83s)
+    contract_db_test.go:298: two-step state: off: $.recoveryCodesLeft: missing
+    contract_db_test.go:298: two-step state: off: $.recovery_codes_left: not in the contract (add it to MFAStatus)
+    contract_db_test.go:298: two-step state: setup pending is still readable: $.recoveryCodesLeft: missing
+
+== 2. server lists sessions under "items" instead of "sessions"
+--- FAIL: TestFoundationContract (4.67s)
+    contract_db_test.go:252: sessions: own list: $.sessions: missing
+    contract_db_test.go:252: sessions: own list: $.items: not in the contract (add it to SessionsResponse)
+    contract_db_test.go:269: flow should see its two sessions, one of them current: {"items":[{"id":"01a283da-2649-7796-9edf-361dd6c1b4dd","userAgent":"Go-http-client/1.1","ip":"127.0.0.1","createdAt":"2026-12-17T11:54:01.673625Z","lastUsedAt":"2026-12-17T11:54:01.85337Z","current":true},{"id":"01a283da-26c4-7b7c-a845-cd97b1f4f78f","userAgent":"Go-http-client/1.1","ip":"127.0.0.1","createdAt":"2026-12-17T11:54:01.796871Z","lastUsedAt":"2026-12-17T11:54:01.796871Z","current":false}]}
+
+== 3. ending a session audits even when nothing was ended (a write on a refusal)
+--- FAIL: TestFoundationContract (16.20s)
+    contract_db_test.go:275: end session: unknown id: changed table audit_log, which me.sessions.delete does not declare for status 404
+    contract_db_test.go:275: end session: another user's session: changed table audit_log, which me.sessions.delete does not declare for status 404
+FAIL
+
+== 4. ending a session no longer checks the owner: another user's session can be ended
+574:func (s *Service) RevokeSession(ctx context.Context, p *Principal, sid uuid.UUID, meta ClientMeta) (bool, error) {
+575-	tag, err := s.pool.Exec(ctx,
+576-		`UPDATE sessions SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL`, sid, p.UserID)
+577-	if err != nil {
+578-		return false, err
+579-	}
+580-	if tag.RowsAffected() > 0 {
+581-		audit.Write(ctx, s.pool, audit.Entry{UserID: &p.UserID, Action: "auth.session_revoked", IP: meta.IP,
+582-			UserAgent: meta.UserAgent, Entity: "session", EntityID: sid.String()})
+--- FAIL: TestFoundationContract (17.05s)
+    contract_db_test.go:275: end session: another user's session: status 204, want 404: 
+    contract_db_test.go:581: preferences after save = map[], want map[accent:teal density:compact layout:horizontal radius:small sidebarCollapsed:true theme:dark]
+    contract_db_test.go:585: member's companies = [], want only e7f3f38b-c157-4e5e-8e12-49d35ec526af
+
+== 5. router moves /me/sessions out of the two-step gate
+164:						r.Get("/me/sessions", authH.Sessions)
+165:						r.Delete("/me/sessions/{sessionID}", authH.RevokeSession)
+152:				r.Put("/me/preferences", authH.SavePreferences)
+153:				r.Get("/me/sessions", authH.Sessions)
+--- FAIL: TestRouteInventory (0.64s)
+    routes_test.go:81: contract endpoint me.sessions says mfa-ready/none but the router gives session/none
+    routes_test.go:102: the inventory in ../../../docs/API_ROUTES.md is out of date; run go test ./cmd/api/ -run TestRouteInventory -update
+FAIL
+
+== 6. contract drops the 503 answer from auth.login
+--- FAIL: TestFoundationContract (17.02s)
+    contract_db_test.go:509: auth.login: not ready: status 503 is not in the contract for auth.login
+FAIL
+FAIL	spjerp/cmd/api	17.262s
+    apicontract_test.go:212: breaking change to API v1: auth.login: response 503 removed
+--- FAIL: TestNoBreakingChange (0.00s)
+FAIL
+FAIL	spjerp/internal/apicontract	0.004s
+
+== 7. contract drops RecoveryCodes.recoveryCodes and makes MFAStatus.recoveryCodesLeft nullable
+    apicontract_test.go:212: breaking change to API v1: MFAStatus.recoveryCodesLeft: became nullable
+    apicontract_test.go:212: breaking change to API v1: RecoveryCodes.recoveryCodes: response field removed
+--- FAIL: TestNoBreakingChange (0.00s)
+FAIL
+--- FAIL: TestClientTypesMatchContract (0.01s)
+    routes_test.go:116: MFAStatus.recoveryCodesLeft (client MFAStatus): the contract allows null but the client type does not
+FAIL
+FAIL	spjerp/cmd/api	0.259s
+
+== 8. contract removes the coveredBy entry for 503 restoring
+--- FAIL: TestFoundationContract (16.06s)
+    contract_db_test.go:561: declared answer "me 503 restoring" was never reached
+    contract_db_test.go:561: declared answer "me.preferences.put 503 restoring" was never reached
+    contract_db_test.go:561: declared answer "company.me.permissions 503 restoring" was never reached
+
+== 9. restore guard answers 503 not_ready while a restore runs
+--- FAIL: TestGuardAnswers (0.00s)
+        guard_test.go:60: error = map[code:not_ready message:The database is being restored from a backup. Please try again in a minute.], want code restoring and a message
+FAIL
+
+== 10. restored copy
+identical to the candidate
+ok  	spjerp/cmd/api	16.928s
+ok  	spjerp/cmd/api	0.829s
+--- PASS: TestNoBreakingChange (0.00s)
+ok  	spjerp/internal/apicontract	0.004s
+ok  	spjerp/internal/backup	0.224s

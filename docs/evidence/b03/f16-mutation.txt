@@ -1,0 +1,13 @@
+1. company insert not checked: CAUGHT | primary_type_db_test.go:224: company inserted without types: want 23514 no_primary, got <nil>
+2. checks not deferred (immediate): CAUGHT | primary_type_db_test.go:209: create: 422 {"error":{"code":"validation","message":"Please correct the highlighted fields.","fields":{"primaryTypeId":"Choose which type is the main one."}}}
+3. non-primary links not checked: CAUGHT | primary_type_db_test.go:275: linked type deleted: want 23514 invalid_link, got <nil>
+4. deleted sub-category ignored: CAUGHT | primary_type_db_test.go:276: sub-category deleted: want 23514 invalid_primary, got <nil>
+5. group not compared: CAUGHT | primary_type_db_test.go:271: company moved to another group: want 23514 invalid_primary, got <nil>
+6. type deletion not checked: CAUGHT | primary_type_db_test.go:274: primary type deleted: want 23514 invalid_primary, got <nil>
+7. no locks in the commit check: CAUGHT | primary_type_db_test.go:350: no backend waited for the lock
+8. no field-level mapping: CAUGHT | primary_type_db_test.go:350: primary deleted during the edit: 500 {"error":{"code":"internal","message":"Something went wrong. Please try again."}}
+9. status change not checked: CAUGHT | primary_type_db_test.go:422: closing a broken company: 204
+10. preflight finds nothing: CAUGHT | primary_type_db_test.go:404: preflight with a broken company: <nil>
+11. edits of one company not serialised: CAUGHT | primary_type_db_test.go:387: concurrent edit 3: 500
+restored copy: PASS | ok  	spjerp/cmd/api	1.983s
+(mutation 11 rerun with the lock replaced by a no-op query that keeps its parameter; the first form failed for an unused parameter)

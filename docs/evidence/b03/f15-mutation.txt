@@ -1,0 +1,32 @@
+== 1 reversal restores a different index
+--- FAIL: TestG7Rehearsal (1.45s)
+    g7_rehearsal_db_test.go:298: after the reversal: changed [schema]
+== 2 split moves every company's branch to one copy (company filter replaced by an always-true check)
+--- FAIL: TestG7Rehearsal (1.22s)
+    g7_rehearsal_db_test.go:168: failure at reconciled: g7 reconciliation failed: 2 branch(es) do not point to an open location of their own company
+== 3 reversal leaves originals retired
+--- FAIL: TestG7Rehearsal (1.52s)
+    g7_rehearsal_db_test.go:344: partial reversal: G1 equal true, G2 converted 1, G1 rows still marked 2
+== 4 ambiguous records not stopped
+--- FAIL: TestG7Rehearsal (1.04s)
+    g7_rehearsal_db_test.go:149: ambiguous group: want 2 findings, got g7 reconciliation failed: 1 branch(es) do not point to an open location of their own company
+== 5 moved-branch check removed
+--- FAIL: TestG7Rehearsal (1.74s)
+    g7_rehearsal_db_test.go:331: reversal with a moved branch: <nil>
+== 6 edited check removed
+--- FAIL: TestG7Rehearsal (2.19s)
+    g7_rehearsal_db_test.go:464: reversal after edits: <nil>
+== 7 reconciliation disabled
+--- FAIL: TestG7Rehearsal (1.38s)
+    g7_rehearsal_db_test.go:183: reconciliation did not catch a changed reference: <nil>
+== 8 per-company code rule weakened
+--- FAIL: TestG7Rehearsal (1.89s)
+    g7_rehearsal_db_test.go:448: Beta reused its closed code GYA: <nil>
+== 9 second run not detected
+--- FAIL: TestG7Rehearsal (1.68s)
+    g7_rehearsal_db_test.go:289: second run: {AlreadyConverted:false Report:{Group:6292615f-afc9-4703-81c9-c190ebc1a0d1 Locations:10 Branches:7 Owned:7 Shared:0 Unlinked:3 Blocking:[] Review:[{Kind:unlinked LocationID:6bf7aa6d-87b8-48d7-9b60-87c95dacbc07 Code:DTG Name:Daltonganj Companies:[] Detail:
+== 10 reversal keeps the rehearsal schema
+--- FAIL: TestG7Rehearsal (1.76s)
+    g7_rehearsal_db_test.go:298: after the reversal: changed [locations schema]
+== 11 restored (identical to candidate)
+ok  	spjerp/cmd/api	2.349s
