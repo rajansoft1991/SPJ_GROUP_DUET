@@ -644,6 +644,8 @@ func TestF24AccessSweep(t *testing.T) {
 			{"delete the shared role", "DELETE", ca + "/admin/roles/" + f.readAll.String(), nil},
 			{"edit CB's branch", "PUT", ca + "/admin/branches/" + f.cbMain.String(), map[string]any{"name": "Renamed", "kind": "branch", "address": map[string]string{"line1": "1 Synthetic Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}}},
 			{"open CB's users", "GET", cb + "/admin/users", nil},
+			{"list whole-database backups (every firm)", "GET", ca + "/admin/backups", nil},
+			{"make a whole-database backup", "POST", ca + "/admin/backups", map[string]any{}},
 			{"edit CB's company", "PUT", cb + "/admin/company", map[string]any{"name": "Renamed"}},
 			{"disable CB's user", "PUT", ca + "/admin/users/" + cbUser + "/status", map[string]any{"status": "disabled"}},
 		}

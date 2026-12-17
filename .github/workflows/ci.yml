@@ -124,6 +124,14 @@ jobs:
           ../scripts/ci/require-ran.sh f20.log TestTemplate TestSmallOrganisationAndEscalation TestDelegation TestExitAndTransfer TestCentralReviewAndBroadAccess TestConflictsFollowScope TestDelegationThirtyDayLimit TestTransferKeepsTheNewPlacement TestConflictsAggregateRights TestDecisionShowsScopeAmountRiskAndLimits TestDelegationStaysWithItsSourceHolding TestConflictsFromEffectiveRights TestDecisionFollowsKindAndRisk TestKindIdentityDecidesRiskAndPolicy TestOwnerMatrixKindsAreSensitive TestDelegationSourceMustBeUnique
           go test -count=1 -v ./internal/f22access/ | tee f22.log
           ../scripts/ci/require-ran.sh f22.log TestNoCrossProduct TestEmptyMeansNoneAndAllIsExplicit TestBranchExceptionStaysLocal TestDenyAndExpiry TestDelegationLimits TestExceptionsAreBoundToResourceAndBranch TestDelegationKeepsTheSourceLimits TestMissingTypeContextFailsClosed TestBusinessWorkNeedsItsType TestMalformedExceptionNeverAllows
+      - name: B05 evidence on PostgreSQL 17 (F24 onward; must not skip)
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+          SPJ_PG_BIN: /usr/lib/postgresql/17/bin
+        run: |
+          go test -count=1 -v -run '^(TestF24AccessSweep)$' ./cmd/api/ | tee b05.log
+          ../scripts/ci/require-ran.sh b05.log TestF24AccessSweep
       - name: Master database tests (MASTER-02, F17)
         env:
           SPJ_REQUIRE_DB_TESTS: "1"
