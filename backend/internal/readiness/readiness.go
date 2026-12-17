@@ -39,6 +39,7 @@ const (
 	SchemaNewer         = "schema_newer"
 	SchemaUnreadable    = "schema_unreadable"
 	Restoring           = "restoring"
+	RestoreIncomplete   = "restore_incomplete"
 )
 
 var messages = map[string]string{
@@ -49,6 +50,7 @@ var messages = map[string]string{
 	SchemaNewer:         "The database was upgraded by a newer build. Start that build, or restore the safety backup taken before the upgrade (docs/RELEASE.md).",
 	SchemaUnreadable:    "The API could not read the schema version. See the API log.",
 	Restoring:           "The database is being restored from a backup. Try again in a minute.",
+	RestoreIncomplete:   "A backup was restored but bringing it up to this build failed. Run \"api -release -while-serving\" on the server (docs/RECOVERY.md); business requests stay refused until it succeeds.",
 }
 
 // Reason is one thing that keeps the API from being ready.
@@ -67,11 +69,13 @@ type State struct {
 }
 
 // Probes are the checks a Monitor runs. Ping must fail when the database cannot be reached;
-// Schema returns release.Check's answer; Restoring reports an in-app restore.
+// Schema returns release.Check's answer; Restoring reports an in-app restore; Incomplete reports
+// a restore whose release failed and has not been put right yet (it checks again itself).
 type Probes struct {
-	Ping      func(context.Context) error
-	Schema    func(context.Context) error
-	Restoring func() bool
+	Ping       func(context.Context) error
+	Schema     func(context.Context) error
+	Restoring  func() bool
+	Incomplete func(context.Context) bool
 }
 
 // Monitor holds the last readiness state.
@@ -81,6 +85,9 @@ type Monitor struct {
 	mu      sync.RWMutex
 	state   State
 	known   bool
+	// started numbers every check and invalidation; stored is the number of the state kept. A
+	// check numbered below stored started before a newer result or an invalidation and is dropped.
+	started, stored uint64
 }
 
 // New returns a Monitor; it starts unready until the first check.
@@ -91,12 +98,30 @@ func New(p Probes, timeout time.Duration) *Monitor {
 	return &Monitor{probes: p, timeout: timeout, state: State{Reasons: []Reason{reason(DatabaseUnavailable)}}}
 }
 
-// Check runs the probes now, keeps the result and returns it.
+// Invalidate makes the API unready at once with the given reason, before any probe runs, and
+// drops every check already running (an in-app restore calls it before it starts).
+func (m *Monitor) Invalidate(code string) {
+	m.mu.Lock()
+	m.started++
+	m.stored = m.started
+	m.state, m.known = State{Reasons: []Reason{reason(code)}, Checked: time.Now()}, true
+	m.mu.Unlock()
+	slog.Warn("readiness: not ready", "reasons", code)
+}
+
+// Check runs the probes now, keeps the result unless a newer one is already kept, and returns
+// the state kept. A check whose caller went away keeps nothing.
 func (m *Monitor) Check(ctx context.Context) State {
+	m.mu.Lock()
+	m.started++
+	seq := m.started
+	m.mu.Unlock()
 	st := State{Checked: time.Now()}
 	switch {
 	case m.probes.Restoring != nil && m.probes.Restoring():
 		st.Reasons = append(st.Reasons, reason(Restoring))
+	case m.probes.Incomplete != nil && m.probes.Incomplete(ctx):
+		st.Reasons = append(st.Reasons, reason(RestoreIncomplete))
 	default:
 		cctx, cancel := context.WithTimeout(ctx, m.timeout)
 		defer cancel()
@@ -109,9 +134,17 @@ func (m *Monitor) Check(ctx context.Context) State {
 		}
 	}
 	st.Ready = len(st.Reasons) == 0
+	if ctx.Err() != nil {
+		return m.Current()
+	}
 	m.mu.Lock()
+	if seq < m.stored {
+		cur := m.state
+		m.mu.Unlock()
+		return cur
+	}
 	prev, known := m.state, m.known
-	m.state, m.known = st, true
+	m.state, m.known, m.stored = st, true, seq
 	m.mu.Unlock()
 	if !known || prev.Ready != st.Ready || codes(prev) != codes(st) {
 		if st.Ready {

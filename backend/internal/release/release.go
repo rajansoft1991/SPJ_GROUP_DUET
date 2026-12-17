@@ -160,6 +160,23 @@ func Check(ctx context.Context, q db.Querier) error {
 	return s.Problem()
 }
 
+// VerifiedSince returns nil when this build can serve the database and a release has finished on
+// it at or after since (database clock): how the API knows that a restore whose own release failed
+// has been put right (R1-6). It changes nothing.
+func VerifiedSince(ctx context.Context, q db.Querier, since time.Time) error {
+	if err := Check(ctx, q); err != nil {
+		return err
+	}
+	var ok bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM release_log WHERE finished_at >= $1)`, since).Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: no release has finished since the restore. Run %q", ErrNotReady, Command)
+	}
+	return nil
+}
+
 // Options configure a release run.
 type Options struct {
 	DatabaseURL string

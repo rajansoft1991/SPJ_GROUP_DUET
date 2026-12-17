@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"spjerp/internal/release"
 )
@@ -158,5 +159,51 @@ func TestGateDoesNotFloodTheDatabase(t *testing.T) {
 	}
 	if n := f.pings.Load() - before; n > 1 {
 		t.Fatalf("50 business requests in under a second pinged the database %d times", n)
+	}
+}
+
+// A probe that started earlier and finishes later never replaces a newer result (R1-6).
+func TestOlderProbeDoesNotReplaceNewerResult(t *testing.T) {
+	gate := make(chan struct{})
+	var calls atomic.Int32
+	m := New(Probes{
+		Ping: func(context.Context) error { return nil },
+		Schema: func(context.Context) error {
+			if calls.Add(1) == 1 {
+				<-gate // the first check is slow and finds the schema fine
+				return nil
+			}
+			return fmt.Errorf("%w: pending", release.ErrNotReady) // the second, newer check does not
+		},
+	}, 0)
+	done := make(chan struct{})
+	go func() { m.Check(context.Background()); close(done) }()
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if st := m.Check(context.Background()); st.Ready {
+		t.Fatal("the newer check found the API ready")
+	}
+	close(gate)
+	<-done
+	if st := m.Current(); st.Ready {
+		t.Error("the older, slower check replaced the newer not-ready result with ready")
+	}
+}
+
+// A check whose caller went away publishes nothing: a cancelled request is not a lost database.
+func TestCancelledCheckKeepsState(t *testing.T) {
+	m := New(Probes{
+		Ping:   func(ctx context.Context) error { return ctx.Err() },
+		Schema: func(context.Context) error { return nil },
+	}, 0)
+	if st := m.Check(context.Background()); !st.Ready {
+		t.Fatal("not ready at first")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	m.Check(ctx)
+	if st := m.Current(); !st.Ready {
+		t.Errorf("a cancelled check made the API unready: %+v", st.Reasons)
 	}
 }

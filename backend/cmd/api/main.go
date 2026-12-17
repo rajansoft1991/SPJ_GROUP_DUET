@@ -250,11 +250,15 @@ func run() error {
 	// Liveness and readiness are separate (F11, docs/HEALTH.md): /health/live never touches the
 	// database, /health/ready and the original /health check the database, the schema and any
 	// restore, and business requests wait outside while the API is not ready.
+	backupH.SetVerify(func(ctx context.Context, since time.Time) error { return release.VerifiedSince(ctx, pool, since) })
 	ready := readiness.New(readiness.Probes{
-		Ping:      pool.Ping,
-		Schema:    func(ctx context.Context) error { return release.Check(ctx, pool) },
-		Restoring: backupH.Restoring,
+		Ping:       pool.Ping,
+		Schema:     func(ctx context.Context) error { return release.Check(ctx, pool) },
+		Restoring:  backupH.Restoring,
+		Incomplete: backupH.RestoreIncomplete,
 	}, 3*time.Second)
+	// A restore makes the API unready before it starts, so no earlier green answer is reused.
+	backupH.OnRestore(func() { ready.Invalidate(readiness.Restoring) })
 	ready.Check(ctx)
 	go ready.Run(ctx, cfg.ReadyInterval)
 

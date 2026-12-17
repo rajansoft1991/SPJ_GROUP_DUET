@@ -272,7 +272,7 @@ jobs:
           ../scripts/ci/require-ran.sh "$RUNNER_TEMP/ready.log" TestReadinessStartupFailureStopsTheProcess \
             TestReadinessLostDatabaseAfterStart TestReadinessSchemaMismatchAndUpgrade TestReadinessDuringRestore \
             TestReadyWhenEverythingAnswers TestEachReason TestLiveNeverPingsAndRecoveryNeedsNoRestart TestGateDoesNotFloodTheDatabase \
-            TestRestoreKeepsAcceptedWrites
+            TestRestoreKeepsAcceptedWrites TestRestoreWithFailedReleaseStaysBlocked TestOlderProbeDoesNotReplaceNewerResult TestCancelledCheckKeepsState
           echo '```' >> "$GITHUB_STEP_SUMMARY"; grep -E '^(--- |ok|FAIL)' "$RUNNER_TEMP/ready.log" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
       - name: Remove this job's PostgreSQL cluster
         if: always()

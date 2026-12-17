@@ -203,9 +203,15 @@ func (p *proc) log() string                 { p.mu.Lock(); defer p.mu.Unlock(); 
 
 func (e *env) start(dbURL string) *proc {
 	e.t.Helper()
+	return e.startArgs(dbURL)
+}
+
+// startArgs starts the API with extra flags.
+func (e *env) startArgs(dbURL string, args ...string) *proc {
+	e.t.Helper()
 	port := freePort(e.t)
 	p := &proc{done: make(chan struct{}), base: fmt.Sprintf("http://127.0.0.1:%d", port)}
-	p.cmd = exec.Command(e.api, "-env", os.DevNull)
+	p.cmd = exec.Command(e.api, append([]string{"-env", os.DevNull}, args...)...)
 	p.cmd.Env = e.vars(port, dbURL)
 	p.cmd.Stdout, p.cmd.Stderr = p, p
 	if err := p.cmd.Start(); err != nil {

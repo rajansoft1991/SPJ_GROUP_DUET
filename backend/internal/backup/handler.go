@@ -41,15 +41,53 @@ type Handler struct {
 	inFlight atomic.Int64
 	// drainWait is how long a restore waits for running requests before giving up unchanged.
 	drainWait time.Duration
+	// incomplete is set when a restore was committed but its release failed; it clears once
+	// verify finds the database ready and a release finished after failedAt (R1-6).
+	incomplete atomic.Bool
+	failedAt   atomic.Value // time.Time, database clock
+	lastVerify atomic.Int64
+	verify     func(ctx context.Context, since time.Time) error
+	onRestore  func()
 }
 
 func NewHandler(pool *pgxpool.Pool, store *Store, afterRestore func(context.Context) error) *Handler {
 	return &Handler{pool: pool, store: store, afterRestore: afterRestore, drainWait: time.Minute}
 }
 
-// Guard turns requests away while a restore replaces the database under them.
 // Restoring reports whether an in-app restore is running (readiness, F11).
 func (h *Handler) Restoring() bool { return h.restoring.Load() }
+
+// OnRestore sets what to call when a restore starts (readiness drops its last state at once).
+func (h *Handler) OnRestore(f func()) { h.onRestore = f }
+
+// SetVerify sets how a restore whose release failed is found put right: f returns nil once the
+// database is ready for this build and a release has finished since the given database time.
+func (h *Handler) SetVerify(f func(ctx context.Context, since time.Time) error) { h.verify = f }
+
+// RestoreIncomplete reports whether a restore was committed but its release failed and no
+// release has put it right since. It checks again each time and clears itself once verified.
+func (h *Handler) RestoreIncomplete(ctx context.Context) bool {
+	if !h.incomplete.Load() {
+		return false
+	}
+	// At most one verification a second, however many requests ask.
+	now := time.Now().UnixNano()
+	last := h.lastVerify.Load()
+	if now-last < int64(time.Second) || !h.lastVerify.CompareAndSwap(last, now) {
+		return true
+	}
+	since, _ := h.failedAt.Load().(time.Time)
+	if h.verify == nil || h.verify(ctx, since) != nil {
+		return true
+	}
+	if h.incomplete.CompareAndSwap(true, false) {
+		slog.Info("restore: a release has brought the restored database up to this build; serving again")
+	}
+	return false
+}
+
+// Guard turns requests away while a restore replaces the database under them, and after a
+// restore whose release failed until a release has put it right.
 
 func (h *Handler) Guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +95,12 @@ func (h *Handler) Guard(next http.Handler) http.Handler {
 		// one of the two always sees the other.
 		h.inFlight.Add(1)
 		defer h.inFlight.Add(-1)
+		if h.RestoreIncomplete(r.Context()) {
+			w.Header().Set("Retry-After", "30")
+			httpx.Fail(w, http.StatusServiceUnavailable, "not_ready",
+				"The service is not ready: a backup was restored but bringing it up to this version failed. An administrator must run the release on the server.")
+			return
+		}
 		if h.restoring.Load() {
 			w.Header().Set("Retry-After", "30")
 			httpx.Fail(w, http.StatusServiceUnavailable, "restoring",
@@ -270,6 +314,9 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 	// Turn new requests away and let running ones finish, so that every write the app accepted is in
 	// the safety copy and none is made after it.
 	h.restoring.Store(true)
+	if h.onRestore != nil {
+		h.onRestore()
+	}
 	if !h.drain(ctx) {
 		h.restoring.Store(false)
 		httpx.Fail(w, http.StatusConflict, "busy",
@@ -300,6 +347,12 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 		err = h.afterRestore(ctx)
 		if err != nil {
 			err = errors.Join(errAfter, err)
+			// The restore is committed but the database may not be ready for this build: business
+			// requests stay refused until a release has run since now (database clock).
+			at := time.Now()
+			_ = h.pool.QueryRow(ctx, `SELECT now()`).Scan(&at)
+			h.failedAt.Store(at)
+			h.incomplete.Store(true)
 		}
 	}
 	h.restoring.Store(false)
@@ -311,7 +364,8 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errAfter):
 		slog.Error("after restore", "err", err)
 		httpx.Fail(w, http.StatusInternalServerError, "restore_incomplete",
-			"The backup was restored, but bringing it up to this version of the app failed. Run api -release to try again: "+err.Error())
+			"The backup was restored, but bringing it up to this version of the app failed, so the app stays closed to business requests. "+
+				"Run api -release -while-serving on the server to finish it: "+err.Error())
 		return
 	case err != nil:
 		slog.Error("restore backup", "err", err)

@@ -21,6 +21,7 @@ sentence an operator can act on.
 | `schema_newer` | A newer build upgraded the database | Start that build, or restore the safety backup taken before the upgrade. |
 | `schema_unreadable` | The schema version could not be read | See the API log. |
 | `restoring` | An in-app restore is running | Wait; it becomes ready when the restore and its release finish. |
+| `restore_incomplete` | An in-app restore was committed but the release after it failed | Run `api -release -while-serving` on the server. Business requests stay refused (503) until a release has finished after the restore and the schema matches; the API then serves again by itself. |
 
 ## Business traffic while not ready
 
@@ -67,4 +68,11 @@ ready is logged once (`readiness: ready` or `readiness: not ready` with the code
   - an older schema and unfinished historical updates make the running API unready until a
     successful `api -release`, then it is ready without a restart; a newer schema makes it unready
     until it is fixed;
-  - an in-app restore: live stays 200, ready reports `restoring`, and the API is ready afterwards.
+  - an in-app restore: live stays 200, ready reports `restoring`, and the API is ready afterwards;
+  - an in-app restore whose release fails (`TestRestoreWithFailedReleaseStaysBlocked`): business
+    requests and sign-in get 503 at once, with no health call first, directly and through a
+    proxy; live stays 200; ten concurrent readiness checks and the later background checks all
+    say `restore_incomplete`; after `api -release -while-serving` it is ready and signs in again.
+- `readiness_test.go`: an older, slower check never replaces a newer result, and a check whose
+  caller went away keeps the last state; a restore makes readiness unready before it starts
+  (`Invalidate`), dropping checks already running.

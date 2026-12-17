@@ -141,3 +141,89 @@ func TestRestoreKeepsAcceptedWrites(t *testing.T) {
 	}
 	e.waitReady(p.base, 200, "")
 }
+
+// A restore whose release fails afterwards keeps business requests out until a release has
+// verified the restored database, with no health call needed first; the API stays live; checks
+// running at the same time all agree; and a release brings it back, directly and through a
+// proxy (R1-6).
+func TestRestoreWithFailedReleaseStaysBlocked(t *testing.T) {
+	e := setup(t, "failedrel")
+	needPGBin(t)
+	e.release()
+	p := e.startArgs(e.admin, "-lock-wait", "3s")
+	front := proxied(t, p.base)
+	e.waitReady(p.base, 200, "")
+	company := e.signIn(p.base)
+	name := e.backup(p.base, company)
+
+	// Another release holds the release lock, so the release after the restore gives up.
+	ctx := context.Background()
+	holder, err := pgx.Connect(ctx, e.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close(ctx)
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_lock(hashtext('spj_group_duet:release'))`); err != nil {
+		t.Fatal(err)
+	}
+	res := make(chan answer, 1)
+	go func() {
+		res <- e.do("POST", p.base, "/c/"+company+"/admin/backups/"+name+"/restore", `{"confirm":"RESTORE"}`)
+	}()
+	// While the restore runs, business requests are refused at once, before any health call.
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if a := e.do("GET", p.base, "/auth/me", ""); a.code == 503 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if a := <-res; a.code != 500 || a.errCode() != "restore_incomplete" {
+		t.Fatalf("restore with the release lock held: %d %s", a.code, a.body)
+	}
+	// Business requests stay refused, directly and through the proxy, with no health call first.
+	for _, base := range []string{p.base, front} {
+		if a := e.do("GET", base, "/auth/me", ""); a.code != 503 {
+			t.Errorf("business request at %s after the failed release: %d %s", base, a.code, a.body)
+		}
+		if a := e.do("POST", base, "/auth/login", login); a.code != 503 {
+			t.Errorf("login at %s after the failed release: %d %s", base, a.code, a.body)
+		}
+		if a := e.do("GET", base, "/health/live", ""); a.code != 200 {
+			t.Errorf("live at %s after the failed release: %d %s", base, a.code, a.body)
+		}
+	}
+	// Concurrent checks all say not ready, and so do later ones (no older green comes back).
+	results := make(chan answer, 10)
+	for i := 0; i < 10; i++ {
+		go func() { results <- e.do("GET", front, "/health/ready", "") }()
+	}
+	for i := 0; i < 10; i++ {
+		if a := <-results; a.code != 503 || a.reason() != "restore_incomplete" {
+			t.Errorf("concurrent readiness check after the failed release: %d %s", a.code, a.body)
+		}
+	}
+	time.Sleep(time.Second) // several background checks at 300ms
+	if a := e.do("GET", p.base, "/health", ""); a.code != 503 {
+		t.Errorf("health after the failed release: %d %s", a.code, a.body)
+	}
+	if a := e.do("POST", front, "/auth/login", login); a.code != 503 {
+		t.Errorf("login after the background checks: %d %s", a.code, a.body)
+	}
+
+	// Recovery: the lock is free again and the release runs against the serving (blocked) API.
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_unlock(hashtext('spj_group_duet:release'))`); err != nil {
+		t.Fatal(err)
+	}
+	e.release("-while-serving")
+	e.waitReady(front, 200, "")
+	e.client = nil
+	for _, base := range []string{p.base, front} {
+		if a := e.do("POST", base, "/auth/login", login); a.code != 200 {
+			t.Errorf("login at %s after the recovery: %d %s", base, a.code, a.body)
+		}
+	}
+	if !p.alive() {
+		t.Fatalf("the API stopped:\n%s", p.log())
+	}
+}
