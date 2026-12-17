@@ -312,6 +312,7 @@
   "lib/einvoice.ts": "tax-compliance",
   "lib/entry-context.test.tsx": "identity",
   "lib/ewaybill.ts": "tax-compliance",
+  "lib/f21-decision-path.test.ts": "client-shell",
   "lib/finance.ts": "accounting",
   "lib/form-context.ts": "identity",
   "lib/hr.ts": "hr",
