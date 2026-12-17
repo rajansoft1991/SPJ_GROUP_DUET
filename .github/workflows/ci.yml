@@ -92,6 +92,13 @@ jobs:
         run: |
           go test -count=1 -v -run '^TestFoundationContract$' ./cmd/api/ | tee contract.log
           ../scripts/ci/require-ran.sh contract.log TestFoundationContract
+      - name: G7 location rehearsal on PostgreSQL 17 (F15; rehearsal only, must not skip)
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+        run: |
+          go test -count=1 -v -run '^TestG7Rehearsal$' ./cmd/api/ | tee g7.log
+          ../scripts/ci/require-ran.sh g7.log TestG7Rehearsal
       - name: Master database tests (MASTER-02)
         env:
           SPJ_REQUIRE_DB_TESTS: "1"

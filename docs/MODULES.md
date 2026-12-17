@@ -276,7 +276,7 @@ flowchart TD
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
 
-- Go packages: `internal/admin`, `internal/recyclebin`
+- Go packages: `internal/admin`, `internal/g7rehearsal`, `internal/recyclebin`
 - Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `locations`, `modules`, `number_series`
 - Frontend: `app/c/[companyId]/admin`, `components/admin`, `lib/admin.ts`, `lib/recyclebin.ts`
 
