@@ -54,7 +54,18 @@ type Config struct {
 	// required (docs/OPERATIONAL_VIEWS.md). Off unless set, so live data is not restricted before
 	// an administrator has reviewed it with scripts/operational-scope-review.sql.
 	OperationalScope bool
+	// MigrationDatabaseURL is the schema owner's connection, used only by "api -release" and
+	// "api -setup" (MIGRATION_DATABASE_URL). Empty means DATABASE_URL: one login does everything,
+	// as before F10 (docs/DATABASE_ROLES.md).
+	MigrationDatabaseURL string
+	// MaintenanceDatabaseURL is the connection for backups and restores (MAINTENANCE_DATABASE_URL),
+	// normally the maintenance login acting as the owner (options=-c role=<owner>). Empty means
+	// MIGRATION_DATABASE_URL, then DATABASE_URL.
+	MaintenanceDatabaseURL string
 }
+
+// SeparateRoles reports whether the serving API uses its own runtime login, not the owner's.
+func (c Config) SeparateRoles() bool { return c.MigrationDatabaseURL != c.DatabaseURL }
 
 func (c Config) IsDev() bool { return c.Env == "development" }
 
@@ -102,6 +113,8 @@ func Load(envFile string) (Config, error) {
 		PGBin:     get("PG_BIN", ""),
 		BackupDir: get("BACKUP_DIR", "backups"),
 	}
+	cfg.MigrationDatabaseURL = get("MIGRATION_DATABASE_URL", cfg.DatabaseURL)
+	cfg.MaintenanceDatabaseURL = get("MAINTENANCE_DATABASE_URL", cfg.MigrationDatabaseURL)
 
 	if cfg.DatabaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL is required"))

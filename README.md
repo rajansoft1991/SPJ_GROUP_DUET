@@ -26,7 +26,7 @@ You need Go 1.27+, Node 22.24.0 (the tested release in `frontend\.nvmrc`; any No
 .\scripts\dev-db.ps1 reset    # empties the spj_group_duet database and deletes the old spj_erp one (asks you to type RESET) and sets SEED_DEMO=false
 ```
 
-**2. API** on the port in `HTTP_ADDR` (default `:8080`; if another program holds that port, set another one in `backend\.env`, for example `:8081`). It never changes the database when it starts: after every build, run `-release` once to apply migrations and historical updates (it takes a safety backup first), then start it ([docs/RELEASE.md](docs/RELEASE.md)). Demo data is loaded by `-release` only when `backend\.env` has `SEED_DEMO=true`; it is off by default.
+**2. API** on the port in `HTTP_ADDR` (default `:8080`; if another program holds that port, set another one in `backend\.env`, for example `:8081`). It never changes the database when it starts: after every build, run `-release` once to apply migrations and historical updates (it takes a safety backup first), then start it ([docs/RELEASE.md](docs/RELEASE.md)). The API can serve with a login that reads and writes rows only, apart from the login that runs migrations and the one that takes backups ([docs/DATABASE_ROLES.md](docs/DATABASE_ROLES.md)); with one login it works as before. Demo data is loaded by `-release` only when `backend\.env` has `SEED_DEMO=true`; it is off by default.
 
 ```powershell
 cd backend

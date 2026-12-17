@@ -329,7 +329,16 @@ func (s *Store) Restore(ctx context.Context, name string) error {
 	if err := s.Verify(ctx, p); err != nil {
 		return ErrNotBackup
 	}
-	dump, err := s.command(ctx, "pg_restore", "--no-owner", "--file=-", p)
+	args := []string{"--no-owner", "--file=-"}
+	list, err := s.restoreList(ctx, p)
+	if err != nil {
+		return err
+	}
+	if list != "" {
+		defer os.Remove(list)
+		args = append(args, "--use-list="+list)
+	}
+	dump, err := s.command(ctx, "pg_restore", append(args, p)...)
 	if err != nil {
 		return err
 	}
@@ -387,4 +396,60 @@ func (s *Store) Restore(ctx context.Context, name string) error {
 		return toolError(apply, aerr, applyErr.String())
 	}
 	return ferr
+}
+
+// restoreList returns a pg_restore list file for a restore by a login that is not a superuser,
+// or "" for a superuser. Such a login (the maintenance login acting as the schema owner, F10)
+// cannot set the default privileges of another role, which a backup from before the logins
+// were separated holds for the login that ran the migrations then. Those entries are left out;
+// the release that follows every restore sets the owner's default privileges again
+// (internal/dbroles). Every other entry is kept as it is.
+func (s *Store) restoreList(ctx context.Context, path string) (string, error) {
+	who, err := s.command(ctx, "psql", "--no-psqlrc", "--quiet", "--no-align", "--tuples-only", "--dbname="+s.dbURL,
+		"--command=SELECT current_user || ' ' || rolsuper FROM pg_roles WHERE rolname = current_user")
+	if err != nil {
+		return "", err
+	}
+	var whoErr tail
+	who.Stderr = &whoErr
+	b, err := who.Output()
+	if err != nil {
+		return "", toolError(who, err, whoErr.String())
+	}
+	role, super, _ := strings.Cut(strings.TrimSpace(string(b)), " ")
+	if super != "false" {
+		return "", nil
+	}
+	ls, err := s.command(ctx, "pg_restore", "--list", path)
+	if err != nil {
+		return "", err
+	}
+	var lsErr tail
+	ls.Stderr = &lsErr
+	toc, err := ls.Output()
+	if err != nil {
+		return "", toolError(ls, err, lsErr.String())
+	}
+	var keep strings.Builder
+	for _, line := range strings.Split(string(toc), "\n") {
+		if strings.Contains(line, " DEFAULT ACL ") && !strings.HasSuffix(strings.TrimSpace(line), " "+role) {
+			keep.WriteString(";" + line + "\n") // a comment: pg_restore skips it
+			continue
+		}
+		keep.WriteString(line + "\n")
+	}
+	f, err := os.CreateTemp("", "spj-restore-*.list")
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.WriteString(keep.String()); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }

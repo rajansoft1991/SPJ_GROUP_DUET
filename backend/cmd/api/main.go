@@ -25,6 +25,7 @@ import (
 	"spjerp/internal/backup"
 	"spjerp/internal/config"
 	"spjerp/internal/db"
+	"spjerp/internal/dbroles"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/finance"
 	"spjerp/internal/hr"
@@ -103,11 +104,22 @@ func run() error {
 		}
 		defer ln.Close()
 	}
-	if err := db.Preflight(ctx, cfg.DatabaseURL); err != nil {
+	// The release and the setup run as the schema owner (MIGRATION_DATABASE_URL); serving runs as
+	// the runtime login (DATABASE_URL). Without MIGRATION_DATABASE_URL both are DATABASE_URL (F10).
+	if *setup || *releaseFlag {
+		if err := db.Preflight(ctx, cfg.MigrationDatabaseURL); err != nil {
+			return fmt.Errorf("MIGRATION_DATABASE_URL (or DATABASE_URL): %w", err)
+		}
+	} else if err := db.Preflight(ctx, cfg.DatabaseURL); err != nil {
 		return err
 	}
+	runtimeRole := ""
+	if cfg.SeparateRoles() {
+		runtimeRole = dbroles.UserOf(cfg.DatabaseURL)
+	}
 	if *setup || *releaseFlag {
-		opts := release.Options{DatabaseURL: cfg.DatabaseURL, BackupDir: cfg.BackupDir, PGBin: cfg.PGBin, NoBackup: *noBackup, LockWait: *lockWait}
+		opts := release.Options{DatabaseURL: cfg.MigrationDatabaseURL, BackupDir: cfg.BackupDir, PGBin: cfg.PGBin, NoBackup: *noBackup,
+			LockWait: *lockWait, RuntimeRole: runtimeRole}
 		if *releaseFlag && cfg.SeedDemo {
 			opts.Seed = seed.Demo
 			opts.Note = "with the demo seed"
@@ -125,12 +137,12 @@ func run() error {
 			return nil
 		}
 	}
-	pool, err := db.Open(ctx, cfg.DatabaseURL)
-	if err != nil {
-		return err
-	}
-	defer pool.Close()
 	if *setup {
+		pool, err := db.Open(ctx, cfg.MigrationDatabaseURL)
+		if err != nil {
+			return err
+		}
+		defer pool.Close()
 		res, err := seed.Setup(ctx, pool, in)
 		if err != nil {
 			return err
@@ -147,8 +159,31 @@ func run() error {
 	}
 	// Ordinary start-up changes neither the schema nor historical data: a database that is behind,
 	// ahead of or not finished for this build is refused with what to run (F09).
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
 	if err := release.Check(ctx, pool); err != nil {
 		return err
+	}
+	// The serving login must hold row rights only; the owner's login is still accepted, as before
+	// F10, and every start says which it is (docs/DATABASE_ROLES.md).
+	roles, err := dbroles.Inspect(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if err := roles.Problem(); err != nil {
+		return err
+	}
+	if roles.Owner {
+		lvl := slog.LevelInfo
+		if cfg.IsDeployed() {
+			lvl = slog.LevelWarn
+		}
+		slog.Log(ctx, lvl, "database: the API serves with the schema owner's login; a separate runtime login is recommended (docs/DATABASE_ROLES.md)", "login", roles.Role)
+	} else {
+		slog.Info("database: the API serves with a runtime login that can read and write rows only", "login", roles.Role)
 	}
 	if cfg.SeedDemo {
 		slog.Warn("SEED_DEMO is set: the demo data is loaded by the release command (api -release), not at start-up")
@@ -186,15 +221,16 @@ func run() error {
 		slog.Info("operational scope rule enforced for invoices, bills and orders")
 	}
 	einvoiceH := einvoice.NewHandler(pool)
-	backupStore, err := backup.NewStore(cfg.BackupDir, cfg.PGBin, cfg.DatabaseURL)
+	// Backups and restores use the maintenance connection, never the runtime login (F10).
+	backupStore, err := backup.NewStore(cfg.BackupDir, cfg.PGBin, cfg.MaintenanceDatabaseURL)
 	if err != nil {
 		return err
 	}
 	backupH := backup.NewHandler(pool, backupStore, func(ctx context.Context) error {
 		// A backup made by an older version of the app gets the same release steps as an upgrade,
 		// under the release lock. The restore already kept a safety copy of what it replaced.
-		if _, err := release.Run(ctx, release.Options{DatabaseURL: cfg.DatabaseURL, BackupDir: cfg.BackupDir, PGBin: cfg.PGBin,
-			NoBackup: true, LockWait: *lockWait, Note: "after an in-app restore"}); err != nil {
+		if _, err := release.Run(ctx, release.Options{DatabaseURL: cfg.MaintenanceDatabaseURL, BackupDir: cfg.BackupDir, PGBin: cfg.PGBin,
+			NoBackup: true, LockWait: *lockWait, Note: "after an in-app restore", RuntimeRole: runtimeRole}); err != nil {
 			return err
 		}
 		engine.BumpEpoch()

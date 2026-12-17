@@ -11,7 +11,8 @@ import pathlib
 import re
 import sys
 
-RUNS = ["baseline-clean", "baseline-upgrade", "candidate-clean", "candidate-upgrade", "candidate-upgrade-older"]
+RUNS = ["baseline-clean", "baseline-upgrade", "candidate-clean", "candidate-upgrade", "candidate-upgrade-older",
+        "candidate-roles-clean", "candidate-roles-upgrade"]
 
 
 def normalise(obs):

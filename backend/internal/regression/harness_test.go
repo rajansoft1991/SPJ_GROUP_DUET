@@ -10,6 +10,11 @@ package regression
 //                                documents there, then start the API under test on that database
 //   SPJ_REGRESSION_PREVIOUS_API  the previous release's API binary (upgrade mode)
 //   SPJ_REGRESSION_SRC           the checkout the API was built from, for the document checks
+//   SPJ_REGRESSION_ROLES         1: separate database logins (F10). After the database is made (and
+//                                seeded by the previous release in upgrade mode), deploy/db-roles.sql
+//                                from SPJ_REGRESSION_SRC creates an owner, a runtime and a maintenance
+//                                login; the release runs as the owner, the API serves as the runtime
+//                                login and backs up and restores as the maintenance login
 //   SPJ_PG_BIN                   folder with pg_dump, pg_restore and psql, for the backup checks
 //
 // Everything is synthetic: demo users, demo companies and documents the tests make themselves.
@@ -19,6 +24,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -36,6 +42,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"spjerp/internal/testdb"
@@ -61,6 +68,12 @@ var env struct {
 	backupDir string
 	upgrade   upgradeFacts
 	ids       ids
+	roles     *roleURLs // set in roles mode, once the logins exist
+}
+
+// roleURLs are the connections of the separate logins in roles mode.
+type roleURLs struct {
+	owner, runtime, maintenance string
 }
 
 type ids struct {
@@ -130,6 +143,11 @@ func setup() error {
 			return fmt.Errorf("previous release: %w", err)
 		}
 	}
+	if os.Getenv("SPJ_REGRESSION_ROLES") == "1" {
+		if err := provisionRoles(); err != nil {
+			return fmt.Errorf("database logins: %w", err)
+		}
+	}
 	// The release command applies migrations, backfills and the demo seed. Since F09 ordinary
 	// start-up does none of these; the baseline build still does them at start as well, harmlessly.
 	if out, err := releaseAPI(env.api, env.dbURL); err != nil {
@@ -152,6 +170,7 @@ func teardown() {
 	}
 	if env.dbName != "" && os.Getenv("SPJ_REGRESSION_KEEP") != "1" {
 		_ = dropDatabase(env.dbName)
+		dropRoles()
 	}
 	if env.smtp != nil {
 		env.smtp.close()
@@ -299,6 +318,12 @@ func apiEnv(dbURL string, port int, seedDemo bool, extra map[string]string) []st
 	if env.pgBin != "" {
 		vars["PG_BIN"] = env.pgBin
 	}
+	// In roles mode the API serves the main test database as the runtime login and backs it up as
+	// the maintenance login; databases a test makes for itself keep the administrator's login.
+	if env.roles != nil && dbURL == env.dbURL {
+		vars["DATABASE_URL"] = env.roles.runtime
+		vars["MAINTENANCE_DATABASE_URL"] = env.roles.maintenance
+	}
 	for k, v := range extra {
 		vars[k] = v
 	}
@@ -352,7 +377,11 @@ func releaseAPI(bin, dbURL string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "-env", os.DevNull, "-migrate-only")
-	cmd.Env = apiEnv(dbURL, port, true, nil)
+	var extra map[string]string
+	if env.roles != nil && dbURL == env.dbURL {
+		extra = map[string]string{"MIGRATION_DATABASE_URL": env.roles.owner}
+	}
+	cmd.Env = apiEnv(dbURL, port, true, extra)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -792,4 +821,60 @@ func (s *smtpSink) to(addr string) []mailMsg {
 		}
 	}
 	return out
+}
+
+// provisionRoles creates the owner, runtime and maintenance logins for the test database with the
+// candidate's own deploy/db-roles.sql. Role names are unique per run (roles belong to the whole
+// server) and are dropped with the database; passwords are random and live only in this process.
+func provisionRoles() error {
+	sqlFile := filepath.Join(env.src, "deploy", "db-roles.sql")
+	if env.src == "" {
+		return errors.New("roles mode needs SPJ_REGRESSION_SRC (the checkout holding deploy/db-roles.sql)")
+	}
+	psql := "psql"
+	if env.pgBin != "" {
+		psql = filepath.Join(env.pgBin, "psql")
+	}
+	suffix := strings.ReplaceAll(uuid.NewString()[:8], "-", "")
+	names := map[string]string{"owner": "spj_regr_owner_" + suffix, "runtime": "spj_regr_run_" + suffix, "maintenance": "spj_regr_maint_" + suffix}
+	pass := map[string]string{}
+	args := []string{"--no-psqlrc", "--quiet", "--dbname=" + env.dbURL, "--file=" + sqlFile}
+	for k, n := range names {
+		pass[k] = strings.ReplaceAll(uuid.NewString(), "-", "")
+		args = append(args, "--set="+k+"="+n, "--set="+k+"_password="+pass[k])
+	}
+	if out, err := exec.Command(psql, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %w\n%s", sqlFile, err, out)
+	}
+	rolesToDrop = []string{names["maintenance"], names["runtime"], names["owner"]}
+	as := func(k string) string {
+		u, _ := url.Parse(env.dbURL)
+		u.User = url.UserPassword(names[k], pass[k])
+		return u.String()
+	}
+	m, _ := url.Parse(as("maintenance"))
+	q := m.Query()
+	q.Set("options", "-c role="+names["owner"])
+	// libpq decodes %20 but not "+" in a connection URL, so spaces are written as %20.
+	m.RawQuery = strings.ReplaceAll(q.Encode(), "+", "%20")
+	env.roles = &roleURLs{owner: as("owner"), runtime: as("runtime"), maintenance: m.String()}
+	return nil
+}
+
+// rolesToDrop are the logins provisionRoles made, dropped after the database in teardown.
+var rolesToDrop []string
+
+func dropRoles() {
+	if len(rolesToDrop) == 0 {
+		return
+	}
+	ctx := context.Background()
+	p, err := adminPool(ctx)
+	if err != nil {
+		return
+	}
+	defer p.Close()
+	for _, r := range rolesToDrop {
+		_, _ = p.Exec(ctx, "DROP ROLE IF EXISTS "+pgx.Identifier{r}.Sanitize())
+	}
 }

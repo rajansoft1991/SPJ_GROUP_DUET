@@ -25,6 +25,7 @@ import (
 
 	"spjerp/internal/backup"
 	"spjerp/internal/db"
+	"spjerp/internal/dbroles"
 	"spjerp/internal/ledger"
 	"spjerp/internal/stock"
 )
@@ -163,6 +164,10 @@ type Options struct {
 	Seed func(ctx context.Context, pool *pgxpool.Pool) error
 	// Note goes into the release log row.
 	Note string
+	// RuntimeRole is the serving API's login (the user in DATABASE_URL). When it differs from the
+	// login the release runs as, the release grants it its runtime rights and checks it holds no
+	// more (F10). Empty, or the same login, means one login for everything.
+	RuntimeRole string
 }
 
 // Result is what a release run did.
@@ -219,6 +224,12 @@ func Run(ctx context.Context, o Options) (Result, error) {
 		if err := db.Migrate(o.DatabaseURL); err != nil {
 			return res, fmt.Errorf("migrations stopped; every finished migration stays applied and the failed one was rolled back. "+
 				"Fix the cause and run %q again, or restore the safety backup %s: %w", Command, orNone(res.SafetyBackup), err)
+		}
+	}
+	// The serving API's own login gets exactly what it needs on the schema as it now stands.
+	if o.RuntimeRole != "" {
+		if err := dbroles.Grant(ctx, conn, o.RuntimeRole); err != nil {
+			return res, err
 		}
 	}
 	pool, err := db.Open(ctx, o.DatabaseURL)

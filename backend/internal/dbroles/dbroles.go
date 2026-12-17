@@ -1,0 +1,169 @@
+// Package dbroles keeps the database logins apart (F10): the owner runs migrations, the runtime
+// login serves the API with row-level reads and writes only, and the maintenance login takes and
+// restores backups by acting as the owner. deploy/db-roles.sql creates the logins once; every
+// release grants the runtime login what it needs (Grant), and every start checks that the
+// runtime login holds nothing more (Inspect).
+package dbroles
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// readOnlyTables are tables the runtime login may read but never write: the release records.
+var readOnlyTables = []string{"goose_db_version", "release_state", "release_log"}
+
+// appendOnlyTables may be added to but not changed or emptied by the runtime login.
+var appendOnlyTables = []string{"audit_log"}
+
+// UserOf returns the login named in a PostgreSQL connection URL, or "" when there is none.
+func UserOf(url string) string {
+	cfg, err := pgx.ParseConfig(url)
+	if err != nil {
+		return ""
+	}
+	return cfg.User
+}
+
+// Grant gives the runtime login exactly what the serving API needs, from a connection acting as
+// the schema owner: row reads and writes on the application's tables (the release records read
+// only, the audit trail append only), its sequences, and the erp_app role every business
+// transaction switches to. It refuses a login that holds more than that.
+func Grant(ctx context.Context, conn *pgx.Conn, runtime string) error {
+	if runtime == "" {
+		return errors.New("no runtime login given")
+	}
+	var current string
+	if err := conn.QueryRow(ctx, `SELECT current_user`).Scan(&current); err != nil {
+		return err
+	}
+	if current == runtime {
+		return nil // one login for everything (no MIGRATION_DATABASE_URL): nothing to separate
+	}
+	var exists bool
+	if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, runtime).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("the runtime login %q in DATABASE_URL does not exist; create it with deploy/db-roles.sql (docs/DATABASE_ROLES.md)", runtime)
+	}
+	r := pgx.Identifier{runtime}.Sanitize()
+	stmts := []string{
+		`GRANT USAGE ON SCHEMA public TO ` + r,
+		`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ` + r,
+		`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ` + r,
+		`REVOKE TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA public FROM ` + r,
+		`REVOKE INSERT, UPDATE, DELETE ON ` + idents(readOnlyTables) + ` FROM ` + r,
+		`REVOKE UPDATE, DELETE ON ` + idents(appendOnlyTables) + ` FROM ` + r,
+		`GRANT erp_app TO ` + r,
+		// erp_app, the role company transactions switch to, never writes the release records
+		// and only adds to the audit trail (migration 00042 does the same once for every
+		// installation).
+		`REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ` + idents(readOnlyTables) + ` FROM erp_app`,
+		`REVOKE UPDATE, DELETE, TRUNCATE ON ` + idents(appendOnlyTables) + ` FROM erp_app`,
+		// Tables and sequences the owner creates in later releases reach erp_app as they did
+		// with one login (migration 00005). Set again here because a restore replaces schema
+		// public, and with it the default privileges kept for it.
+		`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO erp_app`,
+		`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO erp_app`,
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	for _, s := range stmts {
+		if _, err := tx.Exec(ctx, s); err != nil {
+			return fmt.Errorf("grant the runtime login %q: %w", runtime, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	st, err := inspectRole(ctx, conn, runtime)
+	if err != nil {
+		return err
+	}
+	return st.Problem()
+}
+
+func idents(names []string) string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = pgx.Identifier{n}.Sanitize()
+	}
+	return strings.Join(out, ", ")
+}
+
+// Status describes the login a connection serves with.
+type Status struct {
+	Role string
+	// Owner is true when the login is a superuser, owns the database or owns objects in it: one
+	// login for everything, as before F10. Allowed, but every start says so.
+	Owner bool
+	// Excess lists rights a runtime login must not have. Empty for a least-privilege login.
+	Excess []string
+}
+
+// Problem returns an error when a separate runtime login holds more than it should.
+func (s Status) Problem() error {
+	if s.Owner || len(s.Excess) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the runtime database login %q has rights it must not have: %s. Fix it with deploy/db-roles.sql (docs/DATABASE_ROLES.md)",
+		s.Role, strings.Join(s.Excess, "; "))
+}
+
+// Inspect reports on the login of the connection.
+func Inspect(ctx context.Context, q interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}) (Status, error) {
+	var role string
+	if err := q.QueryRow(ctx, `SELECT session_user`).Scan(&role); err != nil {
+		return Status{}, err
+	}
+	return inspectRole(ctx, q, role)
+}
+
+func inspectRole(ctx context.Context, q interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}, role string) (Status, error) {
+	s := Status{Role: role}
+	var super, createRole, createDB, bypass, replication, dbOwner, ownsObjects, schemaCreate, dbCreate, ownerMember bool
+	err := q.QueryRow(ctx, `
+		SELECT r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolbypassrls, r.rolreplication,
+		       d.datdba = r.oid,
+		       EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		                WHERE n.nspname = 'public' AND c.relowner = r.oid),
+		       has_schema_privilege(r.oid, 'public', 'CREATE'),
+		       has_database_privilege(r.oid, d.oid, 'CREATE'),
+		       d.datdba <> r.oid AND pg_has_role(r.oid, d.datdba, 'MEMBER')
+		  FROM pg_roles r, pg_database d
+		 WHERE r.rolname = $1 AND d.datname = current_database()`, role).
+		Scan(&super, &createRole, &createDB, &bypass, &replication, &dbOwner, &ownsObjects, &schemaCreate, &dbCreate, &ownerMember)
+	if err != nil {
+		return s, fmt.Errorf("inspect database login %q: %w", role, err)
+	}
+	s.Owner = super || dbOwner || ownsObjects
+	for _, x := range []struct {
+		bad  bool
+		what string
+	}{
+		{createRole, "can create roles (CREATEROLE)"},
+		{createDB, "can create databases (CREATEDB)"},
+		{bypass, "bypasses row-level security (BYPASSRLS)"},
+		{replication, "can replicate (REPLICATION)"},
+		{schemaCreate, "can create objects in schema public"},
+		{dbCreate, "can create schemas in the database"},
+		{ownerMember, "is a member of the database owner's role"},
+	} {
+		if x.bad {
+			s.Excess = append(s.Excess, x.what)
+		}
+	}
+	return s, nil
+}

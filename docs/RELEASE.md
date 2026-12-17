@@ -11,6 +11,9 @@ An ordinary start (`api` with no flags, as the Docker image runs it) only checks
 is ready for this build and then serves. If it is not ready, the API stops at once with a message
 that says what to run, and the database is left exactly as it was.
 
+With separate database logins (F10), `-release` and `-setup` use `MIGRATION_DATABASE_URL` (the
+schema owner) and grant the runtime login in `DATABASE_URL`; see [DATABASE_ROLES.md](DATABASE_ROLES.md).
+
 ## Commands
 
 | Command | What it does | When |

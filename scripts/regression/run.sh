@@ -6,19 +6,22 @@
 #   candidate-clean           the checked-out candidate on an empty database
 #   candidate-upgrade         the candidate on a database seeded by the pre-B02 baseline (b0bbb38)
 #   candidate-upgrade-older   the candidate on a database seeded by an older release (41ac3c5, PR #27)
+#   candidate-roles-clean     candidate-clean with separate owner, runtime and maintenance logins (F10)
+#   candidate-roles-upgrade   candidate-upgrade with separate logins made after the baseline seeded it
 #
 # Every run creates and drops its own *_test database through REGRESSION_DATABASE_URL, which must
 # name a disposable server (the testdb guard refuses anything else). Nothing here touches a real
 # database, Docker or the network beyond git objects that are already fetched.
 #
-# Usage: scripts/regression/run.sh OUT_DIR [run ...]     (no run names = all five)
+# Usage: scripts/regression/run.sh OUT_DIR [run ...]     (no run names = all seven)
 # Needs: REGRESSION_DATABASE_URL; optional SPJ_PG_BIN (pg_dump/pg_restore directory).
 set -euo pipefail
 
 OUT=${1:?usage: run.sh OUT_DIR [run ...]}
 shift || true
 RUNS=("$@")
-[ ${#RUNS[@]} -eq 0 ] && RUNS=(baseline-clean baseline-upgrade candidate-clean candidate-upgrade candidate-upgrade-older)
+[ ${#RUNS[@]} -eq 0 ] && RUNS=(baseline-clean baseline-upgrade candidate-clean candidate-upgrade candidate-upgrade-older \
+  candidate-roles-clean candidate-roles-upgrade)
 : "${REGRESSION_DATABASE_URL:?REGRESSION_DATABASE_URL must name a disposable test server}"
 
 BASELINE=b0bbb3862084b7b5503113d5cbd46477f47ca247   # PR #40 merged main, the pre-B02 baseline
@@ -71,19 +74,22 @@ need() { [ -n "${SRC[$1]:-}" ] || build "$1" "$2"; }
 
 status=0
 for run in "${RUNS[@]}"; do
+  roles=
   case $run in
     baseline-clean)          need baseline "$BASELINE"; api=baseline;  mode=clean;   prev= ;;
     baseline-upgrade)        need baseline "$BASELINE"; need previous "$PREVIOUS"; api=baseline; mode=upgrade; prev=previous ;;
     candidate-clean)         api=candidate; mode=clean;   prev= ;;
     candidate-upgrade)       need baseline "$BASELINE"; api=candidate; mode=upgrade; prev=baseline ;;
     candidate-upgrade-older) need older "$OLDER";       api=candidate; mode=upgrade; prev=older ;;
+    candidate-roles-clean)   api=candidate; mode=clean;   prev=; roles=1 ;;
+    candidate-roles-upgrade) need baseline "$BASELINE"; api=candidate; mode=upgrade; prev=baseline; roles=1 ;;
     *) echo "unknown run: $run" >&2; exit 2 ;;
   esac
   echo "== $run"
   # The test binary runs from an empty directory, so it reads repository files only through SPJ_REGRESSION_SRC.
   mkdir -p "$WORK/run/$run"
   if ! (cd "$WORK/run/$run" && \
-        SPJ_REQUIRE_DB_TESTS=1 SPJ_REGRESSION_MODE=$mode SPJ_REGRESSION_API="$WORK/bin/api-$api" \
+        SPJ_REQUIRE_DB_TESTS=1 SPJ_REGRESSION_MODE=$mode SPJ_REGRESSION_ROLES=$roles SPJ_REGRESSION_API="$WORK/bin/api-$api" \
         SPJ_REGRESSION_PREVIOUS_API="${prev:+$WORK/bin/api-$prev}" SPJ_REGRESSION_SRC="${SRC[$api]}" \
         go tool test2json -t -p regression "$WORK/bin/regression.test" -test.v -test.count=1 -test.timeout=20m \
         > "$OUT/$run.json"); then

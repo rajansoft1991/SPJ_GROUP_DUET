@@ -10,10 +10,13 @@ replacement is tested instead.
 
 - **Suite:** `backend/internal/regression` (black-box: it starts a built API binary on a throwaway
   PostgreSQL database, signs in as the demo users and calls the HTTP API; synthetic data only).
-- **Runner:** `scripts/regression/run.sh` builds one test binary from the candidate and runs it five
-  times: baseline-clean and baseline-upgrade (PR #40 merge `b0bbb38`, upgraded from PR #39 `b1378c6`),
+- **Runner:** `scripts/regression/run.sh` builds one test binary from the candidate and runs it
+  several times: baseline-clean and baseline-upgrade (PR #40 merge `b0bbb38`, upgraded from PR #39 `b1378c6`),
   candidate-clean, candidate-upgrade (from `b0bbb38`) and candidate-upgrade-older (from PR #27
-  `41ac3c5`, the first release with its own database). Each run creates and drops its own `*_test`
+  `41ac3c5`, the first release with its own database). From F10 it also runs candidate-roles-clean
+  and candidate-roles-upgrade: the candidate served by a runtime login that reads and writes rows
+  only, released by a separate owner and backed up by a maintenance login
+  ([DATABASE_ROLES.md](DATABASE_ROLES.md)), so seven runs in all. Each run creates and drops its own `*_test`
   database; `internal/testdb` refuses any target that is not a local database with `test` in its name.
 - **Classification:** `scripts/regression/summarize.py` sorts every test into PASS, FAIL, N/A (reason
   starts `N/A:`) or SKIPPED (any other skip). A candidate FAIL or SKIPPED, or a run that did not finish,
