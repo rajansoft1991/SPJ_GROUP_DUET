@@ -258,7 +258,14 @@ func run() error {
 		Incomplete: backupH.RestoreIncomplete,
 	}, 3*time.Second)
 	// A restore makes the API unready before it starts, so no earlier green answer is reused.
-	backupH.OnRestore(func() { ready.Invalidate(readiness.Restoring) })
+	// When it ends, however it ended, readiness checks again at once.
+	backupH.OnRestore(func(running bool) {
+		if running {
+			ready.Invalidate(readiness.Restoring)
+		} else {
+			ready.Check(context.Background())
+		}
+	})
 	ready.Check(ctx)
 	go ready.Run(ctx, cfg.ReadyInterval)
 

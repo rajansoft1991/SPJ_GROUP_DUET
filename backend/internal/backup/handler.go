@@ -47,7 +47,7 @@ type Handler struct {
 	failedAt   atomic.Value // time.Time, database clock
 	lastVerify atomic.Int64
 	verify     func(ctx context.Context, since time.Time) error
-	onRestore  func()
+	onRestore  func(running bool)
 }
 
 func NewHandler(pool *pgxpool.Pool, store *Store, afterRestore func(context.Context) error) *Handler {
@@ -57,8 +57,9 @@ func NewHandler(pool *pgxpool.Pool, store *Store, afterRestore func(context.Cont
 // Restoring reports whether an in-app restore is running (readiness, F11).
 func (h *Handler) Restoring() bool { return h.restoring.Load() }
 
-// OnRestore sets what to call when a restore starts (readiness drops its last state at once).
-func (h *Handler) OnRestore(f func()) { h.onRestore = f }
+// OnRestore sets what to call when a restore starts (running true: readiness drops its last state
+// at once) and when it has ended, however it ended (running false: readiness checks again now).
+func (h *Handler) OnRestore(f func(running bool)) { h.onRestore = f }
 
 // SetVerify sets how a restore whose release failed is found put right: f returns nil once the
 // database is ready for this build and a release has finished since the given database time.
@@ -315,10 +316,10 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 	// the safety copy and none is made after it.
 	h.restoring.Store(true)
 	if h.onRestore != nil {
-		h.onRestore()
+		h.onRestore(true)
 	}
 	if !h.drain(ctx) {
-		h.restoring.Store(false)
+		h.endRestore()
 		httpx.Fail(w, http.StatusConflict, "busy",
 			"Nothing was restored, because other requests were still running. Please try again in a minute.")
 		return
@@ -327,7 +328,7 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 	// A copy of today's data first, so a restore of the wrong file can be undone.
 	safety, err := h.store.Create(ctx, "before-restore-")
 	if err != nil {
-		h.restoring.Store(false)
+		h.endRestore()
 		slog.Error("backup before restore", "err", err)
 		httpx.Fail(w, http.StatusInternalServerError, "backup_failed",
 			"Nothing was restored, because the backup of the current data could not be made: "+err.Error())
@@ -355,7 +356,7 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 			h.incomplete.Store(true)
 		}
 	}
-	h.restoring.Store(false)
+	h.endRestore()
 
 	switch {
 	case errors.Is(err, ErrNotBackup):
@@ -387,3 +388,12 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 }
 
 var errAfter = errors.New("after restore")
+
+// endRestore lets requests in again (Guard still holds them back after a failed release) and has
+// readiness check again before the answer goes out.
+func (h *Handler) endRestore() {
+	h.restoring.Store(false)
+	if h.onRestore != nil {
+		h.onRestore(false)
+	}
+}
