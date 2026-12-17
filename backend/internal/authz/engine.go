@@ -45,12 +45,48 @@ func (e *Engine) BumpEpoch() { e.epoch.Add(1) }
 type assignment struct {
 	role                                                   string
 	group, category, subCategory, bizType, company, branch *uuid.UUID
+	types                                                  []uuid.UUID // the types narrowing a company or branch grant (F24)
+}
+
+// accessScope is the ACCESS_SCOPE mode (B05 F24): when on, only grants whose place is stated
+// count; a grant at a category, sub-category or type of business alone opens no company and
+// gives no rights (G1). main sets it at start-up; off keeps today's reach.
+var accessScope atomic.Bool
+
+// SetAccessScope turns the ACCESS_SCOPE rule on or off.
+func SetAccessScope(enforce bool) { accessScope.Store(enforce) }
+
+// AccessScopeEnforced reports whether only grants whose place is stated count.
+func AccessScopeEnforced() bool { return accessScope.Load() }
+
+// narrowedHit reports whether a branch mapped to mapped is reached by a grant narrowed to want,
+// counting only types the company still has (company).
+func narrowedHit(want, mapped []uuid.UUID, company []TypePath) bool {
+	for _, w := range want {
+		has := false
+		for _, t := range company {
+			if t.TypeID == w {
+				has = true
+				break
+			}
+		}
+		if !has {
+			continue
+		}
+		for _, m := range mapped {
+			if m == w {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Companies lists the companies the user can open, with their types, allowed branches and the grants that apply.
 func (e *Engine) Companies(ctx context.Context, p *auth.Principal) ([]Company, error) {
 	rows, err := e.pool.Query(ctx,
-		`SELECT r.name, ra.group_id, ra.category_id, ra.sub_category_id, ra.business_type_id, ra.company_id, ra.branch_id
+		`SELECT r.name, ra.group_id, ra.category_id, ra.sub_category_id, ra.business_type_id, ra.company_id, ra.branch_id,
+		        ARRAY(SELECT rat.business_type_id FROM role_assignment_types rat WHERE rat.assignment_id = ra.id)
 		   FROM role_assignments ra JOIN roles r ON r.id = ra.role_id
 		  WHERE ra.user_id = $1 AND current_date BETWEEN ra.valid_from AND COALESCE(ra.valid_to, 'infinity')`, p.UserID)
 	if err != nil {
@@ -58,7 +94,7 @@ func (e *Engine) Companies(ctx context.Context, p *auth.Principal) ([]Company, e
 	}
 	assignments, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (assignment, error) {
 		var a assignment
-		err := r.Scan(&a.role, &a.group, &a.category, &a.subCategory, &a.bizType, &a.company, &a.branch)
+		err := r.Scan(&a.role, &a.group, &a.category, &a.subCategory, &a.bizType, &a.company, &a.branch, &a.types)
 		return a, err
 	})
 	if err != nil {
@@ -182,7 +218,26 @@ func (e *Engine) Companies(ctx context.Context, p *auth.Principal) ([]Company, e
 		scopedAll := p.SuperAdmin
 		allowed := map[uuid.UUID]bool{}
 		for _, a := range assignments {
-			if g, ok := matchWide(a, c); ok {
+			if len(a.types) > 0 {
+				// A company or branch grant narrowed by type reaches only the branches of its place
+				// mapped to one of its types (F24). It never opens the whole company.
+				inCompany := (a.company != nil && *a.company == c.ID) || (a.branch != nil && branchCompany[*a.branch] == c.ID)
+				if !inCompany {
+					continue
+				}
+				for _, b := range branches[c.ID] {
+					if (a.branch == nil || b.ID == *a.branch) && narrowedHit(a.types, b.Types, c.Types) {
+						allowed[b.ID] = true
+						c.Grants = append(c.Grants, Grant{Role: a.role, Level: "branch", At: b.Name})
+					}
+				}
+				continue
+			}
+			g, ok := matchWide(a, c)
+			if ok && AccessScopeEnforced() && g.Level != "group" && g.Level != "company" {
+				ok = false // ACCESS_SCOPE=enforce: a category, sub-category or type grant gives nothing (G1)
+			}
+			if ok {
 				wide = true
 				// A group or company grant states the place; a category, sub-category or type
 				// grant does not (G1), so it opens the company without scoping it.
@@ -311,6 +366,8 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 
 	if p.SuperAdmin {
 		rows, err = e.pool.Query(ctx, superAdminSQL, companyID)
+	} else if AccessScopeEnforced() {
+		rows, err = e.pool.Query(ctx, scopedSQL, p.UserID, companyID) // only grants whose place is stated
 	} else {
 		rows, err = e.pool.Query(ctx, effectiveSQL, p.UserID, companyID)
 	}
@@ -378,13 +435,17 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 		}
 	}
 	if !p.SuperAdmin {
-		if ps.Limits, err = e.limits(ctx, limitsSQL, p.UserID, companyID); err != nil {
+		lq, oq := limitsSQL, ownSQL
+		if AccessScopeEnforced() {
+			lq, oq = scopedLimitsSQL, scopedOwnSQL
+		}
+		if ps.Limits, err = e.limits(ctx, lq, p.UserID, companyID); err != nil {
 			return nil, err
 		}
 		if ps.ScopedLimits, err = e.limits(ctx, scopedLimitsSQL, p.UserID, companyID); err != nil {
 			return nil, err
 		}
-		if ps.Own, err = e.own(ctx, p.UserID, companyID); err != nil {
+		if ps.Own, err = e.own(ctx, oq, p.UserID, companyID); err != nil {
 			return nil, err
 		}
 	}
@@ -443,8 +504,8 @@ func (e *Engine) limits(ctx context.Context, query string, user, company uuid.UU
 }
 
 // own lists the screens the user sees for their own records only.
-func (e *Engine) own(ctx context.Context, user, company uuid.UUID) (map[string]bool, error) {
-	rows, err := e.pool.Query(ctx, ownSQL, user, company)
+func (e *Engine) own(ctx context.Context, query string, user, company uuid.UUID) (map[string]bool, error) {
+	rows, err := e.pool.Query(ctx, query, user, company)
 	if err != nil {
 		return nil, err
 	}
@@ -497,13 +558,14 @@ grants AS (
   FROM role_assignments ra
   WHERE ra.user_id = $1
     AND current_date BETWEEN ra.valid_from AND COALESCE(ra.valid_to, 'infinity')
+    AND NOT EXISTS (SELECT 1 FROM role_assignment_types rat WHERE rat.assignment_id = ra.id)
     AND (   ra.company_id = $2
          OR ra.branch_id IN (SELECT b.id FROM branches b WHERE b.company_id = $2 AND b.is_active)
          OR ra.group_id  = (SELECT c.group_id FROM companies c WHERE c.id = $2)
          OR EXISTS (SELECT 1 FROM paths p
                     WHERE ra.category_id      = p.category_id
                        OR ra.sub_category_id  = p.sub_category_id
-                       OR ra.business_type_id = p.business_type_id))
+                       OR ra.business_type_id = p.business_type_id))` + narrowedArm + `
 )`
 
 // Effective permissions: roles granted on any of the company's paths up the tree,
@@ -518,10 +580,27 @@ WITH grants AS (
   FROM role_assignments ra
   WHERE ra.user_id = $1
     AND current_date BETWEEN ra.valid_from AND COALESCE(ra.valid_to, 'infinity')
+    AND NOT EXISTS (SELECT 1 FROM role_assignment_types rat WHERE rat.assignment_id = ra.id)
     AND (   ra.company_id = $2
          OR ra.branch_id IN (SELECT b.id FROM branches b WHERE b.company_id = $2 AND b.is_active)
-         OR ra.group_id  = (SELECT c.group_id FROM companies c WHERE c.id = $2))
+         OR ra.group_id  = (SELECT c.group_id FROM companies c WHERE c.id = $2))` + narrowedArm + `
 )`
+
+// narrowedArm adds company and branch grants narrowed by type (F24): each reaches, as a branch
+// grant, the active branches of its place mapped to one of its types, counting only types the
+// company still has and that are not in the recycle bin. "All" never stands for a missing type.
+const narrowedArm = `
+  UNION
+  SELECT DISTINCT ra.role_id, b.id
+  FROM role_assignments ra
+  JOIN role_assignment_types rat  ON rat.assignment_id = ra.id
+  JOIN company_business_types cbt ON cbt.company_id = $2 AND cbt.business_type_id = rat.business_type_id
+  JOIN business_types t           ON t.id = rat.business_type_id AND t.deleted_at IS NULL
+  JOIN branch_business_types bbt  ON bbt.business_type_id = rat.business_type_id
+  JOIN branches b                 ON b.id = bbt.branch_id AND b.company_id = $2 AND b.is_active
+  WHERE ra.user_id = $1
+    AND current_date BETWEEN ra.valid_from AND COALESCE(ra.valid_to, 'infinity')
+    AND (ra.company_id = $2 OR ra.branch_id = b.id)`
 
 // Scoped permissions: effectiveSQL counting only grants whose place is stated. Exceptions
 // (allow and deny) apply exactly as in effectiveSQL.
@@ -555,7 +634,12 @@ WHERE NOT EXISTS (
 GROUP BY r.code, x.branch_id`
 
 // Screens where every role granting View does so for own records only, with no allow exception to view.
-const ownSQL = grantsCTE + `
+const ownSQL = grantsCTE + ownTail
+
+// The same, counting only grants whose place is stated (ACCESS_SCOPE=enforce).
+const scopedOwnSQL = scopedGrantsCTE + ownTail
+
+const ownTail = `
 SELECT r.code
 FROM grants g
 JOIN role_permissions rp ON rp.role_id = g.role_id

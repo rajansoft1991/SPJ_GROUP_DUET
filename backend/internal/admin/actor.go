@@ -178,6 +178,7 @@ func loadActor(ctx context.Context, db *pgxpool.Pool, p *auth.Principal, nodes *
 		   JOIN resources r         ON r.id = rp.resource_id
 		   JOIN actions ac          ON ac.id = rp.action_id
 		  WHERE ra.user_id = $1 AND current_date BETWEEN ra.valid_from AND COALESCE(ra.valid_to, 'infinity')
+		    AND NOT EXISTS (SELECT 1 FROM role_assignment_types rat WHERE rat.assignment_id = ra.id)
 		  GROUP BY 1, 2, 3, 4, 5, 6, 7`, p.UserID)
 	if err != nil {
 		return nil, err
@@ -189,6 +190,9 @@ func loadActor(ctx context.Context, db *pgxpool.Pool, p *auth.Principal, nodes *
 		var bits int64
 		if err := rows.Scan(&cols[0], &cols[1], &cols[2], &cols[3], &cols[4], &cols[5], &resource, &bits); err != nil {
 			return nil, err
+		}
+		if authz.AccessScopeEnforced() && (cols[1] != nil || cols[2] != nil || cols[3] != nil) {
+			continue // ACCESS_SCOPE=enforce: a category, sub-category or type grant gives nothing (G1)
 		}
 		n, ok := nodes.nodeOf(cols)
 		if !ok {

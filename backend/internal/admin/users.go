@@ -31,7 +31,10 @@ type grantView struct {
 	GrantedBy *string   `json:"grantedBy"`
 	GrantedAt time.Time `json:"grantedAt"`
 	CanRevoke bool      `json:"canRevoke"`
-	userID    uuid.UUID
+	// Types narrow a company or branch grant to branches mapped to one of them (F24); empty means
+	// the whole place.
+	Types  []string `json:"types"`
+	userID uuid.UUID
 }
 
 type userView struct {
@@ -60,7 +63,9 @@ func (h *Handler) grants(q *req, userID *uuid.UUID) ([]grantView, error) {
 		       ra.group_id, ra.category_id, ra.sub_category_id, ra.business_type_id, ra.company_id, ra.branch_id,
 		       ra.valid_from, ra.valid_to,
 		       current_date BETWEEN ra.valid_from AND COALESCE(ra.valid_to, 'infinity'),
-		       gb.full_name, ra.granted_at
+		       gb.full_name, ra.granted_at,
+		       ARRAY(SELECT t.name FROM role_assignment_types rat JOIN business_types t ON t.id = rat.business_type_id
+		              WHERE rat.assignment_id = ra.id ORDER BY t.name)
 		  FROM role_assignments ra
 		  JOIN roles r       ON r.id = ra.role_id
 		  LEFT JOIN users gb ON gb.id = ra.granted_by
@@ -77,7 +82,7 @@ func (h *Handler) grants(q *req, userID *uuid.UUID) ([]grantView, error) {
 		var from time.Time
 		var to *time.Time
 		if err := rows.Scan(&g.ID, &g.userID, &g.RoleID, &g.Role, &cols[0], &cols[1], &cols[2], &cols[3], &cols[4], &cols[5],
-			&from, &to, &g.Active, &g.GrantedBy, &g.GrantedAt); err != nil {
+			&from, &to, &g.Active, &g.GrantedBy, &g.GrantedAt, &g.Types); err != nil {
 			return nil, err
 		}
 		n, ok := q.nodes.nodeOf(cols)
@@ -263,12 +268,17 @@ type grantInput struct {
 	Level    string    `json:"level"`
 	TargetID uuid.UUID `json:"targetId"`
 	ValidTo  string    `json:"validTo"`
+	// Types narrow a company or branch grant to the branches mapped to one of these types of
+	// business of the company (F24, G1). Empty keeps the whole place.
+	Types []uuid.UUID `json:"types"`
 }
 
 type checkedGrant struct {
-	node     node
-	roleName string
-	validTo  *time.Time
+	node      node
+	roleName  string
+	validTo   *time.Time
+	types     []uuid.UUID
+	typeNames []string
 }
 
 // checkGrant applies the granting rules; on failure it has already written the response.
@@ -280,6 +290,23 @@ func (h *Handler) checkGrant(w http.ResponseWriter, q *req, in grantInput) (*che
 	}
 	if !q.actor.can(n, "admin.user", authz.Edit) {
 		forbidden(w, "You can only grant access at levels you administer.")
+		return nil, false
+	}
+	if authz.AccessScopeEnforced() && n.Level != "group" && n.Level != "company" && n.Level != "branch" {
+		invalid(w, map[string]string{"targetId": "Grant a role at the group, the company or a branch. A type of business only narrows a company or branch grant."})
+		return nil, false
+	}
+	var typeNames []string
+	for _, t := range in.Types {
+		tn, ok := q.nodes.byKey[key("type", t)]
+		if !ok {
+			invalid(w, map[string]string{"types": "Choose types of business this company has."})
+			return nil, false
+		}
+		typeNames = append(typeNames, tn.Name)
+	}
+	if len(in.Types) > 0 && n.Level != "company" && n.Level != "branch" {
+		invalid(w, map[string]string{"types": "Only a company or branch grant can be narrowed to types of business."})
 		return nil, false
 	}
 	var name string
@@ -310,7 +337,7 @@ func (h *Handler) checkGrant(w http.ResponseWriter, q *req, in grantInput) (*che
 		forbidden(w, fmt.Sprintf("You cannot grant %s at %s: it includes permissions you do not hold there (%s).", name, n.Name, missing))
 		return nil, false
 	}
-	c := &checkedGrant{node: n, roleName: name}
+	c := &checkedGrant{node: n, roleName: name, types: in.Types, typeNames: typeNames}
 	if in.ValidTo != "" {
 		t, err := time.ParseInLocation(dateLayout, in.ValidTo, time.Local)
 		if err != nil || t.Before(time.Now().Truncate(24*time.Hour)) {
@@ -340,6 +367,11 @@ func insertGrant(q *req, tx pgx.Tx, uid uuid.UUID, roleID uuid.UUID, c *checkedG
 		`INSERT INTO role_assignments (id, user_id, role_id, %s, valid_to, granted_by) VALUES ($1, $2, $3, $4, $5, $6)`, col),
 		id, uid, roleID, c.node.ID, c.validTo, q.p.UserID); err != nil {
 		return false, err
+	}
+	for _, t := range c.types {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO role_assignment_types (assignment_id, business_type_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, id, t); err != nil {
+			return false, err
+		}
 	}
 	_, err = tx.Exec(q.ctx, `UPDATE users SET perm_version = perm_version + 1 WHERE id = $1`, uid)
 	return true, err
@@ -428,7 +460,7 @@ func (h *Handler) createGrant(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		q.audit(tx, "access.grant_created", "user", in.UserID.String(), map[string]any{
-			"user": name, "email": email, "role": c.roleName, "level": c.node.Level, "at": c.node.Name})
+			"user": name, "email": email, "role": c.roleName, "level": c.node.Level, "at": c.node.Name, "types": c.typeNames})
 		return nil
 	})
 	if err != nil {

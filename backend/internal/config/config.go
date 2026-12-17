@@ -56,6 +56,11 @@ type Config struct {
 	// required (docs/OPERATIONAL_VIEWS.md). Off unless set, so live data is not restricted before
 	// an administrator has reviewed it with scripts/operational-scope-review.sql.
 	OperationalScope bool
+	// AccessScope (ACCESS_SCOPE=enforce, B05 F24) counts only grants whose place is stated: a
+	// grant at a category, sub-category or type of business alone then opens no company and gives
+	// no rights (G1). Off by default, so live access does not change until the owner switches it
+	// on after reviewing the F22 dry run (docs/F24_ACCESS_ENFORCEMENT.md).
+	AccessScope bool
 	// MigrationDatabaseURL is the schema owner's connection, used only by "api -release" and
 	// "api -setup" (MIGRATION_DATABASE_URL). Empty means DATABASE_URL: one login does everything,
 	// as before F10 (docs/DATABASE_ROLES.md).
@@ -138,6 +143,7 @@ func Load(envFile string) (Config, error) {
 	cfg.MFAKey = key
 	cfg.MFAForAdmins = get("MFA_FOR_ADMINS", "false") == "true"
 	cfg.OperationalScope = get("OPERATIONAL_SCOPE", "off") == "enforce"
+	cfg.AccessScope = get("ACCESS_SCOPE", "off") == "enforce"
 	if !slices.Contains(Profiles, cfg.Env) {
 		errs = append(errs, fmt.Errorf("APP_ENV must be one of %s, not %q", strings.Join(Profiles, ", "), cfg.Env))
 	}

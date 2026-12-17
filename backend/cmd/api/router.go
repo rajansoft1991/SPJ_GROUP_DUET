@@ -74,6 +74,10 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 	if cfg.OperationalScope {
 		slog.Info("operational scope rule enforced for invoices, bills and orders")
 	}
+	authz.SetAccessScope(cfg.AccessScope)
+	if cfg.AccessScope {
+		slog.Info("access scope rule enforced: category, sub-category and type grants alone give no rights")
+	}
 	einvoiceH := einvoice.NewHandler(pool)
 	// Backups and restores use the maintenance connection, never the runtime login (F10).
 	backupStore, err := backup.NewStore(cfg.BackupDir, cfg.PGBin, cfg.MaintenanceDatabaseURL)

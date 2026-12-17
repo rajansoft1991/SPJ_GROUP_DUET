@@ -225,6 +225,7 @@
   "resources": "identity",
   "restore_pending": "operations",
   "role_approval_limits": "identity",
+  "role_assignment_types": "identity",
   "role_assignments": "identity",
   "role_permissions": "identity",
   "roles": "identity",
@@ -1058,6 +1059,7 @@
     "resource_actions",
     "resources",
     "role_approval_limits",
+    "role_assignment_types",
     "role_assignments",
     "role_permissions",
     "roles",
@@ -1385,6 +1387,11 @@
    "package": "internal/admin",
    "table": "role_approval_limits",
    "reason": "User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/admin",
+   "table": "role_assignment_types",
+   "reason": "B05 F24: the grant screen stores the types that narrow a company or branch grant, in the same transaction as the grant; identity keeps the rules that read them (authz)."
   },
   {
    "package": "internal/admin",

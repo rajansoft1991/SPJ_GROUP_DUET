@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"spjerp/internal/auth"
+	"spjerp/internal/authz"
 	"spjerp/internal/config"
 	"spjerp/internal/release"
 	"spjerp/internal/testdb"
@@ -30,28 +31,30 @@ import (
 // documents at CA/SIDE and at CB carry markers (text and amounts) that a reader limited to
 // CA/MAIN must never receive.
 type f24Fixture struct {
-	t        *testing.T
-	ctx      context.Context
-	pool     *pgxpool.Pool
-	ts       *httptest.Server
-	routes   []f24Route
-	ca, cb   uuid.UUID
-	caMain   uuid.UUID
-	caSide   uuid.UUID
-	caShut   uuid.UUID
-	cbMain   uuid.UUID
-	t1, t2   uuid.UUID
-	readAll  uuid.UUID
-	writer   uuid.UUID
-	group    uuid.UUID
-	foreign  map[string]string // label -> id of a record the CA/MAIN reader must not see
-	own      string            // the CA/MAIN invoice the reader may see
-	itemA    string
-	custA    string
-	draft    string // a draft invoice at CA/SIDE
-	accExp   string
-	accBank  string
-	password string
+	t         *testing.T
+	ctx       context.Context
+	pool      *pgxpool.Pool
+	ts        *httptest.Server
+	routes    []f24Route
+	ca, cb    uuid.UUID
+	caMain    uuid.UUID
+	caSide    uuid.UUID
+	caShut    uuid.UUID
+	cbMain    uuid.UUID
+	t1, t2    uuid.UUID
+	t3        uuid.UUID // the code F24_RETAIL again, under another sub-category; no company has it
+	narrowAPI uuid.UUID
+	readAll   uuid.UUID
+	writer    uuid.UUID
+	group     uuid.UUID
+	foreign   map[string]string // label -> id of a record the CA/MAIN reader must not see
+	own       string            // the CA/MAIN invoice the reader may see
+	itemA     string
+	custA     string
+	draft     string // a draft invoice at CA/SIDE
+	accExp    string
+	accBank   string
+	password  string
 }
 
 type f24Route struct{ method, path string }
@@ -62,7 +65,7 @@ var f24Secret = []string{"F24MARKSIDE", "F24MARKCB", "F24MARKJV", "F24MARKBILL",
 // Marker of the CA/MAIN record the reader may see (the positive control).
 const f24Own = "F24MAINOK"
 
-func newF24Fixture(t *testing.T) *f24Fixture {
+func newF24Fixture(t *testing.T, mode string) *f24Fixture {
 	t.Helper()
 	ctx := context.Background()
 	adminURL := testdb.URL(t, "TEST_DATABASE_URL")
@@ -152,12 +155,45 @@ func newF24Fixture(t *testing.T) *f24Fixture {
 	f.user("future", "company_id", f.ca, "tomorrow", "")
 	f.user("closed", "branch_id", f.caShut, "", "")
 	f.user("typeonly", "business_type_id", f.t2, "", "")
+	// Type narrowing inside a stated place (F24, G1): a CA grant narrowed to F24_RETAIL reaches
+	// CA/MAIN only; a CA/SIDE grant narrowed to F24_RETAIL reaches nothing (SIDE is F24_BULK).
+	for key, at := range map[string][2]any{"narrow1": {"company_id", f.ca}, "narrowside1": {"branch_id", f.caSide}} {
+		uid := f.user(key, at[0].(string), at[1].(uuid.UUID), "", "")
+		f.run(`INSERT INTO role_assignment_types (assignment_id, business_type_id) SELECT id, $2 FROM role_assignments WHERE user_id = $1`, uid, f.t1)
+	}
+	f.narrowAPI = f.user("narrowapi", "company_id", f.ca, "2000-01-01", "yesterday")
+	// The same type code under another sub-category: a different type that CA does not have.
+	other := uuid.New()
+	f.t3 = uuid.New()
+	f.run(`INSERT INTO business_sub_categories (id, category_id, code, name) VALUES ($1, $2, 'F24_OTHER', 'Synthetic other goods')`, other, cat)
+	f.run(`INSERT INTO business_types (id, sub_category_id, code, name) VALUES ($1, $2, 'F24_RETAIL', 'Synthetic retail, other')`, f.t3, other)
 	adminRole := uuid.New()
 	f.run(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $2, 'F24_CO_ADMIN', 'Synthetic company administrator')`, adminRole, g)
 	f.run(`INSERT INTO role_permissions (role_id, resource_id, action_id)
 		SELECT $1, ra.resource_id, ra.action_id FROM resource_actions ra`, adminRole)
 	aid := f.user("coadmin", "company_id", f.ca, "", "")
 	f.run(`UPDATE role_assignments SET role_id = $1 WHERE user_id = $2`, adminRole, aid)
+	// Private fields: employees company-wide, salaries (payroll runs) only at CA/MAIN.
+	hrRole, payRole := uuid.New(), uuid.New()
+	f.run(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $3, 'F24_HR_VIEW', 'Synthetic HR viewer'), ($2, $3, 'F24_PAY_VIEW', 'Synthetic payroll viewer')`, hrRole, payRole, g)
+	f.run(`INSERT INTO role_permissions (role_id, resource_id, action_id)
+		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'hr.employee' AND a.code IN ('VIEW', 'READ', 'DOWNLOAD')`, hrRole)
+	f.run(`INSERT INTO role_permissions (role_id, resource_id, action_id)
+		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'payroll.run' AND a.code IN ('VIEW', 'READ')`, payRole)
+	hid := f.user("hronly", "company_id", f.ca, "", "")
+	f.run(`UPDATE role_assignments SET role_id = $1 WHERE user_id = $2`, hrRole, hid)
+	pid := f.user("hrpaymain", "company_id", f.ca, "", "")
+	f.run(`UPDATE role_assignments SET role_id = $1 WHERE user_id = $2`, hrRole, pid)
+	f.run(`INSERT INTO role_assignments (id, user_id, role_id, branch_id) VALUES ($1, $2, $3, $4)`, uuid.New(), pid, payRole, f.caMain)
+	editRole, payEdit := uuid.New(), uuid.New()
+	f.run(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $3, 'F24_HR_EDIT', 'Synthetic HR editor'), ($2, $3, 'F24_PAY_EDIT', 'Synthetic payroll editor')`, editRole, payEdit, g)
+	f.run(`INSERT INTO role_permissions (role_id, resource_id, action_id)
+		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'hr.employee' AND a.code IN ('VIEW', 'READ', 'EDIT', 'DOWNLOAD')`, editRole)
+	f.run(`INSERT INTO role_permissions (role_id, resource_id, action_id)
+		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'payroll.run' AND a.code IN ('VIEW', 'READ', 'EDIT')`, payEdit)
+	eid := f.user("hreditmain", "company_id", f.ca, "", "")
+	f.run(`UPDATE role_assignments SET role_id = $1 WHERE user_id = $2`, editRole, eid)
+	f.run(`INSERT INTO role_assignments (id, user_id, role_id, branch_id) VALUES ($1, $2, $3, $4)`, uuid.New(), eid, payEdit, f.caMain)
 	wid := f.user("mainwriter", "branch_id", f.caMain, "", "")
 	f.run(`UPDATE role_assignments SET role_id = $1 WHERE user_id = $2`, f.writer, wid)
 
@@ -166,6 +202,8 @@ func newF24Fixture(t *testing.T) *f24Fixture {
 	t.Setenv("APP_ENV", "development")
 	t.Setenv("BACKUP_DIR", t.TempDir())
 	t.Setenv("OPERATIONAL_SCOPE", "off")
+	t.Setenv("ACCESS_SCOPE", mode)
+	t.Cleanup(func() { authz.SetAccessScope(false) })
 	cfg, err := config.Load("does-not-exist.env")
 	if err != nil {
 		t.Fatal(err)
@@ -350,8 +388,16 @@ func f24Leak(b []byte) []string {
 // with the ids of records outside its scope in place of every path parameter. No answer may
 // carry a record of the other branch or the other firm; every write it tries is refused and
 // changes nothing; expired, not-yet-valid and closed-branch grants give no access.
+// TestF24AccessSweep runs the whole sweep in both access scope modes: off (today's reach) and
+// ACCESS_SCOPE=enforce (only grants whose place is stated count, G1).
 func TestF24AccessSweep(t *testing.T) {
-	f := newF24Fixture(t)
+	for _, mode := range []string{"off", "enforce"} {
+		t.Run(mode, func(t *testing.T) { f24Sweep(t, mode) })
+	}
+}
+
+func f24Sweep(t *testing.T, mode string) {
+	f := newF24Fixture(t, mode)
 	ca, cb := "/c/"+f.ca.String(), "/c/"+f.cb.String()
 	admin, reader := f.login("admin"), f.login("mainreader")
 	hdrMain := map[string]string{"X-Branch-ID": f.caMain.String()}
@@ -665,10 +711,180 @@ func TestF24AccessSweep(t *testing.T) {
 		}
 	})
 
-	t.Run("6 G1 type-only grant (gate pending): today's reach, recorded", func(t *testing.T) {
+	t.Run("9 private fields: a salary needs the payroll right at the employee's branch", func(t *testing.T) {
+		emp := f.foreign["CA/SIDE employee"]
+		body := func(code, name, branch, basic string) map[string]any {
+			return map[string]any{"code": code, "name": name, "branchId": branch, "designation": "Clerk", "department": "Accounts",
+				"joiningDate": "2026-04-01", "birthDate": "1990-08-15",
+				"salary": map[string]any{"basic": basic, "hra": "0", "special": "0", "pf": false, "esi": false, "pt": false, "taxRegime": "new"}}
+		}
+		basicOf := func(id string) string {
+			var v string
+			if err := f.pool.QueryRow(context.Background(), `SELECT basic::text FROM employees WHERE id = $1`, id).Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		st, b := call(t, f.login("admin"), f.ts.URL, "POST", ca+"/hr/employees", body("F24E2", "F24OWNEMP Synthetic", f.caMain.String(), "27183"), nil)
+		if st != http.StatusCreated && st != http.StatusOK {
+			t.Fatalf("employee at CA/MAIN: %d %s", st, b)
+		}
+		var own struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(b, &own)
+		// Positive control: the payroll right at MAIN shows MAIN pay.
+		_, lb := call(t, f.login("hrpaymain"), f.ts.URL, "GET", ca+"/hr/employees", nil, nil)
+		if !strings.Contains(string(lb), "27183") {
+			t.Errorf("hrpaymain does not see the pay of a CA/MAIN employee (control)")
+		}
+		ed := f.login("hreditmain")
+		st, b = call(t, ed, f.ts.URL, "PUT", ca+"/hr/employees/"+own.ID, body("F24E2", "F24OWNEMP Synthetic", f.caMain.String(), "22222"), nil)
+		if st != http.StatusOK || !strings.HasPrefix(basicOf(own.ID), "22222") {
+			t.Errorf("hreditmain could not change CA/MAIN pay (control): %d %s, basic %s", st, b, basicOf(own.ID))
+		}
+		st, b = call(t, ed, f.ts.URL, "PUT", ca+"/hr/employees/"+emp, body("F24E1", "F24MARKEMP Synthetic", f.caSide.String(), "11111"), nil)
+		if got := basicOf(emp); !strings.HasPrefix(got, "39157") {
+			t.Errorf("hreditmain changed CA/SIDE pay (%d %s): basic now %s", st, b, got)
+		}
+		if strings.Contains(string(b), "39157") {
+			t.Errorf("the edit answer shows CA/SIDE pay to hreditmain")
+		}
+		for _, c := range []struct {
+			key  string
+			want bool // may see the CA/SIDE salary
+		}{{"admin", true}, {"hronly", false}, {"hrpaymain", false}, {"hreditmain", false}} {
+			cl := f.login(c.key)
+			for _, p := range []string{ca + "/hr/employees", ca + "/hr/employees/" + emp, ca + "/hr/employees/export"} {
+				st, b := call(t, cl, f.ts.URL, "GET", p, nil, nil)
+				if st != http.StatusOK {
+					t.Errorf("%s GET %s: %d %s", c.key, p, st, b)
+					continue
+				}
+				if !strings.Contains(string(b), "F24MARKEMP") {
+					t.Errorf("%s GET %s: the employee is not listed (control)", c.key, p)
+				}
+				if got := strings.Contains(string(b), "39157"); got != c.want {
+					t.Errorf("%s GET %s: CA/SIDE salary shown %v, want %v", c.key, p, got, c.want)
+				}
+			}
+		}
+	})
+
+	t.Run("6 G1 type-only grant: today's reach when off, nothing when enforced", func(t *testing.T) {
 		cl := f.login("typeonly")
 		st, b := call(t, cl, f.ts.URL, "GET", ca+"/sales/invoices", nil, nil)
-		t.Logf("type-only grant at F24_BULK lists CA invoices: %d, shows %v", st, f24Leak(b))
+		_, me := call(t, cl, f.ts.URL, "GET", "/me", nil, nil)
+		t.Logf("%s: type-only grant at F24_BULK lists CA invoices: %d, shows %v", mode, st, f24Leak(b))
+		if mode == "enforce" {
+			if st != http.StatusForbidden || strings.Contains(string(me), f.ca.String()) {
+				t.Errorf("enforce: a type-only grant still reaches CA: invoices %d, /me lists CA %v", st, strings.Contains(string(me), f.ca.String()))
+			}
+			for _, r := range plainGET(ca) {
+				if st, b := call(t, cl, f.ts.URL, "GET", r, nil, nil); st != http.StatusForbidden {
+					t.Errorf("enforce: type-only GET %s: %d %.120s", r, st, b)
+				}
+			}
+		} else if st != http.StatusOK {
+			t.Errorf("off: the type-only reach changed (%d); off must keep today's behaviour", st)
+		}
+	})
+
+	t.Run("10 type narrowing inside a company or branch grant", func(t *testing.T) {
+		n1 := f.login("narrow1")
+		st, b := call(t, n1, f.ts.URL, "GET", ca+"/sales/invoices", nil, nil)
+		if st != http.StatusOK || !strings.Contains(string(b), f.own) {
+			t.Errorf("narrow1 does not see its CA/MAIN invoice (control): %d", st)
+		}
+		for _, r := range plainGET(ca) {
+			for _, h := range []map[string]string{nil, hdrMain} {
+				st, b := call(t, n1, f.ts.URL, "GET", r, nil, h)
+				if st >= 500 {
+					t.Errorf("narrow1 GET %s: %d", r, st)
+				}
+				if l := f24Leak(b); len(l) > 0 {
+					t.Errorf("narrow1 GET %s (%d) shows %v", r, st, l)
+				}
+			}
+		}
+		if st, _ := call(t, n1, f.ts.URL, "GET", ca+"/sales/invoices", nil, map[string]string{"X-Branch-ID": f.caSide.String()}); st != http.StatusForbidden {
+			t.Errorf("narrow1 with working branch CA/SIDE: %d, want 403", st)
+		}
+		for label, id := range f.foreign {
+			if !strings.HasPrefix(label, "CA/SIDE") || !strings.Contains(label, "invoice") {
+				continue
+			}
+			if st, b := call(t, n1, f.ts.URL, "GET", ca+"/sales/invoices/"+id, nil, nil); st == http.StatusOK || len(f24Leak(b)) > 0 {
+				t.Errorf("narrow1 opens %s: %d", label, st)
+			}
+		}
+		_, me := call(t, n1, f.ts.URL, "GET", "/me", nil, nil)
+		if strings.Contains(string(me), f.caSide.String()) {
+			t.Errorf("narrow1: /me lists CA/SIDE among its branches")
+		}
+		ns := f.login("narrowside1")
+		if st, _ := call(t, ns, f.ts.URL, "GET", ca+"/sales/invoices", nil, nil); st != http.StatusForbidden {
+			t.Errorf("a CA/SIDE grant narrowed to a type SIDE is not mapped to reaches CA: %d", st)
+		}
+
+		// Through the administration API: narrowing by a type CA lacks (the same code under
+		// another sub-category) or at a type-level place is refused; a narrowed company grant works.
+		a := f.login("admin")
+		g := func(level string, at uuid.UUID, types ...uuid.UUID) map[string]any {
+			return map[string]any{"userId": f.narrowAPI.String(), "roleId": f.readAll.String(), "level": level, "targetId": at.String(), "types": types}
+		}
+		before := snapshot(t, f.pool)
+		if st, b := call(t, a, f.ts.URL, "POST", ca+"/admin/grants", g("company", f.ca, f.t3), nil); st != http.StatusUnprocessableEntity {
+			t.Errorf("narrowing to F24_RETAIL of another sub-category: %d %s, want 422", st, b)
+		}
+		if st, b := call(t, a, f.ts.URL, "POST", ca+"/admin/grants", g("type", f.t2, f.t2), nil); st != http.StatusUnprocessableEntity {
+			t.Errorf("narrowing a type-level grant: %d %s, want 422", st, b)
+		}
+		if tb := changed(before, snapshot(t, f.pool)); len(tb) > 0 && !(len(tb) == 1 && tb[0] == "sessions") {
+			for _, x := range tb {
+				if x != "sessions" && x != "audit_log" {
+					t.Errorf("a refused narrowing changed %s", x)
+				}
+			}
+		}
+		st, b = call(t, a, f.ts.URL, "POST", ca+"/admin/grants", g("type", f.t2), nil)
+		if mode == "enforce" && st != http.StatusUnprocessableEntity {
+			t.Errorf("enforce: a new type-level grant is accepted: %d %s", st, b)
+		}
+		if mode == "off" && st != http.StatusCreated {
+			t.Errorf("off: a type-level grant is refused: %d %s", st, b)
+		}
+		if mode == "off" { // take it back, so only the narrowed grant below counts
+			f.run(`DELETE FROM role_assignments WHERE user_id = $1 AND business_type_id IS NOT NULL`, f.narrowAPI)
+			f.run(`UPDATE users SET perm_version = perm_version + 1 WHERE id = $1`, f.narrowAPI)
+		}
+		if st, b := call(t, a, f.ts.URL, "POST", ca+"/admin/grants", g("company", f.ca, f.t1), nil); st != http.StatusCreated {
+			t.Fatalf("narrowed company grant: %d %s", st, b)
+		}
+		var types []string
+		_ = f.pool.QueryRow(f.ctx, `SELECT array_agg(rat.business_type_id::text) FROM role_assignment_types rat
+			JOIN role_assignments ra ON ra.id = rat.assignment_id WHERE ra.user_id = $1`, f.narrowAPI).Scan(&types)
+		if len(types) != 1 || types[0] != f.t1.String() {
+			t.Errorf("stored narrowing: %v", types)
+		}
+		na := f.login("narrowapi")
+		st, b = call(t, na, f.ts.URL, "GET", ca+"/sales/invoices", nil, nil)
+		if st != http.StatusOK || !strings.Contains(string(b), f.own) || len(f24Leak(b)) > 0 {
+			t.Errorf("narrowed API grant: %d, own %v, leak %v", st, strings.Contains(string(b), f.own), f24Leak(b))
+		}
+		// The database refuses a narrowing outside the grant's company.
+		if _, err := f.pool.Exec(f.ctx, `INSERT INTO role_assignment_types (assignment_id, business_type_id)
+			SELECT ra.id, $2 FROM role_assignments ra JOIN users u ON u.id = ra.user_id WHERE u.email = 'cbreader.f24@example.invalid' AND ra.company_id = $1`, f.cb, f.t2); err == nil {
+			t.Errorf("the database accepted narrowing a CB grant to a type CB lacks")
+		}
+
+		// Unmapping the type from CA/MAIN takes the narrowed reach away on the next request.
+		f.run(`DELETE FROM branch_business_types WHERE branch_id = $1 AND business_type_id = $2`, f.caMain, f.t1)
+		f.run(`UPDATE users SET perm_version = perm_version + 1 WHERE email = 'narrow1.f24@example.invalid'`)
+		if st, _ := call(t, n1, f.ts.URL, "GET", ca+"/sales/invoices", nil, nil); st != http.StatusForbidden {
+			t.Errorf("narrow1 after CA/MAIN lost F24_RETAIL: %d, want 403", st)
+		}
+		f.run(`INSERT INTO branch_business_types (branch_id, company_id, business_type_id) VALUES ($1, $2, $3)`, f.caMain, f.ca, f.t1)
 	})
 
 }

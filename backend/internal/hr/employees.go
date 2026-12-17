@@ -71,7 +71,7 @@ const employeeCols = `e.id, e.code, e.name, e.branch_id, b.name, e.designation, 
 	e.pt_applicable, e.monthly_tds::text, e.tds_regime, e.old_regime_deductions::text, e.prev_employer_salary::text,
 	e.prev_employer_tds::text, e.created_at, e.updated_at, e.birth_date`
 
-func scanEmployee(sees bool) func(pgx.CollectableRow) (employee, error) {
+func scanEmployee(sees func(branch uuid.UUID) bool) func(pgx.CollectableRow) (employee, error) {
 	return func(row pgx.CollectableRow) (employee, error) {
 		var e employee
 		var s salary
@@ -92,7 +92,7 @@ func scanEmployee(sees bool) func(pgx.CollectableRow) (employee, error) {
 			e.Leaving = &l
 		}
 		e.Active = leaving == nil || !leaving.Before(tax.Today())
-		if sees {
+		if sees(e.BranchID) {
 			e.Salary = &s
 		}
 		return e, err
@@ -134,7 +134,7 @@ func (h *Handler) listEmployees(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if list, err = pgx.CollectRows(rows, scanEmployee(q.seesSalary())); err != nil {
+		if list, err = pgx.CollectRows(rows, scanEmployee(q.paySeen())); err != nil {
 			return err
 		}
 		rows, err = tx.Query(q.ctx, `SELECT DISTINCT department FROM employees WHERE department <> '' ORDER BY 1`)
@@ -188,7 +188,7 @@ func (h *Handler) getEmployee(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		e, err = pgx.CollectExactlyOneRow(rows, scanEmployee(q.seesSalary()))
+		e, err = pgx.CollectExactlyOneRow(rows, scanEmployee(q.paySeen()))
 		return err
 	})
 	if err != nil {
@@ -382,7 +382,7 @@ func (h *Handler) createEmployee(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusForbidden, "forbidden", "You may not add employees at this branch.")
 		return
 	}
-	if p.setSalary && !q.editsSalary() {
+	if p.setSalary && !q.salaryAt(authz.Edit, p.branch) {
 		p.setSalary, p.basic, p.hra, p.special, p.tds = false, 0, 0, 0, 0
 	}
 	if !p.setSalary { // a new employee is under PF, ESI and PT, and the new regime, unless set otherwise
@@ -451,6 +451,9 @@ func (h *Handler) updateEmployee(w http.ResponseWriter, r *http.Request) {
 		}
 		if !q.allowedAt(resEmployee, authz.Edit, oldBranch) || !q.allowedAt(resEmployee, authz.Edit, p.branch) {
 			return forbidden("You may not move employees to or from this branch.")
+		}
+		if p.setSalary && (!q.salaryAt(authz.Edit, oldBranch) || !q.salaryAt(authz.Edit, p.branch)) {
+			p.setSalary = false // pay is changed only where the caller edits payroll (F24)
 		}
 		// A code is locked once created (CODE-LOCK-01): left out or repeated keeps it; null,
 		// blank or another code is refused before anything is written.
@@ -575,7 +578,7 @@ func (h *Handler) exportEmployees(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		list, err = pgx.CollectRows(rows, scanEmployee(q.seesSalary()))
+		list, err = pgx.CollectRows(rows, scanEmployee(q.paySeen()))
 		return err
 	})
 	if err != nil {
@@ -607,6 +610,8 @@ func (h *Handler) exportEmployees(w http.ResponseWriter, r *http.Request) {
 		row := []string{e.Code, e.Name, e.Branch, e.Designation, e.Department, e.Phone, e.Email, e.Joining, leaving, birth, e.PAN, e.UAN, e.ESINo}
 		if s := e.Salary; s != nil {
 			row = append(row, s.Basic, s.HRA, s.Special, s.Gross, yn(s.PF), yn(s.ESI), yn(s.PT), s.TDS)
+		} else if q.seesSalary() {
+			row = append(row, "", "", "", "", "", "", "", "") // pay at a branch the caller has no payroll right for
 		}
 		for i := range row {
 			row[i] = tax.SafeCell(row[i])

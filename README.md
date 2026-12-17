@@ -114,6 +114,11 @@ access comes only from a category, sub-category or type grant. This is **off** u
 administrator has run `scripts\operational-scope-review.sql` (read-only) and fixed what it lists;
 then set `OPERATIONAL_SCOPE=enforce` in `backend\.env`. See `docs/OPERATIONAL_VIEWS.md`.
 
+A grant at a category, sub-category or type of business alone still opens the company today. With
+`ACCESS_SCOPE=enforce` it gives nothing, and only grants at the group, a company or a branch count
+(a company or branch grant can be narrowed to types). Off by default; see
+`docs/F24_ACCESS_ENFORCEMENT.md`.
+
 ## Administration
 
 Under **Administration** in each company. It needs the permission for the whole company; a role limited to one branch never opens it.

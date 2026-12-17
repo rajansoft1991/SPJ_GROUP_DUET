@@ -49,13 +49,29 @@ marker and an amount that appears nowhere else.
 | 5 Ended grants | grant ended yesterday, grant starting tomorrow, grant at the closed branch | `/me` lists no company; every company GET 403, nothing shown |
 | 7 Writer limited to CA/MAIN | positive control (invoice and journal at MAIN); invoice at CA/SIDE with and without header, at closed SHUT, at CB's MAIN inside CA, in CB, with working branch SIDE; edit, move, approve and delete of the SIDE draft; move its own draft to SIDE; journal at SIDE and at CB's MAIN | every one refused (403, 404 or 422); no table changed |
 | 8 Company administrator of CA | positive control (grant at CA/MAIN, then remove it); grant at the group, at CB, at CB's MAIN, at a type, to itself; remove CB's grant; change, rename or delete the shared role; edit CB's branch; open CB's users or company; disable CB's user; list or make whole-database backups | every one refused (403, 404 or 422); no table changed |
-| 6 Type-only grant (G1) | a reader granted at type `F24_BULK` lists CA's invoices | **200, shows CA/SIDE's invoice**: today's reach, the G1 gap; recorded, not asserted, until Rajan's gate decision |
+| 9 Private fields | HR viewer without payroll right; HR viewer with payroll view at CA/MAIN only; HR editor with payroll edit at CA/MAIN only: employee list, detail and export, and a pay change, for an employee at CA/SIDE | before the fix the CA/MAIN payroll right showed CA/SIDE pay (finding F24-1); now pay is shown and changed only where the payroll right holds; positive controls at CA/MAIN pass |
+| 6 Type-only grant (G1) | a reader granted at type `F24_BULK` | off: 200 and CA/SIDE's invoice (today's reach, kept); enforce: `/me` lists no CA and every company GET is 403 |
+| 10 Type narrowing | CA grant narrowed to `F24_RETAIL`; CA/SIDE grant narrowed to `F24_RETAIL`; admin API grants; database rule; unmapping | the CA grant reaches CA/MAIN only (every GET, with and without header, no marker of SIDE or CB; working branch SIDE 403; `/me` lists no SIDE); the SIDE grant reaches nothing; narrowing to the same code under another sub-category, or narrowing a type-level grant, is 422 and changes nothing; the database refuses a type the grant's company lacks; a new type-level grant is 422 under enforce; after CA/MAIN is unmapped from the type the next request is 403 |
+
+The whole test runs twice, with `ACCESS_SCOPE` off and enforce; every subtest passes in both.
 
 ## Findings
 
 - No leak, cross-firm access or side effect of a refused action was found in the families swept.
-- G1: a category, sub-category or type grant still opens every company on its path, for reads and
-  for writes outside the F23-covered entries. Gate decision asked 2026-12-17; nothing enforced.
+- F24-1 (fixed): the salary rule checked the payroll right anywhere, so a payroll right at one
+  branch showed, and allowed changing, the pay of staff at every branch the HR right reached. Pay is
+  now shown, exported, imported and changed only where the payroll right holds for that employee's
+  branch (`internal/hr`).
+- G1 (built, off by default): `ACCESS_SCOPE=enforce` counts only grants whose place is stated
+  (group, company, branch). A category, sub-category or type grant alone then opens no company,
+  gives no rights and no administration, and cannot be newly granted. Off keeps today's reach, so
+  live access does not change until the owner switches it on after reviewing the F22 dry run (old
+  type grants go to that review list; nothing is converted).
+- Type narrowing (built, both modes): a company or branch grant may list types of business
+  (`role_assignment_types`, migration 00047). It then reaches only the active branches of its place
+  mapped to one of those types, while the company has the type and it is not in the recycle bin.
+  "All" never stands for a missing type; a narrowed grant is never company-wide and gives no
+  administration rights. A grant with no types keeps its whole place (untyped setup still works).
 - Order of checks: convert, make-bill and two others validate the body before the record's branch
   check, so a reader gets 422 rather than 403. Nothing is written or shown; noted, not changed.
 - Emailing an invoice needs the PRINT right. Noted for F29 (outgoing mail).
