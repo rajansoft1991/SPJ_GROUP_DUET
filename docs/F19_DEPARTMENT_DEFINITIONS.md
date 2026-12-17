@@ -22,8 +22,9 @@ An employees row stays one employment with one employer company, as payroll alre
 4. Nothing links across groups: a department, designation, company, branch or reporting manager from another group is refused.
 5. A branch on an assignment must belong to the assignment's company.
 6. An employment has one primary department at a time; additional departments and placements may overlap.
-7. An assignment falls inside its employment's dates. A transfer ends the old assignment and employment on a date and starts a new employment; the old rows keep their company, branch and department, so earlier work stays attributed where it was done.
-8. Reporting: one primary manager at a time, optional functional managers, no line to oneself and no circle.
+7. An assignment falls inside its employment's dates, also when the assignment's end date or the employment's own dates change (checked at commit). A transfer ends the old assignment and employment on a date and starts a new employment; the old rows keep their company, branch and department, so earlier work stays attributed where it was done.
+8. Reporting: one primary manager at a time, optional functional managers, no line to oneself and no circle. A line falls inside the employment of both people. Lines are history like assignments: never deleted or rewritten; only an open line may be given an end date, once, not before its start. The circle check carries the days common to every line up the chain, so links that never hold on the same day are not a circle, and links that do are refused.
+8a. Finalised employment (CR1): when an administrator finalises an employment's assignments (`assignment_finalisations`), every day of the employment must have exactly one primary department, checked at commit when it is finalised and whenever an assignment or the employment's dates change; a move inside the employment (end one primary, start the next) is made in one transaction. A finalisation is never removed. A historic import that is not finalised gets no forced primary and its old text stays in review.
 9. Old free text is matched against active definitions by code or name, trimmed and case-insensitively, and listed: one match is only a suggestion, several matches are ambiguous, none is no match. Every row starts in review; nothing is applied and no employee row is rewritten.
 10. No access code reads departments, designations, assignments or reporting lines. They grant no access or financial authority (F18 rule 5).
 
@@ -45,6 +46,10 @@ The synthetic world: group SYNG with Alpha Traders (ALP1, admin-only head office
 | Transfer with history | E003 in Sales at Alpha DLT1 until 2027-03-31, then a new employment at Beta RNC1: October 2026 attributes to Alpha and May 2027 to Beta; the ended row cannot be changed or deleted |
 | Reject cross-group links | department, company, designation, reporting manager from group SYNH refused; a branch of another company refused; a designation limited to another group's department refused |
 | Unconfirmed mappings stay in review, no bulk rewrite | as under ambiguous old text |
+| CR1 reporting history | changing a line's manager, employee, start or kind, deleting it, ending it before its start or ending it twice is refused; one end date inside both employments is accepted |
+| CR1 employment periods | a line past the manager's leaving date, or before the employee's joining date, is refused; the manager's last day is accepted; an employment cannot end while one of its lines or assignments runs past that day; ending both in one transaction is accepted |
+| CR1 dated circle check | a→b in January, b→c from March, then c→a for the year is accepted; d→e and e→f overlapping in February make f→d on 20 February a circle (refused); f→d from March is accepted |
+| CR1 finalised primary | a gap at the start or no primary refuses finalisation; the unresolved historic import keeps no assignment; ending the only primary or moving the joining date earlier is refused; a Sales→Accounts move in one transaction is accepted and August still attributes to Sales; removing a finalisation is refused |
 | Also | same Accounts label in two firms is one definition and two teams; a shared-service placement; one primary at a time; reporting circles refused; the access code reads none of these tables; the rehearsal refuses a database that is not a disposable test database |
 
 ## Later build (not in B04)
