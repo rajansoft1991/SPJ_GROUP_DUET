@@ -169,7 +169,7 @@ jobs:
           SPJ_RECOVERY_PHASE: source
         run: |
           export SPJ_RECOVERY_API="$RUNNER_TEMP/spj-api" SPJ_RECOVERY_DIR="$RUNNER_TEMP/recovery-material" SPJ_RECOVERY_REPORT="$RUNNER_TEMP/recovery-report"
-          echo "source runner: $(hostname), $("$SPJ_PG_BIN/postgres" --version)"
+          echo "source runner: $RUNNER_NAME, boot id $(cat /proc/sys/kernel/random/boot_id), $("$SPJ_PG_BIN/postgres" --version)"
           "$RUNNER_TEMP/recovery.test" -test.v -test.count=1 -test.timeout 20m 2>&1 | tee "$RUNNER_TEMP/source.log"
           status=${PIPESTATUS[0]}
           if grep -q -- '--- SKIP' "$RUNNER_TEMP/source.log" && ! grep -q -- '--- PASS: TestF08Source' "$RUNNER_TEMP/source.log"; then echo "the source phase did not run"; exit 1; fi
@@ -213,7 +213,7 @@ jobs:
           SPJ_RECOVERY_PHASE: restore
         run: |
           export SPJ_RECOVERY_API="$RUNNER_TEMP/spj-api" SPJ_RECOVERY_DIR="$RUNNER_TEMP/recovery-material" SPJ_RECOVERY_REPORT="$RUNNER_TEMP/recovery-report"
-          echo "restore runner: $(hostname), $("$SPJ_PG_BIN/postgres" --version)"
+          echo "restore runner: $RUNNER_NAME, boot id $(cat /proc/sys/kernel/random/boot_id), $("$SPJ_PG_BIN/postgres" --version)"
           "$RUNNER_TEMP/recovery.test" -test.v -test.count=1 -test.timeout 30m 2>&1 | tee "$RUNNER_TEMP/restore.log"
           status=${PIPESTATUS[0]}
           for t in TestF08LogicalRestore TestF08PointInTimeRecovery TestF08RecoveryToLatest TestF08BadPhysicalMaterial; do
