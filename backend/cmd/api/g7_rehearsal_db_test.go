@@ -349,6 +349,121 @@ func TestG7Rehearsal(t *testing.T) {
 	expectState(t, pool, start, "after reversing both groups")
 	t.Log("two groups converted, the first reversed alone: it is back to its start while the second stays converted; reversing the second returns the whole database to its start")
 
+	var stepStart time.Time
+	if err := pool.QueryRow(ctx, `SELECT now()`).Scan(&stepStart); err != nil {
+		t.Fatal(err)
+	}
+	// 7c. The retired original of a split has no branches, so today's location screens let an
+	// administrator edit or delete it. Reversal must then be refused with nothing changed, never
+	// reopen it under a branch; the same for missing or changed rows of the rehearsal's own records.
+	if _, err := g7rehearsal.Convert(ctx, pool, w.group["G1"], g7rehearsal.Options{Actor: "f15-test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT from_location_id, to_location_id FROM g7_branch_moves WHERE branch_id = $1`, w.br["A-RNC"]).Scan(&original, &copyLoc); err != nil {
+		t.Fatal(err)
+	}
+	var origRow string
+	if err := pool.QueryRow(ctx, `SELECT l::text FROM locations l WHERE id = $1`, original).Scan(&origRow); err != nil {
+		t.Fatal(err)
+	}
+	restoreOriginal := func() {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE locations l SET code = o.code, name = o.name, address = o.address, deleted_at = o.deleted_at, deleted_by = o.deleted_by,
+			retired_at = o.retired_at, company_id = o.company_id, group_id = o.group_id FROM (SELECT (($2)::locations).*) o WHERE l.id = $1`, original, origRow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	groupPath := func(path string) string { return fmt.Sprintf("/c/%s/admin/group%s", w.co["A"], path) }
+	refused := func(what, wantKind string, change func(), undo func()) {
+		t.Helper()
+		change()
+		state := g7State(t, pool)
+		err := g7rehearsal.Reverse(ctx, pool, w.group["G1"], "f15-test")
+		var e g7rehearsal.ErrEdited
+		if !errors.As(err, &e) {
+			t.Fatalf("%s: reversal not refused: %v", what, err)
+		}
+		var got []string
+		for _, f := range e.Findings {
+			got = append(got, f.Kind)
+		}
+		if !strings.Contains(","+strings.Join(got, ",")+",", ","+wantKind+",") {
+			t.Fatalf("%s: want finding %s, got %v", what, wantKind, got)
+		}
+		expectState(t, pool, state, "after the refused reversal ("+what+")")
+		var conv int
+		pool.QueryRow(ctx, `SELECT count(*) FROM g7_conversions WHERE group_id = $1`, w.group["G1"]).Scan(&conv)
+		if conv != 1 {
+			t.Fatalf("%s: conversion record lost", what)
+		}
+		undo()
+		t.Logf("%s: reversal refused (%s), nothing changed", what, strings.Join(got, ", "))
+	}
+	refused("retired Ranchi original renamed through the location screen", "original_changed", func() {
+		if st, b := call(t, super, ts.URL, "PUT", groupPath("/locations/"+original.String()), map[string]any{"code": "RNC", "name": "Ranchi Renamed",
+			"address": map[string]string{"line1": "1 Main Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}}, nil); st != 204 {
+			t.Fatalf("edit original: %d %s", st, b)
+		}
+	}, restoreOriginal)
+	refused("retired Ranchi original deleted through the location screen", "original_deleted", func() {
+		if st, b := call(t, super, ts.URL, "DELETE", groupPath("/locations/"+original.String()), nil, nil); st != 204 {
+			t.Fatalf("delete original: %d %s", st, b)
+		}
+	}, restoreOriginal)
+	refused("retired Ranchi original reopened", "original_changed", func() {
+		if _, err := pool.Exec(ctx, `UPDATE locations SET retired_at = NULL WHERE id = $1`, original); err != nil {
+			t.Fatal(err)
+		}
+	}, restoreOriginal)
+	refused("retired Ranchi original given to a company of the second group", "original_changed", func() {
+		if _, err := pool.Exec(ctx, `UPDATE locations SET company_id = $2 WHERE id = $1`, original, w.co["C"]); err != nil {
+			t.Fatal(err)
+		}
+	}, restoreOriginal)
+	refused("retired Ranchi original moved to the second group", "original_changed", func() {
+		if _, err := pool.Exec(ctx, `UPDATE locations SET group_id = $2 WHERE id = $1`, original, w.group["G2"]); err != nil {
+			t.Fatal(err)
+		}
+	}, restoreOriginal)
+	ghost := uuid.New()
+	refused("split record whose original row is missing", "original_missing", func() {
+		pool.Exec(ctx, `UPDATE g7_splits SET original_location_id = $2 WHERE new_location_id = $1`, copyLoc, ghost)
+	}, func() {
+		pool.Exec(ctx, `UPDATE g7_splits SET original_location_id = $2 WHERE new_location_id = $1`, copyLoc, original)
+	})
+	refused("split record whose company copy is missing", "copy_missing", func() {
+		pool.Exec(ctx, `INSERT INTO g7_splits (new_location_id, original_location_id, group_id, company_id, code, name, address)
+			SELECT $1, original_location_id, group_id, company_id, code, name, address FROM g7_splits WHERE new_location_id = $2`, ghost, copyLoc)
+	}, func() { pool.Exec(ctx, `DELETE FROM g7_splits WHERE new_location_id = $1`, ghost) })
+	refused("moved branch that no longer exists", "branch_missing", func() {
+		pool.Exec(ctx, `INSERT INTO g7_branch_moves (branch_id, group_id, from_location_id, to_location_id) VALUES ($1, $2, $3, $4)`,
+			ghost, w.group["G1"], original, copyLoc)
+	}, func() { pool.Exec(ctx, `DELETE FROM g7_branch_moves WHERE branch_id = $1`, ghost) })
+	if err := g7rehearsal.Reverse(ctx, pool, w.group["G1"], "f15-test"); err != nil {
+		t.Fatal(err)
+	}
+	var badBranches int
+	pool.QueryRow(ctx, `SELECT count(*) FROM branches b JOIN companies c ON c.id = b.company_id LEFT JOIN locations l ON l.id = b.location_id
+		WHERE c.group_id = $1 AND (l.id IS NULL OR l.deleted_at IS NOT NULL OR l.group_id <> c.group_id)`, w.group["G1"]).Scan(&badBranches)
+	if badBranches != 0 {
+		t.Fatalf("%d branch(es) on a missing, deleted or other group's location", badBranches)
+	}
+	// The location screen's edit and delete wrote their own audit entries; everything else is
+	// equal to the start.
+	if diff := changed(start, g7State(t, pool)); len(diff) != 1 || diff[0] != "audit_log (without g7 entries)" {
+		t.Fatalf("after the clean reversal following the refusals: changed %v", diff)
+	}
+	var screenAudit, otherAudit int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action IN ('group.location_updated', 'group.location_deleted') AND entity_id = $1),
+		count(*) FILTER (WHERE action NOT LIKE 'g7.%' AND action NOT IN ('group.location_updated', 'group.location_deleted', 'auth.login'))
+		FROM audit_log WHERE at >= $2`, original.String(), stepStart).Scan(&screenAudit, &otherAudit); err != nil {
+		t.Fatal(err)
+	}
+	if screenAudit != 2 || otherAudit != 0 {
+		t.Fatalf("audit during the refusals: %d location screen entries (want 2), %d others", screenAudit, otherAudit)
+	}
+	t.Log("after the edits were undone the reversal ran cleanly: every branch on an open location of its own group, every table equal to its start apart from the location screen's two audit entries")
+
 	// 8. Convert again and edit each company independently through the real API.
 	if _, err := g7rehearsal.Convert(ctx, pool, w.group["G1"], g7rehearsal.Options{Actor: "f15-test"}); err != nil {
 		t.Fatal(err)

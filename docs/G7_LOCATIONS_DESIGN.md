@@ -128,6 +128,15 @@ unassigned list.
 - Reversal: one transaction repoints branches to `original_location_id`, removes the new rows and clears
   the new columns, with an audit entry. It is exact until a split row is edited; after that it is
   refused, unless the edited values are kept in history first.
+- Rehearsal check (Correction Round 1 of PR #42): a retired original has no branches, so today's
+  location edit and delete screens accept it. The rehearsal's reversal therefore compares each
+  retired original with the copy taken at the split (code, name, address, group, still retired, no
+  company, not deleted) and checks that every company copy, moved branch and original still exists.
+  Any difference refuses the whole reversal with a named finding (`original_changed`,
+  `original_deleted`, `original_missing`, `copy_missing`, `branch_missing`, besides `edited`,
+  `moved`, `joined`, `added`) and changes nothing. A last check inside the same transaction refuses
+  it if any branch of the group would point to a deleted, retired, company-held or other group's
+  location. Evidence: `TestG7Rehearsal` step 7c.
 
 ## 7. Access and audit
 

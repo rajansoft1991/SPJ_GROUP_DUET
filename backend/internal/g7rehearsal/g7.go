@@ -520,10 +520,15 @@ func record(ctx context.Context, tx pgx.Tx, actor, action, entity string, id uui
 }
 
 // Reverse undoes one group's conversion exactly: branches point to their original locations again,
-// the new rows are removed and the originals reopened. It is refused (ErrEdited) once a split row,
-// a moved branch or a location of the group has changed or been added since the conversion, because
-// reversing would lose that change. When no converted group is left, the rehearsal's schema is
-// removed and the original group-wide index restored.
+// the new rows are removed and the originals reopened. It is refused (ErrEdited), with nothing
+// changed, once a company copy, a moved branch, a retired original or a location of the group has
+// changed, gone missing or been added since the conversion, because reversing would lose that
+// change or attach a branch to a location that is deleted, of another group, still assigned to a
+// company or no longer what it was. A retired original has no branches, so today's location
+// delete and edit screens accept it; Reverse checks it against the copy taken at the split instead.
+// After the change, and before commit, every branch of the group must point to an open location of
+// the group; otherwise the transaction is rolled back. When no converted group is left, the
+// rehearsal's schema is removed and the original group-wide index restored.
 func Reverse(ctx context.Context, pool *pgxpool.Pool, group uuid.UUID, actor string) error {
 	if err := Disposable(pool); err != nil {
 		return err
@@ -577,9 +582,39 @@ func Reverse(ctx context.Context, pool *pgxpool.Pool, group uuid.UUID, actor str
 		       IS DISTINCT FROM (s.code, s.name, s.address, s.company_id, true)`); err != nil {
 		return err
 	}
+	if err := collect("copy_missing", "a company's copy made by the conversion no longer exists", `
+		SELECT s.new_location_id, s.code, s.name FROM g7_splits s
+		 WHERE s.group_id = $1 AND NOT EXISTS (SELECT 1 FROM locations l WHERE l.id = s.new_location_id)`); err != nil {
+		return err
+	}
+	if err := collect("original_missing", "the retired original of a split no longer exists", `
+		SELECT DISTINCT ON (s.original_location_id) s.original_location_id, s.code, s.name FROM g7_splits s
+		 WHERE s.group_id = $1 AND NOT EXISTS (SELECT 1 FROM locations o WHERE o.id = s.original_location_id)
+		 ORDER BY s.original_location_id`); err != nil {
+		return err
+	}
+	if err := collect("original_deleted", "the retired original of a split was deleted after the conversion", `
+		SELECT DISTINCT ON (o.id) o.id, o.code, o.name FROM g7_splits s JOIN locations o ON o.id = s.original_location_id
+		 WHERE s.group_id = $1 AND o.deleted_at IS NOT NULL ORDER BY o.id`); err != nil {
+		return err
+	}
+	if err := collect("original_changed", "the retired original of a split was edited, reopened, given a company or moved after the conversion", `
+		SELECT DISTINCT ON (o.id) o.id, o.code, o.name FROM g7_splits s JOIN locations o ON o.id = s.original_location_id
+		 WHERE s.group_id = $1 AND o.deleted_at IS NULL
+		   AND ((o.code, o.name, o.address, o.group_id) IS DISTINCT FROM (s.code, s.name, s.address, s.group_id)
+		        OR o.retired_at IS NULL OR o.company_id IS NOT NULL)
+		 ORDER BY o.id`); err != nil {
+		return err
+	}
 	if err := collect("moved", "a branch no longer points where the conversion put it", `
 		SELECT m.branch_id, b.code, b.name FROM g7_branch_moves m JOIN branches b ON b.id = m.branch_id
-		 WHERE m.group_id = $1 AND b.location_id <> m.to_location_id`); err != nil {
+		 LEFT JOIN g7_splits s ON s.new_location_id = m.to_location_id
+		 WHERE m.group_id = $1 AND (b.location_id <> m.to_location_id OR b.company_id IS DISTINCT FROM s.company_id)`); err != nil {
+		return err
+	}
+	if err := collect("branch_missing", "a branch moved by the conversion no longer exists", `
+		SELECT m.branch_id, '', '' FROM g7_branch_moves m
+		 WHERE m.group_id = $1 AND NOT EXISTS (SELECT 1 FROM branches b WHERE b.id = m.branch_id)`); err != nil {
 		return err
 	}
 	if err := collect("joined", "a branch that was not moved by the conversion now uses a company copy", `
@@ -610,6 +645,18 @@ func Reverse(ctx context.Context, pool *pgxpool.Pool, group uuid.UUID, actor str
 		if _, err := tx.Exec(ctx, s, group); err != nil {
 			return fmt.Errorf("g7 reversal: %w", err)
 		}
+	}
+	// No branch may end up on a deleted, retired, company-held or other group's location.
+	var invalid int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FROM branches b JOIN companies c ON c.id = b.company_id
+		  LEFT JOIN locations l ON l.id = b.location_id
+		 WHERE c.group_id = $1 AND (l.id IS NULL OR l.deleted_at IS NOT NULL OR l.retired_at IS NOT NULL
+		       OR l.company_id IS NOT NULL OR l.group_id <> c.group_id)`, group).Scan(&invalid); err != nil {
+		return err
+	}
+	if invalid > 0 {
+		return fmt.Errorf("g7 reversal refused, nothing was changed: %d branch(es) would point to an invalid location", invalid)
 	}
 	var left int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM g7_conversions`).Scan(&left); err != nil {
