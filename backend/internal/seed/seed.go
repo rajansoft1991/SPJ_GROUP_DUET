@@ -162,65 +162,128 @@ var (
 
 func newID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
 
-// Demo seeds the database once. When the demo group already exists it only adds what a newer
-// version of the demo introduced (roles, users, branch addresses, customers, suppliers and items),
-// so data entered since is left as it is.
+// Demo seeds the database once. When the database already holds an organisation, it tops up the
+// demo organisation only, adding what a newer version of the demo introduced (roles, users, branch
+// addresses, masters, documents and units), so data entered since is left as it is. It acts only
+// on a group it can prove is the demo (demoGroup); when it cannot, it writes nothing and says so.
 func Demo(ctx context.Context, pool *pgxpool.Pool) error {
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM company_groups`).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
-		if err := topUp(ctx, pool); err != nil {
+		group, why, err := demoGroup(ctx, pool)
+		if err != nil {
 			return err
 		}
-		return demoDocuments(ctx, pool)
+		if group == uuid.Nil {
+			slog.Warn("demo seed skipped: this database is not a demo installation, nothing was written", "reason", why)
+			return nil
+		}
+		if err := topUp(ctx, pool, group); err != nil {
+			return err
+		}
+		return demoDocuments(ctx, pool, group)
 	}
 	hash, err := auth.HashPassword(DemoPassword)
 	if err != nil {
 		return err
 	}
-	err = db.WithTx(ctx, pool, func(tx pgx.Tx) error { return seed(ctx, tx, hash) })
+	var group uuid.UUID
+	err = db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		group, err = seed(ctx, tx, hash)
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	slog.Info("demo data loaded", "users", len(users), "companies", len(companies))
-	return demoDocuments(ctx, pool)
+	return demoDocuments(ctx, pool, group)
+}
+
+// demoGroup finds the demo organisation, reading only. The evidence is either the demo
+// installation record that the demo seed writes with the demo group (migration 00046), or, for a
+// demo seeded before that record existed, the whole demo fingerprint: group code SPJ named
+// "SPJ Group", every demo company with its demo legal name in that group, and the demo super
+// admin. A group code alone is never enough: an ordinary group may have the code SPJG, or SPJ from
+// an older setup. More than one record, or a record and a fingerprint for different groups, is
+// ambiguous. It returns uuid.Nil and the reason when there is no single demo group.
+func demoGroup(ctx context.Context, pool *pgxpool.Pool) (uuid.UUID, string, error) {
+	ids := func(q string, args ...any) ([]uuid.UUID, error) {
+		rows, err := pool.Query(ctx, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	}
+	marked, err := ids(`SELECT group_id FROM demo_installations`)
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+	if len(marked) > 1 {
+		return uuid.Nil, "more than one demo installation record", nil
+	}
+	codes := make([]string, len(companies))
+	legal := make([]string, len(companies))
+	for i, c := range companies {
+		codes[i], legal[i] = c.code, c.legal
+	}
+	legacy, err := ids(`
+		SELECT g.id FROM company_groups g
+		 WHERE g.code = 'SPJ' AND g.name = 'SPJ Group'
+		   AND (SELECT count(*) FROM unnest($1::text[], $2::text[]) d(code, legal)
+		         WHERE EXISTS (SELECT 1 FROM companies c WHERE c.group_id = g.id AND c.code = d.code AND c.legal_name = d.legal)) = $3
+		   AND EXISTS (SELECT 1 FROM users WHERE email = 'admin@spj.local' AND is_super_admin)`, codes, legal, len(companies))
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+	switch {
+	case len(marked) == 1 && len(legacy) == 0:
+		return marked[0], "", nil
+	case len(marked) == 1 && len(legacy) == 1 && legacy[0] == marked[0]:
+		return marked[0], "", nil
+	case len(marked) == 1:
+		return uuid.Nil, "a demo installation record and an older demo fingerprint name different groups", nil
+	case len(legacy) == 1:
+		return legacy[0], "", nil
+	}
+	return uuid.Nil, "no demo installation record and no group matches the full older demo fingerprint", nil
 }
 
 // demoDocuments adds the masters that sales and purchase documents need, and opening stock.
-func demoDocuments(ctx context.Context, pool *pgxpool.Pool) error {
-	if err := demoSales(ctx, pool); err != nil {
+func demoDocuments(ctx context.Context, pool *pgxpool.Pool, group uuid.UUID) error {
+	if err := demoSales(ctx, pool, group); err != nil {
 		return err
 	}
-	if err := demoPurchase(ctx, pool); err != nil {
+	if err := demoPurchase(ctx, pool, group); err != nil {
 		return err
 	}
-	if err := demoInventory(ctx, pool); err != nil {
+	if err := demoInventory(ctx, pool, group); err != nil {
 		return err
 	}
-	if err := demoManufacturing(ctx, pool); err != nil {
+	if err := demoManufacturing(ctx, pool, group); err != nil {
 		return err
 	}
-	if err := demoPOS(ctx, pool); err != nil {
+	if err := demoPOS(ctx, pool, group); err != nil {
 		return err
 	}
-	if err := demoFinance(ctx, pool); err != nil {
+	if err := demoFinance(ctx, pool, group); err != nil {
 		return err
 	}
-	return demoUnits(ctx, pool)
+	return demoUnits(ctx, pool, group)
 }
 
 // demoUnits puts on the demo group's Units of measure list every unit its demo items use (PKT is
 // not one of the 24 standard units), on a first run and on every later run. Other groups keep the
 // standard list; no item or document is changed.
-func demoUnits(ctx context.Context, pool *pgxpool.Pool) error {
+func demoUnits(ctx context.Context, pool *pgxpool.Pool, demo uuid.UUID) error {
 	var group, adminID uuid.UUID
 	var companies []uuid.UUID
 	err := pool.QueryRow(ctx, `
 		SELECT g.id, (SELECT id FROM users WHERE email = 'admin@spj.local'), array_agg(c.id)
 		  FROM company_groups g JOIN companies c ON c.group_id = g.id
-		 WHERE g.code = 'SPJ' GROUP BY g.id`).Scan(&group, &adminID, &companies)
+		 WHERE g.id = $1 GROUP BY g.id`, demo).Scan(&group, &adminID, &companies)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil
@@ -233,17 +296,21 @@ func demoUnits(ctx context.Context, pool *pgxpool.Pool) error {
 	})
 }
 
-func seed(ctx context.Context, tx pgx.Tx, hash string) error {
+func seed(ctx context.Context, tx pgx.Tx, hash string) (uuid.UUID, error) {
 	ids := map[string]uuid.UUID{} // "level:code" -> id
 
 	groupID := newID()
 	ids["group:SPJ"] = groupID
-	if _, err := tx.Exec(ctx, `INSERT INTO company_groups (id, code, name) VALUES ($1, 'SPJ', 'SPJ Group')`, groupID); err != nil {
-		return err
+	if _, err := tx.Exec(ctx, `INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'SPJ Group')`, groupID, demoGroupCode); err != nil {
+		return groupID, err
+	}
+	// The record that makes this group the demo for every later top-up (demoGroup).
+	if _, err := tx.Exec(ctx, `INSERT INTO demo_installations (group_id) VALUES ($1)`, groupID); err != nil {
+		return groupID, err
 	}
 
 	if err := addCategories(ctx, tx, groupID, ids); err != nil {
-		return err
+		return groupID, err
 	}
 
 	for _, c := range companies {
@@ -252,36 +319,37 @@ func seed(ctx context.Context, tx pgx.Tx, hash string) error {
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO companies (id, group_id, code, legal_name, short_name, base_currency, fiscal_year_start)
 			 VALUES ($1, $2, $3, $4, $5, 'INR', 4)`, cid, groupID, c.code, c.legal, c.short); err != nil {
-			return err
+			return groupID, err
 		}
 		for i, t := range c.types {
 			if _, err := tx.Exec(ctx,
 				`INSERT INTO company_business_types (company_id, business_type_id, is_primary) VALUES ($1, $2, $3)`,
 				cid, ids["type:"+t], i == 0); err != nil {
-				return err
+				return groupID, err
 			}
 		}
 		for _, b := range c.branches {
 			bid := newID()
 			ids["branch:"+c.code+"/"+b.code] = bid
-			loc, err := ensureLocation(ctx, tx, groupID, b.code, b.name, map[string]string{})
+			code := demoBranchCode[c.code+"/"+b.code]
+			loc, err := ensureLocation(ctx, tx, groupID, code, b.name, map[string]string{})
 			if err != nil {
-				return err
+				return groupID, err
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO branches (id, company_id, location_id, code, name, kind) VALUES ($1,$2,$3,$4,$5,$6)`,
-				bid, cid, loc, b.code, b.name, b.kind); err != nil {
-				return err
+				bid, cid, loc, code, b.name, b.kind); err != nil {
+				return groupID, err
 			}
 		}
 	}
 
 	roleIDs := map[string]uuid.UUID{}
 	if _, err := addRoles(ctx, tx, groupID, roleIDs); err != nil {
-		return err
+		return groupID, err
 	}
 
 	_, err := addUsers(ctx, tx, hash, ids, roleIDs)
-	return err
+	return groupID, err
 }
 
 // addRoles inserts the demo roles the group does not have yet, with their permissions, and
@@ -326,16 +394,10 @@ func addRoles(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, roleIDs map[str
 	return added, nil
 }
 
-// topUp adds the demo roles and users missing from an already seeded database, with their grants.
-func topUp(ctx context.Context, pool *pgxpool.Pool) error {
-	var groupID uuid.UUID
-	err := pool.QueryRow(ctx, `SELECT id FROM company_groups WHERE code = 'SPJ'`).Scan(&groupID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // not the demo organisation: leave it alone
-	}
-	if err != nil {
-		return err
-	}
+// topUp adds the demo roles and users missing from the demo group, with their grants. Grant
+// targets are looked up inside the demo group only.
+func topUp(ctx context.Context, pool *pgxpool.Pool, groupID uuid.UUID) error {
+	var err error
 	emails := make([]string, len(users))
 	for i, u := range users {
 		emails[i] = u.email
@@ -364,12 +426,14 @@ func topUp(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 		ids := map[string]uuid.UUID{}
 		rows, err := tx.Query(ctx, `
-			SELECT 'group:' || code, id FROM company_groups
-			UNION ALL SELECT 'category:' || code, id FROM business_categories
-			UNION ALL SELECT 'subCategory:' || code, id FROM business_sub_categories
-			UNION ALL SELECT 'type:' || code, id FROM business_types
-			UNION ALL SELECT 'company:' || code, id FROM companies
-			UNION ALL SELECT 'branch:' || c.code || '/' || b.code, b.id FROM branches b JOIN companies c ON c.id = b.company_id`)
+			SELECT 'group:' || code, id FROM company_groups WHERE id = $1
+			UNION ALL SELECT 'category:' || code, id FROM business_categories WHERE group_id = $1 AND deleted_at IS NULL
+			UNION ALL SELECT 'subCategory:' || s.code, s.id FROM business_sub_categories s
+			  JOIN business_categories k ON k.id = s.category_id WHERE k.group_id = $1 AND s.deleted_at IS NULL
+			UNION ALL SELECT 'type:' || t.code, t.id FROM business_types t JOIN business_sub_categories s ON s.id = t.sub_category_id
+			  JOIN business_categories k ON k.id = s.category_id WHERE k.group_id = $1 AND t.deleted_at IS NULL
+			UNION ALL SELECT 'company:' || code, id FROM companies WHERE group_id = $1
+			UNION ALL SELECT 'branch:' || c.code || '/' || b.code, b.id FROM branches b JOIN companies c ON c.id = b.company_id WHERE c.group_id = $1`, groupID)
 		if err != nil {
 			return err
 		}
@@ -380,7 +444,7 @@ func topUp(ctx context.Context, pool *pgxpool.Pool) error {
 				rows.Close()
 				return err
 			}
-			ids[k] = id
+			ids[demoLegacyKey(k)] = id
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
@@ -425,12 +489,54 @@ func addUsers(ctx context.Context, tx pgx.Tx, hash string, ids, roleIDs map[stri
 	return added, nil
 }
 
+// Demo codes (CODE-LOCK-01). A new demo database gets codes that meet the new-code rule: the
+// database refuses any other new code (00045). The demo definitions keep their short keys (the
+// codes demo databases made before B04 hold, such as SPJT/HO), and a database seeded earlier keeps
+// its codes: lookups accept both, so topping up an older demo database works as before.
+const demoGroupCode = "SPJG"
+
+var demoBranchCode = map[string]string{
+	"SPJT/HO": "HOMB", "SPJT/PUN": "PUNE", "SPJT/BHW": "BHWD",
+	"SPJE/HO": "HONK", "SPJE/NSK": "NSKP",
+	"SPJF/HO": "HOPN", "SPJF/CHK": "CHKN", "SPJF/DEP": "DEPO",
+	"SPJR/HO": "HOTN", "SPJR/AND": "ANDH", "SPJR/THN": "THNE",
+	"SPJL/HO": "HONM",
+}
+
+// demoKey turns a demo branch code, new or old, into its short key (HOMB and HO are both HO).
+func demoKey(code string) string {
+	for k, v := range demoBranchCode {
+		if v == code {
+			return k[strings.Index(k, "/")+1:]
+		}
+	}
+	return code
+}
+
+// demoLegacyKey normalises an "level:code" or "branch:COMPANY/CODE" key read from the database.
+func demoLegacyKey(k string) string {
+	if k == "group:"+demoGroupCode {
+		return "group:SPJ"
+	}
+	if rest, ok := strings.CutPrefix(k, "branch:"); ok {
+		if c, b, ok := strings.Cut(rest, "/"); ok {
+			return "branch:" + c + "/" + demoKey(b)
+		}
+	}
+	return k
+}
+
 // ensureLocation returns the group's location with this code and name, adding it when it is new.
+// It reads first and inserts only a new one: the database checks every new location code
+// (CODE-LOCK-01, 00045), so an insert that would only meet an existing row is not tried.
 func ensureLocation(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, code, name string, address any) (uuid.UUID, error) {
 	var id uuid.UUID
-	err := tx.QueryRow(ctx, `
-		INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (group_id, code, name) WHERE deleted_at IS NULL DO UPDATE SET code = EXCLUDED.code
-		RETURNING id`, newID(), groupID, code, name, address).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT id FROM locations WHERE group_id = $1 AND code = $2 AND name = $3 AND deleted_at IS NULL`,
+		groupID, code, name).Scan(&id)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return id, err
+	}
+	err = tx.QueryRow(ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+		newID(), groupID, code, name, address).Scan(&id)
 	return id, err
 }

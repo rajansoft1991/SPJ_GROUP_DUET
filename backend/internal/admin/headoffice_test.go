@@ -45,14 +45,14 @@ type orgFixture struct {
 func newOrg(t *testing.T, ctx context.Context, tx pgx.Tx) orgFixture {
 	t.Helper()
 	f := orgFixture{group: uuid.New(), a: uuid.New(), b: uuid.New()}
-	exec(t, ctx, tx, `INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'Synthetic group')`, f.group, "T"+f.group.String()[:8])
+	exec(t, ctx, tx, `INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'Synthetic group')`, f.group, freeGroupCode(t, tx))
 	for _, c := range []struct {
 		id         uuid.UUID
 		code, name string
-	}{{f.a, "CA", "Company A"}, {f.b, "CB", "Company B"}} {
+	}{{f.a, "COMA", "Company A"}, {f.b, "COMB", "Company B"}} {
 		insertCompany(t, tx, c.id, f.group, c.code, c.name, uuid.Nil)
 	}
-	for _, code := range []string{"L1", "L2", "L3", "L4", "L5", "L6"} {
+	for _, code := range []string{"LOC1", "LOC2", "LOC3", "LOC4", "LOC5", "LOC6"} {
 		l := uuid.New()
 		exec(t, ctx, tx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, '{"state":"Jharkhand"}')`,
 			l, f.group, code, "Synthetic "+code)
@@ -125,8 +125,8 @@ func TestMappingNeverMakesHeadOffice(t *testing.T) {
 	ctx, tx := begin(t, testPool(t))
 	f := newOrg(t, ctx, tx)
 	open(t, ctx, tx, f.a, f.locs[0])
-	if got := kinds(t, ctx, tx, f.a); got["L1"] != "branch" {
-		t.Fatalf("first mapped location became %q, want branch", got["L1"])
+	if got := kinds(t, ctx, tx, f.a); got["LOC1"] != "branch" {
+		t.Fatalf("first mapped location became %q, want branch", got["LOC1"])
 	}
 	for _, l := range []uuid.UUID{f.locs[5], f.locs[2], f.locs[4], f.locs[1], f.locs[3]} { // any order
 		open(t, ctx, tx, f.b, l)
@@ -146,7 +146,7 @@ func TestMappingNeverMakesHeadOffice(t *testing.T) {
 	if taken := open(t, ctx, tx, f.b, f.locs[0]); taken != nil {
 		t.Fatal("reopening an ordinary branch reported a head office change")
 	}
-	if k := kinds(t, ctx, tx, f.b)["L1"]; k != "branch" {
+	if k := kinds(t, ctx, tx, f.b)["LOC1"]; k != "branch" {
 		t.Fatalf("reopened branch is %q, want branch", k)
 	}
 }
@@ -155,8 +155,8 @@ func TestMappingNeverMakesHeadOffice(t *testing.T) {
 func TestReopenKeepsOtherKinds(t *testing.T) {
 	ctx, tx := begin(t, testPool(t))
 	f := newOrg(t, ctx, tx)
-	want := map[string]string{"L1": "plant", "L2": "warehouse", "L3": "store", "L4": "office"}
-	for i, code := range []string{"L1", "L2", "L3", "L4"} {
+	want := map[string]string{"LOC1": "plant", "LOC2": "warehouse", "LOC3": "store", "LOC4": "office"}
+	for i, code := range []string{"LOC1", "LOC2", "LOC3", "LOC4"} {
 		open(t, ctx, tx, f.a, f.locs[i])
 		exec(t, ctx, tx, `UPDATE branches SET kind = $3 WHERE company_id = $1 AND code = $2`, f.a, code, want[code])
 		if _, _, err := detach(ctx, tx, f.a, f.locs[i], false); err != nil {
@@ -180,13 +180,13 @@ func TestClosingHeadOffice(t *testing.T) {
 	for _, l := range f.locs[:3] {
 		open(t, ctx, tx, f.a, l)
 	}
-	exec(t, ctx, tx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'L1'`, f.a)
+	exec(t, ctx, tx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'LOC1'`, f.a)
 	_, _, err := detach(ctx, tx, f.a, f.locs[0], false)
 	var hc errHeadConfirm
 	if !errors.As(err, &hc) {
 		t.Fatalf("closing the head office without confirmation: %v, want errHeadConfirm", err)
 	}
-	if k := kinds(t, ctx, tx, f.a)["L1"]; k != "head_office" {
+	if k := kinds(t, ctx, tx, f.a)["LOC1"]; k != "head_office" {
 		t.Fatalf("refused close changed the head office to %q", k)
 	}
 	_, taken, err := detach(ctx, tx, f.a, f.locs[0], true)
@@ -194,16 +194,16 @@ func TestClosingHeadOffice(t *testing.T) {
 		t.Fatalf("confirmed close: %v %+v", err, taken)
 	}
 	got := kinds(t, ctx, tx, f.a)
-	if got["L1"] != "branch closed" || got["L2"] != "branch" || got["L3"] != "branch" || heads(t, ctx, tx, f.a) != 0 {
+	if got["LOC1"] != "branch closed" || got["LOC2"] != "branch" || got["LOC3"] != "branch" || heads(t, ctx, tx, f.a) != 0 {
 		t.Fatalf("after closing the head office: %v", got)
 	}
 	// A former head office that is still marked head office while closed (data from before
 	// ORG-01) reopens as an ordinary branch.
-	exec(t, ctx, tx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'L1'`, f.a)
+	exec(t, ctx, tx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'LOC1'`, f.a)
 	if taken := open(t, ctx, tx, f.a, f.locs[0]); taken == nil || taken.How != "reopened as a branch" {
 		t.Fatalf("reopened former head office: %+v", taken)
 	}
-	if k := kinds(t, ctx, tx, f.a)["L1"]; k != "branch" || heads(t, ctx, tx, f.a) != 0 {
+	if k := kinds(t, ctx, tx, f.a)["LOC1"]; k != "branch" || heads(t, ctx, tx, f.a) != 0 {
 		t.Fatalf("former head office reopened as %q", k)
 	}
 }
@@ -217,21 +217,21 @@ func TestOneOpenHeadOfficePerCompany(t *testing.T) {
 		open(t, ctx, tx, c, f.locs[0])
 		open(t, ctx, tx, c, f.locs[1])
 	}
-	exec(t, ctx, tx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'L1'`, f.a)
-	if k := kinds(t, ctx, tx, f.b)["L1"]; k != "branch" {
+	exec(t, ctx, tx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'LOC1'`, f.a)
+	if k := kinds(t, ctx, tx, f.b)["LOC1"]; k != "branch" {
 		t.Fatalf("company B at the same location became %q", k)
 	}
 	exec(t, ctx, tx, `SAVEPOINT s`)
-	_, err := tx.Exec(ctx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'L2'`, f.a)
+	_, err := tx.Exec(ctx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'LOC2'`, f.a)
 	if !isHeadClash(err) {
 		t.Fatalf("second open head office: %v, want the one-head-office index", err)
 	}
 	exec(t, ctx, tx, `ROLLBACK TO SAVEPOINT s`)
 	// Company B may have its own head office at the same location.
-	exec(t, ctx, tx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'L1'`, f.b)
+	exec(t, ctx, tx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'LOC1'`, f.b)
 	// A closed head office does not count.
-	exec(t, ctx, tx, `UPDATE branches SET is_active = false WHERE company_id = $1 AND code = 'L1'`, f.a)
-	exec(t, ctx, tx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'L2'`, f.a)
+	exec(t, ctx, tx, `UPDATE branches SET is_active = false WHERE company_id = $1 AND code = 'LOC1'`, f.a)
+	exec(t, ctx, tx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'LOC2'`, f.a)
 }
 
 // Case 20: a replacement that fails half way leaves the old head office as it was.
@@ -241,9 +241,9 @@ func TestFailedReplacementRollsBack(t *testing.T) {
 	f := newOrg(t, ctx, tx)
 	open(t, ctx, tx, f.a, f.locs[0])
 	open(t, ctx, tx, f.a, f.locs[1])
-	exec(t, ctx, tx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'L1'`, f.a)
+	exec(t, ctx, tx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'LOC1'`, f.a)
 	err := pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error { // a savepoint, like one request's transaction
-		if _, err := sub.Exec(ctx, `UPDATE branches SET kind = 'branch' WHERE company_id = $1 AND code = 'L1'`, f.a); err != nil {
+		if _, err := sub.Exec(ctx, `UPDATE branches SET kind = 'branch' WHERE company_id = $1 AND code = 'LOC1'`, f.a); err != nil {
 			return err
 		}
 		return errors.New("simulated failure before the new head office is set")
@@ -251,7 +251,7 @@ func TestFailedReplacementRollsBack(t *testing.T) {
 	if err == nil {
 		t.Fatal("simulated failure was not returned")
 	}
-	if got := kinds(t, ctx, tx, f.a); got["L1"] != "head_office" || got["L2"] != "branch" {
+	if got := kinds(t, ctx, tx, f.a); got["LOC1"] != "head_office" || got["LOC2"] != "branch" {
 		t.Fatalf("after a failed replacement: %v", got)
 	}
 }
@@ -292,7 +292,7 @@ func TestSimultaneousHeadOffice(t *testing.T) {
 				made <- code
 				return nil
 			})
-		}([]string{"L1", "L2", "L3", "L4", "L5", "L6"}[i])
+		}([]string{"LOC1", "LOC2", "LOC3", "LOC4", "LOC5", "LOC6"}[i])
 	}
 	wg.Wait()
 	close(made)
@@ -326,13 +326,13 @@ func TestIndexStopsRaceWithoutLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer t1.Rollback(ctx)
-	if _, err := t1.Exec(ctx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'L1'`, f.a); err != nil {
+	if _, err := t1.Exec(ctx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'LOC1'`, f.a); err != nil {
 		t.Fatal(err)
 	}
 	errc := make(chan error, 1)
 	go func() {
 		errc <- pgx.BeginFunc(ctx, pool, func(t2 pgx.Tx) error {
-			_, err := t2.Exec(ctx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'L2'`, f.a)
+			_, err := t2.Exec(ctx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'LOC2'`, f.a)
 			return err
 		})
 	}()

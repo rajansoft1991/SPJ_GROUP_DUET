@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"spjerp/internal/auth"
+	"spjerp/internal/codes"
 	"spjerp/internal/db"
 	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
@@ -35,10 +35,13 @@ type SetupInput struct {
 	// from an address or a city.
 	HeadOffice bool
 	// City is the head office's city, used only with HeadOffice.
-	City       string
-	Types      []string // business type codes; the first is primary
-	AdminEmail string
-	AdminName  string
+	City string
+	// HeadOfficeCode is the head office's code, needed with HeadOffice: exactly 4 letters or
+	// digits (CODE-LOCK-01). It is never filled in for the person.
+	HeadOfficeCode string
+	Types          []string // business type codes; the first is primary
+	AdminEmail     string
+	AdminName      string
 }
 
 // SetupResult is what the person running the setup needs to sign in.
@@ -47,12 +50,9 @@ type SetupResult struct {
 	AdminEmail   string
 	TempPassword string
 	HeadOffice   bool // whether a head office was made
+	// HeadOfficeCode is the head office's code as saved, when one was made.
+	HeadOfficeCode string
 }
-
-var (
-	setupCode  = regexp.MustCompile(`^[A-Z0-9]{2,10}$`)
-	setupGroup = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,29}$`)
-)
 
 // ParseHeadOfficeChoice reads the -head-office answer: yes or no. Empty means not answered.
 func ParseHeadOfficeChoice(s string) (choice, answered bool, err error) {
@@ -133,21 +133,21 @@ func Setup(ctx context.Context, pool *pgxpool.Pool, in SetupInput) (SetupResult,
 		}
 		if in.HeadOffice {
 			addr := map[string]string{"line1": "", "line2": "", "city": in.City, "state": in.State, "postalCode": ""}
-			loc, err := ensureLocation(ctx, tx, groupID, "HO", headOfficeName(in.City), addr)
+			loc, err := ensureLocation(ctx, tx, groupID, in.HeadOfficeCode, headOfficeName(in.City), addr)
 			if err != nil {
 				return err
 			}
 			branchID := newID()
 			if _, err := tx.Exec(ctx,
-				`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'HO', $4, 'head_office', $5)`,
-				branchID, companyID, loc, headOfficeName(in.City), addr); err != nil {
+				`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, $4, $5, 'head_office', $6)`,
+				branchID, companyID, loc, in.HeadOfficeCode, headOfficeName(in.City), addr); err != nil {
 				return err
 			}
 			// The explicit choice is recorded like every other head office designation (ORG-01 round 2),
 			// in this same transaction. The setup command runs before any user exists, so no user,
 			// address or browser is recorded: source "setup" says where the choice was made.
 			details, err := json.Marshal(map[string]any{
-				"company": in.ShortName, "branch": headOfficeName(in.City), "branchCode": "HO",
+				"company": in.ShortName, "branch": headOfficeName(in.City), "branchCode": in.HeadOfficeCode,
 				"previousKind": nil, "newKind": "head_office", "how": SetupHeadOfficeHow, "source": "setup",
 			})
 			if err != nil {
@@ -175,16 +175,34 @@ func Setup(ctx context.Context, pool *pgxpool.Pool, in SetupInput) (SetupResult,
 	if err != nil {
 		return res, err
 	}
-	return SetupResult{CompanyID: companyID, AdminEmail: in.AdminEmail, TempPassword: pw, HeadOffice: in.HeadOffice}, nil
+	out := SetupResult{CompanyID: companyID, AdminEmail: in.AdminEmail, TempPassword: pw, HeadOffice: in.HeadOffice}
+	if in.HeadOffice {
+		out.HeadOfficeCode = in.HeadOfficeCode
+	}
+	return out, nil
 }
 
 // SetupHeadOfficeHow is how the audit log describes a head office chosen with api -setup.
 const SetupHeadOfficeHow = "chosen at first setup"
 
 func normaliseSetup(in SetupInput) (SetupInput, error) {
-	in.GroupCode = strings.ToUpper(strings.TrimSpace(in.GroupCode))
+	var problems []string
+	// CODE-LOCK-01: the codes are checked before uppercasing and never padded, cut or replaced.
+	var msg string
+	if in.GroupCode, msg = codes.Check(codes.Group, in.GroupCode); msg != "" {
+		problems = append(problems, "-group-code: "+msg)
+	}
 	in.GroupName = strings.TrimSpace(in.GroupName)
-	in.CompanyCode = strings.ToUpper(strings.TrimSpace(in.CompanyCode))
+	if in.CompanyCode, msg = codes.Check(codes.Company, in.CompanyCode); msg != "" {
+		problems = append(problems, "-company-code: "+msg)
+	}
+	if in.HeadOffice {
+		if in.HeadOfficeCode, msg = codes.Check(codes.Branch, in.HeadOfficeCode); msg != "" {
+			problems = append(problems, "-head-office-code: "+msg)
+		}
+	} else if strings.TrimSpace(in.HeadOfficeCode) != "" {
+		problems = append(problems, "-head-office-code: give it only with -head-office yes")
+	}
 	in.LegalName, in.ShortName = strings.TrimSpace(in.LegalName), strings.TrimSpace(in.ShortName)
 	in.GSTIN = strings.ToUpper(strings.TrimSpace(in.GSTIN))
 	in.City = strings.TrimSpace(in.City)
@@ -201,15 +219,8 @@ func normaliseSetup(in SetupInput) (SetupInput, error) {
 	}
 	in.Types = types
 
-	var problems []string
-	if !setupGroup.MatchString(in.GroupCode) {
-		problems = append(problems, "-group-code: use 2 to 30 capital letters, digits or _, starting with a letter")
-	}
 	if len(in.GroupName) < 2 {
 		problems = append(problems, "-group-name: give the group's name")
-	}
-	if !setupCode.MatchString(in.CompanyCode) {
-		problems = append(problems, "-company-code: use 2 to 10 capital letters or digits")
 	}
 	if len(in.LegalName) < 2 || len(in.LegalName) > 160 {
 		problems = append(problems, "-legal-name: use 2 to 160 characters")

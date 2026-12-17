@@ -37,6 +37,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -697,6 +698,12 @@ func loadIDs() error {
 		env.ids.branch[c.Code] = map[string]string{}
 		for _, b := range c.Branches {
 			env.ids.branch[c.Code][b.Code] = b.ID
+			// A new install seeds the demo branches with 4-character codes (CODE-LOCK-01, B04);
+			// an upgraded one keeps the older codes. Tests name a demo branch by its older key.
+			if key, ok := demoBranchKey[c.Code+"/"+b.Code]; ok {
+				env.ids.branch[c.Code][key] = b.ID
+				demoBranchCode[c.Code+"/"+key] = b.Code
+			}
 		}
 	}
 	for _, code := range []string{"SPJT", "SPJE", "SPJF", "SPJR"} {
@@ -712,9 +719,41 @@ func co(code string) string { return "/c/" + env.ids.company[code] }
 
 func br(company, branch string) string { return env.ids.branch[company][branch] }
 
+// demoBranchKey maps the demo seed's 4-character branch codes (new installs since CODE-LOCK-01) to
+// the older keys the tests use; demoBranchCode is filled at start with the code a run actually has.
+var (
+	demoBranchKey = map[string]string{
+		"SPJT/HOMB": "HO", "SPJT/PUNE": "PUN", "SPJT/BHWD": "BHW",
+		"SPJE/HONK": "HO", "SPJE/NSKP": "NSK",
+		"SPJF/HOPN": "HO", "SPJF/CHKN": "CHK", "SPJF/DEPO": "DEP",
+		"SPJR/HOTN": "HO", "SPJR/ANDH": "AND", "SPJR/THNE": "THN",
+		"SPJL/HONM": "HO",
+	}
+	demoBranchCode = map[string]string{}
+)
+
+// demoCode is the code a demo branch has in this run: the older key on an upgraded database,
+// its 4-character code on a new install.
+func demoCode(company, key string) string {
+	if c, ok := demoBranchCode[company+"/"+key]; ok {
+		return c
+	}
+	return key
+}
+
 // unique returns a short code that no other run uses.
 func unique(prefix string) string {
 	return prefix + strings.ToUpper(strings.ReplaceAll(uuid.NewString()[:6], "-", ""))
+}
+
+var code4Seq atomic.Int64
+
+// code4 returns a 4-character code: the letter and a 3-digit number that no other call in this
+// run returns. It meets the company, branch and location rule of CODE-LOCK-01 (exactly 4 letters
+// or digits) and the older 2-to-10 rule, so the same test runs against every binary. Each run
+// has its own database, and the digits keep it apart from the demo codes, which are all letters.
+func code4(letter string) string {
+	return fmt.Sprintf("%s%03d", letter[:1], code4Seq.Add(1)%1000)
 }
 
 func today() string { return time.Now().In(ist).Format("2006-01-02") }

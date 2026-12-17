@@ -19,11 +19,15 @@ func newBranch(t *testing.T, c *client, company, state, stateCode, city string) 
 }
 
 // newBranchN adds a branch whose code has n characters, trying another code if one is taken.
+// A 4-character code comes from code4, which no other call in the run repeats.
 func newBranchN(t *testing.T, c *client, company, state, stateCode, city string, n int) string {
 	t.Helper()
 	pin := map[string]string{"27": "400001", "20": "834001", "10": "800001"}[stateCode]
 	for try := 0; ; try++ {
 		code := unique("B")[:n]
+		if n == 4 {
+			code = code4("B")
+		}
 		body := map[string]any{"code": code, "name": "Regression " + city + " " + code, "kind": "branch",
 			"address": map[string]string{"line1": "1 Test Road", "city": city, "state": state, "postalCode": pin}, "gstin": gstin(stateCode)}
 		if try < 5 {
@@ -125,7 +129,7 @@ func TestPR08_HRAttendanceLeavePayroll(t *testing.T) {
 	_, tpl, _ := a.raw("GET", pre+"/hr/employees/import/template", nil)
 	t.Logf("employee import template: %s", clip(tpl))
 	a.call("POST", pre+"/hr/employees/import", map[string]any{"csv": strings.SplitN(string(tpl), "\n", 2)[0] + "\n" +
-		code + ",Imported worker,HO,Clerk,Stores,,,01-04-2026,,01-01-1992,,,,,,,15000,5000,0,Yes,Yes,Yes,New,\n", "commit": true}, http.StatusOK)
+		code + ",Imported worker," + demoCode("SPJT", "HO") + ",Clerk,Stores,,,01-04-2026,,01-01-1992,,,,,,,15000,5000,0,Yes,Yes,Yes,New,\n", "commit": true}, http.StatusOK)
 	if !strings.Contains(a.get(pre+"/hr/employees?search="+code).S(), code) {
 		t.Error("the imported employee is missing")
 	}

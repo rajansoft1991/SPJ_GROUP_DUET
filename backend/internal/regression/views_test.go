@@ -17,7 +17,7 @@ func TestPR32_ScopeModesBranchMappingAndTypeGrants(t *testing.T) {
 		t.Fatalf("default scope mode is %q, want compatibility", m)
 	}
 	wh := typeID(t, a.get(pre+"/admin/group/"), "WHOLESALE")
-	code := unique("V")[:4]
+	code := code4("V")
 	addr := map[string]string{"line1": "8 Test Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}
 	bid := a.call("POST", pre+"/admin/branches", map[string]any{"code": code, "name": "Regression unmapped " + code, "kind": "branch",
 		"address": addr, "typeIds": []string{}}, http.StatusCreated).P("id").S()
@@ -66,8 +66,8 @@ func TestPR32_ScopeModesBranchMappingAndTypeGrants(t *testing.T) {
 	ravi.call("POST", "/auth/login", map[string]string{"email": "ravi@spj.local", "password": demoPassword}, http.StatusOK)
 	// Map the Andheri store to the retail type first, so only the grant decides.
 	retail := typeID(t, a.get(pre+"/admin/group/"), "RETAIL")
-	and := a.get(co("SPJR")+"/admin/branches").P("branches").Find("code", "AND")
-	put := map[string]any{"code": "AND", "name": and.P("name").S(), "kind": and.P("kind").S(), "address": and.P("address").v,
+	and := a.get(co("SPJR")+"/admin/branches").P("branches").Find("code", demoCode("SPJR", "AND"))
+	put := map[string]any{"code": demoCode("SPJR", "AND"), "name": and.P("name").S(), "kind": and.P("kind").S(), "address": and.P("address").v,
 		"gstin": and.P("gstin").S(), "typeIds": []string{retail}}
 	ok(t, a, "PUT", co("SPJR")+"/admin/branches/"+and.P("id").S(), put)
 	t.Cleanup(func() {

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 )
@@ -89,17 +90,24 @@ func (h *Handler) groupLocations(ctx context.Context, group uuid.UUID) ([]*group
 }
 
 type locationInput struct {
-	Code       string      `json:"code"`
+	// Code is given when adding. On an edit it may be left out or sent unchanged; a different
+	// code is refused, because a code is locked once it is created (CODE-LOCK-01).
+	Code       codes.Sent  `json:"code"`
 	Name       string      `json:"name"`
 	Address    address     `json:"address"`
 	CompanyIDs []uuid.UUID `json:"companyIds"`
+	code       string      // the checked code of a new location
 }
 
-func (in *locationInput) check() map[string]string {
-	in.Code, in.Name = strings.ToUpper(strings.TrimSpace(in.Code)), strings.TrimSpace(in.Name)
+func (in *locationInput) check(creating bool) map[string]string {
+	in.Name = strings.TrimSpace(in.Name)
 	f := map[string]string{}
-	if !branchCode.MatchString(in.Code) {
-		f["code"] = "Use 2 to 10 capital letters or digits."
+	if creating {
+		raw := in.Code.Value
+		var msg string
+		if in.code, msg = codes.Check(codes.Branch, raw); msg != "" {
+			f["code"] = msg
+		}
 	}
 	if len(in.Name) < 2 || len(in.Name) > 80 {
 		f["name"] = "Use 2 to 80 characters."
@@ -108,18 +116,23 @@ func (in *locationInput) check() map[string]string {
 	return f
 }
 
-// codeTaken returns the name of another location of the group that uses code, or "".
-func codeTaken(ctx context.Context, tx pgx.Tx, group uuid.UUID, code string, except uuid.UUID) (string, error) {
-	var name string
-	err := tx.QueryRow(ctx, `SELECT name FROM locations WHERE group_id = $1 AND code = $2 AND id <> $3 AND deleted_at IS NULL ORDER BY name LIMIT 1`,
-		group, code, except).Scan(&name)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+// codeTaken reports whether a location of the group already holds code, compared trimmed and
+// case-insensitively, deleted locations included (a closed code stays reserved). It first takes
+// the same transaction lock as the database's check (00045), so two people adding the same code
+// at once wait for each other and the second is refused instead of both passing the check.
+func codeTaken(ctx context.Context, tx pgx.Tx, group uuid.UUID, code string, except uuid.UUID) (bool, error) {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('locations:' || $1::text || ':' || $2, 45))`, group, code); err != nil {
+		return false, err
 	}
-	return name, err
+	var taken bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM locations WHERE group_id = $1 AND upper(btrim(code)) = $2 AND id <> $3)`,
+		group, code, except).Scan(&taken)
+	return taken, err
 }
 
-// syncLocation copies the location's code, name and address to every branch at it.
+// syncLocation copies the location's code, name and address to every branch at it. Codes are
+// locked (CODE-LOCK-01), so the copy never changes a branch's code; it keeps the name and address
+// the same.
 func syncLocation(ctx context.Context, tx pgx.Tx, loc uuid.UUID) error {
 	_, err := tx.Exec(ctx, `UPDATE branches b SET code = l.code, name = l.name, address = l.address
 		FROM locations l WHERE l.id = $1 AND b.location_id = l.id`, loc)
@@ -163,7 +176,12 @@ func attach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (opened bool
 		return false, nil, err
 	}
 	if other != "" {
-		return false, nil, errLocation{"companyIds", fmt.Sprintf("%s already has a location with code %s (%s). Change one of the codes first.", short, code, other)}
+		return false, nil, errLocation{"companyIds", fmt.Sprintf("%s already has a location with code %s (%s). Codes cannot change, so this location cannot be added to it.", short, code, other)}
+	}
+	// The new branch takes the location's code. A location made under an older rule has a code a
+	// new branch may not take (CODE-LOCK-01); it is refused and left for the owner to review.
+	if !codes.Conforms(codes.Branch, code) {
+		return false, nil, errLocation{"companyIds", fmt.Sprintf("%s: %s", short, legacyLocationMsg)}
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO branches (id, company_id, location_id, code, name, kind, address)
 		SELECT $1, $2, l.id, l.code, l.name, 'branch', l.address FROM locations l WHERE l.id = $3`,
@@ -234,7 +252,11 @@ func writeLocationErr(w http.ResponseWriter, r *http.Request, err error) {
 		invalid(w, map[string]string{le.field: le.msg})
 	case writeHeadErr(w, err):
 	case isUnique(err):
-		invalid(w, map[string]string{"code": "A company at this location already has another location with this code."})
+		invalid(w, map[string]string{"code": codes.MsgDuplicate})
+	case codeProblem(err) == "code_locked":
+		invalid(w, map[string]string{"code": codes.MsgLocked})
+	case codeProblem(err) == "code_format":
+		invalid(w, map[string]string{"code": codes.MsgFour})
 	default:
 		httpx.Internal(w, r, err)
 	}
@@ -263,7 +285,7 @@ func (h *Handler) createLocation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if f := in.check(); len(f) > 0 {
+	if f := in.check(true); len(f) > 0 {
 		invalid(w, f)
 		return
 	}
@@ -281,13 +303,13 @@ func (h *Handler) createLocation(w http.ResponseWriter, r *http.Request) {
 		if err := lockCompanies(q.ctx, tx, in.CompanyIDs); err != nil {
 			return err
 		}
-		if other, err := codeTaken(q.ctx, tx, q.nodes.group.ID, in.Code, uuid.Nil); err != nil {
+		if taken, err := codeTaken(q.ctx, tx, q.nodes.group.ID, in.code, uuid.Nil); err != nil {
 			return err
-		} else if other != "" {
-			return errLocation{"code", "Another location of the group uses this code: " + other + "."}
+		} else if taken {
+			return errLocation{"code", codes.MsgDuplicate}
 		}
 		if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)`,
-			id, q.nodes.group.ID, in.Code, in.Name, addr); err != nil {
+			id, q.nodes.group.ID, in.code, in.Name, addr); err != nil {
 			return err
 		}
 		for _, c := range in.CompanyIDs {
@@ -295,7 +317,7 @@ func (h *Handler) createLocation(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		q.audit(tx, "group.location_created", "location", id.String(), map[string]any{"location": in.Name, "code": in.Code, "companies": len(in.CompanyIDs)})
+		q.audit(tx, "group.location_created", "location", id.String(), map[string]any{"location": in.Name, "code": in.code, "companies": len(in.CompanyIDs)})
 		return nil
 	})
 	if err != nil {
@@ -325,10 +347,12 @@ func (h *Handler) locationInGroup(w http.ResponseWriter, r *http.Request, q *req
 	return id, code, name, true
 }
 
-// changeLocation saves a location's code, name and address and copies them to its branches.
-// The companies at the location are locked first, in id order, as every other change of their
-// branches does.
-func changeLocation(q *req, tx pgx.Tx, id uuid.UUID, oldCode, oldName string, in locationInput) error {
+// changeLocation saves a location's name and address and copies them to its branches. Its code
+// is locked (CODE-LOCK-01): sent is the code the edit named, and anything other than the stored
+// code (or nothing) is refused before any write. The companies at the location are locked first,
+// in id order, as every other change of their branches does, and the location row is read again
+// under that lock so the comparison is with the stored value of that moment.
+func changeLocation(q *req, tx pgx.Tx, id uuid.UUID, sent codes.Sent, oldName, name string, addr address) error {
 	rows, err := tx.Query(q.ctx, `SELECT DISTINCT company_id FROM branches WHERE location_id = $1`, id)
 	if err != nil {
 		return err
@@ -340,25 +364,22 @@ func changeLocation(q *req, tx pgx.Tx, id uuid.UUID, oldCode, oldName string, in
 	if err := lockCompanies(q.ctx, tx, companies); err != nil {
 		return err
 	}
-	if in.Code != oldCode {
-		if other, err := codeTaken(q.ctx, tx, q.nodes.group.ID, in.Code, id); err != nil {
-			return err
-		} else if other != "" {
-			return errLocation{"code", "Another location of the group uses this code: " + other + "."}
-		}
+	var stored string
+	if err := tx.QueryRow(q.ctx, `SELECT code FROM locations WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&stored); err != nil {
+		return err
 	}
-	addr, _ := json.Marshal(in.Address)
-	if _, err := tx.Exec(q.ctx, `UPDATE locations SET code = $2, name = $3, address = $4 WHERE id = $1`, id, in.Code, in.Name, addr); err != nil {
+	if !sent.Keeps(stored) {
+		return errLocation{"code", codes.MsgLocked}
+	}
+	a, _ := json.Marshal(addr)
+	if _, err := tx.Exec(q.ctx, `UPDATE locations SET name = $2, address = $3 WHERE id = $1`, id, name, a); err != nil {
 		return err
 	}
 	if err := syncLocation(q.ctx, tx, id); err != nil {
 		return err
 	}
-	details := map[string]any{"location": in.Name}
-	if oldCode != in.Code {
-		details["code"], details["previousCode"] = in.Code, oldCode
-	}
-	if oldName != in.Name {
+	details := map[string]any{"location": name}
+	if oldName != name {
 		details["previousName"] = oldName
 	}
 	q.audit(tx, "group.location_updated", "location", id.String(), details)
@@ -374,15 +395,15 @@ func (h *Handler) updateLocation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, oldCode, oldName, ok := h.locationInGroup(w, r, q)
+	id, _, oldName, ok := h.locationInGroup(w, r, q)
 	if !ok {
 		return
 	}
-	if f := in.check(); len(f) > 0 {
+	if f := in.check(false); len(f) > 0 {
 		invalid(w, f)
 		return
 	}
-	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error { return changeLocation(q, tx, id, oldCode, oldName, in) })
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error { return changeLocation(q, tx, id, in.Code, oldName, in.Name, in.Address) })
 	if err != nil {
 		writeLocationErr(w, r, err)
 		return

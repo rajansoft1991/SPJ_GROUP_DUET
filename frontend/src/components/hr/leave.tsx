@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox, EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
+import { CODE_LOCKED } from "@/lib/codes";
 import { BranchFilter, fieldErrors, formatDate, formError, HrPage, Loaded, Segmented, today, useDebounced } from "./shared";
 
 type Tab = "requests" | "balances" | "types";
@@ -457,7 +458,7 @@ function LeaveTypes({ types }: { types: LeaveType[] }) {
   );
 }
 
-function LeaveTypeDialog({ type, onClose }: { type: LeaveType | null; onClose: () => void }) {
+export function LeaveTypeDialog({ type, onClose }: { type: LeaveType | null; onClose: () => void }) {
   const { call, refresh } = usePeopleCall("hr");
   const [code, setCode] = useState(type?.code ?? "");
   const [name, setName] = useState(type?.name ?? "");
@@ -504,8 +505,17 @@ function LeaveTypeDialog({ type, onClose }: { type: LeaveType | null; onClose: (
       >
         {general && <Alert tone="error">{general}</Alert>}
         <div className="grid gap-4 sm:grid-cols-[7rem_minmax(0,1fr)]">
-          <Field label="Code" htmlFor="lt-code" error={errors.code}>
-            <Input id="lt-code" className="font-mono uppercase" maxLength={10} required value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} />
+          <Field label="Code" htmlFor="lt-code" error={errors.code} hint={type ? CODE_LOCKED : undefined}>
+            <Input
+              id="lt-code"
+              className="font-mono uppercase"
+              maxLength={10}
+              required
+              readOnly={!!type}
+              aria-readonly={!!type}
+              value={code}
+              onChange={(e) => !type && setCode(e.target.value.toUpperCase())}
+            />
           </Field>
           <Field label="Name" htmlFor="lt-name" error={errors.name}>
             <Input id="lt-name" maxLength={60} required value={name} onChange={(e) => setName(e.target.value)} />

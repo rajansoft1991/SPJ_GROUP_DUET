@@ -109,12 +109,12 @@ func newWorld(t *testing.T) *world {
 	w := &world{t: t, pool: pool, gA: uuid.New(), gB: uuid.New(), a1: uuid.New(), a2: uuid.New(), b1: uuid.New(),
 		users: map[string]uuid.UUID{}}
 	w.tag = w.gA.String()[:6]
-	w.sql(`INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'Synthetic group A'), ($3, $4, 'Synthetic group B')`,
-		w.gA, "MA"+w.tag, w.gB, "MB"+w.tag)
+	w.sql(`INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'Synthetic group A')`, w.gA, freeGroupCode(t, pool))
+	w.sql(`INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'Synthetic group B')`, w.gB, freeGroupCode(t, pool))
 	for _, c := range []struct {
 		id, g uuid.UUID
 		code  string
-	}{{w.a1, w.gA, "A1"}, {w.a2, w.gA, "A2"}, {w.b1, w.gB, "B1"}} {
+	}{{w.a1, w.gA, "COA1"}, {w.a2, w.gA, "COA2"}, {w.b1, w.gB, "COB1"}} {
 		insertCompany(t, pool, c.id, c.g, c.code, "Synthetic "+c.code, uuid.Nil)
 		w.sql(`INSERT INTO company_modules (company_id, module_id, enabled)
 			SELECT $1, id, true FROM modules WHERE code IN ('admin', 'inventory')`, c.id)
@@ -292,7 +292,7 @@ func TestUnitSharedInGroupOnly(t *testing.T) {
 	}
 	last := history[0].(map[string]any)
 	active, _ := last["details"].(map[string]any)["active"].(map[string]any)
-	if last["action"] != "master.uom_deactivated" || active["from"] != true || active["to"] != false || last["company"] != "Synthetic A2" {
+	if last["action"] != "master.uom_deactivated" || active["from"] != true || active["to"] != false || last["company"] != "Synthetic COA2" {
 		t.Fatalf("deactivation entry: %v", last)
 	}
 	if first := history[1].(map[string]any); first["action"] != "master.uom_created" || first["details"].(map[string]any)["name"] != "Metric tonnes" {

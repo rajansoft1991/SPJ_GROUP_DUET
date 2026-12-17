@@ -512,16 +512,34 @@ func TestG7Rehearsal(t *testing.T) {
 		t.Fatal(err)
 	}
 	ac, an, aa, aact, ag, aloc := branch(w.br["A-RNC"])
-	editBranch(w.co["B"], w.br["B-RNC"], map[string]any{"code": "RNB", "name": "Ranchi Fuel Depot", "kind": "head_office", "gstin": "20AAAAA0000A1Z5",
-		"address": map[string]string{"line1": "7 Depot Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834002"}})
+	// CODE-LOCK-01 (B04) reconciles B03's F15 step: a code is locked after creation, so Beta's
+	// try to change its Ranchi code (RNC to RNB) is refused at the code field and changes nothing
+	// at either company; the same edit without a new code saves the name, address and GSTIN. The
+	// B03 record of Rajan's approval of independent per-company edits stands; only the code part
+	// of the edit is now refused.
+	bc0, bn0, ba0, bact0, bg0, bloc0 := branch(w.br["B-RNC"])
+	rnb := map[string]any{"code": "RNB", "name": "Ranchi Fuel Depot", "kind": "head_office", "gstin": "20AAAAA0000A1Z5",
+		"address": map[string]string{"line1": "7 Depot Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834002"}}
+	st, b := call(t, super, ts.URL, "PUT", fmt.Sprintf("/c/%s/admin/branches/%s", w.co["B"], w.br["B-RNC"]), rnb, nil)
+	if st != 422 || !strings.Contains(string(b), `"code":"Code is locked after creation."`) {
+		t.Fatalf("Beta's code change: %d %s", st, b)
+	}
+	if c, n, a, act, g, l := branch(w.br["B-RNC"]); c != bc0 || n != bn0 || a != ba0 || act != bact0 || g != bg0 || l != bloc0 {
+		t.Fatalf("Beta's Ranchi changed by a refused code edit: %s %s %s", c, n, a)
+	}
+	if c2, n2, a2, act2, g2, l2 := branch(w.br["A-RNC"]); c2 != ac || n2 != an || a2 != aa || act2 != aact || g2 != ag || l2 != aloc {
+		t.Fatalf("Alpha changed by Beta's refused code edit: %s %s %s", c2, n2, a2)
+	}
+	rnb["code"] = bc0
+	editBranch(w.co["B"], w.br["B-RNC"], rnb)
 	bc, bn, ba, _, bg, bloc := branch(w.br["B-RNC"])
-	if bc != "RNB" || bn != "Ranchi Fuel Depot" || !strings.Contains(ba, "7 Depot Road") || bg != "20AAAAA0000A1Z5" || bloc == aloc {
+	if bc != "RNC" || bn != "Ranchi Fuel Depot" || !strings.Contains(ba, "7 Depot Road") || bg != "20AAAAA0000A1Z5" || bloc == aloc {
 		t.Fatalf("Beta's edit not saved: %s %s %s %s", bc, bn, ba, bg)
 	}
 	if c2, n2, a2, act2, g2, l2 := branch(w.br["A-RNC"]); c2 != ac || n2 != an || a2 != aa || act2 != aact || g2 != ag || l2 != aloc {
 		t.Fatalf("Alpha changed by Beta's edit: %s %s %s", c2, n2, a2)
 	}
-	t.Log("Beta Fuels changed its Ranchi code (RNC to RNB), name, address and GSTIN through the API; Alpha Traders' Ranchi branch is unchanged")
+	t.Log("Beta Fuels' try to change its Ranchi code (RNC to RNB) was refused (code locked) and changed nothing at either company; its name, address and GSTIN edit was saved; Alpha Traders' Ranchi branch is unchanged")
 	// Same address: Alpha's two Palamu records (PLM and PLF) share one address and stay independent.
 	pc1, pn1, pa1, _, _, _ := branch(w.br["A-PLM"])
 	editBranch(w.co["A"], w.br["A-PLF"], map[string]any{"name": "Palamu Fertilizer Godown", "kind": "warehouse",
@@ -544,22 +562,32 @@ func TestG7Rehearsal(t *testing.T) {
 	// Alpha's side: Alpha changes its Daltonganj code, name and address and closes it; Beta's
 	// Daltonganj, just reopened, is unchanged.
 	bdc, bdn, bda, bdAct, bdg, _ := branch(w.br["B-DTG"])
-	editBranch(w.co["A"], w.br["A-DTG"], map[string]any{"code": "DTA", "name": "Daltonganj Retail", "kind": "branch", "isActive": false,
-		"address": map[string]string{"line1": "11 Bazaar", "city": "Daltonganj", "state": "Jharkhand", "postalCode": "822102"}})
-	if c, n, a, act, _, _ := branch(w.br["A-DTG"]); c != "DTA" || n != "Daltonganj Retail" || !strings.Contains(a, "11 Bazaar") || act {
+	adc0, adn0, ada0, adact0, _, _ := branch(w.br["A-DTG"])
+	dta := map[string]any{"code": "DTA", "name": "Daltonganj Retail", "kind": "branch", "isActive": false,
+		"address": map[string]string{"line1": "11 Bazaar", "city": "Daltonganj", "state": "Jharkhand", "postalCode": "822102"}}
+	if st, b := call(t, super, ts.URL, "PUT", fmt.Sprintf("/c/%s/admin/branches/%s", w.co["A"], w.br["A-DTG"]), dta, nil); st != 422 ||
+		!strings.Contains(string(b), `"code":"Code is locked after creation."`) {
+		t.Fatalf("Alpha's code change: %d %s", st, b)
+	}
+	if c, n, a, act, _, _ := branch(w.br["A-DTG"]); c != adc0 || n != adn0 || a != ada0 || act != adact0 {
+		t.Fatal("Alpha's Daltonganj changed by a refused code edit")
+	}
+	delete(dta, "code") // omitted keeps the stored code
+	editBranch(w.co["A"], w.br["A-DTG"], dta)
+	if c, n, a, act, _, _ := branch(w.br["A-DTG"]); c != "DTG" || n != "Daltonganj Retail" || !strings.Contains(a, "11 Bazaar") || act {
 		t.Fatalf("Alpha's Daltonganj edit not saved: %s %s %s %v", c, n, a, act)
 	}
 	if c, n, a, act, g, _ := branch(w.br["B-DTG"]); c != bdc || n != bdn || a != bda || act != bdAct || g != bdg {
 		t.Fatal("Beta's Daltonganj changed by Alpha's edit")
 	}
-	t.Log("Alpha Traders changed its Daltonganj code (DTG to DTA), name and address and closed it; Beta Fuels' Daltonganj is unchanged and still open")
+	t.Log("Alpha Traders' try to change its Daltonganj code (DTG to DTA) was refused and changed nothing; with the code left out its name and address edit and the close were saved; Beta Fuels' Daltonganj is unchanged and still open")
 	// Access: a branch grant at Beta's Ranchi gives nothing at Alpha's Ranchi.
 	if st, b := call(t, super, ts.URL, "POST", fmt.Sprintf("/c/%s/admin/grants", w.co["B"]), map[string]any{"userId": w.user, "roleId": w.role,
 		"level": "branch", "targetId": w.br["B-RNC"]}, nil); st != 201 && st != 200 {
 		t.Fatalf("grant: %d %s", st, b)
 	}
 	uc := login(w.userEmail)
-	st, b := call(t, uc, ts.URL, "GET", fmt.Sprintf("/c/%s/me/permissions", w.co["B"]), nil, nil)
+	st, b = call(t, uc, ts.URL, "GET", fmt.Sprintf("/c/%s/me/permissions", w.co["B"]), nil, nil)
 	var perms struct {
 		BranchPermissions map[string]any `json:"branchPermissions"`
 	}
@@ -602,17 +630,33 @@ func TestG7Rehearsal(t *testing.T) {
 			uuid.New(), w.group["G1"], code, company)
 		return err
 	}
-	if err := try(w.co["B"], "GYA"); err == nil || !strings.Contains(err.Error(), "g7_locations_company_code") {
-		t.Fatalf("Beta reused its closed code GYA: %v", err)
+	// Since CODE-LOCK-01 a new location code is exactly 4 letters or digits, so the old 3-letter
+	// codes cannot be added again at all (code_format) ...
+	for _, c := range []struct {
+		co   string
+		code string
+	}{{"B", "GYA"}, {"A", "RNC"}, {"B", "PLM"}} {
+		if err := try(w.co[c.co], c.code); err == nil || !strings.Contains(err.Error(), "must match") {
+			t.Fatalf("new 3-letter code %s accepted: %v", c.code, err)
+		}
 	}
-	if err := try(w.co["A"], "RNC"); err == nil {
-		t.Fatal("Alpha reused its own code RNC")
+	// ... and with codes that meet the rule the rehearsed G7 rule holds: unique per company, a
+	// closed (deleted) code stays reserved, and another company may use the same code.
+	if err := try(w.co["B"], "PLM1"); err != nil {
+		t.Fatalf("Beta could not add PLM1: %v", err)
 	}
-	if err := try(w.co["B"], "PLM"); err != nil {
-		t.Fatalf("Beta could not use Alpha's code PLM: %v", err)
+	if err := try(w.co["A"], "PLM1"); err != nil {
+		t.Fatalf("Alpha could not use Beta's code PLM1: %v", err)
+	}
+	if err := try(w.co["B"], "PLM1"); err == nil || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("Beta reused its own code PLM1: %v", err)
+	}
+	pool.Exec(ctx, `UPDATE locations SET deleted_at = now() WHERE name = 'Synthetic code check' AND company_id = $1`, w.co["B"])
+	if err := try(w.co["B"], "plm1 "); err == nil {
+		t.Fatal("Beta reused its closed code PLM1 (compared trimmed and case-insensitively)")
 	}
 	pool.Exec(ctx, `DELETE FROM locations WHERE name = 'Synthetic code check'`)
-	t.Log("codes: Beta cannot reuse its closed code GYA or Alpha its own RNC; Beta may use Alpha's PLM (unique per company)")
+	t.Log("codes: new 3-letter codes (GYA, RNC, PLM) are refused by the CODE-LOCK-01 rule; with 4-character codes Beta cannot reuse its own or its closed PLM1, and Alpha may use PLM1 (unique per company)")
 
 	// 10. A reversal after edits is refused with nothing changed.
 	edited := g7State(t, pool)
@@ -650,75 +694,79 @@ func seedG7World(t *testing.T, pool *pgxpool.Pool) g7World {
 		}
 	}
 	w := g7World{group: map[string]uuid.UUID{}, co: map[string]uuid.UUID{}, coName: map[string]string{}, br: map[string]uuid.UUID{}}
+	// The world stands for data made before CODE-LOCK-01 (3-letter location codes such as RNC, as
+	// in Rajan's own branches), so its rows go in with the new-code check off; see withLegacyCodes.
 	types := map[string]uuid.UUID{}
-	for _, g := range []struct{ key, code, name string }{{"G1", "SYN", "Synthetic Group"}, {"G2", "SYN2", "Second Synthetic Group"}, {"G3", "SYN3", "Ambiguous Synthetic Group"}} {
-		w.group[g.key] = uuid.New()
-		exec(`INSERT INTO company_groups (id, code, name) VALUES ($1, $2, $3)`, w.group[g.key], g.code, g.name)
-		cat, sub := uuid.New(), uuid.New()
-		exec(`INSERT INTO business_categories (id, group_id, code, name) VALUES ($1, $2, 'TRD', 'Trading and fuels')`, cat, w.group[g.key])
-		exec(`INSERT INTO business_sub_categories (id, category_id, code, name) VALUES ($1, $2, 'GEN', 'General')`, sub, cat)
-		for _, ty := range []string{"Trading", "Petroleum", "Fertilizer"} {
-			id := uuid.New()
-			types[g.key+ty] = id
-			exec(`INSERT INTO business_types (id, sub_category_id, code, name) VALUES ($1, $2, $3, $4)`, id, sub, strings.ToUpper(ty[:3]), ty)
-		}
-	}
-	for _, c := range []struct{ key, group, code, name, primary, other string }{
-		{"A", "G1", "ALPHA", "Alpha Traders", "Trading", "Fertilizer"},
-		{"B", "G1", "BETA", "Beta Fuels", "Petroleum", ""},
-		{"C", "G2", "GAMMA", "Gamma Stores", "Trading", ""},
-		{"D", "G2", "DELTA", "Delta Agro", "Fertilizer", ""},
-		{"E", "G3", "EPS", "Epsilon Mills", "Trading", ""},
-	} {
-		w.co[c.key], w.coName[c.key] = uuid.New(), c.name
-		insertCompany(t, pool, w.co[c.key], w.group[c.group], c.code, c.name, types[c.group+c.primary])
-		exec(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code IN ('admin', 'inventory')`, w.co[c.key])
-		if c.other != "" {
-			exec(`INSERT INTO company_business_types (company_id, business_type_id) VALUES ($1, $2)`, w.co[c.key], types[c.group+c.other])
-		}
-	}
-	addr := func(line, city, pin string) string {
-		b, _ := json.Marshal(map[string]string{"line1": line, "line2": "", "city": city, "state": "Jharkhand", "postalCode": pin})
-		return string(b)
-	}
 	locs := map[string]uuid.UUID{}
-	for _, l := range []struct{ key, group, code, name, addr string }{
-		{"L1", "G1", "RNC", "Ranchi", addr("1 Main Road", "Ranchi", "834001")},
-		{"L2", "G1", "PLM", "Palamu", addr("5 Station Road", "Palamu", "822101")},
-		{"L3", "G1", "PLF", "Palamu Fertilizer", addr("5 Station Road", "Palamu", "822101")},
-		{"L4", "G1", "DTG", "Daltonganj", addr("9 Bazaar", "Daltonganj", "822102")},
-		{"L5", "G1", "GYA", "Gaya", addr("3 Ring Road", "Gaya", "823001")},
-		{"L6", "G1", "HZB", "Hazaribagh", addr("2 Lake Road", "Hazaribagh", "825301")},
-		{"M1", "G2", "RNC", "Ranchi", addr("1 Main Road", "Ranchi", "834001")},
-		{"N1", "G3", "BKR", "Bokaro", addr("4 Sector Road", "Bokaro", "827001")},
-		{"N2", "G3", "JSR", "Jamshedpur", addr("6 Steel Road", "Jamshedpur", "831001")},
-	} {
-		locs[l.key] = uuid.New()
-		exec(`INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)`, locs[l.key], w.group[l.group], l.code, l.name, l.addr)
-	}
-	for _, b := range []struct {
-		key, co, loc, kind, ty string
-		active                 bool
-	}{
-		{"A-RNC", "A", "L1", "branch", "Trading", true},
-		{"B-RNC", "B", "L1", "head_office", "Petroleum", true},
-		{"A-PLM", "A", "L2", "head_office", "Trading", true},
-		{"A-PLF", "A", "L3", "warehouse", "Fertilizer", true},
-		{"A-DTG", "A", "L4", "branch", "Trading", true},
-		{"B-DTG", "B", "L4", "branch", "Petroleum", false},
-		{"B-GYA", "B", "L5", "branch", "Petroleum", false},
-		{"C-RNC", "C", "M1", "branch", "Trading", true},
-		{"D-RNC", "D", "M1", "branch", "Fertilizer", true},
-		{"E-BKR", "E", "N1", "branch", "Trading", true},
-		{"E-JSR", "E", "N2", "branch", "Trading", true},
-	} {
-		w.br[b.key] = uuid.New()
-		group := map[string]string{"A": "G1", "B": "G1", "C": "G2", "D": "G2", "E": "G3"}[b.co]
-		exec(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address, is_active)
-			SELECT $1, $2, l.id, l.code, l.name, $3, l.address, $4 FROM locations l WHERE l.id = $5`, w.br[b.key], w.co[b.co], b.kind, b.active, locs[b.loc])
-		exec(`INSERT INTO branch_business_types (branch_id, company_id, business_type_id) VALUES ($1, $2, $3)`, w.br[b.key], w.co[b.co], types[group+b.ty])
-		exec(`INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year, next_no) VALUES ($1, $2, 'sales_invoice', 2026, 17)`, w.co[b.co], w.br[b.key])
-	}
+	withLegacyCodes(t, pool, func() {
+		for _, g := range []struct{ key, code, name string }{{"G1", "SYN", "Synthetic Group"}, {"G2", "SYN2", "Second Synthetic Group"}, {"G3", "SYN3", "Ambiguous Synthetic Group"}} {
+			w.group[g.key] = uuid.New()
+			exec(`INSERT INTO company_groups (id, code, name) VALUES ($1, $2, $3)`, w.group[g.key], g.code, g.name)
+			cat, sub := uuid.New(), uuid.New()
+			exec(`INSERT INTO business_categories (id, group_id, code, name) VALUES ($1, $2, 'TRD', 'Trading and fuels')`, cat, w.group[g.key])
+			exec(`INSERT INTO business_sub_categories (id, category_id, code, name) VALUES ($1, $2, 'GEN', 'General')`, sub, cat)
+			for _, ty := range []string{"Trading", "Petroleum", "Fertilizer"} {
+				id := uuid.New()
+				types[g.key+ty] = id
+				exec(`INSERT INTO business_types (id, sub_category_id, code, name) VALUES ($1, $2, $3, $4)`, id, sub, strings.ToUpper(ty[:3]), ty)
+			}
+		}
+		for _, c := range []struct{ key, group, code, name, primary, other string }{
+			{"A", "G1", "ALPHA", "Alpha Traders", "Trading", "Fertilizer"},
+			{"B", "G1", "BETA", "Beta Fuels", "Petroleum", ""},
+			{"C", "G2", "GAMMA", "Gamma Stores", "Trading", ""},
+			{"D", "G2", "DELTA", "Delta Agro", "Fertilizer", ""},
+			{"E", "G3", "EPS", "Epsilon Mills", "Trading", ""},
+		} {
+			w.co[c.key], w.coName[c.key] = uuid.New(), c.name
+			insertCompany(t, pool, w.co[c.key], w.group[c.group], c.code, c.name, types[c.group+c.primary])
+			exec(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code IN ('admin', 'inventory')`, w.co[c.key])
+			if c.other != "" {
+				exec(`INSERT INTO company_business_types (company_id, business_type_id) VALUES ($1, $2)`, w.co[c.key], types[c.group+c.other])
+			}
+		}
+		addr := func(line, city, pin string) string {
+			b, _ := json.Marshal(map[string]string{"line1": line, "line2": "", "city": city, "state": "Jharkhand", "postalCode": pin})
+			return string(b)
+		}
+		for _, l := range []struct{ key, group, code, name, addr string }{
+			{"L1", "G1", "RNC", "Ranchi", addr("1 Main Road", "Ranchi", "834001")},
+			{"L2", "G1", "PLM", "Palamu", addr("5 Station Road", "Palamu", "822101")},
+			{"L3", "G1", "PLF", "Palamu Fertilizer", addr("5 Station Road", "Palamu", "822101")},
+			{"L4", "G1", "DTG", "Daltonganj", addr("9 Bazaar", "Daltonganj", "822102")},
+			{"L5", "G1", "GYA", "Gaya", addr("3 Ring Road", "Gaya", "823001")},
+			{"L6", "G1", "HZB", "Hazaribagh", addr("2 Lake Road", "Hazaribagh", "825301")},
+			{"M1", "G2", "RNC", "Ranchi", addr("1 Main Road", "Ranchi", "834001")},
+			{"N1", "G3", "BKR", "Bokaro", addr("4 Sector Road", "Bokaro", "827001")},
+			{"N2", "G3", "JSR", "Jamshedpur", addr("6 Steel Road", "Jamshedpur", "831001")},
+		} {
+			locs[l.key] = uuid.New()
+			exec(`INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)`, locs[l.key], w.group[l.group], l.code, l.name, l.addr)
+		}
+		for _, b := range []struct {
+			key, co, loc, kind, ty string
+			active                 bool
+		}{
+			{"A-RNC", "A", "L1", "branch", "Trading", true},
+			{"B-RNC", "B", "L1", "head_office", "Petroleum", true},
+			{"A-PLM", "A", "L2", "head_office", "Trading", true},
+			{"A-PLF", "A", "L3", "warehouse", "Fertilizer", true},
+			{"A-DTG", "A", "L4", "branch", "Trading", true},
+			{"B-DTG", "B", "L4", "branch", "Petroleum", false},
+			{"B-GYA", "B", "L5", "branch", "Petroleum", false},
+			{"C-RNC", "C", "M1", "branch", "Trading", true},
+			{"D-RNC", "D", "M1", "branch", "Fertilizer", true},
+			{"E-BKR", "E", "N1", "branch", "Trading", true},
+			{"E-JSR", "E", "N2", "branch", "Trading", true},
+		} {
+			w.br[b.key] = uuid.New()
+			group := map[string]string{"A": "G1", "B": "G1", "C": "G2", "D": "G2", "E": "G3"}[b.co]
+			exec(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address, is_active)
+				SELECT $1, $2, l.id, l.code, l.name, $3, l.address, $4 FROM locations l WHERE l.id = $5`, w.br[b.key], w.co[b.co], b.kind, b.active, locs[b.loc])
+			exec(`INSERT INTO branch_business_types (branch_id, company_id, business_type_id) VALUES ($1, $2, $3)`, w.br[b.key], w.co[b.co], types[group+b.ty])
+			exec(`INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year, next_no) VALUES ($1, $2, 'sales_invoice', 2026, 17)`, w.co[b.co], w.br[b.key])
+		}
+	})
 	// Ambiguous records in G3: a drifted branch name and a deleted location still in use.
 	exec(`UPDATE branches SET name = 'Bokaro Old Name' WHERE id = $1`, w.br["E-BKR"])
 	exec(`UPDATE locations SET deleted_at = now() WHERE id = $1`, locs["N2"])

@@ -229,7 +229,7 @@ flowchart TD
 
 - Go packages: none
 - Tables: none
-- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api.ts`, `lib/documents.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
+- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api.ts`, `lib/documents.ts`, `lib/f21-decision-path.test.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
 
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 
@@ -237,15 +237,15 @@ flowchart TD
 - Tables: `audit_log`
 - Frontend: `app/c/[companyId]/admin/audit`
 
-**Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout and CSV import parsing. No tables.
+**Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
 
-- Go packages: `internal/csvimport`, `internal/pdfdoc`, `internal/tax`
+- Go packages: `internal/codes`, `internal/csvimport`, `internal/pdfdoc`, `internal/tax`
 - Tables: none
 - Frontend: none
 
 **Identity and access** (`identity`, layer 2). Sign-in, sessions, passwords, MFA, roles, permissions and the operational scope check (company, branch and business type selection).
 
-- Go packages: `internal/auth`, `internal/authz`, `internal/opscope`
+- Go packages: `internal/auth`, `internal/authz`, `internal/f20matrix`, `internal/f22access`, `internal/opscope`
 - Tables: `actions`, `mfa_challenges`, `mfa_recovery_codes`, `password_history`, `password_reset_tokens`, `resource_actions`, `resources`, `role_approval_limits`, `role_assignments`, `role_permissions`, `roles`, `sessions`, `user_permission_overrides`, `users`
 - Frontend: `app/(auth)/change-password`, `app/(auth)/forgot-password`, `app/(auth)/layout.tsx`, `app/(auth)/login`, `app/(auth)/reset-password`, `app/(auth)/setup-two-step`, `app/c/[companyId]/account`, `app/c/[companyId]/admin/roles`, `app/c/[companyId]/admin/users`, `app/select-company`, `components/account`, `components/auth`, `lib/context-steps.ts`, `lib/entry-context.test.tsx`, `lib/form-context.ts`, `lib/operational-context.ts`, `lib/password-policy.ts`, `lib/permissions.ts`, `lib/preference-defaults.ts`, `lib/preferences.tsx`, `lib/session.tsx`, `proxy.ts`
 
@@ -281,7 +281,7 @@ flowchart TD
 
 **HR and payroll** (`hr`, layer 4). Employees, attendance, leave and payroll.
 
-- Go packages: `internal/hr`
+- Go packages: `internal/f19rehearsal`, `internal/hr`
 - Tables: `attendance`, `employees`, `leave_requests`, `leave_types`, `payroll_runs`, `payroll_settings`, `payslips`
 - Frontend: `app/c/[companyId]/hr`, `app/c/[companyId]/payroll`, `components/hr`, `components/payroll`, `lib/hr.ts`
 
@@ -295,7 +295,7 @@ flowchart TD
 
 - Go packages: `internal/admin`, `internal/g7rehearsal`, `internal/recyclebin`
 - Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `locations`, `modules`, `number_series`
-- Frontend: `app/c/[companyId]/admin`, `components/admin`, `lib/admin.ts`, `lib/recyclebin.ts`
+- Frontend: `app/c/[companyId]/admin`, `components/admin`, `lib/admin.ts`, `lib/codes.test.ts`, `lib/codes.ts`, `lib/recyclebin.ts`
 
 **Purchase** (`purchase`, layer 4). Suppliers, goods receipts and purchase bills.
 
@@ -324,7 +324,7 @@ flowchart TD
 **Operations** (`operations`, layer 5). Backup and restore, release and upgrade checks, readiness, database roles, demo seed data, recovery and regression evidence, and this boundary check.
 
 - Go packages: `internal/apicontract`, `internal/archcheck`, `internal/backup`, `internal/dbroles`, `internal/readiness`, `internal/recovery`, `internal/regression`, `internal/release`, `internal/seed`
-- Tables: `release_log`, `release_state`, `restore_pending`
+- Tables: `demo_installations`, `release_log`, `release_state`, `restore_pending`
 - Frontend: `app/c/[companyId]/admin/backups`, `lib/backup.ts`
 
 **API composition** (`composition`, layer 6). The API binary: wires every module's handlers into the versioned router.
@@ -444,7 +444,7 @@ flowchart TD
 | operations | identity | actions, resource_actions, resources, roles, users | user names on documents and audit views |
 | operations | inventory | boms, items, stock_docs | release backfill and demo seed checks |
 | operations | ledger-engine | accounts, journal_entries | release backfill and demo seed checks |
-| operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, modules | company, branch and business type context |
+| operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, locations, modules | company, branch and business type context |
 | operations | purchase | suppliers | release backfill and demo seed checks |
 | operations | sales | customers | release backfill and demo seed checks |
 | operations | stock-engine | stock_moves | release backfill and demo seed checks |

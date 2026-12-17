@@ -43,16 +43,15 @@ func newRaceOrg(t *testing.T) *raceOrg {
 	ctx := context.Background()
 	o := &raceOrg{t: t, pool: pool, h: NewHandler(pool, authz.NewEngine(pool), nil), user: uuid.New(), group: uuid.New(),
 		a: uuid.New(), b: uuid.New(), c: uuid.New(), loc: map[string]uuid.UUID{}, branches: map[uuid.UUID]map[string]uuid.UUID{}}
-	tag := o.group.String()[:6]
-	o.sql(`INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'Synthetic race group')`, o.group, "R"+tag)
+	o.sql(`INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'Synthetic race group')`, o.group, freeGroupCode(t, pool))
 	for _, c := range []struct {
 		id   uuid.UUID
 		code string
-	}{{o.a, "RA"}, {o.b, "RB"}, {o.c, "RC"}} {
-		insertCompany(t, pool, c.id, o.group, c.code+tag, "Synthetic "+c.code, uuid.Nil)
+	}{{o.a, "RCOA"}, {o.b, "RCOB"}, {o.c, "RCOC"}} {
+		insertCompany(t, pool, c.id, o.group, c.code, "Synthetic "+c.code, uuid.Nil)
 		o.branches[c.id] = map[string]uuid.UUID{}
 	}
-	for _, code := range []string{"LA", "LB", "LC", "LD"} {
+	for _, code := range []string{"LOCA", "LOCB", "LOCC", "LOCD"} {
 		id := uuid.New()
 		o.sql(`INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, '{"state":"Bihar"}')`, id, o.group, code, "Synthetic "+code)
 		o.loc[code] = id
@@ -177,11 +176,11 @@ func want(t *testing.T, what string, got, exp any) {
 // to B. The stale confirmation of A must not remove B's new designation.
 func TestStaleConfirmationCompanyToLocations(t *testing.T) {
 	o := newRaceOrg(t)
-	ha := o.branch(o.c, "LA", "head_office")
-	hb := o.branch(o.c, "LB", "branch")
-	o.branch(o.c, "LC", "warehouse")
+	ha := o.branch(o.c, "LOCA", "head_office")
+	hb := o.branch(o.c, "LOCB", "branch")
+	o.branch(o.c, "LOCC", "warehouse")
 
-	code, out := o.companyLocations(o.c, []string{"LC"}, nil)
+	code, out := o.companyLocations(o.c, []string{"LOCC"}, nil)
 	want(t, "first save", code, http.StatusConflict)
 	first, stale := removals(t, out)
 	want(t, "first list", first, []headRemoval{{o.c, ha, removeByUnmap}})
@@ -193,22 +192,22 @@ func TestStaleConfirmationCompanyToLocations(t *testing.T) {
 	audits := o.audits("group.company_locations")
 
 	// The stale confirmation of A is refused with the revised list, and nothing changes.
-	code, out = o.companyLocations(o.c, []string{"LC"}, first)
+	code, out = o.companyLocations(o.c, []string{"LOCC"}, first)
 	want(t, "stale save", code, http.StatusConflict)
 	revised, stale := removals(t, out)
 	want(t, "revised list", revised, []headRemoval{{o.c, hb, removeByUnmap}})
 	want(t, "revised stale", stale, true)
-	want(t, "LA after refusal", o.state(o.c, "LA"), "branch")
-	want(t, "LB after refusal", o.state(o.c, "LB"), "head_office")
-	want(t, "LC after refusal", o.state(o.c, "LC"), "warehouse")
+	want(t, "LA after refusal", o.state(o.c, "LOCA"), "branch")
+	want(t, "LB after refusal", o.state(o.c, "LOCB"), "head_office")
+	want(t, "LC after refusal", o.state(o.c, "LOCC"), "warehouse")
 	want(t, "no mapping audit", o.audits("group.company_locations"), audits)
 
 	// Confirming the revised list goes ahead; nothing is promoted.
-	code, _ = o.companyLocations(o.c, []string{"LC"}, revised)
+	code, _ = o.companyLocations(o.c, []string{"LOCC"}, revised)
 	want(t, "confirmed save", code, http.StatusNoContent)
-	want(t, "LA", o.state(o.c, "LA"), "branch closed")
-	want(t, "LB", o.state(o.c, "LB"), "branch closed")
-	want(t, "LC", o.state(o.c, "LC"), "warehouse")
+	want(t, "LOCA", o.state(o.c, "LOCA"), "branch closed")
+	want(t, "LOCB", o.state(o.c, "LOCB"), "branch closed")
+	want(t, "LOCC", o.state(o.c, "LOCC"), "warehouse")
 	want(t, "mapping audit", o.audits("group.company_locations"), audits+1)
 	var how string
 	if err := o.pool.QueryRow(context.Background(), `SELECT details->>'how' FROM audit_log WHERE user_id = $1 AND action = 'settings.branch_classification'
@@ -224,10 +223,10 @@ func TestStaleConfirmationCompanyToLocations(t *testing.T) {
 // nothing else changes; confirming both goes ahead.
 func TestStaleConfirmationLocationToCompanies(t *testing.T) {
 	o := newRaceOrg(t)
-	ha := o.branch(o.a, "LA", "head_office")
-	hb := o.branch(o.b, "LA", "branch")
+	ha := o.branch(o.a, "LOCA", "head_office")
+	hb := o.branch(o.b, "LOCA", "branch")
 
-	code, out := o.locationCompanies("LA", []uuid.UUID{o.c}, nil)
+	code, out := o.locationCompanies("LOCA", []uuid.UUID{o.c}, nil)
 	want(t, "first save", code, http.StatusConflict)
 	first, _ := removals(t, out)
 	want(t, "first list", first, []headRemoval{{o.a, ha, removeByUnmap}})
@@ -235,26 +234,26 @@ func TestStaleConfirmationLocationToCompanies(t *testing.T) {
 	code, _ = o.classify(o.b, hb, map[string]any{"kind": "head_office"})
 	want(t, "B designates", code, http.StatusOK)
 
-	code, out = o.locationCompanies("LA", []uuid.UUID{o.c}, first)
+	code, out = o.locationCompanies("LOCA", []uuid.UUID{o.c}, first)
 	want(t, "stale save", code, http.StatusConflict)
 	revised, stale := removals(t, out)
 	want(t, "revised has both", len(revised), 2)
 	want(t, "stale", stale, true)
-	want(t, "A untouched", o.state(o.a, "LA"), "head_office")
-	want(t, "B untouched", o.state(o.b, "LA"), "head_office")
-	want(t, "C not added", o.state(o.c, "LA"), "none")
+	want(t, "A untouched", o.state(o.a, "LOCA"), "head_office")
+	want(t, "B untouched", o.state(o.b, "LOCA"), "head_office")
+	want(t, "C not added", o.state(o.c, "LOCA"), "none")
 
 	// A confirmation naming the right branch with another change is not the same confirmation.
 	wrong := []headRemoval{{o.a, ha, removeByClose}, {o.b, hb, removeByUnmap}}
-	code, _ = o.locationCompanies("LA", []uuid.UUID{o.c}, wrong)
+	code, _ = o.locationCompanies("LOCA", []uuid.UUID{o.c}, wrong)
 	want(t, "wrong change", code, http.StatusConflict)
-	want(t, "C still not added", o.state(o.c, "LA"), "none")
+	want(t, "C still not added", o.state(o.c, "LOCA"), "none")
 
-	code, _ = o.locationCompanies("LA", []uuid.UUID{o.c}, revised)
+	code, _ = o.locationCompanies("LOCA", []uuid.UUID{o.c}, revised)
 	want(t, "confirmed save", code, http.StatusNoContent)
-	want(t, "A", o.state(o.a, "LA"), "branch closed")
-	want(t, "B", o.state(o.b, "LA"), "branch closed")
-	want(t, "C", o.state(o.c, "LA"), "branch")
+	want(t, "A", o.state(o.a, "LOCA"), "branch closed")
+	want(t, "B", o.state(o.b, "LOCA"), "branch closed")
+	want(t, "C", o.state(o.c, "LOCA"), "branch")
 }
 
 // A confirmation that no longer applies is refused too: here the head office was already taken
@@ -262,33 +261,33 @@ func TestStaleConfirmationLocationToCompanies(t *testing.T) {
 // unconfirmed. A valid, unchanged confirmation keeps working.
 func TestConfirmationThatNoLongerApplies(t *testing.T) {
 	o := newRaceOrg(t)
-	ha := o.branch(o.a, "LA", "head_office")
-	o.branch(o.a, "LB", "branch")
-	code, out := o.companyLocations(o.a, []string{"LB"}, nil)
+	ha := o.branch(o.a, "LOCA", "head_office")
+	o.branch(o.a, "LOCB", "branch")
+	code, out := o.companyLocations(o.a, []string{"LOCB"}, nil)
 	want(t, "first save", code, http.StatusConflict)
 	first, _ := removals(t, out)
 
 	code, _ = o.classify(o.a, ha, map[string]any{"kind": "branch"})
 	want(t, "converted elsewhere", code, http.StatusOK)
 
-	code, out = o.companyLocations(o.a, []string{"LB"}, first)
+	code, out = o.companyLocations(o.a, []string{"LOCB"}, first)
 	want(t, "stale save", code, http.StatusConflict)
 	revised, stale := removals(t, out)
 	want(t, "nothing to confirm now", len(revised), 0)
 	want(t, "stale", stale, true)
-	want(t, "LA kept open", o.state(o.a, "LA"), "branch")
+	want(t, "LA kept open", o.state(o.a, "LOCA"), "branch")
 
-	code, _ = o.companyLocations(o.a, []string{"LB"}, revised)
+	code, _ = o.companyLocations(o.a, []string{"LOCB"}, revised)
 	want(t, "save", code, http.StatusNoContent)
-	want(t, "LA closed", o.state(o.a, "LA"), "branch closed")
+	want(t, "LA closed", o.state(o.a, "LOCA"), "branch closed")
 }
 
 // The branch edit form: a stale form can neither restore nor remove a head office, and a stale
 // close confirmation is refused.
 func TestStaleBranchEdit(t *testing.T) {
 	o := newRaceOrg(t)
-	ha := o.branch(o.a, "LA", "head_office")
-	hb := o.branch(o.a, "LB", "branch")
+	ha := o.branch(o.a, "LOCA", "head_office")
+	hb := o.branch(o.a, "LOCB", "branch")
 	form := func(code, kind string, extra map[string]any) map[string]any {
 		m := map[string]any{"code": code, "name": "Synthetic " + code, "kind": kind, "address": map[string]any{"state": "Bihar"}, "gstin": ""}
 		for k, v := range extra {
@@ -300,19 +299,19 @@ func TestStaleBranchEdit(t *testing.T) {
 	// The form for LB was opened while LB was an ordinary branch; then LB became the head office.
 	code, _ := o.classify(o.a, hb, map[string]any{"kind": "head_office", "replaceHeadOfficeId": ha})
 	want(t, "move", code, http.StatusOK)
-	code, out := o.edit(o.a, hb, form("LB", "branch", nil))
+	code, out := o.edit(o.a, hb, form("LOCB", "branch", nil))
 	want(t, "stale ordinary edit refused", code, http.StatusUnprocessableEntity)
 	want(t, "message", fmt.Sprint(out["error"].(map[string]any)["fields"].(map[string]any)["kind"])[:39], "This location is the head office now. U")
-	want(t, "LB stays head office", o.state(o.a, "LB"), "head_office")
+	want(t, "LB stays head office", o.state(o.a, "LOCB"), "head_office")
 
 	// The form for LA was opened while LA was the head office; it is now a branch.
-	code, _ = o.edit(o.a, ha, form("LA", "head_office", nil))
+	code, _ = o.edit(o.a, ha, form("LOCA", "head_office", nil))
 	want(t, "stale head office edit refused", code, http.StatusUnprocessableEntity)
-	want(t, "LA stays a branch", o.state(o.a, "LA"), "branch")
-	want(t, "one head office", o.state(o.a, "LB"), "head_office")
+	want(t, "LA stays a branch", o.state(o.a, "LOCA"), "branch")
+	want(t, "one head office", o.state(o.a, "LOCB"), "head_office")
 
 	// Closing LB: the first save names LB; confirmed, it closes.
-	closeLB := form("LB", "head_office", map[string]any{"isActive": false})
+	closeLB := form("LOCB", "head_office", map[string]any{"isActive": false})
 	code, out = o.edit(o.a, hb, closeLB)
 	want(t, "close asks", code, http.StatusConflict)
 	conf, _ := removals(t, out)
@@ -324,23 +323,23 @@ func TestStaleBranchEdit(t *testing.T) {
 	closeLB["confirmHeadOfficeRemoval"] = conf
 	code, _ = o.edit(o.a, hb, closeLB)
 	want(t, "stale close refused", code, http.StatusUnprocessableEntity)
-	want(t, "LB open", o.state(o.a, "LB"), "branch")
-	want(t, "LA head office", o.state(o.a, "LA"), "head_office")
+	want(t, "LB open", o.state(o.a, "LOCB"), "branch")
+	want(t, "LA head office", o.state(o.a, "LOCA"), "head_office")
 
 	// The confirmation is bound to the branch and the change: closing LA with LB's confirmation fails.
-	closeLA := form("LA", "head_office", map[string]any{"isActive": false, "confirmHeadOfficeRemoval": conf})
+	closeLA := form("LOCA", "head_office", map[string]any{"isActive": false, "confirmHeadOfficeRemoval": conf})
 	code, out = o.edit(o.a, ha, closeLA)
 	want(t, "other branch's confirmation", code, http.StatusConflict)
 	revised, stale := removals(t, out)
 	want(t, "names LA", revised, []headRemoval{{o.a, ha, removeByClose}})
 	want(t, "stale", stale, true)
-	want(t, "LA still head office", o.state(o.a, "LA"), "head_office")
+	want(t, "LA still head office", o.state(o.a, "LOCA"), "head_office")
 
 	closeLA["confirmHeadOfficeRemoval"] = revised
 	code, _ = o.edit(o.a, ha, closeLA)
 	want(t, "confirmed close", code, http.StatusNoContent)
-	want(t, "LA closed branch", o.state(o.a, "LA"), "branch closed")
-	want(t, "no promotion", o.state(o.a, "LB"), "branch")
+	want(t, "LA closed branch", o.state(o.a, "LOCA"), "branch closed")
+	want(t, "no promotion", o.state(o.a, "LOCB"), "branch")
 }
 
 // An ordinary edit that arrives while another administrator's designation change is still inside
@@ -356,7 +355,7 @@ func TestEditWaitsForDesignation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := newRaceOrg(t)
-			b := o.branch(o.a, "LA", tc.startKind)
+			b := o.branch(o.a, "LOCA", tc.startKind)
 			ctx := context.Background()
 			other, err := o.pool.Begin(ctx)
 			if err != nil {
@@ -371,7 +370,7 @@ func TestEditWaitsForDesignation(t *testing.T) {
 			}
 			done := make(chan int, 1)
 			go func() {
-				code, _ := o.edit(o.a, b, map[string]any{"code": "LA", "name": "Synthetic LA renamed", "kind": tc.formKind,
+				code, _ := o.edit(o.a, b, map[string]any{"code": "LOCA", "name": "Synthetic LOCA renamed", "kind": tc.formKind,
 					"address": map[string]any{"state": "Bihar"}, "gstin": ""})
 				done <- code
 			}()
@@ -386,10 +385,10 @@ func TestEditWaitsForDesignation(t *testing.T) {
 			}
 			code := <-done
 			want(t, "edit refused", code, http.StatusUnprocessableEntity)
-			want(t, "designation kept", o.state(o.a, "LA"), tc.after)
+			want(t, "designation kept", o.state(o.a, "LOCA"), tc.after)
 			var name string
 			_ = o.pool.QueryRow(ctx, `SELECT name FROM branches WHERE id = $1`, b).Scan(&name)
-			want(t, "no partial edit", name, "Synthetic LA")
+			want(t, "no partial edit", name, "Synthetic LOCA")
 		})
 	}
 }

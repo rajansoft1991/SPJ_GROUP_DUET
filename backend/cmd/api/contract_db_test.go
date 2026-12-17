@@ -719,22 +719,25 @@ func seedContractWorld(t *testing.T, pool *pgxpool.Pool) contractWorld {
 	tag := uuid.NewString()[:6]
 	gA, gB := uuid.New(), uuid.New()
 	w := contractWorld{a1: uuid.New(), b1: uuid.New(), br1: uuid.New(), br2: uuid.New(), brB: uuid.New(), user: map[string]uuid.UUID{}, tag: tag}
-	exec(`INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'Synthetic contract group A'), ($3, $4, 'Synthetic contract group B')`, gA, "CA"+tag, gB, "CB"+tag)
+	// Group codes are unique across the database, so each group takes a free 4-character code;
+	// company, location and branch codes are scoped to their group or company (CODE-LOCK-01).
+	exec(`INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'Synthetic contract group A')`, gA, freeGroupCode(t, pool))
+	exec(`INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'Synthetic contract group B')`, gB, freeGroupCode(t, pool))
 	for _, co := range []struct {
 		id, g uuid.UUID
 		code  string
-	}{{w.a1, gA, "CTA" + tag}, {w.b1, gB, "CTB" + tag}} {
+	}{{w.a1, gA, "CTA1"}, {w.b1, gB, "CTB1"}} {
 		insertCompany(t, pool, co.id, co.g, co.code, "Synthetic "+co.code, uuid.Nil)
 		exec(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code IN ('admin', 'inventory')`, co.id)
 	}
 	for _, b := range []struct {
 		id, company, group uuid.UUID
 		code               string
-	}{{w.br1, w.a1, gA, "B1"}, {w.br2, w.a1, gA, "B2"}, {w.brB, w.b1, gB, "BB"}} {
+	}{{w.br1, w.a1, gA, "BR01"}, {w.br2, w.a1, gA, "BR02"}, {w.brB, w.b1, gB, "BRB1"}} {
 		loc := uuid.New()
-		exec(`INSERT INTO locations (id, group_id, code, name) VALUES ($1, $2, $3, $4)`, loc, b.group, b.code+tag, "Synthetic location "+b.code)
+		exec(`INSERT INTO locations (id, group_id, code, name) VALUES ($1, $2, $3, $4)`, loc, b.group, b.code, "Synthetic location "+b.code)
 		exec(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, $4, $5, 'branch', '{}')`,
-			b.id, b.company, loc, b.code+tag, "Synthetic branch "+b.code)
+			b.id, b.company, loc, b.code, "Synthetic branch "+b.code)
 	}
 	role := uuid.New()
 	exec(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $2, $3, $3)`, role, gA, "CTVIEW"+tag)

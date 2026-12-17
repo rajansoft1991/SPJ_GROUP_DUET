@@ -110,6 +110,20 @@ jobs:
         run: |
           go test -count=1 -v -run '^(TestPrimaryBusinessType|TestHierarchyNodeRaces)$' ./cmd/api/ | tee primary.log
           ../scripts/ci/require-ran.sh primary.log TestPrimaryBusinessType TestHierarchyNodeRaces
+      - name: B04 evidence on PostgreSQL 17 (CODE-LOCK-01, F19, F21, F22, F23; must not skip)
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+          SPJ_PG_BIN: /usr/lib/postgresql/17/bin
+        run: |
+          go test -count=1 -v -run '^(TestCodeLock|TestSetupWithoutATerminal|TestF19Rehearsal|TestF21ModuleDecisionPath|TestF22ConversionDryRun|TestF22DryRunCases|TestF23ScopeModes|TestD3TransferNumbers)$' ./cmd/api/ | tee b04.log
+          ../scripts/ci/require-ran.sh b04.log TestCodeLock TestSetupWithoutATerminal TestF19Rehearsal TestF21ModuleDecisionPath TestF22ConversionDryRun TestF22DryRunCases TestF23ScopeModes TestD3TransferNumbers
+          go test -count=1 -v -run '^TestDemoTopUpNeedsProvenance$' ./internal/seed/ | tee demoprov.log
+          ../scripts/ci/require-ran.sh demoprov.log TestDemoTopUpNeedsProvenance
+          go test -count=1 -v ./internal/f20matrix/ | tee f20.log
+          ../scripts/ci/require-ran.sh f20.log TestTemplate TestSmallOrganisationAndEscalation TestDelegation TestExitAndTransfer TestCentralReviewAndBroadAccess TestConflictsFollowScope TestDelegationThirtyDayLimit TestTransferKeepsTheNewPlacement TestConflictsAggregateRights TestDecisionShowsScopeAmountRiskAndLimits TestDelegationStaysWithItsSourceHolding TestConflictsFromEffectiveRights TestDecisionFollowsKindAndRisk TestKindIdentityDecidesRiskAndPolicy TestOwnerMatrixKindsAreSensitive TestDelegationSourceMustBeUnique
+          go test -count=1 -v ./internal/f22access/ | tee f22.log
+          ../scripts/ci/require-ran.sh f22.log TestNoCrossProduct TestEmptyMeansNoneAndAllIsExplicit TestBranchExceptionStaysLocal TestDenyAndExpiry TestDelegationLimits TestExceptionsAreBoundToResourceAndBranch TestDelegationKeepsTheSourceLimits TestMissingTypeContextFailsClosed TestBusinessWorkNeedsItsType TestMalformedExceptionNeverAllows
       - name: Master database tests (MASTER-02, F17)
         env:
           SPJ_REQUIRE_DB_TESTS: "1"
@@ -210,6 +224,25 @@ jobs:
         with:
           name: main41-comparison-results
           path: main41-results/
+          if-no-files-found: warn
+      # B04: the same comparison against PR #42 merged main (7a8b44a), the main before B04.
+      - name: Comparison against PR #42 merged main, clean and upgrade (B04)
+        env:
+          REGRESSION_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+          SPJ_CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          status=0
+          scripts/regression/run.sh main42-results main42-clean main42-upgrade candidate-clean candidate-upgrade-main42 || status=$?
+          python3 scripts/regression/summarize.py main42-results --main42 > /dev/null || status=1
+          cat main42-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          cat main42-results/summary.md
+          exit $status
+      - name: Keep the PR #42 main comparison results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: main42-comparison-results
+          path: main42-results/
           if-no-files-found: warn
       - name: Remove this job's PostgreSQL cluster
         if: always()
@@ -343,7 +376,7 @@ jobs:
           echo "runner: $RUNNER_NAME, $("$SPJ_PG_BIN/postgres" --version)"
           go test -count=1 -v -timeout 20m ./internal/readiness/ | tee "$RUNNER_TEMP/ready.log"
           ../scripts/ci/require-ran.sh "$RUNNER_TEMP/ready.log" TestReadinessStartupFailureStopsTheProcess \
-            TestReadinessLostDatabaseAfterStart TestReadinessSchemaMismatchAndUpgrade TestReadinessDuringRestore \
+            TestReadinessLostDatabaseAfterStart TestReadinessSchemaMismatchAndUpgrade TestReadinessUpgradeFromPrecedingSchema TestReadinessSchemaDriftIsNotMasked TestReadinessDuringRestore \
             TestReadyWhenEverythingAnswers TestEachReason TestLiveNeverPingsAndRecoveryNeedsNoRestart TestGateDoesNotFloodTheDatabase \
             TestRestoreKeepsAcceptedWrites TestRestoreWithFailedReleaseStaysBlocked TestRestoreBlockSurvivesRestart TestOlderProbeDoesNotReplaceNewerResult TestCancelledCheckKeepsState
           echo '```' >> "$GITHUB_STEP_SUMMARY"; grep -E '^(--- |ok|FAIL)' "$RUNNER_TEMP/ready.log" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"

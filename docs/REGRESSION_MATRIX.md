@@ -55,6 +55,33 @@ promotion, as do the usual rules. Local result on PostgreSQL 16 (candidate `59f1
 main41-clean 31 PASS + 1 N/A, main41-upgrade 32 PASS, candidate-clean 31 PASS + 1 N/A,
 candidate-upgrade-main41 32 PASS, no differences, no blockers. The CI result is in the B03 handoff.
 
+## B04: separate comparison against PR #42 merged main (pre-B04)
+
+B04 adds a third separate set, after the PR #41 set, in the same CI job (step "Comparison against PR #42
+merged main, clean and upgrade (B04)"), with its own results folder and artifact
+`main42-comparison-results`:
+
+| Run | API | Database |
+|---|---|---|
+| main42-clean | PR #42 merged main `7a8b44a` (pre-B04) | empty |
+| main42-upgrade | `7a8b44a` | seeded by the pre-B02 baseline `b0bbb38` |
+| candidate-clean | the candidate | empty |
+| candidate-upgrade-main42 | the candidate | seeded by `7a8b44a` (released first) |
+
+`summarize.py --main42` follows the same rules as `--main41`. CI run
+[50108498959](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/50108498959) on `627aec6`:
+main42-clean 31 PASS + 1 N/A, main42-upgrade 32 PASS, candidate-clean 31 PASS + 1 N/A,
+candidate-upgrade-main42 32 PASS, no differences, no blockers. The same run gives the seven runs
+(31 + 1 N/A clean, 32 upgrade) and the PR #41 set unchanged. CI run
+[50110838110](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/50110838110) on `63a7b79`
+(all of B04) gives the same counts for all three sets, no differences, no blockers. CODE-LOCK-01 adds observation D3 and a
+second POS-NUMBER line (new three- and five-letter branch codes are refused); see the B04 handoff.
+Correction Round 1: CI run
+[50128613831](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/50128613831) on `61c3039` gives the
+same counts for all three sets, no differences, no blockers. `TestPR12_SandboxEInvoiceAndEWayBill` now asserts
+the known D3 refusal (422 `validation` on the 17-character transfer number) and fails if it stops or changes;
+`TestD3TransferNumbers` keeps the legacy three-character path and the rollover case (`docs/D3_TRANSFER_NUMBER_DECISION.md`).
+
 ## Counts (CI run 49919094913)
 
 | Run | PASS | FAIL | SKIPPED | N/A |

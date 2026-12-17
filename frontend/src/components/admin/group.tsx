@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox, ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
+import { CODE_LOCKED, codeHint, useCodeCheck } from "@/lib/codes";
 import { useCompany } from "@/components/shell/context";
 import { AdminPage, fieldErrors, formError, Loaded } from "./shared";
 
@@ -498,7 +499,7 @@ function TypePicker({
 const NO_HEAD_OFFICE = "none";
 const NEW_HEAD_OFFICE = "new";
 
-function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => void }) {
+export function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => void }) {
   const { call, refresh } = useAdminCall();
   const [code, setCode] = useState("");
   const [shortName, setShortName] = useState("");
@@ -540,6 +541,9 @@ function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => void }) {
     },
   });
   const errors = fieldErrors(save.error);
+  // New codes are checked as they are typed (CODE-LOCK-01); the server still decides on Add.
+  const codeCheck = useCodeCheck("company", code, "group/code-available?level=company");
+  const hoCheck = useCodeCheck("branch", hoCode, hoLocation === NEW_HEAD_OFFICE ? "group/code-available?level=headOffice" : null);
   const general = formError(save.error, [
     "code",
     "shortName",
@@ -575,20 +579,22 @@ function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => void }) {
         className="space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate();
+          const codeOk = codeCheck.submit();
+          const hoOk = hoLocation !== NEW_HEAD_OFFICE || hoCheck.submit();
+          if (codeOk && hoOk) save.mutate();
         }}
       >
         {general && <Alert tone="error">{general}</Alert>}
         <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
-          <Field label="Code" htmlFor="co-code" error={errors.code} hint="e.g. SPJO">
+          <Field label="Code" htmlFor="co-code" error={codeCheck.error(errors.code)} hint={codeHint("company")}>
             <Input
               id="co-code"
               className="font-mono uppercase"
               required
-              maxLength={10}
               value={code}
-              aria-invalid={!!errors.code}
-              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              aria-invalid={!!codeCheck.error(errors.code)}
+              onChange={(e) => setCode(e.target.value)}
+              onBlur={codeCheck.flush}
             />
           </Field>
           <Field label="Short name" htmlFor="co-short" error={errors.shortName}>
@@ -651,15 +657,15 @@ function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => void }) {
         {hoLocation === NEW_HEAD_OFFICE && (
           <>
             <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
-              <Field label="Branch code" htmlFor="co-ho-code" error={errors["headOffice.code"]} hint="e.g. RNC">
+              <Field label="Head office code" htmlFor="co-ho-code" error={hoCheck.error(errors["headOffice.code"])} hint={codeHint("branch")}>
                 <Input
                   id="co-ho-code"
                   className="font-mono uppercase"
                   required
-                  maxLength={10}
                   value={hoCode}
-                  aria-invalid={!!errors["headOffice.code"]}
-                  onChange={(e) => setHoCode(e.target.value.toUpperCase())}
+                  aria-invalid={!!hoCheck.error(errors["headOffice.code"])}
+                  onChange={(e) => setHoCode(e.target.value)}
+                  onBlur={hoCheck.flush}
                 />
               </Field>
               <Field label="Head office name" htmlFor="co-ho" error={errors["headOffice.name"]}>
@@ -897,7 +903,7 @@ function BranchesView({ d }: { d: GroupSetup }) {
 }
 
 /** Adds a group branch, or changes its code, name and address for every company that uses it. */
-function GroupBranchDialog({ d, location, onClose }: { d: GroupSetup; location: GroupLocation | null; onClose: () => void }) {
+export function GroupBranchDialog({ d, location, onClose }: { d: GroupSetup; location: GroupLocation | null; onClose: () => void }) {
   const { call, refresh } = useAdminCall();
   const [code, setCode] = useState(location?.code ?? "");
   const [name, setName] = useState(location?.name ?? "");
@@ -906,7 +912,7 @@ function GroupBranchDialog({ d, location, onClose }: { d: GroupSetup; location: 
   const save = useMutation({
     mutationFn: () =>
       location
-        ? call(`group/locations/${location.id}`, "PUT", { code, name, address })
+        ? call(`group/locations/${location.id}`, "PUT", { code: location.code, name, address })
         : call("group/locations", "POST", { code, name, address, companyIds: ids }),
     onSuccess: () => {
       toast.success(location ? `${name} saved.` : `${name} added.`);
@@ -915,6 +921,7 @@ function GroupBranchDialog({ d, location, onClose }: { d: GroupSetup; location: 
     },
   });
   const errors = fieldErrors(save.error);
+  const codeCheck = useCodeCheck("branch", code, location ? null : "group/code-available?level=location");
   const general = formError(save.error, ["code", "name", "companyIds", "address.line1", "address.line2", "address.city", "address.state", "address.postalCode"]);
   const addr = (k: keyof Address) => (e: React.ChangeEvent<HTMLInputElement>) => setAddress((a) => ({ ...a, [k]: e.target.value }));
   const users = location?.companies.filter((c) => c.isActive).map((c) => c.shortName) ?? [];
@@ -940,21 +947,23 @@ function GroupBranchDialog({ d, location, onClose }: { d: GroupSetup; location: 
         className="space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate();
+          if (location || codeCheck.submit()) save.mutate();
         }}
       >
         {general && <Alert tone="error">{general}</Alert>}
         {users.length > 1 && <Alert tone="info">This changes the branch for {users.join(", ")}.</Alert>}
         <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
-          <Field label="Code" htmlFor="gb-code" error={errors.code} hint="e.g. PLM">
+          <Field label="Code" htmlFor="gb-code" error={location ? errors.code : codeCheck.error(errors.code)} hint={location ? CODE_LOCKED : codeHint("branch")}>
             <Input
               id="gb-code"
               className="font-mono uppercase"
               required
-              maxLength={10}
+              readOnly={!!location}
+              aria-readonly={!!location}
               value={code}
-              aria-invalid={!!errors.code}
-              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              aria-invalid={!!(location ? errors.code : codeCheck.error(errors.code))}
+              onChange={(e) => !location && setCode(e.target.value)}
+              onBlur={() => !location && codeCheck.flush()}
             />
           </Field>
           <Field label="Name" htmlFor="gb-name" error={errors.name}>

@@ -52,7 +52,7 @@ func emptyDatabase(t *testing.T) *pgxpool.Pool {
 }
 
 func setupInput() seed.SetupInput {
-	return seed.SetupInput{GroupCode: "SYN", GroupName: "Synthetic group", CompanyCode: "SYNT", LegalName: "Synthetic Traders",
+	return seed.SetupInput{GroupCode: "SYNG", GroupName: "Synthetic group", CompanyCode: "SYNT", LegalName: "Synthetic Traders",
 		State: "Bihar", GSTIN: "10ABCDE1234F1Z5", Types: []string{"WHOLESALE"}, AdminEmail: "owner@example.com", AdminName: "Synthetic Owner"}
 }
 
@@ -105,7 +105,7 @@ func TestSetupDefaultHasNoHeadOffice(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	loc := uuid.New()
-	exec(t, ctx, tx, `INSERT INTO locations (id, group_id, code, name, address) SELECT $1, group_id, 'PAT', 'Patna', '{"state":"Bihar"}' FROM companies WHERE id = $2`,
+	exec(t, ctx, tx, `INSERT INTO locations (id, group_id, code, name, address) SELECT $1, group_id, 'PATN', 'Patna', '{"state":"Bihar"}' FROM companies WHERE id = $2`,
 		loc, res.CompanyID)
 	if err := lockCompany(ctx, tx, res.CompanyID); err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestSetupDefaultHasNoHeadOffice(t *testing.T) {
 	if _, _, err := attach(ctx, tx, res.CompanyID, loc); err != nil {
 		t.Fatal(err)
 	}
-	want(t, "first branch", kinds(t, ctx, tx, res.CompanyID), map[string]string{"PAT": "branch"})
+	want(t, "first branch", kinds(t, ctx, tx, res.CompanyID), map[string]string{"PATN": "branch"})
 	want(t, "head offices", heads(t, ctx, tx, res.CompanyID), 0)
 
 	// The state and GSTIN are still checked without a head office.
@@ -129,7 +129,7 @@ func TestSetupHeadOfficeOnlyWhenChosen(t *testing.T) {
 	pool := emptyDatabase(t)
 	ctx := context.Background()
 	in := setupInput()
-	in.HeadOffice, in.City = true, "Patna"
+	in.HeadOffice, in.City, in.HeadOfficeCode = true, "Patna", "hopt"
 	res, err := seed.Setup(ctx, pool, in)
 	if err != nil {
 		t.Fatal(err)
@@ -139,7 +139,7 @@ func TestSetupHeadOfficeOnlyWhenChosen(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT code, kind, name FROM branches WHERE company_id = $1`, res.CompanyID).Scan(&code, &kind, &name); err != nil {
 		t.Fatal(err)
 	}
-	want(t, "head office", fmt.Sprint(code, " ", kind, " ", name), "HO head_office Head office, Patna")
+	want(t, "head office", fmt.Sprint(code, " ", kind, " ", name), "HOPT head_office Head office, Patna")
 	want(t, "one branch", count(t, pool, `SELECT count(*) FROM branches`), 1)
 
 	// Round 2: the explicit choice is in the audit trail, written in the same transaction, with a
@@ -156,7 +156,7 @@ func TestSetupHeadOfficeOnlyWhenChosen(t *testing.T) {
 	}
 	want(t, "one designation event", count(t, pool, `SELECT count(*) FROM audit_log WHERE action = 'settings.branch_classification'`), 1)
 	want(t, "no user, address or browser", userID == nil && ip == nil && agent == nil, true)
-	want(t, "details", fmt.Sprint(details), fmt.Sprint(map[string]any{"branch": "Head office, Patna", "branchCode": "HO", "company": "Synthetic Traders",
+	want(t, "details", fmt.Sprint(details), fmt.Sprint(map[string]any{"branch": "Head office, Patna", "branchCode": "HOPT", "company": "Synthetic Traders",
 		"how": seed.SetupHeadOfficeHow, "newKind": "head_office", "previousKind": nil, "source": "setup"}))
 	for _, secret := range []string{"owner@example.com", res.TempPassword, "password"} {
 		if strings.Contains(raw, secret) {
@@ -171,7 +171,7 @@ func TestSetupHeadOfficeOnlyWhenChosen(t *testing.T) {
 	}
 	insertCompany(t, pool, uuid.New(), setupGroup, "OLDC", "Older company", uuid.Nil)
 	poolExec(t, pool, `INSERT INTO branches (id, company_id, location_id, code, name, kind, address)
-		SELECT $1, c.id, b.location_id, 'OHO', 'Older head office', 'head_office', '{}' FROM companies c, branches b WHERE c.code = 'OLDC' AND b.id = $2`,
+		SELECT $1, c.id, b.location_id, 'OHOF', 'Older head office', 'head_office', '{}' FROM companies c, branches b WHERE c.code = 'OLDC' AND b.id = $2`,
 		uuid.New(), branchID)
 	var group uuid.UUID
 	if err := pool.QueryRow(ctx, `SELECT group_id FROM companies WHERE id = $1`, res.CompanyID).Scan(&group); err != nil {
@@ -185,7 +185,7 @@ func TestSetupHeadOfficeOnlyWhenChosen(t *testing.T) {
 	for _, r := range rows {
 		got[r.Code] = fmt.Sprintf("%s|%s|%s|%v", r.Origin, r.SetHow, r.SetBy, r.SetAt != nil)
 	}
-	want(t, "review list", got, map[string]string{"HO": "setup|" + seed.SetupHeadOfficeHow + "||true", "OHO": "unknown|||false"})
+	want(t, "review list", got, map[string]string{"HOPT": "setup|" + seed.SetupHeadOfficeHow + "||true", "OHOF": "unknown|||false"})
 }
 
 func TestHeadOfficeChoice(t *testing.T) {

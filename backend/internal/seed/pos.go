@@ -31,12 +31,12 @@ var demoPOSItems = []struct {
 
 // demoPOS gives SPJ Retail, once, the goods it sells at the counter and opening stock of them at
 // its two stores, so a cashier can start billing straight away.
-func demoPOS(ctx context.Context, pool *pgxpool.Pool) error {
+func demoPOS(ctx context.Context, pool *pgxpool.Pool, group uuid.UUID) error {
 	var cid, adminID uuid.UUID
 	var startMonth int
 	err := pool.QueryRow(ctx, `
 		SELECT c.id, c.fiscal_year_start, (SELECT id FROM users WHERE email = 'admin@spj.local')
-		  FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.code = 'SPJ' WHERE c.code = 'SPJR'`).
+		  FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.id = $1 WHERE c.code = 'SPJR'`, group).
 		Scan(&cid, &startMonth, &adminID)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -64,7 +64,8 @@ func demoPOS(ctx context.Context, pool *pgxpool.Pool) error {
 		fy := tax.FiscalYear(opening, startMonth)
 		for _, store := range []string{"AND", "THN"} {
 			var branch uuid.UUID
-			if err := tx.QueryRow(ctx, `SELECT id FROM branches WHERE company_id = $1 AND code = $2`, cid, store).Scan(&branch); err != nil {
+			var bcode string
+			if err := tx.QueryRow(ctx, `SELECT id, code FROM branches WHERE company_id = $1 AND code IN ($2, $3)`, cid, store, demoBranchCode["SPJR/"+store]).Scan(&branch, &bcode); err != nil {
 				if err == pgx.ErrNoRows {
 					continue
 				}
@@ -100,7 +101,7 @@ func demoPOS(ctx context.Context, pool *pgxpool.Pool) error {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `UPDATE stock_docs SET status = 'posted', doc_no = $2, posted_by = $3, posted_at = $4, version = 2 WHERE id = $1`,
-				doc, fmt.Sprintf("%s/SA/%s/%04d", store, fy, no), adminID, opening.Add(-5*time.Hour)); err != nil {
+				doc, fmt.Sprintf("%s/SA/%s/%04d", bcode, fy, no), adminID, opening.Add(-5*time.Hour)); err != nil {
 				return err
 			}
 			if err := stock.Adjustment(ctx, tx, doc, adminID, false); err != nil {

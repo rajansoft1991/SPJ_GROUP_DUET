@@ -158,9 +158,9 @@ func TestUnitSharedAcrossCompaniesYearsAndBranch(t *testing.T) {
 	}
 
 	// The places and people. Branch X1 is in company A1, Y2 in A2, Z1 in B1.
-	x1 := w.branch(w.a1, w.gA, "X1"+w.tag)
-	y2 := w.branch(w.a2, w.gA, "Y2"+w.tag)
-	z1 := w.branch(w.b1, w.gB, "Z1"+w.tag)
+	x1 := w.branch(w.a1, w.gA, "BRX1")
+	y2 := w.branch(w.a2, w.gA, "BRY2")
+	z1 := w.branch(w.b1, w.gB, "BRZ1")
 	for _, c := range []uuid.UUID{w.a1, w.a2, w.b1} {
 		w.sql(`UPDATE companies SET fiscal_year_start = 4 WHERE id = $1`, c)
 	}
@@ -244,7 +244,7 @@ func TestUnitSharedAcrossCompaniesYearsAndBranch(t *testing.T) {
 	}
 
 	// 5. A branch opened after BRL was defined, with a user granted at that branch only.
-	nb := w.branch(w.a1, w.gA, "NB"+w.tag)
+	nb := w.branch(w.a1, w.gA, "BRNB")
 	w.grant("newBranch", stock, nil, &nb)
 	status, out, _ = w.callAt("newBranch", http.MethodGet, w.a1, &nb, "/inventory/items", nil)
 	if status != http.StatusOK || !slices.Contains(codes(t, out), "BRL") {

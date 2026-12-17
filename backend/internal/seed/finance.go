@@ -3,6 +3,7 @@ package seed
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,11 +26,11 @@ type demoJournal struct {
 // demoFinance gives SPJ Trading, once, its standard chart and three journal vouchers at head office:
 // the owners' capital paid into the bank and furniture bought from it, both approved, and the month's
 // rent entered by the accountant as a draft waiting for approval.
-func demoFinance(ctx context.Context, pool *pgxpool.Pool) error {
+func demoFinance(ctx context.Context, pool *pgxpool.Pool, group uuid.UUID) error {
 	var cid uuid.UUID
 	var startMonth int
 	err := pool.QueryRow(ctx, `
-		SELECT c.id, c.fiscal_year_start FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.code = 'SPJ' WHERE c.code = 'SPJT'`).
+		SELECT c.id, c.fiscal_year_start FROM companies c JOIN company_groups g ON g.id = c.group_id AND g.id = $1 WHERE c.code = 'SPJT'`, group).
 		Scan(&cid, &startMonth)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -85,6 +86,9 @@ func demoFinance(ctx context.Context, pool *pgxpool.Pool) error {
 			if err := rows.Scan(&k, &id); err != nil {
 				rows.Close()
 				return err
+			}
+			if strings.HasPrefix(k, "b:") {
+				k = "b:" + demoKey(k[2:])
 			}
 			ids[k] = id
 		}

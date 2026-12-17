@@ -30,7 +30,7 @@ func TestPR29_CompanyWithoutHeadOfficeThenExplicitMapping(t *testing.T) {
 	grp := co("SPJT") + "/admin/group"
 	g := a.get(grp + "/")
 	wh := typeID(t, g, "WHOLESALE")
-	code := unique("Q")[:6]
+	code := code4("Q")
 	id := a.call("POST", grp+"/companies", map[string]any{"code": code, "legalName": "Regression Org " + code + " Private Limited",
 		"shortName": "Regression " + code, "fiscalYearStart": 4, "typeIds": []string{wh}, "primaryTypeId": wh}, http.StatusCreated).P("id").S()
 	branches := a.get(grp + "/companies/" + id + "/branches")
@@ -38,7 +38,7 @@ func TestPR29_CompanyWithoutHeadOfficeThenExplicitMapping(t *testing.T) {
 		t.Fatalf("a company made without a head office has %d branches, want 0", n)
 	}
 	// A location made at group level and mapped to the company becomes its branch, not its head office.
-	lc := unique("L")[:4]
+	lc := code4("L")
 	a.call("POST", grp+"/locations", map[string]any{"code": lc, "name": "Regression depot " + lc,
 		"address":    map[string]string{"line1": "5 Test Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"},
 		"companyIds": []string{id}}, http.StatusCreated)
@@ -53,7 +53,7 @@ func TestPR29_CompanyWithoutHeadOfficeThenExplicitMapping(t *testing.T) {
 		t.Logf("head offices: %s", clip([]byte(ho)))
 	}
 	// A branch added to the company directly is not a head office either.
-	b2 := a.call("POST", grp+"/companies/"+id+"/branches", map[string]any{"code": unique("M")[:4], "name": "Regression shop", "kind": "branch",
+	b2 := a.call("POST", grp+"/companies/"+id+"/branches", map[string]any{"code": code4("M"), "name": "Regression shop", "kind": "branch",
 		"address": map[string]string{"line1": "6 Test Road", "city": "Patna", "state": "Bihar", "postalCode": "800001"}}, http.StatusCreated)
 	if !b2.P("id").Exists() {
 		t.Fatalf("adding a branch: %s", b2.S())
@@ -70,11 +70,11 @@ func TestPR33_ExplicitHeadOfficeSafeguards(t *testing.T) {
 	a := login(t, "admin@spj.local")
 	grp := co("SPJT") + "/admin/group"
 	wh := typeID(t, a.get(grp+"/"), "WHOLESALE")
-	code := unique("H")[:6]
+	code := code4("H")
 	id := a.call("POST", grp+"/companies", map[string]any{"code": code, "legalName": "Regression HO " + code + " Private Limited",
 		"shortName": "Regression " + code, "fiscalYearStart": 4, "typeIds": []string{wh}, "primaryTypeId": wh}, http.StatusCreated).P("id").S()
 	add := func(state, city string) string {
-		return a.call("POST", grp+"/companies/"+id+"/branches", map[string]any{"code": unique("X")[:4], "name": "Regression " + city, "kind": "branch",
+		return a.call("POST", grp+"/companies/"+id+"/branches", map[string]any{"code": code4("X"), "name": "Regression " + city, "kind": "branch",
 			"address": map[string]string{"line1": "7 Test Road", "city": city, "state": state, "postalCode": "834001"}}, http.StatusCreated).P("id").S()
 	}
 	b1, b2 := add("Jharkhand", "Ranchi"), add("Jharkhand", "Dhanbad")

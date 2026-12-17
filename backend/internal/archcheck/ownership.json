@@ -10,7 +10,7 @@
    "id": "shared-libraries",
    "name": "Shared libraries",
    "layer": 1,
-   "responsibility": "Pure helpers shared by modules: money and GST calculation, PDF layout and CSV import parsing. No tables."
+   "responsibility": "Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables."
   },
   {
    "id": "identity",
@@ -118,12 +118,16 @@
   "internal/auth": "identity",
   "internal/authz": "identity",
   "internal/backup": "operations",
+  "internal/codes": "shared-libraries",
   "internal/config": "platform",
   "internal/csvimport": "shared-libraries",
   "internal/db": "platform",
   "internal/dbroles": "operations",
   "internal/einvoice": "tax-compliance",
   "internal/finance": "accounting",
+  "internal/f19rehearsal": "hr",
+  "internal/f20matrix": "identity",
+  "internal/f22access": "identity",
   "internal/g7rehearsal": "organisation",
   "internal/hr": "hr",
   "internal/httpx": "platform",
@@ -234,6 +238,7 @@
   "stock_moves": "stock-engine",
   "suppliers": "purchase",
   "units_of_measure": "masters",
+  "demo_installations": "operations",
   "user_permission_overrides": "identity",
   "users": "identity"
  },
@@ -302,11 +307,14 @@
   "lib/admin.ts": "organisation",
   "lib/api.ts": "client-shell",
   "lib/backup.ts": "operations",
+  "lib/codes.test.ts": "organisation",
+  "lib/codes.ts": "organisation",
   "lib/context-steps.ts": "identity",
   "lib/documents.ts": "client-shell",
   "lib/einvoice.ts": "tax-compliance",
   "lib/entry-context.test.tsx": "identity",
   "lib/ewaybill.ts": "tax-compliance",
+  "lib/f21-decision-path.test.ts": "client-shell",
   "lib/finance.ts": "accounting",
   "lib/form-context.ts": "identity",
   "lib/hr.ts": "hr",
@@ -1012,6 +1020,7 @@
     "business_types",
     "companies",
     "company_groups",
+    "locations",
     "modules"
    ]
   },

@@ -16,8 +16,9 @@ import (
 )
 
 // readOnlyTables are tables the runtime login may read but never write: the release records and
-// the record of a restore whose release has not finished (migration 00043).
-var readOnlyTables = []string{"goose_db_version", "release_state", "release_log", "restore_pending"}
+// the record of a restore whose release has not finished (migration 00043), and the record of the
+// demo organisation that only the release's demo seed writes (migration 00046).
+var readOnlyTables = []string{"goose_db_version", "release_state", "release_log", "restore_pending", "demo_installations"}
 
 // appendOnlyTables may be added to but not changed or emptied by the runtime login.
 var appendOnlyTables = []string{"audit_log"}

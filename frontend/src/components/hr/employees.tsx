@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
+import { CODE_LOCKED } from "@/lib/codes";
 import { useCompany } from "@/components/shell/context";
 import { BranchFilter, fieldErrors, formatDate, formError, HrPage, Loaded, Pager, Segmented, today, useDebounced } from "./shared";
 
@@ -194,7 +195,7 @@ const SALARY_FIELDS = [
   "salary.prevEmployerTds",
 ];
 
-function EmployeeDialog({
+export function EmployeeDialog({
   employee,
   branches,
   departments,
@@ -326,7 +327,7 @@ function EmployeeDialog({
       >
         {general && <Alert tone="error">{general}</Alert>}
         <div className="grid gap-4 sm:grid-cols-[9rem_minmax(0,1fr)]">
-          <Field label="Code" htmlFor="emp-code" error={errors.code} hint={e ? "Fixed" : "Blank for the next number"}>
+          <Field label="Code" htmlFor="emp-code" error={errors.code} hint={e ? CODE_LOCKED : "Blank for the next number"}>
             {input("code", { className: "font-mono uppercase", maxLength: 20, disabled: !!e, placeholder: "EMP0001" })}
           </Field>
           <Field label="Name" htmlFor="emp-name" error={errors.name}>

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"slices"
 	"spjerp/internal/testdb"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -37,7 +38,7 @@ func TestDemoUnitsCoverItems(t *testing.T) {
 		var group uuid.UUID
 		var companies []uuid.UUID
 		if err := pool.QueryRow(ctx, `SELECT g.id, array_agg(c.id) FROM company_groups g JOIN companies c ON c.group_id = g.id
-			 WHERE g.code = 'SPJ' GROUP BY g.id`).Scan(&group, &companies); err != nil {
+			 WHERE g.code = $1 GROUP BY g.id`, demoGroupCode).Scan(&group, &companies); err != nil {
 			t.Fatalf("%s: demo group: %v", when, err)
 		}
 		used := map[string]int{}
@@ -101,7 +102,7 @@ func TestDemoUnitsCoverItems(t *testing.T) {
 	err = db.WithTx(ctx, pool, func(tx pgx.Tx) error {
 		id := uuid.New()
 		if _, err := tx.Exec(ctx, `INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'Synthetic ordinary group')`,
-			id, "OG"+id.String()[:6]); err != nil {
+			id, "Q"+strings.ToUpper(id.String()[:3])); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT code FROM units_of_measure WHERE group_id = $1 ORDER BY sort_order`, id)

@@ -36,12 +36,36 @@ func insertCompany(t *testing.T, db txStarter, id, group uuid.UUID, code, name s
 	if primary == uuid.Nil {
 		cat, sub := uuid.New(), uuid.New()
 		primary = uuid.New()
-		run(`INSERT INTO business_categories (id, group_id, code, name) VALUES ($1, $2, $3, 'Synthetic category')`, cat, group, "K"+code)
-		run(`INSERT INTO business_sub_categories (id, category_id, code, name) VALUES ($1, $2, 'GEN', 'Synthetic sub-category')`, sub, cat)
-		run(`INSERT INTO business_types (id, sub_category_id, code, name) VALUES ($1, $2, 'TRD', 'Synthetic trading')`, primary, sub)
+		run(`INSERT INTO business_categories (id, group_id, code, name) VALUES ($1, $2, $3, 'Synthetic category')`, cat, group, "KAT_"+code)
+		run(`INSERT INTO business_sub_categories (id, category_id, code, name) VALUES ($1, $2, 'GENERAL', 'Synthetic sub-category')`, sub, cat)
+		run(`INSERT INTO business_types (id, sub_category_id, code, name) VALUES ($1, $2, 'TRADING', 'Synthetic trading')`, primary, sub)
 	}
 	run(`INSERT INTO company_business_types (company_id, business_type_id, is_primary) VALUES ($1, $2, true)`, id, primary)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// freeGroupCode returns a synthetic group code that meets the CODE-LOCK-01 rule (exactly 4
+// characters, first a letter) and that no group in the test database holds, closed or deleted
+// ones included. Group codes are unique across the whole database and test databases are reused
+// between runs, so a fixed code would collide.
+func freeGroupCode(t *testing.T, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) string {
+	t.Helper()
+	const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	for range 200 {
+		b := uuid.New()
+		code := "T" + string([]byte{chars[int(b[0])%36], chars[int(b[1])%36], chars[int(b[2])%36]})
+		var taken bool
+		if err := q.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM company_groups WHERE upper(btrim(code)) = $1)`, code).Scan(&taken); err != nil {
+			t.Fatal(err)
+		}
+		if !taken {
+			return code
+		}
+	}
+	t.Fatal("no free synthetic group code")
+	return ""
 }

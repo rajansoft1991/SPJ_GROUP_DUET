@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
@@ -214,11 +215,19 @@ func (h *Handler) updateAccount(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var in accountInput
-	if !httpx.Decode(w, r, &in) {
+	// The code field is read as sent: left out, null or a string (CR1-2).
+	var sent struct {
+		accountInput
+		Code codes.Sent `json:"code"`
+	}
+	if !httpx.Decode(w, r, &sent) {
 		return
 	}
-	if f := in.check(); len(f) > 0 {
+	in := sent.accountInput
+	in.Code = sent.Code.Value
+	f := in.check()
+	delete(f, "code") // a code is never re-checked on edit; it is locked
+	if len(f) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
 		return
 	}
@@ -236,6 +245,11 @@ func (h *Handler) updateAccount(w http.ResponseWriter, r *http.Request) {
 		if in.Active != nil {
 			newActive = *in.Active
 		}
+		// A code is locked once created (CODE-LOCK-01): the edit may only repeat it.
+		if !sent.Code.Keeps(code) {
+			return invalid(map[string]string{"code": codes.MsgLocked})
+		}
+		in.Code = code
 		if key != nil {
 			f := map[string]string{}
 			if in.Group != group {
@@ -254,10 +268,7 @@ func (h *Handler) updateAccount(w http.ResponseWriter, r *http.Request) {
 			id, in.Code, in.Name, in.Group, g.Nature, in.Description, newActive, q.p.UserID); err != nil {
 			return err
 		}
-		details := map[string]any{"code": in.Code, "name": in.Name}
-		if code != in.Code {
-			details["codeChange"] = map[string]string{"from": code, "to": in.Code}
-		}
+		details := map[string]any{"code": code, "name": in.Name}
 		if name != in.Name {
 			details["nameChange"] = map[string]string{"from": name, "to": in.Name}
 		}

@@ -66,7 +66,7 @@ MAIL_FROM=SPJ Accounts <accounts@yourcompany.in>
 
 ## Demo logins
 
-All demo users share the password in the `DemoPassword` constant in [`backend/internal/seed/seed.go`](backend/internal/seed/seed.go). They exist only when `SEED_DEMO=true` and `APP_ENV=development`. Demo data is off by default; to try it, set `SEED_DEMO=true` in `backend\.env` on an empty database.
+All demo users share the password in the `DemoPassword` constant in [`backend/internal/seed/seed.go`](backend/internal/seed/seed.go). They exist only when `SEED_DEMO=true` and `APP_ENV=development`. Demo data is off by default; to try it, set `SEED_DEMO=true` in `backend\.env` on an empty database. A later release adds missing demo data only to the group the demo seed itself created (recorded in `demo_installations`, or the exact pre-B04 demo group); on a database made with `-setup`, or when this is unclear, it writes nothing and logs why, whatever the group code.
 
 | Email | Who | What they can open |
 |---|---|---|
@@ -432,18 +432,18 @@ nano .env
 sudo docker compose build
 ```
 
-**4. Create the first company and the super admin, then start.** This works only on an empty database. It adds the standard roles, the business types you choose (with their category), one company, the chart of accounts, and a super admin. The company gets a head office only if you answer yes (`-head-office yes`); by default it has no head office, no location and no branch, and you add its first branch from the admin screens as an ordinary branch (a head office can be chosen later with *Make head office*). It prints a one-time password, which has to be changed at first sign-in. More companies, branches, users and roles are added from the admin screens.
+**4. Create the first company and the super admin, then start.** This works only on an empty database. It adds the standard roles, the business types you choose (with their category), one company, the chart of accounts, and a super admin. The group code is required (`-group-code`, exactly 4 characters starting with a letter). The company gets a head office only if you answer yes (`-head-office yes`) and give its code (`-head-office-code`, exactly 4 letters or digits); by default it has no head office, no location and no branch, and you add its first branch from the admin screens as an ordinary branch (a head office can be chosen later with *Make head office*). It prints a one-time password, which has to be changed at first sign-in. More companies, branches, users and roles are added from the admin screens.
 
 ```bash
 sudo docker compose run --rm api -setup \
-  -company-code SPJT -legal-name "SPJ Traders Private Limited" -short-name "SPJ Traders" \
+  -group-code SPJG -company-code SPJT -legal-name "SPJ Traders Private Limited" -short-name "SPJ Traders" \
   -state Jharkhand -gstin 20ABCDE1234F1Z5 -types WHOLESALE -head-office no \
   -admin-email you@yourcompany.in -admin-name "Your Name"
 sudo docker compose up -d
 sudo docker compose ps          # every service should say Up; api and web say (healthy)
 ```
 
-`-state` is the company's GST state (Jharkhand, Bihar or any other); `-gstin` is optional and has to match the state. `-head-office` is `no` (the default when it is left out without a terminal) or `yes`; only `yes` makes a head office, named "Head office, <city>" with code HO, at `-city`. A city or address alone never makes one. To make one at setup: `-head-office yes -city Ranchi`. `-types` takes one or more of ENGINEERING, FABRICATION, FOOD_PROCESSING, RETAIL, WHOLESALE, EXPORT, IMPORT, CONSULTING and TRANSPORT, comma-separated, the first being primary. `-group-code` and `-group-name` default to SPJ and SPJ GROUP (Santan Parwati). Run in a terminal without these flags, the setup asks for each answer instead.
+`-state` is the company's GST state (Jharkhand, Bihar or any other); `-gstin` is optional and has to match the state. `-head-office` is `no` (the default when it is left out without a terminal) or `yes`; only `yes` makes a head office, named "Head office, <city>" at `-city`, with the 4-character code given in `-head-office-code` (there is no default code). A city, an address or a head office code alone never makes one, and `-head-office-code` without `-head-office yes` is refused. To make one at setup: `-head-office yes -head-office-code HORN -city Ranchi`. `-types` takes one or more of ENGINEERING, FABRICATION, FOOD_PROCESSING, RETAIL, WHOLESALE, EXPORT, IMPORT, CONSULTING and TRANSPORT, comma-separated, the first being primary. `-group-code` has no default and setup stops without it; `-group-name` defaults to SPJ GROUP (Santan Parwati). Codes are made upper case but never shortened, padded or made up. Run in a terminal without these flags, the setup asks for each answer instead.
 
 **Backups.** The `backup` service writes `deploy/backups/spj-YYYY-MM-DD_HHMM.dump` every day at `BACKUP_TIME` (India time, default 02:30) and keeps `BACKUP_KEEP_DAYS` days (default 14). Copy that folder to another machine or cloud storage regularly, because a backup on the same server is lost with the server. The *Database Backup* screen shows these daily backups too, so a super admin can download or restore one from the browser.
 

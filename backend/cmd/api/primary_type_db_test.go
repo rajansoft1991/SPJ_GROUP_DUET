@@ -198,18 +198,18 @@ func TestPrimaryBusinessType(t *testing.T) {
 		{"a type of another group", "typeIds", []uuid.UUID{trading, g2Trading}, trading},
 		{"a type listed twice", "typeIds", []uuid.UUID{trading, trading}, trading},
 	} {
-		st, b := newCo("BAD", c.ids, c.primary)
+		st, b := newCo("BADC", c.ids, c.primary)
 		if st != 422 || !strings.Contains(b, `"`+c.field+`"`) {
 			t.Fatalf("create with %s: %d %s", c.when, st, b)
 		}
 	}
 	same(before, "refused creations")
-	st, b := newCo("NEWCO", []uuid.UUID{trading, petroleum}, petroleum)
+	st, b := newCo("NWCO", []uuid.UUID{trading, petroleum}, petroleum)
 	if st != 201 {
 		t.Fatalf("create: %d %s", st, b)
 	}
 	var newco uuid.UUID
-	if err := pool.QueryRow(ctx, `SELECT id FROM companies WHERE code = 'NEWCO'`).Scan(&newco); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT id FROM companies WHERE code = 'NWCO'`).Scan(&newco); err != nil {
 		t.Fatal(err)
 	}
 	if got := types(newco); got != "Petroleum*,Trading" {
@@ -218,7 +218,7 @@ func TestPrimaryBusinessType(t *testing.T) {
 	if n := scalar(`SELECT count(*)::text FROM branches WHERE company_id = $1`, newco); n != "0" {
 		t.Fatalf("new company has %s branches", n)
 	}
-	t.Log("created NEWCO with no branch: Petroleum*,Trading")
+	t.Log("created NWCO with no branch: Petroleum*,Trading")
 
 	// A company row alone, or a closed one alone, cannot commit.
 	refused("company inserted without types", "23514", "no_primary", sqlStep(`INSERT INTO companies (id, group_id, code, legal_name, short_name, base_currency, fiscal_year_start)
@@ -275,8 +275,17 @@ func TestPrimaryBusinessType(t *testing.T) {
 	refused("linked type deleted", "23514", "invalid_link", sqlStep(`UPDATE business_types SET deleted_at = now() WHERE id = $1`, fertilizer))
 	refused("sub-category deleted", "23514", "invalid_primary", sqlStep(`UPDATE business_sub_categories SET deleted_at = now() WHERE id = (SELECT sub_category_id FROM business_types WHERE id = $1)`, trading))
 	refused("category deleted", "23514", "invalid_primary", sqlStep(`UPDATE business_categories SET deleted_at = now() WHERE id = (SELECT s.category_id FROM business_types t JOIN business_sub_categories s ON s.id = t.sub_category_id WHERE t.id = $1)`, trading))
-	refused("type moved to another group", "23514", "", sqlStep(`UPDATE business_types SET code = 'MOVED', sub_category_id = (SELECT sub_category_id FROM business_types WHERE id = $2) WHERE id = $1`, fertilizer, g2Trading))
-	refused("category moved to another group", "23514", "", sqlStep(`UPDATE business_categories SET code = 'MOVED', group_id = $2 WHERE id = (SELECT s.category_id FROM business_types t JOIN business_sub_categories s ON s.id = t.sub_category_id WHERE t.id = $1)`, trading, w.group["G2"]))
+	// The type keeps its code (CODE-LOCK-01), so it is moved to an empty synthetic sub-category of
+	// the second group and the primary-type check is what refuses it.
+	emptySub := uuid.New()
+	exec(`INSERT INTO business_sub_categories (id, category_id, code, name)
+		SELECT $1, s.category_id, 'EMPTY_SUB', 'Synthetic empty sub-category' FROM business_types t JOIN business_sub_categories s ON s.id = t.sub_category_id WHERE t.id = $2`, emptySub, g2Trading)
+	refused("type moved to another group", "23514", "", sqlStep(`UPDATE business_types SET sub_category_id = $2 WHERE id = $1`, fertilizer, emptySub))
+	// Since CODE-LOCK-01 a category keeps its code, so it is moved to an empty synthetic group
+	// (no TRADING category there to collide with) and the primary-type check is what refuses it.
+	emptyGroup := uuid.New()
+	exec(`INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'Synthetic empty group')`, emptyGroup, freeGroupCode(t, pool))
+	refused("category moved to another group", "23514", "", sqlStep(`UPDATE business_categories SET group_id = $2 WHERE id = (SELECT s.category_id FROM business_types t JOIN business_sub_categories s ON s.id = t.sub_category_id WHERE t.id = $1)`, trading, emptyGroup))
 	// The API refuses a used type before it tries; an unused one is deleted.
 	before = state()
 	if st, b := api("DELETE", "/nodes/type/"+fertilizer.String(), nil); st != 409 || !strings.Contains(b, "in_use") {
@@ -288,7 +297,7 @@ func TestPrimaryBusinessType(t *testing.T) {
 	for _, x := range []struct {
 		id         uuid.UUID
 		code, name string
-	}{{spare, "SPR", "Spare"}, {cement, "CEM", "Cement"}, {lime, "LIM", "Lime"}} {
+	}{{spare, "SPARE", "Spare"}, {cement, "CEMENT", "Cement"}, {lime, "LIMES", "Lime"}} {
 		exec(`INSERT INTO business_types (id, sub_category_id, code, name) VALUES ($1, $2, $3, $4)`, x.id, sub, x.code, x.name)
 	}
 	if st, b := api("DELETE", "/nodes/type/"+spare.String(), nil); st != 204 {

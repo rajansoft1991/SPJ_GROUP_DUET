@@ -62,7 +62,7 @@ func TestPR22_SetupFirstCompanyOnEmptyDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = dropDatabase(name) })
-	out, err := runAPI(t, env.api, url, false, nil, "-setup", "-company-code", "RGT", "-legal-name", "Regression Test Private Limited",
+	out, err := runAPI(t, env.api, url, false, nil, "-setup", "-group-code", "RGTG", "-company-code", "RGT1", "-legal-name", "Regression Test Private Limited",
 		"-state", "Jharkhand", "-admin-email", "owner@example.com", "-admin-name", "Test Owner", "-types", "WHOLESALE")
 	if err != nil {
 		t.Fatalf("setup: %v\n%s", err, out)
@@ -95,7 +95,7 @@ func TestPR22_SetupFirstCompanyOnEmptyDatabase(t *testing.T) {
 	if n := me.P("companies.0.branches").Len(); n != 0 {
 		t.Errorf("branches after setup without -head-office yes: %d, want 0 (head office is optional)", n)
 	}
-	if code := me.P("companies.0.code").S(); code != "RGT" {
+	if code := me.P("companies.0.code").S(); code != "RGT1" {
 		t.Errorf("company code %q", code)
 	}
 	// No demo users or companies on a clean start (#23).

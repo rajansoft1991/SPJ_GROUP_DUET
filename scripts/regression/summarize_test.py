@@ -148,6 +148,29 @@ class Summarize(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(p.returncode, 2)
 
+    def test_main42_comparison_and_difference(self):
+        runs = ["main42-clean", "main42-upgrade", "candidate-clean", "candidate-upgrade-main42"]
+        d = pathlib.Path(tempfile.mkdtemp())
+        for run in runs:
+            (d / f"{run}.json").write_text(events(good(run)))
+        p = subprocess.run([sys.executable, str(SUMMARIZE), str(d), "--main42"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout[-500:])
+        s = json.loads((d / "summary.json").read_text())
+        self.assertEqual(s["main42ToCandidateChanges"], [])
+        self.assertIn("PR #42 main", s["mode"])
+        r = good("candidate-upgrade-main42")
+        r["TestOnlyOnMain42"] = ("skip", "N/A: gone")
+        m = good("main42-upgrade")
+        m["TestOnlyOnMain42"] = "pass"
+        (d / "candidate-upgrade-main42.json").write_text(events(r))
+        (d / "main42-upgrade.json").write_text(events(m))
+        p = subprocess.run([sys.executable, str(SUMMARIZE), str(d), "--main42"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1)
+        s = json.loads((d / "summary.json").read_text())
+        self.assertEqual([c["test"] for c in s["main42ToCandidateChanges"]], ["TestOnlyOnMain42"])
+        both = subprocess.run([sys.executable, str(SUMMARIZE), str(d), "--main41", "--main42"], capture_output=True, text=True)
+        self.assertEqual(both.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

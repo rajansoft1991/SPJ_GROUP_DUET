@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
 	"spjerp/internal/tax"
 )
@@ -420,14 +421,19 @@ func (h *Handler) updateEmployee(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var in employeeInput
-	if !httpx.Decode(w, r, &in) {
+	// The code field is read as sent: left out, null or a string (CR1-2). It is compared with the
+	// stored code only after the branch rights are checked, so a refusal says nothing about a code
+	// at a branch the caller may not edit.
+	var sent struct {
+		employeeInput
+		Code codes.Sent `json:"code"`
+	}
+	if !httpx.Decode(w, r, &sent) {
 		return
 	}
+	in := sent.employeeInput
 	p, bad := in.check()
-	if p.in.Code == "" {
-		bad["code"] = "Enter the employee code."
-	}
+	delete(bad, "code") // a code is never re-checked on edit; it is locked
 	if len(bad) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", bad)
 		return
@@ -446,6 +452,12 @@ func (h *Handler) updateEmployee(w http.ResponseWriter, r *http.Request) {
 		if !q.allowedAt(resEmployee, authz.Edit, oldBranch) || !q.allowedAt(resEmployee, authz.Edit, p.branch) {
 			return forbidden("You may not move employees to or from this branch.")
 		}
+		// A code is locked once created (CODE-LOCK-01): left out or repeated keeps it; null,
+		// blank or another code is refused before anything is written.
+		if !sent.Code.Keeps(oldCode) {
+			return invalid(map[string]string{"code": codes.MsgLocked})
+		}
+		p.in.Code = oldCode
 		if err := checkBranch(q, tx, p.branch); err != nil {
 			return err
 		}

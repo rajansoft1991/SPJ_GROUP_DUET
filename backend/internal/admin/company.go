@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/db"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
@@ -53,7 +54,6 @@ type branchType struct {
 }
 
 var (
-	branchCode  = regexp.MustCompile(`^[A-Z0-9]{2,10}$`)
 	branchKinds = map[string]bool{"head_office": true, "branch": true, "plant": true, "warehouse": true, "store": true, "office": true}
 )
 
@@ -120,12 +120,15 @@ func (h *Handler) writeBranches(w http.ResponseWriter, r *http.Request, q *req, 
 }
 
 type branchInput struct {
-	Code     string  `json:"code"`
-	Name     string  `json:"name"`
-	Kind     string  `json:"kind"`
-	Address  address `json:"address"`
-	GSTIN    string  `json:"gstin"`
-	IsActive *bool   `json:"isActive"`
+	// Code is given when adding. On an edit it may be left out or sent unchanged; a different
+	// code is refused, because a code is locked once it is created (CODE-LOCK-01).
+	Code     codes.Sent `json:"code"`
+	code     string     // the checked code of a new branch
+	Name     string     `json:"name"`
+	Kind     string     `json:"kind"`
+	Address  address    `json:"address"`
+	GSTIN    string     `json:"gstin"`
+	IsActive *bool      `json:"isActive"`
 	// TypeIDs are the company's types of business run at the branch; left out, they stay as they are.
 	TypeIDs *[]uuid.UUID `json:"typeIds"`
 	// ConfirmHeadOfficeRemoval confirms closing the head office, which removes its designation. It
@@ -134,11 +137,15 @@ type branchInput struct {
 }
 
 func (in *branchInput) check(creating bool) map[string]string {
-	in.Code, in.Name = strings.ToUpper(strings.TrimSpace(in.Code)), strings.TrimSpace(in.Name)
+	in.Name = strings.TrimSpace(in.Name)
 	f := map[string]string{}
-	// The code is needed for a new location; when editing, an empty code keeps the one it has.
-	if (creating || in.Code != "") && !branchCode.MatchString(in.Code) {
-		f["code"] = "Use 2 to 10 capital letters or digits."
+	// A new branch needs a code meeting the rule; an edit compares the code with the stored one.
+	if creating {
+		raw := in.Code.Value
+		var msg string
+		if in.code, msg = codes.Check(codes.Branch, raw); msg != "" {
+			f["code"] = msg
+		}
 	}
 	if len(in.Name) < 2 || len(in.Name) > 80 {
 		f["name"] = "Use 2 to 80 characters."
@@ -256,32 +263,31 @@ func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		if err := tx.QueryRow(q.ctx, `SELECT group_id FROM companies WHERE id = $1`, q.company).Scan(&group); err != nil {
 			return err
 		}
-		if other, err := codeTaken(q.ctx, tx, group, in.Code, uuid.Nil); err != nil {
+		if taken, err := codeTaken(q.ctx, tx, group, in.code, uuid.Nil); err != nil {
 			return err
-		} else if other != "" {
-			return errLocation{"code", "The group already has a location with this code: " + other +
-				". To use it for this company too, add the company to it in Admin, Group, Branches."}
+		} else if taken {
+			return errLocation{"code", codes.MsgDuplicate}
 		}
 		loc := uuid.Must(uuid.NewV7())
 		if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)`,
-			loc, group, in.Code, in.Name, addr); err != nil {
+			loc, group, in.code, in.Name, addr); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx,
 			`INSERT INTO branches (id, company_id, location_id, code, name, kind, address, gstin) VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))`,
-			id, q.company, loc, in.Code, in.Name, in.Kind, addr, in.GSTIN); err != nil {
+			id, q.company, loc, in.code, in.Name, in.Kind, addr, in.GSTIN); err != nil {
 			return err
 		}
 		if err := writeBranchTypes(q, tx, id, in.TypeIDs); err != nil {
 			return err
 		}
-		q.audit(tx, "settings.branch_created", "branch", id.String(), map[string]any{"branch": in.Name, "code": in.Code, "kind": in.Kind})
+		q.audit(tx, "settings.branch_created", "branch", id.String(), map[string]any{"branch": in.Name, "code": in.code, "kind": in.Kind})
 		if in.Kind == headOffice {
 			var short string
 			if err := tx.QueryRow(q.ctx, `SELECT short_name FROM companies WHERE id = $1`, q.company).Scan(&short); err != nil {
 				return err
 			}
-			b := branchRef{ID: id, Code: in.Code, Name: in.Name}
+			b := branchRef{ID: id, Code: in.code, Name: in.Name}
 			q.auditHead(tx, q.company, b, map[string]any{"company": short, "previousKind": nil, "newKind": headOffice,
 				"how": "added as head office", "previousHeadOffice": nil, "newHeadOffice": b})
 		}
@@ -373,16 +379,18 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		if err != nil {
 			return err
 		}
-		if in.Code == "" {
-			in.Code = oldCode
+		// The code is locked once created (CODE-LOCK-01): left out or unchanged is fine, anything
+		// else is refused before any write, compared with the stored code read under the lock.
+		if !in.Code.Keeps(oldCode) {
+			return errLocation{"code", codes.MsgLocked}
 		}
 		var oldAddr address
 		_ = json.Unmarshal(locAddr, &oldAddr)
-		// The code, name and address belong to the location, which other companies may also use.
-		locChanged := in.Code != oldCode || in.Name != oldName || in.Address != oldAddr
+		// The name and address belong to the location, which other companies may also use.
+		locChanged := in.Name != oldName || in.Address != oldAddr
 		if locChanged && len(shared) > 0 && !q.actor.can(q.nodes.group, "admin.company", authz.Edit) {
 			return errLocation{"name", "This location is also used by " + strings.Join(shared, ", ") +
-				". Only a group administrator can change its code, name or address."}
+				". Only a group administrator can change its name or address."}
 		}
 		active := oldActive
 		if in.IsActive != nil {
@@ -419,7 +427,7 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 			return err
 		}
 		if locChanged {
-			if err := changeLocation(q, tx, loc, oldCode, oldName, locationInput{Code: in.Code, Name: in.Name, Address: in.Address}); err != nil {
+			if err := changeLocation(q, tx, loc, codes.Sent{}, oldName, in.Name, in.Address); err != nil {
 				return err
 			}
 		}
@@ -433,7 +441,7 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 			return errStale
 		}
 		if taken != "" {
-			q.auditTaken(tx, []headChange{{Company: q.company, Short: short, Branch: branchRef{ID: bid, Code: in.Code, Name: in.Name}, How: taken}})
+			q.auditTaken(tx, []headChange{{Company: q.company, Short: short, Branch: branchRef{ID: bid, Code: oldCode, Name: in.Name}, How: taken}})
 		}
 		if err := writeBranchTypes(q, tx, bid, in.TypeIDs); err != nil {
 			return err
@@ -441,9 +449,6 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		details := map[string]any{"branch": in.Name}
 		if oldName != in.Name {
 			details["previousName"] = oldName
-		}
-		if oldCode != in.Code {
-			details["code"], details["previousCode"] = in.Code, oldCode
 		}
 		if oldActive != active {
 			details["active"] = active
@@ -592,6 +597,8 @@ func (h *Handler) updateCompany(w http.ResponseWriter, r *http.Request) {
 		ShortName       string `json:"shortName"`
 		TaxID           string `json:"taxId"`
 		FiscalYearStart int    `json:"fiscalYearStart"`
+		// Code may be sent back unchanged or left out; any other value is refused (CODE-LOCK-01).
+		Code codes.Sent `json:"code"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -620,6 +627,13 @@ func (h *Handler) updateCompany(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		var stored string
+		if err := tx.QueryRow(q.ctx, `SELECT code FROM companies WHERE id = $1 FOR NO KEY UPDATE`, q.company).Scan(&stored); err != nil {
+			return err
+		}
+		if !in.Code.Keeps(stored) {
+			return errCodeLocked
+		}
 		if _, err := tx.Exec(q.ctx, `
 			UPDATE companies SET legal_name = $2, short_name = $3, tax_id = NULLIF($4, ''), fiscal_year_start = $5
 			 WHERE id = $1`, q.company, in.LegalName, in.ShortName, in.TaxID, in.FiscalYearStart); err != nil {
@@ -628,6 +642,10 @@ func (h *Handler) updateCompany(w http.ResponseWriter, r *http.Request) {
 		q.audit(tx, "settings.company_updated", "company", q.company.String(), map[string]any{"company": in.ShortName})
 		return nil
 	})
+	if errors.Is(err, errCodeLocked) {
+		invalid(w, map[string]string{"code": codes.MsgLocked})
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
