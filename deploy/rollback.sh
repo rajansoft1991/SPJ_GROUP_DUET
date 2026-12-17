@@ -17,9 +17,13 @@
 #      in its place;
 #   5. starts the earlier API alone, waits for its health check and checks the schema again; only
 #      then starts web and caddy.
-# A failure before step 4 changes nothing. A failure in step 5 stops the API and puts the database
-# as it was back. Either way the services stay stopped and the script says so; with no earlier
-# database there is nothing to put back, and the script says that too.
+# A failure before step 4 changes nothing. Any failure in step 5 (the API not starting or not
+# healthy, or a Docker or database command failing) stops the API, checks that it is stopped and
+# only then puts the database as it was back. If it cannot be sure (the API not confirmed stopped,
+# Docker or the database not answering, the earlier database missing, or putting it back failing),
+# it changes nothing more, keeps every copy and prints the state and the steps to finish by hand.
+# web and caddy stay stopped on every failure; with no earlier database there is nothing to put
+# back, and the script says that too.
 set -eu
 
 file="${1:-}"
@@ -107,8 +111,66 @@ if ! out=$(db sh /tmp/spj-restore-db.sh swap "$staging"); then
 fi
 echo "$out"
 fallback=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK=//p')
+fallback_oid=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK_OID=//p')
 
-docker compose up -d api
+# From here the restored copy has the live name. Every command below is checked: under set -e an
+# unchecked failure would end the script with the copy live and nothing put back (Correction
+# Round 3). Any failure goes to recover, the one way out.
+
+# api_stopped succeeds only when Docker answers and lists no running api container.
+api_stopped() {
+	ids=$(docker compose ps --status running -q api 2>/dev/null) || return 1
+	[ -z "$ids" ]
+}
+# manual ends the script without changing anything more, when it cannot be sure that a step is
+# safe: it says what state things are in and how to finish by hand. Nothing is dropped.
+manual() {
+	echo "ROLLBACK NOT FINISHED: $1. Nothing more was changed automatically." >&2
+	if state=$(db sh /tmp/spj-restore-db.sh list 2>/dev/null) && [ -n "$state" ]; then
+		echo "Databases now: $(printf '%s\n' "$state" | tr '\n' ' ')" >&2
+	else
+		echo "The databases could not be listed (Docker or the database is not answering)." >&2
+	fi
+	echo "Database spj should be the restored backup (schema $schema) and may not be usable by this version." >&2
+	if [ -n "$fallback" ]; then
+		echo "The database as it was before the rollback is kept, unchanged, as $fallback (oid ${fallback_oid:-unknown})." >&2
+		echo "Keep web and caddy stopped. To put it back by hand:" >&2
+		echo "  1. sudo docker compose stop api, then check that sudo docker compose ps --status running api lists nothing" >&2
+		echo "  2. sudo docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh" >&2
+		echo "  3. sudo docker compose exec -T -e SPJ_DB=spj -e PGUSER=spj db sh /tmp/spj-restore-db.sh rollback $fallback ${fallback_oid}" >&2
+		echo "  4. rebuild this (newer) version's images and start them, as docs/RELEASE.md (Rollback) says" >&2
+	else
+		echo "There was no earlier database, so there is nothing to put back. Keep web and caddy stopped." >&2
+	fi
+	echo "Nothing has been dropped. See docs/RELEASE.md, Rollback." >&2
+	exit 1
+}
+# recover handles every failure after the swap, the same way: stop the API, make sure it is stopped
+# (so nothing writes to either database), and only then put the earlier database back by name.
+# web and caddy are never started.
+recover() {
+	echo "The earlier version did not start on the restored database: $1." >&2
+	docker compose stop api || true
+	api_stopped || manual "the API could not be confirmed stopped, so the database was not put back"
+	if [ -z "$fallback" ]; then
+		cleanup
+		echo "There was no earlier database, so nothing was put back." >&2
+		stopped
+		exit 1
+	fi
+	if ! back=$(db sh /tmp/spj-restore-db.sh rollback "$fallback" "$fallback_oid"); then
+		manual "putting $fallback back failed (see the message above)"
+	fi
+	echo "$back" | grep -v '^FAILED='
+	cleanup
+	echo "So the database was put back as it was. Nothing was dropped." >&2
+	stopped
+	exit 1
+}
+
+rc=0
+docker compose up -d api || rc=$?
+[ "$rc" = 0 ] || recover "starting the API failed (docker compose up exited $rc)"
 healthy=""
 # SPJ_ROLLBACK_WAIT: seconds to wait for the earlier API's health check (default 120).
 for _ in $(seq $(( ${SPJ_ROLLBACK_WAIT:-120} / 2 ))); do
@@ -118,28 +180,19 @@ for _ in $(seq $(( ${SPJ_ROLLBACK_WAIT:-120} / 2 ))); do
 	fi
 	sleep 2
 done
-v=$(db sh /tmp/spj-restore-db.sh version spj)
-if [ -z "$healthy" ] || [ "$v" != "$schema" ]; then
-	docker compose stop api
-	if [ -z "$fallback" ]; then
-		cleanup
-		echo "The earlier version did not start on the restored database (health: ${healthy:-no}, schema $v)." >&2
-		echo "There was no earlier database, so nothing was put back." >&2
-		stopped
-		exit 1
-	fi
-	db sh /tmp/spj-restore-db.sh rollback "$fallback" || {
-		cleanup
-		echo "Could not put $fallback back automatically. Keep the services stopped and see docs/RECOVERY.md." >&2
-		exit 1
-	}
-	cleanup
-	echo "The earlier version did not start on the restored database (health: ${healthy:-no}, schema $v), so the database was put back as it was." >&2
-	stopped
+[ -n "$healthy" ] || recover "its health check did not pass"
+rc=0
+v=$(db sh /tmp/spj-restore-db.sh version spj) || rc=$?
+[ "$rc" = 0 ] || recover "the schema check failed (exit $rc)"
+[ "$v" = "$schema" ] || recover "the database is at schema $v, not $schema"
+cleanup
+rc=0
+docker compose up -d web caddy || rc=$?
+if [ "$rc" != 0 ]; then
+	echo "The earlier version serves on the restored database, but starting web and caddy failed (exit $rc)." >&2
+	echo "Start them with sudo docker compose up -d web caddy. The earlier database is kept as ${fallback:-(none)}." >&2
 	exit 1
 fi
-cleanup
-docker compose up -d web caddy
 echo "Rolled back to $commit (schema $schema) with $file."
 if [ -n "$fallback" ]; then
 	echo "The database as it was before is kept as $fallback. Once you have checked the earlier version, remove it with:"

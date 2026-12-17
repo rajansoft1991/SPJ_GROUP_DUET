@@ -127,11 +127,39 @@ ties each image to the commit. `rollback.sh` then:
 5. starts the earlier API alone, waits for its health check and checks the schema again; only then
    starts `web` and `caddy`.
 
-It never runs `-release`. A failure in steps 1 to 3 changes nothing. A failure in step 5 stops the
-API and puts the database as it was back (the restored copy is kept as `spj_failed_restore_<time>`).
-In every failure the services stay stopped and the script says so, including when there was no
-earlier database and so nothing to put back. To serve the newer version again after a refused
-rollback, rebuild its images (`sudo docker compose build`) and `sudo docker compose up -d`.
+It never runs `-release`. A failure in steps 1 to 3 changes nothing.
+
+From step 4 on the restored copy has the live name, and every command is checked (an unchecked
+failure would end the script with the copy live and nothing put back). Any failure in step 5 goes
+the same way, whether the earlier API starts and stays unhealthy, `docker compose up -d api` itself
+exits with an error (even when it started the container), or the schema check fails:
+
+1. `docker compose stop api`, then `docker compose ps --status running -q api` must list nothing.
+   Only when Docker answers and the API is confirmed stopped does anything else happen, so nothing
+   writes to either database while it goes back.
+2. With an earlier database, `restore-db.sh rollback` puts it back by name. It waits up to 10
+   seconds for the stopped API's sessions to end and refuses while anything is still connected
+   (PostgreSQL itself refuses the rename then too), checks by its database oid (recorded at the
+   swap; a rename keeps it) that the database going back is the one set aside, renames the restored
+   copy to `spj_failed_restore_<time>` (kept) and checks the oid again under the live name. With no
+   earlier database there is nothing to put back, and the script says so.
+3. `web` and `caddy` are never started, and the script ends with an error.
+
+The script stops changing anything and fails closed when it cannot be sure: the API not confirmed
+stopped, Docker or the database not answering, the earlier database missing, or putting it back
+failing. It then keeps every copy, lists the databases it can see (or says it cannot), names the
+kept database and its oid, and prints `ROLLBACK NOT FINISHED` with the steps to finish by hand:
+
+```bash
+sudo docker compose stop api                       # then: sudo docker compose ps --status running api lists nothing
+sudo docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh
+sudo docker compose exec -T -e SPJ_DB=spj -e PGUSER=spj db sh /tmp/spj-restore-db.sh rollback spj_before_restore_<time> <oid>
+```
+
+Then rebuild this (newer) version's images and start them, as below. Nothing is dropped on any path;
+if no database is named `spj` after a failed rename, the message says which name holds which copy.
+To serve the newer version again after a refused or failed rollback, rebuild its images
+(`sudo docker compose build`) and `sudo docker compose up -d`.
 
 After a successful rollback the earlier version serves. To stay on it, check out that version
 (`git checkout "$commit"`), so a later `docker compose build` builds it and not the newer one; the
@@ -145,7 +173,14 @@ PostgreSQL, `run api` and `up api` run that build). After the rollback the schem
 matches the database before the release, the earlier API reports healthy and the upgraded database
 is kept unchanged. It also covers an image from another commit, a backup of another schema, the
 earlier build failing on the staging copy, the earlier API not serving (database put back) and no
-earlier database (nothing put back, services stopped). `TestReleaseFailedUpgradeAndRollback` checks
+earlier database (nothing put back, services stopped). Correction Round 3 added the command
+failures after the swap: `up -d api` exiting 17 with and without the API started, and the schema
+check exiting 22 (each puts the database back, with the API stopped and checked stopped first and
+the restored copy kept; with no earlier database, nothing is put back and the services stay
+stopped), and the fail-closed cases: an API that cannot be stopped, the database not answering and
+the earlier database missing (nothing more changed, the kept database whole and named, and the
+printed steps, run as written, put it back). These are stand-in failures of `docker`, not of real
+Docker. `TestReleaseFailedUpgradeAndRollback` checks
 that the safety backup matches the pre-release database table by table and that release 41ac3c5
 starts on it.
 

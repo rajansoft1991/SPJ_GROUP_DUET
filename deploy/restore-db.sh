@@ -12,10 +12,15 @@
 #   restore-db.sh version NAME           print the highest applied migration of database NAME.
 #   restore-db.sh swap STAGING           the live database becomes <db>_before_restore_<time>
 #                                        (kept, unchanged) and STAGING takes the live name. Prints
-#                                        FALLBACK=<name> (empty when there was no live database).
+#                                        FALLBACK=<name> (empty when there was no live database) and
+#                                        FALLBACK_OID=<its database oid>, which a rename keeps.
 #   restore-db.sh discard STAGING        drop a staging database that was never swapped in.
-#   restore-db.sh rollback NAME          put NAME (the kept database) back under the live name; the
-#                                        restored one is kept as <db>_failed_restore_<time>.
+#   restore-db.sh rollback NAME [OID]    put NAME (the kept database) back under the live name; the
+#                                        restored one is kept as <db>_failed_restore_<time>. With OID,
+#                                        refuse unless NAME is still that database, and check after the
+#                                        renames that the live name is it. Refuses while anything is
+#                                        connected to the live database.
+#   restore-db.sh list                   print the live database and every one set aside beside it.
 #
 # Nothing is dropped except a staging database that never took the live name. The live database is
 # only ever renamed, so until a restore is accepted the database as it was stays whole. Connection
@@ -74,6 +79,7 @@ swap() {
 	case "$staging" in "${DB}"_restore_*) ;; *) echo "$staging is not a staging database of a restore" >&2; exit 2 ;; esac
 	exists "$staging" || { echo "$staging does not exist" >&2; exit 1; }
 	fallback=""
+	oid=""
 	if exists "$DB"; then
 		n=$(in_use "$DB")
 		if [ "$n" != 0 ]; then
@@ -81,6 +87,7 @@ swap() {
 			exit 1
 		fi
 		fallback="${DB}_before_restore_${ts}"
+		oid=$(q "SELECT oid FROM pg_database WHERE datname = '$DB'")
 		if ! q "ALTER DATABASE \"$DB\" RENAME TO \"$fallback\""; then
 			echo "database $DB could not be set aside; nothing was changed." >&2; exit 1
 		fi
@@ -91,6 +98,7 @@ swap() {
 	fi
 	echo "restored into $DB (schema version $(version "$DB"))"
 	echo "FALLBACK=$fallback"
+	echo "FALLBACK_OID=$oid"
 }
 
 discard() {
@@ -131,15 +139,47 @@ prepare() {
 
 rollback() {
 	fallback="$1"
+	want="${2:-}"
 	case "$fallback" in "${DB}"_before_restore_*) ;; *) echo "$fallback is not a database set aside by a restore" >&2; exit 2 ;; esac
-	exists "$fallback" || { echo "$fallback does not exist" >&2; exit 1; }
+	case "$want" in *[!0-9]*) echo "oid $want is not a number" >&2; exit 2 ;; esac
+	exists "$fallback" || { echo "$fallback does not exist; nothing was changed." >&2; exit 1; }
+	oidof() { q "SELECT oid FROM pg_database WHERE datname = '$1'"; }
+	if [ -n "$want" ] && [ "$(oidof "$fallback")" != "$want" ]; then
+		echo "$fallback is not the database that was set aside (oid $(oidof "$fallback"), want $want); nothing was changed." >&2
+		exit 1
+	fi
+	# A stopped API's sessions can take a moment to end; wait up to 10 seconds for them.
 	n=$(in_use "$DB")
-	[ "$n" = 0 ] || { echo "$n connection(s) still use $DB; stop them, then run: restore-db.sh rollback $fallback" >&2; exit 1; }
+	i=0
+	while [ "$n" != 0 ] && [ "$i" -lt 10 ]; do sleep 1; i=$((i + 1)); n=$(in_use "$DB"); done
+	[ "$n" = 0 ] || { echo "$n connection(s) still use $DB; stop them, then run: restore-db.sh rollback $fallback; nothing was changed." >&2; exit 1; }
 	failed="${DB}_failed_restore_${ts}"
-	q "ALTER DATABASE \"$DB\" RENAME TO \"$failed\""
-	q "ALTER DATABASE \"$fallback\" RENAME TO \"$DB\""
-	echo "database $DB is back as it was before the restore; the restored copy is kept as $failed"
+	if exists "$DB"; then
+		# PostgreSQL itself refuses this rename while any session is connected to the database.
+		if ! q "ALTER DATABASE \"$DB\" RENAME TO \"$failed\""; then
+			echo "database $DB could not be set aside; nothing was changed ($fallback is kept)." >&2
+			exit 1
+		fi
+	else
+		failed=""
+	fi
+	if ! q "ALTER DATABASE \"$fallback\" RENAME TO \"$DB\""; then
+		if [ -n "$failed" ] && q "ALTER DATABASE \"$failed\" RENAME TO \"$DB\""; then
+			echo "$fallback could not take the name $DB; $DB is the restored copy again and $fallback is kept." >&2
+		else
+			echo "$fallback could not take the name $DB and the restored copy is now named ${failed:-(none)}; no database is named $DB. Rename one of them to $DB by hand." >&2
+		fi
+		exit 1
+	fi
+	if [ -n "$want" ] && [ "$(oidof "$DB")" != "$want" ]; then
+		echo "after the renames $DB is not the database that was set aside (want oid $want); check by hand before starting anything." >&2
+		exit 1
+	fi
+	echo "database $DB is back as it was before the restore (schema $(version "$DB")${want:+, the same database: oid $want}); the restored copy is kept as ${failed:-(none)}"
+	echo "FAILED=$failed"
 }
+
+list() { q "SELECT datname FROM pg_database WHERE datname = '$DB' OR datname LIKE '${DB}\\_%' ORDER BY 1"; }
 
 case "${1:-}" in
 	prepare) prepare "${2:?usage: restore-db.sh prepare DUMP}" ;;
@@ -147,6 +187,7 @@ case "${1:-}" in
 	version) plain "${2:?usage: restore-db.sh version NAME}"; version "$2" ;;
 	swap) swap "${2:?usage: restore-db.sh swap STAGING}" ;;
 	discard) discard "${2:?usage: restore-db.sh discard STAGING}" ;;
-	rollback) rollback "${2:?usage: restore-db.sh rollback NAME}" ;;
-	*) echo "usage: restore-db.sh prepare DUMP | stage DUMP [SCHEMA] | version NAME | swap STAGING | discard STAGING | rollback NAME" >&2; exit 2 ;;
+	rollback) rollback "${2:?usage: restore-db.sh rollback NAME [OID]}" "${3:-}" ;;
+	list) list ;;
+	*) echo "usage: restore-db.sh prepare DUMP | stage DUMP [SCHEMA] | version NAME | swap STAGING | discard STAGING | rollback NAME [OID] | list" >&2; exit 2 ;;
 esac

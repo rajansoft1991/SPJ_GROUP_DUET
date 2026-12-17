@@ -27,6 +27,7 @@ const baseCommit = "b0bbb3862084b7b5503113d5cbd46477f47ca247"
 func (r *restoreRig) rollback(t *testing.T, file, ref string) (string, error) {
 	t.Helper()
 	r.clearLog()
+	_ = os.Remove(filepath.Join(r.dir, "container", "db.down"))
 	cmd := exec.Command("sh", "./rollback.sh", file, ref)
 	cmd.Dir = r.deploy
 	cmd.Env = append(append([]string{}, r.baseEnv...), r.extra...)
@@ -173,6 +174,194 @@ func TestRollbackScript(t *testing.T) {
 		}
 		r.dropDerived()
 	})
+
+	// Correction Round 3: a command that fails after the swap (not only an API that starts and is
+	// unhealthy) goes through the same recovery: the API stopped and checked stopped before the
+	// database goes back, web and caddy never started, the upgraded database back under the live name
+	// (the same database, by oid) and the restored copy kept.
+	putBack := func(t *testing.T, what, out string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s: rollback reported success:\n%s", what, out)
+		}
+		if strings.Contains(out, "Rolled back to") || !strings.Contains(out, "put back as it was") {
+			t.Errorf("%s: the script does not say that the database was put back:\n%s", what, out)
+		}
+		unchanged(t, what)
+		l := r.dockerLog(t)
+		if strings.Contains(l, "up -d web") || strings.Contains(l, " -release") {
+			t.Errorf("%s: web started or a release ran:\n%s", what, l)
+		}
+		iUp, iStop := strings.Index(l, "compose up -d api"), strings.LastIndex(l, "compose stop api\n")
+		iPs, iBack := strings.LastIndex(l, "compose ps --status running -q api"), strings.Index(l, "restore-db.sh rollback")
+		if iUp < 0 || iStop < iUp || iPs < iStop || iBack < iPs {
+			t.Errorf("%s: want up api, stop api, a check that it stopped, then the database put back:\n%s", what, l)
+		}
+		if r.apiRunning() {
+			t.Errorf("%s: the API is running", what)
+		}
+		var failed int
+		for _, d := range r.derived(t) {
+			if strings.Contains(d, "_failed_restore_") {
+				failed++
+			}
+		}
+		if failed != 1 {
+			t.Errorf("%s: want the rolled-back copy kept once, got %v", what, r.derived(t))
+		}
+		r.dropDerived()
+	}
+	// failClosed expects the script to have stopped without putting anything back: the restored copy
+	// still live, the upgraded database kept whole as kept, its name in the output with the steps to
+	// finish by hand, web and caddy never started.
+	failClosed := func(t *testing.T, what, out string, err error, kept string) {
+		t.Helper()
+		t.Logf("%s: output:\n%s", what, out)
+		if err == nil {
+			t.Fatalf("%s: rollback reported success:\n%s", what, out)
+		}
+		if !strings.Contains(out, "ROLLBACK NOT FINISHED") || strings.Contains(out, "Rolled back to") || strings.Contains(out, "put back as it was") {
+			t.Errorf("%s: the script does not say plainly that the rollback is not finished:\n%s", what, out)
+		}
+		if l := r.dockerLog(t); strings.Contains(l, "up -d web") || strings.Contains(l, " -release") {
+			t.Errorf("%s: web started or a release ran:\n%s", what, l)
+		}
+		if !strings.Contains(out, "_before_restore_") || !strings.Contains(out, "docker compose stop api") {
+			t.Errorf("%s: the output does not name the kept database and the steps to finish:\n%s", what, out)
+		}
+		p.Reset()
+		if got := schemaMax(t, p); got != 40 {
+			t.Errorf("%s: the live database is at schema %d, want the restored copy (40) left as it was", what, got)
+		}
+		if kept == "" {
+			for _, d := range r.derived(t) {
+				if strings.Contains(d, "_before_restore_") {
+					kept = d
+				}
+			}
+		}
+		if kept == "" {
+			t.Fatalf("%s: the upgraded database is not kept: %v", what, r.derived(t))
+		}
+		fp := pool(t, r.urlOf(kept))
+		sameFingerprint(t, what+": the kept upgraded database", keepUp, fingerprint(t, fp, "sessions"))
+		fp.Close()
+	}
+	// byHand runs the steps the script printed (2 and 3: copy the helper, put the database back).
+	byHand := func(t *testing.T, out string) {
+		t.Helper()
+		r.stopAPI()
+		_ = os.Remove(filepath.Join(r.dir, "container", "db.down"))
+		p.Reset()
+		for _, n := range []string{"2", "3"} {
+			var step string
+			for _, line := range strings.Split(out, "\n") {
+				if s, ok := strings.CutPrefix(line, "  "+n+". sudo "); ok {
+					step = s
+				}
+			}
+			if step == "" {
+				t.Fatalf("step %s is not in the output:\n%s", n, out)
+			}
+			cmd := exec.Command("sh", "-c", step)
+			cmd.Dir = r.deploy
+			cmd.Env = r.baseEnv
+			if b, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("step %s (%s): %v\n%s", n, step, err, b)
+			}
+		}
+		unchanged(t, "after the steps by hand")
+		r.dropDerived()
+	}
+
+	t.Run("the API start command failing (17) puts the database back", func(t *testing.T) {
+		r.extra = []string{ok, "FAKE_UP_FAIL=17"}
+		out, err := rollback(t, safety)
+		putBack(t, "after compose up failed", out, err)
+	})
+
+	t.Run("a partly started API (compose up 17) is stopped before the database goes back", func(t *testing.T) {
+		r.extra = []string{ok, "FAKE_UP_FAIL=17", "FAKE_UP_PARTIAL=1", "SPJ_ROLLBACK_WAIT=6"}
+		out, err := rollback(t, safety)
+		putBack(t, "after compose up failed with the API started", out, err)
+	})
+
+	t.Run("the schema command failing (22) puts the database back", func(t *testing.T) {
+		r.extra = []string{ok, "FAKE_SERVE=1", "FAKE_VERSION_FAIL=22"}
+		out, err := rollback(t, safety)
+		putBack(t, "after the schema check failed", out, err)
+	})
+
+	t.Run("an API that cannot be confirmed stopped fails closed", func(t *testing.T) {
+		r.extra = []string{ok, "FAKE_UP_FAIL=17", "FAKE_UP_PARTIAL=1", "FAKE_STOP_FAIL=1"}
+		out, err := rollback(t, safety)
+		if !r.apiRunning() {
+			t.Fatal("the stand-in API should still be running")
+		}
+		if strings.Contains(r.dockerLog(t), "restore-db.sh rollback") {
+			t.Errorf("the database was put back with the API still running:\n%s", r.dockerLog(t))
+		}
+		failClosed(t, "with the API not stopped", out, err, "")
+		byHand(t, out)
+	})
+
+	t.Run("the database not answering after the swap fails closed", func(t *testing.T) {
+		r.extra = []string{ok, "FAKE_SERVE=1", "FAKE_DB_DOWN=1"}
+		out, err := rollback(t, safety)
+		if r.apiRunning() {
+			t.Error("the API is running")
+		}
+		_ = os.Remove(filepath.Join(r.dir, "container", "db.down"))
+		failClosed(t, "with the database not answering", out, err, "")
+		byHand(t, out)
+	})
+
+	t.Run("a missing earlier database fails closed", func(t *testing.T) {
+		r.extra = []string{ok, "FAKE_SERVE=1", "FAKE_VERSION_FAIL=22", "FAKE_LOSE_FALLBACK=1"}
+		out, err := rollback(t, safety)
+		if r.apiRunning() {
+			t.Error("the API is running")
+		}
+		failClosed(t, "with the earlier database missing", out, err, r.dbName+"_elsewhere")
+		// Put it back by hand for the next subtests: the restored copy out, the kept one in.
+		p.Reset()
+		c := pool(t, e.admin)
+		for _, q := range []string{
+			`DROP DATABASE "` + r.dbName + `" WITH (FORCE)`,
+			`ALTER DATABASE "` + r.dbName + `_elsewhere" RENAME TO "` + r.dbName + `"`,
+		} {
+			if _, err := c.Exec(context.Background(), q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.Close()
+		unchanged(t, "after putting it back by hand")
+		r.dropDerived()
+	})
+
+	for _, c := range []struct{ name, knobs string }{
+		{"an API start error (compose up 17, API started)", "FAKE_UP_FAIL=17 FAKE_UP_PARTIAL=1"},
+		{"a schema command error (22)", "FAKE_SERVE=1 FAKE_VERSION_FAIL=22"},
+	} {
+		t.Run("with no earlier database "+c.name+" keeps the services stopped", func(t *testing.T) {
+			none := newRestoreRigWith(t, e, e.base)
+			none.dropTarget(t)
+			none.extra = append([]string{ok, "SPJ_ROLLBACK_WAIT=6"}, strings.Fields(c.knobs)...)
+			out, err := none.rollback(t, safety, baseCommit)
+			if err == nil || strings.Contains(out, "Rolled back to") {
+				t.Fatalf("rollback reported success:\n%s", out)
+			}
+			if l := none.dockerLog(t); strings.Contains(l, "up -d web") {
+				t.Errorf("web started:\n%s", l)
+			}
+			if none.apiRunning() {
+				t.Error("the API is running")
+			}
+			if !strings.Contains(out, "no earlier database") {
+				t.Errorf("the script does not say that there was nothing to put back:\n%s", out)
+			}
+		})
+	}
 
 	t.Run("the safety backup brings back the earlier release", func(t *testing.T) {
 		r.extra = []string{ok, "FAKE_SERVE=1"}

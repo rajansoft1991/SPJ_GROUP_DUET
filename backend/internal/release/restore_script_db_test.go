@@ -36,7 +36,14 @@ has_api() { case " $* " in *" api "*) return 0 ;; esac; return 1; }
 api_pid() { [ -s "$FAKE_SANDBOX/api.pid" ] && cat "$FAKE_SANDBOX/api.pid"; }
 case "$sub" in
   up)
-    if [ -n "${FAKE_SERVE:-}" ] && has_api "$@"; then
+    # FAKE_UP_FAIL=N: "up api" itself exits N; with FAKE_UP_PARTIAL the API has started first.
+    # FAKE_DB_DOWN: the database container stops answering once "up api" has run.
+    # FAKE_LOSE_FALLBACK: the database set aside by the swap is renamed away once "up api" has run.
+    if has_api "$@" && [ -n "${FAKE_UP_FAIL:-}" ] && [ -z "${FAKE_UP_PARTIAL:-}" ]; then
+      echo "stand-in: api could not be created" >&2
+      exit "$FAKE_UP_FAIL"
+    fi
+    if has_api "$@" && { [ -n "${FAKE_SERVE:-}" ] || [ -n "${FAKE_UP_PARTIAL:-}" ]; }; then
       pid=$(api_pid || true)
       if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
         mkdir -p "$FAKE_SANDBOX"
@@ -44,8 +51,32 @@ case "$sub" in
         echo $! > "$FAKE_SANDBOX/api.pid"
       fi
     fi
+    if has_api "$@"; then
+      [ -n "${FAKE_DB_DOWN:-}" ] && { mkdir -p "$FAKE_SANDBOX"; : > "$FAKE_SANDBOX/db.down"; }
+      if [ -n "${FAKE_LOSE_FALLBACK:-}" ]; then
+        export PGHOST="$FAKE_PGHOST" PGPORT="$FAKE_PGPORT" PGUSER="$FAKE_PGUSER" PGPASSWORD="$FAKE_PGPASSWORD"
+        for d in $(psql -X -d postgres -Atc "SELECT datname FROM pg_database WHERE datname LIKE '${FAKE_DB}\\_before\\_restore\\_%'"); do
+          psql -X -q -d postgres -c "ALTER DATABASE \"$d\" RENAME TO \"${FAKE_DB}_elsewhere\""
+        done
+      fi
+      if [ -n "${FAKE_UP_FAIL:-}" ]; then
+        echo "stand-in: api started but compose reported an error" >&2
+        exit "$FAKE_UP_FAIL"
+      fi
+    fi
+    exit 0 ;;
+  ps)
+    # Lists the running stand-in API, as "ps --status running -q api" lists its container.
+    [ -n "${FAKE_PS_FAIL:-}" ] && exit 1
+    pid=$(api_pid || true)
+    if has_api "$@" && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "fake-api-$pid"; fi
     exit 0 ;;
   stop)
+    # FAKE_STOP_FAIL: "stop api" (alone) fails and the API keeps running.
+    if [ -n "${FAKE_STOP_FAIL:-}" ] && [ "$*" = api ]; then
+      echo "stand-in: api could not be stopped" >&2
+      exit 1
+    fi
     if has_api "$@" || [ $# -eq 0 ]; then
       pid=$(api_pid || true)
       if [ -n "$pid" ]; then
@@ -75,6 +106,15 @@ case "$sub" in
     fi
     [ "$1" = db ] || exit 2
     shift
+    if [ -f "$FAKE_SANDBOX/db.down" ]; then
+      echo "stand-in: service db is not running" >&2
+      exit 1
+    fi
+    # FAKE_VERSION_FAIL=N: the schema check of the live database after the swap exits N.
+    if [ -n "${FAKE_VERSION_FAIL:-}" ] && [ "$*" = "sh /tmp/spj-restore-db.sh version spj" ]; then
+      echo "stand-in: exec failed" >&2
+      exit "$FAKE_VERSION_FAIL"
+    fi
     args=()
     while [ $# -gt 0 ]; do
       a=$1; shift
