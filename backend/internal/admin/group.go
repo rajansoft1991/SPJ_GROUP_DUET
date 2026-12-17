@@ -358,7 +358,7 @@ func (h *Handler) renameGroup(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name string `json:"name"`
 		// Code may be sent back unchanged or left out; any other value is refused (CODE-LOCK-01).
-		Code *string `json:"code"`
+		Code codes.Sent `json:"code"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -377,7 +377,7 @@ func (h *Handler) renameGroup(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(q.ctx, `SELECT code FROM company_groups WHERE id = $1 FOR NO KEY UPDATE`, q.nodes.group.ID).Scan(&stored); err != nil {
 			return err
 		}
-		if !codes.Same(in.Code, stored) {
+		if !in.Code.Keeps(stored) {
 			return errCodeLocked
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE company_groups SET name = $2 WHERE id = $1`, q.nodes.group.ID, in.Name); err != nil {
@@ -423,10 +423,10 @@ type nodeInput struct {
 	ParentID *uuid.UUID `json:"parentId"`
 	// Code is given when adding. On an edit it may be left out or sent unchanged; a different
 	// code is refused, because a code is locked once it is created (CODE-LOCK-01).
-	Code      *string `json:"code"`
-	Name      string  `json:"name"`
-	SortOrder int     `json:"sortOrder"`
-	code      string  // the checked code of a new node
+	Code      codes.Sent `json:"code"`
+	Name      string     `json:"name"`
+	SortOrder int        `json:"sortOrder"`
+	code      string     // the checked code of a new node
 }
 
 // check checks the input. Adding, level is the new node's level; editing, it is empty and the
@@ -435,10 +435,7 @@ func (in *nodeInput) check(level string) map[string]string {
 	in.Name = strings.TrimSpace(in.Name)
 	f := map[string]string{}
 	if level != "" {
-		raw := ""
-		if in.Code != nil {
-			raw = *in.Code
-		}
+		raw := in.Code.Value
 		var msg string
 		if in.code, msg = codes.Check(codes.Level(level), raw); msg != "" {
 			f["code"] = msg
@@ -650,7 +647,7 @@ func (h *Handler) updateNode(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(q.ctx, `SELECT code FROM `+t.table+` WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&stored); err != nil {
 			return err
 		}
-		if !codes.Same(in.Code, stored) {
+		if !in.Code.Keeps(stored) {
 			return errCodeLocked
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE `+t.table+` SET name = $2, sort_order = $3 WHERE id = $1`, id, in.Name, in.SortOrder); err != nil {

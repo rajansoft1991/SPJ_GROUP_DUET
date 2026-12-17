@@ -260,7 +260,7 @@ export function BranchDialog({
         className="space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
-          submit(false);
+          if (branch || codeCheck.submit()) submit(false);
         }}
       >
         {/* Editing waits while a save is on its way, so what is sent is what gets marked as saved. */}
@@ -273,7 +273,7 @@ export function BranchDialog({
           </Alert>
         )}
         <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
-          <Field label="Code" htmlFor="br-code" error={errors.code ?? codeCheck.message} hint={branch ? CODE_LOCKED : codeHint("branch")}>
+          <Field label="Code" htmlFor="br-code" error={branch ? errors.code : codeCheck.error(errors.code)} hint={branch ? CODE_LOCKED : codeHint("branch")}>
             <Input
               id="br-code"
               className="font-mono uppercase"
@@ -281,8 +281,8 @@ export function BranchDialog({
               readOnly={!!branch}
               aria-readonly={!!branch}
               value={code}
-              aria-invalid={!!(errors.code ?? codeCheck.message)}
-              onChange={(e) => !branch && setCode(e.target.value.toUpperCase())}
+              aria-invalid={!!(branch ? errors.code : codeCheck.error(errors.code))}
+              onChange={(e) => !branch && setCode(e.target.value)}
               onBlur={() => !branch && codeCheck.flush()}
             />
           </Field>

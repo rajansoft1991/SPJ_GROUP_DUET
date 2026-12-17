@@ -114,6 +114,6 @@ describe("Add: the code is checked as it is typed", () => {
     await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toBe(CODE_DUPLICATE));
     await act(async () => releaseOld({ available: true, code: "AB12" }));
     expect(within(dialog).getByRole("alert").textContent).toBe(CODE_DUPLICATE);
-    expect(code.value).toBe("CD34");
+    expect(code.value).toBe("cd34"); // kept as typed; shown upper case, checked and saved as CD34
   });
 });

@@ -8,6 +8,7 @@
 package codes
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 )
@@ -100,12 +101,49 @@ func Hint(l Level) string {
 	return MsgNode
 }
 
-// Same reports whether an update's code names the stored code: omitted (nil), sent back exactly as
-// stored (an older code may keep lower case or spaces), or equal after trimming and uppercasing.
-// A blank value is not the same as an omitted one.
-func Same(sent *string, stored string) bool {
-	if sent == nil || *sent == stored {
+// Sent is the code field of a request as it arrived: left out, sent as null, or sent as a string.
+// A *string cannot tell null from left out, and an update must refuse null (CR1-2).
+type Sent struct {
+	Given bool   // the field was in the request, as a string or as null
+	Null  bool   // the field was null
+	Value string // the string sent; empty when left out or null
+}
+
+// UnmarshalJSON records that the field was present and whether it was null. Any other JSON type
+// is an error, so the request is refused as malformed.
+func (s *Sent) UnmarshalJSON(b []byte) error {
+	s.Given = true
+	if string(b) == "null" {
+		s.Null, s.Value = true, ""
+		return nil
+	}
+	return json.Unmarshal(b, &s.Value)
+}
+
+// Keeps reports whether an update keeps the stored code: the field left out, or the stored code
+// sent back exactly or as the same code (trimmed, case ignored, the comparison used for duplicates
+// on Add). Null, blank and any other code do not keep it and are refused at the code field.
+// Stored codes of any length are kept as they are.
+func (s Sent) Keeps(stored string) bool {
+	if !s.Given {
 		return true
 	}
-	return strings.ToUpper(strings.TrimSpace(*sent)) == stored
+	if s.Null {
+		return false
+	}
+	if s.Value == stored {
+		return true
+	}
+	v := strings.ToUpper(strings.TrimSpace(s.Value))
+	return v != "" && v == strings.ToUpper(strings.TrimSpace(stored))
+}
+
+// Same reports whether an update's code names the stored code: omitted (nil), sent back exactly as
+// stored (an older code may keep lower case or spaces), or equal after trimming and uppercasing.
+// A blank value is not the same as an omitted one. Handlers that can receive null use Sent.
+func Same(sent *string, stored string) bool {
+	if sent == nil {
+		return true
+	}
+	return Sent{Given: true, Value: *sent}.Keeps(stored)
 }

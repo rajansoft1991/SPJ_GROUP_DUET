@@ -398,14 +398,18 @@ func (h *Handler) updateBOM(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var in bomInput
-	if !httpx.Decode(w, r, &in) {
+	// The code field is read as sent: left out, null or a string (CR1-2).
+	var sent struct {
+		bomInput
+		Code codes.Sent `json:"code"`
+	}
+	if !httpx.Decode(w, r, &sent) {
 		return
 	}
+	in := sent.bomInput
+	in.Code = sent.Code.Value
 	p, bad := parseBOM(in)
-	if p.code == "" {
-		bad["code"] = "Give the BOM a code."
-	}
+	delete(bad, "code") // a code is never re-checked on edit; it is locked
 	if len(bad) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", bad)
 		return
@@ -416,9 +420,10 @@ func (h *Handler) updateBOM(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		// A code is locked once created (CODE-LOCK-01): the edit may only repeat it.
-		if p.code != stored {
+		if !sent.Code.Keeps(stored) {
 			return invalid(map[string]string{"code": codes.MsgLocked})
 		}
+		p.code = stored
 		if err := checkGoods(q, tx, p.item, p.lines, "itemId"); err != nil {
 			return err
 		}

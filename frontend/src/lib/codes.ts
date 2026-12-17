@@ -56,6 +56,9 @@ export function useCodeCheck(level: CodeLevel, raw: string, path: string | null,
   const local = checkCode(level, raw);
   const [settled, setSettled] = useState(local.code);
   const [touched, setTouched] = useState(false);
+  // The field value at the last submit: a server message about the code applies only while the
+  // field still holds that value, so a corrected code never shows the old refusal.
+  const [sent, setSent] = useState<string | null>(null);
   useEffect(() => {
     const t = window.setTimeout(() => setSettled(local.code), delay);
     return () => window.clearTimeout(t);
@@ -82,6 +85,21 @@ export function useCodeCheck(level: CodeLevel, raw: string, path: string | null,
     flush: () => {
       setTouched(true);
       setSettled(local.code);
+    },
+    /**
+     * The message for the code field: the server's refusal of the last submit while the field still
+     * holds what was sent, otherwise this check's own message. undefined when there is none.
+     */
+    error: (server?: string) => (server && sent === raw ? server : message) || undefined,
+    /**
+     * Call when the form is submitted, by button or Enter: records what was sent and shows a format
+     * message at once. Returns false when the code cannot be a new code, so nothing is sent.
+     */
+    submit: () => {
+      setTouched(true);
+      setSettled(local.code);
+      setSent(raw);
+      return local.message === "";
     },
   };
 }

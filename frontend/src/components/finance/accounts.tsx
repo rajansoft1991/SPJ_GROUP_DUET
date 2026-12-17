@@ -260,7 +260,7 @@ function GroupRows({
   );
 }
 
-function AccountDialog({ account, groups, onClose }: { account: Account | null; groups: AccountGroup[]; onClose: () => void }) {
+export function AccountDialog({ account, groups, onClose }: { account: Account | null; groups: AccountGroup[]; onClose: () => void }) {
   const { call, refresh } = useFinanceCall();
   const [code, setCode] = useState(account?.code ?? "");
   const [name, setName] = useState(account?.name ?? "");

@@ -195,7 +195,7 @@ const SALARY_FIELDS = [
   "salary.prevEmployerTds",
 ];
 
-function EmployeeDialog({
+export function EmployeeDialog({
   employee,
   branches,
   departments,

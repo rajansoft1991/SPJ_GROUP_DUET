@@ -122,13 +122,13 @@ func (h *Handler) writeBranches(w http.ResponseWriter, r *http.Request, q *req, 
 type branchInput struct {
 	// Code is given when adding. On an edit it may be left out or sent unchanged; a different
 	// code is refused, because a code is locked once it is created (CODE-LOCK-01).
-	Code     *string `json:"code"`
-	code     string  // the checked code of a new branch
-	Name     string  `json:"name"`
-	Kind     string  `json:"kind"`
-	Address  address `json:"address"`
-	GSTIN    string  `json:"gstin"`
-	IsActive *bool   `json:"isActive"`
+	Code     codes.Sent `json:"code"`
+	code     string     // the checked code of a new branch
+	Name     string     `json:"name"`
+	Kind     string     `json:"kind"`
+	Address  address    `json:"address"`
+	GSTIN    string     `json:"gstin"`
+	IsActive *bool      `json:"isActive"`
 	// TypeIDs are the company's types of business run at the branch; left out, they stay as they are.
 	TypeIDs *[]uuid.UUID `json:"typeIds"`
 	// ConfirmHeadOfficeRemoval confirms closing the head office, which removes its designation. It
@@ -141,10 +141,7 @@ func (in *branchInput) check(creating bool) map[string]string {
 	f := map[string]string{}
 	// A new branch needs a code meeting the rule; an edit compares the code with the stored one.
 	if creating {
-		raw := ""
-		if in.Code != nil {
-			raw = *in.Code
-		}
+		raw := in.Code.Value
 		var msg string
 		if in.code, msg = codes.Check(codes.Branch, raw); msg != "" {
 			f["code"] = msg
@@ -384,7 +381,7 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		}
 		// The code is locked once created (CODE-LOCK-01): left out or unchanged is fine, anything
 		// else is refused before any write, compared with the stored code read under the lock.
-		if !codes.Same(in.Code, oldCode) {
+		if !in.Code.Keeps(oldCode) {
 			return errLocation{"code", codes.MsgLocked}
 		}
 		var oldAddr address
@@ -430,7 +427,7 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 			return err
 		}
 		if locChanged {
-			if err := changeLocation(q, tx, loc, nil, oldName, in.Name, in.Address); err != nil {
+			if err := changeLocation(q, tx, loc, codes.Sent{}, oldName, in.Name, in.Address); err != nil {
 				return err
 			}
 		}
@@ -601,7 +598,7 @@ func (h *Handler) updateCompany(w http.ResponseWriter, r *http.Request) {
 		TaxID           string `json:"taxId"`
 		FiscalYearStart int    `json:"fiscalYearStart"`
 		// Code may be sent back unchanged or left out; any other value is refused (CODE-LOCK-01).
-		Code *string `json:"code"`
+		Code codes.Sent `json:"code"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -634,7 +631,7 @@ func (h *Handler) updateCompany(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(q.ctx, `SELECT code FROM companies WHERE id = $1 FOR NO KEY UPDATE`, q.company).Scan(&stored); err != nil {
 			return err
 		}
-		if !codes.Same(in.Code, stored) {
+		if !in.Code.Keeps(stored) {
 			return errCodeLocked
 		}
 		if _, err := tx.Exec(q.ctx, `

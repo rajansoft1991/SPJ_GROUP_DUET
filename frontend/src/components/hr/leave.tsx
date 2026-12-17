@@ -458,7 +458,7 @@ function LeaveTypes({ types }: { types: LeaveType[] }) {
   );
 }
 
-function LeaveTypeDialog({ type, onClose }: { type: LeaveType | null; onClose: () => void }) {
+export function LeaveTypeDialog({ type, onClose }: { type: LeaveType | null; onClose: () => void }) {
   const { call, refresh } = usePeopleCall("hr");
   const [code, setCode] = useState(type?.code ?? "");
   const [name, setName] = useState(type?.name ?? "");

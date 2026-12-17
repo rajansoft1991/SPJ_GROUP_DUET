@@ -323,7 +323,7 @@ function aboveOf(d: GroupSetup, level: NodeLevel, parentId: string): { list: str
   return null;
 }
 
-function NodeForm({ d, edit, onClose }: { d: GroupSetup; edit: { level: NodeLevel; id?: string }; onClose: () => void }) {
+export function NodeForm({ d, edit, onClose }: { d: GroupSetup; edit: { level: NodeLevel; id?: string }; onClose: () => void }) {
   const { call, refresh } = useAdminCall();
   const node = findNode(d, edit.level, edit.id);
   const isCat = edit.level === "category";
@@ -396,7 +396,7 @@ function NodeForm({ d, edit, onClose }: { d: GroupSetup; edit: { level: NodeLeve
         className="space-y-5"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate();
+          if (node || codeCheck.submit()) save.mutate();
         }}
       >
         {general && <Alert tone="error">{general}</Alert>}
@@ -430,7 +430,7 @@ function NodeForm({ d, edit, onClose }: { d: GroupSetup; edit: { level: NodeLeve
           </Field>
         )}
         <div className="grid gap-4 sm:grid-cols-[12rem_minmax(0,1fr)_7rem]">
-          <Field label="Code" htmlFor="node-code" error={errors.code ?? codeCheck.message} hint={node ? CODE_LOCKED : `${codeHint(edit.level)} e.g. FIXED_PUMP`}>
+          <Field label="Code" htmlFor="node-code" error={node ? errors.code : codeCheck.error(errors.code)} hint={node ? CODE_LOCKED : `${codeHint(edit.level)} e.g. FIXED_PUMP`}>
             <Input
               id="node-code"
               className="font-mono uppercase"
@@ -438,8 +438,8 @@ function NodeForm({ d, edit, onClose }: { d: GroupSetup; edit: { level: NodeLeve
               readOnly={!!node}
               aria-readonly={!!node}
               value={code}
-              aria-invalid={!!(errors.code ?? codeCheck.message)}
-              onChange={(e) => !node && setCode(e.target.value.toUpperCase())}
+              aria-invalid={!!(node ? errors.code : codeCheck.error(errors.code))}
+              onChange={(e) => !node && setCode(e.target.value)}
               onBlur={() => !node && codeCheck.flush()}
             />
           </Field>

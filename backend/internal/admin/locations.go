@@ -92,7 +92,7 @@ func (h *Handler) groupLocations(ctx context.Context, group uuid.UUID) ([]*group
 type locationInput struct {
 	// Code is given when adding. On an edit it may be left out or sent unchanged; a different
 	// code is refused, because a code is locked once it is created (CODE-LOCK-01).
-	Code       *string     `json:"code"`
+	Code       codes.Sent  `json:"code"`
 	Name       string      `json:"name"`
 	Address    address     `json:"address"`
 	CompanyIDs []uuid.UUID `json:"companyIds"`
@@ -103,10 +103,7 @@ func (in *locationInput) check(creating bool) map[string]string {
 	in.Name = strings.TrimSpace(in.Name)
 	f := map[string]string{}
 	if creating {
-		raw := ""
-		if in.Code != nil {
-			raw = *in.Code
-		}
+		raw := in.Code.Value
 		var msg string
 		if in.code, msg = codes.Check(codes.Branch, raw); msg != "" {
 			f["code"] = msg
@@ -355,7 +352,7 @@ func (h *Handler) locationInGroup(w http.ResponseWriter, r *http.Request, q *req
 // code (or nothing) is refused before any write. The companies at the location are locked first,
 // in id order, as every other change of their branches does, and the location row is read again
 // under that lock so the comparison is with the stored value of that moment.
-func changeLocation(q *req, tx pgx.Tx, id uuid.UUID, sent *string, oldName, name string, addr address) error {
+func changeLocation(q *req, tx pgx.Tx, id uuid.UUID, sent codes.Sent, oldName, name string, addr address) error {
 	rows, err := tx.Query(q.ctx, `SELECT DISTINCT company_id FROM branches WHERE location_id = $1`, id)
 	if err != nil {
 		return err
@@ -371,7 +368,7 @@ func changeLocation(q *req, tx pgx.Tx, id uuid.UUID, sent *string, oldName, name
 	if err := tx.QueryRow(q.ctx, `SELECT code FROM locations WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&stored); err != nil {
 		return err
 	}
-	if !codes.Same(sent, stored) {
+	if !sent.Keeps(stored) {
 		return errLocation{"code", codes.MsgLocked}
 	}
 	a, _ := json.Marshal(addr)

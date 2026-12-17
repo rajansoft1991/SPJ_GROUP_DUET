@@ -340,6 +340,55 @@ func TestCodeLock(t *testing.T) {
 			t.Fatal("the second of two concurrent SQL inserts of one code was accepted")
 		}
 		t.Logf("%d concurrent Adds of one location code: 1 accepted, %d refused, one row; two concurrent SQL inserts: the second refused", n, n-1)
+
+		// CR1-2: concurrent company creation in one group, with a new head office in the same call.
+		// (a) one company code and one head office code; (b) different company codes that all ask
+		// for one head office code. Exactly one wins each race; every other answer is a 422 at the
+		// field that clashed, with the generic duplicate message, and leaves no company, location or
+		// branch behind.
+		race := func(label string, coCode func(i int) string, hoCode string) {
+			t.Helper()
+			type answer struct {
+				st int
+				f  map[string]string
+				b  []byte
+			}
+			ans := make([]answer, n)
+			var wg sync.WaitGroup
+			for i := 0; i < n; i++ {
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					st, f, b := do2(t, cl, ts.URL, "POST", base+"/group/companies", map[string]any{"code": coCode(i), "shortName": fmt.Sprintf("Synthetic %s %d", label, i),
+						"legalName": fmt.Sprintf("Synthetic %s %d Private Limited", label, i), "taxId": "", "fiscalYearStart": 4, "typeIds": []string{typ.String()},
+						"primaryTypeId": typ.String(), "headOffice": map[string]any{"code": hoCode, "name": "Synthetic head office", "city": "Ranchi", "state": "Jharkhand"}})
+					ans[i] = answer{st, f, b}
+				}(i)
+			}
+			wg.Wait()
+			won := 0
+			for _, a := range ans {
+				switch {
+				case a.st == 201:
+					won++
+				case a.st == 422 && (a.f["code"] == codes.MsgDuplicate || a.f["headOffice.code"] == codes.MsgDuplicate):
+					if strings.Contains(string(a.b), "Synthetic") {
+						t.Fatalf("%s: a refusal names another record: %s", label, a.b)
+					}
+				default:
+					t.Fatalf("%s: unexpected answer %d %s", label, a.st, a.b)
+				}
+			}
+			cos := one(`SELECT count(*)::text FROM companies WHERE group_id = $1 AND short_name LIKE $2`, grp, "Synthetic "+label+" %")
+			locs := one(`SELECT count(*)::text FROM locations WHERE group_id = $1 AND code = $2`, grp, hoCode)
+			brs := one(`SELECT count(*)::text FROM branches b JOIN companies c ON c.id = b.company_id WHERE c.group_id = $1 AND b.code = $2`, grp, hoCode)
+			if won != 1 || cos != "1" || locs != "1" || brs != "1" {
+				t.Fatalf("%s: %d accepted; companies %s, head office locations %s, branches %s; want 1 each", label, won, cos, locs, brs)
+			}
+		}
+		race("same company and head office", func(int) string { return "RCCO" }, "RCHO")
+		race("one head office code", func(i int) string { return fmt.Sprintf("RCA%d", i) }, "RCH2")
+		t.Logf("%d concurrent company Adds with a new head office, twice: one accepted each time, the rest refused at the clashing field with nothing left behind", n)
 	})
 
 	t.Run("codes are locked on Edit", func(t *testing.T) {
@@ -397,6 +446,11 @@ func TestCodeLock(t *testing.T) {
 				st, f, b := do(c.method, c.path, c.body(k.code))
 				refused(c.what+" edit with code "+k.label, st, f, b, "code", codes.MsgLocked)
 			}
+			// An explicit null is not an omission (CR1-2): it is refused at the code field.
+			nullBody := c.body(nil)
+			nullBody["code"] = nil
+			st, f, b := do(c.method, c.path, nullBody)
+			refused(c.what+" edit with code null", st, f, b, "code", codes.MsgLocked)
 			if after := snap(); after != before {
 				t.Fatalf("%s: a refused edit changed data:\n%s\n%s", c.what, before, after)
 			}
@@ -414,6 +468,164 @@ func TestCodeLock(t *testing.T) {
 			t.Fatalf("account rename: %d %s", st, b)
 		}
 		t.Log("group, company, branch, location and category: Edit with the code omitted, the same or the same in lower case is saved; a different or blank code is refused at the code field with nothing written; an account's code is locked too")
+	})
+
+	t.Run("masters keep their code on Edit", func(t *testing.T) {
+		// CR1-2: Account, Employee, Leave type and BOM edits treat the code like the organisation
+		// levels: left out, the same, or the same in another case is saved; null, blank or another
+		// code is refused at the code field, with nothing written, not even the other changes sent
+		// with it. Older codes of any length stay as they are. For an employee the branch rights
+		// are checked first, so a refusal names no code at a branch the caller may not edit.
+		pre := fmt.Sprintf("/c/%s", co)
+		mk := func(path string, body map[string]any, want int) string {
+			t.Helper()
+			st, b := call(t, cl, ts.URL, "POST", pre+path, body, nil)
+			var r struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(b, &r)
+			if st != want || r.ID == "" {
+				t.Fatalf("add %s: %d %s", path, st, b)
+			}
+			return r.ID
+		}
+		fg := mk("/inventory/items", map[string]any{"code": "CLFG1", "name": "Synthetic frame", "kind": "goods", "hsn": "7308", "unit": "NOS",
+			"salePrice": "100", "purchasePrice": "0", "gstRate": "18", "reorderLevel": "0"}, 201)
+		rm := mk("/inventory/items", map[string]any{"code": "CLRM1", "name": "Synthetic sheet", "kind": "goods", "hsn": "7208", "unit": "KGS",
+			"salePrice": "0", "purchasePrice": "10", "gstRate": "18", "reorderLevel": "0"}, 201)
+		acc := one(`SELECT id::text FROM accounts WHERE company_id = $1 AND code = '9901'`, co)
+		emp := mk("/hr/employees", map[string]any{"code": "e-0042", "name": "Synthetic employee", "branchId": ho.String(), "designation": "Clerk",
+			"department": "Accounts", "joiningDate": "2026-04-01", "birthDate": "1990-08-15",
+			"salary": map[string]any{"basic": "10000", "hra": "0", "special": "0", "pf": false, "esi": false, "pt": false, "taxRegime": "new"}}, 201)
+		lt := mk("/hr/leave/types", map[string]any{"code": "CL", "name": "Synthetic casual leave", "annualQuota": "12", "paid": true}, 200)
+		bom := mk("/manufacturing/boms", map[string]any{"code": "frame-01", "name": "Synthetic frame BOM", "itemId": fg, "outputQty": "1", "overhead": "0",
+			"lines": []map[string]string{{"itemId": rm, "qty": "2"}}}, 201)
+		type master struct {
+			what, path, table, id, stored, other string
+			body                                 func(name string) map[string]any
+		}
+		ms := []master{
+			{"account", "/finance/accounts/" + acc, "accounts", acc, "9901", "9902", func(n string) map[string]any {
+				return map[string]any{"name": n, "group": "indirect_expenses"}
+			}},
+			{"employee", "/hr/employees/" + emp, "employees", emp, "E-0042", "E-0043", func(n string) map[string]any {
+				return map[string]any{"name": n, "branchId": ho.String(), "designation": "Clerk", "department": "Accounts", "joiningDate": "2026-04-01",
+					"birthDate": "1990-08-15", "salary": map[string]any{"basic": "10000", "hra": "0", "special": "0", "pf": false, "esi": false, "pt": false, "taxRegime": "new"}}
+			}},
+			{"leave type", "/hr/leave/types/" + lt, "leave_types", lt, "CL", "EL", func(n string) map[string]any {
+				return map[string]any{"name": n, "annualQuota": "12", "paid": true}
+			}},
+			{"BOM", "/manufacturing/boms/" + bom, "boms", bom, "FRAME-01", "FRAME-02", func(n string) map[string]any {
+				return map[string]any{"name": n, "itemId": fg, "outputQty": "1", "overhead": "0", "lines": []map[string]string{{"itemId": rm, "qty": "2"}}}
+			}},
+		}
+		for _, m := range ms {
+			row := func() string { return one(`SELECT code || '|' || name FROM `+m.table+` WHERE id = $1`, m.id) }
+			if got := row(); !strings.HasPrefix(got, m.stored+"|") {
+				t.Fatalf("%s stored as %s, want code %s", m.what, got, m.stored)
+			}
+			for i, k := range []struct {
+				label string
+				set   func(map[string]any)
+			}{
+				{"omitted", func(map[string]any) {}},
+				{"the same", func(b map[string]any) { b["code"] = m.stored }},
+				{"the same in lower case", func(b map[string]any) { b["code"] = strings.ToLower(m.stored) }},
+			} {
+				name := fmt.Sprintf("Synthetic %s %d", m.what, i)
+				b := m.body(name)
+				k.set(b)
+				st, out := call(t, cl, ts.URL, "PUT", pre+m.path, b, nil)
+				if st != 200 && st != 204 {
+					t.Fatalf("%s edit with the code %s: %d %s", m.what, k.label, st, out)
+				}
+				if got := row(); got != m.stored+"|"+name {
+					t.Fatalf("%s edit with the code %s saved %q, want %q", m.what, k.label, got, m.stored+"|"+name)
+				}
+			}
+			before := row()
+			for _, k := range []struct {
+				label string
+				code  any
+			}{{"null", nil}, {"blank", ""}, {"spaces", "  "}, {"another code", m.other}} {
+				b := m.body("Synthetic must not be saved")
+				b["code"] = k.code
+				st, f, out := do2(t, cl, ts.URL, "PUT", pre+m.path, b)
+				refused(m.what+" edit with the code "+k.label, st, f, out, "code", codes.MsgLocked)
+				if got := row(); got != before {
+					t.Fatalf("%s: a refused edit (code %s) changed the row: %s -> %s", m.what, k.label, before, got)
+				}
+			}
+		}
+		// An account code kept in lower case with a hyphen stays exactly as stored on Edit.
+		low := mk("/finance/accounts", map[string]any{"code": "old-7", "name": "Synthetic lower", "group": "indirect_expenses"}, 201)
+		for _, c := range []any{"old-7", "OLD-7", nil} {
+			b := map[string]any{"name": "Synthetic lower kept", "group": "indirect_expenses"}
+			if c != nil {
+				b["code"] = c
+			}
+			if st, out := call(t, cl, ts.URL, "PUT", pre+"/finance/accounts/"+low, b, nil); st != 200 && st != 204 {
+				t.Fatalf("lower-case account code sent back as %v: %d %s", c, st, out)
+			}
+		}
+		if got := one(`SELECT code FROM accounts WHERE id = $1`, low); got != "old-7" {
+			t.Fatalf("lower-case account code became %q", got)
+		}
+
+		// Employee: someone who may edit employees only at another branch gets the branch refusal,
+		// whatever code they send, and nothing is written.
+		eb := uuid.New()
+		exec(`INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, 'EB02', 'Synthetic second', '{"city": "Gaya", "state": "Bihar"}')`, uuid.New(), grp)
+		exec(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address)
+			SELECT $1, $2, l.id, l.code, l.name, 'branch', l.address FROM locations l WHERE l.group_id = $3 AND l.code = 'EB02'`, eb, co, grp)
+		hrRole := uuid.New()
+		exec(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $2, 'CL_HR_EDIT', 'Synthetic HR edit')`, hrRole, grp)
+		exec(`INSERT INTO role_permissions (role_id, resource_id, action_id)
+			SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'hr.employee' AND a.code = ANY('{VIEW,READ,CREATE,EDIT}')`, hrRole)
+		hrUser := uuid.New()
+		exec(`INSERT INTO users (id, email, full_name, password_hash) VALUES ($1, 'codelock.hr@example.invalid', 'Synthetic HR', $2)`, hrUser, hash)
+		exec(`INSERT INTO role_assignments (id, user_id, role_id, branch_id) VALUES ($1, $2, $3, $4)`, uuid.New(), hrUser, hrRole, eb)
+		jar2, _ := cookiejar.New(nil)
+		hrc := &http.Client{Jar: jar2}
+		if st, out := call(t, hrc, ts.URL, "POST", "/auth/login", map[string]string{"email": "codelock.hr@example.invalid", "password": "Synthetic-CodeLock-Pass-1"}, nil); st != 200 {
+			t.Fatalf("login as branch HR: %d %s", st, out)
+		}
+		before := one(`SELECT code || '|' || name FROM employees WHERE id = $1`, emp)
+		for _, code := range []any{"E-0043", nil, "", "E-0042"} {
+			b := ms[1].body("Synthetic must not be saved")
+			b["code"] = code
+			st, f, out := do2(t, hrc, ts.URL, "PUT", pre+"/hr/employees/"+emp, b)
+			// The employee is outside this user's branches: not found, and no word about the code.
+			if (st != http.StatusNotFound && st != http.StatusForbidden) || f["code"] != "" {
+				t.Fatalf("branch HR edit of an employee at another branch with code %v: want 404 or 403 with no code message, got %d %s", code, st, out)
+			}
+		}
+		if got := one(`SELECT code || '|' || name FROM employees WHERE id = $1`, emp); got != before {
+			t.Fatalf("a refused employee edit changed the row: %s -> %s", before, got)
+		}
+		// Moving their own employee to a branch they may not edit, with another code: the branch
+		// refusal comes first, not the code message.
+		mine := mk("/hr/employees", map[string]any{"code": "E-0050", "name": "Synthetic second-branch employee", "branchId": eb.String(), "designation": "Clerk",
+			"department": "Accounts", "joiningDate": "2026-04-01", "birthDate": "1990-08-15",
+			"salary": map[string]any{"basic": "10000", "hra": "0", "special": "0", "pf": false, "esi": false, "pt": false, "taxRegime": "new"}}, 201)
+		beforeMine := one(`SELECT code || '|' || name || '|' || branch_id FROM employees WHERE id = $1`, mine)
+		for _, code := range []any{"E-0051", nil, "E-0050"} {
+			b := ms[1].body("Synthetic must not be saved")
+			b["code"] = code
+			st, f, out := do2(t, hrc, ts.URL, "PUT", pre+"/hr/employees/"+mine, b) // body moves it to the head office
+			if st != http.StatusForbidden || f["code"] != "" {
+				t.Fatalf("branch HR move to the head office with code %v: want 403 with no code message, got %d %s", code, st, out)
+			}
+		}
+		if got := one(`SELECT code || '|' || name || '|' || branch_id FROM employees WHERE id = $1`, mine); got != beforeMine {
+			t.Fatalf("a refused employee move changed the row: %s -> %s", beforeMine, got)
+		}
+		// At their own branch, the code rule applies as for everyone.
+		b := ms[1].body("Synthetic must not be saved")
+		b["branchId"], b["code"] = eb.String(), "E-0051"
+		st, f, out := do2(t, hrc, ts.URL, "PUT", pre+"/hr/employees/"+mine, b)
+		refused("branch HR edit at their own branch with another code", st, f, out, "code", codes.MsgLocked)
+		t.Log("account, employee, leave type and BOM: Edit with the code left out, the same or the same in lower case saved; null, blank, spaces or another code refused at the code field with nothing written; an older account code kept; branch rights checked before the code")
 	})
 
 	t.Run("database lock and older codes", func(t *testing.T) {
@@ -539,6 +751,19 @@ func TestCodeLock(t *testing.T) {
 		}
 		t.Log("migration 00045 down removed its triggers and functions with data untouched; up put them back and the lock holds again")
 	})
+}
+
+// do2 calls the API and returns the status, the field messages and the body.
+func do2(t *testing.T, cl *http.Client, base, method, path string, body any) (int, map[string]string, []byte) {
+	t.Helper()
+	st, b := call(t, cl, base, method, path, body, nil)
+	var e struct {
+		Error struct {
+			Fields map[string]string `json:"fields"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(b, &e)
+	return st, e.Error.Fields, b
 }
 
 func withCode(m map[string]any, code *string) map[string]any {

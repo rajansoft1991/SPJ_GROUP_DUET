@@ -174,7 +174,7 @@ function EditBom({ id, onClose }: { id: string; onClose: () => void }) {
   return <BomDialog data={d.data} onClose={onClose} />;
 }
 
-function BomDialog({ data, onClose }: { data?: BomResponse; onClose: () => void }) {
+export function BomDialog({ data, onClose }: { data?: BomResponse; onClose: () => void }) {
   const b = data?.bom;
   const readOnly = !!data && !data.can.edit;
   const { call, refresh } = useMfgCall();
