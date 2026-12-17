@@ -125,6 +125,7 @@
   "internal/dbroles": "operations",
   "internal/einvoice": "tax-compliance",
   "internal/finance": "accounting",
+  "internal/f19rehearsal": "hr",
   "internal/g7rehearsal": "organisation",
   "internal/hr": "hr",
   "internal/httpx": "platform",

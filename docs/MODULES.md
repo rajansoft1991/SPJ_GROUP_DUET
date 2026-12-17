@@ -281,7 +281,7 @@ flowchart TD
 
 **HR and payroll** (`hr`, layer 4). Employees, attendance, leave and payroll.
 
-- Go packages: `internal/hr`
+- Go packages: `internal/f19rehearsal`, `internal/hr`
 - Tables: `attendance`, `employees`, `leave_requests`, `leave_types`, `payroll_runs`, `payroll_settings`, `payslips`
 - Frontend: `app/c/[companyId]/hr`, `app/c/[companyId]/payroll`, `components/hr`, `components/payroll`, `lib/hr.ts`
 
