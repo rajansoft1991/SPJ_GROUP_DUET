@@ -1,0 +1,63 @@
+# F22 · Explicit access model and conversion dry run (G1)
+
+Status: designed, rehearsed in Go and dry-run on synthetic data. Nothing in the running API changes: `internal/authz` keeps today's rules until B05 (F24) builds enforcement, and no existing grant is rewritten. Decision G1 (roles say what; explicit company and branch scope says where; type grants only inside that scope) and G3 (an empty selection means none; All only when chosen) are applied as decided. The six levels are unchanged.
+
+## The model
+
+One grant is one record. Its parts are never split apart and recombined, so a grant cannot reach a company, branch or type it does not name (no cross-product).
+
+| Part | Meaning | Rule |
+|---|---|---|
+| Role | What: the resources and actions | Unchanged role catalogue |
+| Company | Where: exactly one company | A grant never names two companies; a group-wide grant becomes one grant per company, listed |
+| Eligible branches | Where inside the company | Named branches of that company, or All chosen on purpose; empty means none; a company-level call (no branch) needs All |
+| Business selection | Which types of business | Named types of that company, or All chosen on purpose; empty means none for typed work |
+| Exceptions | One branch only | Deny or extra actions at one branch; they never reach another branch or company; they may expire |
+| Expiry | From and to | Outside its dates the grant answers nothing |
+| Delegation | Names the delegator's grant | Never wider than that grant (company, branches, types, actions), ends no later than it, at most 30 days unless the business owner renews (F20), never re-delegated, never to oneself |
+| User deny | One action in one company | Wins over every grant in that company until it expires |
+
+Code: `backend/internal/f22access/model.go`. Unit tests `model_test.go` (5 of 5): no cross-product between same-type companies A and B and branches X and Y; empty means none and All is explicit; a branch exception stays local and expires; deny and expiry; delegation limits.
+
+## Conversion plan
+
+Every existing role assignment and user override gets exactly one outcome. Nothing is converted silently.
+
+| Today | Outcome | Proposal |
+|---|---|---|
+| Company grant | direct | Same company, branches All, types All (same reach) |
+| Branch grant | direct | That branch's company, that branch, types All (same reach; entry limits by branch mapping stay with F23) |
+| Group grant | direct | One grant per company of the group, listed; a company added later is not included until granted |
+| Category, sub-category or type grant | review | Candidates per company that has the type on its path, limited to the branches mapped to those types. Today such a grant opens every matching company whole, so a person chooses; none is converted |
+| User deny override | direct | User deny in that company |
+| User allow override | review | A person decides the role or branch it belongs to |
+| Grant or override already ended | expired | Not converted |
+
+`f22access.DryRun` reads the group in a READ ONLY transaction and returns the report; it cannot write.
+
+## Dry-run evidence
+
+`TestF22ConversionDryRun` (`backend/cmd/api/f22_access_db_test.go`, 4 of 4) on a fresh disposable database. Group SYNA: companies COMA and COMB, both type GOODS_TRADER; branch X (BRX1) of COMA and branch Y (BRY1) of COMB mapped to it; BRX2 of COMA not mapped. Synthetic users only.
+
+1. Today, through the real API, a grant at type GOODS_TRADER opens items at A/X and at B/Y (status 200 both). This is the G1 gap that B05 closes.
+2. The report (below) gives each of the eight existing records one outcome: direct 4, review 3, expired 1.
+3. With the candidate chosen for A/X, the model allows A/X and refuses B/Y and A/X2; the branch grant at Y stays at Y; the deny on READ holds; the ended grant answers nothing; the group grant answers in each listed company.
+4. The dry run changes no row of role assignments, overrides or role permissions (fingerprint equal), and a write in its transaction mode is refused.
+
+| Source | User | Given today at | Outcome | Proposed explicit grants |
+|---|---|---|---|---|
+| assignment | branch user | branch COMB/BRY1 | direct | COMB: branches BRY1, types all |
+| assignment | category user | category GENERAL_TRADE | review | COMA: BRX1, GOODS_TRADER; COMB: BRY1, GOODS_TRADER (2 companies: a person picks) |
+| assignment | company user | company COMA | direct | COMA: branches all, types all |
+| assignment | group user | group SYNA | direct | COMA and COMB: branches all, types all (listed) |
+| assignment | leaver | company COMA | expired | none (ended 2026-09-30) |
+| assignment | type user | type GOODS_TRADER | review | COMA: BRX1, GOODS_TRADER; COMB: BRY1, GOODS_TRADER (2 companies: a person picks) |
+| override | branch user | company COMB | review | allow outside any role (inventory.item DOWNLOAD) |
+| override | company user | company COMA | direct | deny inventory.item READ in COMA |
+
+The full report is printed in the test log (`Report.Markdown`).
+
+## What later steps do
+
+- F23 checks entry limits by branch mapping and separate read or report access in each scope mode.
+- B05 (F24) builds the explicit grant store and enforcement, runs this dry run on the real data with Rajan's review of every review line, and converts only after his approval. No ad hoc update and no silent cleanup.
