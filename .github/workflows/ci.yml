@@ -57,9 +57,11 @@ jobs:
       - name: API contract, client types and route inventory (F13; must not skip)
         run: |
           go test -count=1 -v -run '^(TestParseRejectsMalformed|TestValidateSchema|TestBreaking|TestClientMismatches|TestScanAndMatch|TestContractFileIsWellFormed)$' ./internal/apicontract/ | tee apicontract.log
-          go test -count=1 -v -run '^(TestRouteInventory|TestClientTypesMatchContract)$' ./cmd/api/ | tee routes.log
+          go test -count=1 -v -run '^(TestRouteInventory|TestClientTypesMatchContract|TestCoveredByTestsExist)$' ./cmd/api/ | tee routes.log
+          go test -count=1 -v -run '^TestGuardAnswers$' ./internal/backup/ | tee guard.log
           ../scripts/ci/require-ran.sh apicontract.log TestParseRejectsMalformed TestValidateSchema TestBreaking TestClientMismatches TestScanAndMatch TestContractFileIsWellFormed
-          ../scripts/ci/require-ran.sh routes.log TestRouteInventory TestClientTypesMatchContract
+          ../scripts/ci/require-ran.sh routes.log TestRouteInventory TestClientTypesMatchContract TestCoveredByTestsExist
+          ../scripts/ci/require-ran.sh guard.log TestGuardAnswers
       # A v1 change that would break a v1 client fails here. Until B03 merges, main has no contract
       # to compare with, which the step says and does not count as a pass of the comparison.
       - name: No breaking API change against main (F13)

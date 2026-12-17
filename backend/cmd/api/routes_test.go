@@ -4,6 +4,7 @@ import (
 	"flag"
 	"net/http"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"sort"
@@ -113,5 +114,44 @@ func TestClientTypesMatchContract(t *testing.T) {
 	}
 	for _, m := range ms {
 		t.Error(m)
+	}
+}
+
+// TestCoveredByTestsExist checks that every test the contract names for a code the contract test
+// cannot reach (coveredBy) exists in the package it names.
+func TestCoveredByTestsExist(t *testing.T) {
+	c, err := apicontract.Load(contractFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range c.Endpoints {
+		for _, r := range e.Responses {
+			for code, ref := range r.CoveredBy {
+				pkg, name, _ := strings.Cut(ref, " ")
+				files, err := filepath.Glob(filepath.Join("../..", pkg, "*_test.go"))
+				if err != nil || len(files) == 0 {
+					t.Errorf("%s %d %s: no test files in %s", e.ID, r.Status, code, pkg)
+					continue
+				}
+				found := false
+				for _, f := range files {
+					b, err := os.ReadFile(f)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if strings.Contains(string(b), "\nfunc "+name+"(t *testing.T)") {
+						found = true
+					}
+				}
+				if !found {
+					t.Errorf("%s %d %s: %s has no test %s", e.ID, r.Status, code, pkg, name)
+				}
+				n++
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("the contract names no coveredBy test; this check would prove nothing")
 	}
 }

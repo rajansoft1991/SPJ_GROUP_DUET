@@ -5,16 +5,49 @@ This page explains it; when the two differ, the JSON file is right because the t
 
 ## What is covered in B03
 
-| Endpoint | Method and path | Access | Scope | Writes |
-|---|---|---|---|---|
-| `me` | `GET /api/v1/me` | session | none | none |
-| `me.preferences.put` | `PUT /api/v1/me/preferences` | session | none | `users` (own row) |
-| `company.me.permissions` | `GET /api/v1/c/{companyID}/me/permissions` | mfa-ready | company | none |
+Every foundation route is in the contract: the 21 routes outside the company modules (identity,
+company context, permissions, health, sign-in, passwords, two-step sign-in and sessions). It was
+closed in two substeps: substep 1 (`me`, `me.preferences.put`, `company.me.permissions`) and
+substep 2 (the other 18).
+
+| Endpoint | Method and path | Access | Writes on success |
+|---|---|---|---|
+| `me` | `GET /api/v1/me` | session | none |
+| `me.preferences.put` | `PUT /api/v1/me/preferences` | session | `users` (own row) |
+| `company.me.permissions` | `GET /api/v1/c/{companyID}/me/permissions` | mfa-ready, company scope | none |
+| `health.live` | `GET /api/v1/health/live` | public, never gated | none |
+| `health.ready` | `GET /api/v1/health/ready` | public, never gated | none |
+| `health` | `GET /api/v1/health` | public, never gated | none |
+| `auth.login` | `POST /api/v1/auth/login` | public | `sessions`, `users`, `mfa_challenges`, `audit_log` |
+| `auth.refresh` | `POST /api/v1/auth/refresh` | public (refresh cookie) | `sessions` |
+| `auth.logout` | `POST /api/v1/auth/logout` | public (refresh cookie) | `sessions`, `audit_log` |
+| `auth.forgot-password` | `POST /api/v1/auth/forgot-password` | public | `password_reset_tokens`, `audit_log` |
+| `auth.reset-password.verify` | `POST /api/v1/auth/reset-password/verify` | public (token) | none |
+| `auth.reset-password` | `POST /api/v1/auth/reset-password` | public (token) | `users`, `password_history`, `password_reset_tokens`, `sessions`, `audit_log` |
+| `auth.mfa.verify` | `POST /api/v1/auth/mfa/verify` | public (challenge) | `sessions`, `users`, `mfa_challenges`, `mfa_recovery_codes`, `audit_log` |
+| `auth.change-password` | `POST /api/v1/auth/change-password` | session | `users`, `password_history`, `password_reset_tokens`, `sessions`, `audit_log` |
+| `me.mfa` | `GET /api/v1/me/mfa` | password-current | none |
+| `me.mfa.setup` | `POST /api/v1/me/mfa/setup` | password-current | `users` |
+| `me.mfa.enable` | `POST /api/v1/me/mfa/enable` | password-current | `users`, `mfa_recovery_codes`, `sessions`, `audit_log` |
+| `me.mfa.disable` | `POST /api/v1/me/mfa/disable` | password-current | `users`, `mfa_recovery_codes`, `mfa_challenges`, `audit_log` |
+| `me.mfa.recovery-codes` | `POST /api/v1/me/mfa/recovery-codes` | password-current | `users`, `mfa_recovery_codes`, `audit_log` |
+| `me.sessions` | `GET /api/v1/me/sessions` | mfa-ready | none |
+| `me.sessions.delete` | `DELETE /api/v1/me/sessions/{sessionID}` | mfa-ready | `sessions`, `audit_log` |
+
+Three refusals are allowed to write, and the contract lists them on the answer itself: a wrong
+password or unknown email at sign-in (401, counted on `users` and audited), a wrong two-step code
+at sign-in (401, counted on the challenge and the account, audited) and a wrong password in the
+two-step settings (422, audited). Every other refusal changes nothing.
 
 For each endpoint the contract gives the request and response fields with type, nullability and
-allowed values, every status and error code, the permission rule, the scope, the tables a
-successful call may change, pagination (none) and the compatibility note. The other 368
-registered routes are listed in [API_ROUTES.md](API_ROUTES.md), generated from the router.
+allowed values, every status and error code, the permission rule, the scope, the tables a call
+may change, pagination (none) and the compatibility note. The other 350 registered routes are
+the company modules under `/c/{companyID}`, listed in [API_ROUTES.md](API_ROUTES.md), generated
+from the router.
+
+Every route except the three health routes waits behind the restore guard and the readiness
+gate, so each gated endpoint also declares 503 `not_ready` (with `error.reasons`) and 503
+`restoring`.
 
 ## Department metadata (gap, recorded)
 
@@ -33,14 +66,17 @@ departments is built or promised in B03.
   making a response field nullable or optional, a new enum value in a response, a new required
   request field, removing an allowed request value.
 - Unknown request fields are refused (400 `bad_request`). Unsafe methods need the
-  `X-Requested-With` header (403 `csrf`). Errors are `{"error":{"code","message","fields"?,"details"?}}`.
+  `X-Requested-With` header (403 `csrf`). Errors are
+  `{"error":{"code","message","fields"?,"details"?,"reasons"?}}`; `reasons` comes only with 503
+  `not_ready`.
 - A selection, menu or `X-Branch-ID` header never widens rights.
 
 ## Checks (all run in CI)
 
 | Check | Where | What fails it |
 |---|---|---|
-| Server contract on PostgreSQL 17 | `backend/cmd/api` `TestFoundationContract` | an answer not in the contract, a body field missing, extra or of the wrong type, a declared status or code never reached, a table changed that the endpoint does not declare (any change on a refusal) |
+| Server contract on PostgreSQL 17 | `backend/cmd/api` `TestFoundationContract` | an answer not in the contract, a body field missing, extra or of the wrong type, a body on a no-body answer, a declared status or code never reached, a table changed that the endpoint or answer does not declare |
+| Codes reached elsewhere | `backend/cmd/api` `TestCoveredByTestsExist`, `backend/internal/backup` `TestGuardAnswers` | a `coveredBy` entry naming a test that does not exist; the restore guard no longer answering 503 `restoring` or `not_ready` with the Error body |
 | Client types | `backend/cmd/api` `TestClientTypesMatchContract` | a frontend type reading a field the contract lacks, expecting non-null or always-present where the contract allows null or absence, or missing an enum value; a request type sending a value the contract refuses |
 | Route inventory | `backend/cmd/api` `TestRouteInventory` | a contract endpoint not registered or with other access or scope; a frontend call to a path no route serves; an unclassified middleware; API_ROUTES.md out of date |
 | No breaking change | `backend/internal/apicontract` `TestNoBreakingChange` | any change in the list above against the copy of contract.json on `main` (skipped with a note while main has no copy, until B03 merges) |
@@ -50,8 +86,30 @@ The server test covers, per endpoint: allowed; not signed in (401 `unauthenticat
 token (401 `token_expired`); revoked session (401 `session_ended`); forbidden (403 `no_access`,
 `password_change_required`, `mfa_setup_required`, `csrf`); wrong scope (another group's company,
 another branch of the company, another group's branch, 403 `no_access` or `no_branch_access`;
-a company id that is not a UUID, 404); invalid input (400). It uses synthetic users and
-companies only.
+a company id that is not a UUID, 404; another user's session, 404); invalid input (400). For
+sign-in, passwords and two-step sign-in it walks the real flows: wrong and locked sign-in, two
+devices, refresh, ending the other device, setup and enable with a computed TOTP code, recovery
+codes (a used one is refused), the second sign-in step, lock during the step, turning two-step
+off (refused while required), changing and resetting the password (weak and reused refused, the
+link used up after), and every rate limit (429). It uses synthetic users and companies only.
+
+How each answer is produced:
+
+- On the real router and a real PostgreSQL database: every endpoint's answers, and 503 for every
+  gated endpoint and `/health` `db_down` from the same router built on a database it cannot reach.
+- With the real readiness handlers and simulated probes: the other `/health` and `/health/ready`
+  reasons (`schema_missing`, `release_pending`, `backfill_pending`, `schema_newer`,
+  `schema_unreadable`, `restoring`, `restore_incomplete`). The database tests in
+  `internal/readiness` reach these on real databases.
+- In a unit test of the restore guard (`TestGuardAnswers`): 503 `restoring` from a business
+  route, which only appears while an in-app restore runs. The contract names this test for that
+  one code (`coveredBy`).
+
+Pre-existing finding, not changed in B03: the router's `RealIP` middleware takes the client
+address from `X-Forwarded-For`, `X-Real-IP` or `True-Client-IP`, and the sign-in, reset and
+two-step rate limits count per address. Without a proxy that sets these headers, a client can
+choose its own address and spread attempts; the per-email sign-in limit and account lockout still
+apply. This belongs to the security batch (B05).
 
 ## Remaining scoped routes
 

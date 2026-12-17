@@ -12,11 +12,11 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-371 routes are registered under /api/v1; 3 are in the contract. 86 frontend call sites name a path whose module could not be worked out and are not checked.
+371 routes are registered under /api/v1; 21 are in the contract. 86 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
-| auth | 8 | 0 | 8 |
+| auth | 8 | 8 | 8 |
 | c/admin | 58 | 0 | 25 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 46 | 0 | 45 |
@@ -31,19 +31,19 @@ is a hint, not proof.
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 13 | 0 | 10 |
 | c/sales | 68 | 0 | 47 |
-| health | 3 | 0 | 1 |
-| me | 9 | 2 | 9 |
+| health | 3 | 3 | 1 |
+| me | 9 | 9 | 9 |
 
 | Method | Path | Access | Scope | Permission middleware | Contract | Frontend callers |
 |---|---|---|---|---|---|---|
-| POST | `/auth/change-password` | session | none | in handler or none | not yet | components/account/change-password-form.tsx |
-| POST | `/auth/forgot-password` | public | none | in handler or none | not yet | app/(auth)/forgot-password/page.tsx |
-| POST | `/auth/login` | public | none | in handler or none | not yet | app/(auth)/login/login-form.tsx |
-| POST | `/auth/logout` | public | none | in handler or none | not yet | lib/session.tsx |
-| POST | `/auth/mfa/verify` | public | none | in handler or none | not yet | app/(auth)/login/login-form.tsx |
-| POST | `/auth/refresh` | public | none | in handler or none | not yet | lib/api.ts |
-| POST | `/auth/reset-password` | public | none | in handler or none | not yet | app/(auth)/reset-password/reset-form.tsx |
-| POST | `/auth/reset-password/verify` | public | none | in handler or none | not yet | app/(auth)/reset-password/reset-form.tsx |
+| POST | `/auth/change-password` | session | none | in handler or none | auth.change-password | components/account/change-password-form.tsx |
+| POST | `/auth/forgot-password` | public | none | in handler or none | auth.forgot-password | app/(auth)/forgot-password/page.tsx |
+| POST | `/auth/login` | public | none | in handler or none | auth.login | app/(auth)/login/login-form.tsx |
+| POST | `/auth/logout` | public | none | in handler or none | auth.logout | lib/session.tsx |
+| POST | `/auth/mfa/verify` | public | none | in handler or none | auth.mfa.verify | app/(auth)/login/login-form.tsx |
+| POST | `/auth/refresh` | public | none | in handler or none | auth.refresh | lib/api.ts |
+| POST | `/auth/reset-password` | public | none | in handler or none | auth.reset-password | app/(auth)/reset-password/reset-form.tsx |
+| POST | `/auth/reset-password/verify` | public | none | in handler or none | auth.reset-password.verify | app/(auth)/reset-password/reset-form.tsx |
 | GET | `/c/{companyID}/admin/audit` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, components/admin/audit.tsx |
 | GET | `/c/{companyID}/admin/backups` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
 | POST | `/c/{companyID}/admin/backups` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts |
@@ -395,16 +395,16 @@ is a hint, not proof.
 | POST | `/c/{companyID}/sales/quotations/{orderID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/sales/quotations/{orderID}/convert` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/sales/quotations/{orderID}/print` | mfa-ready | company | yes | not yet | none found |
-| GET | `/health` | public | none | in handler or none | not yet | lib/api.ts, lib/documents.ts |
-| GET | `/health/live` | public | none | in handler or none | not yet | none found |
-| GET | `/health/ready` | public | none | in handler or none | not yet | none found |
+| GET | `/health` | public | none | in handler or none | health | lib/api.ts, lib/documents.ts |
+| GET | `/health/live` | public | none | in handler or none | health.live | none found |
+| GET | `/health/ready` | public | none | in handler or none | health.ready | none found |
 | GET | `/me` | session | none | in handler or none | me | lib/api.ts, lib/documents.ts, app/(auth)/change-password/page.tsx, app/(auth)/login/login-form.tsx, app/(auth)/setup-two-step/page.tsx, lib/session.tsx |
-| GET | `/me/mfa` | password-current | none | in handler or none | not yet | components/account/two-step.tsx |
-| POST | `/me/mfa/disable` | password-current | none | in handler or none | not yet | components/account/two-step.tsx |
-| POST | `/me/mfa/enable` | password-current | none | in handler or none | not yet | components/account/two-step.tsx |
-| POST | `/me/mfa/recovery-codes` | password-current | none | in handler or none | not yet | components/account/two-step.tsx |
-| POST | `/me/mfa/setup` | password-current | none | in handler or none | not yet | components/account/two-step.tsx |
+| GET | `/me/mfa` | password-current | none | in handler or none | me.mfa | components/account/two-step.tsx |
+| POST | `/me/mfa/disable` | password-current | none | in handler or none | me.mfa.disable | components/account/two-step.tsx |
+| POST | `/me/mfa/enable` | password-current | none | in handler or none | me.mfa.enable | components/account/two-step.tsx |
+| POST | `/me/mfa/recovery-codes` | password-current | none | in handler or none | me.mfa.recovery-codes | components/account/two-step.tsx |
+| POST | `/me/mfa/setup` | password-current | none | in handler or none | me.mfa.setup | components/account/two-step.tsx |
 | PUT | `/me/preferences` | session | none | in handler or none | me.preferences.put | lib/session.tsx |
-| GET | `/me/sessions` | mfa-ready | none | in handler or none | not yet | components/views/account.tsx |
-| DELETE | `/me/sessions/{sessionID}` | mfa-ready | none | in handler or none | not yet | components/views/account.tsx |
+| GET | `/me/sessions` | mfa-ready | none | in handler or none | me.sessions | components/views/account.tsx |
+| DELETE | `/me/sessions/{sessionID}` | mfa-ready | none | in handler or none | me.sessions.delete | components/views/account.tsx |
 <!-- apicontract:routes:end -->

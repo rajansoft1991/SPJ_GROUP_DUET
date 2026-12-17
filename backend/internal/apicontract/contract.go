@@ -41,6 +41,13 @@ type Response struct {
 	Schema string   `json:"schema,omitempty"` // empty: no body
 	Codes  []string `json:"codes,omitempty"`  // error codes for an Error body
 	When   string   `json:"when"`
+	// Writes lists tables this answer may change although it is not a success, such as a failed
+	// sign-in that counts the failure and is audited. Every other refusal changes nothing.
+	Writes []string `json:"writes,omitempty"`
+	// CoveredBy names, for an error code the foundation contract test cannot reach on a running
+	// server, the test that does ("internal/backup TestGuardAnswers"). Every other declared code
+	// must be reached by the contract test itself.
+	CoveredBy map[string]string `json:"coveredBy,omitempty"`
 }
 
 // Endpoint is one route of the contract.
@@ -143,6 +150,17 @@ func (c *Contract) wellFormed() []string {
 		for _, r := range e.Responses {
 			if _, ok := c.Schemas[r.Schema]; r.Schema != "" && !ok {
 				errs = append(errs, fmt.Sprintf("%s %d: unknown schema %s", e.ID, r.Status, r.Schema))
+			}
+			for code, test := range r.CoveredBy {
+				if !contains(r.Codes, code) {
+					errs = append(errs, fmt.Sprintf("%s %d: coveredBy names code %s, which the response does not declare", e.ID, r.Status, code))
+				}
+				if pkg, name, ok := strings.Cut(test, " "); !ok || !strings.HasPrefix(pkg, "internal/") || !strings.HasPrefix(name, "Test") {
+					errs = append(errs, fmt.Sprintf("%s %d: coveredBy %q must be \"internal/<package> Test<Name>\"", e.ID, r.Status, test))
+				}
+			}
+			if len(r.CoveredBy) > 0 && len(r.CoveredBy) >= len(r.Codes) {
+				errs = append(errs, fmt.Sprintf("%s %d: at least one code must be reached by the contract test itself", e.ID, r.Status))
 			}
 		}
 		if e.Writes == nil || e.Clients == nil {
