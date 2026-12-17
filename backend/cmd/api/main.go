@@ -30,7 +30,6 @@ import (
 	"spjerp/internal/hr"
 	"spjerp/internal/httpx"
 	"spjerp/internal/inventory"
-	"spjerp/internal/ledger"
 	"spjerp/internal/mail"
 	"spjerp/internal/manufacturing"
 	"spjerp/internal/masters"
@@ -41,10 +40,10 @@ import (
 	"spjerp/internal/purchase"
 	"spjerp/internal/receipts"
 	"spjerp/internal/recyclebin"
+	"spjerp/internal/release"
 	"spjerp/internal/reports"
 	"spjerp/internal/sales"
 	"spjerp/internal/seed"
-	"spjerp/internal/stock"
 )
 
 func main() {
@@ -57,7 +56,11 @@ func main() {
 
 func run() error {
 	envFile := flag.String("env", ".env", "path to the .env file")
-	migrateOnly := flag.Bool("migrate-only", false, "apply migrations (and demo seed) then exit")
+	releaseFlag := flag.Bool("release", false, "apply pending migrations and historical backfills (and the demo seed when SEED_DEMO=true), "+
+		"after a safety backup, then exit; ordinary start-up never does this")
+	migrateOnly := flag.Bool("migrate-only", false, "older name for -release")
+	noBackup := flag.Bool("no-backup", false, "release: skip the safety backup before migrations (only when another backup exists)")
+	lockWait := flag.Duration("lock-wait", 15*time.Minute, "release: how long to wait for another release to finish")
 	setup := flag.Bool("setup", false, "create the first group, company and super admin on an empty database, then exit")
 	var in seed.SetupInput
 	var types string
@@ -74,6 +77,7 @@ func run() error {
 	flag.StringVar(&in.AdminEmail, "admin-email", "", "setup: super admin's email")
 	flag.StringVar(&in.AdminName, "admin-name", "", "setup: super admin's full name")
 	flag.Parse()
+	*releaseFlag = *releaseFlag || *migrateOnly
 	if *setup {
 		askSetup(&in, &types, headOffice)
 		choice, _, err := seed.ParseHeadOfficeChoice(*headOffice)
@@ -93,7 +97,7 @@ func run() error {
 
 	// Serving takes its port first, so a busy port stops the start before any database work.
 	var ln net.Listener
-	if !*setup && !*migrateOnly {
+	if !*setup && !*releaseFlag {
 		if ln, err = httpx.Listen(cfg.HTTPAddr); err != nil {
 			return err
 		}
@@ -102,8 +106,24 @@ func run() error {
 	if err := db.Preflight(ctx, cfg.DatabaseURL); err != nil {
 		return err
 	}
-	if err := db.Migrate(cfg.DatabaseURL); err != nil {
-		return err
+	if *setup || *releaseFlag {
+		opts := release.Options{DatabaseURL: cfg.DatabaseURL, BackupDir: cfg.BackupDir, PGBin: cfg.PGBin, NoBackup: *noBackup, LockWait: *lockWait}
+		if *releaseFlag && cfg.SeedDemo {
+			opts.Seed = seed.Demo
+			opts.Note = "with the demo seed"
+		}
+		if *setup {
+			opts.Note = "before setup"
+		}
+		res, err := release.Run(ctx, opts)
+		if err != nil {
+			return err
+		}
+		slog.Info("release finished", "schemaFrom", res.Before.Current(), "schemaTo", res.After.Current(), "migrations", res.Migrations,
+			"backfillVersion", release.BackfillVersion, "safetyBackup", res.SafetyBackup)
+		if *releaseFlag {
+			return nil
+		}
 	}
 	pool, err := db.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -125,22 +145,13 @@ func run() error {
 		}
 		return nil
 	}
-	// Stock moves written before costing existed get their value at weighted average cost.
-	if err := stock.Backfill(ctx, pool); err != nil {
+	// Ordinary start-up changes neither the schema nor historical data: a database that is behind,
+	// ahead of or not finished for this build is refused with what to run (F09).
+	if err := release.Check(ctx, pool); err != nil {
 		return err
 	}
 	if cfg.SeedDemo {
-		if err := seed.Demo(ctx, pool); err != nil {
-			return err
-		}
-	}
-	// Documents approved before the ledger existed (or by the seed) get their postings now.
-	if err := ledger.Backfill(ctx, pool); err != nil {
-		return err
-	}
-	if *migrateOnly {
-		slog.Info("migrations applied")
-		return nil
+		slog.Warn("SEED_DEMO is set: the demo data is loaded by the release command (api -release), not at start-up")
 	}
 	if cfg.RedisURL != "" {
 		slog.Warn("REDIS_URL is set but not used yet; permission sets are cached in memory")
@@ -180,14 +191,10 @@ func run() error {
 		return err
 	}
 	backupH := backup.NewHandler(pool, backupStore, func(ctx context.Context) error {
-		// The same steps as at start, for a backup made by an older version of the app.
-		if err := db.Migrate(cfg.DatabaseURL); err != nil {
-			return err
-		}
-		if err := stock.Backfill(ctx, pool); err != nil {
-			return err
-		}
-		if err := ledger.Backfill(ctx, pool); err != nil {
+		// A backup made by an older version of the app gets the same release steps as an upgrade,
+		// under the release lock. The restore already kept a safety copy of what it replaced.
+		if _, err := release.Run(ctx, release.Options{DatabaseURL: cfg.DatabaseURL, BackupDir: cfg.BackupDir, PGBin: cfg.PGBin,
+			NoBackup: true, LockWait: *lockWait, Note: "after an in-app restore"}); err != nil {
 			return err
 		}
 		engine.BumpEpoch()

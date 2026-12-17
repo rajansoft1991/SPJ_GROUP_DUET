@@ -2,7 +2,7 @@
 
 import { ApiError } from "./api";
 
-export type BackupKind = "manual" | "beforeRestore" | "uploaded" | "daily";
+export type BackupKind = "manual" | "beforeRestore" | "beforeRelease" | "uploaded" | "daily";
 
 export type BackupFile = { name: string; size: number; createdAt: string; kind: BackupKind };
 
@@ -17,6 +17,7 @@ export type BackupList = {
 export const BACKUP_KIND: Record<BackupKind, string> = {
   manual: "Backup",
   beforeRestore: "Before a restore",
+  beforeRelease: "Before an upgrade",
   uploaded: "Uploaded",
   daily: "Daily on the server",
 };

@@ -275,7 +275,7 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errAfter):
 		slog.Error("after restore", "err", err)
 		httpx.Fail(w, http.StatusInternalServerError, "restore_incomplete",
-			"The backup was restored, but bringing it up to this version of the app failed. Restart the API to try again: "+err.Error())
+			"The backup was restored, but bringing it up to this version of the app failed. Run api -release to try again: "+err.Error())
 		return
 	case err != nil:
 		slog.Error("restore backup", "err", err)

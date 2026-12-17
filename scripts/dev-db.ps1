@@ -132,7 +132,7 @@ switch ($Command) {
     }
     Update-EnvDatabase
     Write-Host "The $DbName database is empty, the old $OldDbName database is deleted, and demo data is off (SEED_DEMO=false)."
-    Write-Host 'Next: cd backend, go build -o bin\api.exe .\cmd\api, then .\bin\api.exe -setup to create your company.'
+    Write-Host 'Next: cd backend, go build -o bin\api.exe .\cmd\api, then .\bin\api.exe -setup to create your company (it prepares the database too).'
   }
   'start'  { Start-Cluster }
   'stop'   { Invoke-Pg 'pg_ctl.exe' @('-D', $dataDir, '-m', 'fast', 'stop') }

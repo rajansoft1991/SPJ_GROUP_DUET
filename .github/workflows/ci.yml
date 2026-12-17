@@ -138,6 +138,52 @@ jobs:
         if: always()
         run: scripts/ci/pg17-cluster.sh stop
 
+  # F09 release command: migrations and historical backfills run only in "api -release", never in an
+  # ordinary start. Process-level tests on throwaway *_test databases: clean install, upgrade from an
+  # earlier release (41ac3c5, schema 36), concurrent starters, a release killed inside a migration and
+  # inside the backfills, a database newer than the build, and a failed upgrade with rollback from the
+  # safety backup. Each test makes and drops its own databases.
+  release:
+    name: Release command (F09)
+    runs-on: ubuntu-latest
+    env:
+      SPJ_PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: PostgreSQL 17 from apt.postgresql.org
+        run: scripts/ci/pg17-cluster.sh install
+      - name: Temporary PostgreSQL 17 cluster for this job
+        run: scripts/ci/pg17-cluster.sh start
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Build this API and the earlier release (41ac3c5)
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/older" 41ac3c5
+          (cd "$RUNNER_TEMP/older/backend" && go build -o "$RUNNER_TEMP/api-older" ./cmd/api)
+          (cd backend && go build -o "$RUNNER_TEMP/api-candidate" ./cmd/api)
+      - name: Release, start-up, interruption and rollback tests (must not skip)
+        working-directory: backend
+        shell: bash
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          RELEASE_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+        run: |
+          createdb spj_test
+          export SPJ_RELEASE_API="$RUNNER_TEMP/api-candidate" SPJ_RELEASE_PREVIOUS_API="$RUNNER_TEMP/api-older"
+          echo "runner: $RUNNER_NAME, $("$SPJ_PG_BIN/postgres" --version)"
+          go test -count=1 -v -timeout 20m ./internal/release/ | tee "$RUNNER_TEMP/release.log"
+          ../scripts/ci/require-ran.sh "$RUNNER_TEMP/release.log" TestReleaseCleanInstall TestReleaseUpgradeFromPreviousRelease \
+            TestReleaseConcurrentStarters TestReleaseInterruptedMigrationResumes TestReleaseInterruptedBackfillResumes \
+            TestReleaseRefusesNewerDatabase TestReleaseFailedUpgradeAndRollback
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; grep -E '^(--- |ok|FAIL)' "$RUNNER_TEMP/release.log" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove this job's PostgreSQL cluster
+        if: always()
+        run: scripts/ci/pg17-cluster.sh stop
+
   # F08 recovery drill in two jobs on two separate runners. The first builds a seeded PostgreSQL 17
   # source with WAL archiving, takes a physical base backup and the application's own backup, writes
   # timestamped synthetic journals around a target time and then loses the source without a clean

@@ -1,0 +1,303 @@
+// Package release applies schema migrations and historical backfills, and tells an ordinary API
+// start whether the database is ready for this build.
+//
+// Ordinary start-up never changes the schema or historical data: it calls Check and refuses to
+// serve a database that is behind, ahead of, or not finished for this build. Only Run, called by
+// the release command (api -release, its older name -migrate-only, and -setup), and the
+// application's own restore change them. Run takes a PostgreSQL advisory lock, so two releases
+// started together run one after the other; refuses a database that a newer build has upgraded;
+// takes a safety backup before applying migrations to a database that has data; applies each
+// migration in its own transaction; runs the backfills, each of which only fills what is still
+// missing; and records the result last. A run that is stopped part-way leaves every finished
+// migration in place and nothing half-applied, and the next run carries on from there.
+package release
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"spjerp/internal/backup"
+	"spjerp/internal/db"
+	"spjerp/internal/ledger"
+	"spjerp/internal/stock"
+)
+
+// BackfillVersion names the set of historical backfills this build runs. Raise it when a backfill
+// is added or changed, so that ordinary start-up asks for a release on databases that have not
+// had it.
+const BackfillVersion = 1
+
+const backfillStep = "backfills"
+
+// lockKey is the advisory lock every release holds while it runs.
+const lockKey = "spj_group_duet:release"
+
+// Command is how operators run a release, used in every message that asks for one.
+const Command = "api -release"
+
+// Status is how a database stands against this build.
+type Status struct {
+	Applied   []int64 // migration versions applied
+	Expected  []int64 // migration versions in this build
+	Pending   []int64 // in this build, not applied
+	Unknown   []int64 // applied, not in this build: a newer build upgraded the database
+	Backfills int     // backfill version finished, 0 for none
+}
+
+// Current is the highest applied migration version, 0 for none.
+func (s Status) Current() int64 {
+	if len(s.Applied) == 0 {
+		return 0
+	}
+	return s.Applied[len(s.Applied)-1]
+}
+
+// Target is the highest migration version in this build.
+func (s Status) Target() int64 {
+	if len(s.Expected) == 0 {
+		return 0
+	}
+	return s.Expected[len(s.Expected)-1]
+}
+
+// ErrNewerDatabase marks a database upgraded by a newer build than this one.
+var ErrNewerDatabase = errors.New("database is newer than this build")
+
+// ErrNotReady marks a database that needs a release before this build can serve it.
+var ErrNotReady = errors.New("database is not ready for this build")
+
+// Problem says, in words an operator can act on, why this build cannot serve the database, or
+// returns nil when it can. It never includes connection details.
+func (s Status) Problem() error {
+	switch {
+	case len(s.Unknown) > 0:
+		return fmt.Errorf("%w: it has migration %s, which this build (schema %d) does not know. Start the release that upgraded it, "+
+			"or restore the safety backup taken before that upgrade (docs/RELEASE.md)", ErrNewerDatabase, list(s.Unknown), s.Target())
+	case len(s.Applied) == 0:
+		return fmt.Errorf("%w: the database has no SPJ_GROUP_DUET schema yet. Run %q (or \"api -setup\" for the first company) before starting the API",
+			ErrNotReady, Command)
+	case len(s.Pending) > 0:
+		return fmt.Errorf("%w: the schema is at version %d and this build needs %d (%d migration(s) pending). Run %q; it takes a safety backup first",
+			ErrNotReady, s.Current(), s.Target(), len(s.Pending), Command)
+	case s.Backfills < BackfillVersion:
+		return fmt.Errorf("%w: the historical data updates for this build (version %d) have not finished. Run %q to finish them",
+			ErrNotReady, BackfillVersion, Command)
+	}
+	return nil
+}
+
+func list(v []int64) string {
+	s := make([]string, len(v))
+	for i, x := range v {
+		s[i] = fmt.Sprint(x)
+	}
+	return strings.Join(s, ", ")
+}
+
+// Inspect reads how the database stands. It only reads.
+func Inspect(ctx context.Context, q db.Querier) (Status, error) {
+	var s Status
+	var err error
+	if s.Expected, err = db.MigrationVersions(); err != nil {
+		return s, err
+	}
+	if s.Applied, err = db.AppliedVersions(ctx, q); err != nil {
+		return s, err
+	}
+	have := map[int64]bool{}
+	for _, v := range s.Applied {
+		have[v] = true
+	}
+	known := map[int64]bool{}
+	for _, v := range s.Expected {
+		known[v] = true
+		if !have[v] {
+			s.Pending = append(s.Pending, v)
+		}
+	}
+	for _, v := range s.Applied {
+		if !known[v] {
+			s.Unknown = append(s.Unknown, v)
+		}
+	}
+	var exists bool
+	if err := q.QueryRow(ctx, `SELECT to_regclass('public.release_state') IS NOT NULL`).Scan(&exists); err != nil {
+		return s, err
+	}
+	if exists {
+		err := q.QueryRow(ctx, `SELECT version FROM release_state WHERE step = $1`, backfillStep).Scan(&s.Backfills)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return s, err
+		}
+	}
+	return s, nil
+}
+
+// Check is what ordinary start-up calls: nil when this build can serve the database, otherwise
+// the reason. It changes nothing.
+func Check(ctx context.Context, q db.Querier) error {
+	s, err := Inspect(ctx, q)
+	if err != nil {
+		return fmt.Errorf("read the database's schema version: %w", err)
+	}
+	return s.Problem()
+}
+
+// Options configure a release run.
+type Options struct {
+	DatabaseURL string
+	BackupDir   string
+	PGBin       string
+	// NoBackup skips the safety backup before migrations. A database with no schema never gets one.
+	NoBackup bool
+	// LockWait is how long to wait for another release to finish; 0 means 15 minutes.
+	LockWait time.Duration
+	// Seed, when set, runs after the stock backfill and before the ledger backfill (the demo data).
+	Seed func(ctx context.Context, pool *pgxpool.Pool) error
+	// Note goes into the release log row.
+	Note string
+}
+
+// Result is what a release run did.
+type Result struct {
+	Before, After Status
+	Migrations    int
+	SafetyBackup  string
+	Waited        time.Duration
+}
+
+// Run applies pending migrations and the backfills under the release lock. See the package
+// comment for the order and what an interrupted run leaves.
+func Run(ctx context.Context, o Options) (Result, error) {
+	var res Result
+	started := time.Now()
+	conn, err := pgx.Connect(ctx, o.DatabaseURL)
+	if err != nil {
+		return res, fmt.Errorf("connect for the release: %w", err)
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	wait := o.LockWait
+	if wait <= 0 {
+		wait = 15 * time.Minute
+	}
+	if err := lock(ctx, conn, wait); err != nil {
+		return res, err
+	}
+	res.Waited = time.Since(started)
+	defer func() {
+		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext($1))`, lockKey)
+	}()
+
+	if res.Before, err = Inspect(ctx, conn); err != nil {
+		return res, err
+	}
+	if len(res.Before.Unknown) > 0 {
+		return res, res.Before.Problem()
+	}
+	if len(res.Before.Pending) > 0 && len(res.Before.Applied) > 0 && !o.NoBackup {
+		store, err := backup.NewStore(o.BackupDir, o.PGBin, o.DatabaseURL)
+		if err != nil {
+			return res, fmt.Errorf("safety backup before the release: %w", err)
+		}
+		f, err := store.Create(ctx, "before-release-")
+		if err != nil {
+			return res, fmt.Errorf("safety backup before the release failed, so nothing was changed (fix PG_BIN or BACKUP_DIR, "+
+				"or run with -no-backup if another backup of this database exists): %w", err)
+		}
+		res.SafetyBackup = f.Name
+		slog.Info("release: safety backup written", "file", f.Name, "size", f.Size)
+	}
+	if len(res.Before.Pending) > 0 {
+		slog.Info("release: applying migrations", "from", res.Before.Current(), "to", res.Before.Target(), "count", len(res.Before.Pending))
+		if err := db.Migrate(o.DatabaseURL); err != nil {
+			return res, fmt.Errorf("migrations stopped; every finished migration stays applied and the failed one was rolled back. "+
+				"Fix the cause and run %q again, or restore the safety backup %s: %w", Command, orNone(res.SafetyBackup), err)
+		}
+	}
+	pool, err := db.Open(ctx, o.DatabaseURL)
+	if err != nil {
+		return res, err
+	}
+	defer pool.Close()
+	// Stock moves written before costing existed get their value at weighted average cost.
+	if err := stock.Backfill(ctx, pool); err != nil {
+		return res, fmt.Errorf("stock backfill: %w", err)
+	}
+	if o.Seed != nil {
+		if err := o.Seed(ctx, pool); err != nil {
+			return res, err
+		}
+	}
+	// Documents approved before the ledger existed (or by the seed) get their postings now.
+	if err := ledger.Backfill(ctx, pool); err != nil {
+		return res, fmt.Errorf("ledger backfill: %w", err)
+	}
+	if res.After, err = Inspect(ctx, conn); err != nil {
+		return res, err
+	}
+	res.Migrations = len(res.After.Applied) - len(res.Before.Applied)
+	_, err = conn.Exec(ctx, `
+		INSERT INTO release_state (step, version, schema_version) VALUES ($1, $2, $3)
+		ON CONFLICT (step) DO UPDATE SET version = GREATEST(release_state.version, EXCLUDED.version),
+		  schema_version = EXCLUDED.schema_version, done_at = now()`, backfillStep, BackfillVersion, res.After.Current())
+	if err != nil {
+		return res, err
+	}
+	var safety *string
+	if res.SafetyBackup != "" {
+		safety = &res.SafetyBackup
+	}
+	note := o.Note
+	if res.Migrations == 0 && note == "" {
+		note = "nothing to apply; backfills checked"
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO release_log (started_at, from_version, to_version, migrations, backfill_version, safety_backup, note)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`, started, res.Before.Current(), res.After.Current(), res.Migrations, BackfillVersion, safety, note); err != nil {
+		return res, err
+	}
+	if res.After, err = Inspect(ctx, conn); err != nil {
+		return res, err
+	}
+	return res, res.After.Problem()
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "(none was needed)"
+	}
+	return s
+}
+
+// lock takes the release advisory lock, waiting up to wait for another release to finish.
+func lock(ctx context.Context, conn *pgx.Conn, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
+	logged := false
+	for {
+		var ok bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext($1))`, lockKey).Scan(&ok); err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+		if !logged {
+			slog.Info("release: another release is running; waiting for it to finish")
+			logged = true
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("another release has held the release lock for over %s; nothing was changed. Run %q again when it has finished", wait, Command)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}

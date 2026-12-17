@@ -26,11 +26,12 @@ You need Go 1.27+, Node 22.24.0 (the tested release in `frontend\.nvmrc`; any No
 .\scripts\dev-db.ps1 reset    # empties the spj_group_duet database and deletes the old spj_erp one (asks you to type RESET) and sets SEED_DEMO=false
 ```
 
-**2. API** on the port in `HTTP_ADDR` (default `:8080`; if another program holds that port, set another one in `backend\.env`, for example `:8081`). It applies migrations at start. Demo data is loaded only when `backend\.env` has `SEED_DEMO=true`; it is off by default.
+**2. API** on the port in `HTTP_ADDR` (default `:8080`; if another program holds that port, set another one in `backend\.env`, for example `:8081`). It never changes the database when it starts: after every build, run `-release` once to apply migrations and historical updates (it takes a safety backup first), then start it ([docs/RELEASE.md](docs/RELEASE.md)). Demo data is loaded by `-release` only when `backend\.env` has `SEED_DEMO=true`; it is off by default.
 
 ```powershell
 cd backend
 go build -o bin\api.exe .\cmd\api
+.\bin\api.exe -release
 .\bin\api.exe
 ```
 
@@ -425,20 +426,21 @@ cp .env.example .env
 nano .env
 ```
 
-**3. Start.** The first build takes a few minutes. The API applies the database migrations when it starts.
+**3. Build and prepare the database.** The first build takes a few minutes. The API never changes the database when it starts; the release command applies the migrations ([docs/RELEASE.md](docs/RELEASE.md)). Step 4 runs it for you, so for a new server go straight on.
 
 ```bash
-sudo docker compose up -d --build
-sudo docker compose ps          # every service should say Up; api and web say (healthy)
+sudo docker compose build
 ```
 
-**4. Create the first company and the super admin.** This works only on an empty database. It adds the standard roles, the business types you choose (with their category), one company, the chart of accounts, and a super admin. The company gets a head office only if you answer yes (`-head-office yes`); by default it has no head office, no location and no branch, and you add its first branch from the admin screens as an ordinary branch (a head office can be chosen later with *Make head office*). It prints a one-time password, which has to be changed at first sign-in. More companies, branches, users and roles are added from the admin screens.
+**4. Create the first company and the super admin, then start.** This works only on an empty database. It adds the standard roles, the business types you choose (with their category), one company, the chart of accounts, and a super admin. The company gets a head office only if you answer yes (`-head-office yes`); by default it has no head office, no location and no branch, and you add its first branch from the admin screens as an ordinary branch (a head office can be chosen later with *Make head office*). It prints a one-time password, which has to be changed at first sign-in. More companies, branches, users and roles are added from the admin screens.
 
 ```bash
 sudo docker compose run --rm api -setup \
   -company-code SPJT -legal-name "SPJ Traders Private Limited" -short-name "SPJ Traders" \
   -state Jharkhand -gstin 20ABCDE1234F1Z5 -types WHOLESALE -head-office no \
   -admin-email you@yourcompany.in -admin-name "Your Name"
+sudo docker compose up -d
+sudo docker compose ps          # every service should say Up; api and web say (healthy)
 ```
 
 `-state` is the company's GST state (Jharkhand, Bihar or any other); `-gstin` is optional and has to match the state. `-head-office` is `no` (the default when it is left out without a terminal) or `yes`; only `yes` makes a head office, named "Head office, <city>" with code HO, at `-city`. A city or address alone never makes one. To make one at setup: `-head-office yes -city Ranchi`. `-types` takes one or more of ENGINEERING, FABRICATION, FOOD_PROCESSING, RETAIL, WHOLESALE, EXPORT, IMPORT, CONSULTING and TRANSPORT, comma-separated, the first being primary. `-group-code` and `-group-name` default to SPJ and SPJ GROUP (Santan Parwati). Run in a terminal without these flags, the setup asks for each answer instead.
@@ -450,12 +452,14 @@ sudo docker compose exec backup /bin/sh /backup.sh now      # a backup straight 
 sudo ./restore.sh backups/spj-2026-12-13_0230.dump          # put a backup back (asks you to type RESTORE)
 ```
 
-**Updating to a new version.** Take a backup, then pull and rebuild. Migrations run when the API starts.
+**Updating to a new version.** Take a backup, pull and build, run the release command (it takes its own safety backup, applies migrations and historical updates, and can be run again safely), then start. If the release stops, the old version keeps running; its message says what to do, and [docs/RELEASE.md](docs/RELEASE.md) shows how to roll back.
 
 ```bash
 sudo docker compose exec backup /bin/sh /backup.sh now
 git pull
-sudo docker compose up -d --build
+sudo docker compose build
+sudo docker compose run --rm api -release
+sudo docker compose up -d
 ```
 
 **Useful commands.** `sudo docker compose logs -f api` shows the API log; `sudo docker compose restart api` restarts it; `sudo docker compose down` stops everything without deleting data (the database lives in a Docker volume).

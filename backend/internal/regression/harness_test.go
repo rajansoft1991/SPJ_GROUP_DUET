@@ -130,6 +130,11 @@ func setup() error {
 			return fmt.Errorf("previous release: %w", err)
 		}
 	}
+	// The release command applies migrations, backfills and the demo seed. Since F09 ordinary
+	// start-up does none of these; the baseline build still does them at start as well, harmlessly.
+	if out, err := releaseAPI(env.api, env.dbURL); err != nil {
+		return fmt.Errorf("release: %w\n%s", err, out)
+	}
 	if env.proc, err = startAPI(env.api, env.dbURL, true, nil); err != nil {
 		return err
 	}
@@ -335,6 +340,21 @@ func startAPI(bin, dbURL string, seedDemo bool, extra map[string]string) (*apiPr
 	}
 	p.stop()
 	return p, fmt.Errorf("the API did not report healthy within 120 seconds")
+}
+
+// releaseAPI runs the build's release command (-migrate-only, which every tested build knows)
+// with the demo seed.
+func releaseAPI(bin, dbURL string) (string, error) {
+	port, err := freePort()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "-env", os.DevNull, "-migrate-only")
+	cmd.Env = apiEnv(dbURL, port, true, nil)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 // runAPI runs the binary to completion with extra arguments (for -setup and -migrate-only).

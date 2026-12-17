@@ -28,12 +28,14 @@ const (
 	KindManual        = "manual"
 	KindBeforeRestore = "beforeRestore"
 	KindUploaded      = "uploaded"
-	KindDaily         = "daily" // written by deploy/backup.sh on the server
+	KindBeforeRelease = "beforeRelease" // written by the release command before migrations
+	KindDaily         = "daily"         // written by deploy/backup.sh on the server
 )
 
 var prefixes = []struct{ prefix, kind string }{
 	{"spj_group_duet-", KindManual},
 	{"before-restore-", KindBeforeRestore},
+	{"before-release-", KindBeforeRelease},
 	{"uploaded-", KindUploaded},
 	{"spj-", KindDaily},
 }

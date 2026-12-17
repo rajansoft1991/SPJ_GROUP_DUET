@@ -23,5 +23,8 @@ docker compose exec -T db createdb -U spj spj
 docker compose exec -T db psql -U spj -d spj -v ON_ERROR_STOP=1 -c \
 	"DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_app') THEN CREATE ROLE erp_app NOLOGIN NOBYPASSRLS; END IF; END \$\$;"
 docker compose exec -T db pg_restore -U spj -d spj --exit-on-error < "$file"
+# A backup from an earlier version gets this version's migrations and historical updates; the API
+# itself never changes the database when it starts (docs/RELEASE.md).
+docker compose run --rm api -release
 docker compose up -d api web
 echo "Restored $file."
