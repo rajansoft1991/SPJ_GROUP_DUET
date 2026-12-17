@@ -1,6 +1,6 @@
 # F20 · Responsibility matrix (owner gate 2)
 
-Status: completed design for Rajan's confirmation (owner gate 2). It follows Rajan's owner policy of 2026-12-17 16:15Z ([B04_OWNER_POLICY.md](B04_OWNER_POLICY.md), F20 points 1 to 13) and the F18 glossary. It is one reusable template: it creates no department, menu page, module, business type or permission, and makes no approval workflow compulsory. It names roles, never people; actual appointments are made later by each company inside its own scope. Enforcement belongs to B05 (F24).
+Status: approved by Rajan at owner gate 2 on 2026-12-17 16:56Z ("Approve", developer chat), with the four recommendations below. It follows Rajan's owner policy of 2026-12-17 16:15Z ([B04_OWNER_POLICY.md](B04_OWNER_POLICY.md), F20 points 1 to 13) and the F18 glossary. It is one reusable template: it creates no department, menu page, module, business type or permission, and makes no approval workflow compulsory. It names roles, never people; actual appointments are made later by each company inside its own scope. Enforcement belongs to B05 (F24).
 
 Executable model: `backend/internal/f20matrix` with `matrix_test.go` (synthetic people P1 to P16, companies ALP1 and BET1, branch DLT1).
 
@@ -64,4 +64,4 @@ Today's actions are VIEW, READ, CREATE, EDIT, DELETE, DOWNLOAD, PRINT, APPROVE a
 
 ## Owner gate 2
 
-Rajan confirms this matrix and the four recommendations, or names the changes. The confirmation is recorded in the B04 handoff with its date and place.
+Approved. Rajan confirmed this matrix and the four recommendations on 2026-12-17 16:56Z ("Approve", developer chat). The confirmation is recorded in the B04 handoff.
