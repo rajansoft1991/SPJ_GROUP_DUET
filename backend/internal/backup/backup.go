@@ -8,6 +8,7 @@ package backup
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -63,6 +64,7 @@ type Store struct {
 	pgBin string
 	dbURL string // without the password
 	pass  string
+	now   func() time.Time
 }
 
 func NewStore(dir, pgBin, databaseURL string) (*Store, error) {
@@ -80,7 +82,7 @@ func NewStore(dir, pgBin, databaseURL string) (*Store, error) {
 		u.User = url.User(u.User.Username())
 	}
 	// The password goes to the tools in PGPASSWORD, never on their command line.
-	return &Store{dir: abs, pgBin: pgBin, dbURL: u.String(), pass: pass}, nil
+	return &Store{dir: abs, pgBin: pgBin, dbURL: u.String(), pass: pass, now: time.Now}, nil
 }
 
 func (s *Store) Dir() string { return s.dir }
@@ -204,73 +206,80 @@ func (s *Store) Path(name string) (string, error) {
 	return p, nil
 }
 
-func (s *Store) newName(prefix string) string {
-	return prefix + time.Now().In(india).Format("2006-01-02_150405") + ".dump"
+// Each writer owns a private temporary file on the destination volume.
+// fill must close the file before returning. Never publish a partial dump.
+func (s *Store) stage(prefix, base string, fill func(*os.File) error) (result File, err error) {
+	if err := os.MkdirAll(s.dir, 0o750); err != nil {
+		return File{}, err
+	}
+	f, err := os.CreateTemp(s.dir, ".backup-*.part")
+	if err != nil {
+		return File{}, err
+	}
+	part := f.Name()
+	defer func() {
+		// A successful Windows move already consumed our temporary name.
+		if err != nil || runtime.GOOS != "windows" {
+			os.Remove(part)
+		}
+	}()
+	if err := fill(f); err != nil {
+		return File{}, err
+	}
+	info, err := os.Stat(part)
+	if err != nil {
+		return File{}, err
+	}
+	stem := prefix + s.now().In(india).Format("2006-01-02_150405")
+	if base != "" {
+		stem += "-" + base
+	}
+	name := stem + ".dump"
+	for range 8 {
+		if !validName.MatchString(name) {
+			return File{}, os.ErrInvalid
+		}
+		err = publishExclusive(part, filepath.Join(s.dir, name))
+		if err == nil {
+			return File{Name: name, Size: info.Size(), CreatedAt: info.ModTime(), Kind: kindOf(name)}, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return File{}, err
+		}
+		name = stem + "-" + rand.Text() + ".dump"
+	}
+	return File{}, err
 }
 
 // Create writes a new backup of the whole database and returns it.
 func (s *Store) Create(ctx context.Context, prefix string) (File, error) {
-	if err := os.MkdirAll(s.dir, 0o750); err != nil {
-		return File{}, err
-	}
-	name := s.newName(prefix)
-	p := filepath.Join(s.dir, name)
-	part := p + ".part"
-	cmd, err := s.command(ctx, "pg_dump", "--format=custom", "--no-owner", "--file="+part, "--dbname="+s.dbURL)
-	if err != nil {
-		return File{}, err
-	}
-	if err := run(cmd); err != nil {
-		os.Remove(part)
-		return File{}, err
-	}
-	if err := os.Rename(part, p); err != nil {
-		os.Remove(part)
-		return File{}, err
-	}
-	info, err := os.Stat(p)
-	if err != nil {
-		return File{}, err
-	}
-	return File{Name: name, Size: info.Size(), CreatedAt: info.ModTime(), Kind: kindOf(name)}, nil
+	return s.stage(prefix, "", func(f *os.File) error {
+		if err := f.Close(); err != nil {
+			return err
+		}
+		cmd, err := s.command(ctx, "pg_dump", "--format=custom", "--no-owner", "--file="+f.Name(), "--dbname="+s.dbURL)
+		if err != nil {
+			return err
+		}
+		return run(cmd)
+	})
 }
 
 // Save keeps an uploaded file as a backup, after checking that pg_restore can read it.
 func (s *Store) Save(ctx context.Context, original string, body io.Reader) (File, error) {
-	if err := os.MkdirAll(s.dir, 0o750); err != nil {
-		return File{}, err
-	}
-	name := s.newName("uploaded-")
-	if base := cleanBase(original); base != "" {
-		name = strings.TrimSuffix(name, ".dump") + "-" + base + ".dump"
-	}
-	p := filepath.Join(s.dir, name)
-	part := p + ".part"
-	f, err := os.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
-	if err != nil {
-		return File{}, err
-	}
-	_, err = io.Copy(f, body)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		os.Remove(part)
-		return File{}, err
-	}
-	if err := s.Verify(ctx, part); err != nil {
-		os.Remove(part)
-		return File{}, ErrNotBackup
-	}
-	if err := os.Rename(part, p); err != nil {
-		os.Remove(part)
-		return File{}, err
-	}
-	info, err := os.Stat(p)
-	if err != nil {
-		return File{}, err
-	}
-	return File{Name: name, Size: info.Size(), CreatedAt: info.ModTime(), Kind: KindUploaded}, nil
+	return s.stage("uploaded-", cleanBase(original), func(f *os.File) error {
+		_, err := io.Copy(f, body)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.Verify(ctx, f.Name()); err != nil {
+			return ErrNotBackup
+		}
+		return nil
+	})
 }
 
 // ErrNotBackup means a file is not a pg_dump custom-format backup.

@@ -175,3 +175,43 @@ func TestBackupMarkerAfterUnterminatedDiagnostic(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyBackupSuffix(t *testing.T) {
+	const pool = "time=2026-12-18T09:20:00Z level=INFO msg=pool busy=1 max=20 waits=0 ready=true\n"
+	const secret = "private-token=synthetic private-path=fixture"
+	const utc = "backup FAILED at Fri Dec 18 09:20:00 UTC 2026"
+	const ist = "backup FAILED at Fri Dec 18 14:50:00 IST 2026"
+	const modern = "time=2026-12-18T09:20:00Z level=ERROR msg=backup_failed source="
+	check := func(t *testing.T, input string, sources ...string) {
+		t.Helper()
+		var report, alerts bytes.Buffer
+		if err := supportBundle(strings.NewReader(pool+input), &report, &alerts); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(report.String()+alerts.String(), "private") || strings.Count(report.String(), "backup_failed") != len(sources) {
+			t.Fatalf("unsafe or incorrect bundle, expected %d failures, got %d", len(sources), strings.Count(report.String(), "backup_failed"))
+		}
+		dec := json.NewDecoder(&alerts)
+		for _, source := range sources {
+			var e supportEvent
+			if err := dec.Decode(&e); err != nil || e.Source != source || e.Stage != "dump" || e.Kind != "backup_failed" || e.ID != "" || e.Time.Format("2006-01-02T15:04:05Z07:00") != "2026-12-18T09:20:00Z" {
+				t.Fatalf("missing or incorrect %s event", source)
+			}
+		}
+		if dec.Decode(new(supportEvent)) != io.EOF {
+			t.Fatal("duplicate or unexpected alert")
+		}
+	}
+	for zone, marker := range map[string]string{"UTC": utc, "IST": ist} {
+		t.Run(zone, func(t *testing.T) {
+			for _, end := range []string{"\n", "\r\n", ""} {
+				check(t, secret+marker+end, "legacy")
+				check(t, secret+"\r\n"+marker+end, "legacy")
+			}
+		})
+	}
+	for _, bad := range []string{utc + " extra", ist + " ", utc[:len(utc)-1], strings.Replace(utc, "Fri", "Thu", 1), strings.Replace(ist, "IST", "PST", 1), strings.Replace(utc, "09:20", "25:20", 1), strings.Replace(utc, "18", "32", 1), strings.Replace(ist, "14:50", "14:60", 1), "backup FAILED at ", "backup FAIL at Fri Dec 18 09:20:00 UTC 2026"} {
+		check(t, secret+bad+"\r\n")
+	}
+	check(t, secret+modern+"manual stage=dump\r\n"+secret+utc+"\n"+modern+"scheduled stage=dump\n"+secret+ist, "manual", "legacy", "scheduled", "legacy")
+}

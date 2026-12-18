@@ -937,6 +937,33 @@ func TestF08LogicalRestore(t *testing.T) {
 	if st, _ := a.do(t, "GET", "/c/"+company+"/finance/journals", nil, nil); st != http.StatusOK {
 		t.Errorf("the API after a failed restore: %d", st)
 	}
+	// F31. Verify bytes, deletion scope and audit names after rollback checks.
+	base := "/c/" + company + "/admin/backups/"
+	fromID := r.sql(t, dbName, `SELECT max(id) FROM audit_log`)
+	var saved, trail []string
+	for range 2 {
+		status, result := a.do(t, "POST", base+"upload?filename=repeat.dump", nil, good)
+		name, _ := result["name"].(string)
+		if status != 201 || name == "" || len(saved) > 0 && name == saved[0] {
+			t.Fatal("repeated upload failed or returned the same filename")
+		}
+		saved = append(saved, name)
+		trail = append(trail, "backup.uploaded="+name)
+	}
+	for _, name := range saved {
+		status, result := a.do(t, "GET", base+name+"/download", nil, nil)
+		raw, _ := result["_raw"].(string)
+		if status != 200 || !bytes.Equal([]byte(raw), good) {
+			t.Fatal("download did not match the original dump")
+		}
+		a.must(t, "DELETE", base+name, nil, http.StatusNoContent)
+		a.must(t, "GET", base+name+"/download", nil, http.StatusNotFound)
+		trail = append(trail, "backup.downloaded="+name, "backup.deleted="+name)
+	}
+	if actions := r.sql(t, dbName, `SELECT string_agg(action||'='||entity_id,',' ORDER BY id) FROM audit_log WHERE entity='backup' AND id > `+fromID); actions != strings.Join(trail, ",") {
+		t.Fatal("backup audit references did not match API filenames")
+	}
+	t.Log("F31 repeated uploads, exact downloads, scoped deletes and audit names passed")
 	a.stop()
 	if got := fileSHA(t, file); got != m.LogicalSHA256 {
 		t.Errorf("the good backup file changed during the drill")

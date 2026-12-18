@@ -67,10 +67,14 @@ type poolSnapshot struct {
 // Older Compose jobs wrote date(1) output without a source. Accept only the
 // two known zones and exact format. Never forward free-form shell output.
 func legacyDumpTime(line string) (time.Time, bool) {
-	raw, ok := strings.CutPrefix(line, "backup FAILED at ")
-	if !ok || len(raw) != 28 {
+	// stderr from pg_dump may end without a newline. Only the final fixed-width
+	// marker is eligible, even when the diagnostic itself contains marker text.
+	const marker = "backup FAILED at "
+	i := strings.LastIndex(line, marker)
+	if i < 0 || len(line)-i != len(marker)+len(time.UnixDate) {
 		return time.Time{}, false
 	}
+	raw := line[i+len(marker):]
 	zone := time.UTC
 	if strings.Contains(raw, " IST ") {
 		zone = time.FixedZone("IST", 19800)

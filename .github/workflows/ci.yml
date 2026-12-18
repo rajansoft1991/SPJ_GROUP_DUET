@@ -107,14 +107,16 @@ jobs:
         env:
           SPJ_REQUIRE_DB_TESTS: "1"
           SPJ_CAPACITY_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/capacity_test?sslmode=disable
+          SPJ_BACKUP_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/backup_test?sslmode=disable
         run: |
           node --experimental-transform-types --test ../scripts/ci/retries.test.mjs
           (cd .. && bash scripts/ci/backup-alert-test.sh "$RUNNER_TEMP/api")
-          go test -count=1 -v -run '^TestBackupFailureRequestID$' ./internal/backup/ | tee backup-ids.log
-          ../scripts/ci/require-ran.sh backup-ids.log TestBackupFailureRequestID
+          createdb backup_test
+          go test -race -count=1 -v -run '^(TestBackupFailureRequestID|TestF31ExclusivePublication|TestF31BackupPublication)$' ./internal/backup/ | tee backup-ids.log
+          ../scripts/ci/require-ran.sh backup-ids.log TestBackupFailureRequestID TestF31ExclusivePublication TestF31BackupPublication
           createdb capacity_test
-          go test -count=1 -v -run '^(TestSupportIncident|TestSupportSignals|TestSupportFailsClosed|TestScheduledBackupAlert|TestLegacyBackupWindow|TestCapacityF32)$' ./cmd/api/ | tee capacity.log
-          ../scripts/ci/require-ran.sh capacity.log TestSupportIncident TestSupportSignals TestSupportFailsClosed TestScheduledBackupAlert TestLegacyBackupWindow TestCapacityF32
+          go test -count=1 -v -run '^(TestSupportIncident|TestSupportSignals|TestSupportFailsClosed|TestScheduledBackupAlert|TestLegacyBackupWindow|TestBackupMarkerAfterUnterminatedDiagnostic|TestLegacyBackupSuffix|TestCapacityF32)$' ./cmd/api/ | tee capacity.log
+          ../scripts/ci/require-ran.sh capacity.log TestSupportIncident TestSupportSignals TestSupportFailsClosed TestScheduledBackupAlert TestLegacyBackupWindow TestBackupMarkerAfterUnterminatedDiagnostic TestLegacyBackupSuffix TestCapacityF32
       - name: Head office database tests (ORG-01)
         env:
           SPJ_REQUIRE_DB_TESTS: "1"
