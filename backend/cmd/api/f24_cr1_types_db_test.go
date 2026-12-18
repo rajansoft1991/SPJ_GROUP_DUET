@@ -471,4 +471,77 @@ func f24cr1(t *testing.T, access, op string) {
 			t.Errorf("a grant narrowed by type opens untyped setup (customer master): %d", st)
 		}
 	})
+
+	invoices := base + "/sales/invoices"
+	t.Run("CR2 owner scope by business type", func(t *testing.T) {
+		uid := f.user("mixedowner")
+		ownView := f.role("CR2_OWN", map[string]string{"sales.invoice": "VIEW,READ,DOWNLOAD,PRINT,CREATE"}, "sales.invoice")
+		f.grant(uid, ownView, "branch_id", f.mix, f.ret)
+		f.grant(uid, w, "branch_id", f.mix, f.who)
+		cl := f.login("mixedowner")
+		for _, path := range []string{"", "?q=CR1RETOK", "/export", "/" + retOK, "/" + retOK + "/pdf"} {
+			st, body := call(t, cl, f.ts.URL, "GET", invoices+path, nil, nil)
+			if strings.HasPrefix(path, "/"+retOK) {
+				if st != 403 && st != 404 {
+					t.Errorf("foreign Retail %s returned %d", path, st)
+				}
+			} else if st != 200 || strings.Contains(string(body), retOK) || strings.Contains(string(body), "CR1RETOK") {
+				t.Errorf("Retail scope %q leaked or invalid, HTTP %d", path, st)
+			}
+		}
+		if st, _ := call(t, cl, f.ts.URL, "GET", invoices+"/"+whoSecret, nil, nil); st != 200 {
+			t.Errorf("Wholesale control: %d", st)
+		}
+		st, body := call(t, cl, f.ts.URL, "POST", invoices, f.invoiceBody(f.mix, f.ret, "CR2SELF", "101"), nil)
+		if st != 201 {
+			t.Fatalf("own create %d %.180s", st, body)
+		}
+		if st, _ := call(t, cl, f.ts.URL, "GET", invoices+"/"+f24ID(body), nil, nil); st != 200 {
+			t.Errorf("own read: %d", st)
+		}
+	})
+	t.Run("CR2 preserve legacy allow while adding deny", func(t *testing.T) {
+		uid := f.user("denycase")
+		f.grant(uid, fullv, "company_id", f.co)
+		f.run(`INSERT INTO user_permission_overrides(user_id,company_id,resource_id,action_id,effect,reason,granted_by)
+ SELECT $1,$2,r.id,a.id,'allow','old',u.id FROM resources r,actions a, users u WHERE r.code='sales.invoice' AND a.code='PRINT' AND u.email='admin.cr1@example.invalid'`, uid, f.co)
+		path := base + "/admin/users/" + uid.String() + "/overrides"
+		old := map[string]string{"resource": "sales.invoice", "action": "PRINT", "effect": "allow", "reason": "old"}
+		deny := map[string]string{"resource": "sales.invoice", "action": "READ", "effect": "deny", "reason": "restricted"}
+		save := func(items ...map[string]string) int {
+			st, _ := call(t, f.admin, f.ts.URL, "PUT", path, map[string]any{"overrides": items}, nil)
+			return st
+		}
+		fingerprint := func() string {
+			var v string
+			if err := pool.QueryRow(ctx, `SELECT coalesce(max(md5(row_to_json(o)::text)),'') FROM user_permission_overrides o WHERE user_id=$1 AND effect='allow'`, uid).Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		before := fingerprint()
+		if st := save(old, deny); st != 204 {
+			t.Errorf("unchanged allow plus deny: %d", st)
+		}
+		if access == "enforce" {
+			if st := save(deny); st != 204 {
+				t.Errorf("deny only %d", st)
+			}
+			if before == "" || fingerprint() != before {
+				t.Error("legacy allow lost or modified")
+			}
+			old["reason"] = "modified"
+			if st := save(old, deny); st != 422 {
+				t.Errorf("modified allow %d", st)
+			}
+			old["action"] = "DOWNLOAD"
+			if st := save(old, deny); st != 422 {
+				t.Errorf("new allow %d", st)
+			}
+		}
+		cl := f.login("denycase")
+		if st, _ := call(t, cl, f.ts.URL, "GET", invoices+"/"+retOK, nil, nil); st != 403 {
+			t.Errorf("deny ineffective: %d", st)
+		}
+	})
 }

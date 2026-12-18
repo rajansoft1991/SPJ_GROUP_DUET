@@ -28,8 +28,8 @@ func LimitTx(ctx context.Context, tx pgx.Tx, p *PermissionSet, resource string, 
 		}
 	}
 	if p.OwnOnly(resource) {
-		if _, err := tx.Exec(ctx, `SELECT set_config('app.own_only', $1, true), set_config('app.own_except', $2, true)`,
-			resource, uuidList(p.OwnExcept[resource])); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.own_only', $1, true), set_config('app.own_except', $2, true), set_config('app.own_except_pairs', $3, true)`,
+			resource, uuidList(p.OwnExcept[resource]), "{"+strings.Join(p.OwnExceptPairs[resource], ",")+"}"); err != nil {
 			return err
 		}
 	}

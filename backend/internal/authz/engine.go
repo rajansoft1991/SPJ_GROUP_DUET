@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -450,7 +449,7 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 		if ps.ScopedLimits, err = e.limits(ctx, scopedLimitsSQL, p.UserID, companyID); err != nil {
 			return nil, err
 		}
-		if ps.Own, ps.OwnExcept, err = e.own(ctx, oq, p.UserID, companyID); err != nil {
+		if err = e.loadOwnership(ctx, oq, p.UserID, companyID, ps); err != nil {
 			return nil, err
 		}
 		if err := e.typed(ctx, ps, p.UserID, companyID); err != nil {
@@ -575,76 +574,46 @@ func (e *Engine) limits(ctx context.Context, query string, user, company uuid.UU
 	return out, nil
 }
 
-// own works out, per screen, whether the user works on their own records only, and where not
-// (CR1). Each row is a place a grant covers (NULL = the whole company) and whether every role
-// granting View there is for own records. Own records apply when some place is own-only and no
-// company-wide grant gives every record; except lists the branches where another grant there
-// gives every record. Before CR1 one grant for every record anywhere lifted own-only everywhere,
-// and the reverse could not be expressed.
-func (e *Engine) own(ctx context.Context, query string, user, company uuid.UUID) (map[string]bool, map[string][]uuid.UUID, error) {
+// VIEW ownership is grouped by exact grant scope. Only an unrestricted
+// company or branch grant may lift ownership across business types.
+func (e *Engine) loadOwnership(ctx context.Context, query string, user, company uuid.UUID, ps *PermissionSet) error {
 	rows, err := e.pool.Query(ctx, query, user, company, !AccessScopeEnforced())
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	defer rows.Close()
-	type place struct {
-		companyAll *bool
-		branchAll  map[uuid.UUID]bool // branch -> every grant there is own-only
-	}
-	by := map[string]*place{}
+	ps.Own = map[string]bool{}
+	ps.OwnExcept = map[string][]uuid.UUID{}
+	ps.OwnExceptPairs = map[string][]string{}
+	full := map[string]bool{}
 	for rows.Next() {
-		var code string
-		var branch *uuid.UUID
-		var allOwn bool
-		if err := rows.Scan(&code, &branch, &allOwn); err != nil {
-			return nil, nil, err
+		var resource string
+		var branch, typ *uuid.UUID
+		var only bool
+		if err := rows.Scan(&resource, &branch, &typ, &only); err != nil {
+			return err
 		}
-		if _, ok := OwnLabels[code]; !ok {
+		if _, ok := OwnLabels[resource]; !ok {
 			continue
 		}
-		pl := by[code]
-		if pl == nil {
-			pl = &place{branchAll: map[uuid.UUID]bool{}}
-			by[code] = pl
+		switch {
+		case only:
+			ps.Own[resource] = true
+		case branch == nil:
+			full[resource] = true
+		case typ == nil:
+			ps.OwnExcept[resource] = append(ps.OwnExcept[resource], *branch)
+		default:
+			ps.OwnExceptPairs[resource] = append(ps.OwnExceptPairs[resource], branch.String()+":"+typ.String())
 		}
-		if branch == nil {
-			v := allOwn
-			if pl.companyAll != nil {
-				v = v && *pl.companyAll
-			}
-			pl.companyAll = &v
-			continue
-		}
-		if prev, seen := pl.branchAll[*branch]; seen {
-			allOwn = allOwn && prev
-		}
-		pl.branchAll[*branch] = allOwn
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return err
 	}
-	own, except := map[string]bool{}, map[string][]uuid.UUID{}
-	for code, pl := range by {
-		if pl.companyAll != nil && !*pl.companyAll {
-			continue // a company-wide grant gives every record
-		}
-		anyOwn := pl.companyAll != nil
-		var ex []uuid.UUID
-		for b, allOwn := range pl.branchAll {
-			if allOwn {
-				anyOwn = true
-			} else {
-				ex = append(ex, b)
-			}
-		}
-		if !anyOwn {
-			continue
-		}
-		own[code] = true
-		sort.Slice(ex, func(i, j int) bool { return ex[i].String() < ex[j].String() })
-		except[code] = ex
+	for resource := range full {
+		delete(ps.Own, resource)
 	}
-	return own, except, nil
+	return nil
 }
 
 // A role granted at the company's group that can view company settings makes a group administrator.
@@ -800,8 +769,8 @@ const ownSQL = grantsCTE + `,` + tgrantsCTE + ownTail
 const scopedOwnSQL = scopedGrantsCTE + `,` + tgrantsCTE + ownTail
 
 const ownTail = `
-SELECT r.code, x.branch_id, bool_and(rp.scope = 'own')
-FROM (SELECT role_id, branch_id FROM grants UNION SELECT role_id, branch_id FROM tgrants) x
+SELECT r.code, x.branch_id, x.type_id, bool_and(rp.scope = 'own')
+FROM (SELECT role_id, branch_id, NULL::uuid AS type_id FROM grants UNION ALL SELECT role_id, branch_id, type_id FROM tgrants) x
 JOIN role_permissions rp ON rp.role_id = x.role_id
 JOIN actions a           ON a.id = rp.action_id AND a.code = 'VIEW'
 JOIN resources r         ON r.id = rp.resource_id
@@ -809,7 +778,7 @@ WHERE NOT EXISTS (
   SELECT 1 FROM user_permission_overrides o JOIN actions oa ON oa.id = o.action_id AND oa.code = 'VIEW'
   WHERE o.user_id = $1 AND o.company_id = $2 AND o.resource_id = r.id AND o.effect = 'allow' AND $3::boolean
     AND (o.expires_at IS NULL OR o.expires_at > now()))
-GROUP BY r.code, x.branch_id`
+GROUP BY r.code, x.branch_id, x.type_id ORDER BY r.code, x.branch_id, x.type_id`
 
 // Approval limits per screen and place granted: NULL when a role granting Approve there has no
 // limit for the screen, otherwise the highest limit in paise. An allow exception to approve

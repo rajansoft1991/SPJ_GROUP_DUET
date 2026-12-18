@@ -143,3 +143,7 @@ older API clients and existing overrides. No grants were converted. HR-only crea
 for all pay and prior-employer tax fields, including when a code is generated automatically.
 
 TestF24AccessSweep case 9 verifies the salarySet audit outcome, CSV refusal and control, zero payslip amounts and moves between a payroll-authorized and an HR-only branch using synthetic records. Case 8b verifies seeded payroll runs, POS sessions and manufacturing orders with a positive control and a cross-branch refusal.
+
+## Round 2
+
+The own-record exception for a narrowed role is keyed by resource, branch and business type. Migration 52 extends all four existing own-record policies. An unrestricted role still covers its explicit scope. In enforce mode the editor keeps legacy Allows visible and inactive. Saving Denies preserves those rows even if omitted, rejects replacing a legacy Allow on the same key and never revives it. Compatibility mode retains the existing exception editor.

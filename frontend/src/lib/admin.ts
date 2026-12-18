@@ -81,6 +81,7 @@ export type Effective = {
 };
 
 export type UserDetail = {
+  denyOnly?: boolean;
   user: AdminUser;
   overrides: Override[];
   effective: Effective | null;

@@ -147,6 +147,8 @@ type PermissionSet struct {
 	// OwnExcept lists, per screen in Own, the branches where another grant gives every record
 	// (CR1): own-only holds everywhere else.
 	OwnExcept map[string][]uuid.UUID
+	// OwnExceptPairs lists exact branch:type exceptions, never a cross product.
+	OwnExceptPairs map[string][]string
 	// TypeGrants holds the rights of grants narrowed by type (F24 CR1): branch, then type of
 	// business, then screen. Only typed work (TypedResources) is kept. They count at the branch
 	// for that type alone, on top of the rights above, and are always scoped (their place is

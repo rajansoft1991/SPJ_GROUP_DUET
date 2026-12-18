@@ -255,6 +255,7 @@ func (h *Handler) getUser(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"user":            u,
 		"overrides":       overrides,
+		"denyOnly":        authz.AccessScopeEnforced(),
 		"effective":       effective,
 		"canEdit":         !u.Self && q.scope.Perms.Can("admin.user", authz.Edit),
 		"canManageStatus": !u.Self && q.actor.can(q.nodes.group, "admin.user", authz.Edit) && (!u.SuperAdmin || q.p.SuperAdmin),
@@ -777,7 +778,8 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 	rows := []row{}
 	allow := map[string]authz.Action{}
 	seen := map[string]bool{}
-	today := time.Now().Truncate(24 * time.Hour)
+	enforce := authz.AccessScopeEnforced()
+	today, _ := time.ParseInLocation(dateLayout, time.Now().Format(dateLayout), time.Local)
 	for i, o := range in.Overrides {
 		field := fmt.Sprintf("overrides.%d", i)
 		res, ok := supported[o.Resource]
@@ -804,18 +806,14 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 		var expires *time.Time
 		if o.ExpiresOn != "" {
 			t, err := time.ParseInLocation(dateLayout, o.ExpiresOn, time.Local)
-			if err != nil || t.Before(today) {
+			if err != nil || (t.Before(today) && !(enforce && o.Effect == "allow")) {
 				invalid(w, map[string]string{field: "Choose today or a later date."})
 				return
 			}
 			end := t.Add(24*time.Hour - time.Second)
 			expires = &end
 		}
-		if o.Effect == "allow" && authz.AccessScopeEnforced() {
-			invalid(w, map[string]string{field: "A company-wide allow exception cannot specify a branch or limit. Use a scoped role instead."})
-			return
-		}
-		if o.Effect == "allow" {
+		if o.Effect == "allow" && !enforce {
 			allow[o.Resource] |= act
 		}
 		rows = append(rows, row{res.id, actionID(act), o.Effect, reason, expires})
@@ -825,7 +823,38 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var rejected string
+	invalidOverride := errors.New("protected legacy override")
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		// Serialize changes to this user. Never update, delete or replace an
+		// inactive allow while enforcing scope, even if a client omits it.
+		if _, err := tx.Exec(q.ctx, "SELECT id FROM users WHERE id=$1 FOR UPDATE", uid); err != nil {
+			return err
+		}
+		if enforce {
+			writable := make([]row, 0, len(rows))
+			for i, x := range rows {
+				var reason string
+				var expiry *time.Time
+				err := tx.QueryRow(q.ctx, `SELECT reason,expires_at FROM user_permission_overrides WHERE user_id=$1 AND company_id=$2 AND resource_id=$3 AND action_id=$4 AND effect='allow' FOR UPDATE`, uid, q.company, x.resourceID, x.actionID).Scan(&reason, &expiry)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if err == nil || x.effect == "allow" {
+					date := ""
+					if expiry != nil {
+						date = expiry.In(time.Local).Format(dateLayout)
+					}
+					if err != nil || x.effect != "allow" || reason != in.Overrides[i].Reason || date != in.Overrides[i].ExpiresOn {
+						rejected = fmt.Sprintf("overrides.%d", i)
+						return invalidOverride
+					}
+					continue
+				}
+				writable = append(writable, x)
+			}
+			rows = writable
+		}
 		keepRes := make([]int, len(rows))
 		keepAct := make([]int16, len(rows))
 		for i, x := range rows {
@@ -834,9 +863,10 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `
 			DELETE FROM user_permission_overrides o
 			 WHERE o.user_id = $1 AND o.company_id = $2
-			   AND NOT EXISTS (SELECT 1 FROM unnest($3::int[], $4::smallint[]) k(r, a)
+			   AND (NOT $5::boolean OR o.effect='deny')
+ AND NOT EXISTS (SELECT 1 FROM unnest($3::int[], $4::smallint[]) k(r, a)
 			                    WHERE k.r = o.resource_id AND k.a = o.action_id)`,
-			uid, q.company, keepRes, keepAct); err != nil {
+			uid, q.company, keepRes, keepAct, enforce); err != nil {
 			return err
 		}
 		for _, x := range rows {
@@ -863,6 +893,10 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 			"user": u.FullName, "email": u.Email, "count": len(rows)})
 		return nil
 	})
+	if errors.Is(err, invalidOverride) {
+		invalid(w, map[string]string{rejected: "Legacy allows are inactive and cannot be changed here. Use a scoped role or choose another action."})
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
