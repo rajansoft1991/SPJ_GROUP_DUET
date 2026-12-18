@@ -323,3 +323,13 @@ func PausedMessage(until time.Time) string {
 	return "Too many exports in a short time, so your exports and downloads are paused until " +
 		until.In(ist).Format("3:04 PM") + " IST. The administrators have been told."
 }
+
+// DispatchRecorded checks one exact dispatch without exposing any audit records
+// to the caller. Use the same scope for the reservation and outcome checks.
+func DispatchRecorded(ctx context.Context, db Querier, e Entry, key string) (bool, error) {
+	var recorded bool
+	err := db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM audit_log
+ WHERE user_id=$1 AND company_id=$2 AND entity_id=$3 AND action=$4
+ AND result='success' AND details->>'dispatch'=$5)`, e.UserID, e.CompanyID, e.EntityID, e.Action, key).Scan(&recorded)
+	return recorded, err
+}

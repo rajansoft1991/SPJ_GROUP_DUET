@@ -36,6 +36,20 @@ function describe(e: AuditEntry): string {
   const who = str(d.user) || str(d.email);
   const where = d.level === "group" ? str(d.at) : `${LEVEL_WORD[str(d.level)] ?? ""} ${str(d.at)}`.trim();
   switch (e.action) {
+    case "auth.access_link_requested":
+      return d.kind === "invite" ? "Created an invitation link" : "Created a password reset link";
+    case "sales.invoice_email_requested":
+      return "Reserved an invoice email attempt";
+    case "sales.invoice_emailed":
+      return e.result === "success" ? "Mail server accepted the invoice" : "Invoice email audit failed";
+    case "sales.invoice_email_failed":
+      return d.attempted ? "Mail server did not accept the invoice" : "Invoice email stopped before sending";
+    case "sales.invoice_email_unconfirmed":
+      return "Mail server acceptance unknown. Verify before resending.";
+    case "sales.invoice_email_history_failed":
+      return "Mail server accepted the invoice. Verify the history before resending.";
+    case "sales.invoice_email_exposed":
+      return "Counted an invoice export for a dispatch requiring verification";
     case "auth.login":
       return d.mfa === "recovery" ? "Signed in with a recovery code" : d.mfa === "totp" ? "Signed in with two-step sign-in" : "Signed in";
     case "auth.mfa_challenge":
@@ -82,6 +96,8 @@ function describe(e: AuditEntry): string {
       return `Removed ${str(d.role)} at ${where} from ${who}`;
     case "access.overrides_saved":
       return `Saved ${str(d.count)} exception${d.count === 1 ? "" : "s"} for ${who}`;
+    case "access.link_queued":
+      return d.kind === "invite" ? `Queued an invitation for ${who}` : `Queued a password reset link for ${who}`;
     case "access.link_sent":
       return d.kind === "invite" ? `Sent ${who} a new invitation` : `Sent ${who} a password reset link`;
     case "access.user_enabled":

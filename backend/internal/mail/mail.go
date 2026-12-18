@@ -16,11 +16,15 @@ import (
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"strings"
 	"time"
 
 	"spjerp/internal/config"
 )
+
+// ErrDeliveryUnknown means DATA ended without a definitive SMTP reply.
+var ErrDeliveryUnknown = errors.New("mail: could not confirm acceptance")
 
 // ErrNotConfigured is returned when the server has no SMTP account.
 var ErrNotConfigured = errors.New("mail: SMTP is not configured")
@@ -189,7 +193,13 @@ func (s smtpSender) Send(ctx context.Context, m Message) error {
 		return err
 	}
 	if err := w.Close(); err != nil {
-		return err
+		var reply *textproto.Error
+		if errors.As(err, &reply) {
+			return err
+		}
+		return ErrDeliveryUnknown
 	}
-	return c.Quit()
+	// The server already accepted DATA. A broken QUIT must not cause another send.
+	_ = c.Quit()
+	return nil
 }

@@ -183,6 +183,17 @@ func TestF27AuditAndIncidents(t *testing.T) {
 		if r := do(t, admin1, "GET", base+"/hr/employees/export", nil, map[string]string{"X-Request-Id": "f27-hr-down"}); r.st < 500 || strings.Contains(r.body, "Employee") {
 			t.Errorf("HR export audit down got %d", r.st)
 		}
+		// No reusable link may survive a failed mandatory audit.
+		beforeLinks := count(`SELECT count(*)::text FROM password_reset_tokens`)
+		if r := do(t, f.client(), "POST", "/auth/forgot-password", map[string]string{"email": "plain2" + f25Domain}, nil); r.st != 202 {
+			t.Errorf("public forgot response changed: %d", r.st)
+		}
+		if r := do(t, admin1, "POST", base+"/admin/users/"+f.ids["plain2"].String()+"/send-link", nil, nil); r.st < 500 {
+			t.Errorf("admin access link with no audit: %d", r.st)
+		}
+		if n := count(`SELECT count(*)::text FROM password_reset_tokens`); n != beforeLinks {
+			t.Errorf("audit outage issued %d usable links", n-beforeLinks)
+		}
 		failuresBefore := audit.Failures()
 		roles := count(`SELECT count(*)::text FROM roles`)
 		if r := do(t, admin1, "POST", base+"/admin/roles", map[string]any{"code": "F27_DOWN", "name": "F27 down"}, nil); r.st < 500 {

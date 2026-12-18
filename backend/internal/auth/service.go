@@ -301,9 +301,12 @@ func (s *Service) ForgotPassword(ctx context.Context, email string, meta ClientM
 
 	link, err := s.newResetLink(ctx, uid, "reset", resetTokenTTL, meta.IP)
 	if err != nil {
+		// Do not disclose whether the email matched an account on audit outage.
+		if errors.Is(err, errLinkAudit) {
+			return nil
+		}
 		return err
 	}
-	audit.Write(ctx, s.pool, audit.Entry{UserID: &uid, Action: "auth.password_reset_requested", IP: meta.IP, UserAgent: meta.UserAgent})
 	s.sendAsync(email, "Reset your SPJ GROUP ERP password", fmt.Sprintf(
 		"Hello %s,\n\nWe received a request to reset your SPJ GROUP ERP password.\n"+
 			"Open this link within 30 minutes to choose a new password:\n\n%s\n\n"+
@@ -316,6 +319,8 @@ func (s *Service) NewInviteLink(ctx context.Context, userID uuid.UUID) (string, 
 	return s.newResetLink(ctx, userID, "invite", inviteTokenTTL, "")
 }
 
+var errLinkAudit = errors.New("access link audit unavailable")
+
 func (s *Service) newResetLink(ctx context.Context, uid uuid.UUID, purpose string, ttl time.Duration, ip string) (string, error) {
 	tok, h, err := newOpaqueToken()
 	if err != nil {
@@ -325,9 +330,22 @@ func (s *Service) newResetLink(ctx context.Context, uid uuid.UUID, purpose strin
 	if err != nil {
 		return "", err
 	}
-	_, err = s.pool.Exec(ctx,
-		`INSERT INTO password_reset_tokens (id, user_id, token_hash, purpose, requested_ip, expires_at)
-		 VALUES ($1, $2, $3, $4, NULLIF($5, '')::inet, $6)`, id, uid, h, purpose, ip, time.Now().Add(ttl))
+	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO password_reset_tokens (id,user_id,token_hash,purpose,requested_ip,expires_at)
+ VALUES ($1,$2,$3,$4,NULLIF($5,'')::inet,$6)`, id, uid, h, purpose, ip, time.Now().Add(ttl)); err != nil {
+			return err
+		}
+		e := audit.Entry{UserID: &uid, Action: "auth.password_reset_requested", IP: ip, Entity: "user", EntityID: uid.String()}
+		if actor := FromContext(ctx); actor != nil {
+			e.UserID = &actor.UserID
+			e.Action = "auth.access_link_requested"
+			e.Details = map[string]any{"kind": purpose}
+		}
+		if err := audit.Record(ctx, tx, e); err != nil {
+			return fmt.Errorf("%w: %w", errLinkAudit, err)
+		}
+		return nil
+	})
 	if err != nil {
 		return "", err
 	}

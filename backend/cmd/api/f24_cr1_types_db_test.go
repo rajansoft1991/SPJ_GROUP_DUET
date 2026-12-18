@@ -262,6 +262,13 @@ func f24cr1(t *testing.T, access, op string) {
 	t.Setenv("JWT_SECRET", "f24-cr1-test-secret-0123456789abcdef")
 	t.Setenv("APP_ENV", "development")
 	t.Setenv("BACKUP_DIR", t.TempDir())
+	sink := startF25Mail(t)
+	t.Setenv("SMTP_HOST", "127.0.0.1")
+	t.Setenv("SMTP_PORT", strconv.Itoa(sink.port))
+	t.Setenv("SMTP_USER", "")
+	t.Setenv("SMTP_PASSWORD", "")
+	t.Setenv("MAIL_FROM", "Test <fake@example.invalid>")
+
 	t.Setenv("OPERATIONAL_SCOPE", op)
 	t.Setenv("ACCESS_SCOPE", access)
 	t.Cleanup(func() { authz.SetAccessScope(false); opscope.SetEnforce(false) })
@@ -542,6 +549,132 @@ func f24cr1(t *testing.T, access, op string) {
 		cl := f.login("denycase")
 		if st, _ := call(t, cl, f.ts.URL, "GET", invoices+"/"+retOK, nil, nil); st != 403 {
 			t.Errorf("deny ineffective: %d", st)
+		}
+	})
+	t.Run("CR2 invoice email gate", func(t *testing.T) {
+		path := invoices + "/" + retOK + "/email"
+		addr := "buyer@example.invalid"
+		send := func(subject string) int {
+			st, _ := call(t, f.admin, f.ts.URL, "POST", path, map[string]string{"to": addr, "subject": subject}, nil)
+			return st
+		}
+		f.run(`ALTER TABLE audit_log ADD CONSTRAINT cr2_outage CHECK(false) NOT VALID`)
+		st := send("outage")
+		f.run(`ALTER TABLE audit_log DROP CONSTRAINT cr2_outage`)
+		if st < 500 || len(sink.to(addr)) != 0 {
+			t.Errorf("outage HTTP %d deliveries %d", st, len(sink.to(addr)))
+		}
+		// A reservation succeeds but the mandatory outcome write is unavailable.
+		f.run(`ALTER TABLE audit_log ADD CONSTRAINT cr2_outcome CHECK(action <> 'sales.invoice_emailed') NOT VALID`)
+		st = send("outcome outage")
+		f.run(`ALTER TABLE audit_log DROP CONSTRAINT cr2_outcome`)
+		if st < 500 || len(sink.to(addr)) != 0 {
+			t.Errorf("outcome outage HTTP %d deliveries %d", st, len(sink.to(addr)))
+		}
+		before := len(sink.to(addr))
+		if st := send("test"); st != 200 {
+			t.Fatalf("send %d", st)
+		}
+		if st := send("test"); st != 409 {
+			t.Errorf("retry %d", st)
+		}
+		if n := len(sink.to(addr)) - before; n != 1 {
+			t.Errorf("SMTP deliveries on retry: %d", n)
+		}
+		if n := count(`SELECT count(*) FROM document_emails WHERE doc_id=$1 AND cardinality(cc)=0`, retOK); n != 1 {
+			t.Errorf("empty CC rows: %d", n)
+		}
+	})
+
+	t.Run("CR2 SMTP acceptance refusal and ambiguous reply", func(t *testing.T) {
+		for _, tc := range []struct {
+			addr, action       string
+			status, deliveries int
+		}{
+			{"reject@example.invalid", "sales.invoice_email_failed", 502, 0},
+			{"unknown@example.invalid", "sales.invoice_email_unconfirmed", 409, 1},
+			{"noquit@example.invalid", "sales.invoice_emailed", 200, 1},
+		} {
+			payload := map[string]string{"to": tc.addr, "dispatchId": uuid.NewString()}
+			path := invoices + "/" + retOK + "/email"
+			for i, want := range []int{tc.status, 409} {
+				st, _ := call(t, f.admin, f.ts.URL, "POST", path, payload, nil)
+				if st != want {
+					t.Errorf("SMTP %s attempt %d got %d", tc.addr, i, st)
+				}
+			}
+			if len(sink.to(tc.addr)) != tc.deliveries {
+				t.Errorf("duplicate or missing message for %s", tc.addr)
+			}
+			if count(`SELECT count(*) FROM audit_log WHERE action=$1 AND details->>'dispatch'=$2`, tc.action, payload["dispatchId"]) != 1 {
+				t.Errorf("missing %s", tc.action)
+			}
+			if count(`SELECT count(*) FROM document_emails WHERE $1=ANY(recipients)`, tc.addr) != map[bool]int{true: 1, false: 0}[tc.status == 200] {
+				t.Errorf("incorrect email history %s", tc.addr)
+			}
+		}
+	})
+	t.Run("CR2 SMTP accepted but history commit failed", func(t *testing.T) {
+		f.run(`CREATE FUNCTION cr2_abort_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN RAISE EXCEPTION 'synthetic commit failure'; END $$;
+ CREATE CONSTRAINT TRIGGER cr2_commit AFTER INSERT ON document_emails DEFERRABLE INITIALLY DEFERRED
+ FOR EACH ROW EXECUTE FUNCTION cr2_abort_commit()`)
+		defer f.run(`DROP TRIGGER cr2_commit ON document_emails; DROP FUNCTION cr2_abort_commit()`)
+		addr := "commit@example.invalid"
+		key := uuid.NewString()
+		for i := 0; i < 2; i++ {
+			st, _ := call(t, f.admin, f.ts.URL, "POST", invoices+"/"+retOK+"/email", map[string]string{"to": addr, "dispatchId": key}, nil)
+			if st != 409 || len(sink.to(addr)) != 1 {
+				t.Errorf("acceptance followed by commit failure %d, messages %d", st, len(sink.to(addr)))
+			}
+		}
+		if count(`SELECT count(*) FROM audit_log WHERE action='sales.invoice_email_history_failed' AND details->>'dispatch'=$1 AND details->>'smtpAccepted'='true'`, key) != 1 ||
+			count(`SELECT count(*) FROM audit_log WHERE audit_export_action(action) AND result='success' AND details->>'dispatch'=$1`, key) != 1 ||
+			count(`SELECT count(*) FROM document_emails WHERE $1=ANY(recipients)`, addr) != 0 {
+			t.Error("incorrect acceptance evidence or burst accounting on commit failure")
+		}
+	})
+	t.Run("CR2 current rights after email reservation", func(t *testing.T) {
+		// Simulate a committed permission change between reservation and dispatch.
+		f.run(`CREATE FUNCTION cr2_change_rights() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$
+ BEGIN UPDATE users SET perm_version=perm_version+1 WHERE id=NEW.user_id;RETURN NEW;END $$;
+ CREATE TRIGGER cr2_rights AFTER INSERT ON audit_log FOR EACH ROW WHEN (NEW.action='sales.invoice_email_requested') EXECUTE FUNCTION cr2_change_rights()`)
+		defer f.run(`DROP TRIGGER cr2_rights ON audit_log;DROP FUNCTION cr2_change_rights()`)
+		addr := "revoked@example.invalid"
+		st, _ := call(t, f.admin, f.ts.URL, "POST", invoices+"/"+retOK+"/email", map[string]string{"to": addr}, nil)
+		if st != 409 || len(sink.to(addr)) != 0 {
+			t.Errorf("revoked before SMTP %d, messages %d", st, len(sink.to(addr)))
+		}
+	})
+	t.Run("CR2 mixed burst and concurrent email retries", func(t *testing.T) {
+		uid := f.user("emailcase")
+		f.grant(uid, w, "branch_id", f.mix, f.ret)
+		cl := f.login("emailcase")
+		addr := "burst@example.invalid"
+		payload := map[string]string{"to": addr, "cc": "copy@example.invalid", "dispatchId": uuid.NewString()}
+		post := func(id string) int {
+			st, _ := call(t, cl, f.ts.URL, "POST", invoices+"/"+id+"/email", payload, nil)
+			return st
+		}
+		if st := post(whoSecret); st != 403 && st != 404 {
+			t.Fatalf("wrong type %d", st)
+		}
+		ch := make(chan int, 2)
+		for i := 0; i < 2; i++ {
+			go func() { ch <- post(retOK) }()
+		}
+		one, two := <-ch, <-ch
+		if !((one == 200 && two == 409) || (one == 409 && two == 200)) || len(sink.to(addr)) != 1 || len(sink.to("copy@example.invalid")) != 1 {
+			t.Fatalf("parallel retry: %d %d", one, two)
+		}
+		f.run(`INSERT INTO audit_log(user_id,company_id,action,result) SELECT $1,$2,'reports.exported','success' FROM generate_series(1,18)`, uid, f.co)
+		payload["dispatchId"] = uuid.NewString()
+		if st := post(retOK); st != 200 {
+			t.Fatalf("20th export %d", st)
+		}
+		payload["dispatchId"] = uuid.NewString()
+		if st := post(retOK); st != 429 || len(sink.to(addr)) != 2 {
+			t.Fatalf("21st export %d deliveries %d", st, len(sink.to(addr)))
 		}
 	})
 }

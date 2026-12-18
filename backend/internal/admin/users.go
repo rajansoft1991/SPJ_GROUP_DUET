@@ -623,7 +623,7 @@ func (h *Handler) inviteUser(w http.ResponseWriter, r *http.Request) {
 			slog.Error("invite email failed", "err", err, "user", uid)
 			msg = fmt.Sprintf("%s was added, but the invitation email failed. Use Send invitation to try again.", name)
 		} else {
-			msg = fmt.Sprintf("Invitation sent to %s. The link works for 72 hours.", in.Email)
+			msg = fmt.Sprintf("Invitation queued for %s. The link works for 72 hours.", in.Email)
 		}
 	}
 	httpx.JSON(w, http.StatusCreated, map[string]any{"userId": uid, "created": created, "message": msg})
@@ -667,10 +667,10 @@ func (h *Handler) sendLink(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	q.audit(h.pool, "access.link_sent", "user", uid.String(), map[string]any{"user": u.FullName, "email": u.Email, "kind": kind})
-	msg := fmt.Sprintf("A link to set a new password was sent to %s. It works for 30 minutes.", u.Email)
+	q.audit(h.pool, "access.link_queued", "user", uid.String(), map[string]any{"user": u.FullName, "email": u.Email, "kind": kind})
+	msg := fmt.Sprintf("A link to set a new password was queued for %s. It works for 30 minutes.", u.Email)
 	if kind == "invite" {
-		msg = fmt.Sprintf("A new invitation was sent to %s. It works for 72 hours.", u.Email)
+		msg = fmt.Sprintf("A new invitation was queued for %s. It works for 72 hours.", u.Email)
 	}
 	httpx.JSON(w, http.StatusOK, map[string]string{"kind": kind, "message": msg})
 }

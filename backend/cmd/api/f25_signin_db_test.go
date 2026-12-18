@@ -661,6 +661,11 @@ func (m *f25Mail) serve(c net.Conn) {
 			to = append(to, strings.Trim(strings.TrimSpace(line[8:]), "<>"))
 			w("250 OK")
 		case cmd == "DATA":
+			// F27 local-only transport scenarios. No message body leaves this fixture.
+			if len(to) > 0 && to[0] == "reject@example.invalid" {
+				w("550 rejected")
+				return
+			}
 			w("354 end with .")
 			var b strings.Builder
 			for {
@@ -678,8 +683,14 @@ func (m *f25Mail) serve(c net.Conn) {
 				m.msgs = append(m.msgs, f25Msg{to: strings.ToLower(a), data: b.String()})
 			}
 			m.mu.Unlock()
-			to = nil
+			if len(to) > 0 && to[0] == "unknown@example.invalid" {
+				return
+			}
 			w("250 queued")
+			if len(to) > 0 && to[0] == "noquit@example.invalid" {
+				return
+			}
+			to = nil
 		case cmd == "QUIT":
 			w("221 bye")
 			return

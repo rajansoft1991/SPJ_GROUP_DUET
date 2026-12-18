@@ -70,3 +70,13 @@ WHERE s.id=$1 AND s.notified_at IS NOT NULL AND u.is_super_admin AND u.status='a
   AND session_user=(SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=current_database())
 ON CONFLICT DO NOTHING;
 ```
+
+## Round 2 invoice email and sensitive outbound review
+
+1. The invoice PDF uses the Print permission. A successful, committed `sales.invoice_email_requested` record reserves one attempt per company, user, invoice and dispatch ID. The dialog keeps its ID across retries. Clients without an ID use a digest of the resolved payload and invoice version. Replaying the same attempt returns 409 without sending again. Preserve these audit records when planning retention.
+2. A second transaction rechecks current rights, export pause and posted invoice version within the permitted branch and type. It stages the history and mandatory `sales.invoice_emailed` record, then checks the access deadline before calling SMTP. A failed check or audit write prevents dispatch. The locks cover the bounded SMTP call (up to 40 seconds). Empty CC is an empty list.
+3. SMTP acceptance commits the history. Inbox delivery cannot be guaranteed. A broken QUIT after acceptance is harmless. Explicit refusal rolls back history and records failure. A lost DATA response marks acceptance unconfirmed. Accepted mail with a failed history commit is flagged separately. Successful email exports join the other exports in the 20-in-10-minutes rule. The recovery path also counts possible exposure after a lost reply or failed history commit without creating false sent history.
+4. For a missing outcome, `sales.invoice_email_unconfirmed` or `sales.invoice_email_history_failed`, correlate the dispatch key, request ID, invoice, time, audit spool and SMTP logs before considering a new attempt. Opening a new dialog creates a fresh ID on supported browsers. Never resend automatically. SMTP and PostgreSQL cannot commit atomically. A process crash or second outage can leave only the reservation and require manual reconciliation of history and burst counts.
+5. The reset and invitation routes now commit the token and mandatory audit entry together before queuing mail. The public response stays generic during an audit outage. Password and MFA change notifications follow protected state changes. Incident and outage alerts retain their own retry path so a failing audit store cannot silence them. The existing PDF, HR and backup release checks remain in place.
+
+Regression evidence uses synthetic addresses and local SMTP only. See `TestF24CR1Types` for the dispatch matrix and `TestF27AuditAndIncidents` for the link outage and export controls.
