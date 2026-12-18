@@ -393,6 +393,22 @@ func TestG7Rehearsal(t *testing.T) {
 	expectState(t, pool, start, "after reversing both groups")
 	t.Log("two groups converted, the first reversed alone: it is back to its start while the second stays converted; reversing the second returns the whole database to its start")
 
+	// F25 throttles activity updates. A slow run crosses the one-second
+	// threshold while a fast run may leave last_used_at unchanged.
+	screenSession := func() (string, time.Time) {
+		t.Helper()
+		var fingerprint string
+		var used time.Time
+		err := pool.QueryRow(ctx, `SELECT
+  md5(string_agg((CASE WHEN u.email=$1 THEN to_jsonb(s)-'last_used_at' ELSE to_jsonb(s) END)::text, ',' ORDER BY s.id)),
+  CASE WHEN count(*) FILTER (WHERE u.email=$1)=1 THEN max(s.last_used_at) FILTER (WHERE u.email=$1) END
+  FROM sessions s JOIN users u ON u.id=s.user_id`, w.superEmail).Scan(&fingerprint, &used)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fingerprint, used
+	}
+	beforeState, beforeUsed := screenSession()
 	var stepStart time.Time
 	if err := pool.QueryRow(ctx, `SELECT now()`).Scan(&stepStart); err != nil {
 		t.Fatal(err)
@@ -492,9 +508,20 @@ func TestG7Rehearsal(t *testing.T) {
 	if badBranches != 0 {
 		t.Fatalf("%d branch(es) on a missing, deleted or other group's location", badBranches)
 	}
-	// The location screen's edit and delete wrote their own audit entries; everything else is
-	// equal to the start.
-	if diff := changed(start, g7State(t, pool)); len(diff) != 1 || diff[0] != "audit_log (without g7 entries)" {
+	// Only the two screen requests can touch the admin's activity clock.
+	// Keep the complete session fingerprint for every conversion/reversal above.
+	screenAfter := g7State(t, pool)
+	nowState, nowUsed := screenSession()
+	if nowState != beforeState || nowUsed.Before(beforeUsed) {
+		t.Fatal("session changed beyond the administrator's activity timestamp")
+	}
+	if nowUsed.After(beforeUsed) {
+		if nowUsed.Before(stepStart) {
+			t.Fatal("session touched before screen requests")
+		}
+		screenAfter["sessions"] = start["sessions"]
+	}
+	if diff := changed(start, screenAfter); len(diff) != 1 || diff[0] != "audit_log (without g7 entries)" {
 		t.Fatalf("after the clean reversal following the refusals: changed %v", diff)
 	}
 	var screenAudit, otherAudit int
@@ -506,7 +533,7 @@ func TestG7Rehearsal(t *testing.T) {
 	if screenAudit != 2 || otherAudit != 0 {
 		t.Fatalf("audit during the refusals: %d location screen entries (want 2), %d others", screenAudit, otherAudit)
 	}
-	t.Log("after the edits were undone the reversal ran cleanly: every branch on an open location of its own group, every table equal to its start apart from the location screen's two audit entries")
+	t.Log("after the edits were undone the reversal ran cleanly: every branch on an open location of its own group, every table equal to its start apart from the location screen's two audit entries and optional admin activity touch")
 
 	// 8. Convert again and edit each company independently through the real API.
 	if _, err := g7rehearsal.Convert(ctx, pool, w.group["G1"], g7rehearsal.Options{Actor: "f15-test"}); err != nil {
