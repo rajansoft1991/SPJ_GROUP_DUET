@@ -129,6 +129,7 @@
     "scopedPermissions": {"type": "map", "items": {"type": "array", "items": {"type": "string", "enum": ["APPROVE", "CREATE", "DELETE", "DOWNLOAD", "EDIT", "IMPORT", "PRINT", "READ", "VIEW"]}}},
     "scopedBranchPermissions": {"type": "map", "items": {"type": "map", "items": {"type": "array", "items": {"type": "string", "enum": ["APPROVE", "CREATE", "DELETE", "DOWNLOAD", "EDIT", "IMPORT", "PRINT", "READ", "VIEW"]}}}},
     "ownOnly": {"type": "array", "items": {"type": "string"}},
+    "branchTypePermissions": {"type": "map", "doc": "Rights from grants narrowed by type of business: branch id -> type id -> screen -> actions (B05 CR1). They are also merged into branchPermissions; the server checks each record's own type.", "items": {"type": "map", "items": {"type": "map", "items": {"type": "array", "items": {"type": "string", "enum": ["APPROVE", "CREATE", "DELETE", "DOWNLOAD", "EDIT", "IMPORT", "PRINT", "READ", "VIEW"]}}}}},
     "operationalScope": {"type": "string", "enum": ["enforce", "off"]}
    }
   },

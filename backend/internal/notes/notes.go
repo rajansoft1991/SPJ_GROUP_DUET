@@ -327,15 +327,16 @@ type noteState struct {
 	total    string
 	date     time.Time
 	reason   string
+	typeID   uuid.UUID
 }
 
 func lockNote(q *req, tx pgx.Tx, k *kind, id uuid.UUID) (noteState, error) {
 	var s noteState
 	err := tx.QueryRow(q.ctx, `
-		SELECT n.status, n.version, n.branch_id, b.name, n.note_no, n.`+k.noteFK+`, n.party->>'name', n.total::text, n.note_date, n.reason
+		SELECT n.status, n.version, n.branch_id, b.name, n.note_no, n.`+k.noteFK+`, n.party->>'name', n.total::text, n.note_date, n.reason, n.business_type_id
 		  FROM notes n JOIN branches b ON b.id = n.branch_id
 		 WHERE n.id = $1 AND n.kind = $2 AND n.deleted_at IS NULL FOR UPDATE OF n`, id, k.key).
-		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.number, &s.docID, &s.party, &s.total, &s.date, &s.reason)
+		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.number, &s.docID, &s.party, &s.total, &s.date, &s.reason, &s.typeID)
 	return s, err
 }
 
@@ -442,7 +443,10 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 			if s.date.After(tax.Today()) {
 				return conflict("future", "This "+k.label+" is dated in the future. Edit its date first.")
 			}
-			if err := opscope.CheckLimit(q.perms, k.resource, s.branch, s.total); err != nil {
+			if err := opscope.Check(q.ctx, tx, q.perms, k.resource, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
+				return err
+			}
+			if err := opscope.CheckLimit(q.perms, k.resource, s.branch, s.typeID, s.total); err != nil {
 				return err
 			}
 			// Other notes may have been approved since this draft was saved: check the limits again.

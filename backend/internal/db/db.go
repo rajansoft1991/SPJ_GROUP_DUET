@@ -128,14 +128,6 @@ func InCompanyTx(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID, comp
 	})
 }
 
-// LimitToOwn hides, for the rest of the transaction, the records of one screen that the user did
-// not create (row policy own_records). Used when the user's roles grant the screen for their own
-// records only.
-func LimitToOwn(ctx context.Context, tx pgx.Tx, resource string) error {
-	_, err := tx.Exec(ctx, `SELECT set_config('app.own_only', $1, true)`, resource)
-	return err
-}
-
 func uuidArray(ids []uuid.UUID) string {
 	if len(ids) == 0 {
 		return ""

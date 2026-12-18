@@ -82,3 +82,53 @@ The whole test runs twice, with `ACCESS_SCOPE` off and enforce; every subtest pa
   routes are swept (status and no-leak) but hold no seeded record of the other branch.
 - UI surfaces call the same API; buttons follow `/me/permissions`. A browser test is part of F28
   (staging), which is blocked.
+
+## Correction Round 1 · item 1 · the allowed type is kept after the branch is chosen
+
+Codex review of `541af01`: a narrowed grant was expanded into (role, branch), so at a branch mapped
+to Retail and Wholesale a Retail grant also opened Wholesale; the own-records flag was decided per
+screen across all branches; approval limits had no type.
+
+What changed (both `ACCESS_SCOPE` settings, both `OPERATIONAL_SCOPE` settings):
+
+- Engine (`internal/authz`): narrowed grants are no longer turned into branch grants. They are
+  loaded as rights per branch and type (`TypeGrants`) with their own approval limits per type
+  (`TypeLimits`), only for typed business work (`authz.TypedResources`: quotations, orders,
+  invoices, notes, bills, goods receipts and the sales, purchase and GST reports). Untyped setup
+  work (masters, administration) needs a grant for every type, as F22 says (fail closed).
+- Rows (migration 00049, `authz.LimitTx`): a restrictive `type_limit` policy on sales invoices,
+  purchase bills, orders, notes and goods receipts. At a branch where the user holds the screen
+  only through narrowed grants, rows of another type are not seen or written: lists, search,
+  detail, print, PDF, exports, totals, reports and the dashboard use the same rule. Unset means
+  no limit, so untyped grants and older releases behave as before.
+- Own records: decided per branch. Own-only at branch A with every record at branch B shows the
+  user's own records at A and every record at B (`own_except`, migration 00049).
+- Writes and approvals (`internal/opscope`): every save, approval, edit and delete of a typed
+  entry checks the entry's own type in both modes (`type_not_allowed`, 403). The approval limit is
+  the one for the entry's type; a limit for another type at the same branch does not apply. Notes
+  now run the same check on approval.
+- Missing context: a user whose right at the branch comes only from narrowed grants must state the
+  type; the company's primary type is no longer assumed for them (422). Users with a grant for
+  every type keep today's behaviour (primary type when `OPERATIONAL_SCOPE` is off).
+- Kept: an explicit wider grant (an untyped view at the branch) still sees every type there, but
+  approves only what its approve right covers; a separate report right for every type is not
+  narrowed; old grants are not converted.
+
+Evidence: `TestF24CR1Types` (`cmd/api/f24_cr1_types_db_test.go`), 7 cases in each of the four
+settings, on a branch mapped to Retail and Wholesale with the primary type Wholesale.
+
+- On the reviewed code (`541af01`), all four settings fail: the Retail user's list, search, export,
+  detail and print showed the Wholesale invoice; the user approved a Wholesale draft and cancelled
+  an approved Wholesale invoice; created a Wholesale invoice, and with `OPERATIONAL_SCOPE` off an
+  invoice with no type was saved as Wholesale (the primary type); a Retail limit of 1,000 let a
+  5,000 Retail invoice through; the own-only user saw another user's invoices at branch A; the
+  wider user approved Wholesale with a Retail approve right; the narrowed grant opened the customer
+  master. Case 6 (report for every type) also failed there, only because case 2 had cancelled the
+  Wholesale invoice.
+- On the corrected code: 28 of 28 cases pass. Refused writes change nothing (status, version and
+  row counts compared).
+
+Remaining decision (not taken here): whether a grant narrowed by type should also open the untyped
+reference work its entries need (customer and item masters). Today the invoice form's own lookups
+(`/sales/invoices/customers`, `/items`) work with the narrowed invoice right; the masters need a
+grant for every type.

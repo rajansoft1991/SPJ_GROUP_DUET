@@ -1,0 +1,474 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"spjerp/internal/auth"
+	"spjerp/internal/authz"
+	"spjerp/internal/config"
+	"spjerp/internal/opscope"
+	"spjerp/internal/release"
+	"spjerp/internal/testdb"
+)
+
+// TestF24CR1Types is the B05 Correction Round 1 regression for F24 item 1: a grant narrowed to
+// one type of business keeps that type after the branch is chosen. One active branch, MIXD, is
+// mapped to both Synthetic retail (RET) and Synthetic bulk (WHO); a second branch, BTWO, to RET.
+// Every case runs under the four combinations of ACCESS_SCOPE and OPERATIONAL_SCOPE. Synthetic
+// data only, in a disposable database.
+func TestF24CR1Types(t *testing.T) {
+	for _, access := range []string{"off", "enforce"} {
+		for _, op := range []string{"off", "enforce"} {
+			t.Run("ACCESS_SCOPE="+access+"/OPERATIONAL_SCOPE="+op, func(t *testing.T) { f24cr1(t, access, op) })
+		}
+	}
+}
+
+// Markers that only WHO records at MIXD carry. A user limited to RET must never receive them.
+var cr1Secret = []string{"CR1WHOSECRET", "77777", "77,777"}
+
+type cr1Fixture struct {
+	t          *testing.T
+	ctx        context.Context
+	pool       *pgxpool.Pool
+	ts         *httptest.Server
+	co         uuid.UUID
+	mix, two   uuid.UUID
+	ret, who   uuid.UUID
+	item, cust string
+	password   string
+	admin      *http.Client
+}
+
+func (f *cr1Fixture) run(q string, args ...any) {
+	f.t.Helper()
+	if _, err := f.pool.Exec(f.ctx, q, args...); err != nil {
+		f.t.Fatalf("%v\n%s", err, q)
+	}
+}
+
+func (f *cr1Fixture) login(key string) *http.Client {
+	f.t.Helper()
+	jar, _ := cookiejar.New(nil)
+	cl := &http.Client{Jar: jar}
+	if st, b := call(f.t, cl, f.ts.URL, "POST", "/auth/login", map[string]string{"email": key + ".cr1@example.invalid", "password": f.password}, nil); st != 200 {
+		f.t.Fatalf("login %s: %d %s", key, st, b)
+	}
+	return cl
+}
+
+// role makes a role with the given resource -> actions; own lists resources granted for own
+// records only.
+func (f *cr1Fixture) role(code string, perms map[string]string, own ...string) uuid.UUID {
+	f.t.Helper()
+	id := uuid.New()
+	f.run(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, (SELECT group_id FROM companies WHERE id = $2), $3, $4)`, id, f.co, code, "Synthetic "+code)
+	for res, acts := range perms {
+		scope := "all"
+		for _, o := range own {
+			if o == res {
+				scope = "own"
+			}
+		}
+		f.run(`INSERT INTO role_permissions (role_id, resource_id, action_id, scope)
+			SELECT $1, r.id, a.id, $4 FROM resources r, actions a WHERE r.code = $2 AND a.code = ANY(string_to_array($3, ','))`, id, res, acts, scope)
+	}
+	return id
+}
+
+func (f *cr1Fixture) user(key string) uuid.UUID {
+	f.t.Helper()
+	hash, err := auth.HashPassword(f.password)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	id := uuid.New()
+	f.run(`INSERT INTO users (id, email, full_name, password_hash) VALUES ($1, $2, $3, $4)`, id, key+".cr1@example.invalid", "Synthetic "+key, hash)
+	return id
+}
+
+// grant gives role at a company or branch, narrowed to types when any are given.
+func (f *cr1Fixture) grant(user, role uuid.UUID, col string, at uuid.UUID, types ...uuid.UUID) {
+	f.t.Helper()
+	aid := uuid.New()
+	f.run(`INSERT INTO role_assignments (id, user_id, role_id, `+col+`) VALUES ($1, $2, $3, $4)`, aid, user, role, at)
+	for _, ty := range types {
+		f.run(`INSERT INTO role_assignment_types (assignment_id, business_type_id) VALUES ($1, $2)`, aid, ty)
+	}
+}
+
+func (f *cr1Fixture) invoiceBody(branch, typ uuid.UUID, mark, rate string) map[string]any {
+	today := time.Now().Format("2006-01-02")
+	body := map[string]any{"branchId": branch.String(), "customerId": f.cust, "invoiceDate": today, "dueDate": today,
+		"reference": mark, "notes": mark,
+		"lines": []map[string]any{{"itemId": f.item, "description": mark, "hsn": "7306", "unit": "NOS", "quantity": "1", "rate": rate, "gstRate": "0"}}}
+	if typ != uuid.Nil {
+		body["businessTypeId"] = typ.String()
+	}
+	return body
+}
+
+// draft makes a draft invoice as the super admin; approve approves it too.
+func (f *cr1Fixture) draft(branch, typ uuid.UUID, mark, rate string, approve bool) string {
+	f.t.Helper()
+	base := "/c/" + f.co.String()
+	st, b := call(f.t, f.admin, f.ts.URL, "POST", base+"/sales/invoices", f.invoiceBody(branch, typ, mark, rate), nil)
+	if st != http.StatusCreated {
+		f.t.Fatalf("seed %s: %d %s", mark, st, b)
+	}
+	id := f24ID(b)
+	if approve {
+		if st, b := call(f.t, f.admin, f.ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{}, nil); st != http.StatusOK {
+			f.t.Fatalf("approve %s: %d %s", mark, st, b)
+		}
+	}
+	return id
+}
+
+// typeRows reads the sales report grouped by type of business: type id -> total.
+func typeRows(t *testing.T, cl *http.Client, ts, base string) map[string]string {
+	t.Helper()
+	st, b := call(t, cl, ts, "GET", base+"/reports/sales?from=2000-01-01&to=2100-12-31&groupBy=type", nil, nil)
+	var x struct {
+		Report struct {
+			Rows []struct {
+				Key   string `json:"key"`
+				Total string `json:"total"`
+			} `json:"rows"`
+		} `json:"report"`
+	}
+	if st != http.StatusOK || json.Unmarshal(b, &x) != nil {
+		t.Errorf("sales report by type: %d %.200s", st, b)
+	}
+	out := map[string]string{}
+	for _, r := range x.Report.Rows {
+		out[r.Key] = r.Total
+	}
+	return out
+}
+
+func cr1Leak(b []byte, extra ...string) []string {
+	var out []string
+	for _, m := range append(append([]string{}, cr1Secret...), extra...) {
+		if strings.Contains(string(b), m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func f24cr1(t *testing.T, access, op string) {
+	ctx := context.Background()
+	adminURL := testdb.URL(t, "TEST_DATABASE_URL")
+	adm, err := pgx.Connect(ctx, adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { adm.Close(context.Background()) })
+	name := "f24_cr1_test_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
+	if _, err := adm.Exec(ctx, "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { adm.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)") })
+	u, err := url.Parse(adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/" + name
+	dbURL := u.String()
+	pc, err := pgx.ParseConfig(dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := release.Run(ctx, release.Options{DatabaseURL: dbURL, NoBackup: true, WhileServing: true, RuntimeRole: pc.User, Note: "F24 CR1 types"}); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	f := &cr1Fixture{t: t, ctx: ctx, pool: pool, password: "Synthetic-CR1-Pass-1"}
+
+	g, cat, sub := uuid.New(), uuid.New(), uuid.New()
+	f.ret, f.who = uuid.New(), uuid.New()
+	f.run(`INSERT INTO company_groups (id, code, name) VALUES ($1, 'SYNC', 'Synthetic CR1 group')`, g)
+	f.run(`INSERT INTO business_categories (id, group_id, code, name) VALUES ($1, $2, 'CR1_TRADE', 'Synthetic trade')`, cat, g)
+	f.run(`INSERT INTO business_sub_categories (id, category_id, code, name) VALUES ($1, $2, 'CR1_GOODS', 'Synthetic goods')`, sub, cat)
+	f.run(`INSERT INTO business_types (id, sub_category_id, code, name) VALUES ($1, $3, 'CR1_RETAIL', 'Synthetic retail'), ($2, $3, 'CR1_BULK', 'Synthetic bulk')`, f.ret, f.who, sub)
+	f.run(`INSERT INTO business_category_modules (category_id, module_id) SELECT $1, id FROM modules`, cat)
+	f.co = uuid.New()
+	// The primary type is WHO, so the old fallback to the primary type is visible.
+	insertCompany(t, pool, f.co, g, "CRT1", "Synthetic CR1 firm", f.who)
+	f.run(`INSERT INTO company_business_types (company_id, business_type_id) VALUES ($1, $2)`, f.co, f.ret)
+	f.run(`UPDATE companies SET tax_id = '20AAAAA0000A1Z5' WHERE id = $1`, f.co)
+	branch := func(code string, types ...uuid.UUID) uuid.UUID {
+		loc, id := uuid.New(), uuid.New()
+		f.run(`INSERT INTO locations (id, group_id, code, name) VALUES ($1, $2, $3, $4)`, loc, g, "L"+code[:3], "Synthetic "+code)
+		f.run(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, $4, $5, 'branch',
+			'{"line1": "1 Synthetic Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}')`, id, f.co, loc, code, "Synthetic "+code)
+		for _, ty := range types {
+			f.run(`INSERT INTO branch_business_types (branch_id, company_id, business_type_id) VALUES ($1, $2, $3)`, id, f.co, ty)
+		}
+		return id
+	}
+	f.mix = branch("MIXD", f.ret, f.who)
+	f.two = branch("BTWO", f.ret)
+
+	hash, err := auth.HashPassword(f.password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.run(`INSERT INTO users (id, email, full_name, password_hash, is_super_admin) VALUES ($1, 'admin.cr1@example.invalid', 'Synthetic admin', $2, true)`, uuid.New(), hash)
+
+	inv := "VIEW,READ,CREATE,EDIT,APPROVE,DELETE,PRINT,DOWNLOAD"
+	w := f.role("CR1_W", map[string]string{"sales.invoice": inv, "reports.sales": "VIEW,DOWNLOAD", "sales.customer": "VIEW,READ"})
+	lret := f.role("CR1_LRET", map[string]string{"sales.invoice": "VIEW,READ,APPROVE"})
+	lwho := f.role("CR1_LWHO", map[string]string{"sales.invoice": "VIEW,READ,APPROVE"})
+	f.run(`INSERT INTO role_approval_limits (role_id, resource_id, max_amount) SELECT $1, id, 1000 FROM resources WHERE code = 'sales.invoice'`, lret)
+	f.run(`INSERT INTO role_approval_limits (role_id, resource_id, max_amount) SELECT $1, id, 100000 FROM resources WHERE code = 'sales.invoice'`, lwho)
+	ownRole := f.role("CR1_OWN", map[string]string{"sales.invoice": "VIEW,READ"}, "sales.invoice")
+	fullv := f.role("CR1_FULLV", map[string]string{"sales.invoice": "VIEW,READ"})
+	rv := f.role("CR1_RV", map[string]string{"reports.sales": "VIEW,DOWNLOAD"})
+
+	ret := f.user("ret")
+	f.grant(ret, w, "company_id", f.co, f.ret)
+	lim := f.user("lim")
+	f.grant(lim, lret, "company_id", f.co, f.ret)
+	f.grant(lim, lwho, "company_id", f.co, f.who)
+	own := f.user("own")
+	f.grant(own, ownRole, "branch_id", f.mix)
+	f.grant(own, fullv, "branch_id", f.two)
+	wide := f.user("wide")
+	f.grant(wide, w, "company_id", f.co, f.ret)
+	f.grant(wide, fullv, "branch_id", f.mix)
+	rep := f.user("rep")
+	f.grant(rep, rv, "company_id", f.co)
+
+	t.Setenv("DATABASE_URL", dbURL)
+	t.Setenv("JWT_SECRET", "f24-cr1-test-secret-0123456789abcdef")
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("BACKUP_DIR", t.TempDir())
+	t.Setenv("OPERATIONAL_SCOPE", op)
+	t.Setenv("ACCESS_SCOPE", access)
+	t.Cleanup(func() { authz.SetAccessScope(false); opscope.SetEnforce(false) })
+	cfg, err := config.Load("does-not-exist.env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MFAForAdmins = false
+	srv, err := newServer(cfg, pool, time.Minute, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.ts = httptest.NewServer(srv.router)
+	t.Cleanup(f.ts.Close)
+	f.admin = f.login("admin")
+	base := "/c/" + f.co.String()
+	st, b := call(t, f.admin, f.ts.URL, "POST", base+"/inventory/items", map[string]any{"code": "CR1ITEM", "name": "Synthetic item", "kind": "goods",
+		"hsn": "7306", "unit": "NOS", "salePrice": "100", "purchasePrice": "60", "gstRate": "18", "reorderLevel": "0"}, nil)
+	if st != http.StatusCreated {
+		t.Fatalf("item: %d %s", st, b)
+	}
+	f.item = f24ID(b)
+	st, b = call(t, f.admin, f.ts.URL, "POST", base+"/sales/customers", map[string]any{"code": "CR1CUST", "name": "Synthetic customer", "stateCode": "20",
+		"address": map[string]string{"line1": "1 Synthetic Road", "city": "Ranchi", "postalCode": "834001"}, "creditDays": 30}, nil)
+	if st != http.StatusCreated {
+		t.Fatalf("customer: %d %s", st, b)
+	}
+	f.cust = f24ID(b)
+
+	retOK := f.draft(f.mix, f.ret, "CR1RETOK", "4444", true)
+	whoSecret := f.draft(f.mix, f.who, "CR1WHOSECRET", "77777", true)
+	twoSeen := f.draft(f.two, f.ret, "CR1TWOSEEN", "3333", true)
+	mixSeen := f.draft(f.mix, f.ret, "CR1MIXRETSEEN", "2222", true)
+
+	count := func(q string, args ...any) int {
+		var n int
+		if err := pool.QueryRow(ctx, q, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	status := func(id string) string {
+		var s string
+		if err := pool.QueryRow(ctx, `SELECT status || ':' || version FROM sales_invoices WHERE id = $1`, id).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	t.Run("1 RET grant: reads, search, detail, print, report, export and dashboard never show WHO", func(t *testing.T) {
+		cl := f.login("ret")
+		st, b := call(t, cl, f.ts.URL, "GET", base+"/sales/invoices", nil, nil)
+		if st != http.StatusOK || !strings.Contains(string(b), retOK) {
+			t.Fatalf("control: RET list %d, shows the RET invoice %v", st, strings.Contains(string(b), retOK))
+		}
+		paths := []string{
+			"/sales/invoices", "/sales/invoices?q=CR1WHOSECRET", "/sales/invoices?q=77777&status=all&pageSize=1000",
+			"/sales/invoices/export", "/sales/invoices/export?format=csv",
+			"/sales/invoices/" + whoSecret, "/sales/invoices/" + whoSecret + "/print", "/sales/invoices/" + whoSecret + "/pdf",
+			"/reports/sales", "/reports/sales?from=2000-01-01&to=2100-12-31", "/reports/sales/export", "/dashboard",
+		}
+		for _, p := range paths {
+			for _, h := range []map[string]string{nil, {"X-Branch-ID": f.mix.String()}} {
+				st, b := call(t, cl, f.ts.URL, "GET", base+p, nil, h)
+				if st >= 500 {
+					t.Errorf("GET %s: %d %.200s", p, st, b)
+				}
+				if l := cr1Leak(b, whoSecret); len(l) > 0 {
+					t.Errorf("RET grant GET %s (%d) shows %v", p, st, l)
+				}
+			}
+		}
+		keys := typeRows(t, cl, f.ts.URL, base)
+		if keys[f.who.String()] != "" || keys[f.ret.String()] == "" {
+			t.Errorf("RET grant, sales report by type: %v (want RET only)", keys)
+		}
+	})
+
+	t.Run("2 RET grant: WHO writes and approvals at the same branch are refused and change nothing", func(t *testing.T) {
+		cl := f.login("ret")
+		whoDraft := f.draft(f.mix, f.who, "CR1WHODRAFT", "5000", false)
+		before, whoBefore := status(whoDraft), status(whoSecret)
+		nBefore := count(`SELECT count(*) FROM sales_invoices`)
+		tries := []struct {
+			name, method, path string
+			body               any
+		}{
+			{"approve WHO draft", "POST", "/sales/invoices/" + whoDraft + "/approve", map[string]any{}},
+			{"edit WHO draft", "PUT", "/sales/invoices/" + whoDraft, func() map[string]any {
+				m := f.invoiceBody(f.mix, f.who, "CR1WHODRAFT", "1")
+				m["version"] = 1
+				return m
+			}()},
+			{"edit WHO draft to RET", "PUT", "/sales/invoices/" + whoDraft, func() map[string]any {
+				m := f.invoiceBody(f.mix, f.ret, "CR1WHODRAFT", "1")
+				m["version"] = 1
+				return m
+			}()},
+			{"delete WHO draft", "DELETE", "/sales/invoices/" + whoDraft, nil},
+			{"cancel approved WHO", "POST", "/sales/invoices/" + whoSecret + "/cancel", map[string]any{"reason": "synthetic"}},
+			{"create WHO at MIXD", "POST", "/sales/invoices", f.invoiceBody(f.mix, f.who, "CR1NEWWHO", "10")},
+			{"create with no type at MIXD (missing context)", "POST", "/sales/invoices", f.invoiceBody(f.mix, uuid.Nil, "CR1NOTYPE", "10")},
+		}
+		for _, x := range tries {
+			st, b := call(t, cl, f.ts.URL, x.method, base+x.path, x.body, nil)
+			t.Logf("%s: %d %.160s", x.name, st, b)
+			if st < 400 || st >= 500 {
+				t.Errorf("%s: %d %.200s, want a refusal", x.name, st, b)
+			}
+		}
+		if got := status(whoDraft); got != before {
+			t.Errorf("WHO draft changed: %s -> %s", before, got)
+		}
+		if got := status(whoSecret); got != whoBefore {
+			t.Errorf("approved WHO invoice changed: %s -> %s", whoBefore, got)
+		}
+		if n := count(`SELECT count(*) FROM sales_invoices`); n != nBefore {
+			t.Errorf("refused creates added %d invoices", n-nBefore)
+		}
+		// Positive control: RET at MIXD works, with the type stated.
+		st, b := call(t, cl, f.ts.URL, "POST", base+"/sales/invoices", f.invoiceBody(f.mix, f.ret, "CR1NEWRET", "10"), nil)
+		if st != http.StatusCreated {
+			t.Errorf("control: create RET at MIXD: %d %s", st, b)
+		} else if id := f24ID(b); id != "" {
+			var typ uuid.UUID
+			_ = pool.QueryRow(ctx, `SELECT business_type_id FROM sales_invoices WHERE id = $1`, id).Scan(&typ)
+			if typ != f.ret {
+				t.Errorf("new invoice saved with type %s, want RET", typ)
+			}
+			if st, b := call(t, cl, f.ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{}, nil); st != http.StatusOK {
+				t.Errorf("control: approve own RET draft: %d %s", st, b)
+			}
+		}
+	})
+
+	t.Run("3 approval limits per type at one branch", func(t *testing.T) {
+		cl := f.login("lim")
+		r5, w5 := f.draft(f.mix, f.ret, "CR1LIMRET", "5000", false), f.draft(f.mix, f.who, "CR1LIMWHO", "5000", false)
+		st, b := call(t, cl, f.ts.URL, "POST", base+"/sales/invoices/"+r5+"/approve", map[string]any{}, nil)
+		if st != http.StatusForbidden || !strings.Contains(string(b), "approval_limit") {
+			t.Errorf("RET 5,000 above the RET limit 1,000: %d %s", st, b)
+		}
+		if got := status(r5); !strings.HasPrefix(got, "draft") {
+			t.Errorf("RET draft changed: %s", got)
+		}
+		st, b = call(t, cl, f.ts.URL, "POST", base+"/sales/invoices/"+w5+"/approve", map[string]any{}, nil)
+		if st != http.StatusOK {
+			t.Errorf("WHO 5,000 within the WHO limit 100,000: %d %s", st, b)
+		}
+		r9 := f.draft(f.mix, f.ret, "CR1LIMRETSMALL", "900", false)
+		if st, b := call(t, cl, f.ts.URL, "POST", base+"/sales/invoices/"+r9+"/approve", map[string]any{}, nil); st != http.StatusOK {
+			t.Errorf("RET 900 within the RET limit: %d %s", st, b)
+		}
+	})
+
+	t.Run("4 own records at MIXD, every record at BTWO", func(t *testing.T) {
+		cl := f.login("own")
+		st, b := call(t, cl, f.ts.URL, "GET", base+"/sales/invoices?pageSize=1000", nil, nil)
+		if st != http.StatusOK {
+			t.Fatalf("list: %d %s", st, b)
+		}
+		if !strings.Contains(string(b), twoSeen) {
+			t.Errorf("own user does not see the BTWO invoice (broader right there)")
+		}
+		for _, m := range []string{retOK, mixSeen, whoSecret} {
+			if strings.Contains(string(b), m) {
+				t.Errorf("own user sees another user's MIXD invoice %s", m)
+			}
+		}
+		if st, _ := call(t, cl, f.ts.URL, "GET", base+"/sales/invoices/"+retOK, nil, nil); st == http.StatusOK {
+			t.Errorf("own user opens another user's MIXD invoice: %d", st)
+		}
+		if st, _ := call(t, cl, f.ts.URL, "GET", base+"/sales/invoices/"+twoSeen, nil, nil); st != http.StatusOK {
+			t.Errorf("own user cannot open the BTWO invoice: %d", st)
+		}
+	})
+
+	t.Run("5 explicit wider rights stay: an untyped view at MIXD sees WHO but cannot approve it", func(t *testing.T) {
+		cl := f.login("wide")
+		st, b := call(t, cl, f.ts.URL, "GET", base+"/sales/invoices?pageSize=1000", nil, nil)
+		if st != http.StatusOK || !strings.Contains(string(b), whoSecret) {
+			t.Errorf("wide user with an untyped view at MIXD does not see WHO: %d", st)
+		}
+		d := f.draft(f.mix, f.who, "CR1WIDEWHO", "10", false)
+		if st, b := call(t, cl, f.ts.URL, "POST", base+"/sales/invoices/"+d+"/approve", map[string]any{}, nil); st < 400 || st >= 500 {
+			t.Errorf("wide user approves WHO with a RET-only approve right: %d %s", st, b)
+		}
+		if got := status(d); !strings.HasPrefix(got, "draft") {
+			t.Errorf("WHO draft changed: %s", got)
+		}
+	})
+
+	t.Run("6 a separate report right is not narrowed by anyone's types", func(t *testing.T) {
+		cl := f.login("rep")
+		keys := typeRows(t, cl, f.ts.URL, base)
+		whoTotal, _ := strconv.ParseFloat(keys[f.who.String()], 64)
+		if whoTotal < 77777 || keys[f.ret.String()] == "" {
+			t.Errorf("report right for every type, sales report by type: %v (want WHO 77777 and RET)", keys)
+		}
+	})
+
+	t.Run("7 untyped setup needs a grant for every type (fail closed)", func(t *testing.T) {
+		cl := f.login("ret")
+		st, _ := call(t, cl, f.ts.URL, "GET", base+"/sales/customers", nil, nil)
+		t.Logf("RET-only grant, customer master list: %d", st)
+		if st == http.StatusOK {
+			t.Errorf("a grant narrowed by type opens untyped setup (customer master): %d", st)
+		}
+	})
+}

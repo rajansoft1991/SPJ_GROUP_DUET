@@ -134,6 +134,11 @@ func ResolveType(ctx context.Context, tx pgx.Tx, ps *authz.PermissionSet, resour
 			return uuid.Nil, &Error{http.StatusUnprocessableEntity, "validation", "businessTypeId",
 				branchName + " runs more than one line of business. Choose the one this entry belongs to."}
 		}
+	case authz.TypedResources[resource] && !ps.CanAtEveryType(resource, action, branch):
+		// Rights here come only from grants narrowed by type: the entry must say its type, and
+		// the company's primary type is not assumed for it (F24 CR1, F22 CR1b).
+		return uuid.Nil, &Error{http.StatusUnprocessableEntity, "validation", "businessTypeId",
+			"Choose the line of business this entry belongs to. Your access at " + branchName + " covers only some lines of business."}
 	default:
 		err := tx.QueryRow(ctx, `SELECT business_type_id FROM company_business_types WHERE company_id = $1 AND is_primary`,
 			ps.Company.ID).Scan(&typeID)
@@ -151,10 +156,31 @@ func ResolveType(ctx context.Context, tx pgx.Tx, ps *authz.PermissionSet, resour
 // checked the branch belongs to the company and the ordinary right (CanAt).
 func Check(ctx context.Context, q Querier, ps *authz.PermissionSet, resource string, action authz.Action,
 	branch uuid.UUID, branchName string, typeID uuid.UUID) error {
+	if err := typeAllowed(ps, resource, action, branch, branchName, typeID); err != nil {
+		return err
+	}
 	if !Enforced() {
 		return nil
 	}
 	return check(ctx, q, ps, resource, action, branch, branchName, typeID)
+}
+
+// typeAllowed refuses, in both modes, an action on a record of a type of business that the
+// user's grants at the branch do not cover: a grant narrowed to Retail never opens Wholesale at
+// the same branch (F24 CR1). A grant for every type covers every type, as before.
+func typeAllowed(ps *authz.PermissionSet, resource string, action authz.Action, branch uuid.UUID, branchName string, typeID uuid.UUID) error {
+	if !authz.TypedResources[resource] || ps.CanAtType(resource, action, branch, typeID) || ps.CanScopedType(resource, action, branch, typeID) {
+		return nil
+	}
+	if Enforced() && !ps.CanAt(resource, action, branch) && !ps.CanScoped(resource, action, branch) {
+		return nil // no right at the branch at all: check names the access review
+	}
+	where := branchName
+	if where == "" {
+		where = "this branch"
+	}
+	return &Error{http.StatusForbidden, "type_not_allowed", "businessTypeId",
+		"Your access at " + where + " does not cover this line of business, so you cannot " + verb(action) + " this entry."}
 }
 
 func check(ctx context.Context, q Querier, ps *authz.PermissionSet, resource string, action authz.Action,
@@ -188,7 +214,7 @@ func check(ctx context.Context, q Querier, ps *authz.PermissionSet, resource str
 		return &Error{http.StatusUnprocessableEntity, "type_not_at_branch", "businessTypeId",
 			"This line of business is not set up at " + branchName + ". Choose one that is, or ask an administrator to map it to the branch."}
 	}
-	if !ps.CanScoped(resource, action, branch) {
+	if !ps.CanScopedType(resource, action, branch, typeID) {
 		return &Error{http.StatusForbidden, "access_review", "",
 			"Your right to " + verb(action) + " here comes only from a category, sub-category or type grant, which does not say which company or branch it covers. An administrator needs to review your access to " + branchName + " first."}
 	}
@@ -199,11 +225,10 @@ func check(ctx context.Context, q Querier, ps *authz.PermissionSet, resource str
 // rule is enforced only grants whose place is stated count, so a higher or unlimited right that
 // comes only from a category, sub-category or type grant does not lift the branch's limit.
 // Otherwise the ordinary limit applies, as before. amount is in rupees ("12500.00").
-func CheckLimit(ps *authz.PermissionSet, resource string, branch uuid.UUID, amount string) error {
-	if Enforced() {
-		return ps.CheckScopedLimitText(resource, branch, amount)
-	}
-	return ps.CheckLimitText(resource, branch, amount)
+// The limit is the one for the entry's type of business: a limit given only for another type
+// at the branch does not apply (F24 CR1).
+func CheckLimit(ps *authz.PermissionSet, resource string, branch, typeID uuid.UUID, amount string) error {
+	return ps.CheckLimitType(resource, branch, typeID, amount, Enforced())
 }
 
 // CheckSource refuses, when enforced, a change to a saved entry unless the user may edit it at
@@ -248,6 +273,9 @@ func Can(ps *authz.PermissionSet, resource string, a authz.Action, branch uuid.U
 func Eligible(ctx context.Context, q Querier, ps *authz.PermissionSet, resource string, a authz.Action,
 	branch, typeID uuid.UUID) (bool, error) {
 	if !ps.CanAt(resource, a, branch) {
+		return false, nil
+	}
+	if typeAllowed(ps, resource, a, branch, "", typeID) != nil {
 		return false, nil
 	}
 	if !Enforced() {
@@ -355,7 +383,8 @@ func (e *Entry) Edit(resource string, linked bool) bool {
 	if linked {
 		return e.Eligible(resource, authz.Edit)
 	}
-	return e.ps.CanAt(resource, authz.Edit, e.branch) && Can(e.ps, resource, authz.Edit, e.branch)
+	return e.ps.CanAt(resource, authz.Edit, e.branch) && typeAllowed(e.ps, resource, authz.Edit, e.branch, "", e.typeID) == nil &&
+		Can(e.ps, resource, authz.Edit, e.branch)
 }
 
 // LinkedBranch refuses moving an entry made from another document (a quotation, an order, a
@@ -372,7 +401,7 @@ func LinkedBranch(linked bool, saved, requested uuid.UUID) error {
 // Allowed reports whether the rule allows the combination, enforced or not. Screens use it to
 // decide which combinations to offer.
 func Allowed(ps *authz.PermissionSet, resource string, action authz.Action, branch uuid.UUID, mapped []uuid.UUID, typeID uuid.UUID) bool {
-	if !ps.CanScoped(resource, action, branch) {
+	if !ps.CanScopedType(resource, action, branch, typeID) {
 		return false
 	}
 	for _, t := range mapped {

@@ -109,7 +109,12 @@ func (h *Handler) tx(q *req, a authz.Action, fn func(pgx.Tx) error) error {
 	if all {
 		ids = nil
 	}
-	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, ids, fn)
+	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, ids, func(tx pgx.Tx) error {
+		if err := authz.LimitTx(q.ctx, tx, q.perms, resource, a); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
 }
 
 func (q *req) audit(db audit.Execer, action, entityID string, details map[string]any) {

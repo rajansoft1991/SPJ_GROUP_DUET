@@ -141,9 +141,29 @@ type PermissionSet struct {
 	// ScopedLimits holds the same limits counting only grants whose place is stated, as
 	// ScopedGrants does. Approvals checked under the operational scope rule use these.
 	ScopedLimits map[string]map[uuid.UUID]int64
-	// Own lists the screens the user may work on for their own records only: every role that
-	// lets them see the screen grants it for own records, and no exception allows more.
+	// Own lists the screens the user works on for their own records only, at some place: a grant
+	// there lets them see own records only and no company-wide grant or exception gives more.
 	Own map[string]bool
+	// OwnExcept lists, per screen in Own, the branches where another grant gives every record
+	// (CR1): own-only holds everywhere else.
+	OwnExcept map[string][]uuid.UUID
+	// TypeGrants holds the rights of grants narrowed by type (F24 CR1): branch, then type of
+	// business, then screen. Only typed work (TypedResources) is kept. They count at the branch
+	// for that type alone, on top of the rights above, and are always scoped (their place is
+	// stated).
+	TypeGrants map[uuid.UUID]map[uuid.UUID]map[string]Action
+	// TypeLimits holds the approval limits of those grants: screen, branch, type (paise; NoLimit).
+	TypeLimits map[string]map[uuid.UUID]map[uuid.UUID]int64
+}
+
+// TypedResources is typed business work: the screens whose records carry a type of business
+// (sales and purchase documents and the reports built from them). A grant narrowed by type
+// answers only for these, and only for its types (F22: business work carries its type; untyped
+// setup work needs a grant for all types).
+var TypedResources = map[string]bool{
+	"sales.quotation": true, "sales.order": true, "sales.invoice": true, "sales.credit_note": true,
+	"purchase.order": true, "purchase.bill": true, "purchase.debit_note": true, "purchase.goods_receipt": true,
+	"reports.sales": true, "reports.purchase": true, "reports.gst": true,
 }
 
 // OwnLabels names the document screens a role can grant for own records only.
@@ -199,6 +219,53 @@ func (p *PermissionSet) approvalLimit(limits map[string]map[uuid.UUID]int64, res
 		}
 	}
 	return best, any
+}
+
+// ApprovalLimitType is ApprovalLimit for a record of one type of business (F24 CR1): the limits
+// of grants for every type at the branch and of grants narrowed to that type; the highest wins,
+// as before. A grant narrowed to another type does not lift it. scoped counts only grants whose
+// place is stated.
+func (p *PermissionSet) ApprovalLimitType(resource string, branch, typ uuid.UUID, scoped bool) (limit int64, ok bool) {
+	if p.SuperAdmin {
+		return 0, false
+	}
+	base := p.Limits
+	if scoped {
+		base = p.ScopedLimits
+	}
+	// Limits and ScopedLimits hold only grants for every type (narrowed grants are in
+	// TypeLimits), so an entry for the company or the branch means such a grant approves here.
+	untyped := false
+	if m, found := base[resource]; found {
+		_, co := m[uuid.Nil]
+		_, br := m[branch]
+		untyped = co || br
+	}
+	best, any := int64(0), false
+	if untyped {
+		l, lok := p.approvalLimit(base, resource, branch)
+		if !lok {
+			return 0, false
+		}
+		best, any = l, true
+	}
+	if p.typedAt(resource, Approve, branch, typ) {
+		v, has := p.TypeLimits[resource][branch][typ]
+		if !has || v == NoLimit {
+			return 0, false
+		}
+		if !any || v > best {
+			best, any = v, true
+		}
+	}
+	return best, any
+}
+
+// CheckLimitType refuses an approval of a record of one type above the user's limit for it.
+// amount is in rupees ("12500.00").
+func (p *PermissionSet) CheckLimitType(resource string, branch, typ uuid.UUID, amount string, scoped bool) error {
+	limit, ok := p.ApprovalLimitType(resource, branch, typ, scoped)
+	return limitProblem(resource, limit, ok, paiseOf(amount))
 }
 
 // LimitLabels names the documents that can carry an approval limit, as people say them.
@@ -271,16 +338,58 @@ func (p *PermissionSet) Can(resource string, a Action) bool {
 	return p.Grants[resource]&a == a
 }
 
-// CanAt reports whether the action is allowed at a branch (company-wide grants count too).
-func (p *PermissionSet) CanAt(resource string, a Action, branch uuid.UUID) bool {
+// untypedAt reports whether a grant that covers every type allows the action at a branch.
+func (p *PermissionSet) untypedAt(resource string, a Action, branch uuid.UUID) bool {
 	return p.Can(resource, a) || p.BranchGrants[branch][resource]&a == a
+}
+
+// typedAt reports whether a grant narrowed to the type allows the action at the branch.
+func (p *PermissionSet) typedAt(resource string, a Action, branch, typ uuid.UUID) bool {
+	return p.TypeGrants[branch][typ][resource]&a == a
+}
+
+// anyTypeAt reports whether a grant narrowed by type allows the action at the branch for at
+// least one of its types.
+func (p *PermissionSet) anyTypeAt(resource string, a Action, branch uuid.UUID) bool {
+	for _, g := range p.TypeGrants[branch] {
+		if g[resource]&a == a {
+			return true
+		}
+	}
+	return false
+}
+
+// CanAt reports whether the action is allowed at a branch for some type of business there
+// (company-wide grants count too). For typed work it says only that the user may work at the
+// branch: the record's own type is checked with CanAtType, and lists are limited to the allowed
+// types by row-level security (LimitTx).
+func (p *PermissionSet) CanAt(resource string, a Action, branch uuid.UUID) bool {
+	return p.untypedAt(resource, a, branch) || p.anyTypeAt(resource, a, branch)
+}
+
+// CanAtEveryType reports whether a grant for every type of business allows the action at the
+// branch. A user who holds the action there only through grants narrowed by type must say which
+// type each entry is for; nothing picks one for them (F22 CR1b).
+func (p *PermissionSet) CanAtEveryType(resource string, a Action, branch uuid.UUID) bool {
+	return p.untypedAt(resource, a, branch)
+}
+
+// CanAtType reports whether the action is allowed at a branch for a record of one type of
+// business: a grant for every type there, or a grant narrowed to that type (F24 CR1).
+func (p *PermissionSet) CanAtType(resource string, a Action, branch, typ uuid.UUID) bool {
+	return p.untypedAt(resource, a, branch) || p.typedAt(resource, a, branch, typ)
 }
 
 // CanScoped reports whether the action is allowed at a branch through a grant whose place is
 // stated (company, group, branch or a user exception), ignoring rights that come only from a
-// category, sub-category or type grant.
+// category, sub-category or type grant. A grant narrowed by type states its place.
 func (p *PermissionSet) CanScoped(resource string, a Action, branch uuid.UUID) bool {
-	return p.ScopedGrants[resource]&a == a || p.ScopedBranchGrants[branch][resource]&a == a
+	return p.ScopedGrants[resource]&a == a || p.ScopedBranchGrants[branch][resource]&a == a || p.anyTypeAt(resource, a, branch)
+}
+
+// CanScopedType is CanScoped for a record of one type of business.
+func (p *PermissionSet) CanScopedType(resource string, a Action, branch, typ uuid.UUID) bool {
+	return p.ScopedGrants[resource]&a == a || p.ScopedBranchGrants[branch][resource]&a == a || p.typedAt(resource, a, branch, typ)
 }
 
 // Branches returns where the action is allowed: all=true for the whole company,
@@ -289,12 +398,46 @@ func (p *PermissionSet) Branches(resource string, a Action) (all bool, ids []uui
 	if p.Can(resource, a) {
 		return true, nil
 	}
+	seen := map[uuid.UUID]bool{}
 	for b, g := range p.BranchGrants {
 		if g[resource]&a == a {
+			ids = append(ids, b)
+			seen[b] = true
+		}
+	}
+	for b := range p.TypeGrants {
+		if !seen[b] && p.anyTypeAt(resource, a, b) {
 			ids = append(ids, b)
 		}
 	}
 	return false, ids
+}
+
+// TypeScope lists, for an action on a screen, the branches where the user holds it only through
+// grants narrowed by type, and there the allowed (branch, type) pairs as "branch:type". Rows of
+// those branches with another type are hidden by row-level security (LimitTx).
+func (p *PermissionSet) TypeScope(resource string, a Action) (branches []uuid.UUID, pairs []string) {
+	if !TypedResources[resource] {
+		return nil, nil
+	}
+	for b, byType := range p.TypeGrants {
+		if p.untypedAt(resource, a, b) {
+			continue
+		}
+		var ok []string
+		for t, g := range byType {
+			if g[resource]&a == a {
+				ok = append(ok, b.String()+":"+t.String())
+			}
+		}
+		if len(ok) > 0 {
+			branches = append(branches, b)
+			pairs = append(pairs, ok...)
+		}
+	}
+	sort.Slice(branches, func(i, j int) bool { return branches[i].String() < branches[j].String() })
+	sort.Strings(pairs)
+	return branches, pairs
 }
 
 // OperationalScope reports the server's operational scope mode for the web app ("enforce" or
@@ -308,8 +451,32 @@ func (p *PermissionSet) View() map[string]any {
 	for r, a := range p.Grants {
 		perms[r] = a.Names()
 	}
-	branchPerms := map[string]map[string][]string{}
+	// Branch rights for the screens, with rights narrowed by type merged in per branch (the
+	// server still checks each record's type); branchTypePermissions gives them per type.
+	merged := map[uuid.UUID]map[string]Action{}
 	for b, g := range p.BranchGrants {
+		merged[b] = map[string]Action{}
+		for r, a := range g {
+			merged[b][r] |= a
+		}
+	}
+	typePerms := map[string]map[string]map[string][]string{}
+	for b, byType := range p.TypeGrants {
+		if merged[b] == nil {
+			merged[b] = map[string]Action{}
+		}
+		typePerms[b.String()] = map[string]map[string][]string{}
+		for t, g := range byType {
+			m := map[string][]string{}
+			for r, a := range g {
+				merged[b][r] |= a
+				m[r] = a.Names()
+			}
+			typePerms[b.String()][t.String()] = m
+		}
+	}
+	branchPerms := map[string]map[string][]string{}
+	for b, g := range merged {
 		m := map[string][]string{}
 		for r, a := range g {
 			m[r] = a.Names()
@@ -320,8 +487,25 @@ func (p *PermissionSet) View() map[string]any {
 	for r, a := range p.ScopedGrants {
 		scoped[r] = a.Names()
 	}
-	scopedBranch := map[string]map[string][]string{}
+	scopedMerged := map[uuid.UUID]map[string]Action{}
 	for b, g := range p.ScopedBranchGrants {
+		scopedMerged[b] = map[string]Action{}
+		for r, a := range g {
+			scopedMerged[b][r] |= a
+		}
+	}
+	for b, byType := range p.TypeGrants {
+		if scopedMerged[b] == nil {
+			scopedMerged[b] = map[string]Action{}
+		}
+		for _, g := range byType {
+			for r, a := range g {
+				scopedMerged[b][r] |= a
+			}
+		}
+	}
+	scopedBranch := map[string]map[string][]string{}
+	for b, g := range scopedMerged {
 		m := map[string][]string{}
 		for r, a := range g {
 			m[r] = a.Names()
@@ -339,6 +523,7 @@ func (p *PermissionSet) View() map[string]any {
 		"modules":                 p.Modules,
 		"permissions":             perms,
 		"branchPermissions":       branchPerms,
+		"branchTypePermissions":   typePerms,
 		"ownOnly":                 p.ownList(),
 	}
 }

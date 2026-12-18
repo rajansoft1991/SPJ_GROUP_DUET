@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -449,11 +450,78 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 		if ps.ScopedLimits, err = e.limits(ctx, scopedLimitsSQL, p.UserID, companyID); err != nil {
 			return nil, err
 		}
-		if ps.Own, err = e.own(ctx, oq, p.UserID, companyID); err != nil {
+		if ps.Own, ps.OwnExcept, err = e.own(ctx, oq, p.UserID, companyID); err != nil {
+			return nil, err
+		}
+		if err := e.typed(ctx, ps, p.UserID, companyID); err != nil {
 			return nil, err
 		}
 	}
 	return ps, nil
+}
+
+// typed reads the rights and approval limits of grants narrowed by type (F24 CR1), per branch
+// and type. Only typed work keeps them: a grant narrowed to a type of business gives nothing on
+// untyped setup work (masters, administration, stock, finance, HR), which needs a grant for all
+// types (F22: fail closed).
+func (e *Engine) typed(ctx context.Context, ps *PermissionSet, user, company uuid.UUID) error {
+	ps.TypeGrants = map[uuid.UUID]map[uuid.UUID]map[string]Action{}
+	rows, err := e.pool.Query(ctx, typedSQL, user, company)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var res string
+		var branch, typ uuid.UUID
+		var mask int64
+		if err := rows.Scan(&res, &branch, &typ, &mask); err != nil {
+			rows.Close()
+			return err
+		}
+		if !TypedResources[res] {
+			continue
+		}
+		if ps.TypeGrants[branch] == nil {
+			ps.TypeGrants[branch] = map[uuid.UUID]map[string]Action{}
+		}
+		if ps.TypeGrants[branch][typ] == nil {
+			ps.TypeGrants[branch][typ] = map[string]Action{}
+		}
+		ps.TypeGrants[branch][typ][res] |= Action(mask)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	ps.TypeLimits = map[string]map[uuid.UUID]map[uuid.UUID]int64{}
+	rows, err = e.pool.Query(ctx, typedLimitsSQL, user, company)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var res string
+		var branch, typ uuid.UUID
+		var limit *int64
+		if err := rows.Scan(&res, &branch, &typ, &limit); err != nil {
+			return err
+		}
+		if !TypedResources[res] {
+			continue
+		}
+		if ps.TypeLimits[res] == nil {
+			ps.TypeLimits[res] = map[uuid.UUID]map[uuid.UUID]int64{}
+		}
+		if ps.TypeLimits[res][branch] == nil {
+			ps.TypeLimits[res][branch] = map[uuid.UUID]int64{}
+		}
+		v := NoLimit
+		if limit != nil {
+			v = *limit
+		}
+		ps.TypeLimits[res][branch][typ] = v
+	}
+	return rows.Err()
 }
 
 // limits reads the approval limits of the user's grants to approve: per screen and per place
@@ -507,23 +575,76 @@ func (e *Engine) limits(ctx context.Context, query string, user, company uuid.UU
 	return out, nil
 }
 
-// own lists the screens the user sees for their own records only.
-func (e *Engine) own(ctx context.Context, query string, user, company uuid.UUID) (map[string]bool, error) {
+// own works out, per screen, whether the user works on their own records only, and where not
+// (CR1). Each row is a place a grant covers (NULL = the whole company) and whether every role
+// granting View there is for own records. Own records apply when some place is own-only and no
+// company-wide grant gives every record; except lists the branches where another grant there
+// gives every record. Before CR1 one grant for every record anywhere lifted own-only everywhere,
+// and the reverse could not be expressed.
+func (e *Engine) own(ctx context.Context, query string, user, company uuid.UUID) (map[string]bool, map[string][]uuid.UUID, error) {
 	rows, err := e.pool.Query(ctx, query, user, company)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	codes, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, err
+	defer rows.Close()
+	type place struct {
+		companyAll *bool
+		branchAll  map[uuid.UUID]bool // branch -> every grant there is own-only
 	}
-	out := map[string]bool{}
-	for _, c := range codes {
-		if _, ok := OwnLabels[c]; ok {
-			out[c] = true
+	by := map[string]*place{}
+	for rows.Next() {
+		var code string
+		var branch *uuid.UUID
+		var allOwn bool
+		if err := rows.Scan(&code, &branch, &allOwn); err != nil {
+			return nil, nil, err
 		}
+		if _, ok := OwnLabels[code]; !ok {
+			continue
+		}
+		pl := by[code]
+		if pl == nil {
+			pl = &place{branchAll: map[uuid.UUID]bool{}}
+			by[code] = pl
+		}
+		if branch == nil {
+			v := allOwn
+			if pl.companyAll != nil {
+				v = v && *pl.companyAll
+			}
+			pl.companyAll = &v
+			continue
+		}
+		if prev, seen := pl.branchAll[*branch]; seen {
+			allOwn = allOwn && prev
+		}
+		pl.branchAll[*branch] = allOwn
 	}
-	return out, nil
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	own, except := map[string]bool{}, map[string][]uuid.UUID{}
+	for code, pl := range by {
+		if pl.companyAll != nil && !*pl.companyAll {
+			continue // a company-wide grant gives every record
+		}
+		anyOwn := pl.companyAll != nil
+		var ex []uuid.UUID
+		for b, allOwn := range pl.branchAll {
+			if allOwn {
+				anyOwn = true
+			} else {
+				ex = append(ex, b)
+			}
+		}
+		if !anyOwn {
+			continue
+		}
+		own[code] = true
+		sort.Slice(ex, func(i, j int) bool { return ex[i].String() < ex[j].String() })
+		except[code] = ex
+	}
+	return own, except, nil
 }
 
 // A role granted at the company's group that can view company settings makes a group administrator.
@@ -569,7 +690,7 @@ grants AS (
          OR EXISTS (SELECT 1 FROM paths p
                     WHERE ra.category_id      = p.category_id
                        OR ra.sub_category_id  = p.sub_category_id
-                       OR ra.business_type_id = p.business_type_id))` + narrowedArm + `
+                       OR ra.business_type_id = p.business_type_id))
 )`
 
 // Effective permissions: roles granted on any of the company's paths up the tree,
@@ -587,15 +708,17 @@ WITH grants AS (
     AND NOT EXISTS (SELECT 1 FROM role_assignment_types rat WHERE rat.assignment_id = ra.id)
     AND (   ra.company_id = $2
          OR ra.branch_id IN (SELECT b.id FROM branches b WHERE b.company_id = $2 AND b.is_active)
-         OR ra.group_id  = (SELECT c.group_id FROM companies c WHERE c.id = $2))` + narrowedArm + `
+         OR ra.group_id  = (SELECT c.group_id FROM companies c WHERE c.id = $2))
 )`
 
-// narrowedArm adds company and branch grants narrowed by type (F24): each reaches, as a branch
-// grant, the active branches of its place mapped to one of its types, counting only types the
-// company still has and that are not in the recycle bin. "All" never stands for a missing type.
-const narrowedArm = `
-  UNION
-  SELECT DISTINCT ra.role_id, b.id
+// tgrantsCTE is the company and branch grants narrowed by type (F24, CR1): each reaches the
+// active branches of its place mapped to one of its types, as (role, branch, type), counting only
+// types the company still has and that are not in the recycle bin. The type stays with the
+// right: a grant narrowed to one type never answers for another type at the same branch, and
+// "All" never stands for a missing type.
+const tgrantsCTE = `
+tgrants AS (
+  SELECT DISTINCT ra.role_id, b.id AS branch_id, rat.business_type_id AS type_id
   FROM role_assignments ra
   JOIN role_assignment_types rat  ON rat.assignment_id = ra.id
   JOIN company_business_types cbt ON cbt.company_id = $2 AND cbt.business_type_id = rat.business_type_id
@@ -604,7 +727,35 @@ const narrowedArm = `
   JOIN branches b                 ON b.id = bbt.branch_id AND b.company_id = $2 AND b.is_active
   WHERE ra.user_id = $1
     AND current_date BETWEEN ra.valid_from AND COALESCE(ra.valid_to, 'infinity')
-    AND (ra.company_id = $2 OR ra.branch_id = b.id)`
+    AND (ra.company_id = $2 OR ra.branch_id = b.id)
+)`
+
+// typedSQL: the rights of narrowed grants per branch and type, limited to enabled modules, minus
+// deny exceptions. Only typed work (TypedResources) keeps them; see Engine.load.
+const typedSQL = `WITH ` + tgrantsCTE + `
+SELECT r.code, g.branch_id, g.type_id, bit_or(a.bit)
+FROM tgrants g
+JOIN role_permissions rp ON rp.role_id = g.role_id
+JOIN actions a           ON a.id = rp.action_id
+JOIN resources r         ON r.id = rp.resource_id
+JOIN company_enabled_modules em ON em.company_id = $2 AND em.module_id = r.module_id
+WHERE NOT EXISTS (
+  SELECT 1 FROM user_permission_overrides d JOIN actions da ON da.id = d.action_id
+  WHERE d.user_id = $1 AND d.company_id = $2 AND d.effect = 'deny'
+    AND d.resource_id = rp.resource_id AND da.bit = a.bit
+    AND (d.expires_at IS NULL OR d.expires_at > now()))
+GROUP BY r.code, g.branch_id, g.type_id`
+
+// typedLimitsSQL: approval limits of narrowed grants per screen, branch and type.
+const typedLimitsSQL = `WITH ` + tgrantsCTE + `
+SELECT r.code, g.branch_id, g.type_id,
+       CASE WHEN bool_or(l.role_id IS NULL) THEN NULL ELSE max((l.max_amount * 100)::bigint) END
+FROM tgrants g
+JOIN role_permissions rp ON rp.role_id = g.role_id
+JOIN actions a           ON a.id = rp.action_id AND a.code = 'APPROVE'
+JOIN resources r         ON r.id = rp.resource_id
+LEFT JOIN role_approval_limits l ON l.role_id = g.role_id AND l.resource_id = rp.resource_id
+GROUP BY r.code, g.branch_id, g.type_id`
 
 // Scoped permissions: effectiveSQL counting only grants whose place is stated. Exceptions
 // (allow and deny) apply exactly as in effectiveSQL.
@@ -637,24 +788,26 @@ WHERE NOT EXISTS (
   WHERE d.effect = 'deny' AND d.resource_id = x.resource_id AND d.bit = x.bit)
 GROUP BY r.code, x.branch_id`
 
-// Screens where every role granting View does so for own records only, with no allow exception to view.
-const ownSQL = grantsCTE + ownTail
+// Own records per screen and place (CR1): for each place a grant covers (NULL = the whole
+// company), whether every role granting View there does so for own records only. Narrowed grants
+// count at the branches they reach. A screen with an allow exception to view is left out: the
+// exception lets the user see every record.
+const ownSQL = grantsCTE + `,` + tgrantsCTE + ownTail
 
 // The same, counting only grants whose place is stated (ACCESS_SCOPE=enforce).
-const scopedOwnSQL = scopedGrantsCTE + ownTail
+const scopedOwnSQL = scopedGrantsCTE + `,` + tgrantsCTE + ownTail
 
 const ownTail = `
-SELECT r.code
-FROM grants g
-JOIN role_permissions rp ON rp.role_id = g.role_id
+SELECT r.code, x.branch_id, bool_and(rp.scope = 'own')
+FROM (SELECT role_id, branch_id FROM grants UNION SELECT role_id, branch_id FROM tgrants) x
+JOIN role_permissions rp ON rp.role_id = x.role_id
 JOIN actions a           ON a.id = rp.action_id AND a.code = 'VIEW'
 JOIN resources r         ON r.id = rp.resource_id
-GROUP BY r.id, r.code
-HAVING bool_and(rp.scope = 'own')
-   AND NOT EXISTS (
-     SELECT 1 FROM user_permission_overrides o JOIN actions oa ON oa.id = o.action_id AND oa.code = 'VIEW'
-     WHERE o.user_id = $1 AND o.company_id = $2 AND o.resource_id = r.id AND o.effect = 'allow'
-       AND (o.expires_at IS NULL OR o.expires_at > now()))`
+WHERE NOT EXISTS (
+  SELECT 1 FROM user_permission_overrides o JOIN actions oa ON oa.id = o.action_id AND oa.code = 'VIEW'
+  WHERE o.user_id = $1 AND o.company_id = $2 AND o.resource_id = r.id AND o.effect = 'allow'
+    AND (o.expires_at IS NULL OR o.expires_at > now()))
+GROUP BY r.code, x.branch_id`
 
 // Approval limits per screen and place granted: NULL when a role granting Approve there has no
 // limit for the screen, otherwise the highest limit in paise. An allow exception to approve
