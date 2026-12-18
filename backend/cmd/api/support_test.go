@@ -120,3 +120,39 @@ func TestSupportFailsClosed(t *testing.T) {
 		t.Fatal("alert receiver failure ignored")
 	}
 }
+
+func TestScheduledBackupAlert(t *testing.T) {
+	const head = "time=2026-12-18T09:20:00Z level=ERROR msg=backup_failed source="
+	for _, source := range []string{"scheduled", "manual"} {
+		for _, stage := range []string{"directory", "dump", "ownership", "publish", "retention"} {
+			log := head + source + " stage=" + stage + "\n"
+			var report, receiver bytes.Buffer
+			if err := supportBundle(strings.NewReader(log+"private details\n"+head+"scheduled stage=dump extra=private\n"), &report, &receiver); err != nil {
+				t.Fatal(err)
+			}
+			var event supportEvent
+			if err := json.Unmarshal(report.Bytes(), &event); err != nil || event.Kind != "backup_failed" || event.Source != source || event.Stage != stage || event.ID != "" || report.String() != receiver.String() || strings.Contains(report.String(), "private") {
+				t.Fatalf("missing or unsafe alert for %s %s", source, stage)
+			}
+		}
+	}
+	const blocked = "time=2026-12-18T09:20:00Z level=INFO msg=http area=backup status=503 ms=1 request_id=ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	var alerts bytes.Buffer
+	if err := supportBundle(strings.NewReader(blocked), io.Discard, &alerts); err != nil || strings.Contains(alerts.String(), "backup_failed") || !strings.Contains(alerts.String(), "app_error") {
+		t.Fatal("a gate refusal is not a failed dump")
+	}
+}
+
+// Reproduce the original silent failure with a healthy API sample in the same window.
+func TestLegacyBackupWindow(t *testing.T) {
+	const pool = "time=2026-12-18T09:20:00Z level=INFO msg=pool busy=2 max=20 waits=1 ready=true\n"
+	for _, stamp := range []string{"Fri Dec 18 09:20:00 UTC 2026", "Fri Dec 18 14:50:00 IST 2026"} {
+		var alerts bytes.Buffer
+		line := "backup FAILED at " + stamp
+		err := supportBundle(strings.NewReader(pool+line+" private\n"+line+"\n"), io.Discard, &alerts)
+		var e supportEvent
+		if err != nil || json.Unmarshal(alerts.Bytes(), &e) != nil || e.Kind != "backup_failed" || e.Source != "legacy" || e.Time.UTC().Format("15:04:05") != "09:20:00" {
+			t.Fatal("legacy scheduled failure missing or unsafe")
+		}
+	}
+}

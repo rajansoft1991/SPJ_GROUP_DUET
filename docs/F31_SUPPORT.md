@@ -4,19 +4,20 @@
 
 The API issues a random X-Request-ID on every request. It ignores a caller's suggested ID for correlation. Ask for the response ID, approximate UTC time and symptom only. The handler error and access log share the ID. Raw logs, including error text and any panic traces, must remain restricted to the operator.
 
-On a trusted host, use a short window of the API's own stdout with no container prefixes. Use a fresh private directory outside the checkout. Do not use mixed application logs, user submissions or a shell with tracing enabled.
+On a trusted host, use a short window of the API and backup services' logs with no container prefixes. Use a fresh private directory outside the checkout. Do not mix in unrelated application logs, user submissions or a shell with tracing enabled.
 
 ```sh
 umask 077
 dir=$(mktemp -d) || exit 1
-api -support < "$window" > "$dir/bundle.ndjson" 2> "$dir/alerts.ndjson"
+docker compose logs --no-color --no-log-prefix --since 30m api backup > "$dir/window" 2>&1 || exit 1
+api -support < "$dir/window" > "$dir/bundle.ndjson" 2> "$dir/alerts.ndjson"
 ```
 
-Check exit status immediately. Discard both files on failure and investigate the collector or receiver. The mode runs alone, before configuration, network or database access. It recognizes the current Go text logger's exact access and pool formats and reconstructs only typed fields. No raw path, body, credential, company, email, filename or error text belongs in either file. Unrecognized lines are skipped. An unrecognized window, line over the scanner limit of 1 MiB, or write failure fails collection. Verify the time window and expected pool samples independently. Missing records can indicate incomplete collection. A quiet window does not prove health.
+Run from the Compose directory with the matching binary on PATH. The window is raw private input. Never attach or send it. Check exit status immediately. Discard both files on failure and investigate the collector or receiver. The mode runs alone, before configuration, network or database access. It recognizes the current Go text logger's exact access, pool and backup failure formats and reconstructs only typed fields. No raw path, body, credential, company, email, filename or error text belongs in either file. Unrecognized lines are skipped. An unrecognized window, line over the scanner limit of 1 MiB, or write failure fails collection. Verify the time window and expected pool samples independently. Missing records can indicate incomplete collection. A quiet window does not prove health.
 
 The report contains UTC event times and categories. Request events carry the generated ID, HTTP status and elapsed milliseconds. Sign-in covers login and MFA verification failures. 401 and 403 count as denials. A request may have several categories. A one-second request is flagged for inspection, a diagnostic threshold only. Each 30-second pool snapshot reports acquired connections, configured maximum, cumulative successful acquisitions that found the pool empty and readiness. Compare counter deltas within one process lifetime. Check live readiness directly for short outages.
 
-The designated drill receiver is the separate local stderr stream captured by the test or operator. It receives every 5xx, backup-route 5xx, failed readiness sample or probe, and full-pool sample. A failed backup route may reflect an unavailable dependency. Confirm the underlying operation in private logs. Group by ID and incident window before escalating. This on-demand tool does not page an external service. A deployment owner must assign and test a monitored destination before relying on delivery in production.
+The designated drill receiver is the separate local stderr stream captured by the test or operator. It receives every 5xx, backup-route 500, scheduled or manual job failure, failed readiness sample or probe, and full-pool sample. A failed backup route may reflect an unavailable dependency. Confirm the underlying operation in private logs. Group by ID and incident window before escalating. This on-demand tool does not page an external service. A deployment owner must assign and test a monitored destination before relying on delivery in production.
 
 ## Incident ownership
 
@@ -36,3 +37,11 @@ An example redacted bundle row from the synthetic CLI check follows.
 ```
 
 Rollback the diagnostics change through normal review if necessary. No schema, role, backup state or audit record is changed by this tool.
+
+## Backup alert drill
+
+The daily job emits a UTC failure marker on stderr for directory access, dump, ownership, publication or retention failures. The support collector sends one redacted backup_failed event per marker to the test receiver with source and stage. Legacy date lines in the original Compose UTC or India time formats are labeled legacy. A retention failure means the new dump may already exist. Check integrity and retention independently. The scheduled loop continues after a failed dump and the manual command exits nonzero. To monitor ongoing failures, use the same collector on an unprefixed follow stream from both services and monitor the collector's exit status. A stopped scheduler requires an independent freshness check.
+
+For API backups, the private error log includes the server-issued HTTP request ID. Match it to the access log, response header and report. A 503 from the readiness or restore gate remains an app_error without an inferred failed dump. Standalone scheduled jobs have no HTTP request ID. Correlate those by UTC time, source and stage.
+
+From the root, run `bash scripts/ci/backup-alert-test.sh /absolute/path/to/api` on Linux. The test substitutes temporary storage and fixture tools, checks both execution modes and verifies that the bundle and receiver exclude tool stderr. From backend, run `go test -count=1 ./internal/backup ./cmd/api -run 'TestBackupFailureRequestID|TestScheduledBackupAlert|TestLegacyBackupWindow|TestSupport'` for real handler failures, mixed windows and parsing.

@@ -7,23 +7,42 @@ set -eu
 umask 077
 # The api service (user 10001) lists, downloads and restores these files on the Database Backup screen.
 API_UID=10001
-chown "$API_UID:$API_UID" /backups
+source=scheduled
+if [ "${1:-}" = now ]; then source=manual; fi
+
+# Only fixed tokens and UTC time enter the support stream. Keep pg_dump stderr private.
+failure() {
+	printf 'time=%s level=ERROR msg=backup_failed source=%s stage=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$source" "$1" >&2
+	return 1
+}
+chown "$API_UID:$API_UID" /backups || { failure directory; exit 1; }
 
 dump() {
 	file="/backups/spj-$(date +%Y-%m-%d_%H%M).dump"
-	if pg_dump -Fc -f "$file.part"; then
-		mv "$file.part" "$file"
-		chown "$API_UID:$API_UID" "$file"
-		echo "backup written: $file ($(du -h "$file" | cut -f1))"
-	else
-		rm -f "$file.part"
-		echo "backup FAILED at $(date)" >&2
+	# The scheduler calls dump in a conditional, so set -e alone cannot guard these steps.
+	if ! pg_dump -Fc -f "$file.part"; then
+		rm -f "$file.part" || :
+		failure dump
 		return 1
 	fi
-	find /backups -name 'spj-*.dump' -mtime +"${BACKUP_KEEP_DAYS:-14}" -delete
+	if ! chown "$API_UID:$API_UID" "$file.part"; then
+		rm -f "$file.part" || :
+		failure ownership
+		return 1
+	fi
+	if ! mv "$file.part" "$file"; then
+		rm -f "$file.part" || :
+		failure publish
+		return 1
+	fi
+	echo "backup written: $file ($(du -h "$file" | cut -f1))"
+	if ! find /backups -name 'spj-*.dump' -mtime +"${BACKUP_KEEP_DAYS:-14}" -delete; then
+		failure retention
+		return 1
+	fi
 }
 
-if [ "${1:-}" = "now" ]; then
+if [ "$source" = manual ]; then
 	dump
 	exit $?
 fi

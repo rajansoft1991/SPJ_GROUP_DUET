@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"spjerp/internal/audit"
@@ -176,10 +177,15 @@ func allowLong(w http.ResponseWriter) {
 	_ = rc.SetWriteDeadline(deadline)
 }
 
+// Keep low-level details in the private log and correlate them with the HTTP result.
+func logBackupError(r *http.Request, operation string, err error) {
+	slog.Error(operation, "request_id", middleware.GetReqID(r.Context()), "err", err)
+}
+
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	files, err := h.store.List()
 	if err != nil {
-		slog.Error("list backups", "err", err)
+		logBackupError(r, "list backups", err)
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup folder could not be read.")
 		return
 	}
@@ -214,7 +220,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	f, err := h.store.Create(ctx, "spj_group_duet-")
 	if err != nil {
-		slog.Error("create backup", "err", err)
+		logBackupError(r, "create backup", err)
 		httpx.Fail(w, http.StatusInternalServerError, "backup_failed", "The backup could not be made: "+err.Error())
 		return
 	}
@@ -225,6 +231,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 	allowLong(w)
 	if err := h.store.Check(); err != nil {
+		logBackupError(r, "check backup tools", err)
 		httpx.Fail(w, http.StatusInternalServerError, "backup_failed", err.Error())
 		return
 	}
@@ -249,7 +256,7 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 			map[string]string{"file": "This file is not a database backup made by SPJ GROUP ERP or pg_dump."})
 		return
 	case err != nil:
-		slog.Error("upload backup", "err", err)
+		logBackupError(r, "upload backup", err)
 		httpx.Fail(w, http.StatusInternalServerError, "upload_failed", "The file could not be saved. Please try again.")
 		return
 	}
@@ -273,6 +280,7 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
+		logBackupError(r, "read backup", err)
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup could not be read.")
 		return
 	}
@@ -295,7 +303,7 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 			httpx.Fail(w, http.StatusNotFound, "not_found", "That backup is not there any more.")
 			return
 		}
-		slog.Error("delete backup", "err", err)
+		logBackupError(r, "delete backup", err)
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup could not be deleted.")
 		return
 	}
@@ -347,7 +355,7 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 	safety, err := h.store.Create(ctx, "before-restore-")
 	if err != nil {
 		h.endRestore()
-		slog.Error("backup before restore", "err", err)
+		logBackupError(r, "backup before restore", err)
 		httpx.Fail(w, http.StatusInternalServerError, "backup_failed",
 			"Nothing was restored, because the backup of the current data could not be made: "+err.Error())
 		return
@@ -378,13 +386,13 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusUnprocessableEntity, "validation", "This file is not a database backup, so nothing was restored.")
 		return
 	case errors.Is(err, errAfter):
-		slog.Error("after restore", "err", err)
+		logBackupError(r, "after restore", err)
 		httpx.Fail(w, http.StatusInternalServerError, "restore_incomplete",
 			"The backup was restored, but bringing it up to this version of the app failed, so the app stays closed to business requests. "+
 				"Run api -release -while-serving on the server to finish it: "+err.Error())
 		return
 	case err != nil:
-		slog.Error("restore backup", "err", err)
+		logBackupError(r, "restore backup", err)
 		httpx.Fail(w, http.StatusInternalServerError, "restore_failed", "Nothing was restored: "+err.Error())
 		return
 	}

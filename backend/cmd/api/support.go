@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -33,16 +34,19 @@ func observePool(ctx context.Context, pool *pgxpool.Pool, ready *readiness.Monit
 	}
 }
 
-// Only two complete slog text records are eligible. Never copy a raw line,
+// Only exact API and backup service records are eligible. Never copy a raw line,
 // free text, arbitrary JSON keys, error detail or a user-supplied identifier.
 const prefix = `^time=([^ ]+) level=INFO msg=`
 
 var (
-	httpRecord = regexp.MustCompile(prefix + `http area=(signin|backup|readiness|other) status=([1-5][0-9]{2}) ms=([0-9]{1,12}) request_id=([A-Z2-7]{26})$`)
-	poolRecord = regexp.MustCompile(prefix + `pool busy=([0-9]{1,9}) max=([1-9][0-9]{0,8}) waits=([0-9]{1,18}) ready=(true|false)$`)
+	backupRecord = regexp.MustCompile(`^time=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) level=ERROR msg=backup_failed source=(scheduled|manual) stage=(directory|dump|ownership|publish|retention)$`)
+	httpRecord   = regexp.MustCompile(prefix + `http area=(signin|backup|readiness|other) status=([1-5][0-9]{2}) ms=([0-9]{1,12}) request_id=([A-Z2-7]{26})$`)
+	poolRecord   = regexp.MustCompile(prefix + `pool busy=([0-9]{1,9}) max=([1-9][0-9]{0,8}) waits=([0-9]{1,18}) ready=(true|false)$`)
 )
 
 type supportEvent struct {
+	Source string        `json:"source,omitempty"`
+	Stage  string        `json:"stage,omitempty"`
 	Time   time.Time     `json:"time"`
 	Kind   string        `json:"kind"`
 	ID     string        `json:"request_id,omitempty"`
@@ -58,6 +62,21 @@ type poolSnapshot struct {
 	Ready bool  `json:"ready"`
 }
 
+// Older Compose jobs wrote date(1) output without a source. Accept only the
+// two known zones and exact format. Never forward free-form shell output.
+func legacyDumpTime(line string) (time.Time, bool) {
+	raw, ok := strings.CutPrefix(line, "backup FAILED at ")
+	if !ok || len(raw) != 28 {
+		return time.Time{}, false
+	}
+	zone := time.UTC
+	if strings.Contains(raw, " IST ") {
+		zone = time.FixedZone("IST", 19800)
+	}
+	at, err := time.ParseInLocation(time.UnixDate, raw, zone)
+	return at, err == nil && at.Location() == zone && at.Format(time.UnixDate) == raw
+}
+
 func supportBundle(in io.Reader, out, receiver io.Writer) error {
 	bundle, alerts := json.NewEncoder(out), json.NewEncoder(receiver)
 	sc := bufio.NewScanner(in)
@@ -68,7 +87,13 @@ func supportBundle(in io.Reader, out, receiver io.Writer) error {
 		var e supportEvent
 		var stamp string
 		var kinds []string
-		if m := httpRecord.FindStringSubmatch(line); m != nil {
+		if m := backupRecord.FindStringSubmatch(line); m != nil {
+			stamp, e.Source, e.Stage = m[1], m[2], m[3]
+			kinds = append(kinds, "backup_failed")
+		} else if at, ok := legacyDumpTime(line); ok {
+			stamp, e.Source, e.Stage = at.UTC().Format(time.RFC3339), "legacy", "dump"
+			kinds = append(kinds, "backup_failed")
+		} else if m := httpRecord.FindStringSubmatch(line); m != nil {
 			stamp, e.ID = m[1], m[5]
 			e.Status, _ = strconv.Atoi(m[3])
 			e.MS, _ = strconv.ParseInt(m[4], 10, 64)
@@ -82,7 +107,10 @@ func supportBundle(in io.Reader, out, receiver io.Writer) error {
 				kinds = append(kinds, "app_error")
 				switch m[2] {
 				case "backup":
-					kinds = append(kinds, "backup_failed")
+					// A 503 can come from the readiness or restore gate before a handler runs.
+					if e.Status == 500 {
+						kinds = append(kinds, "backup_failed")
+					}
 				case "readiness":
 					kinds = append(kinds, "not_ready")
 				}
