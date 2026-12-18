@@ -381,6 +381,26 @@ func TestF25SignInAndRecovery(t *testing.T) {
 		}
 	})
 
+	t.Run("CR1 privileged exception and legacy session", func(t *testing.T) {
+		f.restart()
+		c := f.signIn("plain2", f.password)
+		uid := f.ids["plain2"]
+		f.run("INSERT INTO user_permission_overrides(user_id,company_id,resource_id,action_id,effect,reason) SELECT $1,$2,r.id,a.id,'allow','B05 test' FROM resources r, actions a WHERE r.code='finance.payment' AND a.code='APPROVE'", uid, f.company)
+		if st, _ := f.call(c, "GET", "/me/sessions", nil); st != 403 {
+			t.Errorf("granted privileged exception without MFA: %d", st)
+		}
+		f.run("UPDATE user_permission_overrides SET expires_at=now()-interval '1 hour' WHERE user_id=$1", uid)
+		if st, _ := f.call(c, "GET", "/me/sessions", nil); st != 200 {
+			t.Errorf("expired exception still active: %d", st)
+		}
+		f.run("DELETE FROM user_permission_overrides WHERE user_id=$1", uid)
+		f.run("UPDATE sessions SET created_at=now()-interval '9 hours',expires_at=now()+interval '5 days' WHERE id=$1", f.session("plain2"))
+		for _, v := range [][2]string{{"GET", "/me"}, {"POST", "/auth/refresh"}} {
+			if st, _ := f.call(c, v[0], v[1], nil); st != 401 {
+				t.Errorf("old absolute expiry ignored: %d", st)
+			}
+		}
+	})
 	t.Run("4 idle sign-out after 15 minutes, on any request and on renewal", func(t *testing.T) {
 		f.restart()
 		cl := f.signIn("plain", f.password)
@@ -516,7 +536,10 @@ func TestF25SignInAndRecovery(t *testing.T) {
 			t.Errorf("tab 2 renewing a moment later with the same token: %d", st)
 		}
 		sid := f.session("hradmin")
-		f.run(`UPDATE sessions SET last_used_at = now() - interval '2 minutes' WHERE id = $1`, sid)
+		f.run(`UPDATE sessions SET rotated_at = now() - interval '2 minutes', last_used_at = now() - interval '2 minutes' WHERE id = $1`, sid)
+		if st, _ := f.call(c, "GET", "/me", nil); st != 200 {
+			t.Fatalf("normal activity after rotation: %d", st)
+		}
 		thief, _ := cookiejar.New(nil)
 		thief.SetCookies(u, old)
 		if st, _ := f.call(&http.Client{Jar: thief}, "POST", "/auth/refresh", nil); st != 401 {

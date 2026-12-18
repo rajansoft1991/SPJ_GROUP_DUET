@@ -66,7 +66,7 @@ func (s *Service) Authenticate(next http.Handler) http.Handler {
 			        `+s.mfaRequiredSQL()+` AND u.mfa_enabled_at IS NULL, u.perm_version, u.status,
 			        extract(epoch FROM now() - s.last_used_at)::float8
 			   FROM users u JOIN sessions s ON s.user_id = u.id
-			  WHERE u.id = $1 AND s.id = $2 AND s.revoked_at IS NULL AND s.expires_at > now()`, uid, sid).
+			  WHERE u.id = $1 AND s.id = $2 AND s.revoked_at IS NULL AND s.expires_at > now() AND s.created_at + interval '8 hours' > now()`, uid, sid).
 			Scan(&p.Email, &p.FullName, &p.SuperAdmin, &p.MustChangePassword, &p.MFASetupRequired, &p.PermVersion, &status, &idleSecs)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != "active") {
 			httpx.Fail(w, http.StatusUnauthorized, "session_ended", "Your session has ended. Please sign in again.")
@@ -141,7 +141,7 @@ func RecheckInTx(ctx context.Context, tx pgx.Tx) error {
 	var version int64
 	var live bool
 	err := tx.QueryRow(ctx,
-		`SELECT u.perm_version, u.status = 'active' AND s.revoked_at IS NULL AND s.expires_at > now()
+		`SELECT u.perm_version, u.status = 'active' AND s.revoked_at IS NULL AND s.expires_at > now() AND s.created_at + interval '8 hours' > now()
 		   FROM users u JOIN sessions s ON s.user_id = u.id
 		  WHERE u.id = $1 AND s.id = $2
 		    FOR SHARE OF u`, p.UserID, p.SessionID).Scan(&version, &live)

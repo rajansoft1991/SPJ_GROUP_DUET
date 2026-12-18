@@ -520,12 +520,16 @@ func versions(t *testing.T) (previous, latest int64) {
 // A migration that adds no table names another object it adds: "policy:table.name" for a
 // row-level security policy (00049 adds the type_limit policies, B05 CR1).
 var newestTables = map[int64]string{46: "demo_installations", 47: "role_assignment_types", 48: "security_incidents",
-	49: "policy:sales_invoices.type_limit"}
+	49: "policy:sales_invoices.type_limit", 50: "column:sessions.rotated_at"}
 
 // newestProbe is the query that answers the newest migration's object, or "absent".
 func newestProbe(t *testing.T) string {
 	t.Helper()
 	obj := newestTable(t)
+	if p, ok := strings.CutPrefix(obj, "column:"); ok {
+		tbl, col, _ := strings.Cut(p, ".")
+		return "SELECT CASE WHEN EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='" + tbl + "' AND column_name='" + col + "') THEN '" + p + "' END"
+	}
 	if p, ok := strings.CutPrefix(obj, "policy:"); ok {
 		tbl, pol, _ := strings.Cut(p, ".")
 		return `SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = '` + tbl +

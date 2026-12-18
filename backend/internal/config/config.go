@@ -147,6 +147,9 @@ func Load(envFile string) (Config, error) {
 	if err != nil {
 		errs = append(errs, err)
 	}
+	// A pre-upgrade .env may specify 168h. Shorter limits remain valid.
+	cfg.RefreshTTL = min(cfg.RefreshTTL, 8*time.Hour)
+	cfg.IdleTimeout = min(cfg.IdleTimeout, 15*time.Minute)
 	cfg.MFAKey = key
 	cfg.MFAForAdmins = get("MFA_FOR_ADMINS", "true") != "false"
 	cfg.OperationalScope = get("OPERATIONAL_SCOPE", "off") == "enforce"

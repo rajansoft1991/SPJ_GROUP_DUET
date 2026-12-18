@@ -152,7 +152,7 @@ func (s *Service) createSession(ctx context.Context, userID uuid.UUID, meta Clie
 	if err != nil {
 		return nil, err
 	}
-	expires := time.Now().Add(s.cfg.RefreshTTL)
+	expires := time.Now().Add(min(s.cfg.RefreshTTL, 8*time.Hour))
 	_, err = s.pool.Exec(ctx,
 		`INSERT INTO sessions (id, user_id, refresh_hash, user_agent, ip, expires_at)
 		 VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, '')::inet, $6)`,
@@ -181,7 +181,7 @@ func (s *Service) Refresh(ctx context.Context, refresh string, meta ClientMeta) 
 		idleSecs float64
 	)
 	err := s.pool.QueryRow(ctx,
-		`SELECT s.id, s.user_id, s.expires_at, s.revoked_at, u.status,
+		`SELECT s.id, s.user_id, LEAST(s.expires_at,s.created_at+interval '8 hours'), s.revoked_at, u.status,
 		        extract(epoch FROM now() - s.last_used_at)::float8
 		   FROM sessions s JOIN users u ON u.id = s.user_id
 		  WHERE s.refresh_hash = $1`, h).Scan(&sid, &uid, &expires, &revoked, &status, &idleSecs)
@@ -205,9 +205,9 @@ func (s *Service) Refresh(ctx context.Context, refresh string, meta ClientMeta) 
 	}
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE sessions
-		    SET previous_hash = refresh_hash, refresh_hash = $2, last_used_at = now(),
+		    SET previous_hash = refresh_hash, refresh_hash = $2, rotated_at = now(), last_used_at = now(),
 		        ip = COALESCE(NULLIF($4, '')::inet, ip)
-		  WHERE id = $1 AND refresh_hash = $3 AND revoked_at IS NULL`,
+		  WHERE id = $1 AND refresh_hash = $3 AND revoked_at IS NULL AND expires_at > now() AND created_at + interval '8 hours' > now()`,
 		sid, nextHash, h, meta.IP)
 	if err != nil {
 		return nil, err
@@ -227,13 +227,13 @@ func (s *Service) Refresh(ctx context.Context, refresh string, meta ClientMeta) 
 func (s *Service) refreshWithPrevious(ctx context.Context, h []byte, meta ClientMeta) (*Tokens, error) {
 	var (
 		sid, uid uuid.UUID
-		lastUsed time.Time
+		rotated  *time.Time
 		expires  time.Time
 		revoked  *time.Time
 	)
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, user_id, last_used_at, expires_at, revoked_at FROM sessions WHERE previous_hash = $1`, h).
-		Scan(&sid, &uid, &lastUsed, &expires, &revoked)
+		`SELECT s.id, s.user_id, s.rotated_at, LEAST(s.expires_at,s.created_at+interval '8 hours'), s.revoked_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.previous_hash = $1 AND u.status='active'`, h).
+		Scan(&sid, &uid, &rotated, &expires, &revoked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrInvalidToken
 	}
@@ -243,7 +243,7 @@ func (s *Service) refreshWithPrevious(ctx context.Context, h []byte, meta Client
 	if revoked != nil || time.Now().After(expires) {
 		return nil, ErrInvalidToken
 	}
-	if time.Since(lastUsed) <= refreshGraceWindow {
+	if rotated != nil && time.Since(*rotated) <= refreshGraceWindow {
 		access, err := s.issueAccess(uid, sid)
 		if err != nil {
 			return nil, err
@@ -608,13 +608,12 @@ func truncate(s string, n int) string {
 	return s
 }
 
-// activityTouch is how often a session's last activity is written: at most once a minute per
-// session, so an idle sign-out can come up to this much later than SESSION_IDLE_TIMEOUT.
-const activityTouch = time.Minute
+// Only authenticated activity touches this clock. It cannot reopen refresh grace.
+const activityTouch = time.Second
 
 // idleExpired is whether a session left this long without a request has passed the idle limit.
 func (s *Service) idleExpired(idle time.Duration) bool {
-	return s.cfg.IdleTimeout > 0 && idle > s.cfg.IdleTimeout
+	return s.cfg.IdleTimeout > 0 && idle >= min(s.cfg.IdleTimeout, 15*time.Minute)
 }
 
 // endIdle ends a session that passed the idle limit, so neither its access token nor its refresh

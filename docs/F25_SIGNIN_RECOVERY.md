@@ -16,8 +16,7 @@ verbatim in `docs/B05_OWNER_DECISIONS.md`.
 | Sign-out after 15 minutes without activity, on any request and on renewal; audited `auth.session_idle_timeout` | `Authenticate`, `Refresh` | `SESSION_IDLE_TIMEOUT` (15m) |
 | No session longer than 8 hours from sign-in; renewal never extends it | `createSession`, `Refresh` | `REFRESH_TOKEN_TTL` (8h) |
 
-Activity is written at most once a minute per session, so an idle sign-out can come up to one
-minute after the limit. The frontend needs no change: a refused request sends the user to the
+Ordinary activity touches last_used_at at one-second granularity. Only renewal updates rotated_at, so ordinary activity cannot reopen the parallel-tab grace window. The frontend needs no change: a refused request sends the user to the
 sign-in page, and `mfaSetupRequired` already opens the setup page.
 
 ## Evidence
@@ -45,10 +44,7 @@ by this test and by `internal/config` `TestMFAForAdminsOnByDefault`.
 
 ## Limits and open points
 
-- Existing installations: an `.env` that already says `MFA_FOR_ADMINS=false` or
-  `REFRESH_TOKEN_TTL=168h` keeps that value; the owner's settings must be updated to the decided
-  values (the examples are updated).
-- The audit write is still best effort (a failed write is logged, the action goes on); the owner's
-  rule that sensitive actions stop when the audit cannot be written is F27.
+- CR1 caps even older configured lifetimes at 8 hours absolute and 15 minutes idle. Pre-existing sessions also expire at created_at plus 8 hours at the latest. Explicit MFA_FOR_ADMINS=false remains a deployment override. Check this before rollout. An active direct privilege exception also requires MFA, conservatively including dormant broad exceptions pending review. No deployment settings changed.
+- A dedicated rotation timestamp (00050) protects the parallel-tab grace interval. Expired and removed exceptions stop requiring MFA unless another policy requires it.
 - Lockout after five wrong passwords or codes stays temporary (15 minutes), as the owner asked:
   no permanent automatic lock.

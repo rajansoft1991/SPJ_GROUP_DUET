@@ -184,3 +184,13 @@ func TestMissingProfileIsDevelopmentOnAPC(t *testing.T) {
 		t.Fatalf("got %q, %v", cfg.Env, err)
 	}
 }
+
+func TestLegacyLifetimesAreCapped(t *testing.T) {
+	setProfile(t, "test")
+	t.Setenv("SESSION_IDLE_TIMEOUT", "30m")
+	t.Setenv("REFRESH_TOKEN_TTL", "168h")
+	cfg, err := Load("does-not-exist.env")
+	if err != nil || cfg.RefreshTTL.Hours() != 8 || cfg.IdleTimeout.Minutes() != 15 {
+		t.Fatalf("limits %v %v %v", cfg.RefreshTTL, cfg.IdleTimeout, err)
+	}
+}

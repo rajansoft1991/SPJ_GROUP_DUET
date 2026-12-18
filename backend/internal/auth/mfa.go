@@ -478,17 +478,24 @@ func clearMFA(ctx context.Context, tx pgx.Tx, uid uuid.UUID) error {
 // compulsory for (B05 decision 2, 2026-12-17): a super admin, or someone holding today a Group
 // Admin or Company Admin role, or a role that can change users or roles, approve payments,
 // journals, bank or period entries, change payroll, or change employee records.
-const adminSQL = `(u.is_super_admin OR EXISTS (SELECT 1 FROM role_assignments a JOIN roles r ON r.id = a.role_id
-	WHERE a.user_id = u.id AND r.deleted_at IS NULL
-	  AND a.valid_from <= current_date AND (a.valid_to IS NULL OR a.valid_to >= current_date)
-	  AND ((r.is_system AND r.code IN ('GROUP_ADMIN', 'COMPANY_ADMIN'))
-	    OR EXISTS (SELECT 1 FROM role_permissions rp JOIN resources res ON res.id = rp.resource_id
-	                 JOIN actions ac ON ac.id = rp.action_id
-	                WHERE rp.role_id = r.id AND (
-	                      (res.code IN ('admin.user', 'admin.role') AND ac.code IN ('CREATE', 'EDIT', 'DELETE', 'APPROVE', 'IMPORT'))
-	                   OR (res.code IN ('finance.payment', 'finance.journal', 'finance.bank', 'finance.period') AND ac.code = 'APPROVE')
-	                   OR (res.code IN ('payroll.run', 'payroll.payslip') AND ac.code IN ('CREATE', 'EDIT', 'DELETE', 'APPROVE', 'IMPORT'))
-	                   OR (res.code = 'hr.employee' AND ac.code IN ('EDIT', 'DELETE', 'APPROVE', 'IMPORT')))))))`
+const privilegedAction = `(
+ (res.code IN ('admin.user','admin.role','hr.employee','payroll.run','payroll.payslip')
+  AND ac.code IN ('CREATE','EDIT','DELETE','APPROVE','IMPORT'))
+ OR (res.code IN ('finance.payment','finance.journal','finance.bank','finance.period') AND ac.code='APPROVE')
+)`
+
+// Apply the same privilege test to direct exceptions. A dormant exception
+// conservatively retains MFA until an administrator has reviewed it.
+const adminSQL = `(u.is_super_admin OR EXISTS (
+ SELECT 1 FROM role_assignments a JOIN roles r ON r.id=a.role_id
+ WHERE a.user_id=u.id AND r.deleted_at IS NULL
+ AND current_date BETWEEN a.valid_from AND COALESCE(a.valid_to,'infinity')
+ AND ((r.is_system AND r.code IN ('GROUP_ADMIN','COMPANY_ADMIN')) OR EXISTS (
+ SELECT 1 FROM role_permissions rp JOIN resources res ON res.id=rp.resource_id
+ JOIN actions ac ON ac.id=rp.action_id WHERE rp.role_id=r.id AND ` + privilegedAction + `)))
+ OR EXISTS (SELECT 1 FROM user_permission_overrides o JOIN resources res ON res.id=o.resource_id
+ JOIN actions ac ON ac.id=o.action_id WHERE o.user_id=u.id AND o.effect='allow'
+ AND (o.expires_at IS NULL OR o.expires_at>now()) AND ` + privilegedAction + `))`
 
 // mfaRequiredSQL is whether two-step sign-in is compulsory for the user aliased u: switched on
 // for them by an admin, or because they are privileged and MFA_FOR_ADMINS is on (the default).
