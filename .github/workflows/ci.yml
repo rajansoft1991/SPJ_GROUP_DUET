@@ -103,6 +103,15 @@ jobs:
       # Database tests below are mandatory: SPJ_REQUIRE_DB_TESTS=1 turns a missing target into a failure,
       # and require-ran.sh fails the step when a test was skipped or did not run. Test databases must have
       # "test" in their name and be on localhost (internal/testdb).
+      - name: F31 incident drill and F32 capacity and client retry checks
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          SPJ_CAPACITY_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/capacity_test?sslmode=disable
+        run: |
+          node --experimental-transform-types --test ../scripts/ci/retries.test.mjs
+          createdb capacity_test
+          go test -count=1 -v -run '^(TestSupportIncident|TestSupportSignals|TestSupportFailsClosed|TestCapacityF32)$' ./cmd/api/ | tee capacity.log
+          ../scripts/ci/require-ran.sh capacity.log TestSupportIncident TestSupportSignals TestSupportFailsClosed TestCapacityF32
       - name: Head office database tests (ORG-01)
         env:
           SPJ_REQUIRE_DB_TESTS: "1"
