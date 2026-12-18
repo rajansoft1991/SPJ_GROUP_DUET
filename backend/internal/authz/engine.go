@@ -31,7 +31,11 @@ type cached struct {
 	exp time.Time
 }
 
-const cacheTTL = 5 * time.Minute
+// cacheTTL bounds how long a cached set can outlive a change that no perm_version bump covers on
+// another server (an org or module change there, or a grant reaching its end date at midnight).
+// BumpEpoch clears only this server's cache, so this is the cross-server limit: the owner's rule
+// is at most 60 seconds (B05 F26, docs/F26_REVOCATION.md).
+const cacheTTL = 30 * time.Second
 
 func NewEngine(pool *pgxpool.Pool) *Engine {
 	e := &Engine{pool: pool, cache: map[string]cached{}}

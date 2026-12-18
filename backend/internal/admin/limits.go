@@ -116,6 +116,9 @@ func (h *Handler) saveRoleLimits(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `DELETE FROM role_approval_limits WHERE role_id = $1`, rid); err != nil {
 			return err
 		}
+		if err := bumpHolders(q.ctx, tx, rid); err != nil {
+			return err
+		}
 		set := map[string]string{}
 		for res, p := range next {
 			if _, err := tx.Exec(q.ctx, `INSERT INTO role_approval_limits (role_id, resource_id, max_amount, updated_by)

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -460,6 +461,9 @@ func (h *Handler) saveRolePermissions(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `DELETE FROM role_permissions WHERE role_id = $1`, rid); err != nil {
 			return err
 		}
+		if err := bumpHolders(q.ctx, tx, rid); err != nil {
+			return err
+		}
 		for res, bits := range next {
 			for _, n := range bits.Names() {
 				a, _ := authz.ParseAction(n)
@@ -524,4 +528,13 @@ func (h *Handler) deleteRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// bumpHolders makes every user who holds the role reload their rights on their next request, on
+// every server (B05 F26): perm_version is read from the database per request, whereas BumpEpoch
+// only clears this server's cache. It runs in the same transaction as the role change.
+func bumpHolders(ctx context.Context, tx pgx.Tx, rid uuid.UUID) error {
+	_, err := tx.Exec(ctx, `UPDATE users SET perm_version = perm_version + 1
+		WHERE id IN (SELECT user_id FROM role_assignments WHERE role_id = $1)`, rid)
+	return err
 }

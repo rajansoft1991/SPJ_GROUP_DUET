@@ -129,6 +129,9 @@ func (h *Handler) saveRoleOwn(w http.ResponseWriter, r *http.Request) {
 			FROM resources r WHERE r.id = rp.resource_id AND rp.role_id = $1`, rid, codes); err != nil {
 			return err
 		}
+		if err := bumpHolders(q.ctx, tx, rid); err != nil {
+			return err
+		}
 		q.audit(tx, "role.own_records_saved", "role", rid.String(), map[string]any{"role": role.Name, "screens": labels})
 		return nil
 	})

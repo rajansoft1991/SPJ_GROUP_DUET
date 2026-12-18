@@ -7,6 +7,7 @@ import (
 	"embed"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -74,6 +75,21 @@ func Migrate(url string) error {
 	return goose.Up(sqlDB, "migrations")
 }
 
+// txGuards holds, per connection pool, a check that runs first in every transaction WithTx opens
+// on that pool (B05 F26). main registers auth.RecheckInTx for the serving pool, so a signed-in
+// user's rights and session are read again inside the transaction and a change made meanwhile on
+// any server stops the write. Other pools (release, maintenance) are not guarded.
+var txGuards sync.Map // *pgxpool.Pool -> func(context.Context, pgx.Tx) error
+
+// SetTxGuard registers guard for pool (nil removes it).
+func SetTxGuard(pool *pgxpool.Pool, guard func(ctx context.Context, tx pgx.Tx) error) {
+	if guard == nil {
+		txGuards.Delete(pool)
+		return
+	}
+	txGuards.Store(pool, guard)
+}
+
 // WithTx runs fn in a transaction, committing on success and rolling back on error.
 func WithTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
 	tx, err := pool.Begin(ctx)
@@ -81,6 +97,11 @@ func WithTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) erro
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	if g, ok := txGuards.Load(pool); ok {
+		if err := g.(func(context.Context, pgx.Tx) error)(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err := fn(tx); err != nil {
 		return err
 	}

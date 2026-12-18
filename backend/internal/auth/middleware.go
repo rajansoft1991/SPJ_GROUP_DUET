@@ -127,3 +127,33 @@ func bearerOrCookie(r *http.Request) string {
 	}
 	return ""
 }
+
+// RecheckInTx is the database transaction guard (db.TxGuard, B05 F26). In a signed-in request it
+// reads the user's rights version, status and session again inside the transaction, with a share
+// lock on the user's row, before any change is made. A grant, role or account change committed on
+// any server since the request started stops the write with nothing saved; a change made while
+// this transaction runs waits for it to finish. Outside a signed-in request it does nothing.
+func RecheckInTx(ctx context.Context, tx pgx.Tx) error {
+	p := FromContext(ctx)
+	if p == nil {
+		return nil
+	}
+	var version int64
+	var live bool
+	err := tx.QueryRow(ctx,
+		`SELECT u.perm_version, u.status = 'active' AND s.revoked_at IS NULL AND s.expires_at > now()
+		   FROM users u JOIN sessions s ON s.user_id = u.id
+		  WHERE u.id = $1 AND s.id = $2
+		    FOR SHARE OF u`, p.UserID, p.SessionID).Scan(&version, &live)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !live) {
+		return &httpx.Problem{Status: http.StatusUnauthorized, Code: "session_ended", Message: "Your session has ended. Please sign in again."}
+	}
+	if err != nil {
+		return err
+	}
+	if version != p.PermVersion {
+		return &httpx.Problem{Status: http.StatusConflict, Code: "access_changed",
+			Message: "Your access changed while this was being saved. Nothing was saved. Please reload the page."}
+	}
+	return nil
+}

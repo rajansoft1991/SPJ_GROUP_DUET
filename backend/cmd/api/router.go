@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/backup"
 	"spjerp/internal/config"
+	"spjerp/internal/db"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/finance"
 	"spjerp/internal/hr"
@@ -47,6 +48,8 @@ type server struct {
 // newServer builds the handlers and the versioned router. It opens nothing and starts nothing.
 func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, runtimeRole string) (*server, error) {
 	authSvc := auth.NewService(pool, cfg, auth.NewMailer(cfg))
+	// Every transaction in a signed-in request rechecks the user's rights first (B05 F26).
+	db.SetTxGuard(pool, auth.RecheckInTx)
 	authH := auth.NewHandler(authSvc, cfg)
 	engine := authz.NewEngine(pool)
 	authzH := authz.NewHandler(engine, authSvc)
