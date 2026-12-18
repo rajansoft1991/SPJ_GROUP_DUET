@@ -141,3 +141,5 @@ they do not grant rights, raise limits or remove own-only restrictions. Review t
 enforcement and give scoped roles where needed. Denies still apply. Compatibility mode preserves
 older API clients and existing overrides. No grants were converted. HR-only creation uses defaults
 for all pay and prior-employer tax fields, including when a code is generated automatically.
+
+TestF24AccessSweep case 9 verifies the salarySet audit outcome, CSV refusal and control, zero payslip amounts and moves between a payroll-authorized and an HR-only branch using synthetic records. Case 8b verifies seeded payroll runs, POS sessions and manufacturing orders with a positive control and a cross-branch refusal.

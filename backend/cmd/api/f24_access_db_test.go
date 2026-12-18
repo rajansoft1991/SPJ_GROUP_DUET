@@ -188,7 +188,7 @@ func newF24Fixture(t *testing.T, mode string) *f24Fixture {
 	editRole, payEdit := uuid.New(), uuid.New()
 	f.run(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $3, 'F24_HR_EDIT', 'Synthetic HR editor'), ($2, $3, 'F24_PAY_EDIT', 'Synthetic payroll editor')`, editRole, payEdit, g)
 	f.run(`INSERT INTO role_permissions (role_id, resource_id, action_id)
-		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'hr.employee' AND a.code IN ('VIEW', 'READ', 'EDIT', 'DOWNLOAD', 'CREATE')`, editRole)
+		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'hr.employee' AND a.code IN ('VIEW', 'READ', 'EDIT', 'DOWNLOAD', 'CREATE', 'IMPORT')`, editRole)
 	f.run(`INSERT INTO role_permissions (role_id, resource_id, action_id)
 		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'payroll.run' AND a.code IN ('VIEW', 'READ', 'EDIT')`, payEdit)
 	eid := f.user("hreditmain", "company_id", f.ca, "", "")
@@ -757,6 +757,7 @@ func f24Sweep(t *testing.T, mode string) {
 			t.Errorf("hrpaymain does not see the pay of a CA/MAIN employee (control)")
 		}
 		ed := f.login("hreditmain")
+		var createdIDs []string
 		for i, code := range []string{"F24P1", ""} {
 			payload := body(code, "F24 salary fields", f.caSide.String(), "25100")
 			pay := payload["salary"].(map[string]any)
@@ -773,6 +774,49 @@ func f24Sweep(t *testing.T, mode string) {
 			err := f.pool.QueryRow(f.ctx, "SELECT basic=0 AND old_regime_deductions=0 AND prev_employer_salary=0 AND prev_employer_tds=0 FROM employees WHERE id=$1", added.ID).Scan(&safe)
 			if err != nil || !safe {
 				t.Errorf("unauthorised payroll values persisted (%d): %v", i, err)
+			}
+			createdIDs = append(createdIDs, added.ID)
+			var logged bool
+			if err := f.pool.QueryRow(f.ctx, `SELECT result='success' AND details->>'salarySet'='false' AND NOT (details::text LIKE '%70100%') FROM audit_log WHERE action='hr.employee_created' AND entity_id=$1`, added.ID).Scan(&logged); err != nil || !logged {
+				t.Errorf("employee audit missing or inaccurate: %v", err)
+			}
+		}
+		csvHeader := "Code,Name,Branch,Designation,Department,Phone,Email,Joining date,Leaving date,Date of birth,PAN,UAN,ESI number,Bank,Account number,IFSC,Basic,HRA,Special allowance,PF,ESI,Professional tax,Tax regime,Monthly TDS\n"
+		for _, amount := range []string{"17000", ""} {
+			row := make([]string, 24)
+			row[0], row[1], row[2], row[3], row[4], row[7], row[9], row[16] = "F24IMP", "Synthetic import", "SIDE", "Clerk", "Accounts", "01-04-2026", "15-08-1990", amount
+			status, resp := call(t, ed, f.ts.URL, "POST", ca+"/hr/employees/import", map[string]any{"csv": csvHeader + strings.Join(row, ",") + "\n", "commit": true}, nil)
+			var out struct{ Committed bool }
+			if status != 200 || json.Unmarshal(resp, &out) != nil || out.Committed != (amount == "") || (amount != "" && !strings.Contains(string(resp), "cannot set pay")) {
+				t.Fatalf("employee CSV %d %.300s", status, resp)
+			}
+		}
+		var imported string
+		if err := f.pool.QueryRow(f.ctx, `SELECT id::text FROM employees WHERE company_id=$1 AND code='F24IMP' AND basic=0 AND prev_employer_salary=0 AND prev_employer_tds=0 AND old_regime_deductions=0`, f.ca).Scan(&imported); err != nil {
+			t.Fatal(err)
+		}
+		createdIDs = append(createdIDs, imported)
+		status, resp := call(t, admin, f.ts.URL, "POST", ca+"/payroll/runs", map[string]string{"branchId": f.caSide.String(), "month": "2026-05"}, nil)
+		var payroll struct{ ID string }
+		if status != 201 || json.Unmarshal(resp, &payroll) != nil {
+			t.Fatalf("payroll control %d %.240s", status, resp)
+		}
+		for _, id := range createdIDs {
+			var safe bool
+			if err := f.pool.QueryRow(f.ctx, `SELECT gross=0 AND net=0 AND tds=0 FROM payslips WHERE run_id=$1 AND employee_id=$2`, payroll.ID, id).Scan(&safe); err != nil || !safe {
+				t.Errorf("payroll affected: %v", err)
+			}
+		}
+		for _, place := range []uuid.UUID{f.caMain, f.caSide} {
+			move := body("F24P1", "F24 salary fields", place.String(), "30000")
+			move["salary"].(map[string]any)["prevEmployerSalary"] = "70100"
+			status, resp := call(t, ed, f.ts.URL, "PUT", ca+"/hr/employees/"+createdIDs[0], move, nil)
+			var safe bool
+			if status != 200 {
+				t.Fatalf("move employee %d %.250s", status, resp)
+			}
+			if err := f.pool.QueryRow(f.ctx, `SELECT branch_id=$1 AND basic=0 AND prev_employer_salary=0 FROM employees WHERE id=$2`, place, createdIDs[0]).Scan(&safe); err != nil || !safe {
+				t.Errorf("move changed protected pay: %v", err)
 			}
 		}
 		st, b = call(t, ed, f.ts.URL, "PUT", ca+"/hr/employees/"+own.ID, body("F24E2", "F24OWNEMP Synthetic", f.caMain.String(), "22222"), nil)
