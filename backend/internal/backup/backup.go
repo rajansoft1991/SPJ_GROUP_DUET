@@ -206,7 +206,43 @@ func (s *Store) Path(name string) (string, error) {
 }
 
 func (s *Store) newName(prefix string) string {
-	return prefix + time.Now().In(india).Format("2006-01-02_150405") + ".dump"
+	stem := prefix + time.Now().In(india).Format("2006-01-02_150405")
+	// Keep the canonical F09 release filename for rollback tooling.
+	if prefix != "before-release-" {
+		stem += "-" + rand.Text()
+	}
+	return stem + ".dump"
+}
+
+// publish links a complete, closed private file into the catalogue. Link is
+// atomic and cannot replace an existing destination, even across processes.
+// Keep both paths in the same directory. Never fall back to a replacing rename.
+// The caller removes its own temporary name on both success and failure.
+func (s *Store) publish(part, name string) (File, error) {
+	if !validName.MatchString(name) {
+		return File{}, os.ErrInvalid
+	}
+	info, err := os.Lstat(part)
+	if err != nil {
+		return File{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return File{}, os.ErrInvalid
+	}
+	if err := os.Link(part, filepath.Join(s.dir, name)); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return File{}, err
+		}
+		// One bounded retry, also protected by no-replace publication.
+		name = strings.TrimSuffix(name, ".dump") + "-" + rand.Text() + ".dump"
+		if !validName.MatchString(name) {
+			return File{}, os.ErrExist
+		}
+		if err := os.Link(part, filepath.Join(s.dir, name)); err != nil {
+			return File{}, err
+		}
+	}
+	return File{Name: name, Size: info.Size(), CreatedAt: info.ModTime(), Kind: kindOf(name)}, nil
 }
 
 // Create writes a new backup of the whole database and returns it.
@@ -215,7 +251,6 @@ func (s *Store) Create(ctx context.Context, prefix string) (File, error) {
 		return File{}, err
 	}
 	name := s.newName(prefix)
-	p := filepath.Join(s.dir, name)
 	// Reserve a private file before invoking pg_dump. Do not follow old partial files.
 	file, err := os.CreateTemp(s.dir, ".backup-*.part")
 	if err != nil {
@@ -231,18 +266,9 @@ func (s *Store) Create(ctx context.Context, prefix string) (File, error) {
 		return File{}, err
 	}
 	if err := run(cmd); err != nil {
-		os.Remove(part)
 		return File{}, err
 	}
-	if err := os.Rename(part, p); err != nil {
-		os.Remove(part)
-		return File{}, err
-	}
-	info, err := os.Stat(p)
-	if err != nil {
-		return File{}, err
-	}
-	return File{Name: name, Size: info.Size(), CreatedAt: info.ModTime(), Kind: kindOf(name)}, nil
+	return s.publish(part, name)
 }
 
 // Save keeps an uploaded file as a backup, after checking that pg_restore can read it.
@@ -254,13 +280,13 @@ func (s *Store) Save(ctx context.Context, original string, body io.Reader) (File
 		return File{}, ErrNotBackup
 	}
 	// Never use the sender's filename in storage, response paths or audit entries.
-	name := strings.TrimSuffix(s.newName("uploaded-"), ".dump") + "-" + rand.Text() + ".dump"
-	p := filepath.Join(s.dir, name)
-	part := p + ".part"
-	f, err := os.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	name := s.newName("uploaded-")
+	f, err := os.CreateTemp(s.dir, ".upload-*.part")
 	if err != nil {
 		return File{}, err
 	}
+	part := f.Name()
+	defer os.Remove(part)
 	// Only custom format dumps are accepted. Validate the signature before
 	// storing a large body, and check the catalogue with pg_restore below.
 	var magic [5]byte
@@ -277,22 +303,12 @@ func (s *Store) Save(ctx context.Context, original string, body io.Reader) (File
 		err = cerr
 	}
 	if err != nil {
-		os.Remove(part)
 		return File{}, err
 	}
 	if err := s.Verify(ctx, part); err != nil {
-		os.Remove(part)
 		return File{}, ErrNotBackup
 	}
-	if err := os.Rename(part, p); err != nil {
-		os.Remove(part)
-		return File{}, err
-	}
-	info, err := os.Stat(p)
-	if err != nil {
-		return File{}, err
-	}
-	return File{Name: name, Size: info.Size(), CreatedAt: info.ModTime(), Kind: KindUploaded}, nil
+	return s.publish(part, name)
 }
 
 // ErrNotBackup means a file is not a pg_dump custom-format backup.

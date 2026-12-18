@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -161,6 +163,55 @@ func TestF29DataHandling(t *testing.T) {
 		f.run(`UPDATE sessions SET revoked_at=now() WHERE user_id=$1`, f.ids["superadmin"])
 		if st, b := call(t, admin, f.ts.URL, "GET", path+"/download", nil, nil); st != 401 || bytes.Contains(b, []byte("PGDMP")) {
 			t.Errorf("stale download %d", st)
+		}
+	})
+	// Each attempt must continue to point at its own immutable safety copy.
+	// The clock-independent naming check is in TestF29SameSecondNames.
+	t.Run("successive restores preserve both audit snapshots", func(t *testing.T) {
+		const file = "repeated.dump"
+		if err := os.WriteFile(filepath.Join(f.cfg.BackupDir, file), []byte("not a backup"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		client := f.signIn("superadmin", f.password)
+		digest := func(name string) [sha256.Size]byte {
+			t.Helper()
+			raw, err := os.ReadFile(filepath.Join(f.cfg.BackupDir, name))
+			if err != nil || !bytes.HasPrefix(raw, []byte("PGDMP")) {
+				t.Fatalf("invalid safety file %q: %v", name, err)
+			}
+			return sha256.Sum256(raw)
+		}
+		var names, ids [2]string
+		var first [sha256.Size]byte
+		for i := range names {
+			// An incoming request ID can be reused. Group by the server's restore ID.
+			st, _ := call(t, client, f.ts.URL, "POST", backups+"/"+file+"/restore", map[string]string{"confirm": "RESTORE"}, map[string]string{"X-Request-ID": "f29-reused"})
+			if st != 422 {
+				t.Fatalf("invalid restore %d: HTTP %d", i, st)
+			}
+			err := f.pool.QueryRow(f.ctx, `SELECT details->>'safetyCopy',details->>'restoreId' FROM audit_log
+				WHERE entity_id=$1 AND request_id='f29-reused' AND action='backup.restore_refused' AND result='refused'
+				ORDER BY id DESC LIMIT 1`, file).Scan(&names[i], &ids[i])
+			if err != nil || ids[i] == "" || !strings.HasPrefix(names[i], "before-restore-") || filepath.Base(names[i]) != names[i] {
+				t.Fatalf("missing safety copy or restore ID: %v", err)
+			}
+			if i == 0 {
+				first = digest(names[0])
+			}
+		}
+		if digest(names[0]) != first || ids[0] == ids[1] || names[0] == names[1] {
+			t.Errorf("two restore attempts must retain separate original files: %v", names)
+		}
+		if digest(names[1]) == first {
+			t.Error("second safety copy must contain the second attempt")
+		}
+		for i, name := range names {
+			// Read only synthetic audit data and never print its contents.
+			cmd := exec.CommandContext(t.Context(), filepath.Join(f.cfg.PGBin, "pg_restore"), "--data-only", "--table=audit_log", "--file=-", filepath.Join(f.cfg.BackupDir, name))
+			rows, err := cmd.Output()
+			if err != nil || !bytes.Contains(rows, []byte(ids[i])) || (i == 0 && bytes.Contains(rows, []byte(ids[1]))) {
+				t.Errorf("safety copy %d does not match its own audit attempt: %v", i, err)
+			}
 		}
 	})
 	t.Run("failed restores retain an attributable outcome", func(t *testing.T) {
