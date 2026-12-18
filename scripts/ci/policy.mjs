@@ -39,13 +39,19 @@ export function workflow(source) {
 // Check the proxy baked into the standalone Next server, including its route path.
 export function webProxy(manifest) {
   const rules = manifest?.rewrites;
-  const routes = Array.isArray(rules) ? rules : [
-    ...(rules?.beforeFiles ?? []), ...(rules?.afterFiles ?? []), ...(rules?.fallback ?? [])
-  ];
-  const api = routes.filter(r => r.source === '/api/:path*');
-  if (api.length !== 1 || api[0].destination !== 'http://api:8080/api/:path*')
-    fail('compiled API rewrite differs from the Compose target');
-  return api[0].destination;
+  // The app declares one unconditional proxy. An extra rule, including a wildcard
+  // in another phase, can take precedence. Review any future routing change here.
+  const phases = ['beforeFiles','afterFiles','fallback'];
+  const invalid = () => fail('compiled API rewrite differs from the Compose target');
+  if (!rules || typeof rules !== 'object') invalid();
+  if (!Array.isArray(rules) && Object.entries(rules).some(([phase,list]) =>
+    !phases.includes(phase) || !Array.isArray(list))) invalid();
+  const routes = Array.isArray(rules) ? rules : (rules.afterFiles ?? []);
+  if (rules.beforeFiles?.length || rules.fallback?.length || routes.length !== 1) invalid();
+  const route = routes[0];
+  if (route?.source !== '/api/:path*' || route.destination !== 'http://api:8080/api/:path*' ||
+      route.has != null || route.missing != null) invalid();
+  return route.destination;
 }
 
 export function inventory(pkg, lock, mod, sum) {

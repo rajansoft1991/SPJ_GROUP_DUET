@@ -45,3 +45,20 @@ test('the compiled standalone server must use the Compose API', () => {
     assert.throws(()=>webProxy({rewrites}),/compiled API/);
   }
 });
+
+test('refuse competing API rewrites across all Next routing phases', () => {
+  const primary = {source:'/api/:path*',destination:'http://api:8080/api/:path*'};
+  const specific = {source:'/api/v1/:rest*',destination:'http://localhost:8080/api/v1/:rest*'};
+  const wildcard = {source:'/:all*',destination:'http://localhost:8080/:all*'};
+  assert.equal(webProxy({rewrites:[primary]}),primary.destination);
+  for (const rewrites of [
+    {beforeFiles:[specific],afterFiles:[primary]},
+    {afterFiles:[specific,primary]},
+    {afterFiles:[primary],fallback:[wildcard]},
+    [wildcard,primary], [primary,specific], [{...primary,has:[{type:'header',key:'x-fixture'}]}],
+    {beforeFiles:[],afterFiles:[primary],fallback:[],unexpected:[specific]},
+    {afterFiles:[primary],beforeFiles:null},
+  ]) {
+    assert.throws(()=>webProxy({rewrites}), /compiled API/);
+  }
+});
