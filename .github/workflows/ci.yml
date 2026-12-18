@@ -21,7 +21,10 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       # PostgreSQL 17 comes from the PostgreSQL project's own apt repository, checked against its published
       # signing key, and runs on the runner itself: no Docker Hub image, so its pull limits cannot stop CI.
       # The job makes its own temporary cluster on a free localhost port and removes it at the end. It
@@ -36,10 +39,29 @@ jobs:
       - name: Temporary PostgreSQL 17 cluster for this job
         working-directory: .
         run: scripts/ci/pg17-cluster.sh start
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: frontend/.nvmrc
+      - name: F30 policy and negative checks
+        working-directory: .
+        run: |
+          node scripts/ci/policy.mjs
+          node --test scripts/ci/policy.test.mjs
+      - name: F30 build API and verify evidence
+        working-directory: .
+        run: |
+          (cd backend && go mod download && go mod verify && CGO_ENABLED=0 go build -mod=readonly -trimpath -tags timetzdata -ldflags="-s -w" -o "$RUNNER_TEMP/api" ./cmd/api)
+          node scripts/ci/provenance.mjs record api "$RUNNER_TEMP/api" "$RUNNER_TEMP/evidence"
+          node scripts/ci/provenance.mjs verify api "$RUNNER_TEMP/api" "$RUNNER_TEMP/evidence"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: api-evidence
+          path: ${{ runner.temp }}/evidence/api.json
+          if-no-files-found: error
       - name: Formatting
         run: |
           unformatted=$(gofmt -l .)
@@ -66,9 +88,9 @@ jobs:
       # to compare with, which the step says and does not count as a pass of the comparison.
       - name: No breaking API change against main (F13)
         run: |
-          git fetch --depth=1 origin main
-          if git cat-file -e FETCH_HEAD:backend/internal/apicontract/contract.json 2>/dev/null; then
-            git show FETCH_HEAD:backend/internal/apicontract/contract.json > "$RUNNER_TEMP/contract-main.json"
+          git rev-parse --verify refs/remotes/origin/main
+          if git cat-file -e refs/remotes/origin/main:backend/internal/apicontract/contract.json 2>/dev/null; then
+            git show refs/remotes/origin/main:backend/internal/apicontract/contract.json > "$RUNNER_TEMP/contract-main.json"
             SPJ_CONTRACT_BASE="$RUNNER_TEMP/contract-main.json" go test -count=1 -v -run '^TestNoBreakingChange$' ./internal/apicontract/ | tee breaking.log
             ../scripts/ci/require-ran.sh breaking.log TestNoBreakingChange
           else
@@ -167,14 +189,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Full history: the runner builds the pre-B02 baseline and two earlier releases from their commits.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: PostgreSQL 17 from apt.postgresql.org
         run: scripts/ci/pg17-cluster.sh install
       - name: Temporary PostgreSQL 17 cluster for this job
         run: scripts/ci/pg17-cluster.sh start
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
@@ -200,7 +223,7 @@ jobs:
           exit $status
       - name: Keep the regression results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: regression-results
           path: regression-results/
@@ -220,7 +243,7 @@ jobs:
           exit $status
       - name: Keep the PR #41 main comparison results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: main41-comparison-results
           path: main41-results/
@@ -239,7 +262,7 @@ jobs:
           exit $status
       - name: Keep the PR #42 main comparison results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: main42-comparison-results
           path: main42-results/
@@ -260,14 +283,15 @@ jobs:
     env:
       SPJ_PG_BIN: /usr/lib/postgresql/17/bin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: PostgreSQL 17 from apt.postgresql.org
         run: scripts/ci/pg17-cluster.sh install
       - name: Temporary PostgreSQL 17 cluster for this job
         run: scripts/ci/pg17-cluster.sh start
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
@@ -309,14 +333,15 @@ jobs:
     env:
       SPJ_PG_BIN: /usr/lib/postgresql/17/bin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: PostgreSQL 17 from apt.postgresql.org
         run: scripts/ci/pg17-cluster.sh install
       - name: Temporary PostgreSQL 17 cluster for this job
         run: scripts/ci/pg17-cluster.sh start
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
@@ -353,12 +378,14 @@ jobs:
     env:
       SPJ_PG_BIN: /usr/lib/postgresql/17/bin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: PostgreSQL 17 from apt.postgresql.org
         run: scripts/ci/pg17-cluster.sh install
       - name: Temporary PostgreSQL 17 cluster for this job
         run: scripts/ci/pg17-cluster.sh start
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
@@ -397,10 +424,12 @@ jobs:
     env:
       SPJ_PG_BIN: /usr/lib/postgresql/17/bin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: PostgreSQL 17 from apt.postgresql.org
         run: scripts/ci/pg17-cluster.sh install
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
@@ -422,7 +451,7 @@ jobs:
           cat "$RUNNER_TEMP/recovery-report/report-source.md" | tee -a "$GITHUB_STEP_SUMMARY" || true
           exit $status
       - name: Hand the backup material to the restore runner
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: recovery-material
           path: ${{ runner.temp }}/recovery-material/
@@ -439,10 +468,12 @@ jobs:
     env:
       SPJ_PG_BIN: /usr/lib/postgresql/17/bin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: PostgreSQL 17 from apt.postgresql.org
         run: scripts/ci/pg17-cluster.sh install
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
@@ -452,7 +483,7 @@ jobs:
           go build -o "$RUNNER_TEMP/spj-api" ./cmd/api
           go test -c -o "$RUNNER_TEMP/recovery.test" ./internal/recovery
       - name: Fetch the backup material
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: recovery-material
           path: ${{ runner.temp }}/recovery-material
@@ -472,7 +503,7 @@ jobs:
           exit $status
       - name: Keep the drill report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: recovery-report
           path: ${{ runner.temp }}/recovery-report/
@@ -488,8 +519,10 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: frontend/.nvmrc
           cache: npm
@@ -502,4 +535,21 @@ jobs:
       - name: Test
         run: npm test
       - name: Build
+        env:
+          NEXT_STANDALONE: "1"
         run: npm run build
+      - name: F30 verify standalone web evidence
+        working-directory: .
+        run: |
+          mkdir -p "$RUNNER_TEMP/web/.next"
+          cp -a frontend/.next/standalone/. "$RUNNER_TEMP/web/"
+          cp -a frontend/.next/static "$RUNNER_TEMP/web/.next/"
+          cp -a frontend/public "$RUNNER_TEMP/web/"
+          tar -C "$RUNNER_TEMP/web" -czf "$RUNNER_TEMP/web.tar.gz" .
+          node scripts/ci/provenance.mjs record web "$RUNNER_TEMP/web.tar.gz" "$RUNNER_TEMP/evidence"
+          node scripts/ci/provenance.mjs verify web "$RUNNER_TEMP/web.tar.gz" "$RUNNER_TEMP/evidence"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: web-evidence
+          path: ${{ runner.temp }}/evidence/web.json
+          if-no-files-found: error
