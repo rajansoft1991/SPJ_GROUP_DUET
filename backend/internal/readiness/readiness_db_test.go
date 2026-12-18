@@ -516,7 +516,7 @@ func versions(t *testing.T) (previous, latest int64) {
 
 // newestTables names the table the newest migration adds, by version, so the upgrade and drift
 // cases look at the newest migration whatever it is. A new migration must be added here.
-var newestTables = map[int64]string{46: "demo_installations", 47: "role_assignment_types"}
+var newestTables = map[int64]string{46: "demo_installations", 47: "role_assignment_types", 48: "security_incidents"}
 
 func newestTable(t *testing.T) string {
 	t.Helper()

@@ -628,3 +628,12 @@ func (s *Service) endIdle(ctx context.Context, uid, sid uuid.UUID, meta ClientMe
 		UserAgent: meta.UserAgent, Entity: "session", EntityID: sid.String(),
 		Details: map[string]any{"idleLimitMinutes": int(s.cfg.IdleTimeout.Minutes())}})
 }
+
+// SuperAdminEmails lists the active super admins, who get security alerts (B05 F27).
+func (s *Service) SuperAdminEmails(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT email FROM users WHERE is_super_admin AND status = 'active' ORDER BY email`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}

@@ -160,6 +160,7 @@
   "actions": "identity",
   "attendance": "hr",
   "audit_log": "platform",
+  "security_incidents": "platform",
   "bank_clearances": "accounting",
   "bank_reconciliations": "accounting",
   "bom_lines": "inventory",
@@ -316,6 +317,7 @@
   "lib/entry-context.test.tsx": "identity",
   "lib/ewaybill.ts": "tax-compliance",
   "lib/f21-decision-path.test.ts": "client-shell",
+  "lib/f27-audit-time.test.ts": "client-shell",
   "lib/finance.ts": "accounting",
   "lib/form-context.ts": "identity",
   "lib/hr.ts": "hr",
@@ -940,6 +942,14 @@
    "tables": [
     "note_lines",
     "notes"
+   ]
+  },
+  {
+   "from": "platform",
+   "to": "identity",
+   "via": "B05 F27: a security alert names the user an incident is about",
+   "tables": [
+    "users"
    ]
   },
   {

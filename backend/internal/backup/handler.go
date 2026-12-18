@@ -190,7 +190,10 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"files": files, "folder": h.store.Dir(), "problem": problem})
 }
 
-func (h *Handler) note(r *http.Request, action, name string, details map[string]any) {
+// note records a backup action. Download and delete record first and are refused when the
+// audit trail cannot be written (B05 F27); create and upload record after the file exists, and a
+// failed entry is alerted and spooled for reconciliation.
+func (h *Handler) note(r *http.Request, action, name string, details map[string]any) error {
 	p := auth.FromContext(r.Context())
 	e := audit.Entry{Action: action, Entity: "backup", EntityID: name, IP: httpx.ClientIP(r),
 		UserAgent: r.UserAgent(), Details: details}
@@ -200,7 +203,12 @@ func (h *Handler) note(r *http.Request, action, name string, details map[string]
 	if sc := authz.ScopeFrom(r.Context()); sc != nil {
 		e.CompanyID = &sc.Perms.Company.ID
 	}
-	audit.Write(r.Context(), h.pool, e)
+	return audit.Record(r.Context(), h.pool, e)
+}
+
+func auditDown(w http.ResponseWriter) {
+	httpx.Fail(w, http.StatusServiceUnavailable, "audit_unavailable",
+		"This cannot be done now because the audit trail cannot be written. Nothing was changed. Please try again later.")
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
@@ -218,7 +226,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusInternalServerError, "backup_failed", "The backup could not be made: "+err.Error())
 		return
 	}
-	h.note(r, "backup.created", f.Name, map[string]any{"size": f.Size})
+	_ = h.note(r, "backup.created", f.Name, map[string]any{"size": f.Size}) // alerted and spooled on failure
 	httpx.JSON(w, http.StatusCreated, f)
 }
 
@@ -253,7 +261,7 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusInternalServerError, "upload_failed", "The file could not be saved. Please try again.")
 		return
 	}
-	h.note(r, "backup.uploaded", f.Name, map[string]any{"size": f.Size, "file": original})
+	_ = h.note(r, "backup.uploaded", f.Name, map[string]any{"size": f.Size, "file": original}) // alerted and spooled on failure
 	httpx.JSON(w, http.StatusCreated, f)
 }
 
@@ -276,7 +284,21 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup could not be read.")
 		return
 	}
-	h.note(r, "backup.downloaded", name, nil)
+	if p := auth.FromContext(r.Context()); p != nil {
+		until, err := audit.ExportsPausedUntil(r.Context(), h.pool, p.UserID)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		if !until.IsZero() {
+			httpx.Fail(w, http.StatusTooManyRequests, "exports_paused", audit.PausedMessage(until))
+			return
+		}
+	}
+	if h.note(r, "backup.downloaded", name, nil) != nil {
+		auditDown(w)
+		return
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.Header().Set("Cache-Control", "no-store")
@@ -290,6 +312,14 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.mu.Unlock()
+	if _, err := h.store.Path(name); err != nil {
+		httpx.Fail(w, http.StatusNotFound, "not_found", "That backup is not there any more.")
+		return
+	}
+	if h.note(r, "backup.deleted", name, nil) != nil {
+		auditDown(w)
+		return
+	}
 	if err := h.store.Delete(name); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			httpx.Fail(w, http.StatusNotFound, "not_found", "That backup is not there any more.")
@@ -299,7 +329,6 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup could not be deleted.")
 		return
 	}
-	h.note(r, "backup.deleted", name, nil)
 	w.WriteHeader(http.StatusNoContent)
 }
 

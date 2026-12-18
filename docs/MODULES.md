@@ -229,12 +229,12 @@ flowchart TD
 
 - Go packages: none
 - Tables: none
-- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api.ts`, `lib/documents.ts`, `lib/f21-decision-path.test.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
+- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api.ts`, `lib/documents.ts`, `lib/f21-decision-path.test.ts`, `lib/f27-audit-time.test.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
 
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 
 - Go packages: `internal/audit`, `internal/config`, `internal/db`, `internal/httpx`, `internal/mail`, `internal/testdb`
-- Tables: `audit_log`
+- Tables: `audit_log`, `security_incidents`
 - Frontend: `app/c/[companyId]/admin/audit`
 
 **Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
@@ -437,6 +437,7 @@ flowchart TD
 | ledger-engine | sales | pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, sales_invoice_lines, sales_invoices | posting sources: reads the documents it turns into journals |
 | ledger-engine | stock-engine | stock_moves | posting sources: reads the documents it turns into journals |
 | ledger-engine | trade-documents | note_lines, notes | posting sources: reads the documents it turns into journals |
+| platform | identity | users | B05 F27: a security alert names the user an incident is about |
 | masters | identity | actions, resources, role_assignments, role_permissions, users | who may edit shared masters |
 | masters | inventory | items | units in use by items before a unit is closed |
 | masters | organisation | companies, company_groups | company, branch and business type context |

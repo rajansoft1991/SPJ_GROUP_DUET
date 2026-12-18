@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"spjerp/internal/admin"
+	"spjerp/internal/audit"
 	"spjerp/internal/auth"
 	"spjerp/internal/authz"
 	"spjerp/internal/backup"
@@ -41,8 +42,9 @@ import (
 // server is the API's router and the readiness monitor that run starts. newServer registers every
 // route; the F13 route inventory and contract tests build the same router.
 type server struct {
-	router *chi.Mux
-	ready  *readiness.Monitor
+	router    *chi.Mux
+	ready     *readiness.Monitor
+	incidents *audit.Notifier
 }
 
 // newServer builds the handlers and the versioned router. It opens nothing and starts nothing.
@@ -197,5 +199,5 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 			})
 		}) // backup guard and readiness gate
 	})
-	return &server{router: r, ready: ready}, nil
+	return &server{router: r, ready: ready, incidents: &audit.Notifier{Pool: pool, Mail: auth.NewMailer(cfg), Admins: authSvc.SuperAdminEmails}}, nil
 }
