@@ -8,6 +8,7 @@ package backup
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -175,11 +176,11 @@ func (s *Store) List() ([]File, error) {
 	}
 	files := []File{}
 	for _, e := range entries {
-		if e.IsDir() || !validName.MatchString(e.Name()) {
+		if !e.Type().IsRegular() || !validName.MatchString(e.Name()) {
 			continue
 		}
 		info, err := e.Info()
-		if err != nil {
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		files = append(files, File{Name: e.Name(), Size: info.Size(), CreatedAt: info.ModTime(), Kind: kindOf(e.Name())})
@@ -194,11 +195,11 @@ func (s *Store) Path(name string) (string, error) {
 		return "", os.ErrNotExist
 	}
 	p := filepath.Join(s.dir, name)
-	info, err := os.Stat(p)
+	info, err := os.Lstat(p)
 	if err != nil {
 		return "", err
 	}
-	if info.IsDir() {
+	if !info.Mode().IsRegular() {
 		return "", os.ErrNotExist
 	}
 	return p, nil
@@ -215,7 +216,16 @@ func (s *Store) Create(ctx context.Context, prefix string) (File, error) {
 	}
 	name := s.newName(prefix)
 	p := filepath.Join(s.dir, name)
-	part := p + ".part"
+	// Reserve a private file before invoking pg_dump. Do not follow old partial files.
+	file, err := os.CreateTemp(s.dir, ".backup-*.part")
+	if err != nil {
+		return File{}, err
+	}
+	part := file.Name()
+	defer os.Remove(part)
+	if err := file.Close(); err != nil {
+		return File{}, err
+	}
 	cmd, err := s.command(ctx, "pg_dump", "--format=custom", "--no-owner", "--file="+part, "--dbname="+s.dbURL)
 	if err != nil {
 		return File{}, err
@@ -240,17 +250,29 @@ func (s *Store) Save(ctx context.Context, original string, body io.Reader) (File
 	if err := os.MkdirAll(s.dir, 0o750); err != nil {
 		return File{}, err
 	}
-	name := s.newName("uploaded-")
-	if base := cleanBase(original); base != "" {
-		name = strings.TrimSuffix(name, ".dump") + "-" + base + ".dump"
+	if !strings.EqualFold(filepath.Ext(original), ".dump") {
+		return File{}, ErrNotBackup
 	}
+	// Never use the sender's filename in storage, response paths or audit entries.
+	name := strings.TrimSuffix(s.newName("uploaded-"), ".dump") + "-" + rand.Text() + ".dump"
 	p := filepath.Join(s.dir, name)
 	part := p + ".part"
-	f, err := os.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return File{}, err
 	}
-	_, err = io.Copy(f, body)
+	// Only custom format dumps are accepted. Validate the signature before
+	// storing a large body, and check the catalogue with pg_restore below.
+	var magic [5]byte
+	if _, err = io.ReadFull(body, magic[:]); err == io.EOF || err == io.ErrUnexpectedEOF || (err == nil && string(magic[:]) != "PGDMP") {
+		err = ErrNotBackup
+	}
+	if err == nil {
+		_, err = f.Write(magic[:])
+	}
+	if err == nil {
+		_, err = io.Copy(f, body)
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -275,18 +297,6 @@ func (s *Store) Save(ctx context.Context, original string, body io.Reader) (File
 
 // ErrNotBackup means a file is not a pg_dump custom-format backup.
 var ErrNotBackup = errors.New("not a database backup")
-
-var unsafeChars = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
-
-// cleanBase turns an uploaded file's name into a short safe part of the stored name.
-func cleanBase(original string) string {
-	base := strings.TrimSuffix(filepath.Base(strings.ReplaceAll(original, "\\", "/")), filepath.Ext(original))
-	base = strings.Trim(unsafeChars.ReplaceAllString(base, "_"), "_-")
-	if len(base) > 60 {
-		base = base[:60]
-	}
-	return base
-}
 
 // Verify checks that pg_restore can read a file's table of contents.
 func (s *Store) Verify(ctx context.Context, path string) error {

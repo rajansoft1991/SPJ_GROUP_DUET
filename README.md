@@ -52,7 +52,7 @@ npm install
 npm run dev
 ```
 
-If port 3000 is taken, Next picks the next free port. Then set `APP_BASE_URL` in `backend\.env` to that address, so password-reset and invitation links in emails point to the right place. In development those emails are written to the API log instead of being sent.
+If port 3000 is taken, Next picks the next free port. Then set `APP_BASE_URL` in `backend\.env` to that address, so password-reset and invitation links in emails point to the right place. Without SMTP, delivery is disabled and no links are logged. Use a private local SMTP sink with synthetic accounts for development.
 
 **Email.** To send invoices and reset or invitation links by email, set an SMTP account in `backend\.env`:
 

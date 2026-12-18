@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"spjerp/internal/tax"
 )
@@ -56,6 +57,9 @@ func Template(columns []string, examples ...[]string) []byte {
 // ReadRows parses the file into its rows, checking the headings. A row with nothing in any
 // column of skipBlank (all columns when it is empty) is skipped.
 func ReadRows(text string, columns []string, maxRows int, skipBlank ...string) ([]Row, []Error) {
+	if len(text) > 1<<20 || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || strings.ContainsRune(text, utf8.RuneError) {
+		return nil, []Error{{Message: "Use a UTF-8 CSV without binary data or decoding errors, up to 1 MiB."}}
+	}
 	text = strings.TrimPrefix(text, "\uFEFF")
 	cr := csv.NewReader(strings.NewReader(text))
 	cr.FieldsPerRecord = -1
@@ -66,7 +70,11 @@ func ReadRows(text string, columns []string, maxRows int, skipBlank ...string) (
 	}
 	index := map[string]int{}
 	for i, h := range head {
-		index[strings.ToLower(strings.TrimSpace(h))] = i
+		key := strings.ToLower(strings.TrimSpace(h))
+		if _, seen := index[key]; seen || key == "" {
+			return nil, []Error{{Row: 1, Message: "Use distinct, nonempty column headings."}}
+		}
+		index[key] = i
 	}
 	var errs []Error
 	for _, c := range columns {
@@ -90,6 +98,9 @@ func ReadRows(text string, columns []string, maxRows int, skipBlank ...string) (
 		n++
 		if err != nil {
 			return nil, []Error{{Row: n, Message: "This row cannot be read: " + err.Error()}}
+		}
+		if len(rec) > len(head) {
+			return nil, []Error{{Row: n, Message: "This row contains more fields than the header."}}
 		}
 		if n-1 > maxRows {
 			return nil, []Error{{Message: fmt.Sprintf("A file can have up to %d rows. Split it into smaller files.", maxRows)}}

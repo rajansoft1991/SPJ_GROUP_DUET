@@ -10,7 +10,6 @@ package reports
 import (
 	"bytes"
 	"context"
-	"encoding/csv"
 	"errors"
 	"net/http"
 	"time"
@@ -207,10 +206,10 @@ func (h *Handler) period(q *req, bad map[string]string) (from, to time.Time, err
 }
 
 // newCSV starts a CSV file with the byte order mark spreadsheets need to read UTF-8.
-func newCSV() (*bytes.Buffer, *csv.Writer) {
+func newCSV() (*bytes.Buffer, *tax.CSVWriter) {
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
-	return &buf, csv.NewWriter(&buf)
+	return &buf, tax.NewCSVWriter(&buf)
 }
 
 func sendCSV(w http.ResponseWriter, name string, body []byte) {

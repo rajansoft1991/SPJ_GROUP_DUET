@@ -181,7 +181,7 @@ func spool(ctx context.Context, e Entry, inTx bool) {
 	}
 	ev := spooled{ID: uuid.New(), Entry: e, RequestID: middleware.GetReqID(ctx), SpooledAt: time.Now(), RolledBack: inTx, Error: "audit write failed"}
 	if err := publish(*dir, ev); err != nil {
-		slog.Error("SECURITY ALERT: audit spool not writable", "err", err)
+		slog.Error("SECURITY ALERT: audit spool not writable")
 	}
 }
 

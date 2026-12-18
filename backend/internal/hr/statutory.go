@@ -2,7 +2,6 @@ package hr
 
 import (
 	"bytes"
-	"encoding/csv"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -187,7 +186,7 @@ func (h *Handler) exportESI(w http.ResponseWriter, r *http.Request) {
 	end := month.AddDate(0, 1, -1)
 	var missing []string
 	var buf bytes.Buffer
-	c := csv.NewWriter(&buf)
+	c := tax.NewCSVWriter(&buf)
 	_ = c.Write([]string{"IP Number", "IP Name", "No of Days for which wages paid/payable during the month", "Total Monthly Wages",
 		"Reason Code for Zero workings days", "Last Working Day"})
 	n := 0

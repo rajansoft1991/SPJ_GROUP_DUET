@@ -2,7 +2,6 @@ package sales
 
 import (
 	"bytes"
-	"encoding/csv"
 	"fmt"
 	"net/http"
 
@@ -25,7 +24,7 @@ func (h *Handler) exportInvoices(w http.ResponseWriter, r *http.Request) {
 	}
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF}) // byte order mark, so Excel reads the file as UTF-8
-	cw := csv.NewWriter(&buf)
+	cw := tax.NewCSVWriter(&buf)
 	_ = cw.Write([]string{"Invoice number", "Status", "Invoice date", "Due date", "Customer", "Customer GSTIN",
 		"Place of supply", "Branch", "Taxable value", "CGST", "SGST", "IGST", "Round off", "Total", "Reference"})
 	n := 0

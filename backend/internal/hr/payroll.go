@@ -2,7 +2,6 @@ package hr
 
 import (
 	"bytes"
-	"encoding/csv"
 	"errors"
 	"fmt"
 	"net/http"
@@ -773,7 +772,7 @@ func (h *Handler) exportRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var buf bytes.Buffer
-	c := csv.NewWriter(&buf)
+	c := tax.NewCSVWriter(&buf)
 	_ = c.Write([]string{"Code", "Name", "Designation", "Paid days", "Basic", "HRA", "Special allowance", "Other earnings", "Gross",
 		"PF", "ESI", "Professional tax", "TDS", "Other deductions", "Total deductions", "Net pay", "Employer PF", "Employer ESI",
 		"Bank", "Account number", "IFSC", "PAN", "UAN"})

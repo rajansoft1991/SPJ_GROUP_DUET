@@ -2,16 +2,21 @@
 package httpx
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 )
 
@@ -62,13 +67,34 @@ func Internal(w http.ResponseWriter, r *http.Request, err error) {
 		Fail(w, pr.Status, pr.Code, pr.Message)
 		return
 	}
-	slog.Error("request failed", "err", err, "path", r.URL.Path, "request_id", middleware.GetReqID(r.Context()))
+	slog.Error("request failed", "error_type", fmt.Sprintf("%T", err), "path", routeName(r), "request_id", middleware.GetReqID(r.Context()))
 	Fail(w, http.StatusInternalServerError, "internal", "Something went wrong. Please try again.")
 }
 
 // Decode reads a JSON body of at most 1 MiB and rejects unknown fields.
 func Decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	var body io.Reader = http.MaxBytesReader(w, r.Body, 1<<20)
+	// The CSV endpoints accept text inside a single, bounded UTF-8 JSON envelope.
+	// Read to EOF so trailing bytes cannot escape the limit on chunked requests.
+	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/import") {
+		kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || kind != "application/json" || (params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8")) {
+			Fail(w, 415, "unsupported_type", "Submit the CSV as UTF-8 JSON.")
+			return false
+		}
+		raw, err := io.ReadAll(body)
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			Fail(w, 413, "too_large", "The import request exceeds 1 MiB. Split the file.")
+			return false
+		}
+		if err != nil || !utf8.Valid(raw) || !json.Valid(raw) || bytes.TrimSpace(raw)[0] != '{' {
+			Fail(w, 400, "bad_request", "Expected a single UTF-8 JSON object.")
+			return false
+		}
+		body = bytes.NewReader(raw)
+	}
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
 		Fail(w, http.StatusBadRequest, "bad_request", "The request body is not valid JSON.")
@@ -114,6 +140,13 @@ func SecurityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+func routeName(r *http.Request) string {
+	if c := chi.RouteContext(r.Context()); c != nil && c.RoutePattern() != "" {
+		return c.RoutePattern()
+	}
+	return "unmatched"
+}
+
 // Logger writes one structured log line per request.
 func Logger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +157,7 @@ func Logger(next http.Handler) http.Handler {
 			return
 		}
 		slog.Info("http",
-			"method", r.Method, "path", r.URL.Path, "status", ww.Status(),
+			"method", r.Method, "path", routeName(r), "status", ww.Status(),
 			"ms", time.Since(start).Milliseconds(), "request_id", middleware.GetReqID(r.Context()))
 	})
 }

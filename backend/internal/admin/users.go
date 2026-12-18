@@ -620,7 +620,7 @@ func (h *Handler) inviteUser(w http.ResponseWriter, r *http.Request) {
 	msg := fmt.Sprintf("%s now has %s at %s.", name, c.roleName, c.node.Name)
 	if created {
 		if err := h.auth.SendInvite(q.ctx, uid, q.p.FullName, q.nodes.company.Name); err != nil {
-			slog.Error("invite email failed", "err", err, "user", uid)
+			slog.Error("invite email failed", "user", uid)
 			msg = fmt.Sprintf("%s was added, but the invitation email failed. Use Send invitation to try again.", name)
 		} else {
 			msg = fmt.Sprintf("Invitation queued for %s. The link works for 72 hours.", in.Email)

@@ -1,6 +1,6 @@
-# F28 · Browser, API and network boundaries · BLOCKED
+# F28 · Browser, API and network boundaries · PENDING
 
-**Status:** BLOCKED (B05, 2026-12-18). Not verified. F29 not started, because B05 allows F29 only after F28 is verified.
+**Status:** PENDING for development, unverified. See [the owner decision](CONTINUITY.md#f28-staging-deferral). F29 can proceed. Production is on hold until staging proof passes.
 
 ## Why
 

@@ -2,7 +2,6 @@ package hr
 
 import (
 	"bytes"
-	"encoding/csv"
 	"errors"
 	"fmt"
 	"net/http"
@@ -587,7 +586,7 @@ func (h *Handler) exportEmployees(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var buf bytes.Buffer
-	c := csv.NewWriter(&buf)
+	c := tax.NewCSVWriter(&buf)
 	head := []string{"Code", "Name", "Branch", "Designation", "Department", "Phone", "Email", "Joining date", "Leaving date", "Date of birth", "PAN", "UAN", "ESI number"}
 	if q.seesSalary() {
 		head = append(head, "Basic", "HRA", "Special allowance", "Monthly gross", "PF", "ESI", "Professional tax", "Monthly TDS")

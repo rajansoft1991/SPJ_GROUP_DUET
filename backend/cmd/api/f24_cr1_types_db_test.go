@@ -551,6 +551,20 @@ func f24cr1(t *testing.T, access, op string) {
 			t.Errorf("deny ineffective: %d", st)
 		}
 	})
+	t.Run("F29 email input limits", func(t *testing.T) {
+		path := invoices + "/" + retOK + "/email"
+		addr := "limit@example.invalid"
+		for key, value := range map[string]string{
+			"subject": strings.Repeat("s", 201), "message": strings.Repeat("m", 5001), "cc": strings.Repeat(addr+",", 10), "to": "invalid-address",
+		} {
+			body := map[string]string{"to": addr}
+			body[key] = value
+			st, _ := call(t, f.admin, f.ts.URL, "POST", path, body, nil)
+			if st != 422 || len(sink.to(addr)) != 0 {
+				t.Errorf("invalid %s, status %d or unexpected SMTP traffic", key, st)
+			}
+		}
+	})
 	t.Run("CR2 invoice email gate", func(t *testing.T) {
 		path := invoices + "/" + retOK + "/email"
 		addr := "buyer@example.invalid"

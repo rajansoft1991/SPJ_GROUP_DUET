@@ -138,11 +138,3 @@ func FiscalYear(d time.Time, startMonth int) string {
 	}
 	return fmt.Sprintf("%02d%02d", y%100, (y+1)%100)
 }
-
-// SafeCell stops a spreadsheet from running text typed by users as a formula.
-func SafeCell(s string) string {
-	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
-		return "'" + s
-	}
-	return s
-}

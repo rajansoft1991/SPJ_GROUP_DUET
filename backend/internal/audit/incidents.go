@@ -47,7 +47,7 @@ func (n *Notifier) Run(ctx context.Context, every time.Duration) {
 	defer t.Stop()
 	for {
 		if err := n.Once(ctx); err != nil {
-			slog.Error("security incident alert not sent", "err", err)
+			slog.Error("security incident alert not sent")
 		}
 		select {
 		case <-ctx.Done():

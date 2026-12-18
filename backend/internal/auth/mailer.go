@@ -19,22 +19,17 @@ type Mailer interface {
 
 func NewMailer(cfg config.Config) Mailer {
 	if cfg.SMTP.Host == "" {
-		return logMailer{dev: cfg.IsDev()}
+		return logMailer{}
 	}
 	return smtpMailer{cfg: cfg}
 }
 
-// logMailer writes emails to the log; in development the body (with any link) is included.
-type logMailer struct{ dev bool }
+// Never log account addresses, message content or recovery links, even in development.
+type logMailer struct{}
 
 func (logMailer) DeliveryDisabled() bool { return true }
-
-func (m logMailer) Send(_ context.Context, to, subject, body string) error {
-	if m.dev {
-		slog.Info("email (SMTP not configured, not sent)", "to", to, "subject", subject, "body", "\n"+body)
-	} else {
-		slog.Warn("email dropped: SMTP not configured", "to", to, "subject", subject)
-	}
+func (logMailer) Send(context.Context, string, string, string) error {
+	slog.Warn("mail delivery disabled: SMTP not configured")
 	return nil
 }
 
@@ -64,7 +59,7 @@ func (s *Service) sendAsync(to, subject, body string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := s.mail.Send(ctx, to, subject, body); err != nil {
-			slog.Error("send email", "err", err, "subject", subject)
+			slog.Error("mail delivery failed")
 		}
 	}()
 }
