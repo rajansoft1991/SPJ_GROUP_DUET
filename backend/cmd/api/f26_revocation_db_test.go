@@ -189,16 +189,14 @@ func TestF26Revocation(t *testing.T) {
 		// As if midnight passed: the end date is now in the past, and nothing bumped a version.
 		f.run(`UPDATE role_assignments SET valid_to = current_date - 1 WHERE id = $1`, grants["e1"])
 		start := time.Now()
-		for {
-			if status(t, b, cl, "GET", list, nil) == 403 && status(t, a, cl, "GET", list, nil) == 403 {
-				break
+		for _, ts := range []*httptest.Server{a, b} {
+			if st := status(t, ts, cl, "GET", list, nil); st != 403 {
+				t.Errorf("first request on warm server after expiry: %d", st)
 			}
-			if time.Since(start) > 60*time.Second {
-				t.Fatal("an ended grant still worked after 60 seconds")
-			}
-			time.Sleep(2 * time.Second)
 		}
-		t.Logf("ended grant refused on both servers after %s (limit 60 s)", time.Since(start).Round(time.Second))
+		if time.Since(start) > 60*time.Second {
+			t.Error("revocation deadline exceeded")
+		}
 	})
 
 	t.Run("6 a write rechecks rights inside its transaction before it changes anything", func(t *testing.T) {
@@ -221,6 +219,11 @@ func TestF26Revocation(t *testing.T) {
 		if err := write(); err != nil {
 			t.Fatalf("write with current rights: %v", err)
 		}
+		p.AccessDeadline = time.Now().Add(-time.Minute)
+		if err := write(); err == nil || f.one("SELECT count(*)::text FROM f26_probe") != "1" {
+			t.Fatal("expired transaction was saved")
+		}
+		p.AccessDeadline = time.Time{}
 		// Rights changed (on any server) after this request started: the write stops, nothing saved.
 		f.run(`UPDATE users SET perm_version = perm_version + 1 WHERE id = $1`, f.ids["w1"])
 		var pr *httpx.Problem
@@ -252,9 +255,28 @@ func TestF26Revocation(t *testing.T) {
 		if waited < 300*time.Millisecond {
 			t.Fatalf("the rights change did not wait for the write in progress (%s)", waited)
 		}
-		// The session ending also stops the next write.
-		f.run(`UPDATE sessions SET revoked_at = now() WHERE id = $1`, sid)
+		// The session change must wait for the write or that write must roll back.
 		p.PermVersion = version + 2
+		inside = make(chan struct{})
+		go func() {
+			done <- db.WithTx(ctx, f.pool, func(tx pgx.Tx) error {
+				close(inside)
+				time.Sleep(350 * time.Millisecond)
+				_, err := tx.Exec(ctx, "INSERT INTO f26_probe VALUES (3)")
+				return err
+			})
+		}()
+		select {
+		case <-inside:
+		case err := <-done:
+			t.Fatalf("guard before revocation: %v", err)
+		}
+		start = time.Now()
+		f.run(`UPDATE sessions SET revoked_at = now() WHERE id = $1`, sid)
+		elapsed := time.Since(start)
+		if err := <-done; err == nil && elapsed < 250*time.Millisecond {
+			t.Error("session revocation committed before the guarded write")
+		}
 		if err := write(); !errors.As(err, &pr) || pr.Status != 401 {
 			t.Fatalf("write after the session ended: %v, want 401", err)
 		}

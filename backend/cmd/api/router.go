@@ -51,7 +51,7 @@ type server struct {
 func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, runtimeRole string) (*server, error) {
 	authSvc := auth.NewService(pool, cfg, auth.NewMailer(cfg))
 	// Every transaction in a signed-in request rechecks the user's rights first (B05 F26).
-	db.SetTxGuard(pool, auth.RecheckInTx)
+	db.SetTxGuard(pool, auth.RecheckInTx, auth.CheckDeadline)
 	authH := auth.NewHandler(authSvc, cfg)
 	engine := authz.NewEngine(pool)
 	authzH := authz.NewHandler(engine, authSvc)

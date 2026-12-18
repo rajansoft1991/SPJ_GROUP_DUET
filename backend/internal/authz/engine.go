@@ -33,7 +33,7 @@ type cached struct {
 }
 
 // cacheTTL bounds how long a cached set can outlive a change that no perm_version bump covers on
-// another server (an org or module change there, or a grant reaching its end date at midnight).
+// another server (an org or module change there). Expiry changes AuthorityKey on the first request.
 // BumpEpoch clears only this server's cache, so this is the cross-server limit: the owner's rule
 // is at most 60 seconds (B05 F26, docs/F26_REVOCATION.md).
 const cacheTTL = 30 * time.Second
@@ -309,7 +309,7 @@ func matchWide(a assignment, c *Company) (Grant, bool) {
 // Load returns the user's permission set in a company, from cache when possible.
 func (e *Engine) Load(ctx context.Context, p *auth.Principal, companyID uuid.UUID) (*PermissionSet, error) {
 	version := fmt.Sprintf("%d.%d", p.PermVersion, e.epoch.Load())
-	key := fmt.Sprintf("%s:%s:%s:%t", p.UserID, companyID, version, p.SuperAdmin)
+	key := fmt.Sprintf("%s:%s:%s:%t", p.UserID, companyID, version, p.SuperAdmin) + ":" + p.AuthorityKey
 
 	e.mu.RLock()
 	c, ok := e.cache[key]
