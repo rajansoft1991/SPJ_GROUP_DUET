@@ -12,29 +12,45 @@ if [ "${1:-}" = now ]; then source=manual; fi
 
 # Only fixed tokens and UTC time enter the support stream. Keep pg_dump stderr private.
 failure() {
-	printf 'time=%s level=ERROR msg=backup_failed source=%s stage=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$source" "$1" >&2
+	# Start a fresh line even if a tool did not terminate its diagnostic.
+	printf '\ntime=%s level=ERROR msg=backup_failed source=%s stage=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$source" "$1" >&2
 	return 1
 }
 chown "$API_UID:$API_UID" /backups || { failure directory; exit 1; }
 
+# A same-directory hard link publishes a complete file atomically without
+# overwriting a concurrent run. The first writer keeps the familiar name.
+publish() {
+	if [ ! -e "$file" ] && [ ! -L "$file" ] && ln "$part" "$file" 2>/dev/null; then
+		return 0
+	fi
+	[ -f "$file" ] || return 1
+	file="${file%.dump}-${part##*.}.dump"
+	[ ! -e "$file" ] && [ ! -L "$file" ] && ln "$part" "$file"
+}
+
 dump() {
-	file="/backups/spj-$(date +%Y-%m-%d_%H%M).dump"
+	stamp=$(date +%Y-%m-%d_%H%M) || { failure directory; return 1; }
+	file="/backups/spj-$stamp.dump"
+	# Each run owns a distinct temporary path outside the *.dump inventory.
+	part=$(mktemp "/backups/.spj-$stamp.part.XXXXXX") || { failure directory; return 1; }
 	# The scheduler calls dump in a conditional, so set -e alone cannot guard these steps.
-	if ! pg_dump -Fc -f "$file.part"; then
-		rm -f "$file.part" || :
+	if ! pg_dump -Fc -f "$part"; then
+		rm -f "$part" || :
 		failure dump
 		return 1
 	fi
-	if ! chown "$API_UID:$API_UID" "$file.part"; then
-		rm -f "$file.part" || :
+	if ! chown "$API_UID:$API_UID" "$part"; then
+		rm -f "$part" || :
 		failure ownership
 		return 1
 	fi
-	if ! mv "$file.part" "$file"; then
-		rm -f "$file.part" || :
+	if ! publish; then
+		rm -f "$part" || :
 		failure publish
 		return 1
 	fi
+	rm -f "$part" || { failure publish; return 1; }
 	echo "backup written: $file ($(du -h "$file" | cut -f1))"
 	if ! find /backups -name 'spj-*.dump' -mtime +"${BACKUP_KEEP_DAYS:-14}" -delete; then
 		failure retention

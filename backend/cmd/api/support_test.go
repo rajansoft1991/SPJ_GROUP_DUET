@@ -156,3 +156,22 @@ func TestLegacyBackupWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestBackupMarkerAfterUnterminatedDiagnostic(t *testing.T) {
+	const pool = "time=2026-12-18T09:20:00Z level=INFO msg=pool busy=1 max=20 waits=0 ready=true\n"
+	const marker = "time=2026-12-18T09:20:00Z level=ERROR msg=backup_failed source=scheduled stage=dump"
+	for _, prefix := range []string{"private diagnostic", "private diagnostic\n", "private diagnostic\r\n"} {
+		var report, alerts bytes.Buffer
+		input := pool + prefix + marker + "\n" + marker + " trailing-private-text\n"
+		if err := supportBundle(strings.NewReader(input), &report, &alerts); err != nil {
+			t.Fatal(err)
+		}
+		var got supportEvent
+		if json.Unmarshal(alerts.Bytes(), &got) != nil || got.Kind != "backup_failed" || got.Source != "scheduled" || got.Stage != "dump" {
+			t.Fatal("expected exactly one scheduled failure")
+		}
+		if strings.Contains(report.String()+alerts.String(), "private") || strings.Count(report.String(), "backup_failed") != 1 {
+			t.Fatal("unsafe or incomplete report")
+		}
+	}
+}

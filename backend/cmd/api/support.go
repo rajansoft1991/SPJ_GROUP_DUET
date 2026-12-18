@@ -34,12 +34,14 @@ func observePool(ctx context.Context, pool *pgxpool.Pool, ready *readiness.Monit
 	}
 }
 
-// Only exact API and backup service records are eligible. Never copy a raw line,
+// Only exact API records and typed backup markers are eligible. Never copy a raw line,
 // free text, arbitrary JSON keys, error detail or a user-supplied identifier.
 const prefix = `^time=([^ ]+) level=INFO msg=`
 
 var (
-	backupRecord = regexp.MustCompile(`^time=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) level=ERROR msg=backup_failed source=(scheduled|manual) stage=(directory|dump|ownership|publish|retention)$`)
+	// A tool diagnostic may precede the marker without a newline in older logs.
+	// Match only the fixed UTC marker at the end and discard the entire prefix.
+	backupRecord = regexp.MustCompile(`time=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) level=ERROR msg=backup_failed source=(scheduled|manual) stage=(directory|dump|ownership|publish|retention)$`)
 	httpRecord   = regexp.MustCompile(prefix + `http area=(signin|backup|readiness|other) status=([1-5][0-9]{2}) ms=([0-9]{1,12}) request_id=([A-Z2-7]{26})$`)
 	poolRecord   = regexp.MustCompile(prefix + `pool busy=([0-9]{1,9}) max=([1-9][0-9]{0,8}) waits=([0-9]{1,18}) ready=(true|false)$`)
 )

@@ -45,3 +45,9 @@ The daily job emits a UTC failure marker on stderr for directory access, dump, o
 For API backups, the private error log includes the server-issued HTTP request ID. Match it to the access log, response header and report. A 503 from the readiness or restore gate remains an app_error without an inferred failed dump. Standalone scheduled jobs have no HTTP request ID. Correlate those by UTC time, source and stage.
 
 From the root, run `bash scripts/ci/backup-alert-test.sh /absolute/path/to/api` on Linux. The test substitutes temporary storage and fixture tools, checks both execution modes and verifies that the bundle and receiver exclude tool stderr. From backend, run `go test -count=1 ./internal/backup ./cmd/api -run 'TestBackupFailureRequestID|TestScheduledBackupAlert|TestLegacyBackupWindow|TestSupport'` for real handler failures, mixed windows and parsing.
+
+## Concurrent backups and incomplete diagnostic lines
+
+The scheduled and manual shell jobs write to separate hidden temporary files. Publication uses a same-directory hard link that cannot replace an existing file. The first successful writer keeps the minute-based filename. Additional runs use a unique suffix before .dump. The backup folder must support hard links. If publication fails, the job reports a publish failure and leaves earlier backups in place. Inspect the published name in the job output when selecting a restore. The normal list and retention rules cover both forms.
+
+The job starts each failure marker on a new line even when the preceding tool diagnostic lacks a line ending. The collector also handles a complete UTC failure marker at the end of an older joined line. It discards the preceding text, accepts only known sources and stages, and rejects trailing data. The shell drill forces a manual and a scheduled writer to overlap, checks both contents and verifies their checksums again after a third same-minute backup.

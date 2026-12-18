@@ -10,8 +10,18 @@ mkdir backups bin
 export PATH="$PWD/bin:$PATH" BACKUP_TIME=02:30
 cat > bin/pg_dump <<'SH'
 #!/bin/sh
-printf 'fixture' > "$3"
-if [ "$CASE" = dump ]; then echo "private-stderr" >&2; exit 1; fi
+printf '%s' "${WRITER:-fixture}" > "$3"
+if [ "$CASE" = dump ]; then printf 'private-stderr' >&2; exit 1; fi
+# Both writers must finish writing before either one can publish.
+if [ "$CASE" = overlap ]; then
+  printf '%s' "$3" > "$WRITER.ready"
+  tries=0
+  until [ -s manual.ready ] && [ -s scheduled.ready ]; do
+    tries=$((tries+1))
+    [ "$tries" -lt 200 ] || exit 2
+    /bin/sleep 0.02
+  done
+fi
 SH
 cat > bin/date <<'SH'
 #!/bin/sh
@@ -24,13 +34,13 @@ SH
 cat > bin/chown <<'SH'
 #!/bin/sh
 case "$2" in
-  *.part) [ "$CASE" != ownership ] ;;
+  *.part.*) [ "$CASE" != ownership ] ;;
   *) [ "$CASE" != directory ] ;;
 esac
 SH
 printf '#!/bin/sh\nexit 7\n' > bin/sleep
 printf '#!/bin/sh\n[ "$CASE" != retention ]\n' > bin/find
-printf '#!/bin/sh\n[ "$CASE" != publish ] && exec /bin/mv "$@"\n' > bin/mv
+printf '#!/bin/sh\n[ "$CASE" != publish ] && exec /bin/ln "$@"\n' > bin/ln
 chmod +x bin/*
 for source in scheduled manual; do
   args=()
@@ -46,7 +56,10 @@ for source in scheduled manual; do
     else
       [[ $rc == 1 ]]
     fi
-    [[ ! -e backups/spj-2026-12-18_02-30.dump.part ]]
+    if compgen -G 'backups/.spj-*.part.*' >/dev/null; then exit 1; fi
+    if [[ $CASE == dump ]]; then
+      grep -q '^time=.* msg=backup_failed ' err
+    fi
     if [[ $CASE == ok ]]; then
       [[ ! -s err && -s backups/spj-2026-12-18_02-30.dump ]]
       grep -q 'backup written' out
@@ -62,3 +75,29 @@ for source in scheduled manual; do
   done
 done
 echo "F31 scheduled and manual backup alerts passed"
+
+# Keep the prior same-minute files. A new race starts with an empty backup directory.
+mv backups prior
+mkdir backups
+export CASE=overlap
+WRITER=scheduled sh job.sh >scheduled.out 2>scheduled.err &
+scheduled=$!
+WRITER=manual sh job.sh now >manual.out 2>manual.err &
+manual=$!
+rc=0
+wait "$scheduled" || rc=$?
+wait "$manual"
+[[ $rc == 7 && ! -s manual.err && ! -s scheduled.err ]]
+[[ $(cat manual.ready) != "$(cat scheduled.ready)" ]]
+shopt -s nullglob
+files=(backups/spj-2026-12-18_02-30*.dump)
+[[ ${#files[@]} == 2 && -s backups/spj-2026-12-18_02-30.dump ]]
+[[ $(printf '%s\n' "$(cat "${files[0]}")" "$(cat "${files[1]}")" | sort) == $'manual\nscheduled' ]]
+# A third immediate manual backup cannot replace either complete file.
+sha256sum "${files[@]}" > before
+CASE=ok WRITER=third sh job.sh now >third.out 2>third.err
+sha256sum --check before
+files=(backups/spj-2026-12-18_02-30*.dump)
+[[ ${#files[@]} == 3 && ! -s third.err ]]
+if compgen -G 'backups/.spj-*.part.*' >/dev/null; then exit 1; fi
+echo "F31 concurrent and repeated backup publication passed"
