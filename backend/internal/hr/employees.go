@@ -383,9 +383,10 @@ func (h *Handler) createEmployee(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.setSalary && !q.salaryAt(authz.Edit, p.branch) {
-		p.setSalary, p.basic, p.hra, p.special, p.tds = false, 0, 0, 0, 0
+		p.setSalary = false
 	}
 	if !p.setSalary { // a new employee is under PF, ESI and PT, and the new regime, unless set otherwise
+		p.basic, p.hra, p.special, p.tds, p.oldDed, p.prevSal, p.prevTDS = 0, 0, 0, 0, 0, 0, 0
 		p.pf, p.esi, p.pt, p.regime = true, true, true, RegimeNew
 	}
 	id, err := uuid.NewV7()

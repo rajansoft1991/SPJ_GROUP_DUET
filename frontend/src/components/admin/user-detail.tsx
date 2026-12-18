@@ -24,7 +24,7 @@ import { Alert, Avatar, Badge, Card, CardBody, CardHeader } from "@/components/u
 import { Field, Input } from "@/components/ui/form";
 import { Tooltip } from "@/components/ui/overlay";
 import { useCompany } from "@/components/shell/context";
-import { emptyGrant, GrantFields, grantBody, type GrantValue } from "./grant-fields";
+import { emptyGrant, GrantFields, grantComplete, grantBody, type GrantValue } from "./grant-fields";
 import { ACTION_LABEL, AdminPage, fieldErrors, formatDate, formError, LevelBadge, Loaded, today } from "./shared";
 import { statusOf } from "./users";
 
@@ -318,6 +318,7 @@ function GrantsCard({ d, editable }: { d: UserDetail; editable: boolean }) {
                         <LevelBadge level={g.level} />
                         <span>{g.at}</span>
                       </div>
+                      {(g.level === "company" || g.level === "branch") && <div className="text-xs">Business access · {g.types?.length ? g.types.join(", ") : "All types"}</div>}
                       {g.path && <div className="mt-1 text-[0.75rem] text-muted-foreground">{g.path}</div>}
                     </TD>
                     <TD className="whitespace-nowrap text-[0.8125rem]">{g.validTo ? `Until ${formatDate(g.validTo)}` : "No end date"}</TD>
@@ -388,7 +389,7 @@ function AddGrantDialog({ userId, name, onClose }: { userId: string; name: strin
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button form="grant-form" type="submit" loading={add.isPending} disabled={!grant.roleId || !grant.target}>
+          <Button form="grant-form" type="submit" loading={add.isPending} disabled={!grantComplete(grant)}>
             Add role
           </Button>
         </>

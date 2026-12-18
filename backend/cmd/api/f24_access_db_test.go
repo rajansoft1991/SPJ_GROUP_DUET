@@ -188,7 +188,7 @@ func newF24Fixture(t *testing.T, mode string) *f24Fixture {
 	editRole, payEdit := uuid.New(), uuid.New()
 	f.run(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $3, 'F24_HR_EDIT', 'Synthetic HR editor'), ($2, $3, 'F24_PAY_EDIT', 'Synthetic payroll editor')`, editRole, payEdit, g)
 	f.run(`INSERT INTO role_permissions (role_id, resource_id, action_id)
-		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'hr.employee' AND a.code IN ('VIEW', 'READ', 'EDIT', 'DOWNLOAD')`, editRole)
+		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'hr.employee' AND a.code IN ('VIEW', 'READ', 'EDIT', 'DOWNLOAD', 'CREATE')`, editRole)
 	f.run(`INSERT INTO role_permissions (role_id, resource_id, action_id)
 		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'payroll.run' AND a.code IN ('VIEW', 'READ', 'EDIT')`, payEdit)
 	eid := f.user("hreditmain", "company_id", f.ca, "", "")
@@ -656,7 +656,7 @@ func f24Sweep(t *testing.T, mode string) {
 			t.Fatal(err)
 		}
 		grant := func(user, level string, at uuid.UUID) map[string]any {
-			return map[string]any{"userId": user, "roleId": f.readAll.String(), "level": level, "targetId": at.String()}
+			return map[string]any{"userId": user, "roleId": f.readAll.String(), "level": level, "targetId": at.String(), "allTypes": level == "branch" || level == "company"}
 		}
 		// Positive control: a grant at its own company's branch, then its removal.
 		if st, b := call(t, a, f.ts.URL, "POST", ca+"/admin/grants", grant(target, "branch", f.caMain), nil); st != http.StatusCreated {
@@ -712,6 +712,23 @@ func f24Sweep(t *testing.T, mode string) {
 		}
 	})
 
+	t.Run("8b seeded private operational records", func(t *testing.T) {
+		for _, row := range []struct{ path, sql string }{
+			{"/payroll/runs/", "INSERT INTO payroll_runs (id,company_id,branch_id,period,pay_date,notes,created_by) VALUES ($1,$2,$3,'2026-04-01','2026-04-30','F24MARKSIDE',(SELECT created_by FROM employees WHERE id=$4))"},
+			{"/pos/sessions/", "INSERT INTO pos_sessions(id,company_id,branch_id,session_no,session_date,opening_cash,opened_by) VALUES ($1,$2,$3,'F24MARKSIDE','2026-04-01',20,(SELECT created_by FROM employees WHERE id=$4))"},
+			{"/manufacturing/production/", "INSERT INTO production_orders(id,company_id,branch_id,order_date,qty,reference,created_by,item_id) VALUES ($1,$2,$3,'2026-04-01',1,'F24MARKSIDE',(SELECT created_by FROM employees WHERE id=$4),(SELECT id FROM items WHERE company_id=$2 LIMIT 1))"},
+		} {
+			id := uuid.New()
+			f.run(row.sql, id, f.ca, f.caSide, f.foreign["CA/SIDE employee"])
+			path := ca + row.path + id.String()
+			if st, b := call(t, admin, f.ts.URL, "GET", path, nil, nil); st != 200 || !strings.Contains(string(b), "F24MARKSIDE") {
+				t.Errorf("seed control %s: %d %.180s", row.path, st, b)
+			}
+			if st, b := call(t, reader, f.ts.URL, "GET", path, nil, nil); (st != 403 && st != 404) || strings.Contains(string(b), "F24MARKSIDE") {
+				t.Errorf("out of branch %s: %d", row.path, st)
+			}
+		}
+	})
 	t.Run("9 private fields: a salary needs the payroll right at the employee's branch", func(t *testing.T) {
 		emp := f.foreign["CA/SIDE employee"]
 		body := func(code, name, branch, basic string) map[string]any {
@@ -740,6 +757,24 @@ func f24Sweep(t *testing.T, mode string) {
 			t.Errorf("hrpaymain does not see the pay of a CA/MAIN employee (control)")
 		}
 		ed := f.login("hreditmain")
+		for i, code := range []string{"F24P1", ""} {
+			payload := body(code, "F24 salary fields", f.caSide.String(), "25100")
+			pay := payload["salary"].(map[string]any)
+			pay["taxRegime"] = "old"
+			pay["oldRegimeDeductions"] = "600"
+			pay["prevEmployerSalary"] = "70100"
+			pay["prevEmployerTds"] = "320"
+			status, resp := call(t, ed, f.ts.URL, "POST", ca+"/hr/employees", payload, nil)
+			var added struct{ ID string }
+			if status != 201 || json.Unmarshal(resp, &added) != nil {
+				t.Fatalf("HR-only create %d failed: %d %s", i, status, resp)
+			}
+			var safe bool
+			err := f.pool.QueryRow(f.ctx, "SELECT basic=0 AND old_regime_deductions=0 AND prev_employer_salary=0 AND prev_employer_tds=0 FROM employees WHERE id=$1", added.ID).Scan(&safe)
+			if err != nil || !safe {
+				t.Errorf("unauthorised payroll values persisted (%d): %v", i, err)
+			}
+		}
 		st, b = call(t, ed, f.ts.URL, "PUT", ca+"/hr/employees/"+own.ID, body("F24E2", "F24OWNEMP Synthetic", f.caMain.String(), "22222"), nil)
 		if st != http.StatusOK || !strings.HasPrefix(basicOf(own.ID), "22222") {
 			t.Errorf("hreditmain could not change CA/MAIN pay (control): %d %s, basic %s", st, b, basicOf(own.ID))
@@ -835,6 +870,11 @@ func f24Sweep(t *testing.T, mode string) {
 			return map[string]any{"userId": f.narrowAPI.String(), "roleId": f.readAll.String(), "level": level, "targetId": at.String(), "types": types}
 		}
 		before := snapshot(t, f.pool)
+		if mode == "enforce" {
+			if st, _ := call(t, a, f.ts.URL, "POST", ca+"/admin/grants", g("company", f.ca), nil); st != 422 {
+				t.Fatalf("implicit all accepted: %d", st)
+			}
+		}
 		if st, b := call(t, a, f.ts.URL, "POST", ca+"/admin/grants", g("company", f.ca, f.t3), nil); st != http.StatusUnprocessableEntity {
 			t.Errorf("narrowing to F24_RETAIL of another sub-category: %d %s, want 422", st, b)
 		}

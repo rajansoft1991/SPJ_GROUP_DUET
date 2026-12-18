@@ -22,6 +22,7 @@ export const LEVEL_NAME: Record<Level, string> = {
 };
 
 export type AdminGrant = {
+  types?: string[];
   id: string;
   roleId: string;
   role: string;
@@ -89,7 +90,7 @@ export type UserDetail = {
 
 export type GrantTarget = { level: Level; id: string; name: string; path: string; allowed: boolean };
 export type RoleOption = { id: string; name: string; description: string; scope: RoleScope; allowedAt: string[] };
-export type GrantOptions = { targets: GrantTarget[]; roles: RoleOption[] };
+export type GrantOptions = { businessTypes?: Pick<GrantTarget, "id" | "name" | "path">[]; targets: GrantTarget[]; roles: RoleOption[] };
 
 export type RoleScope = "template" | "group" | "company";
 

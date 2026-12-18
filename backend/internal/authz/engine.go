@@ -372,9 +372,9 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 	if p.SuperAdmin {
 		rows, err = e.pool.Query(ctx, superAdminSQL, companyID)
 	} else if AccessScopeEnforced() {
-		rows, err = e.pool.Query(ctx, scopedSQL, p.UserID, companyID) // only grants whose place is stated
+		rows, err = e.pool.Query(ctx, scopedSQL, p.UserID, companyID, !AccessScopeEnforced()) // only grants whose place is stated
 	} else {
-		rows, err = e.pool.Query(ctx, effectiveSQL, p.UserID, companyID)
+		rows, err = e.pool.Query(ctx, effectiveSQL, p.UserID, companyID, !AccessScopeEnforced())
 	}
 	if err != nil {
 		return nil, err
@@ -411,7 +411,7 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 			ps.ScopedGrants[r] = a
 		}
 	} else {
-		srows, err := e.pool.Query(ctx, scopedSQL, p.UserID, companyID)
+		srows, err := e.pool.Query(ctx, scopedSQL, p.UserID, companyID, !AccessScopeEnforced())
 		if err != nil {
 			return nil, err
 		}
@@ -529,7 +529,7 @@ func (e *Engine) typed(ctx context.Context, ps *PermissionSet, user, company uui
 // approve has no limit. query is limitsSQL, or scopedLimitsSQL to count only grants whose place
 // is stated.
 func (e *Engine) limits(ctx context.Context, query string, user, company uuid.UUID) (map[string]map[uuid.UUID]int64, error) {
-	rows, err := e.pool.Query(ctx, query, user, company)
+	rows, err := e.pool.Query(ctx, query, user, company, !AccessScopeEnforced())
 	if err != nil {
 		return nil, err
 	}
@@ -582,7 +582,7 @@ func (e *Engine) limits(ctx context.Context, query string, user, company uuid.UU
 // gives every record. Before CR1 one grant for every record anywhere lifted own-only everywhere,
 // and the reverse could not be expressed.
 func (e *Engine) own(ctx context.Context, query string, user, company uuid.UUID) (map[string]bool, map[string][]uuid.UUID, error) {
-	rows, err := e.pool.Query(ctx, query, user, company)
+	rows, err := e.pool.Query(ctx, query, user, company, !AccessScopeEnforced())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -761,6 +761,8 @@ GROUP BY r.code, g.branch_id, g.type_id`
 // (allow and deny) apply exactly as in effectiveSQL.
 const scopedSQL = scopedGrantsCTE + effectiveTail
 
+// $3 permits legacy company-wide allows only in compatibility mode.
+// In enforce mode these lack a branch and ceiling. Denies apply in both modes.
 const effectiveTail = `,
 role_bits AS (
   SELECT g.branch_id, rp.resource_id, a.bit
@@ -779,7 +781,7 @@ SELECT r.code, x.branch_id, bit_or(x.bit)
 FROM (
   SELECT branch_id, resource_id, bit FROM role_bits
   UNION
-  SELECT NULL, resource_id, bit FROM overrides WHERE effect = 'allow'
+  SELECT NULL, resource_id, bit FROM overrides WHERE effect = 'allow' AND $3::boolean
 ) x
 JOIN resources r ON r.id = x.resource_id
 JOIN company_enabled_modules em ON em.company_id = $2 AND em.module_id = r.module_id
@@ -805,7 +807,7 @@ JOIN actions a           ON a.id = rp.action_id AND a.code = 'VIEW'
 JOIN resources r         ON r.id = rp.resource_id
 WHERE NOT EXISTS (
   SELECT 1 FROM user_permission_overrides o JOIN actions oa ON oa.id = o.action_id AND oa.code = 'VIEW'
-  WHERE o.user_id = $1 AND o.company_id = $2 AND o.resource_id = r.id AND o.effect = 'allow'
+  WHERE o.user_id = $1 AND o.company_id = $2 AND o.resource_id = r.id AND o.effect = 'allow' AND $3::boolean
     AND (o.expires_at IS NULL OR o.expires_at > now()))
 GROUP BY r.code, x.branch_id`
 
@@ -834,5 +836,5 @@ SELECT r.code, NULL::uuid, NULL::bigint
 FROM user_permission_overrides o
 JOIN actions a   ON a.id = o.action_id AND a.code = 'APPROVE'
 JOIN resources r ON r.id = o.resource_id
-WHERE o.user_id = $1 AND o.company_id = $2 AND o.effect = 'allow'
+WHERE o.user_id = $1 AND o.company_id = $2 AND o.effect = 'allow' AND $3::boolean
   AND (o.expires_at IS NULL OR o.expires_at > now())`

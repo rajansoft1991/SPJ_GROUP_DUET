@@ -78,8 +78,7 @@ The whole test runs twice, with `ACCESS_SCOPE` off and enforce; every subtest pa
 
 ## Limitations
 
-- Markers cover sales, finance, purchase, stock ledger and employees. POS, manufacturing and payroll
-  routes are swept (status and no-leak) but hold no seeded record of the other branch.
+- In addition to the original sweep, case 8b now seeds POS sessions, production orders and payroll runs and checks admin and out-of-branch detail access.
 - UI surfaces call the same API; buttons follow `/me/permissions`. A browser test is part of F28
   (staging), which is blocked.
 
@@ -132,3 +131,13 @@ Remaining decision (not taken here): whether a grant narrowed by type should als
 reference work its entries need (customer and item masters). Today the invoice form's own lookups
 (`/sales/invoices/customers`, `/items`) work with the narrowed invoice right; the masters need a
 grant for every type.
+
+## CR1 items 2 and 3
+
+The invite and grant forms submit business type IDs or explicit All for company and branch roles.
+Enforced access refuses implicit All and suppresses standalone category and type targets.
+Legacy allow exceptions lack a branch and approval ceiling. They remain stored, but in enforce mode
+they do not grant rights, raise limits or remove own-only restrictions. Review them before enabling
+enforcement and give scoped roles where needed. Denies still apply. Compatibility mode preserves
+older API clients and existing overrides. No grants were converted. HR-only creation uses defaults
+for all pay and prior-employer tax fields, including when a code is generated automatically.

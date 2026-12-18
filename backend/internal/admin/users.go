@@ -270,7 +270,8 @@ type grantInput struct {
 	ValidTo  string    `json:"validTo"`
 	// Types narrow a company or branch grant to the branches mapped to one of these types of
 	// business of the company (F24, G1). Empty keeps the whole place.
-	Types []uuid.UUID `json:"types"`
+	Types    []uuid.UUID `json:"types"`
+	AllTypes bool        `json:"allTypes"`
 }
 
 type checkedGrant struct {
@@ -294,6 +295,10 @@ func (h *Handler) checkGrant(w http.ResponseWriter, q *req, in grantInput) (*che
 	}
 	if authz.AccessScopeEnforced() && n.Level != "group" && n.Level != "company" && n.Level != "branch" {
 		invalid(w, map[string]string{"targetId": "Grant a role at the group, the company or a branch. A type of business only narrows a company or branch grant."})
+		return nil, false
+	}
+	if in.AllTypes && len(in.Types) > 0 || (authz.AccessScopeEnforced() && (n.Level == "company" || n.Level == "branch") && !in.AllTypes && len(in.Types) == 0) {
+		invalid(w, map[string]string{"types": "Choose at least one business type or explicitly select All types."})
 		return nil, false
 	}
 	var typeNames []string
@@ -388,6 +393,9 @@ func (h *Handler) grantOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	targets := []target{}
 	for _, n := range q.nodes.list {
+		if authz.AccessScopeEnforced() && n.Level != "company" && n.Level != "branch" && n.Level != "group" {
+			continue
+		}
 		targets = append(targets, target{node: n, Allowed: q.actor.can(n, "admin.user", authz.Edit)})
 	}
 
@@ -421,7 +429,13 @@ func (h *Handler) grantOptions(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, o)
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"targets": targets, "roles": out})
+	types := []node{}
+	for _, n := range q.nodes.list {
+		if n.Level == "type" {
+			types = append(types, n)
+		}
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"targets": targets, "roles": out, "businessTypes": types})
 }
 
 func (h *Handler) createGrant(w http.ResponseWriter, r *http.Request) {
@@ -583,7 +597,7 @@ func (h *Handler) inviteUser(w http.ResponseWriter, r *http.Request) {
 		}
 		if added {
 			q.audit(tx, action, "user", uid.String(), map[string]any{
-				"user": name, "email": in.Email, "role": c.roleName, "level": c.node.Level, "at": c.node.Name})
+				"user": name, "email": in.Email, "role": c.roleName, "level": c.node.Level, "at": c.node.Name, "types": c.typeNames})
 		}
 		return nil
 	})
@@ -796,6 +810,10 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 			}
 			end := t.Add(24*time.Hour - time.Second)
 			expires = &end
+		}
+		if o.Effect == "allow" && authz.AccessScopeEnforced() {
+			invalid(w, map[string]string{field: "A company-wide allow exception cannot specify a branch or limit. Use a scoped role instead."})
+			return
 		}
 		if o.Effect == "allow" {
 			allow[o.Resource] |= act
