@@ -329,6 +329,12 @@ func (f *f24Fixture) seed() {
 	exp := account("F24EXP", "Synthetic expense", "indirect_expenses")
 	bank := account("F24BNK", "Synthetic bank", "cash_bank")
 	f.accExp, f.accBank = exp, bank
+	// A legitimate account ID can contain a synthetic amount marker.
+	if _, err := f.pool.Exec(f.ctx, `INSERT INTO accounts (id,company_id,code,name,group_code,nature,created_by)
+ SELECT 'bea61937-953b-4307-805b-141865a2f58c', company_id, 'UUID', 'Identifier control', group_code, nature, created_by
+ FROM accounts WHERE id=$1`, bank); err != nil {
+		t.Fatal(err)
+	}
 	st0, b0 := call(t, admin, f.ts.URL, "POST", base+"/sales/invoices", map[string]any{"branchId": f.caSide.String(), "customerId": custA,
 		"invoiceDate": today, "dueDate": today, "reference": "F24MARKSIDE", "notes": "F24MARKSIDE",
 		"lines": []map[string]any{{"itemId": itemA, "description": "F24MARKSIDE", "hsn": "7306", "unit": "NOS", "quantity": "1", "rate": "61937", "gstRate": "0"}}}, nil)
@@ -372,11 +378,37 @@ func f24ReaderRoute(path string) bool {
 	return false
 }
 
-// leak names the secret markers in a body.
+// Only exclude complete UUIDs. A real amount elsewhere in the same payload
+// must still fail the sweep, including numeric, string and CSV values.
+var f24UUID = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b`)
+
+func f24Contains(body, marker string) bool {
+	if !strings.Contains(body, marker) {
+		return false
+	}
+	if marker[0] < '0' || marker[0] > '9' {
+		return true
+	}
+	return strings.Contains(f24UUID.ReplaceAllString(body, "_"), marker)
+}
+
+func TestF24MarkerRecognition(t *testing.T) {
+	const payload = `{"id":"bea61937-953b-4307-805b-141865a2f58c"}`
+	if len(f24Leak([]byte(payload))) != 0 {
+		t.Fatal("UUID mistaken for amount")
+	}
+	for _, extra := range []string{`{"balance":"61937.00"}`, `{"debit":61937}`, ",61937.00,", "F24MARKSIDE"} {
+		if len(f24Leak([]byte(payload+extra))) != 1 {
+			t.Errorf("missed marker %s", extra)
+		}
+	}
+}
+
+// f24Leak names the secret markers in a body.
 func f24Leak(b []byte) []string {
 	var out []string
 	for _, s := range f24Secret {
-		if strings.Contains(string(b), s) {
+		if f24Contains(string(b), s) {
 			out = append(out, s)
 		}
 	}
@@ -443,6 +475,39 @@ func f24Sweep(t *testing.T, mode string) {
 		}
 		if st, b := call(t, reader, f.ts.URL, "GET", ca+"/sales/invoices", nil, hdrMain); st != 200 || !strings.Contains(string(b), f.own) {
 			t.Errorf("reader lists its own branch's invoices: %d, own invoice listed %v", st, strings.Contains(string(b), f.own))
+		}
+	})
+
+	t.Run("account identifiers and actual branch balances", func(t *testing.T) {
+		st, b := call(t, reader, f.ts.URL, "GET", ca+"/finance/accounts", nil, nil)
+		if st != 200 || !strings.Contains(string(b), "bea61937-953b-4307-805b-141865a2f58c") {
+			t.Fatalf("account control absent (HTTP %d)", st)
+		}
+		var chart struct {
+			Accounts []struct{ ID, Debit, Credit, Balance string }
+		}
+		if err := json.Unmarshal(b, &chart); err != nil {
+			t.Fatal(err)
+		}
+		// MAIN has a single 100.00 sale with 60.00 cost. Assert every balance,
+		// including totals that could conceal a foreign amount through aggregation.
+		want := map[[3]string]int{
+			{"100.00", "0.00", "100.00"}: 1, {"0.00", "100.00", "-100.00"}: 1,
+			{"60.00", "0.00", "60.00"}: 1, {"0.00", "60.00", "-60.00"}: 1,
+		}
+		for _, a := range chart.Accounts {
+			v := [3]string{a.Debit, a.Credit, a.Balance}
+			if v != [3]string{"0.00", "0.00", "0.00"} {
+				want[v]--
+			}
+		}
+		for v, n := range want {
+			if n != 0 {
+				t.Errorf("unexpected MAIN totals %v (difference %d)", v, n)
+			}
+		}
+		if got := f24Leak(b); len(got) > 0 {
+			t.Errorf("account response marked as leak: %v", got)
 		}
 	})
 
@@ -827,7 +892,7 @@ func f24Sweep(t *testing.T, mode string) {
 		if got := basicOf(emp); !strings.HasPrefix(got, "39157") {
 			t.Errorf("hreditmain changed CA/SIDE pay (%d %s): basic now %s", st, b, got)
 		}
-		if strings.Contains(string(b), "39157") {
+		if f24Contains(string(b), "39157") {
 			t.Errorf("the edit answer shows CA/SIDE pay to hreditmain")
 		}
 		for _, c := range []struct {
@@ -844,7 +909,7 @@ func f24Sweep(t *testing.T, mode string) {
 				if !strings.Contains(string(b), "F24MARKEMP") {
 					t.Errorf("%s GET %s: the employee is not listed (control)", c.key, p)
 				}
-				if got := strings.Contains(string(b), "39157"); got != c.want {
+				if got := f24Contains(string(b), "39157"); got != c.want {
 					t.Errorf("%s GET %s: CA/SIDE salary shown %v, want %v", c.key, p, got, c.want)
 				}
 			}
