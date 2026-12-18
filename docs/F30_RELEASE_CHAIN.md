@@ -13,7 +13,7 @@ Run these checks from a clean checkout of the exact candidate. CI builds a candi
 
 The Backend and Frontend jobs generate and recheck `api.json` and `web.json` before uploading only those reports as api-evidence and web-evidence. Each includes the checked-out SHA and tree, run and attempt, tool version, input digests, dependency inventory, action pins, artifact size and SHA-256. On a PR the checkout may be the merge candidate. Use the recorded SHA. Never relabel its report as a different commit.
 
-For local evidence, build outside the checkout. With an empty external evidence directory, run the following from the root, substituting your artifact paths. The API recipe is in CI. The web archive contains the standalone server, static assets and public files.
+For local evidence, build outside the checkout. With an empty external evidence directory, run the following from the root, substituting your artifact paths. The API recipe is in CI. The web archive contains the standalone server, static assets and public files. Build with NEXT_STANDALONE=1 and API_URL=http://api:8080. The web checks inspect the actual archive and the final image's compiled routes. Both must forward /api/:path* to http://api:8080/api/:path*. A missing, duplicate or localhost rule fails verification.
 
 ```sh
 node scripts/ci/provenance.mjs record api ../api ../evidence
@@ -23,3 +23,16 @@ node scripts/ci/provenance.mjs verify web ../web.tar.gz ../evidence
 ```
 
 Record refuses to overwrite an existing report. Compare a candidate against the original trusted evidence from its successful build. A missing report, changed input or different artifact blocks promotion. Preserve the original outside the build workspace. This is a checksum record with CI provenance. It is unsigned and cannot establish trust if both the report and binary are replaced. Rebuild and reverify after integrating B05. No production approval is implied.
+
+## Compose image verification
+
+CI separately builds both services using the checked-in Compose file and Dockerfiles, with an empty disposable build environment populated only with fixture values. It never starts the application or publishes an image. The web check runs only cat in a read-only, network-disabled temporary container. The compose-evidence reports bind the Docker image IDs to the checkout and dependency inputs. The standalone archive and container images have separate identities. Do not substitute one report for another.
+
+From the same clean repository root on a trusted host holding the original candidate images and reports, verify the exact local images before promotion.
+
+```sh
+node scripts/ci/provenance.mjs verify api-image spj-api ../evidence
+node scripts/ci/provenance.mjs verify web-image spj-web ../evidence
+```
+
+These are local Docker IDs, distinct from registry digests. A rebuild creates a new candidate that must earn its own evidence. A CI check does not assert that any production host runs these images.

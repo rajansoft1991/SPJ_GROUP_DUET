@@ -36,6 +36,18 @@ export function workflow(source) {
   return Object.fromEntries(pins);
 }
 
+// Check the proxy baked into the standalone Next server, including its route path.
+export function webProxy(manifest) {
+  const rules = manifest?.rewrites;
+  const routes = Array.isArray(rules) ? rules : [
+    ...(rules?.beforeFiles ?? []), ...(rules?.afterFiles ?? []), ...(rules?.fallback ?? [])
+  ];
+  const api = routes.filter(r => r.source === '/api/:path*');
+  if (api.length !== 1 || api[0].destination !== 'http://api:8080/api/:path*')
+    fail('compiled API rewrite differs from the Compose target');
+  return api[0].destination;
+}
+
 export function inventory(pkg, lock, mod, sum) {
   if (lock.lockfileVersion !== 3 || !lock.packages?.['']) fail('missing npm lock v3');
   for (const key of ['dependencies','devDependencies','optionalDependencies','peerDependencies']) {
@@ -81,7 +93,7 @@ export function check() {
   const read = p => readFileSync(p,'utf8');
   const actions = workflow(read(workflows[0]));
   const inputs = ['backend/go.mod','backend/go.sum','frontend/package.json','frontend/package-lock.json',
-    'frontend/.nvmrc',workflows[0],'backend/Dockerfile','frontend/Dockerfile','deploy/docker-compose.yml'];
+    'frontend/.nvmrc','frontend/next.config.ts',workflows[0],'backend/Dockerfile','frontend/Dockerfile','deploy/docker-compose.yml'];
   const hashes = Object.fromEntries(inputs.map(path => [path,sha(readFileSync(path))]));
   const deps = inventory(JSON.parse(read(inputs[2])),JSON.parse(read(inputs[3])),read(inputs[0]),read(inputs[1]));
   return {hashes, actions, ...deps};

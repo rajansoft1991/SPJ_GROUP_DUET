@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {workflow,inventory,scan} from './policy.mjs';
+import {workflow,inventory,scan,webProxy} from './policy.mjs';
 const read = p => readFileSync(p,'utf8');
 const ci = read('.github/workflows/ci.yml');
 test('accept checked-in workflow and reject drift', () => {
@@ -35,4 +35,13 @@ test('reject a synthetic credential without echoing it', () => {
   assert.throws(()=>scan('probe.txt', fake), e => e.message.includes('credential pattern') && !e.message.includes(fake));
   assert.throws(()=>scan('backend/.env',''),/private file/);
   scan('backend/.env.example','');
+});
+
+test('the compiled standalone server must use the Compose API', () => {
+  const route = {source:'/api/:path*',destination:'http://api:8080/api/:path*'};
+  assert.equal(webProxy({rewrites:{afterFiles:[route]}}),route.destination);
+  for (const rewrites of [[],[route,route],[{...route,destination:'http://localhost:8080/api/:path*'}],
+    [{...route,destination:'http://api:8080/:path*'}]]) {
+    assert.throws(()=>webProxy({rewrites}),/compiled API/);
+  }
 });

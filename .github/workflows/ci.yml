@@ -521,6 +521,36 @@ jobs:
         if: always()
         run: scripts/ci/pg17-cluster.sh stop
 
+  image-proof:
+    name: Compose image verification (F30)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: frontend/.nvmrc
+      - name: Build the Compose images from this commit without starting services
+        run: |
+          node scripts/ci/policy.mjs
+          build=$(mktemp -d "$RUNNER_TEMP/compose.XXXXXXXX")
+          git archive HEAD backend frontend deploy | tar -x -C "$build"
+          cd "$build/deploy"
+          printf '%s\n' APP_ENV=staging POSTGRES_PASSWORD=unused-build-value DOMAIN=example.invalid > .env
+          docker compose build api web
+      - name: Check the compiled proxy and record the actual image identities
+        run: |
+          for kind in api web; do
+            node scripts/ci/provenance.mjs record "$kind-image" "spj-$kind" "$RUNNER_TEMP/evidence"
+            node scripts/ci/provenance.mjs verify "$kind-image" "spj-$kind" "$RUNNER_TEMP/evidence"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: compose-evidence
+          path: ${{ runner.temp }}/evidence/*-image.json
+          if-no-files-found: error
+
   frontend:
     name: Frontend
     runs-on: ubuntu-latest
@@ -546,6 +576,7 @@ jobs:
       - name: Build
         env:
           NEXT_STANDALONE: "1"
+          API_URL: http://api:8080
         run: npm run build
       - name: F30 verify standalone web evidence
         working-directory: .
