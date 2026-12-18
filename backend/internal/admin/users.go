@@ -255,7 +255,7 @@ func (h *Handler) getUser(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"user":            u,
 		"overrides":       overrides,
-		"denyOnly":        authz.AccessScopeEnforced(),
+		"denyOnly":        true,
 		"effective":       effective,
 		"canEdit":         !u.Self && q.scope.Perms.Can("admin.user", authz.Edit),
 		"canManageStatus": !u.Self && q.actor.can(q.nodes.group, "admin.user", authz.Edit) && (!u.SuperAdmin || q.p.SuperAdmin),
@@ -776,9 +776,7 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 		expires    *time.Time
 	}
 	rows := []row{}
-	allow := map[string]authz.Action{}
 	seen := map[string]bool{}
-	enforce := authz.AccessScopeEnforced()
 	today, _ := time.ParseInLocation(dateLayout, time.Now().Format(dateLayout), time.Local)
 	for i, o := range in.Overrides {
 		field := fmt.Sprintf("overrides.%d", i)
@@ -789,7 +787,7 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if o.Effect != "allow" && o.Effect != "deny" {
-			invalid(w, map[string]string{field: "Choose allow or deny."})
+			invalid(w, map[string]string{field: "Only Deny exceptions can be added. Grant access through a scoped role."})
 			return
 		}
 		reason := strings.TrimSpace(o.Reason)
@@ -806,55 +804,46 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 		var expires *time.Time
 		if o.ExpiresOn != "" {
 			t, err := time.ParseInLocation(dateLayout, o.ExpiresOn, time.Local)
-			if err != nil || (t.Before(today) && !(enforce && o.Effect == "allow")) {
+			if err != nil || (t.Before(today) && o.Effect != "allow") {
 				invalid(w, map[string]string{field: "Choose today or a later date."})
 				return
 			}
 			end := t.Add(24*time.Hour - time.Second)
 			expires = &end
 		}
-		if o.Effect == "allow" && !enforce {
-			allow[o.Resource] |= act
-		}
 		rows = append(rows, row{res.id, actionID(act), o.Effect, reason, expires})
-	}
-	if ok, missing := q.actor.covers(q.nodes.company, allow); !ok {
-		forbidden(w, fmt.Sprintf("You cannot allow permissions you do not hold yourself (%s).", missing))
-		return
 	}
 
 	var rejected string
 	invalidOverride := errors.New("protected legacy override")
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
-		// Serialize changes to this user. Never update, delete or replace an
-		// inactive allow while enforcing scope, even if a client omits it.
+		// Serialize changes to this user. Never update, delete or replace a
+		// legacy Allow in either mode, even if a client omits it.
 		if _, err := tx.Exec(q.ctx, "SELECT id FROM users WHERE id=$1 FOR UPDATE", uid); err != nil {
 			return err
 		}
-		if enforce {
-			writable := make([]row, 0, len(rows))
-			for i, x := range rows {
-				var reason string
-				var expiry *time.Time
-				err := tx.QueryRow(q.ctx, `SELECT reason,expires_at FROM user_permission_overrides WHERE user_id=$1 AND company_id=$2 AND resource_id=$3 AND action_id=$4 AND effect='allow' FOR UPDATE`, uid, q.company, x.resourceID, x.actionID).Scan(&reason, &expiry)
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return err
-				}
-				if err == nil || x.effect == "allow" {
-					date := ""
-					if expiry != nil {
-						date = expiry.In(time.Local).Format(dateLayout)
-					}
-					if err != nil || x.effect != "allow" || reason != in.Overrides[i].Reason || date != in.Overrides[i].ExpiresOn {
-						rejected = fmt.Sprintf("overrides.%d", i)
-						return invalidOverride
-					}
-					continue
-				}
-				writable = append(writable, x)
+		writable := make([]row, 0, len(rows))
+		for i, x := range rows {
+			var reason string
+			var expiry *time.Time
+			err := tx.QueryRow(q.ctx, `SELECT reason,expires_at FROM user_permission_overrides WHERE user_id=$1 AND company_id=$2 AND resource_id=$3 AND action_id=$4 AND effect='allow' FOR UPDATE`, uid, q.company, x.resourceID, x.actionID).Scan(&reason, &expiry)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
 			}
-			rows = writable
+			if err == nil || x.effect == "allow" {
+				date := ""
+				if expiry != nil {
+					date = expiry.In(time.Local).Format(dateLayout)
+				}
+				if err != nil || x.effect != "allow" || reason != in.Overrides[i].Reason || date != in.Overrides[i].ExpiresOn {
+					rejected = fmt.Sprintf("overrides.%d", i)
+					return invalidOverride
+				}
+				continue
+			}
+			writable = append(writable, x)
 		}
+		rows = writable
 		keepRes := make([]int, len(rows))
 		keepAct := make([]int16, len(rows))
 		for i, x := range rows {
@@ -863,17 +852,17 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `
 			DELETE FROM user_permission_overrides o
 			 WHERE o.user_id = $1 AND o.company_id = $2
-			   AND (NOT $5::boolean OR o.effect='deny')
- AND NOT EXISTS (SELECT 1 FROM unnest($3::int[], $4::smallint[]) k(r, a)
+			   AND o.effect='deny'
+			   AND NOT EXISTS (SELECT 1 FROM unnest($3::int[], $4::smallint[]) k(r, a)
 			                    WHERE k.r = o.resource_id AND k.a = o.action_id)`,
-			uid, q.company, keepRes, keepAct, enforce); err != nil {
+			uid, q.company, keepRes, keepAct); err != nil {
 			return err
 		}
 		for _, x := range rows {
-			if _, err := tx.Exec(q.ctx, `
+			tag, err := tx.Exec(q.ctx, `
 				INSERT INTO user_permission_overrides AS o
 				       (user_id, company_id, resource_id, action_id, effect, reason, expires_at, granted_by)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+				VALUES ($1, $2, $3, $4, 'deny', $5, $6, $7)
 				ON CONFLICT (user_id, company_id, resource_id, action_id) DO UPDATE
 				   SET effect = EXCLUDED.effect, reason = EXCLUDED.reason, expires_at = EXCLUDED.expires_at,
 				       granted_by = CASE WHEN (o.effect, o.reason, o.expires_at) IS DISTINCT FROM
@@ -881,9 +870,15 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 				                         THEN EXCLUDED.granted_by ELSE o.granted_by END,
 				       granted_at = CASE WHEN (o.effect, o.reason, o.expires_at) IS DISTINCT FROM
 				                              (EXCLUDED.effect, EXCLUDED.reason, EXCLUDED.expires_at)
-				                         THEN now() ELSE o.granted_at END`,
-				uid, q.company, x.resourceID, x.actionID, x.effect, x.reason, x.expires, q.p.UserID); err != nil {
+				                         THEN now() ELSE o.granted_at END
+				 WHERE o.effect='deny'`,
+				uid, q.company, x.resourceID, x.actionID, x.reason, x.expires, q.p.UserID)
+			if err != nil {
 				return err
+			}
+			if tag.RowsAffected() != 1 {
+				rejected = "overrides"
+				return invalidOverride
 			}
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE users SET perm_version = perm_version + 1 WHERE id = $1`, uid); err != nil {

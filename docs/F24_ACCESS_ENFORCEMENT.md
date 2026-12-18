@@ -136,14 +136,19 @@ grant for every type.
 
 The invite and grant forms submit business type IDs or explicit All for company and branch roles.
 Enforced access refuses implicit All and suppresses standalone category and type targets.
-Legacy allow exceptions lack a branch and approval ceiling. They remain stored, but in enforce mode
-they do not grant rights, raise limits or remove own-only restrictions. Review them before enabling
-enforcement and give scoped roles where needed. Denies still apply. Compatibility mode preserves
-older API clients and existing overrides. No grants were converted. HR-only creation uses defaults
+Legacy Allow exceptions are inactive in both modes. No grants were converted. HR-only creation uses defaults
 for all pay and prior-employer tax fields, including when a code is generated automatically.
 
 TestF24AccessSweep case 9 verifies the salarySet audit outcome, CSV refusal and control, zero payslip amounts and moves between a payroll-authorized and an HR-only branch using synthetic records. Case 8b verifies seeded payroll runs, POS sessions and manufacturing orders with a positive control and a cross-branch refusal.
 
 ## Round 2
 
-The own-record exception for a narrowed role is keyed by resource, branch and business type. Migration 52 extends all four existing own-record policies. An unrestricted role still covers its explicit scope. In enforce mode the editor keeps legacy Allows visible and inactive. Saving Denies preserves those rows even if omitted, rejects replacing a legacy Allow on the same key and never revives it. Compatibility mode retains the existing exception editor.
+The own-record exception for a narrowed role is keyed by resource, branch and business type. Migration 52 extends all four existing own-record policies. An unrestricted role still covers its explicit scope. In both modes the editor keeps legacy Allows visible and inactive. Saving Denies preserves those rows even if omitted, rejects replacing a legacy Allow on the same key and never revives it.
+
+## Deny-only exceptions in both modes
+
+The API rejects new or changed Allow exceptions in both ACCESS_SCOPE modes. Previously saved Allows stay read-only and inactive. Neither the permission queries, the ownership checks nor the approval limit queries can use them to grant access. Denies remain effective. This does not change the separate ACCESS_SCOPE switch for hierarchy grants. MFA and expiry checks remain conservative for legacy entries.
+
+Before rollout use the F22 dry run and admin exception list to identify affected people. Confirm any continuing need with the owner, then use a role limited to the intended company, branch, business type, actions and approval ceiling. Do not convert old exceptions into broad grants. Upgrade all API instances together and retire older clients before relying on this policy.
+
+TestF24CR1Types exercises four mode combinations. A 1,000-limited administrator cannot create an APPROVE exception. A historical Allow cannot lift the recipient's 1,000 ceiling or allow another branch. The permitted 900 approval succeeds. A historical VIEW Allow cannot bypass Retail ownership. The editor also preserves legacy rows when saving Denies.

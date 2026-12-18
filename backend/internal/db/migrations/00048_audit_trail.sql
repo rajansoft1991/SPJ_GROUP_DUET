@@ -72,11 +72,10 @@ CREATE TRIGGER audit_log_incident AFTER INSERT ON audit_log
   FOR EACH ROW EXECUTE FUNCTION audit_log_incident();
 
 -- +goose Down
-DROP TRIGGER audit_log_incident ON audit_log;
-DROP FUNCTION audit_log_incident();
-DROP TABLE security_incidents;
-DROP TRIGGER audit_log_no_truncate ON audit_log;
-DROP TRIGGER audit_log_no_change ON audit_log;
-DROP FUNCTION audit_log_append_only();
-DROP INDEX audit_log_request;
-ALTER TABLE audit_log DROP COLUMN result, DROP COLUMN request_id;
+-- This boundary installs append-only audit protection. Reverting its schema
+-- would lose incidents, request correlation and outcomes. Repair forward.
+-- +goose StatementBegin
+DO $$ BEGIN
+  RAISE EXCEPTION 'migration 00048 is irreversible: preserve audit evidence and use a forward repair';
+END $$;
+-- +goose StatementEnd

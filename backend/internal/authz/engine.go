@@ -371,9 +371,9 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 	if p.SuperAdmin {
 		rows, err = e.pool.Query(ctx, superAdminSQL, companyID)
 	} else if AccessScopeEnforced() {
-		rows, err = e.pool.Query(ctx, scopedSQL, p.UserID, companyID, !AccessScopeEnforced()) // only grants whose place is stated
+		rows, err = e.pool.Query(ctx, scopedSQL, p.UserID, companyID) // only grants whose place is stated
 	} else {
-		rows, err = e.pool.Query(ctx, effectiveSQL, p.UserID, companyID, !AccessScopeEnforced())
+		rows, err = e.pool.Query(ctx, effectiveSQL, p.UserID, companyID)
 	}
 	if err != nil {
 		return nil, err
@@ -410,7 +410,7 @@ func (e *Engine) load(ctx context.Context, p *auth.Principal, companyID uuid.UUI
 			ps.ScopedGrants[r] = a
 		}
 	} else {
-		srows, err := e.pool.Query(ctx, scopedSQL, p.UserID, companyID, !AccessScopeEnforced())
+		srows, err := e.pool.Query(ctx, scopedSQL, p.UserID, companyID)
 		if err != nil {
 			return nil, err
 		}
@@ -524,11 +524,9 @@ func (e *Engine) typed(ctx context.Context, ps *PermissionSet, user, company uui
 }
 
 // limits reads the approval limits of the user's grants to approve: per screen and per place
-// granted, the highest limit, or NoLimit when a role there has none. An allow exception to
-// approve has no limit. query is limitsSQL, or scopedLimitsSQL to count only grants whose place
-// is stated.
+// granted, the highest limit, or NoLimit when a role there has none. Only roles can grant approval.
 func (e *Engine) limits(ctx context.Context, query string, user, company uuid.UUID) (map[string]map[uuid.UUID]int64, error) {
-	rows, err := e.pool.Query(ctx, query, user, company, !AccessScopeEnforced())
+	rows, err := e.pool.Query(ctx, query, user, company)
 	if err != nil {
 		return nil, err
 	}
@@ -577,7 +575,7 @@ func (e *Engine) limits(ctx context.Context, query string, user, company uuid.UU
 // VIEW ownership is grouped by exact grant scope. Only an unrestricted
 // company or branch grant may lift ownership across business types.
 func (e *Engine) loadOwnership(ctx context.Context, query string, user, company uuid.UUID, ps *PermissionSet) error {
-	rows, err := e.pool.Query(ctx, query, user, company, !AccessScopeEnforced())
+	rows, err := e.pool.Query(ctx, query, user, company)
 	if err != nil {
 		return err
 	}
@@ -663,7 +661,7 @@ grants AS (
 )`
 
 // Effective permissions: roles granted on any of the company's paths up the tree,
-// plus allow overrides, limited to enabled modules, minus deny overrides.
+// limited to enabled modules, minus deny overrides. Legacy Allows never grant rights.
 const effectiveSQL = grantsCTE + effectiveTail
 
 // scopedGrantsCTE is grantsCTE without the category, sub-category and type paths: only grants
@@ -726,12 +724,9 @@ JOIN resources r         ON r.id = rp.resource_id
 LEFT JOIN role_approval_limits l ON l.role_id = g.role_id AND l.resource_id = rp.resource_id
 GROUP BY r.code, g.branch_id, g.type_id`
 
-// Scoped permissions: effectiveSQL counting only grants whose place is stated. Exceptions
-// (allow and deny) apply exactly as in effectiveSQL.
+// Scoped permissions: effectiveSQL counting only grants whose place is stated. Denies apply in both modes.
 const scopedSQL = scopedGrantsCTE + effectiveTail
 
-// $3 permits legacy company-wide allows only in compatibility mode.
-// In enforce mode these lack a branch and ceiling. Denies apply in both modes.
 const effectiveTail = `,
 role_bits AS (
   SELECT g.branch_id, rp.resource_id, a.bit
@@ -747,11 +742,7 @@ overrides AS (
     AND (o.expires_at IS NULL OR o.expires_at > now())
 )
 SELECT r.code, x.branch_id, bit_or(x.bit)
-FROM (
-  SELECT branch_id, resource_id, bit FROM role_bits
-  UNION
-  SELECT NULL, resource_id, bit FROM overrides WHERE effect = 'allow' AND $3::boolean
-) x
+FROM role_bits x
 JOIN resources r ON r.id = x.resource_id
 JOIN company_enabled_modules em ON em.company_id = $2 AND em.module_id = r.module_id
 WHERE NOT EXISTS (
@@ -761,8 +752,7 @@ GROUP BY r.code, x.branch_id`
 
 // Own records per screen and place (CR1): for each place a grant covers (NULL = the whole
 // company), whether every role granting View there does so for own records only. Narrowed grants
-// count at the branches they reach. A screen with an allow exception to view is left out: the
-// exception lets the user see every record.
+// count at the branches they reach. Only a role can lift own-record restrictions.
 const ownSQL = grantsCTE + `,` + tgrantsCTE + ownTail
 
 // The same, counting only grants whose place is stated (ACCESS_SCOPE=enforce).
@@ -774,15 +764,10 @@ FROM (SELECT role_id, branch_id, NULL::uuid AS type_id FROM grants UNION ALL SEL
 JOIN role_permissions rp ON rp.role_id = x.role_id
 JOIN actions a           ON a.id = rp.action_id AND a.code = 'VIEW'
 JOIN resources r         ON r.id = rp.resource_id
-WHERE NOT EXISTS (
-  SELECT 1 FROM user_permission_overrides o JOIN actions oa ON oa.id = o.action_id AND oa.code = 'VIEW'
-  WHERE o.user_id = $1 AND o.company_id = $2 AND o.resource_id = r.id AND o.effect = 'allow' AND $3::boolean
-    AND (o.expires_at IS NULL OR o.expires_at > now()))
 GROUP BY r.code, x.branch_id, x.type_id ORDER BY r.code, x.branch_id, x.type_id`
 
 // Approval limits per screen and place granted: NULL when a role granting Approve there has no
-// limit for the screen, otherwise the highest limit in paise. An allow exception to approve
-// counts as no limit, company-wide; a deny exception removes the right, so it needs no row.
+// limit for the screen, otherwise the highest limit in paise. Denies remove the right.
 const limitsSQL = grantsCTE + limitsTail
 
 // Approval limits counting only grants whose place is stated (scopedGrantsCTE). While the
@@ -799,11 +784,4 @@ JOIN role_permissions rp ON rp.role_id = g.role_id
 JOIN actions a           ON a.id = rp.action_id AND a.code = 'APPROVE'
 JOIN resources r         ON r.id = rp.resource_id
 LEFT JOIN role_approval_limits l ON l.role_id = g.role_id AND l.resource_id = rp.resource_id
-GROUP BY r.code, g.branch_id
-UNION ALL
-SELECT r.code, NULL::uuid, NULL::bigint
-FROM user_permission_overrides o
-JOIN actions a   ON a.id = o.action_id AND a.code = 'APPROVE'
-JOIN resources r ON r.id = o.resource_id
-WHERE o.user_id = $1 AND o.company_id = $2 AND o.effect = 'allow' AND $3::boolean
-  AND (o.expires_at IS NULL OR o.expires_at > now())`
+GROUP BY r.code, g.branch_id`

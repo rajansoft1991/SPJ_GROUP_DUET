@@ -20,8 +20,8 @@ function show(denyOnly: boolean) {
   render(<QueryClientProvider client={new QueryClient()}><OverridesCard editable d={d} /></QueryClientProvider>);
 }
 
-it("sends only editable denies and keeps legacy allows read-only", async () => {
-  show(true);
+it.each([true, false])("only sends denies and protects legacy Allows with denyOnly=%s", async (denyOnly) => {
+  show(denyOnly);
   expect(screen.getByText("Inactive legacy Allow")).toBeTruthy();
   expect(screen.queryByLabelText("Remove this exception")).toBeNull();
   fireEvent.click(screen.getByText("Add exception"));
@@ -34,9 +34,4 @@ it("sends only editable denies and keeps legacy allows read-only", async () => {
   await waitFor(() => expect(call).toHaveBeenCalledWith("users/user/overrides", "PUT", {
     overrides: [{ resource: "sales.invoice", action: "READ", effect: "deny", reason: "restricted", expiresOn: undefined }],
   }));
-});
-
-it("retains the editable Allow in compatibility mode", () => {
-  show(false);
-  expect((screen.getByLabelText("Effect") as HTMLSelectElement).value).toBe("allow");
 });

@@ -80,3 +80,9 @@ ON CONFLICT DO NOTHING;
 5. The reset and invitation routes now commit the token and mandatory audit entry together before queuing mail. The public response stays generic during an audit outage. Password and MFA change notifications follow protected state changes. Incident and outage alerts retain their own retry path so a failing audit store cannot silence them. The existing PDF, HR and backup release checks remain in place.
 
 Regression evidence uses synthetic addresses and local SMTP only. See `TestF24CR1Types` for the dispatch matrix and `TestF27AuditAndIncidents` for the link outage and export controls.
+
+## Migration 00048 rollback boundary
+
+The Down step always raises an error before any schema or data change. This protects incident history, request IDs, audit results and append-only triggers even when a database contains no incidents. Use a forward repair. Preserve later events and spool evidence and rehearse any recovery on a separate database. The refusal protects this migration only. A multi-step downgrade can already have applied later migrations before reaching 48. Do not run a blanket downgrade or use an older migration bundle.
+
+TestF27AuditAndIncidents exercises a real Goose rollback at version 48 on a disposable database. It verifies that the version, incident link, request ID, failed outcome and update protection survive. The separate CODE-LOCK-01 test exercises only migration 45.

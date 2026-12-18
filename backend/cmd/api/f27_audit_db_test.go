@@ -29,6 +29,40 @@ import (
 )
 
 func TestF27AuditAndIncidents(t *testing.T) {
+	t.Run("migration 48 cannot discard incident or audit evidence", func(t *testing.T) {
+		newF25Fixture(t, func(url string, _ uuid.UUID) {
+			db, err := sql.Open("pgx", url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			goose.SetBaseFS(os.DirFS("../../internal/db"))
+			defer goose.SetBaseFS(nil)
+			if err := goose.SetDialect("postgres"); err != nil {
+				t.Fatal(err)
+			}
+			if err := goose.UpTo(db, "migrations", 48); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO audit_log(action,request_id,result) VALUES ('auth.refresh_token_reuse','synthetic48','failed')`); err != nil {
+				t.Fatal(err)
+			}
+			if err := goose.Down(db, "migrations"); err == nil || !strings.Contains(err.Error(), "preserve audit evidence") {
+				t.Fatalf("expected explicit rollback refusal, got %v", err)
+			}
+			if v, err := goose.GetDBVersion(db); err != nil || v != 48 {
+				t.Fatalf("migration version after refusal: %d %v", v, err)
+			}
+			var n int
+			if err := db.QueryRow(`SELECT count(*) FROM security_incidents i JOIN audit_log a ON i.audit_id=a.id
+				WHERE i.kind='token_reuse' AND a.request_id='synthetic48' AND a.result='failed'`).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("missing evidence after rollback refusal: %d %v", n, err)
+			}
+			if _, err := db.Exec(`UPDATE audit_log SET result='success' WHERE request_id='synthetic48'`); err == nil || !strings.Contains(err.Error(), "cannot be changed") {
+				t.Fatal("append-only protection is missing")
+			}
+		})
+	})
 	f := newF25Fixture(t, func(url string, cid uuid.UUID) {
 		// B04 (5202ca4) shipped migrations through 46. Seed before release
 		// rather than synthesizing the new columns after an upgrade.

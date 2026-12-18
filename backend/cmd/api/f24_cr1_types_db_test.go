@@ -485,6 +485,10 @@ func f24cr1(t *testing.T, access, op string) {
 		ownView := f.role("CR2_OWN", map[string]string{"sales.invoice": "VIEW,READ,DOWNLOAD,PRINT,CREATE"}, "sales.invoice")
 		f.grant(uid, ownView, "branch_id", f.mix, f.ret)
 		f.grant(uid, w, "branch_id", f.mix, f.who)
+		// An old company-wide VIEW exception must not lift Retail ownership.
+		f.run(`INSERT INTO user_permission_overrides(user_id,company_id,resource_id,action_id,effect,reason,granted_by)
+			SELECT $1,$2,r.id,a.id,'allow','old',u.id FROM resources r,actions a,users u
+			WHERE r.code='sales.invoice' AND a.code='VIEW' AND u.email='admin.cr1@example.invalid'`, uid, f.co)
 		cl := f.login("mixedowner")
 		for _, path := range []string{"", "?q=CR1RETOK", "/export", "/" + retOK, "/" + retOK + "/pdf"} {
 			st, body := call(t, cl, f.ts.URL, "GET", invoices+path, nil, nil)
@@ -530,21 +534,19 @@ func f24cr1(t *testing.T, access, op string) {
 		if st := save(old, deny); st != 204 {
 			t.Errorf("unchanged allow plus deny: %d", st)
 		}
-		if access == "enforce" {
-			if st := save(deny); st != 204 {
-				t.Errorf("deny only %d", st)
-			}
-			if before == "" || fingerprint() != before {
-				t.Error("legacy allow lost or modified")
-			}
-			old["reason"] = "modified"
-			if st := save(old, deny); st != 422 {
-				t.Errorf("modified allow %d", st)
-			}
-			old["action"] = "DOWNLOAD"
-			if st := save(old, deny); st != 422 {
-				t.Errorf("new allow %d", st)
-			}
+		if st := save(deny); st != 204 {
+			t.Errorf("deny only %d", st)
+		}
+		if before == "" || fingerprint() != before {
+			t.Error("legacy allow lost or modified")
+		}
+		old["reason"] = "modified"
+		if st := save(old, deny); st != 422 {
+			t.Errorf("modified allow %d", st)
+		}
+		old["action"] = "DOWNLOAD"
+		if st := save(old, deny); st != 422 {
+			t.Errorf("new allow %d", st)
 		}
 		cl := f.login("denycase")
 		if st, _ := call(t, cl, f.ts.URL, "GET", invoices+"/"+retOK, nil, nil); st != 403 {
@@ -689,6 +691,43 @@ func f24cr1(t *testing.T, access, op string) {
 		payload["dispatchId"] = uuid.NewString()
 		if st := post(retOK); st != 429 || len(sink.to(addr)) != 2 {
 			t.Fatalf("21st export %d deliveries %d", st, len(sink.to(addr)))
+		}
+	})
+	t.Run("no unscoped approval exception", func(t *testing.T) {
+		giver, recipient := f.user("limitedadmin"), f.user("limitedrecipient")
+		manager := f.role("CR_LIMITED_ADMIN", map[string]string{"admin.user": "VIEW,READ,EDIT"})
+		f.grant(giver, manager, "company_id", f.co)
+		f.grant(giver, lret, "company_id", f.co)
+		f.grant(recipient, fullv, "company_id", f.co)
+		f.grant(recipient, lret, "branch_id", f.mix)
+		path := base + "/admin/users/" + recipient.String() + "/overrides"
+		body := map[string]any{"overrides": []map[string]string{{"resource": "sales.invoice", "action": "APPROVE", "effect": "allow", "reason": "synthetic"}}}
+		st, _ := call(t, f.login("limitedadmin"), f.ts.URL, "PUT", path, body, nil)
+		if st != 422 || count(`SELECT count(*) FROM user_permission_overrides WHERE user_id=$1`, recipient) != 0 {
+			t.Errorf("limited admin must not grant unlimited company approval: HTTP %d", st)
+		}
+		// Existing rows cannot lift a role ceiling or extend it to another branch.
+		f.run(`INSERT INTO user_permission_overrides(user_id,company_id,resource_id,action_id,effect,reason,granted_by)
+			SELECT $1,$2,r.id,a.id,'allow','synthetic',$3 FROM resources r,actions a WHERE r.code='sales.invoice' AND a.code='APPROVE'
+			ON CONFLICT DO NOTHING`, recipient, f.co, giver)
+		client := f.login("limitedrecipient")
+		for _, tc := range []struct {
+			branch       uuid.UUID
+			mark, amount string
+			permitted    bool
+		}{
+			{f.mix, "CRCAP", "5000", false}, {f.two, "CROTHER", "900", false}, {f.mix, "CRCONTROL", "900", true},
+		} {
+			id := f.draft(tc.branch, f.ret, tc.mark, tc.amount, false)
+			before := status(id)
+			st, _ := call(t, client, f.ts.URL, "POST", invoices+"/"+id+"/approve", map[string]any{}, nil)
+			if tc.permitted {
+				if st != 200 {
+					t.Errorf("in-scope approval %s: HTTP %d", tc.mark, st)
+				}
+			} else if (st != 403 && st != 404) || status(id) != before {
+				t.Errorf("legacy Allow widened rights for %s: HTTP %d", tc.mark, st)
+			}
 		}
 	})
 }

@@ -414,12 +414,12 @@ function AddGrantDialog({ userId, name, onClose }: { userId: string; name: strin
 
 // ---------- Exceptions (per-user overrides) ----------
 
-type Row = { resource: string; action: Action | ""; effect: "allow" | "deny"; reason: string; expiresOn: string };
+type Row = { resource: string; action: Action | ""; effect: "deny"; reason: string; expiresOn: string };
 
 const toRow = (o: Override): Row => ({
   resource: o.resource,
   action: o.action,
-  effect: o.effect,
+  effect: "deny",
   reason: o.reason,
   expiresOn: o.expiresOn?.slice(0, 10) ?? "",
 });
@@ -427,10 +427,10 @@ const toRow = (o: Override): Row => ({
 export function OverridesCard({ d, editable }: { d: UserDetail; editable: boolean }) {
   const catalogue = useAdmin<{ modules: MatrixModule[] }>("catalogue", editable || d.overrides.length > 0);
   const { call, refresh } = useAdminCall();
-  const protectedAllows = d.denyOnly ? d.overrides.filter((o) => o.effect === "allow") : [];
+  const protectedAllows = d.overrides.filter((o) => o.effect === "allow");
   const initial = useMemo(
-    () => d.overrides.filter((o) => !d.denyOnly || o.effect === "deny").map(toRow),
-    [d.denyOnly, d.overrides],
+    () => d.overrides.filter((o) => o.effect === "deny").map(toRow),
+    [d.overrides],
   );
   const [rows, setRows] = useState<Row[]>(initial);
   const dirty = JSON.stringify(rows) !== JSON.stringify(initial);
@@ -457,10 +457,10 @@ export function OverridesCard({ d, editable }: { d: UserDetail; editable: boolea
     <Card>
       <CardHeader
         title="Exceptions"
-        description={d.denyOnly ? "Only Deny exceptions are active here. Use a scoped role to grant access." : "Add or take away one action on one screen. A deny always wins over a role."}
+        description="Exceptions can only deny access. Use a scoped role to grant permissions and set approval limits."
         action={
           editable && (
-            <Button size="sm" variant="outline" onClick={() => setRows((rs) => [...rs, { resource: "", action: "", effect: d.denyOnly ? "deny" : "allow", reason: "", expiresOn: "" }])}>
+            <Button size="sm" variant="outline" onClick={() => setRows((rs) => [...rs, { resource: "", action: "", effect: "deny", reason: "", expiresOn: "" }])}>
               <Plus />
               Add exception
             </Button>
@@ -473,7 +473,7 @@ export function OverridesCard({ d, editable }: { d: UserDetail; editable: boolea
 
         {(editable ? protectedAllows : d.overrides).map((o) => (
             <div key={`${o.resource}-${o.action}`} className="flex flex-wrap items-center gap-2 rounded-lg border p-3 text-sm">
-              {d.denyOnly && o.effect === "allow" ? <Badge>Inactive legacy Allow</Badge> : <Badge tone={o.effect === "allow" ? "success" : "danger"}>{o.effect === "allow" ? "Allow" : "Deny"}</Badge>}
+              {o.effect === "allow" ? <Badge>Inactive legacy Allow</Badge> : <Badge tone="danger">Deny</Badge>}
               <span className="font-medium">
                 {ACTION_LABEL[o.action]} on {o.resourceName}
               </span>
@@ -514,8 +514,7 @@ export function OverridesCard({ d, editable }: { d: UserDetail; editable: boolea
                     </Select>
                   </Field>
                   <Field label="Effect" htmlFor={`ov-${i}-eff`}>
-                    <Select id={`ov-${i}-eff`} value={r.effect} onChange={(e) => update(i, { effect: e.target.value as Row["effect"] })}>
-                      {!d.denyOnly && <option value="allow">Allow</option>}
+                    <Select id={`ov-${i}-eff`} value="deny" disabled>
                       <option value="deny">Deny</option>
                     </Select>
                   </Field>
