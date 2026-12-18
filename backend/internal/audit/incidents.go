@@ -32,7 +32,7 @@ type Notifier struct {
 }
 
 var incidentWords = map[string]string{
-	"account_locked":      "Account locked for 15 minutes after five wrong passwords",
+	"account_locked":      "Account locked for 15 minutes after five failed sign-in attempts",
 	"token_reuse":         "A sign-in token was used again (possible theft); that session was ended",
 	"mfa_emergency_reset": "Two-step sign-in was reset from the server console",
 	"privilege_change":    "Access rights were changed",
@@ -60,7 +60,7 @@ func (n *Notifier) Run(ctx context.Context, every time.Duration) {
 // Once mails what is new: missed audit entries since the last check, then unsent incidents.
 func (n *Notifier) Once(ctx context.Context) error {
 	if f := Failures(); f > n.seenFailures {
-		to, err := n.Admins(ctx)
+		to, err := n.recipients(ctx)
 		if err != nil {
 			return fmt.Errorf("audit entries not recorded (%d) and no admin list: %w", f-n.seenFailures, err)
 		}
@@ -100,7 +100,7 @@ func (n *Notifier) Once(ctx context.Context) error {
 		if err := rows.Err(); err != nil || len(list) == 0 {
 			return err
 		}
-		to, err := n.Admins(ctx)
+		to, err := n.recipients(ctx)
 		if err != nil {
 			return err
 		}
@@ -127,4 +127,24 @@ func (n *Notifier) Once(ctx context.Context) error {
 		_, err = tx.Exec(ctx, `UPDATE security_incidents SET notified_at = now() WHERE id = ANY($1)`, ids)
 		return err
 	})
+}
+
+func (n *Notifier) recipients(ctx context.Context) ([]string, error) {
+	disabled, ok := n.Mail.(interface{ DeliveryDisabled() bool })
+	if n.Mail == nil || n.Admins == nil || (ok && disabled.DeliveryDisabled()) {
+		return nil, fmt.Errorf("security alert delivery unavailable")
+	}
+	to, err := n.Admins(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(to) == 0 {
+		return nil, fmt.Errorf("security alert has no recipients")
+	}
+	for _, addr := range to {
+		if strings.TrimSpace(addr) == "" {
+			return nil, fmt.Errorf("blank security alert address")
+		}
+	}
+	return to, nil
 }

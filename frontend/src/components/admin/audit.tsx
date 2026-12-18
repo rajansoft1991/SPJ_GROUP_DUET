@@ -471,7 +471,7 @@ function AuditItem({ e }: { e: AuditEntry }) {
           {e.result && e.result !== "success" && (
             <>
               <dt className="text-muted-foreground">Result</dt>
-              <dd>{e.result === "failed" ? "Failed" : "Refused"}</dd>
+              <dd>{e.result === "failed" ? "Failed" : e.result === "refused" ? "Refused" : "Unknown (historical)"}</dd>
             </>
           )}
           {e.requestId && (

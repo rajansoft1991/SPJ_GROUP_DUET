@@ -229,7 +229,7 @@ export type AuditEntry = {
   details: Record<string, unknown>;
   userName: string | null;
   userEmail: string | null;
-  result?: "success" | "failed" | "refused";
+  result?: "success" | "failed" | "refused" | "unknown";
   requestId?: string | null;
 };
 export type AuditResponse = { entries: AuditEntry[]; nextBefore: number | null };

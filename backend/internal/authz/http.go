@@ -3,7 +3,10 @@ package authz
 import (
 	"context"
 	"errors"
+	"github.com/go-chi/chi/v5/middleware"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -38,6 +41,34 @@ func (e *Engine) CompanyScope(next http.Handler) http.Handler {
 			httpx.Fail(w, http.StatusNotFound, "not_found", "Company not found.")
 			return
 		}
+		// Audit the resolved template only. Never capture URLs, query strings,
+		// response bodies or user-supplied object names.
+		rw := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		w = rw
+		defer func() {
+			status := rw.Status()
+			route := chi.RouteContext(r.Context()).RoutePattern()
+			denied := status == 403 || status == 429
+			read := r.Method == http.MethodGet && status >= 200 && status < 300 && sensitiveRoute(route)
+			if !denied && !read {
+				return
+			}
+			principal := auth.FromContext(r.Context())
+			if principal == nil {
+				return
+			}
+			entry := audit.Entry{UserID: &principal.UserID, CompanyID: &cid, Action: "access.sensitive_read", Entity: "route", Details: map[string]any{"method": r.Method, "route": route, "status": status}}
+			if denied {
+				entry.Action = "access.request_denied"
+				entry.Result = "refused"
+			}
+			if bid, err := uuid.Parse(r.Header.Get("X-Branch-ID")); err == nil {
+				entry.Details["requestedBranch"] = bid.String()
+			}
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+			defer cancel()
+			audit.Write(ctx, e.pool, entry)
+		}()
 		ps, err := e.Load(r.Context(), auth.FromContext(r.Context()), cid)
 		if errors.Is(err, ErrNoAccess) {
 			httpx.Fail(w, http.StatusForbidden, "no_access", "You do not have access to this company.")
@@ -176,4 +207,13 @@ func (w *releaseWriter) Write(b []byte) (int, error) {
 		return 0, errors.New("download refused")
 	}
 	return w.ResponseWriter.Write(b)
+}
+
+func sensitiveRoute(route string) bool {
+	for _, part := range []string{"/admin/", "/hr/", "/payroll/", "/finance/", "/reports/", "/sales/", "/purchase/", "/inventory/", "/pos/", "/manufacturing/", "/dashboard"} {
+		if strings.Contains(route, part) {
+			return true
+		}
+	}
+	return false
 }

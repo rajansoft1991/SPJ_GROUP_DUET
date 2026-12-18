@@ -8,10 +8,18 @@ package main
 // an alert goes out and the missed entries are reconciled.
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/pressly/goose/v3"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"spjerp/internal/auth"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,7 +29,31 @@ import (
 )
 
 func TestF27AuditAndIncidents(t *testing.T) {
-	f := newF25Fixture(t)
+	f := newF25Fixture(t, func(url string, cid uuid.UUID) {
+		// B04 (5202ca4) shipped migrations through 46. Seed before release
+		// rather than synthesizing the new columns after an upgrade.
+		db, err := sql.Open("pgx", url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		goose.SetBaseFS(os.DirFS("../../internal/db"))
+		defer goose.SetBaseFS(nil)
+		if err = goose.SetDialect("postgres"); err != nil {
+			t.Fatal(err)
+		}
+		if err = goose.UpTo(db, "migrations", 46); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(`INSERT INTO audit_log(company_id,action,entity_id) VALUES ($1,'auth.login_failed','b04-failed'),($1,'legacy.other','b04-unknown')`, cid); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(`WITH u AS (INSERT INTO users(id,email,full_name,password_hash) VALUES (gen_random_uuid(),'legacy@example.invalid','Old account','unused') RETURNING id)
+ INSERT INTO sessions(id,user_id,refresh_hash,created_at,expires_at,user_agent) SELECT gen_random_uuid(),id,'synthetic',now()-interval '9 hours',now()+interval '4 days','b04-test' FROM u`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	f.cfg.BackupDir = t.TempDir()
 	f.cfg.MFAForAdmins = false // two-step sign-in is F25's
 	f.restart()
 	spool := t.TempDir()
@@ -58,6 +90,32 @@ func TestF27AuditAndIncidents(t *testing.T) {
 	}
 	admin1, admin2 := signIn(t, "superadmin"), signIn(t, "superadmin2")
 
+	t.Run("B04 upgrade preserves evidence and refuses fabricated success", func(t *testing.T) {
+		if count(`SELECT count(*)::text FROM sessions WHERE user_agent='b04-test' AND rotated_at IS NULL AND created_at+interval '8 hours'<now()`) != 1 {
+			t.Error("missing B04 session")
+		}
+		got := do(t, admin1, "GET", base+"/admin/audit", nil, map[string]string{"X-Request-ID": "sensitive-read"})
+		var feed struct {
+			Entries []struct{ EntityID, Result string }
+		}
+		if got.st != 200 || json.Unmarshal([]byte(got.body), &feed) != nil {
+			t.Fatal(got.st)
+		}
+		out := map[string]string{}
+		for _, row := range feed.Entries {
+			out[row.EntityID] = row.Result
+		}
+		if out["b04-failed"] != "failed" || out["b04-unknown"] != "unknown" {
+			t.Errorf("unexpected historical outcomes %v", out)
+		}
+		cl := signIn(t, "plain")
+		if got := do(t, cl, "GET", base+"/finance/journals/export", nil, map[string]string{"X-Request-ID": "refused-export"}); got.st != 403 {
+			t.Fatal(got.st)
+		}
+		if count(`SELECT count(*)::text FROM audit_log WHERE company_id=$1 AND ((request_id='refused-export' AND action='access.request_denied' AND result='refused') OR (request_id='sensitive-read' AND action='access.sensitive_read' AND result='success'))`, f.company) != 2 {
+			t.Fatal("missing read or refusal evidence")
+		}
+	})
 	t.Run("1 entries carry actor, time, scope, result and request; creator and editor kept apart", func(t *testing.T) {
 		r := do(t, admin1, "POST", base+"/admin/roles", map[string]any{"code": "F27_ROLE", "name": "F27 role"}, map[string]string{"X-Request-Id": "f27-create-0001"})
 		if r.st != 201 {
@@ -232,6 +290,22 @@ func TestF27AuditAndIncidents(t *testing.T) {
 		if r := do(t, admin1, "GET", export, nil, nil); r.st != 200 {
 			t.Fatalf("another user's export: %d", r.st)
 		}
+		originalAdmins, originalMail := notifier.Admins, notifier.Mail
+		notifier.Admins = func(context.Context) ([]string, error) { return nil, nil }
+		if err := notifier.Once(f.ctx); err == nil {
+			t.Fatal("empty recipients marked sent")
+		}
+		notifier.Admins = originalAdmins
+		cfg := f.cfg
+		cfg.SMTP.Host = ""
+		notifier.Mail = auth.NewMailer(cfg)
+		if err := notifier.Once(f.ctx); err == nil {
+			t.Fatal("log-only sender marked sent")
+		}
+		if count(`SELECT count(*)::text FROM security_incidents WHERE kind='export_burst' AND notified_at IS NULL`) != 1 {
+			t.Fatal("missing pending incident")
+		}
+		notifier.Mail = originalMail
 		if err := notifier.Once(f.ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -248,4 +322,156 @@ func TestF27AuditAndIncidents(t *testing.T) {
 		}
 	})
 
+	t.Run("incident closure is audited, privileged, and idempotent", func(t *testing.T) {
+		raw, err := os.ReadFile("../../../docs/F27_AUDIT.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, tail, ok := strings.Cut(strings.ReplaceAll(string(raw), "\r", ""), "-- F27 closure statement\n")
+		if !ok {
+			t.Fatal("no closure runbook")
+		}
+		statement, _, ok := strings.Cut(tail, ";\n")
+		if !ok {
+			t.Fatal("no statement terminator")
+		}
+		id, _ := strconv.ParseInt(f.one(`SELECT min(id)::text FROM security_incidents WHERE notified_at IS NOT NULL`), 10, 64)
+		for i, key := range []string{"plain", "superadmin", "superadmin"} {
+			tag, err := f.pool.Exec(f.ctx, statement, id, f.ids[key], "SYNTHETIC-27")
+			if err != nil || tag.RowsAffected() != []int64{0, 1, 0}[i] {
+				t.Fatalf("closure attempt %d: %v %v", i, tag, err)
+			}
+		}
+	})
+	t.Run("6 partial replay with a concurrent publisher", func(t *testing.T) {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "audit-spool.jsonl")
+		first := `{"Action":"probe.first","At":"2026-01-02T03:04:05Z","Result":"success","requestId":"original-1"}`
+		second := `{"Action":"probe.second","At":"2026-01-02T03:04:06Z","Result":"failed","requestId":"original-2"}`
+		if err := os.WriteFile(file, []byte(first+"\n"+second+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		wrapper := &interruptReplay{Execer: f.pool, dir: dir}
+		if n, err := audit.Reconcile(f.ctx, wrapper, dir); n != 1 || !errors.Is(err, errInterrupted) {
+			t.Fatalf("first pass %d %v", n, err)
+		}
+		files, _ := filepath.Glob(filepath.Join(dir, "*.pending.jsonl"))
+		if len(files) != 1 {
+			t.Fatalf("other process files %d", len(files))
+		}
+		body, err := os.ReadFile(files[0])
+		if err != nil || strings.Contains(string(body), "do-not-retain") || !strings.Contains(string(body), "[redacted]") {
+			t.Fatal("spool redaction failed")
+		}
+		if n, err := audit.Reconcile(f.ctx, f.pool, dir); n != 2 || err != nil {
+			t.Fatalf("retry %d %v", n, err)
+		}
+		if count(`SELECT count(*)::text FROM audit_log WHERE action LIKE 'probe.%'`) != 3 || count(`SELECT count(*)::text FROM audit_log WHERE request_id='original-2' AND result='failed' AND at='2026-01-02T03:04:06Z'`) != 1 {
+			t.Fatal("lost or duplicate event")
+		}
+	})
+	t.Run("7 file operation outcome and pending download", func(t *testing.T) {
+		path := filepath.Join(f.cfg.BackupDir, "synthetic.dump")
+		url := base + "/admin/backups/synthetic.dump"
+		if err := os.WriteFile(path, []byte("synthetic-file"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Pause precisely at the pre-action audit INSERT on this disposable database.
+		blocked := func(cl *http.Client, method, path string, whileWaiting func()) res {
+			tx, err := f.pool.Begin(f.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(f.ctx)
+			if _, err = tx.Exec(f.ctx, "LOCK TABLE audit_log IN SHARE MODE"); err != nil {
+				t.Fatal(err)
+			}
+			ch := make(chan res, 1)
+			go func() { ch <- do(t, cl, method, path, nil, nil) }()
+			end := time.Now().Add(8 * time.Second)
+			for count(`SELECT count(*)::text FROM pg_locks WHERE relation='audit_log'::regclass AND NOT granted AND mode='RowExclusiveLock'`) == 0 {
+				select {
+				case got := <-ch:
+					t.Fatalf("request finished early: %d", got.st)
+				default:
+				}
+				if time.Now().After(end) {
+					t.Fatal("no pending INSERT")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			whileWaiting()
+			if err := tx.Commit(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-ch:
+				return got
+			case <-time.After(10 * time.Second):
+				t.Fatal("request stalled")
+			}
+			return res{}
+		}
+		got := blocked(admin1, "DELETE", url, func() {
+			if err := os.Rename(path, path+".held"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if got.st != 404 || count(`SELECT count(*)::text FROM audit_log WHERE action='backup.deleted'`) != 0 || count(`SELECT count(*)::text FROM audit_log WHERE action='backup.delete_failed' AND result='failed'`) != 1 {
+			t.Fatalf("failed deletion evidence: %d", got.st)
+		}
+		if err := os.Rename(path+".held", path); err != nil {
+			t.Fatal(err)
+		}
+		if ok := do(t, admin1, "GET", url+"/download", nil, nil); ok.st != 200 || ok.body != "synthetic-file" {
+			t.Fatalf("control download: %d", ok.st)
+		}
+		got = blocked(admin1, "GET", url+"/download", func() { f.run(`UPDATE sessions SET revoked_at=now() WHERE user_id=$1`, f.ids["superadmin"]) })
+		if got.st != 409 || strings.Contains(got.body, "synthetic-file") {
+			t.Errorf("revoked pending download: %d", got.st)
+		}
+		if count(`SELECT count(*)::text FROM audit_log WHERE action='backup.downloaded'`) != 1 || count(`SELECT count(*)::text FROM audit_log WHERE action='backup.download_failed'`) != 1 {
+			t.Error("pending download outcome not separated")
+		}
+		f.run(`UPDATE security_incidents SET restricted_until=now()-interval '1 second' WHERE kind='export_burst'`)
+		if ok := do(t, admin2, "DELETE", url, nil, nil); ok.st != 204 {
+			t.Fatal(ok.st)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) || count(`SELECT count(*)::text FROM audit_log WHERE action='backup.deleted'`) != 1 {
+			t.Fatal("successful deletion state")
+		}
+	})
+}
+
+var errInterrupted = errors.New("simulated interruption")
+
+type interruptReplay struct {
+	audit.Execer
+	dir string
+	n   int
+}
+
+func (w *interruptReplay) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	w.n++
+	if w.n == 2 {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestF27Publisher$")
+		cmd.Env = append(os.Environ(), "F27_CHILD_DIRECTORY="+w.dir)
+		if err := cmd.Run(); err != nil {
+			return pgconn.CommandTag{}, err
+		}
+		return pgconn.CommandTag{}, errInterrupted
+	}
+	return w.Execer.Exec(ctx, sql, args...)
+}
+
+type unavailableAudit struct{}
+
+func (unavailableAudit) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, errors.New("do-not-retain")
+}
+func TestF27Publisher(t *testing.T) {
+	if dir := os.Getenv("F27_CHILD_DIRECTORY"); dir != "" {
+		audit.SetSpoolDir(dir)
+		audit.Write(context.Background(), unavailableAudit{}, audit.Entry{Action: "probe.concurrent", Details: map[string]any{"records": []map[string]string{{"access_token": "do-not-retain"}}}})
+	}
 }

@@ -239,7 +239,7 @@ func (s *Service) VerifyMFA(ctx context.Context, challenge, code string, meta Cl
 				return err
 			}
 			audit.Write(ctx, tx, audit.Entry{UserID: &uid, Action: "auth.mfa_failed", IP: meta.IP, UserAgent: meta.UserAgent,
-				Details: map[string]any{"attempt": attempts}})
+				Details: map[string]any{"attempt": attempts, "failed_logins": failed}})
 			if failed >= maxFailedLogins {
 				codeErr = ErrLocked
 			} else if attempts >= mfaMaxAttempts {

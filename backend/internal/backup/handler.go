@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"strconv"
 
 	"spjerp/internal/audit"
 	"spjerp/internal/auth"
@@ -203,10 +205,12 @@ func (h *Handler) note(r *http.Request, action, name string, details map[string]
 	if sc := authz.ScopeFrom(r.Context()); sc != nil {
 		e.CompanyID = &sc.Perms.Company.ID
 	}
-	if action == "backup.downloaded" || action == "backup.delete_requested" {
+	if action == "backup.download_requested" || action == "backup.delete_requested" {
 		return audit.Record(r.Context(), h.pool, e)
 	}
-	audit.Write(context.WithoutCancel(r.Context()), h.pool, e)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	audit.Write(ctx, h.pool, e)
 	return nil
 }
 
@@ -288,14 +292,21 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup could not be read.")
 		return
 	}
-	if h.note(r, "backup.downloaded", name, nil) != nil {
+	if h.note(r, "backup.download_requested", name, nil) != nil {
 		auditDown(w)
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, name, info.ModTime(), f)
+	sent := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+	http.ServeContent(sent, r, name, info.ModTime(), f)
+	length, lengthErr := strconv.ParseInt(w.Header().Get("Content-Length"), 10, 64)
+	if (sent.Status() == 200 || sent.Status() == 206) && lengthErr == nil && int64(sent.BytesWritten()) == length && length > 0 {
+		_ = h.note(r, "backup.downloaded", name, map[string]any{"bytes": length})
+	} else {
+		_ = h.note(r, "backup.download_failed", name, nil)
+	}
 }
 
 func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {

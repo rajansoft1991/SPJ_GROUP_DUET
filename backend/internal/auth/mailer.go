@@ -27,6 +27,8 @@ func NewMailer(cfg config.Config) Mailer {
 // logMailer writes emails to the log; in development the body (with any link) is included.
 type logMailer struct{ dev bool }
 
+func (logMailer) DeliveryDisabled() bool { return true }
+
 func (m logMailer) Send(_ context.Context, to, subject, body string) error {
 	if m.dev {
 		slog.Info("email (SMTP not configured, not sent)", "to", to, "subject", subject, "body", "\n"+body)

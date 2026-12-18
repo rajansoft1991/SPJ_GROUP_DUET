@@ -55,7 +55,7 @@ func Classify(method, path string, middlewares []string) Route {
 var permissionMW = regexp.MustCompile(`^spjerp/internal/(authz\.Require|\w+\.requireAny|\w+\.need|masters\.needView|backup\.superAdminOnly|einvoice\.anyOf|einvoice\.ewbAnyOf)(\.|$)`)
 
 // plainMW names the middlewares that grant or refuse nothing by permission.
-var plainMW = regexp.MustCompile(`^(github\.com/go-chi/chi/v5/middleware\.(RequestID|RealIP|Recoverer)|spjerp/internal/(httpx\.(Logger|SecurityHeaders|RequireXHR)|backup\.\(\*Handler\)\.Guard-fm|reports\.\(\*Handler\)\.exportGuard-fm|readiness\.\(\*Monitor\)\.Gate-fm))$`)
+var plainMW = regexp.MustCompile(`^(github\.com/go-chi/chi/v5/middleware\.(RequestID|RealIP|Recoverer)|spjerp/internal/(httpx\.(Logger|SecurityHeaders|RequireXHR)|backup\.\(\*Handler\)\.Guard-fm|authz\.ProtectDownload|readiness\.\(\*Monitor\)\.Gate-fm))$`)
 
 // Caller is a place in the frontend that names an API path.
 type Caller struct {

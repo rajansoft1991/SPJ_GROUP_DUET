@@ -51,7 +51,7 @@ type f25Fixture struct {
 
 const f25Domain = "@f25.example.invalid"
 
-func newF25Fixture(t *testing.T) *f25Fixture {
+func newF25Fixture(t *testing.T, seedBeforeRelease ...func(string, uuid.UUID)) *f25Fixture {
 	t.Helper()
 	ctx := context.Background()
 	adminURL := testdb.URL(t, "TEST_DATABASE_URL")
@@ -75,6 +75,10 @@ func newF25Fixture(t *testing.T) *f25Fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	companyID := uuid.New()
+	for _, seed := range seedBeforeRelease {
+		seed(dbURL, companyID)
+	}
 	if _, err := release.Run(ctx, release.Options{DatabaseURL: dbURL, NoBackup: true, WhileServing: true, RuntimeRole: pc.User, Note: "F25 sign-in"}); err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +96,7 @@ func newF25Fixture(t *testing.T) *f25Fixture {
 	f.run(`INSERT INTO business_sub_categories (id, category_id, code, name) VALUES ($1, $2, 'F25_GOODS', 'Synthetic goods')`, sub, cat)
 	f.run(`INSERT INTO business_types (id, sub_category_id, code, name) VALUES ($1, $2, 'F25_RETAIL', 'Synthetic retail')`, ty, sub)
 	f.run(`INSERT INTO business_category_modules (category_id, module_id) SELECT $1, id FROM modules`, cat)
-	f.company = uuid.New()
+	f.company = companyID
 	insertCompany(t, pool, f.company, g, "CF25", "Synthetic Firm F25", ty)
 
 	// Roles: one per privileged kind in the owner's list, and an ordinary one.

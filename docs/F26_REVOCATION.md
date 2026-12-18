@@ -18,7 +18,7 @@ checked; token expiry alone is not relied on.
 | Any write in a signed-in request | new: the first statement of every transaction (`db.SetTxGuard(pool, auth.RecheckInTx)` on the serving pool only) reads the user's rights version, status and session again with a share lock on user and session rows. Changed since the request started: nothing is saved, 409 `access_changed` (or 401 `session_ended`). A rights change made while the write runs waits for it to commit | before commit |
 
 Downloads (invoice PDF, payslip, exports, backups) are ordinary signed-in requests checked by the
-same permission rule; there are no download links or tokens that outlive a revocation. No
+same permission rule; there are no download links or tokens that outlive a revocation. The response writer checks again before the first download byte. An already streaming file cannot be recalled. No
 background job acts with a user's rights (the scheduled backup and the mail sender run as the
 system), so there is nothing to revoke there. Access tokens are short and every request also
 checks the session in the database, so token expiry is not relied on.

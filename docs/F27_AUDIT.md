@@ -11,17 +11,17 @@ reconciled; existing audit records are not deleted.
 
 | Rule | Where |
 |---|---|
-| Every entry has actor (`user_id`), time (`at`, stored in UTC), action, entity, scope (`company_id`), result (`success`, `failed`, `refused`) and the request it came from (`request_id`, the same id as the server's request log line) | migration 00048, `internal/audit` `Record` |
+| New application events record available actor (`user_id`), time (`at`, stored in UTC), action, entity, scope (`company_id`), result (`success`, `failed`, `refused`) and the request it came from (`request_id`, the same id as the server's request log line) | migration 00048, `internal/audit` `Record` |
 | Creator and editor are separate entries with their own actor (for example `role.created` by one admin, `role.updated` by another) | existing entries, checked by the test |
 | The trail cannot be updated, deleted or truncated by anyone, the database owner included (trigger), on top of the serving role having no such right (F10); existing entries are kept as they are | migration 00048 |
-| Retention: nothing deletes entries, so they are kept for as long as the database and its backups are (at least the 8 years decided). Any future clean-up must keep at least 8 years and needs an owner decision | |
+| Retention policy is at least eight years, longer for legal holds. The application has no purge. Off-site archive, access control, restore exercises, storage capacity and retention verification remain operator responsibilities. No eight-year archive has been demonstrated. | |
 | Secrets never stored: detail keys that name a password, secret, token, one-time code or recovery code are saved as `[redacted]` | `audit` `redact` |
 | Indian time: the audit screen shows times in IST whatever the browser's zone | `frontend/src/lib/utils.ts` `formatIST` |
-| Audit store failure: an entry written inside a transaction that fails aborts that transaction, so the change is not saved (all business, admin, permission, approval, payroll, MFA and password changes); exports buffer the file and audit in the same transaction, so nothing is sent; a backup download or delete records first and is refused (503 `audit_unavailable`) when it cannot. Reads write no entries and go on | `audit` `Record`, `internal/backup` |
-| Missed entry: logged as `SECURITY ALERT`, counted, written to the spool file (`BACKUP_DIR/audit-spool/audit-spool.jsonl`, marked whether its change was rolled back) and mailed to the active super admins within a minute | `audit` `spool`, `Notifier` |
-| Reconciliation: `api -audit-reconcile` writes the spooled entries into the trail, each marked reconciled (rolled-back ones as `failed`), and keeps the spool as a dated `.done` file | `cmd/api` |
+| Audit store failure: an entry written inside a transaction that fails aborts that transaction, so the change is not saved (all business, admin, permission, approval, payroll, MFA and password changes); exports buffer the file and audit in the same transaction, so nothing is sent; a backup download or delete records first and is refused (503 `audit_unavailable`) when it cannot. Sensitive reads and refused access record route templates and status without bodies or query strings. Ordinary reads remain available | `audit` `Record`, `internal/backup` |
+| Missed entry: logged as `SECURITY ALERT`, counted, written to the spool file (`BACKUP_DIR/audit-spool/audit-spool-<eventId>.pending.jsonl`, marked whether its change was rolled back) and mailed to the active super admins within a minute | `audit` `spool`, `Notifier` |
+| Reconciliation: `api -audit-reconcile` writes the spooled entries into the trail, each marked reconciled (rolled-back ones as `failed`), and keeps the spool as a unique `.done.jsonl` file | `cmd/api` |
 | Incidents (table `security_incidents`, opened by a trigger on new entries): account locked after five wrong passwords (the existing 15-minute lock); a sign-in token used twice (session already ended); console MFA reset; access rights changed; 20 exports or backup downloads by one user in 10 minutes, which pauses that user's exports and downloads for 15 minutes (429 `exports_paused`, message in IST) | migration 00048, `audit` `ExportsPausedUntil` |
-| Notification: every server checks each minute and mails new incidents to the active super admins, each incident once | `audit` `Notifier`, started in `cmd/api/main.go` |
+| Notification: every server checks each minute and mails new incidents to the active super admins, marking delivery only after SMTP accepts mail for all active recipients. A failure after partial delivery may cause repeat mail | `audit` `Notifier`, started in `cmd/api/main.go` |
 
 ## Evidence
 
@@ -44,6 +44,29 @@ users, local mail sink; in the CI step "B05 evidence". The IST display is checke
 - Ordinary business writes also stop when the trail cannot be written (their entry is in the same
   transaction). This is stricter than the decision, which only requires sensitive work to stop.
 - Sign-in, sign-out and session events are recorded best effort (the action has happened); a
-  failure is alerted and spooled, not lost.
+  failure is alerted and spooled when storage works. An unavailable disk or a crash before persistence may lose evidence. Inspect server errors and incomplete files.
 - Incidents have no screen yet: they are mailed and visible in the audit log entries that opened
-  them. The mail needs SMTP set up (`SMTP_HOST`); without it the mail text is only logged.
+  them. The mail needs SMTP set up (`SMTP_HOST`); without it incidents remain unsent. Audit-write failure counters are local to the API process. Check spool and service logs after restarts.
+
+## Correction round 1
+
+- Migration 51 adds a unique replay ID without changing existing rows. Admin audit reads show historic failed sign-ins as failed and ambiguous pre-48 outcomes as unknown. The raw default from 48 alone cannot prove success.
+- All Download and Print permissions including PDFs, payroll ECR and ESI, and the separate backup route check the same pause. An export event records authorized preparation. A final session and rights check runs before bytes leave the server. A stream already in progress cannot be recalled. Blank templates contain no business records. Backup deletion and download distinguish the mandatory attempt from the subsequent outcome. Investigate a request with no outcome before retrying.
+- For recovery, isolate old writers before processing legacy audit-spool.jsonl. Preserve the entire restricted directory, investigate .tmp files manually, restore the audit store, then run api -audit-reconcile for each spool directory. Repeat until no pending files remain. Match request_id and original timestamps. Replaying a published event or the same unedited legacy file cannot insert a second copy. Keep originals and archives protected. Do not edit lines or reorder old files.
+- The additional F27 tests use B04 schema 46 with synthetic session and audit history, mixed exports, an audit outage, interrupted replay with a real child writer, retry, a missing backup during deletion, a revoked pending download and a local mail sink. Missing recipients and log-only delivery retain pending incidents.
+
+### Controlled incident closure
+
+After investigating and confirming delivery, record the decision in the restricted case register. Only an authorized database owner using the maintenance connection should execute this parameterized statement, with the incident ID, approving active super-admin UUID and non-sensitive case reference. Require one inserted row. Zero means stop and check identity, notification or prior closure. Verify the audit entry against the case. Closing neither deletes evidence nor bypasses any restriction.
+
+```sql
+-- F27 closure statement
+INSERT INTO audit_log(user_id,company_id,action,entity,entity_id,details,result,request_id)
+SELECT u.id,s.company_id,'incident.closed','security_incident',s.id::text,
+       jsonb_build_object('operator',session_user,'case', $3::text),'success',$3::text
+FROM security_incidents s JOIN users u ON u.id=$2
+WHERE s.id=$1 AND s.notified_at IS NOT NULL AND u.is_super_admin AND u.status='active'
+  AND $3::text ~ '^[A-Za-z0-9_-]{4,60}$'
+  AND session_user=(SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=current_database())
+ON CONFLICT DO NOTHING;
+```
