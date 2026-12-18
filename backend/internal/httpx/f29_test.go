@@ -20,6 +20,7 @@ func TestF29ImportEnvelope(t *testing.T) {
 	}{
 		{"application/json; charset=utf-8", body, 200},
 		{"application/json", body + strings.Repeat(" ", (1<<20)-len(body)), 200},
+		{"", body, 415},
 		{"text/plain", body, 415},
 		{"application/json", body + " {}", 400},
 		{"application/json", body + strings.Repeat(" ", 1<<20), 413},
@@ -27,7 +28,9 @@ func TestF29ImportEnvelope(t *testing.T) {
 	} {
 		r := httptest.NewRequest("POST", "/c/fixture/inventory/items/import", strings.NewReader(tc.text))
 		r.ContentLength = -1
-		r.Header.Set("Content-Type", tc.kind)
+		if tc.kind != "" {
+			r.Header.Set("Content-Type", tc.kind)
+		}
 		w := httptest.NewRecorder()
 		var v struct{ CSV string }
 		ok := Decode(w, r, &v)

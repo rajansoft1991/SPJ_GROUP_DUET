@@ -149,6 +149,9 @@ func (w *world) call(user string, method string, company uuid.UUID, path string,
 		raw, _ = json.Marshal(body)
 	}
 	r := httptest.NewRequest(method, "/c/"+company.String()+path, bytes.NewReader(raw))
+	if body != nil {
+		r.Header.Set("Content-Type", "application/json")
+	}
 	r = r.WithContext(auth.WithPrincipal(r.Context(), &auth.Principal{UserID: w.users[user]}))
 	rec := httptest.NewRecorder()
 	w.router.ServeHTTP(rec, r)
