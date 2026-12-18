@@ -90,9 +90,9 @@ func TestF27AuditAndIncidents(t *testing.T) {
 
 	t.Run("2 secrets never stored", func(t *testing.T) {
 		audit.Write(f.ctx, f.pool, audit.Entry{Action: "f27.redaction_probe", Details: map[string]any{
-			"password": "Synthetic-Secret-1", "resetToken": "tok-123", "otp": "123456", "nested": map[string]any{"clientSecret": "s3cr3t"}, "name": "kept"}})
+			"password": "Synthetic-Secret-1", "resetToken": "tok-123", "otp": "123456", "nested": map[string]any{"clientSecret": "s3cr3t"}, "name": "kept", "rows": []map[string]any{{"resetToken": "secret-in-list"}}}})
 		d := f.one(`SELECT details::text FROM audit_log WHERE action = 'f27.redaction_probe'`)
-		for _, s := range []string{"Synthetic-Secret-1", "tok-123", "123456", "s3cr3t"} {
+		for _, s := range []string{"Synthetic-Secret-1", "tok-123", "123456", "s3cr3t", "secret-in-list"} {
 			if strings.Contains(d, s) {
 				t.Fatalf("secret %q stored: %s", s, d)
 			}
@@ -122,6 +122,9 @@ func TestF27AuditAndIncidents(t *testing.T) {
 				f.run(`ALTER TABLE audit_log DROP CONSTRAINT f27_store_down`)
 			}
 		}()
+		if r := do(t, admin1, "GET", base+"/hr/employees/export", nil, map[string]string{"X-Request-Id": "f27-hr-down"}); r.st < 500 || strings.Contains(r.body, "Employee") {
+			t.Errorf("HR export audit down got %d", r.st)
+		}
 		failuresBefore := audit.Failures()
 		roles := count(`SELECT count(*)::text FROM roles`)
 		if r := do(t, admin1, "POST", base+"/admin/roles", map[string]any{"code": "F27_DOWN", "name": "F27 down"}, nil); r.st < 500 {
@@ -146,7 +149,16 @@ func TestF27AuditAndIncidents(t *testing.T) {
 		if f.mail.wait("superadmin"+f25Domain, "audit trail not recording") == "" {
 			t.Fatal("no alert mail to the super admin")
 		}
-		b, err := os.ReadFile(filepath.Join(spool, "audit-spool.jsonl"))
+		files, err := filepath.Glob(filepath.Join(spool, "*.pending.jsonl"))
+		var b []byte
+		for _, file := range files {
+			part, readErr := os.ReadFile(file)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			b = append(b, part...)
+		}
+
 		if err != nil || !strings.Contains(string(b), "role.created") || !strings.Contains(string(b), "auth.login") {
 			t.Fatalf("spool: %v %s", err, b)
 		}
@@ -161,6 +173,15 @@ func TestF27AuditAndIncidents(t *testing.T) {
 		}
 		if count(`SELECT count(*)::text FROM audit_log WHERE action = 'auth.login' AND user_id = $1 AND details ? 'reconciled'`, f.ids["plain"]) != 1 {
 			t.Fatal("the sign-in made while the trail was down was not reconciled")
+		}
+		if count(`SELECT count(*)::text FROM audit_log WHERE request_id='f27-hr-down' AND result='refused' AND action='hr.employees_exported'`) != 1 {
+			t.Error("missing refused export correlation")
+		}
+		if err := os.WriteFile(filepath.Join(spool, "audit-spool.jsonl"), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := audit.Reconcile(f.ctx, f.pool, spool); n != 0 || err != nil {
+			t.Fatalf("retry after archive interruption wrote %d: %v", n, err)
 		}
 		if _, err := os.Stat(filepath.Join(spool, "audit-spool.jsonl")); !os.IsNotExist(err) {
 			t.Fatal("spool not closed after reconcile")
@@ -178,6 +199,12 @@ func TestF27AuditAndIncidents(t *testing.T) {
 		if st := f.one(`SELECT status || ' ' || (locked_until < now() + interval '16 minutes')::text FROM users WHERE id = $1`, f.ids["hradmin"]); st != "active true" {
 			t.Fatalf("lock is not temporary: %s", st)
 		}
+		for _, v := range []struct{ action, kind string }{{"access.overrides_saved", "privilege_change"}, {"auth.mfa_failed", "account_locked"}} {
+			audit.Write(f.ctx, f.pool, audit.Entry{Action: v.action, Details: map[string]any{"failed_logins": 5}})
+			if count(`SELECT count(*)::text FROM security_incidents WHERE kind=$1 AND details->>'action'=$2`, v.kind, v.action) != 1 {
+				t.Errorf("missing %s", v.action)
+			}
+		}
 		// A privilege change.
 		if r := do(t, admin1, "PUT", base+"/admin/roles/"+f.one(`SELECT id::text FROM roles WHERE code = 'F27_ROLE'`)+"/permissions",
 			map[string]any{"permissions": map[string][]string{"sales.invoice": {"VIEW"}}}, nil); r.st != 200 {
@@ -188,8 +215,14 @@ func TestF27AuditAndIncidents(t *testing.T) {
 		}
 		// Many exports in ten minutes: that user's exports pause for 15 minutes, then start again.
 		for i := 0; i < 20; i++ {
+			export := []string{export, base + "/finance/journals/export", base + "/hr/employees/export", base + "/sales/invoices/export", base + "/purchase/bills/export"}[i%5]
 			if r := do(t, admin2, "GET", export, nil, nil); r.st != 200 {
 				t.Fatalf("export %d: %d %s", i+1, r.st, r.body)
+			}
+		}
+		for _, path := range []string{"/finance/journals/export", "/sales/invoices/export", "/purchase/bills/export", "/hr/employees/export", "/payroll/runs/" + f.company.String() + "/esi", "/inventory/items/export", "/sales/invoices/" + f.company.String() + "/pdf"} {
+			if got := do(t, admin2, "GET", base+path, nil, nil); got.st != 429 {
+				t.Errorf("paused %s status %d", path, got.st)
 			}
 		}
 		r := do(t, admin2, "GET", export, nil, nil)

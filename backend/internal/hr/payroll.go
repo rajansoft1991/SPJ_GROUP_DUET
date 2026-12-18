@@ -788,7 +788,10 @@ func (h *Handler) exportRun(w http.ResponseWriter, r *http.Request) {
 		_ = c.Write(row)
 	}
 	c.Flush()
-	q.audit(h.pool, "payroll.run_exported", "payroll_run", id.String(), map[string]any{"rows": len(slips)})
+	if err := q.audit(h.pool, "payroll.run_exported", "payroll_run", id.String(), map[string]any{"rows": len(slips)}); err != nil {
+		httpx.Fail(w, 503, "audit_unavailable", "Export unavailable. No file was sent.")
+		return
+	}
 	name := "payroll-" + x.Month + "-" + strings.ReplaceAll(strings.ToLower(x.Branch), " ", "-") + ".csv"
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+strings.Map(safeName, name)+`"`)

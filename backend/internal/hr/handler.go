@@ -220,8 +220,8 @@ func (q *req) pickBranch(asked string) *uuid.UUID {
 	return nil
 }
 
-func (q *req) audit(db audit.Execer, action, entity, entityID string, details map[string]any) {
-	audit.Write(q.ctx, db, audit.Entry{
+func (q *req) audit(db audit.Execer, action, entity, entityID string, details map[string]any) error {
+	return audit.Record(q.ctx, db, audit.Entry{
 		UserID: &q.p.UserID, CompanyID: &q.company, Action: action, Entity: entity, EntityID: entityID,
 		IP: httpx.ClientIP(q.r), UserAgent: q.r.UserAgent(), Details: details,
 	})

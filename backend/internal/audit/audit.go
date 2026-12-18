@@ -3,6 +3,7 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,16 +59,21 @@ func SetSpoolDir(dir string) { spoolDir.Store(&dir) }
 // Write records an entry. Use it where the action has already happened and must not be undone
 // (sign-in, sign-out); a failure is alerted and spooled. Inside a transaction a failure still
 // stops the transaction.
-func Write(ctx context.Context, db Execer, e Entry) { _ = Record(ctx, db, e) }
+func Write(ctx context.Context, db Execer, e Entry) { _ = record(ctx, db, e, false) }
 
 // Record writes an entry and returns the error, for actions that must not go ahead unrecorded
 // (a download or export, a backup deleted): the caller refuses when it fails.
-func Record(ctx context.Context, db Execer, e Entry) error {
+func Record(ctx context.Context, db Execer, e Entry) error { return record(ctx, db, e, true) }
+
+func record(ctx context.Context, db Execer, e Entry, mandatory bool) error {
 	if e.Result == "" {
 		e.Result = resultOf(e.Action)
 	}
 	e.Details = redact(e.Details)
-	details, _ := json.Marshal(e.Details)
+	details, err := json.Marshal(e.Details)
+	if err != nil {
+		return err
+	}
 	if e.Details == nil {
 		details = []byte("{}")
 	}
@@ -75,7 +81,7 @@ func Record(ctx context.Context, db Execer, e Entry) error {
 	if !e.At.IsZero() {
 		at = e.At
 	}
-	_, err := db.Exec(ctx,
+	_, err = db.Exec(ctx,
 		`INSERT INTO audit_log (user_id, company_id, action, entity, entity_id, ip, user_agent, details, request_id, result, at)
 		 VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, '')::inet, NULLIF($7, ''), $8, NULLIF($9, ''), $10,
 		         COALESCE($11::timestamptz, now()))`,
@@ -84,9 +90,12 @@ func Record(ctx context.Context, db Execer, e Entry) error {
 	if err != nil {
 		failures.Add(1)
 		_, inTx := db.(pgx.Tx)
-		slog.Error("SECURITY ALERT: audit entry not recorded", "err", err, "action", e.Action, "in_transaction", inTx,
+		slog.Error("SECURITY ALERT: audit entry not recorded", "action", e.Action, "in_transaction", inTx,
 			"request_id", middleware.GetReqID(ctx))
-		spool(ctx, e, inTx, err)
+		if mandatory && !inTx {
+			e.Result = "refused"
+		}
+		spool(ctx, e, inTx)
 		return fmt.Errorf("audit: %w", err)
 	}
 	return nil
@@ -106,8 +115,8 @@ func resultOf(action string) string {
 
 // secretKey reports whether a details key could hold a secret; its value is never stored.
 func secretKey(k string) bool {
-	k = strings.ToLower(k)
-	for _, w := range []string{"password", "secret", "token", "otp", "recoverycode", "recovery_code"} {
+	k = strings.NewReplacer("_", "", "-", "", " ", "").Replace(strings.ToLower(k))
+	for _, w := range []string{"password", "secret", "token", "otp", "recoverycode", "apikey", "authorization", "cookie", "passphrase", "privatekey"} {
 		if strings.Contains(k, w) {
 			return true
 		}
@@ -115,26 +124,41 @@ func secretKey(k string) bool {
 	return false
 }
 
+// Normalise typed collections before walking them. Never fall back to raw
+// input on an unsupported value or retain database error details in the spool.
 func redact(m map[string]any) map[string]any {
 	if m == nil {
 		return nil
 	}
-	out := make(map[string]any, len(m))
-	for k, v := range m {
-		switch {
-		case secretKey(k):
-			out[k] = "[redacted]"
-		default:
-			if sub, ok := v.(map[string]any); ok {
-				v = redact(sub)
+	raw, err := json.Marshal(m)
+	var v map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err != nil || dec.Decode(&v) != nil {
+		return map[string]any{"details_unavailable": true}
+	}
+	clean(v)
+	return v
+}
+func clean(value any) {
+	switch v := value.(type) {
+	case []any:
+		for _, x := range v {
+			clean(x)
+		}
+	case map[string]any:
+		for k, x := range v {
+			if secretKey(k) {
+				v[k] = "[redacted]"
+			} else {
+				clean(x)
 			}
-			out[k] = v
 		}
 	}
-	return out
 }
 
 type spooled struct {
+	ID uuid.UUID `json:"eventId"`
 	Entry
 	RequestID  string    `json:"requestId,omitempty"`
 	SpooledAt  time.Time `json:"spooledAt"`
@@ -144,39 +168,81 @@ type spooled struct {
 
 const spoolFile = "audit-spool.jsonl"
 
-func spool(ctx context.Context, e Entry, inTx bool, cause error) {
+// Publish immutable files with a random name. Another server never appends
+// to an open/rotated file. An interrupted .tmp is retained for investigation.
+func spool(ctx context.Context, e Entry, inTx bool) {
 	dir := spoolDir.Load()
 	if dir == nil || *dir == "" {
+		slog.Error("SECURITY ALERT: audit spool disabled")
 		return
 	}
-	spoolMu.Lock()
-	defer spoolMu.Unlock()
-	if err := os.MkdirAll(*dir, 0o700); err != nil {
-		slog.Error("SECURITY ALERT: audit spool not writable", "err", err)
-		return
-	}
-	f, err := os.OpenFile(filepath.Join(*dir, spoolFile), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		slog.Error("SECURITY ALERT: audit spool not writable", "err", err)
-		return
-	}
-	defer f.Close()
 	if e.At.IsZero() {
 		e.At = time.Now()
 	}
-	b, _ := json.Marshal(spooled{Entry: e, RequestID: middleware.GetReqID(ctx), SpooledAt: time.Now(), RolledBack: inTx, Error: cause.Error()})
-	if _, err := f.Write(append(b, '\n')); err != nil {
+	ev := spooled{ID: uuid.New(), Entry: e, RequestID: middleware.GetReqID(ctx), SpooledAt: time.Now(), RolledBack: inTx, Error: "audit write failed"}
+	if err := publish(*dir, ev); err != nil {
 		slog.Error("SECURITY ALERT: audit spool not writable", "err", err)
 	}
 }
 
-// Reconcile writes the spooled entries into the audit log, each marked reconciled (with whether
-// its change was rolled back), and keeps the spool as a dated .done file. It stops at the first
-// entry that still cannot be written, leaving the spool in place.
+func publish(dir string, s spooled) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	prefix := filepath.Join(dir, "audit-spool-"+s.ID.String())
+	f, err := os.OpenFile(prefix+".tmp", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	err = json.NewEncoder(f).Encode(s)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(prefix+".tmp", prefix+".pending.jsonl")
+}
+
+// Reconcile also accepts the legacy multi-line spool after retiring old
+// writers. The event ID is stable even if archiving fails after INSERT.
 func Reconcile(ctx context.Context, db Execer, dir string) (int, error) {
 	spoolMu.Lock()
 	defer spoolMu.Unlock()
-	path := filepath.Join(dir, spoolFile)
+	files, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, file := range files {
+		name := file.Name()
+		if name != spoolFile && !(strings.HasPrefix(name, "audit-spool-") && strings.HasSuffix(name, ".pending.jsonl")) {
+			continue
+		}
+		if !file.Type().IsRegular() {
+			return total, errors.New("invalid spool file")
+		}
+		path := filepath.Join(dir, name)
+		n, err := replay(ctx, db, path)
+		total += n
+		if err != nil {
+			return total, err
+		}
+		done := filepath.Join(dir, "audit-spool-"+uuid.NewString()+".done.jsonl")
+		if err := os.Rename(path, done); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+func replay(ctx context.Context, db Execer, path string) (int, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -184,46 +250,47 @@ func Reconcile(ctx context.Context, db Execer, dir string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	var all []spooled
+	defer f.Close()
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	sc.Buffer(make([]byte, 4096), 64<<20)
+	n, line := 0, 0
 	for sc.Scan() {
+		line++
 		var s spooled
-		if err := json.Unmarshal(sc.Bytes(), &s); err != nil {
-			f.Close()
-			return 0, fmt.Errorf("spool line %d: %w", len(all)+1, err)
+		dec := json.NewDecoder(bytes.NewReader(sc.Bytes()))
+		dec.UseNumber()
+		if !json.Valid(sc.Bytes()) || dec.Decode(&s) != nil || s.Action == "" || s.At.IsZero() {
+			return n, fmt.Errorf("invalid spool line %d", line)
 		}
-		all = append(all, s)
-	}
-	f.Close()
-	if err := sc.Err(); err != nil {
-		return 0, err
-	}
-	for i, s := range all {
-		e := s.Entry
-		if e.Details == nil {
-			e.Details = map[string]any{}
+		if s.ID == uuid.Nil {
+			s.ID = uuid.NewSHA1(uuid.NameSpaceOID, append([]byte(fmt.Sprintf("legacy:%d:", line)), sc.Bytes()...))
+			if s.Action == "backup.deleted" || s.Action == "backup.downloaded" {
+				s.Result = "refused"
+			}
 		}
-		e.Details["reconciled"] = map[string]any{"spooledAt": s.SpooledAt, "rolledBack": s.RolledBack, "requestId": s.RequestID}
+		if s.Details == nil {
+			s.Details = map[string]any{}
+		}
+		s.Details["reconciled"] = map[string]any{"spooledAt": s.SpooledAt, "rolledBack": s.RolledBack, "requestId": s.RequestID}
 		if s.RolledBack {
-			e.Result = "failed"
+			s.Result = "failed"
 		}
-		if err := insertOnly(ctx, db, e); err != nil {
-			return i, err
+		if s.Result == "" {
+			s.Result = resultOf(s.Action)
 		}
+		details, err := json.Marshal(redact(s.Details))
+		if err != nil {
+			return n, err
+		}
+		tag, err := db.Exec(ctx, `INSERT INTO audit_log(user_id,company_id,action,entity,entity_id,ip,user_agent,details,result,at,request_id,spool_id)
+ VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,'')::inet,NULLIF($7,''),$8,$9,$10,NULLIF($11,''),$12)
+ ON CONFLICT(spool_id) DO NOTHING`, s.UserID, s.CompanyID, s.Action, s.Entity, s.EntityID, s.IP, truncate(s.UserAgent, 400), details, s.Result, s.At, s.RequestID, s.ID)
+		if err != nil {
+			return n, err
+		}
+		n += int(tag.RowsAffected())
 	}
-	done := filepath.Join(dir, fmt.Sprintf("audit-spool-%s.done.jsonl", time.Now().UTC().Format("20060102T150405Z")))
-	return len(all), os.Rename(path, done)
-}
-
-// insertOnly writes without alerting or spooling again (used by Reconcile).
-func insertOnly(ctx context.Context, db Execer, e Entry) error {
-	details, _ := json.Marshal(redact(e.Details))
-	_, err := db.Exec(ctx,
-		`INSERT INTO audit_log (user_id, company_id, action, entity, entity_id, ip, user_agent, details, result, at)
-		 VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, '')::inet, NULLIF($7, ''), $8, $9, $10)`,
-		e.UserID, e.CompanyID, e.Action, e.Entity, e.EntityID, e.IP, truncate(e.UserAgent, 400), details, e.Result, e.At)
-	return err
+	return n, sc.Err()
 }
 
 func truncate(s string, n int) string {

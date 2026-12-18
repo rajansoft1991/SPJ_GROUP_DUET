@@ -151,7 +151,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.Get("/", h.list)
 		r.Post("/", h.create)
 		r.Post("/upload", h.upload)
-		r.Get("/{name}/download", h.download)
+		r.With(authz.ProtectDownload).Get("/{name}/download", h.download)
 		r.Post("/{name}/restore", h.restore)
 		r.Delete("/{name}", h.delete)
 	})
@@ -203,7 +203,11 @@ func (h *Handler) note(r *http.Request, action, name string, details map[string]
 	if sc := authz.ScopeFrom(r.Context()); sc != nil {
 		e.CompanyID = &sc.Perms.Company.ID
 	}
-	return audit.Record(r.Context(), h.pool, e)
+	if action == "backup.downloaded" || action == "backup.delete_requested" {
+		return audit.Record(r.Context(), h.pool, e)
+	}
+	audit.Write(context.WithoutCancel(r.Context()), h.pool, e)
+	return nil
 }
 
 func auditDown(w http.ResponseWriter) {
@@ -284,17 +288,6 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup could not be read.")
 		return
 	}
-	if p := auth.FromContext(r.Context()); p != nil {
-		until, err := audit.ExportsPausedUntil(r.Context(), h.pool, p.UserID)
-		if err != nil {
-			httpx.Internal(w, r, err)
-			return
-		}
-		if !until.IsZero() {
-			httpx.Fail(w, http.StatusTooManyRequests, "exports_paused", audit.PausedMessage(until))
-			return
-		}
-	}
 	if h.note(r, "backup.downloaded", name, nil) != nil {
 		auditDown(w)
 		return
@@ -316,11 +309,12 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusNotFound, "not_found", "That backup is not there any more.")
 		return
 	}
-	if h.note(r, "backup.deleted", name, nil) != nil {
+	if h.note(r, "backup.delete_requested", name, nil) != nil {
 		auditDown(w)
 		return
 	}
 	if err := h.store.Delete(name); err != nil {
+		_ = h.note(r, "backup.delete_failed", name, nil)
 		if errors.Is(err, os.ErrNotExist) {
 			httpx.Fail(w, http.StatusNotFound, "not_found", "That backup is not there any more.")
 			return
@@ -329,6 +323,7 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup could not be deleted.")
 		return
 	}
+	_ = h.note(r, "backup.deleted", name, nil)
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -8,13 +8,18 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"spjerp/internal/audit"
 	"spjerp/internal/auth"
+	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 )
 
 type scopeKey struct{}
 
 type Scope struct {
+	pool   *pgxpool.Pool
 	Perms  *PermissionSet
 	Branch *uuid.UUID // from X-Branch-ID, already checked
 }
@@ -42,7 +47,7 @@ func (e *Engine) CompanyScope(next http.Handler) http.Handler {
 			httpx.Internal(w, r, err)
 			return
 		}
-		scope := &Scope{Perms: ps}
+		scope := &Scope{Perms: ps, pool: e.pool}
 		if h := r.Header.Get("X-Branch-ID"); h != "" {
 			bid, err := uuid.Parse(h)
 			if err != nil || !ps.Company.hasBranch(bid) {
@@ -71,6 +76,10 @@ func Require(resource string, a Action) func(http.Handler) http.Handler {
 			}
 			if !ok {
 				httpx.Fail(w, http.StatusForbidden, "forbidden", "You do not have permission for this action.")
+				return
+			}
+			if a == Download || a == Print {
+				ProtectDownload(next).ServeHTTP(w, r)
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -108,4 +117,63 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 // Permissions returns enabled modules, the permission map and allowed branches for one company.
 func (h *Handler) Permissions(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, ScopeFrom(r.Context()).Perms.View())
+}
+
+// ProtectDownload is shared by Download, Print (including PDF), and backup routes.
+func ProtectDownload(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, s := auth.FromContext(r.Context()), ScopeFrom(r.Context())
+		if s == nil || s.pool == nil || p == nil {
+			httpx.Fail(w, 403, "forbidden", "Access is required.")
+			return
+		}
+		until, err := audit.ExportsPausedUntil(r.Context(), s.pool, p.UserID)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		if !until.IsZero() {
+			httpx.Fail(w, 429, "exports_paused", audit.PausedMessage(until))
+			return
+		}
+		next.ServeHTTP(&releaseWriter{ResponseWriter: w, r: r, pool: s.pool}, r)
+	})
+}
+
+// A session may end while a report is being built. Recheck before the first
+// successful byte, including implicit WriteHeader. Never buffer a backup.
+type releaseWriter struct {
+	http.ResponseWriter
+	r                *http.Request
+	pool             *pgxpool.Pool
+	started, blocked bool
+}
+
+func (w *releaseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *releaseWriter) WriteHeader(code int) {
+	if w.started {
+		return
+	}
+	w.started = true
+	if code >= 200 && code < 300 {
+		ctx := w.r.Context()
+		if err := db.WithTx(ctx, w.pool, func(pgx.Tx) error { return nil }); err != nil {
+			w.blocked = true
+			for _, k := range []string{"Content-Type", "Content-Disposition", "Content-Length", "Content-Range", "Content-Encoding", "Last-Modified"} {
+				w.Header().Del(k)
+			}
+			httpx.Fail(w.ResponseWriter, 409, "access_changed", "Download cancelled. Check your access and try again.")
+			return
+		}
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+func (w *releaseWriter) Write(b []byte) (int, error) {
+	if !w.started {
+		w.WriteHeader(200)
+	}
+	if w.blocked {
+		return 0, errors.New("download refused")
+	}
+	return w.ResponseWriter.Write(b)
 }

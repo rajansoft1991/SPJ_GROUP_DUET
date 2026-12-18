@@ -620,7 +620,10 @@ func (h *Handler) exportEmployees(w http.ResponseWriter, r *http.Request) {
 		_ = c.Write(row)
 	}
 	c.Flush()
-	q.audit(h.pool, "hr.employees_exported", "employee", "", map[string]any{"rows": len(list)})
+	if err := q.audit(h.pool, "hr.employees_exported", "employee", "", map[string]any{"rows": len(list)}); err != nil {
+		httpx.Fail(w, 503, "audit_unavailable", "Export unavailable. No file was sent.")
+		return
+	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="employees.csv"`)
 	_, _ = w.Write(buf.Bytes())
