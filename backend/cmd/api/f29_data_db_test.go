@@ -163,4 +163,57 @@ func TestF29DataHandling(t *testing.T) {
 			t.Errorf("stale download %d", st)
 		}
 	})
+	t.Run("failed restores retain an attributable outcome", func(t *testing.T) {
+		const file = "invalid.dump"
+		if err := os.WriteFile(filepath.Join(f.cfg.BackupDir, file), []byte("not an archive"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		spool := t.TempDir()
+		audit.SetSpoolDir(spool)
+		for _, tc := range []struct {
+			stage, action, result string
+			status                int
+			outage                bool
+		}{
+			{"validation", "backup.restore_refused", "refused", 422, false},
+			{"validation", "backup.restore_refused", "refused", 422, true},
+			{"safety_copy", "backup.restore_failed", "failed", 500, false},
+		} {
+			req := "f29-" + tc.stage
+			if tc.outage {
+				req += "-outage"
+				f.run(`ALTER TABLE audit_log ADD CONSTRAINT f29_terminal CHECK(action<>'backup.restore_refused') NOT VALID`)
+			}
+			if tc.stage == "safety_copy" {
+				f.cfg.PGBin = filepath.Join(t.TempDir(), "missing-tools")
+				f.restart()
+			}
+			client := f.signIn("superadmin", f.password)
+			const state = `SELECT md5(coalesce(string_agg(i::text,',' ORDER BY id),'')) FROM items i`
+			before := f.one(state)
+			st, _ := call(t, client, f.ts.URL, "POST", backups+"/"+file+"/restore", map[string]string{"confirm": "RESTORE"}, map[string]string{"X-Request-ID": req})
+			if tc.outage {
+				f.run(`ALTER TABLE audit_log DROP CONSTRAINT f29_terminal`)
+				if n, err := audit.Reconcile(f.ctx, f.pool, spool); err != nil || n != 1 {
+					t.Errorf("reconcile outcome: %d, %v", n, err)
+				}
+				if n, err := audit.Reconcile(f.ctx, f.pool, spool); err != nil || n != 0 {
+					t.Errorf("outcome replay: %d, %v", n, err)
+				}
+			}
+			if st != tc.status || before != f.one(state) {
+				t.Errorf("%s: status %d or items changed", req, st)
+			}
+			if f.one(`SELECT count(*)::text FROM audit_log WHERE request_id=$1 AND action LIKE 'backup.%'`, req) != "2" ||
+				f.one(`SELECT count(*)::text FROM audit_log a JOIN audit_log o USING(request_id,user_id,company_id,entity_id)
+				WHERE a.request_id=$1 AND a.user_id=$2 AND a.company_id=$3 AND a.entity_id=$4
+				AND a.action='backup.restore_requested' AND a.result='success' AND a.id<o.id
+				AND a.details->>'restoreId'<>'' AND a.details->>'restoreId'=o.details->>'restoreId'
+				AND o.details->>'actorId'=a.user_id::text AND o.action=$5 AND o.result=$6
+				AND o.details->>'stage'=$7 AND o.details->>'committed'='false'`,
+					req, f.ids["superadmin"], f.company, file, tc.action, tc.result, tc.stage) != "1" {
+				t.Errorf("%s: missing or mismatched attempt and outcome", req)
+			}
+		}
+	})
 }

@@ -325,7 +325,7 @@ flowchart TD
 
 - Go packages: `internal/apicontract`, `internal/archcheck`, `internal/backup`, `internal/dbroles`, `internal/readiness`, `internal/recovery`, `internal/regression`, `internal/release`, `internal/seed`
 - Tables: `demo_installations`, `release_log`, `release_state`, `restore_pending`
-- Frontend: `app/c/[companyId]/admin/backups`, `lib/backup.ts`
+- Frontend: `app/c/[companyId]/admin/backups`, `lib/backup.test.ts`, `lib/backup.ts`
 
 **API composition** (`composition`, layer 6). The API binary: wires every module's handlers into the versioned router.
 

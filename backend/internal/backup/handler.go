@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -386,26 +387,32 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 
 	// Require a durable attempt after draining requests and before creating
 	// any safety file. An audit outage must also stop a restore before it starts.
-	if err := h.note(r, "backup.restore_requested", name, nil); err != nil {
+	// Request IDs can be supplied by the client. Also correlate each attempt by
+	// a server-generated ID retained in the safety copy and the terminal record.
+	details := map[string]any{"file": name, "restoreId": uuid.NewString()}
+	if p := auth.FromContext(r.Context()); p != nil {
+		details["actorId"] = p.UserID.String()
+	}
+	if err := h.note(r, "backup.restore_requested", name, details); err != nil {
 		h.endRestore()
 		auditDown(w)
 		return
 	}
-	// A copy of today's data first, so a restore of the wrong file can be undone.
+	// A terminal note uses a separate timeout and is spooled on audit failure.
+	stop := func(action, stage string) {
+		details["stage"], details["committed"] = stage, false
+		_ = h.note(r, action, name, details)
+		h.endRestore()
+	}
 	safety, err := h.store.Create(ctx, "before-restore-")
 	if err != nil {
-		h.endRestore()
+		stop("backup.restore_failed", "safety_copy")
 		slog.Error("backup before restore")
 		httpx.Fail(w, http.StatusInternalServerError, "backup_failed",
 			"Nothing was restored because the safety copy could not be made.")
 		return
 	}
-
-	p := auth.FromContext(r.Context())
-	who := map[string]any{"file": name, "safetyCopy": safety.Name}
-	if p != nil {
-		who["actorId"] = p.UserID.String()
-	}
+	details["safetyCopy"] = safety.Name
 
 	// The safety copy may take minutes. Recheck the live session and rights
 	// immediately before handing off to the maintenance process.
@@ -415,55 +422,57 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 		}
 		return auth.CheckDeadline(ctx, tx)
 	}); err != nil {
-		h.endRestore()
-		_ = h.note(r, "backup.restore_refused", name, nil)
+		stop("backup.restore_refused", "authorization")
 		httpx.Fail(w, 409, "access_changed", "Unable to confirm current access. Nothing was restored.")
 		return
 	}
 	err = h.store.RestorePending(ctx, name)
-	if err == nil {
-		// Connections opened before the restore may remember the old tables.
-		h.pool.Reset()
-		err = h.afterRestore(ctx)
-		if err != nil {
-			err = errors.Join(errAfter, err)
-			// The restore is committed with its restore_pending row: business requests stay refused,
-			// here and after any restart, until a release has finished on the database.
-			h.incomplete.Store(true)
-		}
-	}
-	h.endRestore()
-
-	switch {
-	case errors.Is(err, ErrNotBackup):
+	if errors.Is(err, ErrNotBackup) {
+		stop("backup.restore_refused", "validation")
 		httpx.Fail(w, http.StatusUnprocessableEntity, "validation", "This file is not a database backup, so nothing was restored.")
 		return
-	case errors.Is(err, errAfter):
+	}
+	if err != nil {
+		stop("backup.restore_failed", "restore")
+		slog.Error("restore backup")
+		httpx.Fail(w, http.StatusInternalServerError, "restore_failed", "Nothing was restored. Verify the selected backup and server configuration.")
+		return
+	}
+
+	// The database has committed. A release failure cannot undo the restore.
+	h.pool.Reset()
+	err = h.afterRestore(ctx)
+	if err != nil {
+		h.incomplete.Store(true)
+	}
+	// The restored database may not know the original actor or company.
+	// Keep the actor ID in details even when a foreign key cannot be used.
+	noteCtx, done := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer done()
+	details["committed"], details["stage"] = true, "complete"
+	entry := audit.Entry{Action: "backup.restored", Entity: "backup", EntityID: name,
+		IP: httpx.ClientIP(r), UserAgent: r.UserAgent(), Details: details}
+	if err != nil {
+		entry.Action, entry.Result = "backup.restore_incomplete", "failed"
+		details["stage"] = "release"
+	}
+	if sc := authz.ScopeFrom(r.Context()); sc != nil {
+		var known bool
+		if h.pool.QueryRow(noteCtx, `SELECT EXISTS (SELECT 1 FROM companies WHERE id = $1)`, sc.Perms.Company.ID).Scan(&known) == nil && known {
+			entry.CompanyID = &sc.Perms.Company.ID
+		}
+	}
+	audit.Write(noteCtx, h.pool, entry)
+	h.endRestore()
+	if err != nil {
 		slog.Error("after restore")
 		httpx.Fail(w, http.StatusInternalServerError, "restore_incomplete",
 			"The backup was restored, but bringing it up to this version of the app failed, so the app stays closed to business requests. "+
 				"Run api -release -while-serving on the server to finish it.")
 		return
-	case err != nil:
-		slog.Error("restore backup")
-		httpx.Fail(w, http.StatusInternalServerError, "restore_failed", "Nothing was restored. Verify the selected backup and server configuration.")
-		return
 	}
-	// Written into the restored database, which may not know this user (keep a string ID outside the foreign key)
-	// or even this company.
-	entry := audit.Entry{Action: "backup.restored", Entity: "backup", EntityID: name,
-		IP: httpx.ClientIP(r), UserAgent: r.UserAgent(), Details: who}
-	if sc := authz.ScopeFrom(r.Context()); sc != nil {
-		var known bool
-		if h.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM companies WHERE id = $1)`, sc.Perms.Company.ID).Scan(&known) == nil && known {
-			entry.CompanyID = &sc.Perms.Company.ID
-		}
-	}
-	audit.Write(ctx, h.pool, entry)
 	httpx.JSON(w, http.StatusOK, map[string]any{"restored": name, "safetyCopy": safety.Name})
 }
-
-var errAfter = errors.New("after restore")
 
 // endRestore lets requests in again (Guard still holds them back after a failed release) and has
 // readiness check again before the answer goes out.

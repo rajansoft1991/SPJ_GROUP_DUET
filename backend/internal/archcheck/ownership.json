@@ -308,6 +308,7 @@
   "components/views": "client-shell",
   "lib/admin.ts": "organisation",
   "lib/api.ts": "client-shell",
+  "lib/backup.test.ts": "operations",
   "lib/backup.ts": "operations",
   "lib/codes.test.ts": "organisation",
   "lib/codes.ts": "organisation",

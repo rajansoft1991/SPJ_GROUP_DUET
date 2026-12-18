@@ -898,15 +898,58 @@ func TestF08LogicalRestore(t *testing.T) {
 	results["api upload, not a backup"] = fmt.Sprintf("HTTP %d", st)
 	auditBefore := r.sql(t, dbName, `SELECT max(id) FROM audit_log`)
 	beforeAPI := fingerprint(t, r, auditBefore, "sessions")
+	// Each accepted upload must produce exactly one request and its actual
+	// terminal outcome. Check each restore before starting the next one.
+	admin := r.sql(t, dbName, `SELECT id FROM users WHERE email='admin@spj.local'`)
+	cursor := auditBefore
+	seen := map[string]bool{}
+	checkRollback := func(file string, status int) {
+		t.Helper()
+		same(t, "failed API restore left the database", beforeAPI, fingerprint(t, r, auditBefore, "sessions"), false)
+		raw := r.sql(t, dbName, `SELECT coalesce(json_agg(json_build_object(
+			'file',entity_id,'action',action,'result',result,'actor',user_id,'company',company_id,
+			'request',request_id,'operation',details->>'restoreId','stage',details->>'stage',
+			'committed',details->>'committed','actorDetail',details->>'actorId') ORDER BY id)::text,'[]')
+			FROM audit_log WHERE id > `+cursor)
+		var rows []struct {
+			File, Action, Result, Actor, Company, Request, Operation, Stage, Committed, ActorDetail string
+		}
+		if err := json.Unmarshal([]byte(raw), &rows); err != nil || len(rows) != 3 {
+			t.Fatalf("expected upload, attempt and outcome for %s, got %d rows (%v)", file, len(rows), err)
+		}
+		upload, attempt, outcome := rows[0], rows[1], rows[2]
+		for _, row := range rows {
+			if file == "" || row.File != file || admin == "" || row.Actor != admin || row.Company != company {
+				t.Fatalf("wrong archive, actor or company on %s", row.Action)
+			}
+		}
+		action, result, stage := "backup.restore_failed", "failed", "restore"
+		if status == http.StatusUnprocessableEntity {
+			action, result, stage = "backup.restore_refused", "refused", "validation"
+		}
+		if upload.Action != "backup.uploaded" || upload.Result != "success" ||
+			attempt.Action != "backup.restore_requested" || attempt.Result != "success" ||
+			attempt.Request == "" || attempt.Request != outcome.Request || attempt.Operation == "" ||
+			seen[attempt.Operation] || attempt.Operation != outcome.Operation || outcome.ActorDetail != admin ||
+			outcome.Action != action || outcome.Result != result || outcome.Stage != stage || outcome.Committed != "false" {
+			t.Fatalf("unexpected restore audit for HTTP %d: %s, %s, %s (%s, %s)", status, upload.Action, attempt.Action, outcome.Action, outcome.Result, outcome.Stage)
+		}
+		seen[attempt.Operation] = true
+		cursor = r.sql(t, dbName, `SELECT max(id) FROM audit_log`)
+	}
 	st, up := a.do(t, "POST", "/c/"+company+"/admin/backups/upload?filename=truncated.dump", nil, good[:len(good)/2])
 	if st == http.StatusCreated {
 		upName, _ := up["name"].(string)
 		st2, body := a.do(t, "POST", "/c/"+company+"/admin/backups/"+upName+"/restore", map[string]string{"confirm": "RESTORE"}, nil)
-		if st2 == http.StatusOK {
-			t.Errorf("restoring a truncated backup through the API succeeded")
+		if st2 != http.StatusUnprocessableEntity && st2 != http.StatusInternalServerError {
+			t.Fatalf("restore truncated backup: HTTP %d", st2)
 		}
+		checkRollback(upName, st2)
 		results["api restore, truncated"] = fmt.Sprintf("upload HTTP 201, restore HTTP %d %v", st2, body["error"])
 	} else {
+		if st != http.StatusUnprocessableEntity {
+			t.Fatalf("truncated upload: HTTP %d", st)
+		}
 		results["api upload, truncated"] = fmt.Sprintf("HTTP %d (refused at upload)", st)
 	}
 	// A file that reads as a backup but cannot be applied: its grants name a role that no
@@ -925,15 +968,11 @@ func TestF08LogicalRestore(t *testing.T) {
 	}
 	upName, _ := up["name"].(string)
 	st2, body := a.do(t, "POST", "/c/"+company+"/admin/backups/"+upName+"/restore", map[string]string{"confirm": "RESTORE"}, nil)
-	if st2 == http.StatusOK {
-		t.Errorf("restoring an unappliable backup through the API succeeded")
+	if st2 != http.StatusInternalServerError {
+		t.Fatalf("restore unappliable backup: HTTP %d", st2)
 	}
 	results["api restore, unappliable backup"] = fmt.Sprintf("upload HTTP 201, restore HTTP %d %v, rolled back", st2, body["error"])
-	same(t, "failed API restore left the database", beforeAPI, fingerprint(t, r, auditBefore, "sessions"), false)
-	// The only new audit rows are the upload notes and the safety copy made before the restore.
-	if acts := r.sql(t, dbName, `SELECT coalesce(string_agg(DISTINCT action, ',' ORDER BY action), '') FROM audit_log WHERE id > `+auditBefore); acts != "backup.created,backup.uploaded" && acts != "backup.uploaded" {
-		t.Errorf("audit rows after the failed restore: %s", acts)
-	}
+	checkRollback(upName, st2)
 	if n := r.sql(t, dbName, `SELECT count(*) FROM pg_tables WHERE tablename = 'drill_note'`); n != "0" {
 		t.Errorf("the failed restore left its table behind")
 	}
