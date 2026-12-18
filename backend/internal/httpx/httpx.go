@@ -2,6 +2,8 @@
 package httpx
 
 import (
+	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -62,7 +64,7 @@ func Internal(w http.ResponseWriter, r *http.Request, err error) {
 		Fail(w, pr.Status, pr.Code, pr.Message)
 		return
 	}
-	slog.Error("request failed", "err", err, "path", r.URL.Path, "request_id", middleware.GetReqID(r.Context()))
+	slog.Error("request failed", "err", err, "request_id", middleware.GetReqID(r.Context()))
 	Fail(w, http.StatusInternalServerError, "internal", "Something went wrong. Please try again.")
 }
 
@@ -117,16 +119,37 @@ func SecurityHeaders(next http.Handler) http.Handler {
 // Logger writes one structured log line per request.
 func Logger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A caller-provided ID could contain credentials or impersonate another request.
+		id := rand.Text()
+		r = r.WithContext(context.WithValue(r.Context(), middleware.RequestIDKey, id))
+		w.Header().Set("X-Request-ID", id)
 		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		start := time.Now()
 		next.ServeHTTP(ww, r)
-		if strings.HasSuffix(r.URL.Path, "/health") {
-			return
+		status := ww.Status()
+		if status == 0 {
+			status = http.StatusOK
 		}
-		slog.Info("http",
-			"method", r.Method, "path", r.URL.Path, "status", ww.Status(),
-			"ms", time.Since(start).Milliseconds(), "request_id", middleware.GetReqID(r.Context()))
+		slog.Info("http", "area", requestArea(r.URL.Path), "status", status,
+			"ms", time.Since(start).Milliseconds(), "request_id", id)
 	})
+}
+
+// Keep tenant IDs, file names and user-supplied path segments out of access logs.
+func requestArea(path string) string {
+	switch path {
+	case "/api/v1/auth/login", "/api/v1/auth/mfa/verify":
+		return "signin"
+	case "/api/v1/health/ready", "/api/v1/health":
+		return "readiness"
+	}
+	if tail, ok := strings.CutPrefix(path, "/api/v1/c/"); ok {
+		_, route, found := strings.Cut(tail, "/")
+		if found && (route == "admin/backups" || strings.HasPrefix(route, "admin/backups/")) {
+			return "backup"
+		}
+	}
+	return "other"
 }
 
 // RateLimiter is a small fixed-window limiter keyed by any string (IP, email, ...).

@@ -92,7 +92,7 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 	})
 
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID, middleware.RealIP, httpx.Logger, middleware.Recoverer,
+	r.Use(middleware.RealIP, httpx.Logger, middleware.Recoverer,
 		httpx.SecurityHeaders, httpx.RequireXHR)
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
 		httpx.Fail(w, http.StatusNotFound, "not_found", "Not found.")
