@@ -17,7 +17,12 @@ export function Providers({ children }: { children: React.ReactNode }) {
   const [client] = useState(
     () =>
       new QueryClient({
-        defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
+        defaultOptions: {
+          queries: { refetchOnWindowFocus: false, retry: 1 },
+          // Send once immediately even if the browser reports offline. Let the
+          // editor show network errors instead of replaying writes on reconnect.
+          mutations: { networkMode: "always", retry: false },
+        },
       }),
   );
   useEffect(() => watchSessionChange(() => {

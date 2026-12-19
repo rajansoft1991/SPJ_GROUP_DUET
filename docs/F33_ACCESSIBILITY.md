@@ -23,8 +23,20 @@ of `cfeb4e6`. These are real browser engines with automated inputs and simulated
   Check that the error and input remain, then retry. Both requests used the same idempotency key.
   For each unique narration the database showed one journal and one creation audit event.
 
-These checks do not cover physical touch, native 200% zoom, the full offline interval or physical device
-coverage. The manual rows below remain open. Use test data only.
+## Offline follow-up on top of 743c875
+
+With the browser offline **before** clicking Save, the previous client paused the journal mutation silently.
+Restoring connectivity sent the write without a second click. This differs from the lost-response case above.
+The shared mutation policy now attempts a write once and exposes the error to the editor instead of scheduling
+a reconnect replay. Read-query behaviour is unchanged. The provider regression failed before this change
+and passed afterward.
+
+In both Windows browsers above, switch the test context offline, click Save, verify the connection error and
+unchanged narration, then restore connectivity. Retry explicitly. The draft used the same request key.
+Each case produced one journal and one creation audit event. This was a browser network simulation on
+loopback, not a physical disconnection.
+
+These checks do not cover physical touch, native 200% zoom or physical device coverage. The manual rows below remain open. Use test data only.
 
 ## Earlier keyboard issue and regression (18 December 2026)
 
