@@ -16,8 +16,9 @@ on:
 permissions:
   contents: read
 
+# Its own group: a server check never takes the place of a pending deploy run (deploy.yml).
 concurrency:
-  group: production-server
+  group: production-check
   cancel-in-progress: false
 
 jobs:

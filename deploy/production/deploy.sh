@@ -22,7 +22,8 @@
 #                                   without schema history, partial logins, a query failing, a
 #                                   schema other than the deployed release's.
 #   api and web cannot be proven stopped; backup failed; release failed with NOTHING committed
-#   (schema version unchanged AND the database fingerprint unchanged: rows, definitions, rights);
+#   (schema version unchanged AND proven unchanged: every new transaction id aborted, sequences and
+#   definitions the same);
 #   new version not verified with no migration applied and nothing written by it
 #                                   the previous release is started again and checked by
 #                                   verify_release (exact commit, image labels, running containers
@@ -128,16 +129,22 @@ stop_writers() {
 	[ "$(writers_state)" = stopped ]
 }
 
-# db_fingerprint: a value that changes when anything is written to the database between two reads:
-# rows inserted, updated or deleted in any table outside the system catalogs (the statistics
-# counters; rows of an aborted transaction count too, which only errs on the safe side), and the
-# definition of tables, columns, constraints, functions, schemas, triggers, policies, rights, default
-# rights, role memberships and logins (a TRUNCATE changes the file node). Autovacuum and ANALYZE
-# leave it unchanged. Used to prove that a failed release, or a new version that failed its checks,
-# changed nothing before going back.
-FP_SQL=$(cat <<'SQL'
-SELECT (SELECT coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0) FROM pg_stat_all_tables
-        WHERE schemaname NOT IN ('pg_catalog', 'information_schema', 'pg_toast'))::text || ':' || md5(concat_ws('|',
+# Proving that a failed release, or a new version that failed its checks, changed nothing before
+# going back. Exact sources only, no statistics counters (they are reported late and can be reset):
+#   - transactions: every transaction that writes anything gets a transaction id; mark_db records
+#     the next id while no writing transaction is open, and unchanged_since requires that every id
+#     assigned since then is ABORTED (pg_xact_status). Committed or still-running ids count as a
+#     change, also those of autovacuum's ANALYZE, which can only turn a back-out into an unresolved
+#     stop. deploy.sh runs ANALYZE itself just before marking, so that pending statistics work does
+#     not misfire later.
+#   - sequences: nextval and setval change a sequence without a transaction id, so every sequence's
+#     last value is compared.
+#   - definitions and rights: a hash of tables, columns, constraints, functions, schemas, triggers,
+#     policies, rights, default rights, role memberships and logins (also covered by the ids; kept as
+#     a second, independent check).
+# Anything that cannot be read, or a writing transaction still open when marking, means "not proven".
+CAT_SQL=$(cat <<'SQL'
+SELECT md5(concat_ws('|',
  (SELECT string_agg(concat_ws(',', c.oid, n.nspname, c.relname, c.relkind, c.relfilenode, c.relowner, c.relacl::text, c.reloptions::text), ';' ORDER BY c.oid)
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname NOT LIKE 'pg\_%temp%'),
@@ -157,17 +164,37 @@ SELECT (SELECT coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0) FROM pg_stat_
  (SELECT datacl::text FROM pg_database WHERE datname = current_database())))
 SQL
 )
-db_fingerprint() {
-	v=$(q "$FP_SQL") || return 1
-	case "$v" in [0-9]*:[0-9a-f]*) echo "$v" ;; *) return 1 ;; esac
+SEQ_SQL="SELECT md5(coalesce(string_agg(schemaname || '.' || sequencename || '=' || coalesce(last_value::text, 'null'), ',' ORDER BY schemaname, sequencename), '')) FROM pg_sequences"
+# mark_db: prints "XID SEQ CAT", or fails when it cannot be proven that no writing transaction is open.
+mark_db() {
+	q "ANALYZE" >/dev/null || return 1
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		snap=$(q "SELECT pg_snapshot_xmin(pg_current_snapshot()) || ' ' || pg_snapshot_xmax(pg_current_snapshot())") || return 1
+		case "$snap" in *[!0-9\ ]* | "") return 1 ;; esac
+		if [ "${snap% *}" = "${snap#* }" ]; then
+			seqh=$(q "$SEQ_SQL") || return 1
+			cath=$(q "$CAT_SQL") || return 1
+			case "$seqh$cath" in *[!0-9a-f]* | "") return 1 ;; esac
+			echo "${snap#* } $seqh $cath"
+			return 0
+		fi
+		sleep 2
+	done
+	return 1
 }
-# unchanged_since FINGERPRINT: 0 only when the database is proven unchanged since then.
+# unchanged_since MARK: 0 only when the database is proven unchanged since mark_db printed MARK.
 unchanged_since() {
-	[ -n "${1:-}" ] || return 1
-	# A backend reports its row counts when it ends; give a just-ended one a moment.
-	sleep 2
-	now_fp=$(db_fingerprint) || return 1
-	[ "$now_fp" = "$1" ]
+	set -- ${1:-}
+	[ $# -eq 3 ] || return 1
+	x0=$1
+	case "$x0" in "" | *[!0-9]*) return 1 ;; esac
+	x1=$(q "SELECT pg_snapshot_xmax(pg_current_snapshot())") || return 1
+	case "$x1" in "" | *[!0-9]*) return 1 ;; esac
+	n=$(q "SELECT count(*) FROM generate_series($x0::bigint, $x1::bigint - 1) AS x WHERE pg_xact_status(x::text::xid8) IS DISTINCT FROM 'aborted'") || return 1
+	[ "$n" = 0 ] || return 1
+	[ "$(q "$SEQ_SQL")" = "$2" ] || return 1
+	[ "$(q "$CAT_SQL")" = "$3" ] || return 1
+	return 0
 }
 
 # verify_release COMMIT [SECONDS]: the one check that a release serves, used after a new deploy, after
@@ -359,10 +386,12 @@ printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$' || die "the commit must be 40 low
 case "$run" in *[!0-9]*) die "the run id must be digits" ;; esac
 mkdir -p "$SPJ_STATE_DIR" "$SPJ_LOG_DIR"
 
-# One deploy at a time: a second one is refused at once, not queued (GitHub's concurrency group
-# queues runs on its side).
+# One deploy at a time: a second one is refused at once with exit 75, not queued here (GitHub's
+# concurrency group queues the runs; the deploy job retries on 75).
 exec 9>"$LOCK"
-flock -n 9 || refuse "another deploy is running"
+# Exit 75 (temporary): the deploy job of the workflow waits and tries again, so a deploy that meets a
+# running deploy, restore, rollback or resolve is delayed, not lost.
+if ! flock -n 9; then audit refused "another deploy, restore, rollback or resolve is running"; echo "$(date '+%Y-%m-%d %H:%M:%S %Z') deploy BUSY: another deploy, restore, rollback or resolve is running; nothing was changed" >&2; exit 75; fi
 
 cur=$(cat "$CURRENT" 2>/dev/null || true)
 [ ! -f "$FAILED" ] || refuse "an earlier deploy failed and is not resolved (deploy.sh status)"
@@ -502,8 +531,8 @@ step="release"
 say "release: migrations and historical updates"
 owner_url
 # The release may commit more than migrations (grants, historical backfills, release records), and
-# a backfill commits per company. The fingerprint proves whether anything was written.
-fp_release=$(db_fingerprint) || fp_release=
+# a backfill commits per company. mark_db/unchanged_since prove whether anything was written.
+fp_release=$(mark_db) || fp_release=
 rc=0
 SPJ_API_TAG=$sha dc run --rm --no-deps -T -e MIGRATION_DATABASE_URL api -release < /dev/null || rc=$?
 unset MIGRATION_DATABASE_URL
@@ -516,7 +545,7 @@ if [ "$rc" != 0 ]; then
 		if unchanged_since "$fp_release"; then
 			back_out release-failed "the release failed before changing anything (schema, rows and rights unchanged)"
 		fi
-		unresolved "the release failed with the schema version unchanged, but the database changed (rows, definitions or rights, for example grants, backfills or a partial change) or that could not be read, so going back cannot be proven safe"
+		unresolved "the release failed with the schema version unchanged, but the database changed (a committed transaction, a sequence or a definition, for example grants, backfills or a partial change) or that could not be proven, so going back cannot be proven safe"
 	fi
 	unresolved "the release failed and the schema changed or cannot be proven unchanged (database $DB_STATE, schema ${schema_after:-unknown})"
 fi
@@ -531,7 +560,7 @@ for i in api web; do
 	docker tag "spj-$i:$sha" "spj-$i:latest"
 done
 # Writes from here on come from the new version itself.
-fp_started=$(db_fingerprint) || fp_started=
+fp_started=$(mark_db) || fp_started=
 bad=''
 if ! dc up -d --no-build >/dev/null 2>&1; then bad="docker compose up failed"
 elif ! verify_release "$sha"; then bad=$VERIFY_FAIL; fi
@@ -545,7 +574,7 @@ if [ -n "$bad" ]; then
 		if unchanged_since "$fp_started"; then
 			back_out health-failed "the new version was not verified ($bad), no migration was applied and it changed nothing"
 		fi
-		unresolved "the new version was not verified ($bad) and changed the database while it ran (or that could not be read), so going back cannot be proven safe"
+		unresolved "the new version was not verified ($bad) and changed the database while it ran (or that could not be proven), so going back cannot be proven safe"
 	fi
 	unresolved "the new version was not verified ($bad) and migrations were applied ($schema_before -> $schema_after)"
 fi

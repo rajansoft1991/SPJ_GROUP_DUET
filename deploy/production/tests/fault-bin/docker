@@ -13,6 +13,9 @@
 #                      leaves the schema version as it was)
 #   commit-after-start when the new version starts ("compose up -d --no-build" with no service
 #                      list), one transaction is committed (the new version writing while it runs)
+#   stats-reset-in-release  when the release starts, the statistics counters are reset (no data change)
+#   nextval-in-release when the release starts, the sequence infra01_seq is advanced (a change with
+#                      no transaction id)
 #   record-blocked     when the release starts, a folder is made at the path in the file (FAILED.tmp),
 #                      so the failure record cannot be written later (a full or broken state folder)
 self_dir=$(cd "$(dirname "$0")" && pwd)
@@ -53,6 +56,12 @@ if [ -e "$F/ready-fails" ] && [[ "$all" == *"health/ready"* ]]; then
   echo "fault-bin: readiness request failed (fault ready-fails)" >&2; exit 1
 fi
 if [ -e "$F/commit-in-release" ] && [[ "$all" == *" -release "* ]]; then sneak; fi
+if [ -e "$F/stats-reset-in-release" ] && [[ "$all" == *" -release "* ]]; then
+  "$real" exec spj-db-1 psql -X -q -U spj -d spj -c "SELECT pg_stat_reset()" >/dev/null 2>&1
+fi
+if [ -e "$F/nextval-in-release" ] && [[ "$all" == *" -release "* ]]; then
+  "$real" exec spj-db-1 psql -X -q -U spj -d spj -c "SELECT nextval('infra01_seq')" >/dev/null 2>&1
+fi
 if [ -e "$F/commit-after-start" ] && [[ "$all" == *" compose "* ]] && [[ "$all" == *" up -d --no-build " ]]; then sneak; fi
 if [ -e "$F/record-blocked" ] && [[ "$all" == *" -release "* ]]; then
   mkdir -p "$(cat "$F/record-blocked")"

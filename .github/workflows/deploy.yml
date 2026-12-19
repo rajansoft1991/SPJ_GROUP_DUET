@@ -11,8 +11,9 @@
 #     (so a cancelled pending run loses nothing) and skips a tip that already carries a successful
 #     "spj/production-deploy" status; by hand, anything but success on the tip refuses);
 #   - the "production" environment lets the job go on (the owner as required reviewer).
-# One deploy or server check at a time. The server side (deploy.sh behind the deploy-key gate) checks
-# the commit again, locks, backs up, migrates, verifies and records each attempt.
+# Deploy runs wait in line (queue: max); the server check has its own group. The server side
+# (deploy.sh behind the deploy-key gate) checks the commit again, locks, backs up, migrates, verifies
+# and records each attempt; a busy server (exit 75) is retried.
 name: Deploy to production
 
 on:
@@ -32,8 +33,12 @@ permissions:
   actions: read
   statuses: read
 
+# Every deploy run (automatic or by hand) waits in line: "queue: max" keeps up to 100 pending runs
+# instead of the default, where a newer pending run cancels the older one. The read-only server check
+# has its own group, so it can never take a pending deploy's place either.
 concurrency:
-  group: production-server
+  group: production-deploy
+  queue: max
   cancel-in-progress: false
 
 jobs:
@@ -121,9 +126,18 @@ jobs:
           SHA: ${{ needs.gate.outputs.sha }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          ssh -i ~/.ssh/spj_deploy -p "${VPS_PORT:-22}" -o IdentitiesOnly=yes -o BatchMode=yes \
-            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
-            -o ConnectTimeout=20 -o ServerAliveInterval=30 "$VPS_USER@$VPS_HOST" "deploy $SHA $RUN_ID"
+          # Exit 75 from the server: another deploy, restore, rollback or resolve holds the lock. Wait
+          # and try again (up to 30 minutes), so this deploy is delayed, not lost.
+          for attempt in $(seq 30); do
+            rc=0
+            ssh -i ~/.ssh/spj_deploy -p "${VPS_PORT:-22}" -o IdentitiesOnly=yes -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+              -o ConnectTimeout=20 -o ServerAliveInterval=30 "$VPS_USER@$VPS_HOST" "deploy $SHA $RUN_ID" || rc=$?
+            [ "$rc" = 75 ] || exit "$rc"
+            echo "the server is busy (attempt $attempt of 30); trying again in 60 seconds"
+            sleep 60
+          done
+          echo "the server stayed busy for 30 minutes"; exit 75
       - name: Record the deployed commit (status spj/production-deploy)
         if: always()
         env:

@@ -202,7 +202,7 @@ if want concurrent; then
 	( deploy "$tip" 4 >/dev/null 2>&1 ) & p1=$!
 	sleep 2
 	deploy "$tip" 5; rc=$?
-	check "concurrent deploy refused while one runs" bash -c "[ $rc != 0 ] && grep -q 'another deploy is running' $T/last.log"
+	check "concurrent deploy refused while one runs (exit 75, retried by the workflow)" bash -c "[ $rc = 75 ] && grep -q 'deploy BUSY: another deploy' $T/last.log"
 	wait $p1
 	check "concurrent: the first one finished" test "$(current)" = "$tip"
 fi
@@ -505,6 +505,56 @@ if want cr3; then
 	check "raised BackfillVersion, new version not verified: unresolved (the previous build is never verified on it)" bash -c "[ \"$(last_result)\" = unresolved ] && ! grep -q 'verified serving' <<< \"$(last_detail)\" && [ '$bv' = 2 ]"
 	grep -q '^reason=' "$S/FAILED" && sed -n 's/^reason=/  (reason: /p' "$S/FAILED"
 	check "  operator moves on to the new release and resolves" move_on "$tip"
+fi
+
+# --- Correction Round 4 ---
+if want cr4; then
+	S=$SPJ_VAR/state
+	# 1. Proof of "unchanged" uses no statistics: a counter reset alone still backs out; a sequence
+	# change (no transaction id) does not.
+	s0=$(schema); before=$(current)
+	dcp exec -T db psql -X -q -U spj -d spj -c "CREATE SEQUENCE IF NOT EXISTS infra01_seq; ALTER SEQUENCE infra01_seq OWNER TO spj_owner" >/dev/null
+	add_mig infra01_bad6 "SELECT * FROM table_that_does_not_exist_infra01;"
+	tip=$(commit "test: failed release, statistics reset")
+	fault stats-reset-in-release
+	deploy "$tip" 80
+	nofault
+	check "failed release with only a statistics reset: previous release verified serving" bash -c "$(declare -f last_result last_detail verified_back_out); SPJ_LOG_DIR=$SPJ_LOG_DIR SPJ_VAR=$SPJ_VAR verified_back_out release-failed && [ \"$(current)\" = $before ]"
+	fault nextval-in-release
+	deploy "$tip" 81
+	nofault
+	check "failed release that advanced a sequence: unresolved, not backed out" bash -c "$(declare -f last_result state unresolved_now); SPJ_LOG_DIR=$SPJ_LOG_DIR SPJ_VAR=$SPJ_VAR unresolved_now && grep -q 'reason=the release failed with the schema version unchanged, but the database changed' $S/FAILED"
+	check "  operator recovery and resolve" manual_recover
+	git -C "$work" rm -q "$(ls "$work"/backend/internal/db/migrations/*infra01_bad6.sql)"
+	dcp exec -T db psql -X -q -U spj -d spj -c "DROP SEQUENCE IF EXISTS infra01_seq" >/dev/null
+	tip=$(commit "test: bad migration 6 removed"); deploy "$tip" 82
+	check "  deploy after recovery" test "$(current)" = "$tip"
+
+	# 2. A deploy that meets a held lock gets exit 75 (the workflow waits and retries), changes nothing.
+	echo "x $(date +%s)" >> "$work/docs/ENVIRONMENTS.md"; tip=$(commit "test: busy server")
+	( exec 9>"$S/deploy.lock"; flock 9; exec sleep 60 ) & holder=$!
+	sleep 1
+	SSH_ORIGINAL_COMMAND="deploy $tip 83" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1; rc=$?
+	check "deploy through the gate while the lock is held: exit 75, nothing changed" bash -c "[ $rc = 75 ] && grep -q 'deploy BUSY' $T/last.log && [ \"$(current)\" != $tip ] && [ \"$(health api)\" = healthy ]"
+	kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+	SSH_ORIGINAL_COMMAND="deploy $tip 84" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1
+	check "  the retry after the lock is free deploys" test "$(current)" = "$tip"
+
+	# 3. After a manual rollback the record follows production, so redeploying the rolled-back-from
+	# commit runs a full deploy (it is not "already deployed", and it is not refused).
+	c0=$(current)
+	add_mig infra01_rb "CREATE TABLE infra01_rollback_probe (id int);"
+	x=$(commit "test: release to roll back from"); deploy "$x" 85
+	check "release with a migration deployed" test "$(current)" = "$x"
+	br=$(dcp run --rm --no-deps -T --entrypoint sh backup -c 'ls -1t /backups/before-release-*.dump | head -n 1' < /dev/null | xargs -n1 basename)
+	for i in api web; do docker tag "spj-$i:previous" "spj-$i:latest"; done
+	printf 'ROLLBACK\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" rollback "$br" "$c0") > "$T/rollback.log" 2>&1; rrc=$?
+	check "manual rollback with spj-ops: the record follows (current commit = the rolled-back-to one)" bash -c "[ $rrc = 0 ] && [ \"$(current)\" = $c0 ] && [ \"$(last_result)\" = manual-rollback ] && grep -q 'Rolled back to' $T/rollback.log"
+	[ "$rrc" = 0 ] || tail -n 30 "$T/rollback.log"
+	wait_serving
+	deploy "$x" 86
+	check "  redeploying the rolled-back-from commit runs a full, verified deploy" bash -c "[ \"$(last_result)\" = deployed ] && [ \"$(current)\" = $x ] && grep -q 'release: migrations' $T/last.log"
+	check "  serving" serving
 fi
 
 if want health; then

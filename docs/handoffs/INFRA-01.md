@@ -12,6 +12,7 @@ Never put secrets, passwords, tokens or real business data here.
 | Owner decisions, Correction Round 1 | 2026-12-19 11:17 UTC, in the task thread: no server check, merge or deploy yet; corrections and synthetic tests on this branch only, baseline `36755a6c878430c4f7e2cdbaac2ddbc44d6427d5` (CI and 66/66 scenarios in run 50477989933); no VPS access, settings or secrets changes; `SPJ_DEPLOY_ENABLED` stays off; then one independent review. |
 | Owner decisions, Correction Round 2 | 2026-12-19 12:45 UTC, in the task thread: "Fix karo" on the author's self-review of `984e5bfa30fbdf383cbbfe926b268945c00d4e46` (verdict REQUEST CHANGES, not an independent review). Same limits as Round 1. |
 | Owner decisions, Correction Round 3 | 2026-12-19 13:19 UTC, in the task thread: CODEX-2's independent review of `fd4056577894ecfb114463f3bf90377f1245922d` with seven findings; fix or disprove each with evidence; no merge, no auto deploy, no VPS, no self-approval. |
+| Owner decisions, Correction Round 4 | 2026-12-19 14:21 UTC, in the task thread: CODEX-2's targeted review of `c3a3c40bcea77bdbb071df8d460edf3bafd03e5e`, three concerns to validate first and fix only where they hold; same limits. |
 | Decisions still needed | (1) independent review and merge; (2) the owner's first server check; (3) staging first or production directly; (4) off-server storage provider; (5) turning on automatic deploy. RPO 15 min, RTO 2 h, off-server recovery evidence, F02 and F28 stay separate pending items. |
 
 ## What to review first
@@ -34,6 +35,14 @@ Never put secrets, passwords, tokens or real business data here.
 | 5 | Deploy required only CI; the scenarios ran only on pull requests, so post-merge evidence could not exist. Confirmed. | `infra.yml` runs on every push to main (no secrets, not cancelled on main). `deploy.yml` gate job runs `ci-gate.sh`: tip of main, newest `ci.yml` and `infra.yml` runs for a push of exactly that commit both succeeded; missing or pending waits (auto) or refuses (manual); failed, cancelled, timed out, stale, unreadable refuse. | `static-tests.sh`: 15 synthetic cases including re-run attempts and runs of other commits or pull requests. |
 
 Docs reconciled: `docs/PRODUCTION.md` owner steps (bootstrap check, two keys, environments, approved-keys list), failure table, workflows and activation checklist match what the scripts do; non-root restore through `spj-ops restore <file name>`.
+
+## Correction Round 4 (CODEX-2 targeted review of c3a3c40)
+
+| # | Concern | Validation (before any change) | Change | Tests |
+|---|---|---|---|---|
+| 1 high | Statistics-based fingerprint could authorize an unsafe back-out | **Confirmed** on PostgreSQL 17: the c3a3c40 fingerprint stayed the same after `nextval` alone, and after a committed insert read while the writing session was still open (counts not yet reported); a counter reset followed by the same number of writes restores the same count. | No statistics at all. `mark_db` (ANALYZE, no writing transaction open, next transaction id) and `unchanged_since` (every id since then aborted, every sequence value and the definitions hash the same). Not provable = unresolved. | Sandbox matrix: nothing, aborted insert, counter reset, VACUUM → unchanged; committed insert, reset+insert, nextval, aborted nextval, GRANT, ANALYZE → changed. Scenarios `cr4`: failed release with a counter reset → verified back-out; with a sequence advanced → unresolved. `cr3` cases still pass. |
+| 2 medium | A manual dispatch or another workflow in `production-server` could replace a pending automatic run | **Confirmed** by the code (`server-check.yml` and `deploy.yml` shared `production-server` with the default queue) and GitHub's documentation (default: one pending run, a newer pending run cancels the older). Not executable from a PR (dispatch needs main). | `deploy.yml`: own group `production-deploy`, `queue: max`; server check: own group `production-check`; server lock busy → exit 75, the deploy job retries every 60 s for 30 min. | Workflow policy (queue, groups unique, retry); scenarios `concurrent` (exit 75) and `cr4` (busy through the gate → 75, nothing changed; retry deploys). |
+| 3 medium | Stale success status could suppress a needed redeploy | **Partly confirmed.** The status only suppresses automatic runs for that commit, and only after a manual rollback is it stale; an automatic redeploy there would undo the operator's rollback, so it stays suppressed by design, and a manual dispatch never reads the status. The real defect was on the server: after `spj-ops rollback`, `current_commit` still named the rolled-back-from commit, so every later deploy was refused (images not that commit), including the manual redeploy. | `spj-ops rollback` sets `current_commit` to the rolled-back-to commit (`previous_commit` to the old one); restore and rollback write `manual-*` lines in `deploy.log`. | Scenario `cr4`: deploy X (with a migration), `spj-ops rollback` to the earlier commit, record follows, deploying X again runs a full verified deploy. Static: manual run ignores the status. |
 
 ## Correction Round 3 (CODEX-2 review of fd40565)
 
@@ -101,4 +110,4 @@ Not tested here: the real server (no SSH from this environment), real HTTPS cert
 
 ## Next action
 
-Independent review of the Correction Round 3 head (CODEX-1 or CODEX-2; the author cannot approve), then the owner decides on merge and, separately, the read-only server check. Automatic deploy stays off.
+Final independent review of the Correction Round 4 head (CODEX-1 or CODEX-2; the author cannot approve), then the owner decides on merge and, separately, the read-only server check. Automatic deploy stays off.

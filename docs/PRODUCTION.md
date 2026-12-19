@@ -177,18 +177,25 @@ for that commit. Only then is the deploy closed as backed out.
 
 **When is going back safe?** The schema version alone does not prove it: `api -release` also commits
 grants, historical backfills (one transaction per company) and its release records, and a migration
-could be partly committed. So `deploy.sh` reads a **database fingerprint** before the release and before
-the new version starts: the row counters of every table outside the system catalogs (inserts, updates,
-deletes; an aborted transaction's rows count too, which only errs on the safe side) and a hash of the
-definitions of tables, columns, constraints, functions, schemas, triggers, policies, rights, default
-rights, role memberships and logins (a `TRUNCATE` changes a table's file node). Autovacuum and `ANALYZE`
-leave it unchanged. (A first attempt counted committed transaction ids; on a real run autovacuum's
-statistics commits made it misfire, so it was replaced.)
+could be partly committed. So `deploy.sh` proves "nothing changed" with exact sources only, never with
+statistics counters (Correction Round 4: counters are reported late by a session that stays open, can
+be reset, and do not see sequences; all three were reproduced):
+
+- **Transaction ids.** Every transaction that writes gets an id. `mark_db` runs `ANALYZE` (so that
+  pending statistics work does not commit later), waits until no writing transaction is open, and
+  records the next id. `unchanged_since` requires every id assigned since then to be **aborted**
+  (`pg_xact_status`); a committed or still running one, autovacuum's included, counts as a change.
+- **Sequences.** `nextval`/`setval` change a sequence without a transaction id, so every sequence's last
+  value is compared.
+- **Definitions and rights**, hashed (tables, columns, constraints, functions, schemas, triggers,
+  policies, rights, default rights, role memberships, logins; `TRUNCATE` changes the file node).
+
+Anything that cannot be read, or a writing transaction still open when marking, means "not proven".
 
 | Situation | Back-out only when | Otherwise |
 |---|---|---|
-| Release failed | schema version unchanged **and** fingerprint unchanged | unresolved |
-| New version not verified | no migration applied **and** fingerprint unchanged since it started | unresolved |
+| Release failed | schema version unchanged **and** proven unchanged since just before the release | unresolved |
+| New version not verified | no migration applied **and** proven unchanged since just before it started | unresolved |
 
 A successful release with no migration still commits its backfills and records. Going back over them
 rests on F09 (docs/RELEASE.md): backfills are the same for every build with the same `BackfillVersion`,
@@ -230,7 +237,7 @@ sh $P/deploy.sh resolve                      # asks you to type RESOLVED
 `deploy.sh resolve`, `spj-ops restore` and `spj-ops rollback` take the deploy lock: they are refused
 while a deploy runs, so a marker is never removed under a running deploy.
 
-Going back to an earlier release uses `spj-ops rollback <before-release file name> <commit>` (docs/RELEASE.md, Rollback). Backup files belong to the API user, so `spj-ops` has the backup service copy the chosen file into the private state folder for the script and deletes the copy afterwards.
+Going back to an earlier release uses `spj-ops rollback <before-release file name> <commit>` (docs/RELEASE.md, Rollback); afterwards the deploy record names that commit, and the release you went back from is deployed again only by hand (Actions, "Deploy to production", Run workflow, with its commit) or by a new commit. Backup files belong to the API user, so `spj-ops` has the backup service copy the chosen file into the private state folder for the script and deletes the copy afterwards.
 
 ## 5. Backups
 
@@ -265,6 +272,16 @@ automatic run waits (the other workflow's completion starts the check again); a 
 Failed, cancelled, timed-out or unreadable runs refuse. Waits and skips end green; only a refusal fails
 the job. A manual run on a stale commit refuses.
 
+**No deploy run is replaced, and a busy server is retried.** `deploy.yml` has its own concurrency group
+(`production-deploy`) with `queue: max`: by GitHub's documentation the default allows one pending run and
+"any additional pending runs cancel the previous one", while `queue: max` keeps up to 100 pending runs in
+order. The read-only server check uses its own group (`production-check`), so neither it nor a manual
+dispatch can take the place of a pending automatic run (Correction Round 4: both workflows shared
+`production-server` before). When the server's lock is held (a deploy, `resolve`, `spj-ops restore` or
+`rollback`), `deploy.sh` exits 75 and the deploy job tries again every 60 seconds for 30 minutes. The
+queueing itself is GitHub's behaviour and cannot be run from a pull request (manually started workflows
+must be on main); the workflow policy test checks the settings.
+
 **No eligible automatic deploy is lost.** An automatic run does not decide on the commit whose workflow
 started it but on the tip of main at the moment the gate runs. The deploy job writes the commit status
 `spj/production-deploy` (success or failure) on the commit it deployed; a tip that already carries a
@@ -273,12 +290,14 @@ deployed" makes a repeat harmless).
 
 | GitHub behaviour | Why nothing is lost |
 |---|---|
-| One run of the group at a time; a newer pending run cancels the older pending one (`cancel-in-progress: false` only protects the running one) | The run that stays is the newest and decides on the current tip, so whatever the cancelled run would have deployed is covered. |
+| One run of the group at a time; with `queue: max` pending runs wait in order (beyond 100 pending, GitHub cancels new ones) | Every run decides on the current tip when it runs; if a run were cancelled, a later one still decides on the tip. |
 | CI and scenarios finish at the same moment | Two runs, one after the other: the first deploys the tip, the second sees `spj/production-deploy` success and skips. |
 | A workflow re-run (failed then passed) | Its completion starts a new run, which decides on the tip; the newest run attempt counts. |
 | The other workflow still running | Wait; its completion starts the next run. |
 | A newer push while a deploy runs | The newer push's runs queue behind it and deploy the newer tip. |
-| A deploy fails | Its status is failure; the next completion on that tip tries again (the server refuses while a failure is unresolved). | Only then does the **deploy** job start,
+| A deploy fails | Its status is failure; the next completion on that tip tries again (the server refuses while a failure is unresolved). |
+| A manual rollback (`spj-ops rollback`) | The server's record follows: `current_commit` becomes the rolled-back-to commit (and `deploy.log` gets `manual-rollback`), so the next deploy runs normally. The rolled-back-from commit keeps its success status, so automatic runs do not redeploy it by themselves (that would undo the rollback); redeploying it is a **manual dispatch**, which never reads the status, or a new commit. |
+| A restore (`spj-ops restore`) | The code and record stay (the restore ends with that version's release); `deploy.log` gets `manual-restore`. | Only then does the **deploy** job start,
 in the `production` environment. `infra.yml` runs on every push to main (not cancelled by a newer push),
 so the evidence the gate needs always exists. Permissions: `contents: read`, `actions: read`. SSH uses
 `StrictHostKeyChecking=yes` with `VPS_KNOWN_HOSTS`. Deploys and server checks share one concurrency group.
@@ -302,9 +321,9 @@ same script on GitHub with both real Dockerfiles. Results: see the PR descriptio
   checked from the repository.
 - **GitHub queue behaviour is GitHub's.** The no-loss argument (section 6) rests on documented
   concurrency behaviour; the gate logic is tested with synthetic run lists, not against GitHub itself.
-- **The fingerprint reads statistics counters**, which a backend reports when it ends; `deploy.sh` waits
-  two seconds before the second read. Rows of aborted transactions count, so a failed migration that
-  wrote rows before failing ends unresolved (safe, but it needs the owner).
+- **"Unchanged" errs on the safe side.** Any committed transaction in the window (autovacuum, a manual
+  query) or any sequence use, even by an aborted insert, turns a back-out into an unresolved stop that
+  needs the owner. It can never turn a change into a back-out.
 - **Deploying main = trusting main.** The gate runs the `deploy.sh` of the commit already on the server, and the
   deployed code runs as containers. Only reviewed, merged commits reach main (owner merges).
 - **Maintenance login reaches owner rights** (F10 design for the in-app restore), see section 1.

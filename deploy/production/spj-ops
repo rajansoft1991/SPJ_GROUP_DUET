@@ -132,6 +132,24 @@ restore | rollback)
 	rc=0
 	(cd "$SPJ_ROOT/deploy" && SPJ_DB_OWNER=$SPJ_OWNER_USER sh "./$cmd.sh" "$staged" "$@") || rc=$?
 	rm -f "$staged"
+	# Production changed outside a deploy: deploy.sh's record follows it, so the next deploy (of any
+	# commit after the one now serving, the rolled-back-from commit included) runs normally and
+	# "already deployed" is never claimed for a commit that no longer serves.
+	if [ "$rc" = 0 ]; then
+		from=$(cat "$SPJ_STATE_DIR/current_commit" 2>/dev/null || true)
+		to=$from
+		if [ "$cmd" = rollback ]; then
+			to=$(git -C "$SPJ_ROOT" rev-parse --verify -q "${1:-}^{commit}" 2>/dev/null || true)
+			if [ -n "$to" ]; then
+				[ -z "$from" ] || echo "$from" > "$SPJ_STATE_DIR/previous_commit"
+				echo "$to" > "$SPJ_STATE_DIR/current_commit"
+			fi
+		fi
+		mkdir -p "$SPJ_LOG_DIR"
+		printf '{"time":"%s","commit":"%s","previous":"%s","run":"","result":"manual-%s","schema_before":"","schema_after":"","backup":"%s","seconds":0,"detail":"spj-ops %s on the server"}\n' \
+			"$(now_utc)" "${to:-unknown}" "${from:-}" "$cmd" "$name" "$cmd" >> "$SPJ_LOG_DIR/deploy.log"
+		echo "deploy record: current commit ${to:-unknown} (was ${from:-none}); the next deploy runs normally"
+	fi
 	exit "$rc"
 	;;
 backup-now) dc exec -T backup /bin/sh /backup.sh now ;;

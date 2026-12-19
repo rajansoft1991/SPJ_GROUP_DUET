@@ -162,6 +162,15 @@ need('sha=$tip mode=auto' in dpt, 'deploy: an automatic run decides on the curre
 need('statuses.json' in dpt and dp['permissions'].get('statuses') == 'read', 'deploy: the gate reads the deployed-commit status')
 need(dj.get('permissions', {}).get('statuses') == 'write' and 'spj/production-deploy' in dpt, 'deploy: the deploy job records spj/production-deploy')
 need(dp['concurrency']['cancel-in-progress'] is False, 'deploy: a running deploy is never cancelled')
+need(dp['concurrency'].get('queue') == 'max', 'deploy: pending runs wait in line (queue: max), none replaced')
+need(sc['concurrency']['group'] != dp['concurrency']['group'], 'server check: its own concurrency group')
+groups = {}
+for n in os.listdir(d):
+    y = yaml.safe_load(open(os.path.join(d, n)))
+    g = (y.get('concurrency') or {}).get('group') if isinstance(y.get('concurrency'), dict) else y.get('concurrency')
+    if g: groups.setdefault(str(g), []).append(n)
+need(groups.get(dp['concurrency']['group']) == ['deploy.yml'], 'deploy: no other workflow shares its concurrency group')
+need('[ "$rc" = 75 ]' in dpt, 'deploy: a busy server (exit 75) is retried')
 need('0 | 3 | 4) exit 0' in dpt, 'deploy: only a refusal fails the gate job')
 need('secrets.' not in yaml.safe_dump(dp['jobs']['gate']), 'deploy: the gate job holds no secret')
 inf, inft = load('infra.yml')
