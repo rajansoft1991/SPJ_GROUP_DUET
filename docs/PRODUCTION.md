@@ -332,6 +332,17 @@ changes only this runbook and the handoff): CI run 50505450008, 8 of 8 jobs pass
 50505450005: ShellCheck passed, static tests 53 of 53, scenarios 144 of 144 with the real Dockerfiles.
 Local sandbox (non-root docker-group user, stand-in API image): scenarios 144 of 144.
 
+**Correction Round 6 evidence.** Code head `1c58956a2642cee9dd83393be6a625f5801de6a4` (the commit after it
+changes only this runbook and the handoff): CI run 50533513425, 8 of 8 jobs passed; infrastructure run
+50533513178: ShellCheck passed, static tests 79 of 79, backup publishing 13 of 13, off-server 10 of 10,
+database proof race tests 9 of 9, scenario safety tests 26 of 26, scenarios 172 of 172 with the real
+Dockerfiles (including `cr6`). Local sandbox (non-root docker-group user, stand-in API image): scenarios
+172 of 172, safety 26 of 26. On the f4433ae scripts: scenario `cr6` failed 12 checks (the automatic retry of
+the failed commit ran its release and migration again); the safety tests failed 13 of 26 (the caller's
+`SPJ_TEST_DIR` deleted in every case). The local full runs also found two defects in the first Round 6
+code, fixed before push: under `set -e` a guarded refusal ended the script without its record, and a guard
+function overwrote a variable of `deploy.sh` (both now covered by tests).
+
 **Correction Round 5 evidence.** Code head `86ba66134245c53fc47f72d20a3b6b551be822a7` (the commit after it
 changes only this runbook and the handoff): CI run 50517800381, 8 of 8 jobs passed; infrastructure run
 50517800340: ShellCheck passed, static tests 60 of 60, backup publishing tests 13 of 13, off-server tests
