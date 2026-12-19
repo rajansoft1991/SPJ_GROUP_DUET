@@ -58,7 +58,7 @@ PROTECT="$SPJ_STATE_DIR/protected-backups"
 # Commits taken out by hand (spj-ops rollback): an automatic deploy of one of them is refused, here on
 # the server, whatever GitHub's deploy status says; a manual deploy, or a deploy of any other commit,
 # is the owner's new decision and clears the list.
-GUARD="$SPJ_STATE_DIR/rolled-back-commits"
+GUARD=$SPJ_GUARD
 AUDIT="$SPJ_LOG_DIR/deploy.log"
 MIN_FREE_GB=${SPJ_MIN_FREE_GB:-8}
 HEALTH_WAIT=${SPJ_HEALTH_WAIT:-180}
@@ -296,7 +296,7 @@ case "$cmd" in
 status)
 	echo "current commit:  $(cat "$CURRENT" 2>/dev/null || echo none)"
 	echo "previous commit: $(cat "$PREVIOUS" 2>/dev/null || echo none)"
-	if [ -s "$GUARD" ]; then echo "rolled back by hand (automatic deploys of these are refused):"; sed 's/^/  /' "$GUARD"; fi
+	if [ -e "$GUARD" ]; then echo "rollback guard (automatic deploys of these are refused):"; sed 's/^/  /' "$GUARD" 2>/dev/null || echo "  (cannot be read: every automatic deploy is refused)"; fi
 	if [ -f "$FAILED" ]; then echo "UNRESOLVED FAILURE:"; sed 's/^/  /' "$FAILED"; else echo "unresolved failure: none"; fi
 	if [ -f "$INPROGRESS" ]; then echo "DEPLOY IN PROGRESS, INTERRUPTED OR UNRESOLVED:"; sed 's/^/  /' "$INPROGRESS"; fi
 	echo "last deploys:"; tail -n 5 "$AUDIT" 2>/dev/null | sed 's/^/  /' || true
@@ -312,6 +312,12 @@ resolve)
 	printf 'Type RESOLVED once production has been checked and is consistent: '
 	read -r a
 	[ "$a" = RESOLVED ] || die "not resolved"
+	# The failed or interrupted commit never comes back automatically (Correction Round 6): it is
+	# guarded before the marker goes, and a marker whose commit cannot be read or guarded stays.
+	fc=$(open_failed_commit) || die "the failed deploy's commit cannot be read from the marker; check it by hand, nothing was resolved"
+	if [ -n "$fc" ] && ! guard_add "$fc" "failed or interrupted deploy, resolved by hand at $(now_utc)"; then
+		die "the rollback guard $GUARD could not be written, so $fc could be retried automatically; fix the state folder first, nothing was resolved"
+	fi
 	[ ! -f "$FAILED" ] || mv "$FAILED" "$SPJ_STATE_DIR/FAILED.resolved-$(date -u +%Y%m%d%H%M%S)"
 	rm -f "$INPROGRESS"
 	sha=resolve audit resolved "marked resolved on the server"
@@ -362,12 +368,16 @@ fi
 if [ -n "$cur" ] && ! git -C "$SPJ_ROOT" merge-base --is-ancestor "$cur" "$sha"; then
 	refuse "$sha does not follow the deployed commit $cur"
 fi
-# The rollback guard fails closed: an automatic deploy is refused when the record exists but cannot be read.
-if [ "$mode" != manual ] && [ -e "$GUARD" ] && ! [ -r "$GUARD" ]; then
-	refuse "the rollback record $GUARD cannot be read, so an automatic deploy cannot prove $sha was not rolled back by hand; deploy by hand or fix the file"
-fi
-if [ "$mode" != manual ] && grep -q "^$sha " "$GUARD" 2>/dev/null; then
-	refuse "$sha was rolled back by hand ($(grep "^$sha " "$GUARD" | head -n 1 | cut -d' ' -f2-)); an automatic deploy never brings it back: deploy it by hand (Actions, Run workflow) or push a newer commit"
+# The rollback guard (lib.sh) fails closed: an automatic deploy is refused for a guarded commit, and
+# whenever the guard cannot be trusted (not a regular file, unreadable, a malformed line).
+if [ "$mode" != manual ]; then
+	# (set -e: a non-zero result must not end the script before the refusal is recorded)
+	g=0; guard_check "$sha" || g=$?
+	if [ "$g" = 1 ]; then
+		refuse "$sha must not come back automatically ($GUARD_WHY); deploy it by hand (Actions, Run workflow) or push a newer commit"
+	elif [ "$g" != 0 ]; then
+		refuse "the rollback guard cannot be trusted: $GUARD_WHY; an automatic deploy cannot prove $sha was not rolled back or failed; deploy by hand or fix the file"
+	fi
 fi
 
 # Settings and disk.

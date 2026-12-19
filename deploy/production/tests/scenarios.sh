@@ -14,6 +14,17 @@
 set -uo pipefail
 repo=$(git rev-parse --show-toplevel)
 
+# --- inherited settings (Correction Round 6) ------------------------------------------------------
+# Nothing from the caller's environment may point the tests at real state, backups, settings,
+# secrets or a real Compose project: every SPJ_* and COMPOSE_* variable is dropped except these
+# test knobs, and every path below is set from the test's own folder.
+for v in $(compgen -e); do
+	case "$v" in
+		SPJ_TEST_PREFIX | SPJ_TEST_DIR | SPJ_TEST_KEEP | SPJ_TEST_ALLOW_ON_SERVER | SPJ_TEST_INJECT_FAILURE | SPJ_MIN_FREE_GB | SPJ_HEALTH_WAIT) ;;
+		SPJ_* | COMPOSE_*) unset "$v" ;;
+	esac
+done
+
 # --- isolation (Correction Round 5) -------------------------------------------------------------
 SPJT=${SPJ_TEST_PREFIX:-spjtest$(od -An -N4 -tx4 /dev/urandom | tr -d ' \n')}
 case "$SPJT" in spj | "" | *[!a-z0-9-]* | -* ) echo "REFUSED: test prefix '$SPJT' must be lower-case letters, digits or '-' and not the production name 'spj'" >&2; exit 2 ;; esac
@@ -25,9 +36,29 @@ if [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$SPJT")$(doc
 fi
 export SPJT SPJ_COMPOSE_PROJECT=$SPJT SPJ_IMAGE_PREFIX=$SPJT
 
-T=${SPJ_TEST_DIR:-$(mktemp -d /tmp/spj-infra-XXXXXX)}
-case "$T" in /var/lib/spj-group-duet* | /opt/spj-group-duet*) echo "REFUSED: test folder $T is a production path" >&2; exit 2 ;; esac
+# The test folder is always a new folder this run makes and marks as its own (SPJ_TEST_DIR, if set,
+# is only the existing place to make it in). Cleanup deletes that folder only, after checking the mark,
+# never SPJ_TEST_DIR itself or anything else the caller owns.
+parent=${SPJ_TEST_DIR:-${TMPDIR:-/tmp}}
+case "$parent" in /var/lib/spj-group-duet* | /opt/spj-group-duet* | /var/log/spj-group-duet*) echo "REFUSED: test folder $parent is a production path" >&2; exit 2 ;; esac
+[ -d "$parent" ] && [ -w "$parent" ] || { echo "REFUSED: SPJ_TEST_DIR $parent is not an existing writable folder" >&2; exit 2; }
+T=$(mktemp -d "$parent/spj-infra-XXXXXX") || { echo "REFUSED: cannot make a test folder in $parent" >&2; exit 2; }
+T=$(cd "$T" && pwd -P)
+own=$(od -An -N8 -tx8 /dev/urandom | tr -d ' \n')
+printf '%s\n' "$own" > "$T/.spj-infra-owned"
+# remove_test_tree: only a folder named spj-infra-*, made by this run (mark matches), never "/".
+remove_test_tree() {
+	[ -z "${SPJ_TEST_KEEP:-}" ] || return 0
+	case "$T" in */spj-infra-?*) ;; *) return 0 ;; esac
+	[ "$(cat "$T/.spj-infra-owned" 2>/dev/null)" = "$own" ] || return 0
+	rm -rf -- "$T" 2>/dev/null || true
+}
+trap remove_test_tree EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 export SPJ_ROOT=$T/opt SPJ_VAR=$T/var SPJ_LOG_DIR=$T/log SPJ_MIN_FREE_GB=${SPJ_MIN_FREE_GB:-3} SPJ_HEALTH_WAIT=${SPJ_HEALTH_WAIT:-150}
+export SPJ_CONFIG_DIR=$SPJ_VAR/config SPJ_SECRETS_DIR=$SPJ_VAR/secrets SPJ_STATE_DIR=$SPJ_VAR/state SPJ_BACKUP_DIR=$SPJ_VAR/backups
+export SPJ_OFFSITE_CONF=$SPJ_VAR/config/offsite.env
 P=$SPJ_ROOT/deploy/production
 # Fault injection (tests/fault-bin): docker and git pass straight through unless a fault file exists.
 export SPJ_FAULT_DIR=$T/faults
@@ -38,6 +69,7 @@ nofault() { rm -rf "$SPJ_FAULT_DIR"; }
 # Production-like sentinels: the real names (project "spj", volume spj_pgdata, network spj_default,
 # container spj-db-1, images spj-api:latest and spj-web:latest). Made only where missing (and removed
 # again at the end); whatever exists is recorded, and must be exactly the same after the run.
+# Each one is listed BEFORE it is made: a signal handled between making and listing would leak it.
 sentinel_made=()
 sentinel_state() {
 	{
@@ -54,18 +86,19 @@ sentinel_setup() {
 	fi
 	docker image inspect postgres:17-alpine >/dev/null 2>&1 || docker pull -q postgres:17-alpine >/dev/null
 	if ! docker volume inspect spj_pgdata >/dev/null 2>&1; then
-		docker volume create --label com.docker.compose.project=spj spj_pgdata >/dev/null && sentinel_made+=(volume:spj_pgdata)
+		sentinel_made+=(volume:spj_pgdata); docker volume create --label com.docker.compose.project=spj spj_pgdata >/dev/null
 		docker run --rm -v spj_pgdata:/d postgres:17-alpine sh -c 'echo "production sentinel $(date -u)" > /d/SENTINEL' >/dev/null
 	fi
 	if ! docker network inspect spj_default >/dev/null 2>&1; then
-		docker network create --label com.docker.compose.project=spj spj_default >/dev/null && sentinel_made+=(network:spj_default)
+		sentinel_made+=(network:spj_default); docker network create --label com.docker.compose.project=spj spj_default >/dev/null
 	fi
 	if ! docker container inspect spj-db-1 >/dev/null 2>&1; then
+		sentinel_made+=(container:spj-db-1)
 		docker create --name spj-db-1 --label com.docker.compose.project=spj --label com.docker.compose.service=db \
-			--network spj_default -v spj_pgdata:/var/lib/postgresql/data postgres:17-alpine sleep 1d >/dev/null && sentinel_made+=(container:spj-db-1)
+			--network spj_default -v spj_pgdata:/var/lib/postgresql/data postgres:17-alpine sleep 1d >/dev/null
 	fi
 	for i in spj-api:latest spj-web:latest; do
-		if ! docker image inspect "$i" >/dev/null 2>&1; then docker tag postgres:17-alpine "$i" && sentinel_made+=("image:$i"); fi
+		if ! docker image inspect "$i" >/dev/null 2>&1; then sentinel_made+=("image:$i"); docker tag postgres:17-alpine "$i"; fi
 	done
 	sentinel_state > "$T/sentinel.before"
 }
@@ -77,7 +110,8 @@ sentinel_remove() {
 		case "$r" in
 			container:*) docker rm -f "${r#*:}" >/dev/null 2>&1 ;;
 			network:*) docker network rm "${r#*:}" >/dev/null 2>&1 ;;
-			volume:*) docker volume rm "${r#*:}" >/dev/null 2>&1 ;;
+			# A just-ended "docker run --rm" can hold the volume for a moment.
+			volume:*) for _ in 1 2 3 4 5 6 7 8 9 10; do docker volume rm "${r#*:}" >/dev/null 2>&1 && break; sleep 1; done ;;
 			image:*) docker image rm "${r#*:}" >/dev/null 2>&1 ;;
 		esac
 	done
@@ -180,16 +214,17 @@ setup_tree() {
 cleanup() {
 	test_cleanup
 	sentinel_remove
-	[ -n "${SPJ_TEST_KEEP:-}" ] || rm -rf "$T" 2>/dev/null || true
+	remove_test_tree
 }
 trap cleanup EXIT
 
 want() { [ -z "${SCENARIOS:-}" ] || [[ " $SCENARIOS " == *" $1 "* ]]; }
 
 echo "test tree: $T (Docker prefix $SPJT)"
-mkdir -p "$T"
 sentinel_setup
 setup_tree
+# For the safety tests (scenario-safety-tests.sh): a failure part-way, with everything set up.
+if [ -n "${SPJ_TEST_INJECT_FAILURE:-}" ]; then echo "injected failure after setup" >&2; exit 1; fi
 check "secrets: files 600 in a 700 folder outside the checkout" sh "$P/spj-ops" check
 check "secrets: gen-secrets never replaces a key" bash -c "a=\$(sha256sum $SPJ_VAR/secrets/api.env); sh $P/spj-ops gen-secrets >/dev/null; [ \"\$a\" = \"\$(sha256sum $SPJ_VAR/secrets/api.env)\" ]"
 check "compose: only caddy publishes ports" bash -c "cd $SPJ_ROOT/deploy && . $P/lib.sh && spj_env && docker compose config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)[\"services\"]; sys.exit(0 if [n for n,v in s.items() if v.get(\"ports\")]==[\"caddy\"] else 1)'"
@@ -478,7 +513,7 @@ fi
 if want cr3; then
 	S=$SPJ_VAR/state
 	# 3. resolve, restore and rollback take the deploy lock.
-	echo "$(date -u) test marker" > "$S/IN_PROGRESS"
+	echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $(current)" > "$S/IN_PROGRESS"
 	# The holder is one process (exec), so killing it releases the lock.
 	( exec 9>"$S/deploy.lock"; flock 9; exec sleep 60 ) & holder=$!
 	sleep 1
@@ -487,6 +522,10 @@ if want cr3; then
 	(cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" restore some-file.dump) > "$T/res2.log" 2>&1
 	check "restore while a deploy holds the lock: refused" grep -q 'a deploy is running' "$T/res2.log"
 	kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+	cp "$S/IN_PROGRESS" "$T/inprogress.bak"; echo "damaged marker" > "$S/IN_PROGRESS"
+	printf 'RESOLVED\n' | script -qc "sh $P/deploy.sh resolve" /dev/null > "$T/res3.log" 2>&1
+	check "resolve of a marker without a readable commit: refused, marker kept (Correction Round 6)" bash -c "grep -q 'cannot be read from the marker' $T/res3.log && [ -f $S/IN_PROGRESS ]"
+	cp "$T/inprogress.bak" "$S/IN_PROGRESS"
 	resolve_tty
 	check "resolve after the lock is free clears the marker" test ! -f "$S/IN_PROGRESS"
 
@@ -532,7 +571,8 @@ if want cr3; then
 	dcp run --rm --no-deps -T --entrypoint sh backup -c "f=\$(ls -1t /backups/spj-predeploy-*.dump | head -n 1); cp \"\$f\" /backups/$b_old && touch -d '2000-01-01 00:00' /backups/$b_old" < /dev/null >/dev/null 2>&1
 	mv "$S/protected-backups" "$S/protected-backups.saved"; mkdir "$S/protected-backups"
 	fault up-recovery
-	deploy "$tip" 66
+	# The same commit again, by hand: after resolve it is in the rollback guard (Correction Round 6).
+	deploy "$tip" 66 manual
 	nofault
 	check "unresolved with the protection list unwritable: recorded as NOT protected" bash -c "[ \"$(last_result)\" = unresolved ] && grep -q '^backups_protected=NO: ' $S/FAILED && grep -q 'backups protected: NO' $SPJ_LOG_DIR/deploy.log && grep -q 'PROTECTION FAILED' $T/last.log"
 	dcp run --rm --no-deps -T backup prune < /dev/null > "$T/prune1.log" 2>&1
@@ -635,7 +675,7 @@ if want cr4; then
 	# queued retry would. Through the gate, exactly as the workflow calls it.
 	for r in 86 87; do
 		SSH_ORIGINAL_COMMAND="deploy $x $r" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1; arc=$?
-		check "  automatic deploy of the rolled-back-from commit (run $r): refused, exit 1, nothing changed" bash -c "[ $arc = 1 ] && grep -q 'was rolled back by hand' $T/last.log && [ \"$(current)\" = $c0 ] && [ \"$(last_result)\" = refused ]"
+		check "  automatic deploy of the rolled-back-from commit (run $r): refused, exit 1, nothing changed" bash -c "[ $arc = 1 ] && grep -q 'must not come back automatically' $T/last.log && [ \"$(current)\" = $c0 ] && [ \"$(last_result)\" = refused ]"
 	done
 	check "  still serving the rolled-back-to release" serving
 	# Fail closed: a guard file that cannot be read refuses an automatic deploy too.
@@ -655,6 +695,75 @@ if want cr4; then
 	echo "y $(date +%s)" >> "$work/docs/ENVIRONMENTS.md"; y=$(commit "test: newer commit after the rollback")
 	SSH_ORIGINAL_COMMAND="deploy $y 90" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1
 	check "  a newer commit deploys automatically and clears the guard" bash -c "[ \"$(last_result)\" = deployed ] && [ \"$(current)\" = $y ] && [ ! -e $S/rolled-back-commits ]"
+	check "  serving" serving
+fi
+
+# --- Correction Round 6: a failed or interrupted deploy is never retried automatically ---
+if want cr6; then
+	S=$SPJ_VAR/state G=$SPJ_VAR/state/rolled-back-commits
+	gate_deploy() { SSH_ORIGINAL_COMMAND="deploy $*" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1; }
+	newest_br() { dcp run --rm --no-deps -T --entrypoint sh backup -c 'ls -1t /backups/before-release-*.dump | head -n 1' < /dev/null | xargs -n1 basename; }
+	# 1. A serving; B applies a migration, then fails its checks: unresolved, FAILED records B, current A.
+	a=$(current); s0=$(schema)
+	add_mig infra01_cr6 "CREATE TABLE infra01_cr6_probe (id int);"
+	b=$(commit "test: release with a migration that then fails its checks")
+	fault ready-fails
+	SPJ_HEALTH_WAIT=45 deploy "$b" 91
+	nofault
+	check "B migrated, then failed its checks: unresolved, FAILED records B, current stays A" bash -c "[ \"$(last_result)\" = unresolved ] && grep -qx 'commit=$b' $S/FAILED && [ \"$(current)\" = $a ] && [ \"$(schema)\" -gt $s0 ]"
+	# 2. Manual rollback to A (the record already names A), then resolve.
+	br=$(newest_br)
+	for i in api web; do docker tag "${SPJT}-$i:previous" "${SPJT}-$i:latest"; done
+	printf 'ROLLBACK\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" rollback "$br" "$a") > "$T/rollback.log" 2>&1; rrc=$?
+	[ "$rrc" = 0 ] || tail -n 30 "$T/rollback.log"
+	wait_serving
+	check "  manual rollback to A: serving A, schema back, the failed commit B guarded" bash -c "[ $rrc = 0 ] && [ \"$(current)\" = $a ] && [ \"$(schema)\" = $s0 ] && grep -q '^$b ' $G"
+	resolve_tty
+	check "  resolve keeps B guarded" bash -c "[ ! -f $S/FAILED ] && grep -q '^$b ' $G"
+	# 3. GitHub retries B automatically (its status is a failure): refused before any change.
+	for r in 92 93; do
+		gate_deploy "$b" "$r"; arc=$?
+		check "  automatic retry of B (run $r): refused, exit 1, no release, no migration" bash -c "[ $arc = 1 ] && grep -q 'deploy FAILED: $b' $T/last.log && ! grep -q 'release: migrations' $T/last.log && [ \"$(schema)\" = $s0 ] && [ \"$(current)\" = $a ]"
+	done
+	check "  still serving A" serving
+	# 4. A malformed guard refuses every automatic deploy (it cannot prove anything).
+	cp "$G" "$T/guard.bak"; echo "not a commit line" >> "$G"
+	gate_deploy "$b" 94; arc=$?
+	check "  malformed guard: automatic deploy refused" bash -c "[ $arc = 1 ] && grep -q 'malformed' $T/last.log && [ \"$(current)\" = $a ]"
+	cp "$T/guard.bak" "$G"
+	# 5. Manual redeploy of B is still possible; it clears the guard.
+	gate_deploy "$b" 95 manual
+	check "  manual redeploy of B: full verified deploy, guard cleared" bash -c "[ \"$(last_result)\" = deployed ] && [ \"$(current)\" = $b ] && [ ! -e $G ]"
+	# 6. The guard cannot be written: the rollback is refused before anything changes, and the
+	# unwritable guard path also refuses automatic deploys.
+	mkdir "$G"
+	br=$(newest_br)
+	printf 'ROLLBACK\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" rollback "$br" "$a") > "$T/rollback.log" 2>&1; rrc=$?
+	check "  guard cannot be written: rollback refused, nothing changed" bash -c "[ $rrc != 0 ] && grep -q 'rollback guard' $T/rollback.log && ! grep -q 'Rolled back to' $T/rollback.log && [ \"$(current)\" = $b ] && [ \"$(schema)\" -gt $s0 ]"
+	check "  still serving B" serving
+	echo "c $(date +%s)" >> "$work/docs/ENVIRONMENTS.md"; c=$(commit "test: newer commit, guard path broken")
+	gate_deploy "$c" 96; arc=$?
+	check "  guard path not a file: automatic deploy refused" bash -c "[ $arc = 1 ] && grep -q 'malformed' $T/last.log && [ \"$(current)\" = $b ]"
+	rmdir "$G"
+	gate_deploy "$c" 97
+	check "  newer commit deploys automatically once the guard is sound" bash -c "[ \"$(last_result)\" = deployed ] && [ \"$(current)\" = $c ]"
+	# 7. An interrupted deploy: resolve guards its commit; a manual deploy of it still works.
+	add_mig infra01_cr6slow "SELECT pg_sleep(30);"
+	d=$(commit "test: slow migration, interrupted")
+	setsid sh "$P/deploy.sh" deploy "$d" 98 > "$T/int.log" 2>&1 & pid=$!
+	for _ in $(seq 120); do grep -q 'release: migrations' "$T/int.log" && break; sleep 1; done
+	sleep 3
+	kill -9 -- -"$pid" 2>/dev/null; docker ps -q --filter name=${SPJT}-api-run | xargs -r docker kill >/dev/null
+	sleep 2
+	check "  interrupted deploy of D: IN_PROGRESS names D" grep -q " $d" "$S/IN_PROGRESS"
+	resolve_tty
+	check "  resolve guards the interrupted commit D" bash -c "[ ! -f $S/IN_PROGRESS ] && grep -q '^$d ' $G"
+	gate_deploy "$d" 99; arc=$?
+	check "  automatic retry of D refused" bash -c "[ $arc = 1 ] && grep -q 'deploy FAILED: $d' $T/last.log && ! grep -q 'release: migrations' $T/last.log"
+	git -C "$work" rm -q "$(ls "$work"/backend/internal/db/migrations/*infra01_cr6slow.sql)"
+	e=$(commit "test: slow migration removed")
+	gate_deploy "$e" 100
+	check "  newer commit after the interrupted one deploys and clears the guard" bash -c "[ \"$(last_result)\" = deployed ] && [ \"$(current)\" = $e ] && [ ! -e $G ]"
 	check "  serving" serving
 fi
 

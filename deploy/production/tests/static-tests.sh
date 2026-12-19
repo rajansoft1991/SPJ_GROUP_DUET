@@ -135,6 +135,45 @@ out=$(SPJ_TEST_PREFIX='Bad_Name' bash "$repo/deploy/production/tests/scenarios.s
 check "scenarios refuse an invalid prefix" test "$rc" = 2
 check "production compose names stay the defaults (project spj, images spj-api/spj-web)" bash -c "grep -q 'COMPOSE_PROJECT_NAME=\\\${SPJ_COMPOSE_PROJECT:-spj}' $P/lib.sh && grep -q 'image: \\\${SPJ_IMAGE_PREFIX:-spj}-api' $P/compose.prod.yml"
 
+# --- 3c. rollback guard (lib.sh): every way the record can be wrong refuses an automatic deploy.
+guard_case() { # guard_case SETUP EXPECTED_RC
+	local d; d=$(mktemp -d "$T/g.XXXXXX")
+	( SPJ_ROOT=$d SPJ_VAR=$d SPJ_LOG_DIR=$d; export SPJ_ROOT SPJ_VAR SPJ_LOG_DIR
+	  . "$P/lib.sh"; mkdir -p "$SPJ_STATE_DIR"; eval "$1"; guard_check "$A"; echo $? ) 2>/dev/null
+}
+A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; export A B
+check "guard: no record, not guarded" test "$(guard_case ':' )" = 0
+check "guard: empty record, not guarded" test "$(guard_case ': > "$SPJ_GUARD"')" = 0
+check "guard: another commit only, not guarded" test "$(guard_case 'echo "$B rolled back" > "$SPJ_GUARD"')" = 0
+check "guard: listed commit refused" test "$(guard_case 'echo "$A rolled back by hand" > "$SPJ_GUARD"')" = 1
+check "guard: malformed line refuses (even for another commit)" test "$(guard_case 'printf "%s x\nnot a commit\n" "$B" > "$SPJ_GUARD"')" = 2
+check "guard: short commit refuses" test "$(guard_case 'echo "aaaa x" > "$SPJ_GUARD"')" = 2
+check "guard: commit without a reason refuses" test "$(guard_case 'echo "$B" > "$SPJ_GUARD"')" = 2
+check "guard: a folder in place of the file refuses" test "$(guard_case 'mkdir "$SPJ_GUARD"')" = 2
+check "guard: a symbolic link refuses" test "$(guard_case 'echo "$B x" > "$SPJ_GUARD.t"; ln -s "$SPJ_GUARD.t" "$SPJ_GUARD"')" = 2
+check "guard: a dangling symbolic link refuses" test "$(guard_case 'ln -s /nonexistent/guard "$SPJ_GUARD"')" = 2
+if [ "$(id -u)" != 0 ]; then
+	check "guard: an unreadable record refuses" test "$(guard_case 'echo "$B x" > "$SPJ_GUARD"; chmod 000 "$SPJ_GUARD"')" = 2
+fi
+gadd() { # gadd SETUP: guard_add of A, then prints its rc and whether A is now guarded
+	local d; d=$(mktemp -d "$T/g.XXXXXX")
+	( SPJ_ROOT=$d SPJ_VAR=$d SPJ_LOG_DIR=$d; export SPJ_ROOT SPJ_VAR SPJ_LOG_DIR
+	  . "$P/lib.sh"; mkdir -p "$SPJ_STATE_DIR"; eval "$1"; guard_add "$A" "why: test"; r=$?; guard_check "$A"; echo "$r $?" ) 2>/dev/null
+}
+check "guard_add records a commit" test "$(gadd ':')" = "0 1"
+check "guard_add into a folder fails (and the path still refuses)" test "$(gadd 'mkdir "$SPJ_GUARD"')" = "1 2"
+check "guard_add refuses a bad commit id" bash -c "d=\$(mktemp -d $T/g.XXXXXX); SPJ_VAR=\$d; export SPJ_VAR; . $P/lib.sh; mkdir -p \$SPJ_STATE_DIR; ! guard_add notacommit why && [ ! -e \$SPJ_GUARD ]"
+check "guard functions leave the caller's variables alone (deploy.sh keeps its own g, c, w, line)" bash -c "d=\$(mktemp -d $T/g.XXXXXX); SPJ_VAR=\$d; export SPJ_VAR; . $P/lib.sh; mkdir -p \$SPJ_STATE_DIR; echo \"$B x\" > \$SPJ_GUARD; printf 'commit=%s\n' $A > \$SPJ_STATE_DIR/FAILED; g=0 c=1 w=2 line=3; guard_check $A; guard_add $A why; guard_check $A; open_failed_commit >/dev/null; [ \"\$g \$c \$w \$line\" = '0 1 2 3' ]"
+ofc() { # ofc SETUP: open_failed_commit's output and rc
+	local d; d=$(mktemp -d "$T/g.XXXXXX")
+	( SPJ_VAR=$d; export SPJ_VAR; . "$P/lib.sh"; mkdir -p "$SPJ_STATE_DIR"; eval "$1"; o=$(open_failed_commit); echo "$? $o" ) 2>/dev/null
+}
+check "failed commit: none open" test "$(ofc ':')" = "0 "
+check "failed commit: from FAILED (commit= line)" test "$(ofc 'printf "time=x\ncommit=%s\nprevious=%s\n" "$A" "$B" > "$SPJ_STATE_DIR/FAILED"')" = "0 $A"
+check "failed commit: from an interrupted IN_PROGRESS" test "$(ofc 'printf "2026-12-19T00:00:00Z %s\nunresolved: x\n" "$B" > "$SPJ_STATE_DIR/IN_PROGRESS"')" = "0 $B"
+r=$(ofc 'echo garbage > "$SPJ_STATE_DIR/FAILED"')
+check "failed commit: a marker without a readable commit fails" test "${r%% *}" != 0
+
 # --- 4. workflow policy --------------------------------------------------------------------------
 policy() {
 	python3 - "$repo/.github/workflows" <<'PY'

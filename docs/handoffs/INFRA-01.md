@@ -14,6 +14,7 @@ Never put secrets, passwords, tokens or real business data here.
 | Owner decisions, Correction Round 3 | 2026-12-19 13:19 UTC, in the task thread: CODEX-2's independent review of `fd4056577894ecfb114463f3bf90377f1245922d` with seven findings; fix or disprove each with evidence; no merge, no auto deploy, no VPS, no self-approval. |
 | Owner decisions, Correction Round 4 | 2026-12-19 14:21 UTC, in the task thread: CODEX-2's targeted review of `c3a3c40bcea77bdbb071df8d460edf3bafd03e5e`, three concerns to validate first and fix only where they hold; same limits. |
 | Owner decisions, Correction Round 5 | 2026-12-19 16:34 UTC, in the task thread: CODEX-2 verdict REQUEST CHANGES on `d5a0078bae0e858369897ae70986bfc877fd25d8`, five findings; establish each before fixing, keep all earlier rounds, regression and fault-injection tests, full CI, ShellCheck, static and real-Docker scenarios; no merge, no self-approval, no VPS, no production settings or secrets, automatic deploy off. |
+| Owner decisions, Correction Round 6 | 2026-12-19 18:14 UTC, in the task thread: CODEX-2 verdict REQUEST CHANGES on `f4433ae4e2dfb9bc3416bb87be5cf1baac9ec29c` (R4-01, R4-02, R4-04 pass; R4-03 and R4-05 partly resolved); two high blockers to fix with real Docker regression tests; keep Rounds 1-5; no merge, no VPS, no production changes, automatic deploy off, no self-approval. |
 | Decisions still needed | (1) independent review and merge; (2) the owner's first server check; (3) staging first or production directly; (4) off-server storage provider; (5) turning on automatic deploy. RPO 15 min, RTO 2 h, off-server recovery evidence, F02 and F28 stay separate pending items. |
 
 ## What to review first
@@ -25,6 +26,7 @@ Never put secrets, passwords, tokens or real business data here.
 5. `deploy/restore-db.sh`, `restore.sh`, `rollback.sh`: unchanged behaviour when `SPJ_DB_OWNER`/`MIGRATION_DATABASE_URL` are unset (the existing `TestRestoreScript` and `TestRollbackScript` in CI cover that); owner-owned restore when set.
 6. `deploy/production/backup.sh`: verification, publishing, retention and protection rules.
 7. `deploy/production/dbproof.sh`: the "unchanged" proof and the writer stop (Correction Round 5).
+8. `deploy/production/lib.sh` guard functions and their use in `deploy.sh` (deploy, resolve) and `spj-ops rollback` (Correction Round 6).
 
 ## Correction Round 1 (CODEX-2 findings on 36755a6)
 
@@ -37,6 +39,13 @@ Never put secrets, passwords, tokens or real business data here.
 | 5 | Deploy required only CI; the scenarios ran only on pull requests, so post-merge evidence could not exist. Confirmed. | `infra.yml` runs on every push to main (no secrets, not cancelled on main). `deploy.yml` gate job runs `ci-gate.sh`: tip of main, newest `ci.yml` and `infra.yml` runs for a push of exactly that commit both succeeded; missing or pending waits (auto) or refuses (manual); failed, cancelled, timed out, stale, unreadable refuse. | `static-tests.sh`: 15 synthetic cases including re-run attempts and runs of other commits or pull requests. |
 
 Docs reconciled: `docs/PRODUCTION.md` owner steps (bootstrap check, two keys, environments, approved-keys list), failure table, workflows and activation checklist match what the scripts do; non-root restore through `spj-ops restore <file name>`.
+
+## Correction Round 6 (CODEX-2 review of f4433ae)
+
+| # | Blocker | Established on f4433ae (before any change) | Change | Tests |
+|---|---|---|---|---|
+| 1 high | A failed deploy's commit could be retried automatically after a manual rollback | **Confirmed** with the new real-Docker scenario `cr6` run on the f4433ae scripts: B migrated and failed its checks (FAILED names B, current A), `spj-ops rollback` to A wrote no guard (the record already named A), and after `resolve` the automatic retry of B ran its release and migration again. 12 of the scenario's checks failed. | The guard (lib.sh: `guard_add`, `guard_check`, `open_failed_commit`) uses the failed deployment's own commit (`commit=` in FAILED, or the commit in IN_PROGRESS). `spj-ops rollback` guards the rolled-back-from commit and the open failed commit **before** it changes anything and refuses if it cannot (or if the marker names no readable commit); `deploy.sh resolve` guards the failed or interrupted commit and refuses, keeping the marker, if it cannot. Automatic deploys are refused for a guarded commit and whenever the guard is not a regular file, unreadable or has a malformed line. Manual deploy and newer commits still work and clear it. | Scenario `cr6`: failed B, rollback, resolve, two automatic retries refused (no release, no migration, schema unchanged), malformed guard refused, manual redeploy of B, unwritable guard refuses the rollback and automatic deploys, newer commit, interrupted deploy D guarded at resolve and its retry refused, newer commit clears. `cr2`: resolve of a marker without a readable commit refused. Static: 17 guard cases (missing, empty, listed, malformed, short id, no reason, folder, link, dangling link, unreadable, add into a folder, marker parsing). |
+| 2 high | Scenario cleanup could delete a caller-owned `SPJ_TEST_DIR`, also after a refusal | **Confirmed** with the new `scenario-safety-tests.sh` against the f4433ae script: the folder given as `SPJ_TEST_DIR`, with its sentinel files, was deleted after normal completion and after the production-container refusal; a missing `SPJ_TEST_DIR` was created and a full run started in it. | The test folder is always a new `spj-infra-XXXXXX` made inside `SPJ_TEST_DIR` (which must already exist) or the temporary folder, marked with a random token; cleanup removes only that marked folder; the trap is set as soon as it exists and INT/TERM end through it. Every inherited `SPJ_*` and `COMPOSE_*` setting is dropped (only test knobs kept) and every state, backup, config, secret and log path is set from the test folder. | `scenario-safety-tests.sh` (real Docker): caller folder with sentinel files and every inherited setting pointing at caller folders; normal completion, refusal (running `spj` container), failure part-way, SIGTERM and SIGINT: all caller files unchanged, the run used its own subfolder, no test folder or Docker resource left; a missing `SPJ_TEST_DIR` refused, not created. |
 
 ## Correction Round 5 (CODEX-2 review of d5a0078)
 
@@ -135,4 +144,4 @@ Not tested here: the real server (no SSH from this environment), real HTTPS cert
 
 ## Next action
 
-Independent review of the Correction Round 5 head (CODEX-1 or CODEX-2; the author cannot approve), then the owner decides on merge and, separately, the read-only server check. Automatic deploy stays off.
+Independent review of the Correction Round 6 head (CODEX-1 or CODEX-2; the author cannot approve), then the owner decides on merge and, separately, the read-only server check. Automatic deploy stays off.

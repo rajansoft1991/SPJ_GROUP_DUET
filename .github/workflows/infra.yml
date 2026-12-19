@@ -42,7 +42,7 @@ jobs:
             deploy/restore.sh deploy/rollback.sh deploy/restore-db.sh
           shellcheck -S warning deploy/production/tests/scenarios.sh deploy/production/tests/static-tests.sh \
             deploy/production/tests/backup-tests.sh deploy/production/tests/offsite-tests.sh \
-            deploy/production/tests/dbproof-tests.sh \
+            deploy/production/tests/dbproof-tests.sh deploy/production/tests/scenario-safety-tests.sh \
             deploy/production/tests/fault-bin/docker deploy/production/tests/fault-bin/git
       - name: Gate, server check, CI gate and workflow policy tests (no Docker, no secrets)
         run: |
@@ -54,6 +54,8 @@ jobs:
         run: deploy/production/tests/offsite-tests.sh
       - name: Database "unchanged" proof and writer stop, race tests (real PostgreSQL 17)
         run: deploy/production/tests/dbproof-tests.sh
+      - name: The scenario script never deletes or changes what it did not make (sentinel files, inherited settings)
+        run: deploy/production/tests/scenario-safety-tests.sh
       - name: Production compose file resolves, only Caddy publishes ports, no owner login in the API
         run: |
           d=$(mktemp -d)

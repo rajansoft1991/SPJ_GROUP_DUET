@@ -60,3 +60,48 @@ check_secret_files() {
 }
 
 now_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# --- Rollback guard (Correction Rounds 5 and 6) ---------------------------------------------------
+# state/rolled-back-commits lists commits that an automatic deploy must never bring back, one per
+# line: "<40-hex commit> <why>". Written by spj-ops rollback (the rolled-back-from commit and the
+# commit of an open failed or interrupted deploy) and by deploy.sh resolve (the failed or
+# interrupted commit). A manual deploy, or any successful deploy, clears it. Every way the file can
+# be wrong refuses an automatic deploy instead of allowing it. Sourced by sh scripts (no local
+# variables), so the functions use only _spj_* names and never touch a caller's variable.
+SPJ_GUARD="$SPJ_STATE_DIR/rolled-back-commits"
+# open_failed_commit: the commit of an open FAILED or IN_PROGRESS marker; empty when there is none.
+# Fails when a marker exists but its commit cannot be read.
+open_failed_commit() {
+	if [ -e "$SPJ_STATE_DIR/FAILED" ]; then
+		_spj_c=$(sed -n 's/^commit=//p' "$SPJ_STATE_DIR/FAILED" 2>/dev/null | head -n 1)
+	elif [ -e "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
+		_spj_c=$(head -n 1 "$SPJ_STATE_DIR/IN_PROGRESS" 2>/dev/null | cut -d' ' -f2)
+	else
+		return 0
+	fi
+	printf '%s' "$_spj_c" | grep -Eq '^[0-9a-f]{40}$' || return 1
+	echo "$_spj_c"
+}
+# guard_add COMMIT WHY: appends one line and proves it is there; 1 on any failure.
+guard_add() {
+	printf '%s' "$1" | grep -Eq '^[0-9a-f]{40}$' || return 1
+	_spj_line="$1 $(printf '%s' "$2" | tr -cd 'A-Za-z0-9 ._:+-' | cut -c1-200)"
+	{ [ ! -e "$SPJ_GUARD" ] || [ -f "$SPJ_GUARD" ]; } || return 1
+	{ printf '%s\n' "$_spj_line" >> "$SPJ_GUARD" && grep -qxF "$_spj_line" "$SPJ_GUARD"; } 2>/dev/null
+}
+# guard_check COMMIT: 0 when not guarded; 1 when guarded (GUARD_WHY says why); 2 when the guard
+# cannot be trusted (GUARD_WHY says why): not a regular file, unreadable, or a malformed line.
+# shellcheck disable=SC2034 # GUARD_WHY is read by the callers
+guard_check() {
+	GUARD_WHY=
+	[ -e "$SPJ_GUARD" ] || [ -L "$SPJ_GUARD" ] || return 0
+	if [ ! -f "$SPJ_GUARD" ] || [ -L "$SPJ_GUARD" ]; then GUARD_WHY="$SPJ_GUARD is malformed (not a regular file)"; return 2; fi
+	if ! _spj_g=$(cat "$SPJ_GUARD" 2>/dev/null) || [ ! -r "$SPJ_GUARD" ]; then GUARD_WHY="$SPJ_GUARD cannot be read"; return 2; fi
+	if printf '%s\n' "$_spj_g" | grep -v '^$' | grep -Evq '^[0-9a-f]{40} [^[:cntrl:]]+$'; then
+		GUARD_WHY="$SPJ_GUARD is malformed (a line is not '<40-hex commit> <why>')"; return 2
+	fi
+	_spj_w=$(printf '%s\n' "$_spj_g" | grep "^$1 " | head -n 1 | cut -d' ' -f2-)
+	[ -n "$_spj_w" ] || return 0
+	GUARD_WHY=$_spj_w
+	return 1
+}

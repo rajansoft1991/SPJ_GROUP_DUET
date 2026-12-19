@@ -243,10 +243,17 @@ sh $P/spj-ops restore spj-predeploy-….dump   # a file name in backups/; asks y
 sh $P/deploy.sh resolve                      # asks you to type RESOLVED
 ```
 
+`resolve` adds the failed or interrupted commit to the rollback guard (below), so GitHub's automatic retry of it is refused; deploy it again by hand, or push a fix as a newer commit.
+
 `deploy.sh resolve`, `spj-ops restore` and `spj-ops rollback` take the deploy lock: they are refused
 while a deploy runs, so a marker is never removed under a running deploy.
 
-Going back to an earlier release uses `spj-ops rollback <before-release file name> <commit>` (docs/RELEASE.md, Rollback); afterwards the deploy record names that commit, and the release you went back from is deployed again only by hand (Actions, "Deploy to production", Run workflow, with its commit) or by a new commit. This no longer rests on GitHub's deploy status (Correction Round 5): `spj-ops rollback` writes the rolled-back-from commit to `state/rolled-back-commits`, and `deploy.sh` refuses an automatic deploy of it (exit 1, never retried) whatever GitHub says; also when that file exists but cannot be read. A manual dispatch sends `deploy <sha> <run> manual` through the gate and is allowed; any successful deploy (manual, or a newer commit) clears the file. If the file cannot be written, the rollback stands but `spj-ops` fails with a warning to keep automatic deploy off. `deploy.sh status` lists the guard. Backup files belong to the API user, so `spj-ops` has the backup service copy the chosen file into the private state folder for the script and deletes the copy afterwards.
+Going back to an earlier release uses `spj-ops rollback <before-release file name> <commit>` (docs/RELEASE.md, Rollback); afterwards the deploy record names that commit, and the release you went back from is deployed again only by hand (Actions, "Deploy to production", Run workflow, with its commit) or by a new commit. This does not rest on GitHub's deploy status. **The rollback guard** `state/rolled-back-commits` (one line per commit: `<commit> <why>`) lists commits an automatic deploy never brings back:
+
+- the rolled-back-from commit, written by `spj-ops rollback` (Correction Round 5);
+- the commit of a **failed or interrupted deploy** (Correction Round 6): read from `FAILED` (`commit=`) or `IN_PROGRESS`, written by `spj-ops rollback` while that marker is open (when the record still names the previous commit, as after a failed deploy, the rolled-back-from commit is not the failed one) and again by `deploy.sh resolve`.
+
+`spj-ops rollback` writes the guard **before** it changes anything and refuses the rollback when it cannot (or when an open marker names no readable commit); `deploy.sh resolve` refuses, keeping the marker, in the same cases. `deploy.sh` refuses an automatic deploy (exit 1, never retried) of a listed commit, and refuses every automatic deploy while the guard cannot be trusted: not a regular file (a folder or a link), unreadable, or any malformed line. A manual dispatch sends `deploy <sha> <run> manual` through the gate and is allowed; any successful deploy (manual, or a newer commit) clears the guard. `deploy.sh status` lists it. Backup files belong to the API user, so `spj-ops` has the backup service copy the chosen file into the private state folder for the script and deletes the copy afterwards.
 
 ## 5. Backups
 
@@ -304,7 +311,7 @@ deployed" makes a repeat harmless).
 | A workflow re-run (failed then passed) | Its completion starts a new run, which decides on the tip; the newest run attempt counts. |
 | The other workflow still running | Wait; its completion starts the next run. |
 | A newer push while a deploy runs | The newer push's runs queue behind it and deploy the newer tip. |
-| A deploy fails | Its status is failure; the next completion on that tip tries again (the server refuses while a failure is unresolved). |
+| A deploy fails | Its status is failure; the next completion on that tip tries again. The server refuses while the failure is unresolved, and after `resolve` (or a manual rollback) the failed commit is in the rollback guard, so the retry is refused too (Correction Round 6); it is deployed again only by hand or replaced by a newer commit. A back-out that changed nothing records no failure, so its retry runs normally. |
 | A manual rollback (`spj-ops rollback`) | The server's record follows: `current_commit` becomes the rolled-back-to commit (and `deploy.log` gets `manual-rollback`), so the next deploy runs normally. The server's rollback guard refuses every automatic deploy of the rolled-back-from commit, also when its GitHub status is missing or unreadable and on queued retries; redeploying it is a **manual dispatch** (sent as `manual`) or a new commit. |
 | A restore (`spj-ops restore`) | The code and record stay (the restore ends with that version's release); `deploy.log` gets `manual-restore`. | Only then does the **deploy** job start,
 in the `production` environment. `infra.yml` runs on every push to main (not cancelled by a newer push),
@@ -335,7 +342,7 @@ stand-in API image): the same, scenarios 154 of 154. The same tests against the 
 
 ## 8. Remaining risks and gaps
 
-- **Scenario tests are isolated** (Correction Round 5): their own Compose project, image and volume prefix (`spjtest<random>`), and they refuse to run with the prefix `spj`, on a machine with the production folders, or when resources of their prefix exist. They create production-like `spj` sentinels (volume, network, container, images) and prove them untouched. Still, never run them on the production server.
+- **Scenario tests are isolated** (Correction Rounds 5 and 6): their own Compose project, image and volume prefix (`spjtest<random>`), and they refuse to run with the prefix `spj`, on a machine with the production folders, or when resources of their prefix exist. They create production-like `spj` sentinels (volume, network, container, images) and prove them untouched. Their files live in a new folder they make and mark (`spj-infra-XXXXXX` inside `SPJ_TEST_DIR` or the temporary folder); cleanup removes only that marked folder, never `SPJ_TEST_DIR` or anything beside it, and every inherited `SPJ_*` and `COMPOSE_*` setting is dropped so no state, backup, setting or secret path can come from the caller (`scenario-safety-tests.sh` proves sentinel files survive completion, refusal, failure and interruption). Still, never run them on the production server.
 - **Docker group = root.** Anyone with a shell as `spjdeploy` is root. The gate limits both GitHub keys; keep
   any other key for `spjdeploy` personal and protected.
 - **GitHub environment protection is an owner setting.** The workflows name `production-check` and
