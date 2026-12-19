@@ -12,10 +12,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"spjerp/internal/admin"
+	"spjerp/internal/audit"
 	"spjerp/internal/auth"
 	"spjerp/internal/authz"
 	"spjerp/internal/backup"
 	"spjerp/internal/config"
+	"spjerp/internal/db"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/finance"
 	"spjerp/internal/hr"
@@ -40,13 +42,16 @@ import (
 // server is the API's router and the readiness monitor that run starts. newServer registers every
 // route; the F13 route inventory and contract tests build the same router.
 type server struct {
-	router *chi.Mux
-	ready  *readiness.Monitor
+	router    *chi.Mux
+	ready     *readiness.Monitor
+	incidents *audit.Notifier
 }
 
 // newServer builds the handlers and the versioned router. It opens nothing and starts nothing.
 func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, runtimeRole string) (*server, error) {
 	authSvc := auth.NewService(pool, cfg, auth.NewMailer(cfg))
+	// Every transaction in a signed-in request rechecks the user's rights first (B05 F26).
+	db.SetTxGuard(pool, auth.RecheckInTx, auth.CheckDeadline)
 	authH := auth.NewHandler(authSvc, cfg)
 	engine := authz.NewEngine(pool)
 	authzH := authz.NewHandler(engine, authSvc)
@@ -73,6 +78,10 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 	}
 	if cfg.OperationalScope {
 		slog.Info("operational scope rule enforced for invoices, bills and orders")
+	}
+	authz.SetAccessScope(cfg.AccessScope)
+	if cfg.AccessScope {
+		slog.Info("access scope rule enforced: category, sub-category and type grants alone give no rights")
 	}
 	einvoiceH := einvoice.NewHandler(pool)
 	// Backups and restores use the maintenance connection, never the runtime login (F10).
@@ -190,5 +199,5 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 			})
 		}) // backup guard and readiness gate
 	})
-	return &server{router: r, ready: ready}, nil
+	return &server{router: r, ready: ready, incidents: &audit.Notifier{Pool: pool, Mail: auth.NewMailer(cfg), Admins: authSvc.SuperAdminEmails}}, nil
 }

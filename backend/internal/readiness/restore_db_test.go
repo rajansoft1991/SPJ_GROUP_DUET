@@ -156,6 +156,25 @@ func unlockRelease(t *testing.T, holder *pgx.Conn) {
 	}
 }
 
+func (e *env) checkCommittedRestore(file, action, result, stage string) {
+	e.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, e.admin)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	var valid bool
+	err = conn.QueryRow(ctx, `SELECT count(*)=1 AND count(*) FILTER (WHERE action=$2 AND result=$3 AND
+		request_id<>'' AND details->>'restoreId'<>'' AND details->>'stage'=$4 AND details->>'committed'='true'
+		AND details->>'actorId'=(SELECT id::text FROM users WHERE email='admin@spj.local'))=1
+		FROM audit_log WHERE entity_id=$1 AND action LIKE 'backup.restor%'`, file, action, result, stage).Scan(&valid)
+	if err != nil || !valid {
+		e.t.Fatalf("expected one committed restore record %s: %v", action, err)
+	}
+}
+
 // A write the API accepted while a restore was asked for is never lost: the restore waits until
 // requests already running have finished, turns new ones away, and only then makes the safety copy,
 // so the write is in the safety copy (and can be restored from it).
@@ -230,6 +249,7 @@ func TestRestoreKeepsAcceptedWrites(t *testing.T) {
 	if w.code != 201 && w.code != 200 {
 		t.Fatalf("the write was not accepted (%d %s); this test needs an accepted write", w.code, w.body)
 	}
+	e.checkCommittedRestore(name, "backup.restored", "success", "complete")
 	safety, _ := r.m["safetyCopy"].(string)
 	if safety == "" {
 		t.Fatalf("no safety copy named: %s", r.body)
@@ -283,6 +303,7 @@ func TestRestoreWithFailedReleaseStaysBlocked(t *testing.T) {
 	if a := <-res; a.code != 500 || a.errCode() != "restore_incomplete" {
 		t.Fatalf("restore with the release lock held: %d %s", a.code, a.body)
 	}
+	e.checkCommittedRestore(name, "backup.restore_incomplete", "failed", "release")
 	blocked := func(when string) {
 		t.Helper()
 		// Business requests stay refused, directly and through the proxy, with no health call first.

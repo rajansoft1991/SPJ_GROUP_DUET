@@ -13,7 +13,7 @@ import { EmptyState, FormDialog, Table, TD, TH, THead, TR } from "@/components/u
 import { Alert, Avatar, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { emptyGrant, GrantFields, grantBody, type GrantValue } from "./grant-fields";
+import { emptyGrant, GrantFields, grantComplete, grantBody, type GrantValue } from "./grant-fields";
 import { AdminPage, fieldErrors, formError, Loaded, Segmented } from "./shared";
 
 type Filter = "all" | "active" | "pending" | "disabled";
@@ -138,7 +138,7 @@ function UserTable({ data, onInvite }: { data: UsersResponse; onInvite: () => vo
                         {u.grants.slice(0, 3).map((g) => (
                           <Badge key={g.id} tone={g.active ? "neutral" : "outline"} className={g.active ? "" : "line-through opacity-70"}>
                             {g.role}
-                            <span className="font-normal text-muted-foreground">· {g.at}</span>
+                            <span className="font-normal text-muted-foreground">· {g.at}{g.types?.length ? " · " + g.types.join(", ") : ""}</span>
                           </Badge>
                         ))}
                         {u.grants.length > 3 && <Badge tone="outline">+{u.grants.length - 3} more</Badge>}
@@ -208,7 +208,7 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button form="invite-form" type="submit" loading={invite.isPending} disabled={!options.data}>
+          <Button form="invite-form" type="submit" loading={invite.isPending} disabled={!options.data || !grantComplete(grant)}>
             Send invite
           </Button>
         </>

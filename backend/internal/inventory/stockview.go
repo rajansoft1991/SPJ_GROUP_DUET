@@ -2,7 +2,6 @@ package inventory
 
 import (
 	"bytes"
-	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -288,7 +287,7 @@ func (h *Handler) exportStock(w http.ResponseWriter, r *http.Request) {
 	}
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
-	cw := csv.NewWriter(&buf)
+	cw := tax.NewCSVWriter(&buf)
 	asOf := f.asOf
 	if asOf == "" {
 		asOf = tax.Today().Format(tax.DateLayout)
@@ -547,7 +546,7 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 	}
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
-	cw := csv.NewWriter(&buf)
+	cw := tax.NewCSVWriter(&buf)
 	_ = cw.Write(header)
 	n := 0
 	err = h.tx(q, resLedger, authz.Download, func(tx pgx.Tx) error {

@@ -2,7 +2,6 @@ package finance
 
 import (
 	"bytes"
-	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -417,7 +416,7 @@ func (h *Handler) exportJournals(w http.ResponseWriter, r *http.Request) {
 	}
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
-	cw := csv.NewWriter(&buf)
+	cw := tax.NewCSVWriter(&buf)
 	_ = cw.Write([]string{"Date", "Number", "Type", "Status", "Branch", "Narration", "Account code", "Account", "Party", "Debit", "Credit", "Line note"})
 	n := 0
 	err := h.tx(q, resJournal, authz.Download, func(tx pgx.Tx) error {

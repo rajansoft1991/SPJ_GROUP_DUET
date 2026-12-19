@@ -31,7 +31,10 @@ type grantView struct {
 	GrantedBy *string   `json:"grantedBy"`
 	GrantedAt time.Time `json:"grantedAt"`
 	CanRevoke bool      `json:"canRevoke"`
-	userID    uuid.UUID
+	// Types narrow a company or branch grant to branches mapped to one of them (F24); empty means
+	// the whole place.
+	Types  []string `json:"types"`
+	userID uuid.UUID
 }
 
 type userView struct {
@@ -60,7 +63,9 @@ func (h *Handler) grants(q *req, userID *uuid.UUID) ([]grantView, error) {
 		       ra.group_id, ra.category_id, ra.sub_category_id, ra.business_type_id, ra.company_id, ra.branch_id,
 		       ra.valid_from, ra.valid_to,
 		       current_date BETWEEN ra.valid_from AND COALESCE(ra.valid_to, 'infinity'),
-		       gb.full_name, ra.granted_at
+		       gb.full_name, ra.granted_at,
+		       ARRAY(SELECT t.name FROM role_assignment_types rat JOIN business_types t ON t.id = rat.business_type_id
+		              WHERE rat.assignment_id = ra.id ORDER BY t.name)
 		  FROM role_assignments ra
 		  JOIN roles r       ON r.id = ra.role_id
 		  LEFT JOIN users gb ON gb.id = ra.granted_by
@@ -77,7 +82,7 @@ func (h *Handler) grants(q *req, userID *uuid.UUID) ([]grantView, error) {
 		var from time.Time
 		var to *time.Time
 		if err := rows.Scan(&g.ID, &g.userID, &g.RoleID, &g.Role, &cols[0], &cols[1], &cols[2], &cols[3], &cols[4], &cols[5],
-			&from, &to, &g.Active, &g.GrantedBy, &g.GrantedAt); err != nil {
+			&from, &to, &g.Active, &g.GrantedBy, &g.GrantedAt, &g.Types); err != nil {
 			return nil, err
 		}
 		n, ok := q.nodes.nodeOf(cols)
@@ -250,6 +255,7 @@ func (h *Handler) getUser(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"user":            u,
 		"overrides":       overrides,
+		"denyOnly":        true,
 		"effective":       effective,
 		"canEdit":         !u.Self && q.scope.Perms.Can("admin.user", authz.Edit),
 		"canManageStatus": !u.Self && q.actor.can(q.nodes.group, "admin.user", authz.Edit) && (!u.SuperAdmin || q.p.SuperAdmin),
@@ -263,12 +269,18 @@ type grantInput struct {
 	Level    string    `json:"level"`
 	TargetID uuid.UUID `json:"targetId"`
 	ValidTo  string    `json:"validTo"`
+	// Types narrow a company or branch grant to the branches mapped to one of these types of
+	// business of the company (F24, G1). Empty keeps the whole place.
+	Types    []uuid.UUID `json:"types"`
+	AllTypes bool        `json:"allTypes"`
 }
 
 type checkedGrant struct {
-	node     node
-	roleName string
-	validTo  *time.Time
+	node      node
+	roleName  string
+	validTo   *time.Time
+	types     []uuid.UUID
+	typeNames []string
 }
 
 // checkGrant applies the granting rules; on failure it has already written the response.
@@ -280,6 +292,27 @@ func (h *Handler) checkGrant(w http.ResponseWriter, q *req, in grantInput) (*che
 	}
 	if !q.actor.can(n, "admin.user", authz.Edit) {
 		forbidden(w, "You can only grant access at levels you administer.")
+		return nil, false
+	}
+	if authz.AccessScopeEnforced() && n.Level != "group" && n.Level != "company" && n.Level != "branch" {
+		invalid(w, map[string]string{"targetId": "Grant a role at the group, the company or a branch. A type of business only narrows a company or branch grant."})
+		return nil, false
+	}
+	if in.AllTypes && len(in.Types) > 0 || (authz.AccessScopeEnforced() && (n.Level == "company" || n.Level == "branch") && !in.AllTypes && len(in.Types) == 0) {
+		invalid(w, map[string]string{"types": "Choose at least one business type or explicitly select All types."})
+		return nil, false
+	}
+	var typeNames []string
+	for _, t := range in.Types {
+		tn, ok := q.nodes.byKey[key("type", t)]
+		if !ok {
+			invalid(w, map[string]string{"types": "Choose types of business this company has."})
+			return nil, false
+		}
+		typeNames = append(typeNames, tn.Name)
+	}
+	if len(in.Types) > 0 && n.Level != "company" && n.Level != "branch" {
+		invalid(w, map[string]string{"types": "Only a company or branch grant can be narrowed to types of business."})
 		return nil, false
 	}
 	var name string
@@ -301,16 +334,21 @@ func (h *Handler) checkGrant(w http.ResponseWriter, q *req, in grantInput) (*che
 		invalid(w, map[string]string{"targetId": "A role made for this company can only be granted in this company or its branches."})
 		return nil, false
 	}
-	perms, err := rolePerms(q.ctx, h.pool, in.RoleID)
+	perms, own, err := rolePerms(q.ctx, h.pool, in.RoleID)
 	if err != nil {
 		httpx.Internal(w, q.r, err)
 		return nil, false
 	}
-	if ok, missing := q.actor.covers(n, perms); !ok {
+	caps, err := roleCeilings(q.ctx, h.pool, in.RoleID)
+	if err != nil {
+		httpx.Internal(w, q.r, err)
+		return nil, false
+	}
+	if ok, missing := q.actor.covers(n, perms, caps, own); !ok {
 		forbidden(w, fmt.Sprintf("You cannot grant %s at %s: it includes permissions you do not hold there (%s).", name, n.Name, missing))
 		return nil, false
 	}
-	c := &checkedGrant{node: n, roleName: name}
+	c := &checkedGrant{node: n, roleName: name, types: in.Types, typeNames: typeNames}
 	if in.ValidTo != "" {
 		t, err := time.ParseInLocation(dateLayout, in.ValidTo, time.Local)
 		if err != nil || t.Before(time.Now().Truncate(24*time.Hour)) {
@@ -324,6 +362,9 @@ func (h *Handler) checkGrant(w http.ResponseWriter, q *req, in grantInput) (*che
 
 // insertGrant adds the assignment unless the same role is already active at the same place.
 func insertGrant(q *req, tx pgx.Tx, uid uuid.UUID, roleID uuid.UUID, c *checkedGrant) (bool, error) {
+	if err := q.checkRoleTx(tx, c.node, roleID); err != nil {
+		return false, err
+	}
 	col := levelColumn[c.node.Level]
 	var exists bool
 	if err := tx.QueryRow(q.ctx, fmt.Sprintf(`
@@ -341,8 +382,16 @@ func insertGrant(q *req, tx pgx.Tx, uid uuid.UUID, roleID uuid.UUID, c *checkedG
 		id, uid, roleID, c.node.ID, c.validTo, q.p.UserID); err != nil {
 		return false, err
 	}
+	for _, t := range c.types {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO role_assignment_types (assignment_id, business_type_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, id, t); err != nil {
+			return false, err
+		}
+	}
 	_, err = tx.Exec(q.ctx, `UPDATE users SET perm_version = perm_version + 1 WHERE id = $1`, uid)
-	return true, err
+	if err != nil {
+		return false, err
+	}
+	return true, q.checkCombined(tx, c.node, roleID, &id, nil)
 }
 
 func (h *Handler) grantOptions(w http.ResponseWriter, r *http.Request) {
@@ -356,6 +405,9 @@ func (h *Handler) grantOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	targets := []target{}
 	for _, n := range q.nodes.list {
+		if authz.AccessScopeEnforced() && n.Level != "company" && n.Level != "branch" && n.Level != "group" {
+			continue
+		}
 		targets = append(targets, target{node: n, Allowed: q.actor.can(n, "admin.user", authz.Edit)})
 	}
 
@@ -373,7 +425,12 @@ func (h *Handler) grantOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []roleOption{}
 	for _, role := range roles {
-		perms, err := rolePerms(q.ctx, h.pool, role.ID)
+		perms, own, err := rolePerms(q.ctx, h.pool, role.ID)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		caps, err := roleCeilings(q.ctx, h.pool, role.ID)
 		if err != nil {
 			httpx.Internal(w, r, err)
 			return
@@ -383,13 +440,19 @@ func (h *Handler) grantOptions(w http.ResponseWriter, r *http.Request) {
 			if !t.Allowed || (role.Scope == "company" && t.Level != "company" && t.Level != "branch") {
 				continue
 			}
-			if ok, _ := q.actor.covers(t.node, perms); ok {
+			if ok, _ := q.actor.covers(t.node, perms, caps, own); ok {
 				o.AllowedAt = append(o.AllowedAt, t.key())
 			}
 		}
 		out = append(out, o)
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"targets": targets, "roles": out})
+	types := []node{}
+	for _, n := range q.nodes.list {
+		if n.Level == "type" {
+			types = append(types, n)
+		}
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"targets": targets, "roles": out, "businessTypes": types})
 }
 
 func (h *Handler) createGrant(w http.ResponseWriter, r *http.Request) {
@@ -428,9 +491,13 @@ func (h *Handler) createGrant(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		q.audit(tx, "access.grant_created", "user", in.UserID.String(), map[string]any{
-			"user": name, "email": email, "role": c.roleName, "level": c.node.Level, "at": c.node.Name})
+			"user": name, "email": email, "role": c.roleName, "level": c.node.Level, "at": c.node.Name, "types": c.typeNames})
 		return nil
 	})
+	if errors.Is(err, errDelegation) {
+		forbidden(w, errDelegation.Error())
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -551,11 +618,14 @@ func (h *Handler) inviteUser(w http.ResponseWriter, r *http.Request) {
 		}
 		if added {
 			q.audit(tx, action, "user", uid.String(), map[string]any{
-				"user": name, "email": in.Email, "role": c.roleName, "level": c.node.Level, "at": c.node.Name})
+				"user": name, "email": in.Email, "role": c.roleName, "level": c.node.Level, "at": c.node.Name, "types": c.typeNames})
 		}
 		return nil
 	})
 	switch {
+	case errors.Is(err, errDelegation):
+		forbidden(w, errDelegation.Error())
+		return
 	case errors.Is(err, errNeedName):
 		invalid(w, map[string]string{"fullName": "Enter the person's full name."})
 		return
@@ -573,10 +643,10 @@ func (h *Handler) inviteUser(w http.ResponseWriter, r *http.Request) {
 	msg := fmt.Sprintf("%s now has %s at %s.", name, c.roleName, c.node.Name)
 	if created {
 		if err := h.auth.SendInvite(q.ctx, uid, q.p.FullName, q.nodes.company.Name); err != nil {
-			slog.Error("invite email failed", "err", err, "user", uid)
+			slog.Error("invite email failed", "user", uid)
 			msg = fmt.Sprintf("%s was added, but the invitation email failed. Use Send invitation to try again.", name)
 		} else {
-			msg = fmt.Sprintf("Invitation sent to %s. The link works for 72 hours.", in.Email)
+			msg = fmt.Sprintf("Invitation queued for %s. The link works for 72 hours.", in.Email)
 		}
 	}
 	httpx.JSON(w, http.StatusCreated, map[string]any{"userId": uid, "created": created, "message": msg})
@@ -620,10 +690,10 @@ func (h *Handler) sendLink(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	q.audit(h.pool, "access.link_sent", "user", uid.String(), map[string]any{"user": u.FullName, "email": u.Email, "kind": kind})
-	msg := fmt.Sprintf("A link to set a new password was sent to %s. It works for 30 minutes.", u.Email)
+	q.audit(h.pool, "access.link_queued", "user", uid.String(), map[string]any{"user": u.FullName, "email": u.Email, "kind": kind})
+	msg := fmt.Sprintf("A link to set a new password was queued for %s. It works for 30 minutes.", u.Email)
 	if kind == "invite" {
-		msg = fmt.Sprintf("A new invitation was sent to %s. It works for 72 hours.", u.Email)
+		msg = fmt.Sprintf("A new invitation was queued for %s. It works for 72 hours.", u.Email)
 	}
 	httpx.JSON(w, http.StatusOK, map[string]string{"kind": kind, "message": msg})
 }
@@ -729,9 +799,8 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 		expires    *time.Time
 	}
 	rows := []row{}
-	allow := map[string]authz.Action{}
 	seen := map[string]bool{}
-	today := time.Now().Truncate(24 * time.Hour)
+	today, _ := time.ParseInLocation(dateLayout, time.Now().Format(dateLayout), time.Local)
 	for i, o := range in.Overrides {
 		field := fmt.Sprintf("overrides.%d", i)
 		res, ok := supported[o.Resource]
@@ -741,7 +810,7 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if o.Effect != "allow" && o.Effect != "deny" {
-			invalid(w, map[string]string{field: "Choose allow or deny."})
+			invalid(w, map[string]string{field: "Only Deny exceptions can be added. Grant access through a scoped role."})
 			return
 		}
 		reason := strings.TrimSpace(o.Reason)
@@ -758,24 +827,46 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 		var expires *time.Time
 		if o.ExpiresOn != "" {
 			t, err := time.ParseInLocation(dateLayout, o.ExpiresOn, time.Local)
-			if err != nil || t.Before(today) {
+			if err != nil || (t.Before(today) && o.Effect != "allow") {
 				invalid(w, map[string]string{field: "Choose today or a later date."})
 				return
 			}
 			end := t.Add(24*time.Hour - time.Second)
 			expires = &end
 		}
-		if o.Effect == "allow" {
-			allow[o.Resource] |= act
-		}
 		rows = append(rows, row{res.id, actionID(act), o.Effect, reason, expires})
 	}
-	if ok, missing := q.actor.covers(q.nodes.company, allow); !ok {
-		forbidden(w, fmt.Sprintf("You cannot allow permissions you do not hold yourself (%s).", missing))
-		return
-	}
 
+	var rejected string
+	invalidOverride := errors.New("protected legacy override")
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		// Serialize changes to this user. Never update, delete or replace a
+		// legacy Allow in either mode, even if a client omits it.
+		if _, err := tx.Exec(q.ctx, "SELECT id FROM users WHERE id=$1 FOR UPDATE", uid); err != nil {
+			return err
+		}
+		writable := make([]row, 0, len(rows))
+		for i, x := range rows {
+			var reason string
+			var expiry *time.Time
+			err := tx.QueryRow(q.ctx, `SELECT reason,expires_at FROM user_permission_overrides WHERE user_id=$1 AND company_id=$2 AND resource_id=$3 AND action_id=$4 AND effect='allow' FOR UPDATE`, uid, q.company, x.resourceID, x.actionID).Scan(&reason, &expiry)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if err == nil || x.effect == "allow" {
+				date := ""
+				if expiry != nil {
+					date = expiry.In(time.Local).Format(dateLayout)
+				}
+				if err != nil || x.effect != "allow" || reason != in.Overrides[i].Reason || date != in.Overrides[i].ExpiresOn {
+					rejected = fmt.Sprintf("overrides.%d", i)
+					return invalidOverride
+				}
+				continue
+			}
+			writable = append(writable, x)
+		}
+		rows = writable
 		keepRes := make([]int, len(rows))
 		keepAct := make([]int16, len(rows))
 		for i, x := range rows {
@@ -784,16 +875,17 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `
 			DELETE FROM user_permission_overrides o
 			 WHERE o.user_id = $1 AND o.company_id = $2
+			   AND o.effect='deny'
 			   AND NOT EXISTS (SELECT 1 FROM unnest($3::int[], $4::smallint[]) k(r, a)
 			                    WHERE k.r = o.resource_id AND k.a = o.action_id)`,
 			uid, q.company, keepRes, keepAct); err != nil {
 			return err
 		}
 		for _, x := range rows {
-			if _, err := tx.Exec(q.ctx, `
+			tag, err := tx.Exec(q.ctx, `
 				INSERT INTO user_permission_overrides AS o
 				       (user_id, company_id, resource_id, action_id, effect, reason, expires_at, granted_by)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+				VALUES ($1, $2, $3, $4, 'deny', $5, $6, $7)
 				ON CONFLICT (user_id, company_id, resource_id, action_id) DO UPDATE
 				   SET effect = EXCLUDED.effect, reason = EXCLUDED.reason, expires_at = EXCLUDED.expires_at,
 				       granted_by = CASE WHEN (o.effect, o.reason, o.expires_at) IS DISTINCT FROM
@@ -801,9 +893,15 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 				                         THEN EXCLUDED.granted_by ELSE o.granted_by END,
 				       granted_at = CASE WHEN (o.effect, o.reason, o.expires_at) IS DISTINCT FROM
 				                              (EXCLUDED.effect, EXCLUDED.reason, EXCLUDED.expires_at)
-				                         THEN now() ELSE o.granted_at END`,
-				uid, q.company, x.resourceID, x.actionID, x.effect, x.reason, x.expires, q.p.UserID); err != nil {
+				                         THEN now() ELSE o.granted_at END
+				 WHERE o.effect='deny'`,
+				uid, q.company, x.resourceID, x.actionID, x.reason, x.expires, q.p.UserID)
+			if err != nil {
 				return err
+			}
+			if tag.RowsAffected() != 1 {
+				rejected = "overrides"
+				return invalidOverride
 			}
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE users SET perm_version = perm_version + 1 WHERE id = $1`, uid); err != nil {
@@ -813,6 +911,10 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 			"user": u.FullName, "email": u.Email, "count": len(rows)})
 		return nil
 	})
+	if errors.Is(err, invalidOverride) {
+		invalid(w, map[string]string{rejected: "Legacy allows are inactive and cannot be changed here. Use a scoped role or choose another action."})
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return

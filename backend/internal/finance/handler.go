@@ -173,7 +173,12 @@ func (h *Handler) tx(q *req, resource string, a authz.Action, fn func(pgx.Tx) er
 	if all {
 		ids = nil
 	}
-	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, ids, fn)
+	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, ids, func(tx pgx.Tx) error {
+		if err := authz.LimitTx(q.ctx, tx, q.perms, resource, a); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
 }
 
 // companyTx runs fn over the whole company, for masters that have no branch (accounts, parties).

@@ -160,6 +160,7 @@
   "actions": "identity",
   "attendance": "hr",
   "audit_log": "platform",
+  "security_incidents": "platform",
   "bank_clearances": "accounting",
   "bank_reconciliations": "accounting",
   "bom_lines": "inventory",
@@ -225,6 +226,7 @@
   "resources": "identity",
   "restore_pending": "operations",
   "role_approval_limits": "identity",
+  "role_assignment_types": "identity",
   "role_assignments": "identity",
   "role_permissions": "identity",
   "roles": "identity",
@@ -306,6 +308,7 @@
   "components/views": "client-shell",
   "lib/admin.ts": "organisation",
   "lib/api.ts": "client-shell",
+  "lib/backup.test.ts": "operations",
   "lib/backup.ts": "operations",
   "lib/codes.test.ts": "organisation",
   "lib/codes.ts": "organisation",
@@ -315,6 +318,7 @@
   "lib/entry-context.test.tsx": "identity",
   "lib/ewaybill.ts": "tax-compliance",
   "lib/f21-decision-path.test.ts": "client-shell",
+  "lib/f27-audit-time.test.ts": "client-shell",
   "lib/finance.ts": "accounting",
   "lib/form-context.ts": "identity",
   "lib/hr.ts": "hr",
@@ -942,6 +946,14 @@
    ]
   },
   {
+   "from": "platform",
+   "to": "identity",
+   "via": "B05 F27: a security alert names the user an incident is about",
+   "tables": [
+    "users"
+   ]
+  },
+  {
    "from": "masters",
    "to": "identity",
    "via": "who may edit shared masters",
@@ -1058,6 +1070,7 @@
     "resource_actions",
     "resources",
     "role_approval_limits",
+    "role_assignment_types",
     "role_assignments",
     "role_permissions",
     "roles",
@@ -1385,6 +1398,11 @@
    "package": "internal/admin",
    "table": "role_approval_limits",
    "reason": "User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/admin",
+   "table": "role_assignment_types",
+   "reason": "B05 F24: the grant screen stores the types that narrow a company or branch grant, in the same transaction as the grant; identity keeps the rules that read them (authz)."
   },
   {
    "package": "internal/admin",

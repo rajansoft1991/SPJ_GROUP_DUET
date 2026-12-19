@@ -82,7 +82,7 @@ func NewStore(dir, pgBin, databaseURL string) (*Store, error) {
 		u.User = url.User(u.User.Username())
 	}
 	// The password goes to the tools in PGPASSWORD, never on their command line.
-	return &Store{dir: abs, pgBin: pgBin, dbURL: u.String(), pass: pass, now: time.Now}, nil
+	return &Store{dir: abs, pgBin: pgBin, dbURL: u.String(), pass: pass}, nil
 }
 
 func (s *Store) Dir() string { return s.dir }
@@ -177,11 +177,11 @@ func (s *Store) List() ([]File, error) {
 	}
 	files := []File{}
 	for _, e := range entries {
-		if e.IsDir() || !validName.MatchString(e.Name()) {
+		if !e.Type().IsRegular() || !validName.MatchString(e.Name()) {
 			continue
 		}
 		info, err := e.Info()
-		if err != nil {
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		files = append(files, File{Name: e.Name(), Size: info.Size(), CreatedAt: info.ModTime(), Kind: kindOf(e.Name())})
@@ -196,19 +196,61 @@ func (s *Store) Path(name string) (string, error) {
 		return "", os.ErrNotExist
 	}
 	p := filepath.Join(s.dir, name)
-	info, err := os.Stat(p)
+	info, err := os.Lstat(p)
 	if err != nil {
 		return "", err
 	}
-	if info.IsDir() {
+	if !info.Mode().IsRegular() {
 		return "", os.ErrNotExist
 	}
 	return p, nil
 }
 
+func (s *Store) newName(prefix string) string {
+	now := s.now
+	if now == nil {
+		now = time.Now
+	}
+	stem := prefix + now().In(india).Format("2006-01-02_150405")
+	// Keep the canonical F09 release filename for rollback tooling.
+	if prefix != "before-release-" {
+		stem += "-" + rand.Text()
+	}
+	return stem + ".dump"
+}
+
+// Claim a closed private file in the same directory. Never replace an existing dump.
+func (s *Store) publish(part, name string) (File, error) {
+	if !validName.MatchString(name) {
+		return File{}, os.ErrInvalid
+	}
+	info, err := os.Lstat(part)
+	if err != nil {
+		return File{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return File{}, os.ErrInvalid
+	}
+	stem := strings.TrimSuffix(name, ".dump")
+	for range 8 {
+		if !validName.MatchString(name) {
+			return File{}, os.ErrInvalid
+		}
+		err = publishExclusive(part, filepath.Join(s.dir, name))
+		if err == nil {
+			return File{Name: name, Size: info.Size(), CreatedAt: info.ModTime(), Kind: kindOf(name)}, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return File{}, err
+		}
+		name = stem + "-" + rand.Text() + ".dump"
+	}
+	return File{}, err
+}
+
 // Each writer owns a private temporary file on the destination volume.
 // fill must close the file before returning. Never publish a partial dump.
-func (s *Store) stage(prefix, base string, fill func(*os.File) error) (result File, err error) {
+func (s *Store) stage(prefix string, fill func(*os.File) error) (result File, err error) {
 	if err := os.MkdirAll(s.dir, 0o750); err != nil {
 		return File{}, err
 	}
@@ -226,34 +268,12 @@ func (s *Store) stage(prefix, base string, fill func(*os.File) error) (result Fi
 	if err := fill(f); err != nil {
 		return File{}, err
 	}
-	info, err := os.Stat(part)
-	if err != nil {
-		return File{}, err
-	}
-	stem := prefix + s.now().In(india).Format("2006-01-02_150405")
-	if base != "" {
-		stem += "-" + base
-	}
-	name := stem + ".dump"
-	for range 8 {
-		if !validName.MatchString(name) {
-			return File{}, os.ErrInvalid
-		}
-		err = publishExclusive(part, filepath.Join(s.dir, name))
-		if err == nil {
-			return File{Name: name, Size: info.Size(), CreatedAt: info.ModTime(), Kind: kindOf(name)}, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return File{}, err
-		}
-		name = stem + "-" + rand.Text() + ".dump"
-	}
-	return File{}, err
+	return s.publish(part, s.newName(prefix))
 }
 
 // Create writes a new backup of the whole database and returns it.
 func (s *Store) Create(ctx context.Context, prefix string) (File, error) {
-	return s.stage(prefix, "", func(f *os.File) error {
+	return s.stage(prefix, func(f *os.File) error {
 		if err := f.Close(); err != nil {
 			return err
 		}
@@ -267,8 +287,22 @@ func (s *Store) Create(ctx context.Context, prefix string) (File, error) {
 
 // Save keeps an uploaded file as a backup, after checking that pg_restore can read it.
 func (s *Store) Save(ctx context.Context, original string, body io.Reader) (File, error) {
-	return s.stage("uploaded-", cleanBase(original), func(f *os.File) error {
-		_, err := io.Copy(f, body)
+	if !strings.EqualFold(filepath.Ext(original), ".dump") {
+		return File{}, ErrNotBackup
+	}
+	// Keep the client filename out of paths and audit references.
+	return s.stage("uploaded-", func(f *os.File) error {
+		var magic [5]byte
+		_, err := io.ReadFull(body, magic[:])
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || (err == nil && string(magic[:]) != "PGDMP") {
+			err = ErrNotBackup
+		}
+		if err == nil {
+			_, err = f.Write(magic[:])
+		}
+		if err == nil {
+			_, err = io.Copy(f, body)
+		}
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}
@@ -284,18 +318,6 @@ func (s *Store) Save(ctx context.Context, original string, body io.Reader) (File
 
 // ErrNotBackup means a file is not a pg_dump custom-format backup.
 var ErrNotBackup = errors.New("not a database backup")
-
-var unsafeChars = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
-
-// cleanBase turns an uploaded file's name into a short safe part of the stored name.
-func cleanBase(original string) string {
-	base := strings.TrimSuffix(filepath.Base(strings.ReplaceAll(original, "\\", "/")), filepath.Ext(original))
-	base = strings.Trim(unsafeChars.ReplaceAllString(base, "_"), "_-")
-	if len(base) > 60 {
-		base = base[:60]
-	}
-	return base
-}
 
 // Verify checks that pg_restore can read a file's table of contents.
 func (s *Store) Verify(ctx context.Context, path string) error {

@@ -2,7 +2,6 @@ package hr
 
 import (
 	"bytes"
-	"encoding/csv"
 	"errors"
 	"fmt"
 	"net/http"
@@ -773,7 +772,7 @@ func (h *Handler) exportRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var buf bytes.Buffer
-	c := csv.NewWriter(&buf)
+	c := tax.NewCSVWriter(&buf)
 	_ = c.Write([]string{"Code", "Name", "Designation", "Paid days", "Basic", "HRA", "Special allowance", "Other earnings", "Gross",
 		"PF", "ESI", "Professional tax", "TDS", "Other deductions", "Total deductions", "Net pay", "Employer PF", "Employer ESI",
 		"Bank", "Account number", "IFSC", "PAN", "UAN"})
@@ -788,7 +787,10 @@ func (h *Handler) exportRun(w http.ResponseWriter, r *http.Request) {
 		_ = c.Write(row)
 	}
 	c.Flush()
-	q.audit(h.pool, "payroll.run_exported", "payroll_run", id.String(), map[string]any{"rows": len(slips)})
+	if err := q.audit(h.pool, "payroll.run_exported", "payroll_run", id.String(), map[string]any{"rows": len(slips)}); err != nil {
+		httpx.Fail(w, 503, "audit_unavailable", "Export unavailable. No file was sent.")
+		return
+	}
 	name := "payroll-" + x.Month + "-" + strings.ReplaceAll(strings.ToLower(x.Branch), " ", "-") + ".csv"
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+strings.Map(safeName, name)+`"`)

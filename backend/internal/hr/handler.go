@@ -141,6 +141,15 @@ func (q *req) seesSalary() bool { return anywhere(q.scope, resRun, authz.View) }
 // editsSalary: the caller may edit payroll runs somewhere, so may change what employees are paid.
 func (q *req) editsSalary() bool { return anywhere(q.scope, resRun, authz.Edit) }
 
+// salaryAt: the caller holds the payroll right at this employee's branch (or company-wide). A
+// payroll right at one branch never shows or changes the pay of staff at another (F24).
+func (q *req) salaryAt(a authz.Action, branch uuid.UUID) bool { return q.allowedAt(resRun, a, branch) }
+
+// paySeen returns the test scanEmployee uses: may the caller see this employee's pay?
+func (q *req) paySeen() func(uuid.UUID) bool {
+	return func(b uuid.UUID) bool { return q.salaryAt(authz.View, b) }
+}
+
 var errNoAccess = errors.New("no access")
 
 // tx runs fn limited to the company and the branches where the action is allowed, narrowed to the
@@ -211,8 +220,8 @@ func (q *req) pickBranch(asked string) *uuid.UUID {
 	return nil
 }
 
-func (q *req) audit(db audit.Execer, action, entity, entityID string, details map[string]any) {
-	audit.Write(q.ctx, db, audit.Entry{
+func (q *req) audit(db audit.Execer, action, entity, entityID string, details map[string]any) error {
+	return audit.Record(q.ctx, db, audit.Entry{
 		UserID: &q.p.UserID, CompanyID: &q.company, Action: action, Entity: entity, EntityID: entityID,
 		IP: httpx.ClientIP(q.r), UserAgent: q.r.UserAgent(), Details: details,
 	})

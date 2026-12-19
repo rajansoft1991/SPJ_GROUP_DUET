@@ -315,6 +315,9 @@ func apiEnv(dbURL string, port int, seedDemo bool, extra map[string]string) []st
 		"SMTP_PORT":    strconv.Itoa(env.smtp.port),
 		"MAIL_FROM":    "SPJ Regression <regression@example.com>",
 		"SEED_DEMO":    strconv.FormatBool(seedDemo),
+		// The demo admins have no authenticator app; the B05 F25 default (privileged users must use
+		// two-step sign-in) is checked in cmd/api f25_signin_db_test.go and by the config default test.
+		"MFA_FOR_ADMINS": "false",
 	}
 	if env.pgBin != "" {
 		vars["PG_BIN"] = env.pgBin

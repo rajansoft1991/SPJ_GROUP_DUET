@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -146,16 +147,25 @@ func (h *Handler) getRole(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	granted, err := rolePerms(q.ctx, h.pool, rid)
+	granted, scopes, err := rolePerms(q.ctx, h.pool, rid)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
-	held := q.actor.heldAt(q.scopeNode(role))
+	caps, err := roleCeilings(q.ctx, h.pool, rid)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	place := q.scopeNode(role)
 	modules, err := h.screens(q, func(res string, supported authz.Action) (authz.Action, authz.Action) {
 		grantable := supported
 		if !q.p.SuperAdmin {
-			grantable &= held[res]
+			held := q.actor.at(place, res, scopes[res])
+			grantable &= held.bits
+			if !held.allows(caps.amount(res)) {
+				grantable &^= authz.Approve
+			}
 		}
 		return granted[res] & supported, grantable
 	})
@@ -163,16 +173,8 @@ func (h *Handler) getRole(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	limits, err := roleLimits(q.ctx, h.pool, rid, granted)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	own, err := roleOwn(q.ctx, h.pool, rid, granted)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
+	limits := q.roleLimits(role, granted, caps, scopes)
+	own := roleOwn(granted, scopes)
 	httpx.JSON(w, http.StatusOK, map[string]any{"role": role, "modules": modules, "limits": limits, "own": own})
 }
 
@@ -286,7 +288,6 @@ func (h *Handler) createRole(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var copied map[string]authz.Action
 	var copyName string
 	if in.CopyFrom != nil {
 		found := false
@@ -299,11 +300,17 @@ func (h *Handler) createRole(w http.ResponseWriter, r *http.Request) {
 			invalid(w, map[string]string{"copyFrom": "Choose a role available in this company."})
 			return
 		}
-		if copied, err = rolePerms(q.ctx, h.pool, *in.CopyFrom); err != nil {
+		copied, own, err := rolePerms(q.ctx, h.pool, *in.CopyFrom)
+		if err != nil {
 			httpx.Internal(w, r, err)
 			return
 		}
-		if ok, missing := q.actor.covers(q.nodes.company, copied); !ok {
+		caps, err := roleCeilings(q.ctx, h.pool, *in.CopyFrom)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		if ok, missing := q.actor.covers(q.nodes.company, copied, caps, own); !ok {
 			forbidden(w, fmt.Sprintf("You cannot copy %s: it includes permissions you do not hold (%s).", copyName, missing))
 			return
 		}
@@ -321,6 +328,12 @@ func (h *Handler) createRole(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if in.CopyFrom != nil {
+			if err := q.checkRoleTx(tx, q.nodes.company, *in.CopyFrom); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(q.ctx, `INSERT INTO role_approval_limits(role_id,resource_id,max_amount,updated_by) SELECT $1,resource_id,max_amount,$3 FROM role_approval_limits WHERE role_id=$2`, id, *in.CopyFrom, q.p.UserID); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(q.ctx,
 				`INSERT INTO role_permissions (role_id, resource_id, action_id, scope)
 				 SELECT $1, resource_id, action_id, scope FROM role_permissions WHERE role_id = $2`, id, *in.CopyFrom); err != nil {
@@ -334,6 +347,10 @@ func (h *Handler) createRole(w http.ResponseWriter, r *http.Request) {
 		q.audit(tx, "role.created", "role", id.String(), details)
 		return nil
 	})
+	if errors.Is(err, errDelegation) {
+		forbidden(w, errDelegation.Error())
+		return
+	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		invalid(w, map[string]string{"code": "A role with this code already exists here."})
@@ -431,33 +448,42 @@ func (h *Handler) saveRolePermissions(w http.ResponseWriter, r *http.Request) {
 			next[res] |= a
 		}
 	}
-	prev, err := rolePerms(q.ctx, h.pool, rid)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	added, addedN, removedN := map[string]authz.Action{}, 0, 0
-	for res, bits := range next {
-		if extra := bits &^ prev[res]; extra != 0 {
-			added[res] = extra
-			addedN += len(extra.Names())
-		}
-	}
-	for res, bits := range prev {
-		removedN += len((bits &^ next[res]).Names())
-	}
-	if ok, missing := q.actor.covers(q.scopeNode(role), added); !ok {
-		forbidden(w, fmt.Sprintf("You cannot add permissions you do not hold yourself (%s).", missing))
-		return
-	}
-	own, err := ownScreens(q.ctx, h.pool, rid) // kept for the screens that stay granted
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-
+	addedN, removedN := 0, 0
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if err := lockRole(q.ctx, tx, rid); err != nil {
+			return err
+		}
+		prev, own, err := rolePerms(q.ctx, tx, rid)
+		if err != nil {
+			return err
+		}
+		caps, err := roleCeilings(q.ctx, tx, rid)
+		if err != nil {
+			return err
+		}
+		added := map[string]authz.Action{}
+		for res, bits := range next {
+			// Without VIEW, the runtime cannot enforce ownership. Never
+			// strand actions by removing just the VIEW of an own screen.
+			if own[res] && bits != 0 && bits&authz.View == 0 {
+				return errDelegation
+			}
+			if extra := bits &^ prev[res]; extra != 0 {
+				added[res] = bits
+				addedN += len(extra.Names())
+			}
+		}
+		for res, bits := range prev {
+			removedN += len((bits &^ next[res]).Names())
+		}
+		if ok, _ := q.actor.covers(q.scopeNode(role), added, caps, own); !ok {
+			return errDelegation
+		}
+
 		if _, err := tx.Exec(q.ctx, `DELETE FROM role_permissions WHERE role_id = $1`, rid); err != nil {
+			return err
+		}
+		if err := bumpHolders(q.ctx, tx, rid); err != nil {
 			return err
 		}
 		for res, bits := range next {
@@ -474,10 +500,23 @@ func (h *Handler) saveRolePermissions(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		var changed []string
+		for res := range added {
+			if own[res] || prev[res]&authz.View == 0 && next[res]&authz.View != 0 {
+				changed = append(changed, res)
+			}
+		}
+		if err := q.checkCombined(tx, q.scopeNode(role), rid, nil, changed); err != nil {
+			return err
+		}
 		q.audit(tx, "role.permissions_saved", "role", rid.String(), map[string]any{
 			"role": role.Name, "added": addedN, "removed": removedN})
 		return nil
 	})
+	if errors.Is(err, errDelegation) {
+		forbidden(w, errDelegation.Error())
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -524,4 +563,13 @@ func (h *Handler) deleteRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// bumpHolders makes every user who holds the role reload their rights on their next request, on
+// every server (B05 F26): perm_version is read from the database per request, whereas BumpEpoch
+// only clears this server's cache. It runs in the same transaction as the role change.
+func bumpHolders(ctx context.Context, tx pgx.Tx, rid uuid.UUID) error {
+	_, err := tx.Exec(ctx, `UPDATE users SET perm_version = perm_version + 1
+		WHERE id IN (SELECT user_id FROM role_assignments WHERE role_id = $1)`, rid)
+	return err
 }

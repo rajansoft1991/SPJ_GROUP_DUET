@@ -34,6 +34,7 @@ func TestBackupFailureRequestID(t *testing.T) {
 		httpx.Logger(tc.handle).ServeHTTP(w, req)
 		id := w.Header().Get("X-Request-ID")
 		if w.Code != 500 || id == "" || id == "untrusted" || strings.Contains(log.String(), "untrusted") ||
+			strings.Contains(log.String()+w.Body.String(), "missing-tools") || !strings.Contains(log.String(), "error_type=") ||
 			!strings.Contains(log.String(), "level=ERROR msg=\""+tc.operation+"\" request_id="+id+" ") ||
 			!strings.Contains(log.String(), "msg=http area=backup status=500") || strings.Count(log.String(), "request_id="+id) != 2 {
 			t.Fatalf("missing correlation for %s", tc.operation)

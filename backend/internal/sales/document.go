@@ -2,6 +2,7 @@ package sales
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"spjerp/internal/audit"
+	"spjerp/internal/auth"
 	"spjerp/internal/authz"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
@@ -243,10 +246,11 @@ func (h *Handler) invoicePDF(w http.ResponseWriter, r *http.Request) {
 }
 
 type emailInput struct {
-	To      string `json:"to"`
-	Cc      string `json:"cc"`
-	Subject string `json:"subject"`
-	Message string `json:"message"`
+	DispatchID string `json:"dispatchId"`
+	To         string `json:"to"`
+	Cc         string `json:"cc"`
+	Subject    string `json:"subject"`
+	Message    string `json:"message"`
 }
 
 type emailRow struct {
@@ -281,6 +285,14 @@ func (h *Handler) emailInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f := map[string]string{}
+	if in.DispatchID != "" {
+		attempt, err := uuid.Parse(in.DispatchID)
+		if err != nil {
+			httpx.Fail(w, 422, "validation", "Invalid email attempt.")
+			return
+		}
+		in.DispatchID = attempt.String()
+	}
 	to, err := mail.ParseList(in.To)
 	if err != nil {
 		f["to"] = err.Error() + "."
@@ -288,6 +300,9 @@ func (h *Handler) emailInvoice(w http.ResponseWriter, r *http.Request) {
 		f["to"] = "Enter at least one email address."
 	}
 	cc, err := mail.ParseList(in.Cc)
+	if cc == nil {
+		cc = []string{}
+	}
 	if err != nil {
 		f["cc"] = err.Error() + "."
 	}
@@ -339,33 +354,123 @@ func (h *Handler) emailInvoice(w http.ResponseWriter, r *http.Request) {
 			customerName(d.Invoice.Customer), number, showDate(d.Invoice.InvoiceDate), tax.Rupees(mustPaise(d.Invoice.Total)),
 			showDate(d.Invoice.DueDate), d.Company.LegalName)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
-	defer cancel()
-	err = h.mail.Send(ctx, mail.Message{To: to, Cc: cc, ReplyTo: q.p.Email, Subject: subject, Body: message,
-		Attachments: []mail.Attachment{{Name: d.fileName(), ContentType: "application/pdf", Data: out}}})
+	// A browser keeps one dispatch ID across retries. Legacy clients use a
+	// deterministic fallback. Never include recipient addresses in audit details.
+	payload, err := json.Marshal([]any{to, cc, subject, message, d.Invoice.Version})
 	if err != nil {
-		slog.Error("email invoice", "err", err, "invoice", id)
-		msg := "The email server did not accept the message. Please check the addresses, or ask the administrator to check the SMTP settings."
-		if errors.Is(err, context.DeadlineExceeded) {
-			msg = "The email server did not answer in time. Please try again."
-		}
-		httpx.Fail(w, http.StatusBadGateway, "email_failed", msg)
+		httpx.Internal(w, r, err)
 		return
 	}
-	emailID, _ := uuid.NewV7()
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256(payload))
+	key := in.DispatchID
+	if key == "" {
+		key = fingerprint
+	}
+	entry := func(action string) audit.Entry {
+		return audit.Entry{UserID: &q.p.UserID, CompanyID: &q.company, Action: action, Entity: "sales_invoice", EntityID: id.String(), IP: httpx.ClientIP(r), UserAgent: r.UserAgent(),
+			Details: map[string]any{"branch": d.Invoice.Branch.ID, "dispatch": key, "fingerprint": fingerprint, "recipientCount": len(to) + len(cc)}}
+	}
+	// Commit an immutable intent before any SMTP contact. A duplicate, even
+	// after a lost response or process restart, never starts another dispatch.
 	err = h.tx(q, resInvoice, authz.Print, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(q.ctx, `
-			INSERT INTO document_emails (id, company_id, branch_id, doc_type, doc_id, recipients, cc, subject, sent_by)
-			VALUES ($1, $2, $3, 'sales.invoice', $4, $5, $6, $7, $8)`,
-			emailID, q.company, d.Invoice.Branch.ID, id, to, cc, subject, q.p.UserID); err != nil {
+		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, id.String()+key); err != nil {
 			return err
 		}
-		q.audit(tx, "sales.invoice_emailed", "sales_invoice", id.String(), map[string]any{"number": number, "to": to, "cc": cc})
-		return nil
+		reserved, err := audit.DispatchRecorded(q.ctx, tx, entry("sales.invoice_email_requested"), key)
+		if err != nil {
+			return err
+		}
+		if reserved {
+			return conflict("email_already_requested", "This email attempt was already recorded. Check its history before initiating another send.")
+		}
+		return audit.Record(q.ctx, tx, entry("sales.invoice_email_requested"))
 	})
 	if err != nil {
-		// The email went out; only the record failed. Say so rather than invite a second send.
-		slog.Error("record invoice email", "err", err, "invoice", id)
+		fail(w, r, err)
+		return
+	}
+
+	// Keep the authorization and invoice locks during this bounded operation.
+	// Stage both history and outcome before sending. Only SMTP acceptance commits them.
+	emailID := uuid.New()
+	var sent, attempted bool
+	var smtpErr error
+	err = h.tx(q, resInvoice, authz.Print, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,1))`, q.p.UserID.String()); err != nil {
+			return err
+		}
+		until, err := audit.ExportsPausedUntil(q.ctx, tx, q.p.UserID)
+		if err != nil {
+			return err
+		}
+		if !until.IsZero() {
+			return &clientError{status: 429, code: "exports_paused", message: audit.PausedMessage(until)}
+		}
+		var current bool
+		if err := tx.QueryRow(q.ctx, `SELECT status='posted' AND version=$2 AND branch_id=$3 FROM sales_invoices WHERE id=$1 FOR SHARE`, id, d.Invoice.Version, d.Invoice.Branch.ID).Scan(&current); err != nil {
+			return err
+		}
+		if !current {
+			return conflict("invoice_changed", "Reload this invoice before sending it.")
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO document_emails(id,company_id,branch_id,doc_type,doc_id,recipients,cc,subject,sent_by)
+ VALUES ($1,$2,$3,'sales.invoice',$4,$5,$6,$7,$8)`, emailID, q.company, d.Invoice.Branch.ID, id, to, cc, subject, q.p.UserID); err != nil {
+			return err
+		}
+		if err := audit.Record(q.ctx, tx, entry("sales.invoice_emailed")); err != nil {
+			return err
+		}
+		if err := auth.CheckDeadline(q.ctx, tx); err != nil {
+			return err
+		}
+		if err := q.ctx.Err(); err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(q.ctx, 40*time.Second)
+		defer cancel()
+		attempted = true
+		smtpErr = h.mail.Send(ctx, mail.Message{To: to, Cc: cc, ReplyTo: q.p.Email, Subject: subject, Body: message, Attachments: []mail.Attachment{{Name: d.fileName(), ContentType: "application/pdf", Data: out}}})
+		sent = smtpErr == nil
+		return smtpErr
+	})
+	if err != nil {
+		// An external side effect cannot be rolled back. Preserve the reservation
+		// and evidence even if the HTTP connection or outcome commit was lost.
+		outcome := entry("sales.invoice_email_failed")
+		outcome.Result = "failed"
+		outcome.Details["attempted"] = attempted
+		if sent {
+			outcome.Action = "sales.invoice_email_history_failed"
+			outcome.Details["smtpAccepted"] = true
+		}
+		uncertain := errors.Is(smtpErr, mail.ErrDeliveryUnknown)
+		if uncertain {
+			outcome.Action = "sales.invoice_email_unconfirmed"
+			outcome.Details["smtpOutcome"] = "unknown"
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(q.ctx), 5*time.Second)
+		defer cancel()
+		audit.Write(ctx, h.pool, outcome)
+		if sent || uncertain {
+			// Acceptance can outlive the history transaction. A lost DATA reply
+			// also means bytes may have left. Count one exposure, never a second
+			// successful send if only the database commit acknowledgement was lost.
+			counted, checkErr := audit.DispatchRecorded(ctx, h.pool, entry("sales.invoice_emailed"), key)
+			if checkErr != nil {
+				slog.Error("invoice export count needs reconciliation", "invoice", id)
+			} else if !counted {
+				exposure := entry("sales.invoice_email_exposed")
+				exposure.Details["smtpConfirmed"] = sent
+				audit.Write(ctx, h.pool, exposure)
+			}
+			slog.Error("invoice email requires reconciliation", "invoice", id, "smtp_accepted", sent)
+			httpx.Fail(w, 409, "email_check_history", "Do not resend. Ask an administrator to verify SMTP acceptance and dispatch history.")
+		} else if attempted {
+			httpx.Fail(w, 502, "email_failed", "The mail server did not accept this message. Verify the address and settings before starting a new attempt.")
+		} else {
+			fail(w, r, err)
+		}
+		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"sent": true, "to": to, "cc": cc})
 }

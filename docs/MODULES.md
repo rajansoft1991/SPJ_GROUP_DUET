@@ -229,12 +229,12 @@ flowchart TD
 
 - Go packages: none
 - Tables: none
-- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api.ts`, `lib/documents.ts`, `lib/f21-decision-path.test.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
+- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api.ts`, `lib/documents.ts`, `lib/f21-decision-path.test.ts`, `lib/f27-audit-time.test.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
 
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 
 - Go packages: `internal/audit`, `internal/config`, `internal/db`, `internal/httpx`, `internal/mail`, `internal/testdb`
-- Tables: `audit_log`
+- Tables: `audit_log`, `security_incidents`
 - Frontend: `app/c/[companyId]/admin/audit`
 
 **Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
@@ -246,7 +246,7 @@ flowchart TD
 **Identity and access** (`identity`, layer 2). Sign-in, sessions, passwords, MFA, roles, permissions and the operational scope check (company, branch and business type selection).
 
 - Go packages: `internal/auth`, `internal/authz`, `internal/f20matrix`, `internal/f22access`, `internal/opscope`
-- Tables: `actions`, `mfa_challenges`, `mfa_recovery_codes`, `password_history`, `password_reset_tokens`, `resource_actions`, `resources`, `role_approval_limits`, `role_assignments`, `role_permissions`, `roles`, `sessions`, `user_permission_overrides`, `users`
+- Tables: `actions`, `mfa_challenges`, `mfa_recovery_codes`, `password_history`, `password_reset_tokens`, `resource_actions`, `resources`, `role_approval_limits`, `role_assignment_types`, `role_assignments`, `role_permissions`, `roles`, `sessions`, `user_permission_overrides`, `users`
 - Frontend: `app/(auth)/change-password`, `app/(auth)/forgot-password`, `app/(auth)/layout.tsx`, `app/(auth)/login`, `app/(auth)/reset-password`, `app/(auth)/setup-two-step`, `app/c/[companyId]/account`, `app/c/[companyId]/admin/roles`, `app/c/[companyId]/admin/users`, `app/select-company`, `components/account`, `components/auth`, `lib/context-steps.ts`, `lib/entry-context.test.tsx`, `lib/form-context.ts`, `lib/operational-context.ts`, `lib/password-policy.ts`, `lib/permissions.ts`, `lib/preference-defaults.ts`, `lib/preferences.tsx`, `lib/session.tsx`, `proxy.ts`
 
 **Ledger engine** (`ledger-engine`, layer 3). Posts balanced journals for every module and keeps the chart of accounts and journal tables.
@@ -325,7 +325,7 @@ flowchart TD
 
 - Go packages: `internal/apicontract`, `internal/archcheck`, `internal/backup`, `internal/dbroles`, `internal/readiness`, `internal/recovery`, `internal/regression`, `internal/release`, `internal/seed`
 - Tables: `demo_installations`, `release_log`, `release_state`, `restore_pending`
-- Frontend: `app/c/[companyId]/admin/backups`, `lib/backup.ts`
+- Frontend: `app/c/[companyId]/admin/backups`, `lib/backup.test.ts`, `lib/backup.ts`
 
 **API composition** (`composition`, layer 6). The API binary: wires every module's handlers into the versioned router.
 
@@ -437,6 +437,7 @@ flowchart TD
 | ledger-engine | sales | pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, sales_invoice_lines, sales_invoices | posting sources: reads the documents it turns into journals |
 | ledger-engine | stock-engine | stock_moves | posting sources: reads the documents it turns into journals |
 | ledger-engine | trade-documents | note_lines, notes | posting sources: reads the documents it turns into journals |
+| platform | identity | users | B05 F27: a security alert names the user an incident is about |
 | masters | identity | actions, resources, role_assignments, role_permissions, users | who may edit shared masters |
 | masters | inventory | items | units in use by items before a unit is closed |
 | masters | organisation | companies, company_groups | company, branch and business type context |
@@ -448,7 +449,7 @@ flowchart TD
 | operations | purchase | suppliers | release backfill and demo seed checks |
 | operations | sales | customers | release backfill and demo seed checks |
 | operations | stock-engine | stock_moves | release backfill and demo seed checks |
-| organisation | identity | actions, password_reset_tokens, resource_actions, resources, role_approval_limits, role_assignments, role_permissions, roles, user_permission_overrides, users | user and role administration screens |
+| organisation | identity | actions, password_reset_tokens, resource_actions, resources, role_approval_limits, role_assignment_types, role_assignments, role_permissions, roles, user_permission_overrides, users | user and role administration screens |
 | organisation | inventory | boms, items, production_orders | recycle bin lists deleted documents and masters |
 | organisation | platform | audit_log | audit history |
 | organisation | purchase | goods_receipts, purchase_bills | recycle bin lists deleted documents and masters |
@@ -489,6 +490,7 @@ flowchart TD
 | Package | Table | Owner | Reason |
 |---|---|---|---|
 | internal/admin | role_approval_limits | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
+| internal/admin | role_assignment_types | identity | B05 F24: the grant screen stores the types that narrow a company or branch grant, in the same transaction as the grant; identity keeps the rules that read them (authz). |
 | internal/admin | role_assignments | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
 | internal/admin | role_permissions | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
 | internal/admin | roles | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |

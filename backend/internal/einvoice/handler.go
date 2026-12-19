@@ -114,10 +114,8 @@ func (h *Handler) tx(q *req, resource string, a authz.Action, fn func(pgx.Tx) er
 		ids = nil
 	}
 	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, ids, func(tx pgx.Tx) error {
-		if q.perms.OwnOnly(resource) {
-			if err := db.LimitToOwn(q.ctx, tx, resource); err != nil {
-				return err
-			}
+		if err := authz.LimitTx(q.ctx, tx, q.perms, resource, a); err != nil {
+			return err
 		}
 		return fn(tx)
 	})

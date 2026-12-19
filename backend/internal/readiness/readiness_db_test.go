@@ -179,7 +179,10 @@ func (e *env) vars(port int, dbURL string) []string {
 	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "TZ=UTC",
 		"APP_ENV=development", "JWT_SECRET=readiness-test-only-secret-0123456789abc",
 		"HTTP_ADDR=127.0.0.1:" + strconv.Itoa(port), "APP_BASE_URL=http://127.0.0.1:" + strconv.Itoa(port),
-		"BACKUP_DIR=" + e.backupDir, "PG_BIN=" + os.Getenv("SPJ_PG_BIN"), "SEED_DEMO=true", "DATABASE_URL=" + dbURL, "READY_CHECK_INTERVAL=300ms"}
+		"BACKUP_DIR=" + e.backupDir, "PG_BIN=" + os.Getenv("SPJ_PG_BIN"), "SEED_DEMO=true", "DATABASE_URL=" + dbURL, "READY_CHECK_INTERVAL=300ms",
+		// The demo super admin has no authenticator app; privileged two-step sign-in (on by default
+		// since B05 F25) is covered in cmd/api f25_signin_db_test.go.
+		"MFA_FOR_ADMINS=false"}
 }
 
 // release runs "api -release" with the demo data, straight to the database; extra flags follow.
@@ -511,6 +514,40 @@ func versions(t *testing.T) (previous, latest int64) {
 	return v[len(v)-2], v[len(v)-1]
 }
 
+// newestTables names the table the newest migration adds, by version, so the upgrade and drift
+// cases look at the newest migration whatever it is. A new migration must be added here.
+//
+// A migration that adds no table names another object it adds: "policy:table.name" for a
+// row-level security policy (00049 adds the type_limit policies, B05 CR1).
+var newestTables = map[int64]string{46: "demo_installations", 47: "role_assignment_types", 48: "security_incidents",
+	49: "policy:sales_invoices.type_limit", 50: "column:sessions.rotated_at", 51: "column:audit_log.spool_id", 52: "policy:sales_invoices.own_records_by_type", 53: "audit_invoice_dispatch"}
+
+// newestProbe is the query that answers the newest migration's object, or "absent".
+func newestProbe(t *testing.T) string {
+	t.Helper()
+	obj := newestTable(t)
+	if p, ok := strings.CutPrefix(obj, "column:"); ok {
+		tbl, col, _ := strings.Cut(p, ".")
+		return "SELECT CASE WHEN EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='" + tbl + "' AND column_name='" + col + "') THEN '" + p + "' END"
+	}
+	if p, ok := strings.CutPrefix(obj, "policy:"); ok {
+		tbl, pol, _ := strings.Cut(p, ".")
+		return `SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = '` + tbl +
+			`' AND policyname = '` + pol + `') THEN '` + p + `' END`
+	}
+	return `SELECT to_regclass('public.` + obj + `')::text`
+}
+
+func newestTable(t *testing.T) string {
+	t.Helper()
+	_, latest := versions(t)
+	name, ok := newestTables[latest]
+	if !ok {
+		t.Fatalf("migration %d: add the table it creates to newestTables", latest)
+	}
+	return name
+}
+
 // schemaFacts reads what an upgrade must keep: the newest applied version, the demo installation
 // records, the table's privileges and a few row counts. Missing tables read as "absent".
 func schemaFacts(t *testing.T, c *pgx.Conn) map[string]string {
@@ -527,9 +564,9 @@ func schemaFacts(t *testing.T, c *pgx.Conn) map[string]string {
 	}
 	f := map[string]string{
 		"version": one(`SELECT max(version_id)::text FROM goose_db_version WHERE is_applied`),
-		"table":   one(`SELECT to_regclass('public.demo_installations')::text`),
+		"table":   one(newestProbe(t)),
 	}
-	if f["table"] == "absent" {
+	if f["table"] == "absent" || one(`SELECT to_regclass('public.demo_installations')::text`) == "absent" {
 		return f
 	}
 	f["marker"] = one(`SELECT coalesce(string_agg(group_id::text || '@' || seeded_at::text, ',' ORDER BY group_id), 'none') FROM demo_installations`)
@@ -605,9 +642,15 @@ func TestReadinessUpgradeFromPrecedingSchema(t *testing.T) {
 		t.Errorf("login after the upgrade under the running API: %d %s", a.code, a.body)
 	}
 	reup := schemaFacts(t, admin)
-	// The down step drops the demo record with its table; the release does not invent one again
-	// (no backfill), so the record is "none" and the privileges are those of the first upgrade.
-	if reup["version"] != last || reup["marker"] != "none" || reup["acl"] != upgraded["acl"] || reup["app writes"] != upgraded["app writes"] {
+	// When the newest migration is the demo record's own (00046), its down step drops the record
+	// with its table and the release does not invent one again (no backfill), so the record is
+	// "none". A later newest migration leaves the demo record as it was. Either way the privileges
+	// are those of the first upgrade.
+	wantMarker := upgraded["marker"]
+	if newestTable(t) == "demo_installations" {
+		wantMarker = "none"
+	}
+	if reup["version"] != last || reup["marker"] != wantMarker || reup["acl"] != upgraded["acl"] || reup["app writes"] != upgraded["app writes"] {
 		t.Errorf("upgrade under the running API: %v (first upgrade %v)", reup, upgraded)
 	}
 	e.release("-while-serving")

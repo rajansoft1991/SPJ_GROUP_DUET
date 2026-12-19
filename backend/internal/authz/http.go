@@ -3,18 +3,26 @@ package authz
 import (
 	"context"
 	"errors"
+	"github.com/go-chi/chi/v5/middleware"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"spjerp/internal/audit"
 	"spjerp/internal/auth"
+	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 )
 
 type scopeKey struct{}
 
 type Scope struct {
+	pool   *pgxpool.Pool
 	Perms  *PermissionSet
 	Branch *uuid.UUID // from X-Branch-ID, already checked
 }
@@ -33,6 +41,34 @@ func (e *Engine) CompanyScope(next http.Handler) http.Handler {
 			httpx.Fail(w, http.StatusNotFound, "not_found", "Company not found.")
 			return
 		}
+		// Audit the resolved template only. Never capture URLs, query strings,
+		// response bodies or user-supplied object names.
+		rw := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		w = rw
+		defer func() {
+			status := rw.Status()
+			route := chi.RouteContext(r.Context()).RoutePattern()
+			denied := status == 403 || status == 429
+			read := r.Method == http.MethodGet && status >= 200 && status < 300 && sensitiveRoute(route)
+			if !denied && !read {
+				return
+			}
+			principal := auth.FromContext(r.Context())
+			if principal == nil {
+				return
+			}
+			entry := audit.Entry{UserID: &principal.UserID, CompanyID: &cid, Action: "access.sensitive_read", Entity: "route", Details: map[string]any{"method": r.Method, "route": route, "status": status}}
+			if denied {
+				entry.Action = "access.request_denied"
+				entry.Result = "refused"
+			}
+			if bid, err := uuid.Parse(r.Header.Get("X-Branch-ID")); err == nil {
+				entry.Details["requestedBranch"] = bid.String()
+			}
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+			defer cancel()
+			audit.Write(ctx, e.pool, entry)
+		}()
 		ps, err := e.Load(r.Context(), auth.FromContext(r.Context()), cid)
 		if errors.Is(err, ErrNoAccess) {
 			httpx.Fail(w, http.StatusForbidden, "no_access", "You do not have access to this company.")
@@ -42,7 +78,7 @@ func (e *Engine) CompanyScope(next http.Handler) http.Handler {
 			httpx.Internal(w, r, err)
 			return
 		}
-		scope := &Scope{Perms: ps}
+		scope := &Scope{Perms: ps, pool: e.pool}
 		if h := r.Header.Get("X-Branch-ID"); h != "" {
 			bid, err := uuid.Parse(h)
 			if err != nil || !ps.Company.hasBranch(bid) {
@@ -71,6 +107,10 @@ func Require(resource string, a Action) func(http.Handler) http.Handler {
 			}
 			if !ok {
 				httpx.Fail(w, http.StatusForbidden, "forbidden", "You do not have permission for this action.")
+				return
+			}
+			if a == Download || a == Print {
+				ProtectDownload(next).ServeHTTP(w, r)
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -108,4 +148,72 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 // Permissions returns enabled modules, the permission map and allowed branches for one company.
 func (h *Handler) Permissions(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, ScopeFrom(r.Context()).Perms.View())
+}
+
+// ProtectDownload is shared by Download, Print (including PDF), and backup routes.
+func ProtectDownload(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, s := auth.FromContext(r.Context()), ScopeFrom(r.Context())
+		if s == nil || s.pool == nil || p == nil {
+			httpx.Fail(w, 403, "forbidden", "Access is required.")
+			return
+		}
+		until, err := audit.ExportsPausedUntil(r.Context(), s.pool, p.UserID)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		if !until.IsZero() {
+			httpx.Fail(w, 429, "exports_paused", audit.PausedMessage(until))
+			return
+		}
+		next.ServeHTTP(&releaseWriter{ResponseWriter: w, r: r, pool: s.pool}, r)
+	})
+}
+
+// A session may end while a report is being built. Recheck before the first
+// successful byte, including implicit WriteHeader. Never buffer a backup.
+type releaseWriter struct {
+	http.ResponseWriter
+	r                *http.Request
+	pool             *pgxpool.Pool
+	started, blocked bool
+}
+
+func (w *releaseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *releaseWriter) WriteHeader(code int) {
+	if w.started {
+		return
+	}
+	w.started = true
+	if code >= 200 && code < 300 {
+		ctx := w.r.Context()
+		if err := db.WithTx(ctx, w.pool, func(pgx.Tx) error { return nil }); err != nil {
+			w.blocked = true
+			for _, k := range []string{"Content-Type", "Content-Disposition", "Content-Length", "Content-Range", "Content-Encoding", "Last-Modified"} {
+				w.Header().Del(k)
+			}
+			httpx.Fail(w.ResponseWriter, 409, "access_changed", "Download cancelled. Check your access and try again.")
+			return
+		}
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+func (w *releaseWriter) Write(b []byte) (int, error) {
+	if !w.started {
+		w.WriteHeader(200)
+	}
+	if w.blocked {
+		return 0, errors.New("download refused")
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func sensitiveRoute(route string) bool {
+	for _, part := range []string{"/admin/", "/hr/", "/payroll/", "/finance/", "/reports/", "/sales/", "/purchase/", "/inventory/", "/pos/", "/manufacturing/", "/dashboard"} {
+		if strings.Contains(route, part) {
+			return true
+		}
+	}
+	return false
 }

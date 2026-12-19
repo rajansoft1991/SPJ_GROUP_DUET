@@ -6,14 +6,24 @@ import { Select } from "@/components/ui/controls";
 import { Alert } from "@/components/ui/display";
 import { today } from "./shared";
 
-export type GrantValue = { roleId: string; target: string; validTo: string };
+export type GrantValue = { roleId: string; target: string; validTo: string; types: string[]; allTypes: boolean };
 
-export const emptyGrant: GrantValue = { roleId: "", target: "", validTo: "" };
+export const emptyGrant: GrantValue = { roleId: "", target: "", validTo: "", types: [], allTypes: false };
+
+function acceptsTypes(target: string) {
+  return target.startsWith("branch:") || target.startsWith("company:");
+}
+
+export function grantComplete(v: GrantValue) {
+  return Boolean(v.target && v.roleId && (!acceptsTypes(v.target) || (v.allTypes ? !v.types.length : v.types.length > 0)));
+}
 
 /** The body of a grant request: role, the level and node it applies at, and an optional end date. */
 export function grantBody(v: GrantValue) {
   const [level, targetId] = v.target.split(":") as [Level, string];
-  return { roleId: v.roleId, level, targetId, validTo: v.validTo || undefined };
+  if (!grantComplete(v)) throw new Error("Select the role, place and business scope.");
+  const scope = acceptsTypes(v.target) ? { types: v.types, allTypes: v.allTypes } : {};
+  return { roleId: v.roleId, level, targetId, validTo: v.validTo || undefined, ...scope };
 }
 
 const SCOPE_GROUP: Record<RoleScope, string> = {
@@ -65,7 +75,7 @@ export function GrantFields({
             const next = options.roles.find((r) => r.id === e.target.value);
             // Keep the place when the new role can be given there too; otherwise pick the first allowed one.
             const keep = next?.allowedAt.includes(value.target) ? value.target : (next?.allowedAt.find((k) => k.startsWith("company:")) ?? next?.allowedAt[0] ?? "");
-            onChange({ ...value, roleId: e.target.value, target: keep });
+            onChange({ ...value, roleId: e.target.value, target: keep, types: [], allTypes: false });
           }}
         >
           <option value="">Choose a role…</option>
@@ -95,7 +105,7 @@ export function GrantFields({
           value={value.target}
           disabled={!role}
           aria-invalid={!!(errors.targetId || errors.level)}
-          onChange={(e) => onChange({ ...value, target: e.target.value })}
+          onChange={(e) => onChange({ ...value, target: e.target.value, types: [], allTypes: false })}
         >
           {!role && <option value="">Choose a role first</option>}
           {LEVELS.map((level) => {
@@ -112,6 +122,25 @@ export function GrantFields({
           })}
         </Select>
       </Field>
+
+      {acceptsTypes(value.target) && (
+        <fieldset className="space-y-2 rounded-md border p-3 text-sm">
+          <legend className="px-1 font-medium">Business access</legend>
+          <p className="text-muted-foreground">Choose the types allowed at this place. Selected types only apply at matching branches. All types also covers setup rights in the role.</p>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={value.allTypes} onChange={e => onChange({...value, allTypes: e.target.checked, types: []})} />
+            All types
+          </label>
+          {options.businessTypes?.map(t => (
+            <label key={t.id} className="flex items-center gap-2">
+              <input type="checkbox" disabled={value.allTypes} checked={value.types.includes(t.id)}
+                onChange={e => onChange({...value, types: e.target.checked ? [...value.types,t.id] : value.types.filter(id => id !== t.id)})} />
+              {t.name} {t.path && " · " + t.path}
+            </label>
+          ))}
+          {errors.types && <p role="alert">{errors.types}</p>}
+        </fieldset>
+      )}
 
       <Field label="Valid until (optional)" htmlFor={`${idPrefix}-until`} error={errors.validTo} hint="Leave empty for access that does not end.">
         <Input

@@ -123,7 +123,10 @@ today (C, D), its known limitations (E), future requirements (F) and decisions o
 make (G). In short, today:
 
 - A grant at Type, Sub-Category or Category level opens the **whole Company**, and every Company
-  with that Type (conflicts with G1). A role assignment names exactly one level.
+  with that Type (conflicts with G1), while the access scope rule is off (`ACCESS_SCOPE`, default
+  off). **Enforce:** such a grant alone gives nothing and cannot be newly granted. A role assignment
+  names exactly one level; a company or branch grant may be narrowed to types of business
+  (`role_assignment_types`, B05 F24), reaching only branches mapped to one of them, in both modes.
 - Branch Business Type mapping depends on the operational scope rule (`OPERATIONAL_SCOPE`,
   default off). **Off:** it restricts no entry, and an empty mapping has no effect (conflicts with
   G2 to G4). **Enforce:** sales invoices, quotations, orders, purchase bills, credit/debit notes

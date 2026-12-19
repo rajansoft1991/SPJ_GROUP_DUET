@@ -22,6 +22,7 @@ export const LEVEL_NAME: Record<Level, string> = {
 };
 
 export type AdminGrant = {
+  types?: string[];
   id: string;
   roleId: string;
   role: string;
@@ -80,6 +81,7 @@ export type Effective = {
 };
 
 export type UserDetail = {
+  denyOnly?: boolean;
   user: AdminUser;
   overrides: Override[];
   effective: Effective | null;
@@ -89,7 +91,7 @@ export type UserDetail = {
 
 export type GrantTarget = { level: Level; id: string; name: string; path: string; allowed: boolean };
 export type RoleOption = { id: string; name: string; description: string; scope: RoleScope; allowedAt: string[] };
-export type GrantOptions = { targets: GrantTarget[]; roles: RoleOption[] };
+export type GrantOptions = { businessTypes?: Pick<GrantTarget, "id" | "name" | "path">[]; targets: GrantTarget[]; roles: RoleOption[] };
 
 export type RoleScope = "template" | "group" | "company";
 
@@ -113,7 +115,7 @@ export type MatrixResource = { code: string; name: string; supported: Action[]; 
 export type MatrixModule = { code: string; name: string; enabled: boolean; resources: MatrixResource[] };
 export type RoleDetail = { role: RoleRow; modules: MatrixModule[]; limits: ApprovalLimit[]; own: OwnRecords[] };
 // The most a role lets its holders approve on a screen; maxAmount null means no limit.
-export type ApprovalLimit = { resource: string; label: string; canApprove: boolean; maxAmount: string | null };
+export type ApprovalLimit = { resource: string; label: string; canApprove: boolean; maxAmount: string | null; canSet: boolean; editorMax: string | null };
 
 /** A document screen the role can grant for the records its holders created only. */
 export type OwnRecords = { resource: string; label: string; canView: boolean; own: boolean };
@@ -228,6 +230,8 @@ export type AuditEntry = {
   details: Record<string, unknown>;
   userName: string | null;
   userEmail: string | null;
+  result?: "success" | "failed" | "refused" | "unknown";
+  requestId?: string | null;
 };
 export type AuditResponse = { entries: AuditEntry[]; nextBefore: number | null };
 

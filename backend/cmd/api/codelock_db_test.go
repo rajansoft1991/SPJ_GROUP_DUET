@@ -80,6 +80,7 @@ func TestCodeLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.MFAForAdmins = false // admin two-step sign-in (on by default since B05 F25) is covered by f25_signin_db_test.go
 	srv, err := newServer(cfg, pool, time.Minute, "")
 	if err != nil {
 		t.Fatal(err)
@@ -728,7 +729,13 @@ func TestCodeLock(t *testing.T) {
 		if err := goose.SetDialect("postgres"); err != nil {
 			t.Fatal(err)
 		}
-		if err := goose.DownTo(sqlDB, "migrations", 44); err != nil {
+		// Exercise only the code-lock migration. A blanket downgrade would
+		// cross the irreversible audit boundary introduced by migration 48.
+		steps, err := goose.CollectMigrations("migrations", 44, 45)
+		if err != nil || len(steps) != 1 || steps[0].Version != 45 {
+			t.Fatalf("select migration 45: %v", err)
+		}
+		if err := steps[0].Down(sqlDB); err != nil {
 			t.Fatal(err)
 		}
 		if got := triggers(); got != "0" {
@@ -737,7 +744,7 @@ func TestCodeLock(t *testing.T) {
 		if data() != dataBefore {
 			t.Fatal("the down step changed data")
 		}
-		if err := goose.Up(sqlDB, "migrations"); err != nil {
+		if err := steps[0].Up(sqlDB); err != nil {
 			t.Fatal(err)
 		}
 		if data() != dataBefore {

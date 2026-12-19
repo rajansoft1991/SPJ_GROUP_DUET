@@ -492,15 +492,14 @@ A role assignment names **exactly one** of these levels
 ([00003_access.sql:127-128](../backend/internal/db/migrations/00003_access.sql#L127-L128)), so
 today a role cannot be given "at Type T, inside Company A, at Branch X" as one grant.
 
-Inside a Company, the actions a user has come from the roles of every grant that applies, plus
-allow overrides, minus deny overrides, limited to the Company's enabled modules
+Inside a Company, the actions a user has come from the roles of every grant that applies,
+minus Deny overrides, limited to the Company's enabled modules
 ([engine.go:400-451](../backend/internal/authz/engine.go#L400-L451)). Grants above Company level
 count as **company-wide**. Branch grants are kept per branch and per screen
 ([engine.go:286-297](../backend/internal/authz/engine.go#L286-L297),
 [authz.go:235-251](../backend/internal/authz/authz.go#L235-L251)), and the branches a query may
 read are worked out for one screen and one action at a time
-([finance/handler.go:168-176](../backend/internal/finance/handler.go#L168-L176)). Allow overrides
-have no branch, so they count **company-wide**.
+([finance/handler.go:168-176](../backend/internal/finance/handler.go#L168-L176)). Legacy Allow overrides have no branch or approval ceiling. B05 keeps them inactive in both modes.
 
 Who enforces what:
 
@@ -621,7 +620,7 @@ an owner decision, the decision is named.
 | E10 | **Not verified one by one**: every report and dashboard under a Type-level grant. The conclusion in D3 comes from the shared authorisation code and one end-to-end test on sales invoices. | D3 |
 | E11 | **Locations are owned by the Group and synchronised across Companies** (code, name, address). Conflicts with G7. | C2 |
 | E12 | **One role assignment names exactly one level**, so a Type, Sub-Category or Category role cannot be limited to a chosen Company and Branches. Conflicts with G1. | D3, [00003_access.sql:127-128](../backend/internal/db/migrations/00003_access.sql#L127-L128) |
-| E13 | **Allow overrides are company-wide** (no branch), so an allow added for one branch's work counts at every branch. Conflicts with G1's "complete action-and-scope pair". | C5, [engine.go:433-444](../backend/internal/authz/engine.go#L433-L444) |
+| E13 | B05 closed the company-wide Allow exception path. Grant through a scoped role. | [F24](F24_ACCESS_ENFORCEMENT.md#deny-only-exceptions-in-both-modes) |
 | E14 | **Documents silently take the Primary Type** when none is chosen (sales invoices, purchase bills). Conflicts with G6a for Company Common expenses and with G3. Step 00-B: only while the rule is off, and never for linked documents or draft edits. | C6 |
 | E15 | **No expense allocation among branches**, and journal lines are all at the voucher's branch. Conflicts with G6a. | C7 |
 | E16 | **Bank accounts have no owner branch and no per-user operating right.** Any of the Company's bank accounts can be used at any branch. Conflicts with G6b. | C7 |
@@ -700,11 +699,11 @@ branch scope.
 | Deny overrides, server checks, row-level security | Implemented | D3 |
 | Business assignment limited to an authorised scope | **Partial** (Step 00-B, only when enforced): such grants no longer count for entry, edit, approval and approval limits of invoices, bills, quotations, orders, notes and goods receipts. Elsewhere a Type, Sub-Category or Category grant still opens every matching Company, all branches. Not fully isolated. | [engine.go:185-203](../backend/internal/authz/engine.go#L185-L203), D3 scenario |
 | Grant with role, scope and business together | **Missing**: one assignment names exactly one level | [00003_access.sql:127-128](../backend/internal/db/migrations/00003_access.sql#L127-L128) |
-| Allow overrides scoped to a branch | **Missing**: company-wide | [00003_access.sql:133-144](../backend/internal/db/migrations/00003_access.sql#L133-L144) |
+| Per-user exceptions | Deny only. Stored Allows are inactive | [00003_access.sql:133-144](../backend/internal/db/migrations/00003_access.sql#L133-L144) |
 | Mapping, menu or Primary Type grants nothing | Implemented today (they are not read by the permission code) | D4, [menu.ts:143-155](../frontend/src/lib/menu.ts#L143-L155) |
 
 **Gap.** The single-level assignment constraint (E12) and the broad matching of business grants
-(E1) are implementation gaps. Company-wide allow overrides (E13).
+(E1) are implementation gaps. See E13 for the separate B05 exception change.
 
 **Acceptance example (proposed test).** *Operator:* a user gets "Sales clerk" for Company A,
 Branch X only. They can enter a sales invoice at X for X's business, cannot open Branch Y, and

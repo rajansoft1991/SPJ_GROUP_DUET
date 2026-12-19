@@ -2,7 +2,6 @@ package finance
 
 import (
 	"bytes"
-	"encoding/csv"
 	"errors"
 	"fmt"
 	"net/http"
@@ -305,7 +304,7 @@ func (h *Handler) exportAccounts(w http.ResponseWriter, r *http.Request) {
 	branch := branchFilter(q)
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF}) // byte order mark, so Excel reads the file as UTF-8
-	cw := csv.NewWriter(&buf)
+	cw := tax.NewCSVWriter(&buf)
 	_ = cw.Write([]string{"Balances as of " + asOf.Format(tax.DateLayout)})
 	_ = cw.Write([]string{"Code", "Account", "Group", "Nature", "Debit balance", "Credit balance", "Status"})
 	err := h.tx(q, resAccount, authz.Download, func(tx pgx.Tx) error {
@@ -539,7 +538,7 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 	}
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
-	cw := csv.NewWriter(&buf)
+	cw := tax.NewCSVWriter(&buf)
 	var d *ledgerData
 	err = h.tx(q, resAccount, authz.Download, func(tx pgx.Tx) (err error) {
 		if d, err = h.readLedger(q, tx, id, from, to, branch, party); err != nil {

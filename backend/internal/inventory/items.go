@@ -3,7 +3,6 @@ package inventory
 import (
 	"bytes"
 	"context"
-	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -521,7 +520,7 @@ func (h *Handler) exportItems(w http.ResponseWriter, r *http.Request) {
 	header := []string{"Code", "Name", "Kind", "HSN/SAC", "Unit", "Sale price", "Purchase price", "GST %", "Reorder level", "On hand", "Status"}
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF}) // byte order mark, so Excel reads the file as UTF-8
-	cw := csv.NewWriter(&buf)
+	cw := tax.NewCSVWriter(&buf)
 	_ = cw.Write(header)
 	n := 0
 	cost := q.seesCost()

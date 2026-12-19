@@ -2,7 +2,6 @@ package finance
 
 import (
 	"bytes"
-	"encoding/csv"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -256,7 +255,7 @@ func (h *Handler) exportTDS(w http.ResponseWriter, r *http.Request) {
 	}
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
-	cw := csv.NewWriter(&buf)
+	cw := tax.NewCSVWriter(&buf)
 	body := [][]string{{"Payment", "Date", "Branch", "Supplier", "PAN", "Section", "Amount the tax is on", "Rate %", "TDS", "Paid to supplier"}}
 	for _, t := range out["rows"].([]tdsRow) {
 		body = append(body, []string{t.Number, t.Date, t.Branch, t.Supplier, t.PAN, t.Label, t.Base, t.Rate, t.TDS, t.Paid})

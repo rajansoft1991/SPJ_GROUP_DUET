@@ -8,7 +8,7 @@ export type BackupFile = { name: string; size: number; createdAt: string; kind: 
 
 export type BackupList = {
   files: BackupFile[];
-  /** The folder on the computer or server where the API keeps the backups. */
+  /** Display label for server storage. The private path stays on the server. */
   folder: string;
   /** Why backups cannot be made, such as pg_dump not being found; empty when they work. */
   problem: string;
@@ -60,7 +60,10 @@ export async function downloadBackup(companyId: string, name: string) {
 
 /** Sends a backup file from the user's computer to the backup folder. */
 export async function uploadBackup(companyId: string, file: File): Promise<BackupFile> {
-  const res = await fetch(`/api/v1/c/${companyId}/admin/backups/upload?filename=${encodeURIComponent(file.name)}`, {
+  if (!file.name.toLowerCase().endsWith(".dump")) throw new Error("Choose a .dump backup.");
+  if (file.size > 2 ** 31) throw new Error("The backup exceeds 2 GiB.");
+  // Keep the original name out of URLs and proxy logs.
+  const res = await fetch(`/api/v1/c/${companyId}/admin/backups/upload?filename=backup.dump`, {
     method: "POST",
     headers: { "X-Requested-With": "XMLHttpRequest", "Content-Type": "application/octet-stream", Accept: "application/json" },
     body: file,

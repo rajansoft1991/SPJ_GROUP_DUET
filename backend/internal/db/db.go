@@ -7,6 +7,7 @@ import (
 	"embed"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -74,6 +75,27 @@ func Migrate(url string) error {
 	return goose.Up(sqlDB, "migrations")
 }
 
+// txGuards holds, per connection pool, a check that runs first in every transaction WithTx opens
+// on that pool (B05 F26). main registers auth.RecheckInTx for the serving pool, so a signed-in
+// user's rights and session are read again inside the transaction and a change made meanwhile on
+// any server stops the write. Other pools (release, maintenance) are not guarded.
+type txCheck func(context.Context, pgx.Tx) error
+type txGuard struct {
+	begin  txCheck
+	finish []txCheck
+}
+
+var txGuards sync.Map // *pgxpool.Pool -> txGuard
+
+// SetTxGuard registers guard for pool (nil removes it).
+func SetTxGuard(pool *pgxpool.Pool, guard txCheck, finish ...txCheck) {
+	if guard == nil {
+		txGuards.Delete(pool)
+		return
+	}
+	txGuards.Store(pool, txGuard{guard, finish})
+}
+
 // WithTx runs fn in a transaction, committing on success and rolling back on error.
 func WithTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
 	tx, err := pool.Begin(ctx)
@@ -81,8 +103,20 @@ func WithTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) erro
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	var finish []txCheck
+	if g, ok := txGuards.Load(pool); ok {
+		finish = g.(txGuard).finish
+		if err := g.(txGuard).begin(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err := fn(tx); err != nil {
 		return err
+	}
+	for _, check := range finish {
+		if err := check(ctx, tx); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }
@@ -105,14 +139,6 @@ func InCompanyTx(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID, comp
 		}
 		return fn(tx)
 	})
-}
-
-// LimitToOwn hides, for the rest of the transaction, the records of one screen that the user did
-// not create (row policy own_records). Used when the user's roles grant the screen for their own
-// records only.
-func LimitToOwn(ctx context.Context, tx pgx.Tx, resource string) error {
-	_, err := tx.Exec(ctx, `SELECT set_config('app.own_only', $1, true)`, resource)
-	return err
 }
 
 func uuidArray(ids []uuid.UUID) string {

@@ -10,7 +10,6 @@ package reports
 import (
 	"bytes"
 	"context"
-	"encoding/csv"
 	"errors"
 	"net/http"
 	"time"
@@ -78,7 +77,12 @@ func (h *Handler) tx(q *req, resource string, a authz.Action, fn func(pgx.Tx) er
 	if all {
 		ids = nil
 	}
-	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, ids, fn)
+	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, ids, func(tx pgx.Tx) error {
+		if err := authz.LimitTx(q.ctx, tx, q.perms, resource, a); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
 }
 
 // anywhere: company-wide, at the working branch, or (with no working branch) at some branch.
@@ -202,10 +206,10 @@ func (h *Handler) period(q *req, bad map[string]string) (from, to time.Time, err
 }
 
 // newCSV starts a CSV file with the byte order mark spreadsheets need to read UTF-8.
-func newCSV() (*bytes.Buffer, *csv.Writer) {
+func newCSV() (*bytes.Buffer, *tax.CSVWriter) {
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
-	return &buf, csv.NewWriter(&buf)
+	return &buf, tax.NewCSVWriter(&buf)
 }
 
 func sendCSV(w http.ResponseWriter, name string, body []byte) {

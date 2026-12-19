@@ -67,7 +67,7 @@ func TestCheckLimitScoped(t *testing.T) {
 	}
 	for _, c := range cases {
 		SetEnforce(c.enforce)
-		got := limitCode(CheckLimit(c.ps, r, palamu, c.amount))
+		got := limitCode(CheckLimit(c.ps, r, palamu, uuid.Nil, c.amount))
 		if got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}

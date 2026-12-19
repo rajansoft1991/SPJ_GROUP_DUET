@@ -2,7 +2,6 @@ package hr
 
 import (
 	"bytes"
-	"encoding/csv"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/httpx"
 	"spjerp/internal/tax"
 )
 
@@ -170,7 +170,10 @@ func (h *Handler) exportECR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
-	q.audit(h.pool, "payroll.ecr_exported", "payroll_run", x.ID.String(), map[string]any{"rows": len(lines)})
+	if err := q.audit(h.pool, "payroll.ecr_exported", "payroll_run", x.ID.String(), map[string]any{"rows": len(lines)}); err != nil {
+		httpx.Fail(w, 503, "audit_unavailable", "Export unavailable. No file was sent.")
+		return
+	}
 	send(w, "ecr-"+x.Month+"-"+x.Branch+".txt", "text/plain; charset=utf-8", []byte(strings.Join(lines, "\n")+"\n"))
 }
 
@@ -183,7 +186,7 @@ func (h *Handler) exportESI(w http.ResponseWriter, r *http.Request) {
 	end := month.AddDate(0, 1, -1)
 	var missing []string
 	var buf bytes.Buffer
-	c := csv.NewWriter(&buf)
+	c := tax.NewCSVWriter(&buf)
 	_ = c.Write([]string{"IP Number", "IP Name", "No of Days for which wages paid/payable during the month", "Total Monthly Wages",
 		"Reason Code for Zero workings days", "Last Working Day"})
 	n := 0
@@ -218,7 +221,10 @@ func (h *Handler) exportESI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
-	q.audit(h.pool, "payroll.esi_exported", "payroll_run", x.ID.String(), map[string]any{"rows": n})
+	if err := q.audit(h.pool, "payroll.esi_exported", "payroll_run", x.ID.String(), map[string]any{"rows": n}); err != nil {
+		httpx.Fail(w, 503, "audit_unavailable", "Export unavailable. No file was sent.")
+		return
+	}
 	send(w, "esi-"+x.Month+"-"+x.Branch+".csv", "text/csv; charset=utf-8", buf.Bytes())
 }
 
