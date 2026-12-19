@@ -53,3 +53,27 @@ func TestF29RequestLog(t *testing.T) {
 		t.Error("expected only route template and non-sensitive error metadata")
 	}
 }
+
+// Route metadata must come from chi even when the client controls the method and URL.
+func TestAccessLogMetadata(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	defer slog.SetDefault(old)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	router := chi.NewRouter()
+	router.Use(Logger)
+	router.Route("/c/{company}", func(r chi.Router) {
+		r.Get("/files/{name}", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+	})
+	for _, tc := range []struct{ method, path, want string }{
+		{"GET", "/c/PRIVATE/files/PRIVATE.dump?secret=PRIVATE", "method=GET path=/c/{company}/files/{name}"},
+		{"GET", "/PRIVATE?auth=PRIVATE", "method=GET path=unmatched"},
+		{"PRIVATE", "/PRIVATE", "method=OTHER path=unmatched"},
+	} {
+		buf.Reset()
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(tc.method, tc.path, nil))
+		if !strings.Contains(buf.String(), tc.want) || strings.Contains(buf.String(), "PRIVATE") {
+			t.Errorf("expected only safe request metadata %q", tc.want)
+		}
+	}
+}

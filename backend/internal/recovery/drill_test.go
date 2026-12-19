@@ -391,11 +391,14 @@ func apiEnv(dbURL string, port int, seed bool, backupDir string) []string {
 }
 
 // migrateAndSeed runs the API's -migrate-only with the demo seed on an empty database.
-func migrateAndSeed(t *testing.T, c *cluster) {
+func migrateAndSeed(t *testing.T, c *cluster) { migrateAndSeedWith(t, cfg.api, c) }
+
+// migrateAndSeedWith does the same with another build of the API (F34 installs the previous release).
+func migrateAndSeedWith(t *testing.T, bin string, c *cluster) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, cfg.api, "-env", os.DevNull, "-migrate-only")
+	cmd := exec.CommandContext(ctx, bin, "-env", os.DevNull, "-migrate-only")
 	cmd.Env = apiEnv(c.url(dbName), freePort(), true, filepath.Join(cfg.work, "unused-backups"))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("migrate and seed: %v\n%s", err, out)
@@ -403,12 +406,17 @@ func migrateAndSeed(t *testing.T, c *cluster) {
 }
 
 func startAPI(t *testing.T, c *cluster, backupDir string) *api {
+	return startAPIWith(t, cfg.api, c, backupDir)
+}
+
+// startAPIWith starts another build of the API (F34 serves the previous release after a rollback).
+func startAPIWith(t *testing.T, bin string, c *cluster, backupDir string) *api {
 	t.Helper()
 	port := freePort()
 	a := &api{base: fmt.Sprintf("http://127.0.0.1:%d/api/v1", port), out: &bytes.Buffer{}, done: make(chan struct{})}
 	jar, _ := cookiejar.New(nil)
 	a.hc = &http.Client{Jar: jar, Timeout: 10 * time.Minute}
-	a.cmd = exec.Command(cfg.api, "-env", os.DevNull)
+	a.cmd = exec.Command(bin, "-env", os.DevNull)
 	a.cmd.Env = apiEnv(c.url(dbName), port, false, backupDir)
 	a.cmd.Stdout, a.cmd.Stderr = a.out, a.out
 	if err := a.cmd.Start(); err != nil {
@@ -979,6 +987,47 @@ func TestF08LogicalRestore(t *testing.T) {
 	if st, _ := a.do(t, "GET", "/c/"+company+"/finance/journals", nil, nil); st != http.StatusOK {
 		t.Errorf("the API after a failed restore: %d", st)
 	}
+	// F31. Verify bytes, deletion scope and audit names after rollback checks.
+	base := "/c/" + company + "/admin/backups/"
+	fromID := r.sql(t, dbName, `SELECT max(id) FROM audit_log`)
+	var saved, trail []string
+	for range 2 {
+		status, result := a.do(t, "POST", base+"upload?filename=repeat.dump", nil, good)
+		name, _ := result["name"].(string)
+		if status != 201 || name == "" || len(saved) > 0 && name == saved[0] {
+			t.Fatal("repeated upload failed or returned the same filename")
+		}
+		saved = append(saved, name)
+		trail = append(trail, "backup.uploaded="+name)
+	}
+	for _, name := range saved {
+		status, result := a.do(t, "GET", base+name+"/download", nil, nil)
+		raw, _ := result["_raw"].(string)
+		if status != 200 || !bytes.Equal([]byte(raw), good) {
+			t.Fatal("download did not match the original dump")
+		}
+		a.must(t, "DELETE", base+name, nil, http.StatusNoContent)
+		a.must(t, "GET", base+name+"/download", nil, http.StatusNotFound)
+		trail = append(trail,
+			"backup.download_requested="+name+"+backup.downloaded="+name,
+			"backup.delete_requested="+name+"+backup.deleted="+name)
+	}
+	// A client can finish reading before the server records the download outcome.
+	// Match each request and outcome by server ID, preserving order within the pair.
+	query := `SELECT string_agg(events, ',' ORDER BY first_id) FROM (
+			SELECT min(id) AS first_id, string_agg(
+				CASE WHEN result='success' AND request_id<>'' AND entity_id IS NOT NULL
+					THEN action||'='||entity_id ELSE 'invalid' END, '+' ORDER BY id) AS events
+			FROM audit_log WHERE entity='backup' AND id > ` + fromID + ` GROUP BY request_id
+		) AS requests`
+	deadline := time.Now().Add(5 * time.Second)
+	for r.sql(t, dbName, query) != strings.Join(trail, ",") {
+		if time.Now().After(deadline) {
+			t.Fatal("expected two uploads and four successful request/outcome pairs with matching backup names")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Log("F31 repeated uploads, exact downloads, scoped deletes and audit names passed")
 	a.stop()
 	if got := fileSHA(t, file); got != m.LogicalSHA256 {
 		t.Errorf("the good backup file changed during the drill")

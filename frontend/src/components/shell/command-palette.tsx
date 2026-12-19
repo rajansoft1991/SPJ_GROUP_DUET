@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { DASHBOARD } from "@/lib/menu";
 import { BUSINESS_ICON, searchEntries } from "@/lib/navigation";
 import { usePreferences } from "@/lib/preferences";
+import { confirmLeave } from "@/lib/unsaved";
 import { rememberCompany } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { Kbd } from "@/components/ui/display";
@@ -52,6 +53,7 @@ export function CommandPalette() {
         hint: c.types.map((t) => t.type).join(", "),
         icon: Building2,
         run: () => {
+          if (!confirmLeave("Switching company")) return;
           rememberCompany(c.id);
           router.push(`/c/${c.id}/dashboard`);
         },

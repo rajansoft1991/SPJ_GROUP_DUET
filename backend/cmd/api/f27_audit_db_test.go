@@ -104,11 +104,15 @@ func TestF27AuditAndIncidents(t *testing.T) {
 	type res struct {
 		st   int
 		body string
+		id   string
 	}
 	do := func(t *testing.T, cl *http.Client, method, path string, body any, hdr map[string]string) res {
 		t.Helper()
-		st, b := call(t, cl, f.ts.URL, method, path, body, hdr)
-		return res{st, string(b)}
+		st, b, id := callWithRequestID(t, cl, f.ts.URL, method, path, body, hdr)
+		if len(id) != 26 || id == hdr["X-Request-ID"] || id == hdr["X-Request-Id"] {
+			t.Fatal("missing or client-supplied request ID")
+		}
+		return res{st, string(b), id}
 	}
 	signIn := func(t *testing.T, key string) *http.Client {
 		t.Helper()
@@ -143,10 +147,11 @@ func TestF27AuditAndIncidents(t *testing.T) {
 			t.Errorf("unexpected historical outcomes %v", out)
 		}
 		cl := signIn(t, "plain")
-		if got := do(t, cl, "GET", base+"/finance/journals/export", nil, map[string]string{"X-Request-ID": "refused-export"}); got.st != 403 {
-			t.Fatal(got.st)
+		refused := do(t, cl, "GET", base+"/finance/journals/export", nil, map[string]string{"X-Request-ID": "refused-export"})
+		if refused.st != 403 || refused.id == got.id {
+			t.Fatalf("expected a distinct refused request, got status %d", refused.st)
 		}
-		if count(`SELECT count(*)::text FROM audit_log WHERE company_id=$1 AND ((request_id='refused-export' AND action='access.request_denied' AND result='refused') OR (request_id='sensitive-read' AND action='access.sensitive_read' AND result='success'))`, f.company) != 2 {
+		if count(`SELECT count(*)::text FROM audit_log WHERE company_id=$1 AND ((request_id=$2 AND action='access.request_denied' AND result='refused') OR (request_id=$3 AND action='access.sensitive_read' AND result='success'))`, f.company, refused.id, got.id) != 2 {
 			t.Fatal("missing read or refusal evidence")
 		}
 	})
@@ -157,8 +162,9 @@ func TestF27AuditAndIncidents(t *testing.T) {
 		}
 		var created struct{ ID string }
 		_ = json.Unmarshal([]byte(r.body), &created)
-		if r := do(t, admin2, "PUT", base+"/admin/roles/"+created.ID, map[string]any{"name": "F27 role renamed"}, map[string]string{"X-Request-Id": "f27-edit-0002"}); r.st != 204 && r.st != 200 {
-			t.Fatalf("edit role: %d %s", r.st, r.body)
+		updated := do(t, admin2, "PUT", base+"/admin/roles/"+created.ID, map[string]any{"name": "F27 role renamed"}, map[string]string{"X-Request-Id": "f27-edit-0002"})
+		if updated.st != 204 && updated.st != 200 {
+			t.Fatalf("edit role: %d %s", updated.st, updated.body)
 		}
 		check := func(action, key, req string) {
 			var user, company, result, reqID string
@@ -171,11 +177,11 @@ func TestF27AuditAndIncidents(t *testing.T) {
 				t.Fatalf("%s: user %s company %s result %s request %s at %s", action, user, company, result, reqID, at)
 			}
 		}
-		check("role.created", "superadmin", "f27-create-0001")
-		check("role.updated", "superadmin2", "f27-edit-0002")
+		check("role.created", "superadmin", r.id)
+		check("role.updated", "superadmin2", updated.id)
 
-		do(t, f.client(), "POST", "/auth/login", map[string]string{"email": "plain2" + f25Domain, "password": "Wrong-Password-1"}, map[string]string{"X-Request-Id": "f27-bad-login"})
-		if got := f.one(`SELECT result FROM audit_log WHERE request_id = 'f27-bad-login' AND action = 'auth.login_failed'`); got != "failed" {
+		badLogin := do(t, f.client(), "POST", "/auth/login", map[string]string{"email": "plain2" + f25Domain, "password": "Wrong-Password-1"}, map[string]string{"X-Request-Id": "f27-bad-login"})
+		if got := f.one(`SELECT result FROM audit_log WHERE request_id = $1 AND action = 'auth.login_failed'`, badLogin.id); got != "failed" {
 			t.Fatalf("failed sign-in recorded as %s", got)
 		}
 	})
@@ -214,8 +220,9 @@ func TestF27AuditAndIncidents(t *testing.T) {
 				f.run(`ALTER TABLE audit_log DROP CONSTRAINT f27_store_down`)
 			}
 		}()
-		if r := do(t, admin1, "GET", base+"/hr/employees/export", nil, map[string]string{"X-Request-Id": "f27-hr-down"}); r.st < 500 || strings.Contains(r.body, "Employee") {
-			t.Errorf("HR export audit down got %d", r.st)
+		hrDown := do(t, admin1, "GET", base+"/hr/employees/export", nil, map[string]string{"X-Request-Id": "f27-hr-down"})
+		if hrDown.st < 500 || strings.Contains(hrDown.body, "Employee") {
+			t.Errorf("HR export audit down got %d", hrDown.st)
 		}
 		// No reusable link may survive a failed mandatory audit.
 		beforeLinks := count(`SELECT count(*)::text FROM password_reset_tokens`)
@@ -277,7 +284,7 @@ func TestF27AuditAndIncidents(t *testing.T) {
 		if count(`SELECT count(*)::text FROM audit_log WHERE action = 'auth.login' AND user_id = $1 AND details ? 'reconciled'`, f.ids["plain"]) != 1 {
 			t.Fatal("the sign-in made while the trail was down was not reconciled")
 		}
-		if count(`SELECT count(*)::text FROM audit_log WHERE request_id='f27-hr-down' AND result='refused' AND action='hr.employees_exported'`) != 1 {
+		if count(`SELECT count(*)::text FROM audit_log WHERE request_id=$1 AND result='refused' AND action='hr.employees_exported'`, hrDown.id) != 1 {
 			t.Error("missing refused export correlation")
 		}
 		if err := os.WriteFile(filepath.Join(spool, "audit-spool.jsonl"), b, 0600); err != nil {
