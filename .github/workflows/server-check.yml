@@ -1,0 +1,62 @@
+# Read-only check of the production server (INFRA-01, Phase 08). Run by hand only (Actions tab,
+# "Server check (read-only)", Run workflow). It changes nothing on the server and prints no secret.
+#
+# mode "piped" sends deploy/production/server-check.sh over SSH and runs it with "sh -s"; use it
+# until the SSH gate is installed. Once the gate is installed, "piped" is refused by design and
+# "gate" runs the same check through the gate's "check" command.
+name: Server check (read-only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "piped (before the SSH gate is installed) or gate (after)"
+        required: true
+        default: piped
+        type: choice
+        options: [piped, gate]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-server
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Read-only server check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: SSH settings (strict host key)
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/spj_deploy
+          chmod 600 ~/.ssh/spj_deploy
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+          test -s ~/.ssh/known_hosts || { echo "VPS_KNOWN_HOSTS is empty"; exit 1; }
+      - name: Check the server
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          ssh_opts="-i $HOME/.ssh/spj_deploy -p ${VPS_PORT:-22} -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o ConnectTimeout=20"
+          if [ "$MODE" = gate ]; then
+            ssh $ssh_opts "$VPS_USER@$VPS_HOST" check
+          else
+            ssh $ssh_opts "$VPS_USER@$VPS_HOST" 'sh -s' < deploy/production/server-check.sh
+          fi
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/spj_deploy

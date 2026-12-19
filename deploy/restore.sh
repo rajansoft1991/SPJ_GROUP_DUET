@@ -24,7 +24,12 @@ printf 'This replaces ALL data in the database with %s. Type RESTORE to go on: '
 read -r answer
 [ "$answer" = "RESTORE" ] || { echo "Stopped; nothing changed."; exit 1; }
 
-db() { docker compose exec -T -e SPJ_DB=spj -e PGUSER=spj db "$@"; }
+# SPJ_DB_OWNER and MIGRATION_DATABASE_URL are passed by name, and only when set (separate logins, F10;
+# deploy/production/spj-ops restore sets them), so no password appears on a command line.
+owner_env=; [ -z "${SPJ_DB_OWNER:-}" ] || owner_env="-e SPJ_DB_OWNER"
+release_env=; [ -z "${MIGRATION_DATABASE_URL:-}" ] || release_env="-e MIGRATION_DATABASE_URL"
+# shellcheck disable=SC2086 # owner_env is empty or one fixed option
+db() { docker compose exec -T -e SPJ_DB=spj -e PGUSER=spj $owner_env db "$@"; }
 
 docker compose up -d db
 # The API image must be this version: the restore ends with its release command. An earlier
@@ -56,7 +61,7 @@ fallback=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK=//p')
 
 # A backup from an earlier version gets this version's migrations and historical updates; the API
 # itself never changes the database when it starts (docs/RELEASE.md).
-if ! docker compose run --rm api -release; then
+if ! docker compose run --rm $release_env api -release; then
 	if [ -z "$fallback" ]; then
 		# There was no database before this restore, so there is nothing to put back. The API and web
 		# stay stopped: the restored database has not been released for this version.

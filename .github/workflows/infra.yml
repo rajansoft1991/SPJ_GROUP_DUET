@@ -1,0 +1,75 @@
+# Checks the production deploy scripts (INFRA-01) on every pull request that changes them. It uses
+# no secret and never reaches the server: the scenarios run against a throwaway Docker "server" on
+# the runner, with the real Dockerfiles and synthetic data only.
+name: Production deploy scripts (INFRA-01)
+
+on:
+  pull_request:
+    paths:
+      - "deploy/**"
+      - "backend/Dockerfile"
+      - "frontend/Dockerfile"
+      - "backend/internal/db/migrations/**"
+      - ".github/workflows/infra.yml"
+      - ".github/workflows/deploy.yml"
+      - ".github/workflows/server-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infra-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Shell and compose checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: shellcheck
+        run: |
+          shellcheck --version | head -2
+          shellcheck -S warning -s sh deploy/production/*.sh deploy/production/spj-ops \
+            deploy/restore.sh deploy/rollback.sh deploy/restore-db.sh
+          shellcheck -S warning deploy/production/tests/scenarios.sh
+      - name: Production compose file resolves, only Caddy publishes ports, no owner login in the API
+        run: |
+          d=$(mktemp -d)
+          export SPJ_ROOT=$PWD SPJ_VAR=$d/var SPJ_LOG_DIR=$d/log
+          mkdir -p "$SPJ_VAR/config" "$SPJ_VAR/state"; install -d -m 700 "$SPJ_VAR/secrets"
+          sh deploy/production/spj-ops init-config spj-ci.example.com staging
+          sh deploy/production/spj-ops gen-secrets
+          sh deploy/production/spj-ops check
+      - name: Caddyfiles are valid
+        run: |
+          for f in deploy/Caddyfile deploy/production/Caddyfile; do
+            docker run --rm -e DOMAIN=app.example.test -v "$PWD/$f:/etc/caddy/Caddyfile:ro" caddy:2-alpine \
+              caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          done
+
+  scenarios:
+    name: Deploy, failure and rollback scenarios
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scenarios (real images, synthetic data)
+        run: |
+          git config --global user.email ci@example.invalid
+          git config --global user.name ci
+          deploy/production/tests/scenarios.sh 2>&1 | tee scenarios.log
+      - name: Keep the scenario log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: infra-01-scenarios
+          path: scenarios.log

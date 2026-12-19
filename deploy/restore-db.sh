@@ -24,7 +24,9 @@
 #
 # Nothing is dropped except a staging database that never took the live name. The live database is
 # only ever renamed, so until a restore is accepted the database as it was stays whole. Connection
-# settings come from the PG* environment; SPJ_DB names the live database.
+# settings come from the PG* environment; SPJ_DB names the live database. With separate logins (F10),
+# SPJ_DB_OWNER names the schema owner: the staging database and every restored object then belong to
+# it, so the release that follows (run as the owner) can change them (INFRA-01).
 set -eu
 
 DB="${SPJ_DB:-spj}"
@@ -48,7 +50,9 @@ stage() {
 	fi
 	staging="${DB}_restore_${ts}"
 	exists "$staging" && { echo "$staging already exists; nothing was changed." >&2; exit 1; }
-	createdb "$staging"
+	owner="${SPJ_DB_OWNER:-}"
+	case "$owner" in *[!a-z0-9_]* | [0-9]*) echo "owner $owner is not a plain role name" >&2; exit 2 ;; esac
+	if [ -n "$owner" ]; then createdb --owner="$owner" "$staging"; else createdb "$staging"; fi
 	discard_now() { dropdb --if-exists "$staging" >/dev/null 2>&1 || true; }
 	# The role the API switches to for row-level security lives outside the database, so a backup does
 	# not carry it; create it first so its grants come back.
@@ -56,7 +60,9 @@ stage() {
 		"DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_app') THEN CREATE ROLE erp_app NOLOGIN NOBYPASSRLS; END IF; END \$\$;"; then
 		discard_now; echo "could not prepare role erp_app; nothing was changed." >&2; exit 1
 	fi
-	if ! pg_restore -d "$staging" --exit-on-error "$dump"; then
+	set -- -d "$staging" --exit-on-error
+	[ -z "$owner" ] || set -- "$@" --no-owner --role="$owner"
+	if ! pg_restore "$@" "$dump"; then
 		discard_now; echo "the backup could not be restored; the live database was not changed." >&2; exit 1
 	fi
 	# A usable backup of this application has its schema history with at least one migration.

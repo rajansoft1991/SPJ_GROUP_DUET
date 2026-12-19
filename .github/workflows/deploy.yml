@@ -1,0 +1,106 @@
+# Automatic production deploy (INFRA-01, Phase 18). OFF until the owner turns it on.
+#
+# It runs only when ALL of these hold:
+#   - the repository variable SPJ_DEPLOY_ENABLED is "true" (Settings > Secrets and variables >
+#     Actions > Variables; not set = off);
+#   - the CI workflow finished with success for a push to main in this repository (never for a pull
+#     request or a fork), or the owner started it by hand for a commit;
+#   - that commit is still the tip of main (no stale deploy) and CI passed on exactly that commit;
+#   - the "production" environment lets it go on (add the owner as a required reviewer there to
+#     approve each deploy by hand).
+# One deploy at a time (concurrency group). The server side (deploy/production/deploy.sh behind the
+# SSH gate) checks the commit again, locks, backs up, migrates, health-checks and records each run.
+name: Deploy to production
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Full 40-character commit of main to deploy (must be the tip of main with CI passed)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: production-server
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy the tested commit
+    if: >-
+      vars.SPJ_DEPLOY_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: production
+      url: https://app.spjlive.com
+    steps:
+      - name: The commit to deploy
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_SHA: ${{ inputs.commit }}
+        run: |
+          set -eu
+          if [ "$EVENT" = workflow_dispatch ]; then sha=$INPUT_SHA; else sha=$RUN_SHA; fi
+          printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$' || { echo "not a full commit: $sha"; exit 1; }
+          tip=$(gh api "repos/$REPO/commits/main" --jq .sha)
+          if [ "$tip" != "$sha" ]; then
+            echo "$sha is no longer the tip of main ($tip): a newer commit will deploy after its own CI. Nothing to do."
+            exit 1
+          fi
+          ok=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&branch=main&status=success&per_page=1" --jq '.total_count')
+          [ "${ok:-0}" -ge 1 ] || { echo "CI has not passed on $sha for a push to main"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Deploying $sha (CI passed, tip of main)"
+      - name: SSH settings (strict host key)
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/spj_deploy
+          chmod 600 ~/.ssh/spj_deploy
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          test -s ~/.ssh/known_hosts || { echo "VPS_KNOWN_HOSTS is empty"; exit 1; }
+      - name: Deploy on the server (through the SSH gate)
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          SHA: ${{ steps.commit.outputs.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          ssh -i ~/.ssh/spj_deploy -p "${VPS_PORT:-22}" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            -o ConnectTimeout=20 -o ServerAliveInterval=30 \
+            "$VPS_USER@$VPS_HOST" "deploy $SHA $RUN_ID"
+      - name: Server status after the deploy
+        if: always() && steps.commit.outputs.sha != ''
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          ssh -i ~/.ssh/spj_deploy -p "${VPS_PORT:-22}" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            -o ConnectTimeout=20 "$VPS_USER@$VPS_HOST" status || true
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/spj_deploy

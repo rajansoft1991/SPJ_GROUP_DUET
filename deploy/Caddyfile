@@ -9,10 +9,18 @@
 
 	# The API directly, so it sees the real client address for sign-in limits and the audit log.
 	handle /api/* {
-		reverse_proxy api:8080
+		# A browser can send True-Client-IP or X-Real-IP itself, and the API's RealIP middleware
+		# prefers them; replace them with the address Caddy sees (INFRA-01).
+		reverse_proxy api:8080 {
+			header_up -True-Client-IP
+			header_up X-Real-IP {remote_host}
+		}
 	}
 
 	handle {
-		reverse_proxy web:3000
+		reverse_proxy web:3000 {
+			header_up -True-Client-IP
+			header_up X-Real-IP {remote_host}
+		}
 	}
 }
