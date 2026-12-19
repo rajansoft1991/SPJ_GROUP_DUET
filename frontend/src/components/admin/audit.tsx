@@ -7,7 +7,7 @@ import { api } from "@/lib/api";
 import { COSTING_LABEL, type AuditEntry, type AuditResponse, type CostingMethod } from "@/lib/admin";
 import { formatAmount } from "@/lib/documents";
 import { unitChanges } from "@/lib/masters";
-import { cn, formatDateTime, timeAgo } from "@/lib/utils";
+import { cn, formatIST, timeAgo } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/controls";
 import { Badge, Card } from "@/components/ui/display";
@@ -36,6 +36,20 @@ function describe(e: AuditEntry): string {
   const who = str(d.user) || str(d.email);
   const where = d.level === "group" ? str(d.at) : `${LEVEL_WORD[str(d.level)] ?? ""} ${str(d.at)}`.trim();
   switch (e.action) {
+    case "auth.access_link_requested":
+      return d.kind === "invite" ? "Created an invitation link" : "Created a password reset link";
+    case "sales.invoice_email_requested":
+      return "Reserved an invoice email attempt";
+    case "sales.invoice_emailed":
+      return e.result === "success" ? "Mail server accepted the invoice" : "Invoice email audit failed";
+    case "sales.invoice_email_failed":
+      return d.attempted ? "Mail server did not accept the invoice" : "Invoice email stopped before sending";
+    case "sales.invoice_email_unconfirmed":
+      return "Mail server acceptance unknown. Verify before resending.";
+    case "sales.invoice_email_history_failed":
+      return "Mail server accepted the invoice. Verify the history before resending.";
+    case "sales.invoice_email_exposed":
+      return "Counted an invoice export for a dispatch requiring verification";
     case "auth.login":
       return d.mfa === "recovery" ? "Signed in with a recovery code" : d.mfa === "totp" ? "Signed in with two-step sign-in" : "Signed in";
     case "auth.mfa_challenge":
@@ -82,6 +96,8 @@ function describe(e: AuditEntry): string {
       return `Removed ${str(d.role)} at ${where} from ${who}`;
     case "access.overrides_saved":
       return `Saved ${str(d.count)} exception${d.count === 1 ? "" : "s"} for ${who}`;
+    case "access.link_queued":
+      return d.kind === "invite" ? `Queued an invitation for ${who}` : `Queued a password reset link for ${who}`;
     case "access.link_sent":
       return d.kind === "invite" ? `Sent ${who} a new invitation` : `Sent ${who} a password reset link`;
     case "access.user_enabled":
@@ -450,7 +466,7 @@ function AuditItem({ e }: { e: AuditEntry }) {
             {describe(e)}
           </span>
           <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[0.75rem] text-muted-foreground">
-            <time dateTime={e.at} title={formatDateTime(e.at)}>
+            <time dateTime={e.at} title={formatIST(e.at)}>
               {timeAgo(e.at)}
             </time>
             {e.ip && (
@@ -467,7 +483,19 @@ function AuditItem({ e }: { e: AuditEntry }) {
       {open && (
         <dl className="mx-4 mb-3 ml-15 grid gap-x-4 gap-y-1 rounded-lg bg-muted/50 p-3 text-[0.8125rem] sm:grid-cols-[9rem_minmax(0,1fr)]">
           <dt className="text-muted-foreground">When</dt>
-          <dd>{formatDateTime(e.at)}</dd>
+          <dd>{formatIST(e.at)}</dd>
+          {e.result && e.result !== "success" && (
+            <>
+              <dt className="text-muted-foreground">Result</dt>
+              <dd>{e.result === "failed" ? "Failed" : e.result === "refused" ? "Refused" : "Unknown (historical)"}</dd>
+            </>
+          )}
+          {e.requestId && (
+            <>
+              <dt className="text-muted-foreground">Request</dt>
+              <dd className="font-mono text-[0.75rem]">{e.requestId}</dd>
+            </>
+          )}
           <dt className="text-muted-foreground">Who</dt>
           <dd>{e.userEmail ?? "—"}</dd>
           <dt className="text-muted-foreground">Event</dt>

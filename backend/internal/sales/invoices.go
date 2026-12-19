@@ -466,7 +466,7 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		if err := opscope.Check(q.ctx, tx, q.perms, resInvoice, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
 			return err
 		}
-		if err := opscope.CheckLimit(q.perms, resInvoice, s.branch, s.total); err != nil {
+		if err := opscope.CheckLimit(q.perms, resInvoice, s.branch, s.typeID, s.total); err != nil {
 			return err
 		}
 		if s.date.After(tax.Today()) {

@@ -179,7 +179,7 @@ func (h *Handler) importEmployees(w http.ResponseWriter, r *http.Request) {
 					payGiven = true
 				}
 			}
-			if payGiven && !q.editsSalary() {
+			if payGiven && found && !q.salaryAt(authz.Edit, b.id) {
 				addr("Basic", "You cannot set pay. Leave the pay columns blank, or ask someone who edits salaries.")
 				bad = true
 				payGiven = false

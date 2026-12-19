@@ -161,6 +161,10 @@ interrupted push or a description that was not updated, first compare them witho
   with at most one active, views 04, 05 and 07, and the Business / Modules navigation.
 - Change only what the current batch needs. Never start an ID outside the current batch.
 
+## F28 staging deferral
+
+On 18 December 2026 Rajan chose to proceed with F29 and later B06 without a staging URL. F28 stays PENDING for development only. The risk is unverified browser, ingress, cookie and cache behaviour on the deployed topology. Record that risk without a PASS or FAIL. Do not release to production until an owner-approved HTTPS staging run with synthetic data and independent review closes F28. Use [the F28 checklist](F28_BROWSER_INGRESS.md). F29 does not stand in for staging. The normal final PR review, owner merge and green main CI still apply before B06. Carry both open risks into F35 if still pending.
+
 ## F02 branch protection: pending, owner-accepted risk
 
 F02 is **PENDING, not VERIFIED**. Rajan deferred the GitHub branch protection on 16 December 2026 and accepted the

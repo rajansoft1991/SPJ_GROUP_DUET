@@ -2,11 +2,11 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
@@ -29,36 +29,13 @@ type querier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
-// ownScreens reads the screens a role grants for own records only.
-func ownScreens(ctx context.Context, q querier, roleID uuid.UUID) (map[string]bool, error) {
-	rows, err := q.Query(ctx, `SELECT DISTINCT r.code FROM role_permissions rp JOIN resources r ON r.id = rp.resource_id
-		WHERE rp.role_id = $1 AND rp.scope = 'own'`, roleID)
-	if err != nil {
-		return nil, err
-	}
-	codes, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]bool{}
-	for _, c := range codes {
-		out[c] = true
-	}
-	return out, nil
-}
-
-// roleOwn lists every screen that can be limited to own records, with the role's setting.
-func roleOwn(ctx context.Context, q querier, roleID uuid.UUID, granted map[string]authz.Action) ([]ownRow, error) {
-	own, err := ownScreens(ctx, q, roleID)
-	if err != nil {
-		return nil, err
-	}
+func roleOwn(granted map[string]authz.Action, own map[string]bool) []ownRow {
 	out := []ownRow{}
 	for res, label := range authz.OwnLabels {
 		out = append(out, ownRow{Resource: res, Label: label, CanView: granted[res]&authz.View != 0, Own: own[res]})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Resource < out[j].Resource })
-	return out, nil
+	return out
 }
 
 // saveRoleOwn sets which screens the role grants for own records only. Body: {"resources": [...]}.
@@ -85,36 +62,13 @@ func (h *Handler) saveRoleOwn(w http.ResponseWriter, r *http.Request) {
 		forbidden(w, role.ReadOnlyReason)
 		return
 	}
-	granted, err := rolePerms(q.ctx, h.pool, rid)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	prev, err := ownScreens(q.ctx, h.pool, rid)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
 	next := map[string]bool{}
 	for _, res := range in.Resources {
-		label, ok := authz.OwnLabels[res]
-		if !ok {
+		if _, ok := authz.OwnLabels[res]; !ok {
 			invalid(w, map[string]string{"resources": fmt.Sprintf("%q cannot be limited to own records.", res)})
 			return
 		}
-		if granted[res]&authz.View == 0 {
-			invalid(w, map[string]string{"resources": fmt.Sprintf("This role cannot see %s, so there is nothing to limit.", label)})
-			return
-		}
 		next[res] = true
-	}
-	// Lifting the limit gives the role everyone's records; an editor who sees only their own
-	// there cannot give more than they hold.
-	for res := range prev {
-		if !next[res] && q.scope.Perms.OwnOnly(res) {
-			forbidden(w, fmt.Sprintf("You see only your own %s, so you cannot let this role see everyone's.", authz.OwnLabels[res]))
-			return
-		}
 	}
 	codes := []string{}
 	labels := []string{}
@@ -123,24 +77,69 @@ func (h *Handler) saveRoleOwn(w http.ResponseWriter, r *http.Request) {
 		labels = append(labels, authz.OwnLabels[res])
 	}
 	sort.Strings(labels)
-	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+	var granted map[string]authz.Action
+	noView := errors.New("only screens with View can be limited to own records")
+	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if err := lockRole(q.ctx, tx, rid); err != nil {
+			return err
+		}
+		var prev map[string]bool
+		var err error
+		granted, prev, err = rolePerms(q.ctx, tx, rid)
+		if err != nil {
+			return err
+		}
+		for res := range next {
+			if granted[res]&authz.View == 0 {
+				return noView
+			}
+		}
+		// Lifting ownership exposes every existing action and its ceiling.
+		// Check the role's level, not whichever branch the editor selected.
+		widened := map[string]authz.Action{}
+		for res := range prev {
+			if !next[res] {
+				widened[res] = granted[res]
+			}
+		}
+		caps, err := roleCeilings(q.ctx, tx, rid)
+		if err != nil {
+			return err
+		}
+		if ok, _ := q.actor.covers(q.scopeNode(role), widened, caps, next); !ok {
+			return errDelegation
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE role_permissions rp
 			SET scope = CASE WHEN r.code = ANY($2) THEN 'own' ELSE 'all' END
 			FROM resources r WHERE r.id = rp.resource_id AND rp.role_id = $1`, rid, codes); err != nil {
 			return err
 		}
+		if err := bumpHolders(q.ctx, tx, rid); err != nil {
+			return err
+		}
+		var changed []string
+		for res := range widened {
+			changed = append(changed, res)
+		}
+		if err := q.checkCombined(tx, q.scopeNode(role), rid, nil, changed); err != nil {
+			return err
+		}
 		q.audit(tx, "role.own_records_saved", "role", rid.String(), map[string]any{"role": role.Name, "screens": labels})
 		return nil
 	})
+	if errors.Is(err, noView) {
+		invalid(w, map[string]string{"resources": err.Error()})
+		return
+	}
+	if errors.Is(err, errDelegation) {
+		forbidden(w, err.Error())
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
 	h.engine.BumpEpoch()
-	own, err := roleOwn(q.ctx, h.pool, rid, granted)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
+	own := roleOwn(granted, next)
 	httpx.JSON(w, http.StatusOK, map[string]any{"own": own})
 }

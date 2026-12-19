@@ -46,7 +46,7 @@ targets are in [Owner targets](#owner-targets).
 6. **Background work.** Emails are sent asynchronously inside the API process. The Database Backup screen runs
    `pg_dump`, `pg_restore` and `psql` as child processes of the API. The daily backup is the separate `backup`
    container. No worker service or queue; `REDIS_URL` is read but unused.
-7. **Outbound.** SMTP for mail (off when `SMTP_HOST` is empty; written to the log in development). E-invoice and e-way
+7. **Outbound.** SMTP for mail (off when `SMTP_HOST` is empty, with no body or recipient logged). E-invoice and e-way
    bill: Sandbox works inside the app; Live needs a GSP connection that is not built yet.
 8. **Diagnostics.** Text logs to stdout (`slog`, info level); container health checks on the API and web. No metrics,
    tracing or log shipping.

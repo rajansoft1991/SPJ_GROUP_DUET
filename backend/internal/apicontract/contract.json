@@ -8,7 +8,7 @@
   "Errors have the Error body: error.code is stable and machine readable, error.message is for people, error.fields maps a request field to its problem.",
   "Access: public needs nothing; session needs a valid access token (cookie access_token or Authorization: Bearer); password-current also refuses a user who must change their password (403 password_change_required); mfa-ready also refuses a user who must set up two-step sign-in (403 mfa_setup_required).",
   "Scope company: /c/{companyID} needs a grant that reaches the company (403 no_access; a malformed id is 404 not_found). An X-Branch-ID header must name a branch the user may work in (403 no_branch_access). A selection, menu or header never widens rights.",
-  "Writes lists the tables a successful call may change. A refused call changes nothing unless its response lists writes (a failed sign-in or code is counted and audited), and a read changes nothing.",
+  "Writes lists the tables a successful call may change. A refused call changes nothing unless its response lists writes (a failed sign-in or code is counted and audited), and reads never change business records. Authenticated requests can touch session activity, idle expiry can end and audit the session, and access refusals can be audited.",
   "Every route except /health/live, /health/ready and /health waits behind the readiness gate and the restore guard: while the API is not ready it answers 503 not_ready (error.reasons says why) or 503 restoring, with Retry-After."
  ],
  "gaps": [
@@ -129,6 +129,7 @@
     "scopedPermissions": {"type": "map", "items": {"type": "array", "items": {"type": "string", "enum": ["APPROVE", "CREATE", "DELETE", "DOWNLOAD", "EDIT", "IMPORT", "PRINT", "READ", "VIEW"]}}},
     "scopedBranchPermissions": {"type": "map", "items": {"type": "map", "items": {"type": "array", "items": {"type": "string", "enum": ["APPROVE", "CREATE", "DELETE", "DOWNLOAD", "EDIT", "IMPORT", "PRINT", "READ", "VIEW"]}}}},
     "ownOnly": {"type": "array", "items": {"type": "string"}},
+    "branchTypePermissions": {"type": "map", "doc": "Rights from grants narrowed by type of business: branch id -> type id -> screen -> actions (B05 CR1). They are also merged into branchPermissions; the server checks each record's own type.", "items": {"type": "map", "items": {"type": "map", "items": {"type": "array", "items": {"type": "string", "enum": ["APPROVE", "CREATE", "DELETE", "DOWNLOAD", "EDIT", "IMPORT", "PRINT", "READ", "VIEW"]}}}}},
     "operationalScope": {"type": "string", "enum": ["enforce", "off"]}
    }
   },
@@ -288,10 +289,10 @@
    "permission": "none: every signed-in user reads their own profile and the companies they may open",
    "responses": [
     {"status": 200, "schema": "MeResponse", "when": "signed in"},
-    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session"},
+    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session", "writes": ["sessions", "audit_log"]},
     {"status": 503, "schema": "Error", "codes": ["not_ready", "restoring"], "when": "the API is not ready (database unreachable, schema not at this build, a restore running or unfinished); error.reasons says why when not_ready, and Retry-After is set", "coveredBy": {"restoring": "internal/backup TestGuardAnswers"}}
    ],
-   "writes": [], "pagination": "none",
+   "writes": ["sessions"], "pagination": "none",
    "compatibility": "v1 since B03. companies is empty while a password change or two-step setup is pending.",
    "clients": ["app/(auth)/change-password/page.tsx", "app/(auth)/login/login-form.tsx", "app/(auth)/setup-two-step/page.tsx", "lib/session.tsx"]
   },
@@ -301,12 +302,12 @@
    "request": "Preferences",
    "responses": [
     {"status": 200, "schema": "Preferences", "when": "saved; the answer is what was saved"},
-    {"status": 400, "schema": "Error", "codes": ["bad_request"], "when": "a value outside the allowed list, an unknown field or a body that is not JSON"},
-    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "not signed in"},
-    {"status": 403, "schema": "Error", "codes": ["csrf"], "when": "no X-Requested-With header"},
+    {"status": 400, "schema": "Error", "codes": ["bad_request"], "when": "a value outside the allowed list, an unknown field or a body that is not JSON", "writes": ["sessions"]},
+    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "not signed in", "writes": ["sessions", "audit_log"]},
+    {"status": 403, "schema": "Error", "codes": ["csrf"], "when": "no X-Requested-With header", "writes": ["sessions"]},
     {"status": 503, "schema": "Error", "codes": ["not_ready", "restoring"], "when": "the API is not ready (database unreachable, schema not at this build, a restore running or unfinished); error.reasons says why when not_ready, and Retry-After is set", "coveredBy": {"restoring": "internal/backup TestGuardAnswers"}}
    ],
-   "writes": ["users"], "pagination": "none",
+   "writes": ["sessions", "users"], "pagination": "none",
    "compatibility": "v1 since B03. Every field is required and replaces the saved value.",
    "clients": ["lib/session.tsx"]
   },
@@ -315,12 +316,12 @@
    "permission": "any grant that reaches the company; the answer lists only the user's own rights there",
    "responses": [
     {"status": 200, "schema": "PermissionsResponse", "when": "the user has access to the company (and to the branch in X-Branch-ID, if sent)"},
-    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "not signed in"},
-    {"status": 403, "schema": "Error", "codes": ["mfa_setup_required", "no_access", "no_branch_access", "password_change_required"], "when": "no grant reaches the company, the branch is not the user's, or a password change or two-step setup is pending"},
-    {"status": 404, "schema": "Error", "codes": ["not_found"], "when": "the company id is not a UUID"},
+    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "not signed in", "writes": ["sessions", "audit_log"]},
+    {"status": 403, "schema": "Error", "codes": ["mfa_setup_required", "no_access", "no_branch_access", "password_change_required"], "when": "no grant reaches the company, the branch is not the user's, or a password change or two-step setup is pending", "writes": ["sessions", "audit_log"]},
+    {"status": 404, "schema": "Error", "codes": ["not_found"], "when": "the company id is not a UUID", "writes": ["sessions"]},
     {"status": 503, "schema": "Error", "codes": ["not_ready", "restoring"], "when": "the API is not ready (database unreachable, schema not at this build, a restore running or unfinished); error.reasons says why when not_ready, and Retry-After is set", "coveredBy": {"restoring": "internal/backup TestGuardAnswers"}}
    ],
-   "writes": [], "pagination": "none",
+   "writes": ["sessions"], "pagination": "none",
    "compatibility": "v1 since B03. version changes when rights change.",
    "clients": ["lib/session.tsx"]
   },
@@ -465,10 +466,10 @@
    "request": "ChangePasswordRequest",
    "responses": [
     {"status": 200, "schema": "Message", "when": "changed; the user's other sessions end"},
-    {"status": 400, "schema": "Error", "codes": ["bad_request"], "when": "a body that is not JSON, an unknown field or a missing value"},
-    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session"},
-    {"status": 403, "schema": "Error", "codes": ["csrf"], "when": "no X-Requested-With header"},
-    {"status": 422, "schema": "Error", "codes": ["password_reused", "weak_password", "wrong_password"], "when": "the current password is wrong (fields.currentPassword), or the new one breaks the policy or was used recently (fields.newPassword)"},
+    {"status": 400, "schema": "Error", "codes": ["bad_request"], "when": "a body that is not JSON, an unknown field or a missing value", "writes": ["sessions"]},
+    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session", "writes": ["sessions", "audit_log"]},
+    {"status": 403, "schema": "Error", "codes": ["csrf"], "when": "no X-Requested-With header", "writes": ["sessions"]},
+    {"status": 422, "schema": "Error", "codes": ["password_reused", "weak_password", "wrong_password"], "when": "the current password is wrong (fields.currentPassword), or the new one breaks the policy or was used recently (fields.newPassword)", "writes": ["sessions"]},
     {"status": 503, "schema": "Error", "codes": ["not_ready", "restoring"], "when": "the API is not ready (database unreachable, schema not at this build, a restore running or unfinished); error.reasons says why when not_ready, and Retry-After is set", "coveredBy": {"restoring": "internal/backup TestGuardAnswers"}}
    ],
    "writes": ["audit_log", "password_history", "password_reset_tokens", "sessions", "users"], "pagination": "none",
@@ -481,11 +482,11 @@
    "permission": "none: the user's own two-step sign-in state",
    "responses": [
     {"status": 200, "schema": "MFAStatus", "when": "signed in"},
-    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session"},
-    {"status": 403, "schema": "Error", "codes": ["password_change_required"], "when": "a password change is pending"},
+    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session", "writes": ["sessions", "audit_log"]},
+    {"status": 403, "schema": "Error", "codes": ["password_change_required"], "when": "a password change is pending", "writes": ["sessions"]},
     {"status": 503, "schema": "Error", "codes": ["not_ready", "restoring"], "when": "the API is not ready (database unreachable, schema not at this build, a restore running or unfinished); error.reasons says why when not_ready, and Retry-After is set", "coveredBy": {"restoring": "internal/backup TestGuardAnswers"}}
    ],
-   "writes": [], "pagination": "none",
+   "writes": ["sessions"], "pagination": "none",
    "compatibility": "v1 since B03.",
    "clients": ["components/account/two-step.tsx"]
   },
@@ -495,14 +496,14 @@
    "request": "PasswordRequest",
    "responses": [
     {"status": 200, "schema": "MFASetup", "when": "a new secret is waiting to be confirmed with POST /me/mfa/enable"},
-    {"status": 400, "schema": "Error", "codes": ["bad_request"], "when": "a body that is not JSON, an unknown field or a missing value"},
-    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session"},
-    {"status": 403, "schema": "Error", "codes": ["csrf", "password_change_required"], "when": "no X-Requested-With header, or a password change is pending"},
-    {"status": 409, "schema": "Error", "codes": ["mfa_on"], "when": "two-step sign-in is already on"},
-    {"status": 422, "schema": "Error", "codes": ["wrong_password"], "when": "the password is wrong (fields.password)", "writes": ["audit_log"]},
+    {"status": 400, "schema": "Error", "codes": ["bad_request"], "when": "a body that is not JSON, an unknown field or a missing value", "writes": ["sessions"]},
+    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session", "writes": ["sessions", "audit_log"]},
+    {"status": 403, "schema": "Error", "codes": ["csrf", "password_change_required"], "when": "no X-Requested-With header, or a password change is pending", "writes": ["sessions"]},
+    {"status": 409, "schema": "Error", "codes": ["mfa_on"], "when": "two-step sign-in is already on", "writes": ["sessions"]},
+    {"status": 422, "schema": "Error", "codes": ["wrong_password"], "when": "the password is wrong (fields.password)", "writes": ["audit_log", "sessions"]},
     {"status": 503, "schema": "Error", "codes": ["not_ready", "restoring"], "when": "the API is not ready (database unreachable, schema not at this build, a restore running or unfinished); error.reasons says why when not_ready, and Retry-After is set", "coveredBy": {"restoring": "internal/backup TestGuardAnswers"}}
    ],
-   "writes": ["users"], "pagination": "none",
+   "writes": ["sessions", "users"], "pagination": "none",
    "compatibility": "v1 since B03.",
    "clients": ["components/account/two-step.tsx"]
   },
@@ -512,11 +513,11 @@
    "request": "CodeRequest",
    "responses": [
     {"status": 200, "schema": "RecoveryCodes", "when": "on; the user's other sessions end"},
-    {"status": 400, "schema": "Error", "codes": ["bad_request"], "when": "a body that is not JSON, an unknown field or a missing value"},
-    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session"},
-    {"status": 403, "schema": "Error", "codes": ["csrf", "password_change_required"], "when": "no X-Requested-With header, or a password change is pending"},
-    {"status": 409, "schema": "Error", "codes": ["mfa_not_started", "mfa_on"], "when": "no setup was started, or two-step sign-in is already on"},
-    {"status": 422, "schema": "Error", "codes": ["invalid_code"], "when": "the code does not match the new secret (fields.code)"},
+    {"status": 400, "schema": "Error", "codes": ["bad_request"], "when": "a body that is not JSON, an unknown field or a missing value", "writes": ["sessions"]},
+    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session", "writes": ["sessions", "audit_log"]},
+    {"status": 403, "schema": "Error", "codes": ["csrf", "password_change_required"], "when": "no X-Requested-With header, or a password change is pending", "writes": ["sessions"]},
+    {"status": 409, "schema": "Error", "codes": ["mfa_not_started", "mfa_on"], "when": "no setup was started, or two-step sign-in is already on", "writes": ["sessions"]},
+    {"status": 422, "schema": "Error", "codes": ["invalid_code"], "when": "the code does not match the new secret (fields.code)", "writes": ["sessions"]},
     {"status": 503, "schema": "Error", "codes": ["not_ready", "restoring"], "when": "the API is not ready (database unreachable, schema not at this build, a restore running or unfinished); error.reasons says why when not_ready, and Retry-After is set", "coveredBy": {"restoring": "internal/backup TestGuardAnswers"}}
    ],
    "writes": ["audit_log", "mfa_recovery_codes", "sessions", "users"], "pagination": "none",
@@ -529,14 +530,14 @@
    "request": "PasswordCodeRequest",
    "responses": [
     {"status": 204, "when": "off; the recovery codes are deleted"},
-    {"status": 400, "schema": "Error", "codes": ["bad_request"], "when": "a body that is not JSON, an unknown field or a missing value"},
-    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session"},
-    {"status": 403, "schema": "Error", "codes": ["csrf", "password_change_required"], "when": "no X-Requested-With header, or a password change is pending"},
-    {"status": 409, "schema": "Error", "codes": ["mfa_off", "mfa_required"], "when": "it is already off, or the administrator requires it for this user"},
-    {"status": 422, "schema": "Error", "codes": ["invalid_code", "wrong_password"], "when": "the password (fields.password) or the code (fields.code) is wrong", "writes": ["audit_log"]},
+    {"status": 400, "schema": "Error", "codes": ["bad_request"], "when": "a body that is not JSON, an unknown field or a missing value", "writes": ["sessions"]},
+    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session", "writes": ["sessions", "audit_log"]},
+    {"status": 403, "schema": "Error", "codes": ["csrf", "password_change_required"], "when": "no X-Requested-With header, or a password change is pending", "writes": ["sessions"]},
+    {"status": 409, "schema": "Error", "codes": ["mfa_off", "mfa_required"], "when": "it is already off, or the administrator requires it for this user", "writes": ["sessions"]},
+    {"status": 422, "schema": "Error", "codes": ["invalid_code", "wrong_password"], "when": "the password (fields.password) or the code (fields.code) is wrong", "writes": ["audit_log", "sessions"]},
     {"status": 503, "schema": "Error", "codes": ["not_ready", "restoring"], "when": "the API is not ready (database unreachable, schema not at this build, a restore running or unfinished); error.reasons says why when not_ready, and Retry-After is set", "coveredBy": {"restoring": "internal/backup TestGuardAnswers"}}
    ],
-   "writes": ["audit_log", "mfa_challenges", "mfa_recovery_codes", "users"], "pagination": "none",
+   "writes": ["audit_log", "mfa_challenges", "mfa_recovery_codes", "sessions", "users"], "pagination": "none",
    "compatibility": "v1 since B03.",
    "clients": ["components/account/two-step.tsx"]
   },
@@ -546,14 +547,14 @@
    "request": "PasswordCodeRequest",
    "responses": [
     {"status": 200, "schema": "RecoveryCodes", "when": "replaced"},
-    {"status": 400, "schema": "Error", "codes": ["bad_request"], "when": "a body that is not JSON, an unknown field or a missing value"},
-    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session"},
-    {"status": 403, "schema": "Error", "codes": ["csrf", "password_change_required"], "when": "no X-Requested-With header, or a password change is pending"},
-    {"status": 409, "schema": "Error", "codes": ["mfa_off"], "when": "two-step sign-in is off"},
-    {"status": 422, "schema": "Error", "codes": ["invalid_code", "wrong_password"], "when": "the password (fields.password) or the code (fields.code) is wrong", "writes": ["audit_log"]},
+    {"status": 400, "schema": "Error", "codes": ["bad_request"], "when": "a body that is not JSON, an unknown field or a missing value", "writes": ["sessions"]},
+    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session", "writes": ["sessions", "audit_log"]},
+    {"status": 403, "schema": "Error", "codes": ["csrf", "password_change_required"], "when": "no X-Requested-With header, or a password change is pending", "writes": ["sessions"]},
+    {"status": 409, "schema": "Error", "codes": ["mfa_off"], "when": "two-step sign-in is off", "writes": ["sessions"]},
+    {"status": 422, "schema": "Error", "codes": ["invalid_code", "wrong_password"], "when": "the password (fields.password) or the code (fields.code) is wrong", "writes": ["audit_log", "sessions"]},
     {"status": 503, "schema": "Error", "codes": ["not_ready", "restoring"], "when": "the API is not ready (database unreachable, schema not at this build, a restore running or unfinished); error.reasons says why when not_ready, and Retry-After is set", "coveredBy": {"restoring": "internal/backup TestGuardAnswers"}}
    ],
-   "writes": ["audit_log", "mfa_recovery_codes", "users"], "pagination": "none",
+   "writes": ["audit_log", "mfa_recovery_codes", "sessions", "users"], "pagination": "none",
    "compatibility": "v1 since B03.",
    "clients": ["components/account/two-step.tsx"]
   },
@@ -562,11 +563,11 @@
    "permission": "none: only the user's own sessions",
    "responses": [
     {"status": 200, "schema": "SessionsResponse", "when": "signed in"},
-    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session"},
-    {"status": 403, "schema": "Error", "codes": ["mfa_setup_required", "password_change_required"], "when": "a password change or two-step setup is pending"},
+    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session", "writes": ["sessions", "audit_log"]},
+    {"status": 403, "schema": "Error", "codes": ["mfa_setup_required", "password_change_required"], "when": "a password change or two-step setup is pending", "writes": ["sessions"]},
     {"status": 503, "schema": "Error", "codes": ["not_ready", "restoring"], "when": "the API is not ready (database unreachable, schema not at this build, a restore running or unfinished); error.reasons says why when not_ready, and Retry-After is set", "coveredBy": {"restoring": "internal/backup TestGuardAnswers"}}
    ],
-   "writes": [], "pagination": "none",
+   "writes": ["sessions"], "pagination": "none",
    "compatibility": "v1 since B03.",
    "clients": ["components/views/account.tsx"]
   },
@@ -575,9 +576,9 @@
    "permission": "none: only one of the user's own sessions",
    "responses": [
     {"status": 204, "when": "the session is signed out"},
-    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session"},
-    {"status": 403, "schema": "Error", "codes": ["csrf", "mfa_setup_required", "password_change_required"], "when": "no X-Requested-With header, or a password change or two-step setup is pending"},
-    {"status": 404, "schema": "Error", "codes": ["not_found"], "when": "the id is not a UUID or not one of the user's own sessions; another user's session is never revealed"},
+    {"status": 401, "schema": "Error", "codes": ["session_ended", "token_expired", "unauthenticated"], "when": "no token, an invalid or expired token, or a revoked session", "writes": ["sessions", "audit_log"]},
+    {"status": 403, "schema": "Error", "codes": ["csrf", "mfa_setup_required", "password_change_required"], "when": "no X-Requested-With header, or a password change or two-step setup is pending", "writes": ["sessions"]},
+    {"status": 404, "schema": "Error", "codes": ["not_found"], "when": "the id is not a UUID or not one of the user's own sessions; another user's session is never revealed", "writes": ["sessions"]},
     {"status": 503, "schema": "Error", "codes": ["not_ready", "restoring"], "when": "the API is not ready (database unreachable, schema not at this build, a restore running or unfinished); error.reasons says why when not_ready, and Retry-After is set", "coveredBy": {"restoring": "internal/backup TestGuardAnswers"}}
    ],
    "writes": ["audit_log", "sessions"], "pagination": "none",

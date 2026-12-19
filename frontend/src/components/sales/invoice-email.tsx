@@ -44,14 +44,16 @@ export function EmailButton({ inv }: { inv: Invoice }) {
 
 function EmailDialog({ inv, onClose }: { inv: Invoice; onClose: () => void }) {
   const { call, refresh } = useSalesCall();
+  // Reuse the attempt if the browser retries or loses the response.
+  const [dispatchId] = useState(() => globalThis.crypto?.randomUUID?.());
   const [to, setTo] = useState(inv.customer.email ?? "");
   const [cc, setCc] = useState("");
   const [subject, setSubject] = useState("");
   const [message, setMessage] = useState("");
   const send = useMutation({
-    mutationFn: () => call<{ to: string[] }>(`invoices/${inv.id}/email`, "POST", { to, cc, subject, message }),
+    mutationFn: () => call<{ to: string[] }>(`invoices/${inv.id}/email`, "POST", { to, cc, subject, message, dispatchId }),
     onSuccess: (r) => {
-      toast.success(`Invoice ${inv.number} sent to ${r.to.join(", ")}.`);
+      toast.success(`Invoice ${inv.number} accepted by the mail server for ${r.to.join(", ")}.`);
       refresh();
       onClose();
     },

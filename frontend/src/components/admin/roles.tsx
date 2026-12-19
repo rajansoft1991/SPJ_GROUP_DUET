@@ -534,10 +534,10 @@ function OwnRecordsCard({ role, rows: all }: { role: RoleRow; rows: OwnRecords[]
 
 const limitText = (v: string | null) => (v === null ? "" : v.replace(/\.00$/, ""));
 
-function ApprovalLimits({ role, limits }: { role: RoleRow; limits: ApprovalLimit[] }) {
+export function ApprovalLimits({ role, limits }: { role: RoleRow; limits: ApprovalLimit[] }) {
   const { call, refresh } = useAdminCall();
-  // Screens the role can approve on, plus any that still carry a limit from before.
-  const rows = limits.filter((l) => l.canApprove || l.maxAmount !== null);
+  // A limited administrator needs to set the ceiling before enabling Approve.
+  const rows = limits.filter((l) => l.canApprove || l.maxAmount !== null || (l.canSet && l.editorMax != null));
   const initial: Record<string, string> = Object.fromEntries(rows.map((l) => [l.resource, limitText(l.maxAmount)]));
   const signature = JSON.stringify(initial);
   const [base, setBase] = useState(signature);
@@ -562,8 +562,7 @@ function ApprovalLimits({ role, limits }: { role: RoleRow; limits: ApprovalLimit
       <div className="space-y-1 border-b px-4 py-3">
         <h3 className="font-semibold">Approval limits</h3>
         <p className="text-[0.8125rem] text-muted-foreground">
-          The largest amount someone with this role can approve on each screen. Leave a box empty for no limit. A document above the limit needs someone with a higher
-          limit, such as an administrator.
+          Set a limit before enabling Approve. A blank limit means unlimited approval and requires unlimited authority on that screen.
         </p>
       </div>
       <Table className="min-w-[28rem]">
@@ -586,10 +585,11 @@ function ApprovalLimits({ role, limits }: { role: RoleRow; limits: ApprovalLimit
                   inputMode="decimal"
                   placeholder="No limit"
                   className="h-9"
-                  disabled={!role.canEdit}
+                  disabled={!role.canEdit || !l.canSet}
                   value={values[l.resource] ?? ""}
                   onChange={(e) => setValues((v) => ({ ...v, [l.resource]: e.target.value }))}
                 />
+                {l.canSet && l.editorMax != null && <span className="text-xs text-muted-foreground">Your maximum is ₹{l.editorMax}</span>}
                 {errors[`limits.${l.resource}`] && <p className="mt-1 text-[0.75rem] text-destructive">{errors[`limits.${l.resource}`]}</p>}
               </TD>
             </TR>

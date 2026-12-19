@@ -135,7 +135,7 @@ func TestValidMailSettingsLoadInEveryProfile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", env, err)
 		}
-		if cfg.SMTP.Port != 587 || cfg.AccessTTL.Minutes() != 15 || cfg.RefreshTTL.Hours() != 168 {
+		if cfg.SMTP.Port != 587 || cfg.AccessTTL.Minutes() != 15 || cfg.RefreshTTL.Hours() != 8 || cfg.IdleTimeout.Minutes() != 15 {
 			t.Errorf("%s: port %d, lifetimes %s and %s", env, cfg.SMTP.Port, cfg.AccessTTL, cfg.RefreshTTL)
 		}
 	}
@@ -182,5 +182,15 @@ func TestMissingProfileIsDevelopmentOnAPC(t *testing.T) {
 	cfg, err := Load("does-not-exist.env")
 	if err != nil || cfg.Env != "development" {
 		t.Fatalf("got %q, %v", cfg.Env, err)
+	}
+}
+
+func TestLegacyLifetimesAreCapped(t *testing.T) {
+	setProfile(t, "test")
+	t.Setenv("SESSION_IDLE_TIMEOUT", "30m")
+	t.Setenv("REFRESH_TOKEN_TTL", "168h")
+	cfg, err := Load("does-not-exist.env")
+	if err != nil || cfg.RefreshTTL.Hours() != 8 || cfg.IdleTimeout.Minutes() != 15 {
+		t.Fatalf("limits %v %v %v", cfg.RefreshTTL, cfg.IdleTimeout, err)
 	}
 }

@@ -2,7 +2,6 @@ package finance
 
 import (
 	"bytes"
-	"encoding/csv"
 	"fmt"
 	"net/http"
 	"time"
@@ -292,7 +291,7 @@ func (h *Handler) exportStatement(w http.ResponseWriter, r *http.Request) {
 	}
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
-	cw := csv.NewWriter(&buf)
+	cw := tax.NewCSVWriter(&buf)
 	period := "As of " + s.to.Format(tax.DateLayout)
 	if s.from != nil {
 		period = "From " + s.from.Format(tax.DateLayout) + " to " + s.to.Format(tax.DateLayout)

@@ -21,6 +21,8 @@ type auditRow struct {
 	Details   json.RawMessage `json:"details"`
 	UserName  *string         `json:"userName"`
 	UserEmail *string         `json:"userEmail"`
+	Result    string          `json:"result"`    // success, failed, refused or unknown (B05 F27)
+	RequestID *string         `json:"requestId"` // ties the entry to the request that made it
 }
 
 // Kinds of entries the log can be filtered by: the prefix of the action name.
@@ -45,7 +47,12 @@ func (h *Handler) listAudit(w http.ResponseWriter, r *http.Request) {
 	args := append([]any{q.company, before, search, prefix}, q.nodes.coverArgs()...)
 	rows, err := h.pool.Query(q.ctx, `
 		WITH members AS (SELECT DISTINCT ra.user_id FROM role_assignments ra WHERE `+coversSQL(5)+`)
-		SELECT l.id, l.at, l.action, l.entity, l.entity_id, host(l.ip), l.user_agent, l.details, u.full_name, u.email
+		SELECT l.id, l.at, l.action, l.entity, l.entity_id, host(l.ip), l.user_agent, l.details, u.full_name, u.email,
+CASE WHEN l.result<>'success' THEN l.result
+     WHEN right(l.action,7)='_failed' THEN 'failed'
+     WHEN right(l.action,8)='_refused' OR right(l.action,7)='_denied' OR right(l.action,10)='_throttled' OR l.action='auth.refresh_token_reuse' THEN 'refused'
+     WHEN l.recorded_outcome IS NULL AND l.request_id IS NULL THEN 'unknown'
+     ELSE l.result END, l.request_id
 		  FROM audit_log l
 		  LEFT JOIN users u ON u.id = l.user_id
 		 WHERE (l.company_id = $1
@@ -65,7 +72,7 @@ func (h *Handler) listAudit(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var a auditRow
 		if err := rows.Scan(&a.ID, &a.At, &a.Action, &a.Entity, &a.EntityID, &a.IP, &a.UserAgent, &a.Details,
-			&a.UserName, &a.UserEmail); err != nil {
+			&a.UserName, &a.UserEmail, &a.Result, &a.RequestID); err != nil {
 			httpx.Internal(w, r, err)
 			return
 		}

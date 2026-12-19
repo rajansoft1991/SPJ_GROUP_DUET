@@ -152,7 +152,7 @@ func (s *Service) createSession(ctx context.Context, userID uuid.UUID, meta Clie
 	if err != nil {
 		return nil, err
 	}
-	expires := time.Now().Add(s.cfg.RefreshTTL)
+	expires := time.Now().Add(min(s.cfg.RefreshTTL, 8*time.Hour))
 	_, err = s.pool.Exec(ctx,
 		`INSERT INTO sessions (id, user_id, refresh_hash, user_agent, ip, expires_at)
 		 VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, '')::inet, $6)`,
@@ -178,11 +178,13 @@ func (s *Service) Refresh(ctx context.Context, refresh string, meta ClientMeta) 
 		expires  time.Time
 		revoked  *time.Time
 		status   string
+		idleSecs float64
 	)
 	err := s.pool.QueryRow(ctx,
-		`SELECT s.id, s.user_id, s.expires_at, s.revoked_at, u.status
+		`SELECT s.id, s.user_id, LEAST(s.expires_at,s.created_at+interval '8 hours'), s.revoked_at, u.status,
+		        extract(epoch FROM now() - s.last_used_at)::float8
 		   FROM sessions s JOIN users u ON u.id = s.user_id
-		  WHERE s.refresh_hash = $1`, h).Scan(&sid, &uid, &expires, &revoked, &status)
+		  WHERE s.refresh_hash = $1`, h).Scan(&sid, &uid, &expires, &revoked, &status, &idleSecs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s.refreshWithPrevious(ctx, h, meta)
 	}
@@ -192,6 +194,10 @@ func (s *Service) Refresh(ctx context.Context, refresh string, meta ClientMeta) 
 	if revoked != nil || time.Now().After(expires) || status != "active" {
 		return nil, ErrInvalidToken
 	}
+	if s.idleExpired(time.Duration(idleSecs * float64(time.Second))) {
+		s.endIdle(ctx, uid, sid, meta)
+		return nil, ErrInvalidToken
+	}
 
 	next, nextHash, err := newOpaqueToken()
 	if err != nil {
@@ -199,9 +205,9 @@ func (s *Service) Refresh(ctx context.Context, refresh string, meta ClientMeta) 
 	}
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE sessions
-		    SET previous_hash = refresh_hash, refresh_hash = $2, last_used_at = now(),
+		    SET previous_hash = refresh_hash, refresh_hash = $2, rotated_at = now(), last_used_at = now(),
 		        ip = COALESCE(NULLIF($4, '')::inet, ip)
-		  WHERE id = $1 AND refresh_hash = $3 AND revoked_at IS NULL`,
+		  WHERE id = $1 AND refresh_hash = $3 AND revoked_at IS NULL AND expires_at > now() AND created_at + interval '8 hours' > now()`,
 		sid, nextHash, h, meta.IP)
 	if err != nil {
 		return nil, err
@@ -221,13 +227,13 @@ func (s *Service) Refresh(ctx context.Context, refresh string, meta ClientMeta) 
 func (s *Service) refreshWithPrevious(ctx context.Context, h []byte, meta ClientMeta) (*Tokens, error) {
 	var (
 		sid, uid uuid.UUID
-		lastUsed time.Time
+		rotated  *time.Time
 		expires  time.Time
 		revoked  *time.Time
 	)
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, user_id, last_used_at, expires_at, revoked_at FROM sessions WHERE previous_hash = $1`, h).
-		Scan(&sid, &uid, &lastUsed, &expires, &revoked)
+		`SELECT s.id, s.user_id, s.rotated_at, LEAST(s.expires_at,s.created_at+interval '8 hours'), s.revoked_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.previous_hash = $1 AND u.status='active'`, h).
+		Scan(&sid, &uid, &rotated, &expires, &revoked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrInvalidToken
 	}
@@ -237,7 +243,7 @@ func (s *Service) refreshWithPrevious(ctx context.Context, h []byte, meta Client
 	if revoked != nil || time.Now().After(expires) {
 		return nil, ErrInvalidToken
 	}
-	if time.Since(lastUsed) <= refreshGraceWindow {
+	if rotated != nil && time.Since(*rotated) <= refreshGraceWindow {
 		access, err := s.issueAccess(uid, sid)
 		if err != nil {
 			return nil, err
@@ -295,9 +301,12 @@ func (s *Service) ForgotPassword(ctx context.Context, email string, meta ClientM
 
 	link, err := s.newResetLink(ctx, uid, "reset", resetTokenTTL, meta.IP)
 	if err != nil {
+		// Do not disclose whether the email matched an account on audit outage.
+		if errors.Is(err, errLinkAudit) {
+			return nil
+		}
 		return err
 	}
-	audit.Write(ctx, s.pool, audit.Entry{UserID: &uid, Action: "auth.password_reset_requested", IP: meta.IP, UserAgent: meta.UserAgent})
 	s.sendAsync(email, "Reset your SPJ GROUP ERP password", fmt.Sprintf(
 		"Hello %s,\n\nWe received a request to reset your SPJ GROUP ERP password.\n"+
 			"Open this link within 30 minutes to choose a new password:\n\n%s\n\n"+
@@ -310,6 +319,8 @@ func (s *Service) NewInviteLink(ctx context.Context, userID uuid.UUID) (string, 
 	return s.newResetLink(ctx, userID, "invite", inviteTokenTTL, "")
 }
 
+var errLinkAudit = errors.New("access link audit unavailable")
+
 func (s *Service) newResetLink(ctx context.Context, uid uuid.UUID, purpose string, ttl time.Duration, ip string) (string, error) {
 	tok, h, err := newOpaqueToken()
 	if err != nil {
@@ -319,9 +330,22 @@ func (s *Service) newResetLink(ctx context.Context, uid uuid.UUID, purpose strin
 	if err != nil {
 		return "", err
 	}
-	_, err = s.pool.Exec(ctx,
-		`INSERT INTO password_reset_tokens (id, user_id, token_hash, purpose, requested_ip, expires_at)
-		 VALUES ($1, $2, $3, $4, NULLIF($5, '')::inet, $6)`, id, uid, h, purpose, ip, time.Now().Add(ttl))
+	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO password_reset_tokens (id,user_id,token_hash,purpose,requested_ip,expires_at)
+ VALUES ($1,$2,$3,$4,NULLIF($5,'')::inet,$6)`, id, uid, h, purpose, ip, time.Now().Add(ttl)); err != nil {
+			return err
+		}
+		e := audit.Entry{UserID: &uid, Action: "auth.password_reset_requested", IP: ip, Entity: "user", EntityID: uid.String()}
+		if actor := FromContext(ctx); actor != nil {
+			e.UserID = &actor.UserID
+			e.Action = "auth.access_link_requested"
+			e.Details = map[string]any{"kind": purpose}
+		}
+		if err := audit.Record(ctx, tx, e); err != nil {
+			return fmt.Errorf("%w: %w", errLinkAudit, err)
+		}
+		return nil
+	})
 	if err != nil {
 		return "", err
 	}
@@ -600,4 +624,33 @@ func truncate(s string, n int) string {
 		return s[:n]
 	}
 	return s
+}
+
+// Only authenticated activity touches this clock. It cannot reopen refresh grace.
+const activityTouch = time.Second
+
+// idleExpired is whether a session left this long without a request has passed the idle limit.
+func (s *Service) idleExpired(idle time.Duration) bool {
+	return s.cfg.IdleTimeout > 0 && idle >= min(s.cfg.IdleTimeout, 15*time.Minute)
+}
+
+// endIdle ends a session that passed the idle limit, so neither its access token nor its refresh
+// token works again, and records it once.
+func (s *Service) endIdle(ctx context.Context, uid, sid uuid.UUID, meta ClientMeta) {
+	tag, err := s.pool.Exec(ctx, `UPDATE sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, sid)
+	if err != nil || tag.RowsAffected() == 0 {
+		return
+	}
+	audit.Write(ctx, s.pool, audit.Entry{UserID: &uid, Action: "auth.session_idle_timeout", IP: meta.IP,
+		UserAgent: meta.UserAgent, Entity: "session", EntityID: sid.String(),
+		Details: map[string]any{"idleLimitMinutes": int(s.cfg.IdleTimeout.Minutes())}})
+}
+
+// SuperAdminEmails lists the active super admins, who get security alerts (B05 F27).
+func (s *Service) SuperAdminEmails(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT email FROM users WHERE is_super_admin AND status = 'active' ORDER BY email`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }

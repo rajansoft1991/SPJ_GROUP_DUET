@@ -135,7 +135,10 @@ func freePort(t *testing.T) int {
 func (w *world) env(port int, vars map[string]string) []string {
 	base := map[string]string{"APP_ENV": "development", "JWT_SECRET": "roles-test-only-secret-0123456789abcdef",
 		"HTTP_ADDR": "127.0.0.1:" + strconv.Itoa(port), "APP_BASE_URL": "http://127.0.0.1:" + strconv.Itoa(port),
-		"BACKUP_DIR": w.backupDir, "PG_BIN": w.pgBin, "SEED_DEMO": "false"}
+		"BACKUP_DIR": w.backupDir, "PG_BIN": w.pgBin, "SEED_DEMO": "false",
+		// The super admin here has no authenticator app; privileged two-step sign-in (on by default
+		// since B05 F25) is covered in cmd/api f25_signin_db_test.go.
+		"MFA_FOR_ADMINS": "false"}
 	for k, v := range vars {
 		base[k] = v
 	}

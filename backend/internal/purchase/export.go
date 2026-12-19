@@ -2,7 +2,6 @@ package purchase
 
 import (
 	"bytes"
-	"encoding/csv"
 	"fmt"
 	"net/http"
 
@@ -29,7 +28,7 @@ func (h *Handler) exportBills(w http.ResponseWriter, r *http.Request) {
 		"IGST", "Round off", "Total payable", "Reference"}
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF}) // byte order mark, so Excel reads the file as UTF-8
-	cw := csv.NewWriter(&buf)
+	cw := tax.NewCSVWriter(&buf)
 	_ = cw.Write(header)
 	n := 0
 	err := h.tx(q, resBill, authz.Download, func(tx pgx.Tx) error {

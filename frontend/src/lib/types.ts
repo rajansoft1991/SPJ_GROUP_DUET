@@ -77,6 +77,9 @@ export type PermissionsResponse = {
   /** The same rights counting only grants whose place is stated (company, group, branch, user exception). */
   scopedPermissions: Record<string, Action[]>;
   scopedBranchPermissions: Record<string, Record<string, Action[]>>;
+  // Rights from grants narrowed by type of business: branch id -> type id -> screen -> actions
+  // (B05 CR1). Also merged into branchPermissions; the server checks each record's own type.
+  branchTypePermissions?: Record<string, Record<string, Record<string, Action[]>>>;
   /** Screens where the user sees only the records they created. */
   ownOnly?: string[];
   /** The server's operational scope mode (OPERATIONAL_SCOPE): "off" unless an administrator enforces it. */

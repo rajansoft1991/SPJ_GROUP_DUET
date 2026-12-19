@@ -528,7 +528,7 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 			if err := opscope.Check(q.ctx, tx, q.perms, k.resource, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
 				return err
 			}
-			if err := opscope.CheckLimit(q.perms, k.resource, s.branch, s.total); err != nil {
+			if err := opscope.CheckLimit(q.perms, k.resource, s.branch, s.typeID, s.total); err != nil {
 				return err
 			}
 			var startMonth int

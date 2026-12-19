@@ -6,17 +6,22 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"spjerp/internal/audit"
 	"spjerp/internal/auth"
 	"spjerp/internal/authz"
+	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 )
 
@@ -151,7 +156,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.Get("/", h.list)
 		r.Post("/", h.create)
 		r.Post("/upload", h.upload)
-		r.Get("/{name}/download", h.download)
+		r.With(authz.ProtectDownload).Get("/{name}/download", h.download)
 		r.Post("/{name}/restore", h.restore)
 		r.Delete("/{name}", h.delete)
 	})
@@ -179,18 +184,21 @@ func allowLong(w http.ResponseWriter) {
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	files, err := h.store.List()
 	if err != nil {
-		slog.Error("list backups", "err", err)
+		slog.Error("list backups")
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup folder could not be read.")
 		return
 	}
 	problem := ""
 	if err := h.store.Check(); err != nil {
-		problem = err.Error()
+		problem = "Backup tools are unavailable. Check the server configuration."
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"files": files, "folder": h.store.Dir(), "problem": problem})
+	httpx.JSON(w, http.StatusOK, map[string]any{"files": files, "folder": "Private server backup directory", "problem": problem})
 }
 
-func (h *Handler) note(r *http.Request, action, name string, details map[string]any) {
+// note records a backup action. Download and delete record first and are refused when the
+// audit trail cannot be written (B05 F27); create and upload record after the file exists, and a
+// failed entry is alerted and spooled for reconciliation.
+func (h *Handler) note(r *http.Request, action, name string, details map[string]any) error {
 	p := auth.FromContext(r.Context())
 	e := audit.Entry{Action: action, Entity: "backup", EntityID: name, IP: httpx.ClientIP(r),
 		UserAgent: r.UserAgent(), Details: details}
@@ -200,7 +208,18 @@ func (h *Handler) note(r *http.Request, action, name string, details map[string]
 	if sc := authz.ScopeFrom(r.Context()); sc != nil {
 		e.CompanyID = &sc.Perms.Company.ID
 	}
-	audit.Write(r.Context(), h.pool, e)
+	if action == "backup.download_requested" || action == "backup.delete_requested" || action == "backup.restore_requested" {
+		return audit.Record(r.Context(), h.pool, e)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	audit.Write(ctx, h.pool, e)
+	return nil
+}
+
+func auditDown(w http.ResponseWriter) {
+	httpx.Fail(w, http.StatusServiceUnavailable, "audit_unavailable",
+		"This cannot be done now because the audit trail cannot be written. Nothing was changed. Please try again later.")
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
@@ -214,24 +233,28 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	f, err := h.store.Create(ctx, "spj_group_duet-")
 	if err != nil {
-		slog.Error("create backup", "err", err)
-		httpx.Fail(w, http.StatusInternalServerError, "backup_failed", "The backup could not be made: "+err.Error())
+		slog.Error("create backup")
+		httpx.Fail(w, http.StatusInternalServerError, "backup_failed", "The backup could not be made. Check server storage and backup tools.")
 		return
 	}
-	h.note(r, "backup.created", f.Name, map[string]any{"size": f.Size})
+	_ = h.note(r, "backup.created", f.Name, map[string]any{"size": f.Size}) // alerted and spooled on failure
 	httpx.JSON(w, http.StatusCreated, f)
 }
 
 func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 	allowLong(w)
 	if err := h.store.Check(); err != nil {
-		httpx.Fail(w, http.StatusInternalServerError, "backup_failed", err.Error())
+		httpx.Fail(w, http.StatusInternalServerError, "backup_failed", "Backup tools are unavailable.")
 		return
 	}
 	original := r.URL.Query().Get("filename")
 	if !strings.HasSuffix(strings.ToLower(original), ".dump") {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Choose a backup file ending in .dump.",
 			map[string]string{"file": "Choose a backup file ending in .dump."})
+		return
+	}
+	if r.ContentLength > maxUpload {
+		httpx.Fail(w, 413, "too_large", "The file is larger than 2 GiB.")
 		return
 	}
 	body := http.MaxBytesReader(w, r.Body, maxUpload)
@@ -241,31 +264,31 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 	var tooBig *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooBig):
-		httpx.FailFields(w, http.StatusRequestEntityTooLarge, "too_large", "The file is larger than 2 GB.",
-			map[string]string{"file": "The file is larger than 2 GB."})
+		httpx.FailFields(w, http.StatusRequestEntityTooLarge, "too_large", "The file is larger than 2 GiB.",
+			map[string]string{"file": "The file is larger than 2 GiB."})
 		return
 	case errors.Is(err, ErrNotBackup):
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "This file is not a database backup made by SPJ GROUP ERP or pg_dump.",
 			map[string]string{"file": "This file is not a database backup made by SPJ GROUP ERP or pg_dump."})
 		return
 	case err != nil:
-		slog.Error("upload backup", "err", err)
+		slog.Error("upload backup")
 		httpx.Fail(w, http.StatusInternalServerError, "upload_failed", "The file could not be saved. Please try again.")
 		return
 	}
-	h.note(r, "backup.uploaded", f.Name, map[string]any{"size": f.Size, "file": original})
+	_ = h.note(r, "backup.uploaded", f.Name, map[string]any{"size": f.Size}) // alerted and spooled on failure
 	httpx.JSON(w, http.StatusCreated, f)
 }
 
 func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 	allowLong(w)
 	name := chi.URLParam(r, "name")
-	p, err := h.store.Path(name)
+	_, err := h.store.Path(name)
 	if err != nil {
 		httpx.Fail(w, http.StatusNotFound, "not_found", "That backup is not there any more.")
 		return
 	}
-	f, err := os.Open(p)
+	f, err := os.OpenInRoot(h.store.Dir(), name)
 	if err != nil {
 		httpx.Fail(w, http.StatusNotFound, "not_found", "That backup is not there any more.")
 		return
@@ -276,11 +299,21 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup could not be read.")
 		return
 	}
-	h.note(r, "backup.downloaded", name, nil)
+	if h.note(r, "backup.download_requested", name, nil) != nil {
+		auditDown(w)
+		return
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, name, info.ModTime(), f)
+	sent := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+	http.ServeContent(sent, r, name, info.ModTime(), f)
+	length, lengthErr := strconv.ParseInt(w.Header().Get("Content-Length"), 10, 64)
+	if (sent.Status() == 200 || sent.Status() == 206) && lengthErr == nil && int64(sent.BytesWritten()) == length && length > 0 {
+		_ = h.note(r, "backup.downloaded", name, map[string]any{"bytes": length})
+	} else {
+		_ = h.note(r, "backup.download_failed", name, nil)
+	}
 }
 
 func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
@@ -290,16 +323,25 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.mu.Unlock()
+	if _, err := h.store.Path(name); err != nil {
+		httpx.Fail(w, http.StatusNotFound, "not_found", "That backup is not there any more.")
+		return
+	}
+	if h.note(r, "backup.delete_requested", name, nil) != nil {
+		auditDown(w)
+		return
+	}
 	if err := h.store.Delete(name); err != nil {
+		_ = h.note(r, "backup.delete_failed", name, nil)
 		if errors.Is(err, os.ErrNotExist) {
 			httpx.Fail(w, http.StatusNotFound, "not_found", "That backup is not there any more.")
 			return
 		}
-		slog.Error("delete backup", "err", err)
+		slog.Error("delete backup")
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup could not be deleted.")
 		return
 	}
-	h.note(r, "backup.deleted", name, nil)
+	_ = h.note(r, "backup.deleted", name, nil)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -343,66 +385,94 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A copy of today's data first, so a restore of the wrong file can be undone.
+	// Require a durable attempt after draining requests and before creating
+	// any safety file. An audit outage must also stop a restore before it starts.
+	// Request IDs can be supplied by the client. Also correlate each attempt by
+	// a server-generated ID retained in the safety copy and the terminal record.
+	details := map[string]any{"file": name, "restoreId": uuid.NewString()}
+	if p := auth.FromContext(r.Context()); p != nil {
+		details["actorId"] = p.UserID.String()
+	}
+	if err := h.note(r, "backup.restore_requested", name, details); err != nil {
+		h.endRestore()
+		auditDown(w)
+		return
+	}
+	// A terminal note uses a separate timeout and is spooled on audit failure.
+	stop := func(action, stage string) {
+		details["stage"], details["committed"] = stage, false
+		_ = h.note(r, action, name, details)
+		h.endRestore()
+	}
 	safety, err := h.store.Create(ctx, "before-restore-")
 	if err != nil {
-		h.endRestore()
-		slog.Error("backup before restore", "err", err)
+		stop("backup.restore_failed", "safety_copy")
+		slog.Error("backup before restore")
 		httpx.Fail(w, http.StatusInternalServerError, "backup_failed",
-			"Nothing was restored, because the backup of the current data could not be made: "+err.Error())
+			"Nothing was restored because the safety copy could not be made.")
 		return
 	}
+	details["safetyCopy"] = safety.Name
 
-	p := auth.FromContext(r.Context())
-	who := map[string]any{"file": name, "safetyCopy": safety.Name}
-	if p != nil {
-		who["by"] = p.Email
-	}
-
-	err = h.store.RestorePending(ctx, name)
-	if err == nil {
-		// Connections opened before the restore may remember the old tables.
-		h.pool.Reset()
-		err = h.afterRestore(ctx)
-		if err != nil {
-			err = errors.Join(errAfter, err)
-			// The restore is committed with its restore_pending row: business requests stay refused,
-			// here and after any restart, until a release has finished on the database.
-			h.incomplete.Store(true)
+	// The safety copy may take minutes. Recheck the live session and rights
+	// immediately before handing off to the maintenance process.
+	if err := db.WithTx(ctx, h.pool, func(tx pgx.Tx) error {
+		if err := auth.RecheckInTx(ctx, tx); err != nil {
+			return err
 		}
+		return auth.CheckDeadline(ctx, tx)
+	}); err != nil {
+		stop("backup.restore_refused", "authorization")
+		httpx.Fail(w, 409, "access_changed", "Unable to confirm current access. Nothing was restored.")
+		return
 	}
-	h.endRestore()
-
-	switch {
-	case errors.Is(err, ErrNotBackup):
+	err = h.store.RestorePending(ctx, name)
+	if errors.Is(err, ErrNotBackup) {
+		stop("backup.restore_refused", "validation")
 		httpx.Fail(w, http.StatusUnprocessableEntity, "validation", "This file is not a database backup, so nothing was restored.")
 		return
-	case errors.Is(err, errAfter):
-		slog.Error("after restore", "err", err)
-		httpx.Fail(w, http.StatusInternalServerError, "restore_incomplete",
-			"The backup was restored, but bringing it up to this version of the app failed, so the app stays closed to business requests. "+
-				"Run api -release -while-serving on the server to finish it: "+err.Error())
-		return
-	case err != nil:
-		slog.Error("restore backup", "err", err)
-		httpx.Fail(w, http.StatusInternalServerError, "restore_failed", "Nothing was restored: "+err.Error())
+	}
+	if err != nil {
+		stop("backup.restore_failed", "restore")
+		slog.Error("restore backup")
+		httpx.Fail(w, http.StatusInternalServerError, "restore_failed", "Nothing was restored. Verify the selected backup and server configuration.")
 		return
 	}
-	// Written into the restored database, which may not know this user (so by email, not by id)
-	// or even this company.
+
+	// The database has committed. A release failure cannot undo the restore.
+	h.pool.Reset()
+	err = h.afterRestore(ctx)
+	if err != nil {
+		h.incomplete.Store(true)
+	}
+	// The restored database may not know the original actor or company.
+	// Keep the actor ID in details even when a foreign key cannot be used.
+	noteCtx, done := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer done()
+	details["committed"], details["stage"] = true, "complete"
 	entry := audit.Entry{Action: "backup.restored", Entity: "backup", EntityID: name,
-		IP: httpx.ClientIP(r), UserAgent: r.UserAgent(), Details: who}
+		IP: httpx.ClientIP(r), UserAgent: r.UserAgent(), Details: details}
+	if err != nil {
+		entry.Action, entry.Result = "backup.restore_incomplete", "failed"
+		details["stage"] = "release"
+	}
 	if sc := authz.ScopeFrom(r.Context()); sc != nil {
 		var known bool
-		if h.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM companies WHERE id = $1)`, sc.Perms.Company.ID).Scan(&known) == nil && known {
+		if h.pool.QueryRow(noteCtx, `SELECT EXISTS (SELECT 1 FROM companies WHERE id = $1)`, sc.Perms.Company.ID).Scan(&known) == nil && known {
 			entry.CompanyID = &sc.Perms.Company.ID
 		}
 	}
-	audit.Write(ctx, h.pool, entry)
+	audit.Write(noteCtx, h.pool, entry)
+	h.endRestore()
+	if err != nil {
+		slog.Error("after restore")
+		httpx.Fail(w, http.StatusInternalServerError, "restore_incomplete",
+			"The backup was restored, but bringing it up to this version of the app failed, so the app stays closed to business requests. "+
+				"Run api -release -while-serving on the server to finish it.")
+		return
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"restored": name, "safetyCopy": safety.Name})
 }
-
-var errAfter = errors.New("after restore")
 
 // endRestore lets requests in again (Guard still holds them back after a failed release) and has
 // readiness check again before the answer goes out.

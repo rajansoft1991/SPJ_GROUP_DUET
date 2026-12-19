@@ -52,7 +52,7 @@ npm install
 npm run dev
 ```
 
-If port 3000 is taken, Next picks the next free port. Then set `APP_BASE_URL` in `backend\.env` to that address, so password-reset and invitation links in emails point to the right place. In development those emails are written to the API log instead of being sent.
+If port 3000 is taken, Next picks the next free port. Then set `APP_BASE_URL` in `backend\.env` to that address, so password-reset and invitation links in emails point to the right place. Without SMTP, delivery is disabled and no links are logged. Use a private local SMTP sink with synthetic accounts for development.
 
 **Email.** To send invoices and reset or invitation links by email, set an SMTP account in `backend\.env`:
 
@@ -114,6 +114,11 @@ access comes only from a category, sub-category or type grant. This is **off** u
 administrator has run `scripts\operational-scope-review.sql` (read-only) and fixed what it lists;
 then set `OPERATIONAL_SCOPE=enforce` in `backend\.env`. See `docs/OPERATIONAL_VIEWS.md`.
 
+A grant at a category, sub-category or type of business alone still opens the company today. With
+`ACCESS_SCOPE=enforce` it gives nothing, and only grants at the group, a company or a branch count
+(a company or branch grant can be narrowed to types). Off by default; see
+`docs/F24_ACCESS_ENFORCEMENT.md`.
+
 ## Administration
 
 Under **Administration** in each company. It needs the permission for the whole company; a role limited to one branch never opens it.
@@ -154,7 +159,10 @@ Anyone can turn it on under **My account → Sign-in and security**, with an aut
 - **Sign-in:** the password gives a 5-minute step, not a session. A code is accepted once, within 30 seconds either side. Five wrong codes end the step, and wrong codes count towards the 15-minute account lock like wrong passwords.
 - **My account:** make new recovery codes or turn it off, both with the password and a current code.
 - **Administrators** (group admins, on the user page): *Required* makes it compulsory. A user who has not set it up can then sign in only to set it up; every other screen answers *mfa_setup_required*. *Reset* is for a lost phone: it removes the app and recovery codes and signs the user out everywhere.
-- **Admins (later):** with `MFA_FOR_ADMINS=true`, super admins, group admins and company admins must use two-step sign-in and cannot turn it off; their user page shows it as *required for admins*. It is **off by default** for now, so everyone signs in with just a password.
+- **Privileged users (on by default since B05 F25, owner decision 2026-12-17):** super admins, group and company admins, and anyone whose role can change users or roles, approve payments, journals, bank or period entries, change payroll, or change employee records must use two-step sign-in and cannot turn it off; their user page shows it as *required for admins*. At the next sign-in they can only set it up. `MFA_FOR_ADMINS=false` turns this off. Everyone else may turn it on for themselves.
+- **Emergency recovery (lost phone and lost recovery codes):** on the server console, `api -mfa-reset <email> -operator "<name>" -reason "<why>"` removes the app and codes, signs the user out everywhere, mails them and writes `auth.mfa_emergency_reset` to the audit log. It needs database access, so it cannot be run from the web.
+- **Audit trail (B05 F27):** entries cannot be changed or deleted; if one cannot be written the change is not saved, the super admins get a mail and the entry waits in `BACKUP_DIR/audit-spool`; once the database works again, run `api -audit-reconcile` on the server. Security incidents (account locked, token reused, rights changed, many exports) are mailed to the super admins. See docs/F27_AUDIT.md.
+- **Session limits:** a session ends after 15 minutes without activity (`SESSION_IDLE_TIMEOUT`) and at most 8 hours after sign-in (`REFRESH_TOKEN_TTL`), whatever is happening; both are owner decisions of 2026-12-17.
 - **Storage:** the app secret is encrypted with AES-256-GCM using `MFA_ENCRYPTION_KEY`; recovery codes and the sign-in step are kept only as SHA-256 hashes. In development an unset key is derived from `JWT_SECRET`; elsewhere the API refuses to start without it. `scripts\dev-db.ps1 init` writes a random one into a new `.env`.
 - Every change, and every sign-in with a code or recovery code, is in the audit log. Emails tell the user when it is turned on, off, reset, or a recovery code is used.
 

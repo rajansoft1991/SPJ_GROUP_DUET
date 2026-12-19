@@ -2,7 +2,6 @@ package orders
 
 import (
 	"bytes"
-	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -499,7 +498,7 @@ func (h *Handler) export(k *kind) http.HandlerFunc {
 		}
 		var buf bytes.Buffer
 		buf.Write([]byte{0xEF, 0xBB, 0xBF})
-		cw := csv.NewWriter(&buf)
+		cw := tax.NewCSVWriter(&buf)
 		partyHead := "Customer"
 		if k.purchase {
 			partyHead = "Supplier"
