@@ -8,7 +8,7 @@
 #
 # "restrict" turns off port, agent and X11 forwarding and the terminal. Then:
 #   check-key   may run only:  check                      (the read-only server check)
-#   deploy-key  may run only:  status | deploy <40-hex> [run-id]
+#   deploy-key  may run only:  status | deploy <40-hex> [run-id [manual]]
 # A key line without a mode, or any other command, is refused and logged (first 80 safe characters).
 set -eu
 SPJ_ROOT=${SPJ_ROOT:-/opt/spj-group-duet}
@@ -27,7 +27,7 @@ refuse() {
 	note refused
 	case "$keymode" in
 		check-key) echo "refused: this key may only run: check" >&2 ;;
-		deploy-key) echo "refused: this key may only run: status, deploy <40-hex commit> [run id]" >&2 ;;
+		deploy-key) echo "refused: this key may only run: status, deploy <40-hex commit> [run id [manual]]" >&2 ;;
 		*) echo "refused: the key has no gate mode" >&2 ;;
 	esac
 	exit 126
@@ -49,16 +49,17 @@ deploy-key:status)
 	note allowed
 	exec sh "$SPJ_ROOT/deploy/production/deploy.sh" status ;;
 deploy-key:deploy)
-	{ [ $# -eq 2 ] || [ $# -eq 3 ]; } || refuse
+	{ [ $# -eq 2 ] || [ $# -eq 3 ] || [ $# -eq 4 ]; } || refuse
 	printf '%s' "$2" | grep -Eq '^[0-9a-f]{40}$' || refuse
 	[ $# -eq 2 ] || printf '%s' "$3" | grep -Eq '^[0-9]{1,20}$' || refuse
+	[ $# -lt 4 ] || [ "$4" = manual ] || refuse
 	note allowed
 	# The deploy script of the commit already on the server runs first; it refuses anything but the
 	# tip of origin/main. It runs in its own session with its output in a log file, so a dropped SSH
 	# connection never stops a deploy half-way; the output is streamed back while it runs.
 	mkdir -p "$SPJ_LOG_DIR"
 	log="$SPJ_LOG_DIR/deploy-$(date -u +%Y%m%dT%H%M%SZ)-$(printf '%.12s' "$2").log"
-	setsid sh "$SPJ_ROOT/deploy/production/deploy.sh" deploy "$2" "${3:-}" > "$log" 2>&1 < /dev/null &
+	setsid sh "$SPJ_ROOT/deploy/production/deploy.sh" deploy "$2" "${3:-}" ${4:+"$4"} > "$log" 2>&1 < /dev/null &
 	pid=$!
 	tail -n +1 --pid="$pid" -f "$log" 2>/dev/null || true
 	rc=0

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Failure and rollback scenarios for deploy/production (INFRA-01, Phase 19), on a real Docker engine
-# with a throwaway "server" tree. Synthetic data only; nothing outside the temporary folder and the
-# throwaway compose project "spj" is touched. Run from a clean checkout:
+# with a throwaway "server" tree. Synthetic data only. Every Docker resource it makes is named with
+# its own prefix (SPJ_TEST_PREFIX, default spjtest<random>): compose project, containers, volumes,
+# network and images. It refuses to run with the production names, when its prefix is already in
+# use, or on a server that has the production state folder; and it proves at the end that
+# production-like "spj" sentinel resources were not touched. Run from a clean checkout:
 #
 #   deploy/production/tests/scenarios.sh            # all scenarios
 #   SCENARIOS="first second build" deploy/production/tests/scenarios.sh
@@ -10,7 +13,20 @@
 # "Production deploy scripts (INFRA-01)" runs it on every pull request that changes deploy/.
 set -uo pipefail
 repo=$(git rev-parse --show-toplevel)
+
+# --- isolation (Correction Round 5) -------------------------------------------------------------
+SPJT=${SPJ_TEST_PREFIX:-spjtest$(od -An -N4 -tx4 /dev/urandom | tr -d ' \n')}
+case "$SPJT" in spj | "" | *[!a-z0-9-]* | -* ) echo "REFUSED: test prefix '$SPJT' must be lower-case letters, digits or '-' and not the production name 'spj'" >&2; exit 2 ;; esac
+for d in /var/lib/spj-group-duet /opt/spj-group-duet; do
+	[ ! -e "$d" ] || [ -n "${SPJ_TEST_ALLOW_ON_SERVER:-}" ] || { echo "REFUSED: $d exists: this looks like a production server; run the scenarios elsewhere" >&2; exit 2; }
+done
+if [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$SPJT")$(docker volume ls -q --filter "name=^${SPJT}_")$(docker image ls -q "$SPJT-api")$(docker image ls -q "$SPJT-web")" ]; then
+	echo "REFUSED: Docker resources named $SPJT already exist; choose another SPJ_TEST_PREFIX" >&2; exit 2
+fi
+export SPJT SPJ_COMPOSE_PROJECT=$SPJT SPJ_IMAGE_PREFIX=$SPJT
+
 T=${SPJ_TEST_DIR:-$(mktemp -d /tmp/spj-infra-XXXXXX)}
+case "$T" in /var/lib/spj-group-duet* | /opt/spj-group-duet*) echo "REFUSED: test folder $T is a production path" >&2; exit 2 ;; esac
 export SPJ_ROOT=$T/opt SPJ_VAR=$T/var SPJ_LOG_DIR=$T/log SPJ_MIN_FREE_GB=${SPJ_MIN_FREE_GB:-3} SPJ_HEALTH_WAIT=${SPJ_HEALTH_WAIT:-150}
 P=$SPJ_ROOT/deploy/production
 # Fault injection (tests/fault-bin): docker and git pass straight through unless a fault file exists.
@@ -18,6 +34,59 @@ export SPJ_FAULT_DIR=$T/faults
 export PATH="$repo/deploy/production/tests/fault-bin:$PATH"
 fault() { mkdir -p "$SPJ_FAULT_DIR"; printf '%s' "${2:-}" > "$SPJ_FAULT_DIR/$1"; }
 nofault() { rm -rf "$SPJ_FAULT_DIR"; }
+
+# Production-like sentinels: the real names (project "spj", volume spj_pgdata, network spj_default,
+# container spj-db-1, images spj-api:latest and spj-web:latest). Made only where missing (and removed
+# again at the end); whatever exists is recorded, and must be exactly the same after the run.
+sentinel_made=()
+sentinel_state() {
+	{
+		docker ps -a --filter label=com.docker.compose.project=spj --format '{{.ID}} {{.Names}} {{.Image}} {{.CreatedAt}}' | sort
+		docker volume ls -q --filter name=^spj_ | sort
+		docker network ls -q --filter name=^spj_default$ | sort
+		for i in spj-api:latest spj-web:latest; do echo "$i $(docker image inspect -f '{{.Id}}' "$i" 2>/dev/null)"; done
+		docker run --rm -v spj_pgdata:/d:ro postgres:17-alpine cat /d/SENTINEL 2>/dev/null
+	} 2>/dev/null
+}
+sentinel_setup() {
+	if [ -n "$(docker ps -q --filter label=com.docker.compose.project=spj)" ]; then
+		echo "REFUSED: running containers of the production project 'spj' exist on this Docker engine" >&2; exit 2
+	fi
+	docker image inspect postgres:17-alpine >/dev/null 2>&1 || docker pull -q postgres:17-alpine >/dev/null
+	if ! docker volume inspect spj_pgdata >/dev/null 2>&1; then
+		docker volume create --label com.docker.compose.project=spj spj_pgdata >/dev/null && sentinel_made+=(volume:spj_pgdata)
+		docker run --rm -v spj_pgdata:/d postgres:17-alpine sh -c 'echo "production sentinel $(date -u)" > /d/SENTINEL' >/dev/null
+	fi
+	if ! docker network inspect spj_default >/dev/null 2>&1; then
+		docker network create --label com.docker.compose.project=spj spj_default >/dev/null && sentinel_made+=(network:spj_default)
+	fi
+	if ! docker container inspect spj-db-1 >/dev/null 2>&1; then
+		docker create --name spj-db-1 --label com.docker.compose.project=spj --label com.docker.compose.service=db \
+			--network spj_default -v spj_pgdata:/var/lib/postgresql/data postgres:17-alpine sleep 1d >/dev/null && sentinel_made+=(container:spj-db-1)
+	fi
+	for i in spj-api:latest spj-web:latest; do
+		if ! docker image inspect "$i" >/dev/null 2>&1; then docker tag postgres:17-alpine "$i" && sentinel_made+=("image:$i"); fi
+	done
+	sentinel_state > "$T/sentinel.before"
+}
+sentinel_remove() {
+	for r in "${sentinel_made[@]}"; do
+		case "$r" in
+			container:*) docker rm -f "${r#*:}" >/dev/null 2>&1 ;;
+			network:*) docker network rm "${r#*:}" >/dev/null 2>&1 ;;
+			volume:*) docker volume rm "${r#*:}" >/dev/null 2>&1 ;;
+			image:*) docker image rm "${r#*:}" >/dev/null 2>&1 ;;
+		esac
+	done
+	sentinel_made=()
+}
+# The test project's own resources only: its compose project (with its volumes), then its images.
+test_cleanup() {
+	(cd "$SPJ_ROOT/deploy" 2>/dev/null && . "$P/lib.sh" && spj_env && [ "$COMPOSE_PROJECT_NAME" = "$SPJT" ] && docker compose down -v --remove-orphans) >/dev/null 2>&1 || true
+	docker ps -aq --filter "label=com.docker.compose.project=$SPJT" | xargs -r docker rm -f >/dev/null 2>&1 || true
+	docker volume ls -q --filter "name=^${SPJT}_" | xargs -r docker volume rm >/dev/null 2>&1 || true
+	docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E "^${SPJT}-(api|web):" | xargs -r docker image rm -f >/dev/null 2>&1 || true
+}
 pass=0 failn=0
 results=()
 
@@ -26,8 +95,8 @@ bad() { failn=$((failn+1)); results+=("FAIL $1"); echo "FAIL: $1"; }
 check() { local name=$1; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
 
 dcp() { (cd "$SPJ_ROOT/deploy" && . "$P/lib.sh" && spj_env && docker compose "$@"); }
-state() { docker inspect -f '{{.State.Status}}' "spj-$1-1" 2>/dev/null || echo none; }
-health() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "spj-$1-1" 2>/dev/null || echo none; }
+state() { docker inspect -f '{{.State.Status}}' "${SPJT}-$1-1" 2>/dev/null || echo none; }
+health() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "${SPJT}-$1-1" 2>/dev/null || echo none; }
 schema() { dcp exec -T db psql -X -U spj -d spj -Atc "SELECT coalesce(max(version_id),0) FROM goose_db_version WHERE is_applied"; }
 current() { cat "$SPJ_VAR/state/current_commit" 2>/dev/null; }
 last_result() { tail -n 1 "$SPJ_LOG_DIR/deploy.log" | sed -n 's/.*"result":"\([^"]*\)".*/\1/p'; }
@@ -61,7 +130,7 @@ manual_recover() {
 	git -C "$SPJ_ROOT" checkout -q --detach "$(current)"
 	lbl() { docker image inspect -f '{{ index .Config.Labels "org.spj-group-duet.commit" }}' "$1" 2>/dev/null; }
 	for i in api web; do
-		if [ "$(lbl spj-$i:previous)" = "$(current)" ]; then docker tag spj-$i:previous spj-$i:latest; fi
+		if [ "$(lbl ${SPJT}-$i:previous)" = "$(current)" ]; then docker tag ${SPJT}-$i:previous ${SPJT}-$i:latest; fi
 	done
 	dcp up -d --no-build >/dev/null 2>&1
 	wait_serving && resolve_tty
@@ -71,7 +140,7 @@ manual_recover() {
 move_on() { # move_on TIP
 	nofault
 	git -C "$SPJ_ROOT" checkout -q --detach "$1"
-	for i in api web; do docker tag "spj-$i:$1" "spj-$i:latest"; done
+	for i in api web; do docker tag "${SPJT}-$i:$1" "${SPJT}-$i:latest"; done
 	dcp up -d --no-build >/dev/null 2>&1
 	wait_serving && resolve_tty && echo "$1" > "$SPJ_VAR/state/current_commit"
 }
@@ -106,14 +175,17 @@ setup_tree() {
 }
 
 cleanup() {
-	dcp down -v --remove-orphans >/dev/null 2>&1 || true
+	test_cleanup
+	sentinel_remove
 	[ -n "${SPJ_TEST_KEEP:-}" ] || rm -rf "$T" 2>/dev/null || true
 }
 trap cleanup EXIT
 
 want() { [ -z "${SCENARIOS:-}" ] || [[ " $SCENARIOS " == *" $1 "* ]]; }
 
-echo "test tree: $T"
+echo "test tree: $T (Docker prefix $SPJT)"
+mkdir -p "$T"
+sentinel_setup
 setup_tree
 check "secrets: files 600 in a 700 folder outside the checkout" sh "$P/spj-ops" check
 check "secrets: gen-secrets never replaces a key" bash -c "a=\$(sha256sum $SPJ_VAR/secrets/api.env); sh $P/spj-ops gen-secrets >/dev/null; [ \"\$a\" = \"\$(sha256sum $SPJ_VAR/secrets/api.env)\" ]"
@@ -158,14 +230,14 @@ if want first; then
 	check "role query error refused before any change" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'could not be read' $T/last.log && [ ! -f $SPJ_VAR/state/IN_PROGRESS ]"
 	nofault
 	check "first deploy on a fresh database" deploy "$tip" 1
-	check "first deploy: api, web, caddy, db healthy" bash -c '[ "$(docker inspect -f "{{.State.Health.Status}}" spj-api-1)" = healthy ] && [ "$(docker inspect -f "{{.State.Health.Status}}" spj-web-1)" = healthy ] && [ "$(docker inspect -f "{{.State.Health.Status}}" spj-caddy-1)" = healthy ]'
-	check "first deploy: the API serves with the runtime login" bash -c "docker logs spj-api-1 2>&1 | grep -q 'serves with a runtime login.*login=spj_runtime'"
+	check "first deploy: api, web, caddy, db healthy" bash -c '[ "$(docker inspect -f "{{.State.Health.Status}}" ${SPJT}-api-1)" = healthy ] && [ "$(docker inspect -f "{{.State.Health.Status}}" ${SPJT}-web-1)" = healthy ] && [ "$(docker inspect -f "{{.State.Health.Status}}" ${SPJT}-caddy-1)" = healthy ]'
+	check "first deploy: the API serves with the runtime login" bash -c "docker logs ${SPJT}-api-1 2>&1 | grep -q 'serves with a runtime login.*login=spj_runtime'"
 	check "first deploy: runtime is not superuser, cannot bypass RLS, owns nothing" bash -c "cd $SPJ_ROOT/deploy && . $P/lib.sh && spj_env && [ \"\$(docker compose exec -T db psql -X -U spj -d spj -Atc \"SELECT rolsuper::text||rolbypassrls::text||rolcreaterole::text FROM pg_roles WHERE rolname='spj_runtime'\")\" = falsefalsefalse ] && [ \"\$(docker compose exec -T db psql -X -U spj -d spj -Atc \"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND pg_get_userbyid(c.relowner) <> 'spj_owner'\")\" = 0 ]"
 	check "first deploy: no secret in the logs; no superuser or owner password in the API" bash -c "
 		for k in \$(sed -n 's/^[A-Z_]*=\\([0-9a-f]\\{64\\}\\)\$/\\1/p' $SPJ_VAR/secrets/*.env); do grep -rqF \"\$k\" $SPJ_LOG_DIR $T/last.log && exit 1; done
-		for k in \$(sed -n 's/^POSTGRES_PASSWORD=//p;s/^SPJ_OWNER_PASSWORD=//p' $SPJ_VAR/secrets/*.env); do docker inspect spj-api-1 spj-web-1 | grep -qF \"\$k\" && exit 1; done; exit 0"
+		for k in \$(sed -n 's/^POSTGRES_PASSWORD=//p;s/^SPJ_OWNER_PASSWORD=//p' $SPJ_VAR/secrets/*.env); do docker inspect ${SPJT}-api-1 ${SPJT}-web-1 | grep -qF \"\$k\" && exit 1; done; exit 0"
 	check "first deploy: recorded" test "$(current)" = "$tip"
-	check "first deploy: schema verified equal to the build" bash -c "tail -n 1 $SPJ_LOG_DIR/deploy.log | grep -q '\"result\":\"deployed\"' && [ \"$(schema)\" = \"\$(docker run --rm --no-healthcheck spj-api:latest -schema-version)\" ]"
+	check "first deploy: schema verified equal to the build" bash -c "tail -n 1 $SPJ_LOG_DIR/deploy.log | grep -q '\"result\":\"deployed\"' && [ \"$(schema)\" = \"\$(docker run --rm --no-healthcheck ${SPJT}-api:latest -schema-version)\" ]"
 fi
 
 if want backup; then
@@ -233,7 +305,7 @@ if want backupfail; then
 	sed -i 's/^BACKUP_MIN_FREE_MB=.*/BACKUP_MIN_FREE_MB=99999999/' "$SPJ_VAR/config/compose.env"
 	deploy "$tip" 9
 	check "backup failure: previous release verified serving" bash -c "$(declare -f last_result last_detail verified_back_out); SPJ_LOG_DIR=$SPJ_LOG_DIR SPJ_VAR=$SPJ_VAR verified_back_out backup-failed && [ \"$(current)\" = $before ]"
-	sleep 5; check "backup failure: serving again" bash -c "for i in \$(seq 40); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' spj-api-1)\" = healthy ] && exit 0; sleep 3; done; exit 1"
+	sleep 5; check "backup failure: serving again" bash -c "for i in \$(seq 40); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' ${SPJT}-api-1)\" = healthy ] && exit 0; sleep 3; done; exit 1"
 	sed -i 's/^BACKUP_MIN_FREE_MB=.*/BACKUP_MIN_FREE_MB=1024/' "$SPJ_VAR/config/compose.env"
 	deploy "$tip" 10; check "after the backup failure is fixed, deploy works" test "$(current)" = "$tip"
 fi
@@ -245,7 +317,7 @@ if want migfail; then
 	before=$(current)
 	deploy "$tip" 11
 	check "migration failure (nothing applied): previous release verified serving" bash -c "$(declare -f last_result last_detail verified_back_out); SPJ_LOG_DIR=$SPJ_LOG_DIR SPJ_VAR=$SPJ_VAR verified_back_out release-failed && [ \"$(schema)\" = $s0 ] && [ \"$(current)\" = $before ]"
-	sleep 5; check "migration failure: serving again" bash -c "for i in \$(seq 40); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' spj-api-1)\" = healthy ] && exit 0; sleep 3; done; exit 1"
+	sleep 5; check "migration failure: serving again" bash -c "for i in \$(seq 40); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' ${SPJT}-api-1)\" = healthy ] && exit 0; sleep 3; done; exit 1"
 	git -C "$work" rm -q "$(ls "$work"/backend/internal/db/migrations/*infra01_bad.sql)"
 	tip=$(commit "test: failing migration removed"); deploy "$tip" 12
 	check "after removing the bad migration, deploy works" test "$(current)" = "$tip"
@@ -269,7 +341,7 @@ if want partial; then
 	printf 'RESTORE\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" restore "$b") > "$T/restore.log" 2>&1
 	check "restore of the protected backup with separate logins" bash -c "grep -q 'Restored ' $T/restore.log && [ \"$(schema)\" = $s0 ]"
 	grep -q 'Restored ' "$T/restore.log" || { echo "--- restore output:"; tail -n 40 "$T/restore.log"; }
-	check "after the restore: serving" bash -c "for i in \$(seq 50); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' spj-api-1 2>/dev/null)\" = healthy ] && exit 0; sleep 3; done; exit 1"
+	check "after the restore: serving" bash -c "for i in \$(seq 50); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' ${SPJT}-api-1 2>/dev/null)\" = healthy ] && exit 0; sleep 3; done; exit 1"
 	check "after the restore: objects still owned by the schema owner" bash -c "cd $SPJ_ROOT/deploy && . $P/lib.sh && spj_env && [ \"\$(docker compose exec -T db psql -X -U spj -d spj -Atc \"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND pg_get_userbyid(c.relowner) <> 'spj_owner'\")\" = 0 ]"
 	resolve_tty
 	check "resolve clears the failure" test ! -f "$SPJ_VAR/state/FAILED"
@@ -306,7 +378,7 @@ if want recover; then
 	check "  deploy after recovery" test "$(current)" = "$tip"
 
 	# New web never healthy, then the previous web is not healthy either.
-	printf 'FROM spj-web:latest\nCMD ["node", "-e", "setTimeout(()=>{},1e9)"]\n' | docker build -q -t spj-web:brokenprev - >/dev/null
+	printf 'FROM %s-web:latest\nCMD ["node", "-e", "setTimeout(()=>{},1e9)"]\n' "$SPJT" | docker build -q -t "$SPJT-web:brokenprev" - >/dev/null
 	cp "$work/frontend/Dockerfile" "$T/Dockerfile.web"
 	sed -i 's#^CMD \["node", "server.js"\]#CMD ["node", "-e", "setTimeout(()=>{},1e9)"]#' "$work/frontend/Dockerfile"
 	tip=$(commit "test: web never healthy, recovery unhealthy")
@@ -348,7 +420,7 @@ if want dbstate; then
 	check "release reports success but the schema read disagrees: unresolved" bash -c "$(declare -f last_result state unresolved_now); SPJ_LOG_DIR=$SPJ_LOG_DIR SPJ_VAR=$SPJ_VAR unresolved_now && grep -q 'reason=the release reported success but the schema is' $SPJ_VAR/state/FAILED"
 	nofault
 	# The release did apply its migration, so the operator moves on by deploying that commit's images.
-	for i in api web; do docker tag spj-$i:"$tip" spj-$i:latest; done
+	for i in api web; do docker tag ${SPJT}-$i:"$tip" ${SPJT}-$i:latest; done
 	git -C "$SPJ_ROOT" checkout -q --detach "$tip"; dcp up -d --no-build >/dev/null 2>&1; wait_serving; resolve_tty
 	echo "$tip" > "$SPJ_VAR/state/current_commit"
 fi
@@ -421,16 +493,16 @@ if want cr3; then
 	SPJ_VERIFY_WAIT=10 deploy "$cur0" 60; rc=$?
 	check "deployed commit with web stopped: refused, nothing started" bash -c "[ $rc != 0 ] && [ \"$(last_result)\" = refused ] && grep -q 'not verified serving (web is not healthy)' $T/last.log && [ \"$(state web)\" != running ]"
 	dcp start web >/dev/null 2>&1; wait_serving
-	api_id=$(docker image inspect -f '{{.Id}}' spj-api:latest)
-	printf 'FROM postgres:17-alpine\nLABEL org.spj-group-duet.commit=0000000000000000000000000000000000000000\n' | docker build -q -t spj-api:latest - >/dev/null
+	api_id=$(docker image inspect -f '{{.Id}}' ${SPJT}-api:latest)
+	printf 'FROM postgres:17-alpine\nLABEL org.spj-group-duet.commit=0000000000000000000000000000000000000000\n' | docker build -q -t ${SPJT}-api:latest - >/dev/null
 	SPJ_VERIFY_WAIT=10 deploy "$cur0" 61
-	check "deployed commit whose latest image is another commit's: refused" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'spj-api:latest is not the image of' $T/last.log"
-	docker tag "$api_id" spj-api:latest
-	web_id=$(docker image inspect -f '{{.Id}}' spj-web:latest)
-	printf 'FROM spj-web:latest\nLABEL org.spj-group-duet.test=other\n' | docker build -q -t spj-web:latest - >/dev/null
+	check "deployed commit whose latest image is another commit's: refused" bash -c "[ \"$(last_result)\" = refused ] && grep -q '${SPJT}-api:latest is not the image of' $T/last.log"
+	docker tag "$api_id" ${SPJT}-api:latest
+	web_id=$(docker image inspect -f '{{.Id}}' ${SPJT}-web:latest)
+	printf 'FROM %s-web:latest\nLABEL org.spj-group-duet.test=other\n' "$SPJT" | docker build -q -t "$SPJT-web:latest" - >/dev/null
 	SPJ_VERIFY_WAIT=10 deploy "$cur0" 62
-	check "deployed commit whose running web container is not the latest image: refused" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'running web container is not spj-web:latest' $T/last.log"
-	docker tag "$web_id" spj-web:latest
+	check "deployed commit whose running web container is not the latest image: refused" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'running web container is not ${SPJT}-web:latest' $T/last.log"
+	docker tag "$web_id" ${SPJT}-web:latest
 	deploy "$cur0" 63; rc=$?
 	check "deployed commit verified serving: success, nothing changed" bash -c "[ $rc = 0 ] && [ \"$(last_result)\" = already-deployed ] && [ \"$(current)\" = $cur0 ]"
 
@@ -540,20 +612,46 @@ if want cr4; then
 	SSH_ORIGINAL_COMMAND="deploy $tip 84" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1
 	check "  the retry after the lock is free deploys" test "$(current)" = "$tip"
 
-	# 3. After a manual rollback the record follows production, so redeploying the rolled-back-from
-	# commit runs a full deploy (it is not "already deployed", and it is not refused).
+	# 3. After a manual rollback the record follows production, and a durable server-side guard
+	# (Correction Round 5) refuses every automatic deploy of the rolled-back-from commit, whatever
+	# GitHub's deploy status says (missing, unreadable, or a queued retry). A manual deploy of it, or a
+	# newer commit, runs a full, verified deploy and clears the guard.
 	c0=$(current)
 	add_mig infra01_rb "CREATE TABLE infra01_rollback_probe (id int);"
 	x=$(commit "test: release to roll back from"); deploy "$x" 85
 	check "release with a migration deployed" test "$(current)" = "$x"
 	br=$(dcp run --rm --no-deps -T --entrypoint sh backup -c 'ls -1t /backups/before-release-*.dump | head -n 1' < /dev/null | xargs -n1 basename)
-	for i in api web; do docker tag "spj-$i:previous" "spj-$i:latest"; done
+	for i in api web; do docker tag "${SPJT}-$i:previous" "${SPJT}-$i:latest"; done
 	printf 'ROLLBACK\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" rollback "$br" "$c0") > "$T/rollback.log" 2>&1; rrc=$?
 	check "manual rollback with spj-ops: the record follows (current commit = the rolled-back-to one)" bash -c "[ $rrc = 0 ] && [ \"$(current)\" = $c0 ] && [ \"$(last_result)\" = manual-rollback ] && grep -q 'Rolled back to' $T/rollback.log"
 	[ "$rrc" = 0 ] || tail -n 30 "$T/rollback.log"
+	check "  the rollback guard records the rolled-back-from commit" grep -q "^$x rolled back by hand to $c0 " "$S/rolled-back-commits"
 	wait_serving
-	deploy "$x" 86
-	check "  redeploying the rolled-back-from commit runs a full, verified deploy" bash -c "[ \"$(last_result)\" = deployed ] && [ \"$(current)\" = $x ] && grep -q 'release: migrations' $T/last.log"
+	# GitHub's status missing or unreadable means the workflow's own check lets an automatic run
+	# through: the server refuses it (exit 1, not the busy 75 that would be retried), twice, as a
+	# queued retry would. Through the gate, exactly as the workflow calls it.
+	for r in 86 87; do
+		SSH_ORIGINAL_COMMAND="deploy $x $r" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1; arc=$?
+		check "  automatic deploy of the rolled-back-from commit (run $r): refused, exit 1, nothing changed" bash -c "[ $arc = 1 ] && grep -q 'was rolled back by hand' $T/last.log && [ \"$(current)\" = $c0 ] && [ \"$(last_result)\" = refused ]"
+	done
+	check "  still serving the rolled-back-to release" serving
+	# Fail closed: a guard file that cannot be read refuses an automatic deploy too.
+	chmod 000 "$S/rolled-back-commits"
+	SSH_ORIGINAL_COMMAND="deploy $x 88" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1; arc=$?
+	chmod 600 "$S/rolled-back-commits"
+	check "  unreadable rollback guard: automatic deploy refused" bash -c "[ $arc = 1 ] && grep -q 'cannot be read' $T/last.log && [ \"$(current)\" = $c0 ]"
+	SSH_ORIGINAL_COMMAND="deploy $x 89 manual" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1
+	check "  manual redeploy of the rolled-back-from commit runs a full, verified deploy and clears the guard" bash -c "[ \"$(last_result)\" = deployed ] && [ \"$(current)\" = $x ] && grep -q 'release: migrations' $T/last.log && [ ! -e $S/rolled-back-commits ]"
+	check "  serving" serving
+	# Roll back again, then a newer commit deploys automatically (the owner's new decision).
+	for i in api web; do docker tag "${SPJT}-$i:previous" "${SPJT}-$i:latest"; done
+	br=$(dcp run --rm --no-deps -T --entrypoint sh backup -c 'ls -1t /backups/before-release-*.dump | head -n 1' < /dev/null | xargs -n1 basename)
+	printf 'ROLLBACK\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" rollback "$br" "$c0") > "$T/rollback.log" 2>&1; rrc=$?
+	wait_serving
+	check "  second manual rollback guarded" bash -c "[ $rrc = 0 ] && [ \"$(current)\" = $c0 ] && grep -q '^$x ' $S/rolled-back-commits"
+	echo "y $(date +%s)" >> "$work/docs/ENVIRONMENTS.md"; y=$(commit "test: newer commit after the rollback")
+	SSH_ORIGINAL_COMMAND="deploy $y 90" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1
+	check "  a newer commit deploys automatically and clears the guard" bash -c "[ \"$(last_result)\" = deployed ] && [ \"$(current)\" = $y ] && [ ! -e $S/rolled-back-commits ]"
 	check "  serving" serving
 fi
 
@@ -574,7 +672,7 @@ if want health; then
 	SPJ_HEALTH_WAIT=60 deploy "$tip" 16
 	check "health failure (no migration): previous release verified serving" bash -c "$(declare -f last_result last_detail verified_back_out); SPJ_LOG_DIR=$SPJ_LOG_DIR SPJ_VAR=$SPJ_VAR verified_back_out health-failed && [ \"$(current)\" = $before ]"
 	dcp exec -T db psql -X -q -U spj -d spj -c "ALTER SYSTEM RESET autovacuum" -c "SELECT pg_reload_conf()" < /dev/null >/dev/null
-	check "health failure: serving again" bash -c "for i in \$(seq 40); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' spj-web-1)\" = healthy ] && exit 0; sleep 3; done; exit 1"
+	check "health failure: serving again" bash -c "for i in \$(seq 40); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' ${SPJT}-web-1)\" = healthy ] && exit 0; sleep 3; done; exit 1"
 	cp "$T/Dockerfile.web" "$work/frontend/Dockerfile"
 	tip=$(commit "test: web fixed"); deploy "$tip" 17; check "fixed web deploys" test "$(current)" = "$tip"
 fi
@@ -585,7 +683,7 @@ if want interrupt; then
 	setsid sh "$P/deploy.sh" deploy "$tip" 18 > "$T/int.log" 2>&1 & pid=$!
 	for _ in $(seq 120); do grep -q 'release: migrations' "$T/int.log" && break; sleep 1; done
 	sleep 3
-	kill -9 -- -"$pid" 2>/dev/null; docker ps -q --filter name=spj-api-run | xargs -r docker kill >/dev/null
+	kill -9 -- -"$pid" 2>/dev/null; docker ps -q --filter name=${SPJT}-api-run | xargs -r docker kill >/dev/null
 	sleep 2
 	check "interrupted deploy: api and web stay stopped" bash -c "[ \"$(state api)\" != running ] && [ \"$(state web)\" != running ]"
 	echo "x" >> "$work/docs/ENVIRONMENTS.md"; tip2=$(commit "test: after interrupt")
@@ -599,9 +697,17 @@ fi
 
 if want reboot; then
 	# Docker restarts every service by its restart policy; a fail-closed stop survives the restart.
-	docker restart spj-db-1 spj-api-1 spj-web-1 spj-caddy-1 spj-backup-1 >/dev/null
-	check "restart: all services healthy again" bash -c "for i in \$(seq 60); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' spj-api-1)\" = healthy ] && [ \"\$(docker inspect -f '{{.State.Health.Status}}' spj-web-1)\" = healthy ] && exit 0; sleep 3; done; exit 1"
+	docker restart ${SPJT}-db-1 ${SPJT}-api-1 ${SPJT}-web-1 ${SPJT}-caddy-1 ${SPJT}-backup-1 >/dev/null
+	check "restart: all services healthy again" bash -c "for i in \$(seq 60); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' ${SPJT}-api-1)\" = healthy ] && [ \"\$(docker inspect -f '{{.State.Health.Status}}' ${SPJT}-web-1)\" = healthy ] && exit 0; sleep 3; done; exit 1"
 fi
+
+# The test project's resources go; every production-like sentinel must be exactly as before.
+test_cleanup
+sentinel_state > "$T/sentinel.after"
+check "isolation: production-like 'spj' resources untouched (containers, volumes, network, images, volume data)" \
+	bash -c "[ -s $T/sentinel.before ] && cmp -s $T/sentinel.before $T/sentinel.after"
+check "isolation: nothing of the test project is left" bash -c "[ -z \"\$(docker ps -aq --filter label=com.docker.compose.project=$SPJT)\$(docker volume ls -q --filter name=^${SPJT}_)\$(docker image ls -q $SPJT-api)\" ]"
+cmp -s "$T/sentinel.before" "$T/sentinel.after" || diff "$T/sentinel.before" "$T/sentinel.after" | head -n 20
 
 echo
 echo "== INFRA-01 scenarios: $pass passed, $failn failed"

@@ -37,7 +37,7 @@ docker compose up -d db
 schema=$(docker compose run --rm --no-deps -T api -schema-version 2>/dev/null || true)
 case "$schema" in
 	"" | *[!0-9]*)
-		echo "The spj-api image is not this version of SPJ_GROUP_DUET (it has no release command)." >&2
+		echo "The ${SPJ_IMAGE_PREFIX:-spj}-api image is not this version of SPJ_GROUP_DUET (it has no release command)." >&2
 		echo "To go back to an earlier version use ./rollback.sh (docs/RELEASE.md). Nothing was changed." >&2
 		exit 1 ;;
 esac

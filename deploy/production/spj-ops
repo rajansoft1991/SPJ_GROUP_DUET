@@ -143,12 +143,23 @@ restore | rollback)
 			if [ -n "$to" ]; then
 				[ -z "$from" ] || echo "$from" > "$SPJ_STATE_DIR/previous_commit"
 				echo "$to" > "$SPJ_STATE_DIR/current_commit"
+				# Durable rollback guard (deploy.sh): no automatic deploy brings the rolled-back-from
+				# commit back, whatever GitHub's deploy status says. A manual deploy clears it.
+				# If it cannot be written, the rollback stands but this command fails loudly.
+				if [ -n "$from" ] && [ "$from" != "$to" ]; then
+					g="$SPJ_STATE_DIR/rolled-back-commits"
+					if ! { echo "$from rolled back by hand to $to at $(now_utc)" >> "$g" && grep -q "^$from " "$g"; } 2>/dev/null; then
+						echo "WARNING: rolled back, but the rollback guard $g could not be written: an automatic deploy could bring $from back. Keep SPJ_DEPLOY_ENABLED off until the guard is fixed." >&2
+						guard_failed=1
+					fi
+				fi
 			fi
 		fi
 		mkdir -p "$SPJ_LOG_DIR"
 		printf '{"time":"%s","commit":"%s","previous":"%s","run":"","result":"manual-%s","schema_before":"","schema_after":"","backup":"%s","seconds":0,"detail":"spj-ops %s on the server"}\n' \
 			"$(now_utc)" "${to:-unknown}" "${from:-}" "$cmd" "$name" "$cmd" >> "$SPJ_LOG_DIR/deploy.log"
 		echo "deploy record: current commit ${to:-unknown} (was ${from:-none}); the next deploy runs normally"
+		[ -z "${guard_failed:-}" ] || rc=1
 	fi
 	exit "$rc"
 	;;

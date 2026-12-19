@@ -125,14 +125,18 @@ jobs:
           VPS_USER: ${{ secrets.VPS_USER }}
           SHA: ${{ needs.gate.outputs.sha }}
           RUN_ID: ${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
         run: |
+          # A run started by hand says so: only then may the server bring back a commit that was
+          # rolled back by hand (its durable rollback guard; GitHub's status plays no part there).
+          how=; [ "$EVENT" = workflow_dispatch ] && how=" manual"
           # Exit 75 from the server: another deploy, restore, rollback or resolve holds the lock. Wait
           # and try again (up to 30 minutes), so this deploy is delayed, not lost.
           for attempt in $(seq 30); do
             rc=0
             ssh -i ~/.ssh/spj_deploy -p "${VPS_PORT:-22}" -o IdentitiesOnly=yes -o BatchMode=yes \
               -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
-              -o ConnectTimeout=20 -o ServerAliveInterval=30 "$VPS_USER@$VPS_HOST" "deploy $SHA $RUN_ID" || rc=$?
+              -o ConnectTimeout=20 -o ServerAliveInterval=30 "$VPS_USER@$VPS_HOST" "deploy $SHA $RUN_ID$how" || rc=$?
             [ "$rc" = 75 ] || exit "$rc"
             echo "the server is busy (attempt $attempt of 30); trying again in 60 seconds"
             sleep 60

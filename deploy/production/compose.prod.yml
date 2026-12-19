@@ -56,7 +56,7 @@ services:
     logging: *logging
 
   api:
-    image: spj-api:${SPJ_API_TAG:-latest}
+    image: ${SPJ_IMAGE_PREFIX:-spj}-api:${SPJ_API_TAG:-latest}
     pull_policy: never
     # deploy/.env is not used on the production server.
     env_file: !override
@@ -85,7 +85,7 @@ services:
     logging: *logging
 
   web:
-    image: spj-web:${SPJ_WEB_TAG:-latest}
+    image: ${SPJ_IMAGE_PREFIX:-spj}-web:${SPJ_WEB_TAG:-latest}
     pull_policy: never
     depends_on: !override
       api:

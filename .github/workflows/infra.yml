@@ -41,11 +41,19 @@ jobs:
           shellcheck -S warning -s sh deploy/production/*.sh deploy/production/spj-ops \
             deploy/restore.sh deploy/rollback.sh deploy/restore-db.sh
           shellcheck -S warning deploy/production/tests/scenarios.sh deploy/production/tests/static-tests.sh \
+            deploy/production/tests/backup-tests.sh deploy/production/tests/offsite-tests.sh \
+            deploy/production/tests/dbproof-tests.sh \
             deploy/production/tests/fault-bin/docker deploy/production/tests/fault-bin/git
       - name: Gate, server check, CI gate and workflow policy tests (no Docker, no secrets)
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
           deploy/production/tests/static-tests.sh
+      - name: Backup publishing with injected failures (real PostgreSQL 17, throwaway containers)
+        run: deploy/production/tests/backup-tests.sh
+      - name: Off-server copy sends every unsent backup, with retry (stand-in age and rclone)
+        run: deploy/production/tests/offsite-tests.sh
+      - name: Database "unchanged" proof and writer stop, race tests (real PostgreSQL 17)
+        run: deploy/production/tests/dbproof-tests.sh
       - name: Production compose file resolves, only Caddy publishes ports, no owner login in the API
         run: |
           d=$(mktemp -d)

@@ -3,7 +3,8 @@
 # Run on the server as the deployment user. GitHub Actions reaches it only through the SSH gate
 # (spj-ssh-gate deploy-key: "deploy <40-hex commit> [run id]").
 #
-#   deploy.sh deploy SHA [RUN_ID]   deploy SHA, which must be the tip of origin/main
+#   deploy.sh deploy SHA [RUN_ID [manual]]   deploy SHA, which must be the tip of origin/main;
+#                                   "manual" marks a deploy started by hand (workflow_dispatch)
 #   deploy.sh status                current commit, last result, unresolved failure
 #   deploy.sh resolve               clear an unresolved failure (on the server, in a terminal, after checking)
 #
@@ -47,12 +48,17 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/lib.sh"
 spj_env
 
+IMGP=$SPJ_IMAGE_PREFIX
 LOCK="$SPJ_STATE_DIR/deploy.lock"
 FAILED="$SPJ_STATE_DIR/FAILED"
 INPROGRESS="$SPJ_STATE_DIR/IN_PROGRESS"
 CURRENT="$SPJ_STATE_DIR/current_commit"
 PREVIOUS="$SPJ_STATE_DIR/previous_commit"
 PROTECT="$SPJ_STATE_DIR/protected-backups"
+# Commits taken out by hand (spj-ops rollback): an automatic deploy of one of them is refused, here on
+# the server, whatever GitHub's deploy status says; a manual deploy, or a deploy of any other commit,
+# is the owner's new decision and clears the list.
+GUARD="$SPJ_STATE_DIR/rolled-back-commits"
 AUDIT="$SPJ_LOG_DIR/deploy.log"
 MIN_FREE_GB=${SPJ_MIN_FREE_GB:-8}
 HEALTH_WAIT=${SPJ_HEALTH_WAIT:-180}
@@ -129,81 +135,8 @@ stop_writers() {
 	[ "$(writers_state)" = stopped ]
 }
 
-# Proving that a failed release, or a new version that failed its checks, changed nothing before
-# going back. Exact sources only, no statistics counters (they are reported late and can be reset):
-#   - transactions: every transaction that writes anything gets a transaction id; mark_db records
-#     the next id while no writing transaction is open, and unchanged_since requires that every id
-#     assigned since then is ABORTED (pg_xact_status). Committed or still-running ids count as a
-#     change, also those of autovacuum's ANALYZE (in any database of the cluster), which can only turn
-#     a back-out into an unresolved stop. mark_db analyzes every database itself just before marking,
-#     so that pending statistics work does not commit in the window.
-#   - sequences: nextval and setval change a sequence without a transaction id, so every sequence's
-#     last value is compared.
-#   - definitions and rights: a hash of tables, columns, constraints, functions, schemas, triggers,
-#     policies, rights, default rights, role memberships and logins (also covered by the ids; kept as
-#     a second, independent check).
-# Anything that cannot be read, or a writing transaction still open when marking, means "not proven".
-CAT_SQL=$(cat <<'SQL'
-SELECT md5(concat_ws('|',
- (SELECT string_agg(concat_ws(',', c.oid, n.nspname, c.relname, c.relkind, c.relfilenode, c.relowner, c.relacl::text, c.reloptions::text), ';' ORDER BY c.oid)
-    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname NOT LIKE 'pg\_%temp%'),
- (SELECT string_agg(concat_ws(',', a.attrelid, a.attnum, a.attname, a.atttypid, a.attnotnull, a.attisdropped, a.attacl::text), ';' ORDER BY a.attrelid, a.attnum)
-    FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname NOT LIKE 'pg\_%temp%' AND a.attnum > 0),
- (SELECT string_agg(concat_ws(',', oid, conname, md5(pg_get_constraintdef(oid))), ';' ORDER BY oid)
-    FROM pg_constraint WHERE connamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)),
- (SELECT string_agg(concat_ws(',', oid, proname, md5(prosrc), proacl::text), ';' ORDER BY oid)
-    FROM pg_proc WHERE pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)),
- (SELECT string_agg(concat_ws(',', oid, nspname, nspacl::text), ';' ORDER BY oid) FROM pg_namespace),
- (SELECT string_agg(concat_ws(',', oid, tgname, tgenabled), ';' ORDER BY oid) FROM pg_trigger WHERE NOT tgisinternal),
- (SELECT string_agg(concat_ws(',', oid, polname, md5(coalesce(pg_get_expr(polqual, polrelid), '') || coalesce(pg_get_expr(polwithcheck, polrelid), ''))), ';' ORDER BY oid) FROM pg_policy),
- (SELECT string_agg(concat_ws(',', oid, defaclacl::text), ';' ORDER BY oid) FROM pg_default_acl),
- (SELECT string_agg(concat_ws(',', roleid, member), ';' ORDER BY roleid, member) FROM pg_auth_members),
- (SELECT string_agg(concat_ws(',', oid, rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolbypassrls), ';' ORDER BY oid) FROM pg_roles),
- (SELECT datacl::text FROM pg_database WHERE datname = current_database())))
-SQL
-)
-SEQ_SQL="SELECT md5(coalesce(string_agg(schemaname || '.' || sequencename || '=' || coalesce(last_value::text, 'null'), ',' ORDER BY schemaname, sequencename), '')) FROM pg_sequences"
-# mark_db: prints "XID SEQ CAT", or fails when it cannot be proven that no writing transaction is open.
-mark_db() {
-	# Statistics for every database of the cluster first (transaction ids are cluster-wide): pending
-	# automatic ANALYZE work, also in template1 and postgres, would otherwise commit in the window.
-	dc exec -T db vacuumdb -U spj --all --analyze-only -q < /dev/null > /dev/null 2>&1 || return 1
-	for _ in 1 2 3 4 5 6 7 8 9 10; do
-		snap=$(q "SELECT pg_snapshot_xmin(pg_current_snapshot()) || ' ' || pg_snapshot_xmax(pg_current_snapshot())") || return 1
-		case "$snap" in *[!0-9\ ]* | "") return 1 ;; esac
-		if [ "${snap% *}" = "${snap#* }" ]; then
-			seqh=$(q "$SEQ_SQL") || return 1
-			cath=$(q "$CAT_SQL") || return 1
-			case "$seqh$cath" in *[!0-9a-f]* | "") return 1 ;; esac
-			echo "${snap#* } $seqh $cath"
-			return 0
-		fi
-		sleep 2
-	done
-	return 1
-}
-# unchanged_since MARK: 0 only when the database is proven unchanged since mark_db printed MARK.
-# UNCHANGED_WHY says what could not be proven.
-unchanged_since() {
-	UNCHANGED_WHY=
-	set -- ${1:-}
-	[ $# -eq 3 ] || { UNCHANGED_WHY="no mark (a writing transaction was open or the database could not be read before)"; return 1; }
-	x0=$1
-	case "$x0" in "" | *[!0-9]*) UNCHANGED_WHY="no mark"; return 1 ;; esac
-	x1=$(q "SELECT pg_snapshot_xmax(pg_current_snapshot())") || { UNCHANGED_WHY="the transaction counter could not be read"; return 1; }
-	case "$x1" in "" | *[!0-9]*) UNCHANGED_WHY="the transaction counter could not be read"; return 1 ;; esac
-	n=$(q "SELECT count(*) FROM generate_series($x0::bigint, $x1::bigint - 1) AS x WHERE pg_xact_status(x::text::xid8) IS DISTINCT FROM 'aborted'") || { UNCHANGED_WHY="transaction states could not be read"; return 1; }
-	if [ "$n" != 0 ]; then
-		who=$(q "SELECT string_agg(DISTINCT backend_type || coalesce(' ' || nullif(application_name, ''), ''), ', ') FROM pg_stat_activity WHERE backend_xid IS NOT NULL" || true)
-		UNCHANGED_WHY="$n transaction(s) committed or still running since the mark (of $((x1 - x0)) assigned; writing now: ${who:-none})"
-		return 1
-	fi
-	[ "$(q "$SEQ_SQL")" = "$2" ] || { UNCHANGED_WHY="a sequence changed"; return 1; }
-	[ "$(q "$CAT_SQL")" = "$3" ] || { UNCHANGED_WHY="a definition or right changed"; return 1; }
-	return 0
-}
+# The proof that the database is unchanged (mark_db, quiesce_db, unchanged_since): dbproof.sh.
+. "$here/dbproof.sh"
 
 # verify_release COMMIT [SECONDS]: the one check that a release serves, used after a new deploy, after
 # a back-out and before "already deployed": the checkout is exactly COMMIT, both latest images carry
@@ -214,17 +147,17 @@ verify_release() {
 	VERIFY_FAIL='' vc=$1 vw=${2:-$HEALTH_WAIT}
 	[ "$(git -C "$SPJ_ROOT" rev-parse HEAD 2>/dev/null)" = "$vc" ] || { VERIFY_FAIL="the checkout is not at $vc"; return 1; }
 	for i in api web; do
-		[ "$(label_of "spj-$i:latest")" = "$vc" ] || { VERIFY_FAIL="spj-$i:latest is not the image of $vc"; return 1; }
+		[ "$(label_of "$IMGP-$i:latest")" = "$vc" ] || { VERIFY_FAIL="$IMGP-$i:latest is not the image of $vc"; return 1; }
 	done
-	want=$(docker run --rm --no-healthcheck spj-api:latest -schema-version 2>/dev/null) || want=
-	case "$want" in "" | *[!0-9]*) VERIFY_FAIL="spj-api:latest did not report its schema version"; return 1 ;; esac
+	want=$(docker run --rm --no-healthcheck "$IMGP-api:latest" -schema-version 2>/dev/null) || want=
+	case "$want" in "" | *[!0-9]*) VERIFY_FAIL="$IMGP-api:latest did not report its schema version"; return 1 ;; esac
 	have=$(schema_now) || { VERIFY_FAIL="the schema history cannot be read"; return 1; }
 	[ "$have" = "$want" ] || { VERIFY_FAIL="the database is at schema $have but $vc needs $want"; return 1; }
 	for sv in db api web caddy; do healthy "$sv" "$vw" || { VERIFY_FAIL="$sv is not healthy"; return 1; }; done
 	for i in api web; do
 		img=$(docker inspect -f '{{.Image}}' "$(dc ps -q "$i" 2>/dev/null | head -n 1)" 2>/dev/null || true)
-		ref=$(docker image inspect -f '{{.Id}}' "spj-$i:latest" 2>/dev/null || true)
-		if [ -z "$img" ] || [ "$img" != "$ref" ]; then VERIFY_FAIL="the running $i container is not spj-$i:latest"; return 1; fi
+		ref=$(docker image inspect -f '{{.Id}}' "$IMGP-$i:latest" 2>/dev/null || true)
+		if [ -z "$img" ] || [ "$img" != "$ref" ]; then VERIFY_FAIL="the running $i container is not $IMGP-$i:latest"; return 1; fi
 	done
 	if ! dc exec -T api wget -qO- http://127.0.0.1:8080/api/v1/health/ready < /dev/null 2>/dev/null | grep '"status":"ready"' >/dev/null; then
 		VERIFY_FAIL="the API does not report ready"; return 1
@@ -241,14 +174,14 @@ recover_previous() {
 		RECOVERY_FAIL="checking out $cur failed"; return 1
 	fi
 	for i in api web; do
-		if [ "$(label_of "spj-$i:latest")" != "$cur" ] && [ "$(label_of "spj-$i:previous")" = "$cur" ]; then
-			docker tag "spj-$i:previous" "spj-$i:latest" || { RECOVERY_FAIL="tagging spj-$i failed"; return 1; }
+		if [ "$(label_of "$IMGP-$i:latest")" != "$cur" ] && [ "$(label_of "$IMGP-$i:previous")" = "$cur" ]; then
+			docker tag "$IMGP-$i:previous" "$IMGP-$i:latest" || { RECOVERY_FAIL="tagging $IMGP-$i failed"; return 1; }
 		fi
-		[ "$(label_of "spj-$i:latest")" = "$cur" ] || { RECOVERY_FAIL="no spj-$i image of $cur"; return 1; }
+		[ "$(label_of "$IMGP-$i:latest")" = "$cur" ] || { RECOVERY_FAIL="no $IMGP-$i image of $cur"; return 1; }
 	done
 	# The schema is checked before anything starts, so the previous release never runs on a schema
 	# it was not built for.
-	want=$(docker run --rm --no-healthcheck spj-api:latest -schema-version 2>/dev/null) || want=
+	want=$(docker run --rm --no-healthcheck "$IMGP-api:latest" -schema-version 2>/dev/null) || want=
 	have=$(schema_now) || { RECOVERY_FAIL="the schema history cannot be read"; return 1; }
 	if [ -z "$want" ] || [ "$have" != "$want" ]; then
 		RECOVERY_FAIL="the database is at schema $have but $cur needs ${want:-unknown}"; return 1
@@ -363,6 +296,7 @@ case "$cmd" in
 status)
 	echo "current commit:  $(cat "$CURRENT" 2>/dev/null || echo none)"
 	echo "previous commit: $(cat "$PREVIOUS" 2>/dev/null || echo none)"
+	if [ -s "$GUARD" ]; then echo "rolled back by hand (automatic deploys of these are refused):"; sed 's/^/  /' "$GUARD"; fi
 	if [ -f "$FAILED" ]; then echo "UNRESOLVED FAILURE:"; sed 's/^/  /' "$FAILED"; else echo "unresolved failure: none"; fi
 	if [ -f "$INPROGRESS" ]; then echo "DEPLOY IN PROGRESS, INTERRUPTED OR UNRESOLVED:"; sed 's/^/  /' "$INPROGRESS"; fi
 	echo "last deploys:"; tail -n 5 "$AUDIT" 2>/dev/null | sed 's/^/  /' || true
@@ -384,11 +318,13 @@ resolve)
 	echo "resolved; the protected backups stay listed in $PROTECT until you remove them"
 	exit 0 ;;
 deploy) ;;
-*) echo "usage: deploy.sh deploy SHA [RUN_ID] | status | resolve" >&2; exit 2 ;;
+*) echo "usage: deploy.sh deploy SHA [RUN_ID [manual]] | status | resolve" >&2; exit 2 ;;
 esac
 
 sha=${2:-}
 run=${3:-}
+mode=${4:-auto}
+case "$mode" in auto | manual) ;; *) die "the fourth argument may only be \"manual\"" ;; esac
 started=$(date +%s)
 printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$' || die "the commit must be 40 lower-case hex characters"
 case "$run" in *[!0-9]*) die "the run id must be digits" ;; esac
@@ -426,6 +362,13 @@ fi
 if [ -n "$cur" ] && ! git -C "$SPJ_ROOT" merge-base --is-ancestor "$cur" "$sha"; then
 	refuse "$sha does not follow the deployed commit $cur"
 fi
+# The rollback guard fails closed: an automatic deploy is refused when the record exists but cannot be read.
+if [ "$mode" != manual ] && [ -e "$GUARD" ] && ! [ -r "$GUARD" ]; then
+	refuse "the rollback record $GUARD cannot be read, so an automatic deploy cannot prove $sha was not rolled back by hand; deploy by hand or fix the file"
+fi
+if [ "$mode" != manual ] && grep -q "^$sha " "$GUARD" 2>/dev/null; then
+	refuse "$sha was rolled back by hand ($(grep "^$sha " "$GUARD" | head -n 1 | cut -d' ' -f2-)); an automatic deploy never brings it back: deploy it by hand (Actions, Run workflow) or push a newer commit"
+fi
 
 # Settings and disk.
 check_secret_files || refuse "settings or secret files are not ready"
@@ -436,7 +379,7 @@ done
 # A back-out can only be verified when the previous release's images are the ones tagged latest.
 if [ -n "$cur" ]; then
 	for i in api web; do
-		[ "$(label_of "spj-$i:latest")" = "$cur" ] || refuse "spj-$i:latest is not the deployed commit $cur, so a back-out could not be verified"
+		[ "$(label_of "$IMGP-$i:latest")" = "$cur" ] || refuse "$IMGP-$i:latest is not the deployed commit $cur, so a back-out could not be verified"
 	done
 fi
 
@@ -453,12 +396,12 @@ on_exit() {
 trap on_exit EXIT
 git -C "$SPJ_ROOT" archive "$sha" | tar -x -C "$build"
 say "building images for $sha"
-if ! docker build -q --label "$LABEL=$sha" -t "spj-api:$sha" "$build/backend" >/dev/null ||
-	! docker build -q --label "$LABEL=$sha" --build-arg API_URL=http://api:8080 -t "spj-web:$sha" "$build/frontend" >/dev/null; then
+if ! docker build -q --label "$LABEL=$sha" -t "$IMGP-api:$sha" "$build/backend" >/dev/null ||
+	! docker build -q --label "$LABEL=$sha" --build-arg API_URL=http://api:8080 -t "$IMGP-web:$sha" "$build/frontend" >/dev/null; then
 	audit build-failed "image build failed; production unchanged"
 	die "image build failed; production was not changed"
 fi
-target=$(docker run --rm --no-healthcheck "spj-api:$sha" -schema-version 2>/dev/null || true)
+target=$(docker run --rm --no-healthcheck "$IMGP-api:$sha" -schema-version 2>/dev/null || true)
 case "$target" in "" | *[!0-9]*) audit build-failed "the new image has no schema version"; die "the new API image did not report its schema version" ;; esac
 
 # The database state must be proven before anything stops or changes.
@@ -481,7 +424,7 @@ if [ "$schema_before" -gt "$target" ]; then refuse "the database (schema $schema
 # A back-out starts the deployed release on the schema it was built for, so the database must be at
 # exactly that schema now; otherwise a failure could only end unresolved.
 if [ -n "$cur" ]; then
-	deployed_schema=$(docker run --rm --no-healthcheck spj-api:latest -schema-version 2>/dev/null || true)
+	deployed_schema=$(docker run --rm --no-healthcheck "$IMGP-api:latest" -schema-version 2>/dev/null || true)
 	case "$deployed_schema" in "" | *[!0-9]*) refuse "the deployed release $cur did not report its schema version" ;; esac
 	[ "$schema_before" = "$deployed_schema" ] ||
 		refuse "the database is at schema $schema_before but the deployed release $cur is built for schema $deployed_schema, so a back-out could not be verified"
@@ -524,9 +467,16 @@ else
 	if out=$(dc run --rm --no-deps -T backup predeploy "$sha" < /dev/null 2>&1); then
 		backup=$(printf '%s\n' "$out" | sed -n 's/^BACKUP=//p')
 	fi
+	# Only a dump that the backup service reads back from its final place counts (it prints BACKUP=
+	# only after publishing and verifying it; checked here again).
+	case "$backup" in spj-predeploy-*.dump) ;; *) backup= ;; esac
+	if [ -n "$backup" ] && ! dc run --rm --no-deps -T backup verify "/backups/$backup" < /dev/null > /dev/null 2>&1; then
+		out="$out
+the published backup $backup could not be read back"; backup=
+	fi
 	if [ -z "$backup" ]; then
 		printf '%s\n' "$out" | tail -n 5 >&2
-		back_out backup-failed "the verified backup failed"
+		back_out backup-failed "the verified backup failed or was not published"
 	fi
 	say "verified backup: $backup"
 fi
@@ -550,10 +500,11 @@ schema_after=${DB_SCHEMA:-}
 if [ "$rc" != 0 ]; then
 	if [ -n "$fresh" ] && [ "$DB_STATE" = empty ]; then back_out release-failed "the release failed before creating anything"; fi
 	if [ -z "$fresh" ] && [ "$DB_STATE" = versioned ] && [ "$schema_after" = "$schema_before" ]; then
-		if unchanged_since "$fp_release"; then
+		QUIESCE_WHY='' UNCHANGED_WHY=''
+		if quiesce_db && unchanged_since "$fp_release"; then
 			back_out release-failed "the release failed before changing anything (schema, rows and rights unchanged)"
 		fi
-		unresolved "the release failed with the schema version unchanged, but the database changed or could not be proven unchanged ($UNCHANGED_WHY; for example grants, backfills or a partial change), so going back cannot be proven safe"
+		unresolved "the release failed with the schema version unchanged, but the database changed or could not be proven unchanged (${QUIESCE_WHY:-$UNCHANGED_WHY}; for example grants, backfills or a partial change), so going back cannot be proven safe"
 	fi
 	unresolved "the release failed and the schema changed or cannot be proven unchanged (database $DB_STATE, schema ${schema_after:-unknown})"
 fi
@@ -564,8 +515,8 @@ fi
 # The new images become latest (what compose, restore.sh and rollback.sh use) and start.
 step="starting the new version"
 for i in api web; do
-	if [ -n "$cur" ]; then docker tag "spj-$i:latest" "spj-$i:previous"; fi
-	docker tag "spj-$i:$sha" "spj-$i:latest"
+	if [ -n "$cur" ]; then docker tag "$IMGP-$i:latest" "$IMGP-$i:previous"; fi
+	docker tag "$IMGP-$i:$sha" "$IMGP-$i:latest"
 done
 # Writes from here on come from the new version itself.
 fp_started=$(mark_db) || fp_started=
@@ -579,10 +530,15 @@ if [ -n "$bad" ]; then
 		# Same schema: the release's own commits follow F09 (BackfillVersion; the previous build
 		# refuses a newer one at start, which verify_release would catch). Writes by the new version
 		# while it ran are not covered, so they make going back unprovable.
-		if unchanged_since "$fp_started"; then
+		# The new version's writers are stopped and proven stopped, and its sessions ended, BEFORE the
+		# database is compared: otherwise it could commit after the comparison (Correction Round 5).
+		QUIESCE_WHY='' UNCHANGED_WHY=''
+		if ! stop_writers; then
+			QUIESCE_WHY="api and web could not be proven stopped ($(writers_state))"
+		elif quiesce_db && unchanged_since "$fp_started"; then
 			back_out health-failed "the new version was not verified ($bad), no migration was applied and it changed nothing"
 		fi
-		unresolved "the new version was not verified ($bad) and changed the database while it ran or it could not be proven unchanged ($UNCHANGED_WHY), so going back cannot be proven safe"
+		unresolved "the new version was not verified ($bad) and changed the database while it ran or it could not be proven unchanged (${QUIESCE_WHY:-$UNCHANGED_WHY}), so going back cannot be proven safe"
 	fi
 	unresolved "the new version was not verified ($bad) and migrations were applied ($schema_before -> $schema_after)"
 fi
@@ -590,14 +546,16 @@ fi
 step="recording"
 [ -z "$cur" ] || echo "$cur" > "$PREVIOUS"
 echo "$sha" > "$CURRENT"
+# A successful deploy is the owner's current decision: the rollback guard has done its job.
+rm -f "$GUARD"
 trap - EXIT
 rm -rf "$build"
 rm -f "$INPROGRESS"
 # Keep the images of the last three deploys; never a general prune.
 for i in api web; do
-	docker image ls "spj-$i" --format '{{.Tag}}' | grep -E '^[0-9a-f]{40}$' | while read -r t; do
+	docker image ls "$IMGP-$i" --format '{{.Tag}}' | grep -E '^[0-9a-f]{40}$' | while read -r t; do
 		[ "$t" = "$sha" ] || [ "$t" = "$cur" ] || echo "$t"
-	done | tail -n +2 | while read -r t; do docker image rm "spj-$i:$t" >/dev/null 2>&1 || true; done
+	done | tail -n +2 | while read -r t; do docker image rm "$IMGP-$i:$t" >/dev/null 2>&1 || true; done
 done
-audit deployed "schema $schema_before -> $schema_after"
+audit deployed "schema $schema_before -> $schema_after ($mode)"
 say "deployed $sha (schema $schema_after); backup $backup"

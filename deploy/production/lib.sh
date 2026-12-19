@@ -16,7 +16,10 @@ export SPJ_ROOT SPJ_VAR SPJ_LOG_DIR SPJ_CONFIG_DIR SPJ_SECRETS_DIR SPJ_STATE_DIR
 # docker compose reads these, so plain "docker compose" in deploy/ (restore.sh, rollback.sh) uses the
 # production files and settings once spj_env has run.
 spj_env() {
-	export COMPOSE_PROJECT_NAME=spj
+	# Production uses the project "spj" and images spj-api/spj-web. The scenario tests set other
+	# names (SPJ_COMPOSE_PROJECT, SPJ_IMAGE_PREFIX) so they can never touch production resources.
+	export COMPOSE_PROJECT_NAME=${SPJ_COMPOSE_PROJECT:-spj}
+	export SPJ_IMAGE_PREFIX=${SPJ_IMAGE_PREFIX:-spj}
 	export COMPOSE_FILE="$SPJ_ROOT/deploy/docker-compose.yml:$SPJ_ROOT/deploy/production/compose.prod.yml"
 	export COMPOSE_ENV_FILES="$SPJ_CONFIG_DIR/compose.env,$SPJ_SECRETS_DIR/compose.env"
 	export COMPOSE_PROJECT_DIRECTORY="$SPJ_ROOT/deploy"

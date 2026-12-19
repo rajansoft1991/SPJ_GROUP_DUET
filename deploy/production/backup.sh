@@ -67,7 +67,32 @@ verify() {
 	return 0
 }
 
-checksum() { (cd "$(dirname "$1")" && sha256sum "$(basename "$1")") > "$B/meta/$(basename "$1").sha256"; }
+# Each step of publishing is checked on its own. These functions are called in "||" lists, where
+# "set -e" does not apply, so nothing here may rely on it (Correction Round 5: a failed mv used to
+# end with exit 0, "BACKUP=" printed and no dump).
+# checksum FILE: writes meta/FILE.sha256 through a temporary file and checks what was written.
+checksum() {
+	n=$(basename "$1")
+	sum=$(cd "$(dirname "$1")" && sha256sum "$n") || return 1
+	case "$sum" in [0-9a-f]*"  $n") ;; *) return 1 ;; esac
+	printf '%s\n' "$sum" > "$B/meta/$n.sha256.tmp" || return 1
+	mv -f "$B/meta/$n.sha256.tmp" "$B/meta/$n.sha256" || return 1
+	[ "$(cat "$B/meta/$n.sha256" 2>/dev/null)" = "$sum" ]
+}
+
+# publish PART FINAL [OWNER]: puts a checked .part file in place, gives it to OWNER, writes its
+# checksum and checks the final file again. On any failure the final file and its checksum are
+# removed, so nothing half-published remains, and it returns 1.
+publish() {
+	part=$1 final=$2 owner=${3:-}
+	unpublish() { rm -f "$final" "$part" "$B/meta/$(basename "$final").sha256" "$B/meta/$(basename "$final").sha256.tmp"; }
+	if ! mv "$part" "$final"; then fail "could not move $part to $final"; unpublish; return 1; fi
+	if [ ! -s "$final" ] || [ -e "$part" ]; then fail "$final is not in place after the move"; unpublish; return 1; fi
+	if [ -n "$owner" ] && ! chown "$owner" "$final"; then fail "could not give $final to the API user"; unpublish; return 1; fi
+	if ! checksum "$final"; then fail "could not write the checksum of $final"; unpublish; return 1; fi
+	if ! verify "$final"; then unpublish; return 1; fi
+	return 0
+}
 
 # custom NAME: writes /backups/NAME through a .part file, checks it, then gives it to the API user.
 custom() {
@@ -80,9 +105,7 @@ custom() {
 	fi
 	rm -f "$out.err"
 	if ! verify "$out.part"; then rm -f "$out.part"; return 1; fi
-	mv "$out.part" "$out"
-	chown "$API_UID:$API_UID" "$out"
-	checksum "$out"
+	publish "$out.part" "$out" "$API_UID:$API_UID" || return 1
 	log "written and checked: $out ($(du -h "$out" | cut -f1))"
 }
 
@@ -97,8 +120,7 @@ plain() {
 		return 1
 	fi
 	if ! verify "$out.part"; then rm -f "$out.part"; return 1; fi
-	mv "$out.part" "$out"
-	checksum "$out"
+	publish "$out.part" "$out" || return 1
 	log "written and checked: $out ($(du -h "$out" | cut -f1))"
 }
 
@@ -143,7 +165,10 @@ daily() {
 	s=$(stamp)
 	custom "spj-$s.dump" || return 1
 	plain "spj-$s.sql.gz" || return 1
-	date > "$B/meta/last-daily-ok"
+	# The success marker (the service's health check reads it) only after both are published.
+	if ! { date > "$B/meta/last-daily-ok.tmp" && mv -f "$B/meta/last-daily-ok.tmp" "$B/meta/last-daily-ok" && [ -f "$B/meta/last-daily-ok" ] && [ -s "$B/meta/last-daily-ok" ]; }; then
+		fail "could not write the daily success marker"; rm -f "$B/meta/last-daily-ok.tmp"; return 1
+	fi
 	prune
 }
 
@@ -155,6 +180,8 @@ case "${1:-}" in
 		space_ok || exit 1
 		name="spj-predeploy-$(stamp)-$(printf '%.12s' "$sha").dump"
 		custom "$name" || exit 1
+		# Printed only for a dump that is in place, owned, checksummed and verified.
+		[ -s "$B/$name" ] && verify "$B/$name" || { fail "$name is not published"; exit 1; }
 		echo "BACKUP=$name"
 		exit 0 ;;
 	prune) prune; exit 0 ;;

@@ -37,15 +37,16 @@ fi
 if [ -e "$F/roles-read" ] && [[ "$all" == *"FROM pg_roles WHERE rolname IN"* ]]; then
   echo "fault-bin: role query failed (fault roles-read)" >&2; exit 1
 fi
-if [ -e "$F/recover-web-broken" ] && [ "$1" = tag ] && [ "$2" = spj-web:previous ] && [ "$3" = spj-web:latest ]; then
-  exec "$real" tag spj-web:brokenprev spj-web:latest
+IP=${SPJ_IMAGE_PREFIX:-spj} DBC=${SPJ_COMPOSE_PROJECT:-spj}-db-1
+if [ -e "$F/recover-web-broken" ] && [ "$1" = tag ] && [ "$2" = "$IP-web:previous" ] && [ "$3" = "$IP-web:latest" ]; then
+  exec "$real" tag "$IP-web:brokenprev" "$IP-web:latest"
 fi
 countdown() { # countdown FILE: 0 (pass) while the counter in FILE is above 0, decrementing it
   local n; n=$(cat "$1" 2>/dev/null); n=${n:-0}
   if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$1"; return 0; fi
   return 1
 }
-sneak() { "$real" exec spj-db-1 psql -X -q -U spj -d spj -c "CREATE TABLE IF NOT EXISTS infra01_sneak (id int); INSERT INTO infra01_sneak VALUES (1)" >/dev/null 2>&1; }
+sneak() { "$real" exec "$DBC" psql -X -q -U spj -d spj -c "CREATE TABLE IF NOT EXISTS infra01_sneak (id int); INSERT INTO infra01_sneak VALUES (1)" >/dev/null 2>&1; }
 if [ -e "$F/stop-fails" ] && [[ "$all" == *" compose "* ]] && [[ "$all" == *" stop "* ]] && ! countdown "$F/stop-fails"; then
   echo "fault-bin: stop refused (fault stop-fails)" >&2; exit 1
 fi
@@ -57,10 +58,10 @@ if [ -e "$F/ready-fails" ] && [[ "$all" == *"health/ready"* ]]; then
 fi
 if [ -e "$F/commit-in-release" ] && [[ "$all" == *" -release "* ]]; then sneak; fi
 if [ -e "$F/stats-reset-in-release" ] && [[ "$all" == *" -release "* ]]; then
-  "$real" exec spj-db-1 psql -X -q -U spj -d spj -c "SELECT pg_stat_reset()" >/dev/null 2>&1
+  "$real" exec "$DBC" psql -X -q -U spj -d spj -c "SELECT pg_stat_reset()" >/dev/null 2>&1
 fi
 if [ -e "$F/nextval-in-release" ] && [[ "$all" == *" -release "* ]]; then
-  "$real" exec spj-db-1 psql -X -q -U spj -d spj -c "SELECT nextval('infra01_seq')" >/dev/null 2>&1
+  "$real" exec "$DBC" psql -X -q -U spj -d spj -c "SELECT nextval('infra01_seq')" >/dev/null 2>&1
 fi
 if [ -e "$F/commit-after-start" ] && [[ "$all" == *" compose "* ]] && [[ "$all" == *" up -d --no-build " ]]; then sneak; fi
 if [ -e "$F/record-blocked" ] && [[ "$all" == *" -release "* ]]; then

@@ -15,7 +15,7 @@ trap 'rm -rf "$T"' EXIT
 pass=0 failn=0
 ok() { pass=$((pass + 1)); echo "PASS: $1"; }
 bad() { failn=$((failn + 1)); echo "FAIL: $1"; }
-check() { local n=$1; shift; if "$@"; then ok "$n"; else bad "$n"; fi; }
+check() { local _cn=$1; shift; if "$@"; then ok "$_cn"; else bad "$_cn"; fi; }
 
 # --- 1. SSH gate ---------------------------------------------------------------------------------
 # A stand-in code folder whose scripts only say that they ran, so allowed paths are visible.
@@ -30,11 +30,12 @@ h40=$(printf 'a%.0s' {1..40})
 check "gate: check key runs the check" bash -c "[ \"\$(SSH_ORIGINAL_COMMAND=check SPJ_ROOT=$fake SPJ_LOG_DIR=$T/glog sh $P/ssh-gate.sh check-key)\" = CHECK-RAN ]"
 check "gate: deploy key runs status" test "$(gate deploy-key status)" = "DEPLOY-RAN status"
 check "gate: deploy key runs deploy <sha> <run>" bash -c "SSH_ORIGINAL_COMMAND='deploy $h40 77' SPJ_ROOT=$fake SPJ_LOG_DIR=$T/glog sh $P/ssh-gate.sh deploy-key | grep -qx 'DEPLOY-RAN deploy $h40 77'"
+check "gate: deploy key runs deploy <sha> <run> manual" bash -c "SSH_ORIGINAL_COMMAND='deploy $h40 78 manual' SPJ_ROOT=$fake SPJ_LOG_DIR=$T/glog sh $P/ssh-gate.sh deploy-key | grep -qx 'DEPLOY-RAN deploy $h40 78 manual'"
 for c in "deploy $h40" status "check x" "sh -s" "bash" ""; do
 	gate check-key "$c" >/dev/null; rc=$?
 	check "gate: check key refuses '$c'" test "$rc" = 126
 done
-for c in check "deploy $h40;id" "deploy \$(id)" "deploy ${h40}0" "deploy $h40 1 2" "status now" "sh -s"; do
+for c in check "deploy $h40;id" "deploy \$(id)" "deploy ${h40}0" "deploy $h40 1 2" "deploy $h40 1 auto" "deploy $h40 manual" "deploy $h40 1 manual x" "status now" "sh -s"; do
 	gate deploy-key "$c" >/dev/null; rc=$?
 	check "gate: deploy key refuses '$c'" test "$rc" = 126
 done
@@ -42,10 +43,10 @@ for c in check status "deploy $h40"; do
 	gate "" "$c" >/dev/null; rc=$?
 	check "gate: key line without a mode refuses '$c'" test "$rc" = 126
 done
-check "gate: nothing refused ever reached a script (only the 3 allowed runs)" bash -c "[ \$(wc -l < $T/ran.log) = 3 ] && [ \$(grep -c ' refused ' $T/glog/ssh-gate.log) -ge 16 ]"
+check "gate: nothing refused ever reached a script (only the 4 allowed runs)" bash -c "[ \$(wc -l < $T/ran.log) = 4 ] && [ \$(grep -c ' refused ' $T/glog/ssh-gate.log) -ge 16 ]"
 # The assertion above must fail when a refused command does reach a script.
 echo "deploy smuggled" >> "$T/ran.log"
-check "gate: the run counter catches a refused command that reached a script" bash -c "! [ \$(wc -l < $T/ran.log) = 3 ]"
+check "gate: the run counter catches a refused command that reached a script" bash -c "! [ \$(wc -l < $T/ran.log) = 4 ]"
 
 # --- 2. server-check.sh --------------------------------------------------------------------------
 S=$T/srv
@@ -127,6 +128,13 @@ printf '%s' "$(runs "$(run "$sha" main push completed failure 11)")" > "$T/ci.js
 out=$(sh "$P/ci-gate.sh" auto "$sha" "$sha" "$T/ci.json" "$T/inf.json" "$T/st-ok.json"); rc=$?
 check "ci gate: a deployed status never hides a failed run" test "$rc" = 1
 
+# --- 3b. scenario isolation: the scenario script refuses the production names before any Docker call.
+out=$(SPJ_TEST_PREFIX=spj bash "$repo/deploy/production/tests/scenarios.sh" 2>&1); rc=$?
+check "scenarios refuse the production prefix 'spj' (exit 2, before Docker)" bash -c "[ $rc = 2 ] && grep -q 'REFUSED' <<< '$out'"
+out=$(SPJ_TEST_PREFIX='Bad_Name' bash "$repo/deploy/production/tests/scenarios.sh" 2>&1); rc=$?
+check "scenarios refuse an invalid prefix" test "$rc" = 2
+check "production compose names stay the defaults (project spj, images spj-api/spj-web)" bash -c "grep -q 'COMPOSE_PROJECT_NAME=\\\${SPJ_COMPOSE_PROJECT:-spj}' $P/lib.sh && grep -q 'image: \\\${SPJ_IMAGE_PREFIX:-spj}-api' $P/compose.prod.yml"
+
 # --- 4. workflow policy --------------------------------------------------------------------------
 policy() {
 	python3 - "$repo/.github/workflows" <<'PY'
@@ -171,6 +179,7 @@ for n in os.listdir(d):
     if g: groups.setdefault(str(g), []).append(n)
 need(groups.get(dp['concurrency']['group']) == ['deploy.yml'], 'deploy: no other workflow shares its concurrency group')
 need('[ "$rc" = 75 ]' in dpt, 'deploy: a busy server (exit 75) is retried')
+need('how=" manual"' in dpt and 'workflow_dispatch ] && how=' in dpt and '$RUN_ID$how' in dpt, 'deploy: only a run started by hand is sent as manual')
 need('0 | 3 | 4) exit 0' in dpt, 'deploy: only a refusal fails the gate job')
 need('secrets.' not in yaml.safe_dump(dp['jobs']['gate']), 'deploy: the gate job holds no secret')
 inf, inft = load('infra.yml')

@@ -43,7 +43,7 @@ schema=$(git -C "$repo" ls-tree --name-only "$commit" backend/internal/db/migrat
 case "$schema" in
 	"" | *[!0-9]*) echo "no migrations found in $ref; nothing was changed." >&2; exit 1 ;;
 esac
-for image in spj-api spj-web; do
+for image in "${SPJ_IMAGE_PREFIX:-spj}-api" "${SPJ_IMAGE_PREFIX:-spj}-web"; do
 	built=$(docker image inspect "$image" --format "{{ index .Config.Labels \"$label\" }}" 2>/dev/null || true)
 	if [ "$built" != "$commit" ]; then
 		echo "The $image image was not built from $commit (its $label label is '${built}')." >&2
