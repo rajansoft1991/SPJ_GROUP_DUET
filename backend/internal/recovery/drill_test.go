@@ -391,11 +391,14 @@ func apiEnv(dbURL string, port int, seed bool, backupDir string) []string {
 }
 
 // migrateAndSeed runs the API's -migrate-only with the demo seed on an empty database.
-func migrateAndSeed(t *testing.T, c *cluster) {
+func migrateAndSeed(t *testing.T, c *cluster) { migrateAndSeedWith(t, cfg.api, c) }
+
+// migrateAndSeedWith does the same with another build of the API (F34 installs the previous release).
+func migrateAndSeedWith(t *testing.T, bin string, c *cluster) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, cfg.api, "-env", os.DevNull, "-migrate-only")
+	cmd := exec.CommandContext(ctx, bin, "-env", os.DevNull, "-migrate-only")
 	cmd.Env = apiEnv(c.url(dbName), freePort(), true, filepath.Join(cfg.work, "unused-backups"))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("migrate and seed: %v\n%s", err, out)
@@ -403,12 +406,17 @@ func migrateAndSeed(t *testing.T, c *cluster) {
 }
 
 func startAPI(t *testing.T, c *cluster, backupDir string) *api {
+	return startAPIWith(t, cfg.api, c, backupDir)
+}
+
+// startAPIWith starts another build of the API (F34 serves the previous release after a rollback).
+func startAPIWith(t *testing.T, bin string, c *cluster, backupDir string) *api {
 	t.Helper()
 	port := freePort()
 	a := &api{base: fmt.Sprintf("http://127.0.0.1:%d/api/v1", port), out: &bytes.Buffer{}, done: make(chan struct{})}
 	jar, _ := cookiejar.New(nil)
 	a.hc = &http.Client{Jar: jar, Timeout: 10 * time.Minute}
-	a.cmd = exec.Command(cfg.api, "-env", os.DevNull)
+	a.cmd = exec.Command(bin, "-env", os.DevNull)
 	a.cmd.Env = apiEnv(c.url(dbName), port, false, backupDir)
 	a.cmd.Stdout, a.cmd.Stderr = a.out, a.out
 	if err := a.cmd.Start(); err != nil {

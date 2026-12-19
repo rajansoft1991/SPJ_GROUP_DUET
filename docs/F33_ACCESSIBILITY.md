@@ -18,3 +18,20 @@ Record the exact revision, date, OS and browser versions, hardware type, screen 
 2. Check narrow and wide orientations and 200% browser zoom. Verify labels, errors, dialogs and actions remain visible and operable. Log simulated widths separately.
 3. Type a unique draft, change navigation and cancel a company switch. Confirm the draft and context stay together. Interrupt connectivity during a synthetic save. Reconnect and reconcile the server and audit before retrying. Check for exactly one change.
 4. End the session, sign in as the other user and try browser back, refresh and a second tab. Confirm no prior company, cached data, draft or action is visible or usable. Stop on any mismatch and keep the batch open.
+
+## Owner checklist (19 December 2026)
+
+These sessions need real devices, so they cannot run from the cloud agent. Rajan, or a tester he names, runs
+them on the candidate build with synthetic accounts and fills one row per device. F33 stays open until every
+row is filled and nothing failed.
+
+| Device and OS | Browser and version | Screen, zoom | Input | 1 Keyboard | 2 Zoom and widths | 3 Draft and offline save | 4 Switch user | Issue |
+|---|---|---|---|---|---|---|---|---|
+| Windows desktop or laptop | Chrome | | keyboard, mouse | | | | | |
+| Windows desktop or laptop | Edge | | keyboard, mouse | | | | | |
+| Linux desktop | Firefox | | keyboard, mouse | | | | | |
+| Mac | Safari | | keyboard, trackpad | | | | | |
+| Android tablet or phone | Chrome | | touch | | | | | |
+| iPhone or iPad | Safari | | touch | | | | | |
+
+Write PASS, FAIL or N/A in each check column, with the revision and date at the top of the filled table.

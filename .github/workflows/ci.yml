@@ -534,6 +534,56 @@ jobs:
         if: always()
         run: scripts/ci/pg17-cluster.sh stop
 
+  # F34 combined release rehearsal: one flow with the previous release (5202ca4, main before B05)
+  # and this candidate. Fresh install, upgrade with a safety backup, access changes, loss of the
+  # server, recovery from the pre-upgrade base backup and archived WAL, and rollback to the previous
+  # release. Throwaway clusters only (docs/F34_REHEARSAL.md).
+  rehearsal:
+    name: Release rehearsal (F34)
+    runs-on: ubuntu-latest
+    env:
+      SPJ_PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: PostgreSQL 17 from apt.postgresql.org
+        run: scripts/ci/pg17-cluster.sh install
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Build this API, the previous release (5202ca4) and the rehearsal
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/previous" 5202ca4ea3aff94e25a0fe674784e47de1612e5d
+          (cd "$RUNNER_TEMP/previous/backend" && go build -o "$RUNNER_TEMP/api-previous" ./cmd/api)
+          (cd backend && go build -o "$RUNNER_TEMP/api-candidate" ./cmd/api && go test -c -o "$RUNNER_TEMP/recovery.test" ./internal/recovery)
+      - name: Install, upgrade, access, recovery and rollback (must not skip)
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          SPJ_REQUIRE_F34: "1"
+          SPJ_F34_PREVIOUS_HEAD: 5202ca4ea3aff94e25a0fe674784e47de1612e5d
+          SPJ_CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          export SPJ_RECOVERY_API="$RUNNER_TEMP/api-candidate" SPJ_F34_PREVIOUS_API="$RUNNER_TEMP/api-previous" SPJ_RECOVERY_REPORT="$RUNNER_TEMP/rehearsal-report"
+          echo "runner: $RUNNER_NAME, $("$SPJ_PG_BIN/postgres" --version)"
+          "$RUNNER_TEMP/recovery.test" -test.run '^TestF34Rehearsal$' -test.v -test.count=1 -test.timeout 30m 2>&1 | tee "$RUNNER_TEMP/rehearsal.log"
+          status=${PIPESTATUS[0]}
+          grep -q -- '--- PASS: TestF34Rehearsal' "$RUNNER_TEMP/rehearsal.log" || { echo "TestF34Rehearsal did not pass"; status=1; }
+          cat "$RUNNER_TEMP/rehearsal-report/report-all.md" | tee -a "$GITHUB_STEP_SUMMARY" || true
+          exit $status
+      - name: Keep the rehearsal report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rehearsal-report
+          path: ${{ runner.temp }}/rehearsal-report/
+          if-no-files-found: warn
+      - name: Remove the files this job added
+        if: always()
+        run: scripts/ci/pg17-cluster.sh stop
+
   image-proof:
     name: Compose image verification (F30)
     runs-on: ubuntu-latest
