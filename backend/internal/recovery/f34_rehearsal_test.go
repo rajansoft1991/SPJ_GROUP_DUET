@@ -144,6 +144,9 @@ func TestF34Rehearsal(t *testing.T) {
 		}
 	}
 	afterAccess := a.journal(t, company, branch, "F34 entry after the access changes", 375)
+	if beforeUpgrade == afterAccess || posted(t, prod, afterAccess) != 1 {
+		t.Fatal("expected two distinct posted journal probes before the crash")
+	}
 	lastCommit := parseTS(t, commitTime(t, prod, afterAccess))
 	a.stop()
 	m["accessMatrix"] = matrix
@@ -174,6 +177,20 @@ func TestF34Rehearsal(t *testing.T) {
 	a = startAPIWith(t, cfg.api, rec, filepath.Join(root, "recovered-backups"))
 	ready(t, a, "after recovery")
 	toReady := time.Since(start)
+	lag := archivedAt.Sub(lastCommit)
+	if err := checkRecoveryWindow(toReady, lag); err != nil {
+		t.Error(err)
+	}
+	// Fingerprints cover the database. Independently reconcile each posted probe by ID
+	// so the report also records the measured loss when a probe fails to recover.
+	probes := []string{beforeUpgrade, afterAccess}
+	lost := 0
+	for _, id := range probes {
+		if posted(t, rec, id) != 1 {
+			lost++
+			t.Errorf("posted journal %s missing after recovery", id)
+		}
+	}
 	a.signIn(t)
 	r = signInAs(t, a, email, password)
 	afterRec := map[string]string{"ownRecordsOnly": invoices(t, r, company, "0")}
@@ -188,8 +205,9 @@ func TestF34Rehearsal(t *testing.T) {
 	a.stop()
 	rec.stop(t, "fast")
 	m["recovery"] = map[string]any{"from": "base backup taken before the upgrade plus archived WAL",
-		"toReadyAPI": toReady.Round(time.Millisecond).String(), "archiveLagAfterLastCommit": archivedAt.Sub(lastCommit).Round(time.Millisecond).String(),
-		"committedEntriesLost": 0, "accessAfterRecovery": afterRec, "auditEnd": before.AuditMax, "foreignKeys": before.ForeignKeys,
+		"toReadyAPI": toReady.Round(time.Millisecond).String(), "archiveLagAfterLastCommit": lag.Round(time.Millisecond).String(),
+		"committedEntriesChecked": len(probes), "committedEntriesLost": lost, "accessAfterRecovery": afterRec,
+		"auditEnd": before.AuditMax, "foreignKeys": before.ForeignKeys,
 		"targets": "RTO 2 h and RPO 15 min (docs/TECHNICAL_BASELINE.md); synthetic size only"}
 
 	// 6. Rollback: the safety backup on another server, served by the previous release.
@@ -206,6 +224,9 @@ func TestF34Rehearsal(t *testing.T) {
 	}
 	if posted(t, rb, beforeUpgrade) != 1 {
 		t.Error("the entry made before the upgrade is missing after the rollback")
+	}
+	if rb.sql(t, dbName, `SELECT count(*) FROM journal_entries WHERE id = '`+afterAccess+`'`) != "0" {
+		t.Error("the rollback restore contains the post-upgrade journal")
 	}
 	if rb.sql(t, dbName, `SELECT count(*) FROM users WHERE email = '`+email+`'`) != "0" {
 		t.Error("the rollback restore holds a user made after the upgrade")
@@ -280,6 +301,28 @@ func saleInvoice(t *testing.T, a *api, company, branch string) {
 		"customerId": find("/sales/customers", "C0002"), "invoiceDate": today, "dueDate": today,
 		"lines": []map[string]any{{"itemId": find("/inventory/items", "ITM006"), "description": "F34 synthetic line",
 			"hsn": "1006", "unit": "BAG", "quantity": "2", "rate": "100", "gstRate": "5"}}}, http.StatusCreated)
+}
+
+// These are regression limits on synthetic recovery and local archiving.
+// A passing sample does not establish a production or off-site RPO.
+func checkRecoveryWindow(ready, lag time.Duration) error {
+	if ready < 0 || ready > 2*time.Hour || lag < 0 || lag > 15*time.Minute {
+		return fmt.Errorf("outside rehearsal limits: API recovery %s (max 2h), archive lag %s (max 15m)", ready, lag)
+	}
+	return nil
+}
+
+func TestF34RecoveryWindow(t *testing.T) {
+	const limit = 2 * time.Hour
+	const lag = 15 * time.Minute
+	if err := checkRecoveryWindow(limit, lag); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]time.Duration{{limit + 1, 0}, {0, lag + 1}, {-1, 0}, {0, -1}} {
+		if checkRecoveryWindow(pair[0], pair[1]) == nil {
+			t.Errorf("accepted invalid recovery window %v", pair)
+		}
+	}
 }
 
 func posted(t *testing.T, c *cluster, id string) int {

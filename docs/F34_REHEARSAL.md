@@ -29,7 +29,15 @@ API: the previous release (`5202ca4`, main before B05, schema 46) and the candid
    `deploy/restore.sh` does). It is at schema 46, holds the pre-upgrade entry and none of the later changes,
    and the previous release serves it with readiness 200.
 
-## Evidence
+## Candidate checks added after the first rehearsal
+
+The report counts the two posted journal probes by their distinct IDs on the recovered database.
+A missing or unposted probe fails the test. The rollback must exclude the later journal entirely.
+The rehearsal also fails for negative durations, a recovery above two hours or local archive lag over
+15 minutes. These are synthetic test limits. They do not measure an off-server transfer or prove production
+capacity. Use the PR's final Release rehearsal job for the current measurements.
+
+## Earlier evidence
 
 Local run on 19 December 2026, PostgreSQL 16.15, `archive_timeout` 20 s, candidate built from this branch,
 previous release `5202ca4`: **PASS** in 29 s.
