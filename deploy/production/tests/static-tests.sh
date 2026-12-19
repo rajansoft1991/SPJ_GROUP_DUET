@@ -56,8 +56,8 @@ pub1=$(cut -d' ' -f2 "$T/k1.pub")
 printf 'command="/usr/local/sbin/spj-ssh-gate check-key",restrict %s\n%s\n' "$(cat "$T/k1.pub")" "$(cat "$T/k2.pub")" > "$S/home/.ssh/authorized_keys"
 ssh-keygen -lf "$T/k1.pub" | awk '{print $2}' > "$S/var/config/allowed-ssh-keys"
 git -C "$S/root" init -q && git -C "$S/root" -c user.email=t@e.invalid -c user.name=t commit -q --allow-empty -m init
-before_tmp=$(ls -A /tmp | sort)
-sc() { HOME=$S/home SPJ_ROOT=$S/root SPJ_VAR=$S/var SPJ_DAEMON_JSON=$S/daemon.json SPJ_SSHD_DIR=$S/ssh SPJ_DOMAIN=localhost \
+mkdir -p "$T/tmpwatch"
+sc() { TMPDIR=$T/tmpwatch HOME=$S/home SPJ_ROOT=$S/root SPJ_VAR=$S/var SPJ_DAEMON_JSON=$S/daemon.json SPJ_SSHD_DIR=$S/ssh SPJ_DOMAIN=localhost \
 	SPJ_GATE=$S/nogate sh "$P/server-check.sh" > "$T/sc.out" 2>&1; echo $? > "$T/sc.rc"; }
 sc
 check "server check: every line is PASS, FAIL, UNKNOWN or the summary" bash -c "! grep -vE '^(PASS|FAIL|UNKNOWN) +[^:]+: |^SUMMARY: ' $T/sc.out"
@@ -66,7 +66,7 @@ check "server check: an approved and an unapproved key are counted, not shown" b
 check "server check: log rotation read without printing daemon settings" grep -q '^PASS    docker log rotation' "$T/sc.out"
 check "server check: secret files reported by mode only" grep -q '^PASS    secrets/owner.env: present, mode 600' "$T/sc.out"
 check "server check: incomplete check is NOT READY with exit 1" bash -c "grep -q 'NOT READY' $T/sc.out && [ \$(cat $T/sc.rc) = 1 ] && ! grep -q ': READY' $T/sc.out"
-check "server check: wrote no temporary file" test "$(ls -A /tmp | sort)" = "$before_tmp"
+check "server check: no fixed temporary path or temp file in the script, nothing left in TMPDIR" bash -c "! grep -qE '/tmp|mktemp' $P/server-check.sh && [ -z \"\$(ls -A $T/tmpwatch)\" ]"
 chmod 644 "$S/var/secrets/api.env"; sc
 check "server check: a readable secret file is a FAIL" grep -q '^FAIL    secrets/api.env: mode 644, want 600' "$T/sc.out"
 
