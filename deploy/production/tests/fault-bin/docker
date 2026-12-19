@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Fault injection for scenarios.sh only (INFRA-01): a stand-in in front of the real docker. With no
+# fault file in $SPJ_FAULT_DIR it passes every call through unchanged. Each fault is a file:
+#   up-recovery        "compose up ... backup" (the back-out start) exits 1
+#   history-read       a psql call reading goose_db_version exits 1 (unreadable schema history)
+#   roles-read         a psql call counting the three logins exits 1
+#   schema-off         after the first N reads (N = file content) of the schema version, answer one less
+#   recover-web-broken "tag spj-web:previous spj-web:latest" tags spj-web:brokenprev instead
+self_dir=$(cd "$(dirname "$0")" && pwd)
+real=
+IFS=: read -ra dirs <<< "$PATH"
+for d in "${dirs[@]}"; do
+  [ "$d" = "$self_dir" ] && continue
+  [ -x "$d/docker" ] && { real="$d/docker"; break; }
+done
+[ -n "$real" ] || { echo "fault-bin: no real docker" >&2; exit 127; }
+F=${SPJ_FAULT_DIR:-/nonexistent}
+all=" $* "
+if [ -e "$F/up-recovery" ] && [[ "$all" == *" compose "* ]] && [[ "$all" == *" up "* ]] && [[ "$all" == *" backup "* ]]; then
+  echo "fault-bin: compose up refused (fault up-recovery)" >&2; exit 1
+fi
+if [ -e "$F/history-read" ] && [[ "$all" == *goose_db_version* ]]; then
+  echo "fault-bin: history read failed (fault history-read)" >&2; exit 1
+fi
+if [ -e "$F/roles-read" ] && [[ "$all" == *"FROM pg_roles WHERE rolname IN"* ]]; then
+  echo "fault-bin: role query failed (fault roles-read)" >&2; exit 1
+fi
+if [ -e "$F/recover-web-broken" ] && [ "$1" = tag ] && [ "$2" = spj-web:previous ] && [ "$3" = spj-web:latest ]; then
+  exec "$real" tag spj-web:brokenprev spj-web:latest
+fi
+if [ -e "$F/schema-off" ] && [[ "$all" == *"max(version_id)"* ]]; then
+  n=$(cat "$F/schema-off")
+  if [ "${n:-0}" -gt 0 ]; then echo $((n - 1)) > "$F/schema-off"; exec "$real" "$@"; fi
+  v=$("$real" "$@") || exit $?
+  echo $((v - 1)); exit 0
+fi
+exec "$real" "$@"

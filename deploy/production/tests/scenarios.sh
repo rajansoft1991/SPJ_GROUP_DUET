@@ -13,6 +13,11 @@ repo=$(git rev-parse --show-toplevel)
 T=${SPJ_TEST_DIR:-$(mktemp -d /tmp/spj-infra-XXXXXX)}
 export SPJ_ROOT=$T/opt SPJ_VAR=$T/var SPJ_LOG_DIR=$T/log SPJ_MIN_FREE_GB=${SPJ_MIN_FREE_GB:-3} SPJ_HEALTH_WAIT=${SPJ_HEALTH_WAIT:-150}
 P=$SPJ_ROOT/deploy/production
+# Fault injection (tests/fault-bin): docker and git pass straight through unless a fault file exists.
+export SPJ_FAULT_DIR=$T/faults
+export PATH="$repo/deploy/production/tests/fault-bin:$PATH"
+fault() { mkdir -p "$SPJ_FAULT_DIR"; printf '%s' "${2:-}" > "$SPJ_FAULT_DIR/$1"; }
+nofault() { rm -rf "$SPJ_FAULT_DIR"; }
 pass=0 failn=0
 results=()
 
@@ -30,6 +35,22 @@ deploy() { sh "$P/deploy.sh" deploy "$@" > "$T/last.log" 2>&1; local rc=$?; tail
 # deploy.sh resolve wants a terminal (an operator at the server); script(1) gives it one.
 resolve_tty() { printf 'RESOLVED\n' | script -qc "sh $P/deploy.sh resolve" /dev/null >/dev/null 2>&1; }
 serving() { [ "$(health api)" = healthy ] && [ "$(health web)" = healthy ]; }
+wait_serving() { for _ in $(seq 60); do serving && return 0; sleep 3; done; return 1; }
+last_detail() { tail -n 1 "$SPJ_LOG_DIR/deploy.log" | sed -n 's/.*"detail":"\([^"]*\)".*/\1/p'; }
+verified_back_out() { [ "$(last_result)" = "$1" ] && grep -q 'verified serving' <<< "$(last_detail)" && [ ! -f "$SPJ_VAR/state/IN_PROGRESS" ] && [ ! -f "$SPJ_VAR/state/FAILED" ]; }
+unresolved_now() { [ "$(last_result)" = unresolved ] && [ -f "$SPJ_VAR/state/FAILED" ] && [ ! -f "$SPJ_VAR/state/IN_PROGRESS" ] && [ "$(state api)" != running ] && [ "$(state web)" != running ]; }
+# The operator's way back after an unresolved back-out in these tests: the deployed release, started
+# by hand, then "deploy.sh resolve".
+manual_recover() {
+	nofault
+	git -C "$SPJ_ROOT" checkout -q --detach "$(current)"
+	lbl() { docker image inspect -f '{{ index .Config.Labels "org.spj-group-duet.commit" }}' "$1" 2>/dev/null; }
+	for i in api web; do
+		if [ "$(lbl spj-$i:previous)" = "$(current)" ]; then docker tag spj-$i:previous spj-$i:latest; fi
+	done
+	dcp up -d --no-build >/dev/null 2>&1
+	wait_serving && resolve_tty
+}
 
 # A commit on origin/main made in the work clone; prints the new tip.
 work=$T/work
@@ -76,20 +97,41 @@ check "compose: the API gets neither the superuser nor the owner login" bash -c 
 
 # --- gate (no SSH needed: the forced command reads SSH_ORIGINAL_COMMAND) ---
 if want gate; then
-	g() { SSH_ORIGINAL_COMMAND="$1" SPJ_ROOT=/nonexistent sh "$P/ssh-gate.sh" >/dev/null 2>&1; echo $?; }
+	g() { SSH_ORIGINAL_COMMAND="$2" SPJ_ROOT=/nonexistent SPJ_LOG_DIR=$T/gatelog sh "$P/ssh-gate.sh" $1 >/dev/null 2>&1; echo $?; }
+	h40=$(printf 'a%.0s' {1..40})
 	for c in "" "bash" "deploy" "deploy abc" "deploy $(printf 'a%.0s' {1..39})" "deploy $(printf 'A%.0s' {1..40})" \
-		"deploy $(printf 'a%.0s' {1..40}); id" "deploy \$(id)" "check; id" "check extra" "status x" "deploy $(printf 'a%.0s' {1..40}) 12x" \
+		"deploy $h40; id" "deploy \$(id)" "check; id" "check extra" "status x" "deploy $h40 12x" \
 		"scp -t /tmp" "git-upload-pack x" "rm -rf /"; do
-		check "gate refuses: '$c'" test "$(g "$c")" = 126
+		check "gate (deploy key) refuses: '$c'" test "$(g deploy-key "$c")" = 126
+	done
+	for c in "deploy $h40" "deploy $h40 123" "status" "check x" "sh -s" ""; do
+		check "gate (check key) refuses: '$c'" test "$(g check-key "$c")" = 126
+	done
+	check "gate (deploy key) refuses: 'check'" test "$(g deploy-key check)" = 126
+	for c in "check" "status" "deploy $h40"; do
+		check "gate (key without a mode) refuses: '$c'" test "$(g "" "$c")" = 126
 	done
 	# Allowed commands reach the script (which does not exist under /nonexistent, so sh exits 127 or 2).
-	check "gate passes 'deploy <40 hex> 123'" test "$(g "deploy $(printf 'a%.0s' {1..40}) 123")" != 126
-	check "gate passes 'check'" test "$(g check)" != 126
+	check "gate (deploy key) passes 'deploy <40 hex> 123'" test "$(g deploy-key "deploy $h40 123")" != 126
+	check "gate (deploy key) passes 'status'" test "$(g deploy-key status)" != 126
+	check "gate (check key) passes 'check'" test "$(g check-key check)" != 126
+	check "gate log keeps only safe characters" bash -c "! grep -q '[;\$()]' $T/gatelog/ssh-gate.log"
 fi
 
 if want first; then
 	tip=$(git -C "$work" rev-parse HEAD)
 	git -C "$SPJ_ROOT" checkout -q --detach "$tip"
+	# Partial logins on an empty database: refused before anything stops or changes.
+	dcp up -d db >/dev/null 2>&1
+	for _ in $(seq 30); do dcp exec -T db pg_isready -U spj -d spj >/dev/null 2>&1 && break; sleep 2; done
+	dcp exec -T db psql -X -q -U spj -d spj -c "CREATE ROLE spj_owner LOGIN" >/dev/null
+	deploy "$tip" 0
+	check "partial logins on an empty database refused before any change" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'only some of the three database logins' $T/last.log && [ ! -f $SPJ_VAR/state/IN_PROGRESS ] && [ \"\$(cd $SPJ_ROOT/deploy && . $P/lib.sh && spj_env && docker compose exec -T db psql -X -U spj -d spj -Atc \"SELECT count(*) FROM pg_roles WHERE rolname LIKE 'spj\\_%'\")\" = 1 ]"
+	dcp exec -T db psql -X -q -U spj -d spj -c "DROP ROLE spj_owner" >/dev/null
+	fault roles-read
+	deploy "$tip" 0
+	check "role query error refused before any change" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'could not be read' $T/last.log && [ ! -f $SPJ_VAR/state/IN_PROGRESS ]"
+	nofault
 	check "first deploy on a fresh database" deploy "$tip" 1
 	check "first deploy: api, web, caddy, db healthy" bash -c '[ "$(docker inspect -f "{{.State.Health.Status}}" spj-api-1)" = healthy ] && [ "$(docker inspect -f "{{.State.Health.Status}}" spj-web-1)" = healthy ] && [ "$(docker inspect -f "{{.State.Health.Status}}" spj-caddy-1)" = healthy ]'
 	check "first deploy: the API serves with the runtime login" bash -c "docker logs spj-api-1 2>&1 | grep -q 'serves with a runtime login.*login=spj_runtime'"
@@ -98,6 +140,7 @@ if want first; then
 		for k in \$(sed -n 's/^[A-Z_]*=\\([0-9a-f]\\{64\\}\\)\$/\\1/p' $SPJ_VAR/secrets/*.env); do grep -rqF \"\$k\" $SPJ_LOG_DIR $T/last.log && exit 1; done
 		for k in \$(sed -n 's/^POSTGRES_PASSWORD=//p;s/^SPJ_OWNER_PASSWORD=//p' $SPJ_VAR/secrets/*.env); do docker inspect spj-api-1 spj-web-1 | grep -qF \"\$k\" && exit 1; done; exit 0"
 	check "first deploy: recorded" test "$(current)" = "$tip"
+	check "first deploy: schema verified equal to the build" bash -c "tail -n 1 $SPJ_LOG_DIR/deploy.log | grep -q '\"result\":\"deployed\"' && [ \"$(schema)\" = \"\$(docker run --rm --no-healthcheck spj-api:latest -schema-version)\" ]"
 fi
 
 if want backup; then
@@ -115,10 +158,10 @@ if want second; then
 	echo "INFRA-01 test $(date +%s)" >> "$work/docs/ENVIRONMENTS.md"
 	tip=$(commit "test: second release, no migration")
 	# Through the SSH gate, as GitHub Actions calls it (output streamed, run detached from the session).
-	SSH_ORIGINAL_COMMAND="deploy $tip 2" sh "$P/ssh-gate.sh" > "$T/last.log" 2>&1
+	SSH_ORIGINAL_COMMAND="deploy $tip 2" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1
 	check "second deploy through the SSH gate (verified backup first)" test "$(current)" = "$tip"
 	check "second deploy: the gate streamed the deploy output and kept a log" bash -c "grep -q 'deployed $tip' $T/last.log && ls $SPJ_LOG_DIR/deploy-*.log >/dev/null"
-	check "second deploy: gate status works" bash -c "SSH_ORIGINAL_COMMAND=status sh $P/ssh-gate.sh | grep -q 'current commit:  $tip'"
+	check "second deploy: gate status works" bash -c "SSH_ORIGINAL_COMMAND=status sh $P/ssh-gate.sh deploy-key | grep -q 'current commit:  $tip'"
 	check "second deploy: predeploy backup recorded" bash -c "tail -n 1 $SPJ_LOG_DIR/deploy.log | grep -q '\"backup\":\"spj-predeploy-'"
 	check "second deploy: serving" serving
 fi
@@ -164,7 +207,7 @@ if want backupfail; then
 	before=$(current)
 	sed -i 's/^BACKUP_MIN_FREE_MB=.*/BACKUP_MIN_FREE_MB=99999999/' "$SPJ_VAR/config/compose.env"
 	deploy "$tip" 9
-	check "backup failure: deploy stops, previous version serving" bash -c "[ \"$(last_result)\" = backup-failed ] && [ \"$(current)\" = $before ]"
+	check "backup failure: previous release verified serving" bash -c "$(declare -f last_result last_detail verified_back_out); SPJ_LOG_DIR=$SPJ_LOG_DIR SPJ_VAR=$SPJ_VAR verified_back_out backup-failed && [ \"$(current)\" = $before ]"
 	sleep 5; check "backup failure: serving again" bash -c "for i in \$(seq 40); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' spj-api-1)\" = healthy ] && exit 0; sleep 3; done; exit 1"
 	sed -i 's/^BACKUP_MIN_FREE_MB=.*/BACKUP_MIN_FREE_MB=1024/' "$SPJ_VAR/config/compose.env"
 	deploy "$tip" 10; check "after the backup failure is fixed, deploy works" test "$(current)" = "$tip"
@@ -176,7 +219,7 @@ if want migfail; then
 	tip=$(commit "test: failing migration")
 	before=$(current)
 	deploy "$tip" 11
-	check "migration failure (nothing applied): previous version serving" bash -c "[ \"$(last_result)\" = release-failed ] && [ \"$(schema)\" = $s0 ] && [ \"$(current)\" = $before ]"
+	check "migration failure (nothing applied): previous release verified serving" bash -c "$(declare -f last_result last_detail verified_back_out); SPJ_LOG_DIR=$SPJ_LOG_DIR SPJ_VAR=$SPJ_VAR verified_back_out release-failed && [ \"$(schema)\" = $s0 ] && [ \"$(current)\" = $before ]"
 	sleep 5; check "migration failure: serving again" bash -c "for i in \$(seq 40); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' spj-api-1)\" = healthy ] && exit 0; sleep 3; done; exit 1"
 	git -C "$work" rm -q "$(ls "$work"/backend/internal/db/migrations/*infra01_bad.sql)"
 	tip=$(commit "test: failing migration removed"); deploy "$tip" 12
@@ -189,7 +232,7 @@ if want partial; then
 	add_mig infra01_bad2 "SELECT * FROM table_that_does_not_exist_infra01;"
 	tip=$(commit "test: partial migration")
 	deploy "$tip" 13
-	check "partial migration: fail closed (api and web stopped, FAILED recorded)" bash -c "[ \"$(last_result)\" = failed-closed ] && [ -f $SPJ_VAR/state/FAILED ] && [ \"$(state api)\" != running ] && [ \"$(state web)\" != running ] && [ \"$(schema)\" -gt $s0 ]"
+	check "partial migration: fail closed (api and web stopped, FAILED recorded)" bash -c "[ \"$(last_result)\" = unresolved ] && [ -f $SPJ_VAR/state/FAILED ] && [ \"$(state api)\" != running ] && [ \"$(state web)\" != running ] && [ \"$(schema)\" -gt $s0 ]"
 	check "partial migration: Caddy answers with the maintenance page" bash -c "[ \"$(state caddy)\" = running ]"
 	check "partial migration: its backup is protected" bash -c "grep -q '^spj-predeploy-' $SPJ_VAR/state/protected-backups"
 	echo "x" >> "$work/docs/ENVIRONMENTS.md"; tip2=$(commit "test: next after failure")
@@ -209,13 +252,88 @@ if want partial; then
 	deploy "$tip" 15; check "deploy after recovery" test "$(current)" = "$tip"
 fi
 
+# --- Correction Round 1: truthful back-outs (each recovery step can fail) ---
+if want recover; then
+	# Backup failure, then checking out the previous release fails: unresolved, not "recovered".
+	echo "x $(date +%s)" >> "$work/docs/ENVIRONMENTS.md"; tip=$(commit "test: backup failure, checkout fails")
+	sed -i 's/^BACKUP_MIN_FREE_MB=.*/BACKUP_MIN_FREE_MB=99999999/' "$SPJ_VAR/config/compose.env"
+	fault checkout-previous "$(current)"
+	deploy "$tip" 30
+	check "backup failure + failed checkout of the previous release: unresolved, writers stopped" unresolved_now
+	check "  FAILED names the failed checkout" grep -q 'reason=.*checking out .* failed' "$SPJ_VAR/state/FAILED"
+	echo "x" >> "$work/docs/ENVIRONMENTS.md"; tip2=$(commit "test: next after unresolved")
+	deploy "$tip2" 31
+	check "  later deploys refused until resolved" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'not resolved' $T/last.log"
+	sed -i 's/^BACKUP_MIN_FREE_MB=.*/BACKUP_MIN_FREE_MB=1024/' "$SPJ_VAR/config/compose.env"
+	check "  operator recovery and resolve" manual_recover
+
+	# Failing migration (nothing applied), then "compose up" of the previous release fails.
+	add_mig infra01_bad3 "SELECT * FROM table_that_does_not_exist_infra01;"
+	tip=$(commit "test: failing migration, compose up fails")
+	fault up-recovery
+	deploy "$tip" 32
+	check "release failure + failed compose up of the previous release: unresolved" unresolved_now
+	check "  FAILED names compose up and keeps the backup protected" bash -c "grep -q 'reason=.*docker compose up failed' $SPJ_VAR/state/FAILED && grep -q '^spj-predeploy-' $SPJ_VAR/state/protected-backups"
+	check "  operator recovery and resolve" manual_recover
+	git -C "$work" rm -q "$(ls "$work"/backend/internal/db/migrations/*infra01_bad3.sql)"
+	tip=$(commit "test: bad migration 3 removed"); deploy "$tip" 33
+	check "  deploy after recovery" test "$(current)" = "$tip"
+
+	# New web never healthy, then the previous web is not healthy either.
+	printf 'FROM spj-web:latest\nCMD ["node", "-e", "setTimeout(()=>{},1e9)"]\n' | docker build -q -t spj-web:brokenprev - >/dev/null
+	cp "$work/frontend/Dockerfile" "$T/Dockerfile.web"
+	sed -i 's#^CMD \["node", "server.js"\]#CMD ["node", "-e", "setTimeout(()=>{},1e9)"]#' "$work/frontend/Dockerfile"
+	tip=$(commit "test: web never healthy, recovery unhealthy")
+	fault recover-web-broken
+	SPJ_HEALTH_WAIT=60 deploy "$tip" 34
+	check "health failure + unhealthy previous release: unresolved" unresolved_now
+	check "  FAILED names the unhealthy service" grep -q 'reason=.*web is not healthy' "$SPJ_VAR/state/FAILED"
+	check "  operator recovery and resolve" manual_recover
+	cp "$T/Dockerfile.web" "$work/frontend/Dockerfile"
+	tip=$(commit "test: web fixed again"); deploy "$tip" 35
+	check "  deploy after recovery" test "$(current)" = "$tip"
+fi
+
+# --- Correction Round 1: uncertain database state is refused before writers stop ---
+if want dbstate; then
+	echo "x $(date +%s)" >> "$work/docs/ENVIRONMENTS.md"; tip=$(commit "test: db state")
+	before=$(current)
+	fault history-read
+	deploy "$tip" 40
+	check "unreadable schema history refused; writers never stopped" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'could not be read' $T/last.log && [ \"$(current)\" = $before ] && [ \"$(health api)\" = healthy ] && [ ! -f $SPJ_VAR/state/IN_PROGRESS ]"
+	nofault
+	dcp exec -T db psql -X -q -U spj -d spj -c "ALTER TABLE goose_db_version RENAME TO goose_db_version_hidden" >/dev/null
+	deploy "$tip" 41
+	check "tables without schema history refused; writers never stopped" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'no schema history' $T/last.log && [ \"$(health api)\" = healthy ]"
+	dcp exec -T db psql -X -q -U spj -d spj -c "ALTER TABLE goose_db_version_hidden RENAME TO goose_db_version" >/dev/null
+	dcp exec -T db psql -X -q -U spj -d spj -c "ALTER ROLE spj_maintenance RENAME TO spj_maint_hidden" >/dev/null
+	deploy "$tip" 42
+	check "partial logins on a versioned database refused" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'only some of the three' $T/last.log && [ \"$(health api)\" = healthy ]"
+	dcp exec -T db psql -X -q -U spj -d spj -c "ALTER ROLE spj_maint_hidden RENAME TO spj_maintenance" >/dev/null
+	s0=$(schema)
+	add_mig infra01_up "CREATE TABLE infra01_upgrade_probe (id int);"
+	tip=$(commit "test: real upgrade with one migration")
+	deploy "$tip" 43
+	check "upgrade with a migration: schema verified at the build's version" bash -c "[ \"$(last_result)\" = deployed ] && [ \"$(schema)\" = $((s0 + 1)) ] && [ \"$(current)\" = $tip ]"
+	add_mig infra01_up2 "CREATE TABLE infra01_upgrade_probe2 (id int);"
+	tip=$(commit "test: schema read after release disagrees")
+	fault schema-off 1
+	deploy "$tip" 44
+	check "release reports success but the schema read disagrees: unresolved" bash -c "$(declare -f last_result state unresolved_now); SPJ_LOG_DIR=$SPJ_LOG_DIR SPJ_VAR=$SPJ_VAR unresolved_now && grep -q 'reason=the release reported success but the schema is' $SPJ_VAR/state/FAILED"
+	nofault
+	# The release did apply its migration, so the operator moves on by deploying that commit's images.
+	for i in api web; do docker tag spj-$i:"$tip" spj-$i:latest; done
+	git -C "$SPJ_ROOT" checkout -q --detach "$tip"; dcp up -d --no-build >/dev/null 2>&1; wait_serving; resolve_tty
+	echo "$tip" > "$SPJ_VAR/state/current_commit"
+fi
+
 if want health; then
 	cp "$work/frontend/Dockerfile" "$T/Dockerfile.web"
 	sed -i 's#^CMD \["node", "server.js"\]#CMD ["node", "-e", "setTimeout(()=>{},1e9)"]#' "$work/frontend/Dockerfile"
 	tip=$(commit "test: web never healthy")
 	before=$(current)
 	SPJ_HEALTH_WAIT=60 deploy "$tip" 16
-	check "health failure (no migration): previous images serving" bash -c "[ \"$(last_result)\" = health-failed ] && [ \"$(current)\" = $before ]"
+	check "health failure (no migration): previous release verified serving" bash -c "$(declare -f last_result last_detail verified_back_out); SPJ_LOG_DIR=$SPJ_LOG_DIR SPJ_VAR=$SPJ_VAR verified_back_out health-failed && [ \"$(current)\" = $before ]"
 	check "health failure: serving again" bash -c "for i in \$(seq 40); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' spj-web-1)\" = healthy ] && exit 0; sleep 3; done; exit 1"
 	cp "$T/Dockerfile.web" "$work/frontend/Dockerfile"
 	tip=$(commit "test: web fixed"); deploy "$tip" 17; check "fixed web deploys" test "$(current)" = "$tip"

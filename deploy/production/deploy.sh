@@ -1,28 +1,35 @@
 #!/bin/sh
 # Deploys one tested commit of main to the SPJ_GROUP_DUET production server (INFRA-01).
 # Run on the server as the deployment user. GitHub Actions reaches it only through the SSH gate
-# (spj-ssh-gate: "deploy <40-hex commit> [run id]").
+# (spj-ssh-gate deploy-key: "deploy <40-hex commit> [run id]").
 #
 #   deploy.sh deploy SHA [RUN_ID]   deploy SHA, which must be the tip of origin/main
 #   deploy.sh status                current commit, last result, unresolved failure
 #   deploy.sh resolve               clear an unresolved failure (on the server, in a terminal, after checking)
 #
 # Order, each step checked before the next:
-#   lock -> refuse while an earlier deploy failed unresolved -> commit is origin/main's tip and comes
-#   after the deployed one -> settings and disk space -> build both images from "git archive" of the
-#   commit (labelled with it) -> schema check (never a database newer than the build) -> maintenance
-#   window (api and web stop; Caddy shows a maintenance page) -> verified backup -> roles on a fresh
-#   database -> release (migrations, owner login, one-off container) -> start -> health checks ->
-#   record (state files and one JSON line per deploy in the deploy log).
+#   lock -> refuse while an earlier deploy failed unresolved or was interrupted -> commit is
+#   origin/main's tip and follows the deployed one -> settings and disk -> the previous release's
+#   images are present (so a back-out can be verified) -> build both images from "git archive" of
+#   the commit (labelled with it) -> database state proven (see db_state) -> maintenance window (api
+#   and web stop; Caddy shows a maintenance page) -> verified backup (or logins on a proven-empty
+#   database) -> release (owner login, one-off container) -> schema is exactly the build's -> start ->
+#   health checks -> record (state files and one JSON line per attempt in the deploy log).
 #
 # Failures:
-#   before the maintenance window   nothing changed; production keeps serving.
-#   backup failed                   the same version starts again; nothing changed.
-#   release failed, schema unchanged    the same version starts again (no migration was applied).
-#   release failed, schema changed  FAIL CLOSED: api and web stay stopped, the failure is recorded and
-#                                   its backups are protected; nothing is restored automatically.
-#   new version unhealthy, schema unchanged   the previous images start again.
-#   new version unhealthy, schema changed     FAIL CLOSED, as above.
+#   before the maintenance window   nothing changed; production keeps serving. This includes any
+#                                   database state that cannot be proven: history unreadable, data
+#                                   without schema history, partial logins, a query failing.
+#   backup failed; release failed with the schema proven unchanged; new version unhealthy with the
+#   schema proven unchanged         the previous release is started again and VERIFIED (exact commit
+#                                   checked out, image labels, schema matches its build, db healthy,
+#                                   API ready, web and caddy healthy). Only then is the deploy closed.
+#   that recovery fails; the schema changed or cannot be read; anything unexpected in the window
+#                                   UNRESOLVED (fail closed): api and web stopped, state/FAILED holds
+#                                   the actual state, backups protected, deploys refused until
+#                                   "deploy.sh resolve" on the server.
+#   first deploy (no previous release) failing with the database still proven empty: nothing was
+#                                   serving and nothing needs protecting, so a new deploy may run.
 # A database is never restored, reset or dropped by this script.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -50,12 +57,34 @@ audit() { # audit RESULT DETAIL: one JSON line per deploy attempt
 		"$(now_utc)" "${sha:-}" "${cur:-}" "${run:-}" "$1" "${schema_before:-}" "${schema_after:-}" "${backup:-}" \
 		"$(( $(date +%s) - ${started:-$(date +%s)} ))" "$detail" >> "$AUDIT"
 }
+refuse() { audit refused "$1"; die "$1; nothing was changed"; }
 
-schema_now() { # highest applied migration of the live database; empty when it cannot be read
-	dc exec -T db psql -X -U spj -d spj -Atc \
-		"SELECT coalesce(max(version_id),0) FROM goose_db_version WHERE is_applied" 2>/dev/null || {
-		if dc exec -T db psql -X -U spj -d spj -Atc "SELECT 1" >/dev/null 2>&1; then echo 0; fi
-	}
+# One query as the database superuser inside the db container; non-zero on any error.
+q() { dc exec -T db psql -X -q -v ON_ERROR_STOP=1 -U spj -d spj -Atc "$1" < /dev/null 2>/dev/null; }
+
+# schema_now: the highest applied migration. Fails when the schema history cannot be read; a failed
+# read is never taken as schema 0.
+schema_now() {
+	v=$(q "SELECT coalesce(max(version_id),0) FROM goose_db_version WHERE is_applied") || return 1
+	case "$v" in "" | *[!0-9]*) return 1 ;; esac
+	echo "$v"
+}
+
+# db_state: sets DB_STATE (down, unknown, empty, unversioned, versioned), DB_SCHEMA (versioned only)
+# and ROLE_STATE (none, all, partial, unknown). "empty" is proven: no relation at all in schema
+# public and no schema history table.
+db_state() {
+	DB_STATE=unknown DB_SCHEMA='' ROLE_STATE=unknown
+	if ! q "SELECT 1" >/dev/null; then DB_STATE=down; return 0; fi
+	r=$(q "SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','S','f')) || ' ' || (to_regclass('public.goose_db_version') IS NOT NULL)::text") || r=
+	case "$r" in
+		"0 false") DB_STATE=empty ;;
+		[0-9]*" false") DB_STATE=unversioned ;;
+		[0-9]*" true") if DB_SCHEMA=$(schema_now); then DB_STATE=versioned; else DB_SCHEMA=; fi ;;
+	esac
+	n=$(q "SELECT count(*) FROM pg_roles WHERE rolname IN ('$SPJ_OWNER_USER', '$SPJ_RUNTIME_USER', '$SPJ_MAINTENANCE_USER')") || n=
+	case "$n" in 0) ROLE_STATE=none ;; 3) ROLE_STATE=all ;; 1 | 2) ROLE_STATE=partial ;; esac
+	return 0
 }
 
 healthy() { # healthy SERVICE: waits for Docker's health check to say healthy
@@ -72,39 +101,100 @@ healthy() { # healthy SERVICE: waits for Docker's health check to say healthy
 	return 1
 }
 
-start_previous() { # the version that served before this deploy starts again (latest still points at it)
-	[ -n "${cur:-}" ] || { say "first deploy: there is no previous version to start"; return 0; }
-	git -C "$SPJ_ROOT" checkout -q --detach "$cur" 2>/dev/null || true
-	SPJ_API_TAG=latest SPJ_WEB_TAG=latest dc up -d --no-build api web caddy backup
+label_of() { docker image inspect -f "{{ index .Config.Labels \"$LABEL\" }}" "$1" 2>/dev/null || true; }
+
+# recover_previous: starts the release that served before this deploy and proves that it serves.
+# Returns 0 only when every check passed; otherwise RECOVERY_FAIL says what failed.
+recover_previous() {
+	RECOVERY_FAIL=
+	if ! git -C "$SPJ_ROOT" checkout -q --detach "$cur" 2>/dev/null ||
+		[ "$(git -C "$SPJ_ROOT" rev-parse HEAD 2>/dev/null)" != "$cur" ]; then
+		RECOVERY_FAIL="checking out $cur failed"; return 1
+	fi
+	for i in api web; do
+		if [ "$(label_of "spj-$i:latest")" != "$cur" ] && [ "$(label_of "spj-$i:previous")" = "$cur" ]; then
+			docker tag "spj-$i:previous" "spj-$i:latest" || { RECOVERY_FAIL="tagging spj-$i failed"; return 1; }
+		fi
+		[ "$(label_of "spj-$i:latest")" = "$cur" ] || { RECOVERY_FAIL="no spj-$i image of $cur"; return 1; }
+	done
+	want=$(docker run --rm --no-healthcheck spj-api:latest -schema-version 2>/dev/null) || want=
+	have=$(schema_now) || { RECOVERY_FAIL="the schema history cannot be read"; return 1; }
+	if [ -z "$want" ] || [ "$have" != "$want" ]; then
+		RECOVERY_FAIL="the database is at schema $have but $cur needs ${want:-unknown}"; return 1
+	fi
+	if ! SPJ_API_TAG=latest SPJ_WEB_TAG=latest dc up -d --no-build db api web caddy backup >/dev/null 2>&1; then
+		RECOVERY_FAIL="docker compose up failed"; return 1
+	fi
+	for sv in db api web caddy; do healthy "$sv" || { RECOVERY_FAIL="$sv is not healthy"; return 1; }; done
+	if ! dc exec -T api wget -qO- http://127.0.0.1:8080/api/v1/health/ready < /dev/null 2>/dev/null | grep '"status":"ready"' >/dev/null; then
+		RECOVERY_FAIL="the API does not report ready"; return 1
+	fi
+	return 0
 }
 
-fail_closed() { # fail_closed REASON: keep writers stopped, record, protect backups, stop
-	dc stop web api >/dev/null 2>&1 || true
-	{
-		echo "time=$(now_utc)"
-		echo "commit=$sha"
-		echo "previous=${cur:-}"
-		echo "schema_before=${schema_before:-}"
-		echo "schema_after=${schema_after:-}"
-		echo "backup=${backup:-}"
-		echo "reason=$1"
-	} > "$FAILED"
+protect_backups() {
 	# The backup folder belongs to the API user; the backup service lists it.
 	last_release=$(dc run --rm --no-deps -T --entrypoint sh backup -c 'ls -1t /backups/before-release-*.dump 2>/dev/null | head -n 1' < /dev/null 2>/dev/null | xargs -r -n1 basename 2>/dev/null || true)
 	for f in ${backup:-} $last_release; do
+		case "$f" in none-* | "") continue ;; esac
 		grep -qxF "$f" "$PROTECT" 2>/dev/null || echo "$f" >> "$PROTECT"
 	done
+}
+
+# unresolved REASON: fail closed. Writers stop, the actual state is recorded, backups are protected,
+# and only then does FAILED replace IN_PROGRESS, so a deploy never looks finished when it is not.
+unresolved() {
+	trap - EXIT
+	dc stop web api >/dev/null 2>&1 || true
+	running=$(dc ps --status running --services 2>/dev/null | tr '\n' ' ') || running=unknown
+	db_state
+	{
+		echo "time=$(now_utc)"
+		echo "commit=$sha"
+		echo "previous=${cur:-none}"
+		echo "schema_before=${schema_before:-unknown}"
+		echo "schema_now=${DB_SCHEMA:-unknown} database=$DB_STATE logins=$ROLE_STATE"
+		echo "backup=${backup:-none}"
+		echo "services_running=${running:-none}"
+		echo "reason=$1"
+	} > "$FAILED.tmp" && mv "$FAILED.tmp" "$FAILED"
+	protect_backups
 	rm -f "$INPROGRESS"
-	audit failed-closed "$1"
-	cat >&2 <<EOF
-DEPLOY FAILED AND PRODUCTION IS STOPPED (fail closed): $1
-Schema before the deploy: ${schema_before:-?}; now: ${schema_after:-unknown}. Nothing was restored.
-API and web stay stopped; Caddy shows the maintenance page. New deploys are refused until this is resolved.
-Verified backup taken before the release: ${backup:-none} (in $SPJ_BACKUP_DIR, protected from pruning).
-Next, on the server: read the release output above, fix the cause and deploy a fixed commit after
-"deploy.sh resolve", or restore with "spj-ops restore" / roll back with "spj-ops rollback" (docs/PRODUCTION.md).
-EOF
+	schema_after=${DB_SCHEMA:-unknown}
+	audit unresolved "$1"
+	cat >&2 <<MSG
+DEPLOY FAILED, UNRESOLVED (fail closed): $1
+Database: $DB_STATE, schema ${DB_SCHEMA:-unknown} (before the deploy: ${schema_before:-unknown}). Nothing was restored.
+API and web are stopped; Caddy shows the maintenance page. New deploys are refused until this is resolved.
+Backup taken before the release: ${backup:-none} (in $SPJ_BACKUP_DIR, protected from pruning).
+On the server: deploy.sh status, read the output above, then fix and run "deploy.sh resolve", or restore
+with "spj-ops restore" / roll back with "spj-ops rollback" (docs/PRODUCTION.md).
+MSG
 	exit 1
+}
+
+# back_out RESULT MESSAGE: the deploy stopped with the schema proven unchanged. The previous release
+# is started and verified; only a verified recovery closes the deploy. With no previous release and
+# the database still proven empty, nothing was serving, so the deploy may simply run again.
+back_out() {
+	if [ -z "$cur" ]; then
+		db_state
+		if [ "$DB_STATE" = empty ] && { [ "$ROLE_STATE" = none ] || [ "$ROLE_STATE" = all ]; }; then
+			dc stop web api >/dev/null 2>&1 || true
+			trap - EXIT
+			rm -f "$INPROGRESS"
+			audit "$1" "first deploy: $2; nothing was serving and the database is still empty"
+			die "first deploy: $2. Nothing was serving before and the database is still empty; a new deploy may run."
+		fi
+		unresolved "first deploy: $2, and the database is no longer proven empty ($DB_STATE, logins $ROLE_STATE)"
+	fi
+	if recover_previous; then
+		trap - EXIT
+		rm -f "$INPROGRESS"
+		audit "$1" "$2; previous release $cur verified serving"
+		die "$2. The previous release $cur was started again and verified (API ready, web and caddy healthy)."
+	fi
+	unresolved "$2; starting the previous release failed: $RECOVERY_FAIL"
 }
 
 cmd=${1:-}
@@ -123,7 +213,7 @@ resolve)
 	printf 'Type RESOLVED once production has been checked and is consistent: '
 	read -r a
 	[ "$a" = RESOLVED ] || die "not resolved"
-	mv "$FAILED" "$SPJ_STATE_DIR/FAILED.resolved-$(date -u +%Y%m%d%H%M%S)" 2>/dev/null || true
+	[ ! -f "$FAILED" ] || mv "$FAILED" "$SPJ_STATE_DIR/FAILED.resolved-$(date -u +%Y%m%d%H%M%S)"
 	rm -f "$INPROGRESS"
 	sha=resolve audit resolved "marked resolved on the server"
 	echo "resolved; the protected backups stay listed in $PROTECT until you remove them"
@@ -142,47 +232,44 @@ mkdir -p "$SPJ_STATE_DIR" "$SPJ_LOG_DIR"
 # One deploy at a time: a second one is refused at once, not queued (GitHub's concurrency group
 # queues runs on its side).
 exec 9>"$LOCK"
-flock -n 9 || { audit refused "another deploy is running"; die "another deploy is running"; }
+flock -n 9 || refuse "another deploy is running"
 
 cur=$(cat "$CURRENT" 2>/dev/null || true)
-if [ -f "$FAILED" ]; then audit refused "unresolved earlier failure"; die "an earlier deploy failed and is not resolved (deploy.sh status)"; fi
-if [ -f "$INPROGRESS" ]; then
-	audit refused "an earlier deploy was interrupted"
-	die "an earlier deploy was interrupted at $(cat "$INPROGRESS"); check production, then deploy.sh resolve"
-fi
+[ ! -f "$FAILED" ] || refuse "an earlier deploy failed and is not resolved (deploy.sh status)"
+[ ! -f "$INPROGRESS" ] || refuse "an earlier deploy was interrupted at $(cat "$INPROGRESS"); check production, then deploy.sh resolve"
 
 # The commit: exactly origin/main's tip (no stale or unknown commit) and a descendant of the deployed one.
 say "deploying $sha (run ${run:-manual})"
-git -C "$SPJ_ROOT" fetch -q origin main || die "git fetch failed"
+git -C "$SPJ_ROOT" fetch -q origin main || refuse "git fetch failed"
 tip=$(git -C "$SPJ_ROOT" rev-parse origin/main)
-if [ "$tip" != "$sha" ]; then audit refused "not the tip of main ($tip)"; die "$sha is not the tip of origin/main ($tip): stale or unknown commit"; fi
-if [ -n "$cur" ] && [ "$cur" = "$sha" ]; then audit refused "already deployed"; die "$sha is already deployed"; fi
+[ "$tip" = "$sha" ] || refuse "$sha is not the tip of origin/main ($tip): stale or unknown commit"
+[ "$cur" != "$sha" ] || refuse "$sha is already deployed"
 if [ -n "$cur" ] && ! git -C "$SPJ_ROOT" merge-base --is-ancestor "$cur" "$sha"; then
-	audit refused "does not follow the deployed commit"; die "$sha does not follow the deployed commit $cur"
+	refuse "$sha does not follow the deployed commit $cur"
 fi
 
 # Settings and disk.
-check_secret_files || { audit refused "settings incomplete"; die "settings or secret files are not ready"; }
+check_secret_files || refuse "settings or secret files are not ready"
 for d in "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)" "$SPJ_BACKUP_DIR"; do
 	free=$(df -Pk "$d" 2>/dev/null | awk 'NR==2 {print int($4/1048576)}')
-	if [ -z "$free" ] || [ "$free" -lt "$MIN_FREE_GB" ]; then
-		audit refused "low disk: ${free:-?} GB free on $d"; die "only ${free:-?} GB free on $d, need $MIN_FREE_GB GB"
-	fi
+	if [ -z "$free" ] || [ "$free" -lt "$MIN_FREE_GB" ]; then refuse "only ${free:-?} GB free on $d, need $MIN_FREE_GB GB"; fi
 done
+# A back-out can only be verified when the previous release's images are the ones tagged latest.
+if [ -n "$cur" ]; then
+	for i in api web; do
+		[ "$(label_of "spj-$i:latest")" = "$cur" ] || refuse "spj-$i:latest is not the deployed commit $cur, so a back-out could not be verified"
+	done
+fi
 
 # Build from the exact commit, beside the checkout, so a failed build changes nothing.
 build=$(mktemp -d "$SPJ_STATE_DIR/build-XXXXXX")
 # Any unexpected error inside the maintenance window (a command failing under set -e) ends here and
-# is handled like a failed release: writers stay stopped, the failure is recorded, nothing restored.
+# is handled as unresolved: writers stay stopped, the actual state is recorded, nothing restored.
 step=
 on_exit() {
 	rc=$?
 	rm -rf "$build"
-	if [ "$rc" != 0 ] && [ -f "$INPROGRESS" ]; then
-		trap - EXIT
-		schema_after=$(schema_now)
-		fail_closed "unexpected error while: ${step:-unknown step}"
-	fi
+	if [ "$rc" != 0 ] && [ -f "$INPROGRESS" ]; then unresolved "unexpected error while: ${step:-unknown step}"; fi
 }
 trap on_exit EXIT
 git -C "$SPJ_ROOT" archive "$sha" | tar -x -C "$build"
@@ -195,64 +282,66 @@ fi
 target=$(docker run --rm --no-healthcheck "spj-api:$sha" -schema-version 2>/dev/null || true)
 case "$target" in "" | *[!0-9]*) audit build-failed "the new image has no schema version"; die "the new API image did not report its schema version" ;; esac
 
-dc up -d --no-build db >/dev/null
-for _ in $(seq 60); do dc exec -T db pg_isready -U spj -d spj >/dev/null 2>&1 && break; sleep 2; done
-schema_before=$(schema_now)
-[ -n "$schema_before" ] || { audit refused "database not answering"; die "the database does not answer; nothing was changed"; }
-if [ "$schema_before" -gt "$target" ]; then
-	audit refused "database schema $schema_before is newer than the build ($target)"
-	die "the database (schema $schema_before) is newer than $sha (schema $target); refused, nothing was changed"
-fi
+# The database state must be proven before anything stops or changes.
+dc up -d --no-build db >/dev/null || refuse "the database container did not start"
+for _ in $(seq 60); do dc exec -T db pg_isready -U spj -d spj < /dev/null >/dev/null 2>&1 && break; sleep 2; done
+db_state
+case "$DB_STATE:$ROLE_STATE" in
+	down:*) refuse "the database does not answer" ;;
+	unknown:* | *:unknown) refuse "the database state could not be read (database $DB_STATE, logins $ROLE_STATE)" ;;
+	unversioned:*) refuse "the database has tables but no schema history: not an SPJ_GROUP_DUET database this script can upgrade" ;;
+	*:partial) refuse "only some of the three database logins exist; create them by hand with db-roles.sql (docs/PRODUCTION.md)" ;;
+	empty:none | empty:all) [ -z "$cur" ] || refuse "the database is empty but $cur is recorded as deployed" ;;
+	versioned:all) ;;
+	versioned:none) refuse "the database has data (schema $DB_SCHEMA) but not the separate logins; take a backup and create them by hand" ;;
+	*) refuse "unexpected database state $DB_STATE with logins $ROLE_STATE" ;;
+esac
+fresh=
+if [ "$DB_STATE" = empty ]; then fresh=yes; schema_before=0; else schema_before=$DB_SCHEMA; fi
+if [ "$schema_before" -gt "$target" ]; then refuse "the database (schema $schema_before) is newer than $sha (schema $target)"; fi
+[ -n "$cur" ] || say "no previous release: a failure after the maintenance window starts will be left unresolved"
 say "schema $schema_before -> $target"
 
-roles=$(dc exec -T db psql -X -U spj -d spj -Atc "SELECT count(*) FROM pg_roles WHERE rolname = '$SPJ_OWNER_USER'" 2>/dev/null || echo error)
-if [ "$roles" != 1 ] && [ "$schema_before" != 0 ]; then
-	audit refused "existing database without the separate logins"
-	die "the database has data (schema $schema_before) but no $SPJ_OWNER_USER login: take a backup and create the logins by hand (docs/PRODUCTION.md); nothing was changed"
-fi
-
-# Maintenance window. From here every failure is handled below.
+# Maintenance window. From here every failure goes to back_out or unresolved.
 echo "$(now_utc) $sha" > "$INPROGRESS"
 step="stopping web and api"
 say "maintenance window: stopping web and api"
 dc stop web api >/dev/null
 
-# The code of the commit, for the compose files and scripts the backup, release and services use.
-step="checking out the commit"
-git -C "$SPJ_ROOT" checkout -q --detach "$sha"
-step="backup or database logins"
-
 backup=
-if [ "$roles" != 1 ]; then
-	# A fresh, empty database (schema 0): it gets the three logins (F10) first. There is nothing to
-	# back up yet.
-	say "fresh database: creating the logins (owner, runtime, maintenance)"
-	op=$(env_value "$SPJ_SECRETS_DIR/owner.env" SPJ_OWNER_PASSWORD)
-	rp=$(env_value "$SPJ_SECRETS_DIR/compose.env" SPJ_RUNTIME_PASSWORD)
-	mp=$(env_value "$SPJ_SECRETS_DIR/compose.env" SPJ_MAINTENANCE_PASSWORD)
-	if ! { printf '\\set owner %s\n\\set runtime %s\n\\set maintenance %s\n' "$SPJ_OWNER_USER" "$SPJ_RUNTIME_USER" "$SPJ_MAINTENANCE_USER"
-		printf "\\\\set owner_password '%s'\n\\\\set runtime_password '%s'\n\\\\set maintenance_password '%s'\n" "$op" "$rp" "$mp"
-		cat "$SPJ_ROOT/deploy/db-roles.sql"; } | dc exec -T db psql -X -q -U spj -d spj >/dev/null; then
+if [ -n "$fresh" ]; then
+	# A proven-empty database: nothing to back up. It gets the three logins (F10) unless an earlier
+	# first deploy already made all three.
+	backup=none-empty-database
+	if [ "$ROLE_STATE" = none ]; then
+		step="creating the database logins"
+		say "empty database: creating the logins (owner, runtime, maintenance)"
+		op=$(env_value "$SPJ_SECRETS_DIR/owner.env" SPJ_OWNER_PASSWORD)
+		rp=$(env_value "$SPJ_SECRETS_DIR/compose.env" SPJ_RUNTIME_PASSWORD)
+		mp=$(env_value "$SPJ_SECRETS_DIR/compose.env" SPJ_MAINTENANCE_PASSWORD)
+		rc=0
+		{ printf '\\set owner %s\n\\set runtime %s\n\\set maintenance %s\n' "$SPJ_OWNER_USER" "$SPJ_RUNTIME_USER" "$SPJ_MAINTENANCE_USER"
+			printf "\\\\set owner_password '%s'\n\\\\set runtime_password '%s'\n\\\\set maintenance_password '%s'\n" "$op" "$rp" "$mp"
+			cat "$SPJ_ROOT/deploy/db-roles.sql"; } | dc exec -T db psql -X -q -U spj -d spj >/dev/null 2>&1 || rc=$?
 		unset op rp mp
-		rm -f "$INPROGRESS"
-		audit roles-failed "creating the database logins failed on a fresh database"
-		die "creating the database logins failed (db-roles.sql rolled back); the database stays empty"
+		[ "$rc" = 0 ] || back_out roles-failed "creating the database logins failed (db-roles.sql runs in one transaction)"
 	fi
-	unset op rp mp
-	backup=none-fresh-database
 else
+	step="verified backup"
+	out=
 	if out=$(dc run --rm --no-deps -T backup predeploy "$sha" < /dev/null 2>&1); then
 		backup=$(printf '%s\n' "$out" | sed -n 's/^BACKUP=//p')
 	fi
 	if [ -z "$backup" ]; then
 		printf '%s\n' "$out" | tail -n 5 >&2
-		start_previous >/dev/null 2>&1 || true
-		rm -f "$INPROGRESS"
-		audit backup-failed "verified backup failed; previous version started again"
-		die "the verified backup failed; the previous version was started again and nothing was changed"
+		back_out backup-failed "the verified backup failed"
 	fi
 	say "verified backup: $backup"
 fi
+
+# The code of the commit, for the compose files and scripts the release and the new services use.
+step="checking out the commit"
+git -C "$SPJ_ROOT" checkout -q --detach "$sha"
 
 step="release"
 say "release: migrations and historical updates"
@@ -260,44 +349,45 @@ owner_url
 rc=0
 SPJ_API_TAG=$sha dc run --rm --no-deps -T -e MIGRATION_DATABASE_URL api -release < /dev/null || rc=$?
 unset MIGRATION_DATABASE_URL
-schema_after=$(schema_now)
+step="reading the schema after the release"
+db_state
+schema_after=${DB_SCHEMA:-}
 if [ "$rc" != 0 ]; then
-	if [ "$schema_after" = "$schema_before" ]; then
-		start_previous >/dev/null 2>&1 || true
-		rm -f "$INPROGRESS"
-		audit release-failed "release failed before changing the schema; previous version started again"
-		die "the release failed before any migration was applied; the previous version was started again"
+	if [ -n "$fresh" ] && [ "$DB_STATE" = empty ]; then back_out release-failed "the release failed before creating anything"; fi
+	if [ -z "$fresh" ] && [ "$DB_STATE" = versioned ] && [ "$schema_after" = "$schema_before" ]; then
+		back_out release-failed "the release failed before any migration was applied"
 	fi
-	fail_closed "the release failed after applying migrations ($schema_before -> $schema_after)"
+	unresolved "the release failed and the schema changed or cannot be proven unchanged (database $DB_STATE, schema ${schema_after:-unknown})"
+fi
+if [ "$DB_STATE" != versioned ] || [ "$schema_after" != "$target" ]; then
+	unresolved "the release reported success but the schema is ${schema_after:-unknown} ($DB_STATE), not $target"
 fi
 
 # The new images become latest (what compose, restore.sh and rollback.sh use) and start.
 step="starting the new version"
 for i in api web; do
-	if [ -n "$cur" ] && docker image inspect "spj-$i:latest" >/dev/null 2>&1; then docker tag "spj-$i:latest" "spj-$i:previous"; fi
+	if [ -n "$cur" ]; then docker tag "spj-$i:latest" "spj-$i:previous"; fi
 	docker tag "spj-$i:$sha" "spj-$i:latest"
 done
-ok=yes
-if ! dc up -d --no-build >/dev/null; then ok=; bad="docker compose up"; fi
+ok=yes bad=''
+if ! dc up -d --no-build >/dev/null 2>&1; then ok='' bad="docker compose up"; fi
 if [ -n "$ok" ]; then
-	for s in api web caddy; do healthy "$s" || { ok=; bad=$s; break; }; done
+	for sv in api web caddy; do healthy "$sv" || { ok='' bad=$sv; break; }; done
 fi
 if [ -z "$ok" ]; then
 	say "the new version did not start cleanly: $bad"
 	case "$bad" in api | web | caddy) dc logs --no-color --tail 40 "$bad" >&2 || true ;; esac
-	if [ "$schema_after" = "$schema_before" ] && [ -n "$cur" ] && docker image inspect spj-api:previous >/dev/null 2>&1; then
-		for i in api web; do docker tag "spj-$i:previous" "spj-$i:latest"; done
-		start_previous >/dev/null 2>&1 || true
-		rm -f "$INPROGRESS"
-		audit health-failed "new version unhealthy ($bad); schema unchanged; previous images started again"
-		die "the new version was not healthy ($bad); no migration was applied, so the previous version was started again"
+	if [ "$schema_after" = "$schema_before" ] && [ -n "$cur" ]; then
+		back_out health-failed "the new version was not healthy ($bad) and no migration was applied"
 	fi
-	fail_closed "the new version is not healthy ($bad) and the schema changed or there is no previous version"
+	unresolved "the new version is not healthy ($bad) and migrations were applied ($schema_before -> $schema_after)"
 fi
 
 step="recording"
 [ -z "$cur" ] || echo "$cur" > "$PREVIOUS"
 echo "$sha" > "$CURRENT"
+trap - EXIT
+rm -rf "$build"
 rm -f "$INPROGRESS"
 # Keep the images of the last three deploys; never a general prune.
 for i in api web; do

@@ -1,26 +1,27 @@
-# Automatic production deploy (INFRA-01, Phase 18). OFF until the owner turns it on.
+# Production deploy (INFRA-01, Phase 18). OFF until the owner turns it on.
 #
-# It runs only when ALL of these hold:
-#   - the repository variable SPJ_DEPLOY_ENABLED is "true" (Settings > Secrets and variables >
-#     Actions > Variables; not set = off);
-#   - the CI workflow finished with success for a push to main in this repository (never for a pull
-#     request or a fork), or the owner started it by hand for a commit;
-#   - that commit is still the tip of main (no stale deploy) and CI passed on exactly that commit;
-#   - the "production" environment lets it go on (add the owner as a required reviewer there to
-#     approve each deploy by hand).
-# One deploy at a time (concurrency group). The server side (deploy/production/deploy.sh behind the
-# SSH gate) checks the commit again, locks, backs up, migrates, health-checks and records each run.
+# A deploy happens only when ALL of these hold, checked in this order before any SSH:
+#   - the repository variable SPJ_DEPLOY_ENABLED is "true" (not set = off);
+#   - started from main: by the end of the CI or infrastructure-scenario workflow for a push to main
+#     of this repository (never a pull request or a fork), or by hand from main for one commit;
+#   - the commit is still the tip of main;
+#   - BOTH "CI" and "Production deploy scripts (INFRA-01)" finished with success for a push of exactly
+#     that commit to main (deploy/production/ci-gate.sh: missing or still running waits for the other
+#     workflow; failed, cancelled, stale or unreadable refuses; by hand, anything but success refuses);
+#   - the "production" environment lets the job go on (the owner as required reviewer).
+# One deploy or server check at a time. The server side (deploy.sh behind the deploy-key gate) checks
+# the commit again, locks, backs up, migrates, verifies and records each attempt.
 name: Deploy to production
 
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: ["CI", "Production deploy scripts (INFRA-01)"]
     types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
       commit:
-        description: "Full 40-character commit of main to deploy (must be the tip of main with CI passed)"
+        description: "Full 40-character commit of main (must be the tip, with CI and infrastructure scenarios passed)"
         required: true
         type: string
 
@@ -33,23 +34,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: Deploy the tested commit
+  gate:
+    name: CI and scenarios passed on the exact tip of main
     if: >-
       vars.SPJ_DEPLOY_ENABLED == 'true' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.conclusion == 'success' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_run' &&
         github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    environment:
-      name: production
-      url: https://app.spjlive.com
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.gate.outputs.sha }}
+      decision: ${{ steps.gate.outputs.decision }}
     steps:
-      - name: The commit to deploy
-        id: commit
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check both workflows on the commit
+        id: gate
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -57,42 +62,53 @@ jobs:
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
           INPUT_SHA: ${{ inputs.commit }}
         run: |
-          set -eu
-          if [ "$EVENT" = workflow_dispatch ]; then sha=$INPUT_SHA; else sha=$RUN_SHA; fi
-          printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$' || { echo "not a full commit: $sha"; exit 1; }
-          tip=$(gh api "repos/$REPO/commits/main" --jq .sha)
-          if [ "$tip" != "$sha" ]; then
-            echo "$sha is no longer the tip of main ($tip): a newer commit will deploy after its own CI. Nothing to do."
-            exit 1
-          fi
-          ok=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&branch=main&status=success&per_page=1" --jq '.total_count')
-          [ "${ok:-0}" -ge 1 ] || { echo "CI has not passed on $sha for a push to main"; exit 1; }
+          set -u
+          if [ "$EVENT" = workflow_dispatch ]; then sha=$INPUT_SHA mode=manual; else sha=$RUN_SHA mode=auto; fi
+          printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$' || { echo "not a full commit"; exit 1; }
+          tip=$(gh api "repos/$REPO/commits/main" --jq .sha) || tip=
+          d=$(mktemp -d)
+          gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&branch=main&event=push&per_page=50" > "$d/ci.json" || echo '{}' > "$d/ci.json"
+          gh api "repos/$REPO/actions/workflows/infra.yml/runs?head_sha=$sha&branch=main&event=push&per_page=50" > "$d/infra.json" || echo '{}' > "$d/infra.json"
+          rc=0
+          out=$(sh deploy/production/ci-gate.sh "$mode" "$sha" "$tip" "$d/ci.json" "$d/infra.json") || rc=$?
+          echo "$out"
+          decision=$(printf '%s\n' "$out" | sed -n 's/^DECISION=//p')
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "Deploying $sha (CI passed, tip of main)"
-      - name: SSH settings (strict host key)
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+          case "$rc" in 0 | 3) exit 0 ;; *) exit 1 ;; esac
+
+  deploy:
+    name: Deploy the tested commit
+    needs: gate
+    if: needs.gate.outputs.decision == 'deploy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: production
+      url: https://app.spjlive.com
+    steps:
+      - name: SSH settings (strict host key, deploy key)
         env:
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN: ${{ secrets.VPS_KNOWN_HOSTS }}
         run: |
+          [ -n "$KNOWN" ] || { echo "VPS_KNOWN_HOSTS is empty"; exit 1; }
           install -d -m 700 ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/spj_deploy
-          chmod 600 ~/.ssh/spj_deploy
-          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          test -s ~/.ssh/known_hosts || { echo "VPS_KNOWN_HOSTS is empty"; exit 1; }
-      - name: Deploy on the server (through the SSH gate)
+          printf '%s\n' "$KEY" > ~/.ssh/spj_deploy && chmod 600 ~/.ssh/spj_deploy
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
+      - name: Deploy on the server (through the deploy-key gate)
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_PORT: ${{ secrets.VPS_PORT }}
           VPS_USER: ${{ secrets.VPS_USER }}
-          SHA: ${{ steps.commit.outputs.sha }}
+          SHA: ${{ needs.gate.outputs.sha }}
           RUN_ID: ${{ github.run_id }}
         run: |
           ssh -i ~/.ssh/spj_deploy -p "${VPS_PORT:-22}" -o IdentitiesOnly=yes -o BatchMode=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
-            -o ConnectTimeout=20 -o ServerAliveInterval=30 \
-            "$VPS_USER@$VPS_HOST" "deploy $SHA $RUN_ID"
+            -o ConnectTimeout=20 -o ServerAliveInterval=30 "$VPS_USER@$VPS_HOST" "deploy $SHA $RUN_ID"
       - name: Server status after the deploy
-        if: always() && steps.commit.outputs.sha != ''
+        if: always()
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_PORT: ${{ secrets.VPS_PORT }}

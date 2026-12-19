@@ -1,9 +1,12 @@
-# Checks the production deploy scripts (INFRA-01) on every pull request that changes them. It uses
-# no secret and never reaches the server: the scenarios run against a throwaway Docker "server" on
-# the runner, with the real Dockerfiles and synthetic data only.
+# Checks the production deploy scripts (INFRA-01). It uses no secret and never reaches the server:
+# the scenarios run against a throwaway Docker "server" on the runner, with the real Dockerfiles and
+# synthetic data only. It runs on every push to main (deploy.yml requires its success on the exact
+# commit before any deploy), on pull requests that change the deploy files, and by hand.
 name: Production deploy scripts (INFRA-01)
 
 on:
+  push:
+    branches: [main]
   pull_request:
     paths:
       - "deploy/**"
@@ -20,7 +23,8 @@ permissions:
 
 concurrency:
   group: infra-${{ github.ref }}
-  cancel-in-progress: true
+  # Runs on main are evidence for a deploy and are never cancelled by a newer push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -36,7 +40,12 @@ jobs:
           shellcheck --version | head -2
           shellcheck -S warning -s sh deploy/production/*.sh deploy/production/spj-ops \
             deploy/restore.sh deploy/rollback.sh deploy/restore-db.sh
-          shellcheck -S warning deploy/production/tests/scenarios.sh
+          shellcheck -S warning deploy/production/tests/scenarios.sh deploy/production/tests/static-tests.sh \
+            deploy/production/tests/fault-bin/docker deploy/production/tests/fault-bin/git
+      - name: Gate, server check, CI gate and workflow policy tests (no Docker, no secrets)
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          deploy/production/tests/static-tests.sh
       - name: Production compose file resolves, only Caddy publishes ports, no owner login in the API
         run: |
           d=$(mktemp -d)
