@@ -67,6 +67,16 @@ manual_recover() {
 	wait_serving && resolve_tty
 }
 
+# The operator's way forward when a failed deploy did apply its migrations: that commit's images.
+move_on() { # move_on TIP
+	nofault
+	git -C "$SPJ_ROOT" checkout -q --detach "$1"
+	for i in api web; do docker tag "spj-$i:$1" "spj-$i:latest"; done
+	dcp up -d --no-build >/dev/null 2>&1
+	wait_serving && resolve_tty && echo "$1" > "$SPJ_VAR/state/current_commit"
+}
+failed_has() { grep -q "$1" "$SPJ_VAR/state/FAILED" 2>/dev/null; }
+
 # A commit on origin/main made in the work clone; prints the new tip.
 work=$T/work
 commit() { # commit MESSAGE (changes already made in $work)
@@ -387,6 +397,114 @@ if want cr2; then
 	git -C "$work" rm -q "$(ls "$work"/backend/internal/db/migrations/*infra01_bad4.sql)"
 	tip=$(commit "test: bad migration 4 removed"); deploy "$tip" 55
 	check "  deploy after recovery" test "$(current)" = "$tip"
+fi
+
+# --- Correction Round 3 ---
+if want cr3; then
+	S=$SPJ_VAR/state
+	# 3. resolve, restore and rollback take the deploy lock.
+	echo "$(date -u) test marker" > "$S/IN_PROGRESS"
+	# The holder is one process (exec), so killing it releases the lock.
+	( exec 9>"$S/deploy.lock"; flock 9; exec sleep 60 ) & holder=$!
+	sleep 1
+	printf 'RESOLVED\n' | script -qc "sh $P/deploy.sh resolve" /dev/null > "$T/res.log" 2>&1
+	check "resolve while a deploy holds the lock: refused, marker kept" bash -c "grep -q 'a deploy is running' $T/res.log && [ -f $S/IN_PROGRESS ]"
+	(cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" restore some-file.dump) > "$T/res2.log" 2>&1
+	check "restore while a deploy holds the lock: refused" grep -q 'a deploy is running' "$T/res2.log"
+	kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+	resolve_tty
+	check "resolve after the lock is free clears the marker" test ! -f "$S/IN_PROGRESS"
+
+	# 4. "already deployed" only when the recorded release is verified serving.
+	cur0=$(current)
+	dcp stop web >/dev/null 2>&1
+	SPJ_VERIFY_WAIT=10 deploy "$cur0" 60; rc=$?
+	check "deployed commit with web stopped: refused, nothing started" bash -c "[ $rc != 0 ] && [ \"$(last_result)\" = refused ] && grep -q 'not verified serving (web is not healthy)' $T/last.log && [ \"$(state web)\" != running ]"
+	dcp start web >/dev/null 2>&1; wait_serving
+	api_id=$(docker image inspect -f '{{.Id}}' spj-api:latest)
+	printf 'FROM postgres:17-alpine\nLABEL org.spj-group-duet.commit=0000000000000000000000000000000000000000\n' | docker build -q -t spj-api:latest - >/dev/null
+	SPJ_VERIFY_WAIT=10 deploy "$cur0" 61
+	check "deployed commit whose latest image is another commit's: refused" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'spj-api:latest is not the image of' $T/last.log"
+	docker tag "$api_id" spj-api:latest
+	web_id=$(docker image inspect -f '{{.Id}}' spj-web:latest)
+	printf 'FROM spj-web:latest\nLABEL org.spj-group-duet.test=other\n' | docker build -q -t spj-web:latest - >/dev/null
+	SPJ_VERIFY_WAIT=10 deploy "$cur0" 62
+	check "deployed commit whose running web container is not the latest image: refused" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'running web container is not spj-web:latest' $T/last.log"
+	docker tag "$web_id" spj-web:latest
+	deploy "$cur0" 63; rc=$?
+	check "deployed commit verified serving: success, nothing changed" bash -c "[ $rc = 0 ] && [ \"$(last_result)\" = already-deployed ] && [ \"$(current)\" = $cur0 ]"
+
+	# 1. Writers that cannot be stopped at the start of the window: verified back-out, nothing changed.
+	echo "x $(date +%s)" >> "$work/docs/ENVIRONMENTS.md"; tip=$(commit "test: writers cannot be stopped")
+	fault stop-fails 0; fault kill-fails 0
+	deploy "$tip" 64
+	nofault
+	check "writers not stoppable at the window start: previous release verified serving" bash -c "$(declare -f last_result last_detail verified_back_out); SPJ_LOG_DIR=$SPJ_LOG_DIR SPJ_VAR=$SPJ_VAR verified_back_out stop-failed && [ \"$(current)\" = $cur0 ]"
+
+	# 5a. A failed release that changed something with the schema version unchanged: unresolved.
+	s0=$(schema)
+	add_mig infra01_bad5 "SELECT * FROM table_that_does_not_exist_infra01;"
+	tip=$(commit "test: failed release with a committed change")
+	fault commit-in-release
+	deploy "$tip" 65
+	check "failed release, schema version unchanged but a transaction committed: unresolved" bash -c "$(declare -f last_result state unresolved_now); SPJ_LOG_DIR=$SPJ_LOG_DIR SPJ_VAR=$SPJ_VAR unresolved_now && grep -q 'reason=the release failed with the schema version unchanged, but the database changed' $S/FAILED && [ \"$(schema)\" = $s0 ]"
+	check "  FAILED records writers stopped and backups protected" bash -c "grep -qx 'writers=stopped' $S/FAILED && grep -qx 'backups_protected=yes' $S/FAILED"
+	dcp exec -T db psql -X -q -U spj -d spj -c "DROP TABLE IF EXISTS infra01_sneak" >/dev/null
+	check "  operator recovery and resolve" manual_recover
+
+	# 2. Protection cannot be written: recorded as failed, and pruning pauses while the failure is open.
+	b_old=spj-predeploy-2000-01-01_000000-aaaaaaaaaaaa.dump
+	dcp run --rm --no-deps -T --entrypoint sh backup -c "f=\$(ls -1t /backups/spj-predeploy-*.dump | head -n 1); cp \"\$f\" /backups/$b_old && touch -d '2000-01-01 00:00' /backups/$b_old" < /dev/null >/dev/null 2>&1
+	mv "$S/protected-backups" "$S/protected-backups.saved"; mkdir "$S/protected-backups"
+	fault up-recovery
+	deploy "$tip" 66
+	nofault
+	check "unresolved with the protection list unwritable: recorded as NOT protected" bash -c "[ \"$(last_result)\" = unresolved ] && grep -q '^backups_protected=NO: ' $S/FAILED && grep -q 'backups protected: NO' $SPJ_LOG_DIR/deploy.log && grep -q 'PROTECTION FAILED' $T/last.log"
+	dcp run --rm --no-deps -T backup prune < /dev/null > "$T/prune1.log" 2>&1
+	kept=$(dcp run --rm --no-deps -T --entrypoint sh backup -c "test -f /backups/$b_old && echo kept" < /dev/null 2>/dev/null)
+	check "  pruning paused while the failure is open; the old backup stays" bash -c "grep -q 'pruning paused' $T/prune1.log && ! grep -q 'removed after' $T/prune1.log && [ '$kept' = kept ]"
+	rmdir "$S/protected-backups"; mv "$S/protected-backups.saved" "$S/protected-backups"
+	check "  operator recovery and resolve" manual_recover
+	dcp run --rm --no-deps -T backup prune < /dev/null > "$T/prune2.log" 2>&1
+	check "  after resolve, pruning runs again (the old unprotected backup goes)" grep -q "removed after .*: $b_old" "$T/prune2.log"
+	git -C "$work" rm -q "$(ls "$work"/backend/internal/db/migrations/*infra01_bad5.sql)"
+	tip=$(commit "test: bad migration 5 removed"); deploy "$tip" 67
+	check "  deploy after recovery" test "$(current)" = "$tip"
+
+	# 1. Unresolved with api and web running: a failed stop is followed by a kill, and proven.
+	add_mig infra01_w1 "CREATE TABLE infra01_w1 (id int);"
+	tip=$(commit "test: unresolved, stop fails, kill works")
+	fault ready-fails; fault stop-fails 1
+	deploy "$tip" 68
+	check "unresolved, stop failed: killed and proven stopped" bash -c "[ \"$(last_result)\" = unresolved ] && grep -qx 'writers=stopped' $S/FAILED && [ \"$(state api)\" != running ] && [ \"$(state web)\" != running ]"
+	check "  operator moves on to the new release and resolves" move_on "$tip"
+	add_mig infra01_w2 "CREATE TABLE infra01_w2 (id int);"
+	tip=$(commit "test: unresolved, stop and kill fail")
+	fault ready-fails; fault stop-fails 1; fault kill-fails 0
+	deploy "$tip" 69
+	check "unresolved, stop and kill failed: NOT reported as fail closed" bash -c "[ \"$(last_result)\" = unresolved-writers-running ] && grep -qx 'writers=running' $S/FAILED && grep -q 'NOT FAIL CLOSED' $T/last.log && [ \"$(state api)\" = running ]"
+	check "  deploys refused while it is open" bash -c "echo y >> $work/docs/ENVIRONMENTS.md; t=\$(cd $work && git add -A && git -c user.name=t -c user.email=t@e.invalid commit -qm next && git push -q origin HEAD:main && git rev-parse HEAD); sh $P/deploy.sh deploy \$t 70 2>&1 | grep -q 'not resolved'"
+	check "  operator moves on and resolves" move_on "$tip"
+
+	# 5b. The new version is not verified and wrote to the database while it ran: unresolved.
+	echo "x $(date +%s)" >> "$work/docs/ENVIRONMENTS.md"; tip=$(commit "test: new version writes, not verified")
+	before=$(current)
+	fault ready-fails; fault commit-after-start
+	deploy "$tip" 71
+	check "unverified new version that wrote to the database: unresolved, not backed out" bash -c "[ \"$(last_result)\" = unresolved ] && grep -q 'reason=the new version was not verified (the API does not report ready) and changed the database while it ran' $S/FAILED"
+	dcp exec -T db psql -X -q -U spj -d spj -c "DROP TABLE IF EXISTS infra01_sneak" >/dev/null
+	check "  operator recovery and resolve" manual_recover
+
+	# 5c. F09: a build that raises BackfillVersion records it; the previous build refuses that database.
+	sed -i 's/^const BackfillVersion = 1$/const BackfillVersion = 2/' "$work/backend/internal/release/release.go"
+	tip=$(commit "test: BackfillVersion raised, new version not verified")
+	fault ready-fails
+	SPJ_HEALTH_WAIT=45 deploy "$tip" 72
+	nofault
+	bv=$(dcp exec -T db psql -X -U spj -d spj -Atc "SELECT version FROM release_state WHERE step = 'backfills'" < /dev/null)
+	check "raised BackfillVersion, new version not verified: unresolved (the previous build is never verified on it)" bash -c "[ \"$(last_result)\" = unresolved ] && ! grep -q 'verified serving' <<< \"$(last_detail)\" && [ '$bv' = 2 ]"
+	grep -q '^reason=' "$S/FAILED" && sed -n 's/^reason=/  (reason: /p' "$S/FAILED"
+	check "  operator moves on to the new release and resolves" move_on "$tip"
 fi
 
 if want health; then

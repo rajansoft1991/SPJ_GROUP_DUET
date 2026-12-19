@@ -122,6 +122,12 @@ $f
 	done
 }
 prune() {
+	# While a deploy failure is open (or the state folder cannot be read), nothing is pruned: the
+	# backups it may need stay even if writing state/protected-backups failed.
+	if [ ! -r /state ] || [ ! -x /state ] || [ -e /state/FAILED ] || [ -e /state/IN_PROGRESS ]; then
+		log "pruning paused: a deploy failure is open or the state folder cannot be read"
+		return 0
+	fi
 	prune_kind "$B" 'spj-[0-9]*.dump' "${BACKUP_KEEP_DAYS:-14}"
 	prune_kind "$B" 'spj-predeploy-*.dump' "${PRERELEASE_KEEP_DAYS:-30}"
 	prune_kind "$B" 'before-release-*.dump' "${PRERELEASE_KEEP_DAYS:-30}"

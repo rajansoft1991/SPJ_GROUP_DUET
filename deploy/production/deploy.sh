@@ -19,17 +19,27 @@
 # Failures:
 #   before the maintenance window   nothing changed; production keeps serving. This includes any
 #                                   database state that cannot be proven: history unreadable, data
-#                                   without schema history, partial logins, a query failing.
-#   backup failed; release failed with the schema proven unchanged; new version unhealthy with the
-#   schema proven unchanged         the previous release is started again and VERIFIED (exact commit
-#                                   checked out, image labels, schema matches its build, db healthy,
-#                                   API ready, web and caddy healthy). Only then is the deploy closed.
-#   that recovery fails; the schema changed or cannot be read; anything unexpected in the window
-#                                   UNRESOLVED (fail closed): api and web stopped, state/FAILED holds
-#                                   the actual state, backups protected, deploys refused until
-#                                   "deploy.sh resolve" on the server.
+#                                   without schema history, partial logins, a query failing, a
+#                                   schema other than the deployed release's.
+#   api and web cannot be proven stopped; backup failed; release failed with NOTHING committed
+#   (schema version unchanged AND the database fingerprint unchanged: rows, definitions, rights);
+#   new version not verified with no migration applied and nothing written by it
+#                                   the previous release is started again and checked by
+#                                   verify_release (exact commit, image labels, running containers
+#                                   are those images, schema matches its build, db/api/web/caddy
+#                                   healthy, API ready). Only then is the deploy closed.
+#   that recovery fails; any change made by a failed release; changes by an unverified new
+#   version; the schema changed or cannot be read; anything unexpected in the window
+#                                   UNRESOLVED: api and web stopped and PROVEN stopped (or the
+#                                   record and the message say they are not), state/FAILED holds the
+#                                   actual state (IN_PROGRESS stays when FAILED cannot be written),
+#                                   backups protected (or the failure to protect them recorded;
+#                                   pruning pauses while a failure is open), deploys refused until
+#                                   "deploy.sh resolve" on the server (which takes the deploy lock).
 #   first deploy (no previous release) failing with the database still proven empty: nothing was
 #                                   serving and nothing needs protecting, so a new deploy may run.
+#   the deployed commit again       success only when verify_release proves it serving; otherwise
+#                                   refused, nothing changed.
 # A database is never restored, reset or dropped by this script.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -87,8 +97,8 @@ db_state() {
 	return 0
 }
 
-healthy() { # healthy SERVICE: waits for Docker's health check to say healthy
-	end=$(( $(date +%s) + HEALTH_WAIT ))
+healthy() { # healthy SERVICE [SECONDS]: waits for Docker's health check to say healthy
+	end=$(( $(date +%s) + ${2:-$HEALTH_WAIT} ))
 	while [ "$(date +%s)" -lt "$end" ]; do
 		id=$(dc ps -q "$1" 2>/dev/null || true)
 		if [ -n "$id" ]; then
@@ -103,8 +113,92 @@ healthy() { # healthy SERVICE: waits for Docker's health check to say healthy
 
 label_of() { docker image inspect -f "{{ index .Config.Labels \"$LABEL\" }}" "$1" 2>/dev/null || true; }
 
-# recover_previous: starts the release that served before this deploy and proves that it serves.
-# Returns 0 only when every check passed; otherwise RECOVERY_FAIL says what failed.
+# writers_state: stopped, running (api or web) or unknown (the state could not be read).
+writers_state() {
+	r=$(dc ps --status running --services 2>/dev/null) || { echo unknown; return 0; }
+	if printf '%s\n' "$r" | grep -qxE 'api|web'; then echo running; else echo stopped; fi
+}
+
+# stop_writers: stops api and web and proves it; a stop that leaves either running is followed by a
+# kill. Returns 0 only when both are proven stopped.
+stop_writers() {
+	dc stop web api >/dev/null 2>&1 || true
+	[ "$(writers_state)" = stopped ] && return 0
+	dc kill web api >/dev/null 2>&1 || true
+	[ "$(writers_state)" = stopped ]
+}
+
+# db_fingerprint: a value that changes when anything is written to the database between two reads:
+# rows inserted, updated or deleted in any table outside the system catalogs (the statistics
+# counters; rows of an aborted transaction count too, which only errs on the safe side), and the
+# definition of tables, columns, constraints, functions, schemas, triggers, policies, rights, default
+# rights, role memberships and logins (a TRUNCATE changes the file node). Autovacuum and ANALYZE
+# leave it unchanged. Used to prove that a failed release, or a new version that failed its checks,
+# changed nothing before going back.
+FP_SQL=$(cat <<'SQL'
+SELECT (SELECT coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0) FROM pg_stat_all_tables
+        WHERE schemaname NOT IN ('pg_catalog', 'information_schema', 'pg_toast'))::text || ':' || md5(concat_ws('|',
+ (SELECT string_agg(concat_ws(',', c.oid, n.nspname, c.relname, c.relkind, c.relfilenode, c.relowner, c.relacl::text, c.reloptions::text), ';' ORDER BY c.oid)
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname NOT LIKE 'pg\_%temp%'),
+ (SELECT string_agg(concat_ws(',', a.attrelid, a.attnum, a.attname, a.atttypid, a.attnotnull, a.attisdropped, a.attacl::text), ';' ORDER BY a.attrelid, a.attnum)
+    FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname NOT LIKE 'pg\_%temp%' AND a.attnum > 0),
+ (SELECT string_agg(concat_ws(',', oid, conname, md5(pg_get_constraintdef(oid))), ';' ORDER BY oid)
+    FROM pg_constraint WHERE connamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)),
+ (SELECT string_agg(concat_ws(',', oid, proname, md5(prosrc), proacl::text), ';' ORDER BY oid)
+    FROM pg_proc WHERE pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)),
+ (SELECT string_agg(concat_ws(',', oid, nspname, nspacl::text), ';' ORDER BY oid) FROM pg_namespace),
+ (SELECT string_agg(concat_ws(',', oid, tgname, tgenabled), ';' ORDER BY oid) FROM pg_trigger WHERE NOT tgisinternal),
+ (SELECT string_agg(concat_ws(',', oid, polname, md5(coalesce(pg_get_expr(polqual, polrelid), '') || coalesce(pg_get_expr(polwithcheck, polrelid), ''))), ';' ORDER BY oid) FROM pg_policy),
+ (SELECT string_agg(concat_ws(',', oid, defaclacl::text), ';' ORDER BY oid) FROM pg_default_acl),
+ (SELECT string_agg(concat_ws(',', roleid, member), ';' ORDER BY roleid, member) FROM pg_auth_members),
+ (SELECT string_agg(concat_ws(',', oid, rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolbypassrls), ';' ORDER BY oid) FROM pg_roles),
+ (SELECT datacl::text FROM pg_database WHERE datname = current_database())))
+SQL
+)
+db_fingerprint() {
+	v=$(q "$FP_SQL") || return 1
+	case "$v" in [0-9]*:[0-9a-f]*) echo "$v" ;; *) return 1 ;; esac
+}
+# unchanged_since FINGERPRINT: 0 only when the database is proven unchanged since then.
+unchanged_since() {
+	[ -n "${1:-}" ] || return 1
+	# A backend reports its row counts when it ends; give a just-ended one a moment.
+	sleep 2
+	now_fp=$(db_fingerprint) || return 1
+	[ "$now_fp" = "$1" ]
+}
+
+# verify_release COMMIT [SECONDS]: the one check that a release serves, used after a new deploy, after
+# a back-out and before "already deployed": the checkout is exactly COMMIT, both latest images carry
+# its label, the running api and web containers ARE those images, the database is at exactly the
+# schema the API image reports, db, api, web and caddy are healthy, and the API reports ready.
+# Returns 0 only when every check passed; otherwise VERIFY_FAIL says what failed.
+verify_release() {
+	VERIFY_FAIL='' vc=$1 vw=${2:-$HEALTH_WAIT}
+	[ "$(git -C "$SPJ_ROOT" rev-parse HEAD 2>/dev/null)" = "$vc" ] || { VERIFY_FAIL="the checkout is not at $vc"; return 1; }
+	for i in api web; do
+		[ "$(label_of "spj-$i:latest")" = "$vc" ] || { VERIFY_FAIL="spj-$i:latest is not the image of $vc"; return 1; }
+	done
+	want=$(docker run --rm --no-healthcheck spj-api:latest -schema-version 2>/dev/null) || want=
+	case "$want" in "" | *[!0-9]*) VERIFY_FAIL="spj-api:latest did not report its schema version"; return 1 ;; esac
+	have=$(schema_now) || { VERIFY_FAIL="the schema history cannot be read"; return 1; }
+	[ "$have" = "$want" ] || { VERIFY_FAIL="the database is at schema $have but $vc needs $want"; return 1; }
+	for sv in db api web caddy; do healthy "$sv" "$vw" || { VERIFY_FAIL="$sv is not healthy"; return 1; }; done
+	for i in api web; do
+		img=$(docker inspect -f '{{.Image}}' "$(dc ps -q "$i" 2>/dev/null | head -n 1)" 2>/dev/null || true)
+		ref=$(docker image inspect -f '{{.Id}}' "spj-$i:latest" 2>/dev/null || true)
+		if [ -z "$img" ] || [ "$img" != "$ref" ]; then VERIFY_FAIL="the running $i container is not spj-$i:latest"; return 1; fi
+	done
+	if ! dc exec -T api wget -qO- http://127.0.0.1:8080/api/v1/health/ready < /dev/null 2>/dev/null | grep '"status":"ready"' >/dev/null; then
+		VERIFY_FAIL="the API does not report ready"; return 1
+	fi
+	return 0
+}
+
+# recover_previous: starts the release that served before this deploy and proves it with
+# verify_release. Returns 0 only when every check passed; otherwise RECOVERY_FAIL says what failed.
 recover_previous() {
 	RECOVERY_FAIL=
 	if ! git -C "$SPJ_ROOT" checkout -q --detach "$cur" 2>/dev/null ||
@@ -117,6 +211,8 @@ recover_previous() {
 		fi
 		[ "$(label_of "spj-$i:latest")" = "$cur" ] || { RECOVERY_FAIL="no spj-$i image of $cur"; return 1; }
 	done
+	# The schema is checked before anything starts, so the previous release never runs on a schema
+	# it was not built for.
 	want=$(docker run --rm --no-healthcheck spj-api:latest -schema-version 2>/dev/null) || want=
 	have=$(schema_now) || { RECOVERY_FAIL="the schema history cannot be read"; return 1; }
 	if [ -z "$want" ] || [ "$have" != "$want" ]; then
@@ -125,28 +221,38 @@ recover_previous() {
 	if ! SPJ_API_TAG=latest SPJ_WEB_TAG=latest dc up -d --no-build db api web caddy backup >/dev/null 2>&1; then
 		RECOVERY_FAIL="docker compose up failed"; return 1
 	fi
-	for sv in db api web caddy; do healthy "$sv" || { RECOVERY_FAIL="$sv is not healthy"; return 1; }; done
-	if ! dc exec -T api wget -qO- http://127.0.0.1:8080/api/v1/health/ready < /dev/null 2>/dev/null | grep '"status":"ready"' >/dev/null; then
-		RECOVERY_FAIL="the API does not report ready"; return 1
-	fi
+	verify_release "$cur" || { RECOVERY_FAIL=$VERIFY_FAIL; return 1; }
 	return 0
 }
 
+# protect_backups: lists the backup taken before this deploy and the newest before-release backup in
+# state/protected-backups (never pruned). Returns 1, with PROTECT_FAIL, when that cannot be proven.
+# Pruning also pauses entirely while FAILED or IN_PROGRESS exists (backup.sh, offsite-backup.sh),
+# so a failed protection never lets a recovery backup be removed while a failure is open.
 protect_backups() {
+	PROTECT_FAIL=
 	# The backup folder belongs to the API user; the backup service lists it.
-	last_release=$(dc run --rm --no-deps -T --entrypoint sh backup -c 'ls -1t /backups/before-release-*.dump 2>/dev/null | head -n 1' < /dev/null 2>/dev/null | xargs -r -n1 basename 2>/dev/null || true)
+	if ! listing=$(dc run --rm --no-deps -T --entrypoint sh backup -c 'ls -1t /backups/before-release-*.dump 2>/dev/null | head -n 1; echo LISTED' < /dev/null 2>/dev/null) ||
+		! printf '%s\n' "$listing" | grep -qx LISTED; then
+		PROTECT_FAIL="the backup folder could not be listed"
+	fi
+	last_release=$(printf '%s\n' "$listing" | grep -v '^LISTED$' | xargs -r -n1 basename 2>/dev/null || true)
 	for f in ${backup:-} $last_release; do
 		case "$f" in none-* | "") continue ;; esac
-		grep -qxF "$f" "$PROTECT" 2>/dev/null || echo "$f" >> "$PROTECT" || return 1
+		grep -qxF "$f" "$PROTECT" 2>/dev/null && continue
+		{ echo "$f" >> "$PROTECT"; } 2>/dev/null && grep -qxF "$f" "$PROTECT" 2>/dev/null ||
+			PROTECT_FAIL="${PROTECT_FAIL:+$PROTECT_FAIL; }$f could not be written to $PROTECT"
 	done
+	[ -z "$PROTECT_FAIL" ]
 }
 
 # unresolved REASON: fail closed. Writers stop, the actual state is recorded, backups are protected,
 # and only then does FAILED replace IN_PROGRESS, so a deploy never looks finished when it is not.
 unresolved() {
 	trap - EXIT
-	dc stop web api >/dev/null 2>&1 || true
+	if stop_writers; then writers=stopped; else writers=$(writers_state); [ "$writers" = stopped ] && writers=unknown; fi
 	running=$(dc ps --status running --services 2>/dev/null | tr '\n' ' ') || running=unknown
+	if protect_backups; then protected=yes; else protected="NO: $PROTECT_FAIL"; fi
 	db_state
 	record="time=$(now_utc)
 commit=$sha
@@ -155,6 +261,8 @@ schema_before=${schema_before:-unknown}
 schema_now=${DB_SCHEMA:-unknown} database=$DB_STATE logins=$ROLE_STATE
 backup=${backup:-none}
 services_running=${running:-none}
+writers=$writers
+backups_protected=$protected
 reason=$1"
 	# IN_PROGRESS is removed only once FAILED is proven written, so a full disk or an unwritable state
 	# folder still leaves a marker that refuses every new deploy.
@@ -167,18 +275,25 @@ reason=$1"
 		marker=IN_PROGRESS
 		printf 'unresolved: %s\n' "$1" >> "$INPROGRESS" 2>/dev/null || true
 	fi
-	protect_backups || true
 	schema_after=${DB_SCHEMA:-unknown}
-	audit unresolved "$1 (marker: $marker)" 2>/dev/null || true
+	result=unresolved
+	[ "$writers" = stopped ] || result=unresolved-writers-running
+	audit "$result" "$1 (marker: $marker; writers: $writers; backups protected: $protected)" 2>/dev/null || true
 	if [ ! -f "$FAILED" ] && [ ! -f "$INPROGRESS" ]; then
 		echo "WARNING: neither $FAILED nor $INPROGRESS could be kept; do not deploy before checking the server" >&2
 	fi
+	if [ "$writers" = stopped ]; then
+		wl="API and web are stopped (checked); Caddy shows the maintenance page."
+	else
+		wl="WARNING: API OR WEB COULD NOT BE PROVEN STOPPED ($writers): NOT FAIL CLOSED. Stop them by hand now (docker compose stop api web), then check."
+	fi
+	if [ "$protected" = yes ]; then pl="protected from pruning"; else pl="PROTECTION FAILED ($PROTECT_FAIL); pruning is paused while this failure is open"; fi
 	cat >&2 <<MSG
-DEPLOY FAILED, UNRESOLVED (fail closed): $1
+DEPLOY FAILED, UNRESOLVED: $1
 Database: $DB_STATE, schema ${DB_SCHEMA:-unknown} (before the deploy: ${schema_before:-unknown}). Nothing was restored.
-API and web are stopped; Caddy shows the maintenance page. New deploys are refused until this is resolved
-(state/$marker holds the record).
-Backup taken before the release: ${backup:-none} (in $SPJ_BACKUP_DIR, protected from pruning).
+$wl
+New deploys are refused until this is resolved (state/$marker holds the record).
+Backup taken before the release: ${backup:-none} (in $SPJ_BACKUP_DIR, $pl).
 On the server: deploy.sh status, read the output above, then fix and run "deploy.sh resolve", or restore
 with "spj-ops restore" / roll back with "spj-ops rollback" (docs/PRODUCTION.md).
 MSG
@@ -191,20 +306,19 @@ MSG
 back_out() {
 	if [ -z "$cur" ]; then
 		db_state
-		if [ "$DB_STATE" = empty ] && { [ "$ROLE_STATE" = none ] || [ "$ROLE_STATE" = all ]; }; then
-			dc stop web api >/dev/null 2>&1 || true
+		if [ "$DB_STATE" = empty ] && { [ "$ROLE_STATE" = none ] || [ "$ROLE_STATE" = all ]; } && stop_writers; then
 			trap - EXIT
 			rm -f "$INPROGRESS"
 			audit "$1" "first deploy: $2; nothing was serving and the database is still empty"
 			die "first deploy: $2. Nothing was serving before and the database is still empty; a new deploy may run."
 		fi
-		unresolved "first deploy: $2, and the database is no longer proven empty ($DB_STATE, logins $ROLE_STATE)"
+		unresolved "first deploy: $2, and the database is no longer proven empty ($DB_STATE, logins $ROLE_STATE) or api and web could not be proven stopped"
 	fi
 	if recover_previous; then
 		trap - EXIT
 		rm -f "$INPROGRESS"
 		audit "$1" "$2; previous release $cur verified serving"
-		die "$2. The previous release $cur was started again and verified (API ready, web and caddy healthy)."
+		die "$2. The previous release $cur was started again and verified (checkout, images, schema, health, API ready)."
 	fi
 	unresolved "$2; starting the previous release failed: $RECOVERY_FAIL"
 }
@@ -220,6 +334,10 @@ status)
 	exit 0 ;;
 resolve)
 	[ -t 0 ] || die "resolve only in a terminal on the server"
+	# The deploy lock: a resolve never removes a marker while a deploy runs.
+	mkdir -p "$SPJ_STATE_DIR"
+	exec 9>"$LOCK"
+	flock -n 9 || die "a deploy is running; resolve only after it has ended (deploy.sh status)"
 	[ -f "$FAILED" ] || [ -f "$INPROGRESS" ] || { echo "nothing to resolve"; exit 0; }
 	cat "$FAILED" "$INPROGRESS" 2>/dev/null || true
 	printf 'Type RESOLVED once production has been checked and is consistent: '
@@ -260,9 +378,13 @@ git -C "$SPJ_ROOT" fetch -q origin main || refuse "git fetch failed"
 tip=$(git -C "$SPJ_ROOT" rev-parse origin/main)
 [ "$tip" = "$sha" ] || refuse "$sha is not the tip of origin/main ($tip): stale or unknown commit"
 if [ "$cur" = "$sha" ]; then
-	audit already-deployed "nothing to do"
-	say "$sha is already deployed; nothing was changed"
-	exit 0
+	# Success only when the recorded release is proven serving; otherwise refused, nothing changed.
+	if verify_release "$sha" "${SPJ_VERIFY_WAIT:-30}"; then
+		audit already-deployed "verified serving; nothing to do"
+		say "$sha is already deployed and verified serving; nothing was changed"
+		exit 0
+	fi
+	refuse "$sha is recorded as deployed but is not verified serving ($VERIFY_FAIL); check production"
 fi
 if [ -n "$cur" ] && ! git -C "$SPJ_ROOT" merge-base --is-ancestor "$cur" "$sha"; then
 	refuse "$sha does not follow the deployed commit $cur"
@@ -338,7 +460,8 @@ if ! { echo "$(now_utc) $sha" > "$INPROGRESS"; } 2>/dev/null; then
 fi
 step="stopping web and api"
 say "maintenance window: stopping web and api"
-dc stop web api >/dev/null
+# Nothing has changed yet; writers that cannot be proven stopped end the deploy as a back-out.
+stop_writers || back_out stop-failed "api and web could not be proven stopped ($(writers_state))"
 
 backup=
 if [ -n "$fresh" ]; then
@@ -378,6 +501,9 @@ git -C "$SPJ_ROOT" checkout -q --detach "$sha"
 step="release"
 say "release: migrations and historical updates"
 owner_url
+# The release may commit more than migrations (grants, historical backfills, release records), and
+# a backfill commits per company. The fingerprint proves whether anything was written.
+fp_release=$(db_fingerprint) || fp_release=
 rc=0
 SPJ_API_TAG=$sha dc run --rm --no-deps -T -e MIGRATION_DATABASE_URL api -release < /dev/null || rc=$?
 unset MIGRATION_DATABASE_URL
@@ -387,7 +513,10 @@ schema_after=${DB_SCHEMA:-}
 if [ "$rc" != 0 ]; then
 	if [ -n "$fresh" ] && [ "$DB_STATE" = empty ]; then back_out release-failed "the release failed before creating anything"; fi
 	if [ -z "$fresh" ] && [ "$DB_STATE" = versioned ] && [ "$schema_after" = "$schema_before" ]; then
-		back_out release-failed "the release failed before any migration was applied"
+		if unchanged_since "$fp_release"; then
+			back_out release-failed "the release failed before changing anything (schema, rows and rights unchanged)"
+		fi
+		unresolved "the release failed with the schema version unchanged, but the database changed (rows, definitions or rights, for example grants, backfills or a partial change) or that could not be read, so going back cannot be proven safe"
 	fi
 	unresolved "the release failed and the schema changed or cannot be proven unchanged (database $DB_STATE, schema ${schema_after:-unknown})"
 fi
@@ -401,18 +530,24 @@ for i in api web; do
 	if [ -n "$cur" ]; then docker tag "spj-$i:latest" "spj-$i:previous"; fi
 	docker tag "spj-$i:$sha" "spj-$i:latest"
 done
-ok=yes bad=''
-if ! dc up -d --no-build >/dev/null 2>&1; then ok='' bad="docker compose up"; fi
-if [ -n "$ok" ]; then
-	for sv in api web caddy; do healthy "$sv" || { ok='' bad=$sv; break; }; done
-fi
-if [ -z "$ok" ]; then
+# Writes from here on come from the new version itself.
+fp_started=$(db_fingerprint) || fp_started=
+bad=''
+if ! dc up -d --no-build >/dev/null 2>&1; then bad="docker compose up failed"
+elif ! verify_release "$sha"; then bad=$VERIFY_FAIL; fi
+if [ -n "$bad" ]; then
 	say "the new version did not start cleanly: $bad"
-	case "$bad" in api | web | caddy) dc logs --no-color --tail 40 "$bad" >&2 || true ;; esac
+	for sv in api web caddy; do case "$bad" in "$sv "* | *" $sv "*) dc logs --no-color --tail 40 "$sv" >&2 || true ;; esac; done
 	if [ "$schema_after" = "$schema_before" ] && [ -n "$cur" ]; then
-		back_out health-failed "the new version was not healthy ($bad) and no migration was applied"
+		# Same schema: the release's own commits follow F09 (BackfillVersion; the previous build
+		# refuses a newer one at start, which verify_release would catch). Writes by the new version
+		# while it ran are not covered, so they make going back unprovable.
+		if unchanged_since "$fp_started"; then
+			back_out health-failed "the new version was not verified ($bad), no migration was applied and it changed nothing"
+		fi
+		unresolved "the new version was not verified ($bad) and changed the database while it ran (or that could not be read), so going back cannot be proven safe"
 	fi
-	unresolved "the new version is not healthy ($bad) and migrations were applied ($schema_before -> $schema_after)"
+	unresolved "the new version was not verified ($bad) and migrations were applied ($schema_before -> $schema_after)"
 fi
 
 step="recording"

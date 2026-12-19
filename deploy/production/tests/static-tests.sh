@@ -84,10 +84,9 @@ run() { # run SHA BRANCH EVENT STATUS CONCLUSION NUMBER [ATTEMPT]
 runs() { local IFS=,; echo "{\"total_count\":$#,\"workflow_runs\":[$*]}"; }
 ok_ci=$(runs "$(run "$sha" main push completed success 10)")
 ok_inf=$(runs "$(run "$sha" main push completed success 5)")
-gatecase() { # gatecase NAME MODE TIP CI INFRA WANT_DECISION WANT_RC [TRIGGER, default infra]
+gatecase() { # gatecase NAME MODE TIP CI INFRA WANT_DECISION WANT_RC
 	printf '%s' "$4" > "$T/ci.json"; printf '%s' "$5" > "$T/inf.json"
-	trig=${8-infra}; [ "$2" = manual ] && [ -z "${8+x}" ] && trig=
-	out=$(sh "$P/ci-gate.sh" "$2" "$sha" "$3" "$T/ci.json" "$T/inf.json" $trig); rc=$?
+	out=$(sh "$P/ci-gate.sh" "$2" "$sha" "$3" "$T/ci.json" "$T/inf.json"); rc=$?
 	if grep -qx "DECISION=$6" <<< "$out" && [ "$rc" = "$7" ]; then ok "ci gate: $1"; else bad "ci gate: $1 (got rc $rc: $out)"; fi
 }
 gatecase "both passed on the tip deploys" auto "$sha" "$ok_ci" "$ok_inf" deploy 0
@@ -106,20 +105,27 @@ gatecase "a pull-request run of the same commit does not count" auto "$sha" "$(r
 gatecase "a run of another commit does not count" manual "$sha" "$(runs "$(run "$other" main push completed success 14)")" "$ok_inf" refuse 1
 gatecase "unreadable answer refused" auto "$sha" '{"message":"Not Found"}' "$ok_inf" refuse 1
 gatecase "missing tip refused" auto "" "$ok_ci" "$ok_inf" refuse 1
-# One push, two workflows: only the check started by the one that finished last deploys.
-runt() { run "$@" | sed "s/}\$/,\"updated_at\":\"$8\"}/"; }
-ci_early=$(runs "$(runt "$sha" main push completed success 10 1 2026-12-19T10:00:00Z)")
-ci_late=$(runs "$(runt "$sha" main push completed success 10 1 2026-12-19T10:09:00Z)")
-inf_mid=$(runs "$(runt "$sha" main push completed success 5 1 2026-12-19T10:05:00Z)")
-gatecase "both passed, CI finished last: CI's check deploys" auto "$sha" "$ci_late" "$inf_mid" deploy 0 ci
-gatecase "both passed, CI finished last: the scenarios' check skips" auto "$sha" "$ci_late" "$inf_mid" skip 4 infra
-gatecase "both passed, scenarios finished last: their check deploys" auto "$sha" "$ci_early" "$inf_mid" deploy 0 infra
-gatecase "both passed, scenarios finished last: CI's check skips" auto "$sha" "$ci_early" "$inf_mid" skip 4 ci
-same=$(runs "$(runt "$sha" main push completed success 10 1 2026-12-19T10:05:00Z)")
-gatecase "same finish time: only the scenarios' check deploys" auto "$sha" "$same" "$inf_mid" deploy 0 infra
-gatecase "same finish time: CI's check skips" auto "$sha" "$same" "$inf_mid" skip 4 ci
-gatecase "auto without a trigger refused" auto "$sha" "$ok_ci" "$ok_inf" refuse 1 ""
-gatecase "skip never hides a failure" auto "$sha" "$(runs "$(run "$sha" main push completed failure 11)")" "$inf_mid" refuse 1 ci
+# Automatic runs decide on the tip; a tip already deployed (status spj/production-deploy) is skipped.
+st() { local IFS=,; echo "[$*]"; }
+stv() { printf '{"context":"%s","state":"%s","created_at":"%s","id":%s}' "$1" "$2" "$3" "$4"; }
+printf '%s' "$(st "$(stv spj/production-deploy success 2026-12-19T10:00:00Z 1)")" > "$T/st-ok.json"
+printf '%s' "$(st "$(stv spj/production-deploy success 2026-12-19T10:00:00Z 1)" "$(stv spj/production-deploy failure 2026-12-19T11:00:00Z 2)")" > "$T/st-later-fail.json"
+printf '%s' "$(st "$(stv ci/other success 2026-12-19T10:00:00Z 3)")" > "$T/st-other.json"
+printf '%s' '{"message":"Not Found"}' > "$T/st-bad.json"
+stcase() { # stcase NAME MODE STATUSFILE WANT_DECISION WANT_RC
+	printf '%s' "$ok_ci" > "$T/ci.json"; printf '%s' "$ok_inf" > "$T/inf.json"
+	out=$(sh "$P/ci-gate.sh" "$2" "$sha" "$sha" "$T/ci.json" "$T/inf.json" "$3"); rc=$?
+	if grep -qx "DECISION=$4" <<< "$out" && [ "$rc" = "$5" ]; then ok "ci gate: $1"; else bad "ci gate: $1 (got rc $rc: $out)"; fi
+}
+stcase "tip already deployed: automatic run skips" auto "$T/st-ok.json" skip 4
+stcase "tip deployed, then a later deploy of it failed: deploys again" auto "$T/st-later-fail.json" deploy 0
+stcase "only other statuses: deploys" auto "$T/st-other.json" deploy 0
+stcase "unreadable statuses never skip: deploys" auto "$T/st-bad.json" deploy 0
+stcase "missing statuses file never skips: deploys" auto "$T/none.json" deploy 0
+stcase "manual run ignores the status (the server checks it)" manual "$T/st-ok.json" deploy 0
+printf '%s' "$(runs "$(run "$sha" main push completed failure 11)")" > "$T/ci.json"
+out=$(sh "$P/ci-gate.sh" auto "$sha" "$sha" "$T/ci.json" "$T/inf.json" "$T/st-ok.json"); rc=$?
+check "ci gate: a deployed status never hides a failed run" test "$rc" = 1
 
 # --- 4. workflow policy --------------------------------------------------------------------------
 policy() {
@@ -152,7 +158,10 @@ dj = dp['jobs']['deploy']
 need(dj.get('needs') == 'gate' and "decision == 'deploy'" in dj.get('if', ''), 'deploy: needs the gate decision')
 need(dj['environment']['name'] == 'production', 'deploy: production environment')
 need('ci-gate.sh' in dpt and 'infra.yml' in dpt and 'ci.yml' in dpt, 'deploy: checks both workflows')
-need('workflow_run.path' in dpt and '"$trigger"' in dpt, 'deploy: passes the triggering workflow to the gate')
+need('sha=$tip mode=auto' in dpt, 'deploy: an automatic run decides on the current tip of main')
+need('statuses.json' in dpt and dp['permissions'].get('statuses') == 'read', 'deploy: the gate reads the deployed-commit status')
+need(dj.get('permissions', {}).get('statuses') == 'write' and 'spj/production-deploy' in dpt, 'deploy: the deploy job records spj/production-deploy')
+need(dp['concurrency']['cancel-in-progress'] is False, 'deploy: a running deploy is never cancelled')
 need('0 | 3 | 4) exit 0' in dpt, 'deploy: only a refusal fails the gate job')
 need('secrets.' not in yaml.safe_dump(dp['jobs']['gate']), 'deploy: the gate job holds no secret')
 inf, inft = load('infra.yml')

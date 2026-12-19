@@ -49,6 +49,10 @@ for f in $files; do
 	fi
 	rm -f "$tmp/$n.age"
 done
-rclone delete --min-age "${keep:-30}d" "$remote" || log "could not prune old remote copies"
+if [ -e "$SPJ_VAR/state/FAILED" ] || [ -e "$SPJ_VAR/state/IN_PROGRESS" ]; then
+	log "remote pruning paused: a deploy failure is open"
+else
+	rclone delete --min-age "${keep:-30}d" "$remote" || log "could not prune old remote copies"
+fi
 tail -n 500 "$SENT" > "$SENT.tmp" && mv "$SENT.tmp" "$SENT"
 exit $rc

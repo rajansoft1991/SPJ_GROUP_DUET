@@ -115,6 +115,9 @@ setup)
 	;;
 restore | rollback)
 	[ $# -ge 1 ] || { echo "usage: spj-ops restore FILE | spj-ops rollback FILE COMMIT" >&2; exit 2; }
+	# Never at the same time as a deploy or a resolve: the deploy lock.
+	exec 9>"$SPJ_STATE_DIR/deploy.lock"
+	flock -n 9 || { echo "a deploy is running; $cmd only after it has ended" >&2; exit 1; }
 	file=$1; shift
 	# Backup files belong to the API user (10001) and are not readable by the deployment user, so
 	# the backup service copies the chosen one into the private state folder for the script.

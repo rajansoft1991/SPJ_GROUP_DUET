@@ -156,15 +156,15 @@ sh $P/spj-ops setup      # asks the questions; prints the one-time password once
 
 1. One at a time (`flock`); refused while an earlier failure or an interrupted deploy is unresolved, and
    refused when the state folder cannot take a failure record (both marker paths are written for real).
-2. The commit must be the tip of `origin/main` and must follow the deployed commit (no stale or older commit). The commit already deployed ends at once with success and changes nothing.
+2. The commit must be the tip of `origin/main` and must follow the deployed commit (no stale or older commit). The commit already deployed ends with success only when the release is verified serving (the same check as below); otherwise it is refused and nothing changes.
 3. Settings, secret file modes and disk space (default 8 GB free on Docker's disk and the backup disk).
 4. The previous release's images must be the ones tagged `latest`, so a back-out can be verified.
 5. Both images built from `git archive` of the commit, labelled `org.spj-group-duet.commit=<sha>`, tagged `spj-api:<sha>`, `spj-web:<sha>`. A failed build changes nothing.
 6. The database state is proven: a proven-empty database (no relation, no schema history) for a first install, or a versioned database with all three logins for an upgrade. Unreadable history, tables without history, partial logins, a failing query, a database newer than the build, or (for an upgrade) a database not at exactly the schema the deployed release was built for are refused before anything stops, because a back-out to that release could not be verified.
-7. Maintenance window: `web` and `api` stop; Caddy answers with a maintenance page (503).
+7. Maintenance window: `web` and `api` stop and are proven stopped (a failed stop is followed by a kill); Caddy answers with a maintenance page (503). Writers that cannot be proven stopped end the deploy as a verified back-out; nothing has changed yet.
 8. Verified backup (`spj-predeploy-…-<sha12>.dump`, read back with `pg_restore --list`), or on a proven-empty database the three logins.
-9. `api -release` in a one-off container with the owner login (it also takes its own `before-release-…` backup); afterwards the schema must be exactly the build's version.
-10. The new images become `latest`, everything starts, and Docker health checks must pass for api, web and caddy.
+9. `api -release` in a one-off container with the owner login (it also takes its own `before-release-…` backup); afterwards the schema must be exactly the build's version. The database fingerprint is read just before, so a failed release can be told apart: nothing changed, or something changed.
+10. The new images become `latest`, everything starts, and the release must pass **`verify_release`**: the checkout is the commit, both `latest` images carry its label, the running api and web containers are those images, the schema equals what the API image reports, db, api, web and caddy are healthy, and the API reports ready. The same check closes a back-out and allows "already deployed".
 11. `current_commit`, `previous_commit` and one JSON line in `deploy.log`; images of the last three deploys are kept, older `spj-api:<sha>`/`spj-web:<sha>` tags removed (never `docker system prune`).
 
 On the server: `sh $P/deploy.sh status` shows the deployed commit, an unresolved failure and the last deploys.
@@ -172,8 +172,31 @@ On the server: `sh $P/deploy.sh status` shows the deployed commit, an unresolved
 ### What happens when something fails (all tested, section 7)
 
 A back-out means: check out exactly the previous commit, confirm both `latest` images carry its label,
-confirm the database schema equals what that build needs, start the services, and wait for db, web and
-caddy to be healthy and the API to report ready. Only then is the deploy closed as backed out.
+confirm the database schema equals what that build needs, start the services, and pass `verify_release`
+for that commit. Only then is the deploy closed as backed out.
+
+**When is going back safe?** The schema version alone does not prove it: `api -release` also commits
+grants, historical backfills (one transaction per company) and its release records, and a migration
+could be partly committed. So `deploy.sh` reads a **database fingerprint** before the release and before
+the new version starts: the row counters of every table outside the system catalogs (inserts, updates,
+deletes; an aborted transaction's rows count too, which only errs on the safe side) and a hash of the
+definitions of tables, columns, constraints, functions, schemas, triggers, policies, rights, default
+rights, role memberships and logins (a `TRUNCATE` changes a table's file node). Autovacuum and `ANALYZE`
+leave it unchanged. (A first attempt counted committed transaction ids; on a real run autovacuum's
+statistics commits made it misfire, so it was replaced.)
+
+| Situation | Back-out only when | Otherwise |
+|---|---|---|
+| Release failed | schema version unchanged **and** fingerprint unchanged | unresolved |
+| New version not verified | no migration applied **and** fingerprint unchanged since it started | unresolved |
+
+A successful release with no migration still commits its backfills and records. Going back over them
+rests on F09 (docs/RELEASE.md): backfills are the same for every build with the same `BackfillVersion`,
+a build that changes them raises it, `release_state` keeps the highest version, and an older build
+refuses to start on a higher one. `verify_release` then fails for the previous release (its API never
+becomes ready), so the deploy ends unresolved instead of backed out (tested: scenario `cr3`, raised
+`BackfillVersion`). Anything else that writes during the window (there should be nothing: api and web
+are stopped) also counts; that can only turn a back-out into an unresolved stop, never the other way round.
 
 | Failure | Result |
 |---|---|
@@ -184,7 +207,10 @@ caddy to be healthy and the API to report ready. Only then is the deploy closed 
 | Verified backup fails | Back-out; closed only when verified. |
 | Release fails before any migration (schema proven unchanged) | Back-out; closed only when verified. |
 | New version unhealthy, no migration applied | Back-out; closed only when verified. |
-| Any back-out step fails (checkout, labels, schema, compose up, health, readiness) | **Unresolved:** api and web stopped, `state/FAILED` names the failed step and the actual state, backups protected, deploys refused until resolved. `IN_PROGRESS` is removed only after `FAILED` is proven written; if it cannot be written (full disk, broken folder), `IN_PROGRESS` stays with the reason added and refuses deploys the same way. |
+| The deployed commit again, not verified serving (a service down, another image tagged latest, a container not running the latest image, schema mismatch) | Refused, nothing changed. |
+| api and web cannot be proven stopped at the window start | Back-out; closed only when verified. |
+| Release fails having changed something with the schema version unchanged; new version not verified after changing the database | Unresolved. |
+| Any back-out step fails (checkout, labels, schema, compose up, health, readiness) | **Unresolved:** api and web stopped and proven stopped (`writers=stopped` in `state/FAILED`; if a stop and a kill both fail, `writers=running`, the result is `unresolved-writers-running` and the message says it is NOT fail closed), `state/FAILED` names the failed step and the actual state, backups protected (`backups_protected=yes`, or `NO: <why>`), deploys refused until resolved. While `FAILED` or `IN_PROGRESS` exists, `backup.sh` and `offsite-backup.sh` prune nothing, so a failed protection cannot lose a recovery backup. `IN_PROGRESS` is removed only after `FAILED` is proven written; if it cannot be written (full disk, broken folder), `IN_PROGRESS` stays with the reason added and refuses deploys the same way. |
 | Release fails after migrations, schema cannot be read, or schema after the release is not the build's | Unresolved, as above. |
 | First deploy fails with the database still proven empty | Nothing was serving; recorded, and a new deploy may run. Otherwise unresolved. |
 | Deploy interrupted (killed, server crash) | `IN_PROGRESS` stays; api and web stay stopped; new deploys refused. |
@@ -200,6 +226,9 @@ fix the cause in a new commit, or restore the protected backup:
 sh $P/spj-ops restore spj-predeploy-….dump   # a file name in backups/; asks you to type RESTORE
 sh $P/deploy.sh resolve                      # asks you to type RESOLVED
 ```
+
+`deploy.sh resolve`, `spj-ops restore` and `spj-ops rollback` take the deploy lock: they are refused
+while a deploy runs, so a marker is never removed under a running deploy.
 
 Going back to an earlier release uses `spj-ops rollback <before-release file name> <commit>` (docs/RELEASE.md, Rollback). Backup files belong to the API user, so `spj-ops` has the backup service copy the chosen file into the private state folder for the script and deletes the copy afterwards.
 
@@ -233,10 +262,23 @@ The backup service reports unhealthy when no daily backup passed in the last 26 
 must be the tip of main, and the newest run of **both** `ci.yml` and `infra.yml` for a push of exactly
 that commit to main must have finished with success. When one of them is missing or still running, an
 automatic run waits (the other workflow's completion starts the check again); a manual run refuses.
-Failed, cancelled, timed-out or unreadable runs refuse. An automatic run for a commit that is no longer
-the tip is skipped (the newer push deploys), and when both passed, only the check started by the
-workflow that finished last deploys (the other is skipped), so one push never starts two deploys.
-Waits and skips end green; only a refusal fails the job. A manual run on a stale commit refuses. Only then does the **deploy** job start,
+Failed, cancelled, timed-out or unreadable runs refuse. Waits and skips end green; only a refusal fails
+the job. A manual run on a stale commit refuses.
+
+**No eligible automatic deploy is lost.** An automatic run does not decide on the commit whose workflow
+started it but on the tip of main at the moment the gate runs. The deploy job writes the commit status
+`spj/production-deploy` (success or failure) on the commit it deployed; a tip that already carries a
+success is skipped, and a missing or unreadable status never skips (the server's verified "already
+deployed" makes a repeat harmless).
+
+| GitHub behaviour | Why nothing is lost |
+|---|---|
+| One run of the group at a time; a newer pending run cancels the older pending one (`cancel-in-progress: false` only protects the running one) | The run that stays is the newest and decides on the current tip, so whatever the cancelled run would have deployed is covered. |
+| CI and scenarios finish at the same moment | Two runs, one after the other: the first deploys the tip, the second sees `spj/production-deploy` success and skips. |
+| A workflow re-run (failed then passed) | Its completion starts a new run, which decides on the tip; the newest run attempt counts. |
+| The other workflow still running | Wait; its completion starts the next run. |
+| A newer push while a deploy runs | The newer push's runs queue behind it and deploy the newer tip. |
+| A deploy fails | Its status is failure; the next completion on that tip tries again (the server refuses while a failure is unresolved). | Only then does the **deploy** job start,
 in the `production` environment. `infra.yml` runs on every push to main (not cancelled by a newer push),
 so the evidence the gate needs always exists. Permissions: `contents: read`, `actions: read`. SSH uses
 `StrictHostKeyChecking=yes` with `VPS_KNOWN_HOSTS`. Deploys and server checks share one concurrency group.
@@ -258,6 +300,11 @@ same script on GitHub with both real Dockerfiles. Results: see the PR descriptio
   `production`; their required reviewers, environment secrets, the `main`-only deployment branch rule and
   the removal of old repository-level `VPS_*` secrets (section 3) are done by the owner and cannot be
   checked from the repository.
+- **GitHub queue behaviour is GitHub's.** The no-loss argument (section 6) rests on documented
+  concurrency behaviour; the gate logic is tested with synthetic run lists, not against GitHub itself.
+- **The fingerprint reads statistics counters**, which a backend reports when it ends; `deploy.sh` waits
+  two seconds before the second read. Rows of aborted transactions count, so a failed migration that
+  wrote rows before failing ends unresolved (safe, but it needs the owner).
 - **Deploying main = trusting main.** The gate runs the `deploy.sh` of the commit already on the server, and the
   deployed code runs as containers. Only reviewed, merged commits reach main (owner merges).
 - **Maintenance login reaches owner rights** (F10 design for the in-app restore), see section 1.

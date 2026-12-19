@@ -7,9 +7,9 @@
 #   - the commit is still the tip of main;
 #   - BOTH "CI" and "Production deploy scripts (INFRA-01)" finished with success for a push of exactly
 #     that commit to main (deploy/production/ci-gate.sh: missing or still running waits for the other
-#     workflow; failed, cancelled or unreadable refuses; a stale commit, or both passed with the other
-#     workflow having finished last, is skipped without a failure, so one push deploys once; by hand,
-#     anything but success on the tip refuses);
+#     workflow; failed, cancelled or unreadable refuses; an automatic run decides on the CURRENT tip
+#     (so a cancelled pending run loses nothing) and skips a tip that already carries a successful
+#     "spj/production-deploy" status; by hand, anything but success on the tip refuses);
 #   - the "production" environment lets the job go on (the owner as required reviewer).
 # One deploy or server check at a time. The server side (deploy.sh behind the deploy-key gate) checks
 # the commit again, locks, backs up, migrates, verifies and records each attempt.
@@ -30,6 +30,7 @@ on:
 permissions:
   contents: read
   actions: read
+  statuses: read
 
 concurrency:
   group: production-server
@@ -66,24 +67,27 @@ jobs:
           INPUT_SHA: ${{ inputs.commit }}
         run: |
           set -u
-          trigger=
+          tip=$(gh api "repos/$REPO/commits/main" --jq .sha) || tip=
+          # An automatic run decides on the tip of main as it is NOW, whichever commit's workflow
+          # started it: GitHub may cancel an older pending run of this group, and the run that stays
+          # must still deploy the newest eligible commit.
           if [ "$EVENT" = workflow_dispatch ]; then sha=$INPUT_SHA mode=manual; else
-            sha=$RUN_SHA mode=auto
-            case "$RUN_PATH" in .github/workflows/ci.yml) trigger=ci ;; .github/workflows/infra.yml) trigger=infra ;; esac
+            sha=$tip mode=auto
+            echo "started by $RUN_PATH for $RUN_SHA; deciding on the tip $tip"
           fi
           printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$' || { echo "not a full commit"; exit 1; }
-          tip=$(gh api "repos/$REPO/commits/main" --jq .sha) || tip=
           d=$(mktemp -d)
           gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&branch=main&event=push&per_page=50" > "$d/ci.json" || echo '{}' > "$d/ci.json"
           gh api "repos/$REPO/actions/workflows/infra.yml/runs?head_sha=$sha&branch=main&event=push&per_page=50" > "$d/infra.json" || echo '{}' > "$d/infra.json"
+          gh api "repos/$REPO/commits/$sha/statuses?per_page=100" > "$d/statuses.json" || rm -f "$d/statuses.json"
           rc=0
-          out=$(sh deploy/production/ci-gate.sh "$mode" "$sha" "$tip" "$d/ci.json" "$d/infra.json" "$trigger") || rc=$?
+          out=$(sh deploy/production/ci-gate.sh "$mode" "$sha" "$tip" "$d/ci.json" "$d/infra.json" "$d/statuses.json") || rc=$?
           echo "$out"
           decision=$(printf '%s\n' "$out" | sed -n 's/^DECISION=//p')
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "decision=$decision" >> "$GITHUB_OUTPUT"
-          # deploy, wait (the other workflow's completion checks again) and skip (stale, or the other
-          # workflow's check deploys) end green; only a refusal is red.
+          # deploy, wait (the other workflow's completion checks again) and skip (stale, or already
+          # deployed) end green; only a refusal is red.
           case "$rc" in 0 | 3 | 4) exit 0 ;; *) exit 1 ;; esac
 
   deploy:
@@ -92,6 +96,9 @@ jobs:
     if: needs.gate.outputs.decision == 'deploy'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      statuses: write
     environment:
       name: production
       url: https://app.spjlive.com
@@ -106,6 +113,7 @@ jobs:
           printf '%s\n' "$KEY" > ~/.ssh/spj_deploy && chmod 600 ~/.ssh/spj_deploy
           printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
       - name: Deploy on the server (through the deploy-key gate)
+        id: deploy
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_PORT: ${{ secrets.VPS_PORT }}
@@ -116,6 +124,18 @@ jobs:
           ssh -i ~/.ssh/spj_deploy -p "${VPS_PORT:-22}" -o IdentitiesOnly=yes -o BatchMode=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
             -o ConnectTimeout=20 -o ServerAliveInterval=30 "$VPS_USER@$VPS_HOST" "deploy $SHA $RUN_ID"
+      - name: Record the deployed commit (status spj/production-deploy)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ needs.gate.outputs.sha }}
+          RESULT: ${{ steps.deploy.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          case "$RESULT" in success) st=success ;; *) st=failure ;; esac
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f state="$st" -f context=spj/production-deploy \
+            -f description="deploy $RESULT" -f target_url="$RUN_URL" >/dev/null || echo "could not record the status"
       - name: Server status after the deploy
         if: always()
         env:
