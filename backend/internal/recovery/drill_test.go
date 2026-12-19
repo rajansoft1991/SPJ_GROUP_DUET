@@ -1000,10 +1000,24 @@ func TestF08LogicalRestore(t *testing.T) {
 		}
 		a.must(t, "DELETE", base+name, nil, http.StatusNoContent)
 		a.must(t, "GET", base+name+"/download", nil, http.StatusNotFound)
-		trail = append(trail, "backup.downloaded="+name, "backup.deleted="+name)
+		trail = append(trail,
+			"backup.download_requested="+name+"+backup.downloaded="+name,
+			"backup.delete_requested="+name+"+backup.deleted="+name)
 	}
-	if actions := r.sql(t, dbName, `SELECT string_agg(action||'='||entity_id,',' ORDER BY id) FROM audit_log WHERE entity='backup' AND id > `+fromID); actions != strings.Join(trail, ",") {
-		t.Fatal("backup audit references did not match API filenames")
+	// A client can finish reading before the server records the download outcome.
+	// Match each request and outcome by server ID, preserving order within the pair.
+	query := `SELECT string_agg(events, ',' ORDER BY first_id) FROM (
+			SELECT min(id) AS first_id, string_agg(
+				CASE WHEN result='success' AND request_id<>'' AND entity_id IS NOT NULL
+					THEN action||'='||entity_id ELSE 'invalid' END, '+' ORDER BY id) AS events
+			FROM audit_log WHERE entity='backup' AND id > ` + fromID + ` GROUP BY request_id
+		) AS requests`
+	deadline := time.Now().Add(5 * time.Second)
+	for r.sql(t, dbName, query) != strings.Join(trail, ",") {
+		if time.Now().After(deadline) {
+			t.Fatal("expected two uploads and four successful request/outcome pairs with matching backup names")
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 	t.Log("F31 repeated uploads, exact downloads, scoped deletes and audit names passed")
 	a.stop()
