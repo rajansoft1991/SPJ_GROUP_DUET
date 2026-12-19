@@ -97,7 +97,7 @@ fail_closed() { # fail_closed REASON: keep writers stopped, record, protect back
 	audit failed-closed "$1"
 	cat >&2 <<EOF
 DEPLOY FAILED AND PRODUCTION IS STOPPED (fail closed): $1
-The database is partly upgraded (schema ${schema_before:-?} -> ${schema_after:-?}). Nothing was restored.
+Schema before the deploy: ${schema_before:-?}; now: ${schema_after:-unknown}. Nothing was restored.
 API and web stay stopped; Caddy shows the maintenance page. New deploys are refused until this is resolved.
 Verified backup taken before the release: ${backup:-none} (in $SPJ_BACKUP_DIR, protected from pruning).
 Next, on the server: read the release output above, fix the cause and deploy a fixed commit after
@@ -171,7 +171,19 @@ done
 
 # Build from the exact commit, beside the checkout, so a failed build changes nothing.
 build=$(mktemp -d "$SPJ_STATE_DIR/build-XXXXXX")
-trap 'rm -rf "$build"' EXIT
+# Any unexpected error inside the maintenance window (a command failing under set -e) ends here and
+# is handled like a failed release: writers stay stopped, the failure is recorded, nothing restored.
+step=
+on_exit() {
+	rc=$?
+	rm -rf "$build"
+	if [ "$rc" != 0 ] && [ -f "$INPROGRESS" ]; then
+		trap - EXIT
+		schema_after=$(schema_now)
+		fail_closed "unexpected error while: ${step:-unknown step}"
+	fi
+}
+trap on_exit EXIT
 git -C "$SPJ_ROOT" archive "$sha" | tar -x -C "$build"
 say "building images for $sha"
 if ! docker build -q --label "$LABEL=$sha" -t "spj-api:$sha" "$build/backend" >/dev/null ||
@@ -200,11 +212,14 @@ fi
 
 # Maintenance window. From here every failure is handled below.
 echo "$(now_utc) $sha" > "$INPROGRESS"
+step="stopping web and api"
 say "maintenance window: stopping web and api"
 dc stop web api >/dev/null
 
 # The code of the commit, for the compose files and scripts the backup, release and services use.
+step="checking out the commit"
 git -C "$SPJ_ROOT" checkout -q --detach "$sha"
+step="backup or database logins"
 
 backup=
 if [ "$roles" != 1 ]; then
@@ -238,6 +253,7 @@ else
 	say "verified backup: $backup"
 fi
 
+step="release"
 say "release: migrations and historical updates"
 owner_url
 rc=0
@@ -255,16 +271,19 @@ if [ "$rc" != 0 ]; then
 fi
 
 # The new images become latest (what compose, restore.sh and rollback.sh use) and start.
+step="starting the new version"
 for i in api web; do
 	if [ -n "$cur" ] && docker image inspect "spj-$i:latest" >/dev/null 2>&1; then docker tag "spj-$i:latest" "spj-$i:previous"; fi
 	docker tag "spj-$i:$sha" "spj-$i:latest"
 done
-dc up -d --no-build >/dev/null
 ok=yes
-for s in api web caddy; do healthy "$s" || { ok=; bad=$s; break; }; done
+if ! dc up -d --no-build >/dev/null; then ok=; bad="docker compose up"; fi
+if [ -n "$ok" ]; then
+	for s in api web caddy; do healthy "$s" || { ok=; bad=$s; break; }; done
+fi
 if [ -z "$ok" ]; then
-	say "the new $bad is not healthy"
-	dc logs --no-color --tail 40 "$bad" >&2 || true
+	say "the new version did not start cleanly: $bad"
+	case "$bad" in api | web | caddy) dc logs --no-color --tail 40 "$bad" >&2 || true ;; esac
 	if [ "$schema_after" = "$schema_before" ] && [ -n "$cur" ] && docker image inspect spj-api:previous >/dev/null 2>&1; then
 		for i in api web; do docker tag "spj-$i:previous" "spj-$i:latest"; done
 		start_previous >/dev/null 2>&1 || true
@@ -275,6 +294,7 @@ if [ -z "$ok" ]; then
 	fail_closed "the new version is not healthy ($bad) and the schema changed or there is no previous version"
 fi
 
+step="recording"
 [ -z "$cur" ] || echo "$cur" > "$PREVIOUS"
 echo "$sha" > "$CURRENT"
 rm -f "$INPROGRESS"

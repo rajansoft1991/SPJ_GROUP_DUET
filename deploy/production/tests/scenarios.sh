@@ -54,6 +54,8 @@ setup_tree() {
 	install -d -m 700 "$SPJ_VAR/secrets"
 	mkdir -p "$SPJ_VAR/backups"
 	sh "$P/spj-ops" init-config spj-ci.example.com staging >/dev/null
+	# Runners may already use 80 and 443.
+	printf 'SPJ_HTTP_PORT=18080\nSPJ_HTTPS_PORT=18443\n' >> "$SPJ_VAR/config/compose.env"
 	sh "$P/spj-ops" gen-secrets >/dev/null
 }
 

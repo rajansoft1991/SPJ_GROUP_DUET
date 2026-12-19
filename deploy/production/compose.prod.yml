@@ -104,6 +104,11 @@ services:
     logging: *logging
 
   caddy:
+    # 80 and 443 on the server; the scenario tests move them (SPJ_HTTP_PORT, SPJ_HTTPS_PORT).
+    ports: !override
+      - "${SPJ_HTTP_PORT:-80}:80"
+      - "${SPJ_HTTPS_PORT:-443}:443"
+      - "${SPJ_HTTPS_PORT:-443}:443/udp"
     volumes: !override
       - ./production/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
