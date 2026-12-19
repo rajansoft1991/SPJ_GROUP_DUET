@@ -339,7 +339,12 @@ func (h *Handler) checkGrant(w http.ResponseWriter, q *req, in grantInput) (*che
 		httpx.Internal(w, q.r, err)
 		return nil, false
 	}
-	if ok, missing := q.actor.covers(n, perms); !ok {
+	caps, err := roleCeilings(q.ctx, h.pool, in.RoleID)
+	if err != nil {
+		httpx.Internal(w, q.r, err)
+		return nil, false
+	}
+	if ok, missing := q.actor.covers(n, perms, caps); !ok {
 		forbidden(w, fmt.Sprintf("You cannot grant %s at %s: it includes permissions you do not hold there (%s).", name, n.Name, missing))
 		return nil, false
 	}
@@ -357,6 +362,9 @@ func (h *Handler) checkGrant(w http.ResponseWriter, q *req, in grantInput) (*che
 
 // insertGrant adds the assignment unless the same role is already active at the same place.
 func insertGrant(q *req, tx pgx.Tx, uid uuid.UUID, roleID uuid.UUID, c *checkedGrant) (bool, error) {
+	if err := q.checkRoleTx(tx, c.node, roleID); err != nil {
+		return false, err
+	}
 	col := levelColumn[c.node.Level]
 	var exists bool
 	if err := tx.QueryRow(q.ctx, fmt.Sprintf(`
@@ -419,12 +427,17 @@ func (h *Handler) grantOptions(w http.ResponseWriter, r *http.Request) {
 			httpx.Internal(w, r, err)
 			return
 		}
+		caps, err := roleCeilings(q.ctx, h.pool, role.ID)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
 		o := roleOption{ID: role.ID, Name: role.Name, Description: role.Description, Scope: role.Scope, AllowedAt: []string{}}
 		for _, t := range targets {
 			if !t.Allowed || (role.Scope == "company" && t.Level != "company" && t.Level != "branch") {
 				continue
 			}
-			if ok, _ := q.actor.covers(t.node, perms); ok {
+			if ok, _ := q.actor.covers(t.node, perms, caps); ok {
 				o.AllowedAt = append(o.AllowedAt, t.key())
 			}
 		}
@@ -478,6 +491,10 @@ func (h *Handler) createGrant(w http.ResponseWriter, r *http.Request) {
 			"user": name, "email": email, "role": c.roleName, "level": c.node.Level, "at": c.node.Name, "types": c.typeNames})
 		return nil
 	})
+	if errors.Is(err, errDelegation) {
+		forbidden(w, errDelegation.Error())
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -603,6 +620,9 @@ func (h *Handler) inviteUser(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	switch {
+	case errors.Is(err, errDelegation):
+		forbidden(w, errDelegation.Error())
+		return
 	case errors.Is(err, errNeedName):
 		invalid(w, map[string]string{"fullName": "Enter the person's full name."})
 		return

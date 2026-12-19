@@ -115,7 +115,7 @@ export type MatrixResource = { code: string; name: string; supported: Action[]; 
 export type MatrixModule = { code: string; name: string; enabled: boolean; resources: MatrixResource[] };
 export type RoleDetail = { role: RoleRow; modules: MatrixModule[]; limits: ApprovalLimit[]; own: OwnRecords[] };
 // The most a role lets its holders approve on a screen; maxAmount null means no limit.
-export type ApprovalLimit = { resource: string; label: string; canApprove: boolean; maxAmount: string | null };
+export type ApprovalLimit = { resource: string; label: string; canApprove: boolean; maxAmount: string | null; canSet: boolean; editorMax: string | null };
 
 /** A document screen the role can grant for the records its holders created only. */
 export type OwnRecords = { resource: string; label: string; canView: boolean; own: boolean };

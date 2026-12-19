@@ -730,4 +730,113 @@ func f24cr1(t *testing.T, access, op string) {
 			}
 		}
 	})
+	t.Run("approval delegation respects role ceilings", func(t *testing.T) {
+		editor, other := f.user("delegate"), f.user("delegateother")
+		manager := f.role("DELEGATE_ADMIN", map[string]string{"admin.user": "VIEW,READ,CREATE,EDIT", "admin.role": "VIEW,READ,EDIT,CREATE"})
+		f.grant(editor, manager, "company_id", f.co)
+		f.grant(editor, lret, "company_id", f.co)
+		f.grant(editor, lwho, "branch_id", f.two)
+		f.grant(other, fullv, "company_id", f.co)
+		client := f.login("delegate")
+		admin := base + "/admin"
+		roles := admin + "/roles"
+		limited := f.role("DELEGATE_CAP", map[string]string{"sales.invoice": "VIEW,READ,APPROVE"})
+		uncapped := f.role("DELEGATE_NONE", map[string]string{"sales.invoice": "VIEW,READ,APPROVE"})
+		empty := f.role("DELEGATE_EMPTY", map[string]string{"sales.invoice": "VIEW,READ"})
+		for _, id := range []uuid.UUID{limited, uncapped, empty} {
+			f.run(`UPDATE roles SET company_id=$1 WHERE id=$2`, f.co, id)
+		}
+		f.run(`INSERT INTO role_approval_limits(role_id,resource_id,max_amount) SELECT $1,id,900 FROM resources WHERE code='sales.invoice'`, limited)
+		request := func(label, method, path string, body any, want int) []byte {
+			t.Helper()
+			st, b := call(t, client, f.ts.URL, method, path, body, nil)
+			if st != want {
+				t.Errorf("%s: HTTP %d, want %d", label, st, want)
+			}
+			return b
+		}
+		grant := func(id uuid.UUID, level string, target uuid.UUID) map[string]any {
+			return map[string]any{"userId": other, "roleId": id, "level": level, "targetId": target, "allTypes": true}
+		}
+		var options struct {
+			Roles []struct {
+				ID        uuid.UUID
+				AllowedAt []string
+			}
+		}
+		if err := json.Unmarshal(request("options", "GET", admin+"/grant-options", nil, 200), &options); err != nil {
+			t.Fatal(err)
+		}
+		allowed := map[uuid.UUID]map[string]bool{}
+		for _, item := range options.Roles {
+			allowed[item.ID] = map[string]bool{}
+			for _, k := range item.AllowedAt {
+				allowed[item.ID][k] = true
+			}
+		}
+		if len(allowed[uncapped]) > 0 || allowed[lwho]["company:"+f.co.String()] || !allowed[lwho]["branch:"+f.two.String()] || !allowed[limited]["company:"+f.co.String()] {
+			t.Error("grant choices do not match approval authority")
+		}
+		var detail struct {
+			Limits []struct {
+				Resource  string
+				CanSet    bool
+				EditorMax string
+			}
+		}
+		if err := json.Unmarshal(request("limits", "GET", roles+"/"+empty.String(), nil, 200), &detail); err != nil {
+			t.Fatal(err)
+		}
+		shown := false
+		for _, v := range detail.Limits {
+			if v.Resource == "sales.invoice" && v.CanSet && v.EditorMax == "1000.00" {
+				shown = true
+			}
+		}
+		if !shown {
+			t.Error("cannot set a bounded limit before enabling Approve")
+		}
+		request("higher role", "POST", admin+"/grants", grant(lwho, "company", f.co), 403)
+		request("unlimited role", "POST", admin+"/grants", grant(uncapped, "company", f.co), 403)
+		request("branch mismatch", "POST", admin+"/grants", grant(lwho, "branch", f.mix), 403)
+		if count(`SELECT count(*) FROM role_assignments WHERE user_id=$1 AND role_id IN ($2,$3)`, other, lwho, uncapped) != 0 {
+			t.Error("rejected grant was written")
+		}
+		request("invite unlimited", "POST", admin+"/users", map[string]any{"fullName": "Synthetic invite", "email": "overcap@example.invalid", "roleId": uncapped, "level": "company", "targetId": f.co, "allTypes": true}, 403)
+		if count(`SELECT count(*) FROM users WHERE email='overcap@example.invalid'`) != 0 {
+			t.Error("blocked invite created a user")
+		}
+		request("copy over cap", "POST", roles, map[string]any{"code": "TOOHIGH", "name": "Excess", "copyFrom": lwho}, 403)
+		request("copy limited", "POST", roles, map[string]any{"code": "COPYCAP", "name": "Bounded", "copyFrom": limited}, 201)
+		if count(`SELECT count(*) FROM roles r JOIN role_approval_limits l ON l.role_id=r.id JOIN resources s ON s.id=l.resource_id WHERE r.code='COPYCAP' AND s.code='sales.invoice' AND l.max_amount=900`) != 1 {
+			t.Error("copy lost its ceiling")
+		}
+		change := func(id uuid.UUID, amount string, want int) {
+			values := map[string]string{}
+			if amount != "omit" {
+				values["sales.invoice"] = amount
+			}
+			request("limit "+amount, "PUT", roles+"/"+id.String()+"/limits", map[string]any{"limits": values}, want)
+		}
+		change(limited, "1000.01", 403)
+		change(limited, "", 403)
+		change(limited, "omit", 403)
+		if count(`SELECT count(*) FROM role_approval_limits WHERE role_id=$1 AND max_amount=900`, limited) != 1 {
+			t.Error("blocked edit changed ceiling")
+		}
+		change(limited, "1000", 200)
+		request("valid equal role", "POST", admin+"/grants", grant(limited, "company", f.co), 201)
+		request("valid branch higher ceiling", "POST", admin+"/grants", grant(lwho, "branch", f.two), 201)
+		perm := map[string]any{"permissions": map[string][]string{"sales.invoice": {"VIEW", "READ", "APPROVE"}}}
+		request("add unlimited approval", "PUT", roles+"/"+empty.String()+"/permissions", perm, 403)
+		change(empty, "850", 200)
+		request("add limited approval", "PUT", roles+"/"+empty.String()+"/permissions", perm, 200)
+		// The explicit Deny must also prevent onward delegation via an otherwise valid role.
+		f.run(`INSERT INTO user_permission_overrides(user_id,company_id,resource_id,action_id,effect,reason,granted_by)
+			SELECT $1,$2,r.id,a.id,'deny','synthetic denial',$3 FROM resources r,actions a WHERE r.code='sales.invoice' AND a.code='APPROVE'`, editor, f.co, other)
+		request("deny blocks delegation", "POST", admin+"/grants", grant(empty, "company", f.co), 403)
+		if st, _ := call(t, f.admin, f.ts.URL, "POST", admin+"/grants", grant(uncapped, "company", f.co), nil); st != 201 {
+			t.Errorf("superadmin unlimited control: %d", st)
+		}
+	})
 }

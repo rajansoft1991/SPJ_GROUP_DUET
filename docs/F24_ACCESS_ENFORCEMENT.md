@@ -152,3 +152,9 @@ The API rejects new or changed Allow exceptions in both ACCESS_SCOPE modes. Prev
 Before rollout use the F22 dry run and admin exception list to identify affected people. Confirm any continuing need with the owner, then use a role limited to the intended company, branch, business type, actions and approval ceiling. Do not convert old exceptions into broad grants. Upgrade all API instances together and retire older clients before relying on this policy.
 
 TestF24CR1Types exercises four mode combinations. A 1,000-limited administrator cannot create an APPROVE exception. A historical Allow cannot lift the recipient's 1,000 ceiling or allow another branch. The permitted 900 approval succeeds. A historical VIEW Allow cannot bypass Retail ownership. The editor also preserves legacy rows when saving Denies.
+
+## Delegating role approval limits
+
+For each document resource, a non-superadmin can delegate only an approval ceiling held at the destination or a covering level. A branch ceiling applies at that branch. A group-wide role change requires group-level authority. Company grants do not increase group authority. Narrowed business-type assignments and legacy classification-only grants cannot provide an unrestricted delegation ceiling. An active company Deny removes that action from the editor's delegable rights.
+
+The highest applicable ceiling is compared in integer paise. A zero ceiling is finite. A missing or blank limit means unlimited, including omission in a replacement request. Unlimited authority on the same resource and scope is required to grant unlimited approval. Set a finite limit first when adding approval with limited authority. Copying a role preserves its configured limits. These checks affect new grants, invitations, copies and edits. Before rollout review older roles and assignments, including previously copied roles whose limits may be missing. No existing grants are automatically rewritten.
