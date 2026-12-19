@@ -1,0 +1,159 @@
+#!/bin/sh
+# Operator commands for the SPJ_GROUP_DUET production server (INFRA-01). Run on the server as the
+# deployment user (spjdeploy) from anywhere; init-dirs needs sudo. Nothing here prints a secret.
+#
+#   sudo spj-ops init-dirs            make /var/lib/spj-group-duet/{config,secrets,state,backups} and the log folder
+#   spj-ops init-config               write config/compose.env and config/api.env if missing (no secrets)
+#   spj-ops gen-secrets               make the passwords and keys if missing; never replaces one
+#   spj-ops check                     settings, file modes and the compose file, without starting anything
+#   spj-ops compose ARGS...           docker compose with the production files and settings
+#   spj-ops setup [api -setup flags]  first company and super admin, in a terminal (prints a one-time password)
+#   spj-ops restore FILE              deploy/restore.sh with the production settings (FILE: a name in backups/)
+#   spj-ops rollback FILE COMMIT      deploy/rollback.sh with the production settings
+#   spj-ops backup-now                a daily backup (custom + plain SQL) straight away
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+. "$here/lib.sh"
+spj_env
+
+hex() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
+
+write_new() { # write_new FILE MODE: stdin to FILE only if it does not exist yet
+	if [ -e "$1" ]; then echo "kept $1 (already there)"; cat >/dev/null; return 0; fi
+	(umask 077; cat > "$1.tmp")
+	chmod "$2" "$1.tmp"
+	mv "$1.tmp" "$1"
+	echo "wrote $1"
+}
+
+cmd=${1:-help}
+[ $# -gt 0 ] && shift
+case "$cmd" in
+init-dirs)
+	[ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
+	user=${SPJ_DEPLOY_USER:-spjdeploy}
+	id "$user" >/dev/null
+	install -d -m 0750 -o "$user" -g "$user" "$SPJ_VAR" "$SPJ_CONFIG_DIR" "$SPJ_STATE_DIR" "$SPJ_LOG_DIR"
+	install -d -m 0700 -o "$user" -g "$user" "$SPJ_SECRETS_DIR"
+	# The API container (user 10001) writes the Database Backup screen's files here.
+	install -d -m 0750 -o 10001 -g 10001 "$SPJ_BACKUP_DIR"
+	echo "folders ready under $SPJ_VAR and $SPJ_LOG_DIR"
+	;;
+init-config)
+	domain=${1:-app.spjlive.com}
+	env=${2:-production}
+	case "$env" in staging | production) ;; *) echo "second argument: staging or production" >&2; exit 2 ;; esac
+	write_new "$SPJ_CONFIG_DIR/compose.env" 640 <<EOF
+# Read by docker compose (no secrets here). INFRA-01.
+DOMAIN=$domain
+APP_ENV=$env
+SPJ_CONFIG_DIR=$SPJ_CONFIG_DIR
+SPJ_SECRETS_DIR=$SPJ_SECRETS_DIR
+SPJ_STATE_DIR=$SPJ_STATE_DIR
+SPJ_BACKUP_DIR=$SPJ_BACKUP_DIR
+SPJ_OWNER_USER=$SPJ_OWNER_USER
+SPJ_RUNTIME_USER=$SPJ_RUNTIME_USER
+SPJ_MAINTENANCE_USER=$SPJ_MAINTENANCE_USER
+BACKUP_TIME=02:30
+BACKUP_KEEP_DAYS=14
+PRERELEASE_KEEP_DAYS=30
+PLAIN_KEEP_DAYS=14
+BACKUP_MIN_FREE_MB=4096
+EOF
+	write_new "$SPJ_CONFIG_DIR/api.env" 640 <<'EOF'
+# API settings that are not secret (INFRA-01). Secrets are in ../secrets/api.env.
+ACCESS_TOKEN_TTL=15m
+REFRESH_TOKEN_TTL=8h
+SESSION_IDLE_TIMEOUT=15m
+MFA_FOR_ADMINS=true
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_USER=
+MAIL_FROM=SPJ Group <no-reply@spjlive.com>
+EOF
+	;;
+gen-secrets)
+	[ -d "$SPJ_SECRETS_DIR" ] || { echo "no $SPJ_SECRETS_DIR (run: sudo spj-ops init-dirs)" >&2; exit 1; }
+	write_new "$SPJ_SECRETS_DIR/compose.env" 600 <<EOF
+# Database passwords read by docker compose. Never print or commit. INFRA-01.
+# The database superuser: used only inside the db container (first start, roles, restore scripts).
+POSTGRES_PASSWORD=$(hex)
+SPJ_RUNTIME_PASSWORD=$(hex)
+SPJ_MAINTENANCE_PASSWORD=$(hex)
+EOF
+	write_new "$SPJ_SECRETS_DIR/owner.env" 600 <<EOF
+# The schema owner's password: given only to the one-off release and setup runs, never to a
+# serving container. Never print or commit. INFRA-01.
+SPJ_OWNER_PASSWORD=$(hex)
+EOF
+	write_new "$SPJ_SECRETS_DIR/api.env" 600 <<EOF
+# API secrets. Keep an offline copy of MFA_ENCRYPTION_KEY: without it nobody can use two-step
+# sign-in after a restore. Never change it once people use two-step sign-in. INFRA-01.
+JWT_SECRET=$(hex)
+MFA_ENCRYPTION_KEY=$(hex)
+SMTP_PASSWORD=
+EOF
+	echo "Copy the three files in $SPJ_SECRETS_DIR to a safe offline place (not this server, not Git)."
+	;;
+check)
+	rc=0
+	check_secret_files || rc=1
+	if dc config -q 2>/tmp/spj-config.err; then echo "compose file: ok"; else
+		echo "compose file: FAILED"; sed 's/[0-9a-f]\{32,\}/<hidden>/g' /tmp/spj-config.err >&2; rc=1; fi
+	rm -f /tmp/spj-config.err
+	# The serving API must not get the superuser's or the owner's password.
+	if dc config --format json 2>/dev/null | grep -q "postgres://spj:\|$SPJ_OWNER_USER:"; then
+		echo "the API would get the superuser or owner login: FAILED"; rc=1
+	else echo "serving logins: runtime and maintenance only"; fi
+	exit $rc
+	;;
+compose) dc "$@" ;;
+setup)
+	[ -t 0 ] || { echo "run setup in a terminal on the server: it prints a one-time password" >&2; exit 1; }
+	owner_url
+	dc run --rm --no-deps -e MIGRATION_DATABASE_URL api -setup "$@"
+	;;
+restore | rollback)
+	[ $# -ge 1 ] || { echo "usage: spj-ops restore FILE | spj-ops rollback FILE COMMIT" >&2; exit 2; }
+	# Never at the same time as a deploy or a resolve: the deploy lock.
+	exec 9>"$SPJ_STATE_DIR/deploy.lock"
+	flock -n 9 || { echo "a deploy is running; $cmd only after it has ended" >&2; exit 1; }
+	file=$1; shift
+	# Backup files belong to the API user (10001) and are not readable by the deployment user, so
+	# the backup service copies the chosen one into the private state folder for the script.
+	case "$file" in */*) name=$(basename "$file") ;; *) name=$file ;; esac
+	case "$name" in *[!A-Za-z0-9._-]* | .*) echo "not a backup file name: $name" >&2; exit 2 ;; esac
+	staged="$SPJ_STATE_DIR/restore-$$-$name"
+	umask 077
+	if ! dc run --rm --no-deps -T --entrypoint cat backup "/backups/$name" < /dev/null > "$staged" || [ ! -s "$staged" ]; then
+		rm -f "$staged"; echo "cannot read $name in $SPJ_BACKUP_DIR" >&2; exit 1
+	fi
+	owner_url
+	rc=0
+	(cd "$SPJ_ROOT/deploy" && SPJ_DB_OWNER=$SPJ_OWNER_USER sh "./$cmd.sh" "$staged" "$@") || rc=$?
+	rm -f "$staged"
+	# Production changed outside a deploy: deploy.sh's record follows it, so the next deploy (of any
+	# commit after the one now serving, the rolled-back-from commit included) runs normally and
+	# "already deployed" is never claimed for a commit that no longer serves.
+	if [ "$rc" = 0 ]; then
+		from=$(cat "$SPJ_STATE_DIR/current_commit" 2>/dev/null || true)
+		to=$from
+		if [ "$cmd" = rollback ]; then
+			to=$(git -C "$SPJ_ROOT" rev-parse --verify -q "${1:-}^{commit}" 2>/dev/null || true)
+			if [ -n "$to" ]; then
+				[ -z "$from" ] || echo "$from" > "$SPJ_STATE_DIR/previous_commit"
+				echo "$to" > "$SPJ_STATE_DIR/current_commit"
+			fi
+		fi
+		mkdir -p "$SPJ_LOG_DIR"
+		printf '{"time":"%s","commit":"%s","previous":"%s","run":"","result":"manual-%s","schema_before":"","schema_after":"","backup":"%s","seconds":0,"detail":"spj-ops %s on the server"}\n' \
+			"$(now_utc)" "${to:-unknown}" "${from:-}" "$cmd" "$name" "$cmd" >> "$SPJ_LOG_DIR/deploy.log"
+		echo "deploy record: current commit ${to:-unknown} (was ${from:-none}); the next deploy runs normally"
+	fi
+	exit "$rc"
+	;;
+backup-now) dc exec -T backup /bin/sh /backup.sh now ;;
+*)
+	sed -n '2,14p' "$0"
+	;;
+esac

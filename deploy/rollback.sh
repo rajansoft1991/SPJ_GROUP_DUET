@@ -56,7 +56,12 @@ printf 'This replaces ALL data in the database with %s and goes back to %s (sche
 read -r answer
 [ "$answer" = "ROLLBACK" ] || { echo "Stopped; nothing changed."; exit 1; }
 
-db() { docker compose exec -T -e SPJ_DB=spj -e PGUSER=spj db "$@"; }
+# With separate logins (F10) deploy/production/spj-ops rollback sets SPJ_DB_OWNER and
+# MIGRATION_DATABASE_URL; they are passed by name only, so no password is on a command line.
+owner_env=; [ -z "${SPJ_DB_OWNER:-}" ] || owner_env="-e SPJ_DB_OWNER"
+release_env=; [ -z "${MIGRATION_DATABASE_URL:-}" ] || release_env="-e MIGRATION_DATABASE_URL"
+# shellcheck disable=SC2086 # owner_env is empty or one fixed option
+db() { docker compose exec -T -e SPJ_DB=spj -e PGUSER=spj $owner_env db "$@"; }
 stopped() {
 	echo "The API, web and caddy stay stopped. To serve this (newer) version again, rebuild its images with" >&2
 	echo "docker compose build and start them with docker compose up -d." >&2
@@ -85,10 +90,12 @@ discard() { db sh /tmp/spj-restore-db.sh discard "$staging" >/dev/null 2>&1 || t
 # The earlier build's own start-up steps (its migrations, which must find nothing to do, and its
 # historical updates) on the staging copy, with the API's settings but pointed at that database.
 # The connection string stays inside the container.
-if ! docker compose run --rm --no-deps -T --entrypoint /bin/sh api -c '
-	u=$DATABASE_URL; q=
-	case $u in *\?*) q="?${u#*\?}"; u=${u%%\?*} ;; esac
-	DATABASE_URL="${u%/*}/$1$q" exec api -migrate-only' sh "$staging"; then
+if ! docker compose run --rm --no-deps -T $release_env --entrypoint /bin/sh api -c '
+	to() { u=$1; q=; case $u in *\?*) q="?${u#*\?}"; u=${u%%\?*} ;; esac; echo "${u%/*}/$2$q"; }
+	DATABASE_URL=$(to "$DATABASE_URL" "$1")
+	[ -z "${MIGRATION_DATABASE_URL:-}" ] || MIGRATION_DATABASE_URL=$(to "$MIGRATION_DATABASE_URL" "$1")
+	export DATABASE_URL MIGRATION_DATABASE_URL
+	exec api -migrate-only' sh "$staging"; then
 	discard
 	echo "The earlier version could not start on the restored copy; the database was not changed." >&2
 	stopped

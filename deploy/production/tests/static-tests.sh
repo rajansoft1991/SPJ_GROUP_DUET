@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# Fast tests for the production scripts and workflows (INFRA-01). No Docker, no network, no secret:
+# synthetic fixtures only. Run from a checkout: deploy/production/tests/static-tests.sh
+#   1. SSH gate: each key mode allows only its own commands.
+#   2. server-check.sh: allowlisted output; synthetic secret values never appear; no temp files;
+#      an incomplete check is NOT READY.
+#   3. ci-gate.sh: deploy only when CI and the infrastructure scenarios both passed on the exact tip.
+#   4. Workflow policy: manual workflows only from main and in protected environments, no piped SSH,
+#      deploy gated on both workflows, scenarios on every push to main without secrets.
+set -uo pipefail
+repo=$(git rev-parse --show-toplevel)
+P=$repo/deploy/production
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+pass=0 failn=0
+ok() { pass=$((pass + 1)); echo "PASS: $1"; }
+bad() { failn=$((failn + 1)); echo "FAIL: $1"; }
+check() { local n=$1; shift; if "$@"; then ok "$n"; else bad "$n"; fi; }
+
+# --- 1. SSH gate ---------------------------------------------------------------------------------
+# A stand-in code folder whose scripts only say that they ran, so allowed paths are visible.
+fake=$T/root
+mkdir -p "$fake/deploy/production"
+# Each run of a stand-in script is also appended to ran.log, so a refused command that still reached a
+# script would be counted.
+printf '#!/bin/sh\necho CHECK-RAN\necho check >> %s/ran.log\n' "$T" > "$fake/deploy/production/server-check.sh"
+printf '#!/bin/sh\necho "DEPLOY-RAN $*"\necho "deploy $*" >> %s/ran.log\n' "$T" > "$fake/deploy/production/deploy.sh"
+gate() { SSH_ORIGINAL_COMMAND="$2" SPJ_ROOT=$fake SPJ_LOG_DIR=$T/glog sh "$P/ssh-gate.sh" $1 2>/dev/null; }
+h40=$(printf 'a%.0s' {1..40})
+check "gate: check key runs the check" bash -c "[ \"\$(SSH_ORIGINAL_COMMAND=check SPJ_ROOT=$fake SPJ_LOG_DIR=$T/glog sh $P/ssh-gate.sh check-key)\" = CHECK-RAN ]"
+check "gate: deploy key runs status" test "$(gate deploy-key status)" = "DEPLOY-RAN status"
+check "gate: deploy key runs deploy <sha> <run>" bash -c "SSH_ORIGINAL_COMMAND='deploy $h40 77' SPJ_ROOT=$fake SPJ_LOG_DIR=$T/glog sh $P/ssh-gate.sh deploy-key | grep -qx 'DEPLOY-RAN deploy $h40 77'"
+for c in "deploy $h40" status "check x" "sh -s" "bash" ""; do
+	gate check-key "$c" >/dev/null; rc=$?
+	check "gate: check key refuses '$c'" test "$rc" = 126
+done
+for c in check "deploy $h40;id" "deploy \$(id)" "deploy ${h40}0" "deploy $h40 1 2" "status now" "sh -s"; do
+	gate deploy-key "$c" >/dev/null; rc=$?
+	check "gate: deploy key refuses '$c'" test "$rc" = 126
+done
+for c in check status "deploy $h40"; do
+	gate "" "$c" >/dev/null; rc=$?
+	check "gate: key line without a mode refuses '$c'" test "$rc" = 126
+done
+check "gate: nothing refused ever reached a script (only the 3 allowed runs)" bash -c "[ \$(wc -l < $T/ran.log) = 3 ] && [ \$(grep -c ' refused ' $T/glog/ssh-gate.log) -ge 16 ]"
+# The assertion above must fail when a refused command does reach a script.
+echo "deploy smuggled" >> "$T/ran.log"
+check "gate: the run counter catches a refused command that reached a script" bash -c "! [ \$(wc -l < $T/ran.log) = 3 ]"
+
+# --- 2. server-check.sh --------------------------------------------------------------------------
+S=$T/srv
+mkdir -p "$S/var/config" "$S/var/secrets" "$S/var/state" "$S/var/backups" "$S/ssh/sshd_config.d" "$S/home/.ssh" "$S/root/deploy"
+chmod 750 "$S/var/config" "$S/var/state" "$S/var/backups"; chmod 700 "$S/var/secrets"
+MARK=SYNTHSECRET7731
+for f in compose.env api.env owner.env; do printf 'JWT_SECRET=%s-%s\nPOSTGRES_PASSWORD=%s-pw\n' "$MARK" "$f" "$MARK" > "$S/var/secrets/$f"; chmod 600 "$S/var/secrets/$f"; done
+printf 'DOMAIN=%s.example\n' "$MARK" > "$S/var/config/compose.env"; printf 'X=%s\n' "$MARK" > "$S/var/config/api.env"
+printf '{"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"},"registry-mirrors":["https://%s.example"]}\n' "$MARK" > "$S/daemon.json"
+printf 'PasswordAuthentication no\nPermitRootLogin no\n# %s\n' "$MARK" > "$S/ssh/sshd_config"
+ssh-keygen -q -t ed25519 -N '' -C "$MARK-keycomment" -f "$T/k1" && ssh-keygen -q -t ed25519 -N '' -C "$MARK-oldkey" -f "$T/k2"
+pub1=$(cut -d' ' -f2 "$T/k1.pub")
+printf 'command="/usr/local/sbin/spj-ssh-gate check-key",restrict %s\n%s\n' "$(cat "$T/k1.pub")" "$(cat "$T/k2.pub")" > "$S/home/.ssh/authorized_keys"
+ssh-keygen -lf "$T/k1.pub" | awk '{print $2}' > "$S/var/config/allowed-ssh-keys"
+git -C "$S/root" init -q && git -C "$S/root" -c user.email=t@e.invalid -c user.name=t commit -q --allow-empty -m init
+mkdir -p "$T/tmpwatch"
+sc() { TMPDIR=$T/tmpwatch HOME=$S/home SPJ_ROOT=$S/root SPJ_VAR=$S/var SPJ_DAEMON_JSON=$S/daemon.json SPJ_SSHD_DIR=$S/ssh SPJ_DOMAIN=localhost \
+	SPJ_GATE=$S/nogate sh "$P/server-check.sh" > "$T/sc.out" 2>&1; echo $? > "$T/sc.rc"; }
+sc
+check "server check: every line is PASS, FAIL, UNKNOWN or the summary" bash -c "! grep -vE '^(PASS|FAIL|UNKNOWN) +[^:]+: |^SUMMARY: ' $T/sc.out"
+check "server check: no synthetic secret, comment, config value or key material in the output" bash -c "! grep -qE '$MARK|$pub1|BEGIN|ssh-ed25519' $T/sc.out"
+check "server check: an approved and an unapproved key are counted, not shown" bash -c "grep -q '^FAIL    only approved keys (old key gone): 1 of 2 keys not on the owner' $T/sc.out"
+check "server check: log rotation read without printing daemon settings" grep -q '^PASS    docker log rotation' "$T/sc.out"
+check "server check: secret files reported by mode only" grep -q '^PASS    secrets/owner.env: present, mode 600' "$T/sc.out"
+check "server check: incomplete check is NOT READY with exit 1" bash -c "grep -q 'NOT READY' $T/sc.out && [ \$(cat $T/sc.rc) = 1 ] && ! grep -q ': READY' $T/sc.out"
+check "server check: no fixed temporary path or temp file in the script, nothing left in TMPDIR" bash -c "! grep -qE '/tmp|mktemp' $P/server-check.sh && [ -z \"\$(ls -A $T/tmpwatch)\" ]"
+chmod 644 "$S/var/secrets/api.env"; sc
+check "server check: a readable secret file is a FAIL" grep -q '^FAIL    secrets/api.env: mode 644, want 600' "$T/sc.out"
+
+# --- 3. ci-gate.sh -------------------------------------------------------------------------------
+sha=$(printf 'b%.0s' {1..40}) other=$(printf 'c%.0s' {1..40})
+run() { # run SHA BRANCH EVENT STATUS CONCLUSION NUMBER [ATTEMPT]
+	printf '{"head_sha":"%s","head_branch":"%s","event":"%s","status":"%s","conclusion":%s,"run_number":%s,"run_attempt":%s}' \
+		"$1" "$2" "$3" "$4" "$( [ "$5" = null ] && echo null || echo "\"$5\"")" "$6" "${7:-1}"
+}
+runs() { local IFS=,; echo "{\"total_count\":$#,\"workflow_runs\":[$*]}"; }
+ok_ci=$(runs "$(run "$sha" main push completed success 10)")
+ok_inf=$(runs "$(run "$sha" main push completed success 5)")
+gatecase() { # gatecase NAME MODE TIP CI INFRA WANT_DECISION WANT_RC
+	printf '%s' "$4" > "$T/ci.json"; printf '%s' "$5" > "$T/inf.json"
+	out=$(sh "$P/ci-gate.sh" "$2" "$sha" "$3" "$T/ci.json" "$T/inf.json"); rc=$?
+	if grep -qx "DECISION=$6" <<< "$out" && [ "$rc" = "$7" ]; then ok "ci gate: $1"; else bad "ci gate: $1 (got rc $rc: $out)"; fi
+}
+gatecase "both passed on the tip deploys" auto "$sha" "$ok_ci" "$ok_inf" deploy 0
+gatecase "both passed, by hand, deploys" manual "$sha" "$ok_ci" "$ok_inf" deploy 0
+gatecase "stale commit skipped, not deployed (auto)" auto "$other" "$ok_ci" "$ok_inf" skip 4
+gatecase "stale commit refused (manual)" manual "$other" "$ok_ci" "$ok_inf" refuse 1
+gatecase "scenarios missing waits (auto)" auto "$sha" "$ok_ci" "$(runs)" wait 3
+gatecase "scenarios missing refused (manual)" manual "$sha" "$ok_ci" "$(runs)" refuse 1
+gatecase "CI still running waits (auto)" auto "$sha" "$(runs "$(run "$sha" main push in_progress null 11)")" "$ok_inf" wait 3
+gatecase "CI failed refused" auto "$sha" "$(runs "$(run "$sha" main push completed failure 11)")" "$ok_inf" refuse 1
+gatecase "scenarios cancelled refused" auto "$sha" "$ok_ci" "$(runs "$(run "$sha" main push completed cancelled 6)")" refuse 1
+gatecase "scenarios timed out refused" auto "$sha" "$ok_ci" "$(runs "$(run "$sha" main push completed timed_out 6)")" refuse 1
+gatecase "newest attempt decides: failed then re-run passed" auto "$sha" "$(runs "$(run "$sha" main push completed failure 12 1)" "$(run "$sha" main push completed success 12 2)")" "$ok_inf" deploy 0
+gatecase "newest attempt decides: passed then re-run failed" auto "$sha" "$(runs "$(run "$sha" main push completed success 12 1)" "$(run "$sha" main push completed failure 12 2)")" "$ok_inf" refuse 1
+gatecase "a pull-request run of the same commit does not count" auto "$sha" "$(runs "$(run "$sha" feature pull_request completed success 13)")" "$ok_inf" wait 3
+gatecase "a run of another commit does not count" manual "$sha" "$(runs "$(run "$other" main push completed success 14)")" "$ok_inf" refuse 1
+gatecase "unreadable answer refused" auto "$sha" '{"message":"Not Found"}' "$ok_inf" refuse 1
+gatecase "missing tip refused" auto "" "$ok_ci" "$ok_inf" refuse 1
+# Automatic runs decide on the tip; a tip already deployed (status spj/production-deploy) is skipped.
+st() { local IFS=,; echo "[$*]"; }
+stv() { printf '{"context":"%s","state":"%s","created_at":"%s","id":%s}' "$1" "$2" "$3" "$4"; }
+printf '%s' "$(st "$(stv spj/production-deploy success 2026-12-19T10:00:00Z 1)")" > "$T/st-ok.json"
+printf '%s' "$(st "$(stv spj/production-deploy success 2026-12-19T10:00:00Z 1)" "$(stv spj/production-deploy failure 2026-12-19T11:00:00Z 2)")" > "$T/st-later-fail.json"
+printf '%s' "$(st "$(stv ci/other success 2026-12-19T10:00:00Z 3)")" > "$T/st-other.json"
+printf '%s' '{"message":"Not Found"}' > "$T/st-bad.json"
+stcase() { # stcase NAME MODE STATUSFILE WANT_DECISION WANT_RC
+	printf '%s' "$ok_ci" > "$T/ci.json"; printf '%s' "$ok_inf" > "$T/inf.json"
+	out=$(sh "$P/ci-gate.sh" "$2" "$sha" "$sha" "$T/ci.json" "$T/inf.json" "$3"); rc=$?
+	if grep -qx "DECISION=$4" <<< "$out" && [ "$rc" = "$5" ]; then ok "ci gate: $1"; else bad "ci gate: $1 (got rc $rc: $out)"; fi
+}
+stcase "tip already deployed: automatic run skips" auto "$T/st-ok.json" skip 4
+stcase "tip deployed, then a later deploy of it failed: deploys again" auto "$T/st-later-fail.json" deploy 0
+stcase "only other statuses: deploys" auto "$T/st-other.json" deploy 0
+stcase "unreadable statuses never skip: deploys" auto "$T/st-bad.json" deploy 0
+stcase "missing statuses file never skips: deploys" auto "$T/none.json" deploy 0
+stcase "manual run ignores the status (the server checks it)" manual "$T/st-ok.json" deploy 0
+printf '%s' "$(runs "$(run "$sha" main push completed failure 11)")" > "$T/ci.json"
+out=$(sh "$P/ci-gate.sh" auto "$sha" "$sha" "$T/ci.json" "$T/inf.json" "$T/st-ok.json"); rc=$?
+check "ci gate: a deployed status never hides a failed run" test "$rc" = 1
+
+# --- 4. workflow policy --------------------------------------------------------------------------
+policy() {
+	python3 - "$repo/.github/workflows" <<'PY'
+import sys, os, yaml
+d = sys.argv[1]
+def load(n):
+    with open(os.path.join(d, n)) as f:
+        y = yaml.safe_load(f)
+    y['on'] = y.get('on', y.get(True))
+    return y, open(os.path.join(d, n)).read()
+fails = []
+def need(c, msg):
+    if not c: fails.append(msg)
+sc, sct = load('server-check.yml')
+need(list(sc['on'].keys()) == ['workflow_dispatch'], 'server-check: only workflow_dispatch')
+need(not (sc['on']['workflow_dispatch'] or {}).get('inputs'), 'server-check: no inputs (no mode, no branch choice)')
+j = sc['jobs']['check']
+need("github.ref == 'refs/heads/main'" in j.get('if', ''), 'server-check: main only')
+need(j.get('environment') == 'production-check', 'server-check: production-check environment')
+need('actions/checkout' not in sct and 'sh -s' not in sct, 'server-check: no checkout, no piped script')
+need('VPS_CHECK_SSH_KEY' in sct and 'secrets.VPS_SSH_KEY' not in sct, 'server-check: check key only')
+dp, dpt = load('deploy.yml')
+need(set(dp['on'].keys()) == {'workflow_run', 'workflow_dispatch'}, 'deploy: triggers')
+need(set(dp['on']['workflow_run']['workflows']) == {'CI', 'Production deploy scripts (INFRA-01)'}, 'deploy: both workflows')
+g = dp['jobs']['gate']['if']
+need("vars.SPJ_DEPLOY_ENABLED == 'true'" in g, 'deploy: off unless SPJ_DEPLOY_ENABLED')
+need("github.ref == 'refs/heads/main'" in g and "event == 'push'" in g and 'head_repository.full_name == github.repository' in g, 'deploy: main pushes of this repository only')
+dj = dp['jobs']['deploy']
+need(dj.get('needs') == 'gate' and "decision == 'deploy'" in dj.get('if', ''), 'deploy: needs the gate decision')
+need(dj['environment']['name'] == 'production', 'deploy: production environment')
+need('ci-gate.sh' in dpt and 'infra.yml' in dpt and 'ci.yml' in dpt, 'deploy: checks both workflows')
+need('sha=$tip mode=auto' in dpt, 'deploy: an automatic run decides on the current tip of main')
+need('statuses.json' in dpt and dp['permissions'].get('statuses') == 'read', 'deploy: the gate reads the deployed-commit status')
+need(dj.get('permissions', {}).get('statuses') == 'write' and 'spj/production-deploy' in dpt, 'deploy: the deploy job records spj/production-deploy')
+need(dp['concurrency']['cancel-in-progress'] is False, 'deploy: a running deploy is never cancelled')
+need(dp['concurrency'].get('queue') == 'max', 'deploy: pending runs wait in line (queue: max), none replaced')
+need(sc['concurrency']['group'] != dp['concurrency']['group'], 'server check: its own concurrency group')
+groups = {}
+for n in os.listdir(d):
+    y = yaml.safe_load(open(os.path.join(d, n)))
+    g = (y.get('concurrency') or {}).get('group') if isinstance(y.get('concurrency'), dict) else y.get('concurrency')
+    if g: groups.setdefault(str(g), []).append(n)
+need(groups.get(dp['concurrency']['group']) == ['deploy.yml'], 'deploy: no other workflow shares its concurrency group')
+need('[ "$rc" = 75 ]' in dpt, 'deploy: a busy server (exit 75) is retried')
+need('0 | 3 | 4) exit 0' in dpt, 'deploy: only a refusal fails the gate job')
+need('secrets.' not in yaml.safe_dump(dp['jobs']['gate']), 'deploy: the gate job holds no secret')
+inf, inft = load('infra.yml')
+need(inf['on'].get('push', {}).get('branches') == ['main'] and 'paths' not in inf['on']['push'], 'infra: every push to main')
+need('secrets.' not in inft, 'infra: no secrets')
+for n in os.listdir(d):
+    if 'pull_request_target' in open(os.path.join(d, n)).read():
+        fails.append(n + ': pull_request_target')
+print('\n'.join(fails))
+sys.exit(1 if fails else 0)
+PY
+}
+check "workflow policy (main only, protected environments, check-only key, both workflows gate the deploy)" policy
+
+echo
+echo "== static tests: $pass passed, $failn failed"
+[ "$failn" = 0 ]

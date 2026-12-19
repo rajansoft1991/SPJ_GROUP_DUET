@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Fault injection for scenarios.sh only (INFRA-01): a stand-in in front of the real docker. With no
+# fault file in $SPJ_FAULT_DIR it passes every call through unchanged. Each fault is a file:
+#   up-recovery        "compose up ... backup" (the back-out start) exits 1
+#   history-read       a psql call reading goose_db_version exits 1 (unreadable schema history)
+#   roles-read         a psql call counting the three logins exits 1
+#   schema-off         after the first N reads (N = file content) of the schema version, answer one less
+#   recover-web-broken "tag spj-web:previous spj-web:latest" tags spj-web:brokenprev instead
+#   stop-fails         "compose ... stop" exits 1 without stopping, after the first N stops (N = file)
+#   kill-fails         "compose ... kill" exits 1 without killing, after the first N kills
+#   ready-fails        the API readiness request (health/ready) fails
+#   commit-in-release  when the release starts, one transaction is committed (a partial change that
+#                      leaves the schema version as it was)
+#   commit-after-start when the new version starts ("compose up -d --no-build" with no service
+#                      list), one transaction is committed (the new version writing while it runs)
+#   stats-reset-in-release  when the release starts, the statistics counters are reset (no data change)
+#   nextval-in-release when the release starts, the sequence infra01_seq is advanced (a change with
+#                      no transaction id)
+#   record-blocked     when the release starts, a folder is made at the path in the file (FAILED.tmp),
+#                      so the failure record cannot be written later (a full or broken state folder)
+self_dir=$(cd "$(dirname "$0")" && pwd)
+real=
+IFS=: read -ra dirs <<< "$PATH"
+for d in "${dirs[@]}"; do
+  [ "$d" = "$self_dir" ] && continue
+  [ -x "$d/docker" ] && { real="$d/docker"; break; }
+done
+[ -n "$real" ] || { echo "fault-bin: no real docker" >&2; exit 127; }
+F=${SPJ_FAULT_DIR:-/nonexistent}
+all=" $* "
+if [ -e "$F/up-recovery" ] && [[ "$all" == *" compose "* ]] && [[ "$all" == *" up "* ]] && [[ "$all" == *" backup "* ]]; then
+  echo "fault-bin: compose up refused (fault up-recovery)" >&2; exit 1
+fi
+if [ -e "$F/history-read" ] && [[ "$all" == *goose_db_version* ]]; then
+  echo "fault-bin: history read failed (fault history-read)" >&2; exit 1
+fi
+if [ -e "$F/roles-read" ] && [[ "$all" == *"FROM pg_roles WHERE rolname IN"* ]]; then
+  echo "fault-bin: role query failed (fault roles-read)" >&2; exit 1
+fi
+if [ -e "$F/recover-web-broken" ] && [ "$1" = tag ] && [ "$2" = spj-web:previous ] && [ "$3" = spj-web:latest ]; then
+  exec "$real" tag spj-web:brokenprev spj-web:latest
+fi
+countdown() { # countdown FILE: 0 (pass) while the counter in FILE is above 0, decrementing it
+  local n; n=$(cat "$1" 2>/dev/null); n=${n:-0}
+  if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$1"; return 0; fi
+  return 1
+}
+sneak() { "$real" exec spj-db-1 psql -X -q -U spj -d spj -c "CREATE TABLE IF NOT EXISTS infra01_sneak (id int); INSERT INTO infra01_sneak VALUES (1)" >/dev/null 2>&1; }
+if [ -e "$F/stop-fails" ] && [[ "$all" == *" compose "* ]] && [[ "$all" == *" stop "* ]] && ! countdown "$F/stop-fails"; then
+  echo "fault-bin: stop refused (fault stop-fails)" >&2; exit 1
+fi
+if [ -e "$F/kill-fails" ] && [[ "$all" == *" compose "* ]] && [[ "$all" == *" kill "* ]] && ! countdown "$F/kill-fails"; then
+  echo "fault-bin: kill refused (fault kill-fails)" >&2; exit 1
+fi
+if [ -e "$F/ready-fails" ] && [[ "$all" == *"health/ready"* ]]; then
+  echo "fault-bin: readiness request failed (fault ready-fails)" >&2; exit 1
+fi
+if [ -e "$F/commit-in-release" ] && [[ "$all" == *" -release "* ]]; then sneak; fi
+if [ -e "$F/stats-reset-in-release" ] && [[ "$all" == *" -release "* ]]; then
+  "$real" exec spj-db-1 psql -X -q -U spj -d spj -c "SELECT pg_stat_reset()" >/dev/null 2>&1
+fi
+if [ -e "$F/nextval-in-release" ] && [[ "$all" == *" -release "* ]]; then
+  "$real" exec spj-db-1 psql -X -q -U spj -d spj -c "SELECT nextval('infra01_seq')" >/dev/null 2>&1
+fi
+if [ -e "$F/commit-after-start" ] && [[ "$all" == *" compose "* ]] && [[ "$all" == *" up -d --no-build " ]]; then sneak; fi
+if [ -e "$F/record-blocked" ] && [[ "$all" == *" -release "* ]]; then
+  mkdir -p "$(cat "$F/record-blocked")"
+fi
+if [ -e "$F/schema-off" ] && [[ "$all" == *"max(version_id)"* ]]; then
+  n=$(cat "$F/schema-off")
+  if [ "${n:-0}" -gt 0 ]; then echo $((n - 1)) > "$F/schema-off"; exec "$real" "$@"; fi
+  v=$("$real" "$@") || exit $?
+  echo $((v - 1)); exit 0
+fi
+exec "$real" "$@"

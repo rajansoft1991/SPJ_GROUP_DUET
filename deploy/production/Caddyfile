@@ -1,0 +1,48 @@
+# HTTPS for SPJ_GROUP_DUET in production (INFRA-01). Caddy gets and renews the certificate for
+# DOMAIN by itself (Let's Encrypt, then ZeroSSL), and keeps it in the caddy-data volume.
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		# Set only where the API or the web app did not already set them.
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "DENY"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		-Server
+		-X-Powered-By
+	}
+
+	# The API reads the client address from proxy headers (chi RealIP prefers True-Client-IP and
+	# X-Real-IP). A browser can send those itself, so Caddy removes them and sets X-Real-IP to the
+	# address it actually sees; sign-in limits and the audit log then get the real address.
+	# X-Forwarded-For is already replaced by Caddy for clients it does not trust.
+	handle /api/* {
+		reverse_proxy api:8080 {
+			header_up -True-Client-IP
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle {
+		reverse_proxy web:3000 {
+			header_up -True-Client-IP
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	# While the API and the web app are stopped for a release (or after a failed one), people see a
+	# short maintenance page instead of a bare 502.
+	handle_errors 502 503 504 {
+		header -Server
+		header Retry-After "120"
+		header Cache-Control "no-store"
+		respond "SPJ GROUP ERP is being updated. Please try again in a few minutes." 503
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

@@ -1,0 +1,366 @@
+# Production server and automatic deploy (INFRA-01)
+
+Server: Hostinger VPS, Ubuntu, 4 CPU, about 16 GB RAM, 4 GB swap, Docker 29.1.3.
+Domain: `app.spjlive.com`. Deployment user: `spjdeploy`. Code: `/opt/spj-group-duet` (Git checkout of `main`).
+
+Everything runs in Docker Compose: PostgreSQL 17, the Go API, the Next.js web app, Caddy (HTTPS) and
+the backup service. Nothing is installed on the host apart from Docker, `age` and `rclone` (off-server
+backups) and two root-owned files (the SSH gate and the systemd timers).
+
+**Status today:** the files are ready and tested on a throwaway Docker server. Nothing has been run on
+the real server, automatic deploy is OFF, and no company or admin exists. Each step that touches the
+server waits for the owner's approval; see the [activation checklist](#activation-checklist).
+
+## 1. The 10 known concerns, checked against main (20e7faa)
+
+| # | Concern | Finding on main | What INFRA-01 does |
+|---|---|---|---|
+| 1 | Serving API uses the PostgreSQL superuser | **True.** `deploy/docker-compose.yml` gives the API `postgres://spj:…`, and `spj` is `POSTGRES_USER`, a superuser. | The production overlay gives the API only the runtime login and the maintenance login. Verified: the API logs `serves with a runtime login … login=spj_runtime`. |
+| 2 | Role separation (F10) not used | **True.** The F10 code and `deploy/db-roles.sql` exist, but compose ignores them (DATABASE_ROLES.md "future owner actions"). | `deploy.sh` creates the three logins on the fresh database with `db-roles.sql`; the release runs as the owner. Runtime: not superuser, no BYPASSRLS, no CREATEROLE, owns nothing (all objects owned by `spj_owner`). |
+| 3 | Secrets inside the Git checkout | **Partly.** `deploy/.env` is git-ignored but lives inside `/opt/spj-group-duet/deploy`. | Settings in `/var/lib/spj-group-duet/config`, secrets in `/var/lib/spj-group-duet/secrets` (folder 700, files 600). `spj-ops check` refuses a secrets folder inside the checkout. |
+| 4 | No automatic deploy | **True.** `ci.yml` only builds and tests. | `.github/workflows/deploy.yml` (off until `SPJ_DEPLOY_ENABLED=true`) and the server-side `deploy.sh`. |
+| 5 | Pre-release backup retention | **True.** `deploy/backup.sh` deletes only `spj-*.dump`; the `before-release-*.dump` files written by `api -release` are never removed. | `deploy/production/backup.sh`: daily 14 days, pre-deploy and before-release 30 days, plain SQL 14 days, newest 3 of each always kept, backups of an unresolved failure never deleted. |
+| 6 | Partial migration failures | **Mostly handled in code** (F09: one transaction per migration, start-up refuses a partly upgraded database, release resumes). The gap was the operator flow. | `deploy.sh` proves the database state before stopping anything, verifies the schema after the release, and leaves the deploy UNRESOLVED (writers stopped, actual state recorded, backups protected, deploys refused) whenever the schema changed, cannot be read, or a back-out cannot be verified. Never restores automatically. |
+| 7 | Docker group is root-equivalent | **True by design** (`spjdeploy` is in the `docker` group). Cannot be removed while deploys run Docker. | Two GitHub keys, each limited by a root-owned SSH forced command: the check key runs only `check`, the deploy key only `status` and `deploy <commit>`; no shell, no forwarding. See the remaining risks. |
+| 8 | SSH deploy access unrestricted | Not visible from the repository; checked by the server check. | `deploy/production/ssh-gate.sh` (forced command with a key mode + `restrict`); manual workflows only from main and in protected environments. |
+| 9 | No encrypted off-server backups | **True.** README only says to copy the folder. | `offsite-backup.sh` + systemd timer: `age` encryption (public key only on the server) and `rclone` upload, checked by size. Needs the owner's choice of storage. |
+| 10 | First company and super admin via the official setup | **Available:** `api -setup`. It prints a one-time password to the terminal. | `spj-ops setup` runs it only in a terminal on the server, never through GitHub Actions (the password would land in the Actions log). |
+
+Found during the check (not in the list):
+
+- **Client address spoofing.** The API's `RealIP` middleware prefers `True-Client-IP` and `X-Real-IP`, and the
+  Caddyfile passed both through from the browser. A failed sign-in sent with `X-Real-IP: 6.6.6.6` was
+  recorded in the audit log as `6.6.6.6` (sign-in rate limits key on this too). Both Caddyfiles now drop
+  `True-Client-IP` and set `X-Real-IP` to the real peer; the same request is recorded with the real address.
+- **The maintenance login can act as the owner** (`SET ROLE spj_owner`). F10 gives it to the serving API for the
+  Database Backup screen's restore. The owner's own password is never given to a serving container, but a
+  compromised API process could still reach owner rights through it. Kept as designed in F10; listed under risks.
+- `restore.sh`/`rollback.sh` assumed one login. They now pass `SPJ_DB_OWNER` and `MIGRATION_DATABASE_URL` by
+  name when set (unchanged when not set), and `restore-db.sh` restores as the owner, so a shell restore keeps
+  every object owned by `spj_owner`.
+
+## 2. Layout on the server
+
+| Path | Owner, mode | Holds |
+|---|---|---|
+| `/opt/spj-group-duet` | spjdeploy | Git checkout; `deploy.sh` checks out each deployed commit (detached). |
+| `/var/lib/spj-group-duet/config` | spjdeploy 750 | `compose.env` (domain, APP_ENV, folders, backup times), `api.env` (non-secret API settings), `offsite.env`. |
+| `/var/lib/spj-group-duet/secrets` | spjdeploy 700, files 600 | `compose.env` (superuser, runtime and maintenance passwords), `owner.env` (schema owner password), `api.env` (JWT_SECRET, MFA_ENCRYPTION_KEY, SMTP_PASSWORD). |
+| `/var/lib/spj-group-duet/state` | spjdeploy 750 | `current_commit`, `previous_commit`, `FAILED`, `IN_PROGRESS`, `protected-backups`, `deploy.lock`. |
+| `/var/lib/spj-group-duet/backups` | 10001 (the API user) | Database dumps (`plain/`, `meta/` inside). |
+| `/var/log/spj-group-duet` | spjdeploy 750 | `deploy.log` (one JSON line per deploy attempt), `deploy-*.log` (full output, last 50), `ssh-gate.log`, `disk.log`. |
+| Docker volume `spj_db-data` | Docker | PostgreSQL data. `caddy-data` holds the certificates. |
+
+Who gets which login:
+
+| Login | Who | Password given to |
+|---|---|---|
+| `spj` (superuser) | the db container only (first start, `db-roles.sql`, restore scripts through the local socket) | db container |
+| `spj_owner` | `api -release`, `api -setup` | only the one-off release/setup container, as `MIGRATION_DATABASE_URL` passed by name |
+| `spj_runtime` | serving API (`DATABASE_URL`) | api container |
+| `spj_maintenance` (acts as owner via `SET ROLE`) | Database Backup screen, backup service | api and backup containers |
+
+## 3. One-time setup on the server (owner, after approval)
+
+Nothing here runs from GitHub until the owner has done these steps by hand. Run as `spjdeploy` unless
+`sudo` is shown. The PR must be merged first so the checkout has these files.
+
+**First check by the owner (bootstrap).** Before any key or workflow is trusted, the owner logs in with
+his own administration key and runs the read-only check on the reviewed commit of main:
+
+```bash
+cd /opt/spj-group-duet && git fetch origin && git checkout --detach origin/main
+git log -1 --format='%H %s'                        # compare with the merged commit on GitHub
+sh deploy/production/server-check.sh               # PASS / FAIL / UNKNOWN summary, changes nothing
+```
+
+The summary never shows file contents, keys or addresses. It ends with READY only when every check
+passed; FAIL or UNKNOWN lines say what is still open (for example the gate is not installed yet).
+
+**Folders, settings, secrets:**
+
+```bash
+P=/opt/spj-group-duet/deploy/production
+sudo sh $P/spj-ops init-dirs                       # folders and modes
+sh $P/spj-ops init-config app.spjlive.com staging  # staging first (F28); production later
+sh $P/spj-ops gen-secrets                          # never replaces an existing key
+#   then copy /var/lib/spj-group-duet/secrets/* to a safe offline place
+sh $P/spj-ops check                                # files, modes, compose file, API logins
+```
+
+**Two GitHub keys behind the SSH gate** (as root). The existing deploy key (secret `VPS_SSH_KEY`) gets
+the deploy mode; a new key pair, made by the owner on his own PC, gets the check mode
+(`ssh-keygen -t ed25519 -f spj-check -C github-check`; its private half goes into GitHub as
+`VPS_CHECK_SSH_KEY`, its public half onto the server):
+
+```bash
+sudo install -m 0755 -o root -g root $P/ssh-gate.sh /usr/local/sbin/spj-ssh-gate
+# ~spjdeploy/.ssh/authorized_keys, one line per GitHub key:
+#   command="/usr/local/sbin/spj-ssh-gate deploy-key",restrict ssh-ed25519 AAAA... github-deploy
+#   command="/usr/local/sbin/spj-ssh-gate check-key",restrict ssh-ed25519 AAAA... github-check
+# The fingerprints of every key that should stay (the two above and the owner's own), one per line;
+# the server check then proves that no other key (such as the old exposed one) is authorized:
+ssh-keygen -lf ~/.ssh/authorized_keys | awk '{print $2}'   # review, keep only the approved ones
+nano /var/lib/spj-group-duet/config/allowed-ssh-keys
+```
+
+Keep the owner's own administration key without a forced command (or use the provider console).
+
+**GitHub (owner, in the repository settings).** Create two environments and give each the owner as a
+required reviewer, then put the secrets into the environment that uses them, so a job outside that
+environment cannot read them:
+
+| Environment | Secrets | Used by |
+|---|---|---|
+| `production-check` | `VPS_CHECK_SSH_KEY`, `VPS_KNOWN_HOSTS`, `VPS_HOST`, `VPS_PORT`, `VPS_USER` | Server check (read-only) |
+| `production` | `VPS_SSH_KEY`, `VPS_KNOWN_HOSTS`, `VPS_HOST`, `VPS_PORT`, `VPS_USER` | Deploy to production |
+
+Create the environments first: a workflow that names an environment that does not exist creates it
+without protection. Both workflows run only from `main`. Automatic deploy stays off until the
+repository variable `SPJ_DEPLOY_ENABLED` is `true`.
+
+Two more owner steps, in the same settings, before the first server check:
+
+1. **Remove the old repository-level secrets.** Under Secrets and variables, Actions, *Repository
+   secrets*, delete every `VPS_*` secret (`VPS_SSH_KEY`, `VPS_HOST`, `VPS_PORT`, `VPS_USER`,
+   `VPS_KNOWN_HOSTS`, and any other). A repository secret is readable by every workflow job; the
+   environment secrets above are readable only inside their environment. Delete the matching old key
+   from the server's `authorized_keys` too (the server check counts unapproved keys).
+2. **Limit both environments to `main`.** In each environment (`production-check`, `production`), set
+   *Deployment branches and tags* to *Selected branches and tags* with the single rule `main`. The
+   workflows already refuse other branches; this makes GitHub refuse them as well, even for a workflow
+   file changed on another branch.
+
+Off-server backups (after choosing storage, for example Backblaze B2, S3 or Google Drive):
+
+```bash
+sudo apt install age rclone
+age-keygen -o spj-backup.key       # ON YOUR OWN PC, not the server; keep the file safe and offline
+sudo rclone config                 # make a remote, for example "spjremote"
+printf 'OFFSITE_AGE_RECIPIENT=age1...\nOFFSITE_REMOTE=spjremote:spj-backups\nOFFSITE_KEEP_DAYS=30\n' \
+  | sudo tee /var/lib/spj-group-duet/config/offsite.env
+sudo cp $P/systemd/spj-*.service $P/systemd/spj-*.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now spj-offsite-backup.timer spj-disk-check.timer
+```
+
+## 4. Deploys
+
+**First deploy** (fresh, empty database): `deploy.sh` creates the three logins, runs the release as the
+owner and starts everything. There is nothing to back up yet. Then, in a terminal on the server:
+
+```bash
+sh $P/spj-ops setup      # asks the questions; prints the one-time password once
+```
+
+**Every later deploy** (`deploy.sh deploy <commit>`, normally through GitHub Actions):
+
+1. One at a time (`flock`); refused while an earlier failure or an interrupted deploy is unresolved, and
+   refused when the state folder cannot take a failure record (both marker paths are written for real).
+2. The commit must be the tip of `origin/main` and must follow the deployed commit (no stale or older commit). The commit already deployed ends with success only when the release is verified serving (the same check as below); otherwise it is refused and nothing changes.
+3. Settings, secret file modes and disk space (default 8 GB free on Docker's disk and the backup disk).
+4. The previous release's images must be the ones tagged `latest`, so a back-out can be verified.
+5. Both images built from `git archive` of the commit, labelled `org.spj-group-duet.commit=<sha>`, tagged `spj-api:<sha>`, `spj-web:<sha>`. A failed build changes nothing.
+6. The database state is proven: a proven-empty database (no relation, no schema history) for a first install, or a versioned database with all three logins for an upgrade. Unreadable history, tables without history, partial logins, a failing query, a database newer than the build, or (for an upgrade) a database not at exactly the schema the deployed release was built for are refused before anything stops, because a back-out to that release could not be verified.
+7. Maintenance window: `web` and `api` stop and are proven stopped (a failed stop is followed by a kill); Caddy answers with a maintenance page (503). Writers that cannot be proven stopped end the deploy as a verified back-out; nothing has changed yet.
+8. Verified backup (`spj-predeploy-…-<sha12>.dump`, read back with `pg_restore --list`), or on a proven-empty database the three logins.
+9. `api -release` in a one-off container with the owner login (it also takes its own `before-release-…` backup); afterwards the schema must be exactly the build's version. The database fingerprint is read just before, so a failed release can be told apart: nothing changed, or something changed.
+10. The new images become `latest`, everything starts, and the release must pass **`verify_release`**: the checkout is the commit, both `latest` images carry its label, the running api and web containers are those images, the schema equals what the API image reports, db, api, web and caddy are healthy, and the API reports ready. The same check closes a back-out and allows "already deployed".
+11. `current_commit`, `previous_commit` and one JSON line in `deploy.log`; images of the last three deploys are kept, older `spj-api:<sha>`/`spj-web:<sha>` tags removed (never `docker system prune`).
+
+On the server: `sh $P/deploy.sh status` shows the deployed commit, an unresolved failure and the last deploys.
+
+### What happens when something fails (all tested, section 7)
+
+A back-out means: check out exactly the previous commit, confirm both `latest` images carry its label,
+confirm the database schema equals what that build needs, start the services, and pass `verify_release`
+for that commit. Only then is the deploy closed as backed out.
+
+**When is going back safe?** The schema version alone does not prove it: `api -release` also commits
+grants, historical backfills (one transaction per company) and its release records, and a migration
+could be partly committed. So `deploy.sh` proves "nothing changed" with exact sources only, never with
+statistics counters (Correction Round 4: counters are reported late by a session that stays open, can
+be reset, and do not see sequences; all three were reproduced):
+
+- **Transaction ids.** Every transaction that writes gets an id, and ids are shared by every database of
+  the PostgreSQL server. `mark_db` analyzes every database (`vacuumdb --all --analyze-only`, so that
+  pending automatic statistics work, also in `template1` and `postgres`, does not commit later; a run
+  without it showed exactly that), waits until no writing transaction is open, and records the next id. `unchanged_since` requires every id assigned since then to be **aborted**
+  (`pg_xact_status`); a committed or still running one, autovacuum's included, counts as a change.
+- **Sequences.** `nextval`/`setval` change a sequence without a transaction id, so every sequence's last
+  value is compared.
+- **Definitions and rights**, hashed (tables, columns, constraints, functions, schemas, triggers,
+  policies, rights, default rights, role memberships, logins; `TRUNCATE` changes the file node).
+
+Anything that cannot be read, or a writing transaction still open when marking, means "not proven".
+
+| Situation | Back-out only when | Otherwise |
+|---|---|---|
+| Release failed | schema version unchanged **and** proven unchanged since just before the release | unresolved |
+| New version not verified | no migration applied **and** proven unchanged since just before it started | unresolved |
+
+A successful release with no migration still commits its backfills and records. Going back over them
+rests on F09 (docs/RELEASE.md): backfills are the same for every build with the same `BackfillVersion`,
+a build that changes them raises it, `release_state` keeps the highest version, and an older build
+refuses to start on a higher one. `verify_release` then fails for the previous release (its API never
+becomes ready), so the deploy ends unresolved instead of backed out (tested: scenario `cr3`, raised
+`BackfillVersion`). Anything else that writes during the window (there should be nothing: api and web
+are stopped) also counts; that can only turn a back-out into an unresolved stop, never the other way round.
+
+| Failure | Result |
+|---|---|
+| Image build fails | Nothing changed, production keeps serving. |
+| Low disk, stale or older commit, second deploy at once, unresolved failure, previous images missing, state folder not writable | Refused before any change. |
+| The deployed commit again | Success, nothing changed. |
+| Database state not proven (history unreadable, tables without history, partial logins, role query error, newer schema, schema not the deployed release's) | Refused before any change; writers never stopped. |
+| Verified backup fails | Back-out; closed only when verified. |
+| Release fails before any migration (schema proven unchanged) | Back-out; closed only when verified. |
+| New version unhealthy, no migration applied | Back-out; closed only when verified. |
+| The deployed commit again, not verified serving (a service down, another image tagged latest, a container not running the latest image, schema mismatch) | Refused, nothing changed. |
+| api and web cannot be proven stopped at the window start | Back-out; closed only when verified. |
+| Release fails having changed something with the schema version unchanged; new version not verified after changing the database | Unresolved. |
+| Any back-out step fails (checkout, labels, schema, compose up, health, readiness) | **Unresolved:** api and web stopped and proven stopped (`writers=stopped` in `state/FAILED`; if a stop and a kill both fail, `writers=running`, the result is `unresolved-writers-running` and the message says it is NOT fail closed), `state/FAILED` names the failed step and the actual state, backups protected (`backups_protected=yes`, or `NO: <why>`), deploys refused until resolved. While `FAILED` or `IN_PROGRESS` exists, `backup.sh` and `offsite-backup.sh` prune nothing, so a failed protection cannot lose a recovery backup. `IN_PROGRESS` is removed only after `FAILED` is proven written; if it cannot be written (full disk, broken folder), `IN_PROGRESS` stays with the reason added and refuses deploys the same way. |
+| Release fails after migrations, schema cannot be read, or schema after the release is not the build's | Unresolved, as above. |
+| First deploy fails with the database still proven empty | Nothing was serving; recorded, and a new deploy may run. Otherwise unresolved. |
+| Deploy interrupted (killed, server crash) | `IN_PROGRESS` stays; api and web stay stopped; new deploys refused. |
+| SSH connection drops during a deploy | The deploy carries on (own session); its output stays in `deploy-*.log`. |
+| Server reboot | Docker starts every service again by its restart policy; services stopped by a failed deploy stay stopped. |
+
+Nothing restores a database automatically: a restore could throw away business entries.
+
+**After an unresolved stop** (owner, on the server): read `deploy.sh status` and the deploy log, then either
+fix the cause in a new commit, or restore the protected backup:
+
+```bash
+sh $P/spj-ops restore spj-predeploy-….dump   # a file name in backups/; asks you to type RESTORE
+sh $P/deploy.sh resolve                      # asks you to type RESOLVED
+```
+
+`deploy.sh resolve`, `spj-ops restore` and `spj-ops rollback` take the deploy lock: they are refused
+while a deploy runs, so a marker is never removed under a running deploy.
+
+Going back to an earlier release uses `spj-ops rollback <before-release file name> <commit>` (docs/RELEASE.md, Rollback); afterwards the deploy record names that commit, and the release you went back from is deployed again only by hand (Actions, "Deploy to production", Run workflow, with its commit) or by a new commit. Backup files belong to the API user, so `spj-ops` has the backup service copy the chosen file into the private state folder for the script and deletes the copy afterwards.
+
+## 5. Backups
+
+| Kind | File | When | Kept |
+|---|---|---|---|
+| Daily, custom format | `spj-YYYY-MM-DD_HHMMSS.dump` | 02:30 IST | 14 days |
+| Daily, plain SQL (portable, gzip) | `plain/spj-…sql.gz` | 02:30 IST | 14 days |
+| Before each deploy | `spj-predeploy-…-<sha12>.dump` | each deploy | 30 days |
+| Before each release (`api -release`) | `before-release-….dump` | each release with migrations | 30 days |
+| Database Backup screen (manual, uploaded, before-restore) | as the app names them | by people | not deleted by scripts |
+
+Every file is checked after writing (custom: `pg_restore --list` and the schema history table; plain:
+`gzip -t` and pg_dump's closing line) and gets a SHA-256 in `meta/`. A dump is not started when the disk
+has less than 4 GB (or twice the database size) free. The newest 3 of each kind and every file listed in
+`state/protected-backups` are always kept. `spj-ops backup-now` takes one straight away.
+
+The backup service reports unhealthy when no daily backup passed in the last 26 hours.
+
+## 6. GitHub Actions
+
+| Workflow | When | Secrets | Reaches the server |
+|---|---|---|---|
+| `CI` (unchanged) | push, pull request | none | no |
+| `Production deploy scripts (INFRA-01)` (`infra.yml`) | every push to main; pull requests touching `deploy/`, Dockerfiles, migrations; by hand | none | no (throwaway Docker server on the runner) |
+| `Server check (read-only)` (`server-check.yml`) | by hand, from main only, environment `production-check` | `VPS_CHECK_SSH_KEY` and host settings | `check` through the check-key gate; no repository code is sent |
+| `Deploy to production` (`deploy.yml`) | when CI or the scenarios finish for a push to main, or by hand from main; off unless `SPJ_DEPLOY_ENABLED=true` | `VPS_SSH_KEY` and host settings (deploy job only) | `deploy <sha> <run>` through the deploy-key gate |
+
+`deploy.yml` has two jobs. The **gate** job (no secrets) runs `deploy/production/ci-gate.sh`: the commit
+must be the tip of main, and the newest run of **both** `ci.yml` and `infra.yml` for a push of exactly
+that commit to main must have finished with success. When one of them is missing or still running, an
+automatic run waits (the other workflow's completion starts the check again); a manual run refuses.
+Failed, cancelled, timed-out or unreadable runs refuse. Waits and skips end green; only a refusal fails
+the job. A manual run on a stale commit refuses.
+
+**No deploy run is replaced, and a busy server is retried.** `deploy.yml` has its own concurrency group
+(`production-deploy`) with `queue: max`: by GitHub's documentation the default allows one pending run and
+"any additional pending runs cancel the previous one", while `queue: max` keeps up to 100 pending runs in
+order. The read-only server check uses its own group (`production-check`), so neither it nor a manual
+dispatch can take the place of a pending automatic run (Correction Round 4: both workflows shared
+`production-server` before). When the server's lock is held (a deploy, `resolve`, `spj-ops restore` or
+`rollback`), `deploy.sh` exits 75 and the deploy job tries again every 60 seconds for 30 minutes. The
+queueing itself is GitHub's behaviour and cannot be run from a pull request (manually started workflows
+must be on main); the workflow policy test checks the settings.
+
+**No eligible automatic deploy is lost.** An automatic run does not decide on the commit whose workflow
+started it but on the tip of main at the moment the gate runs. The deploy job writes the commit status
+`spj/production-deploy` (success or failure) on the commit it deployed; a tip that already carries a
+success is skipped, and a missing or unreadable status never skips (the server's verified "already
+deployed" makes a repeat harmless).
+
+| GitHub behaviour | Why nothing is lost |
+|---|---|
+| One run of the group at a time; with `queue: max` pending runs wait in order (beyond 100 pending, GitHub cancels new ones) | Every run decides on the current tip when it runs; if a run were cancelled, a later one still decides on the tip. |
+| CI and scenarios finish at the same moment | Two runs, one after the other: the first deploys the tip, the second sees `spj/production-deploy` success and skips. |
+| A workflow re-run (failed then passed) | Its completion starts a new run, which decides on the tip; the newest run attempt counts. |
+| The other workflow still running | Wait; its completion starts the next run. |
+| A newer push while a deploy runs | The newer push's runs queue behind it and deploy the newer tip. |
+| A deploy fails | Its status is failure; the next completion on that tip tries again (the server refuses while a failure is unresolved). |
+| A manual rollback (`spj-ops rollback`) | The server's record follows: `current_commit` becomes the rolled-back-to commit (and `deploy.log` gets `manual-rollback`), so the next deploy runs normally. The rolled-back-from commit keeps its success status, so automatic runs do not redeploy it by themselves (that would undo the rollback); redeploying it is a **manual dispatch**, which never reads the status, or a new commit. |
+| A restore (`spj-ops restore`) | The code and record stay (the restore ends with that version's release); `deploy.log` gets `manual-restore`. | Only then does the **deploy** job start,
+in the `production` environment. `infra.yml` runs on every push to main (not cancelled by a newer push),
+so the evidence the gate needs always exists. Permissions: `contents: read`, `actions: read`. SSH uses
+`StrictHostKeyChecking=yes` with `VPS_KNOWN_HOSTS`. Deploys and server checks share one concurrency group.
+
+## 7. Test evidence
+
+`deploy/production/tests/scenarios.sh` runs every row of the failure table against a real Docker engine
+with synthetic data. In this task it ran in a cloud sandbox where Alpine's package mirror is blocked, so
+the API image there was a stand-in (the real Go code of each commit on `postgres:17-alpine`, which has the
+same PostgreSQL 17 client tools); the web image was the real Dockerfile. The `infra.yml` workflow runs the
+same script on GitHub with both real Dockerfiles. Results: see the PR description and the handoff
+(docs/handoffs/INFRA-01.md).
+
+**Correction Round 4 evidence.** Code head `6242837f3cec40e0ed020044014afad059244797` (the commit after it
+changes only this runbook and the handoff): CI run 50505450008, 8 of 8 jobs passed; infrastructure run
+50505450005: ShellCheck passed, static tests 53 of 53, scenarios 144 of 144 with the real Dockerfiles.
+Local sandbox (non-root docker-group user, stand-in API image): scenarios 144 of 144.
+
+## 8. Remaining risks and gaps
+
+- **Docker group = root.** Anyone with a shell as `spjdeploy` is root. The gate limits both GitHub keys; keep
+  any other key for `spjdeploy` personal and protected.
+- **GitHub environment protection is an owner setting.** The workflows name `production-check` and
+  `production`; their required reviewers, environment secrets, the `main`-only deployment branch rule and
+  the removal of old repository-level `VPS_*` secrets (section 3) are done by the owner and cannot be
+  checked from the repository.
+- **GitHub queue behaviour is GitHub's.** The no-loss argument (section 6) rests on documented
+  concurrency behaviour; the gate logic is tested with synthetic run lists, not against GitHub itself.
+- **"Unchanged" errs on the safe side.** Any committed transaction in the window (autovacuum, a manual
+  query) or any sequence use, even by an aborted insert, turns a back-out into an unresolved stop that
+  needs the owner. It can never turn a change into a back-out.
+- **A new version that writes while its checks fail is never backed out.** The API marks pending
+  security notifications as sent once a minute; if any are pending when a new version starts and then
+  fails its checks, the deploy ends unresolved instead of backed out. The same happens when autovacuum
+  runs during the minutes the new version is checked (its transactions count too): seen in some local
+  test runs, safe, but it needs the owner. The test for this back-out pauses autovacuum for that deploy.
+- **Deploying main = trusting main.** The gate runs the `deploy.sh` of the commit already on the server, and the
+  deployed code runs as containers. Only reviewed, merged commits reach main (owner merges).
+- **Maintenance login reaches owner rights** (F10 design for the in-app restore), see section 1.
+- **RPO is 24 hours.** F04 asks for WAL archiving and point-in-time recovery (RPO 15 minutes). Not built here.
+- **No Content-Security-Policy** header yet (Next.js inline scripts need a nonce setup); other headers are set.
+- **Off-server copies need the owner's storage choice**; until then backups exist only on the server.
+- Monitoring is local (health checks, `deploy.log`, `disk.log`); no alert reaches a phone yet.
+- Branch protection on main is still deferred (F02, owner-accepted risk); the deploy workflow's checks do not replace it.
+- F28 (staging) is satisfied only after the first staging deploy on the real server.
+
+## Activation checklist
+
+Each line waits for the owner's explicit approval. Nothing below has been done yet.
+
+1. Independent review of PR 46; the owner merges.
+2. First check by the owner on the server (section 3, bootstrap); read the FAIL and UNKNOWN lines.
+3. On the server: `init-dirs`, `init-config … staging`, `gen-secrets`, offline copy of the secrets, `spj-ops check`.
+4. SSH gate with the deploy-key and check-key lines; `allowed-ssh-keys` with only the approved fingerprints.
+5. GitHub: environments `production-check` and `production` with the owner as required reviewer, and their secrets.
+6. Run **Server check (read-only)** from main; it should end READY apart from what the first deploy creates (HTTPS).
+7. First deploy as staging, by hand on the server (`deploy.sh deploy <tip of main>`), synthetic data only.
+8. `spj-ops setup` with synthetic company data; test sign-in, MFA, HTTPS, a backup, a restore with `spj-ops restore` (F28).
+9. Off-server backups: storage, `age` key kept offline, timers; restore one encrypted copy on another machine.
+10. Production: a fresh database (removing the staging volume is destructive and needs its own approval), `APP_ENV=production`, then `spj-ops setup` with the real company and super admin.
+11. Turn on automatic deploy: repository variable `SPJ_DEPLOY_ENABLED=true`.
+
+Separate pending decisions or checks, not covered by this PR: RPO 15 minutes (WAL archiving and point-in-time
+recovery), RTO 2 hours (needs a timed restore drill on the real server), off-server recovery evidence, F02
+branch protection, F28 staging.
