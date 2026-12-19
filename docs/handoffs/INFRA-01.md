@@ -48,6 +48,14 @@ Docs reconciled: `docs/PRODUCTION.md` owner steps (bootstrap check, two keys, en
 | 4 medium | `offsite-backup.sh` permanently skipped older unsent predeploy backups (`head -n 5`) | **Confirmed** with `offsite-tests.sh` (stand-in `age` and `rclone`) against the d5a0078 script: the oldest of seven predeploy backups was never sent; a failed encryption stopped the run. 6 passed, 4 failed. | Every predeploy backup, oldest first; a failed encryption or upload is logged and retried next run; the sent list keeps every name still on disk. | `offsite-tests.sh`: 10 of 10 (all sent, nothing sent twice, failures retried until sent). |
 | 5 medium | A manual rollback could be undone by an automatic deploy when the GitHub status is missing or unreadable | **Confirmed** by the code: only GitHub's `spj/production-deploy` status stopped it; the server had no record. | `spj-ops rollback` writes `state/rolled-back-commits` (fails loudly if it cannot); `deploy.sh` refuses an automatic deploy of a listed commit (exit 1, not the retried 75) and refuses when the file exists but cannot be read; the workflow sends `manual` only for a manual dispatch, the gate allows it as a fourth word; any successful deploy clears the guard. | Scenario `cr4`: after a rollback, two automatic deploys through the gate refused (status missing, queued retry), unreadable guard refused, manual redeploy deploys and clears it, second rollback then a newer commit deploys automatically. Static: gate accepts `manual` only as the fourth word; workflow sends it only for `workflow_dispatch`. |
 
+**Correction Round 5 evidence.** Code head `86ba66134245c53fc47f72d20a3b6b551be822a7` (the commit after it
+changes only this runbook and the handoff): CI run 50517800381, 8 of 8 jobs passed; infrastructure run
+50517800340: ShellCheck passed, static tests 60 of 60, backup publishing tests 13 of 13, off-server tests
+10 of 10, database proof race tests 9 of 9 (real PostgreSQL 17), scenarios 154 of 154 with the real
+Dockerfiles, including "production-like 'spj' resources untouched". Local sandbox (non-root docker-group user,
+stand-in API image): the same, scenarios 154 of 154. The same tests against the d5a0078 scripts: backup 2 of
+13, off-server 6 of 10, database proof 7 of 9.
+
 ## Correction Round 4 (CODEX-2 targeted review of c3a3c40)
 
 | # | Concern | Validation (before any change) | Change | Tests |

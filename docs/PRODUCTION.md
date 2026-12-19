@@ -325,6 +325,14 @@ changes only this runbook and the handoff): CI run 50505450008, 8 of 8 jobs pass
 50505450005: ShellCheck passed, static tests 53 of 53, scenarios 144 of 144 with the real Dockerfiles.
 Local sandbox (non-root docker-group user, stand-in API image): scenarios 144 of 144.
 
+**Correction Round 5 evidence.** Code head `86ba66134245c53fc47f72d20a3b6b551be822a7` (the commit after it
+changes only this runbook and the handoff): CI run 50517800381, 8 of 8 jobs passed; infrastructure run
+50517800340: ShellCheck passed, static tests 60 of 60, backup publishing tests 13 of 13, off-server tests
+10 of 10, database proof race tests 9 of 9 (real PostgreSQL 17), scenarios 154 of 154 with the real
+Dockerfiles, including "production-like 'spj' resources untouched". Local sandbox (non-root docker-group user,
+stand-in API image): the same, scenarios 154 of 154. The same tests against the d5a0078 scripts: backup 2 of
+13, off-server 6 of 10, database proof 7 of 9.
+
 ## 8. Remaining risks and gaps
 
 - **Scenario tests are isolated** (Correction Round 5): their own Compose project, image and volume prefix (`spjtest<random>`), and they refuse to run with the prefix `spj`, on a machine with the production folders, or when resources of their prefix exist. They create production-like `spj` sentinels (volume, network, container, images) and prove them untouched. Still, never run them on the production server.
