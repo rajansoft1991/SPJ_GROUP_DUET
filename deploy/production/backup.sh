@@ -89,9 +89,11 @@ custom() {
 plain() {
 	out="$B/plain/$1"
 	[ ! -e "$out" ] || { fail "$out already exists"; return 1; }
-	if ! (set -o pipefail 2>/dev/null; pg_dump -Fp --no-owner | gzip -6 > "$out.part"); then
+	rm -f "$out.rc"
+	{ pg_dump -Fp --no-owner || echo "$?" > "$out.rc"; } | gzip -6 > "$out.part"
+	if [ -e "$out.rc" ] || [ ! -s "$out.part" ]; then
 		fail "plain pg_dump failed"
-		rm -f "$out.part"
+		rm -f "$out.part" "$out.rc"
 		return 1
 	fi
 	if ! verify "$out.part"; then rm -f "$out.part"; return 1; fi

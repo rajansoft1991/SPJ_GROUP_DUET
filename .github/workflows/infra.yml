@@ -64,6 +64,7 @@ jobs:
           persist-credentials: false
       - name: Scenarios (real images, synthetic data)
         run: |
+          set -o pipefail
           git config --global user.email ci@example.invalid
           git config --global user.name ci
           deploy/production/tests/scenarios.sh 2>&1 | tee scenarios.log
