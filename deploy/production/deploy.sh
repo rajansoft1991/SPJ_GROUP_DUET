@@ -137,7 +137,7 @@ protect_backups() {
 	last_release=$(dc run --rm --no-deps -T --entrypoint sh backup -c 'ls -1t /backups/before-release-*.dump 2>/dev/null | head -n 1' < /dev/null 2>/dev/null | xargs -r -n1 basename 2>/dev/null || true)
 	for f in ${backup:-} $last_release; do
 		case "$f" in none-* | "") continue ;; esac
-		grep -qxF "$f" "$PROTECT" 2>/dev/null || echo "$f" >> "$PROTECT"
+		grep -qxF "$f" "$PROTECT" 2>/dev/null || echo "$f" >> "$PROTECT" || return 1
 	done
 }
 
@@ -148,24 +148,36 @@ unresolved() {
 	dc stop web api >/dev/null 2>&1 || true
 	running=$(dc ps --status running --services 2>/dev/null | tr '\n' ' ') || running=unknown
 	db_state
-	{
-		echo "time=$(now_utc)"
-		echo "commit=$sha"
-		echo "previous=${cur:-none}"
-		echo "schema_before=${schema_before:-unknown}"
-		echo "schema_now=${DB_SCHEMA:-unknown} database=$DB_STATE logins=$ROLE_STATE"
-		echo "backup=${backup:-none}"
-		echo "services_running=${running:-none}"
-		echo "reason=$1"
-	} > "$FAILED.tmp" && mv "$FAILED.tmp" "$FAILED"
-	protect_backups
-	rm -f "$INPROGRESS"
+	record="time=$(now_utc)
+commit=$sha
+previous=${cur:-none}
+schema_before=${schema_before:-unknown}
+schema_now=${DB_SCHEMA:-unknown} database=$DB_STATE logins=$ROLE_STATE
+backup=${backup:-none}
+services_running=${running:-none}
+reason=$1"
+	# IN_PROGRESS is removed only once FAILED is proven written, so a full disk or an unwritable state
+	# folder still leaves a marker that refuses every new deploy.
+	marker=FAILED
+	rm -f "$FAILED.tmp" 2>/dev/null || true
+	if { printf '%s\n' "$record" > "$FAILED.tmp" && mv -f "$FAILED.tmp" "$FAILED"; } 2>/dev/null &&
+		[ -f "$FAILED" ] && grep -qxF "reason=$1" "$FAILED" 2>/dev/null; then
+		rm -f "$INPROGRESS" 2>/dev/null || true
+	else
+		marker=IN_PROGRESS
+		printf 'unresolved: %s\n' "$1" >> "$INPROGRESS" 2>/dev/null || true
+	fi
+	protect_backups || true
 	schema_after=${DB_SCHEMA:-unknown}
-	audit unresolved "$1"
+	audit unresolved "$1 (marker: $marker)" 2>/dev/null || true
+	if [ ! -f "$FAILED" ] && [ ! -f "$INPROGRESS" ]; then
+		echo "WARNING: neither $FAILED nor $INPROGRESS could be kept; do not deploy before checking the server" >&2
+	fi
 	cat >&2 <<MSG
 DEPLOY FAILED, UNRESOLVED (fail closed): $1
 Database: $DB_STATE, schema ${DB_SCHEMA:-unknown} (before the deploy: ${schema_before:-unknown}). Nothing was restored.
-API and web are stopped; Caddy shows the maintenance page. New deploys are refused until this is resolved.
+API and web are stopped; Caddy shows the maintenance page. New deploys are refused until this is resolved
+(state/$marker holds the record).
 Backup taken before the release: ${backup:-none} (in $SPJ_BACKUP_DIR, protected from pruning).
 On the server: deploy.sh status, read the output above, then fix and run "deploy.sh resolve", or restore
 with "spj-ops restore" / roll back with "spj-ops rollback" (docs/PRODUCTION.md).
@@ -203,7 +215,7 @@ status)
 	echo "current commit:  $(cat "$CURRENT" 2>/dev/null || echo none)"
 	echo "previous commit: $(cat "$PREVIOUS" 2>/dev/null || echo none)"
 	if [ -f "$FAILED" ]; then echo "UNRESOLVED FAILURE:"; sed 's/^/  /' "$FAILED"; else echo "unresolved failure: none"; fi
-	[ ! -f "$INPROGRESS" ] || echo "deploy in progress or interrupted since $(cat "$INPROGRESS")"
+	if [ -f "$INPROGRESS" ]; then echo "DEPLOY IN PROGRESS, INTERRUPTED OR UNRESOLVED:"; sed 's/^/  /' "$INPROGRESS"; fi
 	echo "last deploys:"; tail -n 5 "$AUDIT" 2>/dev/null | sed 's/^/  /' || true
 	exit 0 ;;
 resolve)
@@ -236,14 +248,22 @@ flock -n 9 || refuse "another deploy is running"
 
 cur=$(cat "$CURRENT" 2>/dev/null || true)
 [ ! -f "$FAILED" ] || refuse "an earlier deploy failed and is not resolved (deploy.sh status)"
-[ ! -f "$INPROGRESS" ] || refuse "an earlier deploy was interrupted at $(cat "$INPROGRESS"); check production, then deploy.sh resolve"
+[ ! -f "$INPROGRESS" ] || refuse "an earlier deploy was interrupted or left unresolved: $(tr '\n' ' ' < "$INPROGRESS"); check production, then deploy.sh resolve"
+# The failure record must be writable before anything stops: both marker paths are tried for real.
+for f in "$FAILED.tmp" "$INPROGRESS.tmp"; do
+	{ rm -f "$f" && : > "$f" && rm -f "$f"; } 2>/dev/null || refuse "the state folder $SPJ_STATE_DIR is not writable ($(basename "$f")), so a failure could not be recorded"
+done
 
 # The commit: exactly origin/main's tip (no stale or unknown commit) and a descendant of the deployed one.
 say "deploying $sha (run ${run:-manual})"
 git -C "$SPJ_ROOT" fetch -q origin main || refuse "git fetch failed"
 tip=$(git -C "$SPJ_ROOT" rev-parse origin/main)
 [ "$tip" = "$sha" ] || refuse "$sha is not the tip of origin/main ($tip): stale or unknown commit"
-[ "$cur" != "$sha" ] || refuse "$sha is already deployed"
+if [ "$cur" = "$sha" ]; then
+	audit already-deployed "nothing to do"
+	say "$sha is already deployed; nothing was changed"
+	exit 0
+fi
 if [ -n "$cur" ] && ! git -C "$SPJ_ROOT" merge-base --is-ancestor "$cur" "$sha"; then
 	refuse "$sha does not follow the deployed commit $cur"
 fi
@@ -299,11 +319,23 @@ esac
 fresh=
 if [ "$DB_STATE" = empty ]; then fresh=yes; schema_before=0; else schema_before=$DB_SCHEMA; fi
 if [ "$schema_before" -gt "$target" ]; then refuse "the database (schema $schema_before) is newer than $sha (schema $target)"; fi
+# A back-out starts the deployed release on the schema it was built for, so the database must be at
+# exactly that schema now; otherwise a failure could only end unresolved.
+if [ -n "$cur" ]; then
+	deployed_schema=$(docker run --rm --no-healthcheck spj-api:latest -schema-version 2>/dev/null || true)
+	case "$deployed_schema" in "" | *[!0-9]*) refuse "the deployed release $cur did not report its schema version" ;; esac
+	[ "$schema_before" = "$deployed_schema" ] ||
+		refuse "the database is at schema $schema_before but the deployed release $cur is built for schema $deployed_schema, so a back-out could not be verified"
+fi
 [ -n "$cur" ] || say "no previous release: a failure after the maintenance window starts will be left unresolved"
 say "schema $schema_before -> $target"
 
 # Maintenance window. From here every failure goes to back_out or unresolved.
-echo "$(now_utc) $sha" > "$INPROGRESS"
+if ! { echo "$(now_utc) $sha" > "$INPROGRESS"; } 2>/dev/null; then
+	rm -f "$INPROGRESS" 2>/dev/null || true
+	trap 'rm -rf "$build"' EXIT
+	refuse "could not write $INPROGRESS"
+fi
 step="stopping web and api"
 say "maintenance window: stopping web and api"
 dc stop web api >/dev/null

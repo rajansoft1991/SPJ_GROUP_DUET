@@ -35,6 +35,7 @@
 	# While the API and the web app are stopped for a release (or after a failed one), people see a
 	# short maintenance page instead of a bare 502.
 	handle_errors 502 503 504 {
+		header -Server
 		header Retry-After "120"
 		header Cache-Control "no-store"
 		respond "SPJ GROUP ERP is being updated. Please try again in a few minutes." 503

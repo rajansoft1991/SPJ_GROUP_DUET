@@ -6,6 +6,8 @@
 #   roles-read         a psql call counting the three logins exits 1
 #   schema-off         after the first N reads (N = file content) of the schema version, answer one less
 #   recover-web-broken "tag spj-web:previous spj-web:latest" tags spj-web:brokenprev instead
+#   record-blocked     when the release starts, a folder is made at the path in the file (FAILED.tmp),
+#                      so the failure record cannot be written later (a full or broken state folder)
 self_dir=$(cd "$(dirname "$0")" && pwd)
 real=
 IFS=: read -ra dirs <<< "$PATH"
@@ -27,6 +29,9 @@ if [ -e "$F/roles-read" ] && [[ "$all" == *"FROM pg_roles WHERE rolname IN"* ]];
 fi
 if [ -e "$F/recover-web-broken" ] && [ "$1" = tag ] && [ "$2" = spj-web:previous ] && [ "$3" = spj-web:latest ]; then
   exec "$real" tag spj-web:brokenprev spj-web:latest
+fi
+if [ -e "$F/record-blocked" ] && [[ "$all" == *" -release "* ]]; then
+  mkdir -p "$(cat "$F/record-blocked")"
 fi
 if [ -e "$F/schema-off" ] && [[ "$all" == *"max(version_id)"* ]]; then
   n=$(cat "$F/schema-off")

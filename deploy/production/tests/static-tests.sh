@@ -21,8 +21,10 @@ check() { local n=$1; shift; if "$@"; then ok "$n"; else bad "$n"; fi; }
 # A stand-in code folder whose scripts only say that they ran, so allowed paths are visible.
 fake=$T/root
 mkdir -p "$fake/deploy/production"
-printf '#!/bin/sh\necho CHECK-RAN\n' > "$fake/deploy/production/server-check.sh"
-printf '#!/bin/sh\necho "DEPLOY-RAN $*"\n' > "$fake/deploy/production/deploy.sh"
+# Each run of a stand-in script is also appended to ran.log, so a refused command that still reached a
+# script would be counted.
+printf '#!/bin/sh\necho CHECK-RAN\necho check >> %s/ran.log\n' "$T" > "$fake/deploy/production/server-check.sh"
+printf '#!/bin/sh\necho "DEPLOY-RAN $*"\necho "deploy $*" >> %s/ran.log\n' "$T" > "$fake/deploy/production/deploy.sh"
 gate() { SSH_ORIGINAL_COMMAND="$2" SPJ_ROOT=$fake SPJ_LOG_DIR=$T/glog sh "$P/ssh-gate.sh" $1 2>/dev/null; }
 h40=$(printf 'a%.0s' {1..40})
 check "gate: check key runs the check" bash -c "[ \"\$(SSH_ORIGINAL_COMMAND=check SPJ_ROOT=$fake SPJ_LOG_DIR=$T/glog sh $P/ssh-gate.sh check-key)\" = CHECK-RAN ]"
@@ -40,7 +42,10 @@ for c in check status "deploy $h40"; do
 	gate "" "$c" >/dev/null; rc=$?
 	check "gate: key line without a mode refuses '$c'" test "$rc" = 126
 done
-check "gate: nothing refused ever reached a script" bash -c "! grep -q 'refused.*RAN' $T/glog/ssh-gate.log; [ \$(grep -c ' refused ' $T/glog/ssh-gate.log) -ge 16 ]"
+check "gate: nothing refused ever reached a script (only the 3 allowed runs)" bash -c "[ \$(wc -l < $T/ran.log) = 3 ] && [ \$(grep -c ' refused ' $T/glog/ssh-gate.log) -ge 16 ]"
+# The assertion above must fail when a refused command does reach a script.
+echo "deploy smuggled" >> "$T/ran.log"
+check "gate: the run counter catches a refused command that reached a script" bash -c "! [ \$(wc -l < $T/ran.log) = 3 ]"
 
 # --- 2. server-check.sh --------------------------------------------------------------------------
 S=$T/srv
@@ -79,14 +84,16 @@ run() { # run SHA BRANCH EVENT STATUS CONCLUSION NUMBER [ATTEMPT]
 runs() { local IFS=,; echo "{\"total_count\":$#,\"workflow_runs\":[$*]}"; }
 ok_ci=$(runs "$(run "$sha" main push completed success 10)")
 ok_inf=$(runs "$(run "$sha" main push completed success 5)")
-gatecase() { # gatecase NAME MODE TIP CI INFRA WANT_DECISION WANT_RC
+gatecase() { # gatecase NAME MODE TIP CI INFRA WANT_DECISION WANT_RC [TRIGGER, default infra]
 	printf '%s' "$4" > "$T/ci.json"; printf '%s' "$5" > "$T/inf.json"
-	out=$(sh "$P/ci-gate.sh" "$2" "$sha" "$3" "$T/ci.json" "$T/inf.json"); rc=$?
+	trig=${8-infra}; [ "$2" = manual ] && [ -z "${8+x}" ] && trig=
+	out=$(sh "$P/ci-gate.sh" "$2" "$sha" "$3" "$T/ci.json" "$T/inf.json" $trig); rc=$?
 	if grep -qx "DECISION=$6" <<< "$out" && [ "$rc" = "$7" ]; then ok "ci gate: $1"; else bad "ci gate: $1 (got rc $rc: $out)"; fi
 }
 gatecase "both passed on the tip deploys" auto "$sha" "$ok_ci" "$ok_inf" deploy 0
 gatecase "both passed, by hand, deploys" manual "$sha" "$ok_ci" "$ok_inf" deploy 0
-gatecase "stale commit refused" auto "$other" "$ok_ci" "$ok_inf" refuse 1
+gatecase "stale commit skipped, not deployed (auto)" auto "$other" "$ok_ci" "$ok_inf" skip 4
+gatecase "stale commit refused (manual)" manual "$other" "$ok_ci" "$ok_inf" refuse 1
 gatecase "scenarios missing waits (auto)" auto "$sha" "$ok_ci" "$(runs)" wait 3
 gatecase "scenarios missing refused (manual)" manual "$sha" "$ok_ci" "$(runs)" refuse 1
 gatecase "CI still running waits (auto)" auto "$sha" "$(runs "$(run "$sha" main push in_progress null 11)")" "$ok_inf" wait 3
@@ -99,6 +106,20 @@ gatecase "a pull-request run of the same commit does not count" auto "$sha" "$(r
 gatecase "a run of another commit does not count" manual "$sha" "$(runs "$(run "$other" main push completed success 14)")" "$ok_inf" refuse 1
 gatecase "unreadable answer refused" auto "$sha" '{"message":"Not Found"}' "$ok_inf" refuse 1
 gatecase "missing tip refused" auto "" "$ok_ci" "$ok_inf" refuse 1
+# One push, two workflows: only the check started by the one that finished last deploys.
+runt() { run "$@" | sed "s/}\$/,\"updated_at\":\"$8\"}/"; }
+ci_early=$(runs "$(runt "$sha" main push completed success 10 1 2026-12-19T10:00:00Z)")
+ci_late=$(runs "$(runt "$sha" main push completed success 10 1 2026-12-19T10:09:00Z)")
+inf_mid=$(runs "$(runt "$sha" main push completed success 5 1 2026-12-19T10:05:00Z)")
+gatecase "both passed, CI finished last: CI's check deploys" auto "$sha" "$ci_late" "$inf_mid" deploy 0 ci
+gatecase "both passed, CI finished last: the scenarios' check skips" auto "$sha" "$ci_late" "$inf_mid" skip 4 infra
+gatecase "both passed, scenarios finished last: their check deploys" auto "$sha" "$ci_early" "$inf_mid" deploy 0 infra
+gatecase "both passed, scenarios finished last: CI's check skips" auto "$sha" "$ci_early" "$inf_mid" skip 4 ci
+same=$(runs "$(runt "$sha" main push completed success 10 1 2026-12-19T10:05:00Z)")
+gatecase "same finish time: only the scenarios' check deploys" auto "$sha" "$same" "$inf_mid" deploy 0 infra
+gatecase "same finish time: CI's check skips" auto "$sha" "$same" "$inf_mid" skip 4 ci
+gatecase "auto without a trigger refused" auto "$sha" "$ok_ci" "$ok_inf" refuse 1 ""
+gatecase "skip never hides a failure" auto "$sha" "$(runs "$(run "$sha" main push completed failure 11)")" "$inf_mid" refuse 1 ci
 
 # --- 4. workflow policy --------------------------------------------------------------------------
 policy() {
@@ -131,6 +152,8 @@ dj = dp['jobs']['deploy']
 need(dj.get('needs') == 'gate' and "decision == 'deploy'" in dj.get('if', ''), 'deploy: needs the gate decision')
 need(dj['environment']['name'] == 'production', 'deploy: production environment')
 need('ci-gate.sh' in dpt and 'infra.yml' in dpt and 'ci.yml' in dpt, 'deploy: checks both workflows')
+need('workflow_run.path' in dpt and '"$trigger"' in dpt, 'deploy: passes the triggering workflow to the gate')
+need('0 | 3 | 4) exit 0' in dpt, 'deploy: only a refusal fails the gate job')
 need('secrets.' not in yaml.safe_dump(dp['jobs']['gate']), 'deploy: the gate job holds no secret')
 inf, inft = load('infra.yml')
 need(inf['on'].get('push', {}).get('branches') == ['main'] and 'paths' not in inf['on']['push'], 'infra: every push to main')

@@ -119,6 +119,18 @@ Create the environments first: a workflow that names an environment that does no
 without protection. Both workflows run only from `main`. Automatic deploy stays off until the
 repository variable `SPJ_DEPLOY_ENABLED` is `true`.
 
+Two more owner steps, in the same settings, before the first server check:
+
+1. **Remove the old repository-level secrets.** Under Secrets and variables, Actions, *Repository
+   secrets*, delete every `VPS_*` secret (`VPS_SSH_KEY`, `VPS_HOST`, `VPS_PORT`, `VPS_USER`,
+   `VPS_KNOWN_HOSTS`, and any other). A repository secret is readable by every workflow job; the
+   environment secrets above are readable only inside their environment. Delete the matching old key
+   from the server's `authorized_keys` too (the server check counts unapproved keys).
+2. **Limit both environments to `main`.** In each environment (`production-check`, `production`), set
+   *Deployment branches and tags* to *Selected branches and tags* with the single rule `main`. The
+   workflows already refuse other branches; this makes GitHub refuse them as well, even for a workflow
+   file changed on another branch.
+
 Off-server backups (after choosing storage, for example Backblaze B2, S3 or Google Drive):
 
 ```bash
@@ -142,12 +154,13 @@ sh $P/spj-ops setup      # asks the questions; prints the one-time password once
 
 **Every later deploy** (`deploy.sh deploy <commit>`, normally through GitHub Actions):
 
-1. One at a time (`flock`); refused while an earlier failure or an interrupted deploy is unresolved.
-2. The commit must be the tip of `origin/main` and must follow the deployed commit (no stale or older commit).
+1. One at a time (`flock`); refused while an earlier failure or an interrupted deploy is unresolved, and
+   refused when the state folder cannot take a failure record (both marker paths are written for real).
+2. The commit must be the tip of `origin/main` and must follow the deployed commit (no stale or older commit). The commit already deployed ends at once with success and changes nothing.
 3. Settings, secret file modes and disk space (default 8 GB free on Docker's disk and the backup disk).
 4. The previous release's images must be the ones tagged `latest`, so a back-out can be verified.
 5. Both images built from `git archive` of the commit, labelled `org.spj-group-duet.commit=<sha>`, tagged `spj-api:<sha>`, `spj-web:<sha>`. A failed build changes nothing.
-6. The database state is proven: a proven-empty database (no relation, no schema history) for a first install, or a versioned database with all three logins for an upgrade. Unreadable history, tables without history, partial logins, a failing query, or a database newer than the build are refused before anything stops.
+6. The database state is proven: a proven-empty database (no relation, no schema history) for a first install, or a versioned database with all three logins for an upgrade. Unreadable history, tables without history, partial logins, a failing query, a database newer than the build, or (for an upgrade) a database not at exactly the schema the deployed release was built for are refused before anything stops, because a back-out to that release could not be verified.
 7. Maintenance window: `web` and `api` stop; Caddy answers with a maintenance page (503).
 8. Verified backup (`spj-predeploy-…-<sha12>.dump`, read back with `pg_restore --list`), or on a proven-empty database the three logins.
 9. `api -release` in a one-off container with the owner login (it also takes its own `before-release-…` backup); afterwards the schema must be exactly the build's version.
@@ -165,12 +178,13 @@ caddy to be healthy and the API to report ready. Only then is the deploy closed 
 | Failure | Result |
 |---|---|
 | Image build fails | Nothing changed, production keeps serving. |
-| Low disk, stale or older commit, second deploy at once, unresolved failure, previous images missing | Refused before any change. |
-| Database state not proven (history unreadable, tables without history, partial logins, role query error, newer schema) | Refused before any change; writers never stopped. |
+| Low disk, stale or older commit, second deploy at once, unresolved failure, previous images missing, state folder not writable | Refused before any change. |
+| The deployed commit again | Success, nothing changed. |
+| Database state not proven (history unreadable, tables without history, partial logins, role query error, newer schema, schema not the deployed release's) | Refused before any change; writers never stopped. |
 | Verified backup fails | Back-out; closed only when verified. |
 | Release fails before any migration (schema proven unchanged) | Back-out; closed only when verified. |
 | New version unhealthy, no migration applied | Back-out; closed only when verified. |
-| Any back-out step fails (checkout, labels, schema, compose up, health, readiness) | **Unresolved:** api and web stopped, `state/FAILED` names the failed step and the actual state, backups protected, deploys refused until resolved. |
+| Any back-out step fails (checkout, labels, schema, compose up, health, readiness) | **Unresolved:** api and web stopped, `state/FAILED` names the failed step and the actual state, backups protected, deploys refused until resolved. `IN_PROGRESS` is removed only after `FAILED` is proven written; if it cannot be written (full disk, broken folder), `IN_PROGRESS` stays with the reason added and refuses deploys the same way. |
 | Release fails after migrations, schema cannot be read, or schema after the release is not the build's | Unresolved, as above. |
 | First deploy fails with the database still proven empty | Nothing was serving; recorded, and a new deploy may run. Otherwise unresolved. |
 | Deploy interrupted (killed, server crash) | `IN_PROGRESS` stays; api and web stay stopped; new deploys refused. |
@@ -219,7 +233,10 @@ The backup service reports unhealthy when no daily backup passed in the last 26 
 must be the tip of main, and the newest run of **both** `ci.yml` and `infra.yml` for a push of exactly
 that commit to main must have finished with success. When one of them is missing or still running, an
 automatic run waits (the other workflow's completion starts the check again); a manual run refuses.
-Failed, cancelled, timed-out, stale or unreadable runs refuse. Only then does the **deploy** job start,
+Failed, cancelled, timed-out or unreadable runs refuse. An automatic run for a commit that is no longer
+the tip is skipped (the newer push deploys), and when both passed, only the check started by the
+workflow that finished last deploys (the other is skipped), so one push never starts two deploys.
+Waits and skips end green; only a refusal fails the job. A manual run on a stale commit refuses. Only then does the **deploy** job start,
 in the `production` environment. `infra.yml` runs on every push to main (not cancelled by a newer push),
 so the evidence the gate needs always exists. Permissions: `contents: read`, `actions: read`. SSH uses
 `StrictHostKeyChecking=yes` with `VPS_KNOWN_HOSTS`. Deploys and server checks share one concurrency group.
@@ -238,8 +255,9 @@ same script on GitHub with both real Dockerfiles. Results: see the PR descriptio
 - **Docker group = root.** Anyone with a shell as `spjdeploy` is root. The gate limits both GitHub keys; keep
   any other key for `spjdeploy` personal and protected.
 - **GitHub environment protection is an owner setting.** The workflows name `production-check` and
-  `production`; their required reviewers and environment secrets are set by the owner and cannot be checked
-  from the repository.
+  `production`; their required reviewers, environment secrets, the `main`-only deployment branch rule and
+  the removal of old repository-level `VPS_*` secrets (section 3) are done by the owner and cannot be
+  checked from the repository.
 - **Deploying main = trusting main.** The gate runs the `deploy.sh` of the commit already on the server, and the
   deployed code runs as containers. Only reviewed, merged commits reach main (owner merges).
 - **Maintenance login reaches owner rights** (F10 design for the in-app restore), see section 1.

@@ -37,6 +37,21 @@ resolve_tty() { printf 'RESOLVED\n' | script -qc "sh $P/deploy.sh resolve" /dev/
 serving() { [ "$(health api)" = healthy ] && [ "$(health web)" = healthy ]; }
 wait_serving() { for _ in $(seq 60); do serving && return 0; sleep 3; done; return 1; }
 last_detail() { tail -n 1 "$SPJ_LOG_DIR/deploy.log" | sed -n 's/.*"detail":"\([^"]*\)".*/\1/p'; }
+# maint_page [no]: the production Caddyfile, run in a one-off Caddy container on the compose network
+# as a plain-HTTP site, answers / and /api/ with 503 and Retry-After (the maintenance handler). With
+# "no", it must NOT answer 503 (api and web serving), which shows the probe can tell the difference.
+maint_page() {
+	# Busybox wget hides headers and body of an error answer, so the probe speaks HTTP through nc.
+	dcp run --rm --no-deps -T -e DOMAIN=:8099 --entrypoint sh caddy -c \
+		'caddy start --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || exit 9; sleep 2
+		for u in / /api/v1/health/ready; do echo "== $u"
+			{ printf "GET %s HTTP/1.0\r\nHost: probe\r\n\r\n" "$u"; sleep 3; } | nc -w 5 127.0.0.1 8099; echo; done' \
+		< /dev/null > "$T/maint.out" 2>&1
+	n503=$(grep -c '^HTTP/1.[01] 503 ' "$T/maint.out"); nra=$(grep -c '^Retry-After: 120' "$T/maint.out")
+	nbody=$(grep -c 'SPJ GROUP ERP is being updated' "$T/maint.out"); nsrv=$(grep -ci '^Server:' "$T/maint.out")
+	if [ "${1:-}" = no ]; then [ "$n503" = 0 ] && [ "$(grep -c '^HTTP/' "$T/maint.out")" = 2 ]
+	else [ "$n503" = 2 ] && [ "$nra" = 2 ] && [ "$nbody" = 2 ] && [ "$nsrv" = 0 ]; fi
+}
 verified_back_out() { [ "$(last_result)" = "$1" ] && grep -q 'verified serving' <<< "$(last_detail)" && [ ! -f "$SPJ_VAR/state/IN_PROGRESS" ] && [ ! -f "$SPJ_VAR/state/FAILED" ]; }
 unresolved_now() { [ "$(last_result)" = unresolved ] && [ -f "$SPJ_VAR/state/FAILED" ] && [ ! -f "$SPJ_VAR/state/IN_PROGRESS" ] && [ "$(state api)" != running ] && [ "$(state web)" != running ]; }
 # The operator's way back after an unresolved back-out in these tests: the deployed release, started
@@ -233,7 +248,8 @@ if want partial; then
 	tip=$(commit "test: partial migration")
 	deploy "$tip" 13
 	check "partial migration: fail closed (api and web stopped, FAILED recorded)" bash -c "[ \"$(last_result)\" = unresolved ] && [ -f $SPJ_VAR/state/FAILED ] && [ \"$(state api)\" != running ] && [ \"$(state web)\" != running ] && [ \"$(schema)\" -gt $s0 ]"
-	check "partial migration: Caddy answers with the maintenance page" bash -c "[ \"$(state caddy)\" = running ]"
+	check "partial migration: Caddy is running" test "$(state caddy)" = running
+	check "partial migration: the production Caddyfile answers 503 with the maintenance page" maint_page
 	check "partial migration: its backup is protected" bash -c "grep -q '^spj-predeploy-' $SPJ_VAR/state/protected-backups"
 	echo "x" >> "$work/docs/ENVIRONMENTS.md"; tip2=$(commit "test: next after failure")
 	deploy "$tip2" 14
@@ -325,6 +341,52 @@ if want dbstate; then
 	for i in api web; do docker tag spj-$i:"$tip" spj-$i:latest; done
 	git -C "$SPJ_ROOT" checkout -q --detach "$tip"; dcp up -d --no-build >/dev/null 2>&1; wait_serving; resolve_tty
 	echo "$tip" > "$SPJ_VAR/state/current_commit"
+fi
+
+# --- Correction Round 2 ---
+if want cr2; then
+	check "maintenance probe: serving production does not answer 503" maint_page no
+	# Already deployed: success, nothing changed.
+	before=$(current); s0=$(schema)
+	deploy "$before" 50; rc=$?
+	check "the deployed commit again: success, nothing changed" bash -c "[ $rc = 0 ] && [ \"$(last_result)\" = already-deployed ] && [ \"$(current)\" = $before ] && [ \"$(health api)\" = healthy ]"
+
+	# F2: the database is ahead of the deployed release but behind the new build (as after a partial
+	# release): refused before writers stop.
+	add_mig infra01_ahead1 "CREATE TABLE infra01_ahead1 (id int);"
+	add_mig infra01_ahead2 "CREATE TABLE infra01_ahead2 (id int);"
+	tip=$(commit "test: database ahead of the deployed release")
+	dcp exec -T db psql -X -q -U spj -d spj -c "INSERT INTO goose_db_version (version_id, is_applied) VALUES ($((s0 + 1)), true)" >/dev/null
+	deploy "$tip" 51
+	check "database ahead of the deployed release refused; writers never stopped" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'schema $((s0 + 1)) but the deployed release .* is built for schema $s0' $T/last.log && [ \"$(state api)\" = running ] && [ \"$(state web)\" = running ] && [ ! -f $SPJ_VAR/state/IN_PROGRESS ] && [ \"$(current)\" = $before ] && [ \"$(schema)\" = $((s0 + 1)) ]"
+	dcp exec -T db psql -X -q -U spj -d spj -c "DELETE FROM goose_db_version WHERE version_id = $((s0 + 1))" >/dev/null
+	for f in "$work"/backend/internal/db/migrations/*infra01_ahead*.sql; do git -C "$work" rm -q "$f"; done
+	tip=$(commit "test: ahead migrations removed")
+
+	# F1 (before): an unwritable failure-record path is refused before writers stop.
+	mkdir "$SPJ_VAR/state/FAILED.tmp"
+	deploy "$tip" 52
+	check "unwritable failure record refused before writers stop" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'not writable' $T/last.log && [ \"$(health api)\" = healthy ] && [ ! -f $SPJ_VAR/state/IN_PROGRESS ]"
+	rmdir "$SPJ_VAR/state/FAILED.tmp"
+
+	# F1 (during): the failure record cannot be written when the deploy fails unresolved; the
+	# in-progress marker stays and refuses the next deploy, which never reaches the release.
+	add_mig infra01_bad4 "SELECT * FROM table_that_does_not_exist_infra01;"
+	tip=$(commit "test: unresolved with the failure record blocked")
+	fault record-blocked "$SPJ_VAR/state/FAILED.tmp"; fault up-recovery
+	deploy "$tip" 53
+	check "unresolved with FAILED unwritable: IN_PROGRESS kept with the reason, writers stopped" bash -c "[ \"$(last_result)\" = unresolved ] && grep -q 'marker: IN_PROGRESS' $SPJ_LOG_DIR/deploy.log && [ ! -f $SPJ_VAR/state/FAILED ] && grep -q '^unresolved: ' $SPJ_VAR/state/IN_PROGRESS && [ \"$(state api)\" != running ] && [ \"$(state web)\" != running ]"
+	nofault
+	echo "x" >> "$work/docs/ENVIRONMENTS.md"; tip2=$(commit "test: next after a blocked record")
+	deploy "$tip2" 54
+	check "  the next deploy is refused and never starts a release" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'left unresolved' $T/last.log && ! grep -q 'release: migrations' $T/last.log && [ \"$(schema)\" = $s0 ]"
+	check "  status shows the unresolved reason" bash -c "sh $P/deploy.sh status | grep -q 'unresolved: '"
+	rmdir "$SPJ_VAR/state/FAILED.tmp"
+	check "  operator recovery and resolve" manual_recover
+	check "  resolve clears IN_PROGRESS" test ! -f "$SPJ_VAR/state/IN_PROGRESS"
+	git -C "$work" rm -q "$(ls "$work"/backend/internal/db/migrations/*infra01_bad4.sql)"
+	tip=$(commit "test: bad migration 4 removed"); deploy "$tip" 55
+	check "  deploy after recovery" test "$(current)" = "$tip"
 fi
 
 if want health; then

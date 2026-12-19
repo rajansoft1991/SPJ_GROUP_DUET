@@ -10,6 +10,7 @@ Never put secrets, passwords, tokens or real business data here.
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
 | Owner decisions, Correction Round 1 | 2026-12-19 11:17 UTC, in the task thread: no server check, merge or deploy yet; corrections and synthetic tests on this branch only, baseline `36755a6c878430c4f7e2cdbaac2ddbc44d6427d5` (CI and 66/66 scenarios in run 50477989933); no VPS access, settings or secrets changes; `SPJ_DEPLOY_ENABLED` stays off; then one independent review. |
+| Owner decisions, Correction Round 2 | 2026-12-19 12:45 UTC, in the task thread: "Fix karo" on the author's self-review of `984e5bfa30fbdf383cbbfe926b268945c00d4e46` (verdict REQUEST CHANGES, not an independent review). Same limits as Round 1. |
 | Decisions still needed | (1) independent review and merge; (2) the owner's first server check; (3) staging first or production directly; (4) off-server storage provider; (5) turning on automatic deploy. RPO 15 min, RTO 2 h, off-server recovery evidence, F02 and F28 stay separate pending items. |
 
 ## What to review first
@@ -32,6 +33,17 @@ Never put secrets, passwords, tokens or real business data here.
 | 5 | Deploy required only CI; the scenarios ran only on pull requests, so post-merge evidence could not exist. Confirmed. | `infra.yml` runs on every push to main (no secrets, not cancelled on main). `deploy.yml` gate job runs `ci-gate.sh`: tip of main, newest `ci.yml` and `infra.yml` runs for a push of exactly that commit both succeeded; missing or pending waits (auto) or refuses (manual); failed, cancelled, timed out, stale, unreadable refuse. | `static-tests.sh`: 15 synthetic cases including re-run attempts and runs of other commits or pull requests. |
 
 Docs reconciled: `docs/PRODUCTION.md` owner steps (bootstrap check, two keys, environments, approved-keys list), failure table, workflows and activation checklist match what the scripts do; non-root restore through `spj-ops restore <file name>`.
+
+## Correction Round 2 (author self-review of 984e5bf; not independent)
+
+| # | Finding on 984e5bf | Change | Tests |
+|---|---|---|---|
+| F1 high | `unresolved()` removed `IN_PROGRESS` even when writing `FAILED` failed; the next deploy then re-ran the release on a partly upgraded database. Reproduced. | `IN_PROGRESS` is removed only after `FAILED` is proven written (file present with the reason line); otherwise `IN_PROGRESS` stays with `unresolved: <reason>` added, the audit line names the marker kept. Preflight writes both marker paths for real and refuses an unwritable state folder before anything stops. `status` prints the `IN_PROGRESS` reason. | scenarios `cr2`: `FAILED.tmp` blocked before the deploy (refused, writers never stopped); blocked during an unresolved deploy (fault `record-blocked`): `IN_PROGRESS` kept with the reason, writers stopped, the next deploy refused without starting a release, status shows the reason, operator recovery, resolve, deploy again. |
+| F2 medium | The upgrade preflight did not require the database to be at the deployed release's schema, so a back-out could be impossible from the start. Reproduced. | For an upgrade, the deployed release (`spj-api:latest`) reports its schema version and the database must be exactly at it, else refused before writers stop. | scenarios `cr2`: database one migration ahead of the deployed release refused, api and web running, no `IN_PROGRESS`. |
+| F3 low | Stale automatic runs ended red, and CI and scenarios finishing together could start two deploys (the second refused on the server). | `ci-gate.sh` gets the triggering workflow; automatic stale runs are a green skip; with both passed, only the check of the workflow that finished last deploys (tie: scenarios). The deployed commit again ends with success, nothing changed. | `static-tests.sh`: stale auto skip and manual refuse, finish order both ways, same finish time, auto without trigger refused, a failure never skipped; workflow policy checks the trigger and exit-code mapping. scenarios `cr2`: deployed commit again. |
+| F4 low | `static-tests.sh` "nothing refused reached a script" could not fail; the partial-migration scenario only checked that Caddy ran. | The stand-in scripts count their runs; exactly the 3 allowed runs, with a self-check that a smuggled run is caught. `maint_page` runs the production Caddyfile in a one-off Caddy container on the compose network and needs 503 with `Retry-After: 120` on `/` and `/api/`; with api and web serving it must not answer 503. | `static-tests.sh`; scenarios `partial` and `cr2`. |
+| F5 low | Docs lacked the owner steps to delete old repository-level `VPS_*` secrets and to limit both environments to `main`. | `docs/PRODUCTION.md` section 3 and section 8. | doc only |
+| F6 info | Earlier reports said CI 9/9; `ci.yml` has 8 jobs. | Reports now say 8/8 for CI and 2/2 for `infra.yml`. | — |
 
 ## Evidence (baseline 36755a6)
 
@@ -76,4 +88,4 @@ Not tested here: the real server (no SSH from this environment), real HTTPS cert
 
 ## Next action
 
-Owner: review the PR description, merge when satisfied, then approve the read-only server check.
+Independent review of the Correction Round 2 head (CODEX-1 or CODEX-2; the author cannot approve), then the owner decides on merge and, separately, the read-only server check. Automatic deploy stays off.
