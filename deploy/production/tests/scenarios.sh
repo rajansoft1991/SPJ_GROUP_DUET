@@ -70,7 +70,10 @@ sentinel_setup() {
 	sentinel_state > "$T/sentinel.before"
 }
 sentinel_remove() {
-	for r in "${sentinel_made[@]}"; do
+	# Newest first: the container before the volume and network it uses.
+	local i r
+	for ((i = ${#sentinel_made[@]} - 1; i >= 0; i--)); do
+		r=${sentinel_made[$i]}
 		case "$r" in
 			container:*) docker rm -f "${r#*:}" >/dev/null 2>&1 ;;
 			network:*) docker network rm "${r#*:}" >/dev/null 2>&1 ;;

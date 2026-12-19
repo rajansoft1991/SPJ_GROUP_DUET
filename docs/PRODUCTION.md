@@ -161,8 +161,8 @@ sh $P/spj-ops setup      # asks the questions; prints the one-time password once
 4. The previous release's images must be the ones tagged `latest`, so a back-out can be verified.
 5. Both images built from `git archive` of the commit, labelled `org.spj-group-duet.commit=<sha>`, tagged `spj-api:<sha>`, `spj-web:<sha>`. A failed build changes nothing.
 6. The database state is proven: a proven-empty database (no relation, no schema history) for a first install, or a versioned database with all three logins for an upgrade. Unreadable history, tables without history, partial logins, a failing query, a database newer than the build, or (for an upgrade) a database not at exactly the schema the deployed release was built for are refused before anything stops, because a back-out to that release could not be verified.
-7. Maintenance window: `web` and `api` stop and are proven stopped (a failed stop is followed by a kill); Caddy answers with a maintenance page (503). Writers that cannot be proven stopped end the deploy as a verified back-out; nothing has changed yet.
-8. Verified backup (`spj-predeploy-…-<sha12>.dump`, read back with `pg_restore --list`), or on a proven-empty database the three logins.
+7. Maintenance window: `web` and `api` stop and are proven stopped (a failed stop is followed by a kill); Caddy answers with a maintenance page (503). Writers that cannot be proven stopped end the deploy as a verified back-out; nothing has changed yet. Before any "unchanged" decision later, `quiesce_db` also ends every database session of the API (its application name, or the runtime or owner login) and waits until no transaction with an id is open (Correction Round 5).
+8. Verified backup (`spj-predeploy-…-<sha12>.dump`, read back with `pg_restore --list`), or on a proven-empty database the three logins. The deploy goes on only when `backup.sh` reports a published file of that name and `deploy.sh` reads it back again from the backups folder; `backup.sh` itself checks the move into place, the final file, its owner, its checksum and a verify of the final file, and removes everything on any failure (Correction Round 5).
 9. `api -release` in a one-off container with the owner login (it also takes its own `before-release-…` backup); afterwards the schema must be exactly the build's version. The database fingerprint is read just before, so a failed release can be told apart: nothing changed, or something changed.
 10. The new images become `latest`, everything starts, and the release must pass **`verify_release`**: the checkout is the commit, both `latest` images carry its label, the running api and web containers are those images, the schema equals what the API image reports, db, api, web and caddy are healthy, and the API reports ready. The same check closes a back-out and allows "already deployed".
 11. `current_commit`, `previous_commit` and one JSON line in `deploy.log`; images of the last three deploys are kept, older `spj-api:<sha>`/`spj-web:<sha>` tags removed (never `docker system prune`).
@@ -186,6 +186,14 @@ be reset, and do not see sequences; all three were reproduced):
   pending automatic statistics work, also in `template1` and `postgres`, does not commit later; a run
   without it showed exactly that), waits until no writing transaction is open, and records the next id. `unchanged_since` requires every id assigned since then to be **aborted**
   (`pg_xact_status`); a committed or still running one, autovacuum's included, counts as a change.
+  "No transaction open" is an exact count (Correction Round 5): ids in the snapshot's list, ids held by
+  any session, prepared transactions; read between two equal readings of the next id. The snapshot's
+  `xmin = xmax` alone was not enough: an open transaction holding the newest id leaves both equal (the
+  d5a0078 check said "unchanged" with such a writer open; reproduced in `dbproof-tests.sh`).
+- **Writers stopped first.** A session in a transaction that has no id yet writes only later, after the
+  check (reproduced). So before `unchanged_since`, `quiesce_db` ends the API's sessions and requires no
+  open transaction; `unchanged_since` itself also refuses while one is open. A session that cannot be
+  ended, or another writer that stays open, means "not proven" (unresolved, never backed out).
 - **Sequences.** `nextval`/`setval` change a sequence without a transaction id, so every sequence's last
   value is compared.
 - **Definitions and rights**, hashed (tables, columns, constraints, functions, schemas, triggers,
@@ -212,7 +220,7 @@ are stopped) also counts; that can only turn a back-out into an unresolved stop,
 | Low disk, stale or older commit, second deploy at once, unresolved failure, previous images missing, state folder not writable | Refused before any change. |
 | The deployed commit again | Success, nothing changed. |
 | Database state not proven (history unreadable, tables without history, partial logins, role query error, newer schema, schema not the deployed release's) | Refused before any change; writers never stopped. |
-| Verified backup fails | Back-out; closed only when verified. |
+| Verified backup fails or is not published (move, owner, checksum, final file or read-back fails) | Back-out; closed only when verified. |
 | Release fails before any migration (schema proven unchanged) | Back-out; closed only when verified. |
 | New version unhealthy, no migration applied | Back-out; closed only when verified. |
 | The deployed commit again, not verified serving (a service down, another image tagged latest, a container not running the latest image, schema mismatch) | Refused, nothing changed. |
@@ -238,7 +246,7 @@ sh $P/deploy.sh resolve                      # asks you to type RESOLVED
 `deploy.sh resolve`, `spj-ops restore` and `spj-ops rollback` take the deploy lock: they are refused
 while a deploy runs, so a marker is never removed under a running deploy.
 
-Going back to an earlier release uses `spj-ops rollback <before-release file name> <commit>` (docs/RELEASE.md, Rollback); afterwards the deploy record names that commit, and the release you went back from is deployed again only by hand (Actions, "Deploy to production", Run workflow, with its commit) or by a new commit. Backup files belong to the API user, so `spj-ops` has the backup service copy the chosen file into the private state folder for the script and deletes the copy afterwards.
+Going back to an earlier release uses `spj-ops rollback <before-release file name> <commit>` (docs/RELEASE.md, Rollback); afterwards the deploy record names that commit, and the release you went back from is deployed again only by hand (Actions, "Deploy to production", Run workflow, with its commit) or by a new commit. This no longer rests on GitHub's deploy status (Correction Round 5): `spj-ops rollback` writes the rolled-back-from commit to `state/rolled-back-commits`, and `deploy.sh` refuses an automatic deploy of it (exit 1, never retried) whatever GitHub says; also when that file exists but cannot be read. A manual dispatch sends `deploy <sha> <run> manual` through the gate and is allowed; any successful deploy (manual, or a newer commit) clears the file. If the file cannot be written, the rollback stands but `spj-ops` fails with a warning to keep automatic deploy off. `deploy.sh status` lists the guard. Backup files belong to the API user, so `spj-ops` has the backup service copy the chosen file into the private state folder for the script and deletes the copy afterwards.
 
 ## 5. Backups
 
@@ -251,7 +259,7 @@ Going back to an earlier release uses `spj-ops rollback <before-release file nam
 | Database Backup screen (manual, uploaded, before-restore) | as the app names them | by people | not deleted by scripts |
 
 Every file is checked after writing (custom: `pg_restore --list` and the schema history table; plain:
-`gzip -t` and pg_dump's closing line) and gets a SHA-256 in `meta/`. A dump is not started when the disk
+`gzip -t` and pg_dump's closing line) and gets a SHA-256 in `meta/`. Publishing checks every step (Correction Round 5): the move into place, the final file present and the partial file gone, the owner, the checksum written and read back, and a verify of the final file; any failure removes the file and its checksum and the run fails (no `BACKUP=` line, no daily success marker). The daily success marker is written and checked too. The off-server copy (`offsite-backup.sh`) sends every predeploy backup not yet sent, oldest first; a failed encryption or upload is logged and retried on the next run, and the sent list keeps every name still on disk. A dump is not started when the disk
 has less than 4 GB (or twice the database size) free. The newest 3 of each kind and every file listed in
 `state/protected-backups` are always kept. `spj-ops backup-now` takes one straight away.
 
@@ -297,11 +305,11 @@ deployed" makes a repeat harmless).
 | The other workflow still running | Wait; its completion starts the next run. |
 | A newer push while a deploy runs | The newer push's runs queue behind it and deploy the newer tip. |
 | A deploy fails | Its status is failure; the next completion on that tip tries again (the server refuses while a failure is unresolved). |
-| A manual rollback (`spj-ops rollback`) | The server's record follows: `current_commit` becomes the rolled-back-to commit (and `deploy.log` gets `manual-rollback`), so the next deploy runs normally. The rolled-back-from commit keeps its success status, so automatic runs do not redeploy it by themselves (that would undo the rollback); redeploying it is a **manual dispatch**, which never reads the status, or a new commit. |
+| A manual rollback (`spj-ops rollback`) | The server's record follows: `current_commit` becomes the rolled-back-to commit (and `deploy.log` gets `manual-rollback`), so the next deploy runs normally. The server's rollback guard refuses every automatic deploy of the rolled-back-from commit, also when its GitHub status is missing or unreadable and on queued retries; redeploying it is a **manual dispatch** (sent as `manual`) or a new commit. |
 | A restore (`spj-ops restore`) | The code and record stay (the restore ends with that version's release); `deploy.log` gets `manual-restore`. | Only then does the **deploy** job start,
 in the `production` environment. `infra.yml` runs on every push to main (not cancelled by a newer push),
 so the evidence the gate needs always exists. Permissions: `contents: read`, `actions: read`. SSH uses
-`StrictHostKeyChecking=yes` with `VPS_KNOWN_HOSTS`. Deploys and server checks share one concurrency group.
+`StrictHostKeyChecking=yes` with `VPS_KNOWN_HOSTS`. Deploys and server checks use separate concurrency groups (above).
 
 ## 7. Test evidence
 
@@ -319,6 +327,7 @@ Local sandbox (non-root docker-group user, stand-in API image): scenarios 144 of
 
 ## 8. Remaining risks and gaps
 
+- **Scenario tests are isolated** (Correction Round 5): their own Compose project, image and volume prefix (`spjtest<random>`), and they refuse to run with the prefix `spj`, on a machine with the production folders, or when resources of their prefix exist. They create production-like `spj` sentinels (volume, network, container, images) and prove them untouched. Still, never run them on the production server.
 - **Docker group = root.** Anyone with a shell as `spjdeploy` is root. The gate limits both GitHub keys; keep
   any other key for `spjdeploy` personal and protected.
 - **GitHub environment protection is an owner setting.** The workflows name `production-check` and
