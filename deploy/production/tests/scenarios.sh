@@ -20,7 +20,7 @@ repo=$(git rev-parse --show-toplevel)
 # test knobs, and every path below is set from the test's own folder.
 for v in $(compgen -e); do
 	case "$v" in
-		SPJ_TEST_PREFIX | SPJ_TEST_DIR | SPJ_TEST_KEEP | SPJ_TEST_ALLOW_ON_SERVER | SPJ_TEST_INJECT_FAILURE | SPJ_MIN_FREE_GB | SPJ_HEALTH_WAIT) ;;
+		SPJ_TEST_PREFIX | SPJ_TEST_DIR | SPJ_TEST_KEEP | SPJ_TEST_ALLOW_ON_SERVER | SPJ_TEST_INJECT_FAILURE | SPJ_TEST_PAUSE_AFTER_SETUP | SPJ_MIN_FREE_GB | SPJ_HEALTH_WAIT) ;;
 		SPJ_* | COMPOSE_*) unset "$v" ;;
 	esac
 done
@@ -212,6 +212,7 @@ setup_tree() {
 }
 
 cleanup() {
+	[ -z "${pause_pid:-}" ] || kill "$pause_pid" 2>/dev/null || true
 	test_cleanup
 	sentinel_remove
 	remove_test_tree
@@ -225,6 +226,8 @@ sentinel_setup
 setup_tree
 # For the safety tests (scenario-safety-tests.sh): a failure part-way, with everything set up.
 if [ -n "${SPJ_TEST_INJECT_FAILURE:-}" ]; then echo "injected failure after setup" >&2; exit 1; fi
+# ... and a pause after setup, so an interruption lands at a known point (wait is interruptible).
+if [ -n "${SPJ_TEST_PAUSE_AFTER_SETUP:-}" ]; then echo "paused after setup"; sleep "$SPJ_TEST_PAUSE_AFTER_SETUP" & pause_pid=$!; wait "$pause_pid"; fi
 check "secrets: files 600 in a 700 folder outside the checkout" sh "$P/spj-ops" check
 check "secrets: gen-secrets never replaces a key" bash -c "a=\$(sha256sum $SPJ_VAR/secrets/api.env); sh $P/spj-ops gen-secrets >/dev/null; [ \"\$a\" = \"\$(sha256sum $SPJ_VAR/secrets/api.env)\" ]"
 check "compose: only caddy publishes ports" bash -c "cd $SPJ_ROOT/deploy && . $P/lib.sh && spj_env && docker compose config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)[\"services\"]; sys.exit(0 if [n for n,v in s.items() if v.get(\"ports\")]==[\"caddy\"] else 1)'"

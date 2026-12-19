@@ -8,7 +8,7 @@
 #   - normal completion (SCENARIOS=none: setup, the basic checks and the isolation checks)
 #   - refusal: a running container of the production project "spj" (the reported case)
 #   - failure part-way (SPJ_TEST_INJECT_FAILURE, after the whole test tree and stack are set up)
-#   - interruption (SIGTERM and SIGINT while setting up)
+#   - interruption (SIGTERM and SIGINT after setup, at a pause the script offers for this test)
 # Usage: deploy/production/tests/scenario-safety-tests.sh   (SCENARIO_SCRIPT=FILE tests another copy)
 set -uo pipefail
 repo=$(git rev-parse --show-toplevel)
@@ -64,9 +64,9 @@ for c in normal refusal failure sigterm sigint; do
 			docker rm -f "$blocker" >/dev/null 2>&1; blocker= ;;
 		failure) "$@" SPJ_TEST_INJECT_FAILURE=1 bash "$S" > "$W/$c.log" 2>&1; rc=$? ;;
 		sigterm | sigint)
-			sigdefault "$@" bash "$S" > "$W/$c.log" 2>&1 & pid=$!
-			for _ in $(seq 120); do grep -q 'test tree:' "$W/$c.log" 2>/dev/null && [ -d "$(ls -d "$D"/spj-infra-*/opt 2>/dev/null | head -n 1)" ] && break; sleep 0.5; done
-			sleep 2
+			# Interrupted after the whole test tree, secrets and sentinels exist (the script pauses there).
+			sigdefault "$@" SPJ_TEST_PAUSE_AFTER_SETUP=300 bash "$S" > "$W/$c.log" 2>&1 & pid=$!
+			for _ in $(seq 240); do grep -q 'paused after setup' "$W/$c.log" 2>/dev/null && break; sleep 0.5; done
 			if [ $c = sigterm ]; then kill -TERM "$pid"; else kill -INT "$pid"; fi
 			# An old script that ignores the signal would run on: give it 120 s, then stop it.
 			for _ in $(seq 120); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
@@ -78,7 +78,8 @@ for c in normal refusal failure sigterm sigint; do
 		normal) check "normal completion: exit 0" test "$rc" = 0 ;;
 		refusal) check "refusal (running 'spj' container): exit 2 with REFUSED" bash -c "[ $rc = 2 ] && grep -q REFUSED $W/$c.log" ;;
 		failure) check "failure part-way: exit 1 after setup" bash -c "[ $rc = 1 ] && grep -q 'injected failure' $W/$c.log" ;;
-		*) check "$c while setting up: the run stopped" test "$rc" != 0 ;;
+		sigterm) check "SIGTERM after setup: the run ended through its cleanup (exit 143)" bash -c "[ $rc = 143 ] && grep -q 'paused after setup' $W/$c.log" ;;
+		sigint) check "SIGINT after setup: the run ended through its cleanup (exit 130)" bash -c "[ $rc = 130 ] && grep -q 'paused after setup' $W/$c.log" ;;
 	esac
 	check "  $c: SPJ_TEST_DIR and every sentinel file in it unchanged" bash -c "[ -d $D ] && cmp -s $W/$c.before $W/$c.after"
 	check "  $c: the test used its own new folder inside SPJ_TEST_DIR" grep -q "test tree: $D/spj-infra-" "$W/$c.log"
