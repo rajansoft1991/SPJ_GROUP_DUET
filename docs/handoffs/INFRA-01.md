@@ -41,6 +41,13 @@ evidence to check.
   (previous version serving); partial migration (fail closed, maintenance page, backup protected, later deploys
   refused, restore with separate logins, objects still owner-owned, resolve, deploy again); unhealthy new web
   (previous images serving); interrupted deploy (writers stay stopped, refused until resolved); container restart.
+- Second pass after the first GitHub run of `infra.yml`: it found three real gaps, all fixed. (1) An unchecked
+  `docker compose up` failure after the release ended `deploy.sh` with `IN_PROGRESS` left and no record; every
+  unexpected error in the maintenance window now fails closed through one exit handler. (2) Runners already use
+  port 443; Caddy's published ports can now be moved (tests only). (3) As a non-root deployment user,
+  `spj-ops restore` could not read backup files owned by the API user; it now has the backup service copy the
+  file into the private state folder (and keeps stdin for the RESTORE prompt). Local full run as root 66/66;
+  first + partial-migration scenarios as a non-root user in the docker group 19/19.
 - Docker daemon restart (reboot stand-in): all five services came back healthy; api and web stopped before the
   restart stayed stopped.
 - Client address spoofing: with main's Caddyfile a failed sign-in sent with `X-Real-IP: 6.6.6.6` was audited as

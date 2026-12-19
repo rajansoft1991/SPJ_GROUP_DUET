@@ -142,11 +142,11 @@ Nothing restores a database automatically: a restore could throw away business e
 fix the cause in a new commit, or restore the protected backup:
 
 ```bash
-sh $P/spj-ops restore /var/lib/spj-group-duet/backups/spj-predeploy-….dump   # asks you to type RESTORE
+sh $P/spj-ops restore spj-predeploy-….dump   # a file name in backups/; asks you to type RESTORE
 sh $P/deploy.sh resolve                                                       # asks you to type RESOLVED
 ```
 
-Going back to an earlier release uses `spj-ops rollback <before-release file> <commit>` (docs/RELEASE.md, Rollback).
+Going back to an earlier release uses `spj-ops rollback <before-release file name> <commit>` (docs/RELEASE.md, Rollback). Backup files belong to the API user, so `spj-ops` has the backup service copy the chosen file into the private state folder for the script and deletes the copy afterwards.
 
 ## 5. Backups
 

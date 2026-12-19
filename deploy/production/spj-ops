@@ -8,7 +8,7 @@
 #   spj-ops check                     settings, file modes and the compose file, without starting anything
 #   spj-ops compose ARGS...           docker compose with the production files and settings
 #   spj-ops setup [api -setup flags]  first company and super admin, in a terminal (prints a one-time password)
-#   spj-ops restore FILE              deploy/restore.sh with the production settings
+#   spj-ops restore FILE              deploy/restore.sh with the production settings (FILE: a name in backups/)
 #   spj-ops rollback FILE COMMIT      deploy/rollback.sh with the production settings
 #   spj-ops backup-now                a daily backup (custom + plain SQL) straight away
 set -eu
@@ -113,13 +113,23 @@ setup)
 	owner_url
 	dc run --rm --no-deps -e MIGRATION_DATABASE_URL api -setup "$@"
 	;;
-restore)
+restore | rollback)
+	[ $# -ge 1 ] || { echo "usage: spj-ops restore FILE | spj-ops rollback FILE COMMIT" >&2; exit 2; }
+	file=$1; shift
+	# Backup files belong to the API user (10001) and are not readable by the deployment user, so
+	# the backup service copies the chosen one into the private state folder for the script.
+	case "$file" in */*) name=$(basename "$file") ;; *) name=$file ;; esac
+	case "$name" in *[!A-Za-z0-9._-]* | .*) echo "not a backup file name: $name" >&2; exit 2 ;; esac
+	staged="$SPJ_STATE_DIR/restore-$$-$name"
+	umask 077
+	if ! dc run --rm --no-deps -T --entrypoint cat backup "/backups/$name" < /dev/null > "$staged" || [ ! -s "$staged" ]; then
+		rm -f "$staged"; echo "cannot read $name in $SPJ_BACKUP_DIR" >&2; exit 1
+	fi
 	owner_url
-	cd "$SPJ_ROOT/deploy" && SPJ_DB_OWNER=$SPJ_OWNER_USER sh ./restore.sh "$@"
-	;;
-rollback)
-	owner_url
-	cd "$SPJ_ROOT/deploy" && SPJ_DB_OWNER=$SPJ_OWNER_USER sh ./rollback.sh "$@"
+	rc=0
+	(cd "$SPJ_ROOT/deploy" && SPJ_DB_OWNER=$SPJ_OWNER_USER sh "./$cmd.sh" "$staged" "$@") || rc=$?
+	rm -f "$staged"
+	exit "$rc"
 	;;
 backup-now) dc exec -T backup /bin/sh /backup.sh now ;;
 *)

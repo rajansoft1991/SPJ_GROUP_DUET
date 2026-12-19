@@ -197,8 +197,9 @@ if want partial; then
 	check "after a failure, new deploys are refused until resolved" bash -c "[ \"$(last_result)\" = refused ] && grep -q 'not resolved' $T/last.log"
 	# Recovery by the operator: restore the protected backup (separate logins), then resolve.
 	b=$(head -n 1 "$SPJ_VAR/state/protected-backups")
-	printf 'RESTORE\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" restore "$SPJ_VAR/backups/$b") > "$T/restore.log" 2>&1
+	printf 'RESTORE\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" restore "$b") > "$T/restore.log" 2>&1
 	check "restore of the protected backup with separate logins" bash -c "grep -q 'Restored ' $T/restore.log && [ \"$(schema)\" = $s0 ]"
+	grep -q 'Restored ' "$T/restore.log" || { echo "--- restore output:"; tail -n 40 "$T/restore.log"; }
 	check "after the restore: serving" bash -c "for i in \$(seq 50); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' spj-api-1 2>/dev/null)\" = healthy ] && exit 0; sleep 3; done; exit 1"
 	check "after the restore: objects still owned by the schema owner" bash -c "cd $SPJ_ROOT/deploy && . $P/lib.sh && spj_env && [ \"\$(docker compose exec -T db psql -X -U spj -d spj -Atc \"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND pg_get_userbyid(c.relowner) <> 'spj_owner'\")\" = 0 ]"
 	resolve_tty

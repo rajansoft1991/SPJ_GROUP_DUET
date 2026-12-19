@@ -89,7 +89,8 @@ fail_closed() { # fail_closed REASON: keep writers stopped, record, protect back
 		echo "backup=${backup:-}"
 		echo "reason=$1"
 	} > "$FAILED"
-	last_release=$(cd "$SPJ_BACKUP_DIR" 2>/dev/null && ls -1t -- before-release-*.dump 2>/dev/null | head -n 1)
+	# The backup folder belongs to the API user; the backup service lists it.
+	last_release=$(dc run --rm --no-deps -T --entrypoint sh backup -c 'ls -1t /backups/before-release-*.dump 2>/dev/null | head -n 1' < /dev/null 2>/dev/null | xargs -r -n1 basename 2>/dev/null || true)
 	for f in ${backup:-} $last_release; do
 		grep -qxF "$f" "$PROTECT" 2>/dev/null || echo "$f" >> "$PROTECT"
 	done
@@ -240,7 +241,7 @@ if [ "$roles" != 1 ]; then
 	unset op rp mp
 	backup=none-fresh-database
 else
-	if out=$(dc run --rm --no-deps -T backup predeploy "$sha" 2>&1); then
+	if out=$(dc run --rm --no-deps -T backup predeploy "$sha" < /dev/null 2>&1); then
 		backup=$(printf '%s\n' "$out" | sed -n 's/^BACKUP=//p')
 	fi
 	if [ -z "$backup" ]; then
@@ -257,7 +258,7 @@ step="release"
 say "release: migrations and historical updates"
 owner_url
 rc=0
-SPJ_API_TAG=$sha dc run --rm --no-deps -T -e MIGRATION_DATABASE_URL api -release || rc=$?
+SPJ_API_TAG=$sha dc run --rm --no-deps -T -e MIGRATION_DATABASE_URL api -release < /dev/null || rc=$?
 unset MIGRATION_DATABASE_URL
 schema_after=$(schema_now)
 if [ "$rc" != 0 ]; then
