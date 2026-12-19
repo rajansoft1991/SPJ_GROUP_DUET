@@ -42,8 +42,10 @@ var (
 	// A tool diagnostic may precede the marker without a newline in older logs.
 	// Match only the fixed UTC marker at the end and discard the entire prefix.
 	backupRecord = regexp.MustCompile(`time=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) level=ERROR msg=backup_failed source=(scheduled|manual) stage=(directory|dump|ownership|publish|retention)$`)
-	httpRecord   = regexp.MustCompile(prefix + `http area=(signin|backup|readiness|other) status=([1-5][0-9]{2}) ms=([0-9]{1,12}) request_id=([A-Z2-7]{26})$`)
-	poolRecord   = regexp.MustCompile(prefix + `pool busy=([0-9]{1,9}) max=([1-9][0-9]{0,8}) waits=([0-9]{1,18}) ready=(true|false)$`)
+	// Accept older access logs too. Neither the method nor the route enters the bundle.
+	httpRecord = regexp.MustCompile(prefix + `http area=(signin|backup|readiness|other) status=([1-5][0-9]{2}) ms=([0-9]{1,12}) request_id=([A-Z2-7]{26})` +
+		`(?: method=(?:GET|HEAD|POST|PUT|PATCH|DELETE|CONNECT|OPTIONS|TRACE|OTHER) path=(?:unmatched|/[a-zA-Z0-9_./{}*-]*))?$`)
+	poolRecord = regexp.MustCompile(prefix + `pool busy=([0-9]{1,9}) max=([1-9][0-9]{0,8}) waits=([0-9]{1,18}) ready=(true|false)$`)
 )
 
 type supportEvent struct {

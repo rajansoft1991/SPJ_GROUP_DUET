@@ -4,6 +4,8 @@
 
 The API issues a random X-Request-ID on every request. It ignores a caller's suggested ID for correlation. Ask for the response ID, approximate UTC time and symptom only. The handler error and access log share the ID. Raw logs, including error text and any panic traces, must remain restricted to the operator.
 
+Private HTTP access logs include the standard method and the registered route template, for example `GET /files/{name}`. Unknown methods appear as OTHER. Requests without a route template use unmatched. Never substitute a request URL, query string or parameter value. The collector accepts both the previous and current access formats and omits the method and template from the bundle and alerts.
+
 On a trusted host, use a short window of the API and backup services' logs with no container prefixes. Use a fresh private directory outside the checkout. Do not mix in unrelated application logs, user submissions or a shell with tracing enabled.
 
 ```sh
@@ -51,6 +53,8 @@ From the root, run `bash scripts/ci/backup-alert-test.sh /absolute/path/to/api` 
 The scheduled and manual shell jobs write to separate hidden temporary files. Publication uses a same-directory hard link that cannot replace an existing file. The first successful writer keeps the minute-based filename. Additional runs use a unique suffix before .dump. The backup folder must support hard links. If publication fails, the job reports a publish failure and leaves earlier backups in place. Inspect the published name in the job output when selecting a restore. The normal list and retention rules cover both forms.
 
 The job starts each failure marker on a new line even when the preceding tool diagnostic lacks a line ending. The collector recognizes one complete terminal marker per line, including legacy UTC and IST date records joined directly to a diagnostic. It discards the prefix, validates the full date and weekday, converts to UTC and rejects trailing data. LF, CRLF and a complete final record at EOF are supported. The shell drill forces a manual and a scheduled writer to overlap, checks both contents and verifies their checksums again after a third same-minute backup.
+
+When a scheduled or manual shell job receives TERM, INT or HUP during a dump, it stops and waits for its own pg_dump, emits a dump failure marker and removes its own temporary name on exit. A published hard link survives cleanup. SIGKILL, power loss and filesystem errors can leave a hidden .spj-*.part.* file. Before removing an abandoned part, confirm no writer owns it. Never sweep the directory while other backups may be running.
 
 API creation, safety copies, release backups and uploads each use a private temporary file in the destination folder. Manual, safety and upload names include an India-time timestamp and a random suffix. Release backups try the traditional name first. Publication is atomic and cannot replace an existing file. On a collision the writer retries with a random suffix, up to eight attempts in total. Use the exact returned name for audits and restore. Existing dumps remain readable. On Linux the volume must support hard links. Windows uses a non-replacing move in the same directory and relies on directory ACLs. Verify the actual volume and access controls before rollout. If publication fails, keep existing archives and check permissions and filesystem support before retrying. Avoid removing a temporary file while its writer may be active.
 

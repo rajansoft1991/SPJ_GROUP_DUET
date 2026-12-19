@@ -149,6 +149,17 @@ func routeName(r *http.Request) string {
 	return "unmatched"
 }
 
+// A method is a client-supplied token, not necessarily a standard HTTP verb.
+func logMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return method
+	default:
+		return "OTHER"
+	}
+}
+
 // Logger writes one structured log line per request.
 func Logger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -164,7 +175,8 @@ func Logger(next http.Handler) http.Handler {
 			status = http.StatusOK
 		}
 		slog.Info("http", "area", requestArea(r.URL.Path), "status", status,
-			"ms", time.Since(start).Milliseconds(), "request_id", id)
+			"ms", time.Since(start).Milliseconds(), "request_id", id,
+			"method", logMethod(r.Method), "path", routeName(r))
 	})
 }
 

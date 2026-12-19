@@ -12,6 +12,13 @@ cat > bin/pg_dump <<'SH'
 #!/bin/sh
 printf '%s' "${WRITER:-fixture}" > "$3"
 if [ "$CASE" = dump ]; then printf 'private-stderr' >&2; exit 1; fi
+if [ "$CASE" = interrupt ]; then
+  printf '%s' "$$" > child.pid
+  printf '%s' "$3" > active.part
+  # Signal only the parent. It must stop and reap the dump before exiting.
+  kill -s "$SIGNAL" "$PPID"
+  exec /bin/sleep 30
+fi
 # Both writers must finish writing before either one can publish.
 if [ "$CASE" = overlap ]; then
   printf '%s' "$3" > "$WRITER.ready"
@@ -40,7 +47,12 @@ esac
 SH
 printf '#!/bin/sh\nexit 7\n' > bin/sleep
 printf '#!/bin/sh\n[ "$CASE" != retention ]\n' > bin/find
-printf '#!/bin/sh\n[ "$CASE" != publish ] && exec /bin/ln "$@"\n' > bin/ln
+cat > bin/ln <<'SH'
+#!/bin/sh
+[ "$CASE" != publish ] || exit 1
+/bin/ln "$@" || exit 1
+if [ "$CASE" = linked ]; then kill -TERM "$PPID"; fi
+SH
 chmod +x bin/*
 for source in scheduled manual; do
   args=()
@@ -101,3 +113,40 @@ files=(backups/spj-2026-12-18_02-30*.dump)
 [[ ${#files[@]} == 3 && ! -s third.err ]]
 if compgen -G 'backups/.spj-*.part.*' >/dev/null; then exit 1; fi
 echo "F31 concurrent and repeated backup publication passed"
+
+# Keep another writer's part and the three completed archives intact on interruption.
+foreign=backups/.spj-2026-12-18_02-30.part.OTHER1
+printf 'other writer' > "$foreign"
+sha256sum "$foreign" "${files[@]}" > protected
+for source in scheduled manual; do
+  args=()
+  if [[ $source == manual ]]; then args=(now); fi
+  for SIGNAL in TERM HUP INT; do
+    case "$SIGNAL" in TERM) want=143 ;; HUP) want=129 ;; INT) want=130 ;; esac
+    rc=0
+    CASE=interrupt SIGNAL="$SIGNAL" timeout -k 2s 8s sh job.sh "${args[@]}" >out 2>err || rc=$?
+    [[ $rc == "$want" && ! -e "$(cat active.part)" ]]
+    if kill -0 "$(cat child.pid)" 2>/dev/null; then exit 1; fi
+    "$api" -support <err >bundle 2>receiver
+    cmp bundle receiver
+    [[ $(wc -l < receiver) == 1 ]]
+    grep -Fq '"kind":"backup_failed"' receiver
+    grep -Fq "\"source\":\"$source\"" receiver
+    grep -Fq '"stage":"dump"' receiver
+    sha256sum --check --quiet protected
+    parts=(backups/.spj-*.part.*)
+    complete=(backups/*.dump)
+    [[ ${#parts[@]} == 1 && ${#complete[@]} == 3 ]]
+  done
+done
+
+# A signal just after ln must remove only the temporary link.
+rc=0
+CASE=linked WRITER=published timeout -k 2s 8s sh job.sh now >out 2>err || rc=$?
+[[ $rc == 143 ]]
+sha256sum --check --quiet protected
+parts=(backups/.spj-*.part.*)
+complete=(backups/*.dump)
+[[ ${#parts[@]} == 1 && ${#complete[@]} == 4 ]]
+[[ $(grep -lx published "${complete[@]}" | wc -l) == 1 ]]
+echo "F31 signal cleanup, child exit and archive isolation passed"

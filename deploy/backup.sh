@@ -18,6 +18,29 @@ failure() {
 }
 chown "$API_UID:$API_UID" /backups || { failure directory; exit 1; }
 
+# Only this invocation owns the mktemp name. Never sweep a shared backup folder.
+part=
+dump_pid=
+cleanup_part() {
+	[ -n "$part" ] || return 0
+	rm -f "$part" || return 1
+	part=
+}
+
+stop_backup() {
+	trap '' HUP INT TERM
+	if [ -n "$dump_pid" ]; then
+		kill -TERM "$dump_pid" 2>/dev/null || :
+		wait "$dump_pid" 2>/dev/null || :
+		failure dump || :
+	fi
+	exit "$1"
+}
+trap 'cleanup_part' 0
+trap 'stop_backup 129' HUP
+trap 'stop_backup 130' INT
+trap 'stop_backup 143' TERM
+
 # A same-directory hard link publishes a complete file atomically without
 # overwriting a concurrent run. The first writer keeps the familiar name.
 publish() {
@@ -35,22 +58,28 @@ dump() {
 	# Each run owns a distinct temporary path outside the *.dump inventory.
 	part=$(mktemp "/backups/.spj-$stamp.part.XXXXXX") || { failure directory; return 1; }
 	# The scheduler calls dump in a conditional, so set -e alone cannot guard these steps.
-	if ! pg_dump -Fc -f "$part"; then
-		rm -f "$part" || :
+	# Waiting on an asynchronous child lets sh handle signals sent to the shell alone.
+	pg_dump -Fc -f "$part" &
+	dump_pid=$!
+	status=0
+	wait "$dump_pid" || status=$?
+	dump_pid=
+	if [ "$status" -ne 0 ]; then
+		cleanup_part || :
 		failure dump
 		return 1
 	fi
 	if ! chown "$API_UID:$API_UID" "$part"; then
-		rm -f "$part" || :
+		cleanup_part || :
 		failure ownership
 		return 1
 	fi
 	if ! publish; then
-		rm -f "$part" || :
+		cleanup_part || :
 		failure publish
 		return 1
 	fi
-	rm -f "$part" || { failure publish; return 1; }
+	cleanup_part || { failure publish; return 1; }
 	echo "backup written: $file ($(du -h "$file" | cut -f1))"
 	if ! find /backups -name 'spj-*.dump' -mtime +"${BACKUP_KEEP_DAYS:-14}" -delete; then
 		failure retention

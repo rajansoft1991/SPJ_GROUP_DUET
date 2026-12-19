@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
 	"spjerp/internal/httpx"
@@ -23,10 +24,12 @@ func TestSupportIncident(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 
 	var id string
-	h := httpx.Logger(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := chi.NewRouter()
+	h.Use(httpx.Logger)
+	h.Post("/api/v1/c/{company}/admin/backups/{file}/restore", func(w http.ResponseWriter, r *http.Request) {
 		id = middleware.GetReqID(r.Context())
 		httpx.Internal(w, r, errors.New("private-error"))
-	}))
+	})
 	req := httptest.NewRequest("POST", "/api/v1/c/private-tenant/admin/backups/private-file/restore?token=private-query", strings.NewReader("private-body"))
 	req.Header.Set("X-Request-ID", "private-header")
 	req.Header.Set("Authorization", "Bearer private-bearer")
@@ -36,11 +39,14 @@ func TestSupportIncident(t *testing.T) {
 		strings.Count(log.String(), "request_id="+id) != 2 || strings.Contains(w.Body.String(), "private") {
 		t.Fatal("incident is not safely traceable across response, handler error and access log")
 	}
+	if !strings.Contains(log.String(), "request_id="+id+" method=POST path=/api/v1/c/{company}/admin/backups/{file}/restore\n") || strings.Contains(log.String(), "private") {
+		t.Fatal("expected the registered route and method without private request data")
+	}
 	if err := supportBundle(&log, &bundle, &receiver); err != nil {
 		t.Fatal(err)
 	}
 	for _, b := range []*bytes.Buffer{&bundle, &receiver} {
-		if strings.Contains(b.String(), "private") {
+		if strings.Contains(b.String(), "private") || strings.Contains(b.String(), "/api/") || strings.Contains(b.String(), "POST") {
 			t.Fatal("sensitive information in support output")
 		}
 		dec := json.NewDecoder(b)
@@ -70,6 +76,9 @@ func TestSupportSignals(t *testing.T) {
 		"pool busy=0 max=20 waits=124 ready=true",
 		"pool busy=21 max=20 waits=123 ready=false",
 		"http area=other status=500 ms=1" + id + " private-extra",
+		"http area=other status=500 ms=1" + id + " method=PRIVATE path=/files/{id}",
+		"http area=other status=500 ms=1" + id + " method=GET path=/files/{id}?private=token",
+		"http area=other status=500 ms=1" + id + " method=GET path=/files/{id} extra=private",
 		"http area=other status=500 ms=1 request_id=private-header",
 		"unrelated private-data",
 	} {
