@@ -325,6 +325,11 @@ same script on GitHub with both real Dockerfiles. Results: see the PR descriptio
 - **"Unchanged" errs on the safe side.** Any committed transaction in the window (autovacuum, a manual
   query) or any sequence use, even by an aborted insert, turns a back-out into an unresolved stop that
   needs the owner. It can never turn a change into a back-out.
+- **A new version that writes while its checks fail is never backed out.** The API marks pending
+  security notifications as sent once a minute; if any are pending when a new version starts and then
+  fails its checks, the deploy ends unresolved instead of backed out. The same happens when autovacuum
+  runs during the minutes the new version is checked (its transactions count too): seen in some local
+  test runs, safe, but it needs the owner. The test for this back-out pauses autovacuum for that deploy.
 - **Deploying main = trusting main.** The gate runs the `deploy.sh` of the commit already on the server, and the
   deployed code runs as containers. Only reviewed, merged commits reach main (owner merges).
 - **Maintenance login reaches owner rights** (F10 design for the in-app restore), see section 1.

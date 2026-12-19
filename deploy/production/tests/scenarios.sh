@@ -558,12 +558,22 @@ if want cr4; then
 fi
 
 if want health; then
+	# A new version that writes while it runs is never backed out (Correction Round 4). The API sends
+	# pending security notifications once a minute (it marks them notified: a write), so the
+	# no-write back-out is tested with none pending; the case with a write is scenario cr3 (5b).
+	pend=$(dcp exec -T db psql -X -U spj -d spj -Atc "UPDATE security_incidents SET notified_at = now() WHERE notified_at IS NULL" < /dev/null 2>/dev/null)
+	echo "pending security notifications marked sent before the test: ${pend:-none}"
+	# Autovacuum's own transactions (in any database of the server) also count as a change, which
+	# makes this result depend on timing in a young test server (some local runs ended unresolved:
+	# safe, but not what this test checks). Autovacuum is paused for this one deploy only.
+	dcp exec -T db psql -X -q -U spj -d spj -c "ALTER SYSTEM SET autovacuum = off" -c "SELECT pg_reload_conf()" < /dev/null >/dev/null
 	cp "$work/frontend/Dockerfile" "$T/Dockerfile.web"
 	sed -i 's#^CMD \["node", "server.js"\]#CMD ["node", "-e", "setTimeout(()=>{},1e9)"]#' "$work/frontend/Dockerfile"
 	tip=$(commit "test: web never healthy")
 	before=$(current)
 	SPJ_HEALTH_WAIT=60 deploy "$tip" 16
 	check "health failure (no migration): previous release verified serving" bash -c "$(declare -f last_result last_detail verified_back_out); SPJ_LOG_DIR=$SPJ_LOG_DIR SPJ_VAR=$SPJ_VAR verified_back_out health-failed && [ \"$(current)\" = $before ]"
+	dcp exec -T db psql -X -q -U spj -d spj -c "ALTER SYSTEM RESET autovacuum" -c "SELECT pg_reload_conf()" < /dev/null >/dev/null
 	check "health failure: serving again" bash -c "for i in \$(seq 40); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' spj-web-1)\" = healthy ] && exit 0; sleep 3; done; exit 1"
 	cp "$T/Dockerfile.web" "$work/frontend/Dockerfile"
 	tip=$(commit "test: web fixed"); deploy "$tip" 17; check "fixed web deploys" test "$(current)" = "$tip"
