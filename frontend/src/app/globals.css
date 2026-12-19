@@ -127,6 +127,9 @@ html[data-density="compact"] { font-size: 14.5px; --nav-item-h: 2.05rem; }
 
 @layer base {
   * { border-color: var(--border); }
+  /* Contain absolute screen-reader labels in the scrollable table.
+     Otherwise a trailing action heading can widen the entire page. */
+  th:has(> .sr-only) { position: relative; }
   html { color-scheme: light; }
   html.dark { color-scheme: dark; }
   body {

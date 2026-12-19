@@ -1,8 +1,32 @@
 # F33 · Accessibility and platform coverage
 
-Status on 18 December 2026 remains open. The [target matrix](TECHNICAL_BASELINE.md#owner-targets) requires real devices.
+Status on 19 December 2026 remains open. The [target matrix](TECHNICAL_BASELINE.md#owner-targets) requires real devices.
 
-## Keyboard issue and regression
+## Automated browser record, 19 December 2026
+
+On Windows, headless Google Chrome 159.0.8154.59 and Edge 159.0.4402.55 ran the built frontend, local
+API and isolated PostgreSQL 17 demo cluster. The revision is the commit introducing this record on top
+of `cfeb4e6`. These are real browser engines with automated inputs and simulated viewports.
+
+- Before the fix, signing out of the company picker and signing in as the store user left an administrator
+  and five companies visible in a second tab. Now a successful sign-out or sign-in invalidates peer tabs.
+  Tested with an unsaved journal in the second tab. Sign out, sign in as the restricted store user, go
+  Back, refresh both tabs and revisit the old journal URL. No old form returned, and the old action was denied.
+  A change of user discards the old session's drafts. Save work in all tabs before signing out.
+- A draft previously lacked a leave guard on the account and command menus. Type a unique narration, cancel
+  both company switches, then change navigation style. The same draft and context remained. Component tests
+  also cover accepting the switches.
+- The accessible Remove header previously widened a 375 px journal page to 821 px. At 375x812, 812x375,
+  683x384 and 1366x768 the document now fits and the wide grid can scroll within its own container.
+  Sign-in also covered 768x1024, Tab/Shift+Tab, focus outline, Enter/Space and a simulated touch toggle.
+- Post a balanced synthetic journal draft. Drop the HTTP 201 response after the API has committed.
+  Check that the error and input remain, then retry. Both requests used the same idempotency key.
+  For each unique narration the database showed one journal and one creation audit event.
+
+These checks do not cover physical touch, native 200% zoom, the full offline interval or physical device
+coverage. The manual rows below remain open. Use test data only.
+
+## Earlier keyboard issue and regression (18 December 2026)
 
 The shared password reveal button had a negative tab index. A keyboard user tabbing from the password skipped the visibility control and reached the submit button. This affected sign-in and the other forms using PasswordInput. Restored the native button's place in the tab order, gave it a visible focus outline, linked it to the input ID when supplied and disabled it along with its input.
 
