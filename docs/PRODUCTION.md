@@ -312,6 +312,11 @@ same PostgreSQL 17 client tools); the web image was the real Dockerfile. The `in
 same script on GitHub with both real Dockerfiles. Results: see the PR description and the handoff
 (docs/handoffs/INFRA-01.md).
 
+**Correction Round 4 evidence.** Code head `6242837f3cec40e0ed020044014afad059244797` (the commit after it
+changes only this runbook and the handoff): CI run 50505450008, 8 of 8 jobs passed; infrastructure run
+50505450005: ShellCheck passed, static tests 53 of 53, scenarios 144 of 144 with the real Dockerfiles.
+Local sandbox (non-root docker-group user, stand-in API image): scenarios 144 of 144.
+
 ## 8. Remaining risks and gaps
 
 - **Docker group = root.** Anyone with a shell as `spjdeploy` is root. The gate limits both GitHub keys; keep

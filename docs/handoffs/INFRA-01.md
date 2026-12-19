@@ -44,6 +44,11 @@ Docs reconciled: `docs/PRODUCTION.md` owner steps (bootstrap check, two keys, en
 | 2 medium | A manual dispatch or another workflow in `production-server` could replace a pending automatic run | **Confirmed** by the code (`server-check.yml` and `deploy.yml` shared `production-server` with the default queue) and GitHub's documentation (default: one pending run, a newer pending run cancels the older). Not executable from a PR (dispatch needs main). | `deploy.yml`: own group `production-deploy`, `queue: max`; server check: own group `production-check`; server lock busy → exit 75, the deploy job retries every 60 s for 30 min. | Workflow policy (queue, groups unique, retry); scenarios `concurrent` (exit 75) and `cr4` (busy through the gate → 75, nothing changed; retry deploys). |
 | 3 medium | Stale success status could suppress a needed redeploy | **Partly confirmed.** The status only suppresses automatic runs for that commit, and only after a manual rollback is it stale; an automatic redeploy there would undo the operator's rollback, so it stays suppressed by design, and a manual dispatch never reads the status. The real defect was on the server: after `spj-ops rollback`, `current_commit` still named the rolled-back-from commit, so every later deploy was refused (images not that commit), including the manual redeploy. | `spj-ops rollback` sets `current_commit` to the rolled-back-to commit (`previous_commit` to the old one); restore and rollback write `manual-*` lines in `deploy.log`. | Scenario `cr4`: deploy X (with a migration), `spj-ops rollback` to the earlier commit, record follows, deploying X again runs a full verified deploy. Static: manual run ignores the status. |
 
+**Correction Round 4 evidence.** Code head `6242837f3cec40e0ed020044014afad059244797` (the commit after it
+changes only this runbook and the handoff): CI run 50505450008, 8 of 8 jobs passed; infrastructure run
+50505450005: ShellCheck passed, static tests 53 of 53, scenarios 144 of 144 with the real Dockerfiles.
+Local sandbox (non-root docker-group user, stand-in API image): scenarios 144 of 144.
+
 ## Correction Round 3 (CODEX-2 review of fd40565)
 
 | # | Finding | Established | Root-cause change | Tests |
