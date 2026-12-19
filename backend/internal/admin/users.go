@@ -334,7 +334,7 @@ func (h *Handler) checkGrant(w http.ResponseWriter, q *req, in grantInput) (*che
 		invalid(w, map[string]string{"targetId": "A role made for this company can only be granted in this company or its branches."})
 		return nil, false
 	}
-	perms, err := rolePerms(q.ctx, h.pool, in.RoleID)
+	perms, own, err := rolePerms(q.ctx, h.pool, in.RoleID)
 	if err != nil {
 		httpx.Internal(w, q.r, err)
 		return nil, false
@@ -344,7 +344,7 @@ func (h *Handler) checkGrant(w http.ResponseWriter, q *req, in grantInput) (*che
 		httpx.Internal(w, q.r, err)
 		return nil, false
 	}
-	if ok, missing := q.actor.covers(n, perms, caps); !ok {
+	if ok, missing := q.actor.covers(n, perms, caps, own); !ok {
 		forbidden(w, fmt.Sprintf("You cannot grant %s at %s: it includes permissions you do not hold there (%s).", name, n.Name, missing))
 		return nil, false
 	}
@@ -388,7 +388,10 @@ func insertGrant(q *req, tx pgx.Tx, uid uuid.UUID, roleID uuid.UUID, c *checkedG
 		}
 	}
 	_, err = tx.Exec(q.ctx, `UPDATE users SET perm_version = perm_version + 1 WHERE id = $1`, uid)
-	return true, err
+	if err != nil {
+		return false, err
+	}
+	return true, q.checkCombined(tx, c.node, roleID, &id, nil)
 }
 
 func (h *Handler) grantOptions(w http.ResponseWriter, r *http.Request) {
@@ -422,7 +425,7 @@ func (h *Handler) grantOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []roleOption{}
 	for _, role := range roles {
-		perms, err := rolePerms(q.ctx, h.pool, role.ID)
+		perms, own, err := rolePerms(q.ctx, h.pool, role.ID)
 		if err != nil {
 			httpx.Internal(w, r, err)
 			return
@@ -437,7 +440,7 @@ func (h *Handler) grantOptions(w http.ResponseWriter, r *http.Request) {
 			if !t.Allowed || (role.Scope == "company" && t.Level != "company" && t.Level != "branch") {
 				continue
 			}
-			if ok, _ := q.actor.covers(t.node, perms, caps); ok {
+			if ok, _ := q.actor.covers(t.node, perms, caps, own); ok {
 				o.AllowedAt = append(o.AllowedAt, t.key())
 			}
 		}

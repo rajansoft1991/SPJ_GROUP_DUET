@@ -29,7 +29,7 @@ type limitRow struct {
 
 // roleLimits lists every screen that can carry a limit, with the role's limit and whether the
 // role lets its holders approve there at all.
-func (q *req) roleLimits(role *roleRow, granted map[string]authz.Action, caps ceilings) []limitRow {
+func (q *req) roleLimits(role *roleRow, granted map[string]authz.Action, caps ceilings, own map[string]bool) []limitRow {
 	out := make([]limitRow, 0, len(authz.LimitLabels))
 	for res, label := range authz.LimitLabels {
 		row := limitRow{Resource: res, Label: label, CanApprove: granted[res]&authz.Approve != 0}
@@ -37,7 +37,8 @@ func (q *req) roleLimits(role *roleRow, granted map[string]authz.Action, caps ce
 			v := formatPaise(amount)
 			row.MaxAmount = &v
 		}
-		if bound, ok := q.actor.approvalAt(q.scopeNode(role), res); ok && role.CanEdit {
+		if limit := q.actor.at(q.scopeNode(role), res, own[res]).limit; limit != nil && role.CanEdit {
+			bound := *limit
 			row.CanSet = true
 			if bound != authz.NoLimit {
 				v := formatPaise(bound)
@@ -110,14 +111,31 @@ func (h *Handler) saveRoleLimits(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		_, own, err := rolePerms(q.ctx, tx, rid)
+		if err != nil {
+			return err
+		}
+		var changed []string
 		// This is replacement, so omission (including a blank input) means unlimited.
 		for resource, amount := range before {
-			if amount != next.amount(resource) && !q.actor.mayDelegate(q.scopeNode(role), resource, next.amount(resource)) {
+			if amount == next.amount(resource) {
+				continue
+			}
+			if own[resource] {
+				changed = append(changed, resource)
+			}
+			if !q.actor.at(q.scopeNode(role), resource, own[resource]).allows(next.amount(resource)) {
 				return errDelegation
 			}
 		}
 		for resource, amount := range next {
-			if _, exists := before[resource]; !exists && !q.actor.mayDelegate(q.scopeNode(role), resource, amount) {
+			if _, exists := before[resource]; exists {
+				continue
+			}
+			if own[resource] {
+				changed = append(changed, resource)
+			}
+			if !q.actor.at(q.scopeNode(role), resource, own[resource]).allows(amount) {
 				return errDelegation
 			}
 		}
@@ -136,6 +154,9 @@ func (h *Handler) saveRoleLimits(w http.ResponseWriter, r *http.Request) {
 			}
 			set[authz.LimitLabels[res]] = formatPaise(p)
 		}
+		if err := q.checkCombined(tx, q.scopeNode(role), rid, nil, changed); err != nil {
+			return err
+		}
 		q.audit(tx, "role.approval_limits_saved", "role", rid.String(), map[string]any{"role": role.Name, "limits": set})
 		return nil
 	})
@@ -148,12 +169,12 @@ func (h *Handler) saveRoleLimits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.engine.BumpEpoch()
-	granted, err := rolePerms(q.ctx, h.pool, rid)
+	granted, own, err := rolePerms(q.ctx, h.pool, rid)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
-	limits := q.roleLimits(role, granted, next)
+	limits := q.roleLimits(role, granted, next, own)
 	httpx.JSON(w, http.StatusOK, map[string]any{"limits": limits})
 }
 

@@ -161,20 +161,30 @@ func (o *orgNodes) nodeOf(cols [6]*uuid.UUID) (node, bool) {
 
 // actor is the signed-in admin, with every permission they hold at each node of this company's tree.
 type actor struct {
-	p        *auth.Principal
-	nodes    *orgNodes
-	approval map[string]ceilings
-	held     map[string]map[string]authz.Action // node key -> resource -> actions
+	p      *auth.Principal
+	nodes  *orgNodes
+	grants map[string]map[string][]authority
+}
+
+// Keep the amount with the record scope that supplied it. A full VIEW in
+// another role cannot turn an own-only APPROVE into a full approval ceiling.
+type authority struct {
+	bits  authz.Action
+	own   bool
+	limit *int64
 }
 
 func loadActor(ctx context.Context, db *pgxpool.Pool, p *auth.Principal, nodes *orgNodes) (*actor, error) {
-	a := &actor{approval: map[string]ceilings{}, p: p, nodes: nodes, held: map[string]map[string]authz.Action{}}
+	a := &actor{p: p, nodes: nodes, grants: map[string]map[string][]authority{}}
 	if p.SuperAdmin {
 		return a, nil
 	}
 	rows, err := db.Query(ctx,
 		`SELECT ra.group_id, ra.category_id, ra.sub_category_id, ra.business_type_id, ra.company_id, ra.branch_id,
-		        r.code, bit_or(ac.bit),
+		        r.code, EXISTS (
+                    SELECT 1 FROM role_permissions restricted
+                    WHERE restricted.role_id=rp.role_id AND restricted.resource_id=rp.resource_id
+                      AND restricted.scope='own'), bit_or(ac.bit),
 		        CASE WHEN bool_or(l.role_id IS NULL) FILTER (WHERE ac.code = 'APPROVE') THEN -1
 		             ELSE max((l.max_amount * 100)::bigint) FILTER (WHERE ac.code = 'APPROVE') END
 		   FROM role_assignments ra
@@ -188,7 +198,7 @@ func loadActor(ctx context.Context, db *pgxpool.Pool, p *auth.Principal, nodes *
 		                       AND o.action_id = ac.id AND o.effect = 'deny'
 		                       AND (o.expires_at IS NULL OR o.expires_at > now()))
 		    AND NOT EXISTS (SELECT 1 FROM role_assignment_types rat WHERE rat.assignment_id = ra.id)
-		  GROUP BY 1, 2, 3, 4, 5, 6, 7`, p.UserID, nodes.company.ID)
+		  GROUP BY 1, 2, 3, 4, 5, 6, 7, 8`, p.UserID, nodes.company.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -196,9 +206,10 @@ func loadActor(ctx context.Context, db *pgxpool.Pool, p *auth.Principal, nodes *
 	for rows.Next() {
 		var cols [6]*uuid.UUID
 		var resource string
+		var own bool
 		var bits int64
 		var limit *int64
-		if err := rows.Scan(&cols[0], &cols[1], &cols[2], &cols[3], &cols[4], &cols[5], &resource, &bits, &limit); err != nil {
+		if err := rows.Scan(&cols[0], &cols[1], &cols[2], &cols[3], &cols[4], &cols[5], &resource, &own, &bits, &limit); err != nil {
 			return nil, err
 		}
 		if authz.AccessScopeEnforced() && (cols[1] != nil || cols[2] != nil || cols[3] != nil) {
@@ -208,77 +219,96 @@ func loadActor(ctx context.Context, db *pgxpool.Pool, p *auth.Principal, nodes *
 		if !ok {
 			continue // a grant elsewhere in the group; it gives no rights here
 		}
-		if a.held[n.key()] == nil {
-			a.held[n.key()] = map[string]authz.Action{}
+		if a.grants[n.key()] == nil {
+			a.grants[n.key()] = map[string][]authority{}
 		}
-		a.held[n.key()][resource] |= authz.Action(bits)
-		if limit != nil && (n.Level == "group" || n.Level == "company" || n.Level == "branch") {
-			if a.approval[n.key()] == nil {
-				a.approval[n.key()] = ceilings{}
-			}
-			a.approval[n.key()][resource] = *limit
+		if n.Level != "group" && n.Level != "company" && n.Level != "branch" {
+			limit = nil
 		}
+		byResource := a.grants[n.key()]
+		byResource[resource] = append(byResource[resource], authority{bits: authz.Action(bits), own: own, limit: limit})
 	}
 	return a, rows.Err()
 }
 
-// heldAt merges what the actor holds at n and at every node above it.
-func (a *actor) heldAt(n node) map[string]authz.Action {
-	out := map[string]authz.Action{}
+// at combines only grants covering the requested record scope at this
+// node or an ancestor. An absent approval is distinct from a zero ceiling.
+func (a *actor) at(n node, resource string, own bool) authority {
+	if a.p.SuperAdmin {
+		unlimited := int64(authz.NoLimit)
+		return authority{bits: ^authz.Action(0), limit: &unlimited}
+	}
+	var result authority
 	for _, k := range append([]string{n.key()}, n.ancestors...) {
-		for r, bits := range a.held[k] {
-			out[r] |= bits
+		for _, g := range a.grants[k][resource] {
+			if g.own && !own {
+				continue
+			}
+			result.bits |= g.bits
+			if g.limit != nil && !result.allows(*g.limit) {
+				result.limit = g.limit
+			}
 		}
 	}
-	return out
+	if _, scoped := authz.OwnLabels[resource]; scoped && result.bits&authz.View == 0 {
+		return authority{}
+	}
+	return result
 }
 
-// can reports whether the actor holds the action on the resource at n (or above it).
+func (g authority) allows(requested int64) bool {
+	return g.limit != nil && (*g.limit == authz.NoLimit || (requested != authz.NoLimit && requested <= *g.limit))
+}
+
 func (a *actor) can(n node, resource string, act authz.Action) bool {
-	return a.p.SuperAdmin || a.heldAt(n)[resource]&act == act
+	return a.at(n, resource, false).bits&act == act
 }
 
 // covers reports whether the actor already holds every permission of a role at n, so handing
 // the role out (or adding to it) cannot give anyone more than the actor has. It returns the
 // first missing permission for the error message.
-func (a *actor) covers(n node, perms map[string]authz.Action, caps ceilings) (bool, string) {
+func (a *actor) covers(n node, perms map[string]authz.Action, caps ceilings, own map[string]bool) (bool, string) {
 	if a.p.SuperAdmin {
 		return true, ""
 	}
-	held := a.heldAt(n)
 	for r, bits := range perms {
-		if bits&authz.Approve != 0 && !a.mayDelegate(n, r, caps.amount(r)) {
+		held := a.at(n, r, own[r])
+		if bits&authz.Approve != 0 && !held.allows(caps.amount(r)) {
 			return false, r + " approval limit"
 		}
-		if missing := bits &^ held[r]; missing != 0 {
+		if missing := bits &^ held.bits; missing != 0 {
 			return false, fmt.Sprintf("%s %s", r, missing.Names()[0])
 		}
 	}
 	return true, ""
 }
 
-// rolePerms returns a role's permissions as resource -> actions.
-func rolePerms(ctx context.Context, q interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, roleID uuid.UUID) (map[string]authz.Action, error) {
-	rows, err := q.Query(ctx,
-		`SELECT r.code, bit_or(a.bit)
-		   FROM role_permissions rp JOIN resources r ON r.id = rp.resource_id JOIN actions a ON a.id = rp.action_id
-		  WHERE rp.role_id = $1 GROUP BY r.code`, roleID)
+// Read scope and bits in one snapshot. Match authz.ownTail: the VIEW row
+// controls the screen even if older action rows have inconsistent scopes.
+// A missing VIEW cannot qualify an own-only delegation.
+func rolePerms(ctx context.Context, q querier, roleID uuid.UUID) (map[string]authz.Action, map[string]bool, error) {
+	rows, err := q.Query(ctx, `SELECT r.code,bit_or(a.bit),bool_or(rp.scope='own' AND a.code='VIEW')
+        FROM role_permissions rp JOIN resources r ON r.id=rp.resource_id JOIN actions a ON a.id=rp.action_id
+        WHERE rp.role_id=$1 GROUP BY r.code`, roleID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	out := map[string]authz.Action{}
+	own := map[string]bool{}
 	for rows.Next() {
 		var r string
 		var bits int64
-		if err := rows.Scan(&r, &bits); err != nil {
-			return nil, err
+		var restricted bool
+		if err := rows.Scan(&r, &bits, &restricted); err != nil {
+			return nil, nil, err
 		}
 		out[r] = authz.Action(bits)
+		if _, ok := authz.OwnLabels[r]; ok && restricted {
+			own[r] = true
+		}
 	}
-	return out, rows.Err()
+	return out, own, rows.Err()
 }
 
 // A ceiling belongs to one resource and one place. A company ceiling cannot
@@ -290,32 +320,6 @@ func (c ceilings) amount(resource string) int64 {
 		return v
 	}
 	return authz.NoLimit
-}
-
-func (a *actor) approvalAt(n node, resource string) (int64, bool) {
-	if a.p.SuperAdmin {
-		return authz.NoLimit, true
-	}
-	var best int64
-	found := false
-	for _, key := range append([]string{n.key()}, n.ancestors...) {
-		v, ok := a.approval[key][resource]
-		if !ok {
-			continue
-		}
-		if v == authz.NoLimit {
-			return v, true
-		}
-		if !found || v > best {
-			best, found = v, true
-		}
-	}
-	return best, found
-}
-
-func (a *actor) mayDelegate(n node, resource string, requested int64) bool {
-	limit, ok := a.approvalAt(n, resource)
-	return ok && (limit == authz.NoLimit || (requested != authz.NoLimit && requested <= limit))
 }
 
 func roleCeilings(ctx context.Context, q querier, id uuid.UUID) (ceilings, error) {
@@ -337,7 +341,71 @@ func roleCeilings(ctx context.Context, q querier, id uuid.UUID) (ceilings, error
 	return out, rows.Err()
 }
 
-var errDelegation = errors.New("the role would exceed your permissions or approval limit at this level")
+// Runtime ownership uses VIEW across roles. An own-only approval can
+// therefore become unrestricted when combined with another role's full
+// VIEW, in either assignment order. Check affected holders after their
+// perm_version update (the shared user-row lock), before committing.
+// For a grant restrict this to the new assignment. For edits restrict it
+// to changed screens. Copies have no holders until they are assigned.
+func (q *req) checkCombined(tx pgx.Tx, n node, role uuid.UUID, assignment *uuid.UUID, changed []string) error {
+	if q.p.SuperAdmin || (assignment == nil && len(changed) == 0) {
+		return nil
+	}
+	rows, err := tx.Query(q.ctx, `
+        SELECT DISTINCT r.code, a.bit, (lim.max_amount*100)::bigint
+          FROM role_assignments x
+          JOIN role_assignments y ON y.user_id=x.user_id AND y.role_id<>x.role_id
+          JOIN role_permissions p ON p.role_id=x.role_id
+          JOIN role_permissions own_view ON own_view.role_id=p.role_id AND own_view.resource_id=p.resource_id
+            AND own_view.scope='own'
+          JOIN actions a ON a.id=p.action_id
+          JOIN resources r ON r.id=p.resource_id
+          JOIN role_permissions v ON v.role_id=y.role_id AND v.resource_id=p.resource_id AND v.scope='all'
+          JOIN actions view_action ON view_action.id=v.action_id AND view_action.code='VIEW' AND own_view.action_id=view_action.id
+          LEFT JOIN role_approval_limits lim ON lim.role_id=p.role_id AND lim.resource_id=p.resource_id
+          LEFT JOIN branches bx ON bx.id=x.branch_id
+          LEFT JOIN branches by_branch ON by_branch.id=y.branch_id
+          LEFT JOIN companies cx ON cx.id=COALESCE(x.company_id,bx.company_id)
+          LEFT JOIN companies cy ON cy.id=COALESCE(y.company_id,by_branch.company_id)
+         WHERE ($1=x.role_id OR $1=y.role_id)
+           AND ($2::uuid IS NULL OR x.id=$2 OR y.id=$2)
+           AND ($3::text[] IS NULL OR r.code=ANY($3))
+           AND GREATEST(current_date,x.valid_from,y.valid_from)<=LEAST(
+                COALESCE(x.valid_to,'infinity'),COALESCE(y.valid_to,'infinity'))
+           AND (x.branch_id IS NULL OR y.branch_id IS NULL OR x.branch_id=y.branch_id)
+           AND (cx.id IS NULL OR cy.id IS NULL OR cx.id=cy.id)
+           AND COALESCE(COALESCE(x.group_id,cx.group_id)=COALESCE(y.group_id,cy.group_id),true)
+           AND (NOT EXISTS(SELECT 1 FROM role_assignment_types WHERE assignment_id=x.id)
+             OR NOT EXISTS(SELECT 1 FROM role_assignment_types WHERE assignment_id=y.id)
+             OR EXISTS(SELECT 1 FROM role_assignment_types tx JOIN role_assignment_types ty USING(business_type_id)
+                       WHERE tx.assignment_id=x.id AND ty.assignment_id=y.id))`, role, assignment, changed)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var res string
+		var bit int64
+		var limit *int64
+		if err := rows.Scan(&res, &bit, &limit); err != nil {
+			return err
+		}
+		if _, ok := authz.OwnLabels[res]; !ok {
+			continue
+		}
+		full := q.actor.at(n, res, false)
+		amount := int64(authz.NoLimit)
+		if limit != nil {
+			amount = *limit
+		}
+		if full.bits&authz.Action(bit) == 0 || (authz.Action(bit) == authz.Approve && !full.allows(amount)) {
+			return errDelegation
+		}
+	}
+	return rows.Err()
+}
+
+var errDelegation = errors.New("the role would exceed your permissions, record scope or approval limit at this level")
 
 // Permission and limit replacements use this same lock. Never rely on the
 // options shown in an earlier request when copying or assigning a role.
@@ -354,7 +422,7 @@ func (q *req) checkRoleTx(tx pgx.Tx, n node, id uuid.UUID) error {
 	if err := lockRole(q.ctx, tx, id); err != nil {
 		return err
 	}
-	perms, err := rolePerms(q.ctx, tx, id)
+	perms, own, err := rolePerms(q.ctx, tx, id)
 	if err != nil {
 		return err
 	}
@@ -362,7 +430,7 @@ func (q *req) checkRoleTx(tx pgx.Tx, n node, id uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if ok, _ := q.actor.covers(n, perms, caps); !ok {
+	if ok, _ := q.actor.covers(n, perms, caps, own); !ok {
 		return errDelegation
 	}
 	return nil

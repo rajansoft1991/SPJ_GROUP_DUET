@@ -839,4 +839,226 @@ func f24cr1(t *testing.T, access, op string) {
 			t.Errorf("superadmin unlimited control: %d", st)
 		}
 	})
+	t.Run("own delegation preserves record scope and ceiling", func(t *testing.T) {
+		const res = "sales.invoice"
+		admin := base + "/admin"
+		roles := admin + "/roles"
+		makeRole := func(code, bits string, limited bool, cap int) uuid.UUID {
+			var records []string
+			if limited {
+				records = []string{res}
+			}
+			id := f.role(code, map[string]string{res: bits}, records...)
+			f.run(`UPDATE roles SET company_id=$1 WHERE id=$2`, f.co, id)
+			if cap > 0 {
+				f.run(`INSERT INTO role_approval_limits(role_id,resource_id,max_amount) SELECT $1,id,$2 FROM resources WHERE code='sales.invoice'`, id, cap)
+			}
+			return id
+		}
+		const actions = "VIEW,READ,APPROVE"
+		manager := f.role("OWN_MGR", map[string]string{"admin.user": "VIEW,READ,CREATE,EDIT", "admin.role": "VIEW,READ,EDIT,CREATE"})
+		editor := func(name string, ids ...uuid.UUID) *http.Client {
+			uid := f.user(name)
+			f.grant(uid, manager, "company_id", f.co)
+			for _, id := range ids {
+				f.grant(uid, id, "company_id", f.co)
+			}
+			return f.login(name)
+		}
+		bounded := makeRole("OWN_BOUND", actions, true, 1000)
+		unlimited := makeRole("OWN_INF", actions, true, 0)
+		limited := editor("ownbounded", bounded)
+		unbound := editor("ownunbounded", unlimited)
+		mixed := editor("ownmixed", unlimited, lret)
+		target := makeRole("OWN_ALL", actions, false, 1000)
+		peer := makeRole("OWN_PEER", "VIEW,READ", true, 900)
+		empty := makeRole("OWN_EMPTY", "", false, 1000)
+		recipient, holder := f.user("ownrecipient"), f.user("ownholder")
+		f.grant(recipient, ownRole, "company_id", f.co)
+		f.grant(holder, target, "company_id", f.co)
+		request := func(cl *http.Client, method, path string, body any, want int) []byte {
+			t.Helper()
+			st, b := call(t, cl, f.ts.URL, method, path, body, nil)
+			if st != want {
+				t.Errorf("%s %s: HTTP %d, want %d", method, path, st, want)
+			}
+			return b
+		}
+		rolePath := func(id uuid.UUID) string { return roles + "/" + id.String() }
+		grant := func(uid, id uuid.UUID) map[string]any {
+			return map[string]any{"userId": uid, "roleId": id, "level": "company", "targetId": f.co, "allTypes": true}
+		}
+		invite := func(id uuid.UUID, email string) map[string]any {
+			return map[string]any{"fullName": "Synthetic invite", "email": email, "roleId": id, "level": "company", "targetId": f.co, "allTypes": true}
+		}
+		perm := map[string]any{"permissions": map[string][]string{res: {"VIEW", "READ", "APPROVE"}}}
+		limits := func(value string) map[string]any {
+			v := map[string]string{}
+			if value != "omit" {
+				v[res] = value
+			}
+			return map[string]any{"limits": v}
+		}
+		var options struct {
+			Roles []struct {
+				ID        uuid.UUID
+				AllowedAt []string
+			}
+		}
+		if err := json.Unmarshal(request(limited, "GET", admin+"/grant-options", nil, 200), &options); err != nil {
+			t.Fatal(err)
+		}
+		allowed := map[uuid.UUID]bool{}
+		for _, r := range options.Roles {
+			for _, node := range r.AllowedAt {
+				if node == "company:"+f.co.String() {
+					allowed[r.ID] = true
+				}
+			}
+		}
+		if allowed[target] || !allowed[peer] || allowed[unlimited] {
+			t.Error("grant options lost record scope or ceiling")
+		}
+		checkBound := func(cl *http.Client, id uuid.UUID, can bool, max string) {
+			t.Helper()
+			var detail struct {
+				Modules []struct {
+					Resources []struct {
+						Code      string
+						Grantable []string
+					}
+				}
+				Limits []struct {
+					Resource, EditorMax string
+					CanSet              bool
+				}
+			}
+			if err := json.Unmarshal(request(cl, "GET", rolePath(id), nil, 200), &detail); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, m := range detail.Modules {
+				for _, r := range m.Resources {
+					if r.Code == res {
+						found = true
+						if strings.Contains(strings.Join(r.Grantable, ","), "APPROVE") != can {
+							t.Error("approval picker lost scope")
+						}
+					}
+				}
+			}
+			if !found {
+				t.Error("missing invoice screen")
+			}
+			for _, l := range detail.Limits {
+				if l.Resource == res {
+					if l.CanSet != can || l.EditorMax != max {
+						t.Errorf("editor bound = %v/%s, want %v/%s", l.CanSet, l.EditorMax, can, max)
+					}
+					return
+				}
+			}
+			t.Error("missing approval setting")
+		}
+		checkBound(limited, target, false, "")
+		checkBound(limited, peer, true, "1000.00")
+		checkBound(mixed, target, true, "1000.00")
+		small := f.draft(f.mix, f.ret, "OWNSMALL", "100", false)
+		big := f.draft(f.mix, f.ret, "OWNBIG", "1500", false)
+		startSmall, startBig := status(small), status(big)
+		recipientClient, holderClient := f.login("ownrecipient"), f.login("ownholder")
+		for _, cl := range []*http.Client{limited, unbound, recipientClient} {
+			request(cl, "GET", invoices+"/"+small, nil, 404)
+		}
+		approve := func(cl *http.Client, id string, want int) {
+			t.Helper()
+			b := request(cl, "POST", invoices+"/"+id+"/approve", map[string]any{}, want)
+			if want == 403 && !strings.Contains(string(b), "approval_limit") {
+				t.Error("expected approval_limit")
+			}
+		}
+		approve(holderClient, big, 403)
+		request(limited, "POST", admin+"/grants", grant(recipient, target), 403)
+		request(limited, "POST", admin+"/users", invite(target, "ownall@example.invalid"), 403)
+		request(limited, "POST", roles, map[string]any{"code": "OWNBAD", "name": "Broad copy", "copyFrom": target}, 403)
+		request(limited, "PUT", rolePath(empty)+"/permissions", perm, 403)
+		if count(`SELECT count(*) FROM role_assignments WHERE user_id=$1`, recipient) != 1 ||
+			count(`SELECT count(*) FROM users WHERE email='ownall@example.invalid'`) != 0 ||
+			count(`SELECT count(*) FROM roles WHERE code='OWNBAD'`) != 0 ||
+			count(`SELECT count(*) FROM role_permissions WHERE role_id=$1`, empty) != 0 {
+			t.Error("denied operation persisted")
+		}
+		request(recipientClient, "GET", invoices+"/"+small, nil, 404)
+		request(recipientClient, "POST", invoices+"/"+small+"/approve", map[string]any{}, 403)
+		for _, cl := range []*http.Client{unbound, mixed} {
+			for _, amount := range []string{"1000.01", "", "omit"} {
+				request(cl, "PUT", rolePath(target)+"/limits", limits(amount), 403)
+			}
+		}
+		if count(`SELECT count(*) FROM role_approval_limits WHERE role_id=$1 AND max_amount=1000`, target) != 1 {
+			t.Error("lost approval ceiling")
+		}
+		approve(holderClient, big, 403)
+		if status(small) != startSmall || status(big) != startBig {
+			t.Error("third-party invoice changed")
+		}
+		// Matching own authority can be delegated, including through a copy and an invite.
+		request(limited, "PUT", rolePath(peer)+"/limits", limits("1000"), 200)
+		request(limited, "PUT", rolePath(peer)+"/permissions", perm, 200)
+		request(limited, "POST", roles, map[string]any{"code": "OWNGOOD", "name": "Scoped copy", "copyFrom": peer}, 201)
+		request(limited, "POST", admin+"/users", invite(peer, "ownok@example.invalid"), 201)
+		request(limited, "POST", admin+"/grants", grant(recipient, peer), 201)
+		request(limited, "PUT", rolePath(peer)+"/own", map[string]any{"resources": []string{}}, 403)
+		request(limited, "PUT", rolePath(peer)+"/permissions", map[string]any{"permissions": map[string][]string{res: {"READ", "APPROVE"}}}, 403)
+		request(mixed, "PUT", rolePath(unlimited)+"/own", map[string]any{"resources": []string{}}, 403)
+		if count(`SELECT count(*) FROM role_permissions p JOIN roles r ON p.role_id=r.id JOIN role_approval_limits l ON l.role_id=r.id AND l.resource_id=p.resource_id WHERE r.code IN ('OWNGOOD','OWN_PEER') AND p.scope='own' AND l.max_amount=1000`) != 6 {
+			t.Error("copy or edit changed ownership or limit")
+		}
+		request(recipientClient, "GET", invoices+"/"+small, nil, 404)
+		approve(recipientClient, small, 404)
+
+		// A separate unrestricted VIEW lifts runtime ownership for that
+		// resource. Never compose it with a stronger own-only approval.
+		viewer := f.user("ownviewer")
+		f.grant(viewer, fullv, "company_id", f.co)
+		request(unbound, "POST", admin+"/grants", grant(viewer, unlimited), 403)
+		request(unbound, "POST", admin+"/users", invite(unlimited, "ownviewer.cr1@example.invalid"), 403)
+		if count(`SELECT count(*) FROM role_assignments WHERE user_id=$1`, viewer) != 1 {
+			t.Error("own approval escaped via another role")
+		}
+		viewerClient := f.login("ownviewer")
+		request(viewerClient, "POST", invoices+"/"+big+"/approve", map[string]any{}, 403)
+		// The reverse order must be safe too.
+		request(unbound, "POST", admin+"/grants", grant(recipient, unlimited), 201)
+		request(mixed, "POST", admin+"/grants", grant(recipient, fullv), 403)
+		request(recipientClient, "GET", invoices+"/"+big, nil, 404)
+		cross := makeRole("OWN_CROSS", "VIEW,READ", true, 1000)
+		f.grant(viewer, cross, "company_id", f.co)
+		request(unbound, "PUT", rolePath(cross)+"/permissions", perm, 403)
+		request(mixed, "PUT", rolePath(cross)+"/permissions", perm, 200)
+		request(unbound, "PUT", rolePath(cross)+"/limits", limits("omit"), 403)
+		approve(viewerClient, big, 403)
+		if status(big) != startBig {
+			t.Error("mixed roles widened approval")
+		}
+		approve(holderClient, small, 200)
+		request(mixed, "PUT", rolePath(cross)+"/own", map[string]any{"resources": []string{}}, 200)
+		// Independent branches and disjoint business types do not combine.
+		branchGrant := func(uid, id, branch uuid.UUID, typ ...uuid.UUID) map[string]any {
+			g := grant(uid, id)
+			g["level"], g["targetId"] = "branch", branch
+			if len(typ) > 0 {
+				g["types"], g["allTypes"] = typ, false
+			}
+			return g
+		}
+		split := f.user("ownsplit")
+		f.grant(split, fullv, "branch_id", f.two)
+		request(unbound, "POST", admin+"/grants", branchGrant(split, unlimited, f.mix), 201)
+		request(unbound, "POST", admin+"/grants", branchGrant(split, unlimited, f.two), 403)
+		typed := f.user("owntyped")
+		f.grant(typed, fullv, "branch_id", f.mix, f.who)
+		request(unbound, "POST", admin+"/grants", branchGrant(typed, unlimited, f.mix, f.ret), 201)
+		request(unbound, "POST", admin+"/grants", branchGrant(typed, bounded, f.mix, f.who), 403)
+	})
 }
