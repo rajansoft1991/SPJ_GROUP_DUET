@@ -491,7 +491,7 @@ if want cr3; then
 	before=$(current)
 	fault ready-fails; fault commit-after-start
 	deploy "$tip" 71
-	check "unverified new version that wrote to the database: unresolved, not backed out" bash -c "[ \"$(last_result)\" = unresolved ] && grep -q 'reason=the new version was not verified (the API does not report ready) and changed the database while it ran' $S/FAILED"
+	check "unverified new version that wrote to the database: unresolved, not backed out" bash -c "[ \"$(last_result)\" = unresolved ] && grep -q 'reason=the new version was not verified (the API does not report ready) and changed the database while it ran or it could not be proven unchanged' $S/FAILED"
 	dcp exec -T db psql -X -q -U spj -d spj -c "DROP TABLE IF EXISTS infra01_sneak" >/dev/null
 	check "  operator recovery and resolve" manual_recover
 

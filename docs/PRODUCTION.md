@@ -181,9 +181,10 @@ could be partly committed. So `deploy.sh` proves "nothing changed" with exact so
 statistics counters (Correction Round 4: counters are reported late by a session that stays open, can
 be reset, and do not see sequences; all three were reproduced):
 
-- **Transaction ids.** Every transaction that writes gets an id. `mark_db` runs `ANALYZE` (so that
-  pending statistics work does not commit later), waits until no writing transaction is open, and
-  records the next id. `unchanged_since` requires every id assigned since then to be **aborted**
+- **Transaction ids.** Every transaction that writes gets an id, and ids are shared by every database of
+  the PostgreSQL server. `mark_db` analyzes every database (`vacuumdb --all --analyze-only`, so that
+  pending automatic statistics work, also in `template1` and `postgres`, does not commit later; a run
+  without it showed exactly that), waits until no writing transaction is open, and records the next id. `unchanged_since` requires every id assigned since then to be **aborted**
   (`pg_xact_status`); a committed or still running one, autovacuum's included, counts as a change.
 - **Sequences.** `nextval`/`setval` change a sequence without a transaction id, so every sequence's last
   value is compared.

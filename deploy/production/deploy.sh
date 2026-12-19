@@ -134,9 +134,9 @@ stop_writers() {
 #   - transactions: every transaction that writes anything gets a transaction id; mark_db records
 #     the next id while no writing transaction is open, and unchanged_since requires that every id
 #     assigned since then is ABORTED (pg_xact_status). Committed or still-running ids count as a
-#     change, also those of autovacuum's ANALYZE, which can only turn a back-out into an unresolved
-#     stop. deploy.sh runs ANALYZE itself just before marking, so that pending statistics work does
-#     not misfire later.
+#     change, also those of autovacuum's ANALYZE (in any database of the cluster), which can only turn
+#     a back-out into an unresolved stop. mark_db analyzes every database itself just before marking,
+#     so that pending statistics work does not commit in the window.
 #   - sequences: nextval and setval change a sequence without a transaction id, so every sequence's
 #     last value is compared.
 #   - definitions and rights: a hash of tables, columns, constraints, functions, schemas, triggers,
@@ -167,7 +167,9 @@ SQL
 SEQ_SQL="SELECT md5(coalesce(string_agg(schemaname || '.' || sequencename || '=' || coalesce(last_value::text, 'null'), ',' ORDER BY schemaname, sequencename), '')) FROM pg_sequences"
 # mark_db: prints "XID SEQ CAT", or fails when it cannot be proven that no writing transaction is open.
 mark_db() {
-	q "ANALYZE" >/dev/null || return 1
+	# Statistics for every database of the cluster first (transaction ids are cluster-wide): pending
+	# automatic ANALYZE work, also in template1 and postgres, would otherwise commit in the window.
+	dc exec -T db vacuumdb -U spj --all --analyze-only -q < /dev/null > /dev/null 2>&1 || return 1
 	for _ in 1 2 3 4 5 6 7 8 9 10; do
 		snap=$(q "SELECT pg_snapshot_xmin(pg_current_snapshot()) || ' ' || pg_snapshot_xmax(pg_current_snapshot())") || return 1
 		case "$snap" in *[!0-9\ ]* | "") return 1 ;; esac
@@ -183,17 +185,23 @@ mark_db() {
 	return 1
 }
 # unchanged_since MARK: 0 only when the database is proven unchanged since mark_db printed MARK.
+# UNCHANGED_WHY says what could not be proven.
 unchanged_since() {
+	UNCHANGED_WHY=
 	set -- ${1:-}
-	[ $# -eq 3 ] || return 1
+	[ $# -eq 3 ] || { UNCHANGED_WHY="no mark (a writing transaction was open or the database could not be read before)"; return 1; }
 	x0=$1
-	case "$x0" in "" | *[!0-9]*) return 1 ;; esac
-	x1=$(q "SELECT pg_snapshot_xmax(pg_current_snapshot())") || return 1
-	case "$x1" in "" | *[!0-9]*) return 1 ;; esac
-	n=$(q "SELECT count(*) FROM generate_series($x0::bigint, $x1::bigint - 1) AS x WHERE pg_xact_status(x::text::xid8) IS DISTINCT FROM 'aborted'") || return 1
-	[ "$n" = 0 ] || return 1
-	[ "$(q "$SEQ_SQL")" = "$2" ] || return 1
-	[ "$(q "$CAT_SQL")" = "$3" ] || return 1
+	case "$x0" in "" | *[!0-9]*) UNCHANGED_WHY="no mark"; return 1 ;; esac
+	x1=$(q "SELECT pg_snapshot_xmax(pg_current_snapshot())") || { UNCHANGED_WHY="the transaction counter could not be read"; return 1; }
+	case "$x1" in "" | *[!0-9]*) UNCHANGED_WHY="the transaction counter could not be read"; return 1 ;; esac
+	n=$(q "SELECT count(*) FROM generate_series($x0::bigint, $x1::bigint - 1) AS x WHERE pg_xact_status(x::text::xid8) IS DISTINCT FROM 'aborted'") || { UNCHANGED_WHY="transaction states could not be read"; return 1; }
+	if [ "$n" != 0 ]; then
+		who=$(q "SELECT string_agg(DISTINCT backend_type || coalesce(' ' || nullif(application_name, ''), ''), ', ') FROM pg_stat_activity WHERE backend_xid IS NOT NULL" || true)
+		UNCHANGED_WHY="$n transaction(s) committed or still running since the mark (of $((x1 - x0)) assigned; writing now: ${who:-none})"
+		return 1
+	fi
+	[ "$(q "$SEQ_SQL")" = "$2" ] || { UNCHANGED_WHY="a sequence changed"; return 1; }
+	[ "$(q "$CAT_SQL")" = "$3" ] || { UNCHANGED_WHY="a definition or right changed"; return 1; }
 	return 0
 }
 
@@ -545,7 +553,7 @@ if [ "$rc" != 0 ]; then
 		if unchanged_since "$fp_release"; then
 			back_out release-failed "the release failed before changing anything (schema, rows and rights unchanged)"
 		fi
-		unresolved "the release failed with the schema version unchanged, but the database changed (a committed transaction, a sequence or a definition, for example grants, backfills or a partial change) or that could not be proven, so going back cannot be proven safe"
+		unresolved "the release failed with the schema version unchanged, but the database changed or could not be proven unchanged ($UNCHANGED_WHY; for example grants, backfills or a partial change), so going back cannot be proven safe"
 	fi
 	unresolved "the release failed and the schema changed or cannot be proven unchanged (database $DB_STATE, schema ${schema_after:-unknown})"
 fi
@@ -574,7 +582,7 @@ if [ -n "$bad" ]; then
 		if unchanged_since "$fp_started"; then
 			back_out health-failed "the new version was not verified ($bad), no migration was applied and it changed nothing"
 		fi
-		unresolved "the new version was not verified ($bad) and changed the database while it ran (or that could not be proven), so going back cannot be proven safe"
+		unresolved "the new version was not verified ($bad) and changed the database while it ran or it could not be proven unchanged ($UNCHANGED_WHY), so going back cannot be proven safe"
 	fi
 	unresolved "the new version was not verified ($bad) and migrations were applied ($schema_before -> $schema_after)"
 fi
