@@ -15,7 +15,9 @@ previous pushed SHA.
 | Active independent reviewer and any optional opinions requested by Rajan | |
 | On a review handover, previous reviewer → successor, reviewed SHA and PR evidence link | |
 | Completed checks, open findings and next unchecked item for the successor | |
-| Started from main full SHA | |
+| Cloud session, assigned branch → main and starting main full SHA | |
+| Peer PR, scope boundaries, dependencies, overlap check and intended merge order | |
+| Last verified main SHA included, combined test results and remaining conflicts | |
 | Previous pushed full SHA (after a takeover, the starting SHA; `none` before the first push) | |
 | Per ID: status (VERIFIED, DONE or PENDING with accepted risk), evidence, checks and risks | |
 | Current ID and exact next action | |

@@ -192,6 +192,11 @@ Codex account reviews it. CODEX-1 and CODEX-2 alternate on review, documentation
 of approved work. Neither implements fixes. One independent PASS suffices. Rajan may ask for additional
 opinions and alone decides merges and releases.
 
+Work through GitHub in the cloud only. For new development Claude Duet owns `duet` and Cursor owns `cursor`.
+Each opens its own PR to `main`. Run at most two independent assignments in parallel. Keep dependent work
+sequential. Follow [cloud branches](docs/CONTINUITY.md#cloud-branches), including existing PR exceptions,
+and [merge order](docs/CONTINUITY.md#merge). Never use Rajan's PC or local database.
+
 Read [AGENTS.md](AGENTS.md) at the start, on resume and before any push. Follow the
 [four agent roles](docs/CONTINUITY.md#four-agent-roles), the [Foundation Guide](docs/FOUNDATION_GUIDE.md)
 and the [handoff template](docs/HANDOFF.md).
