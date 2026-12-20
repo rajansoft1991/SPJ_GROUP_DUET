@@ -445,6 +445,81 @@ rc=$(run)
 check "valid rotation control: oldest confirmed copy beyond the minimum is removed" \
 	bash -c "[ ! -e $T/remote/spj-2000-01-01_023000.dump.age ] && [ -e $T/remote/spj-2000-01-20_023000.dump.age ]"
 
+# Minimum 7 with enough confirmed copies that counting the ambiguous object would delete the oldest.
+fresh "OFFSITE_KEEP_MIN=7
+OFFSITE_KEEP_DAYS=1
+"
+rc=$(run)
+for i in 1 2 3 4 5 6; do oldconfirmed "spj-2000-01-0${i}_023000.dump.age" "2000-01-0$i"; done
+oldremote spj-2000-01-08_023000.dump.age 2000-01-08
+sz=$(stat -c %s "$T/remote/spj-2000-01-08_023000.dump.age")
+dg=$(sha256sum < "$T/remote/spj-2000-01-08_023000.dump.age" | cut -d' ' -f1)
+printf 'spj-2000-01-08_023000.dump %s %s\nspj-2000-01-08_023000.dump %s %s\n' "$sz" "$dg" "$((sz + 3))" "$dg" >> "$T/var/state/offsite-sent"
+rc=$(run); rc=$(run)
+check "minimum 7 with six older confirmed copies: ambiguous object is not counted and the oldest stays" \
+	bash -c "[ -e $T/remote/spj-2000-01-01_023000.dump.age ] && [ \$(grep -c '^spj-2000-01-08_023000.dump ' $T/var/state/offsite-sent) = 2 ]"
+
+# B1: a partial compaction read must not publish a shorter ledger.
+if [ -z "$real" ]; then
+	fresh "OFFSITE_KEEP_MIN=7
+OFFSITE_KEEP_DAYS=1
+"
+	rc=$(run)
+	for i in 1 2 3 4 5 6; do oldconfirmed "spj-2000-01-0${i}_023000.dump.age" "2000-01-0$i"; done
+	oldremote spj-2000-01-08_023000.dump.age 2000-01-08
+	sz=$(stat -c %s "$T/remote/spj-2000-01-08_023000.dump.age")
+	dg=$(sha256sum < "$T/remote/spj-2000-01-08_023000.dump.age" | cut -d' ' -f1)
+	printf 'spj-2000-01-08_023000.dump %s %s\nspj-2000-01-08_023000.dump %s %s\n' "$sz" "$dg" "$((sz + 3))" "$dg" >> "$T/var/state/offsite-sent"
+	rc=$(run); rc=$(run)
+	cp "$T/var/state/offsite-sent" "$T/sent.before"
+	mkdir -p "$T/awkbin"
+	cat > "$T/awkbin/awk" <<'SH'
+#!/bin/bash
+if [ "$1" = "{print}" ] && [ -n "${COMPACT_FAIL:-}" ]; then
+	/usr/bin/awk '{print}' | head -n 8
+	exit 1
+fi
+exec /usr/bin/awk "$@"
+SH
+	chmod +x "$T/awkbin/awk"
+	PATH="$T/awkbin:$RPATH:$PATH" REMOTE_DIR=$T/remote SPJ_VAR=$T/var COMPACT_FAIL=1 sh "$script" > "$T/out" 2>&1; rc=$?
+	check "B1: compaction read failure exits nonzero and keeps the previous ledger" \
+		bash -c "[ $rc != 0 ] && cmp -s $T/sent.before $T/var/state/offsite-sent && [ \$(grep -c '^spj-2000-01-08_023000.dump ' $T/var/state/offsite-sent) = 2 ]"
+	rc=$(run)
+	check "B1: the next cycle still keeps both conflicting rows and the oldest good copy" \
+		bash -c "[ -e $T/remote/spj-2000-01-01_023000.dump.age ] && [ \$(grep -c '^spj-2000-01-08_023000.dump ' $T/var/state/offsite-sent) = 2 ]"
+	# failed rename must also keep the ledger
+	cp "$T/var/state/offsite-sent" "$T/sent.before"
+	chmod a-w "$T/var/state"
+	rc=$(run) || true
+	chmod u+w "$T/var/state"
+	check "B1: a failed ledger publish keeps the previous ledger" \
+		bash -c "cmp -s $T/sent.before $T/var/state/offsite-sent"
+else
+	echo "SKIP (real rclone): B1 compaction fault injection"
+fi
+# three ordinary cycles keep ambiguous evidence
+rc=$(run)
+check "B1: a third ordinary cycle still keeps the oldest good copy" \
+	bash -c "[ -e $T/remote/spj-2000-01-01_023000.dump.age ]"
+if [ -z "$real" ]; then
+	fresh
+	rc=$(run)
+	printf 'not a confirmation\n' >> "$T/var/state/offsite-sent"
+	mk spj-2026-12-21_023000.dump now
+	rc=$(run)
+	check "B1: one malformed record stops a fresh unrelated backup from being confirmed" \
+		bash -c "[ $rc != 0 ] && grep -q 'not a confirmation' $T/var/state/offsite-sent && [ ! -e $T/remote/spj-2026-12-21_023000.dump.age ]"
+	fresh
+	rc=$(run)
+	exec 8>"$T/var/state/offsite.lock"
+	flock -n 8
+	rc=$(run) || true
+	flock -u 8
+	check "B1: a concurrent offsite run is refused and changes nothing" \
+		bash -c "[ $rc != 0 ] && grep -q 'another offsite copy is running' $T/out"
+fi
+
 for m in FAILED IN_PROGRESS; do
 	fresh; oldremote spj-2000-01-01_023000.dump.age; touch "$T/var/state/$m"
 	rc=$(run)

@@ -46,7 +46,7 @@ Found during the check (not in the list):
 | `/opt/spj-group-duet` | spjdeploy | Git checkout; `deploy.sh` checks out each deployed commit (detached). |
 | `/var/lib/spj-group-duet/config` | spjdeploy 750 | `compose.env` (domain, APP_ENV, folders, backup times), `api.env` (non-secret API settings), `offsite.env`, `allowed-ssh-keys` (approved keys with their roles). |
 | `/var/lib/spj-group-duet/secrets` | spjdeploy 700, files 600 | `compose.env` (superuser, runtime and maintenance passwords), `owner.env` (schema owner password), `api.env` (JWT_SECRET, MFA_ENCRYPTION_KEY, SMTP_PASSWORD). |
-| `/var/lib/spj-group-duet/state` | spjdeploy 750 | `current_commit`, `previous_commit`, `FAILED`, `IN_PROGRESS`, `protected-backups`, `rolled-back-commits`, `offsite-sent`, `deploy.lock`. None of them may be a link (Correction Round 8: deploys, restores and rollbacks refuse). |
+| `/var/lib/spj-group-duet/state` | spjdeploy 750 | `current_commit`, `previous_commit`, `FAILED`, `IN_PROGRESS`, `protected-backups`, `required-backups`, `PROTECT_FAILED`, `rolled-back-commits`, `offsite-sent`, `deploy.lock`, `offsite.lock`. None of them may be a link (Correction Round 8: deploys, restores and rollbacks refuse). |
 | `/var/lib/spj-group-duet/backups` | 10001 (the API user) | Database dumps (`plain/`, `meta/` inside). |
 | `/var/log/spj-group-duet` | spjdeploy 750 | `deploy.log` (one JSON line per deploy attempt), `deploy-*.log` (full output, last 50), `ssh-gate.log`, `disk.log`. |
 | Docker volume `spj_db-data` | Docker | PostgreSQL data. `caddy-data` holds the certificates. |
@@ -316,10 +316,25 @@ and `spj-ops` records `FAILED`. `spj-ops rollback` resolves the target once and 
 commit id to `rollback.sh`, which refuses a branch or other moving name. Success is not reported as a
 normal next deploy while an earlier marker is still open. The protected-backup list is rewritten with
 one name per line, including when the previous last line had no newline; a failed write is recorded
-as `backups_protected=NO`, and `resolve` refuses while that record or a malformed list remains.
+as `backups_protected=NO` and in `state/PROTECT_FAILED`. Before a restore, rollback or release can
+put a backup at risk, its exact name is written to `state/required-backups`. `resolve` refuses a
+malformed list, and it refuses while any required name is missing from `protected-backups`, even
+when the remaining lines are valid. Repair the list by adding those exact names. Do not change
+`backups_protected=NO` to yes by hand. After the names are listed, `resolve` checks the list and
+may clear the incident. An incident with no required backup and a trustworthy list can still be
+resolved. While protection cannot be proved, deploys and local and remote pruning stay blocked.
 Local and offsite pruning pause on an unreadable or malformed protection list. An offsite
 confirmation that is duplicated, conflicting or accompanied by a malformed row stays as written
 across later cycles, is not counted, and is not used to delete a copy, until it is reconciled by hand.
+The sent list is replaced only after the whole file is read, rewritten and read back. A partial
+read, a failed write or a failed rename leaves the previous list. One malformed row makes the
+whole list untrusted: fresh unrelated backups are not confirmed or pruned until an operator
+removes or corrects that row by hand and runs the offsite copy again. Later size checks are
+metadata only; the digest is read from the remote bytes when a copy is sent. A restore or
+rollback restarts writers only when every `LIVE_UNCHANGED` line names the database identity
+bound before the operation and a fresh read returns that same identity. An automatic put-back
+runs only when the fallback identity is that original identity, and the live identity is read
+again afterward. A missing, conflicting or changed identity keeps writers stopped and copies kept.
 
 **After an unresolved stop** (owner, on the server): read `deploy.sh status` and the deploy log, then either
 fix the cause in a new commit, or restore the protected backup:

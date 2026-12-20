@@ -307,9 +307,18 @@ $f
 prune() {
 	# While a deploy failure is open (or the state folder cannot be read), nothing is pruned: the
 	# backups it may need stay even if writing state/protected-backups failed.
-	if [ ! -r /state ] || [ ! -x /state ] || [ -e /state/FAILED ] || [ -e /state/IN_PROGRESS ]; then
+	if [ ! -r /state ] || [ ! -x /state ] || [ -e /state/FAILED ] || [ -e /state/IN_PROGRESS ] || [ -e /state/PROTECT_FAILED ]; then
 		log "pruning paused: a deploy failure is open or the state folder cannot be read"
 		return 0
+	fi
+	if [ -f /state/required-backups ]; then
+		while IFS= read -r _rq || [ -n "$_rq" ]; do
+			[ -n "$_rq" ] || continue
+			grep -qxF "$_rq" /state/protected-backups 2>/dev/null || {
+				log "pruning paused: required backup $_rq is not listed"
+				return 0
+			}
+		done < /state/required-backups
 	fi
 	# The protection list must be readable as a plain file whenever it exists (Correction Round 8): a
 	# folder, a link or an unreadable file in its place would make every file look unprotected.

@@ -60,6 +60,9 @@ command -v age >/dev/null && command -v rclone >/dev/null || { log "age and rclo
 [ ! -L "$PEND" ] || { log "FAILED: $PEND is a link; nothing was done"; exit 1; }
 touch "$SENT"
 (umask 077; mkdir -p "$PEND")
+# One offsite cycle at a time, so two runs cannot publish the ledger over each other.
+exec 8>"$SPJ_VAR/state/offsite.lock"
+flock -n 8 || { log "FAILED: another offsite copy is running; nothing was sent or pruned"; exit 1; }
 
 # managed KIND NAME: exact backup names of this application (see the header and backup.sh).
 managed() {
@@ -146,8 +149,22 @@ rec_of() {
 	printf '%s\n' "$_digest" | grep -Eqx '[0-9a-f]{64}' || return 2
 	echo "$_size $_digest"
 }
-record() { { awk -v n="$1" '$1 != n' "$SENT"; echo "$1 $2 $3"; } > "$SENT.new" && mv "$SENT.new" "$SENT"; }
-forget() { awk -v n="$1" '$1 != n' "$SENT" > "$SENT.new" && mv "$SENT.new" "$SENT"; }
+# publish_sent TMP: replace the ledger only after TMP is a complete readable file.
+publish_sent() {
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
+	cat "$1" >/dev/null || return 1
+	mv "$1" "$SENT" || return 1
+	cat "$SENT" >/dev/null || return 1
+}
+record() {
+	awk -v n="$1" '$1 != n' "$SENT" > "$SENT.new" || { rm -f "$SENT.new"; return 1; }
+	echo "$1 $2 $3" >> "$SENT.new" || { rm -f "$SENT.new"; return 1; }
+	publish_sent "$SENT.new"
+}
+forget() {
+	awk -v n="$1" '$1 != n' "$SENT" > "$SENT.new" || { rm -f "$SENT.new"; return 1; }
+	publish_sent "$SENT.new"
+}
 pend_rm() { rm -f -- "$PEND/${1:?}.age" "$PEND/${1:?}.rec"; }
 pval() { sed -n "s/^$2=//p" "$PEND/$1.rec" 2>/dev/null | head -n 1; }
 
@@ -177,7 +194,7 @@ send() {
 	if [ -n "$rsz" ]; then
 		if [ -z "$have" ]; then
 			log "$o is recorded as sent but missing at the remote; sending it again"
-			forget "$n"
+			forget "$n" || { log "FAILED: the sent list could not be updated for $n"; return 1; }
 		elif [ "$have" = "$rsz" ]; then
 			return 0
 		else
@@ -254,8 +271,10 @@ if [ "$rc" != 0 ]; then
 	log "remote pruning skipped: this cycle was not fully successful"
 elif [ -n "$(ls -A "$PEND" 2>/dev/null)" ]; then
 	log "remote pruning skipped: an upload is still pending"; rc=1
-elif [ -e "$SPJ_VAR/state/FAILED" ] || [ -e "$SPJ_VAR/state/IN_PROGRESS" ] || [ -L "$SPJ_VAR/state/FAILED" ] || [ -L "$SPJ_VAR/state/IN_PROGRESS" ]; then
+elif [ -e "$SPJ_VAR/state/FAILED" ] || [ -e "$SPJ_VAR/state/IN_PROGRESS" ] || [ -e "$SPJ_VAR/state/PROTECT_FAILED" ] || [ -L "$SPJ_VAR/state/FAILED" ] || [ -L "$SPJ_VAR/state/IN_PROGRESS" ]; then
 	log "remote pruning paused: a deploy failure is open"
+elif [ -f "$SPJ_VAR/state/required-backups" ] && ! while IFS= read -r _rq || [ -n "$_rq" ]; do [ -z "$_rq" ] || grep -qxF "$_rq" "$PROTECT" 2>/dev/null || exit 1; done < "$SPJ_VAR/state/required-backups"; then
+	log "remote pruning paused: a required backup is not listed"
 elif { [ -e "$PROTECT" ] || [ -L "$PROTECT" ]; } && { [ -L "$PROTECT" ] || [ ! -f "$PROTECT" ] || ! cat "$PROTECT" >/dev/null 2>&1; }; then
 	log "remote pruning skipped: $PROTECT cannot be read as a list"; rc=1
 elif ! listing; then
@@ -334,42 +353,44 @@ fi
 # including after the local file has been rotated away (Correction Round 10).
 # Ambiguous evidence is kept whole until it is reconciled by hand: compaction must not drop a
 # conflicting or malformed row and leave one row that a later cycle would count.
-if ! cat "$SENT" >/dev/null 2>&1; then
+if ! cat "$SENT" >/dev/null 2>&1 || ! awk '{print}' "$SENT" > "$SENT.read"; then
+	rm -f "$SENT.read"
 	log "the sent list could not be read; it was left as it was"
 	rc=1
 elif listing; then
-	: > "$SENT.tmp" || { log "the sent list could not be rewritten; it was left as it was"; rc=1; }
-	if [ -f "$SENT.tmp" ]; then
-		if ! sent_clean; then
+	if ! sent_clean; then
+		rm -f "$SENT.read"
 		log "confirmation list is malformed or duplicated; left untouched, check it by hand"
-		cp "$SENT" "$SENT.tmp" && mv "$SENT.tmp" "$SENT"
 	else
-	awk '{print}' "$SENT" | while IFS= read -r line || [ -n "$line" ]; do
+		: > "$SENT.tmp" || { log "the sent list could not be rewritten; it was left as it was"; rc=1; }
+		_cok=yes
+		while IFS= read -r line || [ -n "$line" ]; do
 			[ -n "$line" ] || continue
 			n=${line%% *}
-			# Keep every row of a name that is duplicated or not one well-formed record.
-			cnt=$(awk -v n="$n" '$1 == n {c++} END {print c+0}' "$SENT")
-			nf=$(printf '%s\n' "$line" | awk '{print NF}')
+			cnt=$(awk -v n="$n" '$1 == n {c++} END {print c+0}' "$SENT") || { _cok=no; break; }
+			nf=$(printf '%s\n' "$line" | awk '{print NF}') || { _cok=no; break; }
 			if [ "$cnt" != 1 ] || [ "$nf" != 3 ]; then
-				printf '%s\n' "$line"
+				printf '%s\n' "$line" >> "$SENT.tmp" || { _cok=no; break; }
 				continue
 			fi
 			sz=$(printf '%s\n' "$line" | awk '{print $2}')
 			dg=$(printf '%s\n' "$line" | awk '{print $3}')
-			case "$sz" in "" | *[!0-9]* | 0) printf '%s\n' "$line"; continue ;; esac
-			printf '%s\n' "$dg" | grep -Eqx '[0-9a-f]{64}' || { printf '%s\n' "$line"; continue; }
+			case "$sz" in "" | *[!0-9]* | 0) printf '%s\n' "$line" >> "$SENT.tmp" || _cok=no; continue ;; esac
+			printf '%s\n' "$dg" | grep -Eqx '[0-9a-f]{64}' || { printf '%s\n' "$line" >> "$SENT.tmp" || _cok=no; continue; }
 			have=$(rsize "$n.age" || true)
 			if [ -e "$B/$n" ] || [ -e "$B/plain/$n" ] || { [ -n "$have" ] && [ "$have" = "$sz" ] && [ "$sz" -gt 0 ] 2>/dev/null; }; then
-				printf '%s\n' "$line"
+				printf '%s\n' "$line" >> "$SENT.tmp" || { _cok=no; break; }
 			fi
-		done > "$SENT.tmp"
-		if ! mv "$SENT.tmp" "$SENT"; then
+		done < "$SENT.read" || _cok=no
+		rm -f "$SENT.read"
+		if [ "$_cok" != yes ] || ! publish_sent "$SENT.tmp"; then
+			rm -f "$SENT.tmp"
 			log "the sent list could not be rewritten; it was left as it was"
 			rc=1
 		fi
 	fi
-	fi
 else
+	rm -f "$SENT.read"
 	log "the sent list was left as it was: the remote could not be listed"
 	rc=1
 fi

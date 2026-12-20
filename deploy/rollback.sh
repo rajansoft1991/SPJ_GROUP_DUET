@@ -204,8 +204,16 @@ if [ "$src" != 0 ]; then
 	exit 3
 fi
 echo "$out"
-fallback=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK=//p')
-fallback_oid=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK_OID=//p')
+fallback=$(one_field "$out" FALLBACK) || fallback=
+fallback_oid=$(one_field "$out" FALLBACK_OID) || fallback_oid=
+if [ -n "$fallback" ]; then
+	case "$fallback_oid" in "" | *[!0-9]*) fallback_oid= ;; esac
+	if [ "$fallback_oid" != "$live0" ]; then
+		echo "The set-aside database identity is not the database this rollback started from; copies are kept." >&2
+		stopped
+		exit 3
+	fi
+fi
 
 # From here the restored copy has the live name. Every command below is checked: under set -e an
 # unchecked failure would end the script with the copy live and nothing put back (Correction
@@ -252,9 +260,12 @@ recover() {
 		stopped
 		exit 3
 	fi
+	[ "$fallback_oid" = "$live0" ] || manual "the set-aside database is not the one this rollback started from"
 	if ! back=$(db sh /tmp/spj-restore-db.sh rollback "$fallback" "$fallback_oid"); then
 		manual "putting $fallback back failed (see the message above)"
 	fi
+	_back=$(live_id) || _back=
+	[ "$_back" = "$live0" ] || manual "after putting $fallback back, the live database is not proven to be the one this rollback started from"
 	echo "$back" | grep -v '^FAILED='
 	cleanup
 	echo "So the database was put back as it was. Nothing was dropped." >&2

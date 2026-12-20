@@ -227,6 +227,12 @@ reason=spj-ops $cmd of $name started" || {
 		}
 		wrote_progress=1
 	fi
+	# Record the recovery backup before the risky script runs, so a later failure still names it.
+	protect_add "$SPJ_STATE_DIR/required-backups" "$name" || {
+		rm -f "$staged"
+		echo "the required backup $name could not be recorded; nothing was changed" >&2
+		exit 1
+	}
 	rc=0
 	if [ "$cmd" = rollback ]; then
 		# The child gets the full commit resolved before anything changed, not the original ref.
@@ -268,7 +274,12 @@ reason=spj-ops $cmd of $name started" || {
 			"$(now_utc)" "${to:-unknown}" "${from:-}" "$1" "$name" "$cmd" >> "$SPJ_LOG_DIR/deploy.log"
 	}
 	block_unresolved() {
-		if protect_backup; then _prot=yes; else _prot=NO; echo "WARNING: $name could not be added to the protected backup list" >&2; fi
+		if protect_backup; then _prot=yes; else
+			_prot=NO
+			echo "WARNING: $name could not be added to the protected backup list" >&2
+			state_write "$SPJ_STATE_DIR/PROTECT_FAILED" "backup=$name
+reason=protection could not be proven" || echo "WARNING: the protection failure could not be recorded" >&2
+		fi
 		if [ "$had_failed" = 0 ] && [ "$wrote_progress" = 1 ]; then
 			state_write "$SPJ_STATE_DIR/FAILED" "time=$(now_utc)
 kind=$cmd
@@ -286,6 +297,9 @@ reason=spj-ops $cmd of $name is unresolved (exit $rc): $1" ||
 		success)
 			audit_line "manual-$cmd"
 			[ "$wrote_progress" = 0 ] || rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
+			if [ ! -e "$SPJ_STATE_DIR/FAILED" ] && [ ! -e "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
+				rm -f "$SPJ_STATE_DIR/required-backups" "$SPJ_STATE_DIR/PROTECT_FAILED"
+			fi
 			if [ -e "$SPJ_STATE_DIR/FAILED" ] || [ -e "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
 				echo "deploy record: current commit ${to:-unknown} (was ${from:-none}); an earlier marker is still open, so the next deploy does not run normally"
 			elif [ "$cmd" = rollback ]; then
@@ -297,6 +311,9 @@ reason=spj-ops $cmd of $name is unresolved (exit $rc): $1" ||
 			;;
 		refused)
 			[ "$wrote_progress" = 0 ] || rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
+			if [ ! -e "$SPJ_STATE_DIR/FAILED" ] && [ ! -e "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
+				rm -f "$SPJ_STATE_DIR/required-backups"
+			fi
 			exit 1
 			;;
 		partial)

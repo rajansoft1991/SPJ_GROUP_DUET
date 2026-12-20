@@ -24,6 +24,8 @@ for v in $(compgen -e); do
 		SPJ_* | COMPOSE_*) unset "$v" ;;
 	esac
 done
+# Compose reads APP_ENV from the shell before compose.env. A caller value must not change the test release.
+unset APP_ENV REQUIRE_SERVER_PROFILE
 
 # --- isolation (Correction Round 5) -------------------------------------------------------------
 SPJT=${SPJ_TEST_PREFIX:-spjtest$(od -An -N4 -tx4 /dev/urandom | tr -d ' \n')}
@@ -169,7 +171,7 @@ current() { cat "$SPJ_VAR/state/current_commit" 2>/dev/null; }
 last_result() { tail -n 1 "$SPJ_LOG_DIR/deploy.log" | sed -n 's/.*"result":"\([^"]*\)".*/\1/p'; }
 deploy() { sh "$P/deploy.sh" deploy "$@" > "$T/last.log" 2>&1; local rc=$?; tail -n 3 "$T/last.log"; return $rc; }
 # deploy.sh resolve wants a terminal (an operator at the server); script(1) gives it one.
-resolve_tty() { printf 'RESOLVED\n' | script -qc "sh $P/deploy.sh resolve" /dev/null >/dev/null 2>&1; }
+resolve_tty() { printf 'RESOLVED\n' | script -q -e -c "sh $P/deploy.sh resolve" /dev/null >/dev/null 2>&1; }
 serving() { [ "$(health api)" = healthy ] && [ "$(health web)" = healthy ]; }
 wait_serving() { for _ in $(seq 60); do serving && return 0; sleep 3; done; return 1; }
 last_detail() { tail -n 1 "$SPJ_LOG_DIR/deploy.log" | sed -n 's/.*"detail":"\([^"]*\)".*/\1/p'; }
@@ -612,6 +614,8 @@ if want cr3; then
 	kept=$(dcp run --rm --no-deps -T --entrypoint sh backup -c "test -f /backups/$b_old && echo kept" < /dev/null 2>/dev/null)
 	check "  pruning paused while the failure is open; the old backup stays" bash -c "grep -q 'pruning paused' $T/prune1.log && ! grep -q 'removed after' $T/prune1.log && [ '$kept' = kept ]"
 	rmdir "$S/protected-backups"; mv "$S/protected-backups.saved" "$S/protected-backups"
+	# Resolve checks the required names. Repair lists them; the failure flag is not edited by hand.
+	if [ -f "$S/required-backups" ]; then cat "$S/required-backups" >> "$S/protected-backups"; fi
 	check "  operator recovery and resolve" manual_recover
 	dcp run --rm --no-deps -T backup prune < /dev/null > "$T/prune2.log" 2>&1
 	check "  after resolve, pruning runs again (the old unprotected backup goes)" grep -q "removed after .*: $b_old" "$T/prune2.log"

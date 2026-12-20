@@ -6,7 +6,7 @@ Never put secrets, passwords, tokens or real business data here.
 |---|---|
 | Task, branch and PR | INFRA-01, `infra/production-ci-cd`, PR "INFRA-01: Secure Production Deployment and Automated CI/CD" |
 | Current developer and reviewer | CURSOR-R10-46 since 2026-12-20T16:03:10Z, taking over from CLAUDE at `9dd02a3de31edc59d81f02022c046c50ad77166c`. Reviewer: CODEX-2 (Round 9 HOLD; independent re-review required after Round 10). |
-| Previous pushed full SHA | `2427dbbd2c213139e237135a964de6be061b0127` (three Codex findings). This checkpoint is the independent re-review HOLD. Takeover starting SHA `9dd02a3de31edc59d81f02022c046c50ad77166c`. |
+| Previous pushed full SHA | `d11bacd9652c280cf18802c74f32fb3981b8a65e` (five HOLD findings). This checkpoint is the consolidated failure audit. Takeover starting SHA `9dd02a3de31edc59d81f02022c046c50ad77166c`. Baseline for the previous five findings: `2427dbbd2c213139e237135a964de6be061b0127`. |
 | Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44) |
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
@@ -290,6 +290,41 @@ Local checks on this checkpoint: restore 47/47 part 1 and 19/19 part 2; offsite 
 | 5 Medium | Moving rollback ref | **Reproduced** (simulated): branch moved A to B after wrapper lookup; child rolled back to B, `current_commit` A, exit 0. | Wrapper passes the pinned full SHA. `rollback.sh` refuses a name that is not that full commit id. An open earlier marker is not reported as a normal next deploy. | Moving ref with real wrapper and child; unchanged target control; mutable `HEAD` refused. Old moving-ref and HEAD cases FAIL. |
 
 Local checks on this checkpoint: restore 70/70 part 1 and 19/19 part 2; offsite stand-in 65/65; offsite real rclone 53/53; backup 67/67; static 143/143; dbproof 9/9; scenario safety 34/34; ShellCheck clean. Real age round trip ran in the stand-in offsite suite. Full Docker scenarios and GitHub CI/infra are pending on the pushed SHA.
+
+## Consolidated failure audit on d11bacd
+
+"Old" is `d11bacd9652c280cf18802c74f32fb3981b8a65e` with the new tests. Isolated synthetic fixtures only. Simulated Docker and database replies, and a local-folder remote. No live server, real data, credentials or deployment. The five earlier corrections stay. A3 minimum 7 with six older confirmed copies already passed on d11bacd. A5 now also checks the unchanged control, a missing target and mismatched images.
+
+| # | Finding | Old (d11bacd) | Correction | Tests, old FAIL → new PASS |
+|---|---|---|---|---|
+| B1 High | Partial offsite ledger published | **Reproduced** (simulated): compaction `awk` printed 8 of 9 rows and exited 1; the script exited 0 and replaced the ledger; the next cycle could drop the oldest good copy. | Ledger rewrite reads the whole file, checks the producer, writes a new file and publishes only after readback. Failure keeps the previous ledger and exits nonzero. One offsite cycle at a time. | Compaction read failure, next cycle, failed publish, third cycle, malformed row blocks a fresh backup, concurrent run refused. Old stand-in: 2 FAIL. Real rclone skips fault injection. |
+| B2 High | Resolve closed an incident with a required backup missing | **Reproduced** (simulated): a valid older list missing only the required name was accepted; a protection write failure during an open deploy marker was not recorded durably, and resolve cleared the markers. | Required names are recorded before risk. Protection failure is written even when a deploy marker stays. Resolve checks every required name. Prune pauses while a required name is missing or `PROTECT_FAILED` exists. | Failed resolve, repair of every required name, successful resolve. Open deploy marker plus protection write failure stays blocked. Old part 1: 3 FAIL. |
+| B3 High | Restore trusted one matching proof line and put back by name | **Reproduced** (simulated): conflicting `LIVE_UNCHANGED` lines restarted writers; fallback OID 222 was put back and writers restarted although the original was 16384. | Every proof line must name the bound identity. Fallback identity must equal the original before put-back, and the live identity is read again afterward. Nested identical proof lines still allow a valid refusal. | Conflicting proof, fallback 222, nonnumeric fallback, duplicate fallback identity, successful put-back control, normal restore. Old part 1: 3 FAIL. Nonnumeric fallback already refused on d11bacd. |
+
+### Failure matrix
+
+Status: proven = assertion ran on this code; simulated = stand-in Docker, database or remote; static = code inspection only; pending = not yet on the final SHA; n/a = not applicable.
+
+| Boundary | Precondition | Failure injected | Expected DB id | Writers | Copies | Marker | Commit | Audit | Exit | Test | Status |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Restore refusal | live 16384 | prepare exit 10, one matching proof | 16384 | started | kept | none | unchanged | none | 1 | restore part 1 | proven, simulated |
+| Restore refusal | live 16384 | conflicting `LIVE_UNCHANGED` 16384 and 222 | 16384 | stopped | kept | unresolved | unchanged | none | 3 | restore part 1 | proven, simulated |
+| Restore refusal | live 16384 | nested identical proof lines | 16384 | started | kept | none | unchanged | none | 1 | restore part 1 | proven, simulated |
+| Restore put-back | original 16384 | fallback OID 222, release fails | not replaced by 222 | stopped | kept | unresolved | unchanged | none | 3 | restore part 1 | proven, simulated |
+| Restore put-back | original 16384 | fallback OID 16384, release fails, identity returns 16384 | 16384 | started | kept | none | unchanged | none | 1 | restore part 1 | proven, simulated |
+| Rollback swap | live 222 | lost reply, live becomes 444 | 444 | stopped | kept | FAILED | unchanged | unresolved | 3 | wrapper and child | proven, simulated |
+| Rollback target | record A | branch moves A to B | unchanged by B | stopped or prior | kept | none on refusal | not B | no success for B | nonzero | moving ref | proven, simulated |
+| Rollback target | images of B | target A | unchanged | not stopped for swap | kept | none | unchanged | none | nonzero | mismatched images | proven, simulated |
+| Offsite compact | min 7, conflicting rows | partial ledger read | n/a | n/a | oldest kept, both rows kept | n/a | n/a | log failure | nonzero | offsite stand-in | proven, simulated |
+| Offsite retry | previous failure | next ordinary cycle | n/a | n/a | oldest and evidence kept | n/a | n/a | warning | 0 or warning | offsite stand-in | proven, simulated |
+| Offsite send | malformed ledger row | fresh unrelated daily | n/a | n/a | fresh copy not confirmed | n/a | n/a | failure | nonzero | offsite stand-in | proven, simulated |
+| Resolve | required name recorded | list missing that name | n/a | n/a | name absent, incident open | FAILED kept | unchanged | none | nonzero | restore part 1 | proven, simulated |
+| Resolve | list repaired | every required name listed | n/a | n/a | names kept | cleared | unchanged | resolved | 0 | restore part 1 | proven, simulated |
+| Resolve | deploy marker open | protection temp file fails | n/a | stopped policy | required name not listed | marker kept | unchanged | none | nonzero | restore part 1 | proven, simulated |
+| Prune | failure open | local or remote prune | n/a | n/a | old copy kept | open | n/a | paused | 0 | backup and offsite | proven |
+| Deploy | scenario server | full deploy, failure, rollback | scenario checks | scenario checks | protected copies | scenario checks | scenario checks | scenario log | scenario | scenarios.sh | pending until the suite finishes |
+
+Local checks before the scenario suite: restore 83/83 part 1 and 19/19 part 2; offsite stand-in 72/72; offsite real rclone 55/55 with fault-injection skips; backup 67/67; static 143/143; dbproof 9/9; scenario safety 34/34; ShellCheck clean; compose check and both Caddyfiles valid. GitHub CI and infra on the final SHA are pending.
 
 ## Next action
 

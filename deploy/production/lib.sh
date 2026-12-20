@@ -154,7 +154,7 @@ state_write() {
 # resolve, restore and rollback refuse while any is, so no marker, record, list or lock is ever read
 # through or written through a link (a dangling IN_PROGRESS link would otherwise pass "no marker").
 state_links() {
-	for _spj_n in current_commit previous_commit FAILED IN_PROGRESS rolled-back-commits protected-backups deploy.lock offsite-sent; do
+	for _spj_n in current_commit previous_commit FAILED IN_PROGRESS rolled-back-commits protected-backups required-backups PROTECT_FAILED deploy.lock offsite-sent offsite.lock; do
 		[ ! -L "$SPJ_STATE_DIR/$_spj_n" ] || echo "$SPJ_STATE_DIR/$_spj_n"
 	done
 }

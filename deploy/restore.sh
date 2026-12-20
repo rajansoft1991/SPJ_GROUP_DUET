@@ -103,7 +103,11 @@ if [ "$prc" != 0 ]; then
 	echo "$out"
 	if [ "$prc" = 10 ]; then
 		id1=$(identity) || id1=
-		if [ -n "$id1" ] && [ "$id1" = "$id0" ] && printf '%s\n' "$out" | grep -qx "LIVE_UNCHANGED=$id0"; then
+		# Every LIVE_UNCHANGED line must name the bound identity. Nested swap and prepare may
+		# both print that same line; a second, different line is not proof.
+		_proofs=$(printf '%s\n' "$out" | grep -c '^LIVE_UNCHANGED=' || true)
+		_bad=$(printf '%s\n' "$out" | grep '^LIVE_UNCHANGED=' | grep -vc "^LIVE_UNCHANGED=$id0$" || true)
+		if [ -n "$id1" ] && [ "$id1" = "$id0" ] && [ "$_proofs" -ge 1 ] && [ "$_bad" = 0 ]; then
 			cleanup
 			writers_back
 			phase=safe
@@ -117,8 +121,13 @@ fi
 # prepare succeeded: the live name is the restored copy until a proven put-back.
 cleanup
 echo "$out"
+_fn=$(printf '%s\n' "$out" | grep -c '^FALLBACK=' || true)
+_fo=$(printf '%s\n' "$out" | grep -c '^FALLBACK_OID=' || true)
 fallback=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK=//p')
 foid=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK_OID=//p')
+if [ "$_fn" != 1 ] || [ "$_fo" != 1 ]; then
+	unresolved "the restore helper did not print exactly one fallback name and one fallback identity"
+fi
 
 # A backup from an earlier version gets this version's migrations and historical updates; the API
 # itself never changes the database when it starts (docs/RELEASE.md).
@@ -133,10 +142,13 @@ if ! docker compose run --rm $release_env api -release; then
 	docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh || unresolved "the helper script could not be copied after the release failed"
 	# Put back by identity: rollback refuses unless $fallback is still the set-aside database and
 	# checks after the renames that the live name is it; the identity is read again here.
-	case "$foid" in [0-9]*) ;; *) unresolved "the set-aside database's identity is unknown, so $fallback was not put back automatically" ;; esac
-	db sh /tmp/spj-restore-db.sh rollback "$fallback" "$foid" || unresolved "could not put $fallback back automatically"
+	case "$foid" in "" | *[!0-9]*) unresolved "the set-aside database's identity is unknown, so $fallback was not put back automatically" ;; esac
+	[ "$foid" = "$id0" ] || unresolved "the set-aside database identity $foid is not the database this restore started from ($id0), so it was not put back automatically"
+	_rrc=0
+	db sh /tmp/spj-restore-db.sh rollback "$fallback" "$foid" || _rrc=$?
+	[ "$_rrc" = 0 ] || unresolved "could not put $fallback back automatically"
 	_back=$(identity) || _back=
-	[ "$_back" = "$foid" ] || unresolved "after putting $fallback back, the live database is not proven to be it"
+	[ "$_back" = "$id0" ] || unresolved "after putting $fallback back, the live database is not proven to be the one this restore started from"
 	cleanup
 	writers_back
 	phase=safe

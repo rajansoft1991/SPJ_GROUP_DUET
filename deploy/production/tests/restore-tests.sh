@@ -101,12 +101,27 @@ SH
 	ID_BEFORE=none ID_AFTER=none PREP_RC=10 PREP_OUT="LIVE_UNCHANGED=none" rs
 	check "restore.sh: absence sentinel none, proven unchanged: writers started again, exit 1" \
 		bash -c "grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 1 ]"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=10 PREP_OUT="LIVE_UNCHANGED=16384\nLIVE_UNCHANGED=222" rs
+	check "restore.sh: conflicting LIVE_UNCHANGED lines do not restart writers" \
+		bash -c "! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ]"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=10 PREP_OUT="LIVE_UNCHANGED=16384\nLIVE_UNCHANGED=16384" rs
+	check "restore.sh: nested identical LIVE_UNCHANGED lines still prove the same database, exit 1" \
+		bash -c "grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 1 ]"
 	ID_BEFORE=16384 ID_AFTER=20000 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" RELEASE_RC=1 ROLLBACK_RC=0 rs
 	check "restore.sh: failed release, set-aside database put back but not proven by identity: NOT started, exit 3" \
 		bash -c "! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ]"
 	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" RELEASE_RC=1 ROLLBACK_RC=0 rs
 	check "restore.sh: failed release, set-aside database put back and proven by identity: started again, exit 1" \
 		bash -c "grep -q 'up -d api web' $T/p1/log && grep -q 'rollback spj_before_restore_1 16384' $T/p1/log && [ \$(cat $T/p1/rc) = 1 ]"
+	ID_BEFORE=16384 ID_AFTER=222 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=222" RELEASE_RC=1 ROLLBACK_RC=0 rs
+	check "restore.sh: fallback identity 222 is not the original 16384: no put-back, writers stay stopped" \
+		bash -c "! grep -q 'rollback spj_before_restore_1' $T/p1/log && ! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ]"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=not-a-number" RELEASE_RC=1 ROLLBACK_RC=0 rs
+	check "restore.sh: nonnumeric fallback identity is not put back automatically" \
+		bash -c "! grep -q 'rollback spj_before_restore_1' $T/p1/log && ! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ]"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384\nFALLBACK_OID=222" RELEASE_RC=1 ROLLBACK_RC=0 rs
+	check "restore.sh: duplicate fallback identity is not put back automatically" \
+		bash -c "! grep -q 'rollback spj_before_restore_1' $T/p1/log && ! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ]"
 	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" RELEASE_RC=1 ROLLBACK_RC=1 rs
 	check "restore.sh: failed release and the put-back failed: NOT started, exit 3" bash -c "! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ]"
 	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" RELEASE_RC=1 CP_FAIL=1 rs
@@ -469,6 +484,15 @@ SH
 	check "wrapper and child: a branch that moves from A to B does not roll back to B while the record stays A" \
 		bash -c "! grep -q 'Rolled back to $realB' $T/real/out && [ \"\$(cat $T/real/var/state/current_commit)\" != $realA ]"
 	rm -f "$T/real/bin/git"
+	IMAGE_COMMIT=$realA SCHEMA=1 TARGET=$realA CUR=$realB realrb
+	check "A5: unchanged target control agrees on image, child, release and current_commit" \
+		bash -c "[ \$(cat $T/real/rc) = 0 ] && [ \"\$(cat $T/real/var/state/current_commit)\" = $realA ] && grep -q 'Rolled back to $realA' $T/real/out && grep -q '\"commit\":\"$realA\"' $T/real/log/deploy.log"
+	IMAGE_COMMIT=$realB SCHEMA=2 TARGET=$realA CUR=$realB realrb
+	check "A5: mismatched images refuse before the database changes" \
+		bash -c "[ \$(cat $T/real/rc) != 0 ] && ! grep -q 'swap ' $T/real/out && [ \"\$(cat $T/real/live)\" = 222 ]"
+	TARGET=0000000000000000000000000000000000000000 CUR=$realB realrb
+	check "A5: a missing target does not change the deployed commit" \
+		bash -c "[ \$(cat $T/real/rc) != 0 ] && [ \"\$(cat $T/real/var/state/current_commit)\" = $realB ]"
 	# Protection list without a final newline, then a partial rollback of a second name.
 	N2=spj-predeploy-2026-12-02_100000-bbbbbbbbbbbb.dump
 	echo dump2 > "$T/real/var/backups/$N2"
@@ -522,6 +546,53 @@ SH
 	KEEP_MARK=1 IMAGE_COMMIT=$realA SCHEMA=1 TARGET=$realA CUR=$realB realrb
 	check "rollback while a deploy marker stays open does not say the next deploy runs normally" \
 		bash -c "[ -e $T/real/var/state/IN_PROGRESS ] && ! grep -q 'the next deploy runs normally' $T/real/out"
+
+	# B2: resolve must not close an incident while a required backup is missing from the list.
+	rm -f "$T/real/var/state/IN_PROGRESS" "$T/real/var/state/FAILED"
+	printf 'spj-predeploy-2026-12-01_100000-aaaaaaaaaaaa.dump\n' > "$T/real/var/state/protected-backups"
+	printf '#!/bin/sh\necho partial\nexit 4\n' > "$T/real/root/deploy/rollback.sh"
+	chmod +x "$T/real/root/deploy/rollback.sh"
+	printf '%s\n' "$realA" > "$T/real/var/state/current_commit"
+	(cd "$T/real/root/deploy" && printf 'ROLLBACK\n' | env PATH="$T/real/bin:$PATH" \
+		SPJ_ROOT="$T/real/root" SPJ_VAR="$T/real/var" SPJ_LOG_DIR="$T/real/log" \
+		SPJ_BACKUP_DIR="$T/real/var/backups" \
+		sh production/spj-ops rollback "$N2" "$realA") > "$T/real/b2a.out" 2>&1 || true
+	check "B2 setup: unresolved rollback records protection yes and lists the backup" \
+		bash -c "grep -qx 'backups_protected=yes' $T/real/var/state/FAILED && grep -qxF $N2 $T/real/var/state/protected-backups"
+	printf 'spj-predeploy-2026-12-01_100000-aaaaaaaaaaaa.dump\n' > "$T/real/var/state/protected-backups"
+	printf 'RESOLVED\n' | script -qc "env SPJ_ROOT=$T/real/root SPJ_VAR=$T/real/var SPJ_LOG_DIR=$T/real/log sh $repo/deploy/production/deploy.sh resolve" /dev/null > "$T/real/b2a.res" 2>&1 || true
+	check "B2: resolve refuses when the required backup name is missing from a valid list" \
+		bash -c "[ -e $T/real/var/state/FAILED ] && ! grep -qxF $N2 $T/real/var/state/protected-backups"
+	# Repair the list, then resolve may clear the marker. The required name stays.
+	{ printf 'spj-predeploy-2026-12-01_100000-aaaaaaaaaaaa.dump\n%s\n' "$N2"; cat "$T/real/var/state/required-backups" 2>/dev/null || true; } | awk 'NF && !seen[$0]++' > "$T/real/var/state/protected-backups"
+	printf 'RESOLVED\n' | script -qc "env SPJ_ROOT=$T/real/root SPJ_VAR=$T/real/var SPJ_LOG_DIR=$T/real/log sh $repo/deploy/production/deploy.sh resolve" /dev/null > "$T/real/b2a.ok" 2>&1 || true
+	check "B2: after the required name is restored, resolve clears FAILED and keeps the name" \
+		bash -c "[ ! -e $T/real/var/state/FAILED ] && grep -qxF $N2 $T/real/var/state/protected-backups"
+
+	# B2: deploy IN_PROGRESS stays; protection write failure must be recorded durably.
+	rm -f "$T/real/var/state/FAILED" "$T/real/var/state/protected-backups" "$T/real/var/state/required-backups"
+	printf '2026-12-20T16:00:00Z 0123456789abcdef0123456789abcdef01234567\n' > "$T/real/var/state/IN_PROGRESS"
+	printf '#!/bin/sh\necho lost\nexit 3\n' > "$T/real/root/deploy/rollback.sh"
+	chmod +x "$T/real/root/deploy/rollback.sh"
+	mkdir -p "$T/real/bin"
+	cat > "$T/real/bin/mktemp" <<'SH'
+#!/bin/sh
+case "$*" in
+	*protected-backups*) echo "mktemp: simulated failure" >&2; exit 1 ;;
+esac
+exec /usr/bin/mktemp "$@"
+SH
+	chmod +x "$T/real/bin/mktemp"
+	(cd "$T/real/root/deploy" && printf 'ROLLBACK\n' | env PATH="$T/real/bin:$PATH" \
+		SPJ_ROOT="$T/real/root" SPJ_VAR="$T/real/var" SPJ_LOG_DIR="$T/real/log" \
+		SPJ_BACKUP_DIR="$T/real/var/backups" \
+		sh production/spj-ops rollback "$N2" "$realA") > "$T/real/b2b.out" 2>&1 || true
+	rm -f "$T/real/bin/mktemp"
+	check "B2: protection write failure during an open deploy marker is recorded durably" \
+		bash -c "grep -q '0123456789abcdef0123456789abcdef01234567' $T/real/var/state/IN_PROGRESS && { [ -e $T/real/var/state/FAILED ] || [ -e $T/real/var/state/PROTECT_FAILED ] || grep -q 'backups_protected=NO' $T/real/var/state/IN_PROGRESS; }"
+	printf 'RESOLVED\n' | script -qc "env SPJ_ROOT=$T/real/root SPJ_VAR=$T/real/var SPJ_LOG_DIR=$T/real/log sh $repo/deploy/production/deploy.sh resolve" /dev/null > "$T/real/b2b.res" 2>&1 || true
+	check "B2: resolve does not clear the incident while the required backup is unprotected" \
+		bash -c "[ -e $T/real/var/state/IN_PROGRESS ] || [ -e $T/real/var/state/FAILED ]"
 fi
 
 # --- Part 2: restore-db.sh under the container shell --------------------------------------------------

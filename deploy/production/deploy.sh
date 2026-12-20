@@ -207,6 +207,8 @@ protect_backups() {
 	last_release=$(printf '%s\n' "$listing" | grep -v '^LISTED$' | xargs -r -n1 basename 2>/dev/null || true)
 	for f in ${backup:-} $last_release; do
 		case "$f" in none-* | "") continue ;; esac
+		protect_add "$SPJ_STATE_DIR/required-backups" "$f" ||
+			PROTECT_FAIL="${PROTECT_FAIL:+$PROTECT_FAIL; }$f could not be recorded as required"
 		protect_add "$PROTECT" "$f" ||
 			PROTECT_FAIL="${PROTECT_FAIL:+$PROTECT_FAIL; }$f could not be written to $PROTECT"
 	done
@@ -219,7 +221,11 @@ unresolved() {
 	trap - EXIT
 	if stop_writers; then writers=stopped; else writers=$(writers_state); [ "$writers" = stopped ] && writers=unknown; fi
 	running=$(dc ps --status running --services 2>/dev/null | tr '\n' ' ') || running=unknown
-	if protect_backups; then protected=yes; else protected="NO: $PROTECT_FAIL"; fi
+	if protect_backups; then protected=yes; else
+		protected="NO: $PROTECT_FAIL"
+		state_write "$SPJ_STATE_DIR/PROTECT_FAILED" "backup=${backup:-none}
+reason=protection could not be proven" || true
+	fi
 	db_state
 	record="time=$(now_utc)
 commit=$sha
@@ -275,7 +281,7 @@ back_out() {
 		db_state
 		if [ "$DB_STATE" = empty ] && { [ "$ROLE_STATE" = none ] || [ "$ROLE_STATE" = all ]; } && stop_writers; then
 			trap - EXIT
-			rm -f "$INPROGRESS"
+			rm -f "$INPROGRESS" "$SPJ_STATE_DIR/required-backups" "$SPJ_STATE_DIR/PROTECT_FAILED"
 			audit "$1" "first deploy: $2; nothing was serving and the database is still empty"
 			die "first deploy: $2. Nothing was serving before and the database is still empty; a new deploy may run."
 		fi
@@ -283,7 +289,7 @@ back_out() {
 	fi
 	if recover_previous; then
 		trap - EXIT
-		rm -f "$INPROGRESS"
+		rm -f "$INPROGRESS" "$SPJ_STATE_DIR/required-backups" "$SPJ_STATE_DIR/PROTECT_FAILED"
 		audit "$1" "$2; previous release $cur verified serving"
 		die "$2. The previous release $cur was started again and verified (checkout, images, schema, health, API ready)."
 	fi
@@ -316,8 +322,16 @@ resolve)
 	# Clearing the marker lets pruning run again. A protection list that cannot be trusted, or a
 	# failure that recorded backups_protected=NO, would then expose backups.
 	protect_list_ok "$PROTECT" || die "the protected backup list $PROTECT cannot be trusted; fix it before resolve, nothing was resolved"
-	if [ -f "$FAILED" ] && grep -q '^backups_protected=NO' "$FAILED"; then
-		die "backups were not proven protected; repair $PROTECT and the failure record before resolve, nothing was resolved"
+	# Every backup recorded as required for an open incident must still be listed. A valid subset is
+	# not enough. Do not change backups_protected by hand; repair the list, then resolve checks it.
+	if [ -e "$SPJ_STATE_DIR/required-backups" ] || [ -L "$SPJ_STATE_DIR/required-backups" ]; then
+		protect_list_ok "$SPJ_STATE_DIR/required-backups" || die "the required backup list cannot be trusted; fix it before resolve, nothing was resolved"
+		while IFS= read -r _req || [ -n "$_req" ]; do
+			[ -n "$_req" ] || continue
+			grep -qxF "$_req" "$PROTECT" 2>/dev/null || die "required backup $_req is not listed in $PROTECT; add that exact name, then resolve again; nothing was resolved"
+		done < "$SPJ_STATE_DIR/required-backups"
+	elif [ -e "$SPJ_STATE_DIR/PROTECT_FAILED" ] || { [ -f "$FAILED" ] && grep -q '^backups_protected=NO' "$FAILED"; }; then
+		die "backup protection was not proven; list every required backup in $PROTECT, then resolve again; nothing was resolved"
 	fi
 	# The failed or interrupted commit never comes back automatically (Correction Round 6): it is
 	# guarded before the marker goes, and a marker whose commit cannot be read or guarded stays.
@@ -326,7 +340,7 @@ resolve)
 		die "the rollback guard $GUARD could not be written, so $fc could be retried automatically; fix the state folder first, nothing was resolved"
 	fi
 	[ ! -f "$FAILED" ] || mv "$FAILED" "$SPJ_STATE_DIR/FAILED.resolved-$(date -u +%Y%m%d%H%M%S)"
-	rm -f "$INPROGRESS"
+	rm -f "$INPROGRESS" "$SPJ_STATE_DIR/required-backups" "$SPJ_STATE_DIR/PROTECT_FAILED"
 	sha=resolve audit resolved "marked resolved on the server"
 	echo "resolved; the protected backups stay listed in $PROTECT until you remove them"
 	exit 0 ;;
@@ -357,6 +371,7 @@ if ! flock -n 9; then audit refused "another deploy, restore, rollback or resolv
 current_check || refuse "the deployed-commit record $CURRENT cannot be trusted ($CURRENT_WHY); check production and write the deployed commit there by hand (deploy.sh status)"
 cur=$CUR
 [ ! -f "$FAILED" ] || refuse "an earlier deploy failed and is not resolved (deploy.sh status)"
+[ ! -e "$SPJ_STATE_DIR/PROTECT_FAILED" ] || refuse "backup protection is not proven (deploy.sh status)"
 [ ! -f "$INPROGRESS" ] || refuse "an earlier deploy was interrupted or left unresolved: $(tr '\n' ' ' < "$INPROGRESS"); check production, then deploy.sh resolve"
 # The failure record must be writable before anything stops: both marker paths are tried for real.
 for f in "$FAILED.tmp" "$INPROGRESS.tmp"; do
@@ -503,6 +518,8 @@ the published backup $backup could not be read back"; backup=
 		back_out backup-failed "the verified backup failed or was not published"
 	fi
 	say "verified backup: $backup"
+	# Name the recovery backup before the release can change the database.
+	protect_add "$SPJ_STATE_DIR/required-backups" "$backup" || unresolved "the required backup $backup could not be recorded"
 fi
 
 # The code of the commit, for the compose files and scripts the release and the new services use.
@@ -576,7 +593,7 @@ state_write "$CURRENT" "$sha"
 rm -f "$GUARD"
 trap - EXIT
 rm -rf "$build"
-rm -f "$INPROGRESS"
+rm -f "$INPROGRESS" "$SPJ_STATE_DIR/required-backups" "$SPJ_STATE_DIR/PROTECT_FAILED"
 # Keep the images of the last three deploys; never a general prune.
 for i in api web; do
 	docker image ls "$IMGP-$i" --format '{{.Tag}}' | grep -E '^[0-9a-f]{40}$' | while read -r t; do
