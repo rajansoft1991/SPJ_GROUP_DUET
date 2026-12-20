@@ -10,7 +10,11 @@ previous pushed SHA.
 | Field | Entry |
 |---|---|
 | Batch, branch and PR (or `pending`) | |
-| Current developer (session and since when; the PR line is the authority) and reviewer, if known | |
+| Current developer, session and start time (the PR line controls writes) | |
+| Previous contributors to this candidate, including earlier sessions | |
+| Active independent reviewer and any optional opinions requested by Rajan | |
+| On a review handover, previous reviewer → successor, reviewed SHA and PR evidence link | |
+| Completed checks, open findings and next unchecked item for the successor | |
 | Started from main full SHA | |
 | Previous pushed full SHA (after a takeover, the starting SHA; `none` before the first push) | |
 | Per ID: status (VERIFIED, DONE or PENDING with accepted risk), evidence, checks and risks | |

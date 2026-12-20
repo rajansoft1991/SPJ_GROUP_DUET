@@ -186,8 +186,12 @@ Do not re-ask the owner a decided policy; ask only about details marked undecide
 
 ## Shared agent process
 
-Several agents (CLAUDE, CODEX-1, CODEX-2) may work on this repository: one develops, any one other reviews, and the
-owner merges. Before any change, and again on resume and before every push, follow [AGENTS.md](AGENTS.md). The
-ordered task list is the [Foundation Guide](docs/FOUNDATION_GUIDE.md), the workflow, checkpoint and handover rules are
-in the [continuity procedure](docs/CONTINUITY.md), and each batch branch keeps a handoff file from the
-[handoff template](docs/HANDOFF.md).
+Effective 21 December 2026 (IST), Cursor is the primary developer and Claude Duet the second. Claude may be
+the sole independent reviewer of Cursor-only work when Rajan selects it. If Claude writes a change, an eligible
+Codex account reviews it. CODEX-1 and CODEX-2 alternate on review, documentation, planning and assignment
+of approved work. Neither implements fixes. One independent PASS suffices. Rajan may ask for additional
+opinions and alone decides merges and releases.
+
+Read [AGENTS.md](AGENTS.md) at the start, on resume and before any push. Follow the
+[four agent roles](docs/CONTINUITY.md#four-agent-roles), the [Foundation Guide](docs/FOUNDATION_GUIDE.md)
+and the [handoff template](docs/HANDOFF.md).

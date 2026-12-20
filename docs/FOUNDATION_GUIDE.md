@@ -21,7 +21,7 @@ Use [CLAUDE.md](../CLAUDE.md), [the locked architecture](ARCHITECTURE.md) and [t
 
 ## One task at a time
 
-Any one active agent develops, any one other active agent reviews and gives the technical approval, and Rajan merges: **Develop → Review → Merge → Next batch.** CODEX-1 and CODEX-2 are interchangeable, and one review is enough. An agent never approves a candidate it wrote commits for. The [continuity procedure](CONTINUITY.md) is the single source for roles, checkpoints, review, interruption and handover. Continuity lives in the batch branch, its commits, its draft PR and its handoff file.
+**Develop → Review → Merge → Next batch.** From 21 December 2026 (IST), Cursor is primary and Claude Duet is the second developer. CODEX-1 and CODEX-2 alternate on review, documentation, planning and next-task assignment within this queue. Neither codes. One eligible independent reviewer is enough. Rajan may select Claude alone for Cursor-only work or request additional opinions. Rajan alone merges. See the [four agent roles](CONTINUITY.md#four-agent-roles) for eligibility and the [handover rules](CONTINUITY.md#interruption-and-handover) for account changes. Historical F01 and F03 records describe the original process.
 
 **States.** Inside a batch an ID whose proof has passed is VERIFIED, awaiting batch review. VERIFIED is not DONE; an ID becomes DONE when Rajan merges the PR it was reviewed in. An ID that Rajan defers with a recorded accepted risk is PENDING: it is neither VERIFIED nor DONE, never reported as either, and does not block the next ID, the batch review, the merge or the next batch. A PENDING ID is excluded from every PASS or FAIL verdict and stays PENDING until its proof actually passes. F02 and F28 are PENDING. See the [F28 deferral](CONTINUITY.md#f28-staging-deferral). Production remains on hold until the approved staging proof passes. A failed review returns the failed IDs, and any later IDs that depend on them, to the developer on the same branch for re-verification. A split item may use sequential suffixes such as F18a and F18b; the parent stays open until every agreed part passes.
 
@@ -160,7 +160,7 @@ For every team record a named owner, responsible department ID, company placemen
 
 Keep evidence for each ID in the batch handoff file ([template](HANDOFF.md)) and the PR description, as set out in the [continuity procedure](CONTINUITY.md). Avoid confidential data.
 
-**Fresh-agent instruction.** Read this guide, the [continuity procedure](CONTINUITY.md) and the open batch PR with its handoff file. If you are the developer, check that the remote tip matches the PR head and the last recorded SHA, continue with the current ID, and go on through the batch. If you are the reviewer, review the latest head and publish PASS or FAIL on the PR for each ID that is not PENDING. Never start another batch or an ID outside the current batch yourself.
+**Fresh-agent instruction.** Read this guide, the [continuity procedure](CONTINUITY.md) and the open batch PR with its handoff. Confirm role and remote SHA. The developer continues the current ID. The active Codex may assign the next eligible task without bypassing a gate. A replacement reviewer resumes the unfinished checks on the same SHA. Record one verdict for the latest head covering each non-PENDING ID. Never start work outside the approved queue.
 
 ### Technical anchors
 

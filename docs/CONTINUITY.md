@@ -1,11 +1,11 @@
 # Step 00-C · Collaboration & Project Continuity
 
-This is the one shared working procedure for every agent on SPJ_GROUP_DUET: CLAUDE, CODEX-1, CODEX-2 or any other.
+This is the shared working procedure for Cursor (CURSOR), Claude Duet (CLAUDE), CODEX-1 and CODEX-2.
 A new session must be able to continue from GitHub alone, with no private chat history.
 
-**Status: simplified by amendment F01-B (proposed, 16 December 2026).** It applies once Rajan merges it. It replaces
-the earlier record process (owner generations, assignment and confirmation records, mandatory coordination comments).
-Records already posted, including Issue #38, stay as history and are not required for any future work.
+**Owner decision effective 21 December 2026 (IST).** Use the four roles below for new and continuing work.
+Keep the simplified process from F01-B. Past authorship, reviews, handoffs and Issue #38 remain historical evidence.
+No new coordination thread, generation number or confirmation step is required.
 
 Each policy has one home. Link to it, never copy it.
 
@@ -22,21 +22,37 @@ Each policy has one home. Link to it, never copy it.
 
 **Develop → Review → Merge → Next batch.**
 
-| Role | Who | Does |
-|---|---|---|
-| Developer | Any one active agent | Writes, tests and pushes on the batch branch |
-| Reviewer | Any one other active agent | Reviews and publishes the technical verdict, PASS or FAIL, on the PR |
-| Owner | Rajan | Merges, and gives the owner decisions that a gate in the guide asks for |
+### Four agent roles
 
-- **One developer at a time.** Only the agent named on the PR's *Current developer* line edits tracked files or
-  pushes.
-- **The reviewer** checks out and tests in its own workspace, and publishes its technical verdict itself as a review or
-  comment on the PR, starting with its session label. It makes no tracked edits or pushes and does not edit the PR
-  description.
-- **One reviewer is enough.** CODEX-1 and CODEX-2 are interchangeable. Never require two reviews or two approvals. An
-  agent that reaches its usage limit is replaced by another active agent, which continues from the PR.
-- **No self-approval.** An agent that wrote commits for a candidate never approves that candidate. Supplying planning
-  instructions, review comments or correction prompts does not stop an agent from reviewing.
+| Agent | Responsibility |
+|---|---|
+| Cursor (CURSOR) | Primary developer. Implement, test, correct and push the assigned change. |
+| Claude Duet (CLAUDE) | Second developer. Take an assignment or continue Cursor's work. May review a candidate it did not help write. |
+| Codex Account 1 (CODEX-1) | Review, documentation, planning and assignment of the next approved task. No implementation or coding fixes. |
+| Codex Account 2 (CODEX-2) | Same duties and limits as CODEX-1. Either account can start or resume this work. |
+| Owner (Rajan) | Selects reviewers, decides owner gates and alone decides merges and releases. |
+
+- **One active developer.** Only Cursor or Claude Duet may implement a change. Only the session named in the PR's
+  *Current developer* line may edit or push that branch. Hand any unfinished implementation previously held by
+  Codex to Cursor or Claude before continuing. Keep previous authorship visible.
+- **Codex coordination.** The active Codex account can check evidence, consolidate corrections, prepare documentation
+  and assign the next eligible ID to Cursor or Claude within the approved queue. Assignment respects Rajan's choices,
+  the current developer, dependencies, holds and owner gates. It does not transfer branch ownership.
+  A separate documentation-only assignment from Rajan permits Codex to publish that documentation on its own
+  branch. For that PR only, the *Current developer* line identifies the documentation author. Its author cannot
+  approve that PR. This grants no write access to the implementation being reviewed.
+- **One independent PASS is sufficient.** For a Cursor-only candidate, Rajan may choose CODEX-1, CODEX-2 or
+  Claude Duet alone. If Claude wrote any part, including a correction or takeover, select an eligible Codex account.
+  For a Codex-authored documentation PR, Claude or the other eligible Codex account can review.
+  Rajan may request one or two additional opinions from eligible reviewers for his own assurance. No second
+  approval is required. Resolve reported failures under [Review](#review) regardless of who found them.
+- **One Codex account at a time.** Use the account Rajan selects or the available one. Do not repeat a completed
+  review on an unchanged SHA because accounts changed. Only give separate Codex opinions at Rajan's explicit
+  request, in sequence. Use the [handover rules](#interruption-and-handover) for unfinished checks.
+- **No self-approval.** Anyone who contributed commits to the candidate is ineligible to approve it, even after
+  changing roles or sessions. Planning, review comments or task instructions alone do not disqualify a reviewer.
+- **Reviewers** test in their own workspace and publish the technical verdict as a PR review or comment with a
+  session label. They do not edit tracked files, push to the candidate or change its PR description.
 - **Approvals.** GitHub required approvals stay at zero. The internal technical review is still mandatory before a
   merge.
 - **Rajan decides.** Rajan alone merges, decides any release, and gives the owner decisions named in the guide's
@@ -62,8 +78,8 @@ coordination Issue, no generation numbers, no assignment or checkpoint comments.
 ## Develop
 
 1. **Start.** Once the previous batch is merged and post-merge main CI is green (see [Merge](#merge)), the next batch
-   in the [guide](FOUNDATION_GUIDE.md#ordered-queue) starts without a new approval, unless Rajan has said to hold. One
-   active agent takes it as developer. Create the branch from current main. Before the first push, check that no
+   in the [guide](FOUNDATION_GUIDE.md#ordered-queue) starts without a new approval, unless Rajan has said to hold.
+   Cursor or Claude takes the developer role. Create the branch from current main. Before the first push, check that no
    remote branch of that name exists; if one does, do not adopt it, and ask Rajan. Open the draft PR right after the
    first push, with the *Current developer* line.
 2. **Work through the IDs in order.** The current ID is the first ID of the batch that is not yet VERIFIED, DONE or
@@ -117,8 +133,8 @@ coordination Issue, no generation numbers, no assignment or checkpoint comments.
 
 ## Interruption and handover
 
-- **When.** Another active agent may become the developer only when the current developer has stopped (usage limit,
-  reset or no longer available) or Rajan says so.
+- **Developer change.** Only Cursor or Claude may take over implementation. The outgoing developer stops first,
+  including on a usage limit or reassignment by Rajan. A returning session checks the PR before resuming.
 - **Starting point.** The successor reads the PR, the handoff, the commits and the CI. It reads the remote branch tip
   and the PR's actual head SHA from GitHub. They must be the same full SHA, and the handoff in that commit must give a
   previous pushed SHA from the same branch history. That verified SHA is the takeover starting point. If anything does
@@ -133,7 +149,12 @@ coordination Issue, no generation numbers, no assignment or checkpoint comments.
   and the current developer decides whether to redo it. It becomes the developer again only by the same takeover step.
 - **Two developers.** If two agents both believe they are the developer, both stop writing and ask Rajan.
 - **Unpushed work** is invisible to everyone else and counts as lost unless the current developer redoes it.
-- **Changing the reviewer** needs no approval: the new reviewer reviews the latest head from the PR.
+- **Review or planning handover.** If CODEX-1 reaches its limit, CODEX-2 continues, and vice versa. Follow
+  Rajan's choice when specified. Use the existing PR and handoff, including the last reviewed full SHA, evidence,
+  open findings and next unchecked item. The successor verifies the remote head, reuses evidence that still applies
+  and finishes unchecked or affected work. Treat missing evidence as unverified. A new head needs a new verdict.
+  Changing the reviewer does not change the developer or require a second review. Reviewers leave progress on
+  the PR when needed. The developer carries that reference into the next handoff without a commit just for rotation.
 
 ### Reconciliation (read-only)
 
@@ -181,12 +202,12 @@ them; until then the F35 verdict lists it and Rajan decides on the risk there.
 
 ## Simple example (hypothetical)
 
-1. CLAUDE creates `batch/b0X` from main and pushes A with the handoff, then B. Each push updates the PR.
-2. CLAUDE reaches its usage limit after B. CODEX-2 reads the remote tip and the PR head: both are B, and B's handoff
-   gives A as the previous SHA. CODEX-2 changes the *Current developer* line to itself with starting SHA B, commits C
-   on top of B with a handoff giving B as the previous SHA, checks the remote tip is still B, and pushes C. When CLAUDE
-   comes back it sees the line, writes nothing and does not push.
-3. CODEX-1 reviews C and publishes FAIL on one ID. That ID and the later ID that depends on it go back to open.
-   CODEX-2 fixes and re-verifies both with D. CODEX-1 reviews D: PASS. CI is green.
-4. Rajan merges. CODEX-2 checks merged main and waits for post-merge main CI to finish green. Every VERIFIED ID is
-   DONE, and the next batch starts.
+1. CURSOR pushes A and B to the batch branch with the handoff and updates the PR. If Cursor alone finishes
+   the work, Rajan can choose CLAUDE as the sole reviewer.
+2. Instead, suppose CURSOR stops at B and CLAUDE takes over. CLAUDE verifies B and its parent evidence, updates
+   the *Current developer* line, then implements and pushes C. CURSOR must not resume writing on return.
+3. CODEX-1 checks C and reaches its limit. CODEX-2 confirms the SHA and continues the unfinished checks.
+   It reports a failure. CLAUDE fixes it and re-verifies affected IDs on D. CODEX-2 reviews D and records PASS.
+   CLAUDE cannot approve D. CODEX-1 does not need to review D again.
+4. Rajan merges after green CI. CLAUDE verifies the merged contents and post-merge CI. Only then may the
+   next eligible batch proceed under the guide.
