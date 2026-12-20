@@ -76,10 +76,12 @@ sh deploy/production/server-check.sh               # PASS / FAIL / UNKNOWN summa
 
 The summary never shows file contents, keys or addresses. It ends with READY only when every check
 passed; FAIL or UNKNOWN lines say what is still open (for example the gate is not installed yet).
-Before the first deploy (no `state/current_commit`), HTTPS that is not served yet is **PENDING**, not a
-failure, and with nothing else open the summary says **READY FOR FIRST DEPLOY** (exit 0). A domain that
-does not resolve, a connection that times out (firewall) or any HTTP answer other than 200 is still a
-FAIL (Correction Round 8).
+Before the first deploy (no `state/current_commit`), the confirmed absence of any HTTPS listener
+(connection refused and no certificate presented on port 443) is **PENDING**, not a failure, and with
+nothing else open the summary says **READY FOR FIRST DEPLOY** (exit 0). A certificate that fails
+verification (wrong name or trust), a failed or ambiguous TLS handshake, a domain that does not resolve,
+a timeout or any HTTP answer other than 200 is a FAIL (Correction Rounds 8 and 9). A last line without a
+final newline in `authorized_keys` or `allowed-ssh-keys` is read like any other (Correction Round 9).
 
 **Folders, settings, secrets:**
 
@@ -279,11 +281,19 @@ are stopped) also counts; that can only turn a back-out into an unresolved stop,
 
 Nothing restores a database automatically: a restore could throw away business entries.
 
-Restores and rollbacks by hand (Correction Round 8): the chosen backup is checked whole (`backup.sh
-verify`) and copied with its checksum compared before anything stops; a truncated or changed file is
-refused with production untouched. While a deploy failure is open (`FAILED` or `IN_PROGRESS`), a failed
-restore or rollback never starts the API or web again; otherwise a failed restore starts them again only
-when the database is proven as it was (never after `restore-db.sh` exit 3: names could not be put back). A rollback is
+Restores and rollbacks by hand (Correction Rounds 8 and 9): the chosen backup is copied once into the
+private state folder, and that staged copy is what gets checked and restored: its digest must equal the
+backup's own checksum record (exactly one record, for that name; required for the files `backup.sh`
+writes) and `backup.sh verify` reads it whole, all before anything stops. A truncated, changed or
+mismatched file is refused with production untouched. The API and web start again after a failed
+restore only when the live database is positively proven to be the same database as before
+(`restore-db.sh prepare` exit 10 and the same identity read again; after a failed release, the set-aside
+database put back and checked by identity) and no deploy failure is open. Anything else (an unexpected
+exit, a killed command, a lost reply, an identity that differs or cannot be read) is **unresolved**:
+`restore.sh` exits 3, the API and web stay stopped, every database copy is kept, and `spj-ops` writes
+`state/FAILED` (`kind=restore`), so deploys are refused and pruning pauses until `deploy.sh resolve`.
+`restore-db.sh` owns a staging database only after proving the name free and creating it itself; a
+catalog error, a failed or ambiguous create or a same-name database is never dropped. A rollback is
 refused when no deployed commit is recorded (the commit it goes back from could not be guarded).
 
 **After an unresolved stop** (owner, on the server): read `deploy.sh status` and the deploy log, then either
@@ -320,19 +330,25 @@ Every file is checked after writing and gets a SHA-256 in `meta/`. The check (`b
 used before a release and by `spj-ops restore`/`rollback` before anything stops) reads a custom dump to
 its end (`pg_restore --list`, the schema history table, then a full `pg_restore -f /dev/null`: a truncated
 dump keeps a readable table of contents, Correction Round 8), a plain dump with `gzip -t` and pg_dump's
-closing line, and compares every published file with its checksum; a file of this script without one is
-refused. Each run writes into a temporary file of its own and publishes it with a hard link, which
+closing line, and compares the file's own bytes with its checksum file, which must hold exactly one
+record for that file's name (Correction Round 9: another backup's valid record, mixed or doubled records
+are refused); a file of this script without one is refused. Only exact names of this script count
+toward retention or are removed (`spj-<date>_<time>[-N].dump`, the same `.sql.gz`,
+`spj-predeploy-<date>_<time>-<commit12>[-N].dump`, the API's `before-release-…`); any other name is left. Each run writes into a temporary file of its own and publishes it with a hard link, which
 never replaces an existing file; a second backup in the same second gets the next free name (`-2` …),
-operations take a lock in `meta/`, and a failed run removes only what it made itself (Correction Round 8). Publishing checks every step (Correction Round 5): the move into place, the final file present and the partial file gone, the owner, the checksum written and read back, and a verify of the final file; any failure removes the file and its checksum and the run fails (no `BACKUP=` line, no daily success marker). The daily success marker is written and checked too. The off-server copy (`offsite-backup.sh`) sends the newest daily dumps and every predeploy backup not yet sent, oldest first, each only after it matches its checksum; it checks each upload by its size at the remote. A failed encryption or upload is retried on the next run; an upload that reported a failure but left a complete copy counts as sent; an incomplete copy is removed and sent again. Remote copies are pruned only after a fully successful cycle (everything sent and checked, a daily dump from the last 26 hours, the remote listed, no deploy failure open, a readable protection list), only this application's file names at the top of the remote folder, older than `OFFSITE_KEEP_DAYS`, never the newest `OFFSITE_KEEP_MIN` (7) of each kind and never a copy of a protected backup (Correction Round 8). A dump is not started when the disk
+operations take a lock in `meta/`, and a failed run removes only what it made itself (Correction Round 8). Publishing checks every step (Correction Round 5): the move into place, the final file present and the partial file gone, the owner, the checksum written and read back, and a verify of the final file; any failure removes the file and its checksum and the run fails (no `BACKUP=` line, no daily success marker). The daily success marker is written and checked too. The off-server copy (`offsite-backup.sh`, Correction Round 9) treats its sent list (`state/offsite-sent`: name, size and SHA-256 of each encrypted copy) as a hint: every run lists the remote, sends a recorded copy again when it is missing and reports one of another size without touching it. A new copy is encrypted once from a private copy that matches its own checksum record, kept in `state/offsite-pending` until confirmed (age encrypts differently each time, so a retry sends the same bytes), uploaded under a temporary name recorded there, read back and compared by SHA-256, moved to its final name (never over an existing object) and read back again; only then is it recorded. An object already at the final name without a matching record is never overwritten or removed; the only objects removed on a failure are this script's own recorded temporary uploads. Remote copies are pruned only after a fully successful cycle (every copy confirmed, nothing pending, a daily dump from the last 26 hours, the remote listed, no deploy failure open, a protection list whose every line, the last one too, is a backup name), only exact backup names at the top of the remote folder, one name at a time, older than `OFFSITE_KEEP_DAYS` by the date in the name, never the newest `OFFSITE_KEEP_MIN` (7) genuine copies of each kind and never a protected copy; lookalike or unknown names are never counted or touched. Recorded copies are checked by size on later runs; the full read-back happens when a copy is sent. A dump is not started when the disk
 has less than 4 GB (or twice the database size) free. The newest 3 of each kind and every file listed in
 `state/protected-backups` are always kept. `spj-ops backup-now` takes one straight away.
 
 The backup service's health check (`backup.sh health`) reads evidence kept in `meta/`, so a restart of
-the container never makes an overdue or failed daily backup look healthy (Correction Round 8). Healthy
-only when the last daily backup succeeded within 26 hours and no later one failed (`last-daily-failed`),
-or on a genuinely new install: no daily backup ever taken or failed, no daily dump, and `installed-at`
-(written once, when the service first finds an empty folder) younger than 26 hours. Missing, linked or
-unreadable evidence is unhealthy.
+the container never makes an overdue or failed daily backup look healthy (Correction Rounds 8 and 9).
+`last-daily-ok` holds the time and the names of the completed daily pair; healthy only when that time is
+within 26 hours and not in the future, both files of the pair are present and not empty, each has a valid
+checksum record of its own, and no later daily backup failed (`last-daily-failed`); or on a genuinely
+new install: no daily backup ever taken or failed, no daily dump, and `installed-at` (written once,
+when the service first finds an empty folder) holding a time within 26 hours. Missing, empty, malformed,
+future-dated, linked or inconsistent evidence is unhealthy. This is the light check at every poll; each
+file is read whole and checked when it is published.
 
 ## 6. GitHub Actions
 
@@ -455,6 +471,7 @@ stand-in API image): the same, scenarios 154 of 154. The same tests against the 
 - **RPO is 24 hours.** F04 asks for WAL archiving and point-in-time recovery (RPO 15 minutes). Not built here.
 - **No Content-Security-Policy** header yet (Next.js inline scripts need a nonce setup); other headers are set.
 - **Off-server copies need the owner's storage choice**; until then backups exist only on the server. The retention rules are tested against a stand-in `rclone` on a local folder, not a cloud remote.
+- **Off-server copies already recorded are checked by size on later runs**, not read back each time (a full read-back happens when a copy is sent); a copy changed at the remote to the same size would be noticed only by a restore drill. The real `rclone` was tested on a disposable local-folder remote only (Correction Round 9).
 - **The staging database volume is removed by the owner**, not by any script (section 3, "From staging to production").
 - Monitoring is local (health checks, `deploy.log`, `disk.log`); no alert reaches a phone yet.
 - Branch protection on main is still deferred (F02, owner-accepted risk); the deploy workflow's checks do not replace it.
