@@ -324,6 +324,77 @@ rc=$(run)
 check "local rotation keeps the remote confirmation of the copy still present" \
 	bash -c "grep -q '^$D ' $T/var/state/offsite-sent && [ -s $T/remote/$D.age ]"
 
+# Ambiguous or malformed confirmations are not evidence (send and retention).
+fresh "OFFSITE_KEEP_MIN=2
+OFFSITE_KEEP_DAYS=1
+"
+rc=$(run)
+oldconfirmed spj-2000-01-01_023000.dump.age 2000-01-01
+oldremote spj-2000-01-08_023000.dump.age 2000-01-08
+sz=$(stat -c %s "$T/remote/spj-2000-01-08_023000.dump.age")
+dg=$(sha256sum < "$T/remote/spj-2000-01-08_023000.dump.age" | cut -d' ' -f1)
+printf 'spj-2000-01-08_023000.dump %s %s\nspj-2000-01-08_023000.dump %s %s\n' "$sz" "$dg" "$sz" "$dg" >> "$T/var/state/offsite-sent"
+rc=$(run)
+check "duplicate identical confirmation is not counted; a good copy it would displace is kept" \
+	bash -c "[ -e $T/remote/spj-2000-01-01_023000.dump.age ] && [ -e $T/remote/spj-2000-01-08_023000.dump.age ]"
+fresh "OFFSITE_KEEP_MIN=7
+OFFSITE_KEEP_DAYS=1
+"
+rc=$(run)
+for i in 1 2 3 4 5 6; do oldconfirmed "spj-2000-01-0${i}_023000.dump.age" "2000-01-0$i"; done
+oldremote spj-2000-01-08_023000.dump.age 2000-01-08
+sz=$(stat -c %s "$T/remote/spj-2000-01-08_023000.dump.age")
+printf 'spj-2000-01-08_023000.dump %s %s\nspj-2000-01-08_023000.dump %s %s\n' "$sz" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "$sz" "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" >> "$T/var/state/offsite-sent"
+rc=$(run)
+check "conflicting duplicate confirmation at minimum 7 is not counted; oldest good copy kept" \
+	bash -c "[ -e $T/remote/spj-2000-01-01_023000.dump.age ] && [ -e $T/remote/spj-2000-01-08_023000.dump.age ]"
+fresh "OFFSITE_KEEP_MIN=2
+OFFSITE_KEEP_DAYS=1
+"
+rc=$(run)
+oldconfirmed spj-2000-01-01_023000.dump.age 2000-01-01
+oldremote spj-2000-01-08_023000.dump.age 2000-01-08
+sz=$(stat -c %s "$T/remote/spj-2000-01-08_023000.dump.age")
+printf 'spj-2000-01-08_023000.dump %s not-a-digest\n' "$sz" >> "$T/var/state/offsite-sent"
+rc=$(run)
+check "malformed digest is not a confirmation; object kept and not counted" \
+	bash -c "[ -e $T/remote/spj-2000-01-01_023000.dump.age ] && [ -e $T/remote/spj-2000-01-08_023000.dump.age ] && grep -q 'not-a-digest' $T/var/state/offsite-sent"
+fresh "OFFSITE_KEEP_MIN=2
+OFFSITE_KEEP_DAYS=1
+"
+rc=$(run)
+oldconfirmed spj-2000-01-01_023000.sql.gz.age 2000-01-01
+oldremote spj-2000-01-08_023000.sql.gz.age 2000-01-08
+printf 'spj-2000-01-08_023000.sql.gz 0 %s\n' "$(sha256sum < "$T/remote/spj-2000-01-08_023000.sql.gz.age" | cut -d' ' -f1)" >> "$T/var/state/offsite-sent"
+rc=$(run)
+check "plain size 0 is not a confirmation; object kept" \
+	bash -c "[ -e $T/remote/spj-2000-01-08_023000.sql.gz.age ]"
+fresh "OFFSITE_KEEP_MIN=2
+OFFSITE_KEEP_DAYS=1
+"
+rc=$(run)
+oldconfirmed spj-predeploy-2000-01-01_100000-eeeeeeeeee01.dump.age 2000-01-01
+oldconfirmed spj-predeploy-2000-01-02_100000-eeeeeeeeee02.dump.age 2000-01-02
+oldremote spj-predeploy-2000-01-08_100000-eeeeeeeeee08.dump.age 2000-01-08
+sz=$(stat -c %s "$T/remote/spj-predeploy-2000-01-08_100000-eeeeeeeeee08.dump.age")
+printf 'spj-predeploy-2000-01-08_100000-eeeeeeeeee08.dump %s %s\n' "$((sz + 9))" "$(sha256sum < "$T/remote/spj-predeploy-2000-01-08_100000-eeeeeeeeee08.dump.age" | cut -d' ' -f1)" >> "$T/var/state/offsite-sent"
+printf 'spj-predeploy-2000-01-01_100000-eeeeeeeeee01.dump\n' > "$T/var/state/protected-backups"
+rc=$(run)
+check "predeploy size mismatch is not counted; protected name kept" \
+	bash -c "[ -e $T/remote/spj-predeploy-2000-01-01_100000-eeeeeeeeee01.dump.age ] && [ -e $T/remote/spj-predeploy-2000-01-08_100000-eeeeeeeeee08.dump.age ]"
+fresh
+rc=$(run)
+# send path: a malformed record for the current daily must not count as already sent
+sz=$(stat -c %s "$T/remote/$D.age")
+printf '%s %s not-a-digest\n' "$D" "$sz" > "$T/var/state/offsite-sent"
+rc=$(run)
+check "send path rejects a malformed confirmation and leaves the remote object" \
+	bash -c "[ $rc = 1 ] && [ -s $T/remote/$D.age ] && grep -q 'not-a-digest' $T/var/state/offsite-sent"
+fresh
+rc=$(run)
+check "positive control: a single well-formed confirmation is accepted, exit 0" \
+	bash -c "[ $rc = 0 ] && grep -q '^$D [0-9][0-9]* [0-9a-f]\\{64\\}\$' $T/var/state/offsite-sent"
+
 for m in FAILED IN_PROGRESS; do
 	fresh; oldremote spj-2000-01-01_023000.dump.age; touch "$T/var/state/$m"
 	rc=$(run)

@@ -96,10 +96,26 @@ echo "$out"
 staging=$(printf '%s\n' "$out" | sed -n 's/^STAGING=//p')
 staging_oid=$(printf '%s\n' "$out" | sed -n 's/^STAGING_OID=//p')
 # Only the staging database this run created (by identity) is ever dropped (Correction Round 9).
-discard() { db sh /tmp/spj-restore-db.sh discard "$staging" "$staging_oid" >/dev/null 2>&1 || echo "The staging database $staging was left for checking." >&2; cleanup; }
-case "$staging_oid" in [0-9]*) ;; *) echo "The staging database identity was not recorded; the live database was not changed." >&2; discard; stopped; exit 1 ;; esac
+# A missing or malformed identity is never used to drop by name.
+valid_oid() { case "$1" in "" | *[!0-9]*) return 1 ;; esac; }
+discard() {
+	if ! valid_oid "$staging_oid"; then
+		echo "The staging database $staging was left for checking: its identity is missing or malformed." >&2
+		cleanup
+		return 0
+	fi
+	db sh /tmp/spj-restore-db.sh discard "$staging" "$staging_oid" >/dev/null 2>&1 || echo "The staging database $staging was left for checking." >&2
+	cleanup
+}
+if ! valid_oid "$staging_oid"; then
+	echo "The staging database identity was not recorded; the live database was not changed." >&2
+	cleanup
+	stopped
+	exit 1
+fi
 # The original staging OID is carried through migration, swap and cleanup (Correction Round 10).
 same_stage() { [ "$(db sh /tmp/spj-restore-db.sh oid "$staging" 2>/dev/null | sed -n 's/^OID=//p')" = "$staging_oid" ]; }
+same_stage || { echo "The staging database is no longer the one this run made; the live database was not changed. Copies are kept." >&2; cleanup; stopped; exit 1; }
 
 # The earlier build's own start-up steps (its migrations, which must find nothing to do, and its
 # historical updates) on the staging copy, with the API's settings but pointed at that database.
@@ -110,7 +126,7 @@ if ! docker compose run --rm --no-deps -T $release_env --entrypoint /bin/sh api 
 	[ -z "${MIGRATION_DATABASE_URL:-}" ] || MIGRATION_DATABASE_URL=$(to "$MIGRATION_DATABASE_URL" "$1")
 	export DATABASE_URL MIGRATION_DATABASE_URL
 	exec api -migrate-only' sh "$staging"; then
-	discard
+	if same_stage; then discard; else echo "The staging database is no longer the one this run made; copies are kept." >&2; cleanup; fi
 	echo "The earlier version could not start on the restored copy; the database was not changed." >&2
 	stopped
 	exit 1
@@ -118,7 +134,7 @@ fi
 same_stage || { echo "The staging database is no longer the one this run made; the live database was not changed. Copies are kept." >&2; cleanup; stopped; exit 1; }
 v=$(db sh /tmp/spj-restore-db.sh version "$staging")
 if [ "$v" != "$schema" ]; then
-	discard
+	if same_stage; then discard; else echo "The staging database is no longer the one this run made; copies are kept." >&2; cleanup; fi
 	echo "The earlier version changed the restored copy's schema from $schema to $v; the database was not changed." >&2
 	stopped
 	exit 1
@@ -135,7 +151,7 @@ if [ "$src" != 0 ]; then
 		stopped
 		exit 3
 	fi
-	discard
+	if same_stage; then discard; else echo "The staging database is no longer the one this run made; copies are kept." >&2; cleanup; fi
 	phase=safe
 	echo "Rollback stopped; the database was not changed." >&2
 	stopped
@@ -219,15 +235,15 @@ v=$(db sh /tmp/spj-restore-db.sh version spj) || rc=$?
 [ "$rc" = 0 ] || recover "the schema check failed (exit $rc)"
 [ "$v" = "$schema" ] || recover "the database is at schema $v, not $schema"
 cleanup
-# The earlier API is healthy on the restored database. A later web/caddy start failure is a
-# partial success (exit 1), not an unexpected stop.
+# The earlier API is healthy on the restored database. A later web/caddy start failure is
+# partial (exit 4): the database and API have already changed, so this is not a safe refusal.
 phase=safe
 rc=0
 docker compose up -d web caddy || rc=$?
 if [ "$rc" != 0 ]; then
 	echo "The earlier version serves on the restored database, but starting web and caddy failed (exit $rc)." >&2
 	echo "Start them with sudo docker compose up -d web caddy. The earlier database is kept as ${fallback:-(none)}." >&2
-	exit 1
+	exit 4
 fi
 echo "Rolled back to $commit (schema $schema) with $file."
 if [ -n "$fallback" ]; then

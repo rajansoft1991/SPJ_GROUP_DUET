@@ -6,7 +6,7 @@ Never put secrets, passwords, tokens or real business data here.
 |---|---|
 | Task, branch and PR | INFRA-01, `infra/production-ci-cd`, PR "INFRA-01: Secure Production Deployment and Automated CI/CD" |
 | Current developer and reviewer | CURSOR-R10-46 since 2026-12-20T16:03:10Z, taking over from CLAUDE at `9dd02a3de31edc59d81f02022c046c50ad77166c`. Reviewer: CODEX-2 (Round 9 HOLD; independent re-review required after Round 10). |
-| Previous pushed full SHA | `b9d30ee8528fb525092ae65498566b0d50827640` (Round 10 code; this checkpoint is the review-fix). Takeover starting SHA `9dd02a3de31edc59d81f02022c046c50ad77166c`. |
+| Previous pushed full SHA | `0b066cb0882a37b4b7483634036c3eb5ad1e5074` (Duet review-fix). This checkpoint is the three Codex findings. Takeover starting SHA `9dd02a3de31edc59d81f02022c046c50ad77166c`. |
 | Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44) |
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
@@ -264,6 +264,18 @@ Verdict: not merge ready. CI 50650654896 8/8 and infra 50650654898 green. Fixes 
 | 5 Low | Unreachable `[ "$rc" != 0 ] \|\| rc=3`. | Removed. | Covered by existing restore uncertainty cases. |
 
 Local checks on this checkpoint: restore 32/32 part 1 and 17/17 part 2; static 143/143; ShellCheck clean. Old b9d30ee: resolve of a restore `IN_PROGRESS` dies with "the failed deploy's commit cannot be read"; restore while a deploy marker is open is refused; web/caddy start failure after a healthy rollback exits 3 with "stopped unexpectedly".
+
+## Codex findings on 0b066cb
+
+"Old" is `0b066cb0882a37b4b7483634036c3eb5ad1e5074` with the new tests. Isolated synthetic fixtures only.
+
+| # | Finding | Old | Correction | Tests, old FAIL → new PASS |
+|---|---|---|---|---|
+| 1 High | Rollback `current_commit` write failure set exit 1, printed success and cleared `IN_PROGRESS`. Web/caddy failure exited 1, so the wrapper treated a changed database as a safe refusal. | Write-failure and missing-target cases cleared the block and claimed the next deploy runs normally. | Wrapper separates refusal, verified success, partial (exit 4) and uncertain. Success and partial persist the original target and read it back. Unproven ends write `FAILED`, protect the backup, and block deploy/pruning. | Restore part 1: success, refusal, partial, write failure, missing target, resolve, recovery. Old: write failure and missing target FAIL. |
+| 2 High | Staging OID was not checked before `migrate-only`. Discard with no OID dropped by name. | Replacement before migration still ran migrate; empty/malformed identity called discard. | OID checked before migration, after it, and before swap. Cleanup requires a matching identity. | Restore: no migrate/swap/discard on pre-migration mismatch, empty, malformed, missing, lookup failure; after-migration mismatch; control order. Discard with no or malformed OID refused on PostgreSQL 17. Old part 1: 7 FAIL. Old part 2: 2 FAIL. |
+| 3 Medium | `rec_of` took the first same-name three-field record, including a bad digest or duplicates. | Duplicate and bad-digest records counted as confirmed; send treated a bad digest as already sent. | One well-formed record only: positive size and 64-hex digest. Duplicates and malformed evidence reported, not counted, not deleted. | Offsite stand-in and real rclone: duplicate, conflict at minimum 7, bad digest, size 0, size mismatch, protected name, rotation, send reject, positive control. Old stand-in: 4 FAIL. |
+
+Local checks on this checkpoint: restore 47/47 part 1 and 19/19 part 2; offsite stand-in 55/55; offsite real rclone 43/43; static 143/143; ShellCheck clean.
 
 ## Next action
 

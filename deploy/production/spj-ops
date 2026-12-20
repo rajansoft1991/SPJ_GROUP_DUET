@@ -230,46 +230,87 @@ reason=spj-ops $cmd of $name started" || {
 	rc=0
 	(cd "$SPJ_ROOT/deploy" && SPJ_DB_OWNER=$SPJ_OWNER_USER sh "./$cmd.sh" "$staged" "$@") || rc=$?
 	rm -f "$staged"
-	# Production changed outside a deploy: deploy.sh's record follows it, so the next deploy (of any
-	# commit after the one now serving, the rolled-back-from commit included) runs normally and
-	# "already deployed" is never claimed for a commit that no longer serves.
-	if [ "$rc" = 0 ]; then
-		from=$CUR
-		to=$from
-		if [ "$cmd" = rollback ]; then
-			to=$(git -C "$SPJ_ROOT" rev-parse --verify -q "${1:-}^{commit}" 2>/dev/null || true)
-			if [ -n "$to" ]; then
-				[ -z "$from" ] || state_write "$SPJ_STATE_DIR/previous_commit" "$from" || echo "WARNING: could not write previous_commit" >&2
-				state_write "$SPJ_STATE_DIR/current_commit" "$to" || { echo "WARNING: rolled back, but the deployed-commit record could not be written: write $to into $SPJ_STATE_DIR/current_commit by hand before any deploy" >&2; rc=1; }
-			fi
+	# Outcomes: 0 verified success, 1 genuine unchanged refusal, 4 rollback partial (database and
+	# API already changed), anything else uncertain. Only 0 and 1 may clear this run's marker.
+	from=$CUR
+	to=$from
+	outcome=uncertain
+	case "$rc" in
+		0) outcome=success ;;
+		1) outcome=refused ;;
+		4) [ "$cmd" = rollback ] && outcome=partial ;;
+	esac
+	persist_rollback() {
+		now=$(git -C "$SPJ_ROOT" rev-parse --verify -q "$gto^{commit}" 2>/dev/null || true)
+		[ "$now" = "$gto" ] || return 1
+		[ -z "$from" ] || state_write "$SPJ_STATE_DIR/previous_commit" "$from" || true
+		state_write "$SPJ_STATE_DIR/current_commit" "$gto" || return 1
+		got=$(cat "$SPJ_STATE_DIR/current_commit" 2>/dev/null || true)
+		[ "$got" = "$gto" ]
+	}
+	protect_backup() {
+		pb="$SPJ_STATE_DIR/protected-backups"
+		[ ! -L "$pb" ] || return 1
+		[ ! -e "$pb" ] || [ -f "$pb" ] || return 1
+		grep -qxF "$name" "$pb" 2>/dev/null && return 0
+		printf '%s\n' "$name" >> "$pb" && grep -qxF "$name" "$pb"
+	}
+	if [ "$cmd" = rollback ] && { [ "$outcome" = success ] || [ "$outcome" = partial ]; }; then
+		if persist_rollback; then
+			to=$gto
+		else
+			outcome=uncertain
+			echo "the rollback target or the deployed-commit record could not be verified; deploys stay blocked" >&2
 		fi
-		mkdir -p "$SPJ_LOG_DIR"
-		printf '{"time":"%s","commit":"%s","previous":"%s","run":"","result":"manual-%s","schema_before":"","schema_after":"","backup":"%s","seconds":0,"detail":"spj-ops %s on the server"}\n' \
-			"$(now_utc)" "${to:-unknown}" "${from:-}" "$cmd" "$name" "$cmd" >> "$SPJ_LOG_DIR/deploy.log"
-		echo "deploy record: current commit ${to:-unknown} (was ${from:-none}); the next deploy runs normally"
 	fi
-	# Exit 0 and exit 1 are the script's proven ends (success, or refused/put back with the database
-	# proven as it was). Any other exit, including an unexpected stop, stays blocked.
-	if [ "$rc" = 0 ] || [ "$rc" = 1 ]; then
-		[ "$wrote_progress" = 0 ] || rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
-	else
-		# Keep an existing deploy failure marker. Do not infer whether writers are stopped.
-		# A deploy IN_PROGRESS already blocks deploys; do not replace it with a restore FAILED,
-		# or resolve would lose the interrupted deploy commit.
+	audit_line() {
+		mkdir -p "$SPJ_LOG_DIR"
+		printf '{"time":"%s","commit":"%s","previous":"%s","run":"","result":"%s","schema_before":"","schema_after":"","backup":"%s","seconds":0,"detail":"spj-ops %s on the server"}\n' \
+			"$(now_utc)" "${to:-unknown}" "${from:-}" "$1" "$name" "$cmd" >> "$SPJ_LOG_DIR/deploy.log"
+	}
+	block_unresolved() {
+		protect_backup || echo "WARNING: $name could not be added to the protected backup list" >&2
 		if [ "$had_failed" = 0 ] && [ "$wrote_progress" = 1 ]; then
 			state_write "$SPJ_STATE_DIR/FAILED" "time=$(now_utc)
 kind=$cmd
-commit=${CUR:-none}
+commit=${to:-${CUR:-none}}
 writers=unknown
 backups_protected=yes
-reason=spj-ops $cmd of $name is unresolved (exit $rc): the database is not proven as it was (database copies kept)" ||
+reason=spj-ops $cmd of $name is unresolved (exit $rc): $1" ||
 				echo "WARNING: the unresolved $cmd could not be recorded in $SPJ_STATE_DIR/FAILED; the in-progress marker stays; do not deploy before checking by hand" >&2
 		fi
 		if [ "$wrote_progress" = 1 ] && [ -f "$SPJ_STATE_DIR/FAILED" ] && [ ! -L "$SPJ_STATE_DIR/FAILED" ]; then
 			rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
 		fi
-	fi
-	exit "$rc"
+	}
+	case "$outcome" in
+		success)
+			audit_line "manual-$cmd"
+			if [ "$cmd" = rollback ]; then
+				echo "deploy record: current commit $to (was ${from:-none}); the next deploy runs normally"
+			else
+				echo "deploy record: current commit ${to:-unknown} (was ${from:-none}); the next deploy runs normally"
+			fi
+			[ "$wrote_progress" = 0 ] || rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
+			exit 0
+			;;
+		refused)
+			[ "$wrote_progress" = 0 ] || rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
+			exit 1
+			;;
+		partial)
+			audit_line "manual-rollback-partial"
+			echo "rollback is partial: the earlier API is on the restored database, web and caddy are not proven started; deploys stay blocked until resolve" >&2
+			block_unresolved "web and caddy were not started after the database and API rollback"
+			exit 4
+			;;
+		*)
+			audit_line "manual-$cmd-unresolved"
+			echo "$cmd is unresolved; deploys and pruning stay blocked until resolve" >&2
+			block_unresolved "the database is not proven as it was (database copies kept)"
+			exit 3
+			;;
+	esac
 	;;
 backup-now) dc exec -T backup /bin/sh /backup.sh now ;;
 promote-production)

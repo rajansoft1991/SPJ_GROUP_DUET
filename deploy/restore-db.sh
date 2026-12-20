@@ -20,8 +20,8 @@
 #                                        while STAGING is still the database whose OID this run
 #                                        recorded. Prints FALLBACK=<name> (empty when there was no
 #                                        live database) and FALLBACK_OID=<its database oid>.
-#   restore-db.sh discard STAGING [OID]  drop a staging database that was never swapped in; with OID,
-#                                        only while it is still that database.
+#   restore-db.sh discard STAGING OID    drop a staging database that was never swapped in, only
+#                                        while it is still that database. The identity is required.
 #   restore-db.sh rollback NAME [OID]    put NAME (the kept database) back under the live name; the
 #                                        restored one is kept as <db>_failed_restore_<time>. With OID,
 #                                        refuse unless NAME is still that database, and check after the
@@ -170,8 +170,8 @@ discard() {
 	staging="$1" want="${2:-}"
 	plain "$staging"
 	case "$staging" in "${DB}"_restore_*) ;; *) echo "$staging is not a staging database of a restore" >&2; exit 2 ;; esac
-	case "$want" in *[!0-9]*) echo "oid $want is not a number" >&2; exit 2 ;; esac
-	if [ -n "$want" ] && [ "$(oid_of "$staging" 2>/dev/null)" != "$want" ]; then
+	case "$want" in "" | *[!0-9]*) echo "discard needs the staging database identity recorded by this run; $staging was left as it is." >&2; exit 2 ;; esac
+	if [ "$(oid_of "$staging" 2>/dev/null)" != "$want" ]; then
 		echo "$staging is not the staging database this run made (or cannot be read); left as it is." >&2; exit 1
 	fi
 	dropdb --if-exists --force "$staging"
@@ -272,10 +272,10 @@ case "${1:-}" in
 	stage) stage "${2:?usage: restore-db.sh stage DUMP [SCHEMA]}" "${3:-}" ;;
 	version) plain "${2:?usage: restore-db.sh version NAME}"; version "$2" ;;
 	swap) swap "${2:?usage: restore-db.sh swap STAGING OID}" "${3:-}" ;;
-	discard) discard "${2:?usage: restore-db.sh discard STAGING [OID]}" "${3:-}" ;;
+	discard) discard "${2:?usage: restore-db.sh discard STAGING OID}" "${3:-}" ;;
 	identity) i=$(live_id) || { echo "the live database cannot be read" >&2; exit 1; }; echo "LIVE=$i" ;;
 	oid) plain "${2:?usage: restore-db.sh oid NAME}"; o=$(oid_of "$2") || { echo "$2 cannot be read" >&2; exit 1; }; echo "OID=$o" ;;
 	rollback) rollback "${2:?usage: restore-db.sh rollback NAME [OID]}" "${3:-}" ;;
 	list) list ;;
-	*) echo "usage: restore-db.sh prepare DUMP | identity | stage DUMP [SCHEMA] | version NAME | swap STAGING OID | discard STAGING [OID] | rollback NAME [OID] | list" >&2; exit 2 ;;
+	*) echo "usage: restore-db.sh prepare DUMP | identity | stage DUMP [SCHEMA] | version NAME | swap STAGING OID | discard STAGING OID | rollback NAME [OID] | list" >&2; exit 2 ;;
 esac

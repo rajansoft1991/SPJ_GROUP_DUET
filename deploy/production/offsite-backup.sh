@@ -29,10 +29,13 @@
 # count toward the newest OFFSITE_KEEP_MIN of each kind, and only those older than OFFSITE_KEEP_DAYS
 # (by the date in the name) are deleted, one exact name at a time. Anything else is never touched.
 # An empty, invalid, ambiguous, duplicate or unverified object is not a confirmed copy and does not
-# count toward that minimum (Correction Round 10). If the confirmed copies of a kind are fewer than
-# the minimum, nothing of that kind is pruned. Only a confirmed object (a sent record of the same
-# size) is a deletion candidate: an old object with no record is kept, so remote storage can grow
-# until that object is confirmed or removed by hand.
+# count toward that minimum (Correction Round 10). A confirmation is exactly one sent-list record
+# with a positive size and a 64-hex digest; duplicates and malformed records are reported and never
+# treated as confirmed. If the confirmed copies of a kind are fewer than the minimum, nothing of
+# that kind is pruned. Only a confirmed object is a deletion candidate: an old object with no
+# record is kept, so remote storage can grow until that object is confirmed or removed by hand.
+# Later runs check a recorded copy by size (metadata). The digest is read back from the remote
+# bytes when the copy is sent.
 set -eu
 SPJ_VAR=${SPJ_VAR:-/var/lib/spj-group-duet}
 B=${SPJ_BACKUP_DIR:-$SPJ_VAR/backups}
@@ -106,7 +109,24 @@ fi
 listing() { rclone lsf --files-only --max-depth 1 --format sp --separator ';' "$remote" > "$work/list" 2>/dev/null; }
 rsize() { awk -F';' -v n="$1" '$2 == n {print $1; f=1} END {exit !f}' "$work/list"; }
 rdigest() { rclone cat "$remote/$1" 2>/dev/null | sha256sum | cut -d' ' -f1; }
-rec_of() { awk -v n="$1" '$1 == n && NF == 3 {print $2, $3; exit}' "$SENT"; }
+# rec_of NAME: prints "SIZE DIGEST" only when SENT holds exactly one well-formed confirmation:
+# positive numeric size and a 64-hex SHA-256. 1 if there is none; 2 if the evidence is malformed
+# or duplicated. Size is metadata; the digest is checked by format here. Byte readback happens
+# when a copy is sent, not on every later size check.
+rec_of() {
+	_n=$1
+	_lines=$(awk -v n="$_n" '$1 == n {print}' "$SENT") || return 2
+	_count=$(printf '%s\n' "$_lines" | awk 'NF {c++} END {print c+0}')
+	[ "$_count" != 0 ] || return 1
+	[ "$_count" = 1 ] || return 2
+	_nf=$(printf '%s\n' "$_lines" | awk '{print NF}')
+	[ "$_nf" = 3 ] || return 2
+	_size=$(printf '%s\n' "$_lines" | awk '{print $2}')
+	_digest=$(printf '%s\n' "$_lines" | awk '{print $3}')
+	case "$_size" in "" | *[!0-9]* | 0) return 2 ;; esac
+	printf '%s\n' "$_digest" | grep -Eqx '[0-9a-f]{64}' || return 2
+	echo "$_size $_digest"
+}
 record() { { awk -v n="$1" '$1 != n' "$SENT"; echo "$1 $2 $3"; } > "$SENT.new" && mv "$SENT.new" "$SENT"; }
 forget() { awk -v n="$1" '$1 != n' "$SENT" > "$SENT.new" && mv "$SENT.new" "$SENT"; }
 pend_rm() { rm -f -- "$PEND/${1:?}.age" "$PEND/${1:?}.rec"; }
@@ -128,7 +148,12 @@ send() {
 	if ! sd=$(sum_record "$B/meta/$n.sha256" "$n") || [ "$(sha256sum < "$copy" | cut -d' ' -f1)" != "$sd" ]; then
 		log "FAILED: $n does not match a valid checksum record of its own in meta/; not sent (retried next run)"; return 1
 	fi
-	rsz=$(rec_of "$n" | cut -d' ' -f1)
+	rsz=; rrc=0
+	rec=$(rec_of "$n") || rrc=$?
+	if [ "$rrc" = 2 ]; then
+		log "FAILED: the confirmation of $n is malformed or duplicated; left untouched, check it by hand"; return 1
+	fi
+	[ "$rrc" = 0 ] && rsz=${rec%% *}
 	have=$(rsize "$o" || true)
 	if [ -n "$rsz" ]; then
 		if [ -z "$have" ]; then
@@ -249,8 +274,13 @@ if [ "$prune_ok" = yes ]; then
 			# Confirmed: one listing, a positive size, and a sent record of that same size.
 			# Empty, invalid, unrecorded or size-mismatched objects are not counted.
 			case "$sz" in "" | *[!0-9]* | 0) continue ;; esac
-			rec=$(rec_of "${o%.age}" || true)
-			[ -n "$rec" ] || continue
+			rrc=0
+			rec=$(rec_of "${o%.age}") || rrc=$?
+			if [ "$rrc" = 2 ]; then
+				log "confirmation of ${o%.age} is malformed or duplicated; not counted, left untouched"
+				continue
+			fi
+			[ "$rrc" = 0 ] || continue
 			[ "${rec%% *}" = "$sz" ] || continue
 			echo "$o" >> "$work/kind"
 		done < "$work/list"

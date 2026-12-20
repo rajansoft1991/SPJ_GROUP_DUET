@@ -120,11 +120,15 @@ if [[ " $parts " == *" 1 "* ]]; then
 echo "\$*" >> "\$LOG"
 case "\$*" in
 	*"image inspect"*) echo "$rbcommit"; exit 0 ;;
-	*"spj-restore-db.sh stage"*) printf 'STAGING=spj_restore_1\nSTAGING_OID=444\n'; exit 0 ;;
-	*"spj-restore-db.sh oid"*) echo "OID=\${STAGE_OID:-444}"; exit 0 ;;
+	*"spj-restore-db.sh stage"*) printf 'STAGING=spj_restore_1\nSTAGING_OID=%s\n' "\${STAGE_PRINT-444}"; exit 0 ;;
+	*"spj-restore-db.sh oid"*)
+		[ -z "\${OID_FAIL:-}" ] || exit 1
+		if [ -n "\${OID_AFTER_MIGRATE:-}" ] && grep -q migrate-only "\$LOG"; then echo "OID=\$OID_AFTER_MIGRATE"; exit 0; fi
+		echo "OID=\${STAGE_OID-444}"; exit 0 ;;
+	*"spj-restore-db.sh discard"*) echo "DISCARD \$*" >> "\$LOG"; exit 0 ;;
 	*"spj-restore-db.sh version"*) echo 1; exit 0 ;;
 	*"spj-restore-db.sh swap"*) echo "SWAP \$*" >> "\$LOG"; printf 'FALLBACK=spj_before_restore_1\nFALLBACK_OID=1\n'; exit 0 ;;
-	*"migrate-only"*) exit 0 ;;
+	*"migrate-only"*) echo "MIGRATE \$*" >> "\$LOG"; exit 0 ;;
 	*"up -d web caddy"*) [ -z "\${WEB_FAIL:-}" ] || exit 1; exit 0 ;;
 esac
 exit 0
@@ -132,8 +136,12 @@ SH
 	chmod +x "$T/rb/bin/docker"
 	rb() {
 		: > "$T/rb/log"
-		(cd "$T/rb/repo/deploy" && printf 'ROLLBACK\n' | env PATH="$T/rb/bin:$PATH" LOG="$T/rb/log" sh ./rollback.sh "$T/rb/backup.dump" "$rbcommit") > "$T/rb/out" 2>&1
+		(cd "$T/rb/repo/deploy" && printf 'ROLLBACK\n' | env PATH="$T/rb/bin:$PATH" LOG="$T/rb/log" \
+			STAGE_OID="${STAGE_OID-444}" STAGE_PRINT="${STAGE_PRINT-444}" OID_FAIL="${OID_FAIL:-}" \
+			OID_AFTER_MIGRATE="${OID_AFTER_MIGRATE:-}" WEB_FAIL="${WEB_FAIL:-}" \
+			sh ./rollback.sh "$T/rb/backup.dump" "$rbcommit") > "$T/rb/out" 2>&1
 		echo $? > "$T/rb/rc"
+		unset STAGE_OID STAGE_PRINT OID_FAIL OID_AFTER_MIGRATE WEB_FAIL
 	}
 	STAGE_OID=444 rb
 	check "rollback.sh: swap is called with the original staging OID" \
@@ -142,8 +150,29 @@ SH
 	check "rollback.sh: same-name replacement before swap is refused, live database not swapped" \
 		bash -c "! grep -q 'swap spj_restore_1' $T/rb/log && [ \$(cat $T/rb/rc) != 0 ]"
 	STAGE_OID=444 WEB_FAIL=1 rb
-	check "rollback.sh: web/caddy start failure after a healthy rollback exits 1, not an unexpected stop" \
-		bash -c "[ \$(cat $T/rb/rc) = 1 ] && grep -q 'starting web and caddy failed' $T/rb/out && ! grep -q 'stopped unexpectedly' $T/rb/out"
+	check "rollback.sh: web/caddy start failure after a healthy rollback is partial, not a safe refusal or unexpected stop" \
+		bash -c "[ \$(cat $T/rb/rc) = 4 ] && grep -q 'starting web and caddy failed' $T/rb/out && ! grep -q 'stopped unexpectedly' $T/rb/out"
+	STAGE_OID=555 rb
+	check "rollback.sh: same-name replacement before migration: no migrate, no swap, no discard" \
+		bash -c "! grep -q migrate-only $T/rb/log && ! grep -q 'swap spj_restore_1' $T/rb/log && ! grep -q DISCARD $T/rb/log && [ \$(cat $T/rb/rc) != 0 ]"
+	OID_AFTER_MIGRATE=555 rb
+	check "rollback.sh: same-name replacement after migration: no swap, replacement kept" \
+		bash -c "grep -q migrate-only $T/rb/log && ! grep -q 'swap spj_restore_1' $T/rb/log && ! grep -q DISCARD $T/rb/log && [ \$(cat $T/rb/rc) != 0 ]"
+	STAGE_PRINT='' rb
+	check "rollback.sh: empty staging identity is refused before migration, staging not dropped by name" \
+		bash -c "! grep -q migrate-only $T/rb/log && ! grep -q DISCARD $T/rb/log && [ \$(cat $T/rb/rc) != 0 ]"
+	STAGE_PRINT=44x rb
+	check "rollback.sh: malformed staging identity is refused before migration, staging not dropped by name" \
+		bash -c "! grep -q migrate-only $T/rb/log && ! grep -q DISCARD $T/rb/log && [ \$(cat $T/rb/rc) != 0 ]"
+	OID_FAIL=1 rb
+	check "rollback.sh: staging identity lookup failure is refused before migration" \
+		bash -c "! grep -q migrate-only $T/rb/log && ! grep -q 'swap spj_restore_1' $T/rb/log && [ \$(cat $T/rb/rc) != 0 ]"
+	STAGE_OID='' rb
+	check "rollback.sh: missing staging database is refused before migration" \
+		bash -c "! grep -q migrate-only $T/rb/log && ! grep -q 'swap spj_restore_1' $T/rb/log && [ \$(cat $T/rb/rc) != 0 ]"
+	STAGE_OID=444 rb
+	check "rollback.sh: control, identity checked before migration, then swap" \
+		bash -c "awk '/oid spj_restore_1/ && !o {o=NR} /migrate-only/ && !m {m=NR} /swap spj_restore_1 444/ && !s {s=NR} END{exit !(o && m && s && o<m && m<s)}' $T/rb/log && [ \$(cat $T/rb/rc) = 0 ]"
 
 	# spj-ops restore with stand-in docker: durable marker before the script, FAILED on uncertainty,
 	# existing FAILED kept, writers never inferred as stopped.
@@ -241,6 +270,62 @@ SH
 	check "rollback is allowed while a deploy marker is open, and that marker stays" \
 		bash -c "[ \$(cat $T/ops/rb.rc) = 0 ] && grep -q rollback-ran $T/ops/var/ran && grep -q '0123456789abcdef0123456789abcdef01234567' $T/ops/var/state/IN_PROGRESS"
 	rm -f "$T/ops/var/state/IN_PROGRESS" "$T/ops/var/state/current_commit" "$T/ops/var/state/rolled-back-commits"
+	# Durable rollback outcomes through the outer wrapper.
+	printf '%s\n' "$opsc" > "$T/ops/var/state/current_commit"
+	opsrb() {
+		rm -f "$T/ops/var/ran"
+		(cd "$T/ops/root/deploy" && printf 'ROLLBACK\n' | env PATH="$T/ops/bin:$PATH" \
+			SPJ_ROOT="$T/ops/root" SPJ_VAR="$T/ops/var" SPJ_LOG_DIR="$T/ops/log" \
+			SPJ_BACKUP_DIR="$T/ops/var/backups" STUB_RC="${STUB_RC:-0}" TARGET_GONE="${TARGET_GONE:-}" \
+			sh production/spj-ops rollback spj-test.dump "$opsc") > "$T/ops/rb.out" 2>&1
+		echo $? > "$T/ops/rb.rc"
+	}
+	printf '#!/bin/sh\n[ -f "$SPJ_STATE_DIR/IN_PROGRESS" ] || { echo missing-in-progress; exit 9; }\necho "rollback-ran $*" >> "$SPJ_VAR/ran"\n[ -z "${TARGET_GONE:-}" ] || rm -rf "$SPJ_ROOT/.git"\necho "Rolled back to stub"\nexit ${STUB_RC:-0}\n' > "$T/ops/root/deploy/rollback.sh"
+	chmod +x "$T/ops/root/deploy/rollback.sh"
+	STUB_RC=0 opsrb
+	check "spj-ops rollback: verified success writes and reads back the original target" \
+		bash -c "[ \$(cat $T/ops/rb.rc) = 0 ] && [ \"\$(cat $T/ops/var/state/current_commit)\" = $opsc ] && [ ! -e $T/ops/var/state/IN_PROGRESS ] && [ ! -e $T/ops/var/state/FAILED ] && grep -q 'manual-rollback' $T/ops/log/deploy.log"
+	STUB_RC=1 opsrb
+	check "spj-ops rollback: genuine refusal leaves the commit record and writes no FAILED" \
+		bash -c "[ \$(cat $T/ops/rb.rc) = 1 ] && [ \"\$(cat $T/ops/var/state/current_commit)\" = $opsc ] && [ ! -e $T/ops/var/state/FAILED ] && [ ! -e $T/ops/var/state/IN_PROGRESS ]"
+	STUB_RC=4 opsrb
+	check "spj-ops rollback: partial web/caddy start stays blocked, not treated as a safe refusal" \
+		bash -c "[ \$(cat $T/ops/rb.rc) != 0 ] && [ \$(cat $T/ops/rb.rc) != 1 ] && grep -qx 'kind=rollback' $T/ops/var/state/FAILED && [ ! -e $T/ops/var/state/IN_PROGRESS ]"
+	(cd "$repo/deploy/production" && env SPJ_ROOT="$T/ops/root" SPJ_VAR="$T/ops/var" SPJ_LOG_DIR="$T/ops/log" \
+		sh ./deploy.sh deploy 0123456789abcdef0123456789abcdef01234567 1 manual) > "$T/ops/dep.out" 2>&1 || true
+	check "deploy is refused while a partial rollback is unresolved" grep -q 'not resolved' "$T/ops/dep.out"
+	printf 'RESOLVED\n' | script -qc "env SPJ_ROOT=$T/ops/root SPJ_VAR=$T/ops/var SPJ_LOG_DIR=$T/ops/log sh $repo/deploy/production/deploy.sh resolve" /dev/null > "$T/ops/res.out" 2>&1 || true
+	check "operator resolve clears a partial rollback marker" bash -c "[ ! -e $T/ops/var/state/FAILED ] && grep -q resolved $T/ops/res.out"
+	rm -f "$T/ops/var/state/current_commit"
+	mkdir "$T/ops/var/state/current_commit"
+	printf '%s\n' "$opsc" > "$T/ops/var/state/previous_commit"
+	# current_check refuses a folder, so plant a file then replace it after the script starts: use a directory only for the write.
+	rmdir "$T/ops/var/state/current_commit"
+	printf '%s\n' "$opsc" > "$T/ops/var/state/current_commit"
+	printf '#!/bin/sh\n[ -f "$SPJ_STATE_DIR/IN_PROGRESS" ] || exit 9\necho rollback-ran >> "$SPJ_VAR/ran"\nrm -f "$SPJ_STATE_DIR/current_commit"\nmkdir "$SPJ_STATE_DIR/current_commit"\necho "Rolled back to stub"\nexit 0\n' > "$T/ops/root/deploy/rollback.sh"
+	chmod +x "$T/ops/root/deploy/rollback.sh"
+	STUB_RC=0 opsrb
+	check "spj-ops rollback: current_commit write failure stays blocked and does not claim the next deploy runs normally" \
+		bash -c "[ \$(cat $T/ops/rb.rc) != 0 ] && [ \$(cat $T/ops/rb.rc) != 1 ] && [ -e $T/ops/var/state/FAILED ] && ! grep -q 'the next deploy runs normally' $T/ops/rb.out && [ \$(grep -c 'Rolled back to stub' $T/ops/rb.out) -le 1 ]"
+	rm -rf "$T/ops/var/state/current_commit" "$T/ops/var/state/FAILED"
+	printf '%s\n' "$opsc" > "$T/ops/var/state/current_commit"
+	git -C "$T/ops/root" rev-parse HEAD >/dev/null
+	printf '#!/bin/sh\n[ -f "$SPJ_STATE_DIR/IN_PROGRESS" ] || exit 9\necho rollback-ran >> "$SPJ_VAR/ran"\n[ -z "${TARGET_GONE:-}" ] || rm -rf "$SPJ_ROOT/.git"\necho "Rolled back to stub"\nexit 0\n' > "$T/ops/root/deploy/rollback.sh"
+	chmod +x "$T/ops/root/deploy/rollback.sh"
+	TARGET_GONE=1 opsrb
+	check "spj-ops rollback: missing target after a reported success stays blocked" \
+		bash -c "[ \$(cat $T/ops/rb.rc) != 0 ] && [ \$(cat $T/ops/rb.rc) != 1 ] && [ -e $T/ops/var/state/FAILED ]"
+	git -C "$T/ops/root" init -q
+	git -C "$T/ops/root" add .
+	git -C "$T/ops/root" -c user.email=t@example.test -c user.name=t commit -q -m init2
+	opsc=$(git -C "$T/ops/root" rev-parse HEAD)
+	printf '%s\n' "$opsc" > "$T/ops/var/state/current_commit"
+	rm -f "$T/ops/var/state/FAILED" "$T/ops/var/state/IN_PROGRESS"
+	printf '#!/bin/sh\n[ -f "$SPJ_STATE_DIR/IN_PROGRESS" ] || exit 9\necho rollback-ran >> "$SPJ_VAR/ran"\nexit 0\n' > "$T/ops/root/deploy/rollback.sh"
+	chmod +x "$T/ops/root/deploy/rollback.sh"
+	STUB_RC=0 opsrb
+	check "spj-ops rollback: after recovery a verified rollback succeeds again" \
+		bash -c "[ \$(cat $T/ops/rb.rc) = 0 ] && [ \"\$(cat $T/ops/var/state/current_commit)\" = $opsc ] && [ ! -e $T/ops/var/state/FAILED ]"
 fi
 
 # --- Part 2: restore-db.sh under the container shell --------------------------------------------------
@@ -315,6 +400,10 @@ SH
 	soid=$(sed -n 's/^STAGING_OID=//p' "$T/o")
 	rdbx "" 0 discard spj_restore_20300101000006 999999
 	check "discard with another identity: refused, the staging database stays" bash -c "[ \$(cat $T/rc) != 0 ] && echo '$(dbs)' | grep -q 20300101000006"
+	rdbx "" 0 discard spj_restore_20300101000006
+	check "discard with no identity: refused, the staging database stays" bash -c "[ \$(cat $T/rc) != 0 ] && echo '$(dbs)' | grep -q 20300101000006"
+	rdbx "" 0 discard spj_restore_20300101000006 44x
+	check "discard with a malformed identity: refused, the staging database stays" bash -c "[ \$(cat $T/rc) != 0 ] && echo '$(dbs)' | grep -q 20300101000006"
 	rdbx "" 0 discard spj_restore_20300101000006 "$soid"
 	check "discard with its own identity: dropped" bash -c "[ \$(cat $T/rc) = 0 ] && ! echo '$(dbs)' | grep -q 20300101000006"
 
