@@ -518,8 +518,10 @@ the published backup $backup could not be read back"; backup=
 		back_out backup-failed "the verified backup failed or was not published"
 	fi
 	say "verified backup: $backup"
-	# Name the recovery backup before the release can change the database.
+	# Name and protect the recovery backup before the release can change the database.
+	# An interrupted deploy must leave that exact name listed, or resolve cannot close it.
 	protect_add "$SPJ_STATE_DIR/required-backups" "$backup" || unresolved "the required backup $backup could not be recorded"
+	protect_add "$PROTECT" "$backup" || unresolved "the required backup $backup could not be protected"
 fi
 
 # The code of the commit, for the compose files and scripts the release and the new services use.
