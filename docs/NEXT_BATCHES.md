@@ -140,6 +140,8 @@ any changes, preserve authorship and do not change the owner of an existing PR b
 
 - [ ] Add database constraints or equivalent verified safeguards on child, parent, source and reversal links. Reference group-owned definitions through the correct group.
 - **Proof** — Cross-company, wrong-branch and wrong-group references fail through API and direct SQL. Valid shared definitions work across two authorised companies.
+- [ ] **E2 · Primary Business Type documentation** — Reconcile `docs/ARCHITECTURE.md` (D2, E2, F1 and related references) with `docs/ORG_INTEGRITY.md`, index `one_primary_type` and migration `00044`. Explain how the database enforces exactly one valid primary at commit for affected companies. Existing inconsistent records need a separate read-only preflight. Preserve the six levels and applied migrations.
+- **Additional proof** — Cite the F16 test results for a valid replacement, zero, two and invalid primaries. Verify that the current guidance no longer describes enforcement as application-only. Distinguish historical findings from current guarantees.
 
 ### F39 · पूरे journal का debit और credit
 
@@ -193,6 +195,8 @@ any changes, preserve authorship and do not change the owner of an existing PR b
 
 - [ ] Promote the proven rehearsal into a reviewed migration and UI design for separate company-owned locations. Preserve branch IDs, historical addresses, codes and links. Plan reversal.
 - **Proof** — Two companies at one address can independently edit and close locations. Repeat the upgrade and restore on a clone. No cross-company changes or unaccounted links.
+- [ ] **WA-07 · Location row-level security (RLS)** — Verify the effective location policies and privileges of the actual restricted runtime role on synthetic data. Record the current group boundary before G7. Enforce database isolation for company-owned locations with RLS or a proven equivalent before rollout. Keep application checks. The missing policy in migration `00035` alone does not demonstrate a data leak.
+- **Additional proof** — Using API and restricted-role database tests, cover two companies at one address and a second group. Authorized reads and edits succeed. Unauthorized reads, inserts, updates, ownership changes and deletes cannot expose or alter another tenant’s rows. Verify missing scope and pooled connection reuse fail closed. Repeat after upgrade and restore.
 
 ### F48 · G2, G3, G5 • Branch readiness
 
