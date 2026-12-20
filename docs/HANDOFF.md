@@ -16,7 +16,8 @@ previous pushed SHA.
 | On a review handover, previous reviewer → successor, reviewed SHA and PR evidence link | |
 | Completed checks, open findings and next unchecked item for the successor | |
 | Cloud session, assigned branch → main and starting main full SHA | |
-| Peer PR, scope boundaries, dependencies, overlap check and intended merge order | |
+| Priority, prerequisite evidence, previous batch merge SHA and green main CI | |
+| Sole active developer confirmed, prior session stopped, other branch idle, existing PRs on hold | |
 | Last verified main SHA included, combined test results and remaining conflicts | |
 | Previous pushed full SHA (after a takeover, the starting SHA; `none` before the first push) | |
 | Per ID: status (VERIFIED, DONE or PENDING with accepted risk), evidence, checks and risks | |
