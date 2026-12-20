@@ -5,7 +5,8 @@ Never put secrets, passwords, tokens or real business data here.
 | Field | Entry |
 |---|---|
 | Task, branch and PR | INFRA-01, `infra/production-ci-cd`, PR "INFRA-01: Secure Production Deployment and Automated CI/CD" |
-| Current developer and reviewer | CLAUDE (Claude Duet session, 2026-12-19 to 2026-12-20). Reviewer: CODEX-2 (independent review of the Correction Round 9 head; the Round 8 review is on HOLD). |
+| Current developer and reviewer | CURSOR-R10-46 since 2026-12-20T16:03:10Z, taking over from CLAUDE at `9dd02a3de31edc59d81f02022c046c50ad77166c`. Reviewer: CODEX-2 (Round 9 HOLD; independent re-review required after Round 10). |
+| Previous pushed full SHA | `9dd02a3de31edc59d81f02022c046c50ad77166c` (takeover starting SHA; parent `9c69ff43dd32586c2de3ea1bf7d4d67feb54181a`) |
 | Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44) |
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
@@ -18,6 +19,7 @@ Never put secrets, passwords, tokens or real business data here.
 | Owner decisions, Correction Round 7 | 2026-12-20 03:56 UTC, in the task thread: fix CODEX-2's R6-01, R6-02 and R6-03 on `a367caaf0e177ed3db3f046b69c27cf533274ca8` (named in the owner's message: Docker ownership conflict, unreadable or empty `current_commit`, symlink guard cases), each with regression tests shown failing on the old code and passing on the new; keep Rounds 1-6; no merge, no VPS changes, no production deploy, no self-approval. The CODEX-2 review text itself was not available to the author. |
 | Owner decisions, Correction Round 8 | 2026-12-20 05:12 UTC and 05:26 UTC, in the task thread: reproduce and fix CODEX-2's R7-01 to R7-04 (truncated backup and checksum mismatch, writers kept stopped in an unresolved failed restore, rollback refusal without `current_commit`, no host `/var` mount from an empty test folder; sentinel ownership verified before any write) and, in the same round, C1 backup concurrency, C2 off-server retention, C3 SSH key verification, C4 staging to production, C5 backup health; old code FAIL and new code PASS; one consolidated acceptance matrix; no merge, no VPS, no production settings, credentials or data, automatic deploy off, no self-approval. The CODEX-2 review text itself was not available to the author. |
 | Owner decisions, Correction Round 9 | 2026-12-20 08:01 UTC, in the task thread ("start work" 14:27 UTC): independent review HOLD on `a14d86831c5f386ab8c09902a39df5d1a341f727`; reproduce and fix seven items (off-server copy and retention, restore after uncertain changes, staging database ownership, checksum bound to the selected backup, SSH inventory last line, HTTPS readiness, backup health evidence) on isolated synthetic fixtures, with permanent regressions, real rclone only on a disposable local remote, one old FAIL / new PASS table; no merge, VPS, deployment, real data, live keys, secrets or settings; automatic deploy off; no self-approval. |
+| Owner decisions, Correction Round 10 | 2026-12-20, Rajan reassigned development to CURSOR-R10-46 on PR 46 from reviewed head `9dd02a3de31edc59d81f02022c046c50ad77166c`. Round 9 finished; Codex verdict HOLD. Fix four findings (durable restore/rollback blocking, staging OID binding, confirmed offsite retention minima, strict paired backup health) with old FAIL / new PASS regressions. Same limits: no merge, VPS, deployment, real data, live keys, secrets or settings; automatic deploy off; no self-approval. |
 | Decisions still needed | (1) independent review and merge; (2) the owner's first server check; (3) staging first or production directly; (4) off-server storage provider; (5) turning on automatic deploy. RPO 15 min, RTO 2 h, off-server recovery evidence, F02 and F28 stay separate pending items. |
 
 ## What to review first
@@ -236,6 +238,17 @@ evidence to check.
 Not tested here: the real server (no SSH from this environment), real HTTPS certificates, a cloud storage remote
 (needs the owner's choice), the real API Dockerfile build (blocked mirror; covered by `infra.yml`).
 
+## Correction Round 10 (CURSOR-R10-46, Codex HOLD on 9dd02a3)
+
+Started from reviewed head `9dd02a3de31edc59d81f02022c046c50ad77166c`. This checkpoint records the takeover only. The four findings are not yet corrected. Isolated reproductions and permanent regressions follow in later commits. No live server, real data, credentials or deployment.
+
+| # | Finding | Status |
+|---|---|---|
+| 1 | Restore/rollback uncertainty after a successful swap is not always persisted, so later deploys and pruning can continue | open |
+| 2 | Staging OID is re-read at swap, so a same-name replacement can be accepted | open |
+| 3 | Empty or unverified offsite objects can count toward the confirmed minimum | open |
+| 4 | Backup health can accept a mismatched pair or trailing garbage | open |
+
 ## Next action
 
-Independent review of the Correction Round 9 head (CODEX-1 or CODEX-2; the author cannot approve), then the owner decides on merge and, separately, the read-only server check. Automatic deploy stays off.
+Reproduce and fix the four Round 10 findings on this branch, with old FAIL / new PASS tests. Then independent review (the author cannot approve). Automatic deploy stays off.
