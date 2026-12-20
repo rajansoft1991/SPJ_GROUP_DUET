@@ -227,11 +227,15 @@ promote-production)
 	if [ -e "$SPJ_STATE_DIR/FAILED" ] || [ -e "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
 		echo "a deploy failure is open on staging; resolve it first (deploy.sh resolve); nothing was changed" >&2; exit 1
 	fi
-	[ -z "$(dc ps -a -q 2>/dev/null)" ] ||
+	# Docker must answer: a failed query is never taken as "nothing there".
+	svcs=$(dc ps -a -q 2>/dev/null) || { echo "docker compose could not list the services; nothing was changed" >&2; exit 1; }
+	[ -z "$svcs" ] ||
 		{ echo "the staging services still exist; stop and remove them first: spj-ops compose down (without -v); nothing was changed" >&2; exit 1; }
 	proj=$(dc config 2>/dev/null | sed -n 's/^name: //p' | head -n 1)
 	[ -n "$proj" ] || { echo "the compose project name cannot be read; nothing was changed" >&2; exit 1; }
-	if [ -n "$(docker volume ls -q --filter "label=com.docker.compose.project=$proj" --filter label=com.docker.compose.volume=db-data)" ]; then
+	vols=$(docker volume ls -q --filter "label=com.docker.compose.project=$proj" --filter label=com.docker.compose.volume=db-data) ||
+		{ echo "docker could not list the volumes; nothing was changed" >&2; exit 1; }
+	if [ -n "$vols" ]; then
 		echo "the staging database volume still exists; production never starts on staging data. After a final staging backup, remove it by hand (docs/PRODUCTION.md); nothing was changed" >&2; exit 1
 	fi
 	printf 'Staging settings, secrets, deploy records and backups go into staging-<time> archives and new\nproduction settings and secrets are made for %s. Type PRODUCTION to go on: ' "$domain"
