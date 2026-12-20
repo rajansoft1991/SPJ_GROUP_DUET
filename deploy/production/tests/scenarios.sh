@@ -788,7 +788,8 @@ if want cr6; then
 	add_mig infra01_cr6slow "SELECT pg_sleep(30);"
 	d=$(commit "test: slow migration, interrupted")
 	setsid sh "$P/deploy.sh" deploy "$d" 98 > "$T/int.log" 2>&1 & pid=$!
-	for _ in $(seq 120); do grep -q 'release: migrations' "$T/int.log" && break; sleep 1; done
+	# Image builds can take longer than the old 120 s wait; kill only after the migration starts.
+	for _ in $(seq 300); do grep -q 'release: migrations' "$T/int.log" && break; sleep 1; done
 	sleep 3
 	kill -9 -- -"$pid" 2>/dev/null; docker ps -q --filter name=${SPJT}-api-run | xargs -r docker kill >/dev/null
 	sleep 2
@@ -951,7 +952,8 @@ if want interrupt; then
 	add_mig infra01_slow "SELECT pg_sleep(40);"
 	tip=$(commit "test: slow migration")
 	setsid sh "$P/deploy.sh" deploy "$tip" 18 > "$T/int.log" 2>&1 & pid=$!
-	for _ in $(seq 120); do grep -q 'release: migrations' "$T/int.log" && break; sleep 1; done
+	# Image builds can take longer than the old 120 s wait; kill only after the migration starts.
+	for _ in $(seq 300); do grep -q 'release: migrations' "$T/int.log" && break; sleep 1; done
 	sleep 3
 	kill -9 -- -"$pid" 2>/dev/null; docker ps -q --filter name=${SPJT}-api-run | xargs -r docker kill >/dev/null
 	sleep 2
