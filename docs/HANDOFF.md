@@ -26,3 +26,13 @@ previous pushed SHA.
 | Checks run and the SHA each ran on; checks pending, failed or skipped | |
 | Blockers, unpushed work and anything unknown | |
 | Data effects, recovery and rollback | |
+
+## After merge
+
+Record these results on the merged PR. Do not create another commit to fill them in.
+
+- Independent verdict link, reviewed full SHA, required checks and Rajan's merge.
+- Verified main full SHA, content check and post-merge CI link for that SHA.
+- [Owner pull](CONTINUITY.md#owner-pull) sent to Rajan, status LOCAL PENDING / LOCAL BLOCKED / LOCAL VERIFIED.
+  Include actual local SHA and confirmation date only when supplied by Rajan. Never report PC verification from CI.
+- Outstanding risks, relevant owner decision and next eligible item. No automatic release or developer switch.

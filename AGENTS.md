@@ -28,6 +28,7 @@ From 21 December 2026 (IST) follow the [four agent roles](docs/CONTINUITY.md#fou
 6. **Follow the [merge sequence](docs/CONTINUITY.md#merge).** If main moves, bring verified main into your
    own branch, rerun affected regressions, rerun CI and obtain fresh independent PASS on the final head.
    Pending or failed main checks block the next merge. Keep both branches for reuse.
+   Give Rajan the verified main SHA and [owner pull checklist](docs/CONTINUITY.md#owner-pull). Only Rajan updates his PC.
 7. **Never** write to main or another developer's branch, force push, rewrite pushed history, merge a PR,
    delete branches, commit secrets or real data, or touch live data, deployment, credentials or repository settings.
 

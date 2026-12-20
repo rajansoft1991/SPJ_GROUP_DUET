@@ -196,6 +196,8 @@ Work through GitHub in the cloud only. For new development Claude Duet owns `due
 Only one developer may work across the entire repository at any time. Wait unless assigned the current
 batch. Use one PR to `main`. Do not start a second batch during review or when blocked. Follow [cloud branches](docs/CONTINUITY.md#cloud-branches), including existing PR exceptions,
 and [merge order](docs/CONTINUITY.md#merge). Never use Rajan's PC or local database.
+After merge and green main CI, send the [owner pull details](docs/CONTINUITY.md#owner-pull) to Rajan.
+The [Claude Duet prompt](docs/CONTINUITY.md#claude-duet-prompt) does not activate a task.
 
 Read [AGENTS.md](AGENTS.md) at the start, on resume and before any push. Follow the
 [four agent roles](docs/CONTINUITY.md#four-agent-roles), the [Foundation Guide](docs/FOUNDATION_GUIDE.md)

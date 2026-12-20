@@ -31,6 +31,8 @@ Follow the [merge sequence](CONTINUITY.md#merge) before reusing a branch. The de
 
 **Definition of DONE.** Every ID requires the stated proof, a PASS from one reviewer who wrote none of its commits on the latest full SHA, green CI, Rajan's merge of the PR it was reviewed in, and a check that merged main carries the reviewed changes and its post-merge CI is green. For policy, access settings or evidence-only steps, record the decision or observed control, the date and the evidence in the batch handoff, without manufacturing an empty code change. A new commit voids an earlier PASS until it is reviewed. For any prerequisite already complete, apply this same proof instead of silently skipping it.
 
+After verifying the merged commit and its main CI, provide Rajan with the [owner pull checklist](CONTINUITY.md#owner-pull). Track the PC update separately from GitHub DONE. Only Rajan updates his PC.
+
 These rules coordinate people and agents. Technical branch controls and access checks require separate verification. Git history does not back up a database.
 
 ## Ordered queue

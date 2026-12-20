@@ -8,6 +8,12 @@ Rajan चाहें तो उसकी जगह Claude Duet को चुन
 
 [Current foundation](FOUNDATION_GUIDE.md) · [Cloud working rules](CONTINUITY.md#one-developer-at-a-time) · [Handoff](HANDOFF.md) · [Architecture](ARCHITECTURE.md)
 
+[Cursor का निर्देश](CONTINUITY.md#cursor-prompt) · [Duet का निर्देश](CONTINUITY.md#claude-duet-prompt) · [राजन के लिए अंतिम pull](CONTINUITY.md#owner-pull)
+
+**हर batch का क्रम** — एक developer अपनी branch पर काम करेगा। उसी branch से सीधे main के लिए PR बनेगा।
+अंतिम commit पर एक स्वतंत्र PASS और CI सफल होने पर सिर्फ़ राजन merge करेंगे। इसके बाद main पर जाँच सफल होने पर
+राजन उसी सत्यापित commit को अपने PC पर लेंगे। PC की पुष्टि अलग दर्ज होगी। कोई agent local काम नहीं करेगा।
+
 ## पहले क्या पूरा करना है
 
 1. **पहले मौजूदा स्थिति जाँचें।** R01–R02 पर GitHub के नवीनतम commits और CI देखें। R11 में F02 और F28 की वास्तविक स्थिति लिखें। किसी पुराने PASS को नए commit का प्रमाण न मानें।
@@ -24,6 +30,19 @@ Rajan चाहें तो उसकी जगह Claude Duet को चुन
 | 4 | B10 · F66–F75 | B09 में Party, खाते और पहचान का निर्णय तथा वापसी का प्रमाण | बैंक, खर्च, बकाया और आपसी कारोबार का मिलान हो। Group report में दोहरी गिनती न हो। |
 | 5 | B11 · F76–F85 | B10 तक स्थिर लेनदेन, अनुमति और रिपोर्ट | सभी सक्रिय API और पुराने clients जाँचें। वास्तविक उपयोग जैसे load पर सही नतीजे और स्वीकार्य गति साबित हों। |
 | 6 | B12 · F86–F95 | B11 के बाद जाँचा हुआ एक ही संस्करण | पूरा recovery अभ्यास, device और security जाँच, स्वतंत्र रिपोर्ट और राजन का अलग निर्णय। |
+
+## हर batch के भीतर काम का क्रम
+
+| Batch | एक बार में एक ID, बाएँ से दाएँ |
+|---|---|
+| B07 | F36 → F37 → F38 → F39 → F40 → F41 → F42 → F43 → F44 → F45 |
+| B08 | F46 → F47 → F48 → F49 → F50 → F51 → F52 → F53 → F54 → F55 |
+| B09 | F56 → F61 → F58 → F59 → F60 → F57 → F62 → F63 → F64 → F65 |
+| B10 | F66 → F67 → F68 → F69 → F70 → F71 → F72 → F73 → F74 → F75 |
+| B11 | F76 → F77 → F78 → F79 → F80 → F81 → F82 → F83 → F84 → F85 |
+| B12 | F86 → F87 → F88 → F89 → F90 → F91 → F92 → F93 → F94 → F95 |
+
+B09 में सूची और तारीख़ का नियम F61 पहले तय होगा। F58–F60 में पहचान, duplicate और पुराना इतिहास सुरक्षित करने के बाद F57 का Dashboard बनेगा। Party का निर्णय F64 पर लेकर ही F65 में बदलाव और वापसी का अभ्यास होगा। F95 का अंतिम निर्णय merge के बाद दर्ज होगा।
 
 ## Early checks for every batch
 
@@ -476,6 +495,10 @@ any changes, preserve authorship and do not change the owner of an existing PR b
 
 ## Requirement routing
 
+Before F56, verify a GitHub link and revision for the approved redacted requirements register and Master Register.
+The routing table contains identifiers only. If source rows are unavailable, report F56 BLOCKED. Do not infer the
+original Excel text, request PC access or publish a raw workbook.
+
 Each T reference is routed once to a primary review or design checkpoint. It is neither an extra implementation order nor a claim that the related product feature exists. Keep approved, pending and deferred items in the original register. No deletion without a recorded owner decision.
 
 | Review checkpoint | Source requirements |
@@ -515,7 +538,7 @@ Each T reference is routed once to a primary review or design checkpoint. It is 
 - Changes and exact test evidence, failed controls, skipped cases and limits
 - Owner choices, outstanding risks, follow-up owner and trigger, rollback or recovery steps
 - Next unfinished action, dependent IDs to recheck, previous writer stopped and remote tip confirmed
-- Reviewer verdict and exact SHA, owner decision, merged SHA, post-merge run and final state
+- Reviewer verdict and exact SHA, owner decision, merged SHA, post-merge run, owner pull status and final state
 
 ## Stop rule
 
