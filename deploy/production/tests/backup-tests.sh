@@ -133,6 +133,9 @@ rmdir "$T/state/protected-backups"; ln -s /nonexistent/list "$T/state/protected-
 old_pre; KEEP=1 STATE=1 run "" prune
 check "prune when the protection list is a dangling link: paused, nothing removed" bash -c "[ \"$(pre_count)\" = 6 ] && grep -q 'pruning paused' $T/out"
 rm -f "$T/state/protected-backups"
+old_pre; printf 'not a backup name\n' > "$T/state/protected-backups"; KEEP=1 STATE=1 run "" prune
+check "prune when the protection list holds a malformed name: paused, nothing removed" bash -c "[ \"$(pre_count)\" = 6 ] && grep -q 'pruning paused' $T/out"
+rm -f "$T/state/protected-backups"
 
 # Correction Round 8: concurrent and interrupted operations. Same-second names never collide, a failed
 # operation never removes another one's backup or checksum, and an interrupted one publishes nothing.

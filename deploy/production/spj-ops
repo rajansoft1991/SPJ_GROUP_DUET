@@ -228,7 +228,12 @@ reason=spj-ops $cmd of $name started" || {
 		wrote_progress=1
 	fi
 	rc=0
-	(cd "$SPJ_ROOT/deploy" && SPJ_DB_OWNER=$SPJ_OWNER_USER sh "./$cmd.sh" "$staged" "$@") || rc=$?
+	if [ "$cmd" = rollback ]; then
+		# The child gets the full commit resolved before anything changed, not the original ref.
+		(cd "$SPJ_ROOT/deploy" && SPJ_DB_OWNER=$SPJ_OWNER_USER sh ./rollback.sh "$staged" "$gto") || rc=$?
+	else
+		(cd "$SPJ_ROOT/deploy" && SPJ_DB_OWNER=$SPJ_OWNER_USER sh ./restore.sh "$staged") || rc=$?
+	fi
 	rm -f "$staged"
 	# Outcomes: 0 verified success, 1 genuine unchanged refusal, 4 rollback partial (database and
 	# API already changed), anything else uncertain. Only 0 and 1 may clear this run's marker.
@@ -248,13 +253,7 @@ reason=spj-ops $cmd of $name started" || {
 		got=$(cat "$SPJ_STATE_DIR/current_commit" 2>/dev/null || true)
 		[ "$got" = "$gto" ]
 	}
-	protect_backup() {
-		pb="$SPJ_STATE_DIR/protected-backups"
-		[ ! -L "$pb" ] || return 1
-		[ ! -e "$pb" ] || [ -f "$pb" ] || return 1
-		grep -qxF "$name" "$pb" 2>/dev/null && return 0
-		printf '%s\n' "$name" >> "$pb" && grep -qxF "$name" "$pb"
-	}
+	protect_backup() { protect_add "$SPJ_STATE_DIR/protected-backups" "$name"; }
 	if [ "$cmd" = rollback ] && { [ "$outcome" = success ] || [ "$outcome" = partial ]; }; then
 		if persist_rollback; then
 			to=$gto
@@ -269,13 +268,13 @@ reason=spj-ops $cmd of $name started" || {
 			"$(now_utc)" "${to:-unknown}" "${from:-}" "$1" "$name" "$cmd" >> "$SPJ_LOG_DIR/deploy.log"
 	}
 	block_unresolved() {
-		protect_backup || echo "WARNING: $name could not be added to the protected backup list" >&2
+		if protect_backup; then _prot=yes; else _prot=NO; echo "WARNING: $name could not be added to the protected backup list" >&2; fi
 		if [ "$had_failed" = 0 ] && [ "$wrote_progress" = 1 ]; then
 			state_write "$SPJ_STATE_DIR/FAILED" "time=$(now_utc)
 kind=$cmd
 commit=${to:-${CUR:-none}}
 writers=unknown
-backups_protected=yes
+backups_protected=$_prot
 reason=spj-ops $cmd of $name is unresolved (exit $rc): $1" ||
 				echo "WARNING: the unresolved $cmd could not be recorded in $SPJ_STATE_DIR/FAILED; the in-progress marker stays; do not deploy before checking by hand" >&2
 		fi
@@ -286,12 +285,14 @@ reason=spj-ops $cmd of $name is unresolved (exit $rc): $1" ||
 	case "$outcome" in
 		success)
 			audit_line "manual-$cmd"
-			if [ "$cmd" = rollback ]; then
+			[ "$wrote_progress" = 0 ] || rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
+			if [ -e "$SPJ_STATE_DIR/FAILED" ] || [ -e "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
+				echo "deploy record: current commit ${to:-unknown} (was ${from:-none}); an earlier marker is still open, so the next deploy does not run normally"
+			elif [ "$cmd" = rollback ]; then
 				echo "deploy record: current commit $to (was ${from:-none}); the next deploy runs normally"
 			else
 				echo "deploy record: current commit ${to:-unknown} (was ${from:-none}); the next deploy runs normally"
 			fi
-			[ "$wrote_progress" = 0 ] || rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
 			exit 0
 			;;
 		refused)

@@ -45,6 +45,9 @@ case "$*" in
 	*"spj-restore-db.sh identity"*)
 		n=$(cat "$CNT" 2>/dev/null || echo 0); echo $((n + 1)) > "$CNT"
 		v=${ID_AFTER:-}; [ "$n" = 0 ] && v=${ID_BEFORE:-}
+		if [ -n "${ID_PRINT_FAIL:-}" ] && [ "$n" != 0 ]; then echo "LIVE=${ID_AFTER:-16384}"; exit 1; fi
+		if [ -n "${ID_DUP:-}" ] && [ "$n" != 0 ]; then echo "LIVE=${v:-16384}"; echo "LIVE=${v:-16384}"; exit 0; fi
+		if [ -n "${ID_RAW:-}" ]; then printf '%s\n' "$ID_RAW"; exit 0; fi
 		[ -z "$v" ] || [ "$v" = unreadable ] || echo "LIVE=$v"
 		[ "$v" != unreadable ]; exit ;;
 	*"spj-restore-db.sh prepare"*) printf '%b\n' "${PREP_OUT:-}"; exit "${PREP_RC:-0}" ;;
@@ -86,6 +89,18 @@ SH
 	ID_BEFORE=unreadable PREP_RC=0 rs
 	check "restore.sh: live identity unreadable before anything: refused, writers never stopped, exit 1" \
 		bash -c "[ \$(cat $T/p1/rc) = 1 ] && ! grep -q 'stop api web' $T/p1/log && ! grep -q 'prepare' $T/p1/log"
+	ID_BEFORE=16384 ID_AFTER=16384 ID_PRINT_FAIL=1 PREP_RC=10 PREP_OUT="LIVE_UNCHANGED=16384" rs
+	check "restore.sh: identity prints LIVE=16384 then exits 1: writers NOT started, exit 3" \
+		bash -c "! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ]"
+	ID_BEFORE=16384 ID_AFTER=16384 ID_DUP=1 PREP_RC=10 PREP_OUT="LIVE_UNCHANGED=16384" rs
+	check "restore.sh: duplicate identity lines: writers NOT started, exit 3" \
+		bash -c "! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ]"
+	ID_BEFORE=16384 ID_RAW='LIVE=16384x' PREP_RC=0 rs
+	check "restore.sh: malformed identity is refused before writers stop" \
+		bash -c "[ \$(cat $T/p1/rc) = 1 ] && ! grep -q 'stop api web' $T/p1/log && ! grep -q 'prepare' $T/p1/log"
+	ID_BEFORE=none ID_AFTER=none PREP_RC=10 PREP_OUT="LIVE_UNCHANGED=none" rs
+	check "restore.sh: absence sentinel none, proven unchanged: writers started again, exit 1" \
+		bash -c "grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 1 ]"
 	ID_BEFORE=16384 ID_AFTER=20000 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" RELEASE_RC=1 ROLLBACK_RC=0 rs
 	check "restore.sh: failed release, set-aside database put back but not proven by identity: NOT started, exit 3" \
 		bash -c "! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ]"
@@ -123,25 +138,43 @@ case "\$*" in
 	*"spj-restore-db.sh stage"*) printf 'STAGING=spj_restore_1\nSTAGING_OID=%s\n' "\${STAGE_PRINT-444}"; exit 0 ;;
 	*"spj-restore-db.sh oid"*)
 		[ -z "\${OID_FAIL:-}" ] || exit 1
+		if [ -n "\${OID_PRINT_FAIL:-}" ]; then echo "OID=\${STAGE_OID-444}"; exit 1; fi
+		if [ -n "\${OID_DUP:-}" ]; then echo "OID=\${STAGE_OID-444}"; echo "OID=\${STAGE_OID-444}"; exit 0; fi
+		if [ -n "\${OID_RAW:-}" ]; then printf '%s\n' "\$OID_RAW"; exit 0; fi
 		if [ -n "\${OID_AFTER_MIGRATE:-}" ] && grep -q migrate-only "\$LOG"; then echo "OID=\$OID_AFTER_MIGRATE"; exit 0; fi
 		echo "OID=\${STAGE_OID-444}"; exit 0 ;;
+	*"spj-restore-db.sh identity"*)
+		[ -z "\${LIVE_FAIL:-}" ] || exit 1
+		if [ -n "\${LIVE_RAW:-}" ]; then printf '%s\n' "\$LIVE_RAW"; exit 0; fi
+		echo "LIVE=\$(cat "\$LIVEF" 2>/dev/null || echo 222)"; exit 0 ;;
 	*"spj-restore-db.sh discard"*) echo "DISCARD \$*" >> "\$LOG"; exit 0 ;;
 	*"spj-restore-db.sh version"*) echo 1; exit 0 ;;
-	*"spj-restore-db.sh swap"*) echo "SWAP \$*" >> "\$LOG"; printf 'FALLBACK=spj_before_restore_1\nFALLBACK_OID=1\n'; exit 0 ;;
+	*"spj-restore-db.sh swap"*)
+		echo "SWAP \$*" >> "\$LOG"
+		if [ -n "\${SWAP_LOST:-}" ]; then echo 444 > "\$LIVEF"; exit 1; fi
+		if [ -n "\${SWAP_UNCHANGED:-}" ]; then echo "LIVE_UNCHANGED=\$(cat "\$LIVEF")"; exit 1; fi
+		if [ -n "\${SWAP_CHANGED:-}" ]; then echo 444 > "\$LIVEF"; echo "swap failed"; exit 1; fi
+		echo 111 > "\$LIVEF"
+		printf 'FALLBACK=spj_before_restore_1\nFALLBACK_OID=222\n'; exit 0 ;;
 	*"migrate-only"*) echo "MIGRATE \$*" >> "\$LOG"; exit 0 ;;
 	*"up -d web caddy"*) [ -z "\${WEB_FAIL:-}" ] || exit 1; exit 0 ;;
 esac
 exit 0
 SH
 	chmod +x "$T/rb/bin/docker"
+	echo 222 > "$T/rb/live"
 	rb() {
 		: > "$T/rb/log"
-		(cd "$T/rb/repo/deploy" && printf 'ROLLBACK\n' | env PATH="$T/rb/bin:$PATH" LOG="$T/rb/log" \
+		echo "${LIVE0:-222}" > "$T/rb/live"
+		(cd "$T/rb/repo/deploy" && printf 'ROLLBACK\n' | env PATH="$T/rb/bin:$PATH" LOG="$T/rb/log" LIVEF="$T/rb/live" \
 			STAGE_OID="${STAGE_OID-444}" STAGE_PRINT="${STAGE_PRINT-444}" OID_FAIL="${OID_FAIL:-}" \
 			OID_AFTER_MIGRATE="${OID_AFTER_MIGRATE:-}" WEB_FAIL="${WEB_FAIL:-}" \
-			sh ./rollback.sh "$T/rb/backup.dump" "$rbcommit") > "$T/rb/out" 2>&1
+			OID_PRINT_FAIL="${OID_PRINT_FAIL:-}" OID_DUP="${OID_DUP:-}" OID_RAW="${OID_RAW:-}" \
+			LIVE_FAIL="${LIVE_FAIL:-}" LIVE_RAW="${LIVE_RAW:-}" \
+			SWAP_LOST="${SWAP_LOST:-}" SWAP_UNCHANGED="${SWAP_UNCHANGED:-}" SWAP_CHANGED="${SWAP_CHANGED:-}" \
+			sh ./rollback.sh "$T/rb/backup.dump" "${RBREF:-$rbcommit}") > "$T/rb/out" 2>&1
 		echo $? > "$T/rb/rc"
-		unset STAGE_OID STAGE_PRINT OID_FAIL OID_AFTER_MIGRATE WEB_FAIL
+		unset STAGE_OID STAGE_PRINT OID_FAIL OID_AFTER_MIGRATE WEB_FAIL OID_PRINT_FAIL OID_DUP OID_RAW LIVE_FAIL LIVE_RAW SWAP_LOST SWAP_UNCHANGED SWAP_CHANGED LIVE0 RBREF
 	}
 	STAGE_OID=444 rb
 	check "rollback.sh: swap is called with the original staging OID" \
@@ -173,6 +206,33 @@ SH
 	STAGE_OID=444 rb
 	check "rollback.sh: control, identity checked before migration, then swap" \
 		bash -c "awk '/oid spj_restore_1/ && !o {o=NR} /migrate-only/ && !m {m=NR} /swap spj_restore_1 444/ && !s {s=NR} END{exit !(o && m && s && o<m && m<s)}' $T/rb/log && [ \$(cat $T/rb/rc) = 0 ]"
+	OID_PRINT_FAIL=1 rb
+	check "rollback.sh: OID printed then exit 1: no migrate, no swap" \
+		bash -c "! grep -q migrate-only $T/rb/log && ! grep -q 'swap spj_restore_1' $T/rb/log && [ \$(cat $T/rb/rc) != 0 ]"
+	OID_DUP=1 rb
+	check "rollback.sh: duplicate OID lines: no migrate, no swap" \
+		bash -c "! grep -q migrate-only $T/rb/log && ! grep -q 'swap spj_restore_1' $T/rb/log && [ \$(cat $T/rb/rc) != 0 ]"
+	OID_RAW='OID=444x' rb
+	check "rollback.sh: malformed OID: no migrate, no swap" \
+		bash -c "! grep -q migrate-only $T/rb/log && ! grep -q 'swap spj_restore_1' $T/rb/log && [ \$(cat $T/rb/rc) != 0 ]"
+	SWAP_LOST=1 rb
+	check "rollback.sh: lost swap reply after the live OID changed: exit 3, not called unchanged" \
+		bash -c "[ \$(cat $T/rb/rc) = 3 ] && [ \"\$(cat $T/rb/live)\" = 444 ] && ! grep -q 'database was not changed' $T/rb/out"
+	SWAP_CHANGED=1 rb
+	check "rollback.sh: swap exit 1 and live identity changed: exit 3, copies kept" \
+		bash -c "[ \$(cat $T/rb/rc) = 3 ] && ! grep -q DISCARD $T/rb/log"
+	LIVE_FAIL=1 rb
+	check "rollback.sh: live identity unreadable before swap: no swap, not called unchanged" \
+		bash -c "! grep -q 'swap spj_restore_1' $T/rb/log && [ \$(cat $T/rb/rc) != 0 ] && [ \$(cat $T/rb/rc) != 1 ]"
+	LIVE0=none SWAP_UNCHANGED=1 rb
+	check "rollback.sh: absent at start, swap proves LIVE_UNCHANGED=none and readback matches: exit 1" \
+		bash -c "[ \$(cat $T/rb/rc) = 1 ] && grep -q 'database was not changed' $T/rb/out"
+	SWAP_UNCHANGED=1 rb
+	check "rollback.sh: genuine unchanged swap with matching readback: exit 1" \
+		bash -c "[ \$(cat $T/rb/rc) = 1 ] && grep -q 'database was not changed' $T/rb/out"
+	RBREF=HEAD rb
+	check "rollback.sh: mutable ref HEAD is refused before any database change" \
+		bash -c "[ \$(cat $T/rb/rc) != 0 ] && ! grep -q 'swap spj_restore_1' $T/rb/log && ! grep -q 'stop api' $T/rb/log"
 
 	# spj-ops restore with stand-in docker: durable marker before the script, FAILED on uncertainty,
 	# existing FAILED kept, writers never inferred as stopped.
@@ -326,6 +386,142 @@ SH
 	STUB_RC=0 opsrb
 	check "spj-ops rollback: after recovery a verified rollback succeeds again" \
 		bash -c "[ \$(cat $T/ops/rb.rc) = 0 ] && [ \"\$(cat $T/ops/var/state/current_commit)\" = $opsc ] && [ ! -e $T/ops/var/state/FAILED ]"
+
+	# Real wrapper and real rollback.sh together: lost swap reply, protection list, moving ref.
+	mkdir -p "$T/real/root/deploy/production" "$T/real/root/backend/internal/db/migrations" "$T/real/var/state" "$T/real/var/config" "$T/real/var/secrets" "$T/real/var/backups/meta" "$T/real/log" "$T/real/bin"
+	cp "$repo/deploy/production/spj-ops" "$repo/deploy/production/lib.sh" "$T/real/root/deploy/production/"
+	cp "${ROLLBACK_SH:-$repo/deploy/rollback.sh}" "$rdb" "$T/real/root/deploy/"
+	printf '#!/bin/sh\nexit 0\n' > "$T/real/root/deploy/migrate.sh"
+	echo "-- a" > "$T/real/root/backend/internal/db/migrations/00001_init.sql"
+	git -C "$T/real/root" init -q && git -C "$T/real/root" add . && git -C "$T/real/root" -c user.email=t@example.test -c user.name=t commit -q -m a
+	realA=$(git -C "$T/real/root" rev-parse HEAD)
+	echo "-- b" > "$T/real/root/backend/internal/db/migrations/00002_next.sql"
+	git -C "$T/real/root" add . && git -C "$T/real/root" -c user.email=t@example.test -c user.name=t commit -q -m b
+	realB=$(git -C "$T/real/root" rev-parse HEAD)
+	printf 'APP_ENV=staging\nDOMAIN=example.test\n' > "$T/real/var/config/compose.env"
+	printf 'x\n' > "$T/real/var/config/api.env"
+	chmod 700 "$T/real/var/secrets"
+	printf 'SPJ_OWNER_PASSWORD=x\n' > "$T/real/var/secrets/owner.env"
+	printf 'POSTGRES_PASSWORD=x\n' > "$T/real/var/secrets/compose.env"
+	printf 'JWT_SECRET=x\n' > "$T/real/var/secrets/api.env"
+	chmod 600 "$T/real/var/secrets/"*
+	echo dump > "$T/real/var/backups/spj-test.dump"
+	realsum=$(sha256sum < "$T/real/var/backups/spj-test.dump" | cut -d' ' -f1)
+	echo "$realsum  spj-test.dump" > "$T/real/var/backups/meta/spj-test.dump.sha256"
+	cat > "$T/real/bin/docker" <<'SH'
+#!/bin/bash
+case "$*" in
+	*"verify"*) exit 0 ;;
+	*"--entrypoint cat backup"*)
+		n=$(basename "${@: -1}"); cat "$SPJ_BACKUP_DIR/$n"; exit 0 ;;
+	*"meta/"*)
+		n=${@: -1}
+		printf 'HAVE\n%s  %s\n' "$(sha256sum < "$SPJ_BACKUP_DIR/$n" | cut -d' ' -f1)" "$n"; exit 0 ;;
+	*"image inspect"*) echo "${IMAGE_COMMIT}"; exit 0 ;;
+	*"spj-restore-db.sh stage"*) printf 'STAGING=spj_restore_1\nSTAGING_OID=444\n'; exit 0 ;;
+	*"spj-restore-db.sh oid"*) echo OID=444; exit 0 ;;
+	*"spj-restore-db.sh identity"*) echo "LIVE=$(cat "$LIVEF")"; exit 0 ;;
+	*"spj-restore-db.sh version"*) echo "${SCHEMA:-1}"; exit 0 ;;
+	*"spj-restore-db.sh swap"*)
+		if [ -n "${SWAP_LOST:-}" ]; then echo 444 > "$LIVEF"; exit 1; fi
+		echo 444 > "$LIVEF"
+		printf 'FALLBACK=spj_before_restore_1\nFALLBACK_OID=222\n'; exit 0 ;;
+	*"compose"*"ps"*) exit 0 ;;
+esac
+exit 0
+SH
+	chmod +x "$T/real/bin/docker"
+	realrb() {
+		echo "${LIVE0:-222}" > "$T/real/live"
+		rm -f "$T/real/var/state/FAILED"
+		[ -n "${KEEP_MARK:-}" ] || rm -f "$T/real/var/state/IN_PROGRESS"
+		printf '%s\n' "${CUR:-$realB}" > "$T/real/var/state/current_commit"
+		(cd "$T/real/root/deploy" && printf 'ROLLBACK\n' | env PATH="$T/real/bin:$PATH" \
+			SPJ_ROOT="$T/real/root" SPJ_VAR="$T/real/var" SPJ_LOG_DIR="$T/real/log" \
+			SPJ_BACKUP_DIR="$T/real/var/backups" LIVEF="$T/real/live" \
+			IMAGE_COMMIT="${IMAGE_COMMIT:-$realA}" SCHEMA="${SCHEMA:-1}" SWAP_LOST="${SWAP_LOST:-}" \
+			sh production/spj-ops rollback spj-test.dump "${TARGET:-$realA}") > "$T/real/out" 2>&1
+		echo $? > "$T/real/rc"
+		unset SWAP_LOST IMAGE_COMMIT SCHEMA TARGET CUR LIVE0
+	}
+	SWAP_LOST=1 realrb
+	check "wrapper and child: lost swap reply after live OID 222 became 444 is unresolved, FAILED kept" \
+		bash -c "[ \$(cat $T/real/rc) = 3 ] && [ \"\$(cat $T/real/live)\" = 444 ] && [ -e $T/real/var/state/FAILED ] && [ ! -e $T/real/var/state/IN_PROGRESS ] && ! grep -q 'database was not changed' $T/real/out"
+	realrb
+	check "wrapper and child: unchanged target control rolls back to A and records A" \
+		bash -c "[ \$(cat $T/real/rc) = 0 ] && [ \"\$(cat $T/real/var/state/current_commit)\" = $realA ] && grep -q 'Rolled back to $realA' $T/real/out"
+	# Moving branch: wrapper resolves A, then the branch becomes B before the child looks it up.
+	git -C "$T/real/root" branch -f moving "$realA"
+	cat > "$T/real/bin/git" <<SH
+#!/bin/bash
+real=/usr/bin/git
+if [ "\$1" = "-C" ] && [ "\$3" = "rev-parse" ] && [ "\$4" = "--verify" ]; then
+	out=\$("\$real" "\$@"); st=\$?
+	n=\$(cat "$T/real/gitn" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$T/real/gitn"
+	if [ "\$n" -eq 1 ]; then "\$real" -C "$T/real/root" branch -f moving "$realB" >/dev/null; fi
+	printf '%s\n' "\$out"; exit \$st
+fi
+exec "\$real" "\$@"
+SH
+	chmod +x "$T/real/bin/git"
+	rm -f "$T/real/gitn"
+	IMAGE_COMMIT=$realB SCHEMA=2 TARGET=moving CUR=$realB realrb
+	check "wrapper and child: a branch that moves from A to B does not roll back to B while the record stays A" \
+		bash -c "! grep -q 'Rolled back to $realB' $T/real/out && [ \"\$(cat $T/real/var/state/current_commit)\" != $realA ]"
+	rm -f "$T/real/bin/git"
+	# Protection list without a final newline, then a partial rollback of a second name.
+	N2=spj-predeploy-2026-12-02_100000-bbbbbbbbbbbb.dump
+	echo dump2 > "$T/real/var/backups/$N2"
+	echo "$(sha256sum < "$T/real/var/backups/$N2" | cut -d' ' -f1)  $N2" > "$T/real/var/backups/meta/$N2.sha256"
+	printf 'spj-predeploy-2026-12-01_100000-aaaaaaaaaaaa.dump' > "$T/real/var/state/protected-backups"
+	printf '#!/bin/sh\necho partial\nexit 4\n' > "$T/real/root/deploy/rollback.sh"
+	chmod +x "$T/real/root/deploy/rollback.sh"
+	printf '%s\n' "$realA" > "$T/real/var/state/current_commit"
+	rm -f "$T/real/var/state/FAILED" "$T/real/var/state/IN_PROGRESS"
+	(cd "$T/real/root/deploy" && printf 'ROLLBACK\n' | env PATH="$T/real/bin:$PATH" \
+		SPJ_ROOT="$T/real/root" SPJ_VAR="$T/real/var" SPJ_LOG_DIR="$T/real/log" \
+		SPJ_BACKUP_DIR="$T/real/var/backups" \
+		sh production/spj-ops rollback "$N2" "$realA") > "$T/real/prot.out" 2>&1
+	echo $? > "$T/real/prot.rc"
+	check "protection list without a final newline keeps both names as exact lines" \
+		bash -c "grep -qxF spj-predeploy-2026-12-01_100000-aaaaaaaaaaaa.dump $T/real/var/state/protected-backups && grep -qxF $N2 $T/real/var/state/protected-backups"
+	check "protection failure is not reported as backups_protected=yes" \
+		bash -c "grep -qxF spj-predeploy-2026-12-01_100000-aaaaaaaaaaaa.dump $T/real/var/state/protected-backups && grep -qxF $N2 $T/real/var/state/protected-backups && grep -qx 'backups_protected=yes' $T/real/var/state/FAILED"
+	# duplicate name is not appended twice; unwritable list reports protection failure
+	printf 'spj-predeploy-2026-12-01_100000-aaaaaaaaaaaa.dump\n%s\n' "$N2" > "$T/real/var/state/protected-backups"
+	rm -f "$T/real/var/state/FAILED"
+	(cd "$T/real/root/deploy" && printf 'ROLLBACK\n' | env PATH="$T/real/bin:$PATH" \
+		SPJ_ROOT="$T/real/root" SPJ_VAR="$T/real/var" SPJ_LOG_DIR="$T/real/log" \
+		SPJ_BACKUP_DIR="$T/real/var/backups" \
+		sh production/spj-ops rollback "$N2" "$realA") > "$T/real/dup.out" 2>&1 || true
+	check "duplicate protected name stays one exact line" \
+		bash -c "[ \$(grep -cxF $N2 $T/real/var/state/protected-backups) = 1 ]"
+	rm -f "$T/real/var/state/protected-backups" "$T/real/var/state/FAILED"
+	mkdir "$T/real/var/state/protected-backups"
+	(cd "$T/real/root/deploy" && printf 'ROLLBACK\n' | env PATH="$T/real/bin:$PATH" \
+		SPJ_ROOT="$T/real/root" SPJ_VAR="$T/real/var" SPJ_LOG_DIR="$T/real/log" \
+		SPJ_BACKUP_DIR="$T/real/var/backups" \
+		sh production/spj-ops rollback "$N2" "$realA") > "$T/real/bad.out" 2>&1 || true
+	check "unwritable protection list records backups_protected=NO" \
+		bash -c "grep -q 'backups_protected=NO' $T/real/var/state/FAILED"
+	rmdir "$T/real/var/state/protected-backups"
+	printf 'spj-predeploy-2026-12-01_100000-aaaaaaaaaaaa.dump\n' > "$T/real/var/state/protected-backups"
+	rm -f "$T/real/var/state/FAILED"
+	(cd "$T/real/root/deploy" && printf 'ROLLBACK\n' | env PATH="$T/real/bin:$PATH" \
+		SPJ_ROOT="$T/real/root" SPJ_VAR="$T/real/var" SPJ_LOG_DIR="$T/real/log" \
+		SPJ_BACKUP_DIR="$T/real/var/backups" \
+		sh production/spj-ops rollback "$N2" "$realA") > "$T/real/ok.out" 2>&1 || true
+	check "verified protection recovery lists the new name and records backups_protected=yes" \
+		bash -c "grep -qxF $N2 $T/real/var/state/protected-backups && grep -qx 'backups_protected=yes' $T/real/var/state/FAILED"
+	printf 'RESOLVED\n' | script -qc "env SPJ_ROOT=$T/real/root SPJ_VAR=$T/real/var SPJ_LOG_DIR=$T/real/log sh $repo/deploy/production/deploy.sh resolve" /dev/null > "$T/real/res.out" 2>&1 || true
+	check "resolve leaves the protected names listed" \
+		bash -c "grep -qxF $N2 $T/real/var/state/protected-backups && grep -qxF spj-predeploy-2026-12-01_100000-aaaaaaaaaaaa.dump $T/real/var/state/protected-backups"
+	# An earlier deploy marker stays open: success must not say the next deploy runs normally.
+	cp "${ROLLBACK_SH:-$repo/deploy/rollback.sh}" "$T/real/root/deploy/rollback.sh"
+	printf '2026-12-20T16:00:00Z 0123456789abcdef0123456789abcdef01234567\n' > "$T/real/var/state/IN_PROGRESS"
+	KEEP_MARK=1 IMAGE_COMMIT=$realA SCHEMA=1 TARGET=$realA CUR=$realB realrb
+	check "rollback while a deploy marker stays open does not say the next deploy runs normally" \
+		bash -c "[ -e $T/real/var/state/IN_PROGRESS ] && ! grep -q 'the next deploy runs normally' $T/real/out"
 fi
 
 # --- Part 2: restore-db.sh under the container shell --------------------------------------------------

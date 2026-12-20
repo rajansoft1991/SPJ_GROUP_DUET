@@ -318,6 +318,15 @@ prune() {
 		log "pruning paused: $pl cannot be read as a list"
 		return 0
 	fi
+	if [ -f "$pl" ]; then
+		while IFS= read -r _pn || [ -n "$_pn" ]; do
+			[ -n "$_pn" ] || { log "pruning paused: $pl holds a line that is not a backup name"; return 0; }
+			managed daily "$_pn" || managed plain "$_pn" || managed predeploy "$_pn" || managed release "$_pn" || {
+				log "pruning paused: $pl holds a line that is not a backup name"
+				return 0
+			}
+		done < "$pl"
+	fi
 	if [ -L /state/FAILED ] || [ -L /state/IN_PROGRESS ]; then
 		log "pruning paused: a deploy marker is a link"
 		return 0

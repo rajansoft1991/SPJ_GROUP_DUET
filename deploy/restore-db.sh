@@ -121,25 +121,37 @@ swap() {
 	plain "$staging"
 	case "$staging" in "${DB}"_restore_*) ;; *) echo "$staging is not a staging database of a restore" >&2; exit 2 ;; esac
 	case "$want" in "" | *[!0-9]*) echo "swap needs the staging database identity recorded by this run; nothing was changed." >&2; exit 2 ;; esac
-	soid=$(oid_of "$staging") || { echo "$staging does not exist or cannot be read; nothing was changed." >&2; exit 1; }
+	# Identity bound before any rename. A refusal prints LIVE_UNCHANGED only when that identity is read again.
+	live_before=$(live_id) || { echo "the live database identity cannot be read; nothing was changed." >&2; exit 3; }
+	refuse_unchanged() {
+		_now=$(live_id 2>/dev/null) || _now=
+		if [ -n "$_now" ] && [ "$_now" = "$live_before" ]; then
+			echo "$1" >&2
+			echo "LIVE_UNCHANGED=$_now"
+			exit 1
+		fi
+		echo "$1" >&2
+		echo "the live database is not proven to be the one it was before the swap (before: $live_before, now: ${_now:-unreadable})." >&2
+		exit 3
+	}
+	soid=$(oid_of "$staging") || refuse_unchanged "$staging does not exist or cannot be read; nothing was changed."
 	# The OID recorded when this run created the staging database, not a later lookup of the same
 	# name (Correction Round 10): a replacement under that name is refused before the live database
 	# is touched.
-	[ "$soid" = "$want" ] || { echo "$staging is not the staging database this run made (oid $soid, want $want); nothing was changed." >&2; exit 1; }
+	[ "$soid" = "$want" ] || refuse_unchanged "$staging is not the staging database this run made (oid $soid, want $want); nothing was changed."
 	fallback=""
 	oid=""
-	ls=$(dbstate "$DB") || { echo "the database catalog could not be read; nothing was changed." >&2; exit 1; }
+	ls=$(dbstate "$DB") || { echo "the database catalog could not be read; nothing was changed." >&2; exit 3; }
 	if [ "$ls" = present ]; then
 		n=$(in_use "$DB") || n=unknown
 		if [ "$n" != 0 ]; then
-			echo "$n connection(s) still use database $DB (API, web or a backup job); stop them and try again. Nothing was changed." >&2
-			exit 1
+			refuse_unchanged "$n connection(s) still use database $DB (API, web or a backup job); stop them and try again. Nothing was changed."
 		fi
-		oid=$(oid_of "$DB") || { echo "the identity of database $DB cannot be read; nothing was changed." >&2; exit 1; }
+		oid=$(oid_of "$DB") || { echo "the identity of database $DB cannot be read; nothing was changed." >&2; exit 3; }
 		fallback="${DB}_before_restore_${ts}"
 		if ! q "ALTER DATABASE \"$DB\" RENAME TO \"$fallback\""; then
 			# A failed reply is checked, never assumed: the rename may have happened.
-			if [ "$(oid_of "$DB" 2>/dev/null)" = "$oid" ]; then echo "database $DB could not be set aside; nothing was changed." >&2; exit 1; fi
+			if [ "$(oid_of "$DB" 2>/dev/null)" = "$oid" ]; then refuse_unchanged "database $DB could not be set aside; nothing was changed."; fi
 			echo "setting $DB aside reported a failure and $DB is no longer proven to be the same database (it may now be $fallback). Keep the API stopped and check by hand." >&2
 			exit 3
 		fi
@@ -151,10 +163,10 @@ swap() {
 			# Only a rename back that worked, checked by identity, leaves the database as it was;
 			# otherwise exit 3, so the caller keeps every writer stopped (Correction Rounds 8 and 9).
 			if [ -z "$fallback" ]; then
-				if [ "$(dbstate "$DB" 2>/dev/null)" = absent ]; then echo "the restored database could not take the live name; there was no database $DB before and there is none now." >&2; exit 1; fi
+				if [ "$(dbstate "$DB" 2>/dev/null)" = absent ]; then refuse_unchanged "the restored database could not take the live name; there was no database $DB before and there is none now."; fi
 			else
 				q "ALTER DATABASE \"$fallback\" RENAME TO \"$DB\"" >/dev/null 2>&1 || true
-				if [ "$(oid_of "$DB" 2>/dev/null)" = "$oid" ]; then echo "the restored database could not take the live name; database $DB is as it was (the same database, checked)." >&2; exit 1; fi
+				if [ "$(oid_of "$DB" 2>/dev/null)" = "$oid" ]; then refuse_unchanged "the restored database could not take the live name; database $DB is as it was (the same database, checked)."; fi
 			fi
 			echo "the restored database could not take the live name, and $DB is not proven to be the database it was (set aside as ${fallback:-none}). Rename ${fallback:-it} to $DB by hand after checking; keep the API stopped." >&2
 			exit 3

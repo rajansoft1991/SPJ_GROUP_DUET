@@ -43,8 +43,17 @@ if [ -z "$file" ] || [ ! -f "$file" ] || [ -z "$ref" ]; then
 fi
 label=org.spj-group-duet.commit
 repo=$(cd .. && pwd)
+# Only the full commit id is accepted, so a branch or other moving name cannot change under this run.
+printf '%s\n' "$ref" | grep -Eqx '[0-9a-f]{40}' || {
+	echo "$ref is not a full commit id; nothing was changed." >&2
+	exit 1
+}
 commit=$(git -C "$repo" rev-parse --verify -q "$ref^{commit}" 2>/dev/null) || {
 	echo "$ref is not a commit in this repository; nothing was changed." >&2
+	exit 1
+}
+[ "$commit" = "$ref" ] || {
+	echo "$ref is not a full commit id; nothing was changed." >&2
 	exit 1
 }
 schema=$(git -C "$repo" ls-tree --name-only "$commit" backend/internal/db/migrations/ |
@@ -113,8 +122,31 @@ if ! valid_oid "$staging_oid"; then
 	stopped
 	exit 1
 fi
+# one_field TEXT PREFIX: the value only when TEXT holds exactly one PREFIX= line.
+one_field() {
+	_n=$(printf '%s\n' "$1" | grep -c "^$2=" || true)
+	[ "$_n" = 1 ] || return 1
+	printf '%s\n' "$1" | sed -n "s/^$2=//p"
+}
 # The original staging OID is carried through migration, swap and cleanup (Correction Round 10).
-same_stage() { [ "$(db sh /tmp/spj-restore-db.sh oid "$staging" 2>/dev/null | sed -n 's/^OID=//p')" = "$staging_oid" ]; }
+# The identity command must succeed; its output is not trusted when the command failed.
+same_stage() {
+	_rc=0
+	_out=$(db sh /tmp/spj-restore-db.sh oid "$staging" 2>/dev/null) || _rc=$?
+	[ "$_rc" = 0 ] || return 1
+	_oid=$(one_field "$_out" OID) || return 1
+	valid_oid "$_oid" || return 1
+	[ "$_oid" = "$staging_oid" ]
+}
+# live_id: the live database identity, only after a successful command and exactly one valid value.
+# "none" is the absence sentinel and is kept separate from a numeric oid.
+live_id() {
+	_rc=0
+	_out=$(db sh /tmp/spj-restore-db.sh identity 2>/dev/null) || _rc=$?
+	[ "$_rc" = 0 ] || return 1
+	_id=$(one_field "$_out" LIVE) || return 1
+	case "$_id" in none) echo none ;; *) valid_oid "$_id" || return 1; echo "$_id" ;; esac
+}
 same_stage || { echo "The staging database is no longer the one this run made; the live database was not changed. Copies are kept." >&2; cleanup; stopped; exit 1; }
 
 # The earlier build's own start-up steps (its migrations, which must find nothing to do, and its
@@ -141,21 +173,35 @@ if [ "$v" != "$schema" ]; then
 fi
 
 same_stage || { echo "The staging database is no longer the one this run made; the live database was not changed. Copies are kept." >&2; cleanup; stopped; exit 1; }
+# Bind the live identity before the swap. A later refusal needs this value read back successfully.
+live0=$(live_id) || {
+	echo "The live database identity could not be read before the swap; the database is not proven as it was. Copies are kept." >&2
+	cleanup
+	stopped
+	exit 3
+}
 phase=risky
 src=0; out=$(db sh /tmp/spj-restore-db.sh swap "$staging" "$staging_oid") || src=$?
 if [ "$src" != 0 ]; then
 	echo "$out"
-	if [ "$src" != 1 ]; then
-		# Not proven as it was: every copy is kept (Correction Round 9).
-		echo "Rollback stopped and the database is NOT proven as it was; every database copy is kept (restore-db.sh list). Keep the API stopped; see docs/RECOVERY.md." >&2
-		stopped
-		exit 3
+	# Exit 1 alone is not proof. A refusal needs the swap's own LIVE_UNCHANGED line for the bound
+	# identity, and a separate successful identity read that still matches it.
+	_proof=
+	_now=
+	if [ "$src" = 1 ]; then
+		_proof=$(one_field "$out" LIVE_UNCHANGED || true)
+		_now=$(live_id || true)
 	fi
-	if same_stage; then discard; else echo "The staging database is no longer the one this run made; copies are kept." >&2; cleanup; fi
-	phase=safe
-	echo "Rollback stopped; the database was not changed." >&2
+	if [ "$src" = 1 ] && [ -n "$_proof" ] && [ "$_proof" = "$live0" ] && [ -n "$_now" ] && [ "$_now" = "$live0" ]; then
+		if same_stage; then discard; else echo "The staging database is no longer the one this run made; copies are kept." >&2; cleanup; fi
+		phase=safe
+		echo "Rollback stopped; the database was not changed." >&2
+		stopped
+		exit 1
+	fi
+	echo "Rollback stopped and the database is NOT proven as it was; every database copy is kept (restore-db.sh list). Keep the API stopped; see docs/RECOVERY.md." >&2
 	stopped
-	exit 1
+	exit 3
 fi
 echo "$out"
 fallback=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK=//p')

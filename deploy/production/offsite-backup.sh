@@ -113,8 +113,27 @@ rdigest() { rclone cat "$remote/$1" 2>/dev/null | sha256sum | cut -d' ' -f1; }
 # positive numeric size and a 64-hex SHA-256. 1 if there is none; 2 if the evidence is malformed
 # or duplicated. Size is metadata; the digest is checked by format here. Byte readback happens
 # when a copy is sent, not on every later size check.
+# sent_clean: every line is one well-formed confirmation. A malformed line anywhere makes the
+# list ambiguous until it is reconciled by hand.
+sent_clean() {
+	while IFS= read -r _sl || [ -n "$_sl" ]; do
+		[ -n "$_sl" ] || return 1
+		_sn=${_sl%% *}
+		_srest=${_sl#* }
+		[ "$_srest" != "$_sl" ] || return 1
+		_ssz=${_srest%% *}
+		_sdg=${_srest#* }
+		[ "$_sdg" != "$_srest" ] || return 1
+		case "$_sdg" in *" "*) return 1 ;; esac
+		case "$_ssz" in "" | *[!0-9]* | 0) return 1 ;; esac
+		printf '%s\n' "$_sdg" | grep -Eqx '[0-9a-f]{64}' || return 1
+		[ -n "$_sn" ] || return 1
+	done < "$SENT"
+	return 0
+}
 rec_of() {
 	_n=$1
+	sent_clean || return 2
 	_lines=$(awk -v n="$_n" '$1 == n {print}' "$SENT") || return 2
 	_count=$(printf '%s\n' "$_lines" | awk 'NF {c++} END {print c+0}')
 	[ "$_count" != 0 ] || return 1
@@ -313,14 +332,43 @@ fi
 
 # The sent list keeps a confirmation while the remote still holds that object at the recorded size,
 # including after the local file has been rotated away (Correction Round 10).
-if listing; then
-	awk 'NF == 3' "$SENT" | while read -r n sz dg; do
-		have=$(rsize "$n.age" || true)
-		if [ -e "$B/$n" ] || [ -e "$B/plain/$n" ] || { [ -n "$have" ] && [ "$have" = "$sz" ] && [ "$sz" -gt 0 ] 2>/dev/null; }; then
-			echo "$n $sz $dg"
+# Ambiguous evidence is kept whole until it is reconciled by hand: compaction must not drop a
+# conflicting or malformed row and leave one row that a later cycle would count.
+if ! cat "$SENT" >/dev/null 2>&1; then
+	log "the sent list could not be read; it was left as it was"
+	rc=1
+elif listing; then
+	: > "$SENT.tmp" || { log "the sent list could not be rewritten; it was left as it was"; rc=1; }
+	if [ -f "$SENT.tmp" ]; then
+		if ! sent_clean; then
+		log "confirmation list is malformed or duplicated; left untouched, check it by hand"
+		cp "$SENT" "$SENT.tmp" && mv "$SENT.tmp" "$SENT"
+	else
+	awk '{print}' "$SENT" | while IFS= read -r line || [ -n "$line" ]; do
+			[ -n "$line" ] || continue
+			n=${line%% *}
+			# Keep every row of a name that is duplicated or not one well-formed record.
+			cnt=$(awk -v n="$n" '$1 == n {c++} END {print c+0}' "$SENT")
+			nf=$(printf '%s\n' "$line" | awk '{print NF}')
+			if [ "$cnt" != 1 ] || [ "$nf" != 3 ]; then
+				printf '%s\n' "$line"
+				continue
+			fi
+			sz=$(printf '%s\n' "$line" | awk '{print $2}')
+			dg=$(printf '%s\n' "$line" | awk '{print $3}')
+			case "$sz" in "" | *[!0-9]* | 0) printf '%s\n' "$line"; continue ;; esac
+			printf '%s\n' "$dg" | grep -Eqx '[0-9a-f]{64}' || { printf '%s\n' "$line"; continue; }
+			have=$(rsize "$n.age" || true)
+			if [ -e "$B/$n" ] || [ -e "$B/plain/$n" ] || { [ -n "$have" ] && [ "$have" = "$sz" ] && [ "$sz" -gt 0 ] 2>/dev/null; }; then
+				printf '%s\n' "$line"
+			fi
+		done > "$SENT.tmp"
+		if ! mv "$SENT.tmp" "$SENT"; then
+			log "the sent list could not be rewritten; it was left as it was"
+			rc=1
 		fi
-	done > "$SENT.tmp"
-	mv "$SENT.tmp" "$SENT"
+	fi
+	fi
 else
 	log "the sent list was left as it was: the remote could not be listed"
 	rc=1

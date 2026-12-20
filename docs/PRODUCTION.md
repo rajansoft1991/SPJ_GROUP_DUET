@@ -308,6 +308,18 @@ refused when no deployed commit is recorded (the commit it goes back from could 
 partial (exit 4: the earlier API is healthy on the restored database, web or caddy did not start),
 and uncertain. Partial and uncertain ends keep `FAILED`, protect the backup, and block deploys and
 pruning until `deploy.sh resolve`. A missing target or a failed state write is uncertain, not success.
+An identity command is trusted only when it exits 0 and prints exactly one valid value (`none` is the
+absence sentinel). A swap refusal is accepted only when the swap prints `LIVE_UNCHANGED` for the
+identity bound before the swap and a separate successful read returns that same identity. A lost
+reply, a changed identity or an unreadable identity is uncertain: writers stay stopped, copies stay,
+and `spj-ops` records `FAILED`. `spj-ops rollback` resolves the target once and passes that full
+commit id to `rollback.sh`, which refuses a branch or other moving name. Success is not reported as a
+normal next deploy while an earlier marker is still open. The protected-backup list is rewritten with
+one name per line, including when the previous last line had no newline; a failed write is recorded
+as `backups_protected=NO`, and `resolve` refuses while that record or a malformed list remains.
+Local and offsite pruning pause on an unreadable or malformed protection list. An offsite
+confirmation that is duplicated, conflicting or accompanied by a malformed row stays as written
+across later cycles, is not counted, and is not used to delete a copy, until it is reconciled by hand.
 
 **After an unresolved stop** (owner, on the server): read `deploy.sh status` and the deploy log, then either
 fix the cause in a new commit, or restore the protected backup:

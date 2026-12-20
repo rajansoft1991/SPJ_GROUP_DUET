@@ -395,6 +395,56 @@ rc=$(run)
 check "positive control: a single well-formed confirmation is accepted, exit 0" \
 	bash -c "[ $rc = 0 ] && grep -q '^$D [0-9][0-9]* [0-9a-f]\\{64\\}\$' $T/var/state/offsite-sent"
 
+# Ambiguous confirmation must stay ambiguous across a second cycle, including after compaction.
+ambig() { # ambig KIND MIN NAME OLD
+	fresh "OFFSITE_KEEP_MIN=$2
+OFFSITE_KEEP_DAYS=1
+"
+	rc=$(run)
+	case "$1" in
+		plain) mkp spj-2026-12-20_023000.sql.gz now; oldconfirmed "$4" 2000-01-01; oldremote "$3" 2000-01-08 ;;
+		predeploy) oldconfirmed "$4" 2000-01-01; oldremote "$3" 2000-01-08 ;;
+		*) oldconfirmed "$4" 2000-01-01; oldremote "$3" 2000-01-08 ;;
+	esac
+	sz=$(stat -c %s "$T/remote/$3")
+	dg=$(sha256sum < "$T/remote/$3" | cut -d' ' -f1)
+	base=${3%.age}
+	printf '%s %s %s\n%s %s %s\n' "$base" "$sz" "$dg" "$base" "$((sz + 3))" "$dg" >> "$T/var/state/offsite-sent"
+	rc=$(run)
+	check "  $1 minimum $2 cycle 1: conflicting confirmation warned, oldest good copy kept, both rows kept" \
+		bash -c "[ -e $T/remote/$4 ] && grep -q 'malformed or duplicated' $T/out && [ \$(grep -c '^$base ' $T/var/state/offsite-sent) = 2 ]"
+	rc=$(run)
+	check "  $1 minimum $2 cycle 2: still not counted, oldest good copy kept, evidence kept" \
+		bash -c "[ -e $T/remote/$4 ] && grep -q 'malformed or duplicated' $T/out && [ \$(grep -c '^$base ' $T/var/state/offsite-sent) = 2 ]"
+}
+ambig daily 2 spj-2000-01-08_023000.dump.age spj-2000-01-01_023000.dump.age
+ambig daily 7 spj-2000-01-08_023000.dump.age spj-2000-01-01_023000.dump.age
+ambig plain 2 spj-2000-01-08_023000.sql.gz.age spj-2000-01-01_023000.sql.gz.age
+ambig predeploy 2 spj-predeploy-2000-01-08_100000-eeeeeeeeee08.dump.age spj-predeploy-2000-01-01_100000-eeeeeeeeee01.dump.age
+fresh "OFFSITE_KEEP_MIN=2
+OFFSITE_KEEP_DAYS=1
+"
+rc=$(run)
+oldconfirmed spj-2000-01-01_023000.dump.age 2000-01-01
+oldremote spj-2000-01-08_023000.dump.age 2000-01-08
+sz=$(stat -c %s "$T/remote/spj-2000-01-08_023000.dump.age")
+dg=$(sha256sum < "$T/remote/spj-2000-01-08_023000.dump.age" | cut -d' ' -f1)
+printf 'spj-2000-01-08_023000.dump %s %s\nnot a confirmation\n' "$sz" "$dg" >> "$T/var/state/offsite-sent"
+rc=$(run)
+rc=$(run)
+check "extra malformed row stays across two cycles and the oldest good copy is kept" \
+	bash -c "[ -e $T/remote/spj-2000-01-01_023000.dump.age ] && grep -q 'not a confirmation' $T/var/state/offsite-sent"
+fresh "OFFSITE_KEEP_MIN=2
+OFFSITE_KEEP_DAYS=1
+"
+rc=$(run)
+oldconfirmed spj-2000-01-01_023000.dump.age 2000-01-01
+oldconfirmed spj-2000-01-08_023000.dump.age 2000-01-08
+oldconfirmed spj-2000-01-20_023000.dump.age 2000-01-20
+rc=$(run)
+check "valid rotation control: oldest confirmed copy beyond the minimum is removed" \
+	bash -c "[ ! -e $T/remote/spj-2000-01-01_023000.dump.age ] && [ -e $T/remote/spj-2000-01-20_023000.dump.age ]"
+
 for m in FAILED IN_PROGRESS; do
 	fresh; oldremote spj-2000-01-01_023000.dump.age; touch "$T/var/state/$m"
 	rc=$(run)

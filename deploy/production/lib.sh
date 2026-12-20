@@ -164,6 +164,55 @@ state_links() {
 backup_ours() {
 	printf '%s\n' "$1" | grep -Eqx 'spj-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}(-[2-9])?\.(dump|sql\.gz)|spj-predeploy-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}-[0-9a-f]{12}(-[2-9])?\.dump'
 }
+# protect_name NAME: a backup name that may be listed in protected-backups.
+protect_name() {
+	case "$1" in "" | . | .. | *[!A-Za-z0-9._-]*) return 1 ;; esac
+	return 0
+}
+# protect_list_ok FILE: missing is an empty list. An existing file must be a regular readable file
+# whose every line, including a last line without a newline, is one backup name.
+protect_list_ok() {
+	[ -e "$1" ] || [ -L "$1" ] || return 0
+	[ ! -L "$1" ] && [ -f "$1" ] && [ -r "$1" ] || return 1
+	while IFS= read -r _spj_p || [ -n "$_spj_p" ]; do
+		[ -n "$_spj_p" ] || return 1
+		protect_name "$_spj_p" || return 1
+	done < "$1"
+}
+# protect_add FILE NAME: append NAME without joining it to a previous line that had no newline.
+# Existing names stay. The complete list is read back before success.
+protect_add() {
+	_spj_f=$1 _spj_n=$2
+	protect_name "$_spj_n" || return 1
+	[ ! -L "$_spj_f" ] || return 1
+	protect_list_ok "$_spj_f" || return 1
+	if [ -f "$_spj_f" ] && grep -qxF "$_spj_n" "$_spj_f"; then
+		grep -qxF "$_spj_n" "$_spj_f"
+		return
+	fi
+	_spj_old=
+	if [ -f "$_spj_f" ]; then
+		_spj_old=$(mktemp "$_spj_f.old.XXXXXX" 2>/dev/null) || return 1
+		while IFS= read -r _spj_p || [ -n "$_spj_p" ]; do
+			printf '%s\n' "$_spj_p"
+		done < "$_spj_f" > "$_spj_old" || { rm -f "$_spj_old"; return 1; }
+	fi
+	_spj_t=$(mktemp "$_spj_f.XXXXXX" 2>/dev/null) || { rm -f "$_spj_old"; return 1; }
+	{
+		[ -z "$_spj_old" ] || cat "$_spj_old"
+		printf '%s\n' "$_spj_n"
+	} > "$_spj_t" || { rm -f "$_spj_t" "$_spj_old"; return 1; }
+	mv -f "$_spj_t" "$_spj_f" || { rm -f "$_spj_t" "$_spj_old"; return 1; }
+	protect_list_ok "$_spj_f" || { rm -f "$_spj_old"; return 1; }
+	grep -qxF "$_spj_n" "$_spj_f" || { rm -f "$_spj_old"; return 1; }
+	if [ -n "$_spj_old" ]; then
+		while IFS= read -r _spj_p || [ -n "$_spj_p" ]; do
+			grep -qxF "$_spj_p" "$_spj_f" || { rm -f "$_spj_old"; return 1; }
+		done < "$_spj_old"
+		rm -f "$_spj_old"
+	fi
+	return 0
+}
 # sum_text TEXT NAME: the digest of TEXT when it is exactly one checksum record for NAME
 # ("<64 hex>  NAME"); fails otherwise (the same rule as backup.sh's sum_record).
 sum_text() {

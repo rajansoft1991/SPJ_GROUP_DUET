@@ -77,12 +77,21 @@ unresolved() {
 	exit 3
 }
 cleanup() { docker compose exec -T db rm -f /tmp/spj-restore.dump /tmp/spj-restore-db.sh >/dev/null 2>&1 || true; }
-identity() { db sh /tmp/spj-restore-db.sh identity 2>/dev/null | sed -n 's/^LIVE=//p'; }
+# identity succeeds only when the command exits 0 and prints exactly one LIVE= value.
+# "none" is the absence sentinel; any other value must be digits only.
+identity() {
+	_rc=0
+	_out=$(db sh /tmp/spj-restore-db.sh identity 2>/dev/null) || _rc=$?
+	[ "$_rc" = 0 ] || return 1
+	_n=$(printf '%s\n' "$_out" | grep -c '^LIVE=' || true)
+	[ "$_n" = 1 ] || return 1
+	_id=$(printf '%s\n' "$_out" | sed -n 's/^LIVE=//p')
+	case "$_id" in none) echo none ;; "" | *[!0-9]*) return 1 ;; *) echo "$_id" ;; esac
+}
 docker compose exec -T db sh -c 'until pg_isready -U spj -d postgres >/dev/null; do sleep 1; done'
 docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh
 # The live database's identity before anything changes (its oid, or "none").
-id0=$(identity)
-case "$id0" in none | [0-9]*) ;; *) cleanup; echo "The live database cannot be read; nothing was changed." >&2; exit 1 ;; esac
+id0=$(identity) || { cleanup; echo "The live database cannot be read; nothing was changed." >&2; exit 1; }
 # No writer may run while the backup replaces the data: stop the API and web first.
 docker compose stop api web
 docker compose cp "$file" db:/tmp/spj-restore.dump
@@ -93,7 +102,7 @@ out=$(db sh /tmp/spj-restore-db.sh prepare /tmp/spj-restore.dump) || prc=$?
 if [ "$prc" != 0 ]; then
 	echo "$out"
 	if [ "$prc" = 10 ]; then
-		id1=$(identity)
+		id1=$(identity) || id1=
 		if [ -n "$id1" ] && [ "$id1" = "$id0" ] && printf '%s\n' "$out" | grep -qx "LIVE_UNCHANGED=$id0"; then
 			cleanup
 			writers_back
@@ -126,7 +135,8 @@ if ! docker compose run --rm $release_env api -release; then
 	# checks after the renames that the live name is it; the identity is read again here.
 	case "$foid" in [0-9]*) ;; *) unresolved "the set-aside database's identity is unknown, so $fallback was not put back automatically" ;; esac
 	db sh /tmp/spj-restore-db.sh rollback "$fallback" "$foid" || unresolved "could not put $fallback back automatically"
-	[ "$(identity)" = "$foid" ] || unresolved "after putting $fallback back, the live database is not proven to be it"
+	_back=$(identity) || _back=
+	[ "$_back" = "$foid" ] || unresolved "after putting $fallback back, the live database is not proven to be it"
 	cleanup
 	writers_back
 	phase=safe

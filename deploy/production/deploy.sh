@@ -207,8 +207,7 @@ protect_backups() {
 	last_release=$(printf '%s\n' "$listing" | grep -v '^LISTED$' | xargs -r -n1 basename 2>/dev/null || true)
 	for f in ${backup:-} $last_release; do
 		case "$f" in none-* | "") continue ;; esac
-		grep -qxF "$f" "$PROTECT" 2>/dev/null && continue
-		{ echo "$f" >> "$PROTECT"; } 2>/dev/null && grep -qxF "$f" "$PROTECT" 2>/dev/null ||
+		protect_add "$PROTECT" "$f" ||
 			PROTECT_FAIL="${PROTECT_FAIL:+$PROTECT_FAIL; }$f could not be written to $PROTECT"
 	done
 	[ -z "$PROTECT_FAIL" ]
@@ -314,6 +313,12 @@ resolve)
 	printf 'Type RESOLVED once production has been checked and is consistent: '
 	read -r a
 	[ "$a" = RESOLVED ] || die "not resolved"
+	# Clearing the marker lets pruning run again. A protection list that cannot be trusted, or a
+	# failure that recorded backups_protected=NO, would then expose backups.
+	protect_list_ok "$PROTECT" || die "the protected backup list $PROTECT cannot be trusted; fix it before resolve, nothing was resolved"
+	if [ -f "$FAILED" ] && grep -q '^backups_protected=NO' "$FAILED"; then
+		die "backups were not proven protected; repair $PROTECT and the failure record before resolve, nothing was resolved"
+	fi
 	# The failed or interrupted commit never comes back automatically (Correction Round 6): it is
 	# guarded before the marker goes, and a marker whose commit cannot be read or guarded stays.
 	fc=$(open_failed_commit) || die "the failed deploy's commit cannot be read from the marker; check it by hand, nothing was resolved"

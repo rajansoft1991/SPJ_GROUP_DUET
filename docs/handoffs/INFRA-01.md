@@ -6,7 +6,7 @@ Never put secrets, passwords, tokens or real business data here.
 |---|---|
 | Task, branch and PR | INFRA-01, `infra/production-ci-cd`, PR "INFRA-01: Secure Production Deployment and Automated CI/CD" |
 | Current developer and reviewer | CURSOR-R10-46 since 2026-12-20T16:03:10Z, taking over from CLAUDE at `9dd02a3de31edc59d81f02022c046c50ad77166c`. Reviewer: CODEX-2 (Round 9 HOLD; independent re-review required after Round 10). |
-| Previous pushed full SHA | `0b066cb0882a37b4b7483634036c3eb5ad1e5074` (Duet review-fix). This checkpoint is the three Codex findings. Takeover starting SHA `9dd02a3de31edc59d81f02022c046c50ad77166c`. |
+| Previous pushed full SHA | `2427dbbd2c213139e237135a964de6be061b0127` (three Codex findings). This checkpoint is the independent re-review HOLD. Takeover starting SHA `9dd02a3de31edc59d81f02022c046c50ad77166c`. |
 | Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44) |
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
@@ -277,6 +277,20 @@ Local checks on this checkpoint: restore 32/32 part 1 and 17/17 part 2; static 1
 
 Local checks on this checkpoint: restore 47/47 part 1 and 19/19 part 2; offsite stand-in 55/55; offsite real rclone 43/43; static 143/143; ShellCheck clean.
 
+## Independent re-review HOLD on 2427dbb
+
+"Old" is `2427dbbd2c213139e237135a964de6be061b0127` with the new tests. Isolated synthetic fixtures only. Simulated Docker and database replies; no live server, real data, credentials or deployment.
+
+| # | Finding | Old (2427dbb) | Correction | Tests, old FAIL → new PASS |
+|---|---|---|---|---|
+| 1 High | Lost swap reply treated as unchanged | **Reproduced** (simulated): live OID 222 became 444, outer command exit 1, rollback exit 1, "database was not changed", wrapper left neither FAILED nor IN_PROGRESS. | Live identity bound before swap. Refusal needs `LIVE_UNCHANGED` for that identity and a separate successful readback. Any other end exits 3; wrapper writes FAILED. | Restore part 1: lost reply, changed identity, unreadable identity, absent-at-start, genuine unchanged, wrapper+child lost reply. Old part 1: these FAIL. |
+| 2 High | Identity output accepted after command failure | **Reproduced** (simulated): `OID=444` then exit 1 still migrated and swapped, rollback exit 0. Restore `LIVE=16384` then exit 1 restarted writers. | Command status checked before parsing. Exactly one valid identity; `none` separate. Failed proof does not mutate or restart writers. | Nonzero status with plausible output, duplicate, malformed, absence sentinel. Old: 4 FAIL. |
+| 3 High | Offsite confirmation became valid on a later cycle | **Reproduced** (simulated stand-in): matching row plus conflicting size, or an extra malformed row; cycle 1 compacted, cycle 2 removed the oldest good copy. Minima 2 and 7. | Ambiguous or malformed sent-list evidence kept across cycles, not counted, not used for deletion. Warnings stay in the offsite log. | Two cycles on daily, plain and predeploy; valid rotation and positive controls. Old stand-in: 9 FAIL. |
+| 4 High | Protection list concatenation | **Reproduced** (simulated): one name without a final newline plus a second name concatenated; FAILED still said `backups_protected=yes`. | Shared append rewrites the list, keeps old names, reads the complete list back. Failed protection records `NO`. Prune pauses on a malformed list. Resolve refuses `backups_protected=NO` or an untrusted list. | No final newline, duplicate, unwritable list, verified recovery, resolve keeps names. Backup prune pauses on a malformed line. Old: newline and NO cases FAIL. |
+| 5 Medium | Moving rollback ref | **Reproduced** (simulated): branch moved A to B after wrapper lookup; child rolled back to B, `current_commit` A, exit 0. | Wrapper passes the pinned full SHA. `rollback.sh` refuses a name that is not that full commit id. An open earlier marker is not reported as a normal next deploy. | Moving ref with real wrapper and child; unchanged target control; mutable `HEAD` refused. Old moving-ref and HEAD cases FAIL. |
+
+Local checks on this checkpoint: restore 70/70 part 1 and 19/19 part 2; offsite stand-in 65/65; offsite real rclone 53/53; backup 67/67; static 143/143; dbproof 9/9; scenario safety 34/34; ShellCheck clean. Real age round trip ran in the stand-in offsite suite. Full Docker scenarios and GitHub CI/infra are pending on the pushed SHA.
+
 ## Next action
 
-Independent review of this Round 10 head (the author cannot approve). Automatic deploy stays off. No merge, VPS or deployment.
+Independent review of this head (the author cannot approve). Automatic deploy stays off. No merge, VPS or deployment.
