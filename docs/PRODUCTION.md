@@ -410,6 +410,16 @@ changes only this runbook and the handoff): CI run 50505450008, 8 of 8 jobs pass
 50505450005: ShellCheck passed, static tests 53 of 53, scenarios 144 of 144 with the real Dockerfiles.
 Local sandbox (non-root docker-group user, stand-in API image): scenarios 144 of 144.
 
+**Correction Round 9 evidence.** Code head `9c69ff43dd32586c2de3ea1bf7d4d67feb54181a` (the commit after
+it adds only this evidence and the handoff): CI run 50638012296, 8 of 8 jobs passed; infrastructure run
+50638012286: ShellCheck passed, static tests 141 of 141, backup publishing and health 60 of 60, off-server
+42 of 42 (stand-in rclone, real `age` round trip) and 30 of 30 with the real rclone on a disposable
+local-folder remote, restore tests 29 of 29 (real PostgreSQL 17, container shell), database proof race
+tests 9 of 9, scenario safety tests 34 of 34, scenarios 209 of 209 with the real Dockerfiles. Local
+sandbox (non-root docker-group user, stand-in API image, real rclone 1.68.2): the same counts. The Round 9
+tests on the a14d868 code: static 11 failed, backup 16 failed, off-server with the real rclone 13 failed,
+restore 23 failed. The old FAIL / new PASS table is in docs/handoffs/INFRA-01.md.
+
 **Correction Round 8 evidence.** Code head `90cafd6` (full SHA in the PR description; the commit after
 it adds only this evidence): CI run 50591581878, 8 of 8 jobs passed; infrastructure run 50591581872:
 ShellCheck passed, static tests 128 of 128, backup publishing and health 38 of 38, off-server 27 of 27
