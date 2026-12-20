@@ -132,7 +132,7 @@ setup)
 restore | rollback)
 	[ $# -ge 1 ] || { echo "usage: spj-ops restore FILE | spj-ops rollback FILE COMMIT" >&2; exit 2; }
 	links=$(state_links)
-	[ -z "$links" ] || { echo "state files are links, which are never read or written through: $(echo $links); nothing was changed" >&2; exit 1; }
+	[ -z "$links" ] || { echo "state files (the deployed-commit record, markers or lists) are links, which are never read or written through: $(echo $links); nothing was changed" >&2; exit 1; }
 	# Never at the same time as a deploy or a resolve: the deploy lock.
 	exec 9>"$SPJ_STATE_DIR/deploy.lock"
 	flock -n 9 || { echo "a deploy is running; $cmd only after it has ended" >&2; exit 1; }

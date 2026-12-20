@@ -306,7 +306,7 @@ resolve)
 	# The deploy lock: a resolve never removes a marker while a deploy runs.
 	mkdir -p "$SPJ_STATE_DIR"
 	links=$(state_links)
-	[ -z "$links" ] || die "state files are links, which are never read or written through: $(echo $links); nothing was resolved"
+	[ -z "$links" ] || die "state files (the deployed-commit record, markers or lists) are links, which are never read or written through: $(echo $links); nothing was resolved"
 	exec 9>"$LOCK"
 	flock -n 9 || die "a deploy is running; resolve only after it has ended (deploy.sh status)"
 	[ -f "$FAILED" ] || [ -f "$INPROGRESS" ] || { echo "nothing to resolve"; exit 0; }
@@ -338,7 +338,7 @@ printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$' || die "the commit must be 40 low
 case "$run" in *[!0-9]*) die "the run id must be digits" ;; esac
 mkdir -p "$SPJ_STATE_DIR" "$SPJ_LOG_DIR"
 links=$(state_links)
-[ -z "$links" ] || die "state files are links, which are never read or written through: $(echo $links); nothing was changed"
+[ -z "$links" ] || die "state files (the deployed-commit record, markers or lists) are links, which are never read or written through: $(echo $links); nothing was changed"
 
 # One deploy at a time: a second one is refused at once with exit 75, not queued here (GitHub's
 # concurrency group queues the runs; the deploy job retries on 75).

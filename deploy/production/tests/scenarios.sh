@@ -882,7 +882,7 @@ if want cr8; then
 		[ ! -e "$S/$n" ] || mv "$S/$n" "$T/$n.saved"
 		ln -s "$T/made-through-$n" "$S/$n"
 		SSH_ORIGINAL_COMMAND="deploy $t 122" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1; arc=$?
-		check "state file $n is a dangling link: deploy refused, nothing made at the link's target" bash -c "[ $arc != 0 ] && grep -q 'state files are links' $T/last.log && [ ! -e $T/made-through-$n ] && [ \"$(current)\" = $a ]"
+		check "state file $n is a dangling link: deploy refused, nothing made at the link's target" bash -c "[ $arc != 0 ] && grep -q 'are links, which are never read or written through' $T/last.log && [ ! -e $T/made-through-$n ] && [ \"$(current)\" = $a ]"
 		rm -f "$S/$n"; [ ! -e "$T/$n.saved" ] || mv "$T/$n.saved" "$S/$n"
 	done
 	SSH_ORIGINAL_COMMAND="deploy $t 123" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1
@@ -981,9 +981,10 @@ if want promote; then
 	rmvol() { local v; v=$(docker volume ls -q --filter "label=com.docker.compose.project=$SPJT" --filter label=com.docker.compose.volume=db-data)
 		[ "$v" = "${SPJT}_db-data" ] && docker volume rm "$v" >/dev/null; }
 	rmvol
-	deploy "$tip" 141
+	echo "p $(date +%s)" >> "$work/docs/ENVIRONMENTS.md"; ptip=$(commit "test: first production commit")
+	deploy "$ptip" 141
 	check "promote: a new empty database with the staging record is refused, pointing to promote-production" \
-		bash -c "[ \"$(last_result)\" = refused ] && grep -q 'is empty but .* promote-production' $T/last.log"
+		bash -c "[ \"$(last_result)\" = refused ] && grep -q 'is empty but .* promote-production' $T/last.log && [ \"$(current)\" = $tip ]"
 	dcp down >/dev/null 2>&1; rmvol
 	promote no
 	check "promote: not confirmed (typed no): nothing changed" bash -c "grep -q 'not confirmed' $T/promote.log && grep -qx APP_ENV=staging $SPJ_VAR/config/compose.env && [ \"$(current)\" = $tip ]"
@@ -999,8 +1000,8 @@ if want promote; then
 	nprod=$(dcp run --rm --no-deps -T --entrypoint sh backup -c "ls /backups/*.dump 2>/dev/null | wc -l; ls /backups/$arch/*.dump 2>/dev/null | wc -l" < /dev/null | tr '\n' ' ')
 	check "promote: staging backups archived ($ndumps dumps), none left among production's" test "$nprod" = "0 $ndumps "
 	check "promote: deploy history kept, promotion recorded" bash -c "[ \$(wc -l < $SPJ_LOG_DIR/deploy.log) -gt $logn ] && [ \"$(last_result)\" = promote-production ]"
-	deploy "$tip" 142
-	check "promote: first production deploy on the new empty database works" bash -c "[ \"$(current)\" = $tip ] && [ \"$(last_result)\" = deployed ]"
+	deploy "$ptip" 142
+	check "promote: first production deploy on the new empty database works" bash -c "[ \"$(current)\" = $ptip ] && [ \"$(last_result)\" = deployed ]"
 	check "promote: no staging data in the production database" \
 		bash -c "[ \"\$(cd $SPJ_ROOT/deploy && . $P/lib.sh && spj_env && docker compose exec -T db psql -X -U spj -d spj -Atc \"SELECT to_regclass('public.zz_staging_marker') IS NULL\")\" = t ]"
 fi
