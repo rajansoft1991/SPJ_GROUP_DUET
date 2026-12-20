@@ -8,26 +8,33 @@
 #   OFFSITE_KEEP_DAYS=30                 optional: days to keep copies at the remote (default 30)
 #   OFFSITE_KEEP_MIN=7                   optional: newest copies of each kind always kept (default 7)
 #
-# Each run encrypts the newest daily custom dump, the newest plain SQL dump and EVERY pre-deploy dump
-# not yet copied (oldest first), each only after it matches its checksum in meta/, uploads it, checks
-# the upload by size, and records what was sent. A failure with one file is logged and retried on the
-# next run; the others still go (exit 1). An upload that reported a failure but left a complete copy
-# counts as sent; an incomplete copy (an interrupted upload) is removed so the next run can send it.
-# Nothing is ever decrypted here, and the remote never sees an unencrypted byte. Without settings it
-# exits 3 (not configured) and changes nothing.
+# Each run sends the newest daily custom dump, the newest plain SQL dump and EVERY pre-deploy dump
+# still on disk, each only after a private copy of it matches its own checksum record in meta/.
+# Correction Round 9: the sent list (state/offsite-sent, "NAME SIZE DIGEST" of the encrypted copy) is
+# only a hint. Every run lists the remote: a recorded copy that is missing is sent again; one of
+# another size is reported and left alone. A new copy is encrypted once into state/offsite-pending
+# (kept until it is confirmed, so a retry sends the same bytes: age encrypts differently each time),
+# uploaded under a temporary name of its own, read back and compared by SHA-256, then moved to its
+# final name (never over an existing object) and read back again. Only then is it recorded. An object
+# that already exists under the final name without a matching record is never overwritten or removed;
+# the only remote objects this script ever removes on a failure are its own temporary uploads, named
+# in its pending record. Nothing is ever decrypted here, and the remote never sees an unencrypted byte.
+# Without settings it exits 3 (not configured) and changes nothing.
 #
-# Remote pruning (Correction Round 8) runs only after a fully successful cycle: every file sent and
-# verified, a daily dump from the last 26 hours present, the remote listed, and no deploy failure open.
-# It deletes only this application's copies (spj-<time>.dump.age, spj-predeploy-*.dump.age,
-# spj-<time>.sql.gz.age, at the top of the remote folder) older than OFFSITE_KEEP_DAYS, never the
-# newest OFFSITE_KEEP_MIN of each kind and never a copy of a file listed in state/protected-backups.
-# Anything else at the remote is never touched.
+# Remote pruning runs only after a fully successful cycle: every copy confirmed, nothing pending, a
+# daily dump from the last 26 hours, the remote listed, no deploy failure open and a protection list
+# whose every line is a backup name (the last line counts without a final newline). It considers only
+# exact names this application writes (spj-<date>_<time>[-N].dump.age, the same .sql.gz.age, and
+# spj-predeploy-<date>_<time>-<commit12>[-N].dump.age, at the top of the remote folder); only those
+# count toward the newest OFFSITE_KEEP_MIN of each kind, and only those older than OFFSITE_KEEP_DAYS
+# (by the date in the name) are deleted, one exact name at a time. Anything else is never touched.
 set -eu
 SPJ_VAR=${SPJ_VAR:-/var/lib/spj-group-duet}
 B=${SPJ_BACKUP_DIR:-$SPJ_VAR/backups}
 CONF=${SPJ_OFFSITE_CONF:-$SPJ_VAR/config/offsite.env}
 SENT=$SPJ_VAR/state/offsite-sent
 PROTECT=$SPJ_VAR/state/protected-backups
+PEND=$SPJ_VAR/state/offsite-pending
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S %Z') offsite: $*"; }
 
 [ -f "$CONF" ] || { log "NOT CONFIGURED: $CONF is missing"; exit 3; }
@@ -42,92 +49,206 @@ case "$keep" in *[!0-9]*) log "NOT CONFIGURED: OFFSITE_KEEP_DAYS must be a numbe
 case "$kmin" in *[!0-9]* | 0) log "NOT CONFIGURED: OFFSITE_KEEP_MIN must be a number of copies, at least 1"; exit 3 ;; esac
 command -v age >/dev/null && command -v rclone >/dev/null || { log "age and rclone are needed (apt install age rclone)"; exit 3; }
 [ ! -L "$SENT" ] || { log "FAILED: $SENT is a link; nothing was done"; exit 1; }
+[ ! -L "$PEND" ] || { log "FAILED: $PEND is a link; nothing was done"; exit 1; }
 touch "$SENT"
+(umask 077; mkdir -p "$PEND")
 
-pick() { ls -1t $1 2>/dev/null | head -n 1; }
-daily=$(pick "$B/spj-[0-9]*.dump")
-files="$daily $(pick "$B/plain/spj-*.sql.gz")"
-# Every pre-deploy dump not yet sent, oldest first: a burst of deploys never leaves an older one
-# behind (Correction Round 5: "head -n 5" skipped every older unsent one for good).
-pre=$(ls -1tr "$B"/spj-predeploy-*.dump 2>/dev/null || true)
-files="$files $pre"
+# managed KIND NAME: exact backup names of this application (see the header and backup.sh).
+managed() {
+	case "$1" in
+		daily) printf '%s\n' "$2" | grep -Eqx 'spj-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}(-[2-9])?\.dump' ;;
+		plain) printf '%s\n' "$2" | grep -Eqx 'spj-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}(-[2-9])?\.sql\.gz' ;;
+		predeploy) printf '%s\n' "$2" | grep -Eqx 'spj-predeploy-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}-[0-9a-f]{12}(-[2-9])?\.dump' ;;
+		release) printf '%s\n' "$2" | grep -Eqx 'before-release-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}(-[A-Z2-7]{26})?\.dump' ;;
+		*) return 1 ;;
+	esac
+}
+# sum_record META NAME: the digest of META's one checksum record for NAME, or failure (as backup.sh).
+sum_record() {
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
+	rec=$(cat "$1") || return 1
+	[ "$(wc -c < "$1")" -le $(( ${#rec} + 1 )) ] || return 1
+	case "$rec" in *"
+"*) return 1 ;; esac
+	[ "${rec#*  }" = "$2" ] || return 1
+	d=${rec%%  *}
+	printf '%s\n' "$d" | grep -Eqx '[0-9a-f]{64}' || return 1
+	echo "$d"
+}
+newest() { # newest KIND DIR: the newest file of KIND in DIR, by name (names carry their time)
+	for f in "$2"/*; do [ -f "$f" ] && [ ! -L "$f" ] && managed "$1" "$(basename "$f")" && basename "$f"; done | sort | tail -n 1
+}
 
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+daily=$(newest daily "$B")
+plainf=$(newest plain "$B/plain")
+files=""
+[ -z "$daily" ] || files="$B/$daily"
+[ -z "$plainf" ] || files="$files $B/plain/$plainf"
+for f in "$B"/spj-predeploy-*.dump; do
+	[ -f "$f" ] && [ ! -L "$f" ] && managed predeploy "$(basename "$f")" && files="$files $f"
+done
+
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
 rc=0
 # A cycle with no daily dump from the last 26 hours is not a successful one: the remote is not pruned.
-if [ -z "$daily" ] || [ -z "$(find "$daily" -mmin -1560 2>/dev/null)" ]; then
+if [ -z "$daily" ] || [ -z "$(find "$B/$daily" -mmin -1560 2>/dev/null)" ]; then
 	log "FAILED: no daily dump from the last 26 hours in $B; remote pruning is skipped"
 	rc=1
 fi
-rsize() { rclone size --json "$remote/$1" 2>/dev/null | sed -n 's/.*"bytes":\([0-9]*\).*/\1/p'; }
-for f in $files; do
-	[ -f "$f" ] || continue
-	n=$(basename "$f")
-	grep -qxF "$n" "$SENT" && continue
-	# Only a file that matches its checksum from backup.sh (meta/) is sent: a dump cut or changed
-	# after it was written, or one without a checksum, would be an unusable off-server copy.
-	if [ ! -f "$B/meta/$n.sha256" ] || ! (cd "$(dirname "$f")" && sha256sum -c "$B/meta/$n.sha256" >/dev/null 2>&1); then
-		log "FAILED: $n does not match its checksum in meta/ (or has none); not sent (retried next run)"
-		rc=1; continue
+
+# The remote, listed: "SIZE;NAME" per object at the top of the folder.
+listing() { rclone lsf --files-only --max-depth 1 --format sp --separator ';' "$remote" > "$work/list" 2>/dev/null; }
+rsize() { awk -F';' -v n="$1" '$2 == n {print $1; f=1} END {exit !f}' "$work/list"; }
+rdigest() { rclone cat "$remote/$1" 2>/dev/null | sha256sum | cut -d' ' -f1; }
+rec_of() { awk -v n="$1" '$1 == n && NF == 3 {print $2, $3; exit}' "$SENT"; }
+record() { { awk -v n="$1" '$1 != n' "$SENT"; echo "$1 $2 $3"; } > "$SENT.new" && mv "$SENT.new" "$SENT"; }
+forget() { awk -v n="$1" '$1 != n' "$SENT" > "$SENT.new" && mv "$SENT.new" "$SENT"; }
+pend_rm() { rm -f -- "$PEND/${1:?}.age" "$PEND/${1:?}.rec"; }
+pval() { sed -n "s/^$2=//p" "$PEND/$1.rec" 2>/dev/null | head -n 1; }
+
+if ! listing; then
+	log "FAILED: the remote could not be listed; nothing was sent or pruned"
+	exit 1
+fi
+
+# send NAME FILE: one backup, as described in the header. 0 when the remote holds a confirmed copy.
+send() {
+	n=$1 f=$2 o=$1.age
+	# One private copy at a time (the folder is emptied for each backup).
+	rm -rf -- "${work:?}/p"; mkdir "$work/p"
+	copy="$work/p/$n"
+	# A private copy, checked against the backup's own checksum record, is what gets encrypted.
+	cp "$f" "$copy" 2>/dev/null || { log "FAILED: cannot read $n (retried next run)"; return 1; }
+	if ! sd=$(sum_record "$B/meta/$n.sha256" "$n") || [ "$(sha256sum < "$copy" | cut -d' ' -f1)" != "$sd" ]; then
+		log "FAILED: $n does not match a valid checksum record of its own in meta/; not sent (retried next run)"; return 1
 	fi
-	if ! age -r "$rcp" -o "$tmp/$n.age" "$f"; then
-		log "FAILED to encrypt $n (retried next run)"
-		rc=1; rm -f "$tmp/$n.age"; continue
-	fi
-	want=$(stat -c %s "$tmp/$n.age")
-	if rclone copyto --immutable "$tmp/$n.age" "$remote/$n.age"; then up=yes; else up=no; fi
-	got=$(rsize "$n.age")
-	if [ "$got" = "$want" ]; then
-		[ "$up" = yes ] || log "the upload of $n.age reported a failure, but the remote copy is complete"
-		echo "$n" >> "$SENT"
-		log "sent $n.age ($(du -h "$tmp/$n.age" | cut -f1))"
-	else
-		if [ -n "$got" ]; then
-			# An incomplete copy (interrupted upload) of this very object: removed, sent again next run.
-			rclone deletefile "$remote/$n.age" >/dev/null 2>&1 || log "could not remove the incomplete remote copy $n.age"
-			log "FAILED: the remote copy of $n.age is incomplete ($got of $want bytes); removed, retried next run"
+	rsz=$(rec_of "$n" | cut -d' ' -f1)
+	have=$(rsize "$o" || true)
+	if [ -n "$rsz" ]; then
+		if [ -z "$have" ]; then
+			log "$o is recorded as sent but missing at the remote; sending it again"
+			forget "$n"
+		elif [ "$have" = "$rsz" ]; then
+			return 0
 		else
-			log "FAILED to send $n (retried next run)"
+			log "FAILED: the remote $o is $have bytes, not the $rsz recorded; left untouched, check it by hand"; return 1
 		fi
-		rc=1
+	elif [ -n "$have" ]; then
+		# Not recorded: only a pending upload of this very ciphertext (a lost reply) makes it ours.
+		if [ -s "$PEND/$n.rec" ] && [ "$(rdigest "$o")" = "$(pval "$n" digest)" ]; then
+			record "$n" "$(pval "$n" size)" "$(pval "$n" digest)" && pend_rm "$n"
+			log "confirmed $o from an earlier run"; return 0
+		fi
+		log "FAILED: an object $o already exists at the remote and is not a confirmed copy of this backup; left untouched"; return 1
 	fi
-	rm -f "$tmp/$n.age"
+	# The ciphertext: the pending one of an earlier run (same bytes on a retry), or a new one.
+	if [ -s "$PEND/$n.rec" ] && [ -s "$PEND/$n.age" ] && [ "$(pval "$n" source)" = "$sd" ] &&
+		[ "$(sha256sum < "$PEND/$n.age" | cut -d' ' -f1)" = "$(pval "$n" digest)" ]; then
+		d=$(pval "$n" digest) size=$(pval "$n" size) part=$(pval "$n" tmpobj)
+	else
+		old=$(pval "$n" tmpobj)
+		if [ -n "$old" ] && rsize "$old" >/dev/null; then rclone deletefile "$remote/$old" >/dev/null 2>&1 || true; fi
+		pend_rm "$n"
+		age -r "$rcp" -o "$PEND/$n.age" "$copy" || { pend_rm "$n"; log "FAILED to encrypt $n (retried next run)"; return 1; }
+		d=$(sha256sum < "$PEND/$n.age" | cut -d' ' -f1) size=$(stat -c %s "$PEND/$n.age")
+		part="$o.part-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+		if ! { printf 'source=%s\ndigest=%s\nsize=%s\ntmpobj=%s\n' "$sd" "$d" "$size" "$part" > "$PEND/$n.rec.new" &&
+			mv "$PEND/$n.rec.new" "$PEND/$n.rec"; }; then
+			pend_rm "$n"; log "FAILED: cannot write the pending record for $n"; return 1
+		fi
+	fi
+	# Upload under the temporary name of the pending record (unless an earlier run left it complete),
+	# then read it back.
+	if ! rsize "$part" >/dev/null || [ "$(rdigest "$part")" != "$d" ]; then
+		rclone copyto "$PEND/$n.age" "$remote/$part" >/dev/null 2>&1 || log "the upload of $o reported a failure; checking the remote"
+		listing || { log "FAILED: the remote could not be listed after uploading $o (retried next run)"; return 1; }
+	fi
+	if [ "$(rdigest "$part")" != "$d" ]; then
+		if rsize "$part" >/dev/null; then rclone deletefile "$remote/$part" >/dev/null 2>&1 || log "could not remove this run's temporary upload $part"; fi
+		log "FAILED: the uploaded copy of $o did not read back as sent; its temporary upload was removed (retried next run with the same encrypted copy)"
+		return 1
+	fi
+	listing || { log "FAILED: the remote could not be listed (retried next run)"; return 1; }
+	if rsize "$o" >/dev/null; then
+		log "FAILED: an object $o appeared at the remote meanwhile; not overwritten (the temporary upload $part stays recorded)"; return 1
+	fi
+	rclone moveto "$remote/$part" "$remote/$o" >/dev/null 2>&1 || log "moving $part to $o reported a failure; checking the remote"
+	listing || { log "FAILED: the remote could not be listed after the move (retried next run)"; return 1; }
+	if [ "$(rdigest "$o")" = "$d" ]; then
+		if record "$n" "$size" "$d" && pend_rm "$n"; then log "sent $o ($size bytes, read back and checked)"; return 0; fi
+		log "FAILED: cannot record $n as sent"; return 1
+	fi
+	log "FAILED: $o could not be confirmed at the remote after the move (retried next run)"
+	return 1
+}
+
+done_names=" "
+for f in $files; do
+	n=$(basename "$f")
+	done_names="$done_names$n "
+	send "$n" "$f" || rc=1
+done
+# Pending uploads of backups no longer on disk: only their own temporary uploads go.
+for r in "$PEND"/*.rec; do
+	[ -e "$r" ] || continue
+	n=$(basename "$r" .rec)
+	case "$done_names" in *" $n "*) continue ;; esac
+	part=$(pval "$n" tmpobj)
+	if [ -n "$part" ] && rsize "$part" >/dev/null; then rclone deletefile "$remote/$part" >/dev/null 2>&1 || { rc=1; continue; }; fi
+	pend_rm "$n"
 done
 
 # Remote pruning only after a fully successful cycle (see the header).
+prune_ok=no
 if [ "$rc" != 0 ]; then
 	log "remote pruning skipped: this cycle was not fully successful"
+elif [ -n "$(ls -A "$PEND" 2>/dev/null)" ]; then
+	log "remote pruning skipped: an upload is still pending"; rc=1
 elif [ -e "$SPJ_VAR/state/FAILED" ] || [ -e "$SPJ_VAR/state/IN_PROGRESS" ] || [ -L "$SPJ_VAR/state/FAILED" ] || [ -L "$SPJ_VAR/state/IN_PROGRESS" ]; then
 	log "remote pruning paused: a deploy failure is open"
 elif { [ -e "$PROTECT" ] || [ -L "$PROTECT" ]; } && { [ -L "$PROTECT" ] || [ ! -f "$PROTECT" ] || ! cat "$PROTECT" >/dev/null 2>&1; }; then
 	log "remote pruning skipped: $PROTECT cannot be read as a list"; rc=1
-elif ! names=$(rclone lsf --files-only --max-depth 1 "$remote" 2>/dev/null); then
+elif ! listing; then
 	log "remote pruning skipped: the remote could not be listed"; rc=1
 else
-	# Rules for rclone, first match wins: keep (-) the newest copies of each kind (names carry their
-	# time, so name order is time order) and every protected one; offer (+) only this application's
-	# copies; leave (-) everything else.
-	rules=$tmp/rules
-	: > "$rules"
-	for k in 'spj-[0-9]*.dump.age' 'spj-predeploy-*.dump.age' 'spj-[0-9]*.sql.gz.age'; do
-		printf '%s\n' "$names" | while read -r r; do
-			# shellcheck disable=SC2254 # k is a pattern on purpose
-			case "$r" in $k) echo "$r" ;; esac
-		done | sort -r | head -n "$kmin" | sed 's/^/- /' >> "$rules"
-	done
+	prune_ok=yes
+	: > "$work/protected"
 	if [ -f "$PROTECT" ]; then
-		while read -r p; do [ -z "$p" ] || echo "- $p.age"; done < "$PROTECT" >> "$rules"
+		# The last line counts even without a final newline (Correction Round 9).
+		while IFS= read -r p || [ -n "$p" ]; do
+			[ -n "$p" ] || continue
+			if managed daily "$p" || managed plain "$p" || managed predeploy "$p" || managed release "$p"; then
+				echo "$p" >> "$work/protected"
+			else
+				prune_ok=no
+			fi
+		done < "$PROTECT"
+		[ "$prune_ok" = yes ] || { log "remote pruning skipped: $PROTECT holds a line that is not a backup name"; rc=1; }
 	fi
-	printf '%s\n' '+ spj-[0-9]*.dump.age' '+ spj-predeploy-*.dump.age' '+ spj-[0-9]*.sql.gz.age' '- *' >> "$rules"
-	rclone delete --min-age "${keep}d" --max-depth 1 --filter-from "$rules" "$remote" || { log "could not prune old remote copies"; rc=1; }
+fi
+if [ "$prune_ok" = yes ]; then
+	cutoff=$(date -d "-$keep days" +%Y-%m-%d)
+	: > "$work/delfail"
+	for k in daily plain predeploy; do
+		cut -d';' -f2- "$work/list" | while IFS= read -r o; do
+			case "$o" in *.age) managed "$k" "${o%.age}" && echo "$o" ;; esac
+		done | sort -r > "$work/kind"
+		head -n "$kmin" "$work/kind" > "$work/keep"
+		while IFS= read -r o; do
+			grep -qxF "$o" "$work/keep" && continue
+			grep -qxF "${o%.age}" "$work/protected" && continue
+			day=$(printf '%s\n' "$o" | sed -n 's/^spj-\(predeploy-\)\{0,1\}\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\)_.*/\2/p')
+			[ -n "$day" ] && expr "$day" \< "$cutoff" >/dev/null || continue
+			if rclone deletefile "$remote/$o" >/dev/null 2>&1; then log "removed old remote copy $o"; else log "could not remove $o"; echo "$o" >> "$work/delfail"; fi
+		done < "$work/kind"
+	done
+	[ ! -s "$work/delfail" ] || rc=1
 fi
 
-# The sent list keeps every name still on disk; names of files pruned here are dropped.
-: > "$SENT.tmp"
-while read -r n; do
-	[ -n "$n" ] || continue
-	if [ -e "$B/$n" ] || [ -e "$B/plain/$n" ]; then echo "$n" >> "$SENT.tmp"; fi
-done < "$SENT"
+# The sent list keeps the records of files still on disk.
+awk 'NF == 3' "$SENT" | while read -r n sz dg; do
+	if [ -e "$B/$n" ] || [ -e "$B/plain/$n" ]; then echo "$n $sz $dg"; fi
+done > "$SENT.tmp"
 mv "$SENT.tmp" "$SENT"
 exit $rc

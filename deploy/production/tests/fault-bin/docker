@@ -18,7 +18,10 @@
 #                      no transaction id)
 #   record-blocked     when the release starts, a folder is made at the path in the file (FAILED.tmp),
 #                      so the failure record cannot be written later (a full or broken state folder)
-#   restore-prepare-fails  restore.sh's "restore-db.sh prepare" exits 1 (the database left as it was)
+#   restore-prepare-fails  restore.sh's "restore-db.sh prepare" exits 1 without running: an unexpected
+#                      exit, so the database is not proven as it was (Correction Round 9)
+#   restore-prepare-refused  the real "restore-db.sh prepare" runs on an empty file, so it refuses
+#                      and proves the live database unchanged (exit 10)
 #   restore-release-fails  the release after a restore exits 1 (restore.sh puts the database back)
 self_dir=$(cd "$(dirname "$0")" && pwd)
 real=
@@ -41,6 +44,10 @@ if [ -e "$F/roles-read" ] && [[ "$all" == *"FROM pg_roles WHERE rolname IN"* ]];
 fi
 if [ -e "$F/restore-prepare-fails" ] && [[ "$all" == *"spj-restore-db.sh prepare"* ]]; then
   echo "fault-bin: restore prepare failed (fault restore-prepare-fails)" >&2; exit 1
+fi
+if [ -e "$F/restore-prepare-refused" ] && [[ "$all" == *"spj-restore-db.sh prepare /tmp/spj-restore.dump "* ]]; then
+  args=("$@"); args[$#-1]=/dev/null
+  exec "$real" "${args[@]}"
 fi
 if [ -e "$F/restore-release-fails" ] && [[ "$all" == *" api -release "* ]]; then
   echo "fault-bin: release failed (fault restore-release-fails)" >&2; exit 1

@@ -152,16 +152,29 @@ restore | rollback)
 	case "$name" in *[!A-Za-z0-9._-]* | .*) echo "not a backup file name: $name" >&2; exit 2 ;; esac
 	staged="$SPJ_STATE_DIR/restore-$$-$name"
 	umask 077
-	# The backup is checked whole before anything stops (Correction Round 8): the archive read to its
-	# end, and its checksum where backup.sh wrote one (always, for its own files). A truncated or
-	# changed file is refused here, with production untouched.
-	if ! dc run --rm --no-deps -T backup verify "/backups/$name" < /dev/null; then
-		echo "$name failed the backup check (truncated, damaged or not matching its checksum); nothing was changed" >&2; exit 1
+	# The bytes that will be restored are the staged copy (Correction Round 9): copied once, then bound
+	# to the backup's own checksum record (exactly one record, for this name; required for the files
+	# backup.sh writes) and read whole by backup.sh verify, all before anything stops. A source that
+	# changes after the copy cannot reach the restore; a damaged or mismatched copy is refused.
+	if ! dc run --rm --no-deps -T --entrypoint cat backup "/backups/$name" < /dev/null > "$staged" || [ ! -s "$staged" ]; then
+		rm -f "$staged"; echo "cannot copy $name from $SPJ_BACKUP_DIR; nothing was changed" >&2; exit 1
 	fi
-	want=$(dc run --rm --no-deps -T --entrypoint sha256sum backup "/backups/$name" < /dev/null | cut -d' ' -f1)
-	if ! dc run --rm --no-deps -T --entrypoint cat backup "/backups/$name" < /dev/null > "$staged" || [ ! -s "$staged" ] ||
-		[ "${#want}" != 64 ] || [ "$(sha256sum < "$staged" | cut -d' ' -f1)" != "$want" ]; then
-		rm -f "$staged"; echo "cannot copy $name from $SPJ_BACKUP_DIR whole; nothing was changed" >&2; exit 1
+	have=$(sha256sum < "$staged" | cut -d' ' -f1)
+	meta=$(dc run --rm --no-deps -T --entrypoint sh backup -c 'm=/backups/meta/$1.sha256
+		if [ -L "$m" ]; then echo LINK; elif [ -e "$m" ]; then echo HAVE; cat "$m"; else echo NONE; fi' sh "$name" < /dev/null) ||
+		{ rm -f "$staged"; echo "$name failed the backup check: its checksum record cannot be read; nothing was changed" >&2; exit 1; }
+	case "$(printf '%s\n' "$meta" | head -n 1)" in
+		HAVE)
+			d=$(sum_text "$(printf '%s\n' "$meta" | sed '1d')" "$name") ||
+				{ rm -f "$staged"; echo "$name failed the backup check: its checksum record is malformed, holds more than one record or names another file; nothing was changed" >&2; exit 1; }
+			[ "$d" = "$have" ] || { rm -f "$staged"; echo "$name failed the backup check: it does not match its own checksum record; nothing was changed" >&2; exit 1; } ;;
+		NONE)
+			if backup_ours "$name"; then rm -f "$staged"; echo "$name failed the backup check: it has no checksum record; nothing was changed" >&2; exit 1; fi
+			echo "note: $name has no checksum record (not a file of backup.sh); it is checked by reading it whole" ;;
+		*) rm -f "$staged"; echo "$name failed the backup check: its checksum record is not a plain file; nothing was changed" >&2; exit 1 ;;
+	esac
+	if ! dc run --rm --no-deps -T backup verify "/state/$(basename "$staged")" "/backups/$name" < /dev/null; then
+		rm -f "$staged"; echo "$name failed the backup check (truncated or damaged); nothing was changed" >&2; exit 1
 	fi
 	# While a deploy failure is open, a failed restore or rollback must not start the API or web
 	# (restore.sh; rollback.sh never starts them on a failure).
@@ -187,6 +200,17 @@ restore | rollback)
 	rc=0
 	(cd "$SPJ_ROOT/deploy" && SPJ_DB_OWNER=$SPJ_OWNER_USER sh "./$cmd.sh" "$staged" "$@") || rc=$?
 	rm -f "$staged"
+	# Unresolved (exit 3: the database is not proven as it was): a durable FAILED marker, so every
+	# deploy is refused, pruning pauses and every copy stays until deploy.sh resolve (Correction Round 9).
+	if [ "$rc" = 3 ] && [ ! -e "$SPJ_STATE_DIR/FAILED" ]; then
+		state_write "$SPJ_STATE_DIR/FAILED" "time=$(now_utc)
+kind=$cmd
+commit=${CUR:-none}
+writers=stopped
+backups_protected=yes
+reason=spj-ops $cmd of $name is unresolved: the database is not proven as it was (database copies kept)" ||
+			echo "WARNING: the unresolved $cmd could not be recorded in $SPJ_STATE_DIR/FAILED; do not deploy before checking by hand" >&2
+	fi
 	# Production changed outside a deploy: deploy.sh's record follows it, so the next deploy (of any
 	# commit after the one now serving, the rolled-back-from commit included) runs normally and
 	# "already deployed" is never claimed for a commit that no longer serves.

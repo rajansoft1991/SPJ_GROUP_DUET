@@ -141,6 +141,85 @@ ln -sf /nonexistent "$S/var/state/current_commit"; sc
 check "a current_commit that is a link counts as deployed: FAIL, not PENDING" bash -c "grep -q '^FAIL    https health' $T/sc.out && ! grep -q '^PENDING' $T/sc.out"
 rm -f "$S/var/state/current_commit"
 
+# Correction Round 9: a last record without a final newline is read like any other, in the approved
+# list and in authorized_keys (also in the duplicate check). Same inventories with and without it.
+nonl() { printf '%s\n' "$@" | head -c -1; }   # the lines, the last without its newline
+akcase_nl() { # akcase_nl NAME WANT LINES...: the case twice, last line with and without a newline
+	local name=$1 want=$2; shift 2
+	printf '%s\n' "$@" > "$AK"; chmod 600 "$AK"; sc; local a; a=$(grep -E '^(PASS|FAIL|UNKNOWN) +authorized keys' "$T/sc.out" | cut -c1-7)
+	nonl "$@" > "$AK"; chmod 600 "$AK"; sc; local b; b=$(grep -E '^(PASS|FAIL|UNKNOWN) +authorized keys' "$T/sc.out" | cut -c1-7)
+	if [ "$a" = "$want" ] && [ "$b" = "$want" ] && ! grep -qE 'SHA256|ssh-ed25519|AAAA|'"$MARK" "$T/sc.out"; then ok "ssh keys, final newline or not: $name"
+	else bad "ssh keys, final newline or not: $name (with: '$a', without: '$b', want '$want')"; fi
+}
+akcase_nl "approved inventory: PASS both ways" "PASS   " "$akd" "$akc" "$ako"
+akcase_nl "an unapproved final record: FAIL both ways" "FAIL   " "$akd" "$akc" "$ako" "$akx"
+akcase_nl "a duplicate final record: FAIL both ways" "FAIL   " "$akd" "$akc" "$ako" "$akd"
+akcase_nl "a malformed final record: FAIL both ways" "FAIL   " "$akd" "$akc" "$ako" "ssh-ed25519 not-a-key"
+nonl "deploy $(fpr kd)" "check $(fpr k1)" "owner $(fpr ko)" > "$AL"
+akcase_nl "approved list whose last record (owner) has no newline: PASS both ways" "PASS   " "$akd" "$akc" "$ako"
+nonl "deploy $(fpr kd)" "check $(fpr k1)" "check $(fpr k2)" > "$AL"
+printf '%s\n' "$akd" "$akc" "$ako" > "$AK"; sc
+check "ssh keys: a second check key as the list's unterminated last record: list FAIL" grep -q '^FAIL    approved key list' "$T/sc.out"
+printf '%s\n' "$goodlist" > "$AL"; printf '%s\n' "$akd" "$akc" "$ako" > "$AK"; chmod 600 "$AK"
+
+# Correction Round 9: HTTPS readiness with every other check passing (synthetic host: stub commands
+# and files). PENDING only for a confirmed absence of any HTTPS listener before the first deploy.
+F=$T/full; FB=$F/bin
+mkdir -p "$FB" "$F/var/config" "$F/var/secrets" "$F/var/state" "$F/var/backups" "$F/home/.ssh" "$F/ssh"
+chmod 750 "$F/var/config" "$F/var/state" "$F/var/backups"; chmod 700 "$F/var/secrets"
+for f in compose.env api.env owner.env; do echo "X=$MARK" > "$F/var/secrets/$f"; chmod 600 "$F/var/secrets/$f"; done
+echo "DOMAIN=app.example.test" > "$F/var/config/compose.env"; echo "Y=1" > "$F/var/config/api.env"
+printf 'ID=ubuntu\nVERSION_ID="24.04"\n' > "$F/os-release"
+printf 'MemTotal: 16384000 kB\nSwapTotal: 4194304 kB\n' > "$F/meminfo"
+printf '{"log-opts":{"max-size":"10m","max-file":"3"}}\n' > "$F/daemon.json"
+gate=$(readlink -f "$(command -v sh)")
+printf '%s\n' "command=\"$gate deploy-key\",restrict $(cat "$T/kd.pub")" "command=\"$gate check-key\",restrict $(cat "$T/k1.pub")" "$ako" > "$F/home/.ssh/authorized_keys"
+chmod 600 "$F/home/.ssh/authorized_keys"
+printf '%s\n' "$goodlist" > "$F/var/config/allowed-ssh-keys"
+git init -q --bare "$F/origin.git"
+git clone -q "$F/origin.git" "$F/root" 2>/dev/null; git -C "$F/root" -c user.email=t@e.invalid -c user.name=t commit -q --allow-empty -m init
+git -C "$F/root" push -q origin HEAD:main 2>/dev/null
+stub() { printf '#!/bin/sh\n%s\n' "$2" > "$FB/$1"; chmod +x "$FB/$1"; }
+stub nproc 'echo 4'
+stub df 'echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/x 100000000 10000000 90000000 10% /"'
+stub timedatectl 'echo yes'
+stub docker 'case "$1 $2" in "version --format") echo 29.1.3 ;; "compose version") echo 2.29.0 ;; *) exit 1 ;; esac'
+stub ss 'echo "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*"; echo "LISTEN 0 128 0.0.0.0:80 0.0.0.0:*"; echo "LISTEN 0 128 0.0.0.0:443 0.0.0.0:*"'
+stub systemctl 'echo active'
+stub sudo 'case "$*" in "-n ufw status") echo "Status: active" ;; "-n sshd -T") printf "passwordauthentication no\npermitrootlogin no\n" ;; *) exit 1 ;; esac'
+stub getent 'echo "10.0.0.5 STREAM app.example.test"'
+stub ip 'echo "2: eth0 inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0"'
+stub curl 'printf "%s" "${STUB_CODE:-000}"; exit "${STUB_CURL:-7}"'
+stub openssl 'case "$1" in s_client) [ -z "${STUB_CERT:-}" ] || echo CERT ;; x509) [ -n "$(cat)" ] && echo "notAfter=$(date -d "+60 days" "+%b %d %H:%M:%S %Y GMT")" ;; esac'
+fsc() { # fsc: the full synthetic check; output in $T/fsc.out, exit status in $T/fsc.rc
+	env PATH="$FB:$PATH" HOME="$F/home" SPJ_ROOT="$F/root" SPJ_VAR="$F/var" SPJ_DAEMON_JSON="$F/daemon.json" SPJ_SSHD_DIR="$F/ssh" \
+		SPJ_DOMAIN=app.example.test SPJ_GATE="$gate" SPJ_OS_RELEASE="$F/os-release" SPJ_MEMINFO="$F/meminfo" \
+		sh "$P/server-check.sh" > "$T/fsc.out" 2>&1; echo $? > "$T/fsc.rc"
+}
+if [ "$(stat -c '%U %a' "$gate")" = "root 755" ]; then
+	printf '%s\n' "$(printf 'a%.0s' {1..40})" > "$F/var/state/current_commit"
+	STUB_CURL=0 STUB_CODE=200 STUB_CERT=1 fsc
+	check "full check, deployed, working HTTPS, every check passing: READY, exit 0" \
+		bash -c "grep -q '^SUMMARY: .* 0 FAIL, 0 UNKNOWN: READY\$' $T/fsc.out && [ \$(cat $T/fsc.rc) = 0 ] && ! grep -qE '^(FAIL|UNKNOWN|PENDING)' $T/fsc.out"
+	rm -f "$F/var/state/current_commit"
+	STUB_CURL=7 fsc
+	check "first deploy, connection refused and no certificate (genuine absence): READY FOR FIRST DEPLOY, exit 0" \
+		bash -c "grep -q 'READY FOR FIRST DEPLOY' $T/fsc.out && [ \$(cat $T/fsc.rc) = 0 ] && [ \$(grep -c '^PENDING' $T/fsc.out) = 2 ]"
+	STUB_CURL=60 STUB_CERT=1 fsc
+	check "first deploy, a certificate that fails trust (curl 60), 60 days left: NOT READY" \
+		bash -c "grep -q ': NOT READY' $T/fsc.out && [ \$(cat $T/fsc.rc) = 1 ] && grep -q '^FAIL    https health: the certificate presented fails verification' $T/fsc.out && grep -q '^FAIL    https certificate: presented but not verified' $T/fsc.out"
+	STUB_CURL=51 STUB_CERT=1 fsc
+	check "first deploy, a certificate for another name (curl 51): NOT READY" bash -c "grep -q ': NOT READY' $T/fsc.out && [ \$(cat $T/fsc.rc) = 1 ]"
+	STUB_CURL=35 fsc
+	check "first deploy, a failed TLS handshake (curl 35): NOT READY" bash -c "grep -q ': NOT READY' $T/fsc.out && grep -q '^FAIL    https health: the TLS handshake failed' $T/fsc.out && ! grep -q '^PENDING' $T/fsc.out"
+	STUB_CURL=7 STUB_CERT=1 fsc
+	check "first deploy, connection refused but a certificate presented on 443 (ambiguous): NOT READY" bash -c "grep -q ': NOT READY' $T/fsc.out && ! grep -q '^PENDING' $T/fsc.out"
+	STUB_CURL=28 fsc
+	check "first deploy, a timeout (curl 28): NOT READY" bash -c "grep -q ': NOT READY' $T/fsc.out"
+else
+	bad "full check needs a root-owned 755 file as the gate stand-in ($gate)"
+fi
+
 # --- 2b. init-config never keeps another environment's settings (Correction Round 8) -------------
 IC=$T/ic
 icrun() { SPJ_ROOT=$repo SPJ_VAR=$IC/var SPJ_LOG_DIR=$IC/log sh "$P/spj-ops" "$@" > "$IC/out" 2>&1; echo $?; }

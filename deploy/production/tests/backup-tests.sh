@@ -174,7 +174,8 @@ hc() {
 	echo $? > "$T/hrc"
 }
 healthy() { [ "$(cat "$T/hrc")" = 0 ]; }
-ago() { in_b "touch -d \"@\$(( \$(date +%s) - $2 * 3600 ))\" /b/meta/$1"; } # ago FILE HOURS
+# ago FILE HOURS: the marker's recorded time (and its file time) HOURS ago.
+ago() { in_b "e=\$(( \$(date +%s) - $2 * 3600 )); sed -i \"s/^epoch=[0-9]*/epoch=\$e/\" /b/meta/$1; touch -d \"@\$e\" /b/meta/$1"; }
 fresh_b() { docker run --rm -v "$T:/t" postgres:17-alpine sh -c 'rm -rf /t/b; mkdir -p /t/b' >/dev/null; }
 fresh_b; hc
 check "health: a genuinely new install (empty folder) is healthy during its grace period" healthy
@@ -202,6 +203,62 @@ fresh_b; run "" now; in_b 'rm -f /b/meta/last-daily-ok; mkdir /b/meta/last-daily
 check "health: success record unreadable (a folder): unhealthy" bash -c "[ \$(cat $T/hrc) != 0 ] && grep -q 'not a readable file' $T/hout"
 fresh_b; run "" now; in_b 'mv /b/meta/last-daily-ok /b/meta/real; ln -s real /b/meta/last-daily-ok'; hc
 check "health: success record is a link: unhealthy" bash -c "[ \$(cat $T/hrc) != 0 ] && grep -q 'not a readable file' $T/hout"
+
+# Correction Round 9: health evidence is bound to the completed daily pair and its records.
+unh() { [ "$(cat "$T/hrc")" != 0 ]; }
+fresh_b; run "" now; in_b 'rm -f /b/spj-2*.dump'; hc
+check "health: a recent success record whose daily dump is gone: unhealthy" bash -c "$(declare -f unh); T=$T unh && grep -q 'missing or empty' $T/hout"
+fresh_b; run "" now; in_b 'rm -f /b/plain/*.sql.gz'; hc
+check "health: a recent success record whose plain dump is gone: unhealthy" bash -c "$(declare -f unh); T=$T unh"
+fresh_b; run "" now; in_b 'rm -f /b/meta/spj-2*.sql.gz.sha256'; hc
+check "health: the pair's checksum record missing: unhealthy" bash -c "$(declare -f unh); T=$T unh"
+fresh_b; run "" now; in_b ': > /b/meta/last-daily-ok'; hc
+check "health: an empty success record: unhealthy" bash -c "$(declare -f unh); T=$T unh && grep -q 'empty or malformed' $T/hout"
+fresh_b; run "" now; in_b ': > /b/meta/last-daily-ok; touch -d "@$(( $(date +%s) + 86400 ))" /b/meta/last-daily-ok'; hc
+check "health: an empty success record dated in the future: unhealthy" bash -c "$(declare -f unh); T=$T unh"
+fresh_b; run "" now; in_b 'sed -i "s/^epoch=[0-9]*/epoch=$(( $(date +%s) + 86400 ))/" /b/meta/last-daily-ok'; hc
+check "health: a success record with a time in the future: unhealthy" bash -c "$(declare -f unh); T=$T unh && grep -q 'future' $T/hout"
+fresh_b; run "" now; in_b 'echo garbage > /b/meta/last-daily-ok'; hc
+check "health: a malformed success record: unhealthy" bash -c "$(declare -f unh); T=$T unh"
+fresh_b; run "" now; in_b 'echo garbage > /b/meta/last-daily-failed'; hc
+check "health: a malformed failure record: unhealthy" bash -c "$(declare -f unh); T=$T unh"
+fresh_b; run "" now; hc
+check "  control: the same completed pair is healthy" healthy
+
+# Correction Round 9: a checksum file must hold exactly one record for the selected file's own name,
+# and the selected bytes must have that digest. Both formats, two valid archives A and B.
+pair() { fresh_b; FIXED_STAMP=2030-02-01_000000 KEEP=1 run "" now; FIXED_STAMP=2030-02-02_000000 KEEP=1 run "" now; }
+vcase() { # vcase NAME FILE(relative to /b) SETUP: verify FILE after SETUP, rc in $T/rc
+	pair; in_b "cd /b && $3" >/dev/null; KEEP=1 run "" verify "/backups/$2"
+}
+for k in dump sql.gz; do
+	if [ "$k" = dump ]; then A=spj-2030-02-01_000000.dump B2=spj-2030-02-02_000000.dump; else A=plain/spj-2030-02-01_000000.sql.gz B2=plain/spj-2030-02-02_000000.sql.gz; fi
+	a=$(basename "$A") b=$(basename "$B2")
+	vcase "" "$A" ":"
+	check "$k: control, A with its own record: verified" bash -c "[ \$(cat $T/rc) = 0 ]"
+	vcase "" "$A" "cp $B2 $A && cp meta/$b.sha256 meta/$a.sha256"
+	check "$k: A changed to B's bytes, A's checksum file holding B's valid record: refused" bash -c "[ \$(cat $T/rc) != 0 ]"
+	vcase "" "$A" "cat meta/$b.sha256 >> meta/$a.sha256"
+	check "$k: A's checksum file with A's and B's records (mixed): refused" bash -c "[ \$(cat $T/rc) != 0 ]"
+	vcase "" "$A" "cat meta/$a.sha256 meta/$a.sha256 > /tmp/x && cat /tmp/x > meta/$a.sha256"
+	check "$k: A's record twice (duplicate): refused" bash -c "[ \$(cat $T/rc) != 0 ]"
+	vcase "" "$A" "sed -i 's/  / */' meta/$a.sha256"
+	check "$k: a malformed record (binary marker): refused" bash -c "[ \$(cat $T/rc) != 0 ]"
+	vcase "" "$A" "d=\$(cut -c1-64 meta/$a.sha256); printf '%s  other.dump
+' \$d > meta/$a.sha256"
+	check "$k: A's digest under another name (unrelated record): refused" bash -c "[ \$(cat $T/rc) != 0 ]"
+done
+
+# Correction Round 9: local pruning counts and removes only exact backup names.
+fresh_b
+in_b 'mkdir -p /b/meta /b/plain; for i in 1 2 3 4 5; do f=/b/spj-2000-01-0${i}_023000.dump; echo x > $f; touch -d "2000-01-0$i" $f; done
+	echo m > /b/spj-2019-manual.dump; touch -d 2000-01-01 /b/spj-2019-manual.dump
+	echo m > /b/spj-2099-manual.dump; touch -d 2000-01-09 /b/spj-2099-manual.dump
+	echo m > /b/plain/spj-manual.sql.gz; touch -d 2000-01-01 /b/plain/spj-manual.sql.gz' >/dev/null
+KEEP=1 STATE=1 run "" prune
+lp=$(in_b 'ls /b/spj-2000-*.dump | wc -l; ls /b/spj-2019-manual.dump /b/spj-2099-manual.dump /b/plain/spj-manual.sql.gz | wc -l' | tr '
+' ' ')
+check "local prune: lookalike manual names neither removed nor counted (3 genuine daily kept, 3 lookalikes kept)" test "$lp" = "3 3 "
 
 echo
 echo "== backup publishing tests: $pass passed, $failn failed"

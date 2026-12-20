@@ -4,7 +4,12 @@
 # hand.
 #
 #   restore-db.sh prepare DUMP           stage DUMP, mark it unfinished (restore_pending), then
-#                                        swap it in (restore.sh); the release clears the mark.
+#                                        swap it in (restore.sh); the release clears the mark. Exit 0:
+#                                        swapped in. Exit 10: refused or failed with the live database
+#                                        proven the same database as before (LIVE_UNCHANGED=<oid|none>).
+#                                        Exit 3: the live database is not proven as it was. Any other
+#                                        exit (killed, lost reply) means: not proven (INFRA-01 Round 9).
+#   restore-db.sh identity               print LIVE=<oid of the live database> or LIVE=none.
 #   restore-db.sh stage DUMP [SCHEMA]    check DUMP and restore it into a new staging database
 #                                        <db>_restore_<time>; with SCHEMA, refuse unless its highest
 #                                        applied migration is exactly SCHEMA. Prints STAGING=<name>.
@@ -14,7 +19,8 @@
 #                                        (kept, unchanged) and STAGING takes the live name. Prints
 #                                        FALLBACK=<name> (empty when there was no live database) and
 #                                        FALLBACK_OID=<its database oid>, which a rename keeps.
-#   restore-db.sh discard STAGING        drop a staging database that was never swapped in.
+#   restore-db.sh discard STAGING [OID]  drop a staging database that was never swapped in; with OID,
+#                                        only while it is still that database.
 #   restore-db.sh rollback NAME [OID]    put NAME (the kept database) back under the live name; the
 #                                        restored one is kept as <db>_failed_restore_<time>. With OID,
 #                                        refuse unless NAME is still that database, and check after the
@@ -31,10 +37,23 @@ set -eu
 
 DB="${SPJ_DB:-spj}"
 case "$DB" in *[!a-z0-9_]* | "" | [0-9]*) echo "database name $DB is not a plain name" >&2; exit 2 ;; esac
-ts=$(date -u +%Y%m%d%H%M%S)
+ts=${SPJ_RESTORE_TS:-$(date -u +%Y%m%d%H%M%S)}
+case "$ts" in *[!0-9]* | "") echo "SPJ_RESTORE_TS must be digits" >&2; exit 2 ;; esac
 
 q() { psql -X -q -v ON_ERROR_STOP=1 -d postgres -Atc "$1"; }
-exists() { [ "$(q "SELECT count(*) FROM pg_database WHERE datname = '$1'")" = 1 ]; }
+# A catalog lookup that fails is never taken as "absent" (Correction Round 9): dbstate prints present
+# or absent and fails when the catalog cannot be read; oid_of fails unless it reads one oid.
+dbstate() {
+	r=$(q "SELECT count(*) FROM pg_database WHERE datname = '$1'") || return 1
+	case "$r" in 0) echo absent ;; 1) echo present ;; *) return 1 ;; esac
+}
+exists() { [ "$(dbstate "$1")" = present ]; }
+oid_of() {
+	r=$(q "SELECT oid FROM pg_database WHERE datname = '$1'") || return 1
+	case "$r" in "" | *[!0-9]*) return 1 ;; esac
+	echo "$r"
+}
+live_id() { st=$(dbstate "$DB") || return 1; if [ "$st" = absent ]; then echo none; else oid_of "$DB"; fi; }
 in_use() { q "SELECT count(*) FROM pg_stat_activity WHERE datname = '$1' AND pid <> pg_backend_pid()"; }
 
 plain() { case "$1" in *[!a-z0-9_]* | "" | [0-9]*) echo "$1 is not a plain database name" >&2; exit 2 ;; esac; }
@@ -49,11 +68,27 @@ stage() {
 		exit 1
 	fi
 	staging="${DB}_restore_${ts}"
-	exists "$staging" && { echo "$staging already exists; nothing was changed." >&2; exit 1; }
 	owner="${SPJ_DB_OWNER:-}"
 	case "$owner" in *[!a-z0-9_]* | [0-9]*) echo "owner $owner is not a plain role name" >&2; exit 2 ;; esac
-	if [ -n "$owner" ]; then createdb --owner="$owner" "$staging"; else createdb "$staging"; fi
-	discard_now() { dropdb --if-exists "$staging" >/dev/null 2>&1 || true; }
+	# This run owns the staging database only once it has proven the name free and created it
+	# itself (Correction Round 9). Every step is checked explicitly: stage also runs where "set -e"
+	# does not apply (inside "out=$(stage ...) || ...").
+	st=$(dbstate "$staging") || { echo "the database catalog could not be read; nothing was changed." >&2; exit 1; }
+	[ "$st" = absent ] || { echo "$staging already exists; it is not this run's and was left as it is; nothing was changed." >&2; exit 1; }
+	cr=0
+	if [ -n "$owner" ]; then createdb --owner="$owner" "$staging" || cr=$?; else createdb "$staging" || cr=$?; fi
+	if [ "$cr" != 0 ]; then
+		st=$(dbstate "$staging" || echo unknown)
+		if [ "$st" = absent ]; then echo "could not create $staging; nothing was changed." >&2
+		else echo "creating $staging reported a failure, and it now exists or cannot be checked ($st): it is not proven to be this run's, so it was left as it is for checking; the live database was not changed." >&2; fi
+		exit 1
+	fi
+	soid=$(oid_of "$staging") || { echo "$staging was created but its identity cannot be read; it was left as it is for checking; the live database was not changed." >&2; exit 1; }
+	# discard_now: drops the staging database only while it is still the one this run created.
+	discard_now() {
+		if [ "$(oid_of "$staging" 2>/dev/null)" = "$soid" ] && dropdb --if-exists "$staging" >/dev/null 2>&1; then return 0; fi
+		echo "the staging database $staging could not be removed (or is no longer this run's); it was left for checking." >&2
+	}
 	# The role the API switches to for row-level security lives outside the database, so a backup does
 	# not carry it; create it first so its grants come back.
 	if ! psql -X -q -v ON_ERROR_STOP=1 -d "$staging" -c \
@@ -77,45 +112,62 @@ stage() {
 	fi
 	echo "restored into staging database $staging (schema $v)"
 	echo "STAGING=$staging"
+	echo "STAGING_OID=$soid"
 }
 
 swap() {
 	staging="$1"
 	plain "$staging"
 	case "$staging" in "${DB}"_restore_*) ;; *) echo "$staging is not a staging database of a restore" >&2; exit 2 ;; esac
-	exists "$staging" || { echo "$staging does not exist" >&2; exit 1; }
+	soid=$(oid_of "$staging") || { echo "$staging does not exist or cannot be read; nothing was changed." >&2; exit 1; }
 	fallback=""
 	oid=""
-	if exists "$DB"; then
-		n=$(in_use "$DB")
+	ls=$(dbstate "$DB") || { echo "the database catalog could not be read; nothing was changed." >&2; exit 1; }
+	if [ "$ls" = present ]; then
+		n=$(in_use "$DB") || n=unknown
 		if [ "$n" != 0 ]; then
 			echo "$n connection(s) still use database $DB (API, web or a backup job); stop them and try again. Nothing was changed." >&2
 			exit 1
 		fi
+		oid=$(oid_of "$DB") || { echo "the identity of database $DB cannot be read; nothing was changed." >&2; exit 1; }
 		fallback="${DB}_before_restore_${ts}"
-		oid=$(q "SELECT oid FROM pg_database WHERE datname = '$DB'")
 		if ! q "ALTER DATABASE \"$DB\" RENAME TO \"$fallback\""; then
-			echo "database $DB could not be set aside; nothing was changed." >&2; exit 1
+			# A failed reply is checked, never assumed: the rename may have happened.
+			if [ "$(oid_of "$DB" 2>/dev/null)" = "$oid" ]; then echo "database $DB could not be set aside; nothing was changed." >&2; exit 1; fi
+			echo "setting $DB aside reported a failure and $DB is no longer proven to be the same database (it may now be $fallback). Keep the API stopped and check by hand." >&2
+			exit 3
 		fi
 	fi
 	if ! q "ALTER DATABASE \"$staging\" RENAME TO \"$DB\""; then
-		# Only a rename back that worked leaves the database as it was; otherwise exit 3, so the
-		# caller keeps every writer stopped (INFRA-01, Correction Round 8).
-		if [ -z "$fallback" ] || q "ALTER DATABASE \"$fallback\" RENAME TO \"$DB\""; then
-			echo "the restored database could not take the live name; database $DB is as it was." >&2; exit 1
+		if [ "$(oid_of "$DB" 2>/dev/null)" = "$soid" ]; then
+			echo "the rename reported a failure, but $DB is the restored copy (checked)."
+		else
+			# Only a rename back that worked, checked by identity, leaves the database as it was;
+			# otherwise exit 3, so the caller keeps every writer stopped (Correction Rounds 8 and 9).
+			if [ -z "$fallback" ]; then
+				if [ "$(dbstate "$DB" 2>/dev/null)" = absent ]; then echo "the restored database could not take the live name; there was no database $DB before and there is none now." >&2; exit 1; fi
+			else
+				q "ALTER DATABASE \"$fallback\" RENAME TO \"$DB\"" >/dev/null 2>&1 || true
+				if [ "$(oid_of "$DB" 2>/dev/null)" = "$oid" ]; then echo "the restored database could not take the live name; database $DB is as it was (the same database, checked)." >&2; exit 1; fi
+			fi
+			echo "the restored database could not take the live name, and $DB is not proven to be the database it was (set aside as ${fallback:-none}). Rename ${fallback:-it} to $DB by hand after checking; keep the API stopped." >&2
+			exit 3
 		fi
-		echo "the restored database could not take the live name, and $fallback could not be renamed back: no database is named $DB. Rename $fallback to $DB by hand; keep the API stopped." >&2
-		exit 3
 	fi
+	[ "$(oid_of "$DB" 2>/dev/null)" = "$soid" ] || { echo "after the swap $DB is not proven to be the restored copy; keep the API stopped and check by hand." >&2; exit 3; }
 	echo "restored into $DB (schema version $(version "$DB"))"
 	echo "FALLBACK=$fallback"
 	echo "FALLBACK_OID=$oid"
 }
 
 discard() {
-	staging="$1"
+	staging="$1" want="${2:-}"
 	plain "$staging"
 	case "$staging" in "${DB}"_restore_*) ;; *) echo "$staging is not a staging database of a restore" >&2; exit 2 ;; esac
+	case "$want" in *[!0-9]*) echo "oid $want is not a number" >&2; exit 2 ;; esac
+	if [ -n "$want" ] && [ "$(oid_of "$staging" 2>/dev/null)" != "$want" ]; then
+		echo "$staging is not the staging database this run made (or cannot be read); left as it is." >&2; exit 1
+	fi
 	dropdb --if-exists --force "$staging"
 }
 
@@ -134,21 +186,33 @@ pending() {
 }
 
 prepare() {
-	out=$(stage "$1") || exit 1
-	echo "$out" | grep -v '^STAGING='
+	# The live database's identity before anything; every exit that is not a swap ends by proving it
+	# again (exit 10) or says it is not proven (exit 3). Correction Round 9.
+	id0=$(live_id) || { echo "the live database cannot be read; nothing was changed." >&2; exit 3; }
+	unchanged() {
+		id1=$(live_id 2>/dev/null) || id1=unreadable
+		if [ "$id1" = "$id0" ]; then echo "LIVE_UNCHANGED=$id1"; exit 10; fi
+		echo "the live database is not proven to be the one it was before (before: $id0, now: $id1); keep the API stopped." >&2
+		exit 3
+	}
+	src=0; out=$(stage "$1") || src=$?
+	echo "$out" | grep -v '^STAGING'
+	[ "$src" = 0 ] || unchanged
 	staging=$(printf '%s\n' "$out" | sed -n 's/^STAGING=//p')
+	soid=$(printf '%s\n' "$out" | sed -n 's/^STAGING_OID=//p')
 	if ! pending "$staging"; then
-		discard "$staging" >/dev/null 2>&1 || true
-		echo "could not mark the restored copy as unfinished; the live database was not changed." >&2
-		exit 1
+		discard "$staging" "$soid" >/dev/null 2>&1 || echo "the staging database $staging was left for checking." >&2
+		echo "could not mark the restored copy as unfinished." >&2
+		unchanged
 	fi
 	src=0; (swap "$staging") || src=$?
-	if [ "$src" != 0 ]; then
-		# After exit 3 the staging copy is kept: it may be the only database left beside the set-aside one.
-		[ "$src" = 3 ] && exit 3
-		discard "$staging" >/dev/null 2>&1 || true
-		exit 1
-	fi
+	case "$src" in
+		0) return 0 ;;
+		1) discard "$staging" "$soid" >/dev/null 2>&1 || echo "the staging database $staging was left for checking." >&2
+			unchanged ;;
+		# After exit 3 (or anything unexpected) the staging copy is kept: it may be the only copy left beside the set-aside one.
+		*) exit 3 ;;
+	esac
 }
 
 rollback() {
@@ -200,8 +264,9 @@ case "${1:-}" in
 	stage) stage "${2:?usage: restore-db.sh stage DUMP [SCHEMA]}" "${3:-}" ;;
 	version) plain "${2:?usage: restore-db.sh version NAME}"; version "$2" ;;
 	swap) swap "${2:?usage: restore-db.sh swap STAGING}" ;;
-	discard) discard "${2:?usage: restore-db.sh discard STAGING}" ;;
+	discard) discard "${2:?usage: restore-db.sh discard STAGING [OID]}" "${3:-}" ;;
+	identity) i=$(live_id) || { echo "the live database cannot be read" >&2; exit 1; }; echo "LIVE=$i" ;;
 	rollback) rollback "${2:?usage: restore-db.sh rollback NAME [OID]}" "${3:-}" ;;
 	list) list ;;
-	*) echo "usage: restore-db.sh prepare DUMP | stage DUMP [SCHEMA] | version NAME | swap STAGING | discard STAGING | rollback NAME [OID] | list" >&2; exit 2 ;;
+	*) echo "usage: restore-db.sh prepare DUMP | identity | stage DUMP [SCHEMA] | version NAME | swap STAGING | discard STAGING [OID] | rollback NAME [OID] | list" >&2; exit 2 ;;
 esac

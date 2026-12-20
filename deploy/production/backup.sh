@@ -7,7 +7,7 @@
 #   /backup.sh now             a daily backup straight away
 #   /backup.sh predeploy SHA   the verified backup deploy.sh takes before a release
 #   /backup.sh prune           apply the retention rules only
-#   /backup.sh verify FILE     check one file
+#   /backup.sh verify FILE [AS] check one file (AS: the backup it is a copy of, which names its kind)
 #   /backup.sh health          the service's health check (below); changes nothing
 #
 # Files in /backups (the Database Backup screen lists the .dump files):
@@ -25,29 +25,87 @@ API_UID=10001
 B=/backups
 H=${BACKUP_HEALTH_MINUTES:-1560}
 
-# Health (Correction Round 8): from evidence kept in /backups/meta, so a restart of the container
-# never makes an overdue or failed daily backup look healthy. Healthy only when
-#   - the last daily backup succeeded (meta/last-daily-ok) within 26 hours and no later daily
-#     backup failed (meta/last-daily-failed), or
+# managed KIND NAME: NAME is exactly a file name this script (or, for before-release, the API's
+# release) writes: daily custom, plain, pre-deploy or before-release, with a same-second suffix.
+# Only such names are counted, pruned or required to have a checksum (Correction Round 9: a glob
+# such as spj-[0-9]*.dump also took names like spj-2019-manual.dump).
+managed() {
+	case "$1" in
+		daily) printf '%s\n' "$2" | grep -Eqx 'spj-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}(-[2-9])?\.dump' ;;
+		plain) printf '%s\n' "$2" | grep -Eqx 'spj-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}(-[2-9])?\.sql\.gz' ;;
+		predeploy) printf '%s\n' "$2" | grep -Eqx 'spj-predeploy-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}-[0-9a-f]{12}(-[2-9])?\.dump' ;;
+		release) printf '%s\n' "$2" | grep -Eqx 'before-release-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}(-[A-Z2-7]{26})?\.dump' ;;
+		*) return 1 ;;
+	esac
+}
+ours() { managed daily "$1" || managed plain "$1" || managed predeploy "$1"; }
+# sum_record META NAME: prints the digest of META when it holds exactly one checksum record, for NAME
+# and nothing else ("<64 hex>  NAME", one line, optional final newline); fails otherwise.
+sum_record() {
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
+	rec=$(cat "$1") || return 1
+	[ "$(wc -c < "$1")" -le $(( ${#rec} + 1 )) ] || return 1
+	case "$rec" in *"
+"*) return 1 ;; esac
+	[ "${rec#*  }" = "$2" ] || return 1
+	d=${rec%%  *}
+	printf '%s\n' "$d" | grep -Eqx '[0-9a-f]{64}' || return 1
+	echo "$d"
+}
+# sum_bound FILE META: FILE's own bytes have the digest of META's one record for FILE's name.
+sum_bound() {
+	d=$(sum_record "$2" "$(basename "$1")") || return 1
+	[ "$(sha256sum < "$1" | cut -d' ' -f1)" = "$d" ]
+}
+
+# Health (Correction Rounds 8 and 9): from evidence kept in /backups/meta, so a restart of the
+# container never makes an overdue or failed daily backup look healthy. Healthy only when
+#   - meta/last-daily-ok names a completed daily pair (custom and plain dump, both present, not empty,
+#     each with its own checksum record) and its time is within 26 hours and not in the future, and
+#     no later daily backup failed (meta/last-daily-failed), or
 #   - this is a genuinely new install: no daily backup has ever been taken or failed, no daily dump
 #     exists, and meta/installed-at (written once, when the service first finds an empty folder)
-#     is younger than 26 hours.
-# Missing, linked or unreadable evidence is unhealthy. Changes nothing; prints the reason.
+#     holds a time within 26 hours and not in the future.
+# Missing, empty, malformed, future-dated, linked or inconsistent evidence is unhealthy. This is the
+# light check run at every poll; each file was read whole and checked when it was published. It
+# changes nothing and prints the reason.
+epoch_of() { # epoch_of FILE: the epoch=<seconds> of a marker; fails when missing or malformed
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
+	e=$(sed -n 's/^epoch=\([0-9][0-9]*\)\( .*\)\{0,1\}$/\1/p' "$1" 2>/dev/null | head -n 1)
+	[ -n "$e" ] && [ "$(wc -l < "$1")" -le 1 ] || return 1
+	echo "$e"
+}
 health() {
 	ok=$B/meta/last-daily-ok bad=$B/meta/last-daily-failed inst=$B/meta/installed-at
+	now=$(date +%s) win=$((H * 60))
 	for f in "$ok" "$bad" "$inst"; do
 		if [ -L "$f" ] || { [ -e "$f" ] && { [ ! -f "$f" ] || ! cat "$f" >/dev/null 2>&1; }; }; then echo "unhealthy: $f is not a readable file"; return 1; fi
 	done
+	if [ -e "$bad" ]; then
+		be=$(epoch_of "$bad") || { echo "unhealthy: the failure record is malformed"; return 1; }
+	fi
 	if [ -e "$ok" ]; then
-		if [ -e "$bad" ] && [ ! "$ok" -nt "$bad" ]; then echo "unhealthy: the last daily backup failed ($(cat "$bad"))"; return 1; fi
-		if [ -n "$(find "$ok" -mmin -"$H" 2>/dev/null)" ]; then echo "healthy: last daily backup $(cat "$ok")"; return 0; fi
-		echo "unhealthy: the last daily backup is overdue (last success $(cat "$ok"))"; return 1
+		oe=$(epoch_of "$ok") || { echo "unhealthy: the success record is empty or malformed"; return 1; }
+		[ "$oe" -le $((now + 300)) ] || { echo "unhealthy: the success record is dated in the future"; return 1; }
+		if [ -n "${be:-}" ] && [ "$be" -ge "$oe" ]; then echo "unhealthy: the last daily backup failed"; return 1; fi
+		c=$(sed -n 's/.* custom=\([^ ]*\).*/\1/p' "$ok") p=$(sed -n 's/.* plain=\([^ ]*\).*/\1/p' "$ok")
+		managed daily "$c" && managed plain "$p" || { echo "unhealthy: the success record names no completed daily pair"; return 1; }
+		[ -s "$B/$c" ] && [ -s "$B/plain/$p" ] || { echo "unhealthy: a file of the last daily pair is missing or empty"; return 1; }
+		sum_record "$B/meta/$c.sha256" "$c" >/dev/null && sum_record "$B/meta/$p.sha256" "$p" >/dev/null ||
+			{ echo "unhealthy: the last daily pair has no valid checksum records"; return 1; }
+		[ $((now - oe)) -le "$win" ] || { echo "unhealthy: the last daily backup is overdue ($c)"; return 1; }
+		echo "healthy: last daily backup $c"; return 0
 	fi
-	if [ -e "$bad" ]; then echo "unhealthy: no daily backup has succeeded; the last one failed ($(cat "$bad"))"; return 1; fi
-	if [ -n "$(find "$B" -maxdepth 1 -type f -name 'spj-[0-9]*.dump' 2>/dev/null | head -n 1)" ]; then
-		echo "unhealthy: daily dumps exist but no success record (meta/last-daily-ok missing)"; return 1
+	if [ -n "${be:-}" ]; then echo "unhealthy: no daily backup has succeeded; the last one failed"; return 1; fi
+	for f in "$B"/spj-*.dump; do
+		[ -e "$f" ] || continue
+		if managed daily "$(basename "$f")"; then echo "unhealthy: daily dumps exist but no success record (meta/last-daily-ok missing)"; return 1; fi
+	done
+	if [ -e "$inst" ]; then
+		ie=$(epoch_of "$inst") || { echo "unhealthy: the install record is malformed"; return 1; }
+		[ "$ie" -le $((now + 300)) ] || { echo "unhealthy: the install record is dated in the future"; return 1; }
+		[ $((now - ie)) -le "$win" ] && { echo "healthy: new install, first daily backup not due yet"; return 0; }
 	fi
-	if [ -e "$inst" ] && [ -n "$(find "$inst" -mmin -"$H" 2>/dev/null)" ]; then echo "healthy: new install, first daily backup not due yet"; return 0; fi
 	echo "unhealthy: no daily backup within 26 hours of the install (or no install record)"; return 1
 }
 if [ "${1:-}" = health ]; then health; exit $?; fi
@@ -55,9 +113,10 @@ if [ "${1:-}" = health ]; then health; exit $?; fi
 mkdir -p "$B/plain" "$B/meta"
 chown "$API_UID:$API_UID" "$B"
 # A genuinely new install (no backup evidence, no daily dump): the start of its grace period, once.
+daily_exists() { for f in "$B"/spj-*.dump; do [ -e "$f" ] && managed daily "$(basename "$f")" && return 0; done; return 1; }
 if [ ! -e "$B/meta/installed-at" ] && [ ! -L "$B/meta/installed-at" ] && [ ! -e "$B/meta/last-daily-ok" ] && [ ! -e "$B/meta/last-daily-failed" ] &&
-	[ -z "$(find "$B" -maxdepth 1 -type f -name 'spj-[0-9]*.dump' 2>/dev/null | head -n 1)" ]; then
-	(set -C; date > "$B/meta/installed-at") 2>/dev/null || true
+	! daily_exists; then
+	(set -C; echo "epoch=$(date +%s)" > "$B/meta/installed-at") 2>/dev/null || true
 fi
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S %Z') backup: $*"; }
@@ -103,14 +162,15 @@ verify() {
 	esac
 	# A temporary file (VERIFY FILE FINAL) has no checksum yet.
 	[ "$as" = "$f" ] || return 0
+	# The checksum record must be exactly one record for this file's own name, and the file's own
+	# bytes must have that digest (Correction Round 9: "sha256sum -c" checked whatever file the record
+	# named, so the record of another backup passed).
 	n=$(basename "$f")
 	m="$B/meta/$n.sha256"
-	if [ -e "$m" ]; then
-		(cd "$(dirname "$f")" && sha256sum -c "$m" >/dev/null 2>&1) || { fail "$f does not match its checksum $m"; return 1; }
-	else
-		case "$n" in
-			spj-[0-9]*.dump | spj-predeploy-*.dump | spj-[0-9]*.sql.gz) fail "$f has no checksum in meta/"; return 1 ;;
-		esac
+	if [ -e "$m" ] || [ -L "$m" ]; then
+		sum_bound "$f" "$m" || { fail "$f does not match a valid checksum record of its own in $m"; return 1; }
+	elif ours "$n"; then
+		fail "$f has no checksum in meta/"; return 1
 	fi
 	return 0
 }
@@ -198,12 +258,17 @@ plain() {
 
 protected() { [ -f /state/protected-backups ] && grep -qxF "$1" /state/protected-backups; }
 
-# prune DIR PATTERN DAYS: deletes files older than DAYS days, but never the newest 3 and never a
-# protected one. Stale .part files from a killed dump go after a day.
+# prune_kind DIR KIND DAYS: deletes files of KIND (exact names, see managed) older than DAYS days, but
+# never the newest 3 of that kind and never a protected one. Any other name is never counted or
+# removed (Correction Round 9).
 prune_kind() {
-	dir=$1 pattern=$2 days=$3
-	keep=$(find "$dir" -maxdepth 1 -type f -name "$pattern" -exec ls -1t {} + 2>/dev/null | head -n 3)
-	find "$dir" -maxdepth 1 -type f -name "$pattern" -mtime +"$days" | while read -r f; do
+	dir=$1 kind=$2 days=$3
+	list=$(for f in "$dir"/*; do if [ -f "$f" ] && [ ! -L "$f" ] && managed "$kind" "$(basename "$f")"; then echo "$f"; fi; done)
+	[ -n "$list" ] || return 0
+	# shellcheck disable=SC2086 # list holds plain file names without spaces (managed)
+	keep=$(ls -1t $list | head -n 3)
+	# shellcheck disable=SC2086
+	find $list -maxdepth 0 -type f -mtime +"$days" | while read -r f; do
 		name=$(basename "$f")
 		case "
 $keep
@@ -233,10 +298,10 @@ prune() {
 		log "pruning paused: a deploy marker is a link"
 		return 0
 	fi
-	prune_kind "$B" 'spj-[0-9]*.dump' "${BACKUP_KEEP_DAYS:-14}"
-	prune_kind "$B" 'spj-predeploy-*.dump' "${PRERELEASE_KEEP_DAYS:-30}"
-	prune_kind "$B" 'before-release-*.dump' "${PRERELEASE_KEEP_DAYS:-30}"
-	prune_kind "$B/plain" 'spj-*.sql.gz' "${PLAIN_KEEP_DAYS:-14}"
+	prune_kind "$B" daily "${BACKUP_KEEP_DAYS:-14}"
+	prune_kind "$B" predeploy "${PRERELEASE_KEEP_DAYS:-30}"
+	prune_kind "$B" release "${PRERELEASE_KEEP_DAYS:-30}"
+	prune_kind "$B/plain" plain "${PLAIN_KEEP_DAYS:-14}"
 	find "$B" "$B/plain" -maxdepth 1 -type f \( -name '*.part' -o -name '*.tmp.??????' \) -mtime +0 -delete
 	find "$B/meta" -maxdepth 1 -type f -name '.*.sha256.??????' -mtime +0 -delete
 	log "disk: $(free_mb) MB free in $B"
@@ -266,12 +331,15 @@ locked() {
 daily() {
 	space_ok || return 1
 	s=$(stamp)
-	n=$(free_name "$B" "spj-$s" dump) || return 1
-	custom "$n" || return 1
-	pn=$(free_name "$B/plain" "${n%.dump}" sql.gz) || return 1
-	plain "$pn" || return 1
+	# (cname and pname: the helpers below use n, m and sum for their own work.)
+	cname=$(free_name "$B" "spj-$s" dump) || return 1
+	custom "$cname" || return 1
+	pname=$(free_name "$B/plain" "${cname%.dump}" sql.gz) || return 1
+	plain "$pname" || return 1
 	# The success marker (the service's health check reads it) only after both are published.
-	if ! { date > "$B/meta/last-daily-ok.tmp" && mv -f "$B/meta/last-daily-ok.tmp" "$B/meta/last-daily-ok" && [ -f "$B/meta/last-daily-ok" ] && [ -s "$B/meta/last-daily-ok" ]; }; then
+	# It names the completed pair, so the health check can see that both are there (Correction Round 9).
+	rec="epoch=$(date +%s) custom=$cname plain=$pname"
+	if ! { echo "$rec" > "$B/meta/last-daily-ok.tmp" && mv -f "$B/meta/last-daily-ok.tmp" "$B/meta/last-daily-ok" && [ "$(cat "$B/meta/last-daily-ok")" = "$rec" ]; }; then
 		fail "could not write the daily success marker"; rm -f "$B/meta/last-daily-ok.tmp"; return 1
 	fi
 	prune || fail "pruning after the daily backup failed (the backup itself is in place)"
@@ -280,7 +348,7 @@ daily() {
 # health check reports it until a later daily backup succeeds.
 daily_run() {
 	locked daily && return 0
-	{ date > "$B/meta/last-daily-failed.tmp" && mv -f "$B/meta/last-daily-failed.tmp" "$B/meta/last-daily-failed"; } 2>/dev/null ||
+	{ echo "epoch=$(date +%s)" > "$B/meta/last-daily-failed.tmp" && mv -f "$B/meta/last-daily-failed.tmp" "$B/meta/last-daily-failed"; } 2>/dev/null ||
 		fail "could not record the failed daily backup"
 	return 1
 }
@@ -300,9 +368,9 @@ case "${1:-}" in
 		}
 		locked predeploy; exit $? ;;
 	prune) locked prune; exit $? ;;
-	verify) verify "${2:?file}" && log "ok: $2"; exit $? ;;
+	verify) verify "${2:?file}" "${3:-}" && log "ok: $2"; exit $? ;;
 	"") ;;
-	*) echo "usage: backup.sh [now | predeploy SHA | prune | verify FILE | health]" >&2; exit 2 ;;
+	*) echo "usage: backup.sh [now | predeploy SHA | prune | verify FILE [AS] | health]" >&2; exit 2 ;;
 esac
 
 log "daily backups at ${BACKUP_TIME:-02:30} (custom + plain SQL), keeping ${BACKUP_KEEP_DAYS:-14} days; pre-release ${PRERELEASE_KEEP_DAYS:-30} days"

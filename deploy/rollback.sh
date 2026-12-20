@@ -85,7 +85,9 @@ if ! out=$(db sh /tmp/spj-restore-db.sh stage /tmp/spj-restore.dump "$schema"); 
 fi
 echo "$out"
 staging=$(printf '%s\n' "$out" | sed -n 's/^STAGING=//p')
-discard() { db sh /tmp/spj-restore-db.sh discard "$staging" >/dev/null 2>&1 || true; cleanup; }
+staging_oid=$(printf '%s\n' "$out" | sed -n 's/^STAGING_OID=//p')
+# Only the staging database this run created (by identity) is ever dropped (Correction Round 9).
+discard() { db sh /tmp/spj-restore-db.sh discard "$staging" "$staging_oid" >/dev/null 2>&1 || echo "The staging database $staging was left for checking." >&2; cleanup; }
 
 # The earlier build's own start-up steps (its migrations, which must find nothing to do, and its
 # historical updates) on the staging copy, with the API's settings but pointed at that database.
@@ -109,8 +111,15 @@ if [ "$v" != "$schema" ]; then
 	exit 1
 fi
 
-if ! out=$(db sh /tmp/spj-restore-db.sh swap "$staging"); then
+src=0; out=$(db sh /tmp/spj-restore-db.sh swap "$staging") || src=$?
+if [ "$src" != 0 ]; then
 	echo "$out"
+	if [ "$src" != 1 ]; then
+		# Not proven as it was: every copy is kept (Correction Round 9).
+		echo "Rollback stopped and the database is NOT proven as it was; every database copy is kept (restore-db.sh list). Keep the API stopped; see docs/RECOVERY.md." >&2
+		stopped
+		exit 3
+	fi
 	discard
 	echo "Rollback stopped; the database was not changed." >&2
 	stopped

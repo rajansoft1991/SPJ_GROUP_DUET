@@ -21,6 +21,9 @@ AUTH_KEYS=${SPJ_AUTH_KEYS:-$HOME/.ssh/authorized_keys}
 GATE=${SPJ_GATE:-/usr/local/sbin/spj-ssh-gate}
 ALLOWED_KEYS=${SPJ_ALLOWED_KEYS:-$SPJ_VAR/config/allowed-ssh-keys}
 SSH_PORT=${SPJ_SSH_PORT:-22}
+# Test seams only (synthetic host files in static-tests.sh); the defaults are the real files.
+OS_RELEASE=${SPJ_OS_RELEASE:-/etc/os-release}
+MEMINFO=${SPJ_MEMINFO:-/proc/meminfo}
 
 npass=0 nfail=0 nunknown=0 npending=0
 # r STATE NAME FACT: FACT must be text this script made (numbers, versions, fixed words).
@@ -34,13 +37,14 @@ mode() { stat -c %a "$1" 2>/dev/null; }
 owner() { stat -c %U "$1" 2>/dev/null; }
 
 # --- host ---
-os=$( (. /etc/os-release 2>/dev/null && printf '%s %s' "${ID:-}" "${VERSION_ID:-}") )
+osv() { sed -n "s/^$1=//p" "$OS_RELEASE" 2>/dev/null | head -n 1 | tr -d '"' | tr -cd 'A-Za-z0-9._-'; }
+os=$(printf '%s %s' "$(osv ID)" "$(osv VERSION_ID)")
 case "$os" in ubuntu*) r PASS os "$os" ;; "" | " ") r UNKNOWN os "not readable" ;; *) r FAIL os "$os, expected ubuntu" ;; esac
 cpus=$(nproc 2>/dev/null)
 if num "$cpus" && [ "$cpus" -ge 4 ]; then r PASS cpus "$cpus"; elif num "$cpus"; then r FAIL cpus "$cpus, expected 4"; else r UNKNOWN cpus "not readable"; fi
-mem=$(awk '/^MemTotal:/ {print int($2/1048576 + 0.5)}' /proc/meminfo 2>/dev/null)
+mem=$(awk '/^MemTotal:/ {print int($2/1048576 + 0.5)}' "$MEMINFO" 2>/dev/null)
 if num "$mem" && [ "$mem" -ge 15 ]; then r PASS memory "${mem} GB"; elif num "$mem"; then r FAIL memory "${mem} GB, expected about 16"; else r UNKNOWN memory "not readable"; fi
-swap=$(awk '/^SwapTotal:/ {print int($2/1048576 + 0.5)}' /proc/meminfo 2>/dev/null)
+swap=$(awk '/^SwapTotal:/ {print int($2/1048576 + 0.5)}' "$MEMINFO" 2>/dev/null)
 if num "$swap" && [ "$swap" -ge 4 ]; then r PASS swap "${swap} GB"; elif num "$swap"; then r FAIL swap "${swap} GB, expected 4"; else r UNKNOWN swap "not readable"; fi
 for d in / /var/lib/docker; do
 	# shellcheck disable=SC2046 # two numbers on purpose
@@ -114,7 +118,8 @@ if [ ! -r "$ALLOWED_KEYS" ] || [ -L "$ALLOWED_KEYS" ] || [ ! -f "$ALLOWED_KEYS" 
 	r UNKNOWN "authorized keys" "not checked without the approved key list"
 else
 	ldeploy=0 lcheck=0 lowner=0 lbad=0 ldup=0
-	while read -r role fp rest; do
+	# "|| [ -n ... ]": a last record without a final newline is read like any other (Correction Round 9).
+	while read -r role fp rest || [ -n "$role" ]; do
 		case "$role" in "" | "#"*) continue ;; esac
 		case "$role:$fp:$rest" in deploy:SHA256:?*: | check:SHA256:?*: | owner:SHA256:?*:) ;; *) lbad=$((lbad + 1)); continue ;; esac
 		[ "$(awk -v f="$fp" '$2 == f' "$ALLOWED_KEYS" | wc -l)" = 1 ] || ldup=$((ldup + 1))
@@ -127,13 +132,13 @@ else
 	fi
 	if [ -r "$AUTH_KEYS" ] && [ -f "$AUTH_KEYS" ]; then
 		total=0 bad=0 unlisted=0 dup=0 nodeploy=0 nocheck=0 deploy=0 check=0 owners=0 ownerlimited=0
-		while IFS= read -r line; do
+		while IFS= read -r line || [ -n "$line" ]; do
 			case "$line" in "" | "#"*) continue ;; esac
 			total=$((total + 1))
 			fp=$(printf '%s\n' "$line" | ssh-keygen -lf - 2>/dev/null | awk 'NR == 1 {print $2}')
 			[ -n "$fp" ] || { bad=$((bad + 1)); continue; }
 			n=0
-			while IFS= read -r other; do
+			while IFS= read -r other || [ -n "$other" ]; do
 				case "$other" in "" | "#"*) continue ;; esac
 				[ "$(printf '%s\n' "$other" | ssh-keygen -lf - 2>/dev/null | awk 'NR == 1 {print $2}')" != "$fp" ] || n=$((n + 1))
 			done < "$AUTH_KEYS"
@@ -198,18 +203,28 @@ if [ -e "$SPJ_VAR/state/current_commit" ] || [ -L "$SPJ_VAR/state/current_commit
 crc=0
 code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "https://$DOMAIN/api/v1/health/live" 2>/dev/null) || crc=$?
 code=$(printf '%s' "$code" | tr -cd '0-9')
+# PENDING only for the confirmed absence of any HTTPS listener before the first deploy: connection
+# refused (curl 7) and no certificate presented on port 443. A certificate that fails verification
+# (wrong name or trust, curl 60 or 51), a failed or ambiguous TLS handshake (35 and others), a
+# timeout or a name that does not resolve block readiness (Correction Round 9).
+cert=$(echo | timeout 10 openssl s_client -connect "$DOMAIN:443" -servername "$DOMAIN" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | sed 's/^notAfter=//')
+absent=no
+[ "$first" = yes ] && [ "$crc" = 7 ] && [ -z "$cert" ] && absent=yes
 case "$crc:$code" in
 0:200) r PASS "https health" "200" ;;
 6:*) r FAIL "https health" "the domain does not resolve" ;;
 28:*) r FAIL "https health" "no answer in 10 seconds (firewall or port 443 closed)" ;;
-7:* | 35:* | 60:*) if [ "$first" = yes ]; then r PENDING "https health" "not served yet: expected before the first deploy"; else r FAIL "https health" "not served (curl $crc)"; fi ;;
+60:* | 51:*) r FAIL "https health" "the certificate presented fails verification (curl $crc)" ;;
+35:*) r FAIL "https health" "the TLS handshake failed (curl 35)" ;;
+7:*) if [ "$absent" = yes ]; then r PENDING "https health" "not served yet: expected before the first deploy"; else r FAIL "https health" "not served (curl 7)"; fi ;;
 *) case "$code" in "" | 000) r FAIL "https health" "no answer (curl $crc)" ;; *) r FAIL "https health" "HTTP $code" ;; esac ;;
 esac
-end=$(echo | timeout 10 openssl s_client -connect "$DOMAIN:443" -servername "$DOMAIN" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | sed 's/^notAfter=//')
-if [ -n "$end" ] && es=$(date -d "$end" +%s 2>/dev/null); then
+if [ -n "$cert" ] && es=$(date -d "$cert" +%s 2>/dev/null); then
 	days=$(( (es - $(date +%s)) / 86400 ))
-	if [ "$days" -ge 14 ]; then r PASS "https certificate" "$days days left"; else r FAIL "https certificate" "$days days left"; fi
-elif [ "$first" = yes ] && [ "$crc" != 6 ] && [ "$crc" != 28 ]; then r PENDING "https certificate" "none yet: Caddy gets it at the first deploy"
+	# A certificate that curl could not verify is no PASS, whatever its date.
+	if [ "$crc" != 0 ]; then r FAIL "https certificate" "presented but not verified (curl $crc), $days days left"
+	elif [ "$days" -ge 14 ]; then r PASS "https certificate" "$days days left"; else r FAIL "https certificate" "$days days left"; fi
+elif [ "$absent" = yes ]; then r PENDING "https certificate" "none yet: Caddy gets it at the first deploy"
 else r FAIL "https certificate" "none served yet"; fi
 
 if [ "$nfail" = 0 ] && [ "$nunknown" = 0 ] && [ "$npending" = 0 ]; then

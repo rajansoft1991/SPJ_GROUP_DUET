@@ -72,6 +72,9 @@ SPJ_GUARD="$SPJ_STATE_DIR/rolled-back-commits"
 # open_failed_commit: the commit of an open FAILED or IN_PROGRESS marker; empty when there is none.
 # Fails when a marker exists but its commit cannot be read.
 open_failed_commit() {
+	# A FAILED written for an unresolved restore or rollback (spj-ops, Correction Round 9) names no
+	# failed commit: nothing to guard.
+	if [ -e "$SPJ_STATE_DIR/FAILED" ] && grep -qxE 'kind=(restore|rollback)' "$SPJ_STATE_DIR/FAILED" 2>/dev/null; then return 0; fi
 	if [ -e "$SPJ_STATE_DIR/FAILED" ]; then
 		_spj_c=$(sed -n 's/^commit=//p' "$SPJ_STATE_DIR/FAILED" 2>/dev/null | head -n 1)
 	elif [ -e "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
@@ -151,4 +154,20 @@ state_links() {
 	for _spj_n in current_commit previous_commit FAILED IN_PROGRESS rolled-back-commits protected-backups deploy.lock offsite-sent; do
 		[ ! -L "$SPJ_STATE_DIR/$_spj_n" ] || echo "$SPJ_STATE_DIR/$_spj_n"
 	done
+}
+
+# backup_ours NAME: NAME is exactly a file name that backup.sh writes (daily, plain or pre-deploy);
+# such a file must have its checksum record (Correction Round 9).
+backup_ours() {
+	printf '%s\n' "$1" | grep -Eqx 'spj-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}(-[2-9])?\.(dump|sql\.gz)|spj-predeploy-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}-[0-9a-f]{12}(-[2-9])?\.dump'
+}
+# sum_text TEXT NAME: the digest of TEXT when it is exactly one checksum record for NAME
+# ("<64 hex>  NAME"); fails otherwise (the same rule as backup.sh's sum_record).
+sum_text() {
+	case "$1" in *"
+"*) return 1 ;; esac
+	[ "${1#*  }" = "$2" ] || return 1
+	_spj_d=${1%%  *}
+	printf '%s\n' "$_spj_d" | grep -Eqx '[0-9a-f]{64}' || return 1
+	echo "$_spj_d"
 }

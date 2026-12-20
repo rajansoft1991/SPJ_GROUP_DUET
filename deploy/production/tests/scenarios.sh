@@ -863,12 +863,25 @@ if want cr8; then
 		check "restore of a damaged backup ($k): refused before anything stops" bash -c "[ $rrc != 0 ] && grep -q 'failed the backup check' $T/restore.log && [ \"$(health api)\" = healthy ] && [ \"$(schema)\" = $s0 ]"
 	done
 	dcp run --rm --no-deps -T --entrypoint sh backup -c "cd /backups && rm -f cut-$p chg-$p meta/cut-$p.sha256 meta/chg-$p.sha256" < /dev/null
-	# 2. No deploy failure open, writers running: a failed restore starts them again as before.
-	fault restore-prepare-fails
+	# 2. No deploy failure open, writers running: a restore refused with the live database proven the
+	# same (exit 10, identity read again) starts them again.
+	fault restore-prepare-refused
 	restore "$p"; rrc=$?
 	nofault
 	wait_serving
-	check "failed restore with no deploy failure open: API and web started again as they were" bash -c "[ $rrc != 0 ] && grep -q 'database was not changed' $T/restore.log && [ \"$(health api)\" = healthy ]"
+	check "refused restore with the database proven the same (no deploy failure open): API and web started again" bash -c "[ $rrc != 0 ] && grep -q 'same database as before (checked)' $T/restore.log && [ \"$(health api)\" = healthy ] && [ ! -e $S/FAILED ]"
+	# 2b. An unexpected prepare exit (Correction Round 9): not proven, so writers stay stopped, the
+	# restore is recorded as unresolved (FAILED, kind=restore) and deploys are refused until resolved.
+	fault restore-prepare-fails
+	restore "$p"; rrc=$?
+	nofault
+	sleep 3
+	check "unexpected prepare exit (no deploy failure open): API and web stay stopped, recorded unresolved (exit 3)" bash -c "[ $rrc = 3 ] && grep -q 'RESTORE UNRESOLVED' $T/restore.log && ! { [ \"$(state api)\" = running ] || [ \"$(state web)\" = running ]; } && grep -qx kind=restore $S/FAILED"
+	SSH_ORIGINAL_COMMAND="deploy $(git -C "$work" rev-parse HEAD) 124" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1
+	check "  a deploy is refused while that restore is unresolved" grep -q 'not resolved' "$T/last.log"
+	resolve_tty
+	check "  resolve clears it without guarding the deployed commit" bash -c "[ ! -e $S/FAILED ] && ! grep -q '^$a ' $S/rolled-back-commits 2>/dev/null"
+	dcp up -d api web >/dev/null 2>&1; wait_serving
 	# 3. A rollback with no deployed commit recorded is refused (it could not guard the commit).
 	mv "$CC" "$T/cc.saved"
 	br=$(newest_br)

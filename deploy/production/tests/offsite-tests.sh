@@ -1,182 +1,288 @@
 #!/usr/bin/env bash
-# Tests for deploy/production/offsite-backup.sh (INFRA-01, Correction Round 5) with stand-in age and
-# rclone commands (a local folder as the remote). No Docker, no network, no real key.
-#   every unsent pre-deploy backup is sent (not only the newest five), a second run sends nothing,
-#   a failed encryption or upload is retried on the next run without stopping the others, and the
-#   sent list keeps every name still on disk.
+# Tests for deploy/production/offsite-backup.sh (INFRA-01, Correction Rounds 5, 8 and 9) with a
+# stand-in age and a stand-in rclone (a local folder as the remote, with injected faults), and, with
+# REAL_RCLONE=1, the real rclone on a disposable local-folder remote (the cases without faults). No
+# Docker, no network, no cloud remote, no real key.
+#   every pre-deploy backup is sent, a failed encryption or upload is retried without stopping the
+#   others, the sent list is only a hint (a removed remote copy is sent again), an upload is read back
+#   and compared by digest (also after an ambiguous result), a retry sends the same encrypted copy,
+#   an object that already exists is never overwritten or removed, only this run's temporary uploads
+#   are cleaned up, and pruning touches only exact backup names, keeps the newest of each kind and
+#   every protected copy (also on a last line without a newline), and is refused on any uncertainty.
 # Usage: deploy/production/tests/offsite-tests.sh   (OFFSITE_SCRIPT=... to test another copy)
 set -uo pipefail
 repo=$(git rev-parse --show-toplevel)
 script=${OFFSITE_SCRIPT:-$repo/deploy/production/offsite-backup.sh}
+real=${REAL_RCLONE:-}
 T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
+trap 'rm -rf -- "${T:?}"' EXIT
 pass=0 failn=0
 ok() { pass=$((pass + 1)); echo "PASS: $1"; }
 bad() { failn=$((failn + 1)); echo "FAIL: $1"; }
 check() { local _cn=$1; shift; if "$@"; then ok "$_cn"; else bad "$_cn"; fi; }
 
-mkdir -p "$T/bin" "$T/var/backups/plain" "$T/var/backups/meta" "$T/var/config" "$T/var/state" "$T/remote"
+mkdir -p "$T/bin" "$T/rbin" "$T/var/backups/plain" "$T/var/backups/meta" "$T/var/config" "$T/var/state" "$T/remote"
 cat > "$T/bin/age" <<'SH'
 #!/bin/sh
-# stand-in: age -r RECIPIENT -o OUT IN
+# stand-in: age -r RECIPIENT -o OUT IN (adds a random line, like age's own random file key)
 out= in=
 while [ $# -gt 0 ]; do case "$1" in -r) shift ;; -o) out=$2; shift ;; *) in=$1 ;; esac; shift; done
 case " ${FAIL_AGE:-} " in *" $(basename "$in") "*) echo "age: failed" >&2; exit 1 ;; esac
-{ echo "AGE-STANDIN"; cat "$in"; } > "$out"
+{ echo "AGE-STANDIN $(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"; cat "$in"; } > "$out"
 SH
-cat > "$T/bin/rclone" <<'SH'
+cat > "$T/rbin/rclone" <<'SH'
 #!/bin/bash
-# stand-in rclone on a local folder: copyto --immutable SRC R/NAME | size --json R/NAME |
-# lsf --files-only --max-depth 1 R | deletefile R/NAME | delete --min-age Nd --max-depth 1 --filter-from F R
-# Faults: UNAVAILABLE (every call fails), FAIL_UPLOAD names (nothing copied, exit 1), PARTIAL_UPLOAD
-# names (half copied, exit 1: an interrupted upload), AMBIGUOUS_UPLOAD names (all copied, exit 1),
-# BAD_VERIFY names (half copied, exit 0).
+# Stand-in rclone on a local folder (REMOTE_DIR): lsf --format sp --separator ';' R | copyto SRC R/O |
+# cat R/O | moveto R/A R/B | deletefile R/O. Faults name the backup (object name without .age or the
+# temporary suffix): FAIL_UPLOAD (nothing copied, exit 1), PARTIAL_UPLOAD (half copied, exit 1),
+# AMBIGUOUS_UPLOAD (all copied, exit 1), BAD_VERIFY (same size, other bytes, exit 0), FAIL_MOVE (no
+# move, exit 1), AMBIGUOUS_MOVE (moved, exit 1); UNAVAILABLE: every call fails.
 R=$REMOTE_DIR
 [ -z "${UNAVAILABLE:-}" ] || { echo "rclone: remote unavailable" >&2; exit 1; }
+base() { local b; b=$(basename "$1"); b=${b%%.part-*}; echo "${b%.age}"; }
 infault() { case " ${2:-} " in *" $1 "*) return 0 ;; esac; return 1; }
 case "$1" in
-copyto) src=$3 n=$(basename "$4") b=${n%.age}
-	[ ! -e "$R/$n" ] || { echo "rclone: exists (immutable)" >&2; exit 1; }
+lsf) for f in "$R"/*; do [ -f "$f" ] && printf '%s;%s\n' "$(stat -c %s "$f")" "$(basename "$f")"; done; exit 0 ;;
+copyto) src=$2 dst=$R/$(basename "$3") b=$(base "$3")
 	if infault "$b" "${FAIL_UPLOAD:-}"; then echo "rclone: upload failed" >&2; exit 1; fi
-	if infault "$b" "${PARTIAL_UPLOAD:-}"; then head -c $(( $(stat -c %s "$src") / 2 )) "$src" > "$R/$n"; exit 1; fi
-	if infault "$b" "${BAD_VERIFY:-}"; then head -c $(( $(stat -c %s "$src") / 2 )) "$src" > "$R/$n"; exit 0; fi
-	cp "$src" "$R/$n"
+	if infault "$b" "${PARTIAL_UPLOAD:-}"; then head -c $(( $(stat -c %s "$src") / 2 )) "$src" > "$dst"; exit 1; fi
+	if infault "$b" "${BAD_VERIFY:-}"; then tr 'A-Za-z' 'N-ZA-Mn-za-m' < "$src" > "$dst"; exit 0; fi
+	cp "$src" "$dst"
 	if infault "$b" "${AMBIGUOUS_UPLOAD:-}"; then echo "rclone: timeout" >&2; exit 1; fi ;;
-size) n=$(basename "$3"); [ -e "$R/$n" ] || exit 1; printf '{"count":1,"bytes":%s}\n' "$(stat -c %s "$R/$n")" ;;
-lsf) for f in "$R"/*; do [ -f "$f" ] && basename "$f"; done; exit 0 ;;
+cat) f=$R/$(basename "$2"); [ -f "$f" ] || exit 3; cat "$f" ;;
+moveto) s=$R/$(basename "$2") d=$R/$(basename "$3") b=$(base "$3")
+	if infault "$b" "${FAIL_MOVE:-}"; then echo "rclone: move failed" >&2; exit 1; fi
+	[ -f "$s" ] || exit 3
+	mv "$s" "$d"
+	if infault "$b" "${AMBIGUOUS_MOVE:-}"; then echo "rclone: timeout" >&2; exit 1; fi ;;
 deletefile) rm -f "$R/$(basename "$2")" ;;
-delete) shift; age= rules=
-	while [ $# -gt 0 ]; do case "$1" in --min-age) age=${2%d}; shift ;; --filter-from) rules=$2; shift ;; --max-depth) shift ;; *) ;; esac; shift; done
-	[ -n "$rules" ] && [ -n "$age" ] || { echo "stand-in: delete needs --min-age and --filter-from" >&2; exit 2; }
-	for f in "$R"/*; do
-		[ -f "$f" ] || continue; n=$(basename "$f"); verdict=-
-		while read -r sign pat; do
-			# shellcheck disable=SC2053
-			if [[ "$n" == $pat ]]; then verdict=$sign; break; fi
-		done < "$rules"
-		[ "$verdict" = + ] || continue
-		[ -n "$(find "$f" -mtime +"$age")" ] && rm -f "$f"
-	done ;;
 *) exit 2 ;;
 esac
 SH
-chmod +x "$T/bin/age" "$T/bin/rclone"
-printf 'OFFSITE_AGE_RECIPIENT=age1standin\nOFFSITE_REMOTE=standin:spj\n' > "$T/var/config/offsite.env"
+chmod +x "$T/bin/age" "$T/rbin/rclone"
 B=$T/var/backups
-# Each file gets its checksum in meta/ as backup.sh writes it.
+if [ -n "$real" ]; then
+	command -v rclone >/dev/null || { echo "REAL_RCLONE=1 needs rclone"; exit 1; }
+	REMOTE="$T/remote" RPATH="$T/bin"
+	export RCLONE_CONFIG="$T/rclone.conf"; : > "$RCLONE_CONFIG"
+	echo "using the real $(rclone version 2>/dev/null | head -n 1) on a local-folder remote"
+else
+	REMOTE="standin:spj" RPATH="$T/bin:$T/rbin"
+fi
+conf() { printf 'OFFSITE_AGE_RECIPIENT=age1standin\nOFFSITE_REMOTE=%s\n%s' "$REMOTE" "${1:-}" > "$T/var/config/offsite.env"; }
+conf
+# Each file gets its checksum record in meta/ as backup.sh writes it.
 sum() { (cd "$(dirname "$1")" && sha256sum "$(basename "$1")") > "$B/meta/$(basename "$1").sha256"; }
 mk() { echo "dump $1" > "$B/$1"; touch -d "$2" "$B/$1"; sum "$B/$1"; }
+mkp() { echo "plain $1" > "$B/plain/$1"; touch -d "$2" "$B/plain/$1"; sum "$B/plain/$1"; }
+run() { PATH="$RPATH:$PATH" REMOTE_DIR=$T/remote SPJ_VAR=$T/var sh "$script" > "$T/out" 2>&1; echo $?; }
+nobj() { find "$T/remote" -maxdepth 1 -type f | wc -l; }
+fault() { [ -z "$real" ] || { echo "SKIP (real rclone, no fault injection): $1"; return 1; }; }
+
 for i in 1 2 3 4 5 6; do mk "spj-predeploy-2026-12-0${i}_100000-aaaaaaaaaaa$i.dump" "2026-12-0$i 10:00"; done
 # The daily dump is recent (a cycle without one from the last 26 hours never prunes).
-mk spj-2026-12-07_023000.dump "now"; echo plain > "$B/plain/spj-2026-12-07_023000.sql.gz"; sum "$B/plain/spj-2026-12-07_023000.sql.gz"
-run() { PATH="$T/bin:$PATH" REMOTE_DIR=$T/remote SPJ_VAR=$T/var sh "$script" > "$T/out" 2>&1; echo $?; }
-sent() { ls "$T/remote" | wc -l; }
+mk spj-2026-12-07_023000.dump "now"; mkp spj-2026-12-07_023000.sql.gz "now"
 
 rc=$(run)
-check "run 1: all six pre-deploy backups, the daily and the plain dump are sent (8 files), exit 0" bash -c "[ $rc = 0 ] && [ $(sent) = 8 ]"
+check "run 1: all six pre-deploy backups, the daily and the plain dump are sent (8 objects), exit 0" bash -c "[ $rc = 0 ] && [ $(nobj) = 8 ]"
+check "  each is recorded with its size and digest" bash -c "[ \$(grep -c '^spj-.* [0-9]* [0-9a-f]\{64\}\$' $T/var/state/offsite-sent) = 8 ]"
 rc=$(run)
-check "run 2: nothing new, nothing sent again, exit 0" bash -c "[ $rc = 0 ] && [ $(sent) = 8 ] && ! grep -q '^.* sent ' $T/out"
+check "run 2: nothing new, nothing sent again, exit 0" bash -c "[ $rc = 0 ] && [ $(nobj) = 8 ] && ! grep -q ' sent ' $T/out"
 mk spj-predeploy-2026-12-08_100000-bbbbbbbbbbb7.dump "2026-12-08 10:00"
 mk spj-predeploy-2026-12-08_110000-bbbbbbbbbbb8.dump "2026-12-08 11:00"
-rc=$(FAIL_UPLOAD=spj-predeploy-2026-12-08_100000-bbbbbbbbbbb7.dump run)
-check "a failed upload: exit 1, the other new backup still sent, the failed one not marked sent" \
-	bash -c "[ $rc = 1 ] && [ -e $T/remote/spj-predeploy-2026-12-08_110000-bbbbbbbbbbb8.dump.age ] && ! grep -qx spj-predeploy-2026-12-08_100000-bbbbbbbbbbb7.dump $T/var/state/offsite-sent"
+if fault "failed upload"; then
+	rc=$(FAIL_UPLOAD=spj-predeploy-2026-12-08_100000-bbbbbbbbbbb7.dump run)
+	check "a failed upload: exit 1, the other new backup still sent, the failed one not recorded" \
+		bash -c "[ $rc = 1 ] && [ -e $T/remote/spj-predeploy-2026-12-08_110000-bbbbbbbbbbb8.dump.age ] && ! grep -q '^spj-predeploy-2026-12-08_100000' $T/var/state/offsite-sent"
+fi
 rc=$(run)
-check "  the next run retries and sends it" bash -c "[ $rc = 0 ] && [ -e $T/remote/spj-predeploy-2026-12-08_100000-bbbbbbbbbbb7.dump.age ]"
+check "  the next run sends it" bash -c "[ $rc = 0 ] && [ -e $T/remote/spj-predeploy-2026-12-08_100000-bbbbbbbbbbb7.dump.age ]"
 mk spj-predeploy-2026-12-09_100000-ccccccccccc9.dump "2026-12-09 10:00"
 mk spj-predeploy-2026-12-09_110000-cccccccccc10.dump "2026-12-09 11:00"
-# Both orders: whichever is processed first fails, the other must still be sent.
 for failing in spj-predeploy-2026-12-09_100000-ccccccccccc9.dump spj-predeploy-2026-12-09_110000-cccccccccc10.dump; do
 	other=spj-predeploy-2026-12-09_100000-ccccccccccc9.dump; [ "$failing" = "$other" ] && other=spj-predeploy-2026-12-09_110000-cccccccccc10.dump
-	rm -f "$T/remote/$failing.age" "$T/remote/$other.age"; sed -i '/cccccc/d' "$T/var/state/offsite-sent" 2>/dev/null
+	rm -f "$T/remote/$failing.age" "$T/remote/$other.age"; sed -i '/cccccc/d' "$T/var/state/offsite-sent"
 	rc=$(FAIL_AGE=$failing run)
 	check "a failed encryption ($failing): exit 1, the other backup is still sent" bash -c "[ $rc = 1 ] && [ -e $T/remote/$other.age ] && [ ! -e $T/remote/$failing.age ]"
 	rc=$(run)
-	check "  the next run retries and sends it" bash -c "[ $rc = 0 ] && [ -e $T/remote/$failing.age ]"
+	check "  the next run sends it" bash -c "[ $rc = 0 ] && [ -e $T/remote/$failing.age ]"
 done
-check "the oldest pre-deploy backup is in the sent list" grep -q aaaaaaaaaaa1 "$T/var/state/offsite-sent"
 rm -f "$B/spj-predeploy-2026-12-01_100000-aaaaaaaaaaa1.dump"
 rc=$(run)
-check "the sent list drops names no longer on disk and keeps the others" \
+check "the sent list drops records of files no longer on disk and keeps the others" \
 	bash -c "[ $rc = 0 ] && ! grep -q aaaaaaaaaaa1 $T/var/state/offsite-sent && grep -q aaaaaaaaaaa2 $T/var/state/offsite-sent"
-# Correction Round 8: a file that does not match its checksum (changed or cut after it was written)
-# or has none is never sent, and is retried next run.
+
+# Correction Rounds 8 and 9: only a file whose own bytes match its own checksum record is sent.
 mk spj-predeploy-2026-12-10_100000-ddddddddddd1.dump "2026-12-10 10:00"
 mk spj-predeploy-2026-12-10_110000-ddddddddddd2.dump "2026-12-10 11:00"
 mk spj-predeploy-2026-12-10_120000-ddddddddddd3.dump "2026-12-10 12:00"
+mk spj-predeploy-2026-12-10_130000-ddddddddddd4.dump "2026-12-10 13:00"
 echo "cut" > "$B/spj-predeploy-2026-12-10_100000-ddddddddddd1.dump"
 rm -f "$B/meta/spj-predeploy-2026-12-10_120000-ddddddddddd3.dump.sha256"
+# ddd4's bytes are now ddd2's, and ddd4's checksum file holds ddd2's valid record.
+cp "$B/spj-predeploy-2026-12-10_110000-ddddddddddd2.dump" "$B/spj-predeploy-2026-12-10_130000-ddddddddddd4.dump"
+cp "$B/meta/spj-predeploy-2026-12-10_110000-ddddddddddd2.dump.sha256" "$B/meta/spj-predeploy-2026-12-10_130000-ddddddddddd4.dump.sha256"
 rc=$(run)
-check "a dump that no longer matches its checksum is not sent (exit 1), nor marked sent" \
+check "a dump that no longer matches its checksum is not sent (exit 1), nor recorded" \
 	bash -c "[ $rc = 1 ] && [ ! -e $T/remote/spj-predeploy-2026-12-10_100000-ddddddddddd1.dump.age ] && ! grep -q ddddddddddd1 $T/var/state/offsite-sent"
-check "  a dump without a checksum is not sent either" bash -c "[ ! -e $T/remote/spj-predeploy-2026-12-10_120000-ddddddddddd3.dump.age ] && ! grep -q ddddddddddd3 $T/var/state/offsite-sent"
+check "  a dump without a checksum is not sent either" bash -c "[ ! -e $T/remote/spj-predeploy-2026-12-10_120000-ddddddddddd3.dump.age ]"
+check "  a dump whose checksum file holds another backup's valid record is not sent" bash -c "[ ! -e $T/remote/spj-predeploy-2026-12-10_130000-ddddddddddd4.dump.age ]"
 check "  the sound one beside them is sent" test -e "$T/remote/spj-predeploy-2026-12-10_110000-ddddddddddd2.dump.age"
 
-# --- Correction Round 8: remote retention and upload failures --------------------------------------
-fresh() { # fresh: a new empty backup folder and remote with a recent daily dump
-	rm -rf "$T/remote" "$B" "$T/var/state"; mkdir -p "$T/remote" "$B/plain" "$B/meta" "$T/var/state"
+# --- Correction Round 9: the destination is reconciled every run -----------------------------------
+fresh() { # fresh [CONF]: a new empty backup folder, state and remote, with a recent daily dump
+	rm -rf -- "${T:?}/remote" "${T:?}/var/backups" "${T:?}/var/state"; mkdir -p "$T/remote" "$B/plain" "$B/meta" "$T/var/state"
+	conf "${1:-}"
 	mk spj-2026-12-20_023000.dump now
 }
+D=spj-2026-12-20_023000.dump
 oldremote() { echo "old $1" > "$T/remote/$1"; touch -d "${2:-2000-01-01}" "$T/remote/$1"; }
-fresh
-for i in 01 02 03 04 05 06 07 08 09 10; do oldremote "spj-2000-01-${i}_023000.dump.age" "2000-01-$i"; oldremote "spj-predeploy-2000-01-${i}_100000-eeeeeeeeeee$i.dump.age" "2000-01-$i"; done
-oldremote notes.txt; oldremote other-system-backup.dump.age; mkdir -p "$T/remote/sub"; oldremote sub/spj-2000-01-01_023000.dump.age
-echo "spj-predeploy-2000-01-01_100000-eeeeeeeeeee01.dump" > "$T/var/state/protected-backups"
+fresh; rc=$(run)
+rm -f "$T/remote/$D.age"
 rc=$(run)
-check "successful cycle: exit 0 and old copies of this application pruned" bash -c "[ $rc = 0 ] && [ ! -e $T/remote/spj-2000-01-01_023000.dump.age ]"
-check "  the newest 7 copies of each kind are kept, the new one counted (minimum copies)" bash -c "[ \$(ls $T/remote | grep -c '^spj-2000-01-.*dump.age') = 6 ] && [ -e $T/remote/spj-2026-12-20_023000.dump.age ] && [ \$(ls $T/remote | grep -c '^spj-predeploy-2000') = 8 ]"
-check "  a protected pre-deploy copy is kept, however old" test -e "$T/remote/spj-predeploy-2000-01-01_100000-eeeeeeeeeee01.dump.age"
-check "  unrelated remote files and folders are untouched" bash -c "[ -e $T/remote/notes.txt ] && [ -e $T/remote/other-system-backup.dump.age ] && [ -e $T/remote/sub/spj-2000-01-01_023000.dump.age ]"
+check "a recorded copy removed at the remote: the next run sends it again (exit 0, copy present, recorded)" \
+	bash -c "[ $rc = 0 ] && [ -s $T/remote/$D.age ] && grep -q '^$D ' $T/var/state/offsite-sent && grep -q 'missing at the remote' $T/out"
+if true; then
+	fresh
+	want=$(( $(stat -c %s "$B/$D") + 21 ))
+	head -c "$want" /dev/zero | tr '\0' 'x' > "$T/remote/$D.age"; s0=$(sha256sum < "$T/remote/$D.age")
+	rc=$(run)
+	check "an existing object of the same size, other bytes, no record: exit 1, not recorded, left byte for byte" \
+		bash -c "[ $rc = 1 ] && ! grep -q '^$D ' $T/var/state/offsite-sent && [ \"\$(sha256sum < $T/remote/$D.age)\" = '$s0' ] && [ \$(ls $T/remote | wc -l) = 1 ]"
+fi
+fresh
+echo "someone else's bytes" > "$T/remote/$D.age"; s0=$(sha256sum < "$T/remote/$D.age")
+touch "$T/var/state/FAILED"; echo spj-predeploy-2026-12-01_100000-aaaaaaaaaaa1.dump > "$T/var/state/protected-backups"
+rc=$(run)
+check "an existing object of another size, with FAILED and a protection list: never removed or replaced" \
+	bash -c "[ $rc = 1 ] && [ \"\$(sha256sum < $T/remote/$D.age)\" = '$s0' ] && ! grep -q '^$D ' $T/var/state/offsite-sent"
+rm -f "$T/var/state/FAILED"
+fresh; rc=$(run)
+printf 'x' >> "$T/remote/$D.age"; s0=$(sha256sum < "$T/remote/$D.age")
+rc=$(run)
+check "a recorded copy now of another size: exit 1, reported, left untouched" \
+	bash -c "[ $rc = 1 ] && [ \"\$(sha256sum < $T/remote/$D.age)\" = '$s0' ] && grep -q 'left untouched' $T/out"
+if fault "upload faults"; then
+	fresh
+	rc=$(BAD_VERIFY=$D run)
+	pd=$(sha256sum < "$T/var/state/offsite-pending/$D.age" 2>/dev/null | cut -d' ' -f1)
+	check "an upload that reads back with other bytes (same size): exit 1, nothing at the final name, temporary upload removed, not recorded" \
+		bash -c "[ $rc = 1 ] && [ ! -e $T/remote/$D.age ] && [ \$(ls $T/remote | wc -l) = 0 ] && ! grep -q '^$D ' $T/var/state/offsite-sent && [ -n '$pd' ]"
+	rc=$(run)
+	check "  the retry sends the same encrypted copy (age is random; the pending copy is reused) and records it" \
+		bash -c "[ $rc = 0 ] && [ \"\$(sha256sum < $T/remote/$D.age | cut -d' ' -f1)\" = '$pd' ] && grep -q '^$D [0-9]* $pd\$' $T/var/state/offsite-sent && [ -z \"\$(ls $T/var/state/offsite-pending)\" ]"
+	fresh
+	rc=$(AMBIGUOUS_UPLOAD=$D run)
+	check "an upload that reported a failure but read back as sent: recorded, exit 0" \
+		bash -c "[ $rc = 0 ] && grep -q '^$D ' $T/var/state/offsite-sent && [ -s $T/remote/$D.age ] && [ \$(ls $T/remote | wc -l) = 1 ]"
+	fresh
+	rc=$(AMBIGUOUS_MOVE=$D run)
+	check "a move that reported a failure but happened: confirmed by reading back, recorded, exit 0" \
+		bash -c "[ $rc = 0 ] && grep -q '^$D ' $T/var/state/offsite-sent && [ \$(ls $T/remote | wc -l) = 1 ]"
+	fresh
+	rc=$(FAIL_MOVE=$D run)
+	part=$(ls "$T/remote")
+	check "a failed move: exit 1, the checked temporary upload stays recorded as pending, nothing at the final name" \
+		bash -c "[ $rc = 1 ] && [ ! -e $T/remote/$D.age ] && case '$part' in $D.age.part-*) true ;; *) false ;; esac && [ -s $T/var/state/offsite-pending/$D.rec ]"
+	rc=$(run)
+	check "  the next run moves that same upload (no second upload), records it, no temporary object left" \
+		bash -c "[ $rc = 0 ] && [ -s $T/remote/$D.age ] && [ \$(ls $T/remote | wc -l) = 1 ] && grep -q '^$D ' $T/var/state/offsite-sent"
+	fresh; oldremote spj-2000-01-01_023000.dump.age
+	rc=$(PARTIAL_UPLOAD=$D run)
+	check "an interrupted upload (half a temporary copy): exit 1, this run's temporary upload removed, nothing pruned" \
+		bash -c "[ $rc = 1 ] && [ \"\$(ls $T/remote)\" = spj-2000-01-01_023000.dump.age ] && ! grep -q '^$D ' $T/var/state/offsite-sent"
+	rc=$(run)
+	check "  the next run sends it, exit 0" bash -c "[ $rc = 0 ] && [ -s $T/remote/$D.age ] && grep -q '^$D ' $T/var/state/offsite-sent"
+	fresh
+	rc=$(FAIL_MOVE=$D run)
+	echo "lookalike" > "$T/remote/$D.age.part-000000000000"
+	rm -f "$B/$D" "$B/meta/$D.sha256"; mk spj-2026-12-19_023000.dump now
+	rc=$(run)
+	check "a pending upload of a backup no longer on disk: only its own recorded temporary upload is removed" \
+		bash -c "[ ! -e $T/var/state/offsite-pending/$D.rec ] && [ -e $T/remote/$D.age.part-000000000000 ] && [ \$(ls $T/remote | grep -c '\.part-') = 1 ]"
+	fresh; oldremote spj-2000-01-01_023000.dump.age
+	rc=$(UNAVAILABLE=1 run)
+	check "remote unavailable: exit 1, nothing recorded, nothing pruned" \
+		bash -c "[ $rc = 1 ] && [ ! -s $T/var/state/offsite-sent ] && [ -e $T/remote/spj-2000-01-01_023000.dump.age ]"
+	fresh; oldremote spj-2000-01-01_023000.dump.age
+	rc=$(FAIL_UPLOAD=$D run)
+	check "an upload still pending (failed this run): no pruning" bash -c "[ $rc = 1 ] && [ -e $T/remote/spj-2000-01-01_023000.dump.age ]"
+fi
+
+# --- Retention: exact names only (Correction Round 9) ----------------------------------------------
+genuine() { find "$T/remote" -maxdepth 1 -type f -printf '%f\n' | grep -Ec '^spj-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}(-[2-9])?\.dump\.age$'; }
+lookalikes() { for i in 1 2 3 4 5 6 7; do oldremote "spj-2000-01-0${i}_023000.dump.age" "2000-01-0$i"; done; oldremote spj-2019-manual.dump.age; oldremote spj-2099-manual.dump.age; }
+fresh; rc=$(run); lookalikes
+rc=$(run)
+check "lookalike manual names: kept and not counted (7 genuine daily copies at the minimum of 7)" \
+	bash -c "[ $rc = 0 ] && [ -e $T/remote/spj-2019-manual.dump.age ] && [ -e $T/remote/spj-2099-manual.dump.age ] && [ $(genuine) = 7 ] && [ ! -e $T/remote/spj-2000-01-01_023000.dump.age ]"
+fresh "OFFSITE_KEEP_MIN=2
+"
+rc=$(run); lookalikes
+rc=$(run)
+check "  with OFFSITE_KEEP_MIN=2: 2 genuine daily copies, both lookalikes kept" \
+	bash -c "[ $rc = 0 ] && [ $(genuine) = 2 ] && [ -e $T/remote/spj-2019-manual.dump.age ] && [ -e $T/remote/spj-2099-manual.dump.age ]"
+fresh; rc=$(run); for i in 1 2 3 4 5 6 7; do oldremote "spj-2000-01-0${i}_023000.dump.age" "2000-01-0$i"; done
+rc=$(run)
+check "  control without lookalikes: 7 genuine daily copies kept" bash -c "[ $rc = 0 ] && [ $(genuine) = 7 ]"
+fresh
+mkp spj-2026-12-20_023000.sql.gz now
+rc=$(run)
+for i in 1 2 3 4 5 6 7 8; do
+	oldremote "spj-2000-01-0${i}_023000.sql.gz.age" "2000-01-0$i"
+	oldremote "spj-predeploy-2000-01-0${i}_100000-eeeeeeeeee0$i.dump.age" "2000-01-0$i"
+done
+oldremote spj-2000-01-09_023000-2.sql.gz.age
+oldremote spj-2019-manual.sql.gz.age; oldremote spj-predeploy-manual.dump.age; oldremote spj-predeploy-2000-01-01_100000-short.dump.age
+oldremote notes.txt; oldremote other-system-backup.dump.age; mkdir -p "$T/remote/sub"; oldremote sub/spj-2000-01-01_023000.dump.age
+oldremote "$D.age.part-123456789abc"
+printf 'spj-predeploy-2000-01-01_100000-eeeeeeeeee01.dump' > "$T/var/state/protected-backups"   # no final newline
+rc=$(run)
+check "plain and pre-deploy sets: 7 genuine plain copies kept (a same-second -2 name counts), older ones removed" \
+	bash -c "[ $rc = 0 ] && [ \$(ls $T/remote | grep -Ec '^spj-[0-9-]{10}_[0-9]{6}(-[2-9])?\.sql\.gz\.age\$') = 7 ] && [ -e $T/remote/spj-2000-01-09_023000-2.sql.gz.age ] && [ ! -e $T/remote/spj-2000-01-01_023000.sql.gz.age ]"
+check "  the protected pre-deploy copy on a last line without a newline is kept, however old" \
+	test -e "$T/remote/spj-predeploy-2000-01-01_100000-eeeeeeeeee01.dump.age"
+check "  pre-deploy: the newest 7 plus the protected one remain" bash -c "[ \$(ls $T/remote | grep -Ec '^spj-predeploy-[0-9-]{10}_[0-9]{6}-[0-9a-f]{12}\.dump\.age\$') = 8 ]"
+check "  lookalike, unrelated, foreign temporary and nested objects are untouched" \
+	bash -c "for o in spj-2019-manual.sql.gz.age spj-predeploy-manual.dump.age spj-predeploy-2000-01-01_100000-short.dump.age notes.txt other-system-backup.dump.age sub/spj-2000-01-01_023000.dump.age $D.age.part-123456789abc; do [ -e $T/remote/\$o ] || exit 1; done"
+fresh; rc=$(run)
+for i in 1 2 3 4 5 6 7 8; do oldremote "spj-2000-01-0${i}_023000.dump.age" "2000-01-0$i"; done
+printf 'spj-2000-01-01_023000.dump\nnot a backup name' > "$T/var/state/protected-backups"
+rc=$(run)
+check "a protection list with a line that is not a backup name: pruning refused (exit 1), nothing removed" \
+	bash -c "[ $rc = 1 ] && [ -e $T/remote/spj-2000-01-01_023000.dump.age ] && [ \$(ls $T/remote | wc -l) = 9 ]"
 fresh; oldremote spj-2000-01-01_023000.dump.age
-rm -f "$B/spj-2026-12-20_023000.dump" "$B/meta/spj-2026-12-20_023000.dump.sha256"; mk spj-2026-12-01_023000.dump "2026-12-01"
+rm -f "$B/$D" "$B/meta/$D.sha256"; mk spj-2026-12-01_023000.dump "2026-12-01"
 rc=$(run)
 check "no daily dump from the last 26 hours: exit 1, nothing pruned" bash -c "[ $rc = 1 ] && [ -e $T/remote/spj-2000-01-01_023000.dump.age ] && grep -q 'no daily dump from the last 26 hours' $T/out"
-fresh; oldremote spj-2000-01-01_023000.dump.age
-rc=$(UNAVAILABLE=1 run)
-check "remote unavailable: exit 1, nothing marked sent" bash -c "[ $rc = 1 ] && [ ! -s $T/var/state/offsite-sent ]"
-check "  and nothing pruned (the old copy is still there)" test -e "$T/remote/spj-2000-01-01_023000.dump.age"
-fresh; oldremote spj-2000-01-01_023000.dump.age
-rc=$(PARTIAL_UPLOAD=spj-2026-12-20_023000.dump run)
-check "interrupted upload (half a copy): exit 1, the incomplete copy removed, not marked sent, nothing pruned" \
-	bash -c "[ $rc = 1 ] && [ ! -e $T/remote/spj-2026-12-20_023000.dump.age ] && ! grep -q 2026-12-20 $T/var/state/offsite-sent && [ -e $T/remote/spj-2000-01-01_023000.dump.age ]"
-rc=$(run)
-check "  the next run sends it complete, exit 0" bash -c "[ $rc = 0 ] && [ -s $T/remote/spj-2026-12-20_023000.dump.age ] && grep -qx spj-2026-12-20_023000.dump $T/var/state/offsite-sent"
-fresh
-rc=$(AMBIGUOUS_UPLOAD=spj-2026-12-20_023000.dump run)
-check "upload reported a failure but the copy is complete: counted as sent (no endless retry)" \
-	bash -c "[ $rc = 0 ] && grep -qx spj-2026-12-20_023000.dump $T/var/state/offsite-sent && grep -q 'remote copy is complete' $T/out"
-fresh; oldremote spj-2000-01-01_023000.dump.age
-rc=$(BAD_VERIFY=spj-2026-12-20_023000.dump run)
-check "remote check fails (copy smaller than sent): exit 1, copy removed, not marked sent, nothing pruned" \
-	bash -c "[ $rc = 1 ] && [ ! -e $T/remote/spj-2026-12-20_023000.dump.age ] && [ ! -s $T/var/state/offsite-sent ] && [ -e $T/remote/spj-2000-01-01_023000.dump.age ]"
 fresh; oldremote spj-2000-01-01_023000.dump.age; mkdir -p "$T/var/state/protected-backups"
 rc=$(run)
 check "protection list unreadable as a list: nothing pruned" bash -c "[ $rc = 1 ] && [ -e $T/remote/spj-2000-01-01_023000.dump.age ]"
 rmdir "$T/var/state/protected-backups"
-fresh; oldremote spj-2000-01-01_023000.dump.age; touch "$T/var/state/FAILED"
-rc=$(run)
-check "a deploy failure open: sends, but prunes nothing" bash -c "[ $rc = 0 ] && [ -e $T/remote/spj-2000-01-01_023000.dump.age ] && [ -s $T/remote/spj-2026-12-20_023000.dump.age ]"
-rm -f "$T/var/state/FAILED"
+for m in FAILED IN_PROGRESS; do
+	fresh; oldremote spj-2000-01-01_023000.dump.age; touch "$T/var/state/$m"
+	rc=$(run)
+	check "a deploy $m marker open: sends, prunes nothing" bash -c "[ $rc = 0 ] && [ -e $T/remote/spj-2000-01-01_023000.dump.age ] && [ -s $T/remote/$D.age ]"
+done
 
 # Recovery from an encrypted copy with the real age tool (where installed): the remote copy decrypts
 # with the private key to exactly the original backup.
-if command -v age-keygen >/dev/null && [ -x "$(command -v age)" ] && [ "$(sed -n 1p "$(command -v age)" 2>/dev/null)" != "#!/bin/sh" ]; then
+if command -v age-keygen >/dev/null && command -v age >/dev/null; then
 	fresh
 	age-keygen -o "$T/key.txt" 2>/dev/null
 	pub=$(age-keygen -y "$T/key.txt")
-	printf 'OFFSITE_AGE_RECIPIENT=%s\nOFFSITE_REMOTE=standin:spj\n' "$pub" > "$T/var/config/offsite.env"
-	rbin=$(mktemp -d); cp "$T/bin/rclone" "$rbin/"
-	PATH="$rbin:$PATH" REMOTE_DIR=$T/remote SPJ_VAR=$T/var sh "$script" > "$T/out" 2>&1; rc=$?
-	age -d -i "$T/key.txt" -o "$T/restored.dump" "$T/remote/spj-2026-12-20_023000.dump.age" 2>/dev/null
+	printf 'OFFSITE_AGE_RECIPIENT=%s\nOFFSITE_REMOTE=%s\n' "$pub" "$REMOTE" > "$T/var/config/offsite.env"
+	rp=$T/rbin; [ -z "$real" ] || rp=/nonexistent
+	PATH="$rp:$PATH" REMOTE_DIR=$T/remote SPJ_VAR=$T/var sh "$script" > "$T/out" 2>&1; rc=$?
+	age -d -i "$T/key.txt" -o "$T/restored.dump" "$T/remote/$D.age" 2>/dev/null
 	check "real age: the encrypted remote copy decrypts with the private key to exactly the original" \
-		bash -c "[ $rc = 0 ] && ! grep -q AGE-STANDIN $T/remote/spj-2026-12-20_023000.dump.age && cmp -s $T/restored.dump $B/spj-2026-12-20_023000.dump"
-	rm -rf "$rbin"
-	printf 'OFFSITE_AGE_RECIPIENT=age1standin\nOFFSITE_REMOTE=standin:spj\n' > "$T/var/config/offsite.env"
+		bash -c "[ $rc = 0 ] && ! grep -q AGE-STANDIN $T/remote/$D.age && cmp -s $T/restored.dump $B/$D"
+	conf
 else
 	if [ -n "${SPJ_REQUIRE_AGE:-}" ]; then check "real age round trip (age must be installed)" false
 	else echo "SKIP: real age round trip (age is not installed)"; fi
 fi
 
 echo
-echo "== offsite tests: $pass passed, $failn failed"
+echo "== offsite tests${real:+ (real rclone)}: $pass passed, $failn failed"
 [ "$failn" = 0 ]

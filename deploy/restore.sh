@@ -14,9 +14,13 @@
 # backup taken before an upgrade, use ./rollback.sh (docs/RELEASE.md); this script refuses an image
 # that has no release command, before anything is changed.
 #
-# On a failure the API and web are started again only when the database is proven as it was and
+# On a failure the API and web are started again only when the live database is positively proven
+# to be the database it was before (restore-db.sh prepare exit 10 and the same identity read again
+# here; after a failed release, the set-aside database put back and checked by identity) and
 # SPJ_WRITERS_STAY_STOPPED is not set (deploy/production/spj-ops sets it while a deploy failure is
-# open). Otherwise they stay stopped (INFRA-01, Correction Round 8).
+# open). Anything else (an unexpected exit, a killed command, a lost reply, an identity that differs
+# or cannot be read) is unresolved: they stay stopped, every database copy is kept, and the script
+# exits 3 (INFRA-01, Correction Rounds 8 and 9). Exit 1: refused or failed with the database as it was.
 set -eu
 
 file="${1:-}"
@@ -45,9 +49,8 @@ case "$schema" in
 		echo "To go back to an earlier version use ./rollback.sh (docs/RELEASE.md). Nothing was changed." >&2
 		exit 1 ;;
 esac
-# No writer may run while the backup replaces the data: stop the API and web first.
-# writers_back: after a failure with the database as it was, start them again, unless a deploy
-# failure is open.
+# writers_back: after a failure with the database proven as it was, start them again, unless a
+# deploy failure is open.
 writers_back() {
 	if [ -n "${SPJ_WRITERS_STAY_STOPPED:-}" ]; then
 		echo "The API and web stay stopped: a deploy failure is open (deploy.sh status)." >&2
@@ -55,29 +58,43 @@ writers_back() {
 		docker compose up -d api web
 	fi
 }
-docker compose stop api web
+# unresolved WHY: the database is not proven as it was. Writers stay stopped, the copies stay.
+unresolved() {
+	echo "RESTORE UNRESOLVED: $1" >&2
+	echo "The API and web stay stopped. Every database copy is kept (restore-db.sh list shows them); check them by hand (docs/RECOVERY.md)." >&2
+	exit 3
+}
+cleanup() { docker compose exec -T db rm -f /tmp/spj-restore.dump /tmp/spj-restore-db.sh >/dev/null 2>&1 || true; }
+identity() { db sh /tmp/spj-restore-db.sh identity 2>/dev/null | sed -n 's/^LIVE=//p'; }
 docker compose exec -T db sh -c 'until pg_isready -U spj -d postgres >/dev/null; do sleep 1; done'
 docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh
+# The live database's identity before anything changes (its oid, or "none").
+id0=$(identity)
+case "$id0" in none | [0-9]*) ;; *) cleanup; echo "The live database cannot be read; nothing was changed." >&2; exit 1 ;; esac
+# No writer may run while the backup replaces the data: stop the API and web first.
+docker compose stop api web
 docker compose cp "$file" db:/tmp/spj-restore.dump
-cleanup() { docker compose exec -T db rm -f /tmp/spj-restore.dump /tmp/spj-restore-db.sh >/dev/null 2>&1 || true; }
 
 prc=0
 out=$(db sh /tmp/spj-restore-db.sh prepare /tmp/spj-restore.dump) || prc=$?
 if [ "$prc" != 0 ]; then
 	echo "$out"
-	cleanup
-	if [ "$prc" = 3 ]; then
-		# restore-db.sh could not put the names back: the live database is not as it was.
-		echo "Restore stopped and the database is NOT as it was (see above). The API and web stay stopped; see docs/RECOVERY.md." >&2
-		exit 1
+	if [ "$prc" = 10 ]; then
+		id1=$(identity)
+		if [ -n "$id1" ] && [ "$id1" = "$id0" ] && printf '%s\n' "$out" | grep -qx "LIVE_UNCHANGED=$id0"; then
+			cleanup
+			writers_back
+			echo "Restore stopped; the database is the same database as before (checked)." >&2
+			exit 1
+		fi
+		unresolved "the restore was refused, but the live database could not be proven to be the one it was (before: $id0, now: ${id1:-unreadable})"
 	fi
-	writers_back
-	echo "Restore stopped; the database was not changed." >&2
-	exit 1
+	unresolved "the restore stopped with exit $prc, so the live database is not proven as it was"
 fi
 cleanup
 echo "$out"
 fallback=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK=//p')
+foid=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK_OID=//p')
 
 # A backup from an earlier version gets this version's migrations and historical updates; the API
 # itself never changes the database when it starts (docs/RELEASE.md).
@@ -87,13 +104,14 @@ if ! docker compose run --rm $release_env api -release; then
 		# stay stopped: the restored database has not been released for this version.
 		echo "The release failed on the restored data. There was no earlier database, so nothing was put back." >&2
 		echo "The API and web stay stopped. Fix the cause and run: docker compose run --rm api -release, then docker compose up -d (docs/RECOVERY.md)." >&2
-		exit 1
+		exit 3
 	fi
 	docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh
-	db sh /tmp/spj-restore-db.sh rollback "$fallback" || {
-		echo "Could not put $fallback back automatically. Keep the API stopped and see docs/RECOVERY.md." >&2
-		exit 1
-	}
+	# Put back by identity: rollback refuses unless $fallback is still the set-aside database and
+	# checks after the renames that the live name is it; the identity is read again here.
+	case "$foid" in [0-9]*) ;; *) unresolved "the set-aside database's identity is unknown, so $fallback was not put back automatically" ;; esac
+	db sh /tmp/spj-restore-db.sh rollback "$fallback" "$foid" || unresolved "could not put $fallback back automatically"
+	[ "$(identity)" = "$foid" ] || unresolved "after putting $fallback back, the live database is not proven to be it"
 	cleanup
 	writers_back
 	echo "The release failed on the restored data, so the database was put back as it was. See the messages above." >&2
