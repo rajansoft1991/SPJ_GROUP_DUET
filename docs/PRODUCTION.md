@@ -332,6 +332,14 @@ changes only this runbook and the handoff): CI run 50505450008, 8 of 8 jobs pass
 50505450005: ShellCheck passed, static tests 53 of 53, scenarios 144 of 144 with the real Dockerfiles.
 Local sandbox (non-root docker-group user, stand-in API image): scenarios 144 of 144.
 
+**Correction Round 7 evidence.** Code and runbook head `3867a10868b8e0cf395b925f6d2ba1ec21ee0574` (the commit after
+it adds only this evidence): CI run 50581333185, 8 of 8 jobs passed; infrastructure run 50581333157:
+ShellCheck passed, static tests 91 of 91, backup publishing 13 of 13, off-server 10 of 10, database proof
+race tests 9 of 9, scenario safety tests 33 of 33, scenarios 182 of 182 with the real Dockerfiles (including
+`cr7`). Local sandbox (non-root docker-group user, stand-in API image): the same counts. The new tests on
+the a367caa code: static 11 failed, scenario `cr7` all 10 checks failed (clean run with `first`, whose
+checks passed), safety tests 3 failed (foreign-owned files, taken-over container, moved image tag).
+
 **Correction Round 6 evidence.** Code head `1c58956a2642cee9dd83393be6a625f5801de6a4` (the commit after it
 changes only this runbook and the handoff): CI run 50533513425, 8 of 8 jobs passed; infrastructure run
 50533513178: ShellCheck passed, static tests 79 of 79, backup publishing 13 of 13, off-server 10 of 10,
