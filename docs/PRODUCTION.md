@@ -44,9 +44,9 @@ Found during the check (not in the list):
 | Path | Owner, mode | Holds |
 |---|---|---|
 | `/opt/spj-group-duet` | spjdeploy | Git checkout; `deploy.sh` checks out each deployed commit (detached). |
-| `/var/lib/spj-group-duet/config` | spjdeploy 750 | `compose.env` (domain, APP_ENV, folders, backup times), `api.env` (non-secret API settings), `offsite.env`. |
+| `/var/lib/spj-group-duet/config` | spjdeploy 750 | `compose.env` (domain, APP_ENV, folders, backup times), `api.env` (non-secret API settings), `offsite.env`, `allowed-ssh-keys` (approved keys with their roles). |
 | `/var/lib/spj-group-duet/secrets` | spjdeploy 700, files 600 | `compose.env` (superuser, runtime and maintenance passwords), `owner.env` (schema owner password), `api.env` (JWT_SECRET, MFA_ENCRYPTION_KEY, SMTP_PASSWORD). |
-| `/var/lib/spj-group-duet/state` | spjdeploy 750 | `current_commit`, `previous_commit`, `FAILED`, `IN_PROGRESS`, `protected-backups`, `deploy.lock`. |
+| `/var/lib/spj-group-duet/state` | spjdeploy 750 | `current_commit`, `previous_commit`, `FAILED`, `IN_PROGRESS`, `protected-backups`, `rolled-back-commits`, `offsite-sent`, `deploy.lock`. None of them may be a link (Correction Round 8: deploys, restores and rollbacks refuse). |
 | `/var/lib/spj-group-duet/backups` | 10001 (the API user) | Database dumps (`plain/`, `meta/` inside). |
 | `/var/log/spj-group-duet` | spjdeploy 750 | `deploy.log` (one JSON line per deploy attempt), `deploy-*.log` (full output, last 50), `ssh-gate.log`, `disk.log`. |
 | Docker volume `spj_db-data` | Docker | PostgreSQL data. `caddy-data` holds the certificates. |
@@ -76,13 +76,17 @@ sh deploy/production/server-check.sh               # PASS / FAIL / UNKNOWN summa
 
 The summary never shows file contents, keys or addresses. It ends with READY only when every check
 passed; FAIL or UNKNOWN lines say what is still open (for example the gate is not installed yet).
+Before the first deploy (no `state/current_commit`), HTTPS that is not served yet is **PENDING**, not a
+failure, and with nothing else open the summary says **READY FOR FIRST DEPLOY** (exit 0). A domain that
+does not resolve, a connection that times out (firewall) or any HTTP answer other than 200 is still a
+FAIL (Correction Round 8).
 
 **Folders, settings, secrets:**
 
 ```bash
 P=/opt/spj-group-duet/deploy/production
 sudo sh $P/spj-ops init-dirs                       # folders and modes
-sh $P/spj-ops init-config app.spjlive.com staging  # staging first (F28); production later
+sh $P/spj-ops init-config app.spjlive.com staging  # staging first (F28); production later (below)
 sh $P/spj-ops gen-secrets                          # never replaces an existing key
 #   then copy /var/lib/spj-group-duet/secrets/* to a safe offline place
 sh $P/spj-ops check                                # files, modes, compose file, API logins
@@ -98,13 +102,22 @@ sudo install -m 0755 -o root -g root $P/ssh-gate.sh /usr/local/sbin/spj-ssh-gate
 # ~spjdeploy/.ssh/authorized_keys, one line per GitHub key:
 #   command="/usr/local/sbin/spj-ssh-gate deploy-key",restrict ssh-ed25519 AAAA... github-deploy
 #   command="/usr/local/sbin/spj-ssh-gate check-key",restrict ssh-ed25519 AAAA... github-check
-# The fingerprints of every key that should stay (the two above and the owner's own), one per line;
-# the server check then proves that no other key (such as the old exposed one) is authorized:
-ssh-keygen -lf ~/.ssh/authorized_keys | awk '{print $2}'   # review, keep only the approved ones
+# The approved keys with their role, one per line "ROLE FINGERPRINT" (Correction Round 8):
+#   deploy SHA256:...   the GitHub deploy key (exactly one)
+#   check  SHA256:...   the GitHub check key (exactly one, a different key)
+#   owner  SHA256:...   the owner's own administration keys in this file (none if he uses another account)
+ssh-keygen -lf ~/.ssh/authorized_keys | awk '{print $2}'   # review; give each approved key its role
 nano /var/lib/spj-group-duet/config/allowed-ssh-keys
 ```
 
-Keep the owner's own administration key without a forced command (or use the provider console).
+Keep the owner's own administration key without a forced command (or use the provider console). The
+server check proves the keys, not only their fingerprints: every key in `authorized_keys` must be on the
+list once; the deploy key must carry exactly `command="/usr/local/sbin/spj-ssh-gate deploy-key",restrict`
+and the check key exactly the `check-key` form (in either order, nothing else); each listed owner key must
+be present without a forced command or `restrict`; `authorized_keys` must not be writable by group or
+others. A missing, doubled, differently restricted, unapproved or unreadable key, a list without exactly
+one deploy and one separate check key, or no readable list keeps the server NOT READY. Only counts are
+printed.
 
 **GitHub (owner, in the repository settings).** Create two environments and give each the owner as a
 required reviewer, then put the secrets into the environment that uses them, so a job outside that
@@ -137,11 +150,42 @@ Off-server backups (after choosing storage, for example Backblaze B2, S3 or Goog
 sudo apt install age rclone
 age-keygen -o spj-backup.key       # ON YOUR OWN PC, not the server; keep the file safe and offline
 sudo rclone config                 # make a remote, for example "spjremote"
-printf 'OFFSITE_AGE_RECIPIENT=age1...\nOFFSITE_REMOTE=spjremote:spj-backups\nOFFSITE_KEEP_DAYS=30\n' \
+printf 'OFFSITE_AGE_RECIPIENT=age1...\nOFFSITE_REMOTE=spjremote:spj-backups\nOFFSITE_KEEP_DAYS=30\nOFFSITE_KEEP_MIN=7\n' \
   | sudo tee /var/lib/spj-group-duet/config/offsite.env
 sudo cp $P/systemd/spj-*.service $P/systemd/spj-*.timer /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now spj-offsite-backup.timer spj-disk-check.timer
 ```
+
+Use a remote folder of its own for SPJ_GROUP_DUET (and a different one for staging): the copies are
+pruned there (section 5), though only this application's file names are ever touched.
+
+**From staging to production** (Correction Round 8; each step waits for the owner's approval). Staging
+and production never share settings, secrets, deploy records, backups or the database. Nothing here
+deletes data automatically; the one destructive step (the staging database volume) is the owner's.
+
+```bash
+sh $P/spj-ops backup-now                       # a last staging backup (it will be archived, not deleted)
+sh $P/spj-ops compose down                     # stop and remove the staging services; NEVER add -v
+docker volume ls                               # the staging database volume is spj_db-data
+docker volume rm spj_db-data                   # DESTRUCTIVE: the owner's own step, after approval
+sh $P/spj-ops promote-production app.spjlive.com   # in a terminal; asks you to type PRODUCTION
+```
+
+`promote-production` refuses (nothing changed) unless the settings are staging settings, no deploy
+failure is open, no state file is a link, no deploy runs, the staging services are gone and the staging
+database volume is gone. It then moves `state/current_commit`, `previous_commit`, `protected-backups`
+and `offsite-sent` into `state/staging-<time>/` (the rollback guard stays in force, with a copy there),
+every staging backup into `backups/staging-<time>/` (production's restore and retention never see them),
+the staging `config/compose.env`, `api.env` and `offsite.env` into `config/staging-<time>/` and the
+staging secrets into `secrets/staging-<time>/` (mode 700), then writes production settings
+(`APP_ENV=production`) and **new** secrets, and records `promote-production` in `deploy.log` (the deploy
+history stays). Afterwards: an offline copy of the new secrets, a new `offsite.env` with a production
+remote folder, `allowed-ssh-keys` stays as it is, the first production deploy by hand
+(`deploy.sh deploy <tip of main>`) on the new empty database, then `spj-ops setup` with the real company.
+
+`init-config` never keeps another environment's settings silently: asked for production over staging
+settings (or for another domain) it refuses and names `promote-production`. `deploy.sh` refuses a new
+empty database while a deployed commit is still recorded, and names `promote-production`.
 
 ## 4. Deploys
 
@@ -235,6 +279,13 @@ are stopped) also counts; that can only turn a back-out into an unresolved stop,
 
 Nothing restores a database automatically: a restore could throw away business entries.
 
+Restores and rollbacks by hand (Correction Round 8): the chosen backup is checked whole (`backup.sh
+verify`) and copied with its checksum compared before anything stops; a truncated or changed file is
+refused with production untouched. While a deploy failure is open (`FAILED` or `IN_PROGRESS`), a failed
+restore or rollback never starts the API or web again; otherwise a failed restore starts them again only
+when the database is proven as it was (never after `restore-db.sh` exit 3: names could not be put back). A rollback is
+refused when no deployed commit is recorded (the commit it goes back from could not be guarded).
+
 **After an unresolved stop** (owner, on the server): read `deploy.sh status` and the deploy log, then either
 fix the cause in a new commit, or restore the protected backup:
 
@@ -265,12 +316,23 @@ Going back to an earlier release uses `spj-ops rollback <before-release file nam
 | Before each release (`api -release`) | `before-release-….dump` | each release with migrations | 30 days |
 | Database Backup screen (manual, uploaded, before-restore) | as the app names them | by people | not deleted by scripts |
 
-Every file is checked after writing (custom: `pg_restore --list` and the schema history table; plain:
-`gzip -t` and pg_dump's closing line) and gets a SHA-256 in `meta/`. Publishing checks every step (Correction Round 5): the move into place, the final file present and the partial file gone, the owner, the checksum written and read back, and a verify of the final file; any failure removes the file and its checksum and the run fails (no `BACKUP=` line, no daily success marker). The daily success marker is written and checked too. The off-server copy (`offsite-backup.sh`) sends every predeploy backup not yet sent, oldest first; a failed encryption or upload is logged and retried on the next run, and the sent list keeps every name still on disk. A dump is not started when the disk
+Every file is checked after writing and gets a SHA-256 in `meta/`. The check (`backup.sh verify`, also
+used before a release and by `spj-ops restore`/`rollback` before anything stops) reads a custom dump to
+its end (`pg_restore --list`, the schema history table, then a full `pg_restore -f /dev/null`: a truncated
+dump keeps a readable table of contents, Correction Round 8), a plain dump with `gzip -t` and pg_dump's
+closing line, and compares every published file with its checksum; a file of this script without one is
+refused. Each run writes into a temporary file of its own and publishes it with a hard link, which
+never replaces an existing file; a second backup in the same second gets the next free name (`-2` …),
+operations take a lock in `meta/`, and a failed run removes only what it made itself (Correction Round 8). Publishing checks every step (Correction Round 5): the move into place, the final file present and the partial file gone, the owner, the checksum written and read back, and a verify of the final file; any failure removes the file and its checksum and the run fails (no `BACKUP=` line, no daily success marker). The daily success marker is written and checked too. The off-server copy (`offsite-backup.sh`) sends the newest daily dumps and every predeploy backup not yet sent, oldest first, each only after it matches its checksum; it checks each upload by its size at the remote. A failed encryption or upload is retried on the next run; an upload that reported a failure but left a complete copy counts as sent; an incomplete copy is removed and sent again. Remote copies are pruned only after a fully successful cycle (everything sent and checked, a daily dump from the last 26 hours, the remote listed, no deploy failure open, a readable protection list), only this application's file names at the top of the remote folder, older than `OFFSITE_KEEP_DAYS`, never the newest `OFFSITE_KEEP_MIN` (7) of each kind and never a copy of a protected backup (Correction Round 8). A dump is not started when the disk
 has less than 4 GB (or twice the database size) free. The newest 3 of each kind and every file listed in
 `state/protected-backups` are always kept. `spj-ops backup-now` takes one straight away.
 
-The backup service reports unhealthy when no daily backup passed in the last 26 hours.
+The backup service's health check (`backup.sh health`) reads evidence kept in `meta/`, so a restart of
+the container never makes an overdue or failed daily backup look healthy (Correction Round 8). Healthy
+only when the last daily backup succeeded within 26 hours and no later one failed (`last-daily-failed`),
+or on a genuinely new install: no daily backup ever taken or failed, no daily dump, and `installed-at`
+(written once, when the service first finds an empty folder) younger than 26 hours. Missing, linked or
+unreadable evidence is unhealthy.
 
 ## 6. GitHub Actions
 
@@ -395,13 +457,13 @@ Each line waits for the owner's explicit approval. Nothing below has been done y
 1. Independent review of PR 46; the owner merges.
 2. First check by the owner on the server (section 3, bootstrap); read the FAIL and UNKNOWN lines.
 3. On the server: `init-dirs`, `init-config … staging`, `gen-secrets`, offline copy of the secrets, `spj-ops check`.
-4. SSH gate with the deploy-key and check-key lines; `allowed-ssh-keys` with only the approved fingerprints.
+4. SSH gate with the deploy-key and check-key lines; `allowed-ssh-keys` with the approved keys and their roles (deploy, check, owner).
 5. GitHub: environments `production-check` and `production` with the owner as required reviewer, and their secrets.
-6. Run **Server check (read-only)** from main; it should end READY apart from what the first deploy creates (HTTPS).
+6. Run **Server check (read-only)** from main; before the first deploy it should end READY FOR FIRST DEPLOY (only HTTPS PENDING).
 7. First deploy as staging, by hand on the server (`deploy.sh deploy <tip of main>`), synthetic data only.
 8. `spj-ops setup` with synthetic company data; test sign-in, MFA, HTTPS, a backup, a restore with `spj-ops restore` (F28).
 9. Off-server backups: storage, `age` key kept offline, timers; restore one encrypted copy on another machine.
-10. Production: a fresh database (removing the staging volume is destructive and needs its own approval), `APP_ENV=production`, then `spj-ops setup` with the real company and super admin.
+10. Production, as in section 3 "From staging to production": last staging backup, services down, the owner removes the staging database volume (destructive, its own approval), `spj-ops promote-production`, new offline secrets copy, first production deploy by hand, then `spj-ops setup` with the real company and super admin.
 11. Turn on automatic deploy: repository variable `SPJ_DEPLOY_ENABLED=true`.
 
 Separate pending decisions or checks, not covered by this PR: RPO 15 minutes (WAL archiving and point-in-time

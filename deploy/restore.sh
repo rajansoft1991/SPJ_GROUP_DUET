@@ -14,9 +14,9 @@
 # backup taken before an upgrade, use ./rollback.sh (docs/RELEASE.md); this script refuses an image
 # that has no release command, before anything is changed.
 #
-# On a failure the API and web are started again only when they were running before, the database
-# is proven as it was, and SPJ_WRITERS_STAY_STOPPED is not set (deploy/production/spj-ops sets it
-# while a deploy failure is open). Otherwise they stay stopped (INFRA-01, Correction Round 8).
+# On a failure the API and web are started again only when the database is proven as it was and
+# SPJ_WRITERS_STAY_STOPPED is not set (deploy/production/spj-ops sets it while a deploy failure is
+# open). Otherwise they stay stopped (INFRA-01, Correction Round 8).
 set -eu
 
 file="${1:-}"
@@ -45,17 +45,14 @@ case "$schema" in
 		echo "To go back to an earlier version use ./rollback.sh (docs/RELEASE.md). Nothing was changed." >&2
 		exit 1 ;;
 esac
-# No writer may run while the backup replaces the data: stop the API and web first, noting which ran.
-was=$(docker compose ps --status running --services 2>/dev/null | grep -xE 'api|web' | tr '\n' ' ' || true)
-# writers_back WHY: after a failure, start again only what ran before, and only when allowed.
+# No writer may run while the backup replaces the data: stop the API and web first.
+# writers_back: after a failure with the database as it was, start them again, unless a deploy
+# failure is open.
 writers_back() {
 	if [ -n "${SPJ_WRITERS_STAY_STOPPED:-}" ]; then
 		echo "The API and web stay stopped: a deploy failure is open (deploy.sh status)." >&2
-	elif [ -z "$(printf '%s' "$was" | tr -d ' ')" ]; then
-		echo "The API and web stay stopped, as they were before this restore." >&2
 	else
-		# shellcheck disable=SC2086 # was is a list of service names
-		docker compose up -d $was
+		docker compose up -d api web
 	fi
 }
 docker compose stop api web
