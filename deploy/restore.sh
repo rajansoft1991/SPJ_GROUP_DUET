@@ -13,6 +13,10 @@
 # This script is for this version's images only. To go back to an earlier version with the safety
 # backup taken before an upgrade, use ./rollback.sh (docs/RELEASE.md); this script refuses an image
 # that has no release command, before anything is changed.
+#
+# On a failure the API and web are started again only when they were running before, the database
+# is proven as it was, and SPJ_WRITERS_STAY_STOPPED is not set (deploy/production/spj-ops sets it
+# while a deploy failure is open). Otherwise they stay stopped (INFRA-01, Correction Round 8).
 set -eu
 
 file="${1:-}"
@@ -41,17 +45,36 @@ case "$schema" in
 		echo "To go back to an earlier version use ./rollback.sh (docs/RELEASE.md). Nothing was changed." >&2
 		exit 1 ;;
 esac
-# No writer may run while the backup replaces the data: stop the API and web first.
+# No writer may run while the backup replaces the data: stop the API and web first, noting which ran.
+was=$(docker compose ps --status running --services 2>/dev/null | grep -xE 'api|web' | tr '\n' ' ' || true)
+# writers_back WHY: after a failure, start again only what ran before, and only when allowed.
+writers_back() {
+	if [ -n "${SPJ_WRITERS_STAY_STOPPED:-}" ]; then
+		echo "The API and web stay stopped: a deploy failure is open (deploy.sh status)." >&2
+	elif [ -z "$(printf '%s' "$was" | tr -d ' ')" ]; then
+		echo "The API and web stay stopped, as they were before this restore." >&2
+	else
+		# shellcheck disable=SC2086 # was is a list of service names
+		docker compose up -d $was
+	fi
+}
 docker compose stop api web
 docker compose exec -T db sh -c 'until pg_isready -U spj -d postgres >/dev/null; do sleep 1; done'
 docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh
 docker compose cp "$file" db:/tmp/spj-restore.dump
 cleanup() { docker compose exec -T db rm -f /tmp/spj-restore.dump /tmp/spj-restore-db.sh >/dev/null 2>&1 || true; }
 
-if ! out=$(db sh /tmp/spj-restore-db.sh prepare /tmp/spj-restore.dump); then
+prc=0
+out=$(db sh /tmp/spj-restore-db.sh prepare /tmp/spj-restore.dump) || prc=$?
+if [ "$prc" != 0 ]; then
 	echo "$out"
 	cleanup
-	docker compose up -d api web
+	if [ "$prc" = 3 ]; then
+		# restore-db.sh could not put the names back: the live database is not as it was.
+		echo "Restore stopped and the database is NOT as it was (see above). The API and web stay stopped; see docs/RECOVERY.md." >&2
+		exit 1
+	fi
+	writers_back
 	echo "Restore stopped; the database was not changed." >&2
 	exit 1
 fi
@@ -75,7 +98,7 @@ if ! docker compose run --rm $release_env api -release; then
 		exit 1
 	}
 	cleanup
-	docker compose up -d api web
+	writers_back
 	echo "The release failed on the restored data, so the database was put back as it was. See the messages above." >&2
 	exit 1
 fi

@@ -50,8 +50,10 @@ jobs:
           deploy/production/tests/static-tests.sh
       - name: Backup publishing with injected failures (real PostgreSQL 17, throwaway containers)
         run: deploy/production/tests/backup-tests.sh
-      - name: Off-server copy sends every unsent backup, with retry (stand-in age and rclone)
-        run: deploy/production/tests/offsite-tests.sh
+      - name: Off-server copy, retention and upload failures (stand-in rclone; real age for the recovery round trip)
+        run: |
+          command -v age >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          SPJ_REQUIRE_AGE=1 deploy/production/tests/offsite-tests.sh
       - name: Database "unchanged" proof and writer stop, race tests (real PostgreSQL 17)
         run: deploy/production/tests/dbproof-tests.sh
       - name: The scenario script never deletes or changes what it did not make (sentinel files, inherited settings)

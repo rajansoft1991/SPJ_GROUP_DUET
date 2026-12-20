@@ -3,7 +3,12 @@
 # deployment user (spjdeploy) from anywhere; init-dirs needs sudo. Nothing here prints a secret.
 #
 #   sudo spj-ops init-dirs            make /var/lib/spj-group-duet/{config,secrets,state,backups} and the log folder
-#   spj-ops init-config               write config/compose.env and config/api.env if missing (no secrets)
+#   spj-ops init-config DOMAIN ENV    write config/compose.env and config/api.env if missing (no secrets);
+#                                     refused when the existing settings are for another environment or domain
+#   spj-ops promote-production DOMAIN staging -> production, in a terminal (docs/PRODUCTION.md): archives the
+#                                     staging settings, secrets, records and backups (nothing deleted), new
+#                                     production settings and secrets; needs the staging stack stopped and
+#                                     the staging database volume removed by hand first
 #   spj-ops gen-secrets               make the passwords and keys if missing; never replaces one
 #   spj-ops check                     settings, file modes and the compose file, without starting anything
 #   spj-ops compose ARGS...           docker compose with the production files and settings
@@ -43,6 +48,17 @@ init-config)
 	domain=${1:-app.spjlive.com}
 	env=${2:-production}
 	case "$env" in staging | production) ;; *) echo "second argument: staging or production" >&2; exit 2 ;; esac
+	# Existing settings are never kept silently for another environment or domain (Correction
+	# Round 8): staging settings must not stay in place when production is asked for.
+	if [ -e "$SPJ_CONFIG_DIR/compose.env" ] || [ -L "$SPJ_CONFIG_DIR/compose.env" ]; then
+		have_env=$(sed -n 's/^APP_ENV=//p' "$SPJ_CONFIG_DIR/compose.env" 2>/dev/null | tail -n 1)
+		have_dom=$(sed -n 's/^DOMAIN=//p' "$SPJ_CONFIG_DIR/compose.env" 2>/dev/null | tail -n 1)
+		if [ -L "$SPJ_CONFIG_DIR/compose.env" ] || [ "$have_env" != "$env" ] || [ "$have_dom" != "$domain" ]; then
+			echo "$SPJ_CONFIG_DIR/compose.env is for ${have_env:-an unknown environment} at ${have_dom:-an unknown domain}, not $env at $domain; nothing was changed." >&2
+			[ "$have_env:$env" != staging:production ] || echo "To move from staging to production: spj-ops promote-production $domain (docs/PRODUCTION.md)." >&2
+			exit 1
+		fi
+	fi
 	write_new "$SPJ_CONFIG_DIR/compose.env" 640 <<EOF
 # Read by docker compose (no secrets here). INFRA-01.
 DOMAIN=$domain
@@ -115,12 +131,20 @@ setup)
 	;;
 restore | rollback)
 	[ $# -ge 1 ] || { echo "usage: spj-ops restore FILE | spj-ops rollback FILE COMMIT" >&2; exit 2; }
+	links=$(state_links)
+	[ -z "$links" ] || { echo "state files are links, which are never read or written through: $(echo $links); nothing was changed" >&2; exit 1; }
 	# Never at the same time as a deploy or a resolve: the deploy lock.
 	exec 9>"$SPJ_STATE_DIR/deploy.lock"
 	flock -n 9 || { echo "a deploy is running; $cmd only after it has ended" >&2; exit 1; }
 	# The deployed-commit record must be trustworthy (lib.sh): a rollback or restore over an empty,
 	# unreadable, malformed or linked record could not guard the right commit.
 	current_check || { echo "the deployed-commit record $SPJ_STATE_DIR/current_commit cannot be trusted ($CURRENT_WHY); fix it by hand first; nothing was changed" >&2; exit 1; }
+	# A rollback must know which commit it goes back from, to guard it (Correction Round 8): with no
+	# deployed commit recorded it is refused. (A restore keeps the code, so it needs none.)
+	if [ "$cmd" = rollback ] && [ -z "$CUR" ]; then
+		echo "no deployed commit is recorded in $SPJ_STATE_DIR/current_commit, so the commit to go back from cannot be guarded; write the deployed commit there by hand first; nothing was changed" >&2
+		exit 1
+	fi
 	file=$1; shift
 	# Backup files belong to the API user (10001) and are not readable by the deployment user, so
 	# the backup service copies the chosen one into the private state folder for the script.
@@ -128,9 +152,20 @@ restore | rollback)
 	case "$name" in *[!A-Za-z0-9._-]* | .*) echo "not a backup file name: $name" >&2; exit 2 ;; esac
 	staged="$SPJ_STATE_DIR/restore-$$-$name"
 	umask 077
-	if ! dc run --rm --no-deps -T --entrypoint cat backup "/backups/$name" < /dev/null > "$staged" || [ ! -s "$staged" ]; then
-		rm -f "$staged"; echo "cannot read $name in $SPJ_BACKUP_DIR" >&2; exit 1
+	# The backup is checked whole before anything stops (Correction Round 8): the archive read to its
+	# end, and its checksum where backup.sh wrote one (always, for its own files). A truncated or
+	# changed file is refused here, with production untouched.
+	if ! dc run --rm --no-deps -T backup verify "/backups/$name" < /dev/null; then
+		echo "$name failed the backup check (truncated, damaged or not matching its checksum); nothing was changed" >&2; exit 1
 	fi
+	want=$(dc run --rm --no-deps -T --entrypoint sha256sum backup "/backups/$name" < /dev/null | cut -d' ' -f1)
+	if ! dc run --rm --no-deps -T --entrypoint cat backup "/backups/$name" < /dev/null > "$staged" || [ ! -s "$staged" ] ||
+		[ "${#want}" != 64 ] || [ "$(sha256sum < "$staged" | cut -d' ' -f1)" != "$want" ]; then
+		rm -f "$staged"; echo "cannot copy $name from $SPJ_BACKUP_DIR whole; nothing was changed" >&2; exit 1
+	fi
+	# While a deploy failure is open, a failed restore or rollback must not start the API or web
+	# (restore.sh; rollback.sh never starts them on a failure).
+	if [ -e "$SPJ_STATE_DIR/FAILED" ] || [ -e "$SPJ_STATE_DIR/IN_PROGRESS" ]; then export SPJ_WRITERS_STAY_STOPPED=1; fi
 	owner_url
 	# Rollback guard (lib.sh) before anything changes: the rolled-back-from commit and the commit of
 	# an open failed or interrupted deploy never come back automatically. If that cannot be recorded,
@@ -173,7 +208,67 @@ restore | rollback)
 	exit "$rc"
 	;;
 backup-now) dc exec -T backup /bin/sh /backup.sh now ;;
+promote-production)
+	# Staging -> production (Correction Round 8, docs/PRODUCTION.md "From staging to production").
+	# Nothing is deleted here: the operator stops staging and removes its database volume by hand
+	# (after a final backup); this command then archives staging's settings, secrets, records and
+	# backups into staging-<time> folders and writes new production settings and secrets.
+	domain=${1:-}
+	[ -n "$domain" ] || { echo "usage: spj-ops promote-production DOMAIN" >&2; exit 2; }
+	case "$domain" in *[!A-Za-z0-9.-]* | .* | *.) echo "not a domain name: $domain" >&2; exit 2 ;; esac
+	[ -t 0 ] || { echo "run promote-production in a terminal on the server" >&2; exit 1; }
+	links=$(state_links)
+	[ -z "$links" ] || { echo "state files are links: $(echo $links); nothing was changed" >&2; exit 1; }
+	have_env=$(sed -n 's/^APP_ENV=//p' "$SPJ_CONFIG_DIR/compose.env" 2>/dev/null | tail -n 1)
+	[ "$have_env" = staging ] && [ ! -L "$SPJ_CONFIG_DIR/compose.env" ] ||
+		{ echo "$SPJ_CONFIG_DIR/compose.env is not a staging setting (APP_ENV=${have_env:-unreadable}); nothing was changed" >&2; exit 1; }
+	exec 9>"$SPJ_STATE_DIR/deploy.lock"
+	flock -n 9 || { echo "a deploy is running; nothing was changed" >&2; exit 1; }
+	if [ -e "$SPJ_STATE_DIR/FAILED" ] || [ -e "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
+		echo "a deploy failure is open on staging; resolve it first (deploy.sh resolve); nothing was changed" >&2; exit 1
+	fi
+	[ -z "$(dc ps -a -q 2>/dev/null)" ] ||
+		{ echo "the staging services still exist; stop and remove them first: spj-ops compose down (without -v); nothing was changed" >&2; exit 1; }
+	proj=$(dc config 2>/dev/null | sed -n 's/^name: //p' | head -n 1)
+	[ -n "$proj" ] || { echo "the compose project name cannot be read; nothing was changed" >&2; exit 1; }
+	if [ -n "$(docker volume ls -q --filter "label=com.docker.compose.project=$proj" --filter label=com.docker.compose.volume=db-data)" ]; then
+		echo "the staging database volume still exists; production never starts on staging data. After a final staging backup, remove it by hand (docs/PRODUCTION.md); nothing was changed" >&2; exit 1
+	fi
+	printf 'Staging settings, secrets, deploy records and backups go into staging-<time> archives and new\nproduction settings and secrets are made for %s. Type PRODUCTION to go on: ' "$domain"
+	read -r answer
+	[ "$answer" = PRODUCTION ] || { echo "not confirmed; nothing was changed"; exit 1; }
+	ts=$(date -u +%Y%m%dT%H%M%SZ)
+	done_list=
+	part() { echo "STOPPED part-way: $1. Already archived: ${done_list:-nothing}. Nothing was deleted; finish by hand (docs/PRODUCTION.md)." >&2; exit 1; }
+	umask 077
+	mkdir "$SPJ_STATE_DIR/staging-$ts" "$SPJ_CONFIG_DIR/staging-$ts" "$SPJ_SECRETS_DIR/staging-$ts" || part "the archive folders could not be made"
+	# Deploy records go; the rollback guard stays in force (a copy goes with the archive).
+	for f in current_commit previous_commit protected-backups offsite-sent; do
+		[ ! -e "$SPJ_STATE_DIR/$f" ] || mv "$SPJ_STATE_DIR/$f" "$SPJ_STATE_DIR/staging-$ts/" || part "could not archive $f"
+	done
+	[ ! -e "$SPJ_GUARD" ] || cp -p "$SPJ_GUARD" "$SPJ_STATE_DIR/staging-$ts/" || part "could not copy the rollback guard"
+	done_list="deploy records"
+	# Staging backups (owned by the API user) are moved by the backup service, which can write there.
+	dc run --rm --no-deps -T --entrypoint sh backup -c 'set -e; cd /backups; mkdir "staging-$1"; for e in * .[!.]*; do [ -e "$e" ] || continue; case "$e" in staging-*) continue ;; esac; mv "$e" "staging-$1/"; done' sh "$ts" < /dev/null ||
+		part "could not archive the staging backups"
+	done_list="$done_list, backups"
+	for f in compose.env api.env offsite.env; do
+		[ ! -e "$SPJ_CONFIG_DIR/$f" ] || mv "$SPJ_CONFIG_DIR/$f" "$SPJ_CONFIG_DIR/staging-$ts/" || part "could not archive config/$f"
+	done
+	done_list="$done_list, settings"
+	for f in compose.env api.env owner.env; do
+		[ ! -e "$SPJ_SECRETS_DIR/$f" ] || mv "$SPJ_SECRETS_DIR/$f" "$SPJ_SECRETS_DIR/staging-$ts/" || part "could not archive secrets/$f"
+	done
+	done_list="$done_list, secrets"
+	sh "$0" init-config "$domain" production || part "the production settings could not be written"
+	sh "$0" gen-secrets || part "the production secrets could not be made"
+	mkdir -p "$SPJ_LOG_DIR"
+	printf '{"time":"%s","commit":"","previous":"","run":"","result":"promote-production","schema_before":"","schema_after":"","backup":"","seconds":0,"detail":"staging archived as staging-%s; production settings for %s"}\n' \
+		"$(now_utc)" "$ts" "$domain" >> "$SPJ_LOG_DIR/deploy.log"
+	echo "Staging archived as staging-$ts (state, config, secrets, backups). Production settings and new secrets are in place."
+	echo "Next: offline copy of the new secrets, offsite.env for a production remote path, then the first deploy by hand (docs/PRODUCTION.md)."
+	;;
 *)
-	sed -n '2,14p' "$0"
+	sed -n '2,18p' "$0"
 	;;
 esac

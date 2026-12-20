@@ -5,7 +5,10 @@
 # name and a short fact it chose itself (counts, versions, port numbers, modes). It never prints file
 # contents, configuration files, key material, key comments, host names, addresses, environment values
 # or raw command output, and it writes no temporary file. The last line says READY only when every
-# check passed; any FAIL or UNKNOWN makes it NOT READY and the exit status 1.
+# check passed; any FAIL or UNKNOWN makes it NOT READY and the exit status 1. Before the first deploy
+# (no deployed commit recorded), HTTPS that is not served yet is PENDING, not a failure: with nothing
+# else open the last line says READY FOR FIRST DEPLOY (exit 0). A domain that does not resolve, a
+# connection that times out or any HTTP answer other than 200 is a FAIL even then.
 #
 # Runs as the deployment user: on the server by the owner (sh deploy/production/server-check.sh),
 # or through the check-only SSH gate ("check"). Paths can be moved for tests.
@@ -19,10 +22,10 @@ GATE=${SPJ_GATE:-/usr/local/sbin/spj-ssh-gate}
 ALLOWED_KEYS=${SPJ_ALLOWED_KEYS:-$SPJ_VAR/config/allowed-ssh-keys}
 SSH_PORT=${SPJ_SSH_PORT:-22}
 
-npass=0 nfail=0 nunknown=0
+npass=0 nfail=0 nunknown=0 npending=0
 # r STATE NAME FACT: FACT must be text this script made (numbers, versions, fixed words).
 r() {
-	case "$1" in PASS) npass=$((npass + 1)) ;; FAIL) nfail=$((nfail + 1)) ;; *) set -- UNKNOWN "$2" "$3"; nunknown=$((nunknown + 1)) ;; esac
+	case "$1" in PASS) npass=$((npass + 1)) ;; FAIL) nfail=$((nfail + 1)) ;; PENDING) npending=$((npending + 1)) ;; *) set -- UNKNOWN "$2" "$3"; nunknown=$((nunknown + 1)) ;; esac
 	fact=$(printf '%s' "$3" | tr -cd 'A-Za-z0-9 .,:=/%()<>+_-' | cut -c1-120)
 	printf '%-7s %s: %s\n' "$1" "$2" "$fact"
 }
@@ -92,25 +95,69 @@ pa=$(sshv passwordauthentication)
 case "$pa" in no) r PASS "ssh password login" off ;; yes) r FAIL "ssh password login" on ;; *) r UNKNOWN "ssh password login" "not readable" ;; esac
 rl=$(sshv permitrootlogin)
 case "$rl" in no | prohibit-password | without-password) r PASS "ssh root login" "$rl" ;; yes) r FAIL "ssh root login" yes ;; *) r UNKNOWN "ssh root login" "not readable" ;; esac
-if [ -r "$AUTH_KEYS" ]; then
-	total=0 gated=0 restricted=0 unlisted=0 listed=0
-	while IFS= read -r line; do
-		case "$line" in "" | "#"*) continue ;; esac
-		total=$((total + 1))
-		case "$line" in *"command=\"$GATE "* | *"command=\"$GATE\""*) gated=$((gated + 1)) ;; esac
-		case "$line" in *restrict*) restricted=$((restricted + 1)) ;; esac
-		if [ -r "$ALLOWED_KEYS" ]; then
-			fp=$(printf '%s\n' "$line" | ssh-keygen -lf - 2>/dev/null | awk '{print $2}')
-			if [ -n "$fp" ] && grep -qxF "$fp" "$ALLOWED_KEYS"; then listed=$((listed + 1)); else unlisted=$((unlisted + 1)); fi
+# Authorized keys against the owner's list of approved keys, one per line "ROLE FINGERPRINT":
+#   deploy SHA256:...   exactly one: the GitHub deploy key, only command="GATE deploy-key",restrict
+#   check  SHA256:...   exactly one, a different key: the GitHub check key, only command="GATE check-key",restrict
+#   owner  SHA256:...   the owner's own administration keys (none if the owner uses another account
+#                       or the provider console): each must be present and keep full access
+# Every key in authorized_keys must be on the list once, with the restrictions of its role; anything
+# missing, doubled, differently restricted or not readable keeps the server NOT READY. Only counts
+# are printed, never a key, fingerprint or comment.
+keyopts() { # the options in front of the key type of one authorized_keys line ("" when none)
+	printf '%s\n' "$1" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^(ssh-|ecdsa-|sk-)/) { o = ""; for (j = 1; j < i; j++) o = o (j > 1 ? " " : "") $j; print o; exit } }'
+}
+gated_as() { # gated_as OPTIONS MODE: exactly the gate with MODE plus restrict, nothing else
+	[ "$1" = "command=\"$GATE $2\",restrict" ] || [ "$1" = "restrict,command=\"$GATE $2\"" ]
+}
+if [ ! -r "$ALLOWED_KEYS" ] || [ -L "$ALLOWED_KEYS" ] || [ ! -f "$ALLOWED_KEYS" ]; then
+	r UNKNOWN "approved key list" "no readable owner list of approved keys (role and fingerprint) yet"
+	r UNKNOWN "authorized keys" "not checked without the approved key list"
+else
+	ldeploy=0 lcheck=0 lowner=0 lbad=0 ldup=0
+	while read -r role fp rest; do
+		case "$role" in "" | "#"*) continue ;; esac
+		case "$role:$fp:$rest" in deploy:SHA256:?*: | check:SHA256:?*: | owner:SHA256:?*:) ;; *) lbad=$((lbad + 1)); continue ;; esac
+		[ "$(awk -v f="$fp" '$2 == f' "$ALLOWED_KEYS" | wc -l)" = 1 ] || ldup=$((ldup + 1))
+		case "$role" in deploy) ldeploy=$((ldeploy + 1)) ;; check) lcheck=$((lcheck + 1)) ;; owner) lowner=$((lowner + 1)) ;; esac
+	done < "$ALLOWED_KEYS"
+	if [ "$lbad" = 0 ] && [ "$ldup" = 0 ] && [ "$ldeploy" = 1 ] && [ "$lcheck" = 1 ]; then
+		r PASS "approved key list" "1 deploy key, 1 separate check key, $lowner owner keys"
+	else
+		r FAIL "approved key list" "$ldeploy deploy, $lcheck check (1 each needed), $ldup listed twice, $lbad unreadable lines"
+	fi
+	if [ -r "$AUTH_KEYS" ] && [ -f "$AUTH_KEYS" ]; then
+		total=0 bad=0 unlisted=0 dup=0 nodeploy=0 nocheck=0 deploy=0 check=0 owners=0 ownerlimited=0
+		while IFS= read -r line; do
+			case "$line" in "" | "#"*) continue ;; esac
+			total=$((total + 1))
+			fp=$(printf '%s\n' "$line" | ssh-keygen -lf - 2>/dev/null | awk 'NR == 1 {print $2}')
+			[ -n "$fp" ] || { bad=$((bad + 1)); continue; }
+			n=0
+			while IFS= read -r other; do
+				case "$other" in "" | "#"*) continue ;; esac
+				[ "$(printf '%s\n' "$other" | ssh-keygen -lf - 2>/dev/null | awk 'NR == 1 {print $2}')" != "$fp" ] || n=$((n + 1))
+			done < "$AUTH_KEYS"
+			[ "$n" = 1 ] || dup=$((dup + 1))
+			role=$(awk -v f="$fp" '$2 == f {print $1; exit}' "$ALLOWED_KEYS")
+			opts=$(keyopts "$line")
+			case "$role" in
+			deploy) if gated_as "$opts" deploy-key; then deploy=$((deploy + 1)); else nodeploy=$((nodeploy + 1)); fi ;;
+			check) if gated_as "$opts" check-key; then check=$((check + 1)); else nocheck=$((nocheck + 1)); fi ;;
+			owner) case "$opts" in *command=* | *restrict*) ownerlimited=$((ownerlimited + 1)) ;; *) owners=$((owners + 1)) ;; esac ;;
+			*) unlisted=$((unlisted + 1)) ;;
+			esac
+		done < "$AUTH_KEYS"
+		akm=$(mode "$AUTH_KEYS")
+		# authorized_keys must not be writable by the group or others (as sshd's StrictModes requires)
+		case "$akm" in [0-7][0145][0145]) akw=0 ;; *) akw=1 ;; esac
+		if [ "$total" -gt 0 ] && [ "$bad$unlisted$dup$nodeploy$nocheck$ownerlimited$akw" = 0000000 ] && [ "$deploy" = 1 ] && [ "$check" = 1 ] \
+			&& [ "$owners" = "$lowner" ] && [ "$lbad$ldup$ldeploy$lcheck" = 0011 ]; then
+			r PASS "authorized keys" "$total keys: deploy and check keys gated and restricted, $owners owner keys with full access"
+		else
+			r FAIL "authorized keys" "$total keys, $unlisted unapproved, $dup doubled, $bad unreadable, deploy ok $deploy bad $nodeploy, check ok $check bad $nocheck, owner full $owners of $lowner, mode $akm"
 		fi
-	done < "$AUTH_KEYS"
-	if [ "$total" -gt 0 ]; then r PASS "authorized keys" "$total keys, $gated through the gate, $restricted restricted"
-	else r FAIL "authorized keys" "none"; fi
-	if [ -r "$ALLOWED_KEYS" ]; then
-		if [ "$unlisted" = 0 ] && [ "$total" -gt 0 ]; then r PASS "only approved keys (old key gone)" "$listed of $total on the owner's list"
-		else r FAIL "only approved keys (old key gone)" "$unlisted of $total keys not on the owner's list"; fi
-	else r UNKNOWN "only approved keys (old key gone)" "no owner list of approved key fingerprints yet"; fi
-else r UNKNOWN "authorized keys" "not readable"; fi
+	else r UNKNOWN "authorized keys" "not readable"; fi
+fi
 if [ -x "$GATE" ] && [ "$(owner "$GATE")" = root ] && [ "$(mode "$GATE")" = 755 ]; then r PASS "ssh gate" "installed, root-owned, 755"
 elif [ -e "$GATE" ]; then r FAIL "ssh gate" "present but owner $(owner "$GATE") mode $(mode "$GATE")"
 else r FAIL "ssh gate" "not installed"; fi
@@ -145,17 +192,33 @@ elif [ -e "$SPJ_VAR/state/IN_PROGRESS" ]; then r FAIL "deploy state" "a deploy i
 else r PASS "deploy state" "no unresolved failure"; fi
 
 # --- https ---
-code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "https://$DOMAIN/api/v1/health/live" 2>/dev/null | tr -cd '0-9')
-case "$code" in 200) r PASS "https health" "200" ;; "" | 000) r FAIL "https health" "no answer" ;; *) r FAIL "https health" "HTTP $code" ;; esac
+# Never deployed: no current_commit record (a record that is a link, empty or unreadable counts as
+# deployed, so HTTPS is required).
+if [ -e "$SPJ_VAR/state/current_commit" ] || [ -L "$SPJ_VAR/state/current_commit" ]; then first=no; else first=yes; fi
+crc=0
+code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "https://$DOMAIN/api/v1/health/live" 2>/dev/null) || crc=$?
+code=$(printf '%s' "$code" | tr -cd '0-9')
+case "$crc:$code" in
+0:200) r PASS "https health" "200" ;;
+6:*) r FAIL "https health" "the domain does not resolve" ;;
+28:*) r FAIL "https health" "no answer in 10 seconds (firewall or port 443 closed)" ;;
+7:* | 35:* | 60:*) if [ "$first" = yes ]; then r PENDING "https health" "not served yet: expected before the first deploy"; else r FAIL "https health" "not served (curl $crc)"; fi ;;
+*) case "$code" in "" | 000) r FAIL "https health" "no answer (curl $crc)" ;; *) r FAIL "https health" "HTTP $code" ;; esac ;;
+esac
 end=$(echo | timeout 10 openssl s_client -connect "$DOMAIN:443" -servername "$DOMAIN" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | sed 's/^notAfter=//')
 if [ -n "$end" ] && es=$(date -d "$end" +%s 2>/dev/null); then
 	days=$(( (es - $(date +%s)) / 86400 ))
 	if [ "$days" -ge 14 ]; then r PASS "https certificate" "$days days left"; else r FAIL "https certificate" "$days days left"; fi
+elif [ "$first" = yes ] && [ "$crc" != 6 ] && [ "$crc" != 28 ]; then r PENDING "https certificate" "none yet: Caddy gets it at the first deploy"
 else r FAIL "https certificate" "none served yet"; fi
 
-if [ "$nfail" = 0 ] && [ "$nunknown" = 0 ]; then
+if [ "$nfail" = 0 ] && [ "$nunknown" = 0 ] && [ "$npending" = 0 ]; then
 	echo "SUMMARY: $npass PASS, 0 FAIL, 0 UNKNOWN: READY"
 	exit 0
 fi
-echo "SUMMARY: $npass PASS, $nfail FAIL, $nunknown UNKNOWN: NOT READY"
+if [ "$nfail" = 0 ] && [ "$nunknown" = 0 ]; then
+	echo "SUMMARY: $npass PASS, $npending PENDING (HTTPS before the first deploy), 0 FAIL, 0 UNKNOWN: READY FOR FIRST DEPLOY"
+	exit 0
+fi
+echo "SUMMARY: $npass PASS, $npending PENDING, $nfail FAIL, $nunknown UNKNOWN: NOT READY"
 exit 1

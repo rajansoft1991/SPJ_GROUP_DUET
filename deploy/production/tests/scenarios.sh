@@ -71,15 +71,15 @@ fault() { mkdir -p "$SPJ_FAULT_DIR"; printf '%s' "${2:-}" > "$SPJ_FAULT_DIR/$1";
 nofault() { rm -rf "$SPJ_FAULT_DIR"; }
 
 # Production-like sentinels: the real names (project "spj", volume spj_pgdata, network spj_default,
-# container spj-db-1, images spj-api:latest and spj-web:latest). Made only where missing (and removed
-# again at the end); whatever exists is recorded, and must be exactly the same after the run.
+# container spj-db-1; images spj-api:latest and spj-web:latest are recorded, never made). Made only
+# where missing (and removed again at the end); whatever exists is recorded, and must be exactly the
+# same after the run.
 # Each one is listed BEFORE it is made: a signal handled between making and listing would leak it.
-# Each carries this run's owner label (images: the image id they were tagged to), and cleanup removes
+# Each carries this run's owner label, and cleanup removes
 # only what still carries it (Correction Round 7): a resource someone else made or took over by the
 # same name meanwhile (a real "spj" project started on this engine) is left alone.
 sentinel_made=()
 OWNL=org.spj-group-duet.test-owner
-sentinel_img=''
 owned_by_run() { # owned_by_run KIND NAME (container labels sit under .Config)
 	local l=.Labels; [ "$1" = container ] && l=.Config.Labels
 	[ "$(docker "$1" inspect -f "{{ index $l \"$OWNL\" }}" "$2" 2>/dev/null)" = "$own" ]
@@ -98,22 +98,27 @@ sentinel_setup() {
 		echo "REFUSED: running containers of the production project 'spj' exist on this Docker engine" >&2; exit 2
 	fi
 	docker image inspect postgres:17-alpine >/dev/null 2>&1 || docker pull -q postgres:17-alpine >/dev/null
+	# Ownership is checked BEFORE anything is written to a sentinel (Correction Round 8): "docker volume
+	# create" on a name that appeared meanwhile succeeds silently without our label, so the file goes
+	# into the volume only once it carries this run's label; the container is made only on a volume
+	# and network this run made. No image tags are made: "docker tag" would overwrite a tag that
+	# appeared meanwhile; the images are only recorded (absent before must be absent after).
 	if ! docker volume inspect spj_pgdata >/dev/null 2>&1; then
 		sentinel_made+=(volume:spj_pgdata); docker volume create --label com.docker.compose.project=spj --label "$OWNL=$own" spj_pgdata >/dev/null
-		docker run --rm -v spj_pgdata:/d postgres:17-alpine sh -c 'echo "production sentinel $(date -u)" > /d/SENTINEL' >/dev/null
+		if owned_by_run volume spj_pgdata; then
+			docker run --rm -v spj_pgdata:/d postgres:17-alpine sh -c 'echo "production sentinel $(date -u)" > /d/SENTINEL' >/dev/null
+		else
+			echo "REFUSED: a volume spj_pgdata that is not this run's appeared while the test started" >&2; exit 2
+		fi
 	fi
 	if ! docker network inspect spj_default >/dev/null 2>&1; then
 		sentinel_made+=(network:spj_default); docker network create --label com.docker.compose.project=spj --label "$OWNL=$own" spj_default >/dev/null
 	fi
-	if ! docker container inspect spj-db-1 >/dev/null 2>&1; then
+	if ! docker container inspect spj-db-1 >/dev/null 2>&1 && owned_by_run volume spj_pgdata && owned_by_run network spj_default; then
 		sentinel_made+=(container:spj-db-1)
 		docker create --name spj-db-1 --label com.docker.compose.project=spj --label com.docker.compose.service=db --label "$OWNL=$own" \
 			--network spj_default -v spj_pgdata:/var/lib/postgresql/data postgres:17-alpine sleep 1d >/dev/null
 	fi
-	sentinel_img=$(docker image inspect -f '{{.Id}}' postgres:17-alpine)
-	for i in spj-api:latest spj-web:latest; do
-		if ! docker image inspect "$i" >/dev/null 2>&1; then sentinel_made+=("image:$i"); docker tag postgres:17-alpine "$i"; fi
-	done
 	sentinel_state > "$T/sentinel.before"
 }
 sentinel_remove() {
@@ -138,9 +143,6 @@ sentinel_remove() {
 					sleep 1
 				done
 				! docker volume inspect "$n" >/dev/null 2>&1 || echo "left alone: volume $n is not this run's any more or is in use" >&2 ;;
-			image:*)
-				if [ -n "$sentinel_img" ] && [ "$(docker image inspect -f '{{.Id}}' "$n" 2>/dev/null)" = "$sentinel_img" ]; then docker image rm "$n" >/dev/null 2>&1
-				elif docker image inspect "$n" >/dev/null 2>&1; then echo "left alone: image tag $n points to another image now" >&2; fi ;;
 		esac
 	done
 	sentinel_made=()
@@ -843,6 +845,69 @@ if want cr7; then
 	check "  serving" serving
 fi
 
+# --- Correction Round 8: damaged backups are refused before anything stops; a failed restore keeps
+# writers stopped while a deploy failure is open; a rollback needs a recorded deployed commit ---
+if want cr8; then
+	S=$SPJ_VAR/state CC=$SPJ_VAR/state/current_commit
+	newest_pre() { dcp run --rm --no-deps -T --entrypoint sh backup -c 'cd /backups && ls -1t spj-predeploy-*.dump | head -n 1' < /dev/null; }
+	newest_br() { dcp run --rm --no-deps -T --entrypoint sh backup -c 'ls -1t /backups/before-release-*.dump | head -n 1' < /dev/null | xargs -n1 basename; }
+	restore() { printf 'RESTORE\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" restore "$1") > "$T/restore.log" 2>&1; }
+	running() { [ "$(state api)" = running ] || [ "$(state web)" = running ]; }
+	a=$(current); s0=$(schema)
+	# 1. A truncated copy (its checksum copied from the original) and a changed one: refused before
+	# any stop, production serving throughout.
+	p=$(newest_pre)
+	dcp run --rm --no-deps -T --entrypoint sh backup -c "cd /backups && s=\$(stat -c %s $p) && head -c \$((s - 64)) $p > cut-$p && sed 's/ $p\$/ cut-$p/' meta/$p.sha256 > meta/cut-$p.sha256 && cp $p chg-$p && printf X | dd of=chg-$p bs=1 seek=\$((s / 2)) conv=notrunc 2>/dev/null && sed 's/ $p\$/ chg-$p/' meta/$p.sha256 > meta/chg-$p.sha256" < /dev/null
+	for k in cut chg; do
+		restore "$k-$p"; rrc=$?
+		check "restore of a damaged backup ($k): refused before anything stops" bash -c "[ $rrc != 0 ] && grep -q 'failed the backup check' $T/restore.log && [ \"$(health api)\" = healthy ] && [ \"$(schema)\" = $s0 ]"
+	done
+	dcp run --rm --no-deps -T --entrypoint sh backup -c "cd /backups && rm -f cut-$p chg-$p meta/cut-$p.sha256 meta/chg-$p.sha256" < /dev/null
+	# 2. No deploy failure open, writers running: a failed restore starts them again as before.
+	fault restore-prepare-fails
+	restore "$p"; rrc=$?
+	nofault
+	wait_serving
+	check "failed restore with no deploy failure open: API and web started again as they were" bash -c "[ $rrc != 0 ] && grep -q 'database was not changed' $T/restore.log && [ \"$(health api)\" = healthy ]"
+	# 3. A rollback with no deployed commit recorded is refused (it could not guard the commit).
+	mv "$CC" "$T/cc.saved"
+	br=$(newest_br)
+	printf 'ROLLBACK\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" rollback "$br" "$a") > "$T/rollback.log" 2>&1; rrc=$?
+	check "rollback with no deployed commit recorded: refused, nothing changed" bash -c "[ $rrc != 0 ] && grep -q 'no deployed commit is recorded' $T/rollback.log && ! grep -q 'Rolled back to' $T/rollback.log && [ ! -e $CC ] && [ \"$(health api)\" = healthy ]"
+	mv "$T/cc.saved" "$CC"
+	# 3b. A state file that is a link is never read or written through: a dangling IN_PROGRESS link
+	# (which "-f" does not see) and a linked protection list refuse the deploy before any change.
+	echo "s $(date +%s)" >> "$work/docs/ENVIRONMENTS.md"; t=$(commit "test: deploy with a linked state file")
+	for n in IN_PROGRESS protected-backups; do
+		[ ! -e "$S/$n" ] || mv "$S/$n" "$T/$n.saved"
+		ln -s "$T/made-through-$n" "$S/$n"
+		SSH_ORIGINAL_COMMAND="deploy $t 122" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1; arc=$?
+		check "state file $n is a dangling link: deploy refused, nothing made at the link's target" bash -c "[ $arc != 0 ] && grep -q 'state files are links' $T/last.log && [ ! -e $T/made-through-$n ] && [ \"$(current)\" = $a ]"
+		rm -f "$S/$n"; [ ! -e "$T/$n.saved" ] || mv "$T/$n.saved" "$S/$n"
+	done
+	SSH_ORIGINAL_COMMAND="deploy $t 123" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1
+	check "  with the links gone the deploy runs" bash -c "[ \"$(last_result)\" = deployed ] && [ \"$(current)\" = $t ]"
+	# 4. A deploy failure open (writers stopped): a failed restore, at either step, keeps them stopped.
+	add_mig infra01_cr8 "CREATE TABLE infra01_cr8_probe (id int);"
+	b=$(commit "test: release with a migration that then fails its checks (cr8)")
+	fault ready-fails
+	SPJ_HEALTH_WAIT=45 deploy "$b" 120
+	nofault
+	check "unresolved deploy for the restore tests: writers stopped, FAILED open" unresolved_now
+	pb=$(head -n 1 "$S/protected-backups")
+	for f in restore-prepare-fails restore-release-fails; do
+		fault "$f"
+		restore "$pb"; rrc=$?
+		nofault
+		sleep 3
+		check "failed restore ($f) while a deploy failure is open: API and web stay stopped, FAILED kept" bash -c "[ $rrc != 0 ] && grep -q 'stay stopped' $T/restore.log && ! { [ \"$(state api)\" = running ] || [ \"$(state web)\" = running ]; } && [ -f $S/FAILED ]"
+	done
+	# B's migration is in the database (the failed restore put it back as it was): move on to B.
+	check "  operator moves on to B and resolves" move_on "$b"
+	echo "c $(date +%s)" >> "$work/docs/ENVIRONMENTS.md"; c=$(commit "test: after the cr8 restore tests"); deploy "$c" 121
+	check "  deploy after recovery" test "$(current)" = "$c"
+fi
+
 if want health; then
 	# A new version that writes while it runs is never backed out (Correction Round 4). The API sends
 	# pending security notifications once a minute (it marks them notified: a write), so the
@@ -887,6 +952,57 @@ if want reboot; then
 	# Docker restarts every service by its restart policy; a fail-closed stop survives the restart.
 	docker restart ${SPJT}-db-1 ${SPJT}-api-1 ${SPJT}-web-1 ${SPJT}-caddy-1 ${SPJT}-backup-1 >/dev/null
 	check "restart: all services healthy again" bash -c "for i in \$(seq 60); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' ${SPJT}-api-1)\" = healthy ] && [ \"\$(docker inspect -f '{{.State.Health.Status}}' ${SPJT}-web-1)\" = healthy ] && exit 0; sleep 3; done; exit 1"
+fi
+
+if want promote; then
+	# Staging -> production (Correction Round 8, C4), on this run's own project only: the settings,
+	# secrets, records and backups of staging are archived, never deleted; the staging database is
+	# removed only by the operator (here: this run's own volume) and production starts empty.
+	tip=$(current)
+	if [ -z "$tip" ]; then tip=$(git -C "$work" rev-parse HEAD); git -C "$SPJ_ROOT" checkout -q --detach "$tip"; deploy "$tip" 140; tip=$(current); fi
+	wait_serving
+	dcp exec -T db psql -X -q -U spj -d spj -c "CREATE TABLE public.zz_staging_marker (x int); INSERT INTO public.zz_staging_marker VALUES (1)" >/dev/null
+	sh "$P/spj-ops" backup-now >/dev/null 2>&1
+	stg_api=$(sha256sum < "$SPJ_VAR/secrets/api.env"); stg_guard=$(sha256sum < "$SPJ_VAR/state/rolled-back-commits" 2>/dev/null || echo none)
+	logn=$(wc -l < "$SPJ_LOG_DIR/deploy.log")
+	ndumps=$(dcp run --rm --no-deps -T --entrypoint sh backup -c 'ls /backups/*.dump 2>/dev/null | wc -l' < /dev/null)
+	promote() { printf '%s\n' "$1" | script -qc "sh $P/spj-ops promote-production app.example.test" /dev/null > "$T/promote.log" 2>&1; }
+	rc=0; sh "$P/spj-ops" init-config app.example.test production > "$T/ic.log" 2>&1 || rc=$?
+	check "promote: init-config production over staging settings refused, staging kept" \
+		bash -c "[ $rc = 1 ] && grep -qx APP_ENV=staging $SPJ_VAR/config/compose.env && grep -q promote-production $T/ic.log"
+	promote PRODUCTION
+	check "promote: refused while the staging services exist, nothing changed" \
+		bash -c "grep -q 'still exist' $T/promote.log && grep -qx APP_ENV=staging $SPJ_VAR/config/compose.env && [ \"$(current)\" = $tip ]"
+	dcp down >/dev/null 2>&1
+	promote PRODUCTION
+	check "promote: refused while the staging database volume exists (never deleted by the tool)" \
+		bash -c "grep -q 'database volume still exists' $T/promote.log && [ -n \"\$(docker volume ls -q --filter name=^${SPJT}_db-data\$)\" ] && grep -qx APP_ENV=staging $SPJ_VAR/config/compose.env"
+	# The operator's step, done here on this run's own volume only.
+	rmvol() { local v; v=$(docker volume ls -q --filter "label=com.docker.compose.project=$SPJT" --filter label=com.docker.compose.volume=db-data)
+		[ "$v" = "${SPJT}_db-data" ] && docker volume rm "$v" >/dev/null; }
+	rmvol
+	deploy "$tip" 141
+	check "promote: a new empty database with the staging record is refused, pointing to promote-production" \
+		bash -c "[ \"$(last_result)\" = refused ] && grep -q 'is empty but .* promote-production' $T/last.log"
+	dcp down >/dev/null 2>&1; rmvol
+	promote no
+	check "promote: not confirmed (typed no): nothing changed" bash -c "grep -q 'not confirmed' $T/promote.log && grep -qx APP_ENV=staging $SPJ_VAR/config/compose.env && [ \"$(current)\" = $tip ]"
+	promote PRODUCTION
+	arch=$(cd "$SPJ_VAR/state" && ls -d staging-* 2>/dev/null | head -n 1)
+	check "promote: production settings written, staging settings archived" \
+		bash -c "grep -qx APP_ENV=production $SPJ_VAR/config/compose.env && grep -qx DOMAIN=app.example.test $SPJ_VAR/config/compose.env && grep -qx APP_ENV=staging $SPJ_VAR/config/$arch/compose.env"
+	check "promote: new production secrets, staging secrets archived in a private folder" \
+		bash -c "[ \"\$(sha256sum < $SPJ_VAR/secrets/api.env)\" != '$stg_api' ] && [ \"\$(sha256sum < $SPJ_VAR/secrets/$arch/api.env)\" = '$stg_api' ] && [ \$(stat -c %a $SPJ_VAR/secrets/$arch) = 700 ] && [ \$(stat -c %a $SPJ_VAR/secrets/api.env) = 600 ]"
+	check "promote: deploy records archived (never deployed now), rollback guard still in force" \
+		bash -c "[ ! -e $SPJ_VAR/state/current_commit ] && [ \"\$(cat $SPJ_VAR/state/$arch/current_commit)\" = $tip ] && [ \"\$(sha256sum < $SPJ_VAR/state/rolled-back-commits 2>/dev/null || echo none)\" = '$stg_guard' ]"
+	printf 'SPJ_HTTP_PORT=18080\nSPJ_HTTPS_PORT=18443\n' >> "$SPJ_VAR/config/compose.env"
+	nprod=$(dcp run --rm --no-deps -T --entrypoint sh backup -c "ls /backups/*.dump 2>/dev/null | wc -l; ls /backups/$arch/*.dump 2>/dev/null | wc -l" < /dev/null | tr '\n' ' ')
+	check "promote: staging backups archived ($ndumps dumps), none left among production's" test "$nprod" = "0 $ndumps "
+	check "promote: deploy history kept, promotion recorded" bash -c "[ \$(wc -l < $SPJ_LOG_DIR/deploy.log) -gt $logn ] && [ \"$(last_result)\" = promote-production ]"
+	deploy "$tip" 142
+	check "promote: first production deploy on the new empty database works" bash -c "[ \"$(current)\" = $tip ] && [ \"$(last_result)\" = deployed ]"
+	check "promote: no staging data in the production database" \
+		bash -c "[ \"\$(cd $SPJ_ROOT/deploy && . $P/lib.sh && spj_env && docker compose exec -T db psql -X -U spj -d spj -Atc \"SELECT to_regclass('public.zz_staging_marker') IS NULL\")\" = t ]"
 fi
 
 # The test project's resources go; every production-like sentinel must be exactly as before.

@@ -143,3 +143,12 @@ state_write() {
 		rm -f "$_spj_t"; return 1
 	fi
 }
+
+# state_links: prints every state file path that is a symbolic link (Correction Round 8). The deploy,
+# resolve, restore and rollback refuse while any is, so no marker, record, list or lock is ever read
+# through or written through a link (a dangling IN_PROGRESS link would otherwise pass "no marker").
+state_links() {
+	for _spj_n in current_commit previous_commit FAILED IN_PROGRESS rolled-back-commits protected-backups deploy.lock offsite-sent; do
+		[ ! -L "$SPJ_STATE_DIR/$_spj_n" ] || echo "$SPJ_STATE_DIR/$_spj_n"
+	done
+}

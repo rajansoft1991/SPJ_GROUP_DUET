@@ -58,23 +58,107 @@ printf 'DOMAIN=%s.example\n' "$MARK" > "$S/var/config/compose.env"; printf 'X=%s
 printf '{"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"},"registry-mirrors":["https://%s.example"]}\n' "$MARK" > "$S/daemon.json"
 printf 'PasswordAuthentication no\nPermitRootLogin no\n# %s\n' "$MARK" > "$S/ssh/sshd_config"
 ssh-keygen -q -t ed25519 -N '' -C "$MARK-keycomment" -f "$T/k1" && ssh-keygen -q -t ed25519 -N '' -C "$MARK-oldkey" -f "$T/k2"
+ssh-keygen -q -t ed25519 -N '' -C "$MARK-deploy" -f "$T/kd" && ssh-keygen -q -t ed25519 -N '' -C "$MARK-owner" -f "$T/ko"
 pub1=$(cut -d' ' -f2 "$T/k1.pub")
-printf 'command="/usr/local/sbin/spj-ssh-gate check-key",restrict %s\n%s\n' "$(cat "$T/k1.pub")" "$(cat "$T/k2.pub")" > "$S/home/.ssh/authorized_keys"
-ssh-keygen -lf "$T/k1.pub" | awk '{print $2}' > "$S/var/config/allowed-ssh-keys"
+fpr() { ssh-keygen -lf "$T/$1.pub" | awk '{print $2}'; }
+G=$S/nogate
+# Synthetic keys: kd = deploy, k1 = check, ko = owner, k2 = an old key that should be gone.
+akd="command=\"$G deploy-key\",restrict $(cat "$T/kd.pub")" akc="command=\"$G check-key\",restrict $(cat "$T/k1.pub")"
+ako=$(cat "$T/ko.pub") akx=$(cat "$T/k2.pub")
+printf '%s\n' "$akd" "$akc" "$ako" "$akx" > "$S/home/.ssh/authorized_keys"
+printf 'deploy %s\ncheck %s\nowner %s\n' "$(fpr kd)" "$(fpr k1)" "$(fpr ko)" > "$S/var/config/allowed-ssh-keys"
 git -C "$S/root" init -q && git -C "$S/root" -c user.email=t@e.invalid -c user.name=t commit -q --allow-empty -m init
 mkdir -p "$T/tmpwatch"
-sc() { TMPDIR=$T/tmpwatch HOME=$S/home SPJ_ROOT=$S/root SPJ_VAR=$S/var SPJ_DAEMON_JSON=$S/daemon.json SPJ_SSHD_DIR=$S/ssh SPJ_DOMAIN=localhost \
+sc() { HTTPS_PROXY='' https_proxy='' ALL_PROXY='' all_proxy='' TMPDIR=$T/tmpwatch HOME=$S/home SPJ_ROOT=$S/root SPJ_VAR=$S/var SPJ_DAEMON_JSON=$S/daemon.json SPJ_SSHD_DIR=$S/ssh SPJ_DOMAIN=${SCD:-localhost} \
 	SPJ_GATE=$S/nogate sh "$P/server-check.sh" > "$T/sc.out" 2>&1; echo $? > "$T/sc.rc"; }
 sc
-check "server check: every line is PASS, FAIL, UNKNOWN or the summary" bash -c "! grep -vE '^(PASS|FAIL|UNKNOWN) +[^:]+: |^SUMMARY: ' $T/sc.out"
+check "server check: every line is PASS, FAIL, UNKNOWN or the summary" bash -c "! grep -vE '^(PASS|FAIL|UNKNOWN|PENDING) +[^:]+: |^SUMMARY: ' $T/sc.out"
 check "server check: no synthetic secret, comment, config value or key material in the output" bash -c "! grep -qE '$MARK|$pub1|BEGIN|ssh-ed25519' $T/sc.out"
-check "server check: an approved and an unapproved key are counted, not shown" bash -c "grep -q '^FAIL    only approved keys (old key gone): 1 of 2 keys not on the owner' $T/sc.out"
+check "server check: an unapproved (old) key is counted, not shown" bash -c "grep -q '^FAIL    authorized keys: 4 keys, 1 unapproved' $T/sc.out && ! grep -q SHA256 $T/sc.out"
 check "server check: log rotation read without printing daemon settings" grep -q '^PASS    docker log rotation' "$T/sc.out"
 check "server check: secret files reported by mode only" grep -q '^PASS    secrets/owner.env: present, mode 600' "$T/sc.out"
 check "server check: incomplete check is NOT READY with exit 1" bash -c "grep -q 'NOT READY' $T/sc.out && [ \$(cat $T/sc.rc) = 1 ] && ! grep -q ': READY' $T/sc.out"
 check "server check: no fixed temporary path or temp file in the script, nothing left in TMPDIR" bash -c "! grep -qE '/tmp|mktemp' $P/server-check.sh && [ -z \"\$(ls -A $T/tmpwatch)\" ]"
 chmod 644 "$S/var/secrets/api.env"; sc
 check "server check: a readable secret file is a FAIL" grep -q '^FAIL    secrets/api.env: mode 644, want 600' "$T/sc.out"
+
+# Correction Round 8: approved fingerprints alone are not enough; each automation key needs its own
+# role's gate and restrict, the deploy and check keys must be two different keys, owner keys keep
+# full access, and anything missing, doubled, differently restricted or unreadable is not READY.
+AK=$S/home/.ssh/authorized_keys AL=$S/var/config/allowed-ssh-keys
+goodlist=$(cat "$AL")
+akcase() { # akcase NAME WANT_PREFIX AUTHORIZED_LINES...: the authorized keys line of the check
+	local name=$1 want=$2; shift 2
+	printf '%s\n' "$@" > "$AK"; chmod 600 "$AK"; sc
+	if grep -q "^$want" "$T/sc.out" && ! grep -qE 'SHA256|ssh-ed25519|AAAA|'"$MARK" "$T/sc.out"; then ok "ssh keys: $name"
+	else bad "ssh keys: $name (got: $(grep -E 'authorized keys|approved key list' "$T/sc.out" | tr '\n' ' '))"; fi
+}
+akcase "deploy and check gated and restricted, owner unrestricted: PASS" "PASS    authorized keys: 3 keys" "$akd" "$akc" "$ako"
+check "  the approved key list passes (1 deploy, 1 check, owner)" grep -q '^PASS    approved key list: 1 deploy key, 1 separate check key, 1 owner keys' "$T/sc.out"
+akcase "restrict before the command is accepted too" "PASS    authorized keys" "restrict,command=\"$G deploy-key\" $(cat "$T/kd.pub")" "$akc" "$ako"
+akcase "approved deploy key with no gate and no restrict: FAIL" "FAIL    authorized keys" "$(cat "$T/kd.pub")" "$akc" "$ako"
+akcase "deploy key gated as the check key: FAIL" "FAIL    authorized keys" "command=\"$G check-key\",restrict $(cat "$T/kd.pub")" "$akc" "$ako"
+akcase "deploy key gated but without restrict: FAIL" "FAIL    authorized keys" "command=\"$G deploy-key\" $(cat "$T/kd.pub")" "$akc" "$ako"
+akcase "deploy key with an extra option (port forwarding back on): FAIL" "FAIL    authorized keys" "command=\"$G deploy-key\",restrict,port-forwarding $(cat "$T/kd.pub")" "$akc" "$ako"
+akcase "deploy key gated through another program: FAIL" "FAIL    authorized keys" "command=\"/bin/sh deploy-key\",restrict $(cat "$T/kd.pub")" "$akc" "$ako"
+akcase "check key missing: FAIL" "FAIL    authorized keys" "$akd" "$ako"
+akcase "deploy key missing: FAIL" "FAIL    authorized keys" "$akc" "$ako"
+akcase "deploy key twice: FAIL" "FAIL    authorized keys" "$akd" "$akd" "$akc" "$ako"
+akcase "deploy key also unrestricted on a second line: FAIL" "FAIL    authorized keys" "$akd" "$(cat "$T/kd.pub")" "$akc" "$ako"
+akcase "an unreadable key line: FAIL" "FAIL    authorized keys" "$akd" "$akc" "$ako" "ssh-ed25519 not-a-key"
+akcase "owner key under a forced command (admin access lost): FAIL" "FAIL    authorized keys" "$akd" "$akc" "command=\"$G check-key\",restrict $ako"
+akcase "listed owner key missing: FAIL" "FAIL    authorized keys" "$akd" "$akc"
+printf '%s\n' "$akd" "$akc" "$ako" > "$AK"; chmod 620 "$AK"; sc
+check "ssh keys: authorized_keys writable by the group: FAIL" grep -q '^FAIL    authorized keys: .*mode 620' "$T/sc.out"
+chmod 600 "$AK"
+printf 'deploy %s\ncheck %s\nowner %s\n' "$(fpr kd)" "$(fpr kd)" "$(fpr ko)" > "$AL"
+akcase "one key listed as both deploy and check (not separate keys): list FAIL" "FAIL    approved key list" "$akd" "command=\"$G check-key\",restrict $(cat "$T/kd.pub")" "$ako"
+check "  and the authorized keys are not READY either" grep -q '^FAIL    authorized keys' "$T/sc.out"
+printf 'deploy %s\nowner %s\n' "$(fpr kd)" "$(fpr ko)" > "$AL"
+akcase "list without a check key: list FAIL" "FAIL    approved key list" "$akd" "$ako"
+printf '%s\n' "$(fpr kd)" "$(fpr k1)" > "$AL"
+akcase "list of bare fingerprints without roles: list FAIL" "FAIL    approved key list" "$akd" "$akc"
+rm -f "$AL"
+akcase "no approved key list: UNKNOWN" "UNKNOWN authorized keys: not checked" "$akd" "$akc" "$ako"
+printf '%s\n' "$goodlist" > "$T/al-real"; ln -s "$T/al-real" "$AL"
+akcase "approved key list is a link: UNKNOWN" "UNKNOWN approved key list" "$akd" "$akc" "$ako"
+rm -f "$AL"; printf '%s\n' "$goodlist" > "$AL"
+printf '%s\n' "$akd" "$akc" "$ako" > "$AK"; chmod 000 "$AK"
+if [ "$(id -u)" != 0 ]; then sc; check "ssh keys: unreadable authorized_keys: UNKNOWN" grep -q '^UNKNOWN authorized keys: not readable' "$T/sc.out"; fi
+chmod 600 "$AK"
+check "ssh keys: no case printed a key, fingerprint or comment" bash -c "! grep -qE 'SHA256|$MARK' $T/sc.out"
+
+# Correction Round 8: before the first deploy (no current_commit), HTTPS that is not served yet is
+# PENDING; a domain that does not resolve is still a FAIL; once deployed, no HTTPS is a FAIL.
+rm -f "$S/var/state/current_commit"; sc
+check "first deploy: HTTPS not served yet (connection refused) is PENDING, not FAIL" bash -c "grep -q '^PENDING https health: not served yet: expected before the first deploy' $T/sc.out && grep -q '^PENDING https certificate' $T/sc.out && ! grep -q '^FAIL    https' $T/sc.out"
+check "  the summary counts it as PENDING and still says NOT READY while other checks fail" bash -c "grep -q '^SUMMARY: .* 2 PENDING, .*: NOT READY' $T/sc.out"
+SCD=spj-unresolvable.invalid sc
+check "first deploy: a domain that does not resolve is a FAIL" bash -c "grep -q '^FAIL    https health: the domain does not resolve' $T/sc.out && grep -q '^FAIL    https certificate' $T/sc.out"
+printf '%s\n' "$(printf 'a%.0s' {1..40})" > "$S/var/state/current_commit"; sc
+check "deployed (current_commit recorded): HTTPS not served is a FAIL" bash -c "grep -q '^FAIL    https health: not served' $T/sc.out && grep -q '^FAIL    https certificate: none served yet' $T/sc.out && ! grep -q '^PENDING' $T/sc.out"
+ln -sf /nonexistent "$S/var/state/current_commit"; sc
+check "a current_commit that is a link counts as deployed: FAIL, not PENDING" bash -c "grep -q '^FAIL    https health' $T/sc.out && ! grep -q '^PENDING' $T/sc.out"
+rm -f "$S/var/state/current_commit"
+
+# --- 2b. init-config never keeps another environment's settings (Correction Round 8) -------------
+IC=$T/ic
+icrun() { SPJ_ROOT=$repo SPJ_VAR=$IC/var SPJ_LOG_DIR=$IC/log sh "$P/spj-ops" "$@" > "$IC/out" 2>&1; echo $?; }
+mkdir -p "$IC/var/config" "$IC/var/state"; install -d -m 700 "$IC/var/secrets"
+rc=$(icrun init-config spj-ci.example.com staging)
+check "init-config: staging settings written" bash -c "[ $rc = 0 ] && grep -qx APP_ENV=staging $IC/var/config/compose.env"
+sum0=$(sha256sum "$IC/var/config/compose.env")
+rc=$(icrun init-config app.example.test production)
+check "init-config: production asked over staging settings is refused, file unchanged, promote named" \
+	bash -c "[ $rc = 1 ] && [ \"\$(sha256sum $IC/var/config/compose.env)\" = '$sum0' ] && grep -q 'spj-ops promote-production app.example.test' $IC/out"
+rc=$(icrun init-config other.example.test staging)
+check "init-config: another domain for the same environment is refused" bash -c "[ $rc = 1 ] && grep -q 'nothing was changed' $IC/out"
+rc=$(icrun init-config spj-ci.example.com staging)
+check "init-config: the same environment and domain keeps the files" bash -c "[ $rc = 0 ] && grep -q 'kept' $IC/out"
+rc=$(icrun promote-production app.example.test < /dev/null)
+check "promote-production: refused without a terminal, nothing changed" bash -c "[ $rc = 1 ] && grep -q 'in a terminal' $IC/out && [ \"\$(sha256sum $IC/var/config/compose.env)\" = '$sum0' ]"
+rc=$(icrun promote-production 'a.example;id')
+check "promote-production: a domain with other characters is refused" test "$rc" = 2
 
 # --- 3. ci-gate.sh -------------------------------------------------------------------------------
 sha=$(printf 'b%.0s' {1..40}) other=$(printf 'c%.0s' {1..40})
@@ -199,6 +283,24 @@ check "failed commit: from FAILED (commit= line)" test "$(ofc 'printf "time=x\nc
 check "failed commit: from an interrupted IN_PROGRESS" test "$(ofc 'printf "2026-12-19T00:00:00Z %s\nunresolved: x\n" "$B" > "$SPJ_STATE_DIR/IN_PROGRESS"')" = "0 $B"
 r=$(ofc 'echo garbage > "$SPJ_STATE_DIR/FAILED"')
 check "failed commit: a marker without a readable commit fails" test "${r%% *}" != 0
+
+# --- 3e. Correction Round 8: the safety test never mounts or deletes with an unknown test folder.
+# A scenario script that never reports its test folder, and a docker stand-in that only records its
+# calls: no "docker run" may mount anything (an empty folder would mount the host's /var).
+if [ "$(id -u)" != 0 ]; then
+	sd=$(mktemp -d "$T/safety.XXXXXX"); mkdir -p "$sd/bin"
+	printf '#!/bin/sh\nexit 0\n' > "$sd/silent-scenarios.sh"
+	cat > "$sd/bin/docker" <<'SH'
+#!/bin/sh
+echo "docker $*" >> "$DOCKER_CALLS"
+exit 0
+SH
+	chmod +x "$sd/bin/docker"
+	DOCKER_CALLS=$sd/calls PATH="$sd/bin:$PATH" SAFETY_CASES=foreign SAFETY_PAUSE_WAIT=2 SCENARIO_SCRIPT="$sd/silent-scenarios.sh" \
+		bash "$repo/deploy/production/tests/scenario-safety-tests.sh" > "$sd/out" 2>&1
+	check "safety test: with an unknown test folder nothing is mounted (no host /var)" bash -c "! grep -E '^docker run .*-v ' $sd/calls"
+	check "safety test: an unknown test folder is reported as a failure" grep -q "FAIL: the scenario run's own test folder is identified" "$sd/out"
+fi
 
 # --- 4. workflow policy --------------------------------------------------------------------------
 policy() {

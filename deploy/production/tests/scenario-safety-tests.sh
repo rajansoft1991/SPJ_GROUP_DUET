@@ -11,7 +11,9 @@
 #   - interruption (SIGTERM and SIGINT after setup, at a pause the script offers for this test)
 #   - files in the test folder owned by another user (as the API container writes backups)
 #   - Docker ownership: a production-like sentinel the run made but someone else took over by name
-# Usage: deploy/production/tests/scenario-safety-tests.sh   (SCENARIO_SCRIPT=FILE tests another copy)
+# Usage: deploy/production/tests/scenario-safety-tests.sh   (SCENARIO_SCRIPT=FILE tests another copy;
+#   SAFETY_CASES="foreign takeover ..." runs only those cases; SAFETY_PAUSE_WAIT seconds to wait for
+#   the scenario script's pause, default 120)
 set -uo pipefail
 repo=$(git rev-parse --show-toplevel)
 S=${SCENARIO_SCRIPT:-$repo/deploy/production/tests/scenarios.sh}
@@ -24,6 +26,9 @@ blocker=
 cleanup() { [ -z "$blocker" ] || docker rm -f "$blocker" >/dev/null 2>&1; rm -rf "$W"; }
 trap cleanup EXIT
 docker info >/dev/null 2>&1 || { echo "no Docker engine"; exit 1; }
+SAFETY_CASES=${SAFETY_CASES:-all}
+want_case() { [ "$SAFETY_CASES" = all ] || [[ " $SAFETY_CASES " == *" $1 "* ]]; }
+wait_rounds=$(( ${SAFETY_PAUSE_WAIT:-120} * 2 ))
 
 # A caller-owned folder with sentinel files, and caller-owned folders for every inherited setting.
 mkcaller() { # mkcaller DIR
@@ -54,6 +59,7 @@ inherit() {
 }
 
 for c in normal refusal failure sigterm sigint; do
+	want_case "$c" || continue
 	D=$W/$c; mkcaller "$D"; snapshot "$D" > "$W/$c.before"
 	pfx=spjsafe$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 	# shellcheck disable=SC2046 # the inherited settings, word by word on purpose
@@ -68,7 +74,7 @@ for c in normal refusal failure sigterm sigint; do
 		sigterm | sigint)
 			# Interrupted after the whole test tree, secrets and sentinels exist (the script pauses there).
 			sigdefault "$@" SPJ_TEST_PAUSE_AFTER_SETUP=300 bash "$S" > "$W/$c.log" 2>&1 & pid=$!
-			for _ in $(seq 240); do grep -q 'paused after setup' "$W/$c.log" 2>/dev/null && break; sleep 0.5; done
+			for _ in $(seq "$wait_rounds"); do grep -q 'paused after setup' "$W/$c.log" 2>/dev/null && break; sleep 0.5; done
 			if [ $c = sigterm ]; then kill -TERM "$pid"; else kill -INT "$pid"; fi
 			# An old script that ignores the signal would run on: give it 120 s, then stop it.
 			for _ in $(seq 120); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
@@ -97,59 +103,66 @@ paused_run() {
 	D=$W/$1; mkcaller "$D"; snapshot "$D" > "$W/$1.before"
 	pfx=spjsafe$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 	sigdefault env SPJ_TEST_DIR="$D" SPJ_TEST_PREFIX="$pfx" SCENARIOS=none SPJ_TEST_PAUSE_AFTER_SETUP=300 bash "$S" > "$W/$1.log" 2>&1 & pid=$!
-	for _ in $(seq 240); do grep -q 'paused after setup' "$W/$1.log" 2>/dev/null && break; sleep 0.5; done
+	for _ in $(seq "$wait_rounds"); do grep -q 'paused after setup' "$W/$1.log" 2>/dev/null && break; sleep 0.5; done
 	TT=$(sed -n 's/^test tree: \([^ ]*\) .*/\1/p' "$W/$1.log" | head -n 1)
+}
+# safe_tt: TT is proven to be the run's own test folder before anything mounts or deletes it
+# (Correction Round 8): an empty TT would mount the host's /var, and remove inside the caller's folder.
+safe_tt() {
+	case "$TT" in "$D"/spj-infra-?*) ;; *) return 1 ;; esac
+	case "$TT" in *..* | *" "* | */) return 1 ;; esac
+	[ -d "$TT" ] && [ ! -L "$TT" ] && [ -s "$TT/.spj-infra-owned" ]
 }
 stop_run() { kill -TERM "$pid"; for _ in $(seq 120); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done; kill -0 "$pid" 2>/dev/null && kill -KILL "$pid"; wait "$pid"; }
 
 # Files the containers wrote with another owner (the API user 10001 owns backups): cleanup still removes
 # the whole test folder, and nothing of the caller's.
-if [ "$(id -u)" != 0 ]; then
+if ! want_case foreign; then :
+elif [ "$(id -u)" != 0 ]; then
 	paused_run foreign
-	docker run --rm --user 0 -v "$TT/var:/v" postgres:17-alpine sh -c 'mkdir -p /v/backups/meta && echo dump > /v/backups/spj-x.dump && echo sum > /v/backups/meta/spj-x.dump.sha256 && chown -R 10001:10001 /v/backups && chmod 700 /v/backups/meta' >/dev/null 2>&1
+	check "the scenario run's own test folder is identified before anything is mounted" safe_tt
+	safe_tt && docker run --rm --user 0 -v "$TT/var:/v" postgres:17-alpine sh -c 'mkdir -p /v/backups/meta && echo dump > /v/backups/spj-x.dump && echo sum > /v/backups/meta/spj-x.dump.sha256 && chown -R 10001:10001 /v/backups && chmod 700 /v/backups/meta' >/dev/null 2>&1
 	foreign_owned=$(find "$TT" ! -user "$(id -u)" 2>/dev/null | wc -l)
 	stop_run; snapshot "$D" > "$W/foreign.after"
 	check "files owned by another user (as the API container writes backups) were in the test folder" test "$foreign_owned" -gt 0
 	check "  foreign-owned files: the whole test folder is removed" bash -c "[ ! -e '$TT' ] && [ -z \"\$(ls -d $D/spj-infra-* 2>/dev/null)\" ]"
 	check "  foreign-owned files: SPJ_TEST_DIR and its sentinel files unchanged" cmp -s "$W/foreign.before" "$W/foreign.after"
-	[ ! -e "$TT" ] || { echo "  left: $TT"; docker run --rm --user 0 -v "$D:/d" postgres:17-alpine sh -c "rm -rf /d/$(basename "$TT")" >/dev/null 2>&1; }
+	if [ -e "$TT" ] && safe_tt; then echo "  left: $TT"; docker run --rm --user 0 -v "$D:/d" postgres:17-alpine sh -c "rm -rf /d/$(basename "$TT")" >/dev/null 2>&1; fi
 else
 	echo "SKIP: foreign-owned files (running as root, which can delete anything)"
 fi
 
 # Docker ownership: a production-like resource the run made, then taken over by someone else (same
 # name, another object) before cleanup, is not the run's any more: cleanup leaves it alone.
-if docker container inspect spj-db-1 >/dev/null 2>&1 || docker image inspect spj-api:latest >/dev/null 2>&1; then
-	echo "SKIP: takeover (a production-like spj-db-1 or spj-api:latest exists here already, so the run makes none)"
+if ! want_case takeover; then :
+elif docker container inspect spj-db-1 >/dev/null 2>&1 || docker volume inspect spj_pgdata >/dev/null 2>&1 || docker network inspect spj_default >/dev/null 2>&1; then
+	echo "SKIP: takeover (a production-like spj-db-1, spj_pgdata or spj_default exists here already, so the run makes no container)"
 else
-	pre=
-	docker volume inspect spj_pgdata >/dev/null 2>&1 && pre="$pre volume"
-	docker network inspect spj_default >/dev/null 2>&1 && pre="$pre network"
-	docker image inspect spj-web:latest >/dev/null 2>&1 && pre="$pre web"
+	# The image part only where no spj-api:latest exists: the test never moves a real tag.
+	img_test=; docker image inspect spj-api:latest >/dev/null 2>&1 || img_test=yes
 	paused_run takeover
 	made=$(docker container inspect -f '{{.Id}}' spj-db-1 2>/dev/null)
 	docker rm -f spj-db-1 >/dev/null 2>&1
 	other_c=$(docker create --name spj-db-1 --label com.docker.compose.project=spj --label com.docker.compose.service=db postgres:17-alpine sleep 1d)
-	other_i=$(printf 'FROM postgres:17-alpine\nLABEL org.spj-group-duet.safety-test=takeover\n' | docker build -q -t spj-api:latest - 2>/dev/null)
+	other_i=; [ -z "$img_test" ] || other_i=$(printf 'FROM postgres:17-alpine\nLABEL org.spj-group-duet.safety-test=takeover\n' | docker build -q -t spj-api:latest - 2>/dev/null)
 	stop_run
 	check "the run had made the production-like sentinel container" test -n "$made"
 	check "  container taken over by another project before cleanup: left alone" bash -c "[ \"\$(docker container inspect -f '{{.Id}}' spj-db-1 2>/dev/null)\" = '$other_c' ]"
-	check "  image tag moved to another image before cleanup: left alone" bash -c "[ \"\$(docker image inspect -f '{{.Id}}' spj-api:latest 2>/dev/null)\" = '$other_i' ]"
-	gone=yes
-	case "$pre" in *web*) ;; *) ! docker image inspect spj-web:latest >/dev/null 2>&1 || gone=no ;; esac
-	case "$pre" in *volume*) ;; *) ! docker volume inspect spj_pgdata >/dev/null 2>&1 || gone=no ;; esac
-	case "$pre" in *network*) ;; *) ! docker network inspect spj_default >/dev/null 2>&1 || gone=no ;; esac
-	check "  the sentinels still its own are removed (those that did not exist before)" test "$gone" = yes
-	# Only what this test itself made, and only what did not exist before it began.
-	docker rm -f "$other_c" >/dev/null 2>&1; docker image rm "$other_i" >/dev/null 2>&1 || docker image rm spj-api:latest >/dev/null 2>&1
-	case "$pre" in *volume*) ;; *) docker volume rm spj_pgdata >/dev/null 2>&1 ;; esac
-	case "$pre" in *network*) ;; *) docker network rm spj_default >/dev/null 2>&1 ;; esac
-	case "$pre" in *web*) ;; *) docker image rm spj-web:latest >/dev/null 2>&1 ;; esac
+	if [ -n "$img_test" ]; then
+		check "  an image tagged spj-api:latest by someone else during the run: left alone" bash -c "[ \"\$(docker image inspect -f '{{.Id}}' spj-api:latest 2>/dev/null)\" = '$other_i' ]"
+	fi
+	check "  the sentinels still its own are removed (volume, network)" bash -c "! docker volume inspect spj_pgdata >/dev/null 2>&1 && ! docker network inspect spj_default >/dev/null 2>&1"
+	# Only what this test itself made (none of these existed before it began).
+	docker rm -f "$other_c" >/dev/null 2>&1
+	[ -z "$other_i" ] || docker image rm "$other_i" >/dev/null 2>&1 || docker image rm spj-api:latest >/dev/null 2>&1
+	docker volume rm spj_pgdata >/dev/null 2>&1; docker network rm spj_default >/dev/null 2>&1
 fi
 
 # The script refuses a SPJ_TEST_DIR that does not exist (it never creates or adopts one).
-SPJ_TEST_DIR="$W/missing" SPJ_TEST_PREFIX=spjsafemissing SCENARIOS=none timeout 300 bash "$S" >/dev/null 2>&1; rc=$?
-check "a missing SPJ_TEST_DIR is refused, not created" bash -c "[ $rc = 2 ] && [ ! -e $W/missing ]"
+if want_case missing; then
+	SPJ_TEST_DIR="$W/missing" SPJ_TEST_PREFIX=spjsafemissing SCENARIOS=none timeout 300 bash "$S" >/dev/null 2>&1; rc=$?
+	check "a missing SPJ_TEST_DIR is refused, not created" bash -c "[ $rc = 2 ] && [ ! -e $W/missing ]"
+fi
 
 echo
 echo "== scenario safety tests: $pass passed, $failn failed"

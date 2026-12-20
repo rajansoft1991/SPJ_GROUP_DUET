@@ -9,6 +9,7 @@
 #   sha256sum  the checksum cannot be computed
 #   sum-empty  the checksum command prints nothing
 #   marker     (daily) the success marker cannot be written
+# and (Correction Round 8) verify refuses a truncated dump, a changed byte, a wrong or missing checksum.
 # A failure must end with a non-zero exit, no "BACKUP=" line, no published dump and no checksum; a
 # daily run must leave the success marker as it was. Usage: deploy/production/tests/backup-tests.sh
 #   BACKUP_SCRIPT=/path/to/backup.sh to test another copy (the reproduction of the old behaviour).
@@ -37,21 +38,43 @@ PATH=\${PATH#/fault:} exec $c "\$@"
 SH
 	chmod +x "$T/fault/$c"
 done
+# Correction Round 8: publishing links the temporary file into place (ln), so the "mv" faults apply
+# to that step too; date gives a fixed time (two operations in the same second); pg_dump can be slowed.
+cat > "$T/fault/ln" <<'SH'
+#!/bin/sh
+case "${FAULT:-}" in
+	mv) case "$*" in *.dump* | *.sql.gz*) echo "fault: ln refused" >&2; exit 1 ;; esac ;;
+	mv-noop) case "$*" in *.tmp.*) exit 0 ;; esac ;;
+esac
+PATH=${PATH#/fault:} exec ln "$@"
+SH
+cat > "$T/fault/date" <<'SH'
+#!/bin/sh
+[ -n "${FIXED_STAMP:-}" ] && [ "$*" = "+%Y-%m-%d_%H%M%S" ] && { echo "$FIXED_STAMP"; exit 0; }
+PATH=${PATH#/fault:} exec date "$@"
+SH
+cat > "$T/fault/pg_dump" <<'SH'
+#!/bin/sh
+[ -z "${SLOW_DUMP:-}" ] || sleep "$SLOW_DUMP"
+PATH=${PATH#/fault:} exec pg_dump "$@"
+SH
+chmod +x "$T/fault/ln" "$T/fault/date" "$T/fault/pg_dump"
 
 docker network create "$id" >/dev/null
 docker run -d --name "$id-db" --network "$id" -e POSTGRES_USER=spj -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=spj postgres:17-alpine >/dev/null
 for _ in $(seq 60); do docker exec "$id-db" pg_isready -U spj -d spj >/dev/null 2>&1 && break; sleep 1; done
 sleep 2
-docker exec "$id-db" psql -q -U spj -d spj -c "CREATE TABLE goose_db_version (id serial, version_id bigint, is_applied bool); INSERT INTO goose_db_version (version_id, is_applied) VALUES (1, true); CREATE TABLE t (a int); INSERT INTO t SELECT generate_series(1, 100)" >/dev/null
+docker exec "$id-db" psql -q -U spj -d spj -c "CREATE TABLE goose_db_version (id serial, version_id bigint, is_applied bool); INSERT INTO goose_db_version (version_id, is_applied) VALUES (1, true); CREATE TABLE t (a int, m text); INSERT INTO t SELECT g, md5(g::text) FROM generate_series(1, 100000) g" >/dev/null
 
 # run FAULT ARGS...: the backup script in a fresh container on a fresh /backups (unless KEEP=1).
 run() {
 	local f=$1; shift
 	[ "${KEEP:-}" = 1 ] || docker run --rm -v "$T:/t" postgres:17-alpine sh -c 'rm -rf /t/b; mkdir -p /t/b' >/dev/null
-	docker run --rm --network "$id" -e PGHOST="$id-db" -e PGUSER=spj -e PGPASSWORD=pw -e PGDATABASE=spj \
-		-e BACKUP_MIN_FREE_MB=1 -e TZ=Asia/Kolkata -e FAULT="$f" -v "$T/b:/backups" -v "$script:/backup.sh:ro" -v "$T/fault:/fault:ro" \
-		postgres:17-alpine sh -c 'export PATH=/fault:$PATH; sh /backup.sh "$@"' sh "$@" > "$T/out" 2>&1
-	echo $? > "$T/rc"
+	docker run --rm ${NAME:+--name "$NAME"} --network "$id" -e PGHOST="$id-db" -e PGUSER=spj -e PGPASSWORD=pw -e PGDATABASE=spj \
+		-e BACKUP_MIN_FREE_MB=1 -e TZ=Asia/Kolkata -e FAULT="$f" -e FIXED_STAMP="${FIXED_STAMP:-}" -e SLOW_DUMP="${SLOW_DUMP:-}" -v "$T/b:/backups" -v "$script:/backup.sh:ro" -v "$T/fault:/fault:ro" ${STATE:+-v "$T/state:/state"} \
+		postgres:17-alpine sh -c 'export PATH=/fault:$PATH; sh /backup.sh "$@"' sh "$@" > "${OUT:-$T/out}" 2>&1
+	echo $? > "${OUT:-$T/out}.rc"
+	[ -n "${OUT:-}" ] || cp "$T/out.rc" "$T/rc"
 }
 in_b() { docker run --rm -v "$T/b:/b" postgres:17-alpine sh -c "$1" 2>/dev/null; }
 published() { in_b 'ls /b/spj-predeploy-*.dump /b/spj-2*.dump /b/plain/*.sql.gz 2>/dev/null | wc -l'; }
@@ -77,6 +100,108 @@ done
 docker run --rm -v "$T:/t" postgres:17-alpine sh -c 'rm -rf /t/b; mkdir -p /t/b/meta/last-daily-ok' >/dev/null
 KEEP=1 run "" now
 check "fault marker: daily fails when the success marker cannot be written" bash -c "[ \$(cat $T/rc) != 0 ] && grep -q 'backup FAILED' $T/out"
+
+# Correction Round 8: "verify" (used by deploy.sh before a release and by spj-ops before a restore)
+# reads the whole archive and checks the checksum, so a truncated or changed dump is refused.
+damage() { # damage HOW: a fresh predeploy dump, damaged; prints nothing; verify's result in $T/rc
+	run "" predeploy abcdef1234567890
+	in_b "f=\$(ls /b/spj-predeploy-*.dump); n=\$(basename \$f); s=\$(stat -c %s \$f); $1" >/dev/null
+	KEEP=1 run "" verify "/backups/$(in_b 'cd /b && ls spj-predeploy-*.dump' | head -n 1)"
+}
+damage 'head -c $((s / 2)) $f > /tmp/x && cat /tmp/x > $f'
+check "verify refuses a dump cut to half its size (its table of contents still reads)" bash -c "[ \$(cat $T/rc) != 0 ] && grep -q 'backup FAILED' $T/out"
+damage 'head -c $((s - 64)) $f > /tmp/x && cat /tmp/x > $f'
+check "verify refuses a dump missing its last 64 bytes" bash -c "[ \$(cat $T/rc) != 0 ] && grep -q 'backup FAILED' $T/out"
+damage 'printf "0000000000000000000000000000000000000000000000000000000000000000  %s\n" $n > /b/meta/$n.sha256'
+check "verify refuses a dump whose checksum does not match" bash -c "[ \$(cat $T/rc) != 0 ] && grep -q 'backup FAILED' $T/out"
+damage 'printf X | dd of=$f bs=1 seek=$((s / 2)) conv=notrunc 2>/dev/null'
+check "verify refuses a dump with one byte changed in the middle" bash -c "[ \$(cat $T/rc) != 0 ] && grep -q 'backup FAILED' $T/out"
+damage 'rm -f /b/meta/$n.sha256'
+check "verify refuses a dump of this script whose checksum is missing" bash -c "[ \$(cat $T/rc) != 0 ] && grep -q 'backup FAILED' $T/out"
+damage ':'
+check "verify accepts the same dump undamaged" bash -c "[ \$(cat $T/rc) = 0 ]"
+
+# Correction Round 8: pruning never takes a protection list it cannot read as "nothing protected".
+old_pre() { in_b 'rm -rf /b/*; mkdir -p /b/meta; for i in 1 2 3 4 5 6; do f=/b/spj-predeploy-2000-01-0${i}_000000-aaaaaaaaaaaa.dump; echo x > $f; touch -d "2000-01-0$i 00:00" $f; done' >/dev/null; }
+pre_count() { in_b 'ls /b/spj-predeploy-*.dump | wc -l'; }
+mkdir -p "$T/state"
+old_pre; KEEP=1 STATE=1 run "" prune
+check "prune with a readable state folder and no list: old pre-deploy dumps beyond the newest 3 go (6 -> 3)" test "$(pre_count)" = 3
+old_pre; mkdir -p "$T/state/protected-backups"; KEEP=1 STATE=1 run "" prune
+check "prune when the protection list is a folder: paused, nothing removed" bash -c "[ \"$(pre_count)\" = 6 ] && grep -q 'pruning paused' $T/out"
+rmdir "$T/state/protected-backups"; ln -s /nonexistent/list "$T/state/protected-backups"
+old_pre; KEEP=1 STATE=1 run "" prune
+check "prune when the protection list is a dangling link: paused, nothing removed" bash -c "[ \"$(pre_count)\" = 6 ] && grep -q 'pruning paused' $T/out"
+rm -f "$T/state/protected-backups"
+
+# Correction Round 8: concurrent and interrupted operations. Same-second names never collide, a failed
+# operation never removes another one's backup or checksum, and an interrupted one publishes nothing.
+in_b 'rm -rf /b/*' >/dev/null
+OUT=$T/c1 FIXED_STAMP=2030-01-01_000000 KEEP=1 run "" predeploy abcdef1234567890 &
+OUT=$T/c2 FIXED_STAMP=2030-01-01_000000 KEEP=1 run "" predeploy abcdef1234567890 &
+wait
+names=$(cat "$T/c1" "$T/c2" | sed -n 's/^BACKUP=//p' | sort -u | wc -l)
+valid=$(in_b 'cd /b && ls spj-predeploy-2030-01-01_000000-*.dump | wc -l; sha256sum -c meta/spj-predeploy-2030-01-01_000000-*.sha256 >/dev/null && echo sumok' | tr '\n' ' ')
+check "two predeploy backups in the same second: both exit 0, two different names, both checksums valid" \
+	bash -c "[ \$(cat $T/c1.rc) = 0 ] && [ \$(cat $T/c2.rc) = 0 ] && [ $names = 2 ] && [ '$valid' = '2 sumok ' ]"
+in_b 'rm -rf /b/*' >/dev/null
+OUT=$T/d1 FIXED_STAMP=2030-01-02_000000 KEEP=1 run "" predeploy abcdef1234567890 &
+sleep 1
+OUT=$T/d2 FIXED_STAMP=2030-01-02_000000 SLOW_DUMP=4 KEEP=1 run chown predeploy abcdef1234567890 &
+wait
+first=$(sed -n 's/^BACKUP=//p' "$T/d1")
+intact=$(in_b "cd /b && [ -s $first ] && sha256sum -c meta/$first.sha256 >/dev/null && echo intact")
+check "a failed operation in the same second leaves the other one's backup and checksum intact" \
+	bash -c "[ \$(cat $T/d1.rc) = 0 ] && [ \$(cat $T/d2.rc) != 0 ] && [ -n '$first' ] && [ '$intact' = intact ]"
+in_b 'rm -rf /b/*' >/dev/null
+NAME=$id-int OUT=$T/e1 SLOW_DUMP=30 KEEP=1 run "" predeploy abcdef1234567890 &
+bg=$!
+for _ in $(seq 40); do [ -n "$(docker ps -q --filter name="$id-int")" ] && break; sleep 0.5; done
+sleep 3
+docker kill "$id-int" >/dev/null 2>&1
+wait "$bg" 2>/dev/null
+check "an interrupted backup publishes nothing (no dump, no checksum)" bash -c "[ \"$(published)\" = 0 ] && [ \"$(sums)\" = 0 ]"
+KEEP=1 run "" predeploy abcdef1234567890
+check "  the next backup after the interruption succeeds" bash -c "[ \$(cat $T/rc) = 0 ] && [ \"$(published)\" = 1 ]"
+
+# --- Correction Round 8: backup health survives restarts -------------------------------------------
+# hc: a restart of the backup service (the script starts as the service does, then is stopped) and
+# then its health check, in one container, as Docker runs it. HEALTH_CMD can name another check.
+hc() {
+	docker run --rm --network "$id" -e PGHOST="$id-db" -e PGUSER=spj -e PGPASSWORD=pw -e PGDATABASE=spj -e BACKUP_TIME=99:99 \
+		-e TZ=Asia/Kolkata -v "$T/b:/backups" -v "$script:/backup.sh:ro" postgres:17-alpine \
+		sh -c 'timeout 3 sh /backup.sh >/dev/null 2>&1; '"${HEALTH_CMD:-sh /backup.sh health}" > "$T/hout" 2>&1
+	echo $? > "$T/hrc"
+}
+healthy() { [ "$(cat "$T/hrc")" = 0 ]; }
+ago() { in_b "touch -d \"@\$(( \$(date +%s) - $2 * 3600 ))\" /b/meta/$1"; } # ago FILE HOURS
+fresh_b() { docker run --rm -v "$T:/t" postgres:17-alpine sh -c 'rm -rf /t/b; mkdir -p /t/b' >/dev/null; }
+fresh_b; hc
+check "health: a genuinely new install (empty folder) is healthy during its grace period" healthy
+ago installed-at 27; hc
+check "health: new install, no daily backup after 26 hours: unhealthy, even right after a restart" bash -c "! { $(declare -f healthy); T=$T healthy; }"
+hc
+check "  repeated restarts do not reset the install time (still unhealthy)" bash -c "! { $(declare -f healthy); T=$T healthy; }"
+fresh_b; run "" now; hc
+check "health: a daily backup within 26 hours is healthy" healthy
+ago last-daily-ok 27; hc
+check "health: the last daily backup overdue (27 hours): unhealthy right after a restart" bash -c "! { $(declare -f healthy); T=$T healthy; }"
+hc
+check "  and after a second restart" bash -c "! { $(declare -f healthy); T=$T healthy; }"
+fresh_b; run "" now; ago last-daily-ok 2; KEEP=1 run mv now; hc
+check "health: a failed daily backup after a good one: unhealthy at once, after a restart too" \
+	bash -c "[ \$(cat $T/rc) != 0 ] && [ \$(cat $T/hrc) != 0 ] && grep -q 'last daily backup failed' $T/hout"
+KEEP=1 run "" now; hc
+check "  recovery: the next successful daily backup is healthy again" healthy
+fresh_b; run mv now; hc
+check "health: no daily backup ever succeeded and one failed: unhealthy" bash -c "[ \$(cat $T/hrc) != 0 ] && grep -q 'last one failed' $T/hout"
+fresh_b; run "" now; in_b 'rm -f /b/meta/last-daily-ok /b/meta/installed-at'; hc
+check "health: success record missing while daily dumps exist: unhealthy, no new grace period after a restart" \
+	bash -c "[ \$(cat $T/hrc) != 0 ] && [ -z \"\$(docker run --rm -v $T/b:/b postgres:17-alpine ls /b/meta/installed-at 2>/dev/null)\" ]"
+fresh_b; run "" now; in_b 'rm -f /b/meta/last-daily-ok; mkdir /b/meta/last-daily-ok'; hc
+check "health: success record unreadable (a folder): unhealthy" bash -c "[ \$(cat $T/hrc) != 0 ] && grep -q 'not a readable file' $T/hout"
+fresh_b; run "" now; in_b 'mv /b/meta/last-daily-ok /b/meta/real; ln -s real /b/meta/last-daily-ok'; hc
+check "health: success record is a link: unhealthy" bash -c "[ \$(cat $T/hrc) != 0 ] && grep -q 'not a readable file' $T/hout"
 
 echo
 echo "== backup publishing tests: $pass passed, $failn failed"

@@ -5,7 +5,8 @@
 #   the dedicated check key VPS_CHECK_SSH_KEY, which the server's SSH gate allows to run "check" and
 #   nothing else. Nothing from the repository is sent to the server: it runs the check script of
 #   the commit it already has.
-# - The server prints an allowlisted PASS / FAIL / UNKNOWN summary; this job fails unless it says READY.
+# - The server prints an allowlisted PASS / FAIL / UNKNOWN / PENDING summary; this job fails unless it
+#   says READY (or READY FOR FIRST DEPLOY: only HTTPS pending before the first deploy).
 # - Before the gate and the check key exist, the owner runs the same script on the server himself
 #   (docs/PRODUCTION.md, "First check by the owner").
 name: Server check (read-only)

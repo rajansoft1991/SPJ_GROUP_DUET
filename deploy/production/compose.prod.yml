@@ -145,8 +145,9 @@ services:
       - ${SPJ_BACKUP_DIR:-/var/lib/spj-group-duet/backups}:/backups
       - ${SPJ_STATE_DIR:-/var/lib/spj-group-duet/state}:/state:ro
     healthcheck:
-      # Healthy while a daily backup has passed in the last 26 hours (or the service is younger).
-      test: ["CMD-SHELL", "[ -n \"$$(find /backups/meta/last-daily-ok /tmp/backup-started -mmin -1560 2>/dev/null)\" ]"]
+      # backup.sh health: the last daily backup succeeded within 26 hours and none failed since, or a
+      # genuinely new install is younger than 26 hours; read from /backups/meta, so a restart never resets it.
+      test: ["CMD", "/bin/sh", "/backup.sh", "health"]
       interval: 5m
       timeout: 10s
       retries: 1

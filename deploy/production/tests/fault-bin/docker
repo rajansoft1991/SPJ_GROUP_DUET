@@ -18,6 +18,8 @@
 #                      no transaction id)
 #   record-blocked     when the release starts, a folder is made at the path in the file (FAILED.tmp),
 #                      so the failure record cannot be written later (a full or broken state folder)
+#   restore-prepare-fails  restore.sh's "restore-db.sh prepare" exits 1 (the database left as it was)
+#   restore-release-fails  the release after a restore exits 1 (restore.sh puts the database back)
 self_dir=$(cd "$(dirname "$0")" && pwd)
 real=
 IFS=: read -ra dirs <<< "$PATH"
@@ -36,6 +38,12 @@ if [ -e "$F/history-read" ] && [[ "$all" == *goose_db_version* ]]; then
 fi
 if [ -e "$F/roles-read" ] && [[ "$all" == *"FROM pg_roles WHERE rolname IN"* ]]; then
   echo "fault-bin: role query failed (fault roles-read)" >&2; exit 1
+fi
+if [ -e "$F/restore-prepare-fails" ] && [[ "$all" == *"spj-restore-db.sh prepare"* ]]; then
+  echo "fault-bin: restore prepare failed (fault restore-prepare-fails)" >&2; exit 1
+fi
+if [ -e "$F/restore-release-fails" ] && [[ "$all" == *" api -release "* ]]; then
+  echo "fault-bin: release failed (fault restore-release-fails)" >&2; exit 1
 fi
 IP=${SPJ_IMAGE_PREFIX:-spj} DBC=${SPJ_COMPOSE_PROJECT:-spj}-db-1
 if [ -e "$F/recover-web-broken" ] && [ "$1" = tag ] && [ "$2" = "$IP-web:previous" ] && [ "$3" = "$IP-web:latest" ]; then

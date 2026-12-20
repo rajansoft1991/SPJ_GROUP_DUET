@@ -99,8 +99,13 @@ swap() {
 		fi
 	fi
 	if ! q "ALTER DATABASE \"$staging\" RENAME TO \"$DB\""; then
-		[ -n "$fallback" ] && q "ALTER DATABASE \"$fallback\" RENAME TO \"$DB\""
-		echo "the restored database could not take the live name; database $DB is as it was." >&2; exit 1
+		# Only a rename back that worked leaves the database as it was; otherwise exit 3, so the
+		# caller keeps every writer stopped (INFRA-01, Correction Round 8).
+		if [ -z "$fallback" ] || q "ALTER DATABASE \"$fallback\" RENAME TO \"$DB\""; then
+			echo "the restored database could not take the live name; database $DB is as it was." >&2; exit 1
+		fi
+		echo "the restored database could not take the live name, and $fallback could not be renamed back: no database is named $DB. Rename $fallback to $DB by hand; keep the API stopped." >&2
+		exit 3
 	fi
 	echo "restored into $DB (schema version $(version "$DB"))"
 	echo "FALLBACK=$fallback"
@@ -137,7 +142,10 @@ prepare() {
 		echo "could not mark the restored copy as unfinished; the live database was not changed." >&2
 		exit 1
 	fi
-	if ! (swap "$staging"); then
+	src=0; (swap "$staging") || src=$?
+	if [ "$src" != 0 ]; then
+		# After exit 3 the staging copy is kept: it may be the only database left beside the set-aside one.
+		[ "$src" = 3 ] && exit 3
 		discard "$staging" >/dev/null 2>&1 || true
 		exit 1
 	fi

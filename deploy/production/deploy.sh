@@ -305,6 +305,8 @@ resolve)
 	[ -t 0 ] || die "resolve only in a terminal on the server"
 	# The deploy lock: a resolve never removes a marker while a deploy runs.
 	mkdir -p "$SPJ_STATE_DIR"
+	links=$(state_links)
+	[ -z "$links" ] || die "state files are links, which are never read or written through: $(echo $links); nothing was resolved"
 	exec 9>"$LOCK"
 	flock -n 9 || die "a deploy is running; resolve only after it has ended (deploy.sh status)"
 	[ -f "$FAILED" ] || [ -f "$INPROGRESS" ] || { echo "nothing to resolve"; exit 0; }
@@ -335,6 +337,8 @@ started=$(date +%s)
 printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$' || die "the commit must be 40 lower-case hex characters"
 case "$run" in *[!0-9]*) die "the run id must be digits" ;; esac
 mkdir -p "$SPJ_STATE_DIR" "$SPJ_LOG_DIR"
+links=$(state_links)
+[ -z "$links" ] || die "state files are links, which are never read or written through: $(echo $links); nothing was changed"
 
 # One deploy at a time: a second one is refused at once with exit 75, not queued here (GitHub's
 # concurrency group queues the runs; the deploy job retries on 75).
@@ -426,7 +430,7 @@ case "$DB_STATE:$ROLE_STATE" in
 	unknown:* | *:unknown) refuse "the database state could not be read (database $DB_STATE, logins $ROLE_STATE)" ;;
 	unversioned:*) refuse "the database has tables but no schema history: not an SPJ_GROUP_DUET database this script can upgrade" ;;
 	*:partial) refuse "only some of the three database logins exist; create them by hand with db-roles.sql (docs/PRODUCTION.md)" ;;
-	empty:none | empty:all) [ -z "$cur" ] || refuse "the database is empty but $cur is recorded as deployed" ;;
+	empty:none | empty:all) [ -z "$cur" ] || refuse "the database is empty but $cur is recorded as deployed; for a new production database after staging use spj-ops promote-production (docs/PRODUCTION.md)" ;;
 	# A versioned database with no deployed commit recorded: the record was lost, so the previous
 	# release (back-out, ancestry, guard) is unknown. Refused; write the deployed commit by hand.
 	versioned:all) [ -n "$cur" ] || refuse "the database has data (schema $DB_SCHEMA) but no deployed commit is recorded in $CURRENT; write the deployed commit there by hand" ;;
