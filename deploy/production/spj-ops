@@ -118,6 +118,9 @@ restore | rollback)
 	# Never at the same time as a deploy or a resolve: the deploy lock.
 	exec 9>"$SPJ_STATE_DIR/deploy.lock"
 	flock -n 9 || { echo "a deploy is running; $cmd only after it has ended" >&2; exit 1; }
+	# The deployed-commit record must be trustworthy (lib.sh): a rollback or restore over an empty,
+	# unreadable, malformed or linked record could not guard the right commit.
+	current_check || { echo "the deployed-commit record $SPJ_STATE_DIR/current_commit cannot be trusted ($CURRENT_WHY); fix it by hand first; nothing was changed" >&2; exit 1; }
 	file=$1; shift
 	# Backup files belong to the API user (10001) and are not readable by the deployment user, so
 	# the backup service copies the chosen one into the private state folder for the script.
@@ -135,7 +138,7 @@ restore | rollback)
 	if [ "$cmd" = rollback ]; then
 		gto=$(git -C "$SPJ_ROOT" rev-parse --verify -q "${1:-}^{commit}" 2>/dev/null || true)
 		[ -n "$gto" ] || { rm -f "$staged"; echo "unknown commit: ${1:-}" >&2; exit 2; }
-		gfrom=$(cat "$SPJ_STATE_DIR/current_commit" 2>/dev/null || true)
+		gfrom=$CUR
 		gfail=$(open_failed_commit) || { rm -f "$staged"; echo "an open deploy marker names no readable commit; check $SPJ_STATE_DIR by hand; nothing was rolled back" >&2; exit 1; }
 		for gc in $gfrom $gfail; do
 			[ "$gc" != "$gto" ] || continue
@@ -153,13 +156,13 @@ restore | rollback)
 	# commit after the one now serving, the rolled-back-from commit included) runs normally and
 	# "already deployed" is never claimed for a commit that no longer serves.
 	if [ "$rc" = 0 ]; then
-		from=$(cat "$SPJ_STATE_DIR/current_commit" 2>/dev/null || true)
+		from=$CUR
 		to=$from
 		if [ "$cmd" = rollback ]; then
 			to=$(git -C "$SPJ_ROOT" rev-parse --verify -q "${1:-}^{commit}" 2>/dev/null || true)
 			if [ -n "$to" ]; then
-				[ -z "$from" ] || echo "$from" > "$SPJ_STATE_DIR/previous_commit"
-				echo "$to" > "$SPJ_STATE_DIR/current_commit"
+				[ -z "$from" ] || state_write "$SPJ_STATE_DIR/previous_commit" "$from" || echo "WARNING: could not write previous_commit" >&2
+				state_write "$SPJ_STATE_DIR/current_commit" "$to" || { echo "WARNING: rolled back, but the deployed-commit record could not be written: write $to into $SPJ_STATE_DIR/current_commit by hand before any deploy" >&2; rc=1; }
 			fi
 		fi
 		mkdir -p "$SPJ_LOG_DIR"

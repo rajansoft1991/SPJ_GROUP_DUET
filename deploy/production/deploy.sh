@@ -294,7 +294,7 @@ back_out() {
 cmd=${1:-}
 case "$cmd" in
 status)
-	echo "current commit:  $(cat "$CURRENT" 2>/dev/null || echo none)"
+	if current_check; then echo "current commit:  ${CUR:-none}"; else echo "current commit:  NOT TRUSTED: $CURRENT $CURRENT_WHY (every deploy, restore and rollback is refused)"; fi
 	echo "previous commit: $(cat "$PREVIOUS" 2>/dev/null || echo none)"
 	if [ -e "$GUARD" ]; then echo "rollback guard (automatic deploys of these are refused):"; sed 's/^/  /' "$GUARD" 2>/dev/null || echo "  (cannot be read: every automatic deploy is refused)"; fi
 	if [ -f "$FAILED" ]; then echo "UNRESOLVED FAILURE:"; sed 's/^/  /' "$FAILED"; else echo "unresolved failure: none"; fi
@@ -343,7 +343,10 @@ exec 9>"$LOCK"
 # running deploy, restore, rollback or resolve is delayed, not lost.
 if ! flock -n 9; then audit refused "another deploy, restore, rollback or resolve is running"; echo "$(date '+%Y-%m-%d %H:%M:%S %Z') deploy BUSY: another deploy, restore, rollback or resolve is running; nothing was changed" >&2; exit 75; fi
 
-cur=$(cat "$CURRENT" 2>/dev/null || true)
+# The deployed-commit record (lib.sh, Correction Round 7): an empty value means only "never recorded";
+# a record that exists but cannot be trusted refuses the deploy before anything changes.
+current_check || refuse "the deployed-commit record $CURRENT cannot be trusted ($CURRENT_WHY); check production and write the deployed commit there by hand (deploy.sh status)"
+cur=$CUR
 [ ! -f "$FAILED" ] || refuse "an earlier deploy failed and is not resolved (deploy.sh status)"
 [ ! -f "$INPROGRESS" ] || refuse "an earlier deploy was interrupted or left unresolved: $(tr '\n' ' ' < "$INPROGRESS"); check production, then deploy.sh resolve"
 # The failure record must be writable before anything stops: both marker paths are tried for real.
@@ -424,7 +427,9 @@ case "$DB_STATE:$ROLE_STATE" in
 	unversioned:*) refuse "the database has tables but no schema history: not an SPJ_GROUP_DUET database this script can upgrade" ;;
 	*:partial) refuse "only some of the three database logins exist; create them by hand with db-roles.sql (docs/PRODUCTION.md)" ;;
 	empty:none | empty:all) [ -z "$cur" ] || refuse "the database is empty but $cur is recorded as deployed" ;;
-	versioned:all) ;;
+	# A versioned database with no deployed commit recorded: the record was lost, so the previous
+	# release (back-out, ancestry, guard) is unknown. Refused; write the deployed commit by hand.
+	versioned:all) [ -n "$cur" ] || refuse "the database has data (schema $DB_SCHEMA) but no deployed commit is recorded in $CURRENT; write the deployed commit there by hand" ;;
 	versioned:none) refuse "the database has data (schema $DB_SCHEMA) but not the separate logins; take a backup and create them by hand" ;;
 	*) refuse "unexpected database state $DB_STATE with logins $ROLE_STATE" ;;
 esac
@@ -554,8 +559,10 @@ if [ -n "$bad" ]; then
 fi
 
 step="recording"
-[ -z "$cur" ] || echo "$cur" > "$PREVIOUS"
-echo "$sha" > "$CURRENT"
+# Through a new file and a rename (lib.sh): a link at either path is replaced, never written through.
+# Under set -e a failed write ends in the exit handler (unresolved), as any unexpected error here.
+[ -z "$cur" ] || state_write "$PREVIOUS" "$cur"
+state_write "$CURRENT" "$sha"
 # A successful deploy is the owner's current decision: the rollback guard has done its job.
 rm -f "$GUARD"
 trap - EXIT

@@ -82,12 +82,16 @@ open_failed_commit() {
 	printf '%s' "$_spj_c" | grep -Eq '^[0-9a-f]{40}$' || return 1
 	echo "$_spj_c"
 }
-# guard_add COMMIT WHY: appends one line and proves it is there; 1 on any failure.
+# guard_add COMMIT WHY: appends one line and proves it is there; 1 on any failure. Never through a
+# link (Correction Round 7): a link, also a dangling one, is refused, and a new guard file is made
+# with noclobber (O_EXCL), so a link put in place meanwhile makes the write fail instead of following it.
 guard_add() {
 	printf '%s' "$1" | grep -Eq '^[0-9a-f]{40}$' || return 1
 	_spj_line="$1 $(printf '%s' "$2" | tr -cd 'A-Za-z0-9 ._:+-' | cut -c1-200)"
-	{ [ ! -e "$SPJ_GUARD" ] || [ -f "$SPJ_GUARD" ]; } || return 1
-	{ printf '%s\n' "$_spj_line" >> "$SPJ_GUARD" && grep -qxF "$_spj_line" "$SPJ_GUARD"; } 2>/dev/null
+	[ ! -L "$SPJ_GUARD" ] || return 1
+	if [ ! -e "$SPJ_GUARD" ]; then (set -C; : > "$SPJ_GUARD") 2>/dev/null || return 1; fi
+	{ [ -f "$SPJ_GUARD" ] && [ ! -L "$SPJ_GUARD" ]; } || return 1
+	{ printf '%s\n' "$_spj_line" >> "$SPJ_GUARD" && [ ! -L "$SPJ_GUARD" ] && grep -qxF "$_spj_line" "$SPJ_GUARD"; } 2>/dev/null
 }
 # guard_check COMMIT: 0 when not guarded; 1 when guarded (GUARD_WHY says why); 2 when the guard
 # cannot be trusted (GUARD_WHY says why): not a regular file, unreadable, or a malformed line.
@@ -104,4 +108,38 @@ guard_check() {
 	[ -n "$_spj_w" ] || return 0
 	GUARD_WHY=$_spj_w
 	return 1
+}
+
+# --- Deployed-commit record (Correction Round 7) -------------------------------------------------
+# current_check: sets CUR to the commit in state/current_commit, or to nothing when no commit was ever
+# recorded (no such file: a first install). Returns 1 with CURRENT_WHY when the record exists but
+# cannot be trusted: not a regular file (a link, also to a valid record, or a folder), unreadable,
+# empty, or not exactly one 40-hex commit. Callers refuse then: an empty value must never pass for
+# "no previous release" (that skips the ancestry, back-out and guard checks).
+# shellcheck disable=SC2034 # CUR and CURRENT_WHY are read by the callers
+current_check() {
+	CUR='' CURRENT_WHY=''
+	_spj_f="$SPJ_STATE_DIR/current_commit"
+	if [ ! -e "$_spj_f" ] && [ ! -L "$_spj_f" ]; then return 0; fi
+	if [ -L "$_spj_f" ] || [ ! -f "$_spj_f" ]; then CURRENT_WHY="it is not a regular file"; return 1; fi
+	if ! _spj_c=$(cat "$_spj_f" 2>/dev/null) || [ ! -r "$_spj_f" ]; then CURRENT_WHY="it cannot be read"; return 1; fi
+	if [ -z "$_spj_c" ]; then CURRENT_WHY="it is empty"; return 1; fi
+	if ! printf '%s\n' "$_spj_c" | grep -Eqx '[0-9a-f]{40}' || [ "$(printf '%s\n' "$_spj_c" | wc -l)" != 1 ]; then
+		CURRENT_WHY="it is not exactly one commit"; return 1
+	fi
+	CUR=$_spj_c
+}
+# state_write FILE VALUE: writes one line to a state file through a new file in the same folder and a
+# rename, so a link at FILE is replaced, never written through. 1 on any failure.
+state_write() {
+	# A link goes first (mv onto a link to a folder would move the file into that folder); a real
+	# folder at FILE is refused.
+	[ ! -L "$1" ] || rm -f "$1" || return 1
+	[ ! -d "$1" ] || return 1
+	_spj_t=$(mktemp "$1.XXXXXX" 2>/dev/null) || return 1
+	if printf '%s\n' "$2" > "$_spj_t" 2>/dev/null && chmod 644 "$_spj_t" && mv -f "$_spj_t" "$1" 2>/dev/null; then
+		[ ! -L "$1" ] && [ "$(cat "$1" 2>/dev/null)" = "$2" ]
+	else
+		rm -f "$_spj_t"; return 1
+	fi
 }

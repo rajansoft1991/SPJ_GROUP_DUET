@@ -164,6 +164,32 @@ check "guard_add records a commit" test "$(gadd ':')" = "0 1"
 check "guard_add into a folder fails (and the path still refuses)" test "$(gadd 'mkdir "$SPJ_GUARD"')" = "1 2"
 check "guard_add refuses a bad commit id" bash -c "d=\$(mktemp -d $T/g.XXXXXX); SPJ_VAR=\$d; export SPJ_VAR; . $P/lib.sh; mkdir -p \$SPJ_STATE_DIR; ! guard_add notacommit why && [ ! -e \$SPJ_GUARD ]"
 check "guard functions leave the caller's variables alone (deploy.sh keeps its own g, c, w, line)" bash -c "d=\$(mktemp -d $T/g.XXXXXX); SPJ_VAR=\$d; export SPJ_VAR; . $P/lib.sh; mkdir -p \$SPJ_STATE_DIR; echo \"$B x\" > \$SPJ_GUARD; printf 'commit=%s\n' $A > \$SPJ_STATE_DIR/FAILED; g=0 c=1 w=2 line=3; guard_check $A; guard_add $A why; guard_check $A; open_failed_commit >/dev/null; [ \"\$g \$c \$w \$line\" = '0 1 2 3' ]"
+# Correction Round 7: guard links. Nothing is written through a link, and nothing is made at its target.
+glink() { # glink SETUP: guard_add of A with the guard path set up by SETUP; prints rc and outside state
+	local d; d=$(mktemp -d "$T/g.XXXXXX")
+	( SPJ_VAR=$d; export SPJ_VAR; . "$P/lib.sh"; mkdir -p "$SPJ_STATE_DIR"; echo "outside" > "$d/outside"; eval "$1"
+	  guard_add "$A" "why: test"; r=$?; echo "$r $(cat "$d/outside" 2>/dev/null | tr '\n' ' ')$( [ -e "$d/made" ] && echo made)" ) 2>/dev/null
+}
+check "guard_add refuses a guard that is a link to another file, and writes nothing there" test "$(glink 'ln -s "$d/outside" "$SPJ_GUARD"')" = "1 outside "
+check "guard_add refuses a dangling guard link, and makes nothing at its target" test "$(glink 'ln -s "$d/made" "$SPJ_GUARD"')" = "1 outside "
+check "guard_add refuses a guard that is a link to a folder" test "$(glink 'mkdir "$d/dir"; ln -s "$d/dir" "$SPJ_GUARD"')" = "1 outside "
+# Correction Round 7: the deployed-commit record (state/current_commit).
+ccase() { # ccase SETUP: current_check's rc and CUR
+	local d; d=$(mktemp -d "$T/g.XXXXXX")
+	( SPJ_VAR=$d; export SPJ_VAR; . "$P/lib.sh"; mkdir -p "$SPJ_STATE_DIR"; f=$SPJ_STATE_DIR/current_commit; eval "$1"
+	  current_check; echo "$? ${CUR:-}" ) 2>/dev/null
+}
+check "deployed-commit record missing: none recorded" test "$(ccase ':')" = "0 "
+check "deployed-commit record valid: read" test "$(ccase 'echo $A > "$f"')" = "0 $A"
+check "deployed-commit record empty: not trusted" test "$(ccase ': > "$f"' | cut -d' ' -f1)" = 1
+check "deployed-commit record garbage: not trusted" test "$(ccase 'echo nonsense > "$f"' | cut -d' ' -f1)" = 1
+check "deployed-commit record with two lines: not trusted" test "$(ccase 'printf "%s\n%s\n" $A $B > "$f"' | cut -d' ' -f1)" = 1
+check "deployed-commit record is a link (even to a valid commit): not trusted" test "$(ccase 'echo $A > "$f.real"; ln -s "$f.real" "$f"' | cut -d' ' -f1)" = 1
+check "deployed-commit record is a folder: not trusted" test "$(ccase 'mkdir "$f"' | cut -d' ' -f1)" = 1
+if [ "$(id -u)" != 0 ]; then
+	check "deployed-commit record unreadable: not trusted" test "$(ccase 'echo $A > "$f"; chmod 000 "$f"' | cut -d' ' -f1)" = 1
+fi
+check "state_write replaces a link with a file and never writes through it" bash -c "d=\$(mktemp -d $T/g.XXXXXX); SPJ_VAR=\$d; export SPJ_VAR; . $P/lib.sh; mkdir -p \$SPJ_STATE_DIR; echo outside > \$d/outside; ln -s \$d/outside \$SPJ_STATE_DIR/current_commit; state_write \$SPJ_STATE_DIR/current_commit $A && [ ! -L \$SPJ_STATE_DIR/current_commit ] && [ \"\$(cat \$SPJ_STATE_DIR/current_commit)\" = $A ] && [ \"\$(cat \$d/outside)\" = outside ]"
 ofc() { # ofc SETUP: open_failed_commit's output and rc
 	local d; d=$(mktemp -d "$T/g.XXXXXX")
 	( SPJ_VAR=$d; export SPJ_VAR; . "$P/lib.sh"; mkdir -p "$SPJ_STATE_DIR"; eval "$1"; o=$(open_failed_commit); echo "$? $o" ) 2>/dev/null

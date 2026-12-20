@@ -51,7 +51,11 @@ remove_test_tree() {
 	[ -z "${SPJ_TEST_KEEP:-}" ] || return 0
 	case "$T" in */spj-infra-?*) ;; *) return 0 ;; esac
 	[ "$(cat "$T/.spj-infra-owned" 2>/dev/null)" = "$own" ] || return 0
-	rm -rf -- "$T" 2>/dev/null || true
+	rm -rf -- "$T" 2>/dev/null && return 0
+	# Containers write some files with their own user (the API user owns backups), which the test user
+	# cannot delete: only inside this marked folder, a throwaway container gives them back first.
+	docker run --rm --user 0 -v "$T:/t" postgres:17-alpine chown -R "$(id -u):$(id -g)" /t >/dev/null 2>&1
+	rm -rf -- "$T" 2>/dev/null || echo "WARNING: the test folder $T could not be removed completely" >&2
 }
 trap remove_test_tree EXIT
 trap 'exit 130' INT
@@ -70,7 +74,16 @@ nofault() { rm -rf "$SPJ_FAULT_DIR"; }
 # container spj-db-1, images spj-api:latest and spj-web:latest). Made only where missing (and removed
 # again at the end); whatever exists is recorded, and must be exactly the same after the run.
 # Each one is listed BEFORE it is made: a signal handled between making and listing would leak it.
+# Each carries this run's owner label (images: the image id they were tagged to), and cleanup removes
+# only what still carries it (Correction Round 7): a resource someone else made or took over by the
+# same name meanwhile (a real "spj" project started on this engine) is left alone.
 sentinel_made=()
+OWNL=org.spj-group-duet.test-owner
+sentinel_img=''
+owned_by_run() { # owned_by_run KIND NAME (container labels sit under .Config)
+	local l=.Labels; [ "$1" = container ] && l=.Config.Labels
+	[ "$(docker "$1" inspect -f "{{ index $l \"$OWNL\" }}" "$2" 2>/dev/null)" = "$own" ]
+}
 sentinel_state() {
 	{
 		docker ps -a --filter label=com.docker.compose.project=spj --format '{{.ID}} {{.Names}} {{.Image}} {{.CreatedAt}}' | sort
@@ -86,17 +99,18 @@ sentinel_setup() {
 	fi
 	docker image inspect postgres:17-alpine >/dev/null 2>&1 || docker pull -q postgres:17-alpine >/dev/null
 	if ! docker volume inspect spj_pgdata >/dev/null 2>&1; then
-		sentinel_made+=(volume:spj_pgdata); docker volume create --label com.docker.compose.project=spj spj_pgdata >/dev/null
+		sentinel_made+=(volume:spj_pgdata); docker volume create --label com.docker.compose.project=spj --label "$OWNL=$own" spj_pgdata >/dev/null
 		docker run --rm -v spj_pgdata:/d postgres:17-alpine sh -c 'echo "production sentinel $(date -u)" > /d/SENTINEL' >/dev/null
 	fi
 	if ! docker network inspect spj_default >/dev/null 2>&1; then
-		sentinel_made+=(network:spj_default); docker network create --label com.docker.compose.project=spj spj_default >/dev/null
+		sentinel_made+=(network:spj_default); docker network create --label com.docker.compose.project=spj --label "$OWNL=$own" spj_default >/dev/null
 	fi
 	if ! docker container inspect spj-db-1 >/dev/null 2>&1; then
 		sentinel_made+=(container:spj-db-1)
-		docker create --name spj-db-1 --label com.docker.compose.project=spj --label com.docker.compose.service=db \
+		docker create --name spj-db-1 --label com.docker.compose.project=spj --label com.docker.compose.service=db --label "$OWNL=$own" \
 			--network spj_default -v spj_pgdata:/var/lib/postgresql/data postgres:17-alpine sleep 1d >/dev/null
 	fi
+	sentinel_img=$(docker image inspect -f '{{.Id}}' postgres:17-alpine)
 	for i in spj-api:latest spj-web:latest; do
 		if ! docker image inspect "$i" >/dev/null 2>&1; then sentinel_made+=("image:$i"); docker tag postgres:17-alpine "$i"; fi
 	done
@@ -104,15 +118,29 @@ sentinel_setup() {
 }
 sentinel_remove() {
 	# Newest first: the container before the volume and network it uses.
-	local i r
+	local i r n
 	for ((i = ${#sentinel_made[@]} - 1; i >= 0; i--)); do
 		r=${sentinel_made[$i]}
+		n=${r#*:}
 		case "$r" in
-			container:*) docker rm -f "${r#*:}" >/dev/null 2>&1 ;;
-			network:*) docker network rm "${r#*:}" >/dev/null 2>&1 ;;
-			# A just-ended "docker run --rm" can hold the volume for a moment.
-			volume:*) for _ in 1 2 3 4 5 6 7 8 9 10; do docker volume rm "${r#*:}" >/dev/null 2>&1 && break; sleep 1; done ;;
-			image:*) docker image rm "${r#*:}" >/dev/null 2>&1 ;;
+			container:*)
+				if owned_by_run container "$n"; then docker rm -f "$(docker container inspect -f '{{.Id}}' "$n")" >/dev/null 2>&1
+				elif docker container inspect "$n" >/dev/null 2>&1; then echo "left alone: container $n is not this run's any more" >&2; fi ;;
+			network:*)
+				if owned_by_run network "$n" && [ "$(docker network inspect -f '{{len .Containers}}' "$n" 2>/dev/null)" = 0 ]; then docker network rm "$n" >/dev/null 2>&1
+				elif docker network inspect "$n" >/dev/null 2>&1; then echo "left alone: network $n is not this run's any more or is in use" >&2; fi ;;
+			volume:*)
+				# A just-ended "docker run --rm" can hold the volume for a moment; a container of
+				# someone else using it keeps it.
+				for _ in 1 2 3 4 5 6 7 8 9 10; do
+					owned_by_run volume "$n" || break
+					[ -z "$(docker ps -aq --filter volume="$n")" ] && docker volume rm "$n" >/dev/null 2>&1 && break
+					sleep 1
+				done
+				! docker volume inspect "$n" >/dev/null 2>&1 || echo "left alone: volume $n is not this run's any more or is in use" >&2 ;;
+			image:*)
+				if [ -n "$sentinel_img" ] && [ "$(docker image inspect -f '{{.Id}}' "$n" 2>/dev/null)" = "$sentinel_img" ]; then docker image rm "$n" >/dev/null 2>&1
+				elif docker image inspect "$n" >/dev/null 2>&1; then echo "left alone: image tag $n points to another image now" >&2; fi ;;
 		esac
 	done
 	sentinel_made=()
@@ -767,6 +795,51 @@ if want cr6; then
 	e=$(commit "test: slow migration removed")
 	gate_deploy "$e" 100
 	check "  newer commit after the interrupted one deploys and clears the guard" bash -c "[ \"$(last_result)\" = deployed ] && [ \"$(current)\" = $e ] && [ ! -e $G ]"
+	check "  serving" serving
+fi
+
+# --- Correction Round 7: an untrusted deployed-commit record or a guard link never lets a deploy through ---
+if want cr7; then
+	S=$SPJ_VAR/state CC=$SPJ_VAR/state/current_commit G=$SPJ_VAR/state/rolled-back-commits
+	gate_deploy() { SSH_ORIGINAL_COMMAND="deploy $*" sh "$P/ssh-gate.sh" deploy-key > "$T/last.log" 2>&1; }
+	newest_br() { dcp run --rm --no-deps -T --entrypoint sh backup -c 'ls -1t /backups/before-release-*.dump | head -n 1' < /dev/null | xargs -n1 basename; }
+	a=$(current); s0=$(schema)
+	echo "f $(date +%s)" >> "$work/docs/ENVIRONMENTS.md"; t=$(commit "test: deploy over an untrusted deployed-commit record")
+	cp "$CC" "$T/cc.bak"
+	cc_restore() { rm -f "$CC" "$CC.real"; cp "$T/cc.bak" "$CC"; chmod 644 "$CC"; }
+	r=100
+	for c in empty garbage unreadable symlink missing; do
+		cc_restore
+		case $c in
+			empty) : > "$CC" ;;
+			garbage) echo "not a commit" > "$CC" ;;
+			unreadable) [ "$(id -u)" != 0 ] || continue; chmod 000 "$CC" ;;
+			symlink) mv "$CC" "$CC.real"; ln -s "$CC.real" "$CC" ;;
+			missing) rm -f "$CC" ;;
+		esac
+		r=$((r + 1))
+		gate_deploy "$t" "$r"; arc=$?
+		check "deployed-commit record $c (database versioned): automatic deploy refused before any change" bash -c "[ $arc = 1 ] && grep -qE 'deployed-commit record|no deployed commit is recorded' $T/last.log && ! grep -q 'maintenance window' $T/last.log && [ \"$(schema)\" = $s0 ] && [ \"$(health api)\" = healthy ]"
+	done
+	cc_restore
+	# The same records refuse a manual rollback (it could not tell which commit to guard).
+	: > "$CC"
+	br=$(newest_br)
+	printf 'ROLLBACK\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" rollback "$br" "$a") > "$T/rollback.log" 2>&1; rrc=$?
+	check "deployed-commit record empty: manual rollback refused, nothing changed" bash -c "[ $rrc != 0 ] && grep -q 'deployed-commit record' $T/rollback.log && ! grep -q 'Rolled back to' $T/rollback.log && [ ! -s $CC ] && [ \"$(health api)\" = healthy ]"
+	cc_restore
+	gate_deploy "$t" 110
+	check "with the record sound again the deploy runs" bash -c "[ \"$(last_result)\" = deployed ] && [ \"$(current)\" = $t ]"
+	# The guard path is a link: the rollback writes nothing through it and is refused before any change.
+	echo "outside file $RANDOM" > "$T/outside-guard"; cp "$T/outside-guard" "$T/outside-guard.bak"
+	rm -f "$G"; ln -s "$T/outside-guard" "$G"
+	br=$(newest_br)
+	printf 'ROLLBACK\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" rollback "$br" "$a") > "$T/rollback.log" 2>&1; rrc=$?
+	check "guard is a link to another file: rollback refused, the other file unchanged" bash -c "[ $rrc != 0 ] && ! grep -q 'Rolled back to' $T/rollback.log && cmp -s $T/outside-guard $T/outside-guard.bak && [ \"$(current)\" = $t ]"
+	rm -f "$G"; ln -s "$T/made-through-guard-link" "$G"
+	printf 'ROLLBACK\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" rollback "$br" "$a") > "$T/rollback.log" 2>&1; rrc=$?
+	check "guard is a dangling link: rollback refused, nothing made at the link's target" bash -c "[ $rrc != 0 ] && ! grep -q 'Rolled back to' $T/rollback.log && [ ! -e $T/made-through-guard-link ] && [ \"$(current)\" = $t ]"
+	rm -f "$G"
 	check "  serving" serving
 fi
 
