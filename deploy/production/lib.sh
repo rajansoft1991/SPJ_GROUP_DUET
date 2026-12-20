@@ -75,6 +75,9 @@ open_failed_commit() {
 	# A FAILED written for an unresolved restore or rollback (spj-ops, Correction Round 9) names no
 	# failed commit: nothing to guard.
 	if [ -e "$SPJ_STATE_DIR/FAILED" ] && grep -qxE 'kind=(restore|rollback)' "$SPJ_STATE_DIR/FAILED" 2>/dev/null; then return 0; fi
+	# An interrupted spj-ops restore or rollback names no failed deploy commit (Correction Round 10).
+	if [ ! -e "$SPJ_STATE_DIR/FAILED" ] && [ -e "$SPJ_STATE_DIR/IN_PROGRESS" ] &&
+		grep -qxE 'kind=(restore|rollback)' "$SPJ_STATE_DIR/IN_PROGRESS" 2>/dev/null; then return 0; fi
 	if [ -e "$SPJ_STATE_DIR/FAILED" ]; then
 		_spj_c=$(sed -n 's/^commit=//p' "$SPJ_STATE_DIR/FAILED" 2>/dev/null | head -n 1)
 	elif [ -e "$SPJ_STATE_DIR/IN_PROGRESS" ]; then

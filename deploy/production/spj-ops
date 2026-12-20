@@ -201,19 +201,32 @@ restore | rollback)
 	# failure marker is kept as it is. Writer status is not inferred.
 	had_failed=0
 	[ ! -e "$SPJ_STATE_DIR/FAILED" ] || had_failed=1
-	if [ -e "$SPJ_STATE_DIR/IN_PROGRESS" ] || [ -L "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
+	wrote_progress=0
+	if [ -L "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
 		rm -f "$staged"
 		echo "an earlier operation is still in progress; nothing was changed" >&2
 		exit 1
 	fi
-	state_write "$SPJ_STATE_DIR/IN_PROGRESS" "time=$(now_utc)
+	if [ -e "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
+		# A deploy's own marker stays: rollback and restore remain the documented recovery
+		# while that deploy is interrupted. Another restore or rollback still in progress is refused.
+		if grep -qxE 'kind=(restore|rollback)' "$SPJ_STATE_DIR/IN_PROGRESS" 2>/dev/null ||
+			! head -n 1 "$SPJ_STATE_DIR/IN_PROGRESS" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z [0-9a-f]{40}$'; then
+			rm -f "$staged"
+			echo "an earlier operation is still in progress; nothing was changed" >&2
+			exit 1
+		fi
+	else
+		state_write "$SPJ_STATE_DIR/IN_PROGRESS" "time=$(now_utc)
 kind=$cmd
 commit=${CUR:-none}
 reason=spj-ops $cmd of $name started" || {
-		rm -f "$staged"
-		echo "the operation state could not be recorded; nothing was changed" >&2
-		exit 1
-	}
+			rm -f "$staged"
+			echo "the operation state could not be recorded; nothing was changed" >&2
+			exit 1
+		}
+		wrote_progress=1
+	fi
 	rc=0
 	(cd "$SPJ_ROOT/deploy" && SPJ_DB_OWNER=$SPJ_OWNER_USER sh "./$cmd.sh" "$staged" "$@") || rc=$?
 	rm -f "$staged"
@@ -238,10 +251,12 @@ reason=spj-ops $cmd of $name started" || {
 	# Exit 0 and exit 1 are the script's proven ends (success, or refused/put back with the database
 	# proven as it was). Any other exit, including an unexpected stop, stays blocked.
 	if [ "$rc" = 0 ] || [ "$rc" = 1 ]; then
-		rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
+		[ "$wrote_progress" = 0 ] || rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
 	else
 		# Keep an existing deploy failure marker. Do not infer whether writers are stopped.
-		if [ "$had_failed" = 0 ]; then
+		# A deploy IN_PROGRESS already blocks deploys; do not replace it with a restore FAILED,
+		# or resolve would lose the interrupted deploy commit.
+		if [ "$had_failed" = 0 ] && [ "$wrote_progress" = 1 ]; then
 			state_write "$SPJ_STATE_DIR/FAILED" "time=$(now_utc)
 kind=$cmd
 commit=${CUR:-none}
@@ -250,10 +265,9 @@ backups_protected=yes
 reason=spj-ops $cmd of $name is unresolved (exit $rc): the database is not proven as it was (database copies kept)" ||
 				echo "WARNING: the unresolved $cmd could not be recorded in $SPJ_STATE_DIR/FAILED; the in-progress marker stays; do not deploy before checking by hand" >&2
 		fi
-		if [ -f "$SPJ_STATE_DIR/FAILED" ] && [ ! -L "$SPJ_STATE_DIR/FAILED" ]; then
+		if [ "$wrote_progress" = 1 ] && [ -f "$SPJ_STATE_DIR/FAILED" ] && [ ! -L "$SPJ_STATE_DIR/FAILED" ]; then
 			rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
 		fi
-		[ "$rc" != 0 ] || rc=3
 	fi
 	exit "$rc"
 	;;

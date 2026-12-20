@@ -30,7 +30,9 @@
 # (by the date in the name) are deleted, one exact name at a time. Anything else is never touched.
 # An empty, invalid, ambiguous, duplicate or unverified object is not a confirmed copy and does not
 # count toward that minimum (Correction Round 10). If the confirmed copies of a kind are fewer than
-# the minimum, nothing of that kind is pruned.
+# the minimum, nothing of that kind is pruned. Only a confirmed object (a sent record of the same
+# size) is a deletion candidate: an old object with no record is kept, so remote storage can grow
+# until that object is confirmed or removed by hand.
 set -eu
 SPJ_VAR=${SPJ_VAR:-/var/lib/spj-group-duet}
 B=${SPJ_BACKUP_DIR:-$SPJ_VAR/backups}

@@ -219,6 +219,9 @@ v=$(db sh /tmp/spj-restore-db.sh version spj) || rc=$?
 [ "$rc" = 0 ] || recover "the schema check failed (exit $rc)"
 [ "$v" = "$schema" ] || recover "the database is at schema $v, not $schema"
 cleanup
+# The earlier API is healthy on the restored database. A later web/caddy start failure is a
+# partial success (exit 1), not an unexpected stop.
+phase=safe
 rc=0
 docker compose up -d web caddy || rc=$?
 if [ "$rc" != 0 ]; then
@@ -226,7 +229,6 @@ if [ "$rc" != 0 ]; then
 	echo "Start them with sudo docker compose up -d web caddy. The earlier database is kept as ${fallback:-(none)}." >&2
 	exit 1
 fi
-phase=safe
 echo "Rolled back to $commit (schema $schema) with $file."
 if [ -n "$fallback" ]; then
 	echo "The database as it was before is kept as $fallback. Once you have checked the earlier version, remove it with:"

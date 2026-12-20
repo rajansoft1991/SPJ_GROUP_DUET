@@ -360,6 +360,8 @@ ofc() { # ofc SETUP: open_failed_commit's output and rc
 check "failed commit: none open" test "$(ofc ':')" = "0 "
 check "failed commit: from FAILED (commit= line)" test "$(ofc 'printf "time=x\ncommit=%s\nprevious=%s\n" "$A" "$B" > "$SPJ_STATE_DIR/FAILED"')" = "0 $A"
 check "failed commit: from an interrupted IN_PROGRESS" test "$(ofc 'printf "2026-12-19T00:00:00Z %s\nunresolved: x\n" "$B" > "$SPJ_STATE_DIR/IN_PROGRESS"')" = "0 $B"
+check "failed commit: an interrupted restore marker names no deploy commit" test "$(ofc 'printf "time=x\nkind=restore\ncommit=none\nreason=started\n" > "$SPJ_STATE_DIR/IN_PROGRESS"')" = "0 "
+check "failed commit: an interrupted rollback marker names no deploy commit" test "$(ofc 'printf "time=x\nkind=rollback\ncommit=none\nreason=started\n" > "$SPJ_STATE_DIR/IN_PROGRESS"')" = "0 "
 r=$(ofc 'echo garbage > "$SPJ_STATE_DIR/FAILED"')
 check "failed commit: a marker without a readable commit fails" test "${r%% *}" != 0
 

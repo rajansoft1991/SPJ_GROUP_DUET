@@ -125,6 +125,7 @@ case "\$*" in
 	*"spj-restore-db.sh version"*) echo 1; exit 0 ;;
 	*"spj-restore-db.sh swap"*) echo "SWAP \$*" >> "\$LOG"; printf 'FALLBACK=spj_before_restore_1\nFALLBACK_OID=1\n'; exit 0 ;;
 	*"migrate-only"*) exit 0 ;;
+	*"up -d web caddy"*) [ -z "\${WEB_FAIL:-}" ] || exit 1; exit 0 ;;
 esac
 exit 0
 SH
@@ -140,6 +141,9 @@ SH
 	STAGE_OID=555 rb
 	check "rollback.sh: same-name replacement before swap is refused, live database not swapped" \
 		bash -c "! grep -q 'swap spj_restore_1' $T/rb/log && [ \$(cat $T/rb/rc) != 0 ]"
+	STAGE_OID=444 WEB_FAIL=1 rb
+	check "rollback.sh: web/caddy start failure after a healthy rollback exits 1, not an unexpected stop" \
+		bash -c "[ \$(cat $T/rb/rc) = 1 ] && grep -q 'starting web and caddy failed' $T/rb/out && ! grep -q 'stopped unexpectedly' $T/rb/out"
 
 	# spj-ops restore with stand-in docker: durable marker before the script, FAILED on uncertainty,
 	# existing FAILED kept, writers never inferred as stopped.
@@ -172,7 +176,7 @@ exit 0
 SH
 	chmod +x "$T/ops/bin/docker"
 	opsrun() {
-		rm -f "$T/ops/var/ran" "$T/ops/var/state/IN_PROGRESS"
+		rm -f "$T/ops/var/ran"
 		(cd "$T/ops/root/deploy" && printf 'RESTORE\n' | env PATH="$T/ops/bin:$PATH" \
 			SPJ_ROOT="$T/ops/root" SPJ_VAR="$T/ops/var" SPJ_LOG_DIR="$T/ops/log" \
 			SPJ_BACKUP_DIR="$T/ops/var/backups" STUB_RC="${STUB_RC:-0}" \
@@ -204,6 +208,39 @@ SH
 	(cd "$repo/deploy/production" && env SPJ_ROOT="$T/ops/root" SPJ_VAR="$T/ops/var" SPJ_LOG_DIR="$T/ops/log" \
 		sh ./deploy.sh deploy 0123456789abcdef0123456789abcdef01234567 1 manual) > "$T/ops/dep.out" 2>&1 || true
 	check "deploy is refused while a restore is still in progress" grep -q 'interrupted or left unresolved' "$T/ops/dep.out"
+	# Interrupted spj-ops restore: resolve must clear the marker, then a restore can run again.
+	printf 'time=2026-12-20T16:00:00Z\nkind=restore\ncommit=none\nreason=spj-ops restore of spj-test.dump started\n' > "$T/ops/var/state/IN_PROGRESS"
+	STUB_RC=0 opsrun
+	check "restore is refused while a restore marker is open" \
+		bash -c "[ \$(cat $T/ops/rc) = 1 ] && grep -q 'still in progress' $T/ops/out && [ -e $T/ops/var/state/IN_PROGRESS ] && [ ! -e $T/ops/var/ran ]"
+	printf 'RESOLVED\n' | script -qc "env SPJ_ROOT=$T/ops/root SPJ_VAR=$T/ops/var SPJ_LOG_DIR=$T/ops/log sh $repo/deploy/production/deploy.sh resolve" /dev/null > "$T/ops/res.out" 2>&1 || true
+	check "resolve clears an interrupted restore marker" bash -c "[ ! -e $T/ops/var/state/IN_PROGRESS ] && grep -q resolved $T/ops/res.out"
+	STUB_RC=0 opsrun
+	check "after that resolve, a restore runs again" bash -c "[ \$(cat $T/ops/rc) = 0 ] && grep -q restore-ran $T/ops/var/ran"
+	printf 'time=2026-12-20T16:00:00Z\nkind=rollback\ncommit=none\nreason=spj-ops rollback of spj-test.dump started\n' > "$T/ops/var/state/IN_PROGRESS"
+	printf 'RESOLVED\n' | script -qc "env SPJ_ROOT=$T/ops/root SPJ_VAR=$T/ops/var SPJ_LOG_DIR=$T/ops/log sh $repo/deploy/production/deploy.sh resolve" /dev/null > "$T/ops/res.out" 2>&1 || true
+	check "resolve clears an interrupted rollback marker" bash -c "[ ! -e $T/ops/var/state/IN_PROGRESS ] && grep -q resolved $T/ops/res.out"
+	# A deploy's own interrupted marker still allows restore and rollback; the deploy marker stays.
+	printf '2026-12-20T16:00:00Z 0123456789abcdef0123456789abcdef01234567\n' > "$T/ops/var/state/IN_PROGRESS"
+	STUB_RC=0 opsrun
+	check "restore is allowed while a deploy marker is open, and that marker stays" \
+		bash -c "[ \$(cat $T/ops/rc) = 0 ] && grep -q '0123456789abcdef0123456789abcdef01234567' $T/ops/var/state/IN_PROGRESS"
+	printf '#!/bin/sh\n[ -f "$SPJ_STATE_DIR/IN_PROGRESS" ] || { echo missing-in-progress; exit 9; }\necho "rollback-ran $*" >> "$SPJ_VAR/ran"\nexit ${STUB_RC:-0}\n' > "$T/ops/root/deploy/rollback.sh"
+	chmod +x "$T/ops/root/deploy/rollback.sh"
+	git -C "$T/ops/root" init -q
+	git -C "$T/ops/root" add .
+	git -C "$T/ops/root" -c user.email=t@example.test -c user.name=t commit -q -m init
+	opsc=$(git -C "$T/ops/root" rev-parse HEAD)
+	printf '%s\n' "$opsc" > "$T/ops/var/state/current_commit"
+	rm -f "$T/ops/var/ran"
+	(cd "$T/ops/root/deploy" && printf 'ROLLBACK\n' | env PATH="$T/ops/bin:$PATH" \
+		SPJ_ROOT="$T/ops/root" SPJ_VAR="$T/ops/var" SPJ_LOG_DIR="$T/ops/log" \
+		SPJ_BACKUP_DIR="$T/ops/var/backups" STUB_RC=0 \
+		sh production/spj-ops rollback spj-test.dump "$opsc") > "$T/ops/rb.out" 2>&1
+	echo $? > "$T/ops/rb.rc"
+	check "rollback is allowed while a deploy marker is open, and that marker stays" \
+		bash -c "[ \$(cat $T/ops/rb.rc) = 0 ] && grep -q rollback-ran $T/ops/var/ran && grep -q '0123456789abcdef0123456789abcdef01234567' $T/ops/var/state/IN_PROGRESS"
+	rm -f "$T/ops/var/state/IN_PROGRESS" "$T/ops/var/state/current_commit" "$T/ops/var/state/rolled-back-commits"
 fi
 
 # --- Part 2: restore-db.sh under the container shell --------------------------------------------------

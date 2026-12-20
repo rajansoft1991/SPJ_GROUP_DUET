@@ -6,7 +6,7 @@ Never put secrets, passwords, tokens or real business data here.
 |---|---|
 | Task, branch and PR | INFRA-01, `infra/production-ci-cd`, PR "INFRA-01: Secure Production Deployment and Automated CI/CD" |
 | Current developer and reviewer | CURSOR-R10-46 since 2026-12-20T16:03:10Z, taking over from CLAUDE at `9dd02a3de31edc59d81f02022c046c50ad77166c`. Reviewer: CODEX-2 (Round 9 HOLD; independent re-review required after Round 10). |
-| Previous pushed full SHA | `f33bbe087994c9db022fd8fff50b05441611cc2a` (takeover handoff; Round 10 code follows). Takeover starting SHA `9dd02a3de31edc59d81f02022c046c50ad77166c`. |
+| Previous pushed full SHA | `b9d30ee8528fb525092ae65498566b0d50827640` (Round 10 code; this checkpoint is the review-fix). Takeover starting SHA `9dd02a3de31edc59d81f02022c046c50ad77166c`. |
 | Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44) |
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
@@ -250,6 +250,20 @@ Started from reviewed head `9dd02a3de31edc59d81f02022c046c50ad77166c`. Takeover 
 | 4 | Strict paired backup health | **Reproduced**: a marker pairing dumps of two days, `valid` then `INVALID` without a final newline, and a same-second pair with a mismatched `-2` suffix, were reported healthy. | Health requires one well-formed line, matching publication identity including same-second suffixes, present non-empty files and valid checksum records. | Backup 66/66, including mismatched days, trailing garbage with and without a final newline, same-second suffix mismatch and match, restart control. Old: 3 FAIL. | Light check only; full archive reads stay at publication and before restore. |
 
 New totals: restore 42/42; backup 66/66; offsite stand-in 48/48; offsite real rclone 36/36; static 141/141; ShellCheck clean.
+
+## Review of b9d30ee (not independent; reviewer wrote Rounds 1-9)
+
+Verdict: not merge ready. CI 50650654896 8/8 and infra 50650654898 green. Fixes below. "Old" is b9d30ee with the new tests.
+
+| # | Finding | Correction | Tests |
+|---|---|---|---|
+| 1 High | Interrupted restore/rollback `IN_PROGRESS` (`time=`/`kind=`) made `open_failed_commit` fail, so `resolve` died and restore/rollback stayed refused. | `open_failed_commit` treats `kind=restore` or `kind=rollback` as no deploy commit to guard. `resolve` then clears the marker. | Static: restore and rollback markers name no deploy commit. Restore: resolve clears a killed restore marker, then restore runs; same for rollback. Old b9d30ee: resolve refuses that marker. |
+| 2 Medium | Restore/rollback refused whenever any `IN_PROGRESS` existed, including a deploy's own marker; the runbook still documented rollback in that case. | A deploy marker (`UTC-time 40hex`) is left in place; restore and rollback still run, writers stay stopped. Another restore/rollback marker is still refused. | Restore: restore and rollback allowed while a deploy marker stays. Runbook updated (IN_PROGRESS, writers=unknown, confirmed minimum, swap OID, resolve, rollback while deploy marker open). |
+| 3 Low | Web/caddy start failure after a healthy rollback exited 3 with "stopped unexpectedly". | `phase=safe` before that start, so the script's own exit 1 and message stay. | Restore: web/caddy failure exits 1, message kept, no "stopped unexpectedly". |
+| 4 Low | Unrecorded offsite objects are never pruned. | Documented: only confirmed objects are deletion candidates, so remote storage can grow until the object is confirmed or removed by hand. | Doc only. |
+| 5 Low | Unreachable `[ "$rc" != 0 ] \|\| rc=3`. | Removed. | Covered by existing restore uncertainty cases. |
+
+Local checks on this checkpoint: restore 32/32 part 1 and 17/17 part 2; static 143/143; ShellCheck clean. Old b9d30ee: resolve of a restore `IN_PROGRESS` dies with "the failed deploy's commit cannot be read"; restore while a deploy marker is open is refused; web/caddy start failure after a healthy rollback exits 3 with "stopped unexpectedly".
 
 ## Next action
 
