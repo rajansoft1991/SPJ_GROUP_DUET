@@ -28,6 +28,9 @@
 # spj-predeploy-<date>_<time>-<commit12>[-N].dump.age, at the top of the remote folder); only those
 # count toward the newest OFFSITE_KEEP_MIN of each kind, and only those older than OFFSITE_KEEP_DAYS
 # (by the date in the name) are deleted, one exact name at a time. Anything else is never touched.
+# An empty, invalid, ambiguous, duplicate or unverified object is not a confirmed copy and does not
+# count toward that minimum (Correction Round 10). If the confirmed copies of a kind are fewer than
+# the minimum, nothing of that kind is pruned.
 set -eu
 SPJ_VAR=${SPJ_VAR:-/var/lib/spj-group-duet}
 B=${SPJ_BACKUP_DIR:-$SPJ_VAR/backups}
@@ -231,11 +234,41 @@ if [ "$prune_ok" = yes ]; then
 	cutoff=$(date -d "-$keep days" +%Y-%m-%d)
 	: > "$work/delfail"
 	for k in daily plain predeploy; do
-		cut -d';' -f2- "$work/list" | while IFS= read -r o; do
-			case "$o" in *.age) managed "$k" "${o%.age}" && echo "$o" ;; esac
-		done | sort -r > "$work/kind"
+		: > "$work/kind"
+		: > "$work/seen"
+		bad=0
+		while IFS= read -r line; do
+			sz=${line%%;*}
+			o=${line#*;}
+			[ "$o" != "$line" ] || continue
+			case "$o" in *.age) managed "$k" "${o%.age}" || continue ;; *) continue ;; esac
+			if grep -qxF "$o" "$work/seen"; then bad=1; break; fi
+			echo "$o" >> "$work/seen"
+			# Confirmed: one listing, a positive size, and a sent record of that same size.
+			# Empty, invalid, unrecorded or size-mismatched objects are not counted.
+			case "$sz" in "" | *[!0-9]* | 0) continue ;; esac
+			rec=$(rec_of "${o%.age}" || true)
+			[ -n "$rec" ] || continue
+			[ "${rec%% *}" = "$sz" ] || continue
+			echo "$o" >> "$work/kind"
+		done < "$work/list"
+		if [ "$bad" = 1 ]; then
+			log "remote pruning skipped: the remote listing names the same object more than once"
+			rc=1
+			continue
+		fi
+		sort -r "$work/kind" > "$work/kind.sorted"
+		mv "$work/kind.sorted" "$work/kind"
+		confirmed=$(wc -l < "$work/kind" | tr -d ' ')
+		if [ "$confirmed" -lt "$kmin" ]; then
+			# Not enough confirmed copies yet: keep every copy of this kind. The cycle itself can
+			# still succeed; nothing unconfirmed is treated as part of the minimum.
+			log "remote pruning skipped: fewer than $kmin confirmed $k copies"
+			continue
+		fi
 		head -n "$kmin" "$work/kind" > "$work/keep"
 		while IFS= read -r o; do
+			[ -n "$o" ] || continue
 			grep -qxF "$o" "$work/keep" && continue
 			grep -qxF "${o%.age}" "$work/protected" && continue
 			day=$(printf '%s\n' "$o" | sed -n 's/^spj-\(predeploy-\)\{0,1\}\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\)_.*/\2/p')
@@ -246,9 +279,18 @@ if [ "$prune_ok" = yes ]; then
 	[ ! -s "$work/delfail" ] || rc=1
 fi
 
-# The sent list keeps the records of files still on disk.
-awk 'NF == 3' "$SENT" | while read -r n sz dg; do
-	if [ -e "$B/$n" ] || [ -e "$B/plain/$n" ]; then echo "$n $sz $dg"; fi
-done > "$SENT.tmp"
-mv "$SENT.tmp" "$SENT"
+# The sent list keeps a confirmation while the remote still holds that object at the recorded size,
+# including after the local file has been rotated away (Correction Round 10).
+if listing; then
+	awk 'NF == 3' "$SENT" | while read -r n sz dg; do
+		have=$(rsize "$n.age" || true)
+		if [ -e "$B/$n" ] || [ -e "$B/plain/$n" ] || { [ -n "$have" ] && [ "$have" = "$sz" ] && [ "$sz" -gt 0 ] 2>/dev/null; }; then
+			echo "$n $sz $dg"
+		fi
+	done > "$SENT.tmp"
+	mv "$SENT.tmp" "$SENT"
+else
+	log "the sent list was left as it was: the remote could not be listed"
+	rc=1
+fi
 exit $rc

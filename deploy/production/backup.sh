@@ -69,11 +69,30 @@ sum_bound() {
 # Missing, empty, malformed, future-dated, linked or inconsistent evidence is unhealthy. This is the
 # light check run at every poll; each file was read whole and checked when it was published. It
 # changes nothing and prints the reason.
-epoch_of() { # epoch_of FILE: the epoch=<seconds> of a marker; fails when missing or malformed
-	[ -f "$1" ] && [ ! -L "$1" ] || return 1
-	e=$(sed -n 's/^epoch=\([0-9][0-9]*\)\( .*\)\{0,1\}$/\1/p' "$1" 2>/dev/null | head -n 1)
-	[ -n "$e" ] && [ "$(wc -l < "$1")" -le 1 ] || return 1
+# one_line FILE: the single record in FILE. Fails unless FILE is a regular non-link file holding
+# exactly one line, with at most one newline and only as the final byte.
+one_line() {
+	[ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] || return 1
+	nlc=$(tr -cd '\n' < "$1" | wc -c | tr -d ' ')
+	last=$(tail -c 1 "$1" | od -An -tx1 | tr -d ' \n')
+	if [ "$nlc" = 0 ]; then :
+	elif [ "$nlc" = 1 ] && [ "$last" = 0a ]; then :
+	else return 1
+	fi
+	IFS= read -r line < "$1" || [ -n "$line" ] || return 1
+	[ -n "$line" ] || return 1
+	printf '%s\n' "$line"
+}
+epoch_of() { # epoch_of FILE: the epoch of a marker that is exactly epoch=<seconds>
+	line=$(one_line "$1") || return 1
+	e=${line#epoch=}
+	[ "$e" != "$line" ] || return 1
+	printf '%s\n' "$e" | grep -Eqx '[0-9][0-9]*' || return 1
 	echo "$e"
+}
+# pair_id NAME: the publication identity of a daily custom or plain name (stamp and same-second suffix).
+pair_id() {
+	printf '%s\n' "$1" | sed -n 's/^spj-\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}_[0-9]\{6\}\(-[2-9]\)\{0,1\}\)\.\(dump\|sql\.gz\)$/\1/p'
 }
 health() {
 	ok=$B/meta/last-daily-ok bad=$B/meta/last-daily-failed inst=$B/meta/installed-at
@@ -85,11 +104,16 @@ health() {
 		be=$(epoch_of "$bad") || { echo "unhealthy: the failure record is malformed"; return 1; }
 	fi
 	if [ -e "$ok" ]; then
-		oe=$(epoch_of "$ok") || { echo "unhealthy: the success record is empty or malformed"; return 1; }
+		rec=$(one_line "$ok") || { echo "unhealthy: the success record is empty or malformed"; return 1; }
+		oe=$(printf '%s\n' "$rec" | sed -n 's/^epoch=\([0-9][0-9]*\) custom=\([^ ]*\) plain=\([^ ]*\)$/\1/p')
+		c=$(printf '%s\n' "$rec" | sed -n 's/^epoch=\([0-9][0-9]*\) custom=\([^ ]*\) plain=\([^ ]*\)$/\2/p')
+		p=$(printf '%s\n' "$rec" | sed -n 's/^epoch=\([0-9][0-9]*\) custom=\([^ ]*\) plain=\([^ ]*\)$/\3/p')
+		[ -n "$oe" ] && [ -n "$c" ] && [ -n "$p" ] || { echo "unhealthy: the success record is empty or malformed"; return 1; }
 		[ "$oe" -le $((now + 300)) ] || { echo "unhealthy: the success record is dated in the future"; return 1; }
 		if [ -n "${be:-}" ] && [ "$be" -ge "$oe" ]; then echo "unhealthy: the last daily backup failed"; return 1; fi
-		c=$(sed -n 's/.* custom=\([^ ]*\).*/\1/p' "$ok") p=$(sed -n 's/.* plain=\([^ ]*\).*/\1/p' "$ok")
 		managed daily "$c" && managed plain "$p" || { echo "unhealthy: the success record names no completed daily pair"; return 1; }
+		[ "$(pair_id "$c")" = "$(pair_id "$p")" ] && [ -n "$(pair_id "$c")" ] ||
+			{ echo "unhealthy: the success record pairs dumps of different publications"; return 1; }
 		[ -s "$B/$c" ] && [ -s "$B/plain/$p" ] || { echo "unhealthy: a file of the last daily pair is missing or empty"; return 1; }
 		sum_record "$B/meta/$c.sha256" "$c" >/dev/null && sum_record "$B/meta/$p.sha256" "$p" >/dev/null ||
 			{ echo "unhealthy: the last daily pair has no valid checksum records"; return 1; }

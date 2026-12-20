@@ -21,7 +21,19 @@
 # open). Anything else (an unexpected exit, a killed command, a lost reply, an identity that differs
 # or cannot be read) is unresolved: they stay stopped, every database copy is kept, and the script
 # exits 3 (INFRA-01, Correction Rounds 8 and 9). Exit 1: refused or failed with the database as it was.
+# After the live database may have changed, any unexpected stop is unresolved (exit 3), including a
+# failed helper copy (Correction Round 10).
 set -eu
+phase=start
+on_exit() {
+	erc=$?
+	if [ "$erc" != 0 ] && [ "$erc" != 3 ] && [ "$phase" = risky ]; then
+		echo "RESTORE UNRESOLVED: restore stopped unexpectedly (exit $erc)" >&2
+		echo "The API and web stay stopped. Every database copy is kept." >&2
+		exit 3
+	fi
+}
+trap on_exit EXIT
 
 file="${1:-}"
 if [ -z "$file" ] || [ ! -f "$file" ]; then
@@ -75,6 +87,7 @@ case "$id0" in none | [0-9]*) ;; *) cleanup; echo "The live database cannot be r
 docker compose stop api web
 docker compose cp "$file" db:/tmp/spj-restore.dump
 
+phase=risky
 prc=0
 out=$(db sh /tmp/spj-restore-db.sh prepare /tmp/spj-restore.dump) || prc=$?
 if [ "$prc" != 0 ]; then
@@ -84,6 +97,7 @@ if [ "$prc" != 0 ]; then
 		if [ -n "$id1" ] && [ "$id1" = "$id0" ] && printf '%s\n' "$out" | grep -qx "LIVE_UNCHANGED=$id0"; then
 			cleanup
 			writers_back
+			phase=safe
 			echo "Restore stopped; the database is the same database as before (checked)." >&2
 			exit 1
 		fi
@@ -91,6 +105,7 @@ if [ "$prc" != 0 ]; then
 	fi
 	unresolved "the restore stopped with exit $prc, so the live database is not proven as it was"
 fi
+# prepare succeeded: the live name is the restored copy until a proven put-back.
 cleanup
 echo "$out"
 fallback=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK=//p')
@@ -106,7 +121,7 @@ if ! docker compose run --rm $release_env api -release; then
 		echo "The API and web stay stopped. Fix the cause and run: docker compose run --rm api -release, then docker compose up -d (docs/RECOVERY.md)." >&2
 		exit 3
 	fi
-	docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh
+	docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh || unresolved "the helper script could not be copied after the release failed"
 	# Put back by identity: rollback refuses unless $fallback is still the set-aside database and
 	# checks after the renames that the live name is it; the identity is read again here.
 	case "$foid" in [0-9]*) ;; *) unresolved "the set-aside database's identity is unknown, so $fallback was not put back automatically" ;; esac
@@ -114,10 +129,12 @@ if ! docker compose run --rm $release_env api -release; then
 	[ "$(identity)" = "$foid" ] || unresolved "after putting $fallback back, the live database is not proven to be it"
 	cleanup
 	writers_back
+	phase=safe
 	echo "The release failed on the restored data, so the database was put back as it was. See the messages above." >&2
 	exit 1
 fi
-docker compose up -d api web
+phase=safe
+docker compose up -d api web || { phase=risky; unresolved "the API and web could not be started after the restore"; }
 echo "Restored $file."
 if [ -n "$fallback" ]; then
 	echo "The database as it was before is kept as $fallback. Once you have checked the restored data, remove it with:"

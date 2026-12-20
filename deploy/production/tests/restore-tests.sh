@@ -50,12 +50,17 @@ case "$*" in
 	*"spj-restore-db.sh prepare"*) printf '%b\n' "${PREP_OUT:-}"; exit "${PREP_RC:-0}" ;;
 	*" api -release"*) exit "${RELEASE_RC:-0}" ;;
 	*"spj-restore-db.sh rollback"*) exit "${ROLLBACK_RC:-0}" ;;
+	*"cp restore-db.sh"*)
+		n=$(cat "$CNT.cp" 2>/dev/null || echo 0); echo $((n + 1)) > "$CNT.cp"
+		[ -z "${CP_FAIL:-}" ] || [ "$n" = 0 ] || exit 1
+		exit 0 ;;
+	*"up -d api web"*) [ -z "${UP_FAIL:-}" ] || exit 1; exit 0 ;;
 esac
 exit 0
 SH
 	chmod +x "$T/p1/bin/docker"
 	rs() { # rs NAME: run restore.sh with the stand-in; log in $T/p1/log, output in $T/p1/out, rc in $T/p1/rc
-		: > "$T/p1/log"; rm -f "$T/p1/cnt"
+		: > "$T/p1/log"; rm -f "$T/p1/cnt" "$T/p1/cnt.cp"
 		(cd "$T/p1/deploy" && printf 'RESTORE\n' | env PATH="$T/p1/bin:$PATH" LOG="$T/p1/log" CNT="$T/p1/cnt" sh ./restore.sh "$T/p1/backup.dump") > "$T/p1/out" 2>&1
 		echo $? > "$T/p1/rc"
 	}
@@ -89,8 +94,116 @@ SH
 		bash -c "grep -q 'up -d api web' $T/p1/log && grep -q 'rollback spj_before_restore_1 16384' $T/p1/log && [ \$(cat $T/p1/rc) = 1 ]"
 	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" RELEASE_RC=1 ROLLBACK_RC=1 rs
 	check "restore.sh: failed release and the put-back failed: NOT started, exit 3" bash -c "! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ]"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" RELEASE_RC=1 CP_FAIL=1 rs
+	check "restore.sh: failed release and the helper copy failed: NOT started, exit 3" \
+		bash -c "! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ] && grep -q 'RESTORE UNRESOLVED' $T/p1/out"
 	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" rs
 	check "restore.sh: control, a successful restore starts the API and web, exit 0" bash -c "grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 0 ]"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" UP_FAIL=1 rs
+	check "restore.sh: restart after a successful swap failed: NOT started as success, exit 3" \
+		bash -c "[ \$(cat $T/p1/rc) = 3 ] && grep -q 'RESTORE UNRESOLVED' $T/p1/out"
+fi
+
+# --- Part 1b: rollback.sh staging OID, and spj-ops durable markers --------------------------------
+if [[ " $parts " == *" 1 "* ]]; then
+	mkdir -p "$T/rb/repo/deploy" "$T/rb/repo/backend/internal/db/migrations" "$T/rb/bin"
+	cp "${ROLLBACK_SH:-$repo/deploy/rollback.sh}" "$T/rb/repo/deploy/rollback.sh"
+	cp "$rdb" "$T/rb/repo/deploy/restore-db.sh"
+	echo "-- synthetic" > "$T/rb/repo/backend/internal/db/migrations/00001_init.sql"
+	git -C "$T/rb/repo" init -q
+	git -C "$T/rb/repo" add .
+	git -C "$T/rb/repo" -c user.email=t@example.test -c user.name=t commit -q -m init
+	rbcommit=$(git -C "$T/rb/repo" rev-parse HEAD)
+	echo synthetic > "$T/rb/backup.dump"
+	cat > "$T/rb/bin/docker" <<SH
+#!/bin/bash
+echo "\$*" >> "\$LOG"
+case "\$*" in
+	*"image inspect"*) echo "$rbcommit"; exit 0 ;;
+	*"spj-restore-db.sh stage"*) printf 'STAGING=spj_restore_1\nSTAGING_OID=444\n'; exit 0 ;;
+	*"spj-restore-db.sh oid"*) echo "OID=\${STAGE_OID:-444}"; exit 0 ;;
+	*"spj-restore-db.sh version"*) echo 1; exit 0 ;;
+	*"spj-restore-db.sh swap"*) echo "SWAP \$*" >> "\$LOG"; printf 'FALLBACK=spj_before_restore_1\nFALLBACK_OID=1\n'; exit 0 ;;
+	*"migrate-only"*) exit 0 ;;
+esac
+exit 0
+SH
+	chmod +x "$T/rb/bin/docker"
+	rb() {
+		: > "$T/rb/log"
+		(cd "$T/rb/repo/deploy" && printf 'ROLLBACK\n' | env PATH="$T/rb/bin:$PATH" LOG="$T/rb/log" sh ./rollback.sh "$T/rb/backup.dump" "$rbcommit") > "$T/rb/out" 2>&1
+		echo $? > "$T/rb/rc"
+	}
+	STAGE_OID=444 rb
+	check "rollback.sh: swap is called with the original staging OID" \
+		bash -c "grep -q 'swap spj_restore_1 444' $T/rb/log && [ \$(cat $T/rb/rc) = 0 ]"
+	STAGE_OID=555 rb
+	check "rollback.sh: same-name replacement before swap is refused, live database not swapped" \
+		bash -c "! grep -q 'swap spj_restore_1' $T/rb/log && [ \$(cat $T/rb/rc) != 0 ]"
+
+	# spj-ops restore with stand-in docker: durable marker before the script, FAILED on uncertainty,
+	# existing FAILED kept, writers never inferred as stopped.
+	ops=$repo/deploy/production/spj-ops
+	mkdir -p "$T/ops/root/deploy/production" "$T/ops/var/state" "$T/ops/var/config" "$T/ops/var/secrets" "$T/ops/var/backups" "$T/ops/log" "$T/ops/bin"
+	cp "$ops" "$T/ops/root/deploy/production/spj-ops"
+	cp "$repo/deploy/production/lib.sh" "$T/ops/root/deploy/production/lib.sh"
+	printf '#!/bin/sh\n[ -f "$SPJ_STATE_DIR/IN_PROGRESS" ] || { echo missing-in-progress; exit 9; }\necho "restore-ran $*" >> "$SPJ_VAR/ran"\nexit ${STUB_RC:-0}\n' > "$T/ops/root/deploy/restore.sh"
+	chmod +x "$T/ops/root/deploy/restore.sh"
+	printf 'APP_ENV=staging\nDOMAIN=example.test\n' > "$T/ops/var/config/compose.env"
+	printf 'x\n' > "$T/ops/var/config/api.env"
+	chmod 700 "$T/ops/var/secrets"
+	printf 'SPJ_OWNER_PASSWORD=synthetic-owner\n' > "$T/ops/var/secrets/owner.env"
+	printf 'POSTGRES_PASSWORD=x\n' > "$T/ops/var/secrets/compose.env"
+	printf 'JWT_SECRET=x\n' > "$T/ops/var/secrets/api.env"
+	chmod 600 "$T/ops/var/secrets/"*
+	echo dump > "$T/ops/var/backups/spj-test.dump"
+	sum=$(sha256sum < "$T/ops/var/backups/spj-test.dump" | cut -d' ' -f1)
+	mkdir -p "$T/ops/var/backups/meta"
+	echo "$sum  spj-test.dump" > "$T/ops/var/backups/meta/spj-test.dump.sha256"
+	cat > "$T/ops/bin/docker" <<'SH'
+#!/bin/bash
+# Minimal compose stand-in for spj-ops restore: copy, checksum record, verify.
+case "$*" in
+	*"--entrypoint cat backup"*) cat "$SPJ_BACKUP_DIR/spj-test.dump"; exit 0 ;;
+	*"meta/"*) printf 'HAVE\n%s  spj-test.dump\n' "$(sha256sum < "$SPJ_BACKUP_DIR/spj-test.dump" | cut -d' ' -f1)"; exit 0 ;;
+	*"verify"*) exit 0 ;;
+esac
+exit 0
+SH
+	chmod +x "$T/ops/bin/docker"
+	opsrun() {
+		rm -f "$T/ops/var/ran" "$T/ops/var/state/IN_PROGRESS"
+		(cd "$T/ops/root/deploy" && printf 'RESTORE\n' | env PATH="$T/ops/bin:$PATH" \
+			SPJ_ROOT="$T/ops/root" SPJ_VAR="$T/ops/var" SPJ_LOG_DIR="$T/ops/log" \
+			SPJ_BACKUP_DIR="$T/ops/var/backups" STUB_RC="${STUB_RC:-0}" \
+			sh production/spj-ops restore spj-test.dump) > "$T/ops/out" 2>&1
+		echo $? > "$T/ops/rc"
+	}
+	STUB_RC=0 opsrun
+	check "spj-ops restore: IN_PROGRESS is written before the restore script, cleared on success" \
+		bash -c "[ \$(cat $T/ops/rc) = 0 ] && grep -q restore-ran $T/ops/var/ran && [ ! -e $T/ops/var/state/IN_PROGRESS ] && [ ! -e $T/ops/var/state/FAILED ]"
+	STUB_RC=1 opsrun
+	check "spj-ops restore: proven refusal (exit 1) clears IN_PROGRESS and writes no FAILED" \
+		bash -c "[ \$(cat $T/ops/rc) = 1 ] && [ ! -e $T/ops/var/state/IN_PROGRESS ] && [ ! -e $T/ops/var/state/FAILED ]"
+	STUB_RC=3 opsrun
+	check "spj-ops restore: uncertain exit writes FAILED with writers=unknown and blocks as unresolved" \
+		bash -c "[ \$(cat $T/ops/rc) = 3 ] && grep -qx 'writers=unknown' $T/ops/var/state/FAILED && grep -qx 'kind=restore' $T/ops/var/state/FAILED && [ ! -e $T/ops/var/state/IN_PROGRESS ]"
+	printf 'time=old\nkind=deploy\nwriters=stopped\nreason=earlier deploy\n' > "$T/ops/var/state/FAILED"
+	STUB_RC=3 opsrun
+	check "spj-ops restore: an existing FAILED marker is preserved" \
+		bash -c "grep -qx 'reason=earlier deploy' $T/ops/var/state/FAILED && grep -qx 'kind=deploy' $T/ops/var/state/FAILED"
+	rm -f "$T/ops/var/state/FAILED"
+	# deploy.sh refuses while FAILED or IN_PROGRESS is open.
+	mkdir -p "$T/ops/var/state"
+	echo blocked > "$T/ops/var/state/FAILED"
+	(cd "$repo/deploy/production" && env SPJ_ROOT="$T/ops/root" SPJ_VAR="$T/ops/var" SPJ_LOG_DIR="$T/ops/log" \
+		sh ./deploy.sh deploy 0123456789abcdef0123456789abcdef01234567 1 manual) > "$T/ops/dep.out" 2>&1 || true
+	check "deploy is refused while a restore failure marker is open" grep -q 'not resolved' "$T/ops/dep.out"
+	rm -f "$T/ops/var/state/FAILED"
+	echo interrupted > "$T/ops/var/state/IN_PROGRESS"
+	(cd "$repo/deploy/production" && env SPJ_ROOT="$T/ops/root" SPJ_VAR="$T/ops/var" SPJ_LOG_DIR="$T/ops/log" \
+		sh ./deploy.sh deploy 0123456789abcdef0123456789abcdef01234567 1 manual) > "$T/ops/dep.out" 2>&1 || true
+	check "deploy is refused while a restore is still in progress" grep -q 'interrupted or left unresolved' "$T/ops/dep.out"
 fi
 
 # --- Part 2: restore-db.sh under the container shell --------------------------------------------------
@@ -190,6 +303,30 @@ SH
 	rdbx "" 20300101000011 prepare /tmp/good.dump
 	check "prepare: control, a good dump is swapped in (exit 0) and the old database kept aside" \
 		bash -c "[ \$(cat $T/rc) = 0 ] && grep -q '^FALLBACK=spj_before_restore_20300101000011' $T/o && grep -q '^FALLBACK_OID=$o0' $T/o"
+	# Put the original live database back, then replace a staging name before swap.
+	foid=$(ps_ "SELECT oid FROM pg_database WHERE datname = 'spj_before_restore_20300101000011'")
+	ps_ "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'spj' AND pid <> pg_backend_pid()" >/dev/null
+	rdbx "" 0 rollback spj_before_restore_20300101000011 "$foid"
+	o0=$(liveoid)
+	rdbx "" 20300101000012 stage /tmp/good.dump
+	soid=$(sed -n 's/^STAGING_OID=//p' "$T/o")
+	ps_ "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'spj_restore_20300101000012' AND pid <> pg_backend_pid()" >/dev/null
+	ps_ "DROP DATABASE spj_restore_20300101000012" >/dev/null
+	ps_ "CREATE DATABASE spj_restore_20300101000012" >/dev/null
+	ps_ "CREATE TABLE replaced (x int); INSERT INTO replaced VALUES (555)" spj_restore_20300101000012 >/dev/null
+	noid=$(ps_ "SELECT oid FROM pg_database WHERE datname = 'spj_restore_20300101000012'")
+	rdbx "" 0 swap spj_restore_20300101000012 "$soid"
+	check "swap: same-name replacement is refused before the live database is touched" \
+		bash -c "[ \$(cat $T/rc) != 0 ] && [ '$(liveoid)' = '$o0' ] && [ '$noid' != '$soid' ] && [ \"\$(docker exec -u postgres $C psql -X -U spj -d spj_restore_20300101000012 -Atc 'SELECT x FROM replaced')\" = 555 ]"
+	rdbx "" 0 swap spj_restore_20300101000012
+	check "swap: missing recorded identity is refused, live database unchanged" \
+		bash -c "[ \$(cat $T/rc) != 0 ] && [ '$(liveoid)' = '$o0' ]"
+	ps_ "DROP DATABASE spj_restore_20300101000012" >/dev/null
+	rdbx "" 20300101000013 stage /tmp/good.dump
+	soid=$(sed -n 's/^STAGING_OID=//p' "$T/o")
+	rdbx "" 0 swap spj_restore_20300101000013 "$soid"
+	check "swap: control, the recorded staging identity is promoted and the old live database kept" \
+		bash -c "[ \$(cat $T/rc) = 0 ] && [ '$(liveoid)' = '$soid' ] && grep -q '^FALLBACK_OID=$o0' $T/o"
 fi
 
 echo

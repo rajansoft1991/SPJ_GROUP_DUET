@@ -6,7 +6,7 @@ Never put secrets, passwords, tokens or real business data here.
 |---|---|
 | Task, branch and PR | INFRA-01, `infra/production-ci-cd`, PR "INFRA-01: Secure Production Deployment and Automated CI/CD" |
 | Current developer and reviewer | CURSOR-R10-46 since 2026-12-20T16:03:10Z, taking over from CLAUDE at `9dd02a3de31edc59d81f02022c046c50ad77166c`. Reviewer: CODEX-2 (Round 9 HOLD; independent re-review required after Round 10). |
-| Previous pushed full SHA | `9dd02a3de31edc59d81f02022c046c50ad77166c` (takeover starting SHA; parent `9c69ff43dd32586c2de3ea1bf7d4d67feb54181a`) |
+| Previous pushed full SHA | `f33bbe087994c9db022fd8fff50b05441611cc2a` (takeover handoff; Round 10 code follows). Takeover starting SHA `9dd02a3de31edc59d81f02022c046c50ad77166c`. |
 | Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44) |
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
@@ -240,15 +240,17 @@ Not tested here: the real server (no SSH from this environment), real HTTPS cert
 
 ## Correction Round 10 (CURSOR-R10-46, Codex HOLD on 9dd02a3)
 
-Started from reviewed head `9dd02a3de31edc59d81f02022c046c50ad77166c`. This checkpoint records the takeover only. The four findings are not yet corrected. Isolated reproductions and permanent regressions follow in later commits. No live server, real data, credentials or deployment.
+Started from reviewed head `9dd02a3de31edc59d81f02022c046c50ad77166c`. Takeover handoff `f33bbe087994c9db022fd8fff50b05441611cc2a`. "Old" is the 9dd02a3 code with the Round 10 tests; "new" is this checkpoint. Isolated synthetic fixtures only. No live server, real data, credentials or deployment.
 
-| # | Finding | Status |
-|---|---|---|
-| 1 | Restore/rollback uncertainty after a successful swap is not always persisted, so later deploys and pruning can continue | open |
-| 2 | Staging OID is re-read at swap, so a same-name replacement can be accepted | open |
-| 3 | Empty or unverified offsite objects can count toward the confirmed minimum | open |
-| 4 | Backup health can accept a mismatched pair or trailing garbage | open |
+| # | Finding | Old (9dd02a3) | Correction | Tests, old FAIL → new PASS | Limit |
+|---|---|---|---|---|---|
+| 1 | Durable restore/rollback blocking | **Reproduced**: after a successful swap, a failed helper copy left `restore.sh` exiting 1; old `spj-ops` wrote no `FAILED`. A restart failure after swap also exited other than 3. | `spj-ops` writes `IN_PROGRESS` before the restore/rollback script. Exit other than 0 or 1 writes `FAILED` with `writers=unknown` and keeps an existing `FAILED`. `restore.sh` treats an unexpected stop after the live database may have changed as exit 3. `rollback.sh` uncertainty after swap exits 3. Deploys already refuse while `FAILED` or `IN_PROGRESS` is open; local and offsite prune already pause on those markers. | Restore: helper-copy failure, restart failure after swap, `IN_PROGRESS` before the script, `FAILED` `writers=unknown`, existing `FAILED` kept, deploy refused on `FAILED` and on `IN_PROGRESS`. Old restore part 1: 4 FAIL. Old wrapper: exit 1, no `FAILED`. | Writer status is not inferred. |
+| 2 | Staging OID binding | **Reproduced** on PostgreSQL 17: swap re-read the name, so a same-name replacement was accepted; swap without a recorded OID succeeded. Old `rollback.sh` called swap without the original OID. | The OID recorded at stage is carried through pending, migration, swap and cleanup. Swap refuses a missing or different OID before the live database is touched, and checks the live name after promotion. | Restore part 2: same-name replacement refused, missing OID refused, recorded OID promoted. Rollback stand-in: swap called with OID 444; replacement OID 555 refused. Old part 2: 3 FAIL. Old rollback: 2 FAIL. | |
+| 3 | Confirmed offsite retention minima | **Reproduced**: empty and unrecorded objects counted toward `OFFSITE_KEEP_MIN`, so a good copy was pruned; local rotation dropped a still-present remote confirmation. | Only a managed object with a positive size and a sent record of that size counts. Empty, invalid, unrecorded or size-mismatched objects do not. If confirmed copies are fewer than the minimum, that kind is not pruned. The sent list keeps a confirmation while the remote object is still present at the recorded size. | Offsite stand-in 48/48 and real rclone on a local folder 36/36, including daily/plain/predeploy empty cases at minima 2 and 7, unverified object, local rotation. Old stand-in: 7 FAIL. | Real rclone only on a disposable local-folder remote. |
+| 4 | Strict paired backup health | **Reproduced**: a marker pairing dumps of two days, `valid` then `INVALID` without a final newline, and a same-second pair with a mismatched `-2` suffix, were reported healthy. | Health requires one well-formed line, matching publication identity including same-second suffixes, present non-empty files and valid checksum records. | Backup 66/66, including mismatched days, trailing garbage with and without a final newline, same-second suffix mismatch and match, restart control. Old: 3 FAIL. | Light check only; full archive reads stay at publication and before restore. |
+
+New totals: restore 42/42; backup 66/66; offsite stand-in 48/48; offsite real rclone 36/36; static 141/141; ShellCheck clean.
 
 ## Next action
 
-Reproduce and fix the four Round 10 findings on this branch, with old FAIL / new PASS tests. Then independent review (the author cannot approve). Automatic deploy stays off.
+Independent review of this Round 10 head (the author cannot approve). Automatic deploy stays off. No merge, VPS or deployment.

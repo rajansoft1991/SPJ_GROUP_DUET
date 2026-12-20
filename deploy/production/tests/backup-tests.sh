@@ -225,6 +225,42 @@ check "health: a malformed failure record: unhealthy" bash -c "$(declare -f unh)
 fresh_b; run "" now; hc
 check "  control: the same completed pair is healthy" healthy
 
+# Correction Round 10: one well-formed record, and a pair from the same publication.
+fresh_b; run "" now
+in_b 'c=$(sed -n "s/.* custom=\\([^ ]*\\).*/\\1/p" /b/meta/last-daily-ok); p=$(ls /b/plain/*.sql.gz | head -n 1)
+	# a second daily pair from another publication
+	true' >/dev/null
+# Build a mismatched pair from two completed days.
+FIXED_STAMP=2030-03-01_000000 KEEP=1 run "" now
+c1=$(in_b 'basename $(ls /b/spj-2030-03-01_000000.dump)')
+FIXED_STAMP=2030-03-02_000000 KEEP=1 run "" now
+p2=$(in_b 'basename $(ls /b/plain/spj-2030-03-02_000000.sql.gz)')
+in_b "printf 'epoch=%s custom=%s plain=%s\n' \"\$(date +%s)\" '$c1' '$p2' > /b/meta/last-daily-ok"
+hc
+check "health: a recent marker pairing dumps of two different days: unhealthy" bash -c "[ \$(cat $T/hrc) != 0 ]"
+fresh_b; run "" now
+in_b 'printf "%s\nINVALID" "$(cat /b/meta/last-daily-ok)" > /b/meta/last-daily-ok'
+hc
+check "health: a valid marker, newline, then INVALID without a final newline: unhealthy" bash -c "[ \$(cat $T/hrc) != 0 ]"
+fresh_b; run "" now
+in_b 'printf "%s\nINVALID\n" "$(cat /b/meta/last-daily-ok)" > /b/meta/last-daily-ok'
+hc
+check "health: a valid marker followed by trailing garbage and a newline: unhealthy" bash -c "[ \$(cat $T/hrc) != 0 ]"
+fresh_b; run "" now; hc
+check "health: restart control, the completed pair stays healthy" healthy
+fresh_b
+FIXED_STAMP=2030-04-01_000000 KEEP=1 run "" now
+FIXED_STAMP=2030-04-01_000000 KEEP=1 run "" now
+c0=$(in_b 'basename $(ls /b/spj-2030-04-01_000000.dump)')
+p2=$(in_b 'basename $(ls /b/plain/spj-2030-04-01_000000-2.sql.gz)')
+in_b "printf 'epoch=%s custom=%s plain=%s\n' \"\$(date +%s)\" '$c0' '$p2' > /b/meta/last-daily-ok"
+hc
+check "health: same-second pair with mismatched -2 suffix: unhealthy" bash -c "[ \$(cat $T/hrc) != 0 ]"
+c2=$(in_b 'basename $(ls /b/spj-2030-04-01_000000-2.dump)')
+in_b "printf 'epoch=%s custom=%s plain=%s\n' \"\$(date +%s)\" '$c2' '$p2' > /b/meta/last-daily-ok"
+hc
+check "health: same-second pair with matching -2 suffix: healthy" healthy
+
 # Correction Round 9: a checksum file must hold exactly one record for the selected file's own name,
 # and the selected bytes must have that digest. Both formats, two valid archives A and B.
 pair() { fresh_b; FIXED_STAMP=2030-02-01_000000 KEEP=1 run "" now; FIXED_STAMP=2030-02-02_000000 KEEP=1 run "" now; }

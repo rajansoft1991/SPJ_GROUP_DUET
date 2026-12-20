@@ -15,10 +15,11 @@
 #                                        applied migration is exactly SCHEMA. Prints STAGING=<name>.
 #                                        The live database is not touched.
 #   restore-db.sh version NAME           print the highest applied migration of database NAME.
-#   restore-db.sh swap STAGING           the live database becomes <db>_before_restore_<time>
-#                                        (kept, unchanged) and STAGING takes the live name. Prints
-#                                        FALLBACK=<name> (empty when there was no live database) and
-#                                        FALLBACK_OID=<its database oid>, which a rename keeps.
+#   restore-db.sh swap STAGING OID       the live database becomes <db>_before_restore_<time>
+#                                        (kept, unchanged) and STAGING takes the live name, only
+#                                        while STAGING is still the database whose OID this run
+#                                        recorded. Prints FALLBACK=<name> (empty when there was no
+#                                        live database) and FALLBACK_OID=<its database oid>.
 #   restore-db.sh discard STAGING [OID]  drop a staging database that was never swapped in; with OID,
 #                                        only while it is still that database.
 #   restore-db.sh rollback NAME [OID]    put NAME (the kept database) back under the live name; the
@@ -116,10 +117,15 @@ stage() {
 }
 
 swap() {
-	staging="$1"
+	staging="$1" want="${2:-}"
 	plain "$staging"
 	case "$staging" in "${DB}"_restore_*) ;; *) echo "$staging is not a staging database of a restore" >&2; exit 2 ;; esac
+	case "$want" in "" | *[!0-9]*) echo "swap needs the staging database identity recorded by this run; nothing was changed." >&2; exit 2 ;; esac
 	soid=$(oid_of "$staging") || { echo "$staging does not exist or cannot be read; nothing was changed." >&2; exit 1; }
+	# The OID recorded when this run created the staging database, not a later lookup of the same
+	# name (Correction Round 10): a replacement under that name is refused before the live database
+	# is touched.
+	[ "$soid" = "$want" ] || { echo "$staging is not the staging database this run made (oid $soid, want $want); nothing was changed." >&2; exit 1; }
 	fallback=""
 	oid=""
 	ls=$(dbstate "$DB") || { echo "the database catalog could not be read; nothing was changed." >&2; exit 1; }
@@ -154,7 +160,7 @@ swap() {
 			exit 3
 		fi
 	fi
-	[ "$(oid_of "$DB" 2>/dev/null)" = "$soid" ] || { echo "after the swap $DB is not proven to be the restored copy; keep the API stopped and check by hand." >&2; exit 3; }
+	[ "$(oid_of "$DB" 2>/dev/null)" = "$want" ] || { echo "after the swap $DB is not proven to be the restored copy this run made; keep the API stopped and check by hand." >&2; exit 3; }
 	echo "restored into $DB (schema version $(version "$DB"))"
 	echo "FALLBACK=$fallback"
 	echo "FALLBACK_OID=$oid"
@@ -176,6 +182,8 @@ discard() {
 # that release fails or is never run (R2-3). Not used by rollback.sh: an earlier version does not
 # read it.
 pending() {
+	# Refuse unless the staging name is still the database this run created.
+	[ "$(oid_of "$1" 2>/dev/null)" = "$2" ] || return 1
 	if ! psql -X -q -v ON_ERROR_STOP=1 -d "$1" -c "CREATE TABLE IF NOT EXISTS public.restore_pending (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   backup      text NOT NULL,
@@ -200,12 +208,12 @@ prepare() {
 	[ "$src" = 0 ] || unchanged
 	staging=$(printf '%s\n' "$out" | sed -n 's/^STAGING=//p')
 	soid=$(printf '%s\n' "$out" | sed -n 's/^STAGING_OID=//p')
-	if ! pending "$staging"; then
+	if ! pending "$staging" "$soid"; then
 		discard "$staging" "$soid" >/dev/null 2>&1 || echo "the staging database $staging was left for checking." >&2
 		echo "could not mark the restored copy as unfinished." >&2
 		unchanged
 	fi
-	src=0; (swap "$staging") || src=$?
+	src=0; (swap "$staging" "$soid") || src=$?
 	case "$src" in
 		0) return 0 ;;
 		1) discard "$staging" "$soid" >/dev/null 2>&1 || echo "the staging database $staging was left for checking." >&2
@@ -263,10 +271,11 @@ case "${1:-}" in
 	prepare) prepare "${2:?usage: restore-db.sh prepare DUMP}" ;;
 	stage) stage "${2:?usage: restore-db.sh stage DUMP [SCHEMA]}" "${3:-}" ;;
 	version) plain "${2:?usage: restore-db.sh version NAME}"; version "$2" ;;
-	swap) swap "${2:?usage: restore-db.sh swap STAGING}" ;;
+	swap) swap "${2:?usage: restore-db.sh swap STAGING OID}" "${3:-}" ;;
 	discard) discard "${2:?usage: restore-db.sh discard STAGING [OID]}" "${3:-}" ;;
 	identity) i=$(live_id) || { echo "the live database cannot be read" >&2; exit 1; }; echo "LIVE=$i" ;;
+	oid) plain "${2:?usage: restore-db.sh oid NAME}"; o=$(oid_of "$2") || { echo "$2 cannot be read" >&2; exit 1; }; echo "OID=$o" ;;
 	rollback) rollback "${2:?usage: restore-db.sh rollback NAME [OID]}" "${3:-}" ;;
 	list) list ;;
-	*) echo "usage: restore-db.sh prepare DUMP | identity | stage DUMP [SCHEMA] | version NAME | swap STAGING | discard STAGING [OID] | rollback NAME [OID] | list" >&2; exit 2 ;;
+	*) echo "usage: restore-db.sh prepare DUMP | identity | stage DUMP [SCHEMA] | version NAME | swap STAGING OID | discard STAGING [OID] | rollback NAME [OID] | list" >&2; exit 2 ;;
 esac

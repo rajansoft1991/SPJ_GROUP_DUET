@@ -25,6 +25,15 @@
 # web and caddy stay stopped on every failure; with no earlier database there is nothing to put
 # back, and the script says that too.
 set -eu
+phase=start
+on_exit() {
+	erc=$?
+	if [ "$erc" != 0 ] && [ "$erc" != 3 ] && [ "$phase" = risky ]; then
+		echo "ROLLBACK NOT FINISHED: rollback stopped unexpectedly (exit $erc). Nothing more was changed automatically." >&2
+		exit 3
+	fi
+}
+trap on_exit EXIT
 
 file="${1:-}"
 ref="${2:-}"
@@ -88,6 +97,9 @@ staging=$(printf '%s\n' "$out" | sed -n 's/^STAGING=//p')
 staging_oid=$(printf '%s\n' "$out" | sed -n 's/^STAGING_OID=//p')
 # Only the staging database this run created (by identity) is ever dropped (Correction Round 9).
 discard() { db sh /tmp/spj-restore-db.sh discard "$staging" "$staging_oid" >/dev/null 2>&1 || echo "The staging database $staging was left for checking." >&2; cleanup; }
+case "$staging_oid" in [0-9]*) ;; *) echo "The staging database identity was not recorded; the live database was not changed." >&2; discard; stopped; exit 1 ;; esac
+# The original staging OID is carried through migration, swap and cleanup (Correction Round 10).
+same_stage() { [ "$(db sh /tmp/spj-restore-db.sh oid "$staging" 2>/dev/null | sed -n 's/^OID=//p')" = "$staging_oid" ]; }
 
 # The earlier build's own start-up steps (its migrations, which must find nothing to do, and its
 # historical updates) on the staging copy, with the API's settings but pointed at that database.
@@ -103,6 +115,7 @@ if ! docker compose run --rm --no-deps -T $release_env --entrypoint /bin/sh api 
 	stopped
 	exit 1
 fi
+same_stage || { echo "The staging database is no longer the one this run made; the live database was not changed. Copies are kept." >&2; cleanup; stopped; exit 1; }
 v=$(db sh /tmp/spj-restore-db.sh version "$staging")
 if [ "$v" != "$schema" ]; then
 	discard
@@ -111,7 +124,9 @@ if [ "$v" != "$schema" ]; then
 	exit 1
 fi
 
-src=0; out=$(db sh /tmp/spj-restore-db.sh swap "$staging") || src=$?
+same_stage || { echo "The staging database is no longer the one this run made; the live database was not changed. Copies are kept." >&2; cleanup; stopped; exit 1; }
+phase=risky
+src=0; out=$(db sh /tmp/spj-restore-db.sh swap "$staging" "$staging_oid") || src=$?
 if [ "$src" != 0 ]; then
 	echo "$out"
 	if [ "$src" != 1 ]; then
@@ -121,6 +136,7 @@ if [ "$src" != 0 ]; then
 		exit 3
 	fi
 	discard
+	phase=safe
 	echo "Rollback stopped; the database was not changed." >&2
 	stopped
 	exit 1
@@ -159,7 +175,7 @@ manual() {
 		echo "There was no earlier database, so there is nothing to put back. Keep web and caddy stopped." >&2
 	fi
 	echo "Nothing has been dropped. See docs/RELEASE.md, Rollback." >&2
-	exit 1
+	exit 3
 }
 # recover handles every failure after the swap, the same way: stop the API, make sure it is stopped
 # (so nothing writes to either database), and only then put the earlier database back by name.
@@ -172,7 +188,7 @@ recover() {
 		cleanup
 		echo "There was no earlier database, so nothing was put back." >&2
 		stopped
-		exit 1
+		exit 3
 	fi
 	if ! back=$(db sh /tmp/spj-restore-db.sh rollback "$fallback" "$fallback_oid"); then
 		manual "putting $fallback back failed (see the message above)"
@@ -180,6 +196,7 @@ recover() {
 	echo "$back" | grep -v '^FAILED='
 	cleanup
 	echo "So the database was put back as it was. Nothing was dropped." >&2
+	phase=safe
 	stopped
 	exit 1
 }
@@ -209,6 +226,7 @@ if [ "$rc" != 0 ]; then
 	echo "Start them with sudo docker compose up -d web caddy. The earlier database is kept as ${fallback:-(none)}." >&2
 	exit 1
 fi
+phase=safe
 echo "Rolled back to $commit (schema $schema) with $file."
 if [ -n "$fallback" ]; then
 	echo "The database as it was before is kept as $fallback. Once you have checked the earlier version, remove it with:"

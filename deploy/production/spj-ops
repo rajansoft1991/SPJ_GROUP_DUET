@@ -197,20 +197,26 @@ restore | rollback)
 			}
 		done
 	fi
+	# Durable operation state before any risky change (Correction Round 10). An existing deploy
+	# failure marker is kept as it is. Writer status is not inferred.
+	had_failed=0
+	[ ! -e "$SPJ_STATE_DIR/FAILED" ] || had_failed=1
+	if [ -e "$SPJ_STATE_DIR/IN_PROGRESS" ] || [ -L "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
+		rm -f "$staged"
+		echo "an earlier operation is still in progress; nothing was changed" >&2
+		exit 1
+	fi
+	state_write "$SPJ_STATE_DIR/IN_PROGRESS" "time=$(now_utc)
+kind=$cmd
+commit=${CUR:-none}
+reason=spj-ops $cmd of $name started" || {
+		rm -f "$staged"
+		echo "the operation state could not be recorded; nothing was changed" >&2
+		exit 1
+	}
 	rc=0
 	(cd "$SPJ_ROOT/deploy" && SPJ_DB_OWNER=$SPJ_OWNER_USER sh "./$cmd.sh" "$staged" "$@") || rc=$?
 	rm -f "$staged"
-	# Unresolved (exit 3: the database is not proven as it was): a durable FAILED marker, so every
-	# deploy is refused, pruning pauses and every copy stays until deploy.sh resolve (Correction Round 9).
-	if [ "$rc" = 3 ] && [ ! -e "$SPJ_STATE_DIR/FAILED" ]; then
-		state_write "$SPJ_STATE_DIR/FAILED" "time=$(now_utc)
-kind=$cmd
-commit=${CUR:-none}
-writers=stopped
-backups_protected=yes
-reason=spj-ops $cmd of $name is unresolved: the database is not proven as it was (database copies kept)" ||
-			echo "WARNING: the unresolved $cmd could not be recorded in $SPJ_STATE_DIR/FAILED; do not deploy before checking by hand" >&2
-	fi
 	# Production changed outside a deploy: deploy.sh's record follows it, so the next deploy (of any
 	# commit after the one now serving, the rolled-back-from commit included) runs normally and
 	# "already deployed" is never claimed for a commit that no longer serves.
@@ -228,6 +234,26 @@ reason=spj-ops $cmd of $name is unresolved: the database is not proven as it was
 		printf '{"time":"%s","commit":"%s","previous":"%s","run":"","result":"manual-%s","schema_before":"","schema_after":"","backup":"%s","seconds":0,"detail":"spj-ops %s on the server"}\n' \
 			"$(now_utc)" "${to:-unknown}" "${from:-}" "$cmd" "$name" "$cmd" >> "$SPJ_LOG_DIR/deploy.log"
 		echo "deploy record: current commit ${to:-unknown} (was ${from:-none}); the next deploy runs normally"
+	fi
+	# Exit 0 and exit 1 are the script's proven ends (success, or refused/put back with the database
+	# proven as it was). Any other exit, including an unexpected stop, stays blocked.
+	if [ "$rc" = 0 ] || [ "$rc" = 1 ]; then
+		rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
+	else
+		# Keep an existing deploy failure marker. Do not infer whether writers are stopped.
+		if [ "$had_failed" = 0 ]; then
+			state_write "$SPJ_STATE_DIR/FAILED" "time=$(now_utc)
+kind=$cmd
+commit=${CUR:-none}
+writers=unknown
+backups_protected=yes
+reason=spj-ops $cmd of $name is unresolved (exit $rc): the database is not proven as it was (database copies kept)" ||
+				echo "WARNING: the unresolved $cmd could not be recorded in $SPJ_STATE_DIR/FAILED; the in-progress marker stays; do not deploy before checking by hand" >&2
+		fi
+		if [ -f "$SPJ_STATE_DIR/FAILED" ] && [ ! -L "$SPJ_STATE_DIR/FAILED" ]; then
+			rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
+		fi
+		[ "$rc" != 0 ] || rc=3
 	fi
 	exit "$rc"
 	;;

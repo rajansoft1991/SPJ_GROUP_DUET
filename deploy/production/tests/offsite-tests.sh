@@ -109,8 +109,8 @@ for failing in spj-predeploy-2026-12-09_100000-ccccccccccc9.dump spj-predeploy-2
 done
 rm -f "$B/spj-predeploy-2026-12-01_100000-aaaaaaaaaaa1.dump"
 rc=$(run)
-check "the sent list drops records of files no longer on disk and keeps the others" \
-	bash -c "[ $rc = 0 ] && ! grep -q aaaaaaaaaaa1 $T/var/state/offsite-sent && grep -q aaaaaaaaaaa2 $T/var/state/offsite-sent"
+check "a locally rotated file keeps its remote confirmation while the remote copy is still present" \
+	bash -c "[ $rc = 0 ] && grep -q aaaaaaaaaaa1 $T/var/state/offsite-sent && grep -q aaaaaaaaaaa2 $T/var/state/offsite-sent"
 
 # Correction Rounds 8 and 9: only a file whose own bytes match its own checksum record is sent.
 mk spj-predeploy-2026-12-10_100000-ddddddddddd1.dump "2026-12-10 10:00"
@@ -137,6 +137,13 @@ fresh() { # fresh [CONF]: a new empty backup folder, state and remote, with a re
 }
 D=spj-2026-12-20_023000.dump
 oldremote() { echo "old $1" > "$T/remote/$1"; touch -d "${2:-2000-01-01}" "$T/remote/$1"; }
+# A planted remote copy that this server has confirmed (sent list matches the object size).
+oldconfirmed() {
+	oldremote "$1" "${2:-}"
+	sz=$(stat -c %s "$T/remote/$1")
+	dg=$(sha256sum < "$T/remote/$1" | cut -d' ' -f1)
+	echo "${1%.age} $sz $dg" >> "$T/var/state/offsite-sent"
+}
 fresh; rc=$(run)
 rm -f "$T/remote/$D.age"
 rc=$(run)
@@ -211,7 +218,7 @@ fi
 
 # --- Retention: exact names only (Correction Round 9) ----------------------------------------------
 genuine() { find "$T/remote" -maxdepth 1 -type f -printf '%f\n' | grep -Ec '^spj-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}(-[2-9])?\.dump\.age$'; }
-lookalikes() { for i in 1 2 3 4 5 6 7; do oldremote "spj-2000-01-0${i}_023000.dump.age" "2000-01-0$i"; done; oldremote spj-2019-manual.dump.age; oldremote spj-2099-manual.dump.age; }
+lookalikes() { for i in 1 2 3 4 5 6 7; do oldconfirmed "spj-2000-01-0${i}_023000.dump.age" "2000-01-0$i"; done; oldremote spj-2019-manual.dump.age; oldremote spj-2099-manual.dump.age; }
 fresh; rc=$(run); lookalikes
 rc=$(run)
 check "lookalike manual names: kept and not counted (7 genuine daily copies at the minimum of 7)" \
@@ -222,17 +229,17 @@ rc=$(run); lookalikes
 rc=$(run)
 check "  with OFFSITE_KEEP_MIN=2: 2 genuine daily copies, both lookalikes kept" \
 	bash -c "[ $rc = 0 ] && [ $(genuine) = 2 ] && [ -e $T/remote/spj-2019-manual.dump.age ] && [ -e $T/remote/spj-2099-manual.dump.age ]"
-fresh; rc=$(run); for i in 1 2 3 4 5 6 7; do oldremote "spj-2000-01-0${i}_023000.dump.age" "2000-01-0$i"; done
+fresh; rc=$(run); for i in 1 2 3 4 5 6 7; do oldconfirmed "spj-2000-01-0${i}_023000.dump.age" "2000-01-0$i"; done
 rc=$(run)
 check "  control without lookalikes: 7 genuine daily copies kept" bash -c "[ $rc = 0 ] && [ $(genuine) = 7 ]"
 fresh
 mkp spj-2026-12-20_023000.sql.gz now
 rc=$(run)
 for i in 1 2 3 4 5 6 7 8; do
-	oldremote "spj-2000-01-0${i}_023000.sql.gz.age" "2000-01-0$i"
-	oldremote "spj-predeploy-2000-01-0${i}_100000-eeeeeeeeee0$i.dump.age" "2000-01-0$i"
+	oldconfirmed "spj-2000-01-0${i}_023000.sql.gz.age" "2000-01-0$i"
+	oldconfirmed "spj-predeploy-2000-01-0${i}_100000-eeeeeeeeee0$i.dump.age" "2000-01-0$i"
 done
-oldremote spj-2000-01-09_023000-2.sql.gz.age
+oldconfirmed spj-2000-01-09_023000-2.sql.gz.age
 oldremote spj-2019-manual.sql.gz.age; oldremote spj-predeploy-manual.dump.age; oldremote spj-predeploy-2000-01-01_100000-short.dump.age
 oldremote notes.txt; oldremote other-system-backup.dump.age; mkdir -p "$T/remote/sub"; oldremote sub/spj-2000-01-01_023000.dump.age
 oldremote "$D.age.part-123456789abc"
@@ -246,7 +253,7 @@ check "  pre-deploy: the newest 7 plus the protected one remain" bash -c "[ \$(l
 check "  lookalike, unrelated, foreign temporary and nested objects are untouched" \
 	bash -c "for o in spj-2019-manual.sql.gz.age spj-predeploy-manual.dump.age spj-predeploy-2000-01-01_100000-short.dump.age notes.txt other-system-backup.dump.age sub/spj-2000-01-01_023000.dump.age $D.age.part-123456789abc; do [ -e $T/remote/\$o ] || exit 1; done"
 fresh; rc=$(run)
-for i in 1 2 3 4 5 6 7 8; do oldremote "spj-2000-01-0${i}_023000.dump.age" "2000-01-0$i"; done
+for i in 1 2 3 4 5 6 7 8; do oldconfirmed "spj-2000-01-0${i}_023000.dump.age" "2000-01-0$i"; done
 printf 'spj-2000-01-01_023000.dump\nnot a backup name' > "$T/var/state/protected-backups"
 rc=$(run)
 check "a protection list with a line that is not a backup name: pruning refused (exit 1), nothing removed" \
@@ -259,6 +266,64 @@ fresh; oldremote spj-2000-01-01_023000.dump.age; mkdir -p "$T/var/state/protecte
 rc=$(run)
 check "protection list unreadable as a list: nothing pruned" bash -c "[ $rc = 1 ] && [ -e $T/remote/spj-2000-01-01_023000.dump.age ]"
 rmdir "$T/var/state/protected-backups"
+# Correction Round 10: empty or unverified objects do not fill the confirmed minimum.
+empty_case() { # empty_case KIND MIN
+	fresh "OFFSITE_KEEP_MIN=$2
+OFFSITE_KEEP_DAYS=1
+"
+	[ "$1" != plain ] || mkp spj-2026-12-20_023000.sql.gz now
+	rc=$(run)
+	# Daily and plain also have the current copy of this kind, so KEEP_MIN-1 old confirmed copies
+	# plus that current copy fill the minimum. Pre-deploy has no current copy here, so KEEP_MIN old
+	# confirmed copies are planted. One empty managed name is newer than the oldest good copy.
+	i=1
+	oldest=
+	need=$2
+	[ "$1" = predeploy ] || need=$(($2 - 1))
+	while [ "$i" -le "$need" ]; do
+		case "$1" in
+			daily) n=$(printf 'spj-2000-01-%02d_023000.dump.age' "$i") ;;
+			plain) n=$(printf 'spj-2000-01-%02d_023000.sql.gz.age' "$i") ;;
+			predeploy) n=$(printf 'spj-predeploy-2000-01-%02d_100000-eeeeeeeeee%02d.dump.age' "$i" "$i") ;;
+		esac
+		oldconfirmed "$n" "2000-01-$(printf '%02d' "$i")"
+		[ -n "$oldest" ] || oldest=$n
+		i=$((i + 1))
+	done
+	case "$1" in
+		daily) empty=spj-2000-01-20_023000.dump.age ;;
+		plain) empty=spj-2000-01-20_023000.sql.gz.age ;;
+		predeploy) empty=spj-predeploy-2000-01-20_100000-eeeeeeeeee20.dump.age ;;
+	esac
+	: > "$T/remote/$empty"
+	rc=$(run)
+	check "  $1 minimum $2: empty object is not counted, a good copy it would displace is kept" \
+		test -e "$T/remote/$oldest"
+}
+empty_case daily 2
+empty_case daily 7
+empty_case plain 2
+empty_case predeploy 2
+fresh "OFFSITE_KEEP_MIN=2
+OFFSITE_KEEP_DAYS=1
+"
+rc=$(run)
+oldconfirmed spj-2000-01-01_023000.dump.age 2000-01-01
+oldremote spj-2000-01-20_023000.dump.age 2000-01-20
+rc=$(run)
+check "an unverified remote object is not counted toward the confirmed minimum" \
+	test -e "$T/remote/spj-2000-01-01_023000.dump.age"
+fresh "OFFSITE_KEEP_MIN=2
+"
+rc=$(run)
+oldremote spj-2000-01-01_023000.dump.age
+# local rotation of the current daily must not drop a still-present remote confirmation
+rm -f "$B/$D" "$B/meta/$D.sha256"
+mk spj-2026-12-21_023000.dump now
+rc=$(run)
+check "local rotation keeps the remote confirmation of the copy still present" \
+	bash -c "grep -q '^$D ' $T/var/state/offsite-sent && [ -s $T/remote/$D.age ]"
+
 for m in FAILED IN_PROGRESS; do
 	fresh; oldremote spj-2000-01-01_023000.dump.age; touch "$T/var/state/$m"
 	rc=$(run)
