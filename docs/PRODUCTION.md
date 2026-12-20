@@ -394,6 +394,15 @@ changes only this runbook and the handoff): CI run 50505450008, 8 of 8 jobs pass
 50505450005: ShellCheck passed, static tests 53 of 53, scenarios 144 of 144 with the real Dockerfiles.
 Local sandbox (non-root docker-group user, stand-in API image): scenarios 144 of 144.
 
+**Correction Round 8 evidence.** Code head `90cafd6` (full SHA in the PR description; the commit after
+it adds only this evidence): CI run 50591581878, 8 of 8 jobs passed; infrastructure run 50591581872:
+ShellCheck passed, static tests 128 of 128, backup publishing and health 38 of 38, off-server 27 of 27
+(with a real `age` round trip), database proof race tests 9 of 9, scenario safety tests 34 of 34,
+scenarios 206 of 206 with the real Dockerfiles (including `cr8` and `promote`). Local sandbox
+(non-root docker-group user, stand-in API image): the same counts. The Round 8 tests on the f8468b8
+code: static 31 failed, backup 17 failed, off-server 10 failed, scenarios `cr8` and `promote` (run with
+`first`) 21 failed. The per-finding matrix is in docs/handoffs/INFRA-01.md.
+
 **Correction Round 7 evidence.** Code and runbook head `3867a10868b8e0cf395b925f6d2ba1ec21ee0574` (the commit after
 it adds only this evidence): CI run 50581333185, 8 of 8 jobs passed; infrastructure run 50581333157:
 ShellCheck passed, static tests 91 of 91, backup publishing 13 of 13, off-server 10 of 10, database proof
@@ -445,7 +454,8 @@ stand-in API image): the same, scenarios 154 of 154. The same tests against the 
 - **Maintenance login reaches owner rights** (F10 design for the in-app restore), see section 1.
 - **RPO is 24 hours.** F04 asks for WAL archiving and point-in-time recovery (RPO 15 minutes). Not built here.
 - **No Content-Security-Policy** header yet (Next.js inline scripts need a nonce setup); other headers are set.
-- **Off-server copies need the owner's storage choice**; until then backups exist only on the server.
+- **Off-server copies need the owner's storage choice**; until then backups exist only on the server. The retention rules are tested against a stand-in `rclone` on a local folder, not a cloud remote.
+- **The staging database volume is removed by the owner**, not by any script (section 3, "From staging to production").
 - Monitoring is local (health checks, `deploy.log`, `disk.log`); no alert reaches a phone yet.
 - Branch protection on main is still deferred (F02, owner-accepted risk); the deploy workflow's checks do not replace it.
 - F28 (staging) is satisfied only after the first staging deploy on the real server.

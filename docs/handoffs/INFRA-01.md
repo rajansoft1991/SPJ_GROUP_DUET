@@ -5,7 +5,7 @@ Never put secrets, passwords, tokens or real business data here.
 | Field | Entry |
 |---|---|
 | Task, branch and PR | INFRA-01, `infra/production-ci-cd`, PR "INFRA-01: Secure Production Deployment and Automated CI/CD" |
-| Current developer and reviewer | CLAUDE (Claude Duet session, 2026-12-19). Reviewer: CODEX-2 when its usage returns (independent review requested by the owner). |
+| Current developer and reviewer | CLAUDE (Claude Duet session, 2026-12-19 to 2026-12-20). Reviewer: CODEX-2 (independent review of the Correction Round 8 head requested by the owner). |
 | Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44) |
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
@@ -63,6 +63,15 @@ Round 8 code. Logs of every old and new run are kept with the task notes.
 
 Totals: static 97 of 128 old → 128 of 128 new; backup 21 of 38 → 38 of 38; off-server 17 of 27 → 27 of 27;
 scenarios `cr8` and `promote` (with `first`) 21 of 21 new checks FAIL on old.
+
+**Correction Round 8 evidence.** Code head `90cafd6` (full SHA and the final head's runs in the PR
+description): CI run 50591581878, 8 of 8 jobs passed; infrastructure run 50591581872: ShellCheck passed,
+static 128 of 128, backup 38 of 38, off-server 27 of 27, database proof race tests 9 of 9, scenario safety
+34 of 34, scenarios 206 of 206 with the real Dockerfiles. Local sandbox (non-root docker-group user,
+stand-in API image): the same counts. Found and fixed during this round by the author's own full runs:
+the first `restore.sh` change no longer started writers after a refused file (CI `TestRestoreScript`),
+and two test expectations (wording of the state-link refusal; the promote conflict case used the
+already-recorded commit).
 
 ## Correction Round 7 (CODEX-2 R6-01 to R6-03 on a367caa)
 
