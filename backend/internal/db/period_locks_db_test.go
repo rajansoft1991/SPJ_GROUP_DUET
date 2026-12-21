@@ -47,6 +47,26 @@ func periodDB(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+func fileGST(t *testing.T, pool *pgxpool.Pool, id, company uuid.UUID, gstin, start, end, snapshot string, user uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT begin_gst_filing($1, $2, $3::date, $4::date)`, company, gstin, start, end); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO gst_filings (id, company_id, gstin, period_start, period_end, snapshot, filed_by)
+	      VALUES ($1, $2, $3, $4, $5, $6, $7)`, id, company, gstin, start, end, snapshot, user); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPeriodLocks(t *testing.T) {
 	pool := periodDB(t)
 	ctx := context.Background()
@@ -125,8 +145,7 @@ func TestPeriodLocks(t *testing.T) {
 	}
 
 	filing := uuid.New()
-	must(`INSERT INTO gst_filings (id, company_id, gstin, period_start, period_end, snapshot, filed_by)
-	      VALUES ($1, $2, $3, '2026-06-01', '2026-06-30', '{"taxable":"0"}', $4)`, filing, company, gstA, user)
+	fileGST(t, pool, filing, company, gstA, "2026-06-01", "2026-06-30", `{"taxable":"0"}`, user)
 	if _, err := pool.Exec(ctx, `UPDATE gst_filings SET snapshot = '{"taxable":"1"}' WHERE id = $1`, filing); err == nil {
 		t.Fatal("filed snapshot was edited")
 	}
@@ -155,8 +174,11 @@ func TestPeriodLocks(t *testing.T) {
 	}
 
 	correction := uuid.New()
-	must(`INSERT INTO gst_corrections (id, filing_id, company_id, gstin, reason, approved_by)
-	      VALUES ($1, $2, $3, $4, 'Adviser correction', $5)`, correction, filing, company, gstA, user)
+	fixed := uuid.New()
+	must(`INSERT INTO gst_corrections (id, filing_id, company_id, gstin, reason, approved_by, operation)
+	      VALUES ($1, $2, $3, $4, 'Adviser correction', $5, 'journal_entries')`, correction, filing, company, gstA, user)
+	must(`INSERT INTO gst_correction_operations (correction_id, company_id, operation) VALUES ($1, $2, 'journal_lines')`, correction, company)
+	must(`INSERT INTO gst_correction_targets (correction_id, company_id, doc_table, doc_id) VALUES ($1, $2, 'journal_entries', $3)`, correction, company, fixed)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +186,6 @@ func TestPeriodLocks(t *testing.T) {
 	if _, err := tx.Exec(ctx, `SELECT set_config('app.gst_correction', $1, true)`, correction.String()); err != nil {
 		t.Fatal(err)
 	}
-	fixed := uuid.New()
 	if _, err := tx.Exec(ctx, `INSERT INTO journal_entries
 		(id, company_id, branch_id, source, entry_date, narration, total, status, created_by)
 		VALUES ($1, $2, $3, 'manual', '2026-06-21', 'correction', 10, 'posted', $4)`, fixed, company, branchA, user); err != nil {

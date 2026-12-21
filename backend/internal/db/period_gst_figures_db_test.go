@@ -79,8 +79,7 @@ func TestFiledGSTFigures(t *testing.T) {
 	}
 
 	filing := uuid.New()
-	must(`INSERT INTO gst_filings (id, company_id, gstin, period_start, period_end, snapshot, filed_by)
-	      VALUES ($1, $2, $3, '2026-06-01', '2026-06-30', '{"taxable":"100"}', $4)`, filing, company, gstA, user)
+	fileGST(t, pool, filing, company, gstA, "2026-06-01", "2026-06-30", `{"taxable":"100"}`, user)
 
 	refused := func(q string, args ...any) {
 		t.Helper()
@@ -145,11 +144,13 @@ func TestFiledGSTFigures(t *testing.T) {
 	refused(`UPDATE sales_invoice_lines SET invoice_id = $1 WHERE invoice_id = $2`, inv, julyInv)
 
 	correction := uuid.New()
-	must(`INSERT INTO gst_corrections (id, filing_id, company_id, gstin, reason, approved_by)
-	      VALUES ($1, $2, $3, $4, 'Adviser correction', $5)`, correction, filing, company, gstA, user)
+	must(`INSERT INTO gst_corrections (id, filing_id, company_id, gstin, reason, approved_by, operation)
+	      VALUES ($1, $2, $3, $4, 'Adviser correction', $5, 'sales_invoice_lines')`, correction, filing, company, gstA, user)
+	must(`INSERT INTO gst_correction_targets (correction_id, company_id, doc_table, doc_id) VALUES ($1, $2, 'sales_invoices', $3)`, correction, company, inv)
 	wrong := uuid.New()
-	must(`INSERT INTO gst_corrections (id, filing_id, company_id, gstin, reason, approved_by)
-	      VALUES ($1, $2, $3, $4, 'Wrong GSTIN', $5)`, wrong, filing, company, gstB, user)
+	must(`INSERT INTO gst_corrections (id, filing_id, company_id, gstin, reason, approved_by, operation)
+	      VALUES ($1, $2, $3, $4, 'Wrong GSTIN', $5, 'sales_invoice_lines')`, wrong, filing, company, gstB, user)
+	must(`INSERT INTO gst_correction_targets (correction_id, company_id, doc_table, doc_id) VALUES ($1, $2, 'sales_invoices', $3)`, wrong, company, inv)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -248,10 +249,7 @@ func testPurchaseNoteAndRetry(t *testing.T, pool *pgxpool.Pool, company, branch,
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO gst_filings (id, company_id, gstin, period_start, period_end, snapshot, filed_by)
-	      VALUES ($1, $2, $3, '2026-08-01', '2026-08-31', '{"taxable":"100"}', $4)`, uuid.New(), company, gstin, user); err != nil {
-		t.Fatal(err)
-	}
+	fileGST(t, pool, uuid.New(), company, gstin, "2026-08-01", "2026-08-31", `{"taxable":"100"}`, user)
 	if _, err := pool.Exec(ctx, `UPDATE purchase_bill_lines SET hsn_code = '9999' WHERE bill_id = $1`, bill); err == nil {
 		t.Fatal("filed purchase HSN changed")
 	}
@@ -301,16 +299,58 @@ func testConcurrentFiling(t *testing.T, pool *pgxpool.Pool, company, branch, typ
 		done <- tx.Commit(ctx)
 	}()
 	<-started
-	if _, err := pool.Exec(ctx, `INSERT INTO gst_filings (id, company_id, gstin, period_start, period_end, snapshot, filed_by)
-	      VALUES ($1, $2, $3, '2026-09-01', '2026-09-30', '{"taxable":"100"}', $4)`, uuid.New(), company, gstin, user); err != nil {
-		t.Fatal(err)
+	filed := make(chan error, 1)
+	pidCh := make(chan int, 1)
+	go func() {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			pidCh <- 0
+			filed <- err
+			return
+		}
+		defer tx.Rollback(ctx)
+		var filingPID int
+		if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&filingPID); err != nil {
+			pidCh <- 0
+			filed <- err
+			return
+		}
+		pidCh <- filingPID
+		if _, err := tx.Exec(ctx, `SELECT begin_gst_filing($1, $2, '2026-09-01', '2026-09-30')`, company, gstin); err != nil {
+			filed <- err
+			return
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO gst_filings (id, company_id, gstin, period_start, period_end, snapshot, filed_by)
+		      VALUES ($1, $2, $3, '2026-09-01', '2026-09-30', '{"taxable":"100"}', $4)`, uuid.New(), company, gstin, user)
+		if err != nil {
+			filed <- err
+			return
+		}
+		filed <- tx.Commit(ctx)
+	}()
+	filingPID := <-pidCh
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		var waiting bool
+		if filingPID != 0 {
+			_ = pool.QueryRow(ctx, `SELECT COALESCE(wait_event_type, '') = 'Lock' FROM pg_stat_activity WHERE pid = $1`, filingPID).Scan(&waiting)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("filing did not wait for the open post")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	close(release)
-	if err := <-done; err == nil {
-		t.Fatal("post committed after the period was filed")
+	if err := <-done; err != nil {
+		t.Fatalf("open post: %v", err)
 	}
-	var n int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM sales_invoices WHERE id = $1`, inv).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("raced invoice kept: %v %d", err, n)
+	if err := <-filed; err != nil {
+		t.Fatalf("filing after the post committed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE sales_invoice_lines SET hsn_code = '3333' WHERE invoice_id = $1`, inv); err == nil {
+		t.Fatal("line changed after the filing committed")
 	}
 }
