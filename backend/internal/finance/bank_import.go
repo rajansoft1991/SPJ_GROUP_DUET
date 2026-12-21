@@ -21,8 +21,9 @@ import (
 // A bank statement, saved from the bank's site as CSV and put in the template's columns, is matched
 // with the account's uncleared lines: a deposit with a receipt of the same amount, a withdrawal with
 // a payment, booked on or before the statement date and at most matchDays before it. A line whose
-// cheque number or UTR appears in the statement row is preferred, then the nearest date. A row that
-// names a cheque or UTR already cleared does not fall back to another line of the same amount.
+// cheque number or UTR equals the reference, or is a whole token in the row, is preferred, then the
+// nearest date. A row that names a cheque or UTR already cleared does not fall back to another line
+// of the same amount. Two lines that both carry the same reference are left unmatched.
 // Each book line matches one statement row at most. The screen shows the matches first; confirming
 // clears the matched lines on the statement dates. Rows that match nothing are listed to look into.
 
@@ -187,53 +188,63 @@ func (h *Handler) importBankStatement(w http.ResponseWriter, r *http.Request) {
 		for i := range order {
 			order[i] = i
 		}
-		hasRef := func(s statementRow, b *bookLine) bool {
-			ins := strings.ToUpper(strings.TrimSpace(b.Instrument))
-			if len(ins) < 4 {
-				return false
-			}
-			return strings.Contains(strings.ToUpper(s.Reference+" "+s.Description), ins)
+		inWindow := func(s statementRow, b *bookLine) bool {
+			return b.amount == s.amount && !b.date.After(s.date) && s.date.Sub(b.date) <= matchDays*24*time.Hour
 		}
-		named := func(s statementRow) bool {
+		// Pass 0 uses the exact reference or a whole token. A cleared match is settled before
+		// any amount fallback, and two lines that both carry the reference are left unmatched.
+		for _, i := range order {
+			s := &stmt[i]
+			var open, done []*bookLine
 			for _, b := range book {
-				if hasRef(s, b) && b.amount == s.amount && !b.date.After(s.date) && s.date.Sub(b.date) <= matchDays*24*time.Hour {
-					return true
+				if !inWindow(*s, b) || !hasRef(*s, b) {
+					continue
+				}
+				if b.cleared || b.used {
+					done = append(done, b)
+				} else {
+					open = append(open, b)
 				}
 			}
-			return false
+			if len(open) == 0 && len(done) == 0 {
+				continue
+			}
+			// A cleared line with this reference settles the row before any amount fallback.
+			if len(done) > 0 {
+				s.Reason = "This cheque number or UTR is already cleared."
+				continue
+			}
+			if len(open) > 1 {
+				s.Reason = "More than one entry carries this cheque number or UTR."
+				continue
+			}
+			b := open[0]
+			b.used = true
+			m := b.bankMatch
+			m.ByRef = true
+			s.Match = &m
+			matched++
 		}
-		for pass := 0; pass < 2; pass++ {
-			for _, i := range order {
-				s := &stmt[i]
-				if s.Match != nil || s.Reason != "" {
+		for _, i := range order {
+			s := &stmt[i]
+			if s.Match != nil || s.Reason != "" {
+				continue
+			}
+			var best *bookLine
+			for _, b := range book {
+				if b.used || b.cleared || !inWindow(*s, b) {
 					continue
 				}
-				// A row that names a cheque or UTR already cleared stays on that entry.
-				// Amount fallback must not clear a different receipt of the same amount.
-				if pass == 1 && named(*s) {
-					s.Reason = "This cheque number or UTR is already cleared."
-					continue
+				if best == nil || b.date.After(best.date) {
+					best = b
 				}
-				var best *bookLine
-				for _, b := range book {
-					if b.used || b.cleared || b.amount != s.amount || b.date.After(s.date) || s.date.Sub(b.date) > matchDays*24*time.Hour {
-						continue
-					}
-					ref := hasRef(*s, b)
-					if pass == 0 && !ref {
-						continue
-					}
-					if best == nil || b.date.After(best.date) {
-						best = b
-					}
-				}
-				if best != nil {
-					best.used = true
-					m := best.bankMatch
-					m.ByRef = pass == 0
-					s.Match = &m
-					matched++
-				}
+			}
+			if best != nil {
+				best.used = true
+				m := best.bankMatch
+				m.ByRef = false
+				s.Match = &m
+				matched++
 			}
 		}
 		already := 0
@@ -281,6 +292,31 @@ func (h *Handler) importBankStatement(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"ok": true, "committed": in.Commit, "errors": []csvimport.Error{}, "rows": stmt,
 		"matched": matched, "unmatched": len(stmt) - matched})
+}
+
+// hasRef reports whether the statement row names this instrument. The reference must equal the
+// instrument after trim and case folding, or the instrument must be a whole token in the reference
+// or the description. A shorter instrument is not a match merely because it is a prefix.
+func hasRef(s statementRow, b *bookLine) bool {
+	ins := strings.ToUpper(strings.TrimSpace(b.Instrument))
+	if len(ins) < 4 {
+		return false
+	}
+	if strings.ToUpper(strings.TrimSpace(s.Reference)) == ins {
+		return true
+	}
+	return wholeToken(s.Reference, ins) || wholeToken(s.Description, ins)
+}
+
+func wholeToken(text, ins string) bool {
+	for _, tok := range strings.FieldsFunc(strings.ToUpper(text), func(r rune) bool {
+		return !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-')
+	}) {
+		if tok == ins {
+			return true
+		}
+	}
+	return false
 }
 
 var errDryRunFinance = errors.New("dry run")

@@ -82,11 +82,11 @@ func TestG01_ReviewHold2(t *testing.T) {
 		acct := a.get(sp+"/finance/accounts").P("accounts").Find("code", "1110").P("id").S()
 		ho := br("SPJT", "HO")
 		cust := mkCustomer(t, a, "SPJT", "27")
-		holdID, holdEntry := receipt1180(t, a, sp, ho, cust, acct, "UTR-HOLD")
-		otherID, otherEntry := receipt1180(t, a, sp, ho, cust, acct, "UTR-OTHER")
+		holdID, holdEntry := receipt1180(t, a, sp, ho, cust, acct, "UTR-HOLD2")
+		otherID, otherEntry := receipt1180(t, a, sp, ho, cust, acct, "UTR-OTHER2")
 		d := strings.Split(today(), "-")
 		dmy := d[2] + "-" + d[1] + "-" + d[0]
-		stmt := map[string]any{"accountId": acct, "commit": true, "csv": "Date,Description,Reference,Withdrawal,Deposit\n" + dmy + ",NEFT CR HOLD,UTR-HOLD,,1180.00\n"}
+		stmt := map[string]any{"accountId": acct, "commit": true, "csv": "Date,Description,Reference,Withdrawal,Deposit\n" + dmy + ",NEFT CR HOLD,UTR-HOLD2,,1180.00\n"}
 		first := a.call("POST", sp+"/finance/bank/statement/import", stmt, http.StatusOK)
 		if first.P("rows").Arr()[0].P("match.entryId").S() != holdEntry {
 			t.Errorf("first import matched %s, want HOLD entry %s", first.P("rows").Arr()[0].P("match.entryId").S(), holdEntry)
@@ -103,7 +103,7 @@ func TestG01_ReviewHold2(t *testing.T) {
 			}
 		}
 		// A separate deposit named by its own instrument still clears that receipt.
-		otherStmt := map[string]any{"accountId": acct, "commit": true, "csv": "Date,Description,Reference,Withdrawal,Deposit\n" + dmy + ",NEFT CR OTHER,UTR-OTHER,,1180.00\n"}
+		otherStmt := map[string]any{"accountId": acct, "commit": true, "csv": "Date,Description,Reference,Withdrawal,Deposit\n" + dmy + ",NEFT CR OTHER,UTR-OTHER2,,1180.00\n"}
 		st, raw = a.do("POST", sp+"/finance/bank/statement/import", otherStmt)
 		if st != http.StatusOK {
 			t.Errorf("separate UTR-OTHER deposit: %d %s", st, clip(raw))
