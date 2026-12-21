@@ -274,3 +274,14 @@ export function lineMath(qty: string, price: string, discountPct: string, gstRat
 
 /** Rounds paise to the nearest rupee, half up, as the bill total is. */
 export const roundRupee = (paise: bigint) => ((paise + N(50)) / N(100)) * N(100);
+
+/**
+ * Money to pay back for this return, in paise. The same rule as the server: round the cumulative
+ * line entitlement of everything returned so far, then subtract refunds already paid. When the
+ * whole sale is back, pay back whatever of the sale total is still unpaid. A negative result
+ * means the sale was already refunded for more than it cost.
+ */
+export function refundDue(priorLineTotals: bigint, thisLineTotals: bigint, priorRefunds: bigint, saleTotal: bigint, whole: boolean): bigint {
+  if (whole) return saleTotal - priorRefunds;
+  return roundRupee(priorLineTotals + thisLineTotals) - priorRefunds;
+}

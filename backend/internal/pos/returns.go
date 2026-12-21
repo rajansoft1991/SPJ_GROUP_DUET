@@ -402,15 +402,20 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 			igst += l.igst
 			sum += l.total
 		}
-		rounded := (sum + 50) / 100 * 100
-		if allBack {
-			// The whole sale is back: give back what it cost, less what earlier returns gave back.
-			var before int64
-			if err := tx.QueryRow(q.ctx, `SELECT (COALESCE(sum(total), 0) * 100)::bigint FROM pos_returns WHERE sale_id = $1 AND status = 'posted'`,
-				saleID).Scan(&before); err != nil {
-				return err
-			}
-			rounded = saleTotal - before
+		// Line totals are the unrounded entitlement. Header totals are what was actually paid back.
+		var priorLines, before int64
+		if err := tx.QueryRow(q.ctx, `SELECT (COALESCE(sum(rl.total), 0) * 100)::bigint
+			FROM pos_return_lines rl JOIN pos_returns r ON r.id = rl.return_id
+			WHERE r.sale_id = $1 AND r.status = 'posted'`, saleID).Scan(&priorLines); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(q.ctx, `SELECT (COALESCE(sum(total), 0) * 100)::bigint FROM pos_returns
+			WHERE sale_id = $1 AND status = 'posted'`, saleID).Scan(&before); err != nil {
+			return err
+		}
+		rounded := refundDue(priorLines, sum, before, saleTotal, allBack)
+		if rounded < 0 {
+			return conflict("over_refunded", "Sale "+saleNo+" has already been refunded for more than it cost. Reconcile it manually. This return was not saved.")
 		}
 		roundOff := rounded - sum
 		if cash+upi+card != rounded {
@@ -468,10 +473,29 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if err != nil {
+		var ce *clientError
+		if errors.As(err, &ce) && ce.code == "over_refunded" {
+			// The posted returns stay as they are. The refusal itself is the reconciliation flag.
+			q.audit(h.pool, "pos.return_over_refunded_refused", "pos_sale", saleID.String(), map[string]any{
+				"sale": saleID.String()})
+		}
 		fail(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "number": no, "total": totalText})
+}
+
+// refundDue is the money to pay back for this return, in paise. Rounding is applied once to the
+// cumulative line entitlement of everything returned so far, then earlier posted refunds are
+// subtracted, so separate partial returns cannot add up to more than the sale. When the whole
+// sale is back, the refund is whatever of the sale total has not already been paid back. A
+// negative result means the sale was already refunded for more than it cost.
+func refundDue(priorLineTotals, thisLineTotals, priorRefunds, saleTotal int64, allBack bool) int64 {
+	if allBack {
+		return saleTotal - priorRefunds
+	}
+	cumulative := priorLineTotals + thisLineTotals
+	return (cumulative+50)/100*100 - priorRefunds
 }
 
 // drawerCash is the cash that should be in a session's drawer now: the float, plus cash kept from
