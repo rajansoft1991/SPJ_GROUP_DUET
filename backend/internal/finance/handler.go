@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -225,15 +226,40 @@ func (h *Handler) visibleBranches(q *req, resource string, a authz.Action) ([]br
 	return out, nil
 }
 
-// branchFilter: the working branch narrows everything; without one, ?branch= may.
-func branchFilter(q *req) *uuid.UUID {
+// errBadBranch is a branch filter that is not a branch of this company. An omitted filter means
+// every branch in scope. A wrong filter is refused, so it cannot be read as "all branches".
+var errBadBranch = errors.New("bad branch")
+
+// branchFilter: the working branch narrows everything. Without one, an empty ?branch= is every
+// branch in scope, and any other value must be a branch of this company.
+func (h *Handler) branchFilter(q *req) (*uuid.UUID, error) {
 	if q.scope.Branch != nil {
-		return q.scope.Branch
+		return q.scope.Branch, nil
 	}
-	if id, err := uuid.Parse(q.r.URL.Query().Get("branch")); err == nil {
-		return &id
+	raw := strings.TrimSpace(q.r.URL.Query().Get("branch"))
+	if raw == "" {
+		return nil, nil
 	}
-	return nil
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		return nil, errBadBranch
+	}
+	var found bool
+	if err := h.pool.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1 AND company_id = $2)`, id, q.company).Scan(&found); err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, errBadBranch
+	}
+	return &id, nil
+}
+
+func noteBadBranch(bad map[string]string, err error) error {
+	if errors.Is(err, errBadBranch) {
+		bad["branch"] = "Choose a branch of this company."
+		return nil
+	}
+	return err
 }
 
 // fyStart is the first day of the financial year that d falls in.

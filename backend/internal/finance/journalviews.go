@@ -259,7 +259,7 @@ type journalFilter struct {
 	branch                           *uuid.UUID
 }
 
-func readJournalFilter(r *http.Request, q *req) (journalFilter, map[string]string) {
+func (h *Handler) readJournalFilter(r *http.Request, q *req) (journalFilter, map[string]string) {
 	v := r.URL.Query()
 	f := journalFilter{status: v.Get("status"), source: v.Get("source"), search: strings.TrimSpace(v.Get("q")), from: v.Get("from"), to: v.Get("to")}
 	bad := map[string]string{}
@@ -281,7 +281,11 @@ func readJournalFilter(r *http.Request, q *req) (journalFilter, map[string]strin
 	if len(f.search) > 80 {
 		f.search = f.search[:80]
 	}
-	f.branch = branchFilter(q)
+	branch, err := h.branchFilter(q)
+	if err = noteBadBranch(bad, err); err != nil {
+		bad["branch"] = "The branch filter could not be checked."
+	}
+	f.branch = branch
 	return f, bad
 }
 
@@ -328,7 +332,7 @@ func sourceList() []map[string]string {
 
 func (h *Handler) listJournals(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
-	f, bad := readJournalFilter(r, q)
+	f, bad := h.readJournalFilter(r, q)
 	if len(bad) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the filters.", bad)
 		return
@@ -409,7 +413,7 @@ func (h *Handler) listJournals(w http.ResponseWriter, r *http.Request) {
 // exportJournals writes the lines of the filtered entries as CSV, one row per line.
 func (h *Handler) exportJournals(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
-	f, bad := readJournalFilter(r, q)
+	f, bad := h.readJournalFilter(r, q)
 	if len(bad) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the filters.", bad)
 		return

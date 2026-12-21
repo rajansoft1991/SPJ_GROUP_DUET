@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -227,7 +228,20 @@ func (h *Handler) stockBranches(q *req, a authz.Action, asked string) ([]branchI
 	var want *uuid.UUID
 	if q.scope.Branch != nil {
 		want = q.scope.Branch
-	} else if id, err := uuid.Parse(asked); err == nil {
+	} else if strings.TrimSpace(asked) != "" {
+		id, err := uuid.Parse(asked)
+		if err != nil {
+			return nil, errBadBranch
+		}
+		found := false
+		for _, b := range list {
+			if b.ID == id && (all || allowed[b.ID]) {
+				found = true
+			}
+		}
+		if !found {
+			return nil, errBadBranch
+		}
 		want = &id
 	}
 	out := []branchInfo{}
@@ -238,6 +252,10 @@ func (h *Handler) stockBranches(q *req, a authz.Action, asked string) ([]branchI
 	}
 	return out, nil
 }
+
+// errBadBranch is a branch filter that is not a branch this caller may see. An omitted filter
+// means every such branch. A wrong filter is refused, so it cannot be read as all of them.
+var errBadBranch = errors.New("bad branch")
 
 func branchIDs(list []branchInfo) []uuid.UUID {
 	ids := make([]uuid.UUID, len(list))

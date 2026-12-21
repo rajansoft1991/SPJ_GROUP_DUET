@@ -92,7 +92,11 @@ type invQuery struct {
 
 func (h *Handler) readInventory(q *req) (invQuery, map[string]string, error) {
 	bad := map[string]string{}
-	s := invQuery{view: q.r.URL.Query().Get("view"), branch: branchFilter(q)}
+	branch, err := h.branchFilter(q)
+	if err = noteBadBranch(bad, err); err != nil {
+		return invQuery{}, bad, err
+	}
+	s := invQuery{view: q.r.URL.Query().Get("view"), branch: branch}
 	switch s.view {
 	case "":
 		s.view = "movement"
@@ -104,7 +108,6 @@ func (h *Handler) readInventory(q *req) (invQuery, map[string]string, error) {
 		s.to = dateParam(q.r, "asOf", tax.Today(), bad)
 		return s, bad, nil
 	}
-	var err error
 	s.from, s.to, err = h.period(q, bad)
 	return s, bad, err
 }

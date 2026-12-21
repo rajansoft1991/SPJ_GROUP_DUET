@@ -265,7 +265,7 @@ type paymentFilter struct {
 	branch, party                  *uuid.UUID
 }
 
-func readPaymentFilter(r *http.Request, q *req) (paymentFilter, map[string]string) {
+func (h *Handler) readPaymentFilter(r *http.Request, q *req) (paymentFilter, map[string]string) {
 	v := r.URL.Query()
 	f := paymentFilter{kind: v.Get("kind"), status: v.Get("status"), search: strings.TrimSpace(v.Get("q")), from: v.Get("from"), to: v.Get("to")}
 	bad := map[string]string{}
@@ -292,7 +292,11 @@ func readPaymentFilter(r *http.Request, q *req) (paymentFilter, map[string]strin
 	if id, err := uuid.Parse(v.Get("party")); err == nil {
 		f.party = &id
 	}
-	f.branch = branchFilter(q)
+	branch, err := h.branchFilter(q)
+	if err = noteBadBranch(bad, err); err != nil {
+		bad["branch"] = "The branch filter could not be checked."
+	}
+	f.branch = branch
 	return f, bad
 }
 
@@ -351,7 +355,7 @@ func scanPaymentRow(row pgx.CollectableRow) (paymentRow, error) {
 
 func (h *Handler) listPayments(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
-	f, bad := readPaymentFilter(r, q)
+	f, bad := h.readPaymentFilter(r, q)
 	if len(bad) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the filters.", bad)
 		return
@@ -422,7 +426,7 @@ func (h *Handler) listPayments(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) exportPayments(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
-	f, bad := readPaymentFilter(r, q)
+	f, bad := h.readPaymentFilter(r, q)
 	if len(bad) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the filters.", bad)
 		return

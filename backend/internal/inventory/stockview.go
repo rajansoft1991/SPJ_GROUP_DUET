@@ -3,6 +3,7 @@ package inventory
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -148,6 +149,20 @@ func (h *Handler) stockRows(q *req, tx pgx.Tx, f stockQuery, ids []uuid.UUID, li
 	})
 }
 
+// badBranch writes the refusal for a branch filter that is not a branch the caller may see.
+// It reports whether it wrote a response.
+func badBranch(w http.ResponseWriter, r *http.Request, err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errBadBranch) {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the filters.", map[string]string{"branch": "Choose a branch of this company."})
+		return true
+	}
+	httpx.Internal(w, r, err)
+	return true
+}
+
 // hideCost blanks the cost columns of stock rows, for a caller who may not see costs.
 func hideCost(list []stockRow) {
 	for i := range list {
@@ -166,8 +181,7 @@ func (h *Handler) stockSummary(w http.ResponseWriter, r *http.Request) {
 	page = max(page, 1)
 	const size = 50
 	branches, err := h.stockBranches(q, authz.View, r.URL.Query().Get("branch"))
-	if err != nil {
-		httpx.Internal(w, r, err)
+	if badBranch(w, r, err) {
 		return
 	}
 	ids := branchIDs(branches)
@@ -232,8 +246,7 @@ func (h *Handler) stockLayers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	branches, err := h.stockBranches(q, authz.View, r.URL.Query().Get("branch"))
-	if err != nil {
-		httpx.Internal(w, r, err)
+	if badBranch(w, r, err) {
 		return
 	}
 	var method string
@@ -271,8 +284,7 @@ func (h *Handler) exportStock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	branches, err := h.stockBranches(q, authz.Download, r.URL.Query().Get("branch"))
-	if err != nil {
-		httpx.Internal(w, r, err)
+	if badBranch(w, r, err) {
 		return
 	}
 	header := []string{"Code", "Item", "Unit"}
@@ -296,9 +308,13 @@ func (h *Handler) exportStock(w http.ResponseWriter, r *http.Request) {
 	_ = cw.Write(header)
 	n := 0
 	err = h.tx(q, resLedger, authz.Download, func(tx pgx.Tx) error {
-		list, err := h.stockRows(q, tx, f, branchIDs(branches), exportLimit, 0)
+		list, err := h.stockRows(q, tx, f, branchIDs(branches), exportLimit+1, 0)
 		if err != nil {
 			return err
+		}
+		truncated := len(list) > exportLimit
+		if truncated {
+			list = list[:exportLimit]
 		}
 		for _, s := range list {
 			rec := []string{tax.SafeCell(s.Code), tax.SafeCell(s.Name), s.Unit}
@@ -327,7 +343,10 @@ func (h *Handler) exportStock(w http.ResponseWriter, r *http.Request) {
 			_ = cw.Write(append(rec, s.ReorderLevel, flag))
 			n++
 		}
-		q.audit(tx, "inventory.stock_exported", "stock", "", map[string]any{"rows": n, "asOf": asOf})
+		if truncated {
+			_ = cw.Write([]string{exportTruncated})
+		}
+		q.audit(tx, "inventory.stock_exported", "stock", "", map[string]any{"rows": n, "asOf": asOf, "truncated": truncated})
 		return nil
 	})
 	if err != nil {
@@ -462,8 +481,7 @@ func (h *Handler) ledger(w http.ResponseWriter, r *http.Request) {
 	page = max(page, 1)
 	const size = 50
 	branches, err := h.stockBranches(q, authz.View, r.URL.Query().Get("branch"))
-	if err != nil {
-		httpx.Internal(w, r, err)
+	if badBranch(w, r, err) {
 		return
 	}
 	ids := branchIDs(branches)
@@ -532,8 +550,7 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	branches, err := h.stockBranches(q, authz.Download, r.URL.Query().Get("branch"))
-	if err != nil {
-		httpx.Internal(w, r, err)
+	if badBranch(w, r, err) {
 		return
 	}
 	header := []string{"Date", "Document", "Type", "Branch", "Item code", "Item", "Unit", "Narration", "In", "Out", "Cost rate", "Value"}
@@ -550,7 +567,7 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 	_ = cw.Write(header)
 	n := 0
 	err = h.tx(q, resLedger, authz.Download, func(tx pgx.Tx) error {
-		rows, err := tx.Query(q.ctx, ledgerSQL+ledgerOrder(f)+` LIMIT `+strconv.Itoa(exportLimit),
+		rows, err := tx.Query(q.ctx, ledgerSQL+ledgerOrder(f)+` LIMIT `+strconv.Itoa(exportLimit+1),
 			f.item, branchIDs(branches), f.docType, f.from, f.to)
 		if err != nil {
 			return err
@@ -558,6 +575,10 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 		list, err := pgx.CollectRows(rows, scanMove(f.item != nil))
 		if err != nil {
 			return err
+		}
+		truncated := len(list) > exportLimit
+		if truncated {
+			list = list[:exportLimit]
 		}
 		for _, m := range list {
 			in, out := m.Qty, ""
@@ -581,7 +602,10 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 			_ = cw.Write(rec)
 			n++
 		}
-		q.audit(tx, "inventory.ledger_exported", "stock", "", map[string]any{"rows": n})
+		if truncated {
+			_ = cw.Write([]string{exportTruncated})
+		}
+		q.audit(tx, "inventory.ledger_exported", "stock", "", map[string]any{"rows": n, "truncated": truncated})
 		return nil
 	})
 	if err != nil {

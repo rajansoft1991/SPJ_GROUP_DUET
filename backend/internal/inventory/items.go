@@ -513,6 +513,9 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 
 const exportLimit = 20000
 
+// exportTruncated is the last line of a file that stopped at the row cap, so it cannot be read as complete.
+const exportTruncated = "Incomplete. This file stops at 20000 rows. There are more. Narrow the filters and export again."
+
 // exportItems writes the filtered items as CSV, with stock on hand where the user may see it.
 func (h *Handler) exportItems(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
@@ -525,7 +528,7 @@ func (h *Handler) exportItems(w http.ResponseWriter, r *http.Request) {
 	n := 0
 	cost := q.seesCost()
 	err := h.tx(q, resItem, authz.Download, func(tx pgx.Tx) error {
-		rows, err := tx.Query(q.ctx, `SELECT `+itemCols+itemFrom+` ORDER BY i.name LIMIT `+strconv.Itoa(exportLimit),
+		rows, err := tx.Query(q.ctx, `SELECT `+itemCols+itemFrom+` ORDER BY i.name LIMIT `+strconv.Itoa(exportLimit+1),
 			f.search, f.kind, f.status, q.scope.Branch, f.low)
 		if err != nil {
 			return err
@@ -533,6 +536,10 @@ func (h *Handler) exportItems(w http.ResponseWriter, r *http.Request) {
 		list, err := pgx.CollectRows(rows, scanItem)
 		if err != nil {
 			return err
+		}
+		truncated := len(list) > exportLimit
+		if truncated {
+			list = list[:exportLimit]
 		}
 		for _, it := range list {
 			onHand, status := "", "Active"
@@ -549,7 +556,10 @@ func (h *Handler) exportItems(w http.ResponseWriter, r *http.Request) {
 				it.HSN, it.Unit, it.SalePrice, it.PurchasePrice, it.GSTRate, it.ReorderLevel, onHand, status})
 			n++
 		}
-		q.audit(tx, "inventory.items_exported", "item", "", map[string]any{"rows": n})
+		if truncated {
+			_ = cw.Write([]string{exportTruncated})
+		}
+		q.audit(tx, "inventory.items_exported", "item", "", map[string]any{"rows": n, "truncated": truncated})
 		return nil
 	})
 	if err != nil {
