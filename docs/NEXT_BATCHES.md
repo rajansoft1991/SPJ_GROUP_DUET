@@ -2,9 +2,10 @@
 
 **B07–B12 · F36–F95 · प्रस्तावित कार्यसूची · कोई नया batch चालू नहीं है**
 
-एक समय में पूरे प्रोजेक्ट पर **एक developer, एक batch और एक चालू काम**। Cursor प्राथमिक developer है।
-Rajan चाहें तो उसकी जगह Claude Duet को चुन सकते हैं। किसी का काम रुकने पर दूसरा batch शुरू नहीं होगा।
-पहले रुका काम सुरक्षित करें, फिर उसी काम को पूरा करें। दोनों GitHub branches रहेंगी।
+Cursor एक बार में एक ही शाखा पर बदलाव करेगा। [Pre-B07](CONTINUITY.md#pre-b07-queue) में हर मंज़ूर समूह का अलग Draft PR है।
+एक PR की जाँच के दौरान दूसरे स्वतंत्र समूह पर काम हो सकता है। पहले ज़रूरी सुधार करें। Claude Duet साथ में
+[कारोबार की योजना](CONTINUITY.md#business-planning) बना सकता है। इससे कोड बदलने की अनुमति नहीं मिलती।
+B07–B12 के लिए पुराना क्रम लागू रहेगा। F35 की स्वीकृति और राजन की अलग मंज़ूरी के बाद ही पहला batch खुलेगा।
 
 [Current foundation](FOUNDATION_GUIDE.md) · [Cloud working rules](CONTINUITY.md#one-developer-at-a-time) · [Handoff](HANDOFF.md) · [Architecture](ARCHITECTURE.md)
 
@@ -16,7 +17,7 @@ Rajan चाहें तो उसकी जगह Claude Duet को चुन
 
 ## पहले क्या पूरा करना है
 
-1. **पहले मौजूदा स्थिति जाँचें।** R01–R02 पर GitHub के नवीनतम commits और CI देखें। R11 में F02 और F28 की वास्तविक स्थिति लिखें। किसी पुराने PASS को नए commit का प्रमाण न मानें।
+1. **पहले मौजूदा स्थिति जाँचें।** R01–R02 पर GitHub के नवीनतम commits और CI देखें। R11 में F02 और F28 की वास्तविक स्थिति लिखें। किसी पुराने PASS को नए commit का प्रमाण न मानें। Pre-B07 में मिले नतीजों को संबंधित ID से मिलाएँ। जो सुधार पहले ही main में आ चुका है उसे दोबारा बनाने से पहले उसका परीक्षण करें।
 2. **पुराना काम सुरक्षित बंद करें।** R03 में PR [#45](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/45) और [#46](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/46) की संगतता जाँचें। R04–R09 से backup और restore का प्रमाण लें। R10 में B06 के बाकी परीक्षण पूरे करें। एक बार में एक ही PR पर सुधार करें। पहले merge के बाद दूसरे को नवीनतम main पर दोबारा जाँचें। कोई live deploy नहीं।
 3. **R12 और F35।** F35 का निर्णय B06 के वास्तविक merged commit पर लें। दोनों PR के बदलाव साथ आने के बाद प्रभावित जाँच फिर चलाएँ। F35 पर HOLD हो या राजन ने आगे का कार्यक्रम मंज़ूर न किया हो तो B07 न खोलें। इस दस्तावेज़ का merge अपने आप काम शुरू नहीं करता।
 
@@ -66,7 +67,7 @@ any changes, preserve authorship and do not change the owner of an existing PR b
 ### R02 · Cloud workspace and branch safety
 
 - [ ] Confirm the assigned GitHub branch, verified parent and clean cloud checkout. The previous local alignment task is retired from agent work. Do not access or alter the owner's PC.
-- **Proof** — Record remote and cloud commit equality and isolation of the synthetic database. Confirm the other developer is idle.
+- **Proof** — Record remote and cloud commit equality, isolated synthetic data and a single implementation writer. Separate read-only analysis from development.
 
 ### R03 · #45 + #46 · Combined CI
 

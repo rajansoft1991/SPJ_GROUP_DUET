@@ -1,6 +1,8 @@
 # SPJ_GROUP_DUET · Batch handoff
 
-Blank template. Copy it to `docs/handoffs/<batch ID>.md` on the batch branch and update it in each checkpoint commit.
+Use one handoff per assignment on its own branch. Keep the existing `docs/handoffs/<ID>.md` for a
+batch or Pre-B07 group. Update it with each checkpoint. A documentation-only assignment may keep this
+record in its PR description. A read-only review or business analysis does not create a file.
 The PR description carries the same status in short. The rules are in the
 [continuity procedure](CONTINUITY.md#continuity-lives-in-github).
 
@@ -9,7 +11,8 @@ previous pushed SHA.
 
 | Field | Entry |
 |---|---|
-| Batch, branch and PR (or `pending`) | |
+| Assignment, ID, original branch → main, PR and permitted paths | |
+| Queue state, prerequisites, waiting reason, next independent item | |
 | Current developer, session and start time (the PR line controls writes) | |
 | Previous contributors to this candidate, including earlier sessions | |
 | Active independent reviewer and any optional opinions requested by Rajan | |
@@ -17,10 +20,12 @@ previous pushed SHA.
 | Completed checks, open findings and next unchecked item for the successor | |
 | Cloud session, assigned branch → main and starting main full SHA | |
 | Priority, prerequisite evidence, previous batch merge SHA and green main CI | |
-| Sole active developer confirmed, prior session stopped, other branch idle, existing PRs on hold | |
+| Active writer for this PR, last safe checkpoint and any stopped session | |
+| Other open drafts, overlapping files or migrations, integration order and isolation checks | |
+| Next correction, reviewed SHA, evidence and delivery status to avoid duplicate requests | |
 | Last verified main SHA included, combined test results and remaining conflicts | |
 | Previous pushed full SHA (after a takeover, the starting SHA; `none` before the first push) | |
-| Per ID: status (VERIFIED, DONE or PENDING with accepted risk), evidence, checks and risks | |
+| Per ID or group, status, proof, CI result and residual risks including any accepted deferral | |
 | Current ID and exact next action | |
 | Owner decisions received (date and where) and decisions still needed | |
 | Checks run and the SHA each ran on; checks pending, failed or skipped | |

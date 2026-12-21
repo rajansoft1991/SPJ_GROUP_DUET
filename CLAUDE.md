@@ -186,18 +186,22 @@ Do not re-ask the owner a decided policy; ask only about details marked undecide
 
 ## Shared agent process
 
-Effective 21 December 2026 (IST), Cursor is the primary developer and Claude Duet the alternate. Claude may be
+Once the procedure is merged and verified, Cursor leads implementation and Duet can plan in parallel. Claude may be
 the sole independent reviewer of Cursor-only work when Rajan selects it. If Claude writes a change, an eligible
 Codex account reviews it. CODEX-1 and CODEX-2 alternate on review, documentation, planning and assignment
 of approved work. Neither implements fixes. One independent PASS suffices. Rajan may ask for additional
 opinions and alone decides merges and releases.
 
-Work through GitHub in the cloud only. For new development Claude Duet owns `duet` and Cursor owns `cursor`.
-Only one developer may work across the entire repository at any time. Wait unless assigned the current
-batch. Use one PR to `main`. Do not start a second batch during review or when blocked. Follow [cloud branches](docs/CONTINUITY.md#cloud-branches), including existing PR exceptions,
-and [merge order](docs/CONTINUITY.md#merge). Never use Rajan's PC or local database.
-After merge and green main CI, send the [owner pull details](docs/CONTINUITY.md#owner-pull) to Rajan.
-The [Claude Duet prompt](docs/CONTINUITY.md#claude-duet-prompt) does not activate a task.
+Use GitHub in the cloud. Cursor corrects one assigned branch at a time and can have multiple
+[Pre-B07 drafts](docs/CONTINUITY.md#pre-b07-queue) awaiting review. Never edit those branches as Duet.
+During Cursor development, Duet may [analyse common ERP and specific businesses](docs/CONTINUITY.md#business-planning)
+against an identified main commit or conduct an assigned independent review. Report the result without editing
+the repository. A review or plan never authorises building the feature.
+
+To implement, wait for Rajan's explicit assignment and a verified handover after Cursor has stopped writing.
+Use [cloud branches](docs/CONTINUITY.md#cloud-branches) and the [merge order](docs/CONTINUITY.md#merge).
+Keep development and tests off Rajan's PC. After verified merge give Rajan the [owner pull details](docs/CONTINUITY.md#owner-pull).
+The [Claude Duet prompt](docs/CONTINUITY.md#claude-duet-prompt) alone assigns no task.
 
 Read [AGENTS.md](AGENTS.md) at the start, on resume and before any push. Follow the
 [four agent roles](docs/CONTINUITY.md#four-agent-roles), the [Foundation Guide](docs/FOUNDATION_GUIDE.md)

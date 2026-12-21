@@ -49,7 +49,11 @@ type stmtQuery struct {
 // the profit and loss covers from-to (by default the financial year so far).
 func (h *Handler) readQuery(q *req, r *http.Request, period bool) (stmtQuery, map[string]string, error) {
 	bad := map[string]string{}
-	s := stmtQuery{branch: branchFilter(q)}
+	branch, err := h.branchFilter(q)
+	if err = noteBadBranch(bad, err); err != nil {
+		return stmtQuery{}, bad, err
+	}
+	s := stmtQuery{branch: branch}
 	if !period {
 		s.to = dateParam(r, "asOf", tax.Today(), bad)
 		return s, bad, nil
