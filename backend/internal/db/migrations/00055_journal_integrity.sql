@@ -111,9 +111,11 @@ BEGIN
     first := b;
     second := a;
   END IF;
-  PERFORM 1 FROM companies WHERE id = first FOR UPDATE;
+  -- FOR NO KEY UPDATE serializes close and financial edits, and does not block the
+  -- FOR KEY SHARE that a foreign key takes on the company row.
+  PERFORM 1 FROM companies WHERE id = first FOR NO KEY UPDATE;
   IF second IS NOT NULL THEN
-    PERFORM 1 FROM companies WHERE id = second FOR UPDATE;
+    PERFORM 1 FROM companies WHERE id = second FOR NO KEY UPDATE;
   END IF;
 END
 $$;
@@ -389,7 +391,7 @@ $$;
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION lock_company_for_closing() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  PERFORM 1 FROM companies WHERE id = NEW.company_id FOR UPDATE;
+  PERFORM 1 FROM companies WHERE id = NEW.company_id FOR NO KEY UPDATE;
   RETURN NEW;
 END
 $$;
