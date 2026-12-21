@@ -132,17 +132,15 @@ func TestG01_ReviewHold2(t *testing.T) {
 		assertCleared(t, otherID, 1)
 		assertCleared(t, thirdID, 0)
 
-		// An amount-only row with two open receipts of that amount is left as the existing matcher decides.
-		// The assertion is that one statement row clears at most one receipt.
+		// A row with no cheque number or UTR clears neither of two same-amount receipts.
 		ambA, _ := receipt1180(t, a, sp, ho, cust, acct, "")
 		ambB, _ := receipt1180(t, a, sp, ho, cust, acct, "")
 		plain := map[string]any{"accountId": acct, "commit": true, "csv": "Date,Description,Reference,Withdrawal,Deposit\n" + dmy + ",NEFT CR PLAIN,,,1180.00\n"}
 		a.do("POST", sp+"/finance/bank/statement/import", plain)
-		n := clearedCount(t, ambA) + clearedCount(t, ambB)
-		if n > 1 {
-			t.Errorf("one amount-only row cleared %d receipts", n)
+		a.do("POST", sp+"/finance/bank/statement/import", plain)
+		if n := clearedCount(t, ambA) + clearedCount(t, ambB); n != 0 {
+			t.Errorf("blank-reference row cleared %d receipts", n)
 		}
-		t.Logf("amount-only row cleared %d of the two unnamed receipts", n)
 	})
 
 	t.Run("receipt payload matches persisted lines", func(t *testing.T) {

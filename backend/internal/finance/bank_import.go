@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,13 +18,15 @@ import (
 )
 
 // A bank statement, saved from the bank's site as CSV and put in the template's columns, is matched
-// with the account's uncleared lines: a deposit with a receipt of the same amount, a withdrawal with
-// a payment, booked on or before the statement date and at most matchDays before it. A line whose
-// cheque number or UTR equals the reference, or is a whole token in the row, is preferred, then the
-// nearest date. A row that names a cheque or UTR already cleared does not fall back to another line
-// of the same amount. Two lines that both carry the same reference are left unmatched.
-// Each book line matches one statement row at most. The screen shows the matches first; confirming
-// clears the matched lines on the statement dates. Rows that match nothing are listed to look into.
+// with the account's uncleared lines only when one line carries the same full cheque number or UTR,
+// the same amount and direction, and a booking date on or before the statement date and at most
+// matchDays before it. The reference must equal the instrument, or the instrument must be a whole
+// token in the reference or the description. Amount alone never clears a line, even when only one
+// line has that amount. A missing, conflicting, ambiguous or unmatched reference stays uncleared
+// with a reason, for an authorised person to check and select on the bank screen. A row whose
+// cheque or UTR is already cleared does not clear another line. Two lines that both carry the same
+// reference are left unmatched. Each book line matches one statement row at most. The screen shows
+// the matches first; confirming clears the matched lines on the statement dates.
 
 var bankStatementColumns = []string{"Date", "Description", "Reference", "Withdrawal", "Deposit"}
 
@@ -182,76 +183,49 @@ func (h *Handler) importBankStatement(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		// Rows with a reference that names a line's cheque number or UTR go first, so a plain amount
-		// match elsewhere cannot take that line.
-		order := make([]int, len(stmt))
-		for i := range order {
-			order[i] = i
-		}
 		inWindow := func(s statementRow, b *bookLine) bool {
 			return b.amount == s.amount && !b.date.After(s.date) && s.date.Sub(b.date) <= matchDays*24*time.Hour
 		}
-		// Pass 0 uses the exact reference or a whole token. A cleared match is settled before
-		// any amount fallback, and two lines that both carry the reference are left unmatched.
-		for _, i := range order {
+		// A row clears only one open line whose full cheque number or UTR it names, and only when
+		// the amount, direction and date window also match. Amount alone never selects a line.
+		for i := range stmt {
 			s := &stmt[i]
-			var open, done []*bookLine
+			var open, done, outside []*bookLine
 			for _, b := range book {
-				if !inWindow(*s, b) || !hasRef(*s, b) {
+				if !hasRef(*s, b) {
 					continue
 				}
-				if b.cleared || b.used {
+				switch {
+				case b.cleared || b.used:
 					done = append(done, b)
-				} else {
+				case inWindow(*s, b):
 					open = append(open, b)
+				default:
+					outside = append(outside, b)
 				}
 			}
-			if len(open) == 0 && len(done) == 0 {
-				continue
-			}
-			// A cleared line with this reference settles the row before any amount fallback.
-			if len(done) > 0 {
+			switch {
+			case len(done) > 0:
 				s.Reason = "This cheque number or UTR is already cleared."
-				continue
-			}
-			if len(open) > 1 {
-				s.Reason = "More than one entry carries this cheque number or UTR."
-				continue
-			}
-			b := open[0]
-			b.used = true
-			m := b.bankMatch
-			m.ByRef = true
-			s.Match = &m
-			matched++
-		}
-		for _, i := range order {
-			s := &stmt[i]
-			if s.Match != nil || s.Reason != "" {
-				continue
-			}
-			var best *bookLine
-			for _, b := range book {
-				if b.used || b.cleared || !inWindow(*s, b) {
-					continue
-				}
-				if best == nil || b.date.After(best.date) {
-					best = b
-				}
-			}
-			if best != nil {
-				best.used = true
-				m := best.bankMatch
-				m.ByRef = false
+			case len(open) > 1:
+				s.Reason = "More than one entry carries this cheque number or UTR. Check it and select the entry by hand."
+			case len(open) == 1:
+				b := open[0]
+				b.used = true
+				m := b.bankMatch
+				m.ByRef = true
 				s.Match = &m
 				matched++
+			case len(outside) > 0:
+				s.Reason = "This cheque number or UTR does not match the amount, direction or date window. Check it and select the entry by hand."
+			case strings.TrimSpace(s.Reference) == "":
+				s.Reason = "This row has no cheque number or UTR. It stays uncleared until an authorised person checks and selects the entry."
+			default:
+				s.Reason = "This cheque number or UTR does not match an entry. Check it and select the entry by hand."
 			}
 		}
 		already := 0
 		for i := range stmt {
-			if stmt[i].Match == nil && stmt[i].Reason == "" {
-				stmt[i].Reason = "No uncleared entry of this amount booked in the " + itoa(matchDays) + " days before."
-			}
 			if stmt[i].Reason == "This cheque number or UTR is already cleared." {
 				already++
 			}
@@ -320,5 +294,3 @@ func wholeToken(text, ins string) bool {
 }
 
 var errDryRunFinance = errors.New("dry run")
-
-func itoa(n int) string { return strconv.Itoa(n) }
