@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Factory, Plus, Search } from "lucide-react";
 import { toast } from "sonner";
@@ -202,6 +202,7 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
   );
   const [touched, setTouched] = useState(!!data);
   const [ohTouched, setOhTouched] = useState(!!data);
+  const idempotencyKey = useRef(crypto.randomUUID());
   const setLines = (f: (ls: EditLine[]) => EditLine[]) => {
     setTouched(true);
     setLinesRaw(f);
@@ -218,7 +219,7 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
         lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note })),
         outputs: outputs.map((x) => ({ itemId: x.item.id, qty: x.qty, rate: x.rate || "0", note: x.note })),
       };
-      return o ? call(`production/${o.id}`, "PUT", body) : call<{ id: string }>("production", "POST", body);
+      return o ? call(`production/${o.id}`, "PUT", body) : call<{ id: string }>("production", "POST", body, { "Idempotency-Key": idempotencyKey.current });
     },
     onSuccess: (res) => {
       toast.success(o ? "Production order saved." : "Draft production order made.");

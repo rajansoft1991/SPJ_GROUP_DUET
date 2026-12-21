@@ -23,6 +23,7 @@ import (
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/listbranch"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -214,7 +215,7 @@ func (h *Handler) companyBranches(q *req) ([]branchInfo, error) {
 
 // stockBranches lists the branches whose stock the caller may see, narrowed to the working branch
 // or to one asked for: the columns of the stock summary and the scope of the ledger.
-func (h *Handler) stockBranches(q *req, a authz.Action, asked string) ([]branchInfo, error) {
+func (h *Handler) stockBranches(q *req, a authz.Action, _ string) ([]branchInfo, error) {
 	all, ids := q.perms.Branches(resLedger, a)
 	list, err := h.companyBranches(q)
 	if err != nil {
@@ -224,11 +225,20 @@ func (h *Handler) stockBranches(q *req, a authz.Action, asked string) ([]branchI
 	for _, id := range ids {
 		allowed[id] = true
 	}
-	var want *uuid.UUID
-	if q.scope.Branch != nil {
-		want = q.scope.Branch
-	} else if id, err := uuid.Parse(asked); err == nil {
-		want = &id
+	want, msg := listbranch.Parse(q.r, q.scope.Branch)
+	if msg != "" {
+		return nil, errBadBranch
+	}
+	if want != nil {
+		found := false
+		for _, b := range list {
+			if b.ID == *want && b.Active && (all || allowed[b.ID]) {
+				found = true
+			}
+		}
+		if !found {
+			return nil, errBadBranch
+		}
 	}
 	out := []branchInfo{}
 	for _, b := range list {
@@ -238,6 +248,10 @@ func (h *Handler) stockBranches(q *req, a authz.Action, asked string) ([]branchI
 	}
 	return out, nil
 }
+
+// errBadBranch is a branch filter that is not a branch this caller may see. An omitted filter
+// means every such branch. A wrong filter is refused, so it cannot be read as all of them.
+var errBadBranch = errors.New("bad branch")
 
 func branchIDs(list []branchInfo) []uuid.UUID {
 	ids := make([]uuid.UUID, len(list))
