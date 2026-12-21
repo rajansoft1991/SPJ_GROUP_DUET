@@ -218,9 +218,76 @@ BEGIN
     END IF;
   END IF;
 
+  IF bad IS NULL AND TG_OP <> 'DELETE' AND TG_TABLE_NAME IN (
+      'journal_entries', 'sales_invoices', 'purchase_bills', 'stock_docs', 'payments',
+      'notes', 'orders', 'goods_receipts', 'pos_sales', 'pos_returns') THEN
+    bad := reference_child_problem(TG_TABLE_NAME, NEW.id);
+  END IF;
+
   IF bad IS NOT NULL THEN
     RAISE EXCEPTION 'reference mismatch: %', bad
       USING ERRCODE = 'check_violation', CONSTRAINT = 'reference_integrity';
+  END IF;
+  RETURN NULL;
+END
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION reference_child_problem(tbl text, parent uuid) RETURNS text LANGUAGE plpgsql STABLE AS $$
+DECLARE
+  company uuid;
+BEGIN
+  IF tbl = 'journal_entries' THEN
+    SELECT company_id INTO company FROM journal_entries WHERE id = parent;
+    IF company IS NOT NULL AND EXISTS (SELECT 1 FROM journal_lines l WHERE l.entry_id = parent AND l.company_id <> company) THEN
+      RETURN 'journal_lines company';
+    END IF;
+  ELSIF tbl = 'sales_invoices' THEN
+    SELECT company_id INTO company FROM sales_invoices WHERE id = parent;
+    IF company IS NOT NULL AND EXISTS (SELECT 1 FROM sales_invoice_lines l WHERE l.invoice_id = parent AND l.company_id <> company) THEN
+      RETURN 'sales_invoice_lines company';
+    END IF;
+  ELSIF tbl = 'purchase_bills' THEN
+    SELECT company_id INTO company FROM purchase_bills WHERE id = parent;
+    IF company IS NOT NULL AND EXISTS (SELECT 1 FROM purchase_bill_lines l WHERE l.bill_id = parent AND l.company_id <> company) THEN
+      RETURN 'purchase_bill_lines company';
+    END IF;
+  ELSIF tbl = 'stock_docs' THEN
+    SELECT company_id INTO company FROM stock_docs WHERE id = parent;
+    IF company IS NOT NULL AND EXISTS (SELECT 1 FROM stock_doc_lines l WHERE l.doc_id = parent AND l.company_id <> company) THEN
+      RETURN 'stock_doc_lines company';
+    END IF;
+  ELSIF tbl = 'payments' THEN
+    SELECT company_id INTO company FROM payments WHERE id = parent;
+    IF company IS NOT NULL AND EXISTS (SELECT 1 FROM payment_allocations a WHERE a.payment_id = parent AND a.company_id <> company) THEN
+      RETURN 'payment_allocations company';
+    END IF;
+  ELSIF tbl = 'notes' THEN
+    SELECT company_id INTO company FROM notes WHERE id = parent;
+    IF company IS NOT NULL AND EXISTS (SELECT 1 FROM note_lines l WHERE l.note_id = parent AND l.company_id <> company) THEN
+      RETURN 'note_lines company';
+    END IF;
+  ELSIF tbl = 'orders' THEN
+    SELECT company_id INTO company FROM orders WHERE id = parent;
+    IF company IS NOT NULL AND EXISTS (SELECT 1 FROM order_lines l WHERE l.order_id = parent AND l.company_id <> company) THEN
+      RETURN 'order_lines company';
+    END IF;
+  ELSIF tbl = 'goods_receipts' THEN
+    SELECT company_id INTO company FROM goods_receipts WHERE id = parent;
+    IF company IS NOT NULL AND EXISTS (SELECT 1 FROM goods_receipt_lines l WHERE l.receipt_id = parent AND l.company_id <> company) THEN
+      RETURN 'goods_receipt_lines company';
+    END IF;
+  ELSIF tbl = 'pos_sales' THEN
+    SELECT company_id INTO company FROM pos_sales WHERE id = parent;
+    IF company IS NOT NULL AND EXISTS (SELECT 1 FROM pos_sale_lines l WHERE l.sale_id = parent AND l.company_id <> company) THEN
+      RETURN 'pos_sale_lines company';
+    END IF;
+  ELSIF tbl = 'pos_returns' THEN
+    SELECT company_id INTO company FROM pos_returns WHERE id = parent;
+    IF company IS NOT NULL AND EXISTS (SELECT 1 FROM pos_return_lines l WHERE l.return_id = parent AND l.company_id <> company) THEN
+      RETURN 'pos_return_lines company';
+    END IF;
   END IF;
   RETURN NULL;
 END
@@ -264,6 +331,7 @@ END
 $$;
 -- +goose StatementEnd
 DROP FUNCTION IF EXISTS check_reference_integrity();
+DROP FUNCTION IF EXISTS reference_child_problem(text, uuid);
 DROP FUNCTION IF EXISTS reference_problems();
 DROP FUNCTION IF EXISTS reference_account_ok(uuid, uuid);
 DROP FUNCTION IF EXISTS reference_item_ok(uuid, uuid);

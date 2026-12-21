@@ -188,6 +188,8 @@ func TestJournalAndReferenceIntegrity(t *testing.T) {
 		}
 	})
 
+	closedBooks := postJournal(t, ctx, pool, fx, fx.branchA, "2026-02-01", "10.00", "10.00", "10.00")
+
 	t.Run("closed year refuses a new posting and keeps the next day", func(t *testing.T) {
 		if _, err := pool.Exec(ctx, `INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
 			VALUES ($1,$2,'2526','2025-04-01','2026-03-31',0,$3)`, uuid.New(), fx.companyA, fx.user); err != nil {
@@ -269,6 +271,222 @@ func TestJournalAndReferenceIntegrity(t *testing.T) {
 			if err := <-errc; err != nil {
 				t.Fatal(err)
 			}
+		}
+	})
+
+	t.Run("closed books refuse a balanced amount change", func(t *testing.T) {
+		id := closedBooks
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE journal_entries SET total = 20 WHERE id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE journal_lines SET debit = 20 WHERE entry_id = $1 AND line_no = 1`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE journal_lines SET credit = 20 WHERE entry_id = $1 AND line_no = 2`, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err == nil || !strings.Contains(err.Error(), "closed books") {
+			t.Fatalf("closed amount change: %v", err)
+		}
+		var total, debit string
+		if err := pool.QueryRow(ctx, `SELECT e.total::text, l.debit::text FROM journal_entries e JOIN journal_lines l ON l.entry_id = e.id AND l.line_no = 1 WHERE e.id = $1`, id).Scan(&total, &debit); err != nil {
+			t.Fatal(err)
+		}
+		if total != "10.00" || debit != "10.00" {
+			t.Fatalf("closed journal changed to %s/%s", total, debit)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE journal_entries SET narration = 'kept' WHERE id = $1`, id); err != nil {
+			t.Fatalf("closed metadata: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE journal_entries SET entry_date = '2026-04-02' WHERE id = $1`, id); err == nil {
+			t.Fatal("redate out of a closed year committed")
+		}
+		if _, err := pool.Exec(ctx, `DELETE FROM journal_lines WHERE entry_id = $1 AND line_no = 2`, id); err == nil {
+			t.Fatal("closed line removal committed")
+		}
+		if _, err := pool.Exec(ctx, `DELETE FROM journal_entries WHERE id = $1`, id); err == nil {
+			t.Fatal("closed journal removal committed")
+		}
+	})
+
+	t.Run("reopen restores a later correction path", func(t *testing.T) {
+		if _, err := pool.Exec(ctx, `UPDATE fiscal_closings SET reopened_at = now(), reopened_by = $2, reopen_reason = 'test' WHERE company_id = $1 AND reopened_at IS NULL`, fx.companyA, fx.user); err != nil {
+			t.Fatal(err)
+		}
+		id := postJournal(t, ctx, pool, fx, fx.branchA, "2026-02-02", "10.00", "10.00", "10.00")
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE journal_entries SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(), cancel_reason = 'reopen' WHERE id = $1`, id, fx.user); err != nil {
+			t.Fatal(err)
+		}
+		rev := uuid.New()
+		if _, err := tx.Exec(ctx, `INSERT INTO journal_entries (id, company_id, branch_id, source, entry_date, total, status, reversal_of, created_by, posted_by, posted_at)
+			SELECT $1, company_id, branch_id, source, entry_date, total, 'posted', id, $3, $3, now() FROM journal_entries WHERE id = $2`, rev, id, fx.user); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO journal_lines (entry_id, line_no, company_id, branch_id, account_id, debit, credit)
+			SELECT $1, line_no, company_id, branch_id, account_id, credit, debit FROM journal_lines WHERE entry_id = $2`, rev, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("reopened reversal: %v", err)
+		}
+	})
+
+	t.Run("closing journal binds to company record and end date", func(t *testing.T) {
+		closing := uuid.New()
+		if _, err := pool.Exec(ctx, `INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
+			VALUES ($1,$2,'2526','2025-04-01','2026-03-31',0,$3)`, closing, fx.companyA, fx.user); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := uuid.New()
+		if _, err := tx.Exec(ctx, `INSERT INTO journal_entries (id, company_id, branch_id, source, source_id, entry_date, total, status, created_by, posted_by, posted_at)
+			VALUES ($1,$2,$3,'finance.closing',$4,'2025-02-01',8,'posted',$5,$5,now())`, id, fx.companyA, fx.branchA, closing, fx.user); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO journal_lines (entry_id, line_no, company_id, branch_id, account_id, debit, credit) VALUES
+			($1,1,$2,$3,$4,8,0), ($1,2,$2,$3,$5,0,8)`, id, fx.companyA, fx.branchA, fx.cashA, fx.salesA); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err == nil || !strings.Contains(err.Error(), "closing date") {
+			t.Fatalf("wrong closing date: %v", err)
+		}
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM journal_entries WHERE id = $1`, id).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("wrong closing date left a journal: %d %v", n, err)
+		}
+
+		tx, err = pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = uuid.New()
+		if _, err := tx.Exec(ctx, `INSERT INTO journal_entries (id, company_id, branch_id, source, source_id, entry_date, total, status, created_by, posted_by, posted_at)
+			VALUES ($1,$2,$3,'finance.closing',$4,'2026-03-31',8,'posted',$5,$5,now())`, id, fx.companyB, fx.branchB, closing, fx.user); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO journal_lines (entry_id, line_no, company_id, branch_id, account_id, debit, credit) VALUES
+			($1,1,$2,$3,$4,8,0), ($1,2,$2,$3,$5,0,8)`, id, fx.companyB, fx.branchB, fx.cashB, fx.salesB); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err == nil {
+			t.Fatal("closing journal on the wrong company committed")
+		}
+
+		tx, err = pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = uuid.New()
+		if _, err := tx.Exec(ctx, `INSERT INTO journal_entries (id, company_id, branch_id, source, source_id, entry_date, total, status, created_by, posted_by, posted_at)
+			VALUES ($1,$2,$3,'finance.closing',$4,'2026-03-31',8,'posted',$5,$5,now())`, id, fx.companyA, fx.branchA, closing, fx.user); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO journal_lines (entry_id, line_no, company_id, branch_id, account_id, debit, credit) VALUES
+			($1,1,$2,$3,$4,8,0), ($1,2,$2,$3,$5,0,8)`, id, fx.companyA, fx.branchA, fx.cashA, fx.salesA); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("valid closing journal: %v", err)
+		}
+	})
+
+	t.Run("parent company move rolls back with the lines", func(t *testing.T) {
+		id := postJournal(t, ctx, pool, fx, fx.branchA, "2026-06-14", "10.00", "10.00", "10.00")
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE journal_entries SET company_id = $2, branch_id = $3 WHERE id = $1`, id, fx.companyB, fx.branchB); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err == nil || !strings.Contains(err.Error(), "reference_integrity") && !strings.Contains(err.Error(), "journal_lines company") {
+			t.Fatalf("parent move: %v", err)
+		}
+		var company string
+		var lines int
+		if err := pool.QueryRow(ctx, `SELECT company_id::text FROM journal_entries WHERE id = $1`, id).Scan(&company); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM journal_lines WHERE entry_id = $1 AND company_id = $2`, id, fx.companyA).Scan(&lines); err != nil {
+			t.Fatal(err)
+		}
+		if company != fx.companyA.String() || lines != 2 {
+			t.Fatalf("parent move left company %s and %d lines", company, lines)
+		}
+	})
+
+	t.Run("invoice parent move rolls back", func(t *testing.T) {
+		customer, item, invoice := uuid.New(), uuid.New(), uuid.New()
+		if _, err := pool.Exec(ctx, `INSERT INTO customers (id, company_id, code, name, state_code) VALUES ($1,$2,'C1','Buyer','27')`, customer, fx.companyA); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO items (id, company_id, code, name, unit, hsn_code, gst_rate) VALUES ($1,$2,'I1','Item','NOS','1001',18)`, item, fx.companyA); err != nil {
+			t.Fatal(err)
+		}
+		var typ uuid.UUID
+		if err := pool.QueryRow(ctx, `SELECT business_type_id FROM company_business_types WHERE company_id = $1 AND is_primary`, fx.companyA).Scan(&typ); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_date, due_date, customer_id, customer, place_of_supply, supply_type, subtotal, cgst, sgst, igst, round_off, total, status, created_by)
+			VALUES ($1,$2,$3,$4,'2026-06-16','2026-06-16',$5,'{}','27','intra',10,0,0,0,0,10,'draft',$6)`, invoice, fx.companyA, fx.branchA, typ, customer, fx.user); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO sales_invoice_lines (invoice_id, line_no, company_id, item_id, description, hsn_code, quantity, unit, rate, taxable, gst_rate, cgst, sgst, igst, total)
+			VALUES ($1,1,$2,$3,'Item','1001',1,'NOS',10,10,18,0,0,0,10)`, invoice, fx.companyA, item); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("invoice seed: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE sales_invoices SET company_id = $2, branch_id = $3 WHERE id = $1`, invoice, fx.companyB, fx.branchB); err == nil {
+			t.Fatal("invoice parent move committed")
+		}
+		var company string
+		if err := pool.QueryRow(ctx, `SELECT company_id::text FROM sales_invoices WHERE id = $1`, invoice).Scan(&company); err != nil || company != fx.companyA.String() {
+			t.Fatalf("invoice move was not rolled back: %s %v", company, err)
+		}
+	})
+
+	t.Run("concurrent post waits for close and then fails", func(t *testing.T) {
+		company := fx.companyA
+		lock, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lock.Exec(ctx, `SELECT 1 FROM companies WHERE id = $1 FOR UPDATE`, company); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			postCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			done <- tryPostCompany(postCtx, pool, fx, company, fx.branchA, fx.cashA, fx.salesA, "2026-06-20", "4.00")
+		}()
+		time.Sleep(200 * time.Millisecond)
+		if _, err := lock.Exec(ctx, `INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
+			VALUES ($1,$2,'2627','2026-04-01','2027-03-31',0,$3)`, uuid.New(), company, fx.user); err != nil {
+			t.Fatal(err)
+		}
+		if err := lock.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err == nil {
+			t.Fatal("posting into a year closed by the concurrent session committed")
 		}
 	})
 }
@@ -448,6 +666,11 @@ func postJournalCompany(t *testing.T, ctx context.Context, pool *pgxpool.Pool, f
 
 func tryPost(ctx context.Context, pool *pgxpool.Pool, fx integrityFixture, branch uuid.UUID, date, debit, credit, total string) error {
 	_, err := insertPosted(ctx, pool, fx.companyA, branch, fx.cashA, fx.salesA, fx.user, date, debit, credit, total)
+	return err
+}
+
+func tryPostCompany(ctx context.Context, pool *pgxpool.Pool, fx integrityFixture, company, branch, cash, sales uuid.UUID, date, amount string) error {
+	_, err := insertPosted(ctx, pool, company, branch, cash, sales, fx.user, date, amount, amount, amount)
 	return err
 }
 
