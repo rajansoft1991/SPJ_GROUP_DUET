@@ -74,7 +74,7 @@ function StatementImportDialog({ account, onClose }: { account: { id: string; co
       onOpenChange={(o) => !o && onClose()}
       title="Match a bank statement"
       className="max-w-4xl"
-      description={`Each statement row is matched with an uncleared entry of ${account.code} ${account.name} of the same amount, booked on or before the statement date and at most 15 days earlier. A cheque number or UTR in the row picks the right entry when amounts repeat.`}
+      description={`A statement row clears an uncleared entry of ${account.code} ${account.name} only when the Reference column names one full cheque number or UTR, one entry carries that same full reference, and the amount, direction and date window also match. A slash suffix stays part of the reference. The description is not used as the reference. A missing, contradictory, repeated or unmatched reference stays uncleared for you to check and select on the bank screen.`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -140,8 +140,8 @@ function StatementImportDialog({ account, onClose }: { account: { id: string; co
             title={`${matched} of ${result.rows.length} statement row${result.rows.length === 1 ? "" : "s"} matched`}
           >
             {matched > 0
-              ? "Nothing is cleared yet. Clearing marks each matched entry cleared on its statement date. Rows that matched nothing stay for you to look into, such as bank charges or interest still to be booked."
-              : "No row matches an uncleared entry. Check that this is the statement of this account and that the entries are booked."}
+              ? "Nothing is cleared yet. Clearing marks each matched entry cleared on its statement date. Rows that matched nothing stay uncleared for you to check and select on the bank screen."
+              : "No row matches one uncleared entry by its full cheque number or UTR. Check the reference, then select the entry on the bank screen if it is the right one."}
           </Alert>
         )}
         {checked && result.rows.length > 0 && (

@@ -1,6 +1,9 @@
 # Top-level tests every F07 regression run must report (summarize.py). Add a line with each new test.
 # TestUpgradeKeepsPreviousReleaseData is N/A on clean-install runs only.
 TestDocs_CurrentDocumentsExistAndLinksResolve
+TestG01_ReviewHold2
+TestG01_BankReplay
+TestG01_ImportKey
 TestPR01_HealthSignInSessionsAndCoreAPI
 TestPR02_ReportTotalsFollowApprovedDocuments
 TestPR03_OrdersReceiptsNotesAndDashboard

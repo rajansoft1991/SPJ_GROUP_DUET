@@ -2,7 +2,7 @@
 
 Status: Rajan's decisions of 2026-12-21 are recorded here. Live numbering stays on the current formats until an owner sets a cut-over date. No cut-over date is approved. `00057` locks a filed GST period per company and GSTIN, keeps the filing snapshot, and refuses a financial-year start change after transactions. A correction needs an approved row with a reason. No filing screen and no portal action were added. No live GST provider was called. Product settings stay on hold.
 
-Source: main `20e7faafa35d9c5c7198d0f63e4061a7f825512f`.
+Source: main `f2dafdc551f8d645a9bc3904adc99505e2e15cde`.
 
 ## 03.1 Numbering
 
@@ -88,4 +88,4 @@ Partial delivery against one order, with pending quantity tracking, is approved 
 
 ## Holds
 
-Product Master, negative stock, Stop Billing, B06, F35 and PR #46 stay on hold. No cut-over date is set. PR #48 and PR #49 are separate. This branch must not reuse migration `00054`, `00055` or `00056`.
+Product Master, negative stock, Stop Billing, B06, F35 and PR #46 stay on hold. No cut-over date is set. PR #48 is merged, and this branch keeps `00054`. PR #49 is not merged. This branch must not reuse migration `00055` or `00056`. After #49 lands, merge main again and rerun the period checks.

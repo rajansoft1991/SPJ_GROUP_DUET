@@ -6,9 +6,22 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func monthOf(day string) string { return day[:7] }
+
+// importCommit saves a CSV import. The older API still accepts a commit with no key; the
+// candidate requires one. A key is sent to both, because the older API ignores a key it does
+// not need and the candidate refuses a commit that has none.
+func importCommit(t *testing.T, a *client, path, csv string) {
+	t.Helper()
+	st, raw := a.callKey("POST", path, uuid.NewString(), map[string]any{"csv": csv, "commit": true})
+	if st != http.StatusOK {
+		t.Fatalf("import commit %s: %d %s", path, st, clip(raw))
+	}
+}
 
 // #3: quotation -> sales order -> invoice; purchase order -> goods receipt -> bill; credit and debit
 // notes reduce the reports as notes; the dashboard loads.
@@ -60,6 +73,8 @@ func TestPR03_OrdersReceiptsNotesAndDashboard(t *testing.T) {
 		"lines": []map[string]any{{"orderLineNo": 1, "quantity": "4"}}}, http.StatusCreated).P("id").S()
 	approve(t, a, pre+"/purchase/receipts/"+gr)
 	eqMoney(t, "stock after the goods receipt", stockOf(t, a, "SPJT", item).P("total").F()-before, 4)
+	received := stockOf(t, a, "SPJT", item)
+	eqMoney(t, "stock value matches quantity times average cost", received.P("value").F(), received.P("total").F()*received.P("averageCost").F())
 	bill := a.call("POST", pre+"/purchase/receipts/"+gr+"/bill", map[string]any{"supplierInvoiceNo": unique("GR"), "supplierInvoiceDate": today()}, http.StatusCreated)
 	billPath := pre + "/purchase/bills/" + bill.P("id").S()
 	approve(t, a, billPath)
@@ -109,7 +124,7 @@ func TestPR16_InvoicePDFEmailAndImport(t *testing.T) {
 	if n := a.get(pre + "/sales/invoices").P("counts.draft").F(); n != before {
 		t.Fatalf("an import preview made %v invoices", n-before)
 	}
-	a.call("POST", pre+"/sales/invoices/import", map[string]any{"csv": csv, "commit": true}, http.StatusOK)
+	importCommit(t, a, pre+"/sales/invoices/import", csv)
 	eqMoney(t, "draft invoices after the import", a.get(pre+"/sales/invoices").P("counts.draft").F()-before, 1)
 }
 
@@ -134,7 +149,7 @@ func TestPR17_ImportCustomersSuppliersBills(t *testing.T) {
 	bills := "Bill key,Branch code,Supplier code,Supplier GSTIN,Supplier invoice no,Supplier invoice date,Bill date,Due date,Place of supply,Reverse charge,Reference,Notes,Item code,Description,HSN/SAC,Quantity,Unit,Rate,Discount %,GST %\n" +
 		"B1," + demoCode("SPJT", "HO") + "," + sc + ",," + unique("SI") + "," + today() + ",,,,N,,," + code + ",,,3,,300,,18\n"
 	before := a.get(pre + "/purchase/bills").P("counts.draft").F()
-	a.call("POST", pre+"/purchase/bills/import", map[string]any{"csv": bills, "commit": true}, http.StatusOK)
+	importCommit(t, a, pre+"/purchase/bills/import", bills)
 	eqMoney(t, "draft bills after the import", a.get(pre+"/purchase/bills").P("counts.draft").F()-before, 1)
 }
 
@@ -159,6 +174,7 @@ func TestPR18_TransfersInTransitItemImportIGST(t *testing.T) {
 	ok(t, a, "POST", trPath+"/receive", map[string]any{"version": atoi(v), "date": today()})
 	s = stockOf(t, a, "SPJT", item)
 	eqMoney(t, "Pune after receipt", s.P("byBranch."+pun).F(), 4)
+	eqMoney(t, "stock value after the transfer is received", s.P("value").F(), 3000)
 
 	// Item import.
 	ic := unique("II")
@@ -228,9 +244,15 @@ func TestPR19_FinanceJournalsBankTDSAndGST(t *testing.T) {
 	}
 
 	// Bank statement import and the TDS report.
-	a.call("POST", pre+"/finance/bank/statement/import", map[string]any{"accountId": acct("1110"),
+	bank := a.call("POST", pre+"/finance/bank/statement/import", map[string]any{"accountId": acct("1110"),
 		"csv": "Date,Description,Reference,Withdrawal,Deposit\n" + dmy + ",NEFT CR REGRESSION,UTR-REGR,,1180.00\n"}, http.StatusOK)
-	a.get(pre + "/finance/tds")
+	if bank.P("ok").S() != "true" || bank.P("rows").Arr()[0].P("deposit").S() != "1180.00" {
+		t.Errorf("bank statement import: %s", clip([]byte(bank.S())))
+	}
+	tds := a.get(pre + "/finance/tds")
+	if !tds.P("rows").Exists() {
+		t.Errorf("TDS report has no rows field: %s", clip([]byte(tds.S())))
+	}
 
 	// GSTR-1 for this month as JSON, and the opening GST credit.
 	st, body, ctype := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&month="+monthOf(today()), nil)
