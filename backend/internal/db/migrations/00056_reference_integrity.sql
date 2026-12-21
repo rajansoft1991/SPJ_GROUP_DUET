@@ -4,8 +4,10 @@
 -- settles only a sales invoice of the same company, customer and branch. A supplier
 -- payment settles only a purchase bill of the same company, supplier and branch.
 -- The check is the final transaction state, so a multi-step rewrite may disagree
--- until commit. This migration does not create a group Party and does not rewrite
--- existing rows. It stops if any existing row already disagrees.
+-- until commit. Removing or rekeying an allocated sales invoice or purchase bill
+-- is refused, and the allocations stay. This migration does not create a group
+-- Party and does not rewrite existing rows. It stops if any existing row already
+-- disagrees.
 
 -- +goose Up
 -- +goose StatementBegin
@@ -194,6 +196,32 @@ DECLARE
   branch uuid;
   other uuid;
 BEGIN
+  -- A removed or rekeyed invoice or bill must not leave its allocations behind.
+  -- The decision uses the rows as they stand at commit, including the old identity.
+  IF TG_TABLE_NAME IN ('sales_invoices', 'purchase_bills') AND TG_OP IN ('DELETE', 'UPDATE') THEN
+    IF TG_OP = 'DELETE' OR OLD.id IS DISTINCT FROM NEW.id THEN
+      PERFORM 1 FROM (
+        SELECT lock_allocation_sides(a.payment_id, a.doc_type, a.doc_id)
+        FROM payment_allocations a
+        WHERE a.doc_id = OLD.id
+          AND a.doc_type = CASE TG_TABLE_NAME WHEN 'sales_invoices' THEN 'sales.invoice' ELSE 'purchase.bill' END
+        ORDER BY a.payment_id
+      ) locked;
+      IF EXISTS (
+        SELECT 1 FROM payment_allocations a
+        WHERE a.doc_id = OLD.id
+          AND a.doc_type = CASE TG_TABLE_NAME WHEN 'sales_invoices' THEN 'sales.invoice' ELSE 'purchase.bill' END
+      ) AND NOT EXISTS (
+        SELECT 1 FROM sales_invoices i WHERE TG_TABLE_NAME = 'sales_invoices' AND i.id = OLD.id
+        UNION ALL
+        SELECT 1 FROM purchase_bills b WHERE TG_TABLE_NAME = 'purchase_bills' AND b.id = OLD.id
+      ) THEN
+        RAISE EXCEPTION 'reference mismatch: %', CASE TG_TABLE_NAME WHEN 'sales_invoices' THEN 'payment_allocations invoice' ELSE 'payment_allocations bill' END
+          USING ERRCODE = 'check_violation', CONSTRAINT = 'reference_integrity';
+      END IF;
+    END IF;
+  END IF;
+
   IF TG_OP = 'DELETE' THEN
     RETURN NULL;
   END IF;
