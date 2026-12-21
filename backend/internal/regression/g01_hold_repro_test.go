@@ -86,37 +86,52 @@ func TestG01_HoldCorrections(t *testing.T) {
 	cust := mkCustomer(t, a, "SPJT", "27")
 	mkInvoice(t, a, "SPJT", pun, cust, line{itemT, "7306", "NOS", "1", "100", "18"})
 	mkInvoice(t, a, "SPJT", bhw, cust, line{itemT, "7306", "NOS", "1", "100", "18"})
+	// Export checks use another company admin. Twenty downloads in ten minutes pause that user,
+	// and the shared administrator still has to download payroll files later in the suite.
+	ex := login(t, "priya@spj.local")
 	for _, path := range []string{
 		sp + "/sales/invoices/export?branch=not-a-uuid",
 		sp + "/sales/invoices?branch=not-a-uuid",
 		sp + "/sales/invoices/export?branch=" + pun + "&branch=" + bhw,
 		sp + "/reports/sales?branch=not-a-uuid",
 	} {
-		st, body, _ := a.raw("GET", path, nil)
+		st, body, _ := ex.raw("GET", path, nil)
 		if st != http.StatusUnprocessableEntity {
 			t.Errorf("%s: %d %s, want 422", path, st, clip(body))
 		}
 	}
 	var body []byte
-	st, body, _ = a.at(pun).raw("GET", sp+"/sales/invoices/export?branch="+bhw, nil)
+	st, body, _ = ex.at(pun).raw("GET", sp+"/sales/invoices/export?branch="+bhw, nil)
 	if st != http.StatusUnprocessableEntity {
 		t.Errorf("conflicting branch export: %d %s, want 422", st, clip(body))
 	}
-	st, body, _ = a.raw("GET", sp+"/sales/invoices/export?branch="+pun, nil)
+	st, body, _ = ex.raw("GET", sp+"/sales/invoices/export?branch="+pun, nil)
 	if st != http.StatusOK || csvDataRows(string(body)) < 1 {
 		t.Errorf("PUN export: %d rows %d", st, csvDataRows(string(body)))
 	}
 
 	// A missing import key is still accepted. Requiring one is a contract change for the owner.
-	code := a.get(sp + "/inventory/items").P("items").Find("id", itemT).P("code").S()
-	custCode := a.get(sp+"/sales/customers").P("items").Find("id", cust).P("code").S()
+	// Codes come from the saved rows: the item and customer lists show only the first page.
+	var code, custCode string
+	if err := dbPool(t).QueryRow(context.Background(), `SELECT code FROM items WHERE id=$1`, itemT).Scan(&code); err != nil {
+		t.Fatal(err)
+	}
+	if err := dbPool(t).QueryRow(context.Background(), `SELECT code FROM customers WHERE id=$1`, cust).Scan(&custCode); err != nil {
+		t.Fatal(err)
+	}
 	csv := "Invoice key,Branch code,Customer code,Customer GSTIN,Invoice date,Due date,Place of supply,Reference,Notes,Item code,Description,HSN/SAC,Quantity,Unit,Rate,Discount %,GST %\n" +
 		"K1," + demoCode("SPJT", "HO") + "," + custCode + ",," + today() + ",,,,hold," + code + ",,,1,,,,\n"
 	before := a.get(sp + "/sales/invoices").P("counts.draft").F()
-	a.call("POST", sp+"/sales/invoices/import", map[string]any{"csv": csv, "commit": true}, http.StatusOK)
-	a.call("POST", sp+"/sales/invoices/import", map[string]any{"csv": csv, "commit": true}, http.StatusOK)
+	firstImp := a.call("POST", sp+"/sales/invoices/import", map[string]any{"csv": csv, "commit": true}, http.StatusOK)
+	secondImp := a.call("POST", sp+"/sales/invoices/import", map[string]any{"csv": csv, "commit": true}, http.StatusOK)
+	if firstImp.P("ok").S() != "true" || firstImp.P("committed").S() != "true" || secondImp.P("ok").S() != "true" || secondImp.P("committed").S() != "true" {
+		t.Errorf("import without a key did not save: %s / %s", clip([]byte(firstImp.S())), clip([]byte(secondImp.S())))
+	}
 	after := a.get(sp + "/sales/invoices").P("counts.draft").F()
 	t.Logf("HOLD 4 open: two commits without a key added %v drafts", after-before)
+	if after-before != 2 {
+		t.Errorf("import retry observation: drafts changed by %v, want the open duplicate of 2", after-before)
+	}
 	st, raw = a.do("POST", sp+"/sales/invoices/import", map[string]any{"csv": csv, "commit": true})
 	_ = st
 	st, raw = a.callKey("POST", sp+"/sales/invoices/import", "not-a-key", map[string]any{"csv": csv, "commit": true})
@@ -220,28 +235,28 @@ func TestG01_HoldCorrections(t *testing.T) {
 		}
 	}
 	addInv(19999 - have)
-	st, body, _ = a.raw("GET", sp+"/sales/invoices/export", nil)
+	st, body, _ = ex.raw("GET", sp+"/sales/invoices/export", nil)
 	if st != http.StatusOK || csvDataRows(string(body)) != 19999 {
 		t.Errorf("19999 invoices: %d rows %d", st, csvDataRows(string(body)))
 	}
 	addInv(1)
-	st, body, _ = a.raw("GET", sp+"/sales/invoices/export", nil)
+	st, body, _ = ex.raw("GET", sp+"/sales/invoices/export", nil)
 	if st != http.StatusOK || csvDataRows(string(body)) != 20000 {
 		t.Errorf("20000 invoices: %d rows %d", st, csvDataRows(string(body)))
 	}
 	addInv(1)
-	st, body, _ = a.raw("GET", sp+"/sales/invoices/export", nil)
+	st, body, _ = ex.raw("GET", sp+"/sales/invoices/export", nil)
 	if st != http.StatusUnprocessableEntity || strings.Contains(string(body), "Draft") {
 		t.Errorf("20001 invoices: %d %s, want refusal and no file", st, clip(body))
 	}
 	addInv(1)
-	st, body, _ = a.raw("GET", sp+"/sales/invoices/export", nil)
+	st, body, _ = ex.raw("GET", sp+"/sales/invoices/export", nil)
 	if st != http.StatusUnprocessableEntity {
 		t.Errorf("20002 invoices: %d %s, want refusal", st, clip(body))
 	}
 
 	// Bank preview does not clear. Commit clears the matched receipt once.
-	acct := a.get(sp + "/finance/accounts").P("accounts").Find("code", "1110").P("id").S()
+	acct := a.get(sp+"/finance/accounts").P("accounts").Find("code", "1110").P("id").S()
 	if acct == "" {
 		t.Fatal("no bank account 1110")
 	}
@@ -250,40 +265,55 @@ func TestG01_HoldCorrections(t *testing.T) {
 	inv := mkInvoice(t, a, "SPJT", ho, cust, line{payItem, "7306", "NOS", "1", "1000", "18"})
 	approve(t, a, sp+"/sales/invoices/"+inv)
 	pay := a.call("POST", sp+"/finance/payments", map[string]any{"kind": "receipt", "branchId": ho, "partyId": cust, "accountId": acct,
-		"date": today(), "amount": "1180", "mode": "transfer", "reference": "UTR-HOLD",
+		"date": today(), "amount": "1180", "mode": "transfer", "reference": "UTR-HOLD", "instrumentNo": "UTR-HOLD",
 		"allocations": []map[string]any{{"docId": inv, "amount": "1180"}}}, http.StatusCreated)
-	approve(t, a, sp+"/finance/payments/"+pay.P("id").S())
+	payID := pay.P("id").S()
+	approve(t, a, sp+"/finance/payments/"+payID)
 	d := strings.Split(today(), "-")
 	dmy := d[2] + "-" + d[1] + "-" + d[0]
 	stmt := map[string]any{"accountId": acct, "csv": "Date,Description,Reference,Withdrawal,Deposit\n" + dmy + ",NEFT CR HOLD,UTR-HOLD,,1180.00\n"}
+	clearedFor := func() (int, string) {
+		t.Helper()
+		var n int
+		var amount string
+		if err := p.QueryRow(context.Background(), `
+			SELECT count(*), COALESCE(max((l.debit - l.credit)::text), '')
+			  FROM bank_clearances k
+			  JOIN journal_entries e ON e.id = k.entry_id
+			  JOIN journal_lines l ON l.entry_id = k.entry_id AND l.line_no = k.line_no
+			 WHERE e.source = 'finance.payment' AND e.source_id = $1`, payID).Scan(&n, &amount); err != nil {
+			t.Fatal(err)
+		}
+		return n, amount
+	}
 	preview := a.call("POST", sp+"/finance/bank/statement/import", stmt, http.StatusOK)
 	if preview.P("committed").S() != "false" {
 		t.Errorf("bank preview committed: %s", preview.S())
 	}
-	var cleared int
-	if err := p.QueryRow(context.Background(), `SELECT count(*) FROM bank_clearances WHERE account_id=$1`, acct).Scan(&cleared); err != nil {
-		t.Fatal(err)
-	}
-	if cleared != 0 {
-		t.Errorf("preview cleared %d bank lines", cleared)
+	if n, _ := clearedFor(); n != 0 {
+		t.Errorf("preview cleared the receipt %d times", n)
 	}
 	stmt["commit"] = true
 	done := a.call("POST", sp+"/finance/bank/statement/import", stmt, http.StatusOK)
 	if done.P("committed").S() != "true" || done.P("matched").S() != "1" {
 		t.Errorf("bank commit: %s", clip([]byte(done.S())))
 	}
-	if err := p.QueryRow(context.Background(), `SELECT count(*) FROM bank_clearances WHERE account_id=$1`, acct).Scan(&cleared); err != nil {
+	var entryID string
+	if err := p.QueryRow(context.Background(), `SELECT id::text FROM journal_entries WHERE source='finance.payment' AND source_id=$1`, payID).Scan(&entryID); err != nil {
 		t.Fatal(err)
 	}
-	if cleared != 1 {
-		t.Errorf("commit cleared %d lines, want 1", cleared)
+	if got := done.P("rows").Arr()[0].P("match.entryId").S(); got != entryID || done.P("rows").Arr()[0].P("match.byReference").S() != "true" {
+		t.Errorf("bank commit matched %s, want receipt entry %s by reference", got, entryID)
+	}
+	if n, amount := clearedFor(); n != 1 || amount != "1180.00" {
+		t.Errorf("commit cleared the receipt %d times for %s, want once for 1180.00", n, amount)
 	}
 	st, raw = a.do("POST", sp+"/finance/bank/statement/import", stmt)
-	if err := p.QueryRow(context.Background(), `SELECT count(*) FROM bank_clearances WHERE account_id=$1`, acct).Scan(&cleared); err != nil {
-		t.Fatal(err)
+	if n, amount := clearedFor(); n != 1 || amount != "1180.00" {
+		t.Errorf("bank retry cleared the receipt %d times for %s; answer %d %s", n, amount, st, clip(raw))
 	}
-	if cleared != 1 {
-		t.Errorf("bank retry cleared %d lines, want 1; answer %d %s", cleared, st, clip(raw))
+	if st == http.StatusOK {
+		t.Logf("bank retry answer %d matched %s", st, decode(t, raw).P("rows").S())
 	}
 
 	sale := a.get(pre + "/pos/sales/" + saleID)
