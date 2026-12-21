@@ -4,8 +4,9 @@
 -- settles only a sales invoice of the same company, customer and branch. A supplier
 -- payment settles only a purchase bill of the same company, supplier and branch.
 -- The check is the final transaction state, so a multi-step rewrite may disagree
--- until commit. Removing or rekeying an allocated sales invoice or purchase bill
--- is refused, and the allocations stay. This migration does not create a group
+-- until commit. An allocation is judged by the row that still exists, not by a
+-- version that a later statement replaced. Removing or rekeying an allocated
+-- sales invoice or purchase bill is refused, and the allocations stay. This migration does not create a group
 -- Party and does not rewrite existing rows. It stops if any existing row already
 -- disagrees.
 
@@ -195,6 +196,10 @@ DECLARE
   company uuid;
   branch uuid;
   other uuid;
+  pay_id uuid;
+  alloc_company uuid;
+  alloc_type text;
+  alloc_doc uuid;
 BEGIN
   -- A removed or rekeyed invoice or bill must not leave its allocations behind.
   -- The decision uses the rows as they stand at commit, including the old identity.
@@ -309,8 +314,18 @@ BEGIN
     ELSIF NOT reference_item_ok(NEW.company_id, NEW.item_id) THEN bad := TG_TABLE_NAME || ' item';
     END IF;
   ELSIF bad IS NULL AND TG_TABLE_NAME = 'payment_allocations' THEN
-    PERFORM lock_allocation_sides(NEW.payment_id, NEW.doc_type, NEW.doc_id);
-    bad := reference_allocation_problem(NEW.payment_id, NEW.company_id, NEW.doc_type, NEW.doc_id);
+    -- Deferred events keep the row as it was written. A later update or delete
+    -- can replace that version before commit, so the check uses the row that
+    -- still exists, with its current key and values. A removed row is not a
+    -- surviving reference.
+    SELECT a.payment_id, a.company_id, a.doc_type, a.doc_id
+      INTO pay_id, alloc_company, alloc_type, alloc_doc
+      FROM payment_allocations a
+      WHERE a.payment_id = NEW.payment_id AND a.doc_id = NEW.doc_id;
+    IF FOUND THEN
+      PERFORM lock_allocation_sides(pay_id, alloc_type, alloc_doc);
+      bad := reference_allocation_problem(pay_id, alloc_company, alloc_type, alloc_doc);
+    END IF;
   END IF;
 
   IF bad IS NULL AND TG_OP <> 'DELETE' AND TG_TABLE_NAME = 'payments' THEN
