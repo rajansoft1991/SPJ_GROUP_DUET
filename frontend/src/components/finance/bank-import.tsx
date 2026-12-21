@@ -74,7 +74,7 @@ function StatementImportDialog({ account, onClose }: { account: { id: string; co
       onOpenChange={(o) => !o && onClose()}
       title="Match a bank statement"
       className="max-w-4xl"
-      description={`A statement row clears an uncleared entry of ${account.code} ${account.name} only when the Reference column names one full cheque number or UTR, one entry carries that same reference, and the amount, direction and date window also match. The description is not used as the reference. A missing, contradictory, repeated or unmatched reference stays uncleared for you to check and select on the bank screen.`}
+      description={`A statement row clears an uncleared entry of ${account.code} ${account.name} only when the Reference column names one full cheque number or UTR, one entry carries that same full reference, and the amount, direction and date window also match. A slash suffix stays part of the reference. The description is not used as the reference. A missing, contradictory, repeated or unmatched reference stays uncleared for you to check and select on the bank screen.`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>

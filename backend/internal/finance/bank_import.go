@@ -20,14 +20,16 @@ import (
 // A bank statement, saved from the bank's site as CSV and put in the template's columns, is matched
 // with the account's uncleared lines only when one line carries the same full cheque number or UTR,
 // the same amount and direction, and a booking date on or before the statement date and at most
-// matchDays before it. Only the Reference column is evidence. The instrument must equal that
-// reference, or be the one whole cheque or UTR token inside a longer bank reference. The
-// description never supplies a missing reference and never overrides a different one. Amount alone never clears a line, even when only one
-// line has that amount. A missing, conflicting, ambiguous or unmatched reference stays uncleared
-// with a reason, for an authorised person to check and select on the bank screen. A row whose
-// cheque or UTR is already cleared does not clear another line. Two lines that both carry the same
-// reference are left unmatched. Each book line matches one statement row at most. The screen shows
-// the matches first; confirming clears the matched lines on the statement dates.
+// matchDays before it. Only the Reference column is evidence. The instrument must equal the
+// normalized full reference, or equal that reference after one supported bank wrapper is removed.
+// A slash, hyphen or other suffix stays part of the identity. A shorter instrument is not a match.
+// The description never supplies a missing reference and never overrides a different one, including
+// a letters-only or short numeric instrument already on the books. Amount alone never clears a line,
+// even when only one line has that amount. A missing, conflicting, ambiguous or unmatched reference
+// stays uncleared with a reason, for an authorised person to check and select on the bank screen.
+// A row whose cheque or UTR is already cleared does not clear another line. Two lines that both
+// carry the same reference are left unmatched. Each book line matches one statement row at most.
+// The screen shows the matches first; confirming clears the matched lines on the statement dates.
 
 var bankStatementColumns = []string{"Date", "Description", "Reference", "Withdrawal", "Deposit"}
 
@@ -191,7 +193,7 @@ func (h *Handler) importBankStatement(w http.ResponseWriter, r *http.Request) {
 		// the amount, direction and date window also match. Amount alone never selects a line.
 		for i := range stmt {
 			s := &stmt[i]
-			ref, why := statementReference(*s)
+			ref, why := statementReference(*s, book)
 			if why != "" {
 				s.Reason = why
 				continue
@@ -287,47 +289,186 @@ func (h *Handler) importBankStatement(w http.ResponseWriter, r *http.Request) {
 		"matched": matched, "unmatched": len(stmt) - matched})
 }
 
-// statementReference returns the one cheque number or UTR the Reference column names.
-// A blank, competing or contradictory reference returns a reason and no token.
-func statementReference(s statementRow) (string, string) {
-	ref := strings.ToUpper(strings.TrimSpace(s.Reference))
-	if ref == "" {
+// statementReference returns the one full cheque number or UTR the Reference column names.
+// A blank, competing, contradictory or unrecognized reference returns a reason and no identity.
+func statementReference(s statementRow, book []*bookLine) (string, string) {
+	raw := strings.ToUpper(strings.TrimSpace(s.Reference))
+	if raw == "" {
 		return "", "This row has no cheque number or UTR. It stays uncleared until an authorised person checks and selects the entry."
 	}
-	tokens := referenceTokens(s.Reference)
-	chosen := ref
-	switch len(tokens) {
-	case 0:
-		if len(strings.Fields(ref)) != 1 || len(ref) < 4 {
-			return "", "This cheque number or UTR does not match an entry. Check it and select the entry by hand."
-		}
-	case 1:
-		chosen = tokens[0]
-	default:
+	named := namedBookInstruments(raw, book)
+	if len(named) > 1 {
 		return "", "This row names more than one cheque number or UTR. Check it and select the entry by hand."
 	}
-	for _, tok := range referenceTokens(s.Description) {
-		if tok != chosen {
-			return "", "The reference and the description name different cheque numbers or UTRs. Check it and select the entry by hand."
+	identity, ok := fullReferenceIdentity(raw, book)
+	if !ok {
+		if len(instrumentRuns(raw)) > 1 || len(named) > 1 {
+			return "", "This row names more than one cheque number or UTR. Check it and select the entry by hand."
 		}
+		return "", "This cheque number or UTR does not match an entry. Check it and select the entry by hand."
 	}
-	return chosen, ""
+	if len(named) == 1 && named[0] != identity {
+		return "", "This cheque number or UTR does not match an entry. Check it and select the entry by hand."
+	}
+	if descriptionConflict(s.Description, identity, book) {
+		return "", "The reference and the description name different cheque numbers or UTRs. Check it and select the entry by hand."
+	}
+	return identity, ""
 }
 
 // hasRef reports whether the book instrument is the statement reference. A shorter instrument
-// is not a match merely because it is a prefix.
+// is not a match merely because it is a prefix or because a suffix was dropped.
 func hasRef(ref string, b *bookLine) bool {
 	ins := strings.ToUpper(strings.TrimSpace(b.Instrument))
 	return len(ins) >= 4 && ins == ref
 }
 
-func referenceTokens(text string) []string {
+// fullReferenceIdentity compares the normalized full reference before any token split.
+// One supported bank wrapper may be removed only when the remainder is a single identity.
+func fullReferenceIdentity(raw string, book []*bookLine) (string, bool) {
+	if exactBookInstrument(raw, book) || singleIdentity(raw) && !wrappedReference(raw) {
+		return raw, true
+	}
+	if rest, ok := unwrapReference(raw); ok {
+		return rest, true
+	}
+	return "", false
+}
+
+func exactBookInstrument(raw string, book []*bookLine) bool {
+	for _, b := range book {
+		ins := strings.ToUpper(strings.TrimSpace(b.Instrument))
+		if len(ins) >= 4 && ins == raw {
+			return true
+		}
+	}
+	return false
+}
+
+var bankWrappers = []string{"NEFT/", "IMPS/", "RTGS/", "UPI/", "NEFT ", "IMPS ", "RTGS ", "UPI ", "UTR "}
+
+func wrappedReference(raw string) bool {
+	for _, w := range bankWrappers {
+		if strings.HasPrefix(raw, w) {
+			return true
+		}
+	}
+	return false
+}
+
+func unwrapReference(raw string) (string, bool) {
+	for _, w := range bankWrappers {
+		if strings.HasPrefix(raw, w) {
+			rest := strings.TrimSpace(raw[len(w):])
+			if singleIdentity(rest) {
+				return rest, true
+			}
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func singleIdentity(s string) bool {
+	if len(s) < 4 {
+		return false
+	}
+	for _, r := range s {
+		if !identityChar(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func identityChar(r rune) bool {
+	return r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '/'
+}
+
+func namedBookInstruments(text string, book []*bookLine) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, b := range book {
+		ins := strings.ToUpper(strings.TrimSpace(b.Instrument))
+		if len(ins) < 4 || seen[ins] || !namedIn(text, ins) {
+			continue
+		}
+		seen[ins] = true
+		out = append(out, ins)
+	}
+	return out
+}
+
+func namedIn(text, identity string) bool {
+	text = strings.ToUpper(text)
+	identity = strings.ToUpper(strings.TrimSpace(identity))
+	if identity == "" {
+		return false
+	}
+	for start := 0; start+len(identity) <= len(text); {
+		i := strings.Index(text[start:], identity)
+		if i < 0 {
+			return false
+		}
+		at := start + i
+		end := at + len(identity)
+		if leftBoundary(text, at) && rightBoundary(text, end) {
+			return true
+		}
+		start = at + 1
+	}
+	return false
+}
+
+func leftBoundary(text string, at int) bool {
+	if at == 0 || !identityChar(rune(text[at-1])) {
+		return true
+	}
+	prefix := text[:at]
+	for _, w := range bankWrappers {
+		if strings.HasSuffix(prefix, w) {
+			before := len(prefix) - len(w)
+			if before == 0 || !identityChar(rune(prefix[before-1])) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func rightBoundary(text string, end int) bool {
+	return end == len(text) || !identityChar(rune(text[end]))
+}
+
+func descriptionConflict(desc, chosen string, book []*bookLine) bool {
+	desc = strings.ToUpper(strings.TrimSpace(desc))
+	if desc == "" {
+		return false
+	}
+	for _, ins := range namedBookInstruments(desc, book) {
+		if ins != chosen {
+			return true
+		}
+	}
+	for _, tok := range instrumentRuns(desc) {
+		id := tok
+		if rest, ok := unwrapReference(tok); ok {
+			id = rest
+		}
+		if id != chosen {
+			return true
+		}
+	}
+	return false
+}
+
+func instrumentRuns(text string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, tok := range strings.FieldsFunc(strings.ToUpper(text), func(r rune) bool {
-		return !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-')
+		return !identityChar(r)
 	}) {
-		if !referenceLike(tok) || seen[tok] {
+		if !instrumentLike(tok) || seen[tok] {
 			continue
 		}
 		seen[tok] = true
@@ -336,11 +477,11 @@ func referenceTokens(text string) []string {
 	return out
 }
 
-func referenceLike(tok string) bool {
+func instrumentLike(tok string) bool {
 	if len(tok) < 4 {
 		return false
 	}
-	digit, letter := false, false
+	digit, letter, hyphen := false, false, false
 	for _, r := range tok {
 		if r >= '0' && r <= '9' {
 			digit = true
@@ -348,8 +489,11 @@ func referenceLike(tok string) bool {
 		if r >= 'A' && r <= 'Z' {
 			letter = true
 		}
+		if r == '-' {
+			hyphen = true
+		}
 	}
-	return digit && (letter || len(tok) >= 6)
+	return digit && (letter || len(tok) >= 6) || letter && hyphen
 }
 
 var errDryRunFinance = errors.New("dry run")
