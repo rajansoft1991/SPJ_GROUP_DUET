@@ -317,7 +317,8 @@ commit id to `rollback.sh`, which refuses a branch or other moving name. Success
 normal next deploy while an earlier marker is still open. The protected-backup list is rewritten with
 one name per line, including when the previous last line had no newline; a failed write is recorded
 as `backups_protected=NO` and in `state/PROTECT_FAILED`. Before a restore, rollback or release can
-put a backup at risk, its exact name is written to `state/required-backups`. `resolve` refuses a
+put a backup at risk, its exact name is written to `state/required-backups` and to
+`state/protected-backups`. `resolve` refuses a
 malformed list, and it refuses while any required name is missing from `protected-backups`, even
 when the remaining lines are valid. Repair the list by adding those exact names. Do not change
 `backups_protected=NO` to yes by hand. After the names are listed, `resolve` checks the list and
