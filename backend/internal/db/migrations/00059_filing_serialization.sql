@@ -2,10 +2,13 @@
 -- lock. The filing path takes that lock before it reads the figures, and the document
 -- change takes it before the row changes. A line or parent move locks the old scope
 -- and the new scope independently, in a fixed order, and rechecks after any wait.
--- Filing and those changes require read committed. A correction approval names the
--- documents and the operations it may change, and that set is frozen when the
--- approval commits. The application row keeps the approver, the applying actor and
--- the line changes. An approval with no document scope changes nothing.
+-- A document whose stored GSTIN is still empty shares the unknown-registration lock
+-- with every filing of that company and day. A draft child edit locks its parent row
+-- through commit, so a post cannot pass an open child change. Filing and those
+-- changes require read committed. A correction approval names the documents and the
+-- operations it may change, and that set is frozen when the approval commits. The
+-- application row keeps the approver, the applying actor and each change once, with
+-- the stable row identifiers. An approval with no document scope changes nothing.
 -- This migration does not invent a statutory correction rule and does not rewrite rows.
 --
 -- 00054, 00055 and 00056 stay reserved for draft PR #48 and draft PR #49.
@@ -209,15 +212,20 @@ $$;
 CREATE OR REPLACE FUNCTION lock_gst_filing_period(p_company uuid, p_gstin text, p_start date, p_end date) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
   d date;
+  scopes text[] := ARRAY[]::text[];
 BEGIN
-  IF p_start IS NULL OR p_end IS NULL OR p_end < p_start THEN
+  IF p_company IS NULL OR p_start IS NULL OR p_end IS NULL OR p_end < p_start THEN
     RETURN;
   END IF;
   d := p_start;
   WHILE d <= p_end LOOP
-    PERFORM lock_gst_day(p_company, p_gstin, d);
+    scopes := scopes || gst_scope_key(p_company, COALESCE(p_gstin, ''), d);
+    IF COALESCE(p_gstin, '') <> '' THEN
+      scopes := scopes || gst_scope_key(p_company, '', d);
+    END IF;
     d := d + 1;
   END LOOP;
+  PERFORM lock_gst_scopes(scopes);
 END
 $$;
 -- +goose StatementEnd
@@ -342,6 +350,26 @@ REVOKE ALL ON FUNCTION append_gst_correction_evidence(text, uuid, text, jsonb) F
 GRANT EXECUTE ON FUNCTION append_gst_correction_evidence(text, uuid, text, jsonb) TO erp_app;
 
 -- +goose StatementBegin
+CREATE OR REPLACE FUNCTION gst_stable_row(p_row jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE
+    WHEN p_row IS NULL THEN NULL
+    WHEN p_row ? 'id' THEN jsonb_build_object('id', p_row->'id')
+    ELSE jsonb_strip_nulls(jsonb_build_object(
+      'invoice_id', p_row->'invoice_id',
+      'bill_id', p_row->'bill_id',
+      'note_id', p_row->'note_id',
+      'entry_id', p_row->'entry_id',
+      'doc_id', p_row->'doc_id',
+      'sale_id', p_row->'sale_id',
+      'return_id', p_row->'return_id',
+      'payment_id', p_row->'payment_id',
+      'line_no', p_row->'line_no'
+    ))
+  END
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
 CREATE OR REPLACE FUNCTION gst_row_change(p_op text, p_old jsonb, p_new jsonb) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE
   key text;
@@ -362,7 +390,13 @@ BEGIN
       END IF;
     END LOOP;
   END IF;
-  RETURN jsonb_build_object('op', p_op, 'before', before, 'after', after);
+  RETURN jsonb_build_object(
+    'op', p_op,
+    'old_row', gst_stable_row(p_old),
+    'new_row', gst_stable_row(p_new),
+    'before', before,
+    'after', after
+  );
 END
 $$;
 -- +goose StatementEnd
@@ -424,46 +458,52 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  IF st IS DISTINCT FROM 'draft' THEN
-    gstin := COALESCE(NULLIF(stored, ''), '');
-    IF gst_identity_filed(company, gstin, on_date) AND NOT gst_identity_allows(company, gstin, on_date, TG_TABLE_NAME, doc, TG_TABLE_NAME) THEN
-      RAISE EXCEPTION 'GST period is filed for this company and GSTIN'
-        USING ERRCODE = 'check_violation', CONSTRAINT = 'gst_period_filed';
+  DECLARE
+    recorded boolean := false;
+  BEGIN
+    IF st IS DISTINCT FROM 'draft' THEN
+      gstin := COALESCE(NULLIF(stored, ''), '');
+      IF gst_identity_filed(company, gstin, on_date) AND NOT gst_identity_allows(company, gstin, on_date, TG_TABLE_NAME, doc, TG_TABLE_NAME) THEN
+        RAISE EXCEPTION 'GST period is filed for this company and GSTIN'
+          USING ERRCODE = 'check_violation', CONSTRAINT = 'gst_period_filed';
+      END IF;
+      IF gst_identity_filed(company, gstin, on_date) THEN
+        recorded := true;
+      END IF;
     END IF;
-    IF gst_identity_filed(company, gstin, on_date) THEN
+
+    IF TG_OP = 'UPDATE' AND OLD.status IS DISTINCT FROM 'draft' THEN
+      IF TG_TABLE_NAME = 'sales_invoices' THEN
+        company := OLD.company_id; on_date := OLD.invoice_date; stored := OLD.gstin; doc := OLD.id;
+      ELSIF TG_TABLE_NAME = 'purchase_bills' THEN
+        company := OLD.company_id; on_date := OLD.bill_date; stored := OLD.gstin; doc := OLD.id;
+      ELSIF TG_TABLE_NAME = 'notes' THEN
+        company := OLD.company_id; on_date := OLD.note_date; stored := OLD.gstin; doc := OLD.id;
+      ELSIF TG_TABLE_NAME = 'payments' THEN
+        company := OLD.company_id; on_date := OLD.payment_date; stored := OLD.gstin; doc := OLD.id;
+      ELSIF TG_TABLE_NAME = 'journal_entries' THEN
+        company := OLD.company_id; on_date := OLD.entry_date; stored := OLD.gstin; doc := OLD.id;
+      ELSIF TG_TABLE_NAME = 'stock_docs' THEN
+        company := OLD.company_id; on_date := OLD.doc_date; stored := OLD.gstin; doc := OLD.id;
+      ELSIF TG_TABLE_NAME = 'pos_sales' THEN
+        company := OLD.company_id; on_date := OLD.sale_date; stored := OLD.gstin; doc := OLD.id;
+      ELSIF TG_TABLE_NAME = 'pos_returns' THEN
+        company := OLD.company_id; on_date := OLD.return_date; stored := OLD.gstin; doc := OLD.id;
+      END IF;
+      gstin := COALESCE(NULLIF(stored, ''), '');
+      IF gst_identity_filed(company, gstin, on_date) AND NOT gst_identity_allows(company, gstin, on_date, TG_TABLE_NAME, doc, TG_TABLE_NAME) THEN
+        RAISE EXCEPTION 'GST period is filed for this company and GSTIN'
+          USING ERRCODE = 'check_violation', CONSTRAINT = 'gst_period_filed';
+      END IF;
+      IF gst_identity_filed(company, gstin, on_date) THEN
+        recorded := true;
+      END IF;
+    END IF;
+    IF recorded THEN
       PERFORM append_gst_correction_evidence(TG_TABLE_NAME, doc, TG_TABLE_NAME,
         gst_row_change(TG_OP, CASE WHEN TG_OP = 'INSERT' THEN NULL ELSE to_jsonb(OLD) END, CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE to_jsonb(NEW) END));
     END IF;
-  END IF;
-
-  IF TG_OP = 'UPDATE' AND OLD.status IS DISTINCT FROM 'draft' THEN
-    IF TG_TABLE_NAME = 'sales_invoices' THEN
-      company := OLD.company_id; on_date := OLD.invoice_date; stored := OLD.gstin; doc := OLD.id;
-    ELSIF TG_TABLE_NAME = 'purchase_bills' THEN
-      company := OLD.company_id; on_date := OLD.bill_date; stored := OLD.gstin; doc := OLD.id;
-    ELSIF TG_TABLE_NAME = 'notes' THEN
-      company := OLD.company_id; on_date := OLD.note_date; stored := OLD.gstin; doc := OLD.id;
-    ELSIF TG_TABLE_NAME = 'payments' THEN
-      company := OLD.company_id; on_date := OLD.payment_date; stored := OLD.gstin; doc := OLD.id;
-    ELSIF TG_TABLE_NAME = 'journal_entries' THEN
-      company := OLD.company_id; on_date := OLD.entry_date; stored := OLD.gstin; doc := OLD.id;
-    ELSIF TG_TABLE_NAME = 'stock_docs' THEN
-      company := OLD.company_id; on_date := OLD.doc_date; stored := OLD.gstin; doc := OLD.id;
-    ELSIF TG_TABLE_NAME = 'pos_sales' THEN
-      company := OLD.company_id; on_date := OLD.sale_date; stored := OLD.gstin; doc := OLD.id;
-    ELSIF TG_TABLE_NAME = 'pos_returns' THEN
-      company := OLD.company_id; on_date := OLD.return_date; stored := OLD.gstin; doc := OLD.id;
-    END IF;
-    gstin := COALESCE(NULLIF(stored, ''), '');
-    IF gst_identity_filed(company, gstin, on_date) AND NOT gst_identity_allows(company, gstin, on_date, TG_TABLE_NAME, doc, TG_TABLE_NAME) THEN
-      RAISE EXCEPTION 'GST period is filed for this company and GSTIN'
-        USING ERRCODE = 'check_violation', CONSTRAINT = 'gst_period_filed';
-    END IF;
-    IF gst_identity_filed(company, gstin, on_date) THEN
-      PERFORM append_gst_correction_evidence(TG_TABLE_NAME, doc, TG_TABLE_NAME,
-        gst_row_change(TG_OP, to_jsonb(OLD), to_jsonb(NEW)));
-    END IF;
-  END IF;
+  END;
   RETURN NULL;
 END
 $$;
@@ -576,9 +616,14 @@ DECLARE
   old_date date;
   st text;
   old_st text;
+  doc uuid;
 BEGIN
   IF TG_OP = 'UPDATE' AND gst_operational_only(to_jsonb(OLD), to_jsonb(NEW)) THEN
     RETURN NEW;
+  END IF;
+  IF TG_OP <> 'INSERT' THEN
+    IF TG_OP = 'DELETE' THEN doc := OLD.id; ELSE doc := NEW.id; END IF;
+    PERFORM lock_gst_parent_row(TG_TABLE_NAME, doc);
   END IF;
   IF TG_TABLE_NAME = 'sales_invoices' THEN
     IF TG_OP = 'DELETE' THEN company := OLD.company_id; stored := OLD.gstin; on_date := OLD.invoice_date; st := OLD.status;
@@ -659,6 +704,17 @@ $$;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
+CREATE OR REPLACE FUNCTION lock_gst_parent_row(p_table text, p_id uuid) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF p_table IS NULL OR p_id IS NULL THEN
+    RETURN;
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('gst-parent|' || p_table || '|' || p_id::text, 60));
+END
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
 CREATE OR REPLACE FUNCTION lock_filed_gst_child() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   parent_table text;
@@ -708,6 +764,18 @@ BEGIN
   ELSE
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
+  END IF;
+
+  IF other IS NOT NULL AND other IS DISTINCT FROM parent THEN
+    IF other < parent THEN
+      PERFORM lock_gst_parent_row(parent_table, other);
+      PERFORM lock_gst_parent_row(parent_table, parent);
+    ELSE
+      PERFORM lock_gst_parent_row(parent_table, parent);
+      PERFORM lock_gst_parent_row(parent_table, other);
+    END IF;
+  ELSIF parent IS NOT NULL THEN
+    PERFORM lock_gst_parent_row(parent_table, parent);
   END IF;
 
   FOR pass IN 1..8 LOOP
@@ -809,7 +877,9 @@ DROP FUNCTION IF EXISTS refuse_gst_correction_scope_insert();
 DROP FUNCTION IF EXISTS refuse_gst_application_edit();
 DROP FUNCTION IF EXISTS append_gst_correction_evidence(text, uuid, text, jsonb);
 DROP FUNCTION IF EXISTS gst_row_change(text, jsonb, jsonb);
+DROP FUNCTION IF EXISTS gst_stable_row(jsonb);
 DROP FUNCTION IF EXISTS lock_filed_gst_child();
+DROP FUNCTION IF EXISTS lock_gst_parent_row(text, uuid);
 DROP FUNCTION IF EXISTS lock_filed_gst_document();
 DROP FUNCTION IF EXISTS lock_gst_filing_insert();
 DROP FUNCTION IF EXISTS begin_gst_filing(uuid, text, date, date);
