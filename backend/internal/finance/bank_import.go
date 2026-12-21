@@ -21,9 +21,10 @@ import (
 // A bank statement, saved from the bank's site as CSV and put in the template's columns, is matched
 // with the account's uncleared lines: a deposit with a receipt of the same amount, a withdrawal with
 // a payment, booked on or before the statement date and at most matchDays before it. A line whose
-// cheque number or UTR appears in the statement row is preferred, then the nearest date. Each book
-// line matches one statement row at most. The screen shows the matches first; confirming clears the
-// matched lines on the statement dates. Rows that match nothing are listed to look into.
+// cheque number or UTR appears in the statement row is preferred, then the nearest date. A row that
+// names a cheque or UTR already cleared does not fall back to another line of the same amount.
+// Each book line matches one statement row at most. The screen shows the matches first; confirming
+// clears the matched lines on the statement dates. Rows that match nothing are listed to look into.
 
 var bankStatementColumns = []string{"Date", "Description", "Reference", "Withdrawal", "Deposit"}
 
@@ -69,9 +70,10 @@ type bankMatch struct {
 
 type bookLine struct {
 	bankMatch
-	date   time.Time
-	amount int64
-	used   bool
+	date    time.Time
+	amount  int64
+	used    bool
+	cleared bool
 }
 
 // moneyCell reads an amount as banks write it: "1,18,000.00", "59000", "₹ 236.00 Dr"; blank is 0.
@@ -163,16 +165,17 @@ func (h *Handler) importBankStatement(w http.ResponseWriter, r *http.Request) {
 		}
 		dbRows, err := tx.Query(q.ctx, bankLinesCTE+`
 			SELECT shown.entry_id, shown.line_no, to_char(entry_date, 'YYYY-MM-DD'), COALESCE(entry_no, ''), shown.narration,
-			       COALESCE(NULLIF(party, ''), p.party_name, ''), COALESCE(p.instrument_no, ''), entry_date, ((debit - credit) * 100)::bigint
+			       COALESCE(NULLIF(party, ''), p.party_name, ''), COALESCE(p.instrument_no, ''), entry_date, ((debit - credit) * 100)::bigint,
+			       cleared_on IS NOT NULL
 			  FROM shown LEFT JOIN payments p ON shown.source = $2 AND p.id = shown.source_id
-			 WHERE cleared_on IS NULL AND entry_date >= $3::date - $4::int AND debit <> credit`,
+			 WHERE entry_date >= $3::date - $4::int AND debit <> credit`,
 			in.AccountID, ledger.SourcePayment, first, matchDays)
 		if err != nil {
 			return err
 		}
 		book, err := pgx.CollectRows(dbRows, func(row pgx.CollectableRow) (*bookLine, error) {
 			var b bookLine
-			err := row.Scan(&b.EntryID, &b.LineNo, &b.Date, &b.Number, &b.Narration, &b.Party, &b.Instrument, &b.date, &b.amount)
+			err := row.Scan(&b.EntryID, &b.LineNo, &b.Date, &b.Number, &b.Narration, &b.Party, &b.Instrument, &b.date, &b.amount, &b.cleared)
 			return &b, err
 		})
 		if err != nil {
@@ -191,15 +194,29 @@ func (h *Handler) importBankStatement(w http.ResponseWriter, r *http.Request) {
 			}
 			return strings.Contains(strings.ToUpper(s.Reference+" "+s.Description), ins)
 		}
+		named := func(s statementRow) bool {
+			for _, b := range book {
+				if hasRef(s, b) && b.amount == s.amount && !b.date.After(s.date) && s.date.Sub(b.date) <= matchDays*24*time.Hour {
+					return true
+				}
+			}
+			return false
+		}
 		for pass := 0; pass < 2; pass++ {
 			for _, i := range order {
 				s := &stmt[i]
-				if s.Match != nil {
+				if s.Match != nil || s.Reason != "" {
+					continue
+				}
+				// A row that names a cheque or UTR already cleared stays on that entry.
+				// Amount fallback must not clear a different receipt of the same amount.
+				if pass == 1 && named(*s) {
+					s.Reason = "This cheque number or UTR is already cleared."
 					continue
 				}
 				var best *bookLine
 				for _, b := range book {
-					if b.used || b.amount != s.amount || b.date.After(s.date) || s.date.Sub(b.date) > matchDays*24*time.Hour {
+					if b.used || b.cleared || b.amount != s.amount || b.date.After(s.date) || s.date.Sub(b.date) > matchDays*24*time.Hour {
 						continue
 					}
 					ref := hasRef(*s, b)
@@ -219,13 +236,20 @@ func (h *Handler) importBankStatement(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		already := 0
 		for i := range stmt {
-			if stmt[i].Match == nil {
+			if stmt[i].Match == nil && stmt[i].Reason == "" {
 				stmt[i].Reason = "No uncleared entry of this amount booked in the " + itoa(matchDays) + " days before."
+			}
+			if stmt[i].Reason == "This cheque number or UTR is already cleared." {
+				already++
 			}
 		}
 		if !in.Commit {
 			return errDryRunFinance
+		}
+		if matched == 0 && already == len(stmt) && already > 0 {
+			return nil
 		}
 		if matched == 0 {
 			return invalid(map[string]string{"csv": "Nothing in the statement matches an uncleared entry, so there is nothing to clear."})

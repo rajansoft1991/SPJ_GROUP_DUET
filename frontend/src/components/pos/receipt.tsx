@@ -63,13 +63,13 @@ export function ReceiptView({ saleId }: { saleId: string }) {
               </Alert>
             )}
             <div className="mx-auto w-fit rounded-sm shadow-lg ring-1 ring-black/5">
-              <Paper d={d} copy={copy ?? d.sale.printCount + 1} />
+              <ReceiptPaper d={d} copy={copy ?? d.sale.printCount + 1} />
             </div>
             {inBrowser &&
               createPortal(
                 <div data-print-root>
                   <style>{"@media print { @page { size: 80mm auto; margin: 2mm; } }"}</style>
-                  <Paper d={d} copy={copy ?? d.sale.printCount} />
+                  <ReceiptPaper d={d} copy={copy ?? d.sale.printCount} />
                 </div>,
                 document.body,
               )}
@@ -80,7 +80,7 @@ export function ReceiptView({ saleId }: { saleId: string }) {
   );
 }
 
-function Paper({ d, copy }: { d: SaleResponse; copy: number }) {
+export function ReceiptPaper({ d, copy }: { d: SaleResponse; copy: number }) {
   const s = d.sale;
   const cancelled = s.status === "cancelled";
   // GST summary by rate, as the receipt shows it.

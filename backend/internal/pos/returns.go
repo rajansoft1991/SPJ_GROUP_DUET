@@ -204,21 +204,21 @@ type returnLine struct {
 // share works out the part of a sale line taken back. The entitlement is the original line's
 // posted amounts for everything returned so far, less what earlier returns already took.
 // The last of the line takes whatever of the sale line is left, so parts add back to the sale.
-func (l *returnLine) share(qty int64, inter bool) {
+func (l *returnLine) share(qty int64) {
 	l.qty = qty
 	cum := l.backQty + qty
-	taxable, cgst, sgst, igst, total := l.soldTaxable, l.soldCGST, l.soldSGST, l.soldIGST, l.soldTotal
+	taxable, cgst, sgst, igst := l.soldTaxable, l.soldCGST, l.soldSGST, l.soldIGST
 	if cum != l.soldQty && l.soldQty > 0 {
-		total = tax.MulDiv(l.soldTotal, cum, 1, l.soldQty)
+		// Each posted component is allocated on its own. Rounding the line total and the
+		// taxable value separately can make cumulative GST fall, and the next part is then refused.
 		taxable = tax.MulDiv(l.soldTaxable, cum, 1, l.soldQty)
-		gst := total - taxable
-		if inter {
-			cgst, sgst, igst = 0, 0, gst
-		} else {
-			igst = 0
-			cgst = (gst + 1) / 2
-			sgst = gst - cgst
-		}
+		cgst = tax.MulDiv(l.soldCGST, cum, 1, l.soldQty)
+		sgst = tax.MulDiv(l.soldSGST, cum, 1, l.soldQty)
+		igst = tax.MulDiv(l.soldIGST, cum, 1, l.soldQty)
+	}
+	total := taxable + cgst + sgst + igst
+	if cum == l.soldQty || l.soldQty <= 0 {
+		total = l.soldTotal
 	}
 	l.taxable = taxable - l.backTaxable
 	l.cgst, l.sgst, l.igst = cgst-l.backCGST, sgst-l.backSGST, igst-l.backIGST
@@ -316,11 +316,11 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 		// The sale, locked so two returns of it cannot both take the same goods back.
 		var saleBranch uuid.UUID
 		var saleNo, saleStatus, pos, gstin, name, phone, branchName string
-		var saleTotal, saleIGST int64
+		var saleTotal int64
 		err := tx.QueryRow(q.ctx, `SELECT d.branch_id, b.name, d.sale_no, d.status, d.place_of_supply, d.customer_gstin, d.customer_name,
-			d.customer_phone, (d.total * 100)::bigint, (d.igst * 100)::bigint
+			d.customer_phone, (d.total * 100)::bigint
 			FROM pos_sales d JOIN branches b ON b.id = d.branch_id WHERE d.id = $1 FOR UPDATE OF d`, saleID).
-			Scan(&saleBranch, &branchName, &saleNo, &saleStatus, &pos, &gstin, &name, &phone, &saleTotal, &saleIGST)
+			Scan(&saleBranch, &branchName, &saleNo, &saleStatus, &pos, &gstin, &name, &phone, &saleTotal)
 		if err != nil {
 			return err
 		}
@@ -353,7 +353,6 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, today); err != nil {
 			return err
 		}
-		inter := saleIGST > 0
 		// The sale's lines with what has come back of each so far.
 		rows, err := tx.Query(q.ctx, `
 			SELECT l.line_no, l.item_id, l.description, l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.price * 100)::bigint,
@@ -411,7 +410,7 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
-			l.share(asked[n], inter)
+			l.share(asked[n])
 			lines = append(lines, l)
 		}
 		if len(fields) > 0 {

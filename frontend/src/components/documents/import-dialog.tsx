@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { FormDialog, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert } from "@/components/ui/display";
 import { useCompany } from "@/components/shell/context";
+import { importContentHash, importIntentSlot, releaseImportKey, takeImportKey } from "./import-intent";
 
 const MAX_BYTES = 900 * 1024;
 
@@ -56,19 +57,21 @@ export function ImportButton<T extends ImportRow>({ spec }: { spec: ImportSpec<T
 }
 
 function ImportDialog<T extends ImportRow>({ spec, onClose }: { spec: ImportSpec<T>; onClose: () => void }) {
-  const { companyId, branchId } = useCompany();
+  const { companyId, branchId, me } = useCompany();
   const { call, refresh } = useModuleCall(spec.module);
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
   const [fileError, setFileError] = useState("");
   const [result, setResult] = useState<{ ok: boolean; committed: boolean; errors: ImportResultOf<T>["errors"]; docs: T[] } | null>(null);
   const commitKey = useRef("");
-  const intentKey = (csv: string) => {
-    const slot = `import:${companyId}:${spec.module}:${spec.path}:${csv.length}:${csv.slice(0, 80)}`;
-    const saved = sessionStorage.getItem(slot);
-    if (saved) return saved;
-    const made = crypto.randomUUID();
-    sessionStorage.setItem(slot, made);
-    return made;
+  const intentSlot = useRef("");
+  const intentKey = async (csv: string) => {
+    const hash = await importContentHash(csv);
+    const slot = importIntentSlot(
+      { actorId: me.user.id, companyId, module: spec.module, path: spec.path },
+      hash,
+    );
+    intentSlot.current = slot;
+    return takeImportKey(slot);
   };
   const word = (n: number) => `${n} ${n === 1 ? spec.noun[0] : spec.noun[1]}`;
 
@@ -82,13 +85,14 @@ function ImportDialog<T extends ImportRow>({ spec, onClose }: { spec: ImportSpec
         spec.path,
         "POST",
         { csv: file?.text ?? "", commit },
-        commit ? { "Idempotency-Key": (commitKey.current = intentKey(file?.text ?? "")) } : undefined,
+        commit ? { "Idempotency-Key": (commitKey.current = await intentKey(file?.text ?? "")) } : undefined,
       );
       return { ok: r.ok, committed: r.committed, errors: r.errors, docs: (r[spec.listKey] as T[] | undefined) ?? [] };
     },
     onSuccess: (r) => {
       setResult(r);
       if (r.ok && r.committed) {
+        if (intentSlot.current) releaseImportKey(intentSlot.current);
         toast.success(spec.done ? spec.done(r.docs.length) : `${word(r.docs.length)} imported as drafts.`);
         refresh();
         onClose();

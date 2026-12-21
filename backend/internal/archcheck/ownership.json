@@ -338,7 +338,7 @@
   "lib/password-policy.ts": "identity",
   "lib/permissions.ts": "identity",
   "lib/pos-money.test.ts": "sales",
-  "lib/pos-receipt-parity.test.ts": "sales",
+  "lib/pos-receipt-parity.test.tsx": "sales",
   "lib/pos-refund.test.ts": "sales",
   "lib/pos.ts": "sales",
   "lib/preference-defaults.ts": "identity",

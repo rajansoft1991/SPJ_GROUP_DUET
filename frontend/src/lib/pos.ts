@@ -272,6 +272,31 @@ export function lineMath(qty: string, price: string, discountPct: string, gstRat
   return { total, taxable, cgst, sgst: gst - cgst, igst: N(0) };
 }
 
+/**
+ * Line amount taken back for a quantity, in paise. Each posted component is allocated on its own,
+ * the same way as the server, so a later part cannot make cumulative GST fall.
+ */
+export function returnShare(
+  line: { qty: string; taxable: string; cgst: string; sgst: string; igst: string; total: string; returned?: string; returnedTotal?: string },
+  qty: bigint,
+): bigint {
+  const sold = parseFixed(line.qty, 3) ?? N(0);
+  const back = parseFixed(line.returned || "0", 3) ?? N(0);
+  const already = parseFixed(line.returnedTotal || "0", 2) ?? N(0);
+  const cum = back + qty;
+  const part = (amount: string) => {
+    const soldAmt = parseFixed(amount, 2) ?? N(0);
+    if (cum === sold || sold <= N(0)) return soldAmt;
+    return mulDiv(soldAmt, cum, N(1), sold);
+  };
+  const taxable = part(line.taxable);
+  const cgst = part(line.cgst);
+  const sgst = part(line.sgst);
+  const igst = part(line.igst);
+  const total = cum === sold || sold <= N(0) ? (parseFixed(line.total, 2) ?? N(0)) : taxable + cgst + sgst + igst;
+  return total - already;
+}
+
 /** Adds money strings in paise. A bad amount counts as zero, so a receipt line cannot turn the sum into NaN. */
 export function sumMoney(values: string[]) {
   return values.reduce((sum, v) => sum + (parseFixed(v, 2) ?? N(0)), N(0));
