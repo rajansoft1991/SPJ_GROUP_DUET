@@ -274,15 +274,28 @@ func (h *Handler) create(k *kind) http.HandlerFunc {
 		}
 		err = h.tx(q, k.resource, authz.Create, func(tx pgx.Tx) error {
 			if key != nil {
+				replay := func() (bool, error) {
+					var kind string
+					err := tx.QueryRow(q.ctx, `SELECT id, kind FROM notes WHERE idempotency_key = $1`, *key).Scan(&id, &kind)
+					if errors.Is(err, pgx.ErrNoRows) {
+						return false, nil
+					}
+					if err != nil {
+						return false, err
+					}
+					if kind != k.key {
+						return false, idem.ErrOtherTarget
+					}
+					status = http.StatusOK
+					return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
+				}
+				if found, err := replay(); err != nil || found {
+					return err
+				}
 				if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
 					return err
 				}
-				err := findKey(tx)
-				if err == nil {
-					status = http.StatusOK
-					return nil
-				}
-				if !errors.Is(err, pgx.ErrNoRows) {
+				if found, err := replay(); err != nil || found {
 					return err
 				}
 			}

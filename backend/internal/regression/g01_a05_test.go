@@ -98,6 +98,9 @@ func TestG01_A05_InventoryExportSaysWhenItStops(t *testing.T) {
 	export := func() (int, bool) {
 		t.Helper()
 		st, body, _ := a.raw("GET", pre+"/inventory/items/export", nil)
+		if st == http.StatusUnprocessableEntity {
+			return -1, true
+		}
 		if st != http.StatusOK {
 			t.Fatalf("item export: %d %s", st, clip(body))
 		}
@@ -130,7 +133,11 @@ func TestG01_A05_InventoryExportSaysWhenItStops(t *testing.T) {
 		t.Errorf("20000 items: %d data rows, truncated %v", data, truncated)
 	}
 	add(1)
-	if data, truncated := export(); data != 20000 || !truncated {
-		t.Errorf("20001 items: %d data rows, truncated %v, want 20000 and a note that the file is incomplete", data, truncated)
+	if data, refused := export(); data != -1 || !refused {
+		t.Errorf("20001 items: %d data rows, refused %v, want a refusal and no partial file", data, refused)
+	}
+	add(1)
+	if data, refused := export(); data != -1 || !refused {
+		t.Errorf("20002 items: %d data rows, refused %v, want a refusal and no partial file", data, refused)
 	}
 }

@@ -6,7 +6,7 @@ import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
-  formatAmount, formatFixed, lineMath, parseFixed, refundDue, trimZeros, usePOS, usePOSCall,
+  formatAmount, formatFixed, mulDiv, parseFixed, refundDue, trimZeros, usePOS, usePOSCall,
   type CounterResponse, type SaleResponse,
 } from "@/lib/pos";
 import { cn } from "@/lib/utils";
@@ -62,11 +62,16 @@ export function ReturnDialog({ data, onClose, onDone }: { data: SaleResponse; on
     if (q !== left(l)) whole = false;
     if (q === ZERO) continue;
     any = true;
-    if (q === left(l)) {
+    const sold = parseFixed(l.qty, 3) ?? ZERO;
+    const back = parseFixed(l.returned || "0", 3) ?? ZERO;
+    const already = parseFixed(l.returnedTotal || "0", 2) ?? ZERO;
+    const lineTotal = parseFixed(l.total, 2) ?? ZERO;
+    if (q === left(l) || sold === ZERO) {
       // The rest of the line: its total less what came back of it before.
-      sum += (parseFixed(l.total, 2) ?? ZERO) - (parseFixed(l.returnedTotal || "0", 2) ?? ZERO);
+      sum += lineTotal - already;
     } else {
-      sum += lineMath(formatFixed(q, 3), l.price, l.discountPct, l.gstRate, s.inter)?.total ?? ZERO;
+      // Everything returned so far, priced from the sale line, less what earlier returns took.
+      sum += mulDiv(lineTotal, back + q, N(1), sold) - already;
     }
   }
   const refund = refundDue(priorLines, sum, parseFixed(s.returned, 2) ?? ZERO, parseFixed(s.total, 2) ?? ZERO, whole);

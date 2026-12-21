@@ -14,7 +14,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -28,6 +27,7 @@ import (
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/listbranch"
 	"spjerp/internal/tax"
 )
 
@@ -233,25 +233,21 @@ var errBadBranch = errors.New("bad branch")
 // branchFilter: the working branch narrows everything. Without one, an empty ?branch= is every
 // branch in scope, and any other value must be a branch of this company.
 func (h *Handler) branchFilter(q *req) (*uuid.UUID, error) {
-	if q.scope.Branch != nil {
-		return q.scope.Branch, nil
-	}
-	raw := strings.TrimSpace(q.r.URL.Query().Get("branch"))
-	if raw == "" {
-		return nil, nil
-	}
-	id, err := uuid.Parse(raw)
-	if err != nil {
+	id, msg := listbranch.Parse(q.r, q.scope.Branch)
+	if msg != "" {
 		return nil, errBadBranch
 	}
+	if id == nil {
+		return nil, nil
+	}
 	var found bool
-	if err := h.pool.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1 AND company_id = $2)`, id, q.company).Scan(&found); err != nil {
+	if err := h.pool.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1 AND company_id = $2 AND is_active)`, *id, q.company).Scan(&found); err != nil {
 		return nil, err
 	}
 	if !found {
 		return nil, errBadBranch
 	}
-	return &id, nil
+	return id, nil
 }
 
 func noteBadBranch(bad map[string]string, err error) error {

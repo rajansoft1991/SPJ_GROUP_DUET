@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/exportcap"
 	"spjerp/internal/httpx"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -312,10 +313,10 @@ func (h *Handler) exportStock(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		truncated := len(list) > exportLimit
-		if truncated {
-			list = list[:exportLimit]
+		if len(list) > exportLimit {
+			return exportcap.ErrTooLarge
 		}
+		truncated := false
 		for _, s := range list {
 			rec := []string{tax.SafeCell(s.Code), tax.SafeCell(s.Name), s.Unit}
 			for _, b := range branches {
@@ -342,9 +343,6 @@ func (h *Handler) exportStock(w http.ResponseWriter, r *http.Request) {
 			}
 			_ = cw.Write(append(rec, s.ReorderLevel, flag))
 			n++
-		}
-		if truncated {
-			_ = cw.Write([]string{exportTruncated})
 		}
 		q.audit(tx, "inventory.stock_exported", "stock", "", map[string]any{"rows": n, "asOf": asOf, "truncated": truncated})
 		return nil
@@ -576,10 +574,10 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		truncated := len(list) > exportLimit
-		if truncated {
-			list = list[:exportLimit]
+		if len(list) > exportLimit {
+			return exportcap.ErrTooLarge
 		}
+		truncated := false
 		for _, m := range list {
 			in, out := m.Qty, ""
 			if strings.HasPrefix(m.Qty, "-") {
@@ -601,9 +599,6 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 			}
 			_ = cw.Write(rec)
 			n++
-		}
-		if truncated {
-			_ = cw.Write([]string{exportTruncated})
 		}
 		q.audit(tx, "inventory.ledger_exported", "stock", "", map[string]any{"rows": n, "truncated": truncated})
 		return nil

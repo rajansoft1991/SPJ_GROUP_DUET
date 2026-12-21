@@ -370,15 +370,24 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusCreated
 	err = h.tx(q, resBill, authz.Create, func(tx pgx.Tx) error {
 		if key != nil { // a repeated submit returns the bill the first one made
+			replay := func() (bool, error) {
+				err := tx.QueryRow(q.ctx, `SELECT id FROM purchase_bills WHERE idempotency_key = $1`, *key).Scan(&id)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				status = http.StatusOK
+				return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
+			}
+			if found, err := replay(); err != nil || found {
+				return err
+			}
 			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
 				return err
 			}
-			err := tx.QueryRow(q.ctx, `SELECT id FROM purchase_bills WHERE idempotency_key = $1`, *key).Scan(&id)
-			if err == nil {
-				status = http.StatusOK
-				return nil
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
+			if found, err := replay(); err != nil || found {
 				return err
 			}
 		}

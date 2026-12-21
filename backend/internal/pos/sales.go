@@ -443,16 +443,26 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 	var change int64
 	err = h.tx(q, resSale, authz.Create, func(tx pgx.Tx) error {
 		if key != nil {
+			replay := func() (bool, error) {
+				var existing uuid.UUID
+				err := tx.QueryRow(q.ctx, `SELECT id, sale_no, total::text, (change_due * 100)::bigint FROM pos_sales WHERE idempotency_key = $1`, *key).
+					Scan(&existing, &no, &totalText, &change)
+				if err == pgx.ErrNoRows {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				id = existing
+				return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
+			}
+			if found, err := replay(); err != nil || found {
+				return err
+			}
 			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
 				return err
 			}
-			var existing uuid.UUID
-			err := tx.QueryRow(q.ctx, `SELECT id, sale_no, total::text, (change_due * 100)::bigint FROM pos_sales WHERE idempotency_key = $1`, *key).
-				Scan(&existing, &no, &totalText, &change)
-			if err == nil {
-				id = existing
-				return nil
-			} else if err != pgx.ErrNoRows {
+			if found, err := replay(); err != nil || found {
 				return err
 			}
 		}

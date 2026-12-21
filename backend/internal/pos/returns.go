@@ -201,18 +201,28 @@ type returnLine struct {
 	backTotal                                 int64
 }
 
-// share works out the part of a sale line taken back. The amounts are the sale's own price,
-// discount and rate for the quantity; the last of the line to come back takes whatever of the
-// sale line's amounts is left, so a sale returned in parts gives back exactly what it charged.
+// share works out the part of a sale line taken back. The entitlement is the original line's
+// posted amounts for everything returned so far, less what earlier returns already took.
+// The last of the line takes whatever of the sale line is left, so parts add back to the sale.
 func (l *returnLine) share(qty int64, inter bool) {
 	l.qty = qty
-	if qty+l.backQty == l.soldQty {
-		l.taxable = l.soldTaxable - l.backTaxable
-		l.cgst, l.sgst, l.igst = l.soldCGST-l.backCGST, l.soldSGST-l.backSGST, l.soldIGST-l.backIGST
-		l.total = l.soldTotal - l.backTotal
-		return
+	cum := l.backQty + qty
+	taxable, cgst, sgst, igst, total := l.soldTaxable, l.soldCGST, l.soldSGST, l.soldIGST, l.soldTotal
+	if cum != l.soldQty && l.soldQty > 0 {
+		total = tax.MulDiv(l.soldTotal, cum, 1, l.soldQty)
+		taxable = tax.MulDiv(l.soldTaxable, cum, 1, l.soldQty)
+		gst := total - taxable
+		if inter {
+			cgst, sgst, igst = 0, 0, gst
+		} else {
+			igst = 0
+			cgst = (gst + 1) / 2
+			sgst = gst - cgst
+		}
 	}
-	l.compute(inter)
+	l.taxable = taxable - l.backTaxable
+	l.cgst, l.sgst, l.igst = cgst-l.backCGST, sgst-l.backSGST, igst-l.backIGST
+	l.total = total - l.backTotal
 }
 
 func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
@@ -279,13 +289,27 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 	var no, totalText string
 	err = h.tx(q, resSale, authz.Edit, func(tx pgx.Tx) error {
 		if key != nil {
-			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+			replay := func() (bool, error) {
+				var owner uuid.UUID
+				err := tx.QueryRow(q.ctx, `SELECT id, sale_id, return_no, total::text FROM pos_returns WHERE idempotency_key = $1`, *key).Scan(&id, &owner, &no, &totalText)
+				if err == pgx.ErrNoRows {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				if owner != saleID {
+					return false, idem.ErrOtherTarget
+				}
+				return true, idem.SameTarget(q.ctx, tx, q.company, key, saleID, httpx.Raw(r))
+			}
+			if found, err := replay(); err != nil || found {
 				return err
 			}
-			err := tx.QueryRow(q.ctx, `SELECT id, return_no, total::text FROM pos_returns WHERE idempotency_key = $1`, *key).Scan(&id, &no, &totalText)
-			if err == nil {
-				return nil
-			} else if err != pgx.ErrNoRows {
+			if _, err := idem.HoldTarget(q.ctx, tx, q.company, key, saleID, httpx.Raw(r)); err != nil {
+				return err
+			}
+			if found, err := replay(); err != nil || found {
 				return err
 			}
 		}
@@ -400,6 +424,9 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 		}
 		var subtotal, cgst, sgst, igst, sum int64
 		for _, l := range lines {
+			if l.taxable < 0 || l.cgst < 0 || l.sgst < 0 || l.igst < 0 || l.total < 0 {
+				return conflict("over_refunded", "Sale "+saleNo+" has already been refunded for more than it cost. Reconcile it manually. This return was not saved.")
+			}
 			subtotal += l.taxable
 			cgst += l.cgst
 			sgst += l.sgst
@@ -473,10 +500,14 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 	var pgErr *pgconn.PgError
 	if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 		err = h.tx(q, resSale, authz.Edit, func(tx pgx.Tx) error {
-			if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+			var owner uuid.UUID
+			if err := tx.QueryRow(q.ctx, `SELECT id, sale_id, return_no, total::text FROM pos_returns WHERE idempotency_key = $1`, *key).Scan(&id, &owner, &no, &totalText); err != nil {
 				return err
 			}
-			return tx.QueryRow(q.ctx, `SELECT id, return_no, total::text FROM pos_returns WHERE idempotency_key = $1`, *key).Scan(&id, &no, &totalText)
+			if owner != saleID {
+				return idem.ErrOtherTarget
+			}
+			return idem.SameTarget(q.ctx, tx, q.company, key, saleID, httpx.Raw(r))
 		})
 	}
 	if err != nil {

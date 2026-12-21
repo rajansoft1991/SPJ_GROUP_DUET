@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/exportcap"
 	"spjerp/internal/httpx"
 	"spjerp/internal/masters"
 	"spjerp/internal/stock"
@@ -537,10 +538,10 @@ func (h *Handler) exportItems(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		truncated := len(list) > exportLimit
-		if truncated {
-			list = list[:exportLimit]
+		if len(list) > exportLimit {
+			return exportcap.ErrTooLarge
 		}
+		truncated := false
 		for _, it := range list {
 			onHand, status := "", "Active"
 			if it.OnHand != nil {
@@ -555,9 +556,6 @@ func (h *Handler) exportItems(w http.ResponseWriter, r *http.Request) {
 			_ = cw.Write([]string{tax.SafeCell(it.Code), tax.SafeCell(it.Name), map[string]string{"goods": "Goods", "service": "Service"}[it.Kind],
 				it.HSN, it.Unit, it.SalePrice, it.PurchasePrice, it.GSTRate, it.ReorderLevel, onHand, status})
 			n++
-		}
-		if truncated {
-			_ = cw.Write([]string{exportTruncated})
 		}
 		q.audit(tx, "inventory.items_exported", "item", "", map[string]any{"rows": n, "truncated": truncated})
 		return nil

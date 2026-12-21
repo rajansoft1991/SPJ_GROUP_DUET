@@ -61,7 +61,15 @@ function ImportDialog<T extends ImportRow>({ spec, onClose }: { spec: ImportSpec
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
   const [fileError, setFileError] = useState("");
   const [result, setResult] = useState<{ ok: boolean; committed: boolean; errors: ImportResultOf<T>["errors"]; docs: T[] } | null>(null);
-  const commitKey = useRef(crypto.randomUUID());
+  const commitKey = useRef("");
+  const intentKey = (csv: string) => {
+    const slot = `import:${companyId}:${spec.module}:${spec.path}:${csv.length}:${csv.slice(0, 80)}`;
+    const saved = sessionStorage.getItem(slot);
+    if (saved) return saved;
+    const made = crypto.randomUUID();
+    sessionStorage.setItem(slot, made);
+    return made;
+  };
   const word = (n: number) => `${n} ${n === 1 ? spec.noun[0] : spec.noun[1]}`;
 
   const template = useMutation({
@@ -74,7 +82,7 @@ function ImportDialog<T extends ImportRow>({ spec, onClose }: { spec: ImportSpec
         spec.path,
         "POST",
         { csv: file?.text ?? "", commit },
-        commit ? { "Idempotency-Key": commitKey.current } : undefined,
+        commit ? { "Idempotency-Key": (commitKey.current = intentKey(file?.text ?? "")) } : undefined,
       );
       return { ok: r.ok, committed: r.committed, errors: r.errors, docs: (r[spec.listKey] as T[] | undefined) ?? [] };
     },

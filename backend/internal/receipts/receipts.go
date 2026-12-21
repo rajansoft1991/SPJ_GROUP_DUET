@@ -300,15 +300,24 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	err = h.tx(q, authz.Create, func(tx pgx.Tx) error {
 		if key != nil {
+			replay := func() (bool, error) {
+				err := findKey(tx)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				status = http.StatusOK
+				return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
+			}
+			if found, err := replay(); err != nil || found {
+				return err
+			}
 			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
 				return err
 			}
-			err := findKey(tx)
-			if err == nil {
-				status = http.StatusOK
-				return nil
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
+			if found, err := replay(); err != nil || found {
 				return err
 			}
 		}

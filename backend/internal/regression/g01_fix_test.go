@@ -4,27 +4,28 @@ import (
 	"context"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 )
 
-// fixPresent reports whether the API under test was built from source that contains the fix.
-// The F07 baseline is an older API. Its run must still show the old defect, and it must not
-// leave a cash session open for the next test. The candidate must show the correction.
-func fixPresent(t *testing.T, rel, marker string) bool {
-	t.Helper()
-	src := os.Getenv("SPJ_REGRESSION_SRC")
-	if src == "" {
+// baselineAPI is true only for an F07 run of an older API. Those runs record the known defect.
+// Every other run, including a candidate whose source lost the fix, must meet the correction.
+// The source marker is not consulted, so a candidate cannot pass by looking like the baseline.
+func baselineAPI() bool {
+	switch os.Getenv("SPJ_REGRESSION_API_ROLE") {
+	case "baseline", "main41", "main42":
 		return true
 	}
-	b, err := os.ReadFile(filepath.Join(src, rel))
-	if err != nil {
-		t.Fatalf("read %s from the API checkout: %v", rel, err)
-	}
-	return strings.Contains(string(b), marker)
+	return false
+}
+
+func fixPresent(t *testing.T, rel, marker string) bool {
+	t.Helper()
+	_ = rel
+	_ = marker
+	return !baselineAPI()
 }
 
 // closePOS closes a cash session even when the test fails, so a later test can open its own.

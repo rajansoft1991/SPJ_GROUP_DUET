@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/exportcap"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
@@ -425,15 +426,20 @@ func (h *Handler) exportBank(w http.ResponseWriter, r *http.Request) {
 			  FROM shown JOIN branches b ON b.id = shown.branch_id
 			  LEFT JOIN payments p ON shown.source = $3 AND p.id = shown.source_id
 			 WHERE entry_date <= $2 AND (cleared_on IS NULL OR cleared_on > $2)
-			 ORDER BY entry_date, entry_no LIMIT `+strconv.Itoa(exportLimit), account, asOf, ledger.SourcePayment)
+			 ORDER BY entry_date, entry_no LIMIT `+strconv.Itoa(exportLimit+1), account, asOf, ledger.SourcePayment)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
+		n := 0
 		for rows.Next() {
 			var date, num, source, party, inst, branch, narr, dr, cr, cl string
 			if err := rows.Scan(&date, &num, &source, &party, &inst, &branch, &narr, &dr, &cr, &cl); err != nil {
 				return err
+			}
+			n++
+			if n > exportLimit {
+				return exportcap.ErrTooLarge
 			}
 			_ = cw.Write([]string{date, num, sourceLabels[source], tax.SafeCell(party), tax.SafeCell(inst), branch, tax.SafeCell(narr),
 				blankZero(dr), blankZero(cr), cl})

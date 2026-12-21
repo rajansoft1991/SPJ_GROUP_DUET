@@ -18,6 +18,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
+	"spjerp/internal/listbranch"
 	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -289,15 +290,24 @@ func (h *Handler) createInvoice(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusCreated
 	err = h.tx(q, resInvoice, authz.Create, func(tx pgx.Tx) error {
 		if key != nil { // a repeated submit returns the invoice the first one made
+			replay := func() (bool, error) {
+				err := tx.QueryRow(q.ctx, `SELECT id FROM sales_invoices WHERE idempotency_key = $1`, *key).Scan(&id)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				status = http.StatusOK
+				return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
+			}
+			if found, err := replay(); err != nil || found {
+				return err
+			}
 			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
 				return err
 			}
-			err := tx.QueryRow(q.ctx, `SELECT id FROM sales_invoices WHERE idempotency_key = $1`, *key).Scan(&id)
-			if err == nil {
-				status = http.StatusOK
-				return nil
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
+			if found, err := replay(); err != nil || found {
 				return err
 			}
 		}
@@ -859,11 +869,10 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 	if len(f.search) > 80 {
 		f.search = f.search[:80]
 	}
-	f.branch = q.scope.Branch // the working branch narrows every list
-	if b := v.Get("branch"); b != "" && f.branch == nil {
-		if id, err := uuid.Parse(b); err == nil {
-			f.branch = &id
-		}
+	var branchMsg string
+	f.branch, branchMsg = listbranch.Parse(r, q.scope.Branch)
+	if branchMsg != "" {
+		bad["branch"] = branchMsg
 	}
 	return f, bad
 }
@@ -921,6 +930,9 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 	var postedValue, outstanding string
 	var total int
 	err := h.tx(q, resInvoice, authz.View, func(tx pgx.Tx) error {
+		if err := listbranch.Confirm(q.ctx, tx, q.company, f.branch); err != nil {
+			return err
+		}
 		rows, err := tx.Query(q.ctx, `SELECT i.status, count(*) FROM sales_invoices i WHERE `+listWhere+` GROUP BY i.status`, f.args()...)
 		if err != nil {
 			return err

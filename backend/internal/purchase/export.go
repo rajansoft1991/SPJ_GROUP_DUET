@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/exportcap"
+	"spjerp/internal/listbranch"
 	"spjerp/internal/httpx"
 	"spjerp/internal/tax"
 )
@@ -32,6 +34,9 @@ func (h *Handler) exportBills(w http.ResponseWriter, r *http.Request) {
 	_ = cw.Write(header)
 	n := 0
 	err := h.tx(q, resBill, authz.Download, func(tx pgx.Tx) error {
+		if err := listbranch.Confirm(q.ctx, tx, q.company, f.branch); err != nil {
+			return err
+		}
 		rows, err := tx.Query(q.ctx, `
 			SELECT COALESCE(p.bill_no, 'Draft'), p.status, to_char(p.bill_date, 'YYYY-MM-DD'), p.supplier->>'name',
 			       COALESCE(p.supplier->>'gstin', ''), p.supplier_invoice_no, to_char(p.supplier_invoice_date, 'YYYY-MM-DD'),
@@ -39,7 +44,7 @@ func (h *Handler) exportBills(w http.ResponseWriter, r *http.Request) {
 			       p.subtotal::text, p.cgst::text, p.sgst::text, p.igst::text, p.round_off::text, p.total::text, COALESCE(p.reference, '')
 			  FROM purchase_bills p JOIN branches b ON b.id = p.branch_id
 			 WHERE `+listWhere+` AND ($7 = '' OR p.status = $7)
-			 ORDER BY p.bill_date, p.bill_no NULLS LAST LIMIT `+fmt.Sprint(exportLimit), append(f.args(), f.status)...)
+			 ORDER BY p.bill_date, p.bill_no NULLS LAST LIMIT `+fmt.Sprint(exportLimit+1), append(f.args(), f.status)...)
 		if err != nil {
 			return err
 		}
@@ -60,6 +65,9 @@ func (h *Handler) exportBills(w http.ResponseWriter, r *http.Request) {
 			}
 			_ = cw.Write(rec)
 			n++
+			if n > exportLimit {
+				return exportcap.ErrTooLarge
+			}
 		}
 		if err := rows.Err(); err != nil {
 			return err

@@ -22,6 +22,21 @@ var ErrMismatch = &httpx.Problem{
 	Message: "This request key was already used for a different document. The earlier document was not changed.",
 }
 
+// ErrUnverified is a key saved before request bodies were recorded. The first retry must not
+// decide what the original request was.
+var ErrUnverified = &httpx.Problem{
+	Status:  http.StatusConflict,
+	Code:    "idempotency_unverified",
+	Message: "This request key was used before the original request was recorded. Check the earlier document before trying again. Nothing was changed.",
+}
+
+// ErrOtherTarget is a key already used for a different document than the one in the address.
+var ErrOtherTarget = &httpx.Problem{
+	Status:  http.StatusConflict,
+	Code:    "idempotency_other_target",
+	Message: "This request key was already used for a different document. Nothing was changed.",
+}
+
 // Hash is the identity of a JSON body. Key order and spacing do not change it.
 func Hash(raw []byte) string {
 	var v any
@@ -70,7 +85,8 @@ func Save(ctx context.Context, tx pgx.Tx, company, key uuid.UUID, result string)
 	return err
 }
 
-// Same refuses a key whose saved body is not this one. A key saved before bodies were kept has no row, and is left as it was.
+// Same refuses a key whose saved body is not this one. A key saved before bodies were kept has
+// no row: the retry is refused and the missing fingerprint is not filled in from this request.
 func Same(ctx context.Context, tx pgx.Tx, company uuid.UUID, key *uuid.UUID, raw []byte) error {
 	if key == nil {
 		return nil
@@ -78,7 +94,7 @@ func Same(ctx context.Context, tx pgx.Tx, company uuid.UUID, key *uuid.UUID, raw
 	var stored string
 	err := tx.QueryRow(ctx, `SELECT payload_hash FROM request_keys WHERE company_id = $1 AND key = $2`, company, *key).Scan(&stored)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return ErrUnverified
 	}
 	if err != nil {
 		return err
@@ -87,6 +103,41 @@ func Same(ctx context.Context, tx pgx.Tx, company uuid.UUID, key *uuid.UUID, raw
 		return ErrMismatch
 	}
 	return nil
+}
+
+// HashTarget is the identity of a request aimed at one document. The same body sent to another
+// document is a different request.
+func HashTarget(target uuid.UUID, raw []byte) string {
+	return Hash(append([]byte(target.String()+"\n"), raw...))
+}
+
+// HoldTarget records a key together with the document in the address.
+func HoldTarget(ctx context.Context, tx pgx.Tx, company uuid.UUID, key *uuid.UUID, target uuid.UUID, raw []byte) (bool, error) {
+	if key == nil {
+		return false, nil
+	}
+	return Claim(ctx, tx, company, *key, HashTarget(target, raw))
+}
+
+// SameTarget accepts a replay aimed at the same document. A fingerprint saved before the
+// address was part of the identity is accepted only when it matches the body and the caller
+// has already checked that the saved document is this target.
+func SameTarget(ctx context.Context, tx pgx.Tx, company uuid.UUID, key *uuid.UUID, target uuid.UUID, raw []byte) error {
+	if key == nil {
+		return nil
+	}
+	var stored string
+	err := tx.QueryRow(ctx, `SELECT payload_hash FROM request_keys WHERE company_id = $1 AND key = $2`, company, *key).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUnverified
+	}
+	if err != nil {
+		return err
+	}
+	if stored == HashTarget(target, raw) || stored == Hash(raw) {
+		return nil
+	}
+	return ErrMismatch
 }
 
 // Load reads the answer saved for a key.

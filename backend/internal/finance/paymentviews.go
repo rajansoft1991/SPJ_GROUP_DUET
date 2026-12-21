@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/exportcap"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
@@ -439,13 +440,16 @@ func (h *Handler) exportPayments(w http.ResponseWriter, r *http.Request) {
 	err := h.tx(q, resPayment, authz.Download, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, paymentRowSelect+`
 			 WHERE `+paymentWhere+` AND ($7 = '' OR p.status = $7)
-			 ORDER BY p.payment_date, p.created_at LIMIT `+strconv.Itoa(exportLimit), append(f.args(), f.status)...)
+			 ORDER BY p.payment_date, p.created_at LIMIT `+strconv.Itoa(exportLimit+1), append(f.args(), f.status)...)
 		if err != nil {
 			return err
 		}
 		list, err := pgx.CollectRows(rows, scanPaymentRow)
 		if err != nil {
 			return err
+		}
+		if len(list) > exportLimit {
+			return exportcap.ErrTooLarge
 		}
 		for _, x := range list {
 			num := ""

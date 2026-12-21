@@ -241,7 +241,13 @@ func (h *Handler) importBills(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	var key *uuid.UUID
 	if in.Commit {
-		if k, err := uuid.Parse(r.Header.Get("Idempotency-Key")); err == nil {
+		if raw := strings.TrimSpace(r.Header.Get("Idempotency-Key")); raw != "" {
+			k, err := uuid.Parse(raw)
+			if err != nil {
+				httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+					map[string]string{"idempotencyKey": "The import key is not valid. Nothing was saved."})
+				return
+			}
 			key = &k
 		}
 	}

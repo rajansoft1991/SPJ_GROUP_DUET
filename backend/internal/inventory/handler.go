@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -23,6 +22,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
+	"spjerp/internal/listbranch"
 	"spjerp/internal/ledger"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -215,7 +215,7 @@ func (h *Handler) companyBranches(q *req) ([]branchInfo, error) {
 
 // stockBranches lists the branches whose stock the caller may see, narrowed to the working branch
 // or to one asked for: the columns of the stock summary and the scope of the ledger.
-func (h *Handler) stockBranches(q *req, a authz.Action, asked string) ([]branchInfo, error) {
+func (h *Handler) stockBranches(q *req, a authz.Action, _ string) ([]branchInfo, error) {
 	all, ids := q.perms.Branches(resLedger, a)
 	list, err := h.companyBranches(q)
 	if err != nil {
@@ -225,24 +225,20 @@ func (h *Handler) stockBranches(q *req, a authz.Action, asked string) ([]branchI
 	for _, id := range ids {
 		allowed[id] = true
 	}
-	var want *uuid.UUID
-	if q.scope.Branch != nil {
-		want = q.scope.Branch
-	} else if strings.TrimSpace(asked) != "" {
-		id, err := uuid.Parse(asked)
-		if err != nil {
-			return nil, errBadBranch
-		}
+	want, msg := listbranch.Parse(q.r, q.scope.Branch)
+	if msg != "" {
+		return nil, errBadBranch
+	}
+	if want != nil {
 		found := false
 		for _, b := range list {
-			if b.ID == id && (all || allowed[b.ID]) {
+			if b.ID == *want && b.Active && (all || allowed[b.ID]) {
 				found = true
 			}
 		}
 		if !found {
 			return nil, errBadBranch
 		}
-		want = &id
 	}
 	out := []branchInfo{}
 	for _, b := range list {

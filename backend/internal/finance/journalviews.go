@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/exportcap"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
@@ -434,7 +435,7 @@ func (h *Handler) exportJournals(w http.ResponseWriter, r *http.Request) {
 			  LEFT JOIN customers c ON l.party_type = 'customer' AND c.id = l.party_id
 			  LEFT JOIN suppliers s ON l.party_type = 'supplier' AND s.id = l.party_id
 			 WHERE `+journalWhere+` AND ($6 = '' OR x.status = $6)
-			 ORDER BY x.entry_date, x.created_at, l.line_no LIMIT `+strconv.Itoa(exportLimit), append(f.args(), f.status)...)
+			 ORDER BY x.entry_date, x.created_at, l.line_no LIMIT `+strconv.Itoa(exportLimit+1), append(f.args(), f.status)...)
 		if err != nil {
 			return err
 		}
@@ -455,6 +456,9 @@ func (h *Handler) exportJournals(w http.ResponseWriter, r *http.Request) {
 			_ = cw.Write([]string{date, num, sourceLabels[source], label, branch, tax.SafeCell(narr), tax.SafeCell(code), tax.SafeCell(name),
 				tax.SafeCell(party), blankZero(dr), blankZero(cr), tax.SafeCell(note)})
 			n++
+			if n > exportLimit {
+				return exportcap.ErrTooLarge
+			}
 		}
 		if err := rows.Err(); err != nil {
 			return err
