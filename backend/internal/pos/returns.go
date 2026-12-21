@@ -13,6 +13,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -278,6 +279,9 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 	var no, totalText string
 	err = h.tx(q, resSale, authz.Edit, func(tx pgx.Tx) error {
 		if key != nil {
+			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
 			err := tx.QueryRow(q.ctx, `SELECT id, return_no, total::text FROM pos_returns WHERE idempotency_key = $1`, *key).Scan(&id, &no, &totalText)
 			if err == nil {
 				return nil
@@ -469,6 +473,9 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 	var pgErr *pgconn.PgError
 	if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 		err = h.tx(q, resSale, authz.Edit, func(tx pgx.Tx) error {
+			if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
 			return tx.QueryRow(q.ctx, `SELECT id, return_no, total::text FROM pos_returns WHERE idempotency_key = $1`, *key).Scan(&id, &no, &totalText)
 		})
 	}

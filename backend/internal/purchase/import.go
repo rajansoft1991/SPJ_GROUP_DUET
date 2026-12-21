@@ -1,6 +1,7 @@
 package purchase
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
@@ -43,6 +45,7 @@ var importField = map[string]string{
 type importError = csvimport.Error
 
 var errDryRun = errors.New("dry run")
+var errImportReplay = errors.New("import replay")
 
 func (h *Handler) importTemplate(w http.ResponseWriter, r *http.Request) {
 	day := tax.Today().Format(tax.DateLayout)
@@ -236,8 +239,31 @@ func (h *Handler) importBills(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
+	var key *uuid.UUID
+	if in.Commit {
+		if k, err := uuid.Parse(r.Header.Get("Idempotency-Key")); err == nil {
+			key = &k
+		}
+	}
+	var replay string
 	var out []importedBill
 	err := h.tx(q, resBill, authz.Import, func(tx pgx.Tx) error {
+		if key != nil {
+			held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+			if err != nil {
+				return err
+			}
+			if held {
+				replay, err = idem.Load(q.ctx, tx, q.company, *key)
+				if err != nil {
+					return err
+				}
+				if replay == "" {
+					return errors.New("the earlier import left no answer")
+				}
+				return errImportReplay
+			}
+		}
 		items := map[string]*importItem{}
 		seen := map[string]int{} // supplier + invoice no + FY -> first row, to catch a bill twice in the file
 		for _, g := range groups {
@@ -324,8 +350,21 @@ func (h *Handler) importBills(w http.ResponseWriter, r *http.Request) {
 			return errDryRun // nothing is kept
 		}
 		q.audit(tx, "purchase.bills_imported", "purchase_bill", "", map[string]any{"bills": len(out)})
+		if key != nil {
+			saved, err := json.Marshal(map[string]any{"ok": true, "committed": true, "errors": []importError{}, "bills": out})
+			if err != nil {
+				return err
+			}
+			return idem.Save(q.ctx, tx, q.company, *key, string(saved))
+		}
 		return nil
 	})
+	if errors.Is(err, errImportReplay) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(replay))
+		return
+	}
 	if duplicateInvoice(err) {
 		err = errDuplicate
 	}

@@ -14,6 +14,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -442,6 +443,9 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 	var change int64
 	err = h.tx(q, resSale, authz.Create, func(tx pgx.Tx) error {
 		if key != nil {
+			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
 			var existing uuid.UUID
 			err := tx.QueryRow(q.ctx, `SELECT id, sale_no, total::text, (change_due * 100)::bigint FROM pos_sales WHERE idempotency_key = $1`, *key).
 				Scan(&existing, &no, &totalText, &change)
@@ -562,6 +566,9 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 	if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 		// The same sale was sent twice at once; answer with the one that was saved.
 		err = h.tx(q, resSale, authz.Create, func(tx pgx.Tx) error {
+			if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
 			return tx.QueryRow(q.ctx, `SELECT id, sale_no, total::text, (change_due * 100)::bigint FROM pos_sales WHERE idempotency_key = $1`, *key).
 				Scan(&id, &no, &totalText, &change)
 		})

@@ -15,6 +15,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
@@ -369,6 +370,9 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusCreated
 	err = h.tx(q, resBill, authz.Create, func(tx pgx.Tx) error {
 		if key != nil { // a repeated submit returns the bill the first one made
+			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
 			err := tx.QueryRow(q.ctx, `SELECT id FROM purchase_bills WHERE idempotency_key = $1`, *key).Scan(&id)
 			if err == nil {
 				status = http.StatusOK
@@ -406,6 +410,9 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		// A simultaneous submit with the same key got there first: answer with its bill.
 		status = http.StatusOK
 		err = h.tx(q, resBill, authz.Create, func(tx pgx.Tx) error {
+			if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
 			return tx.QueryRow(q.ctx, `SELECT id FROM purchase_bills WHERE idempotency_key = $1`, *key).Scan(&id)
 		})
 	}

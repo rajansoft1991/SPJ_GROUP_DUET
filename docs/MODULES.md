@@ -233,8 +233,8 @@ flowchart TD
 
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 
-- Go packages: `internal/audit`, `internal/config`, `internal/db`, `internal/httpx`, `internal/mail`, `internal/testdb`
-- Tables: `audit_log`, `security_incidents`
+- Go packages: `internal/audit`, `internal/config`, `internal/db`, `internal/httpx`, `internal/idem`, `internal/mail`, `internal/testdb`
+- Tables: `audit_log`, `request_keys`, `security_incidents`
 - Frontend: `app/c/[companyId]/admin/audit`
 
 **Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
@@ -313,7 +313,7 @@ flowchart TD
 
 - Go packages: `internal/pos`, `internal/sales`
 - Tables: `customers`, `document_emails`, `pos_return_lines`, `pos_returns`, `pos_sale_lines`, `pos_sales`, `pos_sessions`, `sales_invoice_lines`, `sales_invoices`
-- Frontend: `app/c/[companyId]/pos`, `app/c/[companyId]/sales`, `components/pos`, `components/sales`, `lib/pos.ts`, `lib/sales.ts`
+- Frontend: `app/c/[companyId]/pos`, `app/c/[companyId]/sales`, `components/pos`, `components/sales`, `lib/pos-money.test.ts`, `lib/pos-refund.test.ts`, `lib/pos.ts`, `lib/sales.ts`
 
 **Orders and notes** (`trade-documents`, layer 4). Quotations, sales and purchase orders, and credit and debit notes against sales and purchase documents.
 

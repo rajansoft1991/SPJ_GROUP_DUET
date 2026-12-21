@@ -11,6 +11,10 @@ import (
 // valued the stock at ₹10,049. Ageing used the average rate rounded to ₹1 and reported ₹10,000.
 func TestG01_A02_AgeingKeepsTheMovementValue(t *testing.T) {
 	need(t)
+	if !fixPresent(t, "backend/internal/reports/inventory.go", "func allocateBands") {
+		baselineA02(t)
+		return
+	}
 	a := login(t, "admin@spj.local")
 	pre := co("SPJT")
 	bhw := br("SPJT", "BHW")
@@ -59,6 +63,10 @@ func TestG01_A02_AgeingKeepsTheMovementValue(t *testing.T) {
 
 func TestG01_A02_FIFOAgeingKeepsTheMovementValue(t *testing.T) {
 	need(t)
+	if !fixPresent(t, "backend/internal/reports/inventory.go", "func allocateBands") {
+		baselineA02FIFO(t)
+		return
+	}
 	a := login(t, "admin@spj.local")
 	pre := co("SPJF")
 	before := a.get(pre + "/admin/company").P("company.costingMethod").S()

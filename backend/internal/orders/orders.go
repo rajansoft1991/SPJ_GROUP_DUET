@@ -14,6 +14,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
@@ -360,6 +361,9 @@ func (h *Handler) create(k *kind) http.HandlerFunc {
 		}
 		err = h.tx(q, k.resource, authz.Create, func(tx pgx.Tx) error {
 			if key != nil {
+				if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+					return err
+				}
 				err := findKey(tx)
 				if err == nil {
 					status = http.StatusOK
@@ -377,7 +381,12 @@ func (h *Handler) create(k *kind) http.HandlerFunc {
 		var pgErr *pgconn.PgError
 		if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 			status = http.StatusOK
-			err = h.tx(q, k.resource, authz.Create, findKey)
+			err = h.tx(q, k.resource, authz.Create, func(tx pgx.Tx) error {
+				if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+					return err
+				}
+				return findKey(tx)
+			})
 		}
 		if err != nil {
 			fail(w, r, err)

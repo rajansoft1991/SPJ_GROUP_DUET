@@ -13,6 +13,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -577,12 +578,35 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusForbidden, "forbidden", "You may not make production orders at this branch.")
 		return
 	}
+	var key *uuid.UUID
+	if k, err := uuid.Parse(r.Header.Get("Idempotency-Key")); err == nil {
+		key = &k
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
+	status := http.StatusCreated
+	var replay string
 	err = h.tx(q, resOrder, authz.Create, func(tx pgx.Tx) error {
+		if key != nil {
+			held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+			if err != nil {
+				return err
+			}
+			if held {
+				replay, err = idem.Load(q.ctx, tx, q.company, *key)
+				if err != nil {
+					return err
+				}
+				if replay == "" {
+					return errors.New("the earlier production order left no answer")
+				}
+				status = http.StatusOK
+				return errReplay
+			}
+		}
 		if err := h.resolve(q, tx, &p); err != nil {
 			return err
 		}
@@ -598,14 +622,23 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		q.audit(tx, "manufacturing.production_order_created", "production_order", id.String(), p.details())
+		if key != nil {
+			return idem.Save(q.ctx, tx, q.company, *key, id.String())
+		}
 		return nil
 	})
+	if errors.Is(err, errReplay) {
+		httpx.JSON(w, status, map[string]any{"id": replay})
+		return
+	}
 	if err != nil {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+	httpx.JSON(w, status, map[string]any{"id": id})
 }
+
+var errReplay = errors.New("repeated request")
 
 type lockedOrder struct {
 	branch uuid.UUID

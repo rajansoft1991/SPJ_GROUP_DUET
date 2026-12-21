@@ -8,7 +8,7 @@ import { ArrowLeft, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { QRCodeSVG } from "qrcode.react";
-import { formatAmount, stateName, trimZeros, usePOS, usePOSCall, type SaleResponse } from "@/lib/pos";
+import { formatAmount, formatFixed, parseFixed, stateName, trimZeros, usePOS, usePOSCall, type SaleResponse } from "@/lib/pos";
 import { formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Alert } from "@/components/ui/display";
@@ -85,16 +85,17 @@ function Paper({ d, copy }: { d: SaleResponse; copy: number }) {
   const cancelled = s.status === "cancelled";
   // GST summary by rate, as the receipt shows it.
   const inter = s.inter;
-  const byRate = new Map<string, { taxable: number; cgst: number; sgst: number; igst: number }>();
+  const byRate = new Map<string, { taxable: bigint; cgst: bigint; sgst: bigint; igst: bigint }>();
+  const paise = (s: string) => parseFixed(s, 2) ?? BigInt(0);
   for (const l of d.lines) {
-    const r = byRate.get(l.gstRate) ?? { taxable: 0, cgst: 0, sgst: 0, igst: 0 };
-    r.taxable += Number(l.taxable);
-    r.cgst += Number(l.cgst);
-    r.sgst += Number(l.sgst);
-    r.igst += Number(l.igst);
+    const r = byRate.get(l.gstRate) ?? { taxable: BigInt(0), cgst: BigInt(0), sgst: BigInt(0), igst: BigInt(0) };
+    r.taxable += paise(l.taxable);
+    r.cgst += paise(l.cgst);
+    r.sgst += paise(l.sgst);
+    r.igst += paise(l.igst);
     byRate.set(l.gstRate, r);
   }
-  const m = (n: number) => formatAmount(n.toFixed(2));
+  const m = (n: bigint) => formatAmount(formatFixed(n, 2));
   const dash = "my-1.5 border-t border-dashed border-neutral-500";
 
   return (

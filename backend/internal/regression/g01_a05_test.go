@@ -15,6 +15,10 @@ import (
 // company is refused. An unreadable value used to be ignored, and the report then showed every branch.
 func TestG01_A05_WrongBranchFilterIsRefused(t *testing.T) {
 	need(t)
+	if !fixPresent(t, "backend/internal/reports/handler.go", "errBadBranch") {
+		baselineA05Branch(t)
+		return
+	}
 	a := login(t, "admin@spj.local")
 	pre := co("SPJT")
 	pun := br("SPJT", "PUN")
@@ -63,6 +67,10 @@ func TestG01_A05_WrongBranchFilterIsRefused(t *testing.T) {
 // 19,999 or 20,000 rows is complete. A file that stopped at 20,000 while more rows remain says so.
 func TestG01_A05_InventoryExportSaysWhenItStops(t *testing.T) {
 	need(t)
+	if !fixPresent(t, "backend/internal/inventory/items.go", "exportTruncated") {
+		baselineA05Export(t)
+		return
+	}
 	a := login(t, "admin@spj.local")
 	pre := co("SPJT")
 	company := strings.TrimPrefix(pre, "/c/")

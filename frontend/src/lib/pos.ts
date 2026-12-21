@@ -272,6 +272,11 @@ export function lineMath(qty: string, price: string, discountPct: string, gstRat
   return { total, taxable, cgst, sgst: gst - cgst, igst: N(0) };
 }
 
+/** Adds money strings in paise. A bad amount counts as zero, so a receipt line cannot turn the sum into NaN. */
+export function sumMoney(values: string[]) {
+  return values.reduce((sum, v) => sum + (parseFixed(v, 2) ?? N(0)), N(0));
+}
+
 /** Rounds paise to the nearest rupee, half up, as the bill total is. */
 export const roundRupee = (paise: bigint) => ((paise + N(50)) / N(100)) * N(100);
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Download, FileUp, Upload } from "lucide-react";
 import { toast } from "sonner";
@@ -61,6 +61,7 @@ function ImportDialog<T extends ImportRow>({ spec, onClose }: { spec: ImportSpec
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
   const [fileError, setFileError] = useState("");
   const [result, setResult] = useState<{ ok: boolean; committed: boolean; errors: ImportResultOf<T>["errors"]; docs: T[] } | null>(null);
+  const commitKey = useRef(crypto.randomUUID());
   const word = (n: number) => `${n} ${n === 1 ? spec.noun[0] : spec.noun[1]}`;
 
   const template = useMutation({
@@ -69,7 +70,12 @@ function ImportDialog<T extends ImportRow>({ spec, onClose }: { spec: ImportSpec
   });
   const run = useMutation({
     mutationFn: async (commit: boolean) => {
-      const r = await call<ImportResultOf<T>>(spec.path, "POST", { csv: file?.text ?? "", commit });
+      const r = await call<ImportResultOf<T>>(
+        spec.path,
+        "POST",
+        { csv: file?.text ?? "", commit },
+        commit ? { "Idempotency-Key": commitKey.current } : undefined,
+      );
       return { ok: r.ok, committed: r.committed, errors: r.errors, docs: (r[spec.listKey] as T[] | undefined) ?? [] };
     },
     onSuccess: (r) => {
@@ -92,6 +98,7 @@ function ImportDialog<T extends ImportRow>({ spec, onClose }: { spec: ImportSpec
       setFileError("The file is larger than 900 KB. Split it into smaller files.");
       return;
     }
+    commitKey.current = crypto.randomUUID();
     setFile({ name: f.name, text: await f.text() });
   };
 

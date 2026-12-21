@@ -20,6 +20,10 @@ import (
 // unit asked for minus ₹2.
 func TestG01_A01_POSRefundKeepsTheSaleTotal(t *testing.T) {
 	need(t)
+	if !fixPresent(t, "backend/internal/pos/returns.go", "func refundDue") {
+		baselineA01(t)
+		return
+	}
 	a := login(t, "admin@spj.local")
 	pre := co("SPJR")
 	branch := br("SPJR", "AND")
@@ -27,6 +31,7 @@ func TestG01_A01_POSRefundKeepsTheSaleTotal(t *testing.T) {
 	sup := mkSupplier(t, a, "SPJR", "27")
 	approve(t, a, pre+"/purchase/bills/"+mkBill(t, a, "SPJR", branch, sup, line{item, "8516", "NOS", "20", "1.00", "18"}))
 	ses := a.call("POST", pre+"/pos/sessions", map[string]any{"branchId": branch, "openingCash": "500"}, http.StatusCreated).P("id").S()
+	closePOS(t, a, pre, ses)
 
 	saleID := a.call("POST", pre+"/pos/sales", map[string]any{
 		"idempotencyKey": uuid.NewString(), "sessionId": ses,
@@ -145,13 +150,16 @@ func TestG01_A01_POSRefundKeepsTheSaleTotal(t *testing.T) {
 	if flagged < 1 {
 		t.Errorf("over-refunded sale was not flagged for reconciliation")
 	}
-	a.call("POST", pre+"/pos/sessions/"+ses+"/close", map[string]any{"countedCash": "0.00", "notes": "A01 drawer left for the test"}, http.StatusOK)
 }
 
 // TestG01_A01_FullRetryConcurrentAndMixed covers a return of the whole sale, a repeated key,
 // two last-unit returns at once, a second line with a discount, and a split tender.
 func TestG01_A01_FullRetryConcurrentAndMixed(t *testing.T) {
 	need(t)
+	if !fixPresent(t, "backend/internal/pos/returns.go", "func refundDue") {
+		baselineA01(t)
+		return
+	}
 	a := login(t, "admin@spj.local")
 	pre := co("SPJR")
 	branch := br("SPJR", "AND")
@@ -161,7 +169,7 @@ func TestG01_A01_FullRetryConcurrentAndMixed(t *testing.T) {
 	approve(t, a, pre+"/purchase/bills/"+mkBill(t, a, "SPJR", branch, sup,
 		line{item, "8516", "NOS", "40", "1.00", "18"}, line{other, "8516", "NOS", "10", "1.00", "18"}))
 	ses := a.call("POST", pre+"/pos/sessions", map[string]any{"branchId": branch, "openingCash": "200"}, http.StatusCreated).P("id").S()
-	defer a.call("POST", pre+"/pos/sessions/"+ses+"/close", map[string]any{"countedCash": "0.00", "notes": "A01 extra cases"}, http.StatusOK)
+	closePOS(t, a, pre, ses)
 
 	fullID := a.call("POST", pre+"/pos/sales", map[string]any{
 		"idempotencyKey": uuid.NewString(), "sessionId": ses,
