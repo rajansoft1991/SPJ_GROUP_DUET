@@ -35,6 +35,8 @@ import { useTrackedChanges } from "@/lib/unsaved";
 import { PageHeader } from "@/components/shell/page-header";
 import { SupplierDialog, type PickedSupplier } from "./suppliers";
 import { KeepOpen } from "@/components/documents/shared";
+import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { addDays, fieldErrors, formError, Loaded, Lookup, PurchasePage, supplierStateLabel } from "./shared";
 
 /** New bill, or a draft to edit. */
@@ -140,7 +142,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
         }))
       : [blankLine()],
   );
-  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const identity = useRequestIdentity();
   const [newSupplier, setNewSupplier] = useState(false);
 
   const branch = options.branches.find((b) => b.id === branchId);
@@ -196,9 +198,10 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
 
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
+      assertRequestIdentity(!bill, identity.key);
       const { id } = bill
         ? await call<{ id: string }>(`bills/${bill.id}`, "PUT", body)
-        : await call<{ id: string }>("bills", "POST", body, { "Idempotency-Key": idempotencyKey });
+        : await call<{ id: string }>("bills", "POST", body, { "Idempotency-Key": identity.key });
       if (!approve) return { id, number: null, approveError: null };
       try {
         const { number } = await call<{ number: string }>(`bills/${id}/approve`, "POST");
@@ -218,6 +221,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
   const tracked = useTrackedChanges(body, save.isSuccess);
   // Nothing is sent while the branch or type still has to be chosen, or may no longer be used.
   const submit = (approve: boolean) => {
+    if (!bill && !identity.ready) return;
     if (!entry.blocked && !save.isPending) save.mutate(approve);
   };
   const errors = fieldErrors(save.error);
@@ -244,6 +248,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
           A different price adjusts the stock value of those goods.
         </Alert>
       )}
+      {!bill && <RequestIdentityAlert error={identity.error} onRetry={identity.retry} />}
       {stale ? (
         <Alert tone="error" title="Someone else saved this bill after you opened it">
           <p>Reload it to see their changes; what you typed here will be lost.</p>
@@ -716,11 +721,11 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
           <Link href={href(bill ? `purchase/bills/${bill.id}` : "purchase/bills")} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={entry.blocked} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={entry.blocked || (!bill && !identity.ready)} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || entry.blocked} onClick={() => submit(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || entry.blocked || (!bill && !identity.ready)} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

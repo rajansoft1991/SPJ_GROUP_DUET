@@ -236,11 +236,12 @@ function UnitDialog({ unit, onClose }: { unit: UnitOfMeasure | null; onClose: ()
             disabled={!!unit || save.isPending}
             value={code}
             aria-invalid={!!codeError}
+            aria-describedby={codeError ? "uom-code-error" : "uom-code-hint"}
             onChange={(e) => setCode(e.target.value.toUpperCase())}
           />
         </Field>
         <Field label="Name" htmlFor="uom-name" error={errors.name}>
-          <Input id="uom-name" maxLength={60} required disabled={save.isPending} value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
+          <Input id="uom-name" maxLength={60} required disabled={save.isPending} value={name} aria-invalid={!!errors.name} aria-describedby={errors.name ? "uom-name-error" : undefined} onChange={(e) => setName(e.target.value)} />
         </Field>
         <button type="submit" className="hidden" />
       </form>

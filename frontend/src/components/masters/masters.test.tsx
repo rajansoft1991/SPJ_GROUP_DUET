@@ -238,7 +238,22 @@ describe("Units of measure", () => {
     await userEvent.clear(code);
     await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
     expect(within(dialog).getByText("Enter 2 to 8 capital letters, such as KGS.")).toBeTruthy();
+    expect(code.getAttribute("aria-describedby")).toBe("uom-code-error");
+    expect(document.getElementById("uom-code-error")?.textContent).toBe("Enter 2 to 8 capital letters, such as KGS.");
     expect(server.mutations()).toHaveLength(0);
+  });
+
+  it("associates a refused unit code with the field and keeps keyboard focus on the form", async () => {
+    const dialog = await openAdd();
+    const code = within(dialog).getByLabelText("Code") as HTMLInputElement;
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    expect(within(dialog).getByRole("alert").textContent).toBe("Enter 2 to 8 capital letters, such as KGS.");
+    expect(code.getAttribute("aria-invalid")).toBe("true");
+    expect(code.getAttribute("aria-describedby")).toBe("uom-code-error");
+    code.focus();
+    expect(document.activeElement).toBe(code);
+    await userEvent.tab();
+    expect(document.activeElement).toBe(within(dialog).getByLabelText("Name"));
   });
 
   it("puts a valid lower-case code in capitals and adds it", async () => {

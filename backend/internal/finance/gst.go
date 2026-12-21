@@ -245,23 +245,37 @@ type gstState struct {
 	Branches []string `json:"branches"`
 }
 
+// gstReturnMonth is the month of a GST return. An omitted month is the Indian month before today.
+// The first of this month is used, so a 31st does not skip into the current month. An explicit
+// month is kept. A month after the current Indian month is refused.
+func gstReturnMonth(today time.Time, requested string) (string, time.Time, error) {
+	if requested == "" {
+		first := time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, time.UTC)
+		start := first.AddDate(0, -1, 0)
+		return start.Format("2006-01"), start, nil
+	}
+	start, err := time.Parse("2006-01", requested)
+	if err != nil {
+		return "", time.Time{}, invalid(map[string]string{"month": "Use a month like 2026-11."})
+	}
+	thisMonth := time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, time.UTC)
+	if start.After(thisMonth) {
+		return "", time.Time{}, invalid(map[string]string{"month": "The month cannot be in the future."})
+	}
+	return requested, start, nil
+}
+
 // gstScope reads the month and state of registration and the branches in it. A user whose right
 // does not cover every branch of the state cannot see its return.
 func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, []gstState, error) {
 	var g gstQuery
 	v := r.URL.Query()
 	today := tax.Today()
-	g.month = v.Get("month")
-	if g.month == "" {
-		g.month = today.AddDate(0, -1, 0).Format("2006-01") // the return usually being prepared: last month
-	}
-	start, err := time.Parse("2006-01", g.month)
+	month, start, err := gstReturnMonth(today, v.Get("month"))
 	if err != nil {
-		return g, nil, invalid(map[string]string{"month": "Use a month like 2026-11."})
+		return g, nil, err
 	}
-	if start.After(today) {
-		return g, nil, invalid(map[string]string{"month": "The month cannot be in the future."})
-	}
+	g.month = month
 	g.from, g.to = start, start.AddDate(0, 1, -1)
 	var companyGSTIN string
 	if err := h.pool.QueryRow(q.ctx, `SELECT COALESCE(tax_id, '') FROM companies WHERE id = $1`, q.company).Scan(&companyGSTIN); err != nil {

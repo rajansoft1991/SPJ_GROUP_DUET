@@ -35,6 +35,8 @@ import { useTrackedChanges } from "@/lib/unsaved";
 import { PageHeader } from "@/components/shell/page-header";
 import { CustomerDialog, type PickedCustomer } from "./customers";
 import { KeepOpen } from "@/components/documents/shared";
+import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { addDays, fieldErrors, formError, Loaded, Lookup, SalesPage } from "./shared";
 
 /** New invoice, or a draft to edit. */
@@ -133,7 +135,7 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
         }))
       : [blankLine()],
   );
-  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const identity = useRequestIdentity();
   const [newCustomer, setNewCustomer] = useState(false);
 
   const branch = options.branches.find((b) => b.id === branchId);
@@ -174,9 +176,10 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
 
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
+      assertRequestIdentity(!invoice, identity.key);
       const { id } = invoice
         ? await call<{ id: string }>(`invoices/${invoice.id}`, "PUT", body)
-        : await call<{ id: string }>("invoices", "POST", body, { "Idempotency-Key": idempotencyKey });
+        : await call<{ id: string }>("invoices", "POST", body, { "Idempotency-Key": identity.key });
       if (!approve) return { id, number: null, approveError: null };
       try {
         const { number } = await call<{ number: string }>(`invoices/${id}/approve`, "POST");
@@ -196,6 +199,7 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
   const tracked = useTrackedChanges(body, save.isSuccess);
   // Nothing is sent while the branch or type still has to be chosen, or may no longer be used.
   const submit = (approve: boolean) => {
+    if (!invoice && !identity.ready) return;
     if (!entry.blocked && !save.isPending) save.mutate(approve);
   };
   const errors = fieldErrors(save.error);
@@ -216,6 +220,7 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
         if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
       }}
     >
+      {!invoice && <RequestIdentityAlert error={identity.error} onRetry={identity.retry} />}
       {stale ? (
         <Alert tone="error" title="Someone else saved this invoice after you opened it">
           <p>Reload it to see their changes; what you typed here will be lost.</p>
@@ -635,11 +640,11 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
           <Link href={href(invoice ? `sales/invoices/${invoice.id}` : "sales/invoices")} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={entry.blocked} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={entry.blocked || (!invoice && !identity.ready)} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || entry.blocked} onClick={() => submit(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || entry.blocked || (!invoice && !identity.ready)} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}
