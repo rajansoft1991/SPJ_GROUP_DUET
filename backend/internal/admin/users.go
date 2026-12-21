@@ -879,6 +879,16 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
+			// A deny saved again on the same named day keeps the stored expiry.
+			// A legacy 23:59:59 value is not rewritten to the next midnight.
+			var stored *time.Time
+			err = tx.QueryRow(q.ctx, `SELECT expires_at FROM user_permission_overrides WHERE user_id=$1 AND company_id=$2 AND resource_id=$3 AND action_id=$4 AND effect='deny' FOR UPDATE`, uid, q.company, x.resourceID, x.actionID).Scan(&stored)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if err == nil && stored != nil && x.expires != nil && expiryDate(*stored) == expiryDate(*x.expires) {
+				x.expires = stored
+			}
 			writable = append(writable, x)
 		}
 		rows = writable

@@ -21,4 +21,7 @@ func TestExpiryDateKeepsTheNamedIndianDay(t *testing.T) {
 	if legacy.After(halfPast) {
 		t.Fatal("legacy 23:59:59 still covers 23:59:59.500")
 	}
+	if expiryDate(legacy) != expiryDate(nextMidnight) {
+		t.Fatal("a legacy expiry and the next midnight did not name the same day")
+	}
 }

@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Badge, Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
+import { today } from "@/components/admin/shared";
 import { useCompany } from "@/components/shell/context";
 import { docPath, docResource, formatDate, InventoryPage, Loaded, Lookup, Pager, Segmented, useSeesCost } from "./shared";
 
@@ -156,7 +157,7 @@ function StockOnHand() {
           <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
               As of
-              <Input type="date" className="h-9 w-[9.5rem]" value={get("asOf")} max={list.data?.today} onChange={(e) => set({ asOf: e.target.value })} />
+              <Input type="date" className="h-9 w-[9.5rem]" value={get("asOf")} max={today()} onChange={(e) => set({ asOf: e.target.value })} />
             </label>
             <BranchFilter value={get("branch")} onChange={(v) => set({ branch: v })} branches={allBranches.data?.branches ?? []} />
             {filtered && (
@@ -345,11 +346,11 @@ function Movements() {
           </Select>
           <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
             From
-            <Input type="date" className="h-9 w-[9.5rem]" value={get("from")} max={get("to") || list.data?.today} onChange={(e) => set({ from: e.target.value })} />
+            <Input type="date" className="h-9 w-[9.5rem]" value={get("from")} max={get("to") || today()} onChange={(e) => set({ from: e.target.value })} />
           </label>
           <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
             to
-            <Input type="date" className="h-9 w-[9.5rem]" value={get("to")} min={get("from") || undefined} max={list.data?.today} onChange={(e) => set({ to: e.target.value })} />
+            <Input type="date" className="h-9 w-[9.5rem]" value={get("to")} min={get("from") || undefined} max={today()} onChange={(e) => set({ to: e.target.value })} />
           </label>
           <BranchFilter value={get("branch")} onChange={(v) => set({ branch: v })} branches={allBranches.data?.branches ?? []} />
           {filtered && (
