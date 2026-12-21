@@ -8,6 +8,7 @@ import (
 
 // Internal voucher standard approved on 2026-12-21. Live issue stays on the current
 // formats until an owner sets a cut-over date. Nothing in this file changes a stored number.
+// CutoverDate stays empty: no cut-over date is approved, and live approval does not call this file.
 
 const (
 	VoucherSerialMax = 999999
@@ -62,6 +63,14 @@ func FormatVoucher(branch, typ, fiscalYear string, serial int) (string, error) {
 		return "", fmt.Errorf("serial %d is outside 1 to %d", serial, VoucherSerialMax)
 	}
 	return fmt.Sprintf("%s%s%s%06d", branch, typ, fiscalYear, serial), nil
+}
+
+// CutoverDate is the owner-set first date of the 16-character format. Empty means not activated.
+const CutoverDate = ""
+
+// VoucherCutoverActive reports whether new issues may use the 16-character format.
+func VoucherCutoverActive() bool {
+	return CutoverDate != ""
 }
 
 // VoucherExhausted reports whether the next serial cannot be issued.

@@ -55,6 +55,28 @@ func TestVoucherFiscalYearBoundary(t *testing.T) {
 	}
 }
 
+func TestVoucherCutoverStaysOff(t *testing.T) {
+	if VoucherCutoverActive() || CutoverDate != "" {
+		t.Fatal("cut-over is active without an owner date")
+	}
+	got, err := FormatVoucher("HOMB", "SI", "2627", 9999)
+	if err != nil || got != "HOMBSI2627009999" {
+		t.Fatalf("9999: %q %v", got, err)
+	}
+	got, err = FormatVoucher("HOMB", "SI", "2627", 10000)
+	if err != nil || got != "HOMBSI2627010000" {
+		t.Fatalf("10000: %q %v", got, err)
+	}
+	got, err = FormatVoucher("HOMB", "SI", "2627", 99999)
+	if err != nil || got != "HOMBSI2627099999" {
+		t.Fatalf("99999: %q %v", got, err)
+	}
+	got, err = FormatVoucher("HOMB", "SI", "2627", 100000)
+	if err != nil || got != "HOMBSI2627100000" {
+		t.Fatalf("100000: %q %v", got, err)
+	}
+}
+
 func TestCurrentNoteNumbersAreSeventeen(t *testing.T) {
 	if len("HOMB/CN/2627/0001") != 17 || len("HOMB/DN/2627/0001") != 17 {
 		t.Fatal("current note numbers")

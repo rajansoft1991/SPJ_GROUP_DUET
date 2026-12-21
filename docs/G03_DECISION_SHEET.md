@@ -1,6 +1,6 @@
 # Group 03 · Decision sheet
 
-Status: Rajan's decisions of 2026-12-21 are recorded here. Live numbering stays on the current formats until an owner sets a cut-over date. No cut-over date is approved. No live GST provider was called. Product settings stay on hold.
+Status: Rajan's decisions of 2026-12-21 are recorded here. Live numbering stays on the current formats until an owner sets a cut-over date. No cut-over date is approved. `00057` locks a filed GST period per company and GSTIN, keeps the filing snapshot, and refuses a financial-year start change after transactions. A correction needs an approved row with a reason. No filing screen and no portal action were added. No live GST provider was called. Product settings stay on hold.
 
 Source: main `20e7faafa35d9c5c7198d0f63e4061a7f825512f`.
 
@@ -70,7 +70,7 @@ Annual closing already locks posting and cancellation on or before the closed ye
 
 ## 03.3 Notes and HSN
 
-A value-only credit or debit adjustment changes value and does not change stock quantity. A return of goods changes both stock and accounting. Existing controls stay, and a document must not move stock twice. HSN quantity on a value-only adjustment stays distinct from a goods return. Held stock and product policies, and unapproved tax calculations, stay unchanged.
+A value-only credit or debit adjustment changes value and does not change stock quantity. A return of goods changes both stock and accounting. Existing controls stay, and a document must not move stock twice. Price and other notes already set stock quantity to zero. The HSN summary counts note quantity only when the reason is return. A zero-quantity value line stays closed, because note value is still quantity times rate and that tax calculation is not approved to change. Held stock and product policies stay unchanged.
 
 ## 03.4 Adviser examples
 
