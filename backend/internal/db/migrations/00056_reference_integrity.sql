@@ -239,7 +239,6 @@ BEGIN
     'pos_sessions', 'pos_sales', 'pos_sale_lines', 'pos_returns', 'pos_return_lines',
     'journal_entries', 'journal_lines'
   ] LOOP
-    EXECUTE format('DROP TRIGGER IF EXISTS reference_integrity ON %I', t);
     EXECUTE format('CREATE CONSTRAINT TRIGGER reference_integrity AFTER INSERT OR UPDATE OR DELETE ON %I DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_reference_integrity()', t);
   END LOOP;
 END
