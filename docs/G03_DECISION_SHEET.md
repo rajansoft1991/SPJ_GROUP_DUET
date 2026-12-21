@@ -1,6 +1,6 @@
 # Group 03 · Decision sheet
 
-Status: decisions only. No numbering, tax, payroll or accounting rule was changed. No live GST provider was called. Product settings stay on hold.
+Status: Rajan's decisions of 2026-12-21 are recorded here. Live numbering stays on the current formats until an owner sets a cut-over date. No cut-over date is approved. No live GST provider was called. Product settings stay on hold.
 
 Source: main `20e7faafa35d9c5c7198d0f63e4061a7f825512f`.
 
@@ -11,43 +11,81 @@ Today each series is per company, branch, document type and fiscal year. Approva
 | Document | Format today | Example on a 4-character branch | Length |
 |---|---|---|---|
 | Sales invoice | `BRANCH/FY/NNNN` | `HOMB/2627/0001` | 14 |
-| Credit or debit note | `BRANCH/CN/FY/NNNN` or `DN` | `HOMB/CN/2627/0001` | 16 |
+| Credit note | `BRANCH/CN/FY/NNNN` | `HOMB/CN/2627/0001` | 17 |
+| Debit note | `BRANCH/DN/FY/NNNN` | `HOMB/DN/2627/0001` | 17 |
 | Inter-state transfer | `BRANCH/TI/FY/NNNN` | `HOMB/TI/2627/0001` | 17 |
 | POS sale or return | `BRANCH/C FY/NNNNN` or `R` | `HOMB/C2627/00001` | 16 |
 
-The e-invoice and e-way bill payload accepts 1 to 16 characters. A 4-character branch transfer number is 17 characters and is refused before any provider call. That finding is already recorded in `docs/D3_TRANSFER_NUMBER_DECISION.md`. CODE-LOCK-01 refuses a new branch code that is not 4 characters. A counter past 9999 also grows the number past the reserved width.
+`HOMB/CN/2627/0001` and `HOMB/DN/2627/0001` are 17 characters, not 16. The e-invoice and e-way bill payload accepts 1 to 16 characters.
 
-Decisions for Rajan, not taken here:
+Final internal voucher standard, not yet activated:
 
-1. Which documents must stay within 16 characters: tax invoice, credit note, debit note, transfer, POS sale and POS return.
-2. Whether a new format may drop separators, and only for documents issued after a named cut-over. Old numbers stay as issued. Nothing is truncated or renumbered.
-3. The sequence width after the cut-over, and the refusal when that width is exhausted.
-4. Whether the fiscal-year change starts a new series on 1 April, which is what the code does today.
+- 4-character branch, 2-character type, 4-character fiscal year, 6-digit serial.
+- Exactly 16 characters. No separators.
+- Example: `HOMBJV2627000001`.
+- Each company, branch, type and fiscal year has its own sequence.
+- The fiscal year starts on 1 April.
+- The serial is left-padded: `000001`, `000010`, `001000`, `100000`, `999999`.
+- Warn before exhaustion, then refuse the next issue. No wrap, reuse, truncation or duplicate.
+- Issued numbers, cancelled references and old lookups stay. The 4-character branch lock stays.
+- An incompatible legacy code is reported. It is never silently shortened.
+- Only new issues after an explicit owner-set cut-over use this format. Mid-year cut-over keeps the existing sequence continuity.
+- The supplier's own invoice number stays separate and unchanged.
+
+Type registry:
+
+| Code | Series |
+|---|---|
+| SI | Sales invoice |
+| PI | Internal purchase bill |
+| CN | Credit note |
+| DN | Debit note |
+| ST | Stock transfer |
+| PS | POS sale |
+| PR | POS return |
+| RC | Receipt |
+| PY | Payment |
+| JV | Journal voucher |
+
+Other existing series, mapped without a new module:
+
+| Code | Series |
+|---|---|
+| QT | Quotation |
+| SO | Sales order |
+| PO | Purchase order |
+| GR | Goods receipt |
+| SA | Stock adjustment |
+| SR | Transfer receipt |
+| YE | Year-end closing |
+| PD | Production order |
+| PL | Payroll run |
+| SE | POS session |
+
+Future internal vouchers use the same 16-character standard.
 
 ## 03.2 GST period
 
-Annual closing already locks posting and cancellation on or before the closed year. There is no separate lock for a GST month that has been treated as filed. A cancellation or a back-dated approval inside an open financial year is still allowed by that annual lock.
-
-Decision for Rajan and the tax adviser: whether a filed GST month needs its own lock, what snapshot of company and GSTIN it keeps, and who may authorise a correction. Existing annual closing stays until that decision.
+Annual closing already locks posting and cancellation on or before the closed year. A filed GST period is a separate lock, per company and GSTIN. The filing snapshot and its audit history stay. A silent back-date, edit, cancellation or other change that would alter filed figures is refused. A correction needs an authorised approval, a reason and an audit trail. Filed history is not edited. A financial-year boundary cannot change after the company has transactions. Statutory treatment and portal actions stay with the tax adviser.
 
 ## 03.3 Notes and HSN
 
-Credit and debit notes carry quantity and value from their lines. This sheet does not change product classification, portal status or legal rules. A value-only note, if required, needs a decision before any form or posting change.
+A value-only credit or debit adjustment changes value and does not change stock quantity. A return of goods changes both stock and accounting. Existing controls stay, and a document must not move stock twice. HSN quantity on a value-only adjustment stays distinct from a goods return. Held stock and product policies, and unapproved tax calculations, stay unchanged.
 
 ## 03.4 Adviser examples
 
-No statutory rate was added. Examples for the adviser, using only the current books:
+GST, TDS, PF, ESI and related statutory rules need qualified adviser confirmation first. Rates, if later configured, are effective-dated. No rate is assumed here, and no live provider is called.
+
+Examples for the adviser, using only the current books:
 
 - an intra-state invoice and its credit note
 - an inter-state invoice
 - a payment with TDS, if the adviser wants that register reviewed
 
-The adviser decides the treatment. The software does not assume it.
-
 ## 03.5 Fulfilment
 
-No new fulfilment module was started. A request for partial delivery, back-order or dispatch tracking stays a future decision.
+Partial delivery against one order, with pending quantity tracking, is approved for future planning only. No fulfilment module is started in this batch.
 
 ## Holds
 
-Product Master, negative stock, Stop Billing, B06, F35 and PR #46 stay on hold. PR #48 and PR #49 are separate.
+Product Master, negative stock, Stop Billing, B06, F35 and PR #46 stay on hold. No cut-over date is set. PR #48 and PR #49 are separate. This branch must not reuse migration `00054`, `00055` or `00056`.
