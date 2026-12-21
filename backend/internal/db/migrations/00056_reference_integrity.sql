@@ -1,0 +1,272 @@
+-- Group 02. Company, branch, party, voucher, header and line references must agree.
+-- A transfer may use both its sending branch and its receiving branch; both belong to
+-- the same company. Customers and suppliers stay company-specific links. This migration
+-- does not create a group Party and does not rewrite existing rows. It stops if any
+-- existing row already disagrees.
+
+-- +goose Up
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION reference_branch_ok(company uuid, branch uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT branch IS NULL OR EXISTS (SELECT 1 FROM branches b WHERE b.id = branch AND b.company_id = company)
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION reference_party_ok(company uuid, kind text, party uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT party IS NULL OR CASE kind
+    WHEN 'customer' THEN EXISTS (SELECT 1 FROM customers c WHERE c.id = party AND c.company_id = company)
+    WHEN 'supplier' THEN EXISTS (SELECT 1 FROM suppliers s WHERE s.id = party AND s.company_id = company)
+    ELSE false
+  END
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION reference_item_ok(company uuid, item uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT item IS NULL OR EXISTS (SELECT 1 FROM items i WHERE i.id = item AND i.company_id = company)
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION reference_account_ok(company uuid, account uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT account IS NULL OR EXISTS (SELECT 1 FROM accounts a WHERE a.id = account AND a.company_id = company)
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION reference_problems() RETURNS TABLE(problem text) LANGUAGE sql STABLE AS $$
+  SELECT 'sales_invoices branch' FROM sales_invoices d WHERE NOT reference_branch_ok(d.company_id, d.branch_id)
+  UNION ALL SELECT 'sales_invoices customer' FROM sales_invoices d WHERE NOT reference_party_ok(d.company_id, 'customer', d.customer_id)
+  UNION ALL SELECT 'sales_invoice_lines company' FROM sales_invoice_lines l JOIN sales_invoices d ON d.id = l.invoice_id WHERE l.company_id <> d.company_id
+  UNION ALL SELECT 'sales_invoice_lines item' FROM sales_invoice_lines l WHERE NOT reference_item_ok(l.company_id, l.item_id)
+  UNION ALL SELECT 'purchase_bills branch' FROM purchase_bills d WHERE NOT reference_branch_ok(d.company_id, d.branch_id)
+  UNION ALL SELECT 'purchase_bills supplier' FROM purchase_bills d WHERE NOT reference_party_ok(d.company_id, 'supplier', d.supplier_id)
+  UNION ALL SELECT 'purchase_bills receipt' FROM purchase_bills d WHERE d.receipt_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM goods_receipts r WHERE r.id = d.receipt_id AND r.company_id = d.company_id)
+  UNION ALL SELECT 'purchase_bill_lines company' FROM purchase_bill_lines l JOIN purchase_bills d ON d.id = l.bill_id WHERE l.company_id <> d.company_id
+  UNION ALL SELECT 'purchase_bill_lines item' FROM purchase_bill_lines l WHERE NOT reference_item_ok(l.company_id, l.item_id)
+  UNION ALL SELECT 'stock_docs branch' FROM stock_docs d WHERE NOT reference_branch_ok(d.company_id, d.branch_id) OR NOT reference_branch_ok(d.company_id, d.to_branch_id)
+  UNION ALL SELECT 'stock_doc_lines company' FROM stock_doc_lines l JOIN stock_docs d ON d.id = l.doc_id WHERE l.company_id <> d.company_id
+  UNION ALL SELECT 'stock_doc_lines item' FROM stock_doc_lines l WHERE NOT reference_item_ok(l.company_id, l.item_id)
+  UNION ALL SELECT 'stock_moves branch' FROM stock_moves m WHERE NOT reference_branch_ok(m.company_id, m.branch_id)
+  UNION ALL SELECT 'stock_moves item' FROM stock_moves m WHERE NOT reference_item_ok(m.company_id, m.item_id)
+  UNION ALL SELECT 'payments branch' FROM payments d WHERE NOT reference_branch_ok(d.company_id, d.branch_id)
+  UNION ALL SELECT 'payments party' FROM payments d WHERE NOT reference_party_ok(d.company_id, d.party_type, d.party_id)
+  UNION ALL SELECT 'payments account' FROM payments d WHERE NOT reference_account_ok(d.company_id, d.account_id)
+  UNION ALL SELECT 'payment_allocations company' FROM payment_allocations a JOIN payments p ON p.id = a.payment_id WHERE a.company_id <> p.company_id
+  UNION ALL SELECT 'payment_allocations invoice' FROM payment_allocations a WHERE a.doc_type = 'sales.invoice' AND NOT EXISTS (SELECT 1 FROM sales_invoices i WHERE i.id = a.doc_id AND i.company_id = a.company_id)
+  UNION ALL SELECT 'payment_allocations bill' FROM payment_allocations a WHERE a.doc_type = 'purchase.bill' AND NOT EXISTS (SELECT 1 FROM purchase_bills b WHERE b.id = a.doc_id AND b.company_id = a.company_id)
+  UNION ALL SELECT 'notes branch' FROM notes d WHERE NOT reference_branch_ok(d.company_id, d.branch_id)
+  UNION ALL SELECT 'notes customer' FROM notes d WHERE NOT reference_party_ok(d.company_id, 'customer', d.customer_id)
+  UNION ALL SELECT 'notes supplier' FROM notes d WHERE NOT reference_party_ok(d.company_id, 'supplier', d.supplier_id)
+  UNION ALL SELECT 'notes invoice' FROM notes d WHERE d.invoice_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sales_invoices i WHERE i.id = d.invoice_id AND i.company_id = d.company_id)
+  UNION ALL SELECT 'notes bill' FROM notes d WHERE d.bill_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM purchase_bills b WHERE b.id = d.bill_id AND b.company_id = d.company_id)
+  UNION ALL SELECT 'note_lines company' FROM note_lines l JOIN notes d ON d.id = l.note_id WHERE l.company_id <> d.company_id
+  UNION ALL SELECT 'note_lines item' FROM note_lines l WHERE NOT reference_item_ok(l.company_id, l.item_id)
+  UNION ALL SELECT 'orders branch' FROM orders d WHERE NOT reference_branch_ok(d.company_id, d.branch_id)
+  UNION ALL SELECT 'orders customer' FROM orders d WHERE NOT reference_party_ok(d.company_id, 'customer', d.customer_id)
+  UNION ALL SELECT 'orders supplier' FROM orders d WHERE NOT reference_party_ok(d.company_id, 'supplier', d.supplier_id)
+  UNION ALL SELECT 'orders source' FROM orders d WHERE d.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM orders s WHERE s.id = d.source_id AND s.company_id = d.company_id)
+  UNION ALL SELECT 'order_lines company' FROM order_lines l JOIN orders d ON d.id = l.order_id WHERE l.company_id <> d.company_id
+  UNION ALL SELECT 'order_lines item' FROM order_lines l WHERE NOT reference_item_ok(l.company_id, l.item_id)
+  UNION ALL SELECT 'goods_receipts branch' FROM goods_receipts d WHERE NOT reference_branch_ok(d.company_id, d.branch_id)
+  UNION ALL SELECT 'goods_receipts supplier' FROM goods_receipts d WHERE NOT reference_party_ok(d.company_id, 'supplier', d.supplier_id)
+  UNION ALL SELECT 'goods_receipts order' FROM goods_receipts d WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = d.order_id AND o.company_id = d.company_id)
+  UNION ALL SELECT 'goods_receipt_lines company' FROM goods_receipt_lines l JOIN goods_receipts d ON d.id = l.receipt_id WHERE l.company_id <> d.company_id
+  UNION ALL SELECT 'goods_receipt_lines item' FROM goods_receipt_lines l WHERE NOT reference_item_ok(l.company_id, l.item_id)
+  UNION ALL SELECT 'pos_sessions branch' FROM pos_sessions d WHERE NOT reference_branch_ok(d.company_id, d.branch_id)
+  UNION ALL SELECT 'pos_sales branch' FROM pos_sales d WHERE NOT reference_branch_ok(d.company_id, d.branch_id)
+  UNION ALL SELECT 'pos_sales session' FROM pos_sales d WHERE NOT EXISTS (SELECT 1 FROM pos_sessions s WHERE s.id = d.session_id AND s.company_id = d.company_id AND s.branch_id = d.branch_id)
+  UNION ALL SELECT 'pos_sale_lines company' FROM pos_sale_lines l JOIN pos_sales d ON d.id = l.sale_id WHERE l.company_id <> d.company_id
+  UNION ALL SELECT 'pos_sale_lines item' FROM pos_sale_lines l WHERE NOT reference_item_ok(l.company_id, l.item_id)
+  UNION ALL SELECT 'pos_returns branch' FROM pos_returns d WHERE NOT reference_branch_ok(d.company_id, d.branch_id)
+  UNION ALL SELECT 'pos_returns sale' FROM pos_returns d WHERE NOT EXISTS (SELECT 1 FROM pos_sales s WHERE s.id = d.sale_id AND s.company_id = d.company_id)
+  UNION ALL SELECT 'pos_returns session' FROM pos_returns d WHERE NOT EXISTS (SELECT 1 FROM pos_sessions s WHERE s.id = d.session_id AND s.company_id = d.company_id)
+  UNION ALL SELECT 'pos_return_lines company' FROM pos_return_lines l JOIN pos_returns d ON d.id = l.return_id WHERE l.company_id <> d.company_id
+  UNION ALL SELECT 'pos_return_lines item' FROM pos_return_lines l WHERE NOT reference_item_ok(l.company_id, l.item_id)
+  UNION ALL SELECT 'journal_entries branch' FROM journal_entries d WHERE NOT reference_branch_ok(d.company_id, d.branch_id) OR NOT reference_branch_ok(d.company_id, d.to_branch_id)
+  UNION ALL SELECT 'journal_lines company' FROM journal_lines l JOIN journal_entries d ON d.id = l.entry_id WHERE l.company_id <> d.company_id
+  UNION ALL SELECT 'journal_lines branch' FROM journal_lines l WHERE NOT reference_branch_ok(l.company_id, l.branch_id)
+  UNION ALL SELECT 'journal_lines account' FROM journal_lines l WHERE NOT reference_account_ok(l.company_id, l.account_id)
+  UNION ALL SELECT 'journal_lines party' FROM journal_lines l WHERE l.party_id IS NOT NULL AND NOT reference_party_ok(l.company_id, l.party_type, l.party_id)
+  UNION ALL SELECT 'journal voucher sales' FROM journal_entries e WHERE e.source = 'sales.invoice' AND e.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sales_invoices d WHERE d.id = e.source_id AND d.company_id = e.company_id)
+  UNION ALL SELECT 'journal voucher purchase' FROM journal_entries e WHERE e.source = 'purchase.bill' AND e.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM purchase_bills d WHERE d.id = e.source_id AND d.company_id = e.company_id)
+  UNION ALL SELECT 'journal voucher stock' FROM journal_entries e WHERE e.source IN ('inventory.stock_adjustment', 'inventory.stock_transfer', 'inventory.stock_transfer_receipt') AND e.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM stock_docs d WHERE d.id = e.source_id AND d.company_id = e.company_id)
+  UNION ALL SELECT 'journal voucher payment' FROM journal_entries e WHERE e.source = 'finance.payment' AND e.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM payments d WHERE d.id = e.source_id AND d.company_id = e.company_id)
+  UNION ALL SELECT 'journal voucher closing' FROM journal_entries e WHERE e.source = 'finance.closing' AND e.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM fiscal_closings d WHERE d.id = e.source_id AND d.company_id = e.company_id)
+  UNION ALL SELECT 'journal voucher note' FROM journal_entries e WHERE e.source IN ('sales.credit_note', 'purchase.debit_note') AND e.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM notes d WHERE d.id = e.source_id AND d.company_id = e.company_id)
+  UNION ALL SELECT 'journal voucher receipt' FROM journal_entries e WHERE e.source = 'purchase.goods_receipt' AND e.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM goods_receipts d WHERE d.id = e.source_id AND d.company_id = e.company_id)
+  UNION ALL SELECT 'journal voucher pos sale' FROM journal_entries e WHERE e.source = 'pos.sale' AND e.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pos_sales d WHERE d.id = e.source_id AND d.company_id = e.company_id)
+  UNION ALL SELECT 'journal voucher pos session' FROM journal_entries e WHERE e.source = 'pos.session' AND e.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pos_sessions d WHERE d.id = e.source_id AND d.company_id = e.company_id)
+  UNION ALL SELECT 'journal voucher pos return' FROM journal_entries e WHERE e.source = 'pos.return' AND e.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pos_returns d WHERE d.id = e.source_id AND d.company_id = e.company_id)
+  UNION ALL SELECT 'journal voucher payroll' FROM journal_entries e WHERE e.source = 'payroll.run' AND e.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM payroll_runs d WHERE d.id = e.source_id AND d.company_id = e.company_id)
+  UNION ALL SELECT 'journal voucher production' FROM journal_entries e WHERE e.source = 'manufacturing.production_order' AND e.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM production_orders d WHERE d.id = e.source_id AND d.company_id = e.company_id)
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+DO $$
+DECLARE
+  bad text;
+BEGIN
+  SELECT string_agg(problem, ', ') INTO bad FROM (SELECT DISTINCT problem FROM reference_problems() LIMIT 20) s;
+  IF bad IS NOT NULL THEN
+    RAISE EXCEPTION 'reference integrity preflight failed: %', bad;
+  END IF;
+END
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION check_reference_integrity() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  bad text;
+  company uuid;
+  branch uuid;
+  other uuid;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RETURN NULL;
+  END IF;
+
+  IF TG_TABLE_NAME IN ('sales_invoices', 'purchase_bills', 'payments', 'notes', 'orders', 'goods_receipts', 'pos_sessions', 'pos_sales', 'pos_returns', 'stock_moves') THEN
+    company := NEW.company_id;
+    branch := NEW.branch_id;
+    IF NOT reference_branch_ok(company, branch) THEN bad := TG_TABLE_NAME || ' branch'; END IF;
+  END IF;
+
+  IF bad IS NULL AND TG_TABLE_NAME = 'sales_invoices' THEN
+    IF NOT reference_party_ok(NEW.company_id, 'customer', NEW.customer_id) THEN bad := 'sales_invoices customer'; END IF;
+  ELSIF bad IS NULL AND TG_TABLE_NAME = 'purchase_bills' THEN
+    IF NOT reference_party_ok(NEW.company_id, 'supplier', NEW.supplier_id) THEN bad := 'purchase_bills supplier';
+    ELSIF NEW.receipt_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM goods_receipts r WHERE r.id = NEW.receipt_id AND r.company_id = NEW.company_id) THEN bad := 'purchase_bills receipt';
+    END IF;
+  ELSIF bad IS NULL AND TG_TABLE_NAME = 'payments' THEN
+    IF NOT reference_party_ok(NEW.company_id, NEW.party_type, NEW.party_id) THEN bad := 'payments party';
+    ELSIF NOT reference_account_ok(NEW.company_id, NEW.account_id) THEN bad := 'payments account';
+    END IF;
+  ELSIF bad IS NULL AND TG_TABLE_NAME = 'notes' THEN
+    IF NOT reference_party_ok(NEW.company_id, 'customer', NEW.customer_id) OR NOT reference_party_ok(NEW.company_id, 'supplier', NEW.supplier_id) THEN bad := 'notes party';
+    ELSIF NEW.invoice_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sales_invoices i WHERE i.id = NEW.invoice_id AND i.company_id = NEW.company_id) THEN bad := 'notes invoice';
+    ELSIF NEW.bill_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM purchase_bills b WHERE b.id = NEW.bill_id AND b.company_id = NEW.company_id) THEN bad := 'notes bill';
+    END IF;
+  ELSIF bad IS NULL AND TG_TABLE_NAME = 'orders' THEN
+    IF NOT reference_party_ok(NEW.company_id, 'customer', NEW.customer_id) OR NOT reference_party_ok(NEW.company_id, 'supplier', NEW.supplier_id) THEN bad := 'orders party';
+    ELSIF NEW.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM orders s WHERE s.id = NEW.source_id AND s.company_id = NEW.company_id) THEN bad := 'orders source';
+    END IF;
+  ELSIF bad IS NULL AND TG_TABLE_NAME = 'goods_receipts' THEN
+    IF NOT reference_party_ok(NEW.company_id, 'supplier', NEW.supplier_id) THEN bad := 'goods_receipts supplier';
+    ELSIF NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = NEW.order_id AND o.company_id = NEW.company_id) THEN bad := 'goods_receipts order';
+    END IF;
+  ELSIF bad IS NULL AND TG_TABLE_NAME = 'pos_sales' THEN
+    IF NOT EXISTS (SELECT 1 FROM pos_sessions s WHERE s.id = NEW.session_id AND s.company_id = NEW.company_id AND s.branch_id = NEW.branch_id) THEN bad := 'pos_sales session'; END IF;
+  ELSIF bad IS NULL AND TG_TABLE_NAME = 'pos_returns' THEN
+    IF NOT EXISTS (SELECT 1 FROM pos_sales s WHERE s.id = NEW.sale_id AND s.company_id = NEW.company_id) THEN bad := 'pos_returns sale';
+    ELSIF NOT EXISTS (SELECT 1 FROM pos_sessions s WHERE s.id = NEW.session_id AND s.company_id = NEW.company_id) THEN bad := 'pos_returns session';
+    END IF;
+  ELSIF bad IS NULL AND TG_TABLE_NAME = 'stock_moves' THEN
+    IF NOT reference_item_ok(NEW.company_id, NEW.item_id) THEN bad := 'stock_moves item'; END IF;
+  ELSIF bad IS NULL AND TG_TABLE_NAME = 'stock_docs' THEN
+    IF NOT reference_branch_ok(NEW.company_id, NEW.branch_id) OR NOT reference_branch_ok(NEW.company_id, NEW.to_branch_id) THEN bad := 'stock_docs branch'; END IF;
+  ELSIF bad IS NULL AND TG_TABLE_NAME = 'journal_entries' THEN
+    IF NOT reference_branch_ok(NEW.company_id, NEW.branch_id) OR NOT reference_branch_ok(NEW.company_id, NEW.to_branch_id) THEN bad := 'journal_entries branch';
+    ELSIF NEW.source = 'sales.invoice' AND NEW.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sales_invoices d WHERE d.id = NEW.source_id AND d.company_id = NEW.company_id) THEN bad := 'journal voucher sales';
+    ELSIF NEW.source = 'purchase.bill' AND NEW.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM purchase_bills d WHERE d.id = NEW.source_id AND d.company_id = NEW.company_id) THEN bad := 'journal voucher purchase';
+    ELSIF NEW.source IN ('inventory.stock_adjustment', 'inventory.stock_transfer', 'inventory.stock_transfer_receipt') AND NEW.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM stock_docs d WHERE d.id = NEW.source_id AND d.company_id = NEW.company_id) THEN bad := 'journal voucher stock';
+    ELSIF NEW.source = 'finance.payment' AND NEW.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM payments d WHERE d.id = NEW.source_id AND d.company_id = NEW.company_id) THEN bad := 'journal voucher payment';
+    ELSIF NEW.source = 'finance.closing' AND NEW.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM fiscal_closings d WHERE d.id = NEW.source_id AND d.company_id = NEW.company_id) THEN bad := 'journal voucher closing';
+    ELSIF NEW.source IN ('sales.credit_note', 'purchase.debit_note') AND NEW.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM notes d WHERE d.id = NEW.source_id AND d.company_id = NEW.company_id) THEN bad := 'journal voucher note';
+    ELSIF NEW.source = 'purchase.goods_receipt' AND NEW.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM goods_receipts d WHERE d.id = NEW.source_id AND d.company_id = NEW.company_id) THEN bad := 'journal voucher receipt';
+    ELSIF NEW.source = 'pos.sale' AND NEW.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pos_sales d WHERE d.id = NEW.source_id AND d.company_id = NEW.company_id) THEN bad := 'journal voucher pos sale';
+    ELSIF NEW.source = 'pos.session' AND NEW.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pos_sessions d WHERE d.id = NEW.source_id AND d.company_id = NEW.company_id) THEN bad := 'journal voucher pos session';
+    ELSIF NEW.source = 'pos.return' AND NEW.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pos_returns d WHERE d.id = NEW.source_id AND d.company_id = NEW.company_id) THEN bad := 'journal voucher pos return';
+    ELSIF NEW.source = 'payroll.run' AND NEW.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM payroll_runs d WHERE d.id = NEW.source_id AND d.company_id = NEW.company_id) THEN bad := 'journal voucher payroll';
+    ELSIF NEW.source = 'manufacturing.production_order' AND NEW.source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM production_orders d WHERE d.id = NEW.source_id AND d.company_id = NEW.company_id) THEN bad := 'journal voucher production';
+    END IF;
+  ELSIF bad IS NULL AND TG_TABLE_NAME = 'journal_lines' THEN
+    SELECT e.company_id INTO company FROM journal_entries e WHERE e.id = NEW.entry_id;
+    IF company IS NULL OR NEW.company_id <> company THEN bad := 'journal_lines company';
+    ELSIF NOT reference_branch_ok(NEW.company_id, NEW.branch_id) THEN bad := 'journal_lines branch';
+    ELSIF NOT reference_account_ok(NEW.company_id, NEW.account_id) THEN bad := 'journal_lines account';
+    ELSIF NEW.party_id IS NOT NULL AND NOT reference_party_ok(NEW.company_id, NEW.party_type, NEW.party_id) THEN bad := 'journal_lines party';
+    END IF;
+  ELSIF bad IS NULL AND TG_TABLE_NAME IN ('sales_invoice_lines', 'purchase_bill_lines', 'stock_doc_lines', 'note_lines', 'order_lines', 'goods_receipt_lines', 'pos_sale_lines', 'pos_return_lines') THEN
+    IF TG_TABLE_NAME = 'sales_invoice_lines' THEN
+      SELECT d.company_id INTO company FROM sales_invoices d WHERE d.id = NEW.invoice_id;
+    ELSIF TG_TABLE_NAME = 'purchase_bill_lines' THEN
+      SELECT d.company_id INTO company FROM purchase_bills d WHERE d.id = NEW.bill_id;
+    ELSIF TG_TABLE_NAME = 'stock_doc_lines' THEN
+      SELECT d.company_id INTO company FROM stock_docs d WHERE d.id = NEW.doc_id;
+    ELSIF TG_TABLE_NAME = 'note_lines' THEN
+      SELECT d.company_id INTO company FROM notes d WHERE d.id = NEW.note_id;
+    ELSIF TG_TABLE_NAME = 'order_lines' THEN
+      SELECT d.company_id INTO company FROM orders d WHERE d.id = NEW.order_id;
+    ELSIF TG_TABLE_NAME = 'goods_receipt_lines' THEN
+      SELECT d.company_id INTO company FROM goods_receipts d WHERE d.id = NEW.receipt_id;
+    ELSIF TG_TABLE_NAME = 'pos_sale_lines' THEN
+      SELECT d.company_id INTO company FROM pos_sales d WHERE d.id = NEW.sale_id;
+    ELSE
+      SELECT d.company_id INTO company FROM pos_returns d WHERE d.id = NEW.return_id;
+    END IF;
+    IF company IS NULL OR NEW.company_id <> company THEN bad := TG_TABLE_NAME || ' company';
+    ELSIF NOT reference_item_ok(NEW.company_id, NEW.item_id) THEN bad := TG_TABLE_NAME || ' item';
+    END IF;
+  ELSIF bad IS NULL AND TG_TABLE_NAME = 'payment_allocations' THEN
+    SELECT p.company_id INTO company FROM payments p WHERE p.id = NEW.payment_id;
+    IF company IS NULL OR NEW.company_id <> company THEN bad := 'payment_allocations company';
+    ELSIF NEW.doc_type = 'sales.invoice' AND NOT EXISTS (SELECT 1 FROM sales_invoices i WHERE i.id = NEW.doc_id AND i.company_id = NEW.company_id) THEN bad := 'payment_allocations invoice';
+    ELSIF NEW.doc_type = 'purchase.bill' AND NOT EXISTS (SELECT 1 FROM purchase_bills b WHERE b.id = NEW.doc_id AND b.company_id = NEW.company_id) THEN bad := 'payment_allocations bill';
+    END IF;
+  END IF;
+
+  IF bad IS NOT NULL THEN
+    RAISE EXCEPTION 'reference mismatch: %', bad
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'reference_integrity';
+  END IF;
+  RETURN NULL;
+END
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+DO $$
+DECLARE
+  t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY[
+    'sales_invoices', 'sales_invoice_lines', 'purchase_bills', 'purchase_bill_lines',
+    'stock_docs', 'stock_doc_lines', 'stock_moves', 'payments', 'payment_allocations',
+    'notes', 'note_lines', 'orders', 'order_lines', 'goods_receipts', 'goods_receipt_lines',
+    'pos_sessions', 'pos_sales', 'pos_sale_lines', 'pos_returns', 'pos_return_lines',
+    'journal_entries', 'journal_lines'
+  ] LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS reference_integrity ON %I', t);
+    EXECUTE format('CREATE CONSTRAINT TRIGGER reference_integrity AFTER INSERT OR UPDATE OR DELETE ON %I DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_reference_integrity()', t);
+  END LOOP;
+END
+$$;
+-- +goose StatementEnd
+
+-- +goose Down
+-- +goose StatementBegin
+DO $$
+DECLARE
+  t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY[
+    'sales_invoices', 'sales_invoice_lines', 'purchase_bills', 'purchase_bill_lines',
+    'stock_docs', 'stock_doc_lines', 'stock_moves', 'payments', 'payment_allocations',
+    'notes', 'note_lines', 'orders', 'order_lines', 'goods_receipts', 'goods_receipt_lines',
+    'pos_sessions', 'pos_sales', 'pos_sale_lines', 'pos_returns', 'pos_return_lines',
+    'journal_entries', 'journal_lines'
+  ] LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS reference_integrity ON %I', t);
+  END LOOP;
+END
+$$;
+-- +goose StatementEnd
+DROP FUNCTION IF EXISTS check_reference_integrity();
+DROP FUNCTION IF EXISTS reference_problems();
+DROP FUNCTION IF EXISTS reference_account_ok(uuid, uuid);
+DROP FUNCTION IF EXISTS reference_item_ok(uuid, uuid);
+DROP FUNCTION IF EXISTS reference_party_ok(uuid, text, uuid);
+DROP FUNCTION IF EXISTS reference_branch_ok(uuid, uuid);
