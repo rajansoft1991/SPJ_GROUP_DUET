@@ -336,12 +336,20 @@ func TestR21GCorrectionScope(t *testing.T) {
 	approve := func(doc uuid.UUID, operation string) uuid.UUID {
 		t.Helper()
 		id := uuid.New()
-		if _, err := e.pool.Exec(ctx, `INSERT INTO gst_corrections (id, filing_id, company_id, gstin, reason, approved_by, operation)
+		tx, err := e.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `INSERT INTO gst_corrections (id, filing_id, company_id, gstin, reason, approved_by, operation)
 		      VALUES ($1,$2,$3,$4,'HSN correction',$5,$6)`, id, filing, e.company, e.gst, e.user, operation); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.pool.Exec(ctx, `INSERT INTO gst_correction_targets (correction_id, company_id, doc_table, doc_id)
+		if _, err := tx.Exec(ctx, `INSERT INTO gst_correction_targets (correction_id, company_id, doc_table, doc_id)
 		      VALUES ($1,$2,'sales_invoices',$3)`, id, e.company, doc); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
 		return id
@@ -352,7 +360,7 @@ func TestR21GCorrectionScope(t *testing.T) {
 			return err
 		}
 		defer tx.Rollback(ctx)
-		if _, err := tx.Exec(ctx, `SELECT set_config('app.gst_correction', $1, true)`, correction.String()); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.gst_correction', $1, true), set_config('app.user_id', $2, true)`, correction.String(), e.user.String()); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE sales_invoice_lines SET hsn_code = $2 WHERE invoice_id = $1`, doc, hsn); err != nil {
@@ -383,7 +391,7 @@ func TestR21GCorrectionScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `SELECT set_config('app.gst_correction', $1, true)`, scoped.String()); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.gst_correction', $1, true), set_config('app.user_id', $2, true)`, scoped.String(), e.user.String()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE sales_invoice_lines SET hsn_code = '2222' WHERE invoice_id = $1`, testDoc); err != nil {
@@ -403,7 +411,7 @@ func TestR21GCorrectionScope(t *testing.T) {
 	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM sales_invoice_lines WHERE invoice_id = $1 AND hsn_code = '2222'`, testDoc).Scan(&lines); err != nil || lines != 2 {
 		t.Fatalf("multi-line correction %d %v", lines, err)
 	}
-	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM gst_correction_applications WHERE correction_id = $1 AND actor = $2 AND reason = 'HSN correction'`, scoped, e.user).Scan(&apps); err != nil || apps != 1 {
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM gst_correction_applications WHERE correction_id = $1 AND approved_by = $2 AND applied_by = $2 AND reason = 'HSN correction' AND jsonb_array_length(evidence->'changes') = 2`, scoped, e.user).Scan(&apps); err != nil || apps != 1 {
 		t.Fatalf("application evidence %d %v", apps, err)
 	}
 	if err := apply(scoped, testDoc, "4444"); err == nil {
@@ -521,7 +529,7 @@ func TestR21GUpgradeFrom58(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `SELECT set_config('app.gst_correction', $1, true)`, correction.String()); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.gst_correction', $1, true), set_config('app.user_id', $2, true)`, correction.String(), user.String()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE sales_invoice_lines SET hsn_code = '2222' WHERE invoice_id = $1`, inv); err != nil {

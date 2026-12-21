@@ -144,18 +144,32 @@ func TestFiledGSTFigures(t *testing.T) {
 	refused(`UPDATE sales_invoice_lines SET invoice_id = $1 WHERE invoice_id = $2`, inv, julyInv)
 
 	correction := uuid.New()
-	must(`INSERT INTO gst_corrections (id, filing_id, company_id, gstin, reason, approved_by, operation)
-	      VALUES ($1, $2, $3, $4, 'Adviser correction', $5, 'sales_invoice_lines')`, correction, filing, company, gstA, user)
-	must(`INSERT INTO gst_correction_targets (correction_id, company_id, doc_table, doc_id) VALUES ($1, $2, 'sales_invoices', $3)`, correction, company, inv)
+	approve := func(id uuid.UUID, gstin, reason string) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `INSERT INTO gst_corrections (id, filing_id, company_id, gstin, reason, approved_by, operation)
+		      VALUES ($1, $2, $3, $4, $5, $6, 'sales_invoice_lines')`, id, filing, company, gstin, reason, user); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO gst_correction_targets (correction_id, company_id, doc_table, doc_id) VALUES ($1, $2, 'sales_invoices', $3)`, id, company, inv); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	approve(correction, gstA, "Adviser correction")
 	wrong := uuid.New()
-	must(`INSERT INTO gst_corrections (id, filing_id, company_id, gstin, reason, approved_by, operation)
-	      VALUES ($1, $2, $3, $4, 'Wrong GSTIN', $5, 'sales_invoice_lines')`, wrong, filing, company, gstB, user)
-	must(`INSERT INTO gst_correction_targets (correction_id, company_id, doc_table, doc_id) VALUES ($1, $2, 'sales_invoices', $3)`, wrong, company, inv)
+	approve(wrong, gstB, "Wrong GSTIN")
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `SELECT set_config('app.gst_correction', $1, true)`, wrong.String()); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.gst_correction', $1, true), set_config('app.user_id', $2, true)`, wrong.String(), user.String()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE sales_invoice_lines SET hsn_code = '1003' WHERE invoice_id = $1`, inv); err != nil {
@@ -168,7 +182,7 @@ func TestFiledGSTFigures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `SELECT set_config('app.gst_correction', $1, true)`, correction.String()); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.gst_correction', $1, true), set_config('app.user_id', $2, true)`, correction.String(), user.String()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE sales_invoice_lines SET hsn_code = '1003' WHERE invoice_id = $1`, inv); err != nil {

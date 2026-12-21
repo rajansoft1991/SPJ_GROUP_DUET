@@ -175,15 +175,28 @@ func TestPeriodLocks(t *testing.T) {
 
 	correction := uuid.New()
 	fixed := uuid.New()
-	must(`INSERT INTO gst_corrections (id, filing_id, company_id, gstin, reason, approved_by, operation)
-	      VALUES ($1, $2, $3, $4, 'Adviser correction', $5, 'journal_entries')`, correction, filing, company, gstA, user)
-	must(`INSERT INTO gst_correction_operations (correction_id, company_id, operation) VALUES ($1, $2, 'journal_lines')`, correction, company)
-	must(`INSERT INTO gst_correction_targets (correction_id, company_id, doc_table, doc_id) VALUES ($1, $2, 'journal_entries', $3)`, correction, company, fixed)
+	txApprove, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := txApprove.Exec(ctx, `INSERT INTO gst_corrections (id, filing_id, company_id, gstin, reason, approved_by, operation)
+	      VALUES ($1, $2, $3, $4, 'Adviser correction', $5, 'journal_entries')`, correction, filing, company, gstA, user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := txApprove.Exec(ctx, `INSERT INTO gst_correction_operations (correction_id, company_id, operation) VALUES ($1, $2, 'journal_lines')`, correction, company); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := txApprove.Exec(ctx, `INSERT INTO gst_correction_targets (correction_id, company_id, doc_table, doc_id) VALUES ($1, $2, 'journal_entries', $3)`, correction, company, fixed); err != nil {
+		t.Fatal(err)
+	}
+	if err := txApprove.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `SELECT set_config('app.gst_correction', $1, true)`, correction.String()); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.gst_correction', $1, true), set_config('app.user_id', $2, true)`, correction.String(), user.String()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO journal_entries

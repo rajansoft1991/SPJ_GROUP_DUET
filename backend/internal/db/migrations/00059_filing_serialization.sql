@@ -1,7 +1,11 @@
 -- Group 03. Filing and a document change for the same registration and day share one
 -- lock. The filing path takes that lock before it reads the figures, and the document
--- change takes it before the row changes. A correction approval names the documents
--- and the operation it may change. An approval with no document scope changes nothing.
+-- change takes it before the row changes. A line or parent move locks the old scope
+-- and the new scope independently, in a fixed order, and rechecks after any wait.
+-- Filing and those changes require read committed. A correction approval names the
+-- documents and the operations it may change, and that set is frozen when the
+-- approval commits. The application row keeps the approver, the applying actor and
+-- the line changes. An approval with no document scope changes nothing.
 -- This migration does not invent a statutory correction rule and does not rewrite rows.
 --
 -- 00054, 00055 and 00056 stay reserved for draft PR #48 and draft PR #49.
@@ -9,6 +13,7 @@
 -- +goose Up
 ALTER TABLE gst_corrections ADD COLUMN operation text NOT NULL DEFAULT '';
 ALTER TABLE gst_corrections ALTER COLUMN operation DROP DEFAULT;
+ALTER TABLE gst_corrections ADD COLUMN approved_xid bigint NOT NULL DEFAULT txid_current();
 
 CREATE TABLE gst_correction_operations (
   correction_id uuid NOT NULL REFERENCES gst_corrections(id),
@@ -32,6 +37,8 @@ CREATE TABLE gst_correction_applications (
   doc_id        uuid NOT NULL,
   operation     text NOT NULL,
   actor         uuid NOT NULL REFERENCES users(id),
+  approved_by   uuid NOT NULL REFERENCES users(id),
+  applied_by    uuid NOT NULL REFERENCES users(id),
   reason        text NOT NULL,
   evidence      jsonb NOT NULL,
   applied_at    timestamptz NOT NULL DEFAULT now(),
@@ -58,12 +65,58 @@ GRANT SELECT, INSERT ON gst_correction_targets, gst_correction_applications, gst
 CREATE TRIGGER gst_correction_targets_locked
   BEFORE UPDATE OR DELETE ON gst_correction_targets
   FOR EACH ROW EXECUTE FUNCTION refuse_gst_history_edit();
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION refuse_gst_application_edit() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'UPDATE'
+     AND OLD.applied_xid = txid_current()
+     AND NEW.id = OLD.id
+     AND NEW.correction_id = OLD.correction_id
+     AND NEW.company_id = OLD.company_id
+     AND NEW.doc_table = OLD.doc_table
+     AND NEW.doc_id = OLD.doc_id
+     AND NEW.operation = OLD.operation
+     AND NEW.actor = OLD.actor
+     AND NEW.approved_by = OLD.approved_by
+     AND NEW.applied_by = OLD.applied_by
+     AND NEW.reason = OLD.reason
+     AND NEW.applied_at = OLD.applied_at
+     AND NEW.applied_xid = OLD.applied_xid
+     AND NEW.evidence - 'changes' = OLD.evidence - 'changes' THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'filed GST history cannot be edited'
+    USING ERRCODE = 'check_violation', CONSTRAINT = 'gst_history_locked';
+END
+$$;
+-- +goose StatementEnd
 CREATE TRIGGER gst_correction_applications_locked
   BEFORE UPDATE OR DELETE ON gst_correction_applications
-  FOR EACH ROW EXECUTE FUNCTION refuse_gst_history_edit();
+  FOR EACH ROW EXECUTE FUNCTION refuse_gst_application_edit();
 CREATE TRIGGER gst_correction_operations_locked
   BEFORE UPDATE OR DELETE ON gst_correction_operations
   FOR EACH ROW EXECUTE FUNCTION refuse_gst_history_edit();
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION refuse_gst_correction_scope_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  born bigint;
+BEGIN
+  SELECT approved_xid INTO born FROM gst_corrections WHERE id = NEW.correction_id;
+  IF born IS NULL OR born IS DISTINCT FROM txid_current() THEN
+    RAISE EXCEPTION 'correction scope is frozen at approval'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'gst_correction_scope_frozen';
+  END IF;
+  RETURN NEW;
+END
+$$;
+-- +goose StatementEnd
+CREATE TRIGGER gst_correction_targets_frozen
+  BEFORE INSERT ON gst_correction_targets
+  FOR EACH ROW EXECUTE FUNCTION refuse_gst_correction_scope_insert();
+CREATE TRIGGER gst_correction_operations_frozen
+  BEFORE INSERT ON gst_correction_operations
+  FOR EACH ROW EXECUTE FUNCTION refuse_gst_correction_scope_insert();
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION record_gst_correction_operation() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -81,12 +134,73 @@ CREATE TRIGGER gst_corrections_operation
   FOR EACH ROW EXECUTE FUNCTION record_gst_correction_operation();
 
 -- +goose StatementBegin
+CREATE OR REPLACE FUNCTION require_gst_read_committed() RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN
+    RAISE EXCEPTION 'GST filing and filed-period changes require read committed'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'gst_isolation';
+  END IF;
+END
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
 CREATE OR REPLACE FUNCTION lock_gst_day(p_company uuid, p_gstin text, p_day date) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
   IF p_company IS NULL OR p_day IS NULL THEN
     RETURN;
   END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(p_company::text || '|' || COALESCE(p_gstin, '') || '|' || p_day::text, 59));
+END
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION lock_gst_scopes(p_scopes text[]) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+  scope text;
+  parts text[];
+BEGIN
+  IF p_scopes IS NULL THEN
+    RETURN;
+  END IF;
+  FOREACH scope IN ARRAY p_scopes LOOP
+    parts := string_to_array(scope, '|');
+    PERFORM lock_gst_day(parts[1]::uuid, parts[2], parts[3]::date);
+  END LOOP;
+END
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION gst_scope_key(p_company uuid, p_gstin text, p_day date) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT p_company::text || '|' || COALESCE(p_gstin, '') || '|' || p_day::text
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION gst_parent_scope(p_table text, p_id uuid, OUT company uuid, OUT gstin text, OUT on_date date, OUT st text) LANGUAGE plpgsql AS $$
+BEGIN
+  IF p_id IS NULL THEN
+    RETURN;
+  END IF;
+  IF p_table = 'sales_invoices' THEN
+    SELECT i.company_id, COALESCE(i.gstin, ''), i.invoice_date, i.status INTO company, gstin, on_date, st FROM sales_invoices i WHERE i.id = p_id;
+  ELSIF p_table = 'purchase_bills' THEN
+    SELECT b.company_id, COALESCE(b.gstin, ''), b.bill_date, b.status INTO company, gstin, on_date, st FROM purchase_bills b WHERE b.id = p_id;
+  ELSIF p_table = 'notes' THEN
+    SELECT n.company_id, COALESCE(n.gstin, ''), n.note_date, n.status INTO company, gstin, on_date, st FROM notes n WHERE n.id = p_id;
+  ELSIF p_table = 'journal_entries' THEN
+    SELECT j.company_id, COALESCE(j.gstin, ''), j.entry_date, j.status INTO company, gstin, on_date, st FROM journal_entries j WHERE j.id = p_id;
+  ELSIF p_table = 'stock_docs' THEN
+    SELECT d.company_id, COALESCE(d.gstin, ''), d.doc_date, d.status INTO company, gstin, on_date, st FROM stock_docs d WHERE d.id = p_id;
+  ELSIF p_table = 'pos_sales' THEN
+    SELECT s.company_id, COALESCE(s.gstin, ''), s.sale_date, s.status INTO company, gstin, on_date, st FROM pos_sales s WHERE s.id = p_id;
+  ELSIF p_table = 'pos_returns' THEN
+    SELECT r.company_id, COALESCE(r.gstin, ''), r.return_date, r.status INTO company, gstin, on_date, st FROM pos_returns r WHERE r.id = p_id;
+  ELSIF p_table = 'payments' THEN
+    SELECT p.company_id, COALESCE(p.gstin, ''), p.payment_date, p.status INTO company, gstin, on_date, st FROM payments p WHERE p.id = p_id;
+  END IF;
 END
 $$;
 -- +goose StatementEnd
@@ -111,6 +225,7 @@ $$;
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION begin_gst_filing(p_company uuid, p_gstin text, p_start date, p_end date) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
+  PERFORM require_gst_read_committed();
   PERFORM lock_gst_filing_period(p_company, p_gstin, p_start, p_end);
   PERFORM set_config('app.gst_filing_scope', p_company::text || '|' || COALESCE(p_gstin, '') || '|' || p_start::text || '|' || p_end::text, true);
 END
@@ -124,6 +239,7 @@ CREATE OR REPLACE FUNCTION lock_gst_filing_insert() RETURNS trigger LANGUAGE plp
 DECLARE
   scope text;
 BEGIN
+  PERFORM require_gst_read_committed();
   scope := NULLIF(current_setting('app.gst_filing_scope', true), '');
   IF scope IS DISTINCT FROM (NEW.company_id::text || '|' || NEW.gstin || '|' || NEW.period_start::text || '|' || NEW.period_end::text) THEN
     RAISE EXCEPTION 'GST filing must lock the period before reading figures'
@@ -144,16 +260,26 @@ CREATE OR REPLACE FUNCTION gst_correction_allows(p_company uuid, p_gstin text, p
 RETURNS boolean LANGUAGE plpgsql AS $$
 DECLARE
   raw text;
+  raw_user text;
   cid uuid;
-  actor uuid;
+  approver uuid;
+  applier uuid;
   why text;
 BEGIN
   raw := NULLIF(current_setting('app.gst_correction', true), '');
   IF raw IS NULL OR raw !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
     RETURN false;
   END IF;
+  raw_user := NULLIF(current_setting('app.user_id', true), '');
+  IF raw_user IS NULL OR raw_user !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    RETURN false;
+  END IF;
+  applier := raw_user::uuid;
+  IF NOT EXISTS (SELECT 1 FROM users WHERE id = applier) THEN
+    RETURN false;
+  END IF;
   cid := raw::uuid;
-  SELECT c.approved_by, c.reason INTO actor, why
+  SELECT c.approved_by, c.reason INTO approver, why
     FROM gst_corrections c
     JOIN gst_filings f ON f.id = c.filing_id
    WHERE c.id = cid
@@ -170,7 +296,7 @@ BEGIN
        SELECT 1 FROM gst_correction_targets t
         WHERE t.correction_id = c.id AND t.company_id = p_company AND t.doc_table = p_table AND t.doc_id = p_doc
      );
-  IF actor IS NULL THEN
+  IF approver IS NULL THEN
     RETURN false;
   END IF;
   IF EXISTS (
@@ -183,10 +309,60 @@ BEGIN
          AND a.applied_xid = txid_current()
     );
   END IF;
-  INSERT INTO gst_correction_applications (id, correction_id, company_id, doc_table, doc_id, operation, actor, reason, evidence)
-  VALUES (gen_random_uuid(), cid, p_company, p_table, p_doc, p_operation, actor, why,
-          jsonb_build_object('gstin', p_gstin, 'date', p_date, 'table', p_table, 'document', p_doc, 'operation', p_operation));
+  INSERT INTO gst_correction_applications (id, correction_id, company_id, doc_table, doc_id, operation, actor, approved_by, applied_by, reason, evidence)
+  VALUES (gen_random_uuid(), cid, p_company, p_table, p_doc, p_operation, applier, approver, applier, why,
+          jsonb_build_object('gstin', p_gstin, 'date', p_date, 'table', p_table, 'document', p_doc, 'operation', p_operation,
+                             'approved_by', approver, 'applied_by', applier, 'changes', '[]'::jsonb));
   RETURN true;
+END
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION append_gst_correction_evidence(p_table text, p_doc uuid, p_operation text, p_change jsonb)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  raw text;
+BEGIN
+  raw := NULLIF(current_setting('app.gst_correction', true), '');
+  IF raw IS NULL OR p_change IS NULL THEN
+    RETURN;
+  END IF;
+  UPDATE gst_correction_applications
+     SET evidence = jsonb_set(evidence, '{changes}', COALESCE(evidence->'changes', '[]'::jsonb) || jsonb_build_array(p_change))
+   WHERE correction_id = raw::uuid
+     AND doc_table = p_table
+     AND doc_id = p_doc
+     AND operation = p_operation
+     AND applied_xid = txid_current();
+END
+$$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION append_gst_correction_evidence(text, uuid, text, jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION append_gst_correction_evidence(text, uuid, text, jsonb) TO erp_app;
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION gst_row_change(p_op text, p_old jsonb, p_new jsonb) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  key text;
+  before jsonb := '{}'::jsonb;
+  after jsonb := '{}'::jsonb;
+BEGIN
+  IF p_old IS NOT NULL THEN
+    FOR key IN SELECT jsonb_object_keys(p_old) LOOP
+      IF p_new IS NULL OR p_old->key IS DISTINCT FROM p_new->key THEN
+        before := before || jsonb_build_object(key, p_old->key);
+      END IF;
+    END LOOP;
+  END IF;
+  IF p_new IS NOT NULL THEN
+    FOR key IN SELECT jsonb_object_keys(p_new) LOOP
+      IF p_old IS NULL OR p_old->key IS DISTINCT FROM p_new->key THEN
+        after := after || jsonb_build_object(key, p_new->key);
+      END IF;
+    END LOOP;
+  END IF;
+  RETURN jsonb_build_object('op', p_op, 'before', before, 'after', after);
 END
 $$;
 -- +goose StatementEnd
@@ -254,6 +430,10 @@ BEGIN
       RAISE EXCEPTION 'GST period is filed for this company and GSTIN'
         USING ERRCODE = 'check_violation', CONSTRAINT = 'gst_period_filed';
     END IF;
+    IF gst_identity_filed(company, gstin, on_date) THEN
+      PERFORM append_gst_correction_evidence(TG_TABLE_NAME, doc, TG_TABLE_NAME,
+        gst_row_change(TG_OP, CASE WHEN TG_OP = 'INSERT' THEN NULL ELSE to_jsonb(OLD) END, CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE to_jsonb(NEW) END));
+    END IF;
   END IF;
 
   IF TG_OP = 'UPDATE' AND OLD.status IS DISTINCT FROM 'draft' THEN
@@ -278,6 +458,10 @@ BEGIN
     IF gst_identity_filed(company, gstin, on_date) AND NOT gst_identity_allows(company, gstin, on_date, TG_TABLE_NAME, doc, TG_TABLE_NAME) THEN
       RAISE EXCEPTION 'GST period is filed for this company and GSTIN'
         USING ERRCODE = 'check_violation', CONSTRAINT = 'gst_period_filed';
+    END IF;
+    IF gst_identity_filed(company, gstin, on_date) THEN
+      PERFORM append_gst_correction_evidence(TG_TABLE_NAME, doc, TG_TABLE_NAME,
+        gst_row_change(TG_OP, to_jsonb(OLD), to_jsonb(NEW)));
     END IF;
   END IF;
   RETURN NULL;
@@ -370,6 +554,14 @@ BEGIN
   IF other IS NOT NULL AND other IS DISTINCT FROM parent THEN
     PERFORM refuse_filed_gst_parent(parent_table, other, TG_TABLE_NAME);
   END IF;
+  IF parent IS NOT NULL THEN
+    PERFORM append_gst_correction_evidence(parent_table, parent, TG_TABLE_NAME,
+      gst_row_change(TG_OP, CASE WHEN TG_OP = 'INSERT' THEN NULL ELSE to_jsonb(OLD) END, CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE to_jsonb(NEW) END));
+  END IF;
+  IF other IS NOT NULL AND other IS DISTINCT FROM parent THEN
+    PERFORM append_gst_correction_evidence(parent_table, other, TG_TABLE_NAME,
+      gst_row_change(TG_OP, to_jsonb(OLD), CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE to_jsonb(NEW) END));
+  END IF;
   RETURN NULL;
 END
 $$;
@@ -424,21 +616,42 @@ BEGIN
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
   END IF;
-  IF st = 'draft' AND (TG_OP <> 'UPDATE' OR old_st = 'draft') THEN
-    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
-    RETURN NEW;
-  END IF;
-  IF old_date IS NOT NULL AND old_date IS DISTINCT FROM on_date THEN
-    IF old_date < on_date THEN
-      PERFORM lock_gst_day(company, COALESCE(stored, ''), old_date);
-      PERFORM lock_gst_day(company, COALESCE(stored, ''), on_date);
-    ELSE
-      PERFORM lock_gst_day(company, COALESCE(stored, ''), on_date);
-      PERFORM lock_gst_day(company, COALESCE(stored, ''), old_date);
+  DECLARE
+    scopes text[] := ARRAY[]::text[];
+    old_company uuid;
+    old_gstin text;
+  BEGIN
+    IF TG_OP <> 'INSERT' AND (TG_OP = 'DELETE' OR old_st IS DISTINCT FROM 'draft') THEN
+      IF TG_TABLE_NAME = 'sales_invoices' THEN
+        old_company := OLD.company_id; old_gstin := OLD.gstin; old_date := OLD.invoice_date;
+      ELSIF TG_TABLE_NAME = 'purchase_bills' THEN
+        old_company := OLD.company_id; old_gstin := OLD.gstin; old_date := OLD.bill_date;
+      ELSIF TG_TABLE_NAME = 'notes' THEN
+        old_company := OLD.company_id; old_gstin := OLD.gstin; old_date := OLD.note_date;
+      ELSIF TG_TABLE_NAME = 'payments' THEN
+        old_company := OLD.company_id; old_gstin := OLD.gstin; old_date := OLD.payment_date;
+      ELSIF TG_TABLE_NAME = 'journal_entries' THEN
+        old_company := OLD.company_id; old_gstin := OLD.gstin; old_date := OLD.entry_date;
+      ELSIF TG_TABLE_NAME = 'stock_docs' THEN
+        old_company := OLD.company_id; old_gstin := OLD.gstin; old_date := OLD.doc_date;
+      ELSIF TG_TABLE_NAME = 'pos_sales' THEN
+        old_company := OLD.company_id; old_gstin := OLD.gstin; old_date := OLD.sale_date;
+      ELSIF TG_TABLE_NAME = 'pos_returns' THEN
+        old_company := OLD.company_id; old_gstin := OLD.gstin; old_date := OLD.return_date;
+      END IF;
+      scopes := scopes || gst_scope_key(old_company, COALESCE(old_gstin, ''), old_date);
     END IF;
-  ELSE
-    PERFORM lock_gst_day(company, COALESCE(stored, ''), on_date);
-  END IF;
+    IF TG_OP <> 'DELETE' AND st IS DISTINCT FROM 'draft' THEN
+      scopes := scopes || gst_scope_key(company, COALESCE(stored, ''), on_date);
+    END IF;
+    IF coalesce(array_length(scopes, 1), 0) = 0 THEN
+      IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+      RETURN NEW;
+    END IF;
+    PERFORM require_gst_read_committed();
+    SELECT array_agg(DISTINCT s ORDER BY s) INTO scopes FROM unnest(scopes) AS s;
+    PERFORM lock_gst_scopes(scopes);
+  END;
   IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   RETURN NEW;
 END
@@ -448,89 +661,98 @@ $$;
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION lock_filed_gst_child() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
+  parent_table text;
   parent uuid;
   other uuid;
+  held text[] := ARRAY[]::text[];
+  needed text[];
+  scope text;
   company uuid;
   stored text;
   on_date date;
-  other_date date;
   st text;
+  pass int;
 BEGIN
   IF TG_TABLE_NAME = 'sales_invoice_lines' THEN
+    parent_table := 'sales_invoices';
     IF TG_OP = 'DELETE' THEN parent := OLD.invoice_id; ELSE parent := NEW.invoice_id; END IF;
     IF TG_OP = 'UPDATE' THEN other := OLD.invoice_id; END IF;
-    SELECT company_id, gstin, invoice_date, status INTO company, stored, on_date, st FROM sales_invoices WHERE id = parent;
-    IF other IS NOT NULL AND other IS DISTINCT FROM parent THEN
-      SELECT invoice_date INTO other_date FROM sales_invoices WHERE id = other;
-    END IF;
   ELSIF TG_TABLE_NAME = 'purchase_bill_lines' THEN
+    parent_table := 'purchase_bills';
     IF TG_OP = 'DELETE' THEN parent := OLD.bill_id; ELSE parent := NEW.bill_id; END IF;
     IF TG_OP = 'UPDATE' THEN other := OLD.bill_id; END IF;
-    SELECT company_id, gstin, bill_date, status INTO company, stored, on_date, st FROM purchase_bills WHERE id = parent;
-    IF other IS NOT NULL AND other IS DISTINCT FROM parent THEN
-      SELECT bill_date INTO other_date FROM purchase_bills WHERE id = other;
-    END IF;
   ELSIF TG_TABLE_NAME = 'note_lines' THEN
+    parent_table := 'notes';
     IF TG_OP = 'DELETE' THEN parent := OLD.note_id; ELSE parent := NEW.note_id; END IF;
     IF TG_OP = 'UPDATE' THEN other := OLD.note_id; END IF;
-    SELECT company_id, gstin, note_date, status INTO company, stored, on_date, st FROM notes WHERE id = parent;
-    IF other IS NOT NULL AND other IS DISTINCT FROM parent THEN
-      SELECT note_date INTO other_date FROM notes WHERE id = other;
-    END IF;
   ELSIF TG_TABLE_NAME = 'journal_lines' THEN
+    parent_table := 'journal_entries';
     IF TG_OP = 'DELETE' THEN parent := OLD.entry_id; ELSE parent := NEW.entry_id; END IF;
     IF TG_OP = 'UPDATE' THEN other := OLD.entry_id; END IF;
-    SELECT company_id, gstin, entry_date, status INTO company, stored, on_date, st FROM journal_entries WHERE id = parent;
-    IF other IS NOT NULL AND other IS DISTINCT FROM parent THEN
-      SELECT entry_date INTO other_date FROM journal_entries WHERE id = other;
-    END IF;
   ELSIF TG_TABLE_NAME = 'stock_doc_lines' THEN
+    parent_table := 'stock_docs';
     IF TG_OP = 'DELETE' THEN parent := OLD.doc_id; ELSE parent := NEW.doc_id; END IF;
     IF TG_OP = 'UPDATE' THEN other := OLD.doc_id; END IF;
-    SELECT company_id, gstin, doc_date, status INTO company, stored, on_date, st FROM stock_docs WHERE id = parent;
-    IF other IS NOT NULL AND other IS DISTINCT FROM parent THEN
-      SELECT doc_date INTO other_date FROM stock_docs WHERE id = other;
-    END IF;
   ELSIF TG_TABLE_NAME = 'pos_sale_lines' THEN
+    parent_table := 'pos_sales';
     IF TG_OP = 'DELETE' THEN parent := OLD.sale_id; ELSE parent := NEW.sale_id; END IF;
     IF TG_OP = 'UPDATE' THEN other := OLD.sale_id; END IF;
-    SELECT company_id, gstin, sale_date, status INTO company, stored, on_date, st FROM pos_sales WHERE id = parent;
-    IF other IS NOT NULL AND other IS DISTINCT FROM parent THEN
-      SELECT sale_date INTO other_date FROM pos_sales WHERE id = other;
-    END IF;
   ELSIF TG_TABLE_NAME = 'pos_return_lines' THEN
+    parent_table := 'pos_returns';
     IF TG_OP = 'DELETE' THEN parent := OLD.return_id; ELSE parent := NEW.return_id; END IF;
     IF TG_OP = 'UPDATE' THEN other := OLD.return_id; END IF;
-    SELECT company_id, gstin, return_date, status INTO company, stored, on_date, st FROM pos_returns WHERE id = parent;
-    IF other IS NOT NULL AND other IS DISTINCT FROM parent THEN
-      SELECT return_date INTO other_date FROM pos_returns WHERE id = other;
-    END IF;
   ELSIF TG_TABLE_NAME = 'payment_allocations' THEN
+    parent_table := 'payments';
     IF TG_OP = 'DELETE' THEN parent := OLD.payment_id; ELSE parent := NEW.payment_id; END IF;
     IF TG_OP = 'UPDATE' THEN other := OLD.payment_id; END IF;
-    SELECT company_id, gstin, payment_date, status INTO company, stored, on_date, st FROM payments WHERE id = parent;
-    IF other IS NOT NULL AND other IS DISTINCT FROM parent THEN
-      SELECT payment_date INTO other_date FROM payments WHERE id = other;
-    END IF;
   ELSE
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
   END IF;
-  IF st IS DISTINCT FROM 'draft' THEN
-    IF other_date IS NOT NULL AND other_date IS DISTINCT FROM on_date THEN
-      IF other_date < on_date THEN
-        PERFORM lock_gst_day(company, COALESCE(stored, ''), other_date);
-        PERFORM lock_gst_day(company, COALESCE(stored, ''), on_date);
-      ELSE
-        PERFORM lock_gst_day(company, COALESCE(stored, ''), on_date);
-        PERFORM lock_gst_day(company, COALESCE(stored, ''), other_date);
+
+  FOR pass IN 1..8 LOOP
+    needed := ARRAY[]::text[];
+    IF parent IS NOT NULL THEN
+      SELECT s.company, s.gstin, s.on_date, s.st INTO company, stored, on_date, st FROM gst_parent_scope(parent_table, parent) s;
+      IF st IS DISTINCT FROM 'draft' AND company IS NOT NULL AND on_date IS NOT NULL THEN
+        needed := needed || gst_scope_key(company, stored, on_date);
       END IF;
-    ELSE
-      PERFORM lock_gst_day(company, COALESCE(stored, ''), on_date);
     END IF;
-  END IF;
-  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
-  RETURN NEW;
+    IF other IS NOT NULL AND other IS DISTINCT FROM parent THEN
+      SELECT s.company, s.gstin, s.on_date, s.st INTO company, stored, on_date, st FROM gst_parent_scope(parent_table, other) s;
+      IF st IS DISTINCT FROM 'draft' AND company IS NOT NULL AND on_date IS NOT NULL THEN
+        needed := needed || gst_scope_key(company, stored, on_date);
+      END IF;
+    END IF;
+    SELECT COALESCE(array_agg(DISTINCT s ORDER BY s), ARRAY[]::text[]) INTO needed FROM unnest(needed) AS s;
+    IF coalesce(array_length(needed, 1), 0) > 0 THEN
+      PERFORM require_gst_read_committed();
+    END IF;
+    SELECT COALESCE(array_agg(DISTINCT s ORDER BY s), ARRAY[]::text[]) INTO held
+      FROM unnest(held || needed) AS s;
+    PERFORM lock_gst_scopes(held);
+    needed := ARRAY[]::text[];
+    IF parent IS NOT NULL THEN
+      SELECT s.company, s.gstin, s.on_date, s.st INTO company, stored, on_date, st FROM gst_parent_scope(parent_table, parent) s;
+      IF st IS DISTINCT FROM 'draft' AND company IS NOT NULL AND on_date IS NOT NULL THEN
+        needed := needed || gst_scope_key(company, stored, on_date);
+      END IF;
+    END IF;
+    IF other IS NOT NULL AND other IS DISTINCT FROM parent THEN
+      SELECT s.company, s.gstin, s.on_date, s.st INTO company, stored, on_date, st FROM gst_parent_scope(parent_table, other) s;
+      IF st IS DISTINCT FROM 'draft' AND company IS NOT NULL AND on_date IS NOT NULL THEN
+        needed := needed || gst_scope_key(company, stored, on_date);
+      END IF;
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM unnest(needed) AS s WHERE NOT (s = ANY (held))
+    ) THEN
+      IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+      RETURN NEW;
+    END IF;
+  END LOOP;
+  RAISE EXCEPTION 'GST period lock did not settle'
+    USING ERRCODE = 'check_violation', CONSTRAINT = 'gst_period_lock';
 END
 $$;
 -- +goose StatementEnd
@@ -551,6 +773,19 @@ $$;
 -- +goose StatementEnd
 
 -- +goose Down
+-- Refuse before any destructive step when a correction, approval scope or application exists.
+-- +goose StatementBegin
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM gst_corrections)
+     OR EXISTS (SELECT 1 FROM gst_correction_targets)
+     OR EXISTS (SELECT 1 FROM gst_correction_operations)
+     OR EXISTS (SELECT 1 FROM gst_correction_applications) THEN
+    RAISE EXCEPTION 'preserve GST correction history and use a forward repair';
+  END IF;
+END
+$$;
+-- +goose StatementEnd
 -- +goose StatementBegin
 DO $$
 DECLARE
@@ -567,19 +802,30 @@ DROP TRIGGER IF EXISTS gst_corrections_operation ON gst_corrections;
 DROP TRIGGER IF EXISTS gst_correction_applications_locked ON gst_correction_applications;
 DROP TRIGGER IF EXISTS gst_correction_targets_locked ON gst_correction_targets;
 DROP TRIGGER IF EXISTS gst_correction_operations_locked ON gst_correction_operations;
+DROP TRIGGER IF EXISTS gst_correction_targets_frozen ON gst_correction_targets;
+DROP TRIGGER IF EXISTS gst_correction_operations_frozen ON gst_correction_operations;
 DROP FUNCTION IF EXISTS record_gst_correction_operation();
+DROP FUNCTION IF EXISTS refuse_gst_correction_scope_insert();
+DROP FUNCTION IF EXISTS refuse_gst_application_edit();
+DROP FUNCTION IF EXISTS append_gst_correction_evidence(text, uuid, text, jsonb);
+DROP FUNCTION IF EXISTS gst_row_change(text, jsonb, jsonb);
 DROP FUNCTION IF EXISTS lock_filed_gst_child();
 DROP FUNCTION IF EXISTS lock_filed_gst_document();
 DROP FUNCTION IF EXISTS lock_gst_filing_insert();
 DROP FUNCTION IF EXISTS begin_gst_filing(uuid, text, date, date);
 DROP FUNCTION IF EXISTS lock_gst_filing_period(uuid, text, date, date);
+DROP FUNCTION IF EXISTS lock_gst_scopes(text[]);
 DROP FUNCTION IF EXISTS lock_gst_day(uuid, text, date);
+DROP FUNCTION IF EXISTS gst_parent_scope(text, uuid);
+DROP FUNCTION IF EXISTS gst_scope_key(uuid, text, date);
+DROP FUNCTION IF EXISTS require_gst_read_committed();
 DROP FUNCTION IF EXISTS gst_identity_allows(uuid, text, date, text, uuid, text);
 DROP FUNCTION IF EXISTS gst_correction_allows(uuid, text, date, text, uuid, text);
 DROP TABLE IF EXISTS gst_correction_applications;
 DROP TABLE IF EXISTS gst_correction_targets;
 DROP TABLE IF EXISTS gst_correction_operations;
 ALTER TABLE gst_corrections DROP COLUMN IF EXISTS operation;
+ALTER TABLE gst_corrections DROP COLUMN IF EXISTS approved_xid;
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION refuse_filed_gst_parent(p_table text, p_id uuid) RETURNS void LANGUAGE plpgsql AS $$
