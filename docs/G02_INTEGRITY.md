@@ -12,6 +12,8 @@ Before the safeguard, a direct commit of one posted manual line, debit 1.00 and 
 
 `00055_journal_integrity.sql` now checks at commit. A posted or cancelled entry needs at least one line, equal debit and credit sums, and a header total equal to each side, using `numeric(18,2)`. A new posting, a draft turned posted, or a date change cannot land on or before the latest closed year. Year-end closing entries keep source `finance.closing`. Drafts may stay incomplete. A matching reversal in the same transaction as the cancellation still commits. An unbalanced commit leaves no row.
 
+On draft head `36d95052d2f79df2e2c746c7d714b0cb9758db79`, a close that locked the company and read a posted 10.00 journal could still commit after a concurrent edit changed that journal to 20.00. After reopen of closing A and a new close B, a new `finance.closing` journal for 8.00 with `source_id` A also committed. The same migration now takes the company lock, in company-id order, before a posted financial edit, line change, cancellation, removal or company move, and rechecks closed books after waiting. A new closing posting must name the current active closing. Narration may still change. A same-transaction close, cancellation of a historical closing journal, and a valid reclose still commit. The replay left the journal at 10.00 against close profit 10.00, and the stale source failed with `closing active` and left no journal. `00055` is still only on this draft, so a disposable database already at schema 56 must be rebuilt to pick up the replaced functions.
+
 ## 02.2 Cross-entity and line consistency
 
 Demo rows had no invoice, bill, journal or payment whose branch, party, account or line company belonged to another company. Invoice header taxable matched the line sum.

@@ -491,6 +491,355 @@ func TestJournalAndReferenceIntegrity(t *testing.T) {
 	})
 }
 
+func TestJournalCloseSerialization(t *testing.T) {
+	admin := testdb.URL(t, "TEST_DATABASE_URL")
+	ctx := context.Background()
+	name := fmt.Sprintf("g02_close_lock_test_%d", time.Now().UnixNano())
+	adminPool, err := pgxpool.New(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adminPool.Close()
+	if _, err := adminPool.Exec(ctx, "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = adminPool.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
+	})
+	dbURL := replaceDB(t, admin, name)
+	if err := Migrate(dbURL); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	fx := seedIntegrityFixture(t, ctx, pool)
+
+	t.Run("close then financial edit waits and keeps the closed amount", func(t *testing.T) {
+		id := postJournal(t, ctx, pool, fx, fx.branchA, "2026-02-01", "10.00", "10.00", "10.00")
+		closeTx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := closeTx.Exec(ctx, `SELECT 1 FROM companies WHERE id = $1 FOR UPDATE`, fx.companyA); err != nil {
+			t.Fatal(err)
+		}
+		var seen string
+		if err := closeTx.QueryRow(ctx, `SELECT total::text FROM journal_entries WHERE id = $1`, id).Scan(&seen); err != nil || seen != "10.00" {
+			t.Fatalf("close read %s %v", seen, err)
+		}
+		closing := uuid.New()
+		if _, err := closeTx.Exec(ctx, `INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
+			VALUES ($1,$2,'2526','2025-04-01','2026-03-31',10,$3)`, closing, fx.companyA, fx.user); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			editCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			done <- changePostedAmount(editCtx, pool, id, "20.00")
+		}()
+		waitForCompanyLock(t, ctx, pool)
+		var during string
+		if err := pool.QueryRow(ctx, `SELECT total::text FROM journal_entries WHERE id = $1`, id).Scan(&during); err != nil || during != "10.00" {
+			t.Fatalf("edit landed while close was open: %s %v", during, err)
+		}
+		if err := closeTx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "closed books") {
+			t.Fatalf("financial edit after close: %v", err)
+		}
+		assertJournalAmount(t, ctx, pool, id, "10.00")
+	})
+
+	t.Run("financial edit then close sees the committed amount", func(t *testing.T) {
+		if _, err := pool.Exec(ctx, `UPDATE fiscal_closings SET reopened_at = now(), reopened_by = $2, reopen_reason = 'order' WHERE company_id = $1 AND reopened_at IS NULL`, fx.companyA, fx.user); err != nil {
+			t.Fatal(err)
+		}
+		id := postJournal(t, ctx, pool, fx, fx.branchA, "2026-02-03", "10.00", "10.00", "10.00")
+		editTx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := changePostedAmountTx(ctx, editTx, id, "20.00"); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		closing := uuid.New()
+		go func() {
+			closeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			_, err := pool.Exec(closeCtx, `INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
+				VALUES ($1,$2,'2526','2025-04-01','2026-03-31',20,$3)`, closing, fx.companyA, fx.user)
+			done <- err
+		}()
+		waitForCompanyLock(t, ctx, pool)
+		if err := editTx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("close after edit: %v", err)
+		}
+		assertJournalAmount(t, ctx, pool, id, "20.00")
+		var profit string
+		if err := pool.QueryRow(ctx, `SELECT profit::text FROM fiscal_closings WHERE id = $1 AND reopened_at IS NULL`, closing).Scan(&profit); err != nil || profit != "20.00" {
+			t.Fatalf("close profit %s %v", profit, err)
+		}
+	})
+
+	t.Run("line change cancellation removal and move wait for the close", func(t *testing.T) {
+		reopenCompany(t, ctx, pool, fx)
+		lineID := postJournal(t, ctx, pool, fx, fx.branchA, "2026-02-04", "10.00", "10.00", "10.00")
+		cancelID := postJournal(t, ctx, pool, fx, fx.branchA, "2026-02-05", "10.00", "10.00", "10.00")
+		removeID := postJournal(t, ctx, pool, fx, fx.branchA, "2026-02-06", "10.00", "10.00", "10.00")
+		moveID := postJournal(t, ctx, pool, fx, fx.branchA, "2026-02-07", "10.00", "10.00", "10.00")
+		backID, err := insertPosted(ctx, pool, fx.companyB, fx.branchB, fx.cashB, fx.salesB, fx.user, "2026-02-08", "10.00", "10.00", "10.00")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cases := []struct {
+			name string
+			run  func(context.Context) error
+		}{
+			{"line", func(ctx context.Context) error {
+				tx, err := pool.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback(ctx)
+				if _, err := tx.Exec(ctx, `UPDATE journal_lines SET debit = 20 WHERE entry_id = $1 AND debit > 0`, lineID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `UPDATE journal_lines SET credit = 20 WHERE entry_id = $1 AND credit > 0`, lineID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `UPDATE journal_entries SET total = 20 WHERE id = $1`, lineID); err != nil {
+					return err
+				}
+				return tx.Commit(ctx)
+			}},
+			{"cancel", func(ctx context.Context) error {
+				_, err := pool.Exec(ctx, `UPDATE journal_entries SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(), cancel_reason = 'race' WHERE id = $1`, cancelID, fx.user)
+				return err
+			}},
+			{"remove", func(ctx context.Context) error {
+				tx, err := pool.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback(ctx)
+				if _, err := tx.Exec(ctx, `DELETE FROM journal_lines WHERE entry_id = $1`, removeID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `DELETE FROM journal_entries WHERE id = $1`, removeID); err != nil {
+					return err
+				}
+				return tx.Commit(ctx)
+			}},
+			{"move", func(ctx context.Context) error {
+				return movePostedJournal(ctx, pool, moveID, fx.companyB, fx.branchB, fx.cashB, fx.salesB)
+			}},
+			{"move back", func(ctx context.Context) error {
+				return movePostedJournal(ctx, pool, backID, fx.companyA, fx.branchA, fx.cashA, fx.salesA)
+			}},
+		}
+		for _, tc := range cases {
+			reopenCompany(t, ctx, pool, fx)
+			closeTx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := closeTx.Exec(ctx, `INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
+				VALUES ($1,$2,'2526','2025-04-01','2026-03-31',10,$3)`, uuid.New(), fx.companyA, fx.user); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "line" {
+				if _, err := pool.Exec(ctx, `UPDATE journal_entries SET narration = 'kept during close' WHERE id = $1`, lineID); err != nil {
+					t.Fatalf("metadata edit: %v", err)
+				}
+				if _, err := pool.Exec(ctx, `UPDATE journal_lines SET narration = 'line kept' WHERE entry_id = $1 AND line_no = 1`, lineID); err != nil {
+					t.Fatalf("line metadata: %v", err)
+				}
+			}
+			done := make(chan error, 1)
+			go func() {
+				caseCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+				defer cancel()
+				done <- tc.run(caseCtx)
+			}()
+			waitForCompanyLock(t, ctx, pool)
+			if err := closeTx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err == nil || !strings.Contains(err.Error(), "closed books") {
+				t.Fatalf("%s after close: %v", tc.name, err)
+			}
+		}
+		assertJournalAmount(t, ctx, pool, lineID, "10.00")
+		var status, company string
+		if err := pool.QueryRow(ctx, `SELECT status FROM journal_entries WHERE id = $1`, cancelID).Scan(&status); err != nil || status != "posted" {
+			t.Fatalf("cancel residue %s %v", status, err)
+		}
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM journal_entries WHERE id = $1`, removeID).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("removed journal missing: %d %v", n, err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT company_id::text FROM journal_entries WHERE id = $1`, moveID).Scan(&company); err != nil || company != fx.companyA.String() {
+			t.Fatalf("move residue %s %v", company, err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT company_id::text FROM journal_entries WHERE id = $1`, backID).Scan(&company); err != nil || company != fx.companyB.String() {
+			t.Fatalf("move back residue %s %v", company, err)
+		}
+		var narration string
+		if err := pool.QueryRow(ctx, `SELECT narration FROM journal_entries WHERE id = $1`, lineID).Scan(&narration); err != nil || narration != "kept during close" {
+			t.Fatalf("metadata %s %v", narration, err)
+		}
+	})
+
+	t.Run("stale closing source fails and valid reclose stays", func(t *testing.T) {
+		reopenCompany(t, ctx, pool, fx)
+		first := uuid.New()
+		same := uuid.New()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := insertClosingJournal(ctx, tx, fx, same, first, "2026-03-31", "8.00"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
+			VALUES ($1,$2,'2526','2025-04-01','2026-03-31',8,$3)`, first, fx.companyA, fx.user); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("same-transaction close: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE fiscal_closings SET reopened_at = now(), reopened_by = $2, reopen_reason = 'again' WHERE id = $1`, first, fx.user); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE journal_entries SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(), cancel_reason = 'reopen' WHERE id = $1`, same, fx.user); err != nil {
+			t.Fatalf("historical closing cancellation: %v", err)
+		}
+		second := uuid.New()
+		if _, err := pool.Exec(ctx, `INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
+			VALUES ($1,$2,'2526','2025-04-01','2026-03-31',8,$3)`, second, fx.companyA, fx.user); err != nil {
+			t.Fatal(err)
+		}
+		stale := uuid.New()
+		tx, err = pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := insertClosingJournal(ctx, tx, fx, stale, first, "2026-03-31", "8.00"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err == nil || !strings.Contains(err.Error(), "closing active") {
+			t.Fatalf("stale closing source: %v", err)
+		}
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM journal_entries WHERE id = $1`, stale).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("stale closing left a journal: %d %v", n, err)
+		}
+		fresh := uuid.New()
+		tx, err = pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := insertClosingJournal(ctx, tx, fx, fresh, second, "2026-03-31", "8.00"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("valid reclose: %v", err)
+		}
+	})
+}
+
+func reopenCompany(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fx integrityFixture) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `UPDATE fiscal_closings SET reopened_at = now(), reopened_by = $2, reopen_reason = 'test' WHERE company_id = $1 AND reopened_at IS NULL`, fx.companyA, fx.user); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func movePostedJournal(ctx context.Context, pool *pgxpool.Pool, id, company, branch, cash, sales uuid.UUID) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE journal_entries SET company_id = $2, branch_id = $3 WHERE id = $1`, id, company, branch); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE journal_lines SET company_id = $2, branch_id = $3, account_id = CASE WHEN debit > 0 THEN $4::uuid ELSE $5::uuid END WHERE entry_id = $1`,
+		id, company, branch, cash, sales); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func changePostedAmount(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, amount string) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := changePostedAmountTx(ctx, tx, id, amount); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func changePostedAmountTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, amount string) error {
+	if _, err := tx.Exec(ctx, `UPDATE journal_entries SET total = $2::numeric WHERE id = $1`, id, amount); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE journal_lines SET debit = $2::numeric WHERE entry_id = $1 AND debit > 0`, id, amount); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE journal_lines SET credit = $2::numeric WHERE entry_id = $1 AND credit > 0`, id, amount)
+	return err
+}
+
+func insertClosingJournal(ctx context.Context, tx pgx.Tx, fx integrityFixture, id, closing uuid.UUID, date, amount string) error {
+	if _, err := tx.Exec(ctx, `INSERT INTO journal_entries (id, company_id, branch_id, source, source_id, entry_date, total, status, created_by, posted_by, posted_at)
+		VALUES ($1,$2,$3,'finance.closing',$4,$5,$6::numeric,'posted',$7,$7,now())`, id, fx.companyA, fx.branchA, closing, date, amount, fx.user); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO journal_lines (entry_id, line_no, company_id, branch_id, account_id, debit, credit) VALUES
+		($1,1,$2,$3,$4,$5::numeric,0), ($1,2,$2,$3,$6,0,$5::numeric)`, id, fx.companyA, fx.branchA, fx.cashA, amount, fx.salesA)
+	return err
+}
+
+func assertJournalAmount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, amount string) {
+	t.Helper()
+	var total, debit string
+	if err := pool.QueryRow(ctx, `SELECT e.total::text, l.debit::text FROM journal_entries e JOIN journal_lines l ON l.entry_id = e.id AND l.debit > 0 WHERE e.id = $1`, id).Scan(&total, &debit); err != nil {
+		t.Fatal(err)
+	}
+	if total != amount || debit != amount {
+		t.Fatalf("journal %s is %s/%s", id, total, debit)
+	}
+}
+
+func waitForCompanyLock(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("financial change did not wait for the company lock")
+}
+
 func TestJournalIntegrityUpgradePreflight(t *testing.T) {
 	admin := testdb.URL(t, "TEST_DATABASE_URL")
 	ctx := context.Background()
