@@ -28,6 +28,8 @@ The foreign keys require the referenced rows to exist. They do not require the s
 
 `00056_reference_integrity.sql` refuses a mismatched company, branch, party, voucher, header or line at commit. A transfer may use its sending branch and its receiving branch when both belong to the same company. Customers and suppliers stay the existing company-specific links. No group Party was created, and no Party row was copied or restricted.
 
+A later probe on a fresh schema 56 database committed a posted ₹100 invoice for customer C1 and a posted ₹10 receipt for customer C2 allocated to that invoice, in the same company and branch. Changing the party of a correctly allocated C1 receipt to C2 also committed. `reference_problems()` returned no row. The API already refuses those settlements. `00056` now applies the same rule at commit and in the upgrade preflight: a receipt settles only a sales invoice of the same company, customer and branch, and a supplier payment settles only a purchase bill of the same company, supplier and branch. A party, branch or document change on either side is checked again. A multi-step rewrite may disagree until commit. A partial allocation, an unallocated advance, a cancellation that keeps a matching allocation, and a transfer between two branches of one company still commit. An existing wrong-party allocation stops the upgrade and is left unchanged.
+
 On a fresh demo release, every posted journal balanced and `reference_problems()` returned no row. Stock quantity was 3775.000 and move value was 1129400.00. A repeat release left those totals unchanged.
 
 ## 02.3 Upgrade rehearsal

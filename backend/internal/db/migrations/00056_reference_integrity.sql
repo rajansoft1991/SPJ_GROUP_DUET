@@ -1,8 +1,11 @@
 -- Group 02. Company, branch, party, voucher, header and line references must agree.
 -- A transfer may use both its sending branch and its receiving branch; both belong to
--- the same company. Customers and suppliers stay company-specific links. This migration
--- does not create a group Party and does not rewrite existing rows. It stops if any
--- existing row already disagrees.
+-- the same company. Customers and suppliers stay company-specific links. A receipt
+-- settles only a sales invoice of the same company, customer and branch. A supplier
+-- payment settles only a purchase bill of the same company, supplier and branch.
+-- The check is the final transaction state, so a multi-step rewrite may disagree
+-- until commit. This migration does not create a group Party and does not rewrite
+-- existing rows. It stops if any existing row already disagrees.
 
 -- +goose Up
 -- +goose StatementBegin
@@ -34,6 +37,73 @@ $$;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
+CREATE OR REPLACE FUNCTION reference_allocation_problem(payment uuid, company uuid, doc_type text, doc_id uuid)
+RETURNS text LANGUAGE plpgsql STABLE AS $$
+DECLARE
+  kind text;
+  party uuid;
+  branch uuid;
+  pay_company uuid;
+  doc_company uuid;
+  doc_party uuid;
+  doc_branch uuid;
+BEGIN
+  SELECT p.kind, p.party_id, p.branch_id, p.company_id
+    INTO kind, party, branch, pay_company
+    FROM payments p WHERE p.id = payment;
+  IF pay_company IS NULL OR company IS DISTINCT FROM pay_company THEN
+    RETURN 'payment_allocations company';
+  END IF;
+  IF doc_type = 'sales.invoice' THEN
+    IF kind IS DISTINCT FROM 'receipt' THEN
+      RETURN 'payment_allocations kind';
+    END IF;
+    SELECT i.company_id, i.customer_id, i.branch_id
+      INTO doc_company, doc_party, doc_branch
+      FROM sales_invoices i WHERE i.id = doc_id;
+    IF doc_company IS NULL OR doc_company IS DISTINCT FROM company THEN
+      RETURN 'payment_allocations invoice';
+    END IF;
+  ELSIF doc_type = 'purchase.bill' THEN
+    IF kind IS DISTINCT FROM 'payment' THEN
+      RETURN 'payment_allocations kind';
+    END IF;
+    SELECT b.company_id, b.supplier_id, b.branch_id
+      INTO doc_company, doc_party, doc_branch
+      FROM purchase_bills b WHERE b.id = doc_id;
+    IF doc_company IS NULL OR doc_company IS DISTINCT FROM company THEN
+      RETURN 'payment_allocations bill';
+    END IF;
+  ELSE
+    RETURN 'payment_allocations kind';
+  END IF;
+  IF doc_party IS DISTINCT FROM party THEN
+    RETURN 'payment_allocations party';
+  END IF;
+  IF doc_branch IS DISTINCT FROM branch THEN
+    RETURN 'payment_allocations branch';
+  END IF;
+  RETURN NULL;
+END
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION lock_allocation_sides(payment uuid, doc_type text, doc_id uuid) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  -- Payment first, then the document. FOR NO KEY UPDATE waits for a concurrent
+  -- parent edit and does not block the foreign-key share lock.
+  PERFORM 1 FROM payments WHERE id = payment FOR NO KEY UPDATE;
+  IF doc_type = 'sales.invoice' THEN
+    PERFORM 1 FROM sales_invoices WHERE id = doc_id FOR NO KEY UPDATE;
+  ELSIF doc_type = 'purchase.bill' THEN
+    PERFORM 1 FROM purchase_bills WHERE id = doc_id FOR NO KEY UPDATE;
+  END IF;
+END
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
 CREATE OR REPLACE FUNCTION reference_problems() RETURNS TABLE(problem text) LANGUAGE sql STABLE AS $$
   SELECT 'sales_invoices branch' FROM sales_invoices d WHERE NOT reference_branch_ok(d.company_id, d.branch_id)
   UNION ALL SELECT 'sales_invoices customer' FROM sales_invoices d WHERE NOT reference_party_ok(d.company_id, 'customer', d.customer_id)
@@ -52,9 +122,9 @@ CREATE OR REPLACE FUNCTION reference_problems() RETURNS TABLE(problem text) LANG
   UNION ALL SELECT 'payments branch' FROM payments d WHERE NOT reference_branch_ok(d.company_id, d.branch_id)
   UNION ALL SELECT 'payments party' FROM payments d WHERE NOT reference_party_ok(d.company_id, d.party_type, d.party_id)
   UNION ALL SELECT 'payments account' FROM payments d WHERE NOT reference_account_ok(d.company_id, d.account_id)
-  UNION ALL SELECT 'payment_allocations company' FROM payment_allocations a JOIN payments p ON p.id = a.payment_id WHERE a.company_id <> p.company_id
-  UNION ALL SELECT 'payment_allocations invoice' FROM payment_allocations a WHERE a.doc_type = 'sales.invoice' AND NOT EXISTS (SELECT 1 FROM sales_invoices i WHERE i.id = a.doc_id AND i.company_id = a.company_id)
-  UNION ALL SELECT 'payment_allocations bill' FROM payment_allocations a WHERE a.doc_type = 'purchase.bill' AND NOT EXISTS (SELECT 1 FROM purchase_bills b WHERE b.id = a.doc_id AND b.company_id = a.company_id)
+  UNION ALL SELECT reference_allocation_problem(a.payment_id, a.company_id, a.doc_type, a.doc_id)
+    FROM payment_allocations a
+    WHERE reference_allocation_problem(a.payment_id, a.company_id, a.doc_type, a.doc_id) IS NOT NULL
   UNION ALL SELECT 'notes branch' FROM notes d WHERE NOT reference_branch_ok(d.company_id, d.branch_id)
   UNION ALL SELECT 'notes customer' FROM notes d WHERE NOT reference_party_ok(d.company_id, 'customer', d.customer_id)
   UNION ALL SELECT 'notes supplier' FROM notes d WHERE NOT reference_party_ok(d.company_id, 'supplier', d.supplier_id)
@@ -211,11 +281,25 @@ BEGIN
     ELSIF NOT reference_item_ok(NEW.company_id, NEW.item_id) THEN bad := TG_TABLE_NAME || ' item';
     END IF;
   ELSIF bad IS NULL AND TG_TABLE_NAME = 'payment_allocations' THEN
-    SELECT p.company_id INTO company FROM payments p WHERE p.id = NEW.payment_id;
-    IF company IS NULL OR NEW.company_id <> company THEN bad := 'payment_allocations company';
-    ELSIF NEW.doc_type = 'sales.invoice' AND NOT EXISTS (SELECT 1 FROM sales_invoices i WHERE i.id = NEW.doc_id AND i.company_id = NEW.company_id) THEN bad := 'payment_allocations invoice';
-    ELSIF NEW.doc_type = 'purchase.bill' AND NOT EXISTS (SELECT 1 FROM purchase_bills b WHERE b.id = NEW.doc_id AND b.company_id = NEW.company_id) THEN bad := 'payment_allocations bill';
-    END IF;
+    PERFORM lock_allocation_sides(NEW.payment_id, NEW.doc_type, NEW.doc_id);
+    bad := reference_allocation_problem(NEW.payment_id, NEW.company_id, NEW.doc_type, NEW.doc_id);
+  END IF;
+
+  IF bad IS NULL AND TG_OP <> 'DELETE' AND TG_TABLE_NAME = 'payments' THEN
+    PERFORM 1 FROM (
+      SELECT lock_allocation_sides(a.payment_id, a.doc_type, a.doc_id)
+      FROM payment_allocations a WHERE a.payment_id = NEW.id ORDER BY a.doc_id
+    ) locked;
+  ELSIF bad IS NULL AND TG_OP <> 'DELETE' AND TG_TABLE_NAME = 'sales_invoices' THEN
+    PERFORM 1 FROM (
+      SELECT lock_allocation_sides(a.payment_id, a.doc_type, a.doc_id)
+      FROM payment_allocations a WHERE a.doc_type = 'sales.invoice' AND a.doc_id = NEW.id ORDER BY a.payment_id
+    ) locked;
+  ELSIF bad IS NULL AND TG_OP <> 'DELETE' AND TG_TABLE_NAME = 'purchase_bills' THEN
+    PERFORM 1 FROM (
+      SELECT lock_allocation_sides(a.payment_id, a.doc_type, a.doc_id)
+      FROM payment_allocations a WHERE a.doc_type = 'purchase.bill' AND a.doc_id = NEW.id ORDER BY a.payment_id
+    ) locked;
   END IF;
 
   IF bad IS NULL AND TG_OP <> 'DELETE' AND TG_TABLE_NAME IN (
@@ -237,6 +321,7 @@ $$;
 CREATE OR REPLACE FUNCTION reference_child_problem(tbl text, parent uuid) RETURNS text LANGUAGE plpgsql STABLE AS $$
 DECLARE
   company uuid;
+  problem text;
 BEGIN
   IF tbl = 'journal_entries' THEN
     SELECT company_id INTO company FROM journal_entries WHERE id = parent;
@@ -248,10 +333,26 @@ BEGIN
     IF company IS NOT NULL AND EXISTS (SELECT 1 FROM sales_invoice_lines l WHERE l.invoice_id = parent AND l.company_id <> company) THEN
       RETURN 'sales_invoice_lines company';
     END IF;
+    SELECT reference_allocation_problem(a.payment_id, a.company_id, a.doc_type, a.doc_id) INTO problem
+      FROM payment_allocations a
+      WHERE a.doc_type = 'sales.invoice' AND a.doc_id = parent
+        AND reference_allocation_problem(a.payment_id, a.company_id, a.doc_type, a.doc_id) IS NOT NULL
+      LIMIT 1;
+    IF FOUND THEN
+      RETURN problem;
+    END IF;
   ELSIF tbl = 'purchase_bills' THEN
     SELECT company_id INTO company FROM purchase_bills WHERE id = parent;
     IF company IS NOT NULL AND EXISTS (SELECT 1 FROM purchase_bill_lines l WHERE l.bill_id = parent AND l.company_id <> company) THEN
       RETURN 'purchase_bill_lines company';
+    END IF;
+    SELECT reference_allocation_problem(a.payment_id, a.company_id, a.doc_type, a.doc_id) INTO problem
+      FROM payment_allocations a
+      WHERE a.doc_type = 'purchase.bill' AND a.doc_id = parent
+        AND reference_allocation_problem(a.payment_id, a.company_id, a.doc_type, a.doc_id) IS NOT NULL
+      LIMIT 1;
+    IF FOUND THEN
+      RETURN problem;
     END IF;
   ELSIF tbl = 'stock_docs' THEN
     SELECT company_id INTO company FROM stock_docs WHERE id = parent;
@@ -259,9 +360,13 @@ BEGIN
       RETURN 'stock_doc_lines company';
     END IF;
   ELSIF tbl = 'payments' THEN
-    SELECT company_id INTO company FROM payments WHERE id = parent;
-    IF company IS NOT NULL AND EXISTS (SELECT 1 FROM payment_allocations a WHERE a.payment_id = parent AND a.company_id <> company) THEN
-      RETURN 'payment_allocations company';
+    SELECT reference_allocation_problem(a.payment_id, a.company_id, a.doc_type, a.doc_id) INTO problem
+      FROM payment_allocations a
+      WHERE a.payment_id = parent
+        AND reference_allocation_problem(a.payment_id, a.company_id, a.doc_type, a.doc_id) IS NOT NULL
+      LIMIT 1;
+    IF FOUND THEN
+      RETURN problem;
     END IF;
   ELSIF tbl = 'notes' THEN
     SELECT company_id INTO company FROM notes WHERE id = parent;
@@ -333,6 +438,8 @@ $$;
 DROP FUNCTION IF EXISTS check_reference_integrity();
 DROP FUNCTION IF EXISTS reference_child_problem(text, uuid);
 DROP FUNCTION IF EXISTS reference_problems();
+DROP FUNCTION IF EXISTS lock_allocation_sides(uuid, text, uuid);
+DROP FUNCTION IF EXISTS reference_allocation_problem(uuid, uuid, text, uuid);
 DROP FUNCTION IF EXISTS reference_account_ok(uuid, uuid);
 DROP FUNCTION IF EXISTS reference_item_ok(uuid, uuid);
 DROP FUNCTION IF EXISTS reference_party_ok(uuid, text, uuid);
