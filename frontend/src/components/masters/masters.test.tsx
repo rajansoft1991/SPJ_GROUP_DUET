@@ -121,6 +121,23 @@ describe("Units of measure", () => {
     expect(server.mutations()).toEqual([expect.objectContaining({ method: "POST", path: "/c/c-sdfa/masters/units", body: { code: "BOX", name: "Boxes" } })]);
   });
 
+  it("keeps the typed unit after a failed save, and can save again", async () => {
+    server.on("GET", /\/masters\/units\?/, list(EDIT));
+    server.on("POST", /\/masters\/units$/, { error: { code: "internal", message: "Try again." } }, 500);
+    show(<UnitsView />);
+    await userEvent.click(await screen.findByRole("button", { name: /Add unit/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "box");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Boxes");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    expect(await within(dialog).findByText("Try again.")).toBeTruthy();
+    expect((within(dialog).getByLabelText("Code") as HTMLInputElement).value).toBe("BOX");
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).disabled).toBe(false);
+    server.replace("POST", /\/masters\/units$/, { id: "u-BOX" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(2));
+  });
+
   it("renames without changing the code", async () => {
     server.on("GET", /\/masters\/units\?/, list(EDIT));
     server.on("PUT", /\/masters\/units\/u-KGS$/, { id: "u-KGS" });
@@ -344,9 +361,28 @@ describe("Units form while a save is still on its way (#35, B02 correction round
     await userEvent.type(within(dialog).getByLabelText("Name"), "Boxes{Enter}");
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
     await userEvent.type(within(dialog).getByLabelText("Name"), "{Enter}{Enter}");
+    expect((within(dialog).getByLabelText("Code") as HTMLInputElement).disabled).toBe(true);
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).disabled).toBe(true);
     h.release(null);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(server.mutations()).toEqual([expect.objectContaining({ method: "POST", body: { code: "BOX", name: "Boxes" } })]);
+  });
+
+  it("sends one new unit when Enter and the button are used together", async () => {
+    const h = held();
+    server.on("GET", /\/masters\/units\?/, list);
+    server.on("POST", /\/masters\/units$/, () => h.answer.then(() => ({ id: "u-BOX" })));
+    show(<UnitsView />);
+    await userEvent.click(await screen.findByRole("button", { name: /Add unit/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "box");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Boxes");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "{Enter}");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    h.release(null);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(server.mutations()).toHaveLength(1);
   });
 });
 

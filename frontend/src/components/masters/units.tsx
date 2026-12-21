@@ -233,7 +233,7 @@ function UnitDialog({ unit, onClose }: { unit: UnitOfMeasure | null; onClose: ()
             id="uom-code"
             className="font-mono uppercase"
             required
-            disabled={!!unit}
+            disabled={!!unit || save.isPending}
             value={code}
             aria-invalid={!!codeError}
             onChange={(e) => setCode(e.target.value.toUpperCase())}

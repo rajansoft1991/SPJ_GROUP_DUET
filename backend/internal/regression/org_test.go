@@ -7,7 +7,6 @@ package regression
 import (
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -144,18 +143,34 @@ func TestPR33_ExplicitHeadOfficeSafeguards(t *testing.T) {
 }
 
 // reasonCountedInCharacters reports whether the API under test counts a head-office reason in
-// characters. F07 builds this suite from the candidate and runs it against the baseline too.
+// characters. The runner names the API explicitly. An unnamed API is checked strictly.
 func reasonCountedInCharacters(t *testing.T) bool {
 	t.Helper()
-	src := os.Getenv("SPJ_REGRESSION_SRC")
-	if src == "" {
-		return true
+	return regressionAPIRole(t) != "baseline"
+}
+
+func TestRegressionAPIRoleDefaultsToCandidate(t *testing.T) {
+	t.Setenv("SPJ_REGRESSION_API_ROLE", "")
+	if regressionAPIRole(t) != "candidate" {
+		t.Fatal("an unnamed API was not checked as the candidate")
 	}
-	body, err := os.ReadFile(filepath.Join(src, "backend", "internal", "admin", "headoffice.go"))
-	if err != nil {
-		t.Fatalf("reading the head-office source of the API under test: %v", err)
+	t.Setenv("SPJ_REGRESSION_API_ROLE", "baseline")
+	if regressionAPIRole(t) != "baseline" {
+		t.Fatal("the baseline designation was ignored")
 	}
-	return strings.Contains(string(body), "httpx.CharCount(in.Reason)")
+}
+
+func regressionAPIRole(t *testing.T) string {
+	t.Helper()
+	switch role := os.Getenv("SPJ_REGRESSION_API_ROLE"); role {
+	case "", "candidate":
+		return "candidate"
+	case "baseline":
+		return "baseline"
+	default:
+		t.Fatalf("SPJ_REGRESSION_API_ROLE %q is not baseline or candidate", role)
+		return ""
+	}
 }
 
 // #7 and #26: the six-level tree (group, category, sub-category, type, company, branch) and each

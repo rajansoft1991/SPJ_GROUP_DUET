@@ -21,6 +21,16 @@ import (
 // india is the business calendar. A Valid To or expiry of today stays valid through that Indian day.
 var india = time.FixedZone("IST", 5*3600+1800)
 
+// expiryDate is the Indian day an exception covers. A stored next midnight belongs to the day before.
+// A legacy 23:59:59 value keeps the day it already named.
+func expiryDate(t time.Time) string {
+	local := t.In(india)
+	if local.Hour() == 0 && local.Minute() == 0 && local.Second() == 0 && local.Nanosecond() == 0 {
+		local = local.Add(-time.Second)
+	}
+	return local.Format(dateLayout)
+}
+
 type grantView struct {
 	ID        uuid.UUID `json:"id"`
 	RoleID    uuid.UUID `json:"roleId"`
@@ -225,7 +235,7 @@ func (h *Handler) getUser(w http.ResponseWriter, r *http.Request) {
 		var o overrideView
 		err := row.Scan(&o.Resource, &o.ResourceName, &o.Module, &o.Action, &o.Effect, &o.Reason, &o.expires, &o.GrantedBy, &o.GrantedAt)
 		if o.expires != nil {
-			s := o.expires.In(india).Format(dateLayout)
+			s := expiryDate(*o.expires)
 			o.ExpiresOn = &s
 		}
 		return o, err
@@ -836,7 +846,7 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			day, _ := time.ParseInLocation(dateLayout, o.ExpiresOn, india)
-			end := day.Add(24*time.Hour - time.Second)
+			end := day.Add(24 * time.Hour) // next Indian midnight; the named day stays included
 			expires = &end
 		}
 		rows = append(rows, row{res.id, actionID(act), o.Effect, reason, expires})
@@ -861,7 +871,7 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 			if err == nil || x.effect == "allow" {
 				date := ""
 				if expiry != nil {
-					date = expiry.In(india).Format(dateLayout)
+					date = expiryDate(*expiry)
 				}
 				if err != nil || x.effect != "allow" || reason != in.Overrides[i].Reason || date != in.Overrides[i].ExpiresOn {
 					rejected = fmt.Sprintf("overrides.%d", i)

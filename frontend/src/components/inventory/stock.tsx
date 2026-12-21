@@ -345,11 +345,11 @@ function Movements() {
           </Select>
           <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
             From
-            <Input type="date" className="h-9 w-[9.5rem]" value={get("from")} max={get("to") || undefined} onChange={(e) => set({ from: e.target.value })} />
+            <Input type="date" className="h-9 w-[9.5rem]" value={get("from")} max={get("to") || list.data?.today} onChange={(e) => set({ from: e.target.value })} />
           </label>
           <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
             to
-            <Input type="date" className="h-9 w-[9.5rem]" value={get("to")} min={get("from") || undefined} onChange={(e) => set({ to: e.target.value })} />
+            <Input type="date" className="h-9 w-[9.5rem]" value={get("to")} min={get("from") || undefined} max={list.data?.today} onChange={(e) => set({ to: e.target.value })} />
           </label>
           <BranchFilter value={get("branch")} onChange={(v) => set({ branch: v })} branches={allBranches.data?.branches ?? []} />
           {filtered && (

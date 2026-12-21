@@ -259,6 +259,9 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 	if err != nil {
 		return g, nil, invalid(map[string]string{"month": "Use a month like 2026-11."})
 	}
+	if start.After(today) {
+		return g, nil, invalid(map[string]string{"month": "The month cannot be in the future."})
+	}
 	g.from, g.to = start, start.AddDate(0, 1, -1)
 	var companyGSTIN string
 	if err := h.pool.QueryRow(q.ctx, `SELECT COALESCE(tax_id, '') FROM companies WHERE id = $1`, q.company).Scan(&companyGSTIN); err != nil {

@@ -124,6 +124,8 @@ func readStockQuery(r *http.Request) (stockQuery, map[string]string) {
 	if f.asOf != "" {
 		if _, err := time.Parse(tax.DateLayout, f.asOf); err != nil {
 			bad["asOf"] = "Use a date like 2026-03-31."
+		} else if f.asOf > tax.Today().Format(tax.DateLayout) {
+			bad["asOf"] = "The date cannot be in the future."
 		}
 	}
 	if httpx.CharCount(f.search) > 80 {
@@ -385,12 +387,18 @@ func readLedgerQuery(r *http.Request) (ledgerQuery, map[string]string) {
 	if _, ok := docTypeLabel[f.docType]; !ok {
 		f.docType = ""
 	}
+	today := tax.Today().Format(tax.DateLayout)
 	for k, d := range map[string]string{"from": f.from, "to": f.to} {
 		if d != "" {
 			if _, err := time.Parse(tax.DateLayout, d); err != nil {
 				bad[k] = "Use a date like 2026-04-01."
+			} else if d > today {
+				bad[k] = "The date cannot be in the future."
 			}
 		}
+	}
+	if f.from != "" && f.to != "" && f.from > f.to {
+		bad["from"] = "The start comes after the end."
 	}
 	return f, bad
 }
