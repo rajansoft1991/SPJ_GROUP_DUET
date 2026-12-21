@@ -286,7 +286,7 @@ func (h *Handler) closeSession(w http.ResponseWriter, r *http.Request) {
 	}
 	counted := money(in.CountedCash, "countedCash", bad)
 	notes := strings.TrimSpace(in.Notes)
-	if len(notes) > 500 {
+	if httpx.CharCount(notes) > 500 {
 		bad["notes"] = "Keep the notes under 500 characters."
 	}
 	if len(bad) > 0 {

@@ -164,7 +164,7 @@ func (h *Handler) createRun(w http.ResponseWriter, r *http.Request) {
 		bad["payDate"] = "The pay date cannot be before the month it pays for."
 	}
 	in.Notes = strings.TrimSpace(in.Notes)
-	if len(in.Notes) > 500 {
+	if httpx.CharCount(in.Notes) > 500 {
 		bad["notes"] = "Use at most 500 characters."
 	}
 	if len(bad) > 0 {
@@ -483,7 +483,7 @@ func (h *Handler) updateRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	in.Notes = strings.TrimSpace(in.Notes)
-	if len(in.Notes) > 500 {
+	if httpx.CharCount(in.Notes) > 500 {
 		bad["notes"] = "Use at most 500 characters."
 	}
 	if len(bad) > 0 {
@@ -703,7 +703,7 @@ func (h *Handler) cancelRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
-	if in.Reason == "" || len(in.Reason) > 300 {
+	if in.Reason == "" || httpx.CharCount(in.Reason) > 300 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
 			map[string]string{"reason": "Say why the payroll run is cancelled."})
 		return
@@ -827,8 +827,8 @@ func (h *Handler) listPayslips(w http.ResponseWriter, r *http.Request) {
 		month = ""
 	}
 	search := strings.TrimSpace(v.Get("q"))
-	if len(search) > 80 {
-		search = search[:80]
+	if httpx.CharCount(search) > 80 {
+		search = httpx.ClipChars(search, 80)
 	}
 	var list []slipListRow
 	err := h.tx(q, resPayslip, authz.View, func(tx pgx.Tx) error {

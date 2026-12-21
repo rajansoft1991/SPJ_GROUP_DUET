@@ -377,6 +377,7 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
                 id="inv-date"
                 type="date"
                 required
+                max={options.today}
                 value={invoiceDate}
                 aria-invalid={!!errors.invoiceDate}
                 onChange={(e) => {

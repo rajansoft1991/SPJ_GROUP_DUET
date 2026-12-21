@@ -335,8 +335,8 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 			}
 		}
 	}
-	if len(f.search) > 80 {
-		f.search = f.search[:80]
+	if httpx.CharCount(f.search) > 80 {
+		f.search = httpx.ClipChars(f.search, 80)
 	}
 	f.branch = q.scope.Branch
 	if b := v.Get("branch"); b != "" && f.branch == nil {

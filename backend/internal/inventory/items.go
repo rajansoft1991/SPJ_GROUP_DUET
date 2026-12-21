@@ -119,8 +119,8 @@ func readItemQuery(r *http.Request) itemQuery {
 	if f.status != "inactive" && f.status != "all" {
 		f.status = "active"
 	}
-	if len(f.search) > 80 {
-		f.search = f.search[:80]
+	if httpx.CharCount(f.search) > 80 {
+		f.search = httpx.ClipChars(f.search, 80)
 	}
 	return f
 }

@@ -314,6 +314,7 @@
   "lib/codes.ts": "organisation",
   "lib/context-steps.ts": "identity",
   "lib/documents.ts": "client-shell",
+  "lib/download.test.ts": "client-shell",
   "lib/einvoice.ts": "tax-compliance",
   "lib/entry-context.test.tsx": "identity",
   "lib/ewaybill.ts": "tax-compliance",

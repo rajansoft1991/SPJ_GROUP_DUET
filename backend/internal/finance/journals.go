@@ -86,12 +86,12 @@ func parseJournal(in *journalInput) (*parsedJournal, map[string]string) {
 	}
 	p.narration, p.ref = strings.TrimSpace(in.Narration), strings.TrimSpace(in.Reference)
 	switch {
-	case len(p.narration) < 3:
+	case httpx.CharCount(p.narration) < 3:
 		f["narration"] = "Say what this entry is for."
-	case len(p.narration) > 500:
+	case httpx.CharCount(p.narration) > 500:
 		f["narration"] = "Keep it under 500 characters."
 	}
-	if len(p.ref) > 40 {
+	if httpx.CharCount(p.ref) > 40 {
 		f["reference"] = "Keep it under 40 characters."
 	}
 	switch {
@@ -126,7 +126,7 @@ func parseJournal(in *journalInput) (*parsedJournal, map[string]string) {
 			f[key+"debit"] = "Enter a debit or a credit."
 			lineErrors = true
 		}
-		if len(jl.note) > 120 {
+		if httpx.CharCount(jl.note) > 120 {
 			f[key+"narration"] = "Keep it under 120 characters."
 		}
 		debits += jl.debit
@@ -545,7 +545,7 @@ func (h *Handler) cancelJournal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
-	if len(in.Reason) < 3 || len(in.Reason) > 200 {
+	if httpx.CharCount(in.Reason) < 3 || httpx.CharCount(in.Reason) > 200 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
 			map[string]string{"reason": "Give a reason of 3 to 200 characters."})
 		return

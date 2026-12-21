@@ -397,7 +397,7 @@ func (h *Handler) reopenYear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
-	if len(in.Reason) < 3 || len(in.Reason) > 200 {
+	if httpx.CharCount(in.Reason) < 3 || httpx.CharCount(in.Reason) > 200 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
 			map[string]string{"reason": "Give a reason of 3 to 200 characters."})
 		return

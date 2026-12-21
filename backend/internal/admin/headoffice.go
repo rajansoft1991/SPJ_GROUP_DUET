@@ -264,7 +264,7 @@ func (h *Handler) setClassification(w http.ResponseWriter, r *http.Request, q *r
 		invalid(w, map[string]string{"kind": "Choose head office or branch."})
 		return
 	}
-	if len(in.Reason) > 300 {
+	if httpx.CharCount(in.Reason) > 300 {
 		invalid(w, map[string]string{"reason": "Keep it under 300 characters."})
 		return
 	}

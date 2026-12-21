@@ -259,8 +259,8 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 			}
 		}
 	}
-	if len(f.search) > 80 {
-		f.search = f.search[:80]
+	if httpx.CharCount(f.search) > 80 {
+		f.search = httpx.ClipChars(f.search, 80)
 	}
 	f.branch = q.scope.Branch
 	if b := v.Get("branch"); b != "" && f.branch == nil {
@@ -399,8 +399,8 @@ func formAction(q *req) authz.Action {
 func (h *Handler) lookupOrders(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	search := strings.TrimSpace(r.URL.Query().Get("q"))
-	if len(search) > 80 {
-		search = search[:80]
+	if httpx.CharCount(search) > 80 {
+		search = httpx.ClipChars(search, 80)
 	}
 	type orderOpt struct {
 		ID       uuid.UUID `json:"id"`

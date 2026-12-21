@@ -123,10 +123,10 @@ func (in *orderInput) parse(k *kind) (*parsedOrder, map[string]string) {
 		}
 	}
 	p.ref, p.notes = strings.TrimSpace(in.Reference), strings.TrimSpace(in.Notes)
-	if len(p.ref) > 40 {
+	if httpx.CharCount(p.ref) > 40 {
 		f["reference"] = "Keep it under 40 characters."
 	}
-	if len(p.notes) > 1000 {
+	if httpx.CharCount(p.notes) > 1000 {
 		f["notes"] = "Keep it under 1,000 characters."
 	}
 	if len(in.Lines) == 0 {
@@ -139,7 +139,7 @@ func (in *orderInput) parse(k *kind) (*parsedOrder, map[string]string) {
 		key := fmt.Sprintf("lines.%d.", i)
 		pl := parsedLine{itemID: l.ItemID, desc: strings.TrimSpace(l.Description), hsn: strings.TrimSpace(l.HSN),
 			unit: strings.ToUpper(strings.TrimSpace(l.Unit))}
-		if pl.desc == "" || len(pl.desc) > 300 {
+		if pl.desc == "" || httpx.CharCount(pl.desc) > 300 {
 			f[key+"description"] = "Describe the goods or service."
 		}
 		if !tax.HSNPattern.MatchString(pl.hsn) {
@@ -577,7 +577,7 @@ func (h *Handler) cancel(k *kind) http.HandlerFunc {
 			return
 		}
 		in.Reason = strings.TrimSpace(in.Reason)
-		if len(in.Reason) < 3 || len(in.Reason) > 200 {
+		if httpx.CharCount(in.Reason) < 3 || httpx.CharCount(in.Reason) > 200 {
 			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
 				map[string]string{"reason": "Give a reason of 3 to 200 characters."})
 			return

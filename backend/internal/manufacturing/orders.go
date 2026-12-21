@@ -381,7 +381,7 @@ func parseOutputs(in []outputInput, bad map[string]string) []parsedOutput {
 		p.qty = qty(l.Qty, f+"qty", bad)
 		p.rate = money(l.Rate, f+"rate", bad)
 		p.note = strings.TrimSpace(l.Note)
-		if len(p.note) > 200 {
+		if httpx.CharCount(p.note) > 200 {
 			bad[f+"note"] = "Use at most 200 characters."
 		}
 		out = append(out, p)
@@ -412,10 +412,10 @@ func parseOrder(in orderInput) (parsedOrder, map[string]string) {
 		bad["date"] = "The production date cannot be in the future."
 	}
 	p.reference, p.notes = strings.TrimSpace(in.Reference), strings.TrimSpace(in.Notes)
-	if len(p.reference) > 60 {
+	if httpx.CharCount(p.reference) > 60 {
 		bad["reference"] = "Use at most 60 characters."
 	}
-	if len(p.notes) > 1000 {
+	if httpx.CharCount(p.notes) > 1000 {
 		bad["notes"] = "Use at most 1000 characters."
 	}
 	if in.Overhead != nil && strings.TrimSpace(string(*in.Overhead)) != "" {
@@ -857,7 +857,7 @@ func (h *Handler) cancelOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
-	if in.Reason == "" || len(in.Reason) > 300 {
+	if in.Reason == "" || httpx.CharCount(in.Reason) > 300 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
 			map[string]string{"reason": "Say why the production order is cancelled."})
 		return

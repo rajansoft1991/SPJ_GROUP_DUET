@@ -434,6 +434,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                 type="date"
                 required
                 min={invoiceDate || undefined}
+                max={options.today}
                 value={billDate}
                 aria-invalid={!!errors.billDate}
                 onChange={(e) => {

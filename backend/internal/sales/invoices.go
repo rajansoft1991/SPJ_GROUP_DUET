@@ -88,7 +88,9 @@ func (in *invoiceInput) parse() (*parsedInvoice, map[string]string) {
 	}
 	if p.date, err = time.Parse(dateLayout, in.InvoiceDate); err != nil {
 		f["invoiceDate"] = "Enter the invoice date."
-	} else if d := p.date.Sub(tax.Today()); d > 366*24*time.Hour || d < -3*366*24*time.Hour {
+	} else if p.date.After(tax.Today()) {
+		f["invoiceDate"] = "An invoice cannot be dated in the future."
+	} else if tax.Today().Sub(p.date) > 3*366*24*time.Hour {
 		f["invoiceDate"] = "Use a date within the last three years."
 	}
 	if p.due, err = time.Parse(dateLayout, in.DueDate); err != nil {
@@ -101,10 +103,10 @@ func (in *invoiceInput) parse() (*parsedInvoice, map[string]string) {
 		f["placeOfSupply"] = "Choose a state."
 	}
 	p.ref, p.notes = strings.TrimSpace(in.Reference), strings.TrimSpace(in.Notes)
-	if len(p.ref) > 40 {
+	if httpx.CharCount(p.ref) > 40 {
 		f["reference"] = "Keep it under 40 characters."
 	}
-	if len(p.notes) > 1000 {
+	if httpx.CharCount(p.notes) > 1000 {
 		f["notes"] = "Keep it under 1,000 characters."
 	}
 	if len(in.Lines) == 0 {
@@ -117,7 +119,7 @@ func (in *invoiceInput) parse() (*parsedInvoice, map[string]string) {
 		key := fmt.Sprintf("lines.%d.", i)
 		pl := parsedLine{itemID: l.ItemID, desc: strings.TrimSpace(l.Description), hsn: strings.TrimSpace(l.HSN),
 			unit: strings.ToUpper(strings.TrimSpace(l.Unit))}
-		if pl.desc == "" || len(pl.desc) > 300 {
+		if pl.desc == "" || httpx.CharCount(pl.desc) > 300 {
 			f[key+"description"] = "Describe the goods or service."
 		}
 		if !tax.HSNPattern.MatchString(pl.hsn) {
@@ -526,7 +528,7 @@ func (h *Handler) cancelInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
-	if len(in.Reason) < 3 || len(in.Reason) > 200 {
+	if httpx.CharCount(in.Reason) < 3 || httpx.CharCount(in.Reason) > 200 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
 			map[string]string{"reason": "Give a reason of 3 to 200 characters."})
 		return
@@ -849,8 +851,8 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 			}
 		}
 	}
-	if len(f.search) > 80 {
-		f.search = f.search[:80]
+	if httpx.CharCount(f.search) > 80 {
+		f.search = httpx.ClipChars(f.search, 80)
 	}
 	f.branch = q.scope.Branch // the working branch narrows every list
 	if b := v.Get("branch"); b != "" && f.branch == nil {

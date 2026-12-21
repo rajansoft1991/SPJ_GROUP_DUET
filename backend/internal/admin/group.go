@@ -368,7 +368,7 @@ func (h *Handler) renameGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Name = strings.TrimSpace(in.Name)
-	if len(in.Name) < 2 || len(in.Name) > 80 {
+	if httpx.CharCount(in.Name) < 2 || httpx.CharCount(in.Name) > 80 {
 		invalid(w, map[string]string{"name": "Use 2 to 80 characters."})
 		return
 	}
@@ -441,7 +441,7 @@ func (in *nodeInput) check(level string) map[string]string {
 			f["code"] = msg
 		}
 	}
-	if len(in.Name) < 2 || len(in.Name) > 80 {
+	if httpx.CharCount(in.Name) < 2 || httpx.CharCount(in.Name) > 80 {
 		f["name"] = "Use 2 to 80 characters."
 	}
 	if in.SortOrder < 0 || in.SortOrder > 9999 {
@@ -940,10 +940,10 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		ho.Name = strings.TrimSpace(ho.Name)
 		ho.State, ho.City = strings.TrimSpace(ho.State), strings.TrimSpace(ho.City)
 	}
-	if len(in.LegalName) < 2 || len(in.LegalName) > 160 {
+	if httpx.CharCount(in.LegalName) < 2 || httpx.CharCount(in.LegalName) > 160 {
 		f["legalName"] = "Use 2 to 160 characters."
 	}
-	if len(in.ShortName) < 2 || len(in.ShortName) > 40 {
+	if httpx.CharCount(in.ShortName) < 2 || httpx.CharCount(in.ShortName) > 40 {
 		f["shortName"] = "Use 2 to 40 characters."
 	}
 	if in.TaxID != "" && !taxID.MatchString(in.TaxID) {
@@ -956,10 +956,10 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		if ho.Code, msg = codes.Check(codes.Branch, ho.Code); msg != "" {
 			f["headOffice.code"] = msg
 		}
-		if len(ho.Name) < 2 || len(ho.Name) > 80 {
+		if httpx.CharCount(ho.Name) < 2 || httpx.CharCount(ho.Name) > 80 {
 			f["headOffice.name"] = "Use 2 to 80 characters."
 		}
-		if len(ho.State) > 120 || len(ho.City) > 120 {
+		if httpx.CharCount(ho.State) > 120 || httpx.CharCount(ho.City) > 120 {
 			f["headOffice.state"] = "Keep it under 120 characters."
 		}
 	}

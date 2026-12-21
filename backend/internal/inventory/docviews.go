@@ -322,8 +322,8 @@ func (d *docs) readFilter(r *http.Request, q *req) (docFilter, map[string]string
 			}
 		}
 	}
-	if len(f.search) > 80 {
-		f.search = f.search[:80]
+	if httpx.CharCount(f.search) > 80 {
+		f.search = httpx.ClipChars(f.search, 80)
 	}
 	f.branch = q.scope.Branch // the working branch narrows every list
 	if b := v.Get("branch"); b != "" && f.branch == nil {

@@ -15,7 +15,11 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
+	"spjerp/internal/tax"
 )
+
+// india is the business calendar. A Valid To or expiry of today stays valid through that Indian day.
+var india = time.FixedZone("IST", 5*3600+1800)
 
 type grantView struct {
 	ID        uuid.UUID `json:"id"`
@@ -221,7 +225,7 @@ func (h *Handler) getUser(w http.ResponseWriter, r *http.Request) {
 		var o overrideView
 		err := row.Scan(&o.Resource, &o.ResourceName, &o.Module, &o.Action, &o.Effect, &o.Reason, &o.expires, &o.GrantedBy, &o.GrantedAt)
 		if o.expires != nil {
-			s := o.expires.In(time.Local).Format(dateLayout)
+			s := o.expires.In(india).Format(dateLayout)
 			o.ExpiresOn = &s
 		}
 		return o, err
@@ -350,8 +354,8 @@ func (h *Handler) checkGrant(w http.ResponseWriter, q *req, in grantInput) (*che
 	}
 	c := &checkedGrant{node: n, roleName: name, types: in.Types, typeNames: typeNames}
 	if in.ValidTo != "" {
-		t, err := time.ParseInLocation(dateLayout, in.ValidTo, time.Local)
-		if err != nil || t.Before(time.Now().Truncate(24*time.Hour)) {
+		t, err := time.Parse(dateLayout, in.ValidTo)
+		if err != nil || t.Before(tax.Today()) {
 			invalid(w, map[string]string{"validTo": "Choose today or a later date."})
 			return nil, false
 		}
@@ -597,7 +601,7 @@ func (h *Handler) inviteUser(w http.ResponseWriter, r *http.Request) {
 		err := tx.QueryRow(q.ctx, `SELECT id, full_name FROM users WHERE email = $1`, in.Email).Scan(&uid, &name)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			if len(in.FullName) < 2 || len(in.FullName) > 120 {
+			if httpx.CharCount(in.FullName) < 2 || httpx.CharCount(in.FullName) > 120 {
 				return errNeedName
 			}
 			if uid, err = auth.CreateInvitedUser(q.ctx, tx, in.Email, in.FullName); err != nil {
@@ -800,7 +804,7 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := []row{}
 	seen := map[string]bool{}
-	today, _ := time.ParseInLocation(dateLayout, time.Now().Format(dateLayout), time.Local)
+	today := tax.Today()
 	for i, o := range in.Overrides {
 		field := fmt.Sprintf("overrides.%d", i)
 		res, ok := supported[o.Resource]
@@ -814,7 +818,7 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reason := strings.TrimSpace(o.Reason)
-		if reason == "" || len(reason) > 200 {
+		if reason == "" || httpx.CharCount(reason) > 200 {
 			invalid(w, map[string]string{field: "Give a short reason (up to 200 characters)."})
 			return
 		}
@@ -826,12 +830,13 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 		seen[k] = true
 		var expires *time.Time
 		if o.ExpiresOn != "" {
-			t, err := time.ParseInLocation(dateLayout, o.ExpiresOn, time.Local)
+			t, err := time.Parse(dateLayout, o.ExpiresOn)
 			if err != nil || (t.Before(today) && o.Effect != "allow") {
 				invalid(w, map[string]string{field: "Choose today or a later date."})
 				return
 			}
-			end := t.Add(24*time.Hour - time.Second)
+			day, _ := time.ParseInLocation(dateLayout, o.ExpiresOn, india)
+			end := day.Add(24*time.Hour - time.Second)
 			expires = &end
 		}
 		rows = append(rows, row{res.id, actionID(act), o.Effect, reason, expires})
@@ -856,7 +861,7 @@ func (h *Handler) saveOverrides(w http.ResponseWriter, r *http.Request) {
 			if err == nil || x.effect == "allow" {
 				date := ""
 				if expiry != nil {
-					date = expiry.In(time.Local).Format(dateLayout)
+					date = expiry.In(india).Format(dateLayout)
 				}
 				if err != nil || x.effect != "allow" || reason != in.Overrides[i].Reason || date != in.Overrides[i].ExpiresOn {
 					rejected = fmt.Sprintf("overrides.%d", i)

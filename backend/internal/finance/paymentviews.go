@@ -286,8 +286,8 @@ func readPaymentFilter(r *http.Request, q *req) (paymentFilter, map[string]strin
 			}
 		}
 	}
-	if len(f.search) > 80 {
-		f.search = f.search[:80]
+	if httpx.CharCount(f.search) > 80 {
+		f.search = httpx.ClipChars(f.search, 80)
 	}
 	if id, err := uuid.Parse(v.Get("party")); err == nil {
 		f.party = &id

@@ -188,6 +188,10 @@ func dateParam(r *http.Request, name string, def time.Time, bad map[string]strin
 		bad[name] = "Use a date like 2026-04-01."
 		return def
 	}
+	if d.After(tax.Today()) {
+		bad[name] = "The date cannot be in the future."
+		return def
+	}
 	return d
 }
 

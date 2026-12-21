@@ -39,8 +39,8 @@ func (h *Handler) listAudit(w http.ResponseWriter, r *http.Request) {
 	}
 	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
 	search := strings.TrimSpace(r.URL.Query().Get("q"))
-	if len(search) > 80 {
-		search = search[:80]
+	if httpx.CharCount(search) > 80 {
+		search = httpx.ClipChars(search, 80)
 	}
 	prefix := auditKinds[r.URL.Query().Get("kind")]
 

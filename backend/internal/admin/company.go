@@ -147,7 +147,7 @@ func (in *branchInput) check(creating bool) map[string]string {
 			f["code"] = msg
 		}
 	}
-	if len(in.Name) < 2 || len(in.Name) > 80 {
+	if httpx.CharCount(in.Name) < 2 || httpx.CharCount(in.Name) > 80 {
 		f["name"] = "Use 2 to 80 characters."
 	}
 	if !branchKinds[in.Kind] {
@@ -200,7 +200,7 @@ func checkAddress(a *address, f map[string]string) {
 	a.Line1, a.Line2, a.City = strings.TrimSpace(a.Line1), strings.TrimSpace(a.Line2), strings.TrimSpace(a.City)
 	a.State, a.PostalCode = strings.TrimSpace(a.State), strings.TrimSpace(a.PostalCode)
 	for k, v := range map[string]string{"address.line1": a.Line1, "address.line2": a.Line2, "address.city": a.City, "address.state": a.State} {
-		if len(v) > 120 {
+		if httpx.CharCount(v) > 120 {
 			f[k] = "Keep it under 120 characters."
 		}
 	}
@@ -606,10 +606,10 @@ func (h *Handler) updateCompany(w http.ResponseWriter, r *http.Request) {
 	in.LegalName, in.ShortName = strings.TrimSpace(in.LegalName), strings.TrimSpace(in.ShortName)
 	in.TaxID = strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(in.TaxID), " ", ""))
 	f := map[string]string{}
-	if len(in.LegalName) < 3 || len(in.LegalName) > 160 {
+	if httpx.CharCount(in.LegalName) < 3 || httpx.CharCount(in.LegalName) > 160 {
 		f["legalName"] = "Use 3 to 160 characters."
 	}
-	if len(in.ShortName) < 2 || len(in.ShortName) > 40 {
+	if httpx.CharCount(in.ShortName) < 2 || httpx.CharCount(in.ShortName) > 40 {
 		f["shortName"] = "Use 2 to 40 characters."
 	}
 	if in.TaxID != "" && !taxID.MatchString(in.TaxID) {

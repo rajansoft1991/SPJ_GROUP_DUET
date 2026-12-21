@@ -34,7 +34,7 @@ export function StockDocDetailView({ kind, docId }: { kind: StockDocKind; docId:
 type Dialog = "approve" | "delete" | "cancel" | "receive" | null;
 
 /** Today on this device, as YYYY-MM-DD. */
-const localToday = () => new Date().toLocaleDateString("en-CA");
+const localToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
 
 function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
   const k = DOC_KIND[kind];

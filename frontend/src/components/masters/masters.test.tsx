@@ -303,10 +303,7 @@ describe("Units form while a save is still on its way (#35, B02 correction round
   // is pending: Enter pressed again and the name edited meanwhile. One save only should reach the
   // server, and nothing typed while it is pending should be lost unseen.
   //
-  // Known pre-existing defect D4 (docs/evidence/b02/defects.md): the form sends a second and third
-  // save for each extra Enter, and the name stays editable while the rename is pending. The same
-  // units.tsx is on the pre-B02 baseline b0bbb38. B02 does not change the form; these tests state the
-  // right behaviour and are marked "fails" so that they turn red, as a reminder, once D4 is fixed.
+  // One pending save only: a second Enter is ignored, and the name stays fixed until the save finishes.
   function held() {
     let release: (v: unknown) => void = () => {};
     const answer = new Promise((r) => (release = r));
@@ -314,7 +311,7 @@ describe("Units form while a save is still on its way (#35, B02 correction round
   }
   const list = { units: [unit("NOS", "Numbers", true, 4), unit("KGS", "Kilograms")], can: EDIT };
 
-  it.fails("D4: sends one rename for repeated Enter while the first is pending, and keeps the name fixed meanwhile", async () => {
+  it("D4: sends one rename for repeated Enter while the first is pending, and keeps the name fixed meanwhile", async () => {
     const h = held();
     server.on("GET", /\/masters\/units\?/, list);
     server.on("PUT", /\/masters\/units\/u-KGS$/, () => h.answer.then(() => ({ id: "u-KGS" })));
@@ -336,7 +333,7 @@ describe("Units form while a save is still on its way (#35, B02 correction round
     expect(editedWhilePending).toBe("Kilogram");
   });
 
-  it.fails("D4: sends one new unit for repeated Enter while the first is pending", async () => {
+  it("D4: sends one new unit for repeated Enter while the first is pending", async () => {
     const h = held();
     server.on("GET", /\/masters\/units\?/, list);
     server.on("POST", /\/masters\/units$/, () => h.answer.then(() => ({ id: "u-BOX" })));

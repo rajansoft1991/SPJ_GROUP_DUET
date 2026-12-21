@@ -126,8 +126,8 @@ func readStockQuery(r *http.Request) (stockQuery, map[string]string) {
 			bad["asOf"] = "Use a date like 2026-03-31."
 		}
 	}
-	if len(f.search) > 80 {
-		f.search = f.search[:80]
+	if httpx.CharCount(f.search) > 80 {
+		f.search = httpx.ClipChars(f.search, 80)
 	}
 	return f, bad
 }

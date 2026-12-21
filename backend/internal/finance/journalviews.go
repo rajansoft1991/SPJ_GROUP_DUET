@@ -278,8 +278,8 @@ func readJournalFilter(r *http.Request, q *req) (journalFilter, map[string]strin
 			}
 		}
 	}
-	if len(f.search) > 80 {
-		f.search = f.search[:80]
+	if httpx.CharCount(f.search) > 80 {
+		f.search = httpx.ClipChars(f.search, 80)
 	}
 	f.branch = branchFilter(q)
 	return f, bad
