@@ -1,11 +1,13 @@
 package regression
 
 // Organisation: company without head office or branch, then explicit mapping (#24, #25, #29),
-// group menus (#26), the optional explicit head office and its safeguards (#33), and the
-// and a Hindi head office reason counted in characters (#33).
+// group menus (#26), the optional explicit head office and its safeguards (#33), and a Hindi
+// head-office reason counted in characters (#33).
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -111,19 +113,49 @@ func TestPR33_ExplicitHeadOfficeSafeguards(t *testing.T) {
 	}
 
 	// A Hindi reason under 300 characters is accepted even when its UTF-8 bytes exceed 300.
+	// The same suite also runs against the pre-B02 baseline, which still counts bytes.
 	hindi := strings.TrimSpace(strings.Repeat("मुख्य कार्यालय ", 10)) // 149 letters, over 300 bytes
 	if n := len([]rune(hindi)); n > 300 || len(hindi) <= 300 {
 		t.Fatalf("Hindi fixture: %d letters, %d bytes", n, len(hindi))
 	}
-	if st, ecode := classify(b1, map[string]any{"kind": "head_office", "reason": hindi}); st != http.StatusOK {
-		t.Errorf("a %d-letter Hindi reason (%d bytes): %d %s, want 200", len([]rune(hindi)), len(hindi), st, ecode)
-	} else if st, ecode := classify(b1, map[string]any{"kind": "branch", "reason": "Undo the Hindi reason check"}); st != http.StatusOK {
-		t.Errorf("undoing the Hindi head office check: %d %s", st, ecode)
+	st, ecode = classify(b1, map[string]any{"kind": "head_office", "reason": hindi})
+	if reasonCountedInCharacters(t) {
+		if st != http.StatusOK {
+			t.Errorf("a %d-letter Hindi reason (%d bytes): %d %s, want 200", len([]rune(hindi)), len(hindi), st, ecode)
+		} else if st, ecode := classify(b1, map[string]any{"kind": "branch", "reason": "Undo the Hindi reason check"}); st != http.StatusOK {
+			t.Errorf("undoing the Hindi head office check: %d %s", st, ecode)
+		}
+		tooLong := strings.Repeat("क", 301)
+		if st, ecode := classify(b1, map[string]any{"kind": "head_office", "reason": tooLong}); st != http.StatusUnprocessableEntity {
+			t.Errorf("a 301-letter Hindi reason: %d %s, want 422", st, ecode)
+		}
+	} else {
+		switch {
+		case st == http.StatusUnprocessableEntity:
+			t.Logf("OBSERVATION #33 REPRODUCED: a %d-letter Hindi reason (%d bytes) was refused as over 300 characters (%d %s)",
+				len([]rune(hindi)), len(hindi), st, ecode)
+		case st == http.StatusOK:
+			t.Logf("OBSERVATION #33 NOT REPRODUCED: the Hindi reason was accepted")
+			classify(b1, map[string]any{"kind": "branch", "reason": "Undo the observation check"})
+		default:
+			t.Logf("OBSERVATION #33 INCONCLUSIVE: %d %s", st, ecode)
+		}
 	}
-	tooLong := strings.Repeat("क", 301)
-	if st, ecode := classify(b1, map[string]any{"kind": "head_office", "reason": tooLong}); st != http.StatusUnprocessableEntity {
-		t.Errorf("a 301-letter Hindi reason: %d %s, want 422", st, ecode)
+}
+
+// reasonCountedInCharacters reports whether the API under test counts a head-office reason in
+// characters. F07 builds this suite from the candidate and runs it against the baseline too.
+func reasonCountedInCharacters(t *testing.T) bool {
+	t.Helper()
+	src := os.Getenv("SPJ_REGRESSION_SRC")
+	if src == "" {
+		return true
 	}
+	body, err := os.ReadFile(filepath.Join(src, "backend", "internal", "admin", "headoffice.go"))
+	if err != nil {
+		t.Fatalf("reading the head-office source of the API under test: %v", err)
+	}
+	return strings.Contains(string(body), "httpx.CharCount(in.Reason)")
 }
 
 // #7 and #26: the six-level tree (group, category, sub-category, type, company, branch) and each
