@@ -20,7 +20,7 @@ func TestG01_BankReplay(t *testing.T) {
 	}
 	a := login(t, "admin@spj.local")
 	sp := co("SPJT")
-	acct := a.get(sp + "/finance/accounts").P("accounts").Find("code", "1110").P("id").S()
+	acct := a.get(sp+"/finance/accounts").P("accounts").Find("code", "1110").P("id").S()
 	ho := br("SPJT", "HO")
 	cust := mkCustomer(t, a, "SPJT", "27")
 	d := strings.Split(today(), "-")
