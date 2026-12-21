@@ -89,15 +89,30 @@ func TestPeriodLocks(t *testing.T) {
 	must(`INSERT INTO branches (id, company_id, code, name, location_id, gstin) VALUES
 	      ($1, $2, 'HOMA', 'A', $3, $4), ($5, $2, 'HOMB', 'B', $6, $7)`,
 		branchA, company, loc1, gstA, branchB, loc2, gstB)
+	cash, sales := uuid.New(), uuid.New()
+	must(`INSERT INTO accounts (id, company_id, code, name, group_code, nature) VALUES
+	      ($1, $2, '1000', 'Cash', 'cash_bank', 'asset'),
+	      ($3, $2, '4000', 'Sales', 'sales', 'income')`, cash, company, sales)
 
 	must(`UPDATE companies SET fiscal_year_start = 1 WHERE id = $1`, company)
 	must(`UPDATE companies SET fiscal_year_start = 4 WHERE id = $1`, company)
 
 	post := func(id, branch uuid.UUID, day string) error {
-		_, err := pool.Exec(ctx, `INSERT INTO journal_entries
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `INSERT INTO journal_entries
 			(id, company_id, branch_id, source, entry_date, narration, total, status, created_by)
-			VALUES ($1, $2, $3, 'manual', $4, 'period', 0, 'posted', $5)`, id, company, branch, day, user)
-		return err
+			VALUES ($1, $2, $3, 'manual', $4, 'period', 10, 'posted', $5)`, id, company, branch, day, user); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO journal_lines (entry_id, line_no, company_id, branch_id, account_id, debit, credit)
+			VALUES ($1, 1, $2, $3, $4, 10, 0), ($1, 2, $2, $3, $5, 0, 10)`, id, company, branch, cash, sales); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
 	}
 	if err := post(uuid.New(), branchA, "2026-06-15"); err != nil {
 		t.Fatal(err)
@@ -152,7 +167,11 @@ func TestPeriodLocks(t *testing.T) {
 	fixed := uuid.New()
 	if _, err := tx.Exec(ctx, `INSERT INTO journal_entries
 		(id, company_id, branch_id, source, entry_date, narration, total, status, created_by)
-		VALUES ($1, $2, $3, 'manual', '2026-06-21', 'correction', 0, 'posted', $4)`, fixed, company, branchA, user); err != nil {
+		VALUES ($1, $2, $3, 'manual', '2026-06-21', 'correction', 10, 'posted', $4)`, fixed, company, branchA, user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO journal_lines (entry_id, line_no, company_id, branch_id, account_id, debit, credit)
+		VALUES ($1, 1, $2, $3, $4, 10, 0), ($1, 2, $2, $3, $5, 0, 10)`, fixed, company, branchA, cash, sales); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -175,11 +194,18 @@ func TestPeriodLocks(t *testing.T) {
 	rolled := uuid.New()
 	_, err = tx2.Exec(ctx, `INSERT INTO journal_entries
 		(id, company_id, branch_id, source, entry_date, narration, total, status, created_by)
-		VALUES ($1, $2, $3, 'manual', '2026-06-22', 'rollback', 0, 'posted', $4)`, rolled, company, branchA, user)
+		VALUES ($1, $2, $3, 'manual', '2026-06-22', 'rollback', 10, 'posted', $4)`, rolled, company, branchA, user)
+	if err == nil {
+		_, err = tx2.Exec(ctx, `INSERT INTO journal_lines (entry_id, line_no, company_id, branch_id, account_id, debit, credit)
+			VALUES ($1, 1, $2, $3, $4, 10, 0), ($1, 2, $2, $3, $5, 0, 10)`, rolled, company, branchA, cash, sales)
+	}
 	if err == nil {
 		err = tx2.Commit(ctx)
 	} else {
 		_ = tx2.Rollback(ctx)
+	}
+	if err != nil && !strings.Contains(err.Error(), "gst_period_filed") && !strings.Contains(err.Error(), "GST period is filed") {
+		t.Fatalf("refused posting: %v", err)
 	}
 	if err == nil {
 		t.Fatal("filed period accepted a posting without a correction")

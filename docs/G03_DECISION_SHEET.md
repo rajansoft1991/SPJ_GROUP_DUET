@@ -70,7 +70,7 @@ Annual closing already locks posting and cancellation on or before the closed ye
 
 ## 03.3 Notes and HSN
 
-A value-only credit or debit adjustment changes value and does not change stock quantity. A return of goods changes both stock and accounting. Existing controls stay, and a document must not move stock twice. Price and other notes already set stock quantity to zero. The HSN summary counts note quantity only when the reason is return. A zero-quantity value line stays closed, because note value is still quantity times rate and that tax calculation is not approved to change. Held stock and product policies stay unchanged.
+A value-only credit or debit adjustment changes value and does not change stock quantity. A return of goods changes both stock and accounting. Existing controls stay, and a document must not move stock twice. Price and other notes already set stock quantity to zero. The GST HSN query still reads the note line quantity for every posted note; changing that tax calculation is not approved here. A zero-quantity value line stays closed, because note value is still quantity times rate and that tax calculation is not approved to change. Held stock and product policies stay unchanged. The GST report still groups branches by state and shows the first GSTIN in that state. The filed-period lock is per stored GSTIN. Two GSTINs in one state are not split by that report.
 
 ## 03.4 Adviser examples
 
