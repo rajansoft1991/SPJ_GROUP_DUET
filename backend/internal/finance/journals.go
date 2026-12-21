@@ -13,6 +13,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
 )
@@ -310,12 +311,24 @@ func (h *Handler) createJournal(w http.ResponseWriter, r *http.Request) {
 	}
 	err = h.tx(q, resJournal, authz.Create, func(tx pgx.Tx) error {
 		if key != nil { // a repeated submit returns the voucher the first one made
-			err := find(tx)
-			if err == nil {
+			replay := func() (bool, error) {
+				err := find(tx)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
 				status = http.StatusOK
-				return nil
+				return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
 			}
-			if !errors.Is(err, pgx.ErrNoRows) {
+			if found, err := replay(); err != nil || found {
+				return err
+			}
+			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
+			if found, err := replay(); err != nil || found {
 				return err
 			}
 		}
@@ -337,7 +350,12 @@ func (h *Handler) createJournal(w http.ResponseWriter, r *http.Request) {
 	var pgErr *pgconn.PgError
 	if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 		status = http.StatusOK // a simultaneous submit with the same key got there first
-		err = h.tx(q, resJournal, authz.Create, find)
+		err = h.tx(q, resJournal, authz.Create, func(tx pgx.Tx) error {
+			if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
+			return find(tx)
+		})
 	}
 	if err != nil {
 		fail(w, r, err)

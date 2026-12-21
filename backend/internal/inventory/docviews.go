@@ -13,6 +13,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
+	"spjerp/internal/listbranch"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -331,11 +332,10 @@ func (d *docs) readFilter(r *http.Request, q *req) (docFilter, map[string]string
 	if httpx.CharCount(f.search) > 80 {
 		f.search = httpx.ClipChars(f.search, 80)
 	}
-	f.branch = q.scope.Branch // the working branch narrows every list
-	if b := v.Get("branch"); b != "" && f.branch == nil {
-		if id, err := uuid.Parse(b); err == nil {
-			f.branch = &id
-		}
+	var branchMsg string
+	f.branch, branchMsg = listbranch.Parse(r, q.scope.Branch)
+	if branchMsg != "" {
+		bad["branch"] = branchMsg
 	}
 	return f, bad
 }
@@ -397,6 +397,9 @@ func (d *docs) list(w http.ResponseWriter, r *http.Request) {
 	counts := map[string]int{"all": 0, "draft": 0, "posted": 0, "cancelled": 0}
 	var total, n int
 	err := d.h.tx(q, d.k.resource, authz.View, func(tx pgx.Tx) error {
+		if err := listbranch.Confirm(q.ctx, tx, q.company, f.branch); err != nil {
+			return err
+		}
 		rows, err := tx.Query(q.ctx, `SELECT x.status, count(*) FROM stock_docs x WHERE `+docWhere+` GROUP BY x.status`, d.args(f)...)
 		if err != nil {
 			return err

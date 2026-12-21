@@ -14,6 +14,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/listbranch"
 	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
@@ -297,11 +298,10 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 	if httpx.CharCount(f.search) > 80 {
 		f.search = httpx.ClipChars(f.search, 80)
 	}
-	f.branch = q.scope.Branch // the working branch narrows every list
-	if b := v.Get("branch"); b != "" && f.branch == nil {
-		if id, err := uuid.Parse(b); err == nil {
-			f.branch = &id
-		}
+	var branchMsg string
+	f.branch, branchMsg = listbranch.Parse(r, q.scope.Branch)
+	if branchMsg != "" {
+		bad["branch"] = branchMsg
 	}
 	if s := v.Get("supplier"); s != "" {
 		if id, err := uuid.Parse(s); err == nil {
@@ -378,6 +378,9 @@ func (h *Handler) listBills(w http.ResponseWriter, r *http.Request) {
 	var postedValue, outstanding string
 	var total int
 	err := h.tx(q, resBill, authz.View, func(tx pgx.Tx) error {
+		if err := listbranch.Confirm(q.ctx, tx, q.company, f.branch); err != nil {
+			return err
+		}
 		rows, err := tx.Query(q.ctx, `SELECT p.status, count(*) FROM purchase_bills p WHERE `+listWhere+` GROUP BY p.status`, f.args()...)
 		if err != nil {
 			return err

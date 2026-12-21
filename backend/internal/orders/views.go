@@ -13,7 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/exportcap"
 	"spjerp/internal/httpx"
+	"spjerp/internal/listbranch"
 	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
@@ -338,11 +340,10 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 	if httpx.CharCount(f.search) > 80 {
 		f.search = httpx.ClipChars(f.search, 80)
 	}
-	f.branch = q.scope.Branch
-	if b := v.Get("branch"); b != "" && f.branch == nil {
-		if id, err := uuid.Parse(b); err == nil {
-			f.branch = &id
-		}
+	var branchMsg string
+	f.branch, branchMsg = listbranch.Parse(r, q.scope.Branch)
+	if branchMsg != "" {
+		bad["branch"] = branchMsg
 	}
 	return f, bad
 }
@@ -421,6 +422,9 @@ func (h *Handler) list(k *kind) http.HandlerFunc {
 		var total int
 		conv := convertedExpr(k)
 		err := h.tx(q, k.resource, authz.View, func(tx pgx.Tx) error {
+			if err := listbranch.Confirm(q.ctx, tx, q.company, f.branch); err != nil {
+				return err
+			}
 			rows, err := tx.Query(q.ctx, `SELECT o.status, `+conv+`, count(*) FROM orders o WHERE `+listWhere+` GROUP BY 1, 2`, f.args(k)...)
 			if err != nil {
 				return err
@@ -508,13 +512,16 @@ func (h *Handler) export(k *kind) http.HandlerFunc {
 		n := 0
 		conv := convertedExpr(k)
 		err := h.tx(q, k.resource, authz.Download, func(tx pgx.Tx) error {
+			if err := listbranch.Confirm(q.ctx, tx, q.company, f.branch); err != nil {
+				return err
+			}
 			rows, err := tx.Query(q.ctx, `
 				SELECT COALESCE(o.order_no, 'Draft'), o.status, `+conv+`, to_char(o.order_date, 'YYYY-MM-DD'), to_char(o.until_date, 'YYYY-MM-DD'),
 				       o.party->>'name', COALESCE(o.party->>'gstin', ''), o.place_of_supply, b.name,
 				       o.subtotal::text, o.cgst::text, o.sgst::text, o.igst::text, o.round_off::text, o.total::text, COALESCE(o.reference, '')
 				  FROM orders o JOIN branches b ON b.id = o.branch_id
 				 WHERE `+listWhere+statusWhere(k)+`
-				 ORDER BY o.order_date, o.order_no NULLS LAST LIMIT `+fmt.Sprint(exportLimit), append(f.args(k), f.status)...)
+				 ORDER BY o.order_date, o.order_no NULLS LAST LIMIT `+fmt.Sprint(exportLimit+1), append(f.args(k), f.status)...)
 			if err != nil {
 				return err
 			}
@@ -540,6 +547,9 @@ func (h *Handler) export(k *kind) http.HandlerFunc {
 				}
 				_ = cw.Write(rec)
 				n++
+				if n > exportLimit {
+					return exportcap.ErrTooLarge
+				}
 			}
 			if err := rows.Err(); err != nil {
 				return err

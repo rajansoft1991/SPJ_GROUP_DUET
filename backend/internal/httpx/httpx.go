@@ -3,6 +3,7 @@ package httpx
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,30 +72,51 @@ func Internal(w http.ResponseWriter, r *http.Request, err error) {
 	Fail(w, http.StatusInternalServerError, "internal", "Something went wrong. Please try again.")
 }
 
+type rawBodyKey struct{}
+
+// Raw is the JSON body Decode read, so a repeated request can be compared with the first one.
+func Raw(r *http.Request) []byte {
+	b, _ := r.Context().Value(rawBodyKey{}).([]byte)
+	return b
+}
+
+func keepRaw(r *http.Request, raw []byte) {
+	*r = *r.WithContext(context.WithValue(r.Context(), rawBodyKey{}, raw))
+}
+
 // Decode reads a JSON body of at most 1 MiB and rejects unknown fields.
 func Decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	var body io.Reader = http.MaxBytesReader(w, r.Body, 1<<20)
+	limited := http.MaxBytesReader(w, r.Body, 1<<20)
 	// The CSV endpoints accept text inside a single, bounded UTF-8 JSON envelope.
 	// Read to EOF so trailing bytes cannot escape the limit on chunked requests.
-	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/import") {
+	importPath := strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/import")
+	if importPath {
 		kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if err != nil || kind != "application/json" || (params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8")) {
 			Fail(w, 415, "unsupported_type", "Submit the CSV as UTF-8 JSON.")
 			return false
 		}
-		raw, err := io.ReadAll(body)
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
+	}
+	raw, err := io.ReadAll(limited)
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		if importPath {
 			Fail(w, 413, "too_large", "The import request exceeds 1 MiB. Split the file.")
 			return false
 		}
-		if err != nil || !utf8.Valid(raw) || !json.Valid(raw) || bytes.TrimSpace(raw)[0] != '{' {
-			Fail(w, 400, "bad_request", "Expected a single UTF-8 JSON object.")
-			return false
-		}
-		body = bytes.NewReader(raw)
+		Fail(w, http.StatusBadRequest, "bad_request", "The request body is not valid JSON.")
+		return false
 	}
-	dec := json.NewDecoder(body)
+	if err != nil {
+		Fail(w, http.StatusBadRequest, "bad_request", "The request body is not valid JSON.")
+		return false
+	}
+	if importPath && (!utf8.Valid(raw) || !json.Valid(raw) || len(bytes.TrimSpace(raw)) == 0 || bytes.TrimSpace(raw)[0] != '{') {
+		Fail(w, 400, "bad_request", "Expected a single UTF-8 JSON object.")
+		return false
+	}
+	keepRaw(r, raw)
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
 		Fail(w, http.StatusBadRequest, "bad_request", "The request body is not valid JSON.")

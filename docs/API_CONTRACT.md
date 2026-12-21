@@ -126,3 +126,21 @@ apply. This belongs to the security batch (B05).
 Module routes under `/c/{companyID}` keep their current behaviour and are inventoried, not
 contracted, in B03. Each module's contract belongs to the batch that changes the module, added
 to contract.json under the same rules.
+
+## Sales invoice and purchase bill CSV import commits
+
+`POST /c/{companyID}/sales/invoices/import` and `POST /c/{companyID}/purchase/bills/import`
+with `commit: true` require exactly one `Idempotency-Key` header. The value is a non-zero UUID.
+A missing, blank, malformed, zero or repeated header is refused with 422 and saves nothing.
+The server does not invent a key. Preview and validation (`commit` false or omitted) stay
+key-free. The business Reference column stays optional. There is no manual key field and no
+new CSV column.
+
+The screen creates the key for one intended import and reuses it for a double click, a
+concurrent retry, a lost response and a reopened unfinished import of the same file. A
+confirmed success releases the key, so the next deliberate import gets a new one. The same
+key with the same authorized operation and body returns the first outcome. The same key with
+a changed body or the other import is refused with 409 and creates no document.
+
+An older client that commits without the header must be changed to send one. Customer,
+supplier and bank statement imports are unchanged by this rule.

@@ -14,7 +14,9 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/einvoice"
+	"spjerp/internal/exportcap"
 	"spjerp/internal/httpx"
+	"spjerp/internal/listbranch"
 	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
@@ -244,11 +246,10 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 	if httpx.CharCount(f.search) > 80 {
 		f.search = httpx.ClipChars(f.search, 80)
 	}
-	f.branch = q.scope.Branch
-	if b := v.Get("branch"); b != "" && f.branch == nil {
-		if id, err := uuid.Parse(b); err == nil {
-			f.branch = &id
-		}
+	var branchMsg string
+	f.branch, branchMsg = listbranch.Parse(r, q.scope.Branch)
+	if branchMsg != "" {
+		bad["branch"] = branchMsg
 	}
 	if d := v.Get("document"); d != "" {
 		if id, err := uuid.Parse(d); err == nil {
@@ -318,6 +319,9 @@ func (h *Handler) list(k *kind) http.HandlerFunc {
 		var total int
 		from := `FROM notes n JOIN ` + k.docTable + ` d ON d.id = n.` + k.noteFK + ` WHERE ` + listWhere(k)
 		err := h.tx(q, k.resource, authz.View, func(tx pgx.Tx) error {
+			if err := listbranch.Confirm(q.ctx, tx, q.company, f.branch); err != nil {
+				return err
+			}
 			rows, err := tx.Query(q.ctx, `SELECT n.status, count(*) `+from+` GROUP BY 1`, f.args(k)...)
 			if err != nil {
 				return err
@@ -396,13 +400,16 @@ func (h *Handler) export(k *kind) http.HandlerFunc {
 			"Branch", "Reason", "Taxable value", "CGST", "SGST", "IGST", "Round off", "Total"})
 		n := 0
 		err := h.tx(q, k.resource, authz.Download, func(tx pgx.Tx) error {
+			if err := listbranch.Confirm(q.ctx, tx, q.company, f.branch); err != nil {
+				return err
+			}
 			rows, err := tx.Query(q.ctx, `
 				SELECT COALESCE(n.note_no, 'Draft'), n.status, to_char(n.note_date, 'YYYY-MM-DD'), COALESCE(d.`+k.docNo+`, ''),
 				       to_char(d.`+k.docDate+`, 'YYYY-MM-DD'), n.party->>'name', COALESCE(n.party->>'gstin', ''), n.place_of_supply, b.name,
 				       n.reason, n.subtotal::text, n.cgst::text, n.sgst::text, n.igst::text, n.round_off::text, n.total::text
 				  FROM notes n JOIN `+k.docTable+` d ON d.id = n.`+k.noteFK+` JOIN branches b ON b.id = n.branch_id
 				 WHERE `+listWhere(k)+` AND ($7 = '' OR n.status = $7)
-				 ORDER BY n.note_date, n.note_no NULLS LAST LIMIT `+fmt.Sprint(exportLimit), append(f.args(k), f.status)...)
+				 ORDER BY n.note_date, n.note_no NULLS LAST LIMIT `+fmt.Sprint(exportLimit+1), append(f.args(k), f.status)...)
 			if err != nil {
 				return err
 			}
@@ -422,6 +429,9 @@ func (h *Handler) export(k *kind) http.HandlerFunc {
 				rec[5] = tax.SafeCell(rec[5])
 				_ = cw.Write(rec)
 				n++
+				if n > exportLimit {
+					return exportcap.ErrTooLarge
+				}
 			}
 			if err := rows.Err(); err != nil {
 				return err

@@ -96,7 +96,11 @@ type summaryQuery struct {
 
 func (h *Handler) readSummary(q *req, k docKind) (summaryQuery, map[string]string, error) {
 	bad := map[string]string{}
-	s := summaryQuery{branch: branchFilter(q), groupBy: q.r.URL.Query().Get("groupBy")}
+	branch, err := h.branchFilter(q)
+	if err = noteBadBranch(bad, err); err != nil {
+		return summaryQuery{}, bad, err
+	}
+	s := summaryQuery{branch: branch, groupBy: q.r.URL.Query().Get("groupBy")}
 	if s.groupBy == "" {
 		s.groupBy = k.partyBy
 	}
@@ -107,7 +111,6 @@ func (h *Handler) readSummary(q *req, k docKind) (summaryQuery, map[string]strin
 	if !ok {
 		bad["groupBy"] = "Choose how to break the report down."
 	}
-	var err error
 	s.from, s.to, err = h.period(q, bad)
 	return s, bad, err
 }
