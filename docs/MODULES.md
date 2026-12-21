@@ -276,7 +276,7 @@ flowchart TD
 **Accounting** (`accounting`, layer 4). Payments and allocations, bank reconciliation, manual journals, account maintenance, fiscal closing and GST credit opening.
 
 - Go packages: `internal/finance`
-- Tables: `bank_clearances`, `bank_reconciliations`, `fiscal_closings`, `gst_corrections`, `gst_credit_opening`, `gst_filings`, `payment_allocations`, `payments`
+- Tables: `bank_clearances`, `bank_reconciliations`, `fiscal_closings`, `gst_correction_applications`, `gst_correction_operations`, `gst_correction_targets`, `gst_corrections`, `gst_credit_opening`, `gst_filings`, `payment_allocations`, `payments`
 - Frontend: `app/c/[companyId]/finance`, `components/finance`, `lib/finance.ts`
 
 **HR and payroll** (`hr`, layer 4). Employees, attendance, leave and payroll.
