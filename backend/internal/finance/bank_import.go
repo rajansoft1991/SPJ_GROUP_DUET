@@ -20,8 +20,9 @@ import (
 // A bank statement, saved from the bank's site as CSV and put in the template's columns, is matched
 // with the account's uncleared lines only when one line carries the same full cheque number or UTR,
 // the same amount and direction, and a booking date on or before the statement date and at most
-// matchDays before it. The reference must equal the instrument, or the instrument must be a whole
-// token in the reference or the description. Amount alone never clears a line, even when only one
+// matchDays before it. Only the Reference column is evidence. The instrument must equal that
+// reference, or be the one whole cheque or UTR token inside a longer bank reference. The
+// description never supplies a missing reference and never overrides a different one. Amount alone never clears a line, even when only one
 // line has that amount. A missing, conflicting, ambiguous or unmatched reference stays uncleared
 // with a reason, for an authorised person to check and select on the bank screen. A row whose
 // cheque or UTR is already cleared does not clear another line. Two lines that both carry the same
@@ -190,9 +191,14 @@ func (h *Handler) importBankStatement(w http.ResponseWriter, r *http.Request) {
 		// the amount, direction and date window also match. Amount alone never selects a line.
 		for i := range stmt {
 			s := &stmt[i]
+			ref, why := statementReference(*s)
+			if why != "" {
+				s.Reason = why
+				continue
+			}
 			var open, done, outside []*bookLine
 			for _, b := range book {
-				if !hasRef(*s, b) {
+				if !hasRef(ref, b) {
 					continue
 				}
 				switch {
@@ -239,20 +245,33 @@ func (h *Handler) importBankStatement(w http.ResponseWriter, r *http.Request) {
 		if matched == 0 {
 			return invalid(map[string]string{"csv": "Nothing in the statement matches an uncleared entry, so there is nothing to clear."})
 		}
-		for _, s := range stmt {
+		written := 0
+		for i := range stmt {
+			s := &stmt[i]
 			if s.Match == nil {
 				continue
 			}
-			if _, err := tx.Exec(q.ctx, `
+			tag, err := tx.Exec(q.ctx, `
 				INSERT INTO bank_clearances (entry_id, line_no, company_id, account_id, cleared_on, cleared_by)
 				VALUES ($1, $2, $3, $4, $5, $6)
-				ON CONFLICT (entry_id, line_no) DO UPDATE SET cleared_on = EXCLUDED.cleared_on, cleared_by = EXCLUDED.cleared_by, cleared_at = now()`,
-				s.Match.EntryID, s.Match.LineNo, q.company, in.AccountID, s.date, q.p.UserID); err != nil {
+				ON CONFLICT (entry_id, line_no) DO NOTHING`,
+				s.Match.EntryID, s.Match.LineNo, q.company, in.AccountID, s.date, q.p.UserID)
+			if err != nil {
 				return err
 			}
+			if tag.RowsAffected() == 0 {
+				s.Match = nil
+				s.Reason = "This cheque number or UTR is already cleared."
+				continue
+			}
+			written++
+		}
+		matched = written
+		if written == 0 {
+			return nil
 		}
 		q.audit(tx, "finance.bank_statement_matched", "account", in.AccountID.String(),
-			map[string]any{"rows": len(stmt), "cleared": matched, "unmatched": len(stmt) - matched})
+			map[string]any{"rows": len(stmt), "cleared": written, "unmatched": len(stmt) - written})
 		return nil
 	})
 	if err != nil && !errors.Is(err, errDryRunFinance) {
@@ -268,29 +287,69 @@ func (h *Handler) importBankStatement(w http.ResponseWriter, r *http.Request) {
 		"matched": matched, "unmatched": len(stmt) - matched})
 }
 
-// hasRef reports whether the statement row names this instrument. The reference must equal the
-// instrument after trim and case folding, or the instrument must be a whole token in the reference
-// or the description. A shorter instrument is not a match merely because it is a prefix.
-func hasRef(s statementRow, b *bookLine) bool {
-	ins := strings.ToUpper(strings.TrimSpace(b.Instrument))
-	if len(ins) < 4 {
-		return false
+// statementReference returns the one cheque number or UTR the Reference column names.
+// A blank, competing or contradictory reference returns a reason and no token.
+func statementReference(s statementRow) (string, string) {
+	ref := strings.ToUpper(strings.TrimSpace(s.Reference))
+	if ref == "" {
+		return "", "This row has no cheque number or UTR. It stays uncleared until an authorised person checks and selects the entry."
 	}
-	if strings.ToUpper(strings.TrimSpace(s.Reference)) == ins {
-		return true
+	tokens := referenceTokens(s.Reference)
+	chosen := ref
+	switch len(tokens) {
+	case 0:
+		if len(strings.Fields(ref)) != 1 || len(ref) < 4 {
+			return "", "This cheque number or UTR does not match an entry. Check it and select the entry by hand."
+		}
+	case 1:
+		chosen = tokens[0]
+	default:
+		return "", "This row names more than one cheque number or UTR. Check it and select the entry by hand."
 	}
-	return wholeToken(s.Reference, ins) || wholeToken(s.Description, ins)
+	for _, tok := range referenceTokens(s.Description) {
+		if tok != chosen {
+			return "", "The reference and the description name different cheque numbers or UTRs. Check it and select the entry by hand."
+		}
+	}
+	return chosen, ""
 }
 
-func wholeToken(text, ins string) bool {
+// hasRef reports whether the book instrument is the statement reference. A shorter instrument
+// is not a match merely because it is a prefix.
+func hasRef(ref string, b *bookLine) bool {
+	ins := strings.ToUpper(strings.TrimSpace(b.Instrument))
+	return len(ins) >= 4 && ins == ref
+}
+
+func referenceTokens(text string) []string {
+	seen := map[string]bool{}
+	var out []string
 	for _, tok := range strings.FieldsFunc(strings.ToUpper(text), func(r rune) bool {
 		return !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-')
 	}) {
-		if tok == ins {
-			return true
+		if !referenceLike(tok) || seen[tok] {
+			continue
+		}
+		seen[tok] = true
+		out = append(out, tok)
+	}
+	return out
+}
+
+func referenceLike(tok string) bool {
+	if len(tok) < 4 {
+		return false
+	}
+	digit, letter := false, false
+	for _, r := range tok {
+		if r >= '0' && r <= '9' {
+			digit = true
+		}
+		if r >= 'A' && r <= 'Z' {
+			letter = true
 		}
 	}
-	return false
+	return digit && (letter || len(tok) >= 6)
 }
 
 var errDryRunFinance = errors.New("dry run")

@@ -3,27 +3,33 @@ package finance
 import "testing"
 
 func TestBankReferenceUsesWholeTokens(t *testing.T) {
-	row := statementRow{Reference: "UTR-487100", Description: "NEFT CR PREFIX"}
 	long := &bookLine{}
 	long.Instrument = "UTR-487100"
 	short := &bookLine{}
 	short.Instrument = "UTR-4871"
-	if !hasRef(row, long) {
-		t.Fatal("exact reference did not match")
+	ref, why := statementReference(statementRow{Reference: "UTR-487100", Description: "NEFT CR PREFIX"})
+	if why != "" || !hasRef(ref, long) || hasRef(ref, short) {
+		t.Fatal("exact reference match is wrong")
 	}
-	if hasRef(row, short) {
-		t.Fatal("prefix instrument matched a longer reference")
+	if _, why := statementReference(statementRow{Reference: "", Description: "NEFT UTR-487100 received"}); why == "" {
+		t.Fatal("narration supplied a missing reference")
 	}
-	narration := statementRow{Reference: "", Description: "NEFT UTR-487100 received"}
-	if !hasRef(narration, long) || hasRef(narration, short) {
-		t.Fatal("narration token match is wrong")
+	if _, why := statementReference(statementRow{Reference: "UTR-BETA92", Description: "NEFT UTR-487100 credit"}); why == "" {
+		t.Fatal("description overrode a different reference")
 	}
-	both := statementRow{Reference: "UTR-487100 UTR-4871", Description: "NEFT"}
-	if !hasRef(both, long) || !hasRef(both, short) {
-		t.Fatal("two whole tokens should each match their own instrument")
+	if _, why := statementReference(statementRow{Reference: "UTR-487100 UTR-4871", Description: "NEFT"}); why == "" {
+		t.Fatal("competing references were accepted")
 	}
-	folded := statementRow{Reference: " utr-487100 ", Description: ""}
-	if !hasRef(folded, long) {
+	ref, why = statementReference(statementRow{Reference: " utr-487100 ", Description: ""})
+	if why != "" || !hasRef(ref, long) {
 		t.Fatal("normalized reference did not match")
+	}
+	ref, why = statementReference(statementRow{Reference: "NEFT/UTR-487100", Description: "NEFT CR"})
+	if why != "" || !hasRef(ref, long) {
+		t.Fatal("full bank reference did not match")
+	}
+	ref, why = statementReference(statementRow{Reference: "UTR SBIN226309912345", Description: "NEFT CR"})
+	if why != "" || ref != "SBIN226309912345" {
+		t.Fatalf("template reference %q %q", ref, why)
 	}
 }

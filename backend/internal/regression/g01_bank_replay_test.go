@@ -280,16 +280,359 @@ func TestG01_BankReplay(t *testing.T) {
 			t.Errorf("separate deposit replay cleared left %d right %d", clearedCount(t, left), clearedCount(t, right))
 		}
 	})
+
+	t.Run("narration does not replace the reference", func(t *testing.T) {
+		alpha := receiptAmount(t, a, sp, ho, cust, acct, "1000", "UTR-ALPHA52")
+		before := auditCount(t, acct, "finance.bank_statement_matched")
+		conflict := bankStmt(acct, dmy, "NEFT UTR-ALPHA52 credit", "UTR-BETA92", "1180.00", false)
+		preview := a.call("POST", sp+"/finance/bank/statement/import", conflict, http.StatusOK)
+		reason := preview.P("rows").Arr()[0].P("reason").S()
+		if preview.P("matched").S() != "0" || clearedCount(t, alpha) != 0 || !strings.Contains(reason, "different cheque") {
+			t.Errorf("contradictory preview matched %s cleared %d reason %q: %s", preview.P("matched").S(), clearedCount(t, alpha), reason, preview.P("rows").S())
+		}
+		conflict["commit"] = true
+		st, raw := a.do("POST", sp+"/finance/bank/statement/import", conflict)
+		if clearedCount(t, alpha) != 0 || auditCount(t, acct, "finance.bank_statement_matched") != before {
+			t.Errorf("contradictory commit cleared %d audit changed; answer %d %s", clearedCount(t, alpha), st, clip(raw))
+		}
+
+		gamma := receiptAmount(t, a, sp, ho, cust, acct, "1000", "UTR-GAMMA52")
+		blankPreview := a.call("POST", sp+"/finance/bank/statement/import", bankStmt(acct, dmy, "NEFT UTR-GAMMA52 credit", "", "1180.00", false), http.StatusOK)
+		blankReason := blankPreview.P("rows").Arr()[0].P("reason").S()
+		if blankPreview.P("matched").S() != "0" || !strings.Contains(blankReason, "no cheque number or UTR") {
+			t.Errorf("blank narration preview matched %s reason %q", blankPreview.P("matched").S(), blankReason)
+		}
+		narration := bankStmt(acct, dmy, "NEFT UTR-GAMMA52 credit", "", "1180.00", true)
+		st, raw = a.do("POST", sp+"/finance/bank/statement/import", narration)
+		if clearedCount(t, gamma) != 0 || auditCount(t, acct, "finance.bank_statement_matched") != before {
+			t.Errorf("blank reference with narration cleared %d; answer %d %s", clearedCount(t, gamma), st, clip(raw))
+		}
+
+		plain := receiptAmount(t, a, sp, ho, cust, acct, "1000", "UTR-PLAIN52")
+		st, raw = a.do("POST", sp+"/finance/bank/statement/import", bankStmt(acct, dmy, "NEFT CR PLAIN", "", "1180.00", true))
+		if clearedCount(t, plain) != 0 {
+			t.Errorf("plain blank reference cleared %d; answer %d %s", clearedCount(t, plain), st, clip(raw))
+		}
+
+		exact := receiptAmount(t, a, sp, ho, cust, acct, "1000", "UTR-EXACT52")
+		exactDone := a.call("POST", sp+"/finance/bank/statement/import", bankStmt(acct, dmy, "NEFT CR EXACT", "UTR-EXACT52", "1180.00", true), http.StatusOK)
+		if exactDone.P("matched").S() != "1" || clearedCount(t, exact) != 1 {
+			t.Errorf("exact reference matched %s cleared %d", exactDone.P("matched").S(), clearedCount(t, exact))
+		}
+		formatted := receiptAmount(t, a, sp, ho, cust, acct, "1000", "UTR-FORM52")
+		formDone := a.call("POST", sp+"/finance/bank/statement/import", bankStmt(acct, dmy, "NEFT CR FORM", "NEFT/UTR-FORM52", "1180.00", true), http.StatusOK)
+		if formDone.P("matched").S() != "1" || clearedCount(t, formatted) != 1 {
+			t.Errorf("full bank reference matched %s cleared %d", formDone.P("matched").S(), clearedCount(t, formatted))
+		}
+		if auditCount(t, acct, "finance.bank_statement_matched") != before+2 {
+			t.Errorf("valid references wrote %d statement-match audits, want 2", auditCount(t, acct, "finance.bank_statement_matched")-before)
+		}
+
+		one := receiptAmount(t, a, sp, ho, cust, acct, "1000", "UTR-TOKA52")
+		two := receiptAmount(t, a, sp, ho, cust, acct, "1000", "UTR-TOKB52")
+		tokenPreview := a.call("POST", sp+"/finance/bank/statement/import", bankStmt(acct, dmy, "NEFT CR TOKENS", "UTR-TOKA52 UTR-TOKB52", "1180.00", false), http.StatusOK)
+		if tokenPreview.P("matched").S() != "0" || !strings.Contains(tokenPreview.P("rows").Arr()[0].P("reason").S(), "more than one") {
+			t.Errorf("competing preview: %s", tokenPreview.P("rows").S())
+		}
+		st, raw = a.do("POST", sp+"/finance/bank/statement/import", bankStmt(acct, dmy, "NEFT CR TOKENS", "UTR-TOKA52 UTR-TOKB52", "1180.00", true))
+		if clearedCount(t, one) != 0 || clearedCount(t, two) != 0 {
+			t.Errorf("competing references cleared %d and %d; answer %d %s", clearedCount(t, one), clearedCount(t, two), st, clip(raw))
+		}
+
+		twinA := receiptAmount(t, a, sp, ho, cust, acct, "1000", "UTR-TWIN52")
+		twinB := receiptAmount(t, a, sp, ho, cust, acct, "1000", "UTR-TWIN52")
+		twinPreview := a.call("POST", sp+"/finance/bank/statement/import", bankStmt(acct, dmy, "NEFT CR TWIN", "UTR-TWIN52", "1180.00", false), http.StatusOK)
+		if twinPreview.P("matched").S() != "0" || !strings.Contains(twinPreview.P("rows").Arr()[0].P("reason").S(), "More than one entry") {
+			t.Errorf("twin preview: %s", twinPreview.P("rows").S())
+		}
+		st, raw = a.do("POST", sp+"/finance/bank/statement/import", bankStmt(acct, dmy, "NEFT CR TWIN", "UTR-TWIN52", "1180.00", true))
+		if clearedCount(t, twinA) != 0 || clearedCount(t, twinB) != 0 {
+			t.Errorf("same reference on two receipts cleared %d and %d; answer %d %s", clearedCount(t, twinA), clearedCount(t, twinB), st, clip(raw))
+		}
+
+		good := receiptAmount(t, a, sp, ho, cust, acct, "1000", "UTR-MIXOK")
+		bad := receiptAmount(t, a, sp, ho, cust, acct, "1000", "UTR-MIXBAD")
+		mixed := map[string]any{"accountId": acct, "commit": false, "csv": "Date,Description,Reference,Withdrawal,Deposit\n" +
+			dmy + ",NEFT CR OK,UTR-MIXOK,,1180.00\n" +
+			dmy + ",NEFT UTR-MIXBAD credit,UTR-OTHER52,,1180.00\n"}
+		mixedPreview := a.call("POST", sp+"/finance/bank/statement/import", mixed, http.StatusOK)
+		if mixedPreview.P("matched").S() != "1" || clearedCount(t, good) != 0 || clearedCount(t, bad) != 0 {
+			t.Errorf("mixed preview matched %s good %d bad %d", mixedPreview.P("matched").S(), clearedCount(t, good), clearedCount(t, bad))
+		}
+		mixed["commit"] = true
+		mixedDone := a.call("POST", sp+"/finance/bank/statement/import", mixed, http.StatusOK)
+		if mixedDone.P("matched").S() != "1" || clearedCount(t, good) != 1 || clearedCount(t, bad) != 0 {
+			t.Errorf("mixed valid and contradictory matched %s good %d bad %d", mixedDone.P("matched").S(), clearedCount(t, good), clearedCount(t, bad))
+		}
+		if auditCount(t, acct, "finance.bank_statement_matched") != before+3 {
+			t.Errorf("mixed file audits %d, want 3", auditCount(t, acct, "finance.bank_statement_matched")-before)
+		}
+	})
+
+	t.Run("concurrent replay keeps the first clearance", func(t *testing.T) {
+		pay := receiptAmount(t, a, sp, ho, cust, acct, "2000", "UTR-LOCK42")
+		entry, line := bankLine(t, pay, acct)
+		stmt := bankStmt(acct, dmy, "NEFT CR LOCK", "UTR-LOCK42", "2360.00", true)
+		before := auditCount(t, acct, "finance.bank_statement_matched")
+		pool := dbPool(t)
+		ctx := context.Background()
+		lock, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lock.Exec(ctx, `LOCK TABLE bank_clearances IN SHARE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		codes := make([]int, 2)
+		for i := 0; i < 2; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				codes[i], _ = login(t, "admin@spj.local").do("POST", sp+"/finance/bank/statement/import", stmt)
+			}(i)
+		}
+		deadline := time.Now().Add(8 * time.Second)
+		for {
+			var waiting int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%bank_clearances%'`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting >= 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				_ = lock.Rollback(ctx)
+				wg.Wait()
+				t.Fatalf("both commits did not wait on bank_clearances, waiting %d", waiting)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err := lock.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wg.Wait()
+		if codes[0] != http.StatusOK || codes[1] != http.StatusOK {
+			t.Errorf("concurrent commits %d %d", codes[0], codes[1])
+		}
+		if clearedCount(t, pay) != 1 {
+			t.Errorf("concurrent replay clearance rows %d", clearedCount(t, pay))
+		}
+		if auditCount(t, acct, "finance.bank_statement_matched") != before+1 {
+			t.Errorf("concurrent replay wrote %d statement-match audits, want 1", auditCount(t, acct, "finance.bank_statement_matched")-before)
+		}
+		var by, on, at string
+		if err := pool.QueryRow(ctx, `SELECT cleared_by::text, cleared_on::text, cleared_at::text FROM bank_clearances WHERE entry_id = $1 AND line_no = $2`, entry, line).Scan(&by, &on, &at); err != nil {
+			t.Fatal(err)
+		}
+		st, raw := a.do("POST", sp+"/finance/bank/statement/import", stmt)
+		var by2, on2, at2 string
+		if err := pool.QueryRow(ctx, `SELECT cleared_by::text, cleared_on::text, cleared_at::text FROM bank_clearances WHERE entry_id = $1 AND line_no = $2`, entry, line).Scan(&by2, &on2, &at2); err != nil {
+			t.Fatal(err)
+		}
+		if by2 != by || on2 != on || at2 != at || auditCount(t, acct, "finance.bank_statement_matched") != before+1 {
+			t.Errorf("serial replay changed clearance or audit; answer %d %s", st, clip(raw))
+		}
+
+		manual := receiptAmount(t, a, sp, ho, cust, acct, "2000", "UTR-MANLOCK")
+		mentry, mline := bankLine(t, manual, acct)
+		manBefore := auditCount(t, acct, "finance.bank_statement_matched")
+		lock, err = pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lock.Exec(ctx, `LOCK TABLE bank_clearances IN SHARE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			login(t, "admin@spj.local").do("POST", sp+"/finance/bank/statement/import", bankStmt(acct, dmy, "NEFT CR MAN", "UTR-MANLOCK", "2360.00", true))
+		}()
+		go func() {
+			defer wg.Done()
+			login(t, "priya@spj.local").do("PUT", sp+"/finance/bank/clearances", map[string]any{"accountId": acct, "lines": []map[string]any{
+				{"entryId": mentry, "lineNo": mline, "clearedOn": today()},
+			}})
+		}()
+		deadline = time.Now().Add(8 * time.Second)
+		for {
+			var waiting int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%bank_clearances%'`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting >= 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				_ = lock.Rollback(ctx)
+				wg.Wait()
+				t.Fatalf("manual race did not wait, waiting %d", waiting)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err := lock.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wg.Wait()
+		var n int
+		var manBy, manOn, manAt string
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM bank_clearances WHERE entry_id = $1 AND line_no = $2`, mentry, mline).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("manual race clearances %d %v", n, err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT cleared_by::text, cleared_on::text, cleared_at::text FROM bank_clearances WHERE entry_id = $1 AND line_no = $2`, mentry, mline).Scan(&manBy, &manOn, &manAt); err != nil {
+			t.Fatal(err)
+		}
+		st, raw = a.do("POST", sp+"/finance/bank/statement/import", bankStmt(acct, dmy, "NEFT CR MAN", "UTR-MANLOCK", "2360.00", true))
+		var manBy2, manOn2, manAt2 string
+		if err := pool.QueryRow(ctx, `SELECT cleared_by::text, cleared_on::text, cleared_at::text FROM bank_clearances WHERE entry_id = $1 AND line_no = $2`, mentry, mline).Scan(&manBy2, &manOn2, &manAt2); err != nil {
+			t.Fatal(err)
+		}
+		manAudits := auditCount(t, acct, "finance.bank_statement_matched") - manBefore
+		if manBy2 != manBy || manOn2 != manOn || manAt2 != manAt || manAudits > 1 {
+			t.Errorf("manual race replay changed clearance or wrote %d match audits; answer %d %s", manAudits, st, clip(raw))
+		}
+
+		early := receiptDated(t, a, sp, ho, cust, acct, "2000", "UTR-DATE42", bankDaysAgo(1))
+		earlyEntry, earlyLine := bankLine(t, early, acct)
+		yday := strings.Split(bankDaysAgo(1), "-")
+		ydmy := yday[2] + "-" + yday[1] + "-" + yday[0]
+		dateBefore := auditCount(t, acct, "finance.bank_statement_matched")
+		lock, err = pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lock.Exec(ctx, `LOCK TABLE bank_clearances IN SHARE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		dateCodes := make([]int, 2)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			dateCodes[0], _ = login(t, "admin@spj.local").do("POST", sp+"/finance/bank/statement/import", bankStmt(acct, ydmy, "NEFT CR DATE", "UTR-DATE42", "2360.00", true))
+		}()
+		go func() {
+			defer wg.Done()
+			dateCodes[1], _ = login(t, "priya@spj.local").do("POST", sp+"/finance/bank/statement/import", bankStmt(acct, dmy, "NEFT CR DATE", "UTR-DATE42", "2360.00", true))
+		}()
+		deadline = time.Now().Add(8 * time.Second)
+		for {
+			var waiting int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%bank_clearances%'`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting >= 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				_ = lock.Rollback(ctx)
+				wg.Wait()
+				t.Fatalf("competing date commits did not wait, waiting %d", waiting)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err := lock.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wg.Wait()
+		if dateCodes[0] != http.StatusOK || dateCodes[1] != http.StatusOK || clearedCount(t, early) != 1 {
+			t.Errorf("competing dates %d %d cleared %d", dateCodes[0], dateCodes[1], clearedCount(t, early))
+		}
+		var dateBy, dateOn, dateAt string
+		if err := pool.QueryRow(ctx, `SELECT cleared_by::text, cleared_on::text, cleared_at::text FROM bank_clearances WHERE entry_id = $1 AND line_no = $2`, earlyEntry, earlyLine).Scan(&dateBy, &dateOn, &dateAt); err != nil {
+			t.Fatal(err)
+		}
+		if dateOn != bankDaysAgo(1) && dateOn != today() {
+			t.Errorf("competing date cleared_on %s", dateOn)
+		}
+		if auditCount(t, acct, "finance.bank_statement_matched") != dateBefore+1 {
+			t.Errorf("competing dates wrote %d statement-match audits, want 1", auditCount(t, acct, "finance.bank_statement_matched")-dateBefore)
+		}
+		a.do("POST", sp+"/finance/bank/statement/import", bankStmt(acct, dmy, "NEFT CR DATE", "UTR-DATE42", "2360.00", true))
+		var dateBy2, dateOn2, dateAt2 string
+		if err := pool.QueryRow(ctx, `SELECT cleared_by::text, cleared_on::text, cleared_at::text FROM bank_clearances WHERE entry_id = $1 AND line_no = $2`, earlyEntry, earlyLine).Scan(&dateBy2, &dateOn2, &dateAt2); err != nil {
+			t.Fatal(err)
+		}
+		if dateBy2 != dateBy || dateOn2 != dateOn || dateAt2 != dateAt || auditCount(t, acct, "finance.bank_statement_matched") != dateBefore+1 {
+			t.Errorf("later date replay changed the first clearance")
+		}
+
+		left := receiptAmount(t, a, sp, ho, cust, acct, "2000", "UTR-OVER-A")
+		mid := receiptAmount(t, a, sp, ho, cust, acct, "2000", "UTR-OVER-B")
+		right := receiptAmount(t, a, sp, ho, cust, acct, "2000", "UTR-OVER-C")
+		overBefore := auditCount(t, acct, "finance.bank_statement_matched")
+		fileA := map[string]any{"accountId": acct, "commit": true, "csv": "Date,Description,Reference,Withdrawal,Deposit\n" +
+			dmy + ",NEFT CR A,UTR-OVER-A,,2360.00\n" +
+			dmy + ",NEFT CR B,UTR-OVER-B,,2360.00\n"}
+		fileB := map[string]any{"accountId": acct, "commit": true, "csv": "Date,Description,Reference,Withdrawal,Deposit\n" +
+			dmy + ",NEFT CR B,UTR-OVER-B,,2360.00\n" +
+			dmy + ",NEFT CR C,UTR-OVER-C,,2360.00\n"}
+		lock, err = pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lock.Exec(ctx, `LOCK TABLE bank_clearances IN SHARE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		overCodes := make([]int, 2)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			overCodes[0], _ = login(t, "admin@spj.local").do("POST", sp+"/finance/bank/statement/import", fileA)
+		}()
+		go func() {
+			defer wg.Done()
+			overCodes[1], _ = login(t, "priya@spj.local").do("POST", sp+"/finance/bank/statement/import", fileB)
+		}()
+		deadline = time.Now().Add(8 * time.Second)
+		for {
+			var waiting int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%bank_clearances%'`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting >= 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				_ = lock.Rollback(ctx)
+				wg.Wait()
+				t.Fatalf("partial overlap commits did not wait, waiting %d", waiting)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err := lock.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wg.Wait()
+		if overCodes[0] != http.StatusOK || overCodes[1] != http.StatusOK || clearedCount(t, left) != 1 || clearedCount(t, mid) != 1 || clearedCount(t, right) != 1 {
+			t.Errorf("partial overlap %d %d cleared %d %d %d", overCodes[0], overCodes[1], clearedCount(t, left), clearedCount(t, mid), clearedCount(t, right))
+		}
+		if auditCount(t, acct, "finance.bank_statement_matched") != overBefore+2 {
+			t.Errorf("partial overlap wrote %d statement-match audits, want 2", auditCount(t, acct, "finance.bank_statement_matched")-overBefore)
+		}
+		a.do("POST", sp+"/finance/bank/statement/import", fileA)
+		a.do("POST", sp+"/finance/bank/statement/import", fileB)
+		if clearedCount(t, left) != 1 || clearedCount(t, mid) != 1 || clearedCount(t, right) != 1 || auditCount(t, acct, "finance.bank_statement_matched") != overBefore+2 {
+			t.Errorf("partial overlap replay cleared %d %d %d audits %d", clearedCount(t, left), clearedCount(t, mid), clearedCount(t, right), auditCount(t, acct, "finance.bank_statement_matched")-overBefore)
+		}
+	})
 }
 
-func receiptAmount(t *testing.T, a *client, sp, ho, cust, acct, taxable, instrument string) string {
+func bankDaysAgo(n int) string {
+	return time.Now().In(ist).AddDate(0, 0, -n).Format("2006-01-02")
+}
+
+func receiptDated(t *testing.T, a *client, sp, ho, cust, acct, taxable, instrument, date string) string {
 	t.Helper()
 	item := mkItem(t, a, "SPJT", unique("BR"), "7306", "NOS", taxable, "600", "18")
-	inv := mkInvoice(t, a, "SPJT", ho, cust, line{item, "7306", "NOS", "1", taxable, "18"})
+	inv := a.call("POST", sp+"/sales/invoices", map[string]any{
+		"branchId": ho, "customerId": cust, "invoiceDate": date, "dueDate": date,
+		"lines": lines(line{item, "7306", "NOS", "1", taxable, "18"}),
+	}, http.StatusCreated).P("id").S()
 	approve(t, a, sp+"/sales/invoices/"+inv)
 	amount := map[string]string{"4000": "4720", "3000": "3540", "2000": "2360", "1000": "1180"}[taxable]
 	body := map[string]any{"kind": "receipt", "branchId": ho, "partyId": cust, "accountId": acct,
-		"date": today(), "amount": amount, "mode": "transfer",
+		"date": date, "amount": amount, "mode": "transfer",
 		"allocations": []map[string]any{{"docId": inv, "amount": amount}}}
 	if instrument != "" {
 		body["reference"] = instrument
@@ -299,6 +642,11 @@ func receiptAmount(t *testing.T, a *client, sp, ho, cust, acct, taxable, instrum
 	id := pay.P("id").S()
 	approve(t, a, sp+"/finance/payments/"+id)
 	return id
+}
+
+func receiptAmount(t *testing.T, a *client, sp, ho, cust, acct, taxable, instrument string) string {
+	t.Helper()
+	return receiptDated(t, a, sp, ho, cust, acct, taxable, instrument, today())
 }
 
 func supplierPayment(t *testing.T, a *client, sp, ho, acct, amount, instrument string) string {
