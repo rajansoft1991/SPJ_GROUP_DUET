@@ -19,7 +19,22 @@ On this baseline, company SPJT, weighted average, branch PUNE:
 
 `backend/internal/purchase/bills.go` cancels a posted bill and sends the goods back out. `backend/internal/stock/cost.go` reverses a document at the values first written. Negative quantity did not, in step 4, imply a zero value by itself: step 3 kept both quantity and value negative, and step 4 returned both to zero.
 
-Duet reported TestPR03 ending with zero quantity and minus ₹600. That exact ending was not reproduced by this sequence. The consumed-bill cancel is still an open stock-policy risk. No reversal, valuation, account mapping or negative-balance change is proposed for implementation until Rajan decides.
+Duet reported TestPR03 ending with zero quantity and minus ₹600. That exact ending was not reproduced by this consumed-bill sequence. The two sequences are separate.
+
+Replay on current main `f2dafdc551f8d645a9bc3904adc99505e2e15cde`, disposable PostgreSQL 17: original `TestPR03_OrdersReceiptsNotesAndDashboard` passed. A separate stock trace of that same order, on branch PUNE, recorded:
+
+| Step | Quantity | Value |
+|---|---|---|
+| Sale of 4 | `-4.000` | `-2400.00` |
+| Credit-note return of 1 | `+1.000` | `+600.00` |
+| Goods receipt of 4 | `+4.000` | `+2400.00` |
+| Bill made from that receipt | no second stock move | value stayed `600.00` |
+| Price debit note | `0.000` | `-600.00` |
+| Final stock | `1.000` | `0.00` |
+
+This trace ends at quantity `1.000` and ₹0.00. It is not the consumed-bill cancel, and it is not the reported ending of zero quantity and minus ₹600. The consumed-bill steps above used a goods receipt, then a bill made from that receipt. A direct bill was not used in that cancel sequence.
+
+The consumed-bill cancel is still an open stock-policy risk. No reversal, valuation, account mapping or negative-balance change is proposed for implementation until Rajan decides.
 
 ## 07.3 Product pricing and related controls
 
@@ -40,6 +55,8 @@ Measured on synthetic SPJT data. Opening stock value before the goods-volume ste
 | 7,000 posted invoices and 2,035 stock moves | 46.2 ms | 7.7 ms | 6.9 ms | 86.9 ms |
 
 The 5,000 service invoices totalled ₹590,000.00, matching the posted invoice sum. At 5,000 rows the posted-invoice date filter used a sequential scan in 2.403 ms. The existing sales index is `(company_id, branch_id, invoice_date DESC)`.
+
+The earlier measurement records the loads and the medians. It does not record the sample count behind each median, the exact report query text, or a fresh `EXPLAIN` from this correction. Those benchmark inputs stay incomplete. The times were not remeasured here.
 
 These times are from one local API and one disposable database. They are not a production capacity result. No index, snapshot or database restructuring is recommended from this measurement alone. A later index proposal needs a larger representative volume, the actual report SQL, and a check that opening balances still reconcile.
 
