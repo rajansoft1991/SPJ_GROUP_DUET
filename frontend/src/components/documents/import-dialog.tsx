@@ -62,6 +62,7 @@ function ImportDialog<T extends ImportRow>({ spec, onClose }: { spec: ImportSpec
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
   const [fileError, setFileError] = useState("");
   const [result, setResult] = useState<{ ok: boolean; committed: boolean; errors: ImportResultOf<T>["errors"]; docs: T[] } | null>(null);
+  // The screen makes the key. A sales invoice or purchase bill commit is refused without it.
   const commitKey = useRef("");
   const intentSlot = useRef("");
   const intentKey = async (csv: string) => {

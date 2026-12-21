@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -55,6 +56,38 @@ func Hold(ctx context.Context, tx pgx.Tx, company uuid.UUID, key *uuid.UUID, raw
 		return false, nil
 	}
 	return Claim(ctx, tx, company, *key, Hash(raw))
+}
+
+// HashOp is the identity of one operation and its body. The same body sent to another
+// operation is a different request.
+func HashOp(op string, raw []byte) string {
+	return Hash(append([]byte(op+"\n"), raw...))
+}
+
+// HoldOp records a key together with the operation path.
+func HoldOp(ctx context.Context, tx pgx.Tx, company uuid.UUID, key uuid.UUID, op string, raw []byte) (bool, error) {
+	return Claim(ctx, tx, company, key, HashOp(op, raw))
+}
+
+// CommitKey reads the one non-zero UUID a CSV import commit must send. The server never
+// invents a key. A missing, blank, malformed or repeated header is refused.
+func CommitKey(r *http.Request) (uuid.UUID, string) {
+	vals := r.Header.Values("Idempotency-Key")
+	if len(vals) == 0 {
+		return uuid.Nil, "Send one import key with this commit. Nothing was saved."
+	}
+	if len(vals) > 1 {
+		return uuid.Nil, "Send exactly one import key. Nothing was saved."
+	}
+	raw := strings.TrimSpace(vals[0])
+	if raw == "" {
+		return uuid.Nil, "Send one import key with this commit. Nothing was saved."
+	}
+	k, err := uuid.Parse(raw)
+	if err != nil || k == uuid.Nil {
+		return uuid.Nil, "The import key is not valid. Nothing was saved."
+	}
+	return k, ""
 }
 
 // Claim records this key for the company, or reports that it was already recorded.

@@ -10,7 +10,7 @@ import (
 )
 
 // TestG01_HoldCorrections checks the PR #48 hold corrections on the API under test.
-// Finding 4, a commit with no import key, stays open until the owner decides the contract.
+// A sales or purchase CSV commit without an Idempotency-Key is refused and saves nothing.
 func TestG01_HoldCorrections(t *testing.T) {
 	need(t)
 	if baselineAPI() {
@@ -110,7 +110,6 @@ func TestG01_HoldCorrections(t *testing.T) {
 		t.Errorf("PUN export: %d rows %d", st, csvDataRows(string(body)))
 	}
 
-	// A missing import key is still accepted. Requiring one is a contract change for the owner.
 	// Codes come from the saved rows: the item and customer lists show only the first page.
 	var code, custCode string
 	if err := dbPool(t).QueryRow(context.Background(), `SELECT code FROM items WHERE id=$1`, itemT).Scan(&code); err != nil {
@@ -122,21 +121,23 @@ func TestG01_HoldCorrections(t *testing.T) {
 	csv := "Invoice key,Branch code,Customer code,Customer GSTIN,Invoice date,Due date,Place of supply,Reference,Notes,Item code,Description,HSN/SAC,Quantity,Unit,Rate,Discount %,GST %\n" +
 		"K1," + demoCode("SPJT", "HO") + "," + custCode + ",," + today() + ",,,,hold," + code + ",,,1,,,,\n"
 	before := a.get(sp + "/sales/invoices").P("counts.draft").F()
-	firstImp := a.call("POST", sp+"/sales/invoices/import", map[string]any{"csv": csv, "commit": true}, http.StatusOK)
-	secondImp := a.call("POST", sp+"/sales/invoices/import", map[string]any{"csv": csv, "commit": true}, http.StatusOK)
-	if firstImp.P("ok").S() != "true" || firstImp.P("committed").S() != "true" || secondImp.P("ok").S() != "true" || secondImp.P("committed").S() != "true" {
-		t.Errorf("import without a key did not save: %s / %s", clip([]byte(firstImp.S())), clip([]byte(secondImp.S())))
-	}
-	after := a.get(sp + "/sales/invoices").P("counts.draft").F()
-	t.Logf("HOLD 4 open: two commits without a key added %v drafts", after-before)
-	if after-before != 2 {
-		t.Errorf("import retry observation: drafts changed by %v, want the open duplicate of 2", after-before)
+	st, raw = a.do("POST", sp+"/sales/invoices/import", map[string]any{"csv": csv, "commit": true})
+	if st != http.StatusUnprocessableEntity {
+		t.Errorf("sales import without a key: %d %s, want 422", st, clip(raw))
 	}
 	st, raw = a.do("POST", sp+"/sales/invoices/import", map[string]any{"csv": csv, "commit": true})
-	_ = st
+	if st != http.StatusUnprocessableEntity {
+		t.Errorf("second sales import without a key: %d %s, want 422", st, clip(raw))
+	}
+	if n := a.get(sp+"/sales/invoices").P("counts.draft").F() - before; n != 0 {
+		t.Errorf("sales import without a key changed drafts by %v, want 0", n)
+	}
 	st, raw = a.callKey("POST", sp+"/sales/invoices/import", "not-a-key", map[string]any{"csv": csv, "commit": true})
 	if st != http.StatusUnprocessableEntity {
 		t.Errorf("malformed import key: %d %s, want 422", st, clip(raw))
+	}
+	if n := a.get(sp+"/sales/invoices").P("counts.draft").F() - before; n != 0 {
+		t.Errorf("malformed sales import key changed drafts by %v, want 0", n)
 	}
 
 	item10 := mkItem(t, a, "SPJR", unique("H10"), "8516", "NOS", "10.00", "5.00", "0")

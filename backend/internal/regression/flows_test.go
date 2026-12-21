@@ -6,9 +6,22 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func monthOf(day string) string { return day[:7] }
+
+// importCommit saves a CSV import. The older API still accepts a commit with no key; the
+// candidate requires one. A key is sent to both, because the older API ignores a key it does
+// not need and the candidate refuses a commit that has none.
+func importCommit(t *testing.T, a *client, path, csv string) {
+	t.Helper()
+	st, raw := a.callKey("POST", path, uuid.NewString(), map[string]any{"csv": csv, "commit": true})
+	if st != http.StatusOK {
+		t.Fatalf("import commit %s: %d %s", path, st, clip(raw))
+	}
+}
 
 // #3: quotation -> sales order -> invoice; purchase order -> goods receipt -> bill; credit and debit
 // notes reduce the reports as notes; the dashboard loads.
@@ -111,7 +124,7 @@ func TestPR16_InvoicePDFEmailAndImport(t *testing.T) {
 	if n := a.get(pre + "/sales/invoices").P("counts.draft").F(); n != before {
 		t.Fatalf("an import preview made %v invoices", n-before)
 	}
-	a.call("POST", pre+"/sales/invoices/import", map[string]any{"csv": csv, "commit": true}, http.StatusOK)
+	importCommit(t, a, pre+"/sales/invoices/import", csv)
 	eqMoney(t, "draft invoices after the import", a.get(pre+"/sales/invoices").P("counts.draft").F()-before, 1)
 }
 
@@ -136,7 +149,7 @@ func TestPR17_ImportCustomersSuppliersBills(t *testing.T) {
 	bills := "Bill key,Branch code,Supplier code,Supplier GSTIN,Supplier invoice no,Supplier invoice date,Bill date,Due date,Place of supply,Reverse charge,Reference,Notes,Item code,Description,HSN/SAC,Quantity,Unit,Rate,Discount %,GST %\n" +
 		"B1," + demoCode("SPJT", "HO") + "," + sc + ",," + unique("SI") + "," + today() + ",,,,N,,," + code + ",,,3,,300,,18\n"
 	before := a.get(pre + "/purchase/bills").P("counts.draft").F()
-	a.call("POST", pre+"/purchase/bills/import", map[string]any{"csv": bills, "commit": true}, http.StatusOK)
+	importCommit(t, a, pre+"/purchase/bills/import", bills)
 	eqMoney(t, "draft bills after the import", a.get(pre+"/purchase/bills").P("counts.draft").F()-before, 1)
 }
 

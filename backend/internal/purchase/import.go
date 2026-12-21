@@ -226,12 +226,23 @@ func buildBill(q *req, tx pgx.Tx, g *csvimport.Group, items map[string]*importIt
 	return in, errs, nil
 }
 
-// importBills checks the file and, with commit, saves its bills as drafts. Mistakes in the file
-// come back with status 200 and ok false, row by row, so the screen can list them.
+// importBills checks the file and, with commit, saves its bills as drafts. A commit needs one
+// Idempotency-Key. Mistakes in the file come back with status 200 and ok false, row by row, so
+// the screen can list them.
 func (h *Handler) importBills(w http.ResponseWriter, r *http.Request) {
 	var in importInput
 	if !httpx.Decode(w, r, &in) {
 		return
+	}
+	var key uuid.UUID
+	if in.Commit {
+		k, msg := idem.CommitKey(r)
+		if msg != "" {
+			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+				map[string]string{"idempotencyKey": msg})
+			return
+		}
+		key = k
 	}
 	groups, errs := csvimport.Read(in.CSV, importColumns)
 	if !csvimport.Usable(groups) { // nothing to check row by row
@@ -239,28 +250,16 @@ func (h *Handler) importBills(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
-	var key *uuid.UUID
-	if in.Commit {
-		if raw := strings.TrimSpace(r.Header.Get("Idempotency-Key")); raw != "" {
-			k, err := uuid.Parse(raw)
-			if err != nil {
-				httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
-					map[string]string{"idempotencyKey": "The import key is not valid. Nothing was saved."})
-				return
-			}
-			key = &k
-		}
-	}
 	var replay string
 	var out []importedBill
 	err := h.tx(q, resBill, authz.Import, func(tx pgx.Tx) error {
-		if key != nil {
-			held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+		if in.Commit {
+			held, err := idem.HoldOp(q.ctx, tx, q.company, key, r.URL.Path, httpx.Raw(r))
 			if err != nil {
 				return err
 			}
 			if held {
-				replay, err = idem.Load(q.ctx, tx, q.company, *key)
+				replay, err = idem.Load(q.ctx, tx, q.company, key)
 				if err != nil {
 					return err
 				}
@@ -356,14 +355,11 @@ func (h *Handler) importBills(w http.ResponseWriter, r *http.Request) {
 			return errDryRun // nothing is kept
 		}
 		q.audit(tx, "purchase.bills_imported", "purchase_bill", "", map[string]any{"bills": len(out)})
-		if key != nil {
-			saved, err := json.Marshal(map[string]any{"ok": true, "committed": true, "errors": []importError{}, "bills": out})
-			if err != nil {
-				return err
-			}
-			return idem.Save(q.ctx, tx, q.company, *key, string(saved))
+		saved, err := json.Marshal(map[string]any{"ok": true, "committed": true, "errors": []importError{}, "bills": out})
+		if err != nil {
+			return err
 		}
-		return nil
+		return idem.Save(q.ctx, tx, q.company, key, string(saved))
 	})
 	if errors.Is(err, errImportReplay) {
 		w.Header().Set("Content-Type", "application/json")
