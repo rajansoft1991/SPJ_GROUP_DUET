@@ -2,6 +2,7 @@ package reports
 
 import (
 	"fmt"
+	"math/big"
 	"net/http"
 	"sort"
 	"time"
@@ -110,6 +111,59 @@ func (h *Handler) readInventory(q *req) (invQuery, map[string]string, error) {
 
 func value(qty, price int64) int64 { return tax.MulDiv(qty, price, 1, 1000) }
 
+// allocateBands shares a stock value across age bands in whole paise. Each band first takes the
+// whole paise of its quantity share. Leftover paise go to the largest remainders, and a tie goes
+// to the earlier band, so the shares add up to the value exactly.
+func allocateBands(total int64, qtys []int64) []int64 {
+	out := make([]int64, len(qtys))
+	var sumQ int64
+	for _, q := range qtys {
+		if q > 0 {
+			sumQ += q
+		}
+	}
+	if sumQ == 0 || total == 0 {
+		return out
+	}
+	sign := int64(1)
+	if total < 0 {
+		sign, total = -1, -total
+	}
+	type part struct {
+		i   int
+		rem int64
+	}
+	parts := make([]part, 0, len(qtys))
+	var placed int64
+	den := big.NewInt(sumQ)
+	for i, q := range qtys {
+		if q <= 0 {
+			continue
+		}
+		prod := new(big.Int).Mul(big.NewInt(total), big.NewInt(q))
+		div, mod := new(big.Int).QuoRem(prod, den, new(big.Int))
+		out[i] = div.Int64()
+		placed += out[i]
+		parts = append(parts, part{i, mod.Int64()})
+	}
+	sort.Slice(parts, func(a, b int) bool {
+		if parts[a].rem != parts[b].rem {
+			return parts[a].rem > parts[b].rem
+		}
+		return parts[a].i < parts[b].i
+	})
+	left := total - placed
+	for k := int64(0); k < left && int(k) < len(parts); k++ {
+		out[parts[k].i]++
+	}
+	if sign < 0 {
+		for i := range out {
+			out[i] = -out[i]
+		}
+	}
+	return out
+}
+
 func loadMovement(q *req, tx pgx.Tx, s invQuery) (movementReport, error) {
 	out := movementReport{From: s.from.Format(tax.DateLayout), To: s.to.Format(tax.DateLayout), Rows: []movementRow{}}
 	rows, err := tx.Query(q.ctx, `
@@ -159,8 +213,7 @@ func loadAgeing(q *req, tx pgx.Tx, s invQuery) (ageingReport, error) {
 	type key struct{ item, branch uuid.UUID }
 	onHand := map[key]int64{}
 	items := map[uuid.UUID]*ageingRow{}
-	prices := map[uuid.UUID]int64{}  // average cost per unit of the stock on hand
-	held := map[uuid.UUID][2]int64{} // quantity and value on hand, for that average
+	held := map[uuid.UUID][2]int64{} // quantity and value on hand
 
 	rows, err := tx.Query(q.ctx, `
 		SELECT m.item_id, m.branch_id, i.code, i.name, i.unit, COALESCE(sum(m.value), 0)::text, sum(m.qty)::text
@@ -197,8 +250,10 @@ func loadAgeing(q *req, tx pgx.Tx, s invQuery) (ageingReport, error) {
 		return out, err
 	}
 	for id, h := range held {
-		prices[id] = tax.MulDiv(h[1], 1000, 1, h[0])
-		items[id].Price = tax.Money(prices[id])
+		// The rate is rounded only for the column. The value below is the stock value itself.
+		if h[0] > 0 {
+			items[id].Price = tax.Money(tax.MulDiv(h[1], 1000, 1, h[0]))
+		}
 	}
 
 	// Receipts, latest first, matched against what is on hand at each branch.
@@ -246,9 +301,10 @@ func loadAgeing(q *req, tx pgx.Tx, s invQuery) (ageingReport, error) {
 	bandTotals := make([]int64, len(ageLabels))
 	var total int64
 	for id, row := range items {
-		p := prices[id]
+		// Band quantities share the stock value in whole paise. The shares add up to that value.
+		vals := allocateBands(held[id][1], row.bands)
 		for i, n := range row.bands {
-			v := value(n, p)
+			v := vals[i]
 			row.qty += n
 			row.value += v
 			bandTotals[i] += v
