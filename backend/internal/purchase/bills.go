@@ -15,6 +15,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
@@ -369,12 +370,24 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusCreated
 	err = h.tx(q, resBill, authz.Create, func(tx pgx.Tx) error {
 		if key != nil { // a repeated submit returns the bill the first one made
-			err := tx.QueryRow(q.ctx, `SELECT id FROM purchase_bills WHERE idempotency_key = $1`, *key).Scan(&id)
-			if err == nil {
+			replay := func() (bool, error) {
+				err := tx.QueryRow(q.ctx, `SELECT id FROM purchase_bills WHERE idempotency_key = $1`, *key).Scan(&id)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
 				status = http.StatusOK
-				return nil
+				return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
 			}
-			if !errors.Is(err, pgx.ErrNoRows) {
+			if found, err := replay(); err != nil || found {
+				return err
+			}
+			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
+			if found, err := replay(); err != nil || found {
 				return err
 			}
 		}
@@ -406,6 +419,9 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		// A simultaneous submit with the same key got there first: answer with its bill.
 		status = http.StatusOK
 		err = h.tx(q, resBill, authz.Create, func(tx pgx.Tx) error {
+			if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
 			return tx.QueryRow(q.ctx, `SELECT id FROM purchase_bills WHERE idempotency_key = $1`, *key).Scan(&id)
 		})
 	}

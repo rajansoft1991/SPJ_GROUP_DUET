@@ -856,7 +856,7 @@ func TestJournalIntegrityUpgradePreflight(t *testing.T) {
 		_, _ = adminPool.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
 	})
 	dbURL := replaceDB(t, admin, name)
-	migrateTo(t, dbURL, 53)
+	migrateTo(t, dbURL, 54)
 
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
@@ -877,7 +877,7 @@ func TestJournalIntegrityUpgradePreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("schema 53 accepted an unbalanced post: %v", err)
+		t.Fatalf("schema 54 accepted an unbalanced post: %v", err)
 	}
 	pool.Close()
 
@@ -893,7 +893,7 @@ func TestJournalIntegrityUpgradePreflight(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 53 {
+	if version != 54 {
 		t.Fatalf("schema moved to %d", version)
 	}
 	var debit string
@@ -918,7 +918,7 @@ func TestJournalIntegrityValidUpgrade(t *testing.T) {
 		_, _ = adminPool.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
 	})
 	dbURL := replaceDB(t, admin, name)
-	migrateTo(t, dbURL, 53)
+	migrateTo(t, dbURL, 54)
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)
@@ -940,6 +940,10 @@ func TestJournalIntegrityValidUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	var version int64
+	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version); err != nil || version != 56 {
+		t.Fatalf("upgrade from 54 stopped at %d %v", version, err)
+	}
 	var total string
 	if err := pool.QueryRow(ctx, `SELECT total::text FROM journal_entries WHERE id = $1`, id).Scan(&total); err != nil || total != "10.00" {
 		t.Fatalf("valid journal changed: %s %v", total, err)

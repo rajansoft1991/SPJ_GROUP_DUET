@@ -520,6 +520,32 @@ func (c *client) raw(method, path string, body any) (int, []byte, string) {
 	return resp.StatusCode, out, resp.Header.Get("Content-Type")
 }
 
+// callKey sends a request with an Idempotency-Key and returns the status and body.
+func (c *client) callKey(method, path, key string, body any) (int, []byte) {
+	c.t.Helper()
+	buf, err := json.Marshal(body)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	req, err := http.NewRequest(method, c.base+path, bytes.NewReader(buf))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Requested-With", "regression")
+	req.Header.Set("Idempotency-Key", key)
+	if c.branch != "" {
+		req.Header.Set("X-Branch-ID", c.branch)
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		c.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, out
+}
+
 // call sends a request, requires the status and returns the decoded JSON body.
 func (c *client) call(method, path string, body any, want int) J {
 	c.t.Helper()

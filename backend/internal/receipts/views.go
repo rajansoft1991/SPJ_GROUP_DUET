@@ -13,6 +13,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/listbranch"
 	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
@@ -262,11 +263,10 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 	if len(f.search) > 80 {
 		f.search = f.search[:80]
 	}
-	f.branch = q.scope.Branch
-	if b := v.Get("branch"); b != "" && f.branch == nil {
-		if id, err := uuid.Parse(b); err == nil {
-			f.branch = &id
-		}
+	var branchMsg string
+	f.branch, branchMsg = listbranch.Parse(r, q.scope.Branch)
+	if branchMsg != "" {
+		bad["branch"] = branchMsg
 	}
 	if o := v.Get("order"); o != "" {
 		if id, err := uuid.Parse(o); err == nil {
@@ -331,6 +331,9 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	var total int
 	from := `FROM goods_receipts g JOIN orders o ON o.id = g.order_id WHERE ` + listWhere
 	err := h.tx(q, authz.View, func(tx pgx.Tx) error {
+		if err := listbranch.Confirm(q.ctx, tx, q.company, f.branch); err != nil {
+			return err
+		}
 		rows, err := tx.Query(q.ctx, `SELECT g.status, `+billingExpr+` <> 'full', count(*) `+from+` GROUP BY 1, 2`, f.args()...)
 		if err != nil {
 			return err

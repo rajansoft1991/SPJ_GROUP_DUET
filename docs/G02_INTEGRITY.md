@@ -1,6 +1,6 @@
 # Group 02 · Database integrity, upgrades and historical reconciliation
 
-Evidence from disposable PostgreSQL 17 databases. Source is main `20e7faafa35d9c5c7198d0f63e4061a7f825512f`. Rajan approved the safeguards on 2026-12-21. Migrations `00055` and `00056` add them. No existing row was repaired. `00054` stays reserved for draft PR #48, so this branch must merge after that migration is on main.
+Evidence from disposable PostgreSQL 17 databases. Main is `f2dafdc551f8d645a9bc3904adc99505e2e15cde`, which includes merged PR #48 and migration `00054`. Rajan approved the safeguards on 2026-12-21. Migrations `00055` and `00056` add them. No existing row was repaired.
 
 ## 02.1 Journal integrity
 
@@ -54,8 +54,8 @@ Those edits are already on main. They were not rewritten.
 
 `scripts/ci/migration-history.sh` walks every migration path on the base branch. An edit, a committed deletion, a rename, a type change, or a missing file fails. A missing base ref or a Git error fails closed. `scripts/ci/migration-history_test.sh` repeats those cases. The check is not wired into CI. PR #45 changes `.github/workflows/ci.yml`, so adding the step needs that coordination.
 
-A schema 53 database with one unbalanced posted journal refused the upgrade and stayed at schema 53, with the row unchanged. A schema 53 database with a balanced journal upgraded to schema 56, and a repeat migrate changed nothing.
+A schema 54 database with one unbalanced posted journal refused the upgrade and stayed at schema 54, with the row unchanged. A schema 54 database with a balanced journal upgraded to schema 56, and a repeat migrate changed nothing.
 
 ## Holds
 
-Product Master, negative stock, Stop Billing, B06, F35 and PR #46 stay on hold. PR #48 stays on its own branch. Party redesign stays deferred.
+Product Master, negative stock, Stop Billing, B06, F35 and PR #46 stay on hold. Party redesign stays deferred.

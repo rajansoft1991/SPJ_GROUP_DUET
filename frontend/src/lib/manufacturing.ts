@@ -111,7 +111,8 @@ export function useMfgCall() {
   const { companyId, branchId } = useCompany();
   const qc = useQueryClient();
   const call = useCallback(
-    <T,>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown) => api<T>(`/c/${companyId}/manufacturing/${path}`, { method, body, branchId }),
+    <T,>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown, headers?: Record<string, string>) =>
+      api<T>(`/c/${companyId}/manufacturing/${path}`, { method, body, branchId, headers }),
     [companyId, branchId],
   );
   const refresh = useCallback(

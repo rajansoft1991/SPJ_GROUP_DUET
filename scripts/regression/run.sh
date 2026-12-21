@@ -109,7 +109,7 @@ for run in "${RUNS[@]}"; do
   # The test binary runs from an empty directory, so it reads repository files only through SPJ_REGRESSION_SRC.
   mkdir -p "$WORK/run/$run"
   if ! (cd "$WORK/run/$run" && \
-        SPJ_REQUIRE_DB_TESTS=1 SPJ_REGRESSION_MODE=$mode SPJ_REGRESSION_ROLES=$roles SPJ_REGRESSION_PREVIOUS_RELEASE=$prevrel SPJ_REGRESSION_API="$WORK/bin/api-$api" \
+        SPJ_REQUIRE_DB_TESTS=1 SPJ_REGRESSION_MODE=$mode SPJ_REGRESSION_ROLES=$roles SPJ_REGRESSION_PREVIOUS_RELEASE=$prevrel SPJ_REGRESSION_API="$WORK/bin/api-$api" SPJ_REGRESSION_API_ROLE=$api \
         SPJ_REGRESSION_PREVIOUS_API="${prev:+$WORK/bin/api-$prev}" SPJ_REGRESSION_SRC="${SRC[$api]}" \
         go tool test2json -t -p regression "$WORK/bin/regression.test" -test.v -test.count=1 -test.timeout=20m \
         > "$OUT/$run.json"); then
