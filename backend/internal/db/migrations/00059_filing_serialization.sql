@@ -9,11 +9,44 @@
 -- operations it may change, and that set is frozen when the approval commits. The
 -- application row keeps the approver, the applying actor and each change once, with
 -- the stable row identifiers. An approval with no document scope changes nothing.
+-- Two filings for one company and GSTIN may not cover the same day. The comparison
+-- is an inclusive date range, so a shared endpoint conflicts and the next day does
+-- not. This does not choose a month or a quarter. Existing overlapping filings stop
+-- the migration and are left as they are. approved_by and applied_by are stored
+-- separately; nothing here requires them to differ, and there is no requester.
 -- This migration does not invent a statutory correction rule and does not rewrite rows.
 --
 -- 00054, 00055 and 00056 stay reserved for draft PR #48 and draft PR #49.
 
 -- +goose Up
+-- +goose StatementBegin
+DO $$
+DECLARE
+  detail text;
+BEGIN
+  SELECT string_agg(line, '; ' ORDER BY line)
+    INTO detail
+    FROM (
+      SELECT format('filing %s %s through %s overlaps filing %s %s through %s',
+                    a.id, to_char(a.period_start, 'YYYY-MM-DD'), to_char(a.period_end, 'YYYY-MM-DD'),
+                    b.id, to_char(b.period_start, 'YYYY-MM-DD'), to_char(b.period_end, 'YYYY-MM-DD')) AS line
+        FROM gst_filings a
+        JOIN gst_filings b
+          ON a.company_id = b.company_id
+         AND a.gstin = b.gstin
+         AND a.id < b.id
+         AND daterange(a.period_start, a.period_end, '[]') && daterange(b.period_start, b.period_end, '[]')
+       ORDER BY a.period_start, a.id, b.period_start, b.id
+       LIMIT 20
+    ) pairs;
+  IF detail IS NOT NULL THEN
+    RAISE EXCEPTION 'GST filings already cover the same company, GSTIN and day. No filing was changed: %', detail
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'gst_filing_overlap';
+  END IF;
+END
+$$;
+-- +goose StatementEnd
+
 ALTER TABLE gst_corrections ADD COLUMN operation text NOT NULL DEFAULT '';
 ALTER TABLE gst_corrections ALTER COLUMN operation DROP DEFAULT;
 ALTER TABLE gst_corrections ADD COLUMN approved_xid bigint NOT NULL DEFAULT txid_current();
@@ -247,6 +280,9 @@ GRANT EXECUTE ON FUNCTION lock_gst_filing_period(uuid, text, date, date) TO erp_
 CREATE OR REPLACE FUNCTION lock_gst_filing_insert() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   scope text;
+  existing uuid;
+  covered_from date;
+  covered_to date;
 BEGIN
   PERFORM require_gst_read_committed();
   scope := NULLIF(current_setting('app.gst_filing_scope', true), '');
@@ -255,6 +291,19 @@ BEGIN
       USING ERRCODE = 'check_violation', CONSTRAINT = 'gst_filing_lock';
   END IF;
   PERFORM lock_gst_filing_period(NEW.company_id, NEW.gstin, NEW.period_start, NEW.period_end);
+  SELECT f.id, f.period_start, f.period_end
+    INTO existing, covered_from, covered_to
+    FROM gst_filings f
+   WHERE f.company_id = NEW.company_id
+     AND f.gstin = NEW.gstin
+     AND daterange(f.period_start, f.period_end, '[]') && daterange(NEW.period_start, NEW.period_end, '[]')
+   ORDER BY f.period_start, f.id
+   LIMIT 1;
+  IF existing IS NOT NULL THEN
+    RAISE EXCEPTION 'GST filing overlaps an existing filing for this company and GSTIN. No filing was changed: existing filing % covers % through %',
+      existing, to_char(covered_from, 'YYYY-MM-DD'), to_char(covered_to, 'YYYY-MM-DD')
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'gst_filing_overlap';
+  END IF;
   RETURN NEW;
 END
 $$;
