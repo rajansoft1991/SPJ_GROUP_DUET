@@ -13,6 +13,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
+	"spjerp/internal/listbranch"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -315,21 +316,26 @@ func (d *docs) readFilter(r *http.Request, q *req) (docFilter, map[string]string
 	if _, ok := stock.Reasons[f.reason]; !ok || d.k.name != "adjustment" {
 		f.reason = ""
 	}
+	today := tax.Today().Format(tax.DateLayout)
 	for k, dt := range map[string]string{"from": f.from, "to": f.to} {
 		if dt != "" {
 			if _, err := time.Parse(tax.DateLayout, dt); err != nil {
 				bad[k] = "Use a date like 2026-04-01."
+			} else if dt > today {
+				bad[k] = "The date cannot be in the future."
 			}
 		}
 	}
-	if len(f.search) > 80 {
-		f.search = f.search[:80]
+	if f.from != "" && f.to != "" && f.from > f.to {
+		bad["from"] = "The start comes after the end."
 	}
-	f.branch = q.scope.Branch // the working branch narrows every list
-	if b := v.Get("branch"); b != "" && f.branch == nil {
-		if id, err := uuid.Parse(b); err == nil {
-			f.branch = &id
-		}
+	if httpx.CharCount(f.search) > 80 {
+		f.search = httpx.ClipChars(f.search, 80)
+	}
+	var branchMsg string
+	f.branch, branchMsg = listbranch.Parse(r, q.scope.Branch)
+	if branchMsg != "" {
+		bad["branch"] = branchMsg
 	}
 	return f, bad
 }
@@ -391,6 +397,9 @@ func (d *docs) list(w http.ResponseWriter, r *http.Request) {
 	counts := map[string]int{"all": 0, "draft": 0, "posted": 0, "cancelled": 0}
 	var total, n int
 	err := d.h.tx(q, d.k.resource, authz.View, func(tx pgx.Tx) error {
+		if err := listbranch.Confirm(q.ctx, tx, q.company, f.branch); err != nil {
+			return err
+		}
 		rows, err := tx.Query(q.ctx, `SELECT x.status, count(*) FROM stock_docs x WHERE `+docWhere+` GROUP BY x.status`, d.args(f)...)
 		if err != nil {
 			return err

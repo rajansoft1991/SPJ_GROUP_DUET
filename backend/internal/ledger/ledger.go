@@ -946,7 +946,7 @@ func Post(ctx context.Context, tx pgx.Tx, source string, docID, userID uuid.UUID
 
 // Backfill gives every company its chart of accounts and posts the approved documents that have
 // no entry yet: those approved before the ledger existed. Cancelled ones are posted and reversed.
-// It runs at every start and does nothing once everything is posted.
+// Release runs it. An ordinary start does not. It does nothing once everything is posted.
 func Backfill(ctx context.Context, pool *pgxpool.Pool) error {
 	rows, err := pool.Query(ctx, `SELECT id FROM companies`)
 	if err != nil {

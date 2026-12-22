@@ -37,6 +37,8 @@ import { useCompany } from "@/components/shell/context";
 import { useTrackedChanges } from "@/lib/unsaved";
 import { useBranchGuard, useKeepOpen } from "@/lib/form-context";
 import { KeepOpen } from "@/components/documents/shared";
+import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { PageHeader } from "@/components/shell/page-header";
 import { addressText, fieldErrors, formatDate, formError, Loaded, Lookup, moduleLabel, NotePage } from "./shared";
 
@@ -181,7 +183,7 @@ function NoteForm({
         : { lineNo: l.lineNo, on: false, quantity: "", rate: "" };
     }),
   );
-  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const identity = useRequestIdentity();
   const intra = source.supplyType === "intra";
   const isReturn = reason === "return";
 
@@ -226,9 +228,10 @@ function NoteForm({
 
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
+      assertRequestIdentity(!note, identity.key);
       const { id } = note
         ? await call<{ id: string }>(note.id, "PUT", body)
-        : await call<{ id: string }>("", "POST", body, { "Idempotency-Key": idempotencyKey });
+        : await call<{ id: string }>("", "POST", body, { "Idempotency-Key": identity.key });
       if (!approve) return { id, number: null, approveError: null };
       try {
         const { number } = await call<{ number: string }>(`${id}/approve`, "POST");
@@ -259,6 +262,7 @@ function NoteForm({
   const guard = useTrackedChanges(body, save.isSuccess);
   // Nothing is sent where the user may no longer make or edit this note.
   const submit = (approve: boolean) => {
+    if (!note && !identity.ready) return;
     if (!branchGuard.blocked && !save.isPending) save.mutate(approve);
   };
 
@@ -274,6 +278,7 @@ function NoteForm({
         if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
       }}
     >
+      {!note && <RequestIdentityAlert error={identity.error} onRetry={identity.retry} />}
       {stale ? (
         <Alert tone="error" title={`Someone else saved this ${k.noun} after you opened it`}>
           <p>Reload it to see their changes; what you typed here will be lost.</p>
@@ -493,11 +498,11 @@ function NoteForm({
           <Link href={href(noteHref(k, note?.id ?? ""))} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={picked.length === 0 || branchGuard.blocked} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={picked.length === 0 || branchGuard.blocked || (!note && !identity.ready)} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || picked.length === 0 || branchGuard.blocked} onClick={() => submit(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || picked.length === 0 || branchGuard.blocked || (!note && !identity.ready)} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

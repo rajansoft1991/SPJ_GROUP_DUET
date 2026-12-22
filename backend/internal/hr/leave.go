@@ -104,7 +104,7 @@ func (in *leaveTypeInput) check() (int64, map[string]string) {
 	if !leaveCode.MatchString(in.Code) {
 		bad["code"] = "Use up to 10 capital letters or digits, starting with a letter."
 	}
-	if in.Name == "" || len(in.Name) > 60 {
+	if in.Name == "" || httpx.CharCount(in.Name) > 60 {
 		bad["name"] = "Enter a name."
 	}
 	quota, err := tax.ParseFixed(strings.TrimSpace(string(in.Quota)), 1)
@@ -229,8 +229,8 @@ func (h *Handler) listLeave(w http.ResponseWriter, r *http.Request) {
 		year = tax.Today().Year()
 	}
 	search := strings.TrimSpace(v.Get("q"))
-	if len(search) > 80 {
-		search = search[:80]
+	if httpx.CharCount(search) > 80 {
+		search = httpx.ClipChars(search, 80)
 	}
 	var list []leaveRequest
 	var types []leaveType
@@ -334,7 +334,7 @@ func (h *Handler) createLeave(w http.ResponseWriter, r *http.Request) {
 		bad["toDate"] = "Ask for at most 90 days at a time."
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
-	if len(in.Reason) > 500 {
+	if httpx.CharCount(in.Reason) > 500 {
 		bad["reason"] = "Use at most 500 characters."
 	}
 	if len(bad) > 0 {
@@ -466,7 +466,7 @@ func (h *Handler) decideLeave(decision string) http.HandlerFunc {
 			return
 		}
 		in.Note = strings.TrimSpace(in.Note)
-		if len(in.Note) > 500 {
+		if httpx.CharCount(in.Note) > 500 {
 			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{"note": "Use at most 500 characters."})
 			return
 		}

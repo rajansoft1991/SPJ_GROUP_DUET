@@ -21,6 +21,7 @@ import (
 	"spjerp/internal/config"
 	"spjerp/internal/opscope"
 	"spjerp/internal/release"
+	"spjerp/internal/tax"
 	"spjerp/internal/testdb"
 )
 
@@ -141,7 +142,7 @@ func (f *cr1Fixture) draft(branch, typ uuid.UUID, mark, rate string, approve boo
 // typeRows reads the sales report grouped by type of business: type id -> total.
 func typeRows(t *testing.T, cl *http.Client, ts, base string) map[string]string {
 	t.Helper()
-	st, b := call(t, cl, ts, "GET", base+"/reports/sales?from=2000-01-01&to=2100-12-31&groupBy=type", nil, nil)
+	st, b := call(t, cl, ts, "GET", base+"/reports/sales?from=2000-01-01&to="+tax.Today().Format(tax.DateLayout)+"&groupBy=type", nil, nil)
 	var x struct {
 		Report struct {
 			Rows []struct {
@@ -328,7 +329,7 @@ func f24cr1(t *testing.T, access, op string) {
 			"/sales/invoices", "/sales/invoices?q=CR1WHOSECRET", "/sales/invoices?q=77777&status=all&pageSize=1000",
 			"/sales/invoices/export", "/sales/invoices/export?format=csv",
 			"/sales/invoices/" + whoSecret, "/sales/invoices/" + whoSecret + "/print", "/sales/invoices/" + whoSecret + "/pdf",
-			"/reports/sales", "/reports/sales?from=2000-01-01&to=2100-12-31", "/reports/sales/export", "/dashboard",
+			"/reports/sales", "/reports/sales?from=2000-01-01&to=" + tax.Today().Format(tax.DateLayout), "/reports/sales/export", "/dashboard",
 		}
 		for _, p := range paths {
 			for _, h := range []map[string]string{nil, {"X-Branch-ID": f.mix.String()}} {

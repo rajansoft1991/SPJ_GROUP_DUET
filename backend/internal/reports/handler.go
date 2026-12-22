@@ -24,6 +24,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
+	"spjerp/internal/listbranch"
 	"spjerp/internal/tax"
 )
 
@@ -144,15 +145,36 @@ func (h *Handler) visibleBranches(q *req, resource string, a authz.Action) ([]br
 	return out, nil
 }
 
-// branchFilter: the working branch narrows everything; without one, ?branch= may.
-func branchFilter(q *req) *uuid.UUID {
-	if q.scope.Branch != nil {
-		return q.scope.Branch
+// errBadBranch is a branch filter that is not a branch of this company. An omitted filter means
+// every branch in scope. A wrong filter is refused, so it cannot be read as "all branches".
+var errBadBranch = errors.New("bad branch")
+
+// branchFilter: the working branch narrows everything. Without one, an empty ?branch= is every
+// branch in scope, and any other value must be a branch of this company.
+func (h *Handler) branchFilter(q *req) (*uuid.UUID, error) {
+	id, msg := listbranch.Parse(q.r, q.scope.Branch)
+	if msg != "" {
+		return nil, errBadBranch
 	}
-	if id, err := uuid.Parse(q.r.URL.Query().Get("branch")); err == nil {
-		return &id
+	if id == nil {
+		return nil, nil
 	}
-	return nil
+	var found bool
+	if err := h.pool.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1 AND company_id = $2 AND is_active)`, *id, q.company).Scan(&found); err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, errBadBranch
+	}
+	return id, nil
+}
+
+func noteBadBranch(bad map[string]string, err error) error {
+	if errors.Is(err, errBadBranch) {
+		bad["branch"] = "Choose a branch of this company."
+		return nil
+	}
+	return err
 }
 
 // branchName names the branch filter for a heading or an export.
@@ -186,6 +208,10 @@ func dateParam(r *http.Request, name string, def time.Time, bad map[string]strin
 	d, err := time.Parse(tax.DateLayout, s)
 	if err != nil {
 		bad[name] = "Use a date like 2026-04-01."
+		return def
+	}
+	if d.After(tax.Today()) {
+		bad[name] = "The date cannot be in the future."
 		return def
 	}
 	return d

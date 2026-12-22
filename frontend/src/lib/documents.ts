@@ -197,10 +197,14 @@ export function amountInWords(amount: string) {
 }
 
 /** Saves a file the API returns, such as a CSV export. */
-export async function downloadFile(path: string, branchId: string | null) {
+export async function downloadFile(path: string, branchId: string | null, retried = false) {
   const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
   if (branchId) headers["X-Branch-ID"] = branchId;
   const res = await fetch(`/api/v1${path}`, { headers, credentials: "same-origin", cache: "no-store" });
+  if (res.status === 401 && !retried) {
+    const { refreshSession } = await import("@/lib/api");
+    if (await refreshSession()) return downloadFile(path, branchId, true);
+  }
   if (!res.ok) {
     const data = await res.json().catch(() => null);
     throw new ApiError(res.status, data?.error?.code ?? "error", data?.error?.message ?? "The download failed. Please try again.");

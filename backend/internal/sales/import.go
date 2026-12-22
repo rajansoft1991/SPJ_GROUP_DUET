@@ -1,6 +1,7 @@
 package sales
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,9 +14,12 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
+
+var errImportReplay = errors.New("import replay")
 
 // Invoice import: a CSV file with one row per invoice line. Rows that share an invoice key make
 // one invoice; its header (branch, customer, dates ...) is read from its first row. Every invoice
@@ -213,12 +217,23 @@ func rowErrors(g *csvimport.Group, fields map[string]string) []importError {
 	return csvimport.FieldErrors(g, fields, fieldColumn, false)
 }
 
-// importInvoices checks the file and, with commit, saves its invoices as drafts. Mistakes in the
-// file come back with status 200 and ok false, row by row, so the screen can list them.
+// importInvoices checks the file and, with commit, saves its invoices as drafts. A commit needs
+// one Idempotency-Key. Mistakes in the file come back with status 200 and ok false, row by row,
+// so the screen can list them.
 func (h *Handler) importInvoices(w http.ResponseWriter, r *http.Request) {
 	var in importInput
 	if !httpx.Decode(w, r, &in) {
 		return
+	}
+	var key uuid.UUID
+	if in.Commit {
+		k, msg := idem.CommitKey(r)
+		if msg != "" {
+			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+				map[string]string{"idempotencyKey": msg})
+			return
+		}
+		key = k
 	}
 	groups, errs := readImport(in.CSV)
 	if !csvimport.Usable(groups) { // nothing to check row by row
@@ -226,8 +241,25 @@ func (h *Handler) importInvoices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
+	var replay string
 	var out []importedInvoice
 	err := h.tx(q, resInvoice, authz.Import, func(tx pgx.Tx) error {
+		if in.Commit {
+			held, err := idem.HoldOp(q.ctx, tx, q.company, key, r.URL.Path, httpx.Raw(r))
+			if err != nil {
+				return err
+			}
+			if held {
+				replay, err = idem.Load(q.ctx, tx, q.company, key)
+				if err != nil {
+					return err
+				}
+				if replay == "" {
+					return errors.New("the earlier import left no answer")
+				}
+				return errImportReplay
+			}
+		}
 		items := map[string]*importItem{}
 		for _, g := range groups {
 			inv, e := h.build(q, tx, g, items)
@@ -324,8 +356,18 @@ func (h *Handler) importInvoices(w http.ResponseWriter, r *http.Request) {
 			return errDryRun // nothing is kept
 		}
 		q.audit(tx, "sales.invoices_imported", "sales_invoice", "", map[string]any{"invoices": len(out)})
-		return nil
+		saved, err := json.Marshal(map[string]any{"ok": true, "committed": true, "errors": []importError{}, "invoices": out})
+		if err != nil {
+			return err
+		}
+		return idem.Save(q.ctx, tx, q.company, key, string(saved))
 	})
+	if errors.Is(err, errImportReplay) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(replay))
+		return
+	}
 	if err != nil && !errors.Is(err, errDryRun) {
 		fail(w, r, err)
 		return

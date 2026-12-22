@@ -9,7 +9,7 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { can } from "@/lib/permissions";
 import {
-  formatAmount, RETURN_STATUS_LABEL, stateName, trimZeros, usePOS, usePOSCall,
+  formatAmount, formatFixed, RETURN_STATUS_LABEL, stateName, sumMoney, trimZeros, usePOS, usePOSCall,
   type ReturnResponse, type ReturnsResponse, type ReturnStatus,
 } from "@/lib/pos";
 import { cn, formatDateTime } from "@/lib/utils";
@@ -260,7 +260,7 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
                     </td>
                     <td className="px-2 py-3 text-right tabular-nums">{formatAmount(l.taxable)}</td>
                     <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums">
-                      {formatAmount((Number(l.cgst) + Number(l.sgst) + Number(l.igst)).toFixed(2))}
+                      {formatAmount(formatFixed(sumMoney([l.cgst, l.sgst, l.igst]), 2))}
                       <div className="text-[0.75rem] text-muted-foreground">{trimZeros(l.gstRate)}%</div>
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums">{formatAmount(l.total)}</td>

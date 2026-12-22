@@ -13,6 +13,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
 )
@@ -150,7 +151,7 @@ func parsePayment(in *paymentInput) (*parsedPayment, map[string]string) {
 	}
 	p.instNo = strings.TrimSpace(in.InstrumentNo)
 	switch {
-	case len(p.instNo) > 40:
+	case httpx.CharCount(p.instNo) > 40:
 		f["instrumentNo"] = "Use at most 40 characters."
 	case p.mode == "cheque" && p.instNo == "":
 		f["instrumentNo"] = "Enter the cheque number."
@@ -166,11 +167,11 @@ func parsePayment(in *paymentInput) (*parsedPayment, map[string]string) {
 		p.instNo, p.instDate = "", nil
 	}
 	p.ref = strings.TrimSpace(in.Reference)
-	if len(p.ref) > 40 {
+	if httpx.CharCount(p.ref) > 40 {
 		f["reference"] = "Use at most 40 characters."
 	}
 	p.narration = strings.TrimSpace(in.Narration)
-	if len(p.narration) > 300 {
+	if httpx.CharCount(p.narration) > 300 {
 		f["narration"] = "Use at most 300 characters."
 	}
 	if len(in.Allocations) > maxAllocations {
@@ -407,12 +408,24 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 	}
 	err = h.tx(q, resPayment, authz.Create, func(tx pgx.Tx) error {
 		if key != nil { // a repeated submit returns what the first one made
-			err := find(tx)
-			if err == nil {
+			replay := func() (bool, error) {
+				err := find(tx)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
 				status = http.StatusOK
-				return nil
+				return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
 			}
-			if !errors.Is(err, pgx.ErrNoRows) {
+			if found, err := replay(); err != nil || found {
+				return err
+			}
+			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
+			if found, err := replay(); err != nil || found {
 				return err
 			}
 		}
@@ -439,7 +452,12 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 	var pgErr *pgconn.PgError
 	if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 		status = http.StatusOK
-		err = h.tx(q, resPayment, authz.Create, find)
+		err = h.tx(q, resPayment, authz.Create, func(tx pgx.Tx) error {
+			if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
+			return find(tx)
+		})
 	}
 	if err != nil {
 		fail(w, r, err)
@@ -695,7 +713,7 @@ func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
-	if len(in.Reason) < 3 || len(in.Reason) > 200 {
+	if httpx.CharCount(in.Reason) < 3 || httpx.CharCount(in.Reason) > 200 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
 			map[string]string{"reason": "Give a reason of 3 to 200 characters."})
 		return

@@ -35,6 +35,8 @@ import { useCompany } from "@/components/shell/context";
 import { useTrackedChanges } from "@/lib/unsaved";
 import { refusedText, startBranch, useBranchGuard, useKeepOpen, withOwnBranch } from "@/lib/form-context";
 import { KeepOpen } from "@/components/documents/shared";
+import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, formError, InventoryPage, Loaded, Lookup, Segmented, useSeesCost } from "./shared";
 
@@ -151,7 +153,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
       };
     }),
   );
-  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const identity = useRequestIdentity();
   /** The line just added, whose quantity box takes the focus as it appears. */
   const [focusKey, setFocusKey] = useState<string | null>(null);
 
@@ -212,9 +214,10 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
 
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
+      assertRequestIdentity(!doc, identity.key);
       const { id } = doc
         ? await call<{ id: string }>(`${kind}s/${doc.id}`, "PUT", body)
-        : await call<{ id: string }>(`${kind}s`, "POST", body, { "Idempotency-Key": idempotencyKey });
+        : await call<{ id: string }>(`${kind}s`, "POST", body, { "Idempotency-Key": identity.key });
       if (!approve) return { id, number: null, approveError: null };
       try {
         const { number } = await call<{ number: string }>(`${kind}s/${id}/approve`, "POST");
@@ -240,6 +243,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
   const guard = useTrackedChanges(body, save.isSuccess);
   // Nothing is sent while the branch still has to be chosen, or may no longer be used.
   const submit = (approve: boolean) => {
+    if (!doc && !identity.ready) return;
     if (!branchGuard.blocked && !save.isPending) save.mutate(approve);
   };
 
@@ -255,6 +259,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
         if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
       }}
     >
+      {!doc && <RequestIdentityAlert error={identity.error} onRetry={identity.retry} />}
       {stale ? (
         <Alert tone="error" title={`Someone else saved this ${k.noun} after you opened it`}>
           <p>Reload it to see their changes; what you typed here will be lost.</p>
@@ -581,11 +586,11 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
           <Link href={href(doc ? `${k.path}/${doc.id}` : k.path)} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={branchGuard.blocked} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={branchGuard.blocked || (!doc && !identity.ready)} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || branchGuard.blocked} onClick={() => submit(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || branchGuard.blocked || (!doc && !identity.ready)} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

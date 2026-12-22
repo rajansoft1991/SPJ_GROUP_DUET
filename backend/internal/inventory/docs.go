@@ -14,6 +14,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -116,10 +117,10 @@ func (d *docs) parse(in *docInput, cost bool) (*parsedDoc, map[string]string) {
 		f["date"] = "Use a date within the last three years."
 	}
 	p.ref, p.notes = strings.TrimSpace(in.Reference), strings.TrimSpace(in.Notes)
-	if len(p.ref) > 40 {
+	if httpx.CharCount(p.ref) > 40 {
 		f["reference"] = "Keep it under 40 characters."
 	}
-	if len(p.notes) > 1000 {
+	if httpx.CharCount(p.notes) > 1000 {
 		f["notes"] = "Keep it under 1,000 characters."
 	}
 	if len(in.Lines) == 0 {
@@ -157,7 +158,7 @@ func (d *docs) parse(in *docInput, cost bool) (*parsedDoc, map[string]string) {
 				}
 			}
 		}
-		if len(dl.note) > 120 {
+		if httpx.CharCount(dl.note) > 120 {
 			f[key+"note"] = "Keep it under 120 characters."
 		}
 		p.lines = append(p.lines, dl)
@@ -350,12 +351,24 @@ func (d *docs) create(w http.ResponseWriter, r *http.Request) {
 	}
 	err = d.h.tx(q, d.k.resource, authz.Create, func(tx pgx.Tx) error {
 		if key != nil { // a repeated submit returns the document the first one made
-			err := find(tx)
-			if err == nil {
+			replay := func() (bool, error) {
+				err := find(tx)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
 				status = http.StatusOK
-				return nil
+				return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
 			}
-			if !errors.Is(err, pgx.ErrNoRows) {
+			if found, err := replay(); err != nil || found {
+				return err
+			}
+			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
+			if found, err := replay(); err != nil || found {
 				return err
 			}
 		}
@@ -377,7 +390,12 @@ func (d *docs) create(w http.ResponseWriter, r *http.Request) {
 	var pgErr *pgconn.PgError
 	if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 		status = http.StatusOK // a simultaneous submit with the same key got there first
-		err = d.h.tx(q, d.k.resource, authz.Create, find)
+		err = d.h.tx(q, d.k.resource, authz.Create, func(tx pgx.Tx) error {
+			if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
+			return find(tx)
+		})
 	}
 	if err != nil {
 		fail(w, r, err)
@@ -645,7 +663,7 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
-	if len(in.Reason) < 3 || len(in.Reason) > 200 {
+	if httpx.CharCount(in.Reason) < 3 || httpx.CharCount(in.Reason) > 200 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
 			map[string]string{"reason": "Give a reason of 3 to 200 characters."})
 		return
@@ -721,7 +739,7 @@ func (d *docs) receive(w http.ResponseWriter, r *http.Request) {
 	case date.After(tax.Today()):
 		bad["date"] = "The goods cannot arrive in the future."
 	}
-	if len(in.Note) > 500 {
+	if httpx.CharCount(in.Note) > 500 {
 		bad["note"] = "Keep it under 500 characters."
 	}
 	if len(bad) > 0 {

@@ -47,11 +47,11 @@ export function Field({
       </div>
       {children}
       {error ? (
-        <p className="text-[0.8125rem] text-destructive" role="alert">
+        <p id={`${htmlFor}-error`} className="text-[0.8125rem] text-destructive" role="alert">
           {error}
         </p>
       ) : hint ? (
-        <p className="text-[0.8125rem] text-muted-foreground">{hint}</p>
+        <p id={`${htmlFor}-hint`} className="text-[0.8125rem] text-muted-foreground">{hint}</p>
       ) : null}
     </div>
   );
