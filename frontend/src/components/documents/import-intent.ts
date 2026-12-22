@@ -1,3 +1,5 @@
+import { makeRequestIdentity } from "@/lib/request-identity";
+
 /** Session identity for one CSV import. The file text is hashed and is not stored. */
 
 export type ImportScope = {
@@ -21,7 +23,7 @@ export function importIntentSlot(scope: ImportScope, hash: string): string {
 export function takeImportKey(slot: string): string {
   const saved = sessionStorage.getItem(slot);
   if (saved) return saved;
-  const made = crypto.randomUUID();
+  const made = makeRequestIdentity();
   sessionStorage.setItem(slot, made);
   return made;
 }

@@ -4,7 +4,7 @@
  */
 import { vi } from "vitest";
 
-export type Call = { method: string; path: string; body: unknown; branch: string | null };
+export type Call = { method: string; path: string; body: unknown; branch: string | null; key: string | null };
 type Reply = unknown | ((call: Call) => unknown);
 type Route = { method: string; path: RegExp; status?: number; reply: Reply };
 
@@ -17,7 +17,7 @@ export function installServer() {
     const path = url.replace(/^\/api\/v1/, "");
     const method = (init?.method ?? "GET").toUpperCase();
     const headers = (init?.headers ?? {}) as Record<string, string>;
-    const call: Call = { method, path, body: init?.body ? JSON.parse(String(init.body)) : undefined, branch: headers["X-Branch-ID"] ?? null };
+    const call: Call = { method, path, body: init?.body ? JSON.parse(String(init.body)) : undefined, branch: headers["X-Branch-ID"] ?? null, key: headers["Idempotency-Key"] ?? null };
     calls.push(call);
     const r = routes.find((x) => x.method === method && x.path.test(path)) ?? (method === "GET" && fallback !== undefined ? { method, path: /./, reply: fallback } : undefined);
     if (!r) return new Response(JSON.stringify({ error: { code: "not_found", message: "Not found in test server." } }), { status: 404 });

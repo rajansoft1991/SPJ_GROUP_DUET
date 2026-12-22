@@ -11,6 +11,8 @@ import { FormDialog, Textarea } from "@/components/ui/controls";
 import { Alert } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
+import { useRequestIdentity } from "@/lib/request-identity";
 import { fieldErrors, formatDate, formError } from "./shared";
 
 /** Downloads the invoice as a PDF made on the server. */
@@ -45,13 +47,16 @@ export function EmailButton({ inv }: { inv: Invoice }) {
 function EmailDialog({ inv, onClose }: { inv: Invoice; onClose: () => void }) {
   const { call, refresh } = useSalesCall();
   // Reuse the attempt if the browser retries or loses the response.
-  const [dispatchId] = useState(() => globalThis.crypto?.randomUUID?.());
+  const identity = useRequestIdentity();
   const [to, setTo] = useState(inv.customer.email ?? "");
   const [cc, setCc] = useState("");
   const [subject, setSubject] = useState("");
   const [message, setMessage] = useState("");
   const send = useMutation({
-    mutationFn: () => call<{ to: string[] }>(`invoices/${inv.id}/email`, "POST", { to, cc, subject, message, dispatchId }),
+    mutationFn: () => {
+      if (!identity.ready) throw new Error(identity.error);
+      return call<{ to: string[] }>(`invoices/${inv.id}/email`, "POST", { to, cc, subject, message, dispatchId: identity.key });
+    },
     onSuccess: (r) => {
       toast.success(`Invoice ${inv.number} accepted by the mail server for ${r.to.join(", ")}.`);
       refresh();
@@ -72,7 +77,7 @@ function EmailDialog({ inv, onClose }: { inv: Invoice; onClose: () => void }) {
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button loading={send.isPending} onClick={() => send.mutate()}>
+          <Button loading={send.isPending} disabled={!identity.ready} onClick={() => send.mutate()}>
             <Mail />
             Send
           </Button>
@@ -80,6 +85,7 @@ function EmailDialog({ inv, onClose }: { inv: Invoice; onClose: () => void }) {
       }
     >
       <div className="space-y-4">
+        <RequestIdentityAlert error={identity.error} onRetry={identity.retry} />
         {general && <Alert tone="error">{general}</Alert>}
         <Field label="To" htmlFor="mail-to" error={errors.to} hint="Separate more than one address with commas.">
           <Input id="mail-to" type="text" value={to} onChange={(e) => setTo(e.target.value)} aria-invalid={!!errors.to} />

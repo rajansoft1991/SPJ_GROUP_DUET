@@ -136,7 +136,7 @@ func (in *customerInput) check() map[string]string {
 	if in.Code != "" && !customerCode.MatchString(in.Code) {
 		f["code"] = "Use up to 20 capital letters, digits or -."
 	}
-	if len(in.Name) < 2 || len(in.Name) > 120 {
+	if httpx.CharCount(in.Name) < 2 || httpx.CharCount(in.Name) > 120 {
 		f["name"] = "Use 2 to 120 characters."
 	}
 	if in.GSTIN != "" {
@@ -153,7 +153,7 @@ func (in *customerInput) check() map[string]string {
 		f["stateCode"] = "Choose the state of the billing address."
 	}
 	for k, v := range map[string]string{"address.line1": a.Line1, "address.line2": a.Line2, "address.city": a.City} {
-		if len(v) > 120 {
+		if httpx.CharCount(v) > 120 {
 			f[k] = "Keep it under 120 characters."
 		}
 	}

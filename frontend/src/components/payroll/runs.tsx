@@ -30,7 +30,7 @@ export const RUN_TONE: Record<RunStatus, "warning" | "success" | "outline"> = { 
 export function RunsView() {
   const { href } = useCompany();
   const [status, setStatus] = useState<"" | RunStatus>("");
-  const [year, setYear] = useState(String(new Date().getFullYear()));
+  const [year, setYear] = useState(() => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date()).slice(0, 4));
   const [branch, setBranch] = useState("");
   const list = usePayroll<RunsResponse>(`runs?${new URLSearchParams({ status, year, branch })}`, { keepPrevious: true });
   const [creating, setCreating] = useState(false);
@@ -62,7 +62,7 @@ export function RunsView() {
           <Select aria-label="Year" className="h-9 w-auto" value={year} onChange={(e) => setYear(e.target.value)}>
             <option value="">All years</option>
             {[0, 1, 2, 3].map((d) => {
-              const y = String(new Date().getFullYear() - d);
+              const y = String(Number(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date()).slice(0, 4)) - d);
               return (
                 <option key={y} value={y}>
                   {y}

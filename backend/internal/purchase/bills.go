@@ -120,7 +120,9 @@ func (in *billInput) parse() (*parsedBill, map[string]string) {
 	}
 	if p.billDate, err = time.Parse(tax.DateLayout, in.BillDate); err != nil {
 		f["billDate"] = "Enter the date to book the bill on."
-	} else if p.billDate.Sub(today) > 366*24*time.Hour || today.Sub(p.billDate) > 3*366*24*time.Hour {
+	} else if p.billDate.After(today) {
+		f["billDate"] = "A bill cannot be booked on a future date."
+	} else if today.Sub(p.billDate) > 3*366*24*time.Hour {
 		f["billDate"] = "Use a date within the last three years."
 	} else if f["supplierInvoiceDate"] == "" && p.billDate.Before(p.invDate) {
 		f["billDate"] = "A bill cannot be booked before the date of the supplier's invoice."
@@ -135,10 +137,10 @@ func (in *billInput) parse() (*parsedBill, map[string]string) {
 		f["placeOfSupply"] = "Choose the state where the goods or service are received."
 	}
 	p.ref, p.notes = strings.TrimSpace(in.Reference), strings.TrimSpace(in.Notes)
-	if len(p.ref) > 40 {
+	if httpx.CharCount(p.ref) > 40 {
 		f["reference"] = "Keep it under 40 characters."
 	}
-	if len(p.notes) > 1000 {
+	if httpx.CharCount(p.notes) > 1000 {
 		f["notes"] = "Keep it under 1,000 characters."
 	}
 	if len(in.Lines) == 0 {
@@ -151,7 +153,7 @@ func (in *billInput) parse() (*parsedBill, map[string]string) {
 		key := fmt.Sprintf("lines.%d.", i)
 		pl := parsedLine{itemID: l.ItemID, desc: strings.TrimSpace(l.Description), hsn: strings.TrimSpace(l.HSN),
 			unit: strings.ToUpper(strings.TrimSpace(l.Unit)), receiptLine: l.ReceiptLineNo}
-		if pl.desc == "" || len(pl.desc) > 300 {
+		if pl.desc == "" || httpx.CharCount(pl.desc) > 300 {
 			f[key+"description"] = "Describe the goods or service."
 		}
 		if !tax.HSNPattern.MatchString(pl.hsn) {
@@ -627,7 +629,7 @@ func (h *Handler) cancelBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
-	if len(in.Reason) < 3 || len(in.Reason) > 200 {
+	if httpx.CharCount(in.Reason) < 3 || httpx.CharCount(in.Reason) > 200 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
 			map[string]string{"reason": "Give a reason of 3 to 200 characters."})
 		return

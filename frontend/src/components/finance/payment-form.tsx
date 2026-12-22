@@ -34,6 +34,8 @@ import { useCompany } from "@/components/shell/context";
 import { useTrackedChanges } from "@/lib/unsaved";
 import { refusedText, startBranch, useBranchGuard, useKeepOpen, withOwnBranch } from "@/lib/form-context";
 import { KeepOpen } from "@/components/documents/shared";
+import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, FinancePage, formatDate, formError, Loaded, Lookup, Segmented } from "./shared";
 
@@ -177,7 +179,7 @@ function PaymentForm({
   const [tdsRate, setTdsRate] = useState(payment?.tdsSection ? payment.tdsRate : "");
   const [tdsBase, setTdsBase] = useState(payment?.tdsSection ? payment.tdsBase : "");
   const [tdsAmount, setTdsAmount] = useState(payment?.tdsSection ? payment.tdsAmount : "");
-  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const identity = useRequestIdentity();
   const canApprove = !!branchId && can(perms, "finance.payment", "APPROVE", branchId);
   const future = date > options.today;
   const party_ = kind === "receipt" ? "customer" : "supplier";
@@ -237,9 +239,10 @@ function PaymentForm({
 
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
+      assertRequestIdentity(!payment, identity.key);
       const { id } = payment
         ? await call<{ id: string }>(`payments/${payment.id}`, "PUT", body)
-        : await call<{ id: string }>("payments", "POST", body, { "Idempotency-Key": idempotencyKey });
+        : await call<{ id: string }>("payments", "POST", body, { "Idempotency-Key": identity.key });
       if (!approve) return { id, number: null, approveError: null };
       try {
         const { number } = await call<{ number: string }>(`payments/${id}/approve`, "POST");
@@ -271,6 +274,7 @@ function PaymentForm({
   const guard = useTrackedChanges(body, save.isSuccess);
   // Nothing is sent while the branch still has to be chosen, or may no longer be used.
   const submit = (approve: boolean) => {
+    if (!payment && !identity.ready) return;
     if (!branchGuard.blocked && !save.isPending) save.mutate(approve);
   };
 
@@ -286,6 +290,7 @@ function PaymentForm({
         if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
       }}
     >
+      {!payment && <RequestIdentityAlert error={identity.error} onRetry={identity.retry} />}
       {stale ? (
         <Alert tone="error" title="Someone else saved this after you opened it">
           <p>Reload it to see their changes; what you typed here will be lost.</p>
@@ -650,11 +655,11 @@ function PaymentForm({
           <Link href={href(payment ? `finance/payments/${payment.id}` : "finance/payments")} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={branchGuard.blocked} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={branchGuard.blocked || (!payment && !identity.ready)} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || future || branchGuard.blocked} onClick={() => submit(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || future || branchGuard.blocked || (!payment && !identity.ready)} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

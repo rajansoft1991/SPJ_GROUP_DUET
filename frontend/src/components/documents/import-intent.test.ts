@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { importContentHash, importIntentSlot, releaseImportKey, takeImportKey, type ImportScope } from "./import-intent";
 
 const sales: ImportScope = { actorId: "user-1", companyId: "co-1", module: "sales", path: "invoices/import" };
@@ -44,6 +44,16 @@ describe("import intent", () => {
     const key = takeImportKey(original);
     expect(takeImportKey(edited)).not.toBe(key);
     expect(takeImportKey(original)).toBe(key);
+  });
+
+  it("refuses a throwing generator and stores no weak key", async () => {
+    const slot = importIntentSlot(sales, await importContentHash(fileA));
+    const spy = vi.spyOn(crypto, "randomUUID").mockImplementation(() => {
+      throw new Error("randomUUID unavailable");
+    });
+    expect(() => takeImportKey(slot)).toThrow(/safe request identity/);
+    expect(sessionStorage.getItem(slot)).toBeNull();
+    spy.mockRestore();
   });
 
   it("scopes the key to the actor and the company", async () => {

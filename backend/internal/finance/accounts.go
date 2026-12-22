@@ -159,13 +159,13 @@ func (in *accountInput) check() map[string]string {
 	if !codePattern.MatchString(in.Code) {
 		f["code"] = "Use 1 to 10 letters, digits or hyphens."
 	}
-	if len(in.Name) < 2 || len(in.Name) > 80 {
+	if httpx.CharCount(in.Name) < 2 || httpx.CharCount(in.Name) > 80 {
 		f["name"] = "Enter a name of 2 to 80 characters."
 	}
 	if _, ok := ledger.GroupOf(in.Group); !ok {
 		f["group"] = "Choose a group."
 	}
-	if len(in.Description) > 200 {
+	if httpx.CharCount(in.Description) > 200 {
 		f["description"] = "Keep it under 200 characters."
 	}
 	return f
