@@ -21,7 +21,18 @@ Synthetic check on 2026-12-21, with the script's `/backups` path and `chown` red
 - `pg_dump` to `127.0.0.1:1` exited 1, printed `backup FAILED`, and left no dump.
 - The same script against the disposable PostgreSQL 17 server wrote `spj-2026-12-21_1431.dump`.
 
-Three restores stay separate. The application restore is the in-app path. `deploy/restore.sh` is the deployment script restore. The F08 drill restores a throwaway cluster and is not either of those. Main keeps the previous database as `spj_before_restore_<time>` and refuses a restore that cannot read the file.
+Three restores stay separate. The application restore is the in-app path. `deploy/restore.sh` is the deployment script restore. The F08 drill restores a throwaway cluster and is not either of those. On current main `d90b096cd6a618b9bd9cd28fad1dc67111f6a28c`, `deploy/restore.sh`, `deploy/restore-db.sh`, `deploy/backup.sh` and `backend/internal/backup/handler.go` are the same blobs as on this branch `9431042`. This comparison is a code read. It is not a new restore run.
+
+| Topic | Application restore | Deployment restore | F08 rehearsal |
+|---|---|---|---|
+| Source and provenance | Upload is kept only if `pg_restore` can read it (`backend/internal/backup/backup.go` `Save`). Restore uses a stored file name. | `restore-db.sh` refuses an empty or unreadable dump (`pg_restore --list`), requires schema history, and `restore.sh` refuses an API image with no release command. | Logical file checksum is checked before restore. Bad logical and physical material is refused. Recorded on main `20e7faa` in the table below. |
+| Responsible role | Only a super admin. `handler.go` `superAdminOnly`. | The person who can run `./restore.sh` and type `RESTORE`. No application role check. | The CI job. No owner operator. |
+| Pre-restore safety copy and retention | Makes `before-restore-` first. If that copy fails, nothing is restored. Daily cleanup deletes only `spj-*.dump` older than `BACKUP_KEEP_DAYS` (default 14). No automatic deletion of `before-restore-` files was found. How long those files stay is unverified beyond that. | Renames the live database to `spj_before_restore_<time>` and keeps it until dropped by hand. The script prints the drop command. | Throwaway clusters. No retained production copy. |
+| Audit continuity | Restore writes `backup.restore_requested` and `backup.restored`. An audit outage stops the restore before the safety copy. | The script does not write an application audit row. The restored dump carries the audit rows that were in the backup. A later audit row after deployment restore was not observed in this review. | After logical restore, sign-in writes a later audit id. Recorded in `drill_test.go`. |
+| Offsite evidence | Files stay in the backup folder. No off-server copy on main. | Same folder. No off-server copy. | CI moves the backup artifact to a second runner and keeps it 3 days. That simulates off-server storage. It is not the owner's storage. |
+| Freshness failure, alert, next valid copy | A failed daily dump prints `backup FAILED` and returns 1. The daily loop uses `dump \|\| true`, so it continues. No alert was found. The next successful dump writes a new `spj-*.dump`. The 2026-12-21 synthetic check wrote one dump after a refused unreachable dump. That check was not repeated in this round. | A refused restore leaves the live database unchanged. There is no freshness alert in the script. | Bad material is refused. There is no production freshness alert. |
+
+Main keeps the previous database as `spj_before_restore_<time>` and refuses a restore that cannot read the file.
 
 F08 drill on main `20e7faa`, throwaway clusters, synthetic demo data:
 
@@ -62,6 +73,6 @@ The independent HOLD on #46 stays separate. The consolidated brief names four fi
 | ID | Status | Evidence |
 |---|---|---|
 | 05.1 DUET-002 DUET-011 | STILL-OPEN | Main Compose uses one `spj` login. #46 base Compose still names `spj`, and the production overlay uses separate runtime, maintenance and one-off owner logins. Main Caddy does not pin the client address. Live VPS login not read. |
-| 05.2 CUR-008 DUET-012 DUET-013 DUET-024 | STILL-OPEN | Daily backup failure is logged and the loop continues. F08 synthetic drill passed. Production RPO/RTO, offsite copy and alerts are unproven. |
+| 05.2 CUR-008 DUET-012 DUET-013 DUET-024 | STILL-OPEN | The three restore paths are compared above. Daily backup failure is logged and the loop continues, with no alert found. F08 synthetic drill passed earlier. Production RPO/RTO, offsite copy and alerts are unproven. |
 | 05.3 DUET-025 DUET-053 G02 G03 DUET-026 | OVERLAP-PR | #45 and #46 both change recovery or CI. Combined CI after integration is still required. |
 | 05.4 PR46-SEPARATE | HOLD-RAJAN | #46 remains paused. Its four HOLD findings stay separate from this evidence. F02, F28, production RPO and production RTO stay separate and unproven. No correction on this branch. |
