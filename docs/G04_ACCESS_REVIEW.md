@@ -1,6 +1,6 @@
 # Group 04 · Access, session and organisation controls
 
-Review only, on merged main `20e7faafa35d9c5c7198d0f63e4061a7f825512f`. No grant, default, MFA setting or session limit was changed. No live environment value was read. F28 HTTPS staging stays pending.
+Review only. The earlier code read was on main `20e7faafa35d9c5c7198d0f63e4061a7f825512f`. Current main `d90b096cd6a618b9bd9cd28fad1dc67111f6a28c` was read separately and was not merged into this branch. No grant, default, MFA setting or session limit was changed. No live environment value was read. F28 HTTPS staging stays pending. The R21-C matrix is in `docs/G04_R21C_EVIDENCE.md`.
 
 ## 04.1 Scope defaults
 
@@ -24,13 +24,15 @@ Migration-impact checklist before any owner-controlled switch:
 
 ## 04.2 Transfers and cost
 
-`GET` transfer options returns source branches the caller may create or edit, and `toBranches` as every active branch of the company (`backend/internal/inventory/docviews.go`). A destination is not hidden merely because the sender cannot work there. Creating a transfer still requires the right at the sending branch. Receiving requires create or approve at the destination (`canReceive`). A legitimate receive at another authorised destination stays possible.
+On main `d90b096`, `GET` transfer options still returns source branches the caller may create or edit, and `toBranches` as every active branch of the company (`backend/internal/inventory/docviews.go`). The later change in that file parses list dates and the branch filter. It does not hide a destination. Receiving still requires create or approve at the destination (`canReceive` in `backend/internal/inventory/docs.go`). No receive call was made in this review.
 
-Item screens hide purchase price and stock value unless the caller has the cost right (`seesCost` in `backend/internal/inventory`). BOM list and detail still return each item's `rate`, the company average cost or purchase price (`backend/internal/manufacturing/boms.go`). A user with BOM view and without the cost right can see that rate. This is an application disclosure, separate from any schema observation. No code was changed. A later correction needs its own approval.
+Item screens hide purchase price and stock value unless the caller has the cost right (`seesCost` in `backend/internal/inventory`). BOM list and detail on main `d90b096` still return each item's `rate`, the company average cost or purchase price (`backend/internal/manufacturing/boms.go`). Production orders still return `materialCost` and `totalCost` (`backend/internal/manufacturing/orders.go`). A draft `0.00` does not show whether a completed cost is hidden. No code was changed. A later correction needs its own approval.
 
 ## 04.3 Runtime grants and row policies
 
-Company transactions switch to `erp_app`. Migration `00042` revokes update, delete and truncate on `audit_log` from that role. Migration `00048` makes the audit log append-only and records security incidents. Company tables use row policies for company and branch. Group units use a group policy. `users.default_company_id` is stored and returned on the profile; login checks it against grants, as the identity migration comment says.
+Company transactions switch to `erp_app`. Migration `00042` revokes update, delete and truncate on `audit_log` from that role. Migration `00048` makes the audit log append-only and records security incidents. Company tables use `company_isolation`. Group units use `group_isolation` on `units_of_measure` (migration `00039`). That is not a full group-versus-company policy survey.
+
+`auth/service.go` `Profile` returns the stored `default_company_id`. It does not grant access and it does not choose the landing page. `frontend/src/lib/session.tsx` `homeFor` checks a required password change, then required MFA setup, then a safe `next` path, then the last eligible company in this browser, then the stored default if that company is eligible, then a sole company, otherwise the company picker. Actual access is the server grant check.
 
 PR #47 is a documentation plan. It names a later F47 check of location row-level security. That check is not built on this main, and this review does not change #47.
 
