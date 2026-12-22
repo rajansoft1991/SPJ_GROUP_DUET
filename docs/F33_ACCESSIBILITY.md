@@ -2,6 +2,18 @@
 
 Status on 22 December 2026 remains open. The [target matrix](TECHNICAL_BASELINE.md#owner-targets) requires real devices.
 
+## Linux Chrome recheck after main c9b2e51, 22 December 2026
+
+Headless Chrome on Linux opened the candidate frontend at `http://127.0.0.1:3001` against the isolated API and synthetic PostgreSQL 17 demo database. `deepak@spj.local` signed in without two-step setup. No MFA bypass was used. Viewports were simulated. This is not a physical device and not native 200% zoom.
+
+- At 375x812 and 1280x800, after a scroll of about 40 px, the New stock adjustment breadcrumb stayed fully below the sticky header.
+- Keyboard focus on a breadcrumb link showed a 2 px outline and stayed below the header.
+- A 640x400 viewport was used only as a simulated stand-in for 200% zoom. Native 200% zoom was not tested.
+- Cancelling the company and branch switcher kept a typed note. Nothing was submitted.
+- At 375 and 640 the page opened already scrolled because the item field took focus. The breadcrumb was above the visible area at that moment, and it was below the header after the later scroll check.
+
+F33 stays open for physical devices, native 200% zoom, Linux Firefox, macOS Safari, Android and iOS.
+
 ## Linux Chrome recheck, 22 December 2026
 
 Headless Google Chrome 157.0.8103.50 on Linux ran the candidate frontend at `http://127.0.0.1:3001` against an isolated API and PostgreSQL 17 demo database. Viewports were simulated. This is a real browser engine. It is not a physical device and not native 200% zoom.

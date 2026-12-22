@@ -41,6 +41,9 @@ capacity. Use the PR's final Release rehearsal job for the current measurements.
 
 ## Evidence on the integrated candidate
 
+CI [Release rehearsal (F34)](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/51162936821/job/158012658118)
+on `ae46f1f0e37a3230d8d3c43b80e7f3a660e7bb9a` passed. A local PostgreSQL 17 run of the same head upgraded 46 to 59, recovered 2 journal probes with 0 lost, and rolled back to schema 46 in 72 s. Fresh install schema 59. Recovery to a ready API 640 ms. Archive lag 57.901 s. The earlier CI record on `9fa2e6f` remains below.
+
 CI [Release rehearsal (F34)](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/51056712892/job/157642312926)
 on `9fa2e6f426d571e18f91136ea7edd011c6044d52`, PostgreSQL 17.12, `archive_timeout` 60 s, previous release
 `5202ca4`: **PASS** in 68 s.
