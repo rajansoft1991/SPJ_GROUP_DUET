@@ -243,9 +243,9 @@ any changes, preserve authorship and do not change the owner of an existing PR b
 
 ## B09 · Group-wide master identity · F56–F65
 
-**Decisions and constraints** — Resolve list and privacy questions first, then universal definitions, then Party last. Record the Party decision before implementation. Existing Excel topics are references, not an automatic feature order.
+**Decisions and constraints** — Resolve list and privacy questions first, then universal definitions. F64 already records one group-wide party identity. Implementation is not built. Matching and merge exceptions that are still unresolved stay pending. Existing Excel topics are references, not an automatic feature order.
 
-**Why this order** — F56 and F61 settle list, privacy and date rules first. Define identity, duplicate protection and history before exposing the dashboard. Prove shared references and confidential fields before the Party decision at F64. F65 follows that decision and proves reversal.
+**Why this order** — F56 and F61 settle list, privacy and date rules first. Define identity, duplicate protection and history before exposing the dashboard. Prove shared references and confidential fields before building the recorded F64 party identity. F65 follows that recorded decision and proves reversal. Company balances and role balances stay separate. There is no automatic offset across companies or across roles.
 
 ### F56 · Excel और Master Register का मिलान
 
@@ -289,8 +289,8 @@ any changes, preserve authorship and do not change the owner of an existing PR b
 
 ### F64 · Party • group पहचान
 
-- [ ] One universal party belongs to the group. The same party may be a customer and a supplier. Each company keeps its own accounts, terms, visibility and balances. There is no automatic netting between companies and no automatic merge of similar parties. Record identity matching, multiple registrations, addresses, contacts and dispute handling when this model is built. The decision is recorded. The implementation is not built.
-- **Proof** — Review one party in two companies, both roles, partial payment, independent credit holds, bank changes and old invoices. Each company balance stays separate. A similar name is not merged automatically.
+- [ ] One universal party belongs to the group. The same party may be a customer and a supplier. Each company keeps its own accounts, terms, visibility and balances. Customer and supplier balances stay separate. There is no automatic offset across companies or across roles, and no automatic merge of similar parties. Unresolved matching and merge exceptions stay pending. Record identity matching, multiple registrations, addresses, contacts and dispute handling when this model is built. The decision is recorded. The implementation is not built.
+- **Proof** — Review one party in two companies, both roles, partial payment, independent credit holds, bank changes and old invoices. Each company balance and each role balance stays separate. A similar name is not merged automatically.
 
 ### F65 · Master migration और वापसी अभ्यास
 

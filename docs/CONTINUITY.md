@@ -124,8 +124,9 @@ Main `11e76a66cd4f79894189e5a599b2f0f69441aa34` contains #48–#54 and migration
    other eligible drafts while waiting. When none remain, report the exact blockers and stop.
 5. **Integrate serially.** Apply the [merge procedure](#merge). Resolve conflicts on the assigned branch,
    preserving both changes and migration history. Recheck shared files, data ownership, fresh installs,
-   upgrades, readiness and affected regressions. Keep Product Master, negative stock, Stop Billing and all
-   unassigned implementation out of this queue. No automatic expansion beyond these groups.
+   upgrades, readiness and affected regressions. Keep Product Master, negative stock, Stop Billing, Loose Sale,
+   Pricing and all unassigned implementation out of this queue. None of those holds grants permission to build
+   the feature. No automatic expansion beyond these groups.
 
 ### Business planning
 
