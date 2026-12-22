@@ -281,7 +281,7 @@ func TestAllocationUpgradePreflight(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version == 56 {
+	if version >= 56 {
 		t.Fatal("schema reached 56 with a wrong-party allocation")
 	}
 }
@@ -322,7 +322,11 @@ func TestAllocationValidUpgrade(t *testing.T) {
 	}
 	defer pool.Close()
 	var version int64
-	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version); err != nil || version != 56 {
+	latest, err := MigrationVersions()
+	if err != nil || len(latest) == 0 {
+		t.Fatalf("migration versions: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version); err != nil || version != latest[len(latest)-1] {
 		t.Fatalf("valid allocation upgrade stopped at %d %v", version, err)
 	}
 	assertProblems(t, ctx, pool, 0)

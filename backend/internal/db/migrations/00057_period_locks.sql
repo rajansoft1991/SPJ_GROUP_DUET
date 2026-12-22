@@ -3,7 +3,7 @@
 -- A correction needs an approved row with a reason; the correction row is the audit trail.
 -- No filing is created by this migration. Statutory treatment stays with the adviser.
 --
--- 00054, 00055 and 00056 are reserved for draft PR #48 and draft PR #49.
+-- 00054, 00055 and 00056 are on this branch from merged main.
 
 -- +goose Up
 CREATE TABLE gst_filings (

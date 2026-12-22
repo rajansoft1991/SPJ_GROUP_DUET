@@ -15,8 +15,12 @@
 -- the migration and are left as they are. approved_by and applied_by are stored
 -- separately; nothing here requires them to differ, and there is no requester.
 -- This migration does not invent a statutory correction rule and does not rewrite rows.
+-- The overlap scan locks gst_filings before it reads, so a writer cannot insert a filing
+-- between the scan and the trigger that refuses a later overlap. The lock lasts until
+-- this migration commits. An ordinary release also refuses while this build's API is
+-- still serving (docs/RELEASE.md).
 --
--- 00054, 00055 and 00056 stay reserved for draft PR #48 and draft PR #49.
+-- 00054, 00055 and 00056 are on this branch from merged main.
 
 -- +goose Up
 -- +goose StatementBegin
@@ -24,6 +28,10 @@ DO $$
 DECLARE
   detail text;
 BEGIN
+  -- SHARE ROW EXCLUSIVE blocks INSERT, UPDATE and DELETE until this transaction ends.
+  -- A filing that commits before the lock is visible to the scan. A filing that starts
+  -- after the lock waits, then meets the insert trigger.
+  LOCK TABLE gst_filings IN SHARE ROW EXCLUSIVE MODE;
   SELECT string_agg(line, '; ' ORDER BY line)
     INTO detail
     FROM (

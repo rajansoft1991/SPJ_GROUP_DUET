@@ -255,7 +255,7 @@ func TestAllocatedRemovalUpgrade(t *testing.T) {
 		t.Fatalf("preflight rewrote the orphan allocation: %d %v", n, err)
 	}
 	var version int64
-	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version); err != nil || version == 56 {
+	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version); err != nil || version >= 56 {
 		t.Fatalf("schema reached %d %v", version, err)
 	}
 }

@@ -3,7 +3,7 @@
 -- a later settlement, a valid credit and a reprint. Legacy rows keep a null GSTIN: the lock
 -- does not copy today's masters onto them.
 --
--- 00054, 00055 and 00056 stay reserved for draft PR #48 and draft PR #49.
+-- 00054, 00055 and 00056 are on this branch from merged main.
 
 -- +goose Up
 ALTER TABLE sales_invoices ADD COLUMN gstin text;
