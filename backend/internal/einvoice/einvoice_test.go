@@ -85,6 +85,15 @@ func TestIRNAndSandbox(t *testing.T) {
 	}
 }
 
+func TestDocumentNumberWidth(t *testing.T) {
+	if !docNo("HOMBJV2627000001") {
+		t.Fatal("16-character voucher rejected")
+	}
+	if docNo("HOMB/CN/2627/0001") || docNo("HOMB/DN/2627/0001") {
+		t.Fatal("17-character note number accepted")
+	}
+}
+
 func TestUQC(t *testing.T) {
 	if UQC("pkt") != "PAC" || UQC("JOB") != "OTH" || UQC("KGS") != "KGS" {
 		t.Error("UQC")

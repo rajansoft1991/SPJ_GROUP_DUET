@@ -941,7 +941,11 @@ func TestJournalIntegrityValidUpgrade(t *testing.T) {
 	}
 	defer pool.Close()
 	var version int64
-	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version); err != nil || version != 56 {
+	latest, err := MigrationVersions()
+	if err != nil || len(latest) == 0 {
+		t.Fatalf("migration versions: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version); err != nil || version != latest[len(latest)-1] {
 		t.Fatalf("upgrade from 54 stopped at %d %v", version, err)
 	}
 	var total string

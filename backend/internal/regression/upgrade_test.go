@@ -65,7 +65,13 @@ func preparePrevious() error {
 	for _, c := range me.P("companies").Arr() {
 		if c.P("code").S() == "SPJT" {
 			company = c.P("id").S()
+			// Previous releases seed SPJT head office as HO. A new install since
+			// CODE-LOCK-01 seeds HOMB. This lookup accepts either code and does not
+			// change the stored branch. The assertion below still requires an id.
 			branch = c.P("branches").Find("code", "HO").P("id").S()
+			if branch == "" {
+				branch = c.P("branches").Find("code", "HOMB").P("id").S()
+			}
 		}
 	}
 	if company == "" || branch == "" {
