@@ -93,6 +93,31 @@ docker compose stop api web caddy
 docker compose exec -T db sh -c 'until pg_isready -U spj -d postgres >/dev/null; do sleep 1; done'
 docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh
 docker compose cp "$file" db:/tmp/spj-restore.dump
+# Only the staging database this run created (by identity) is ever dropped (Correction Round 9).
+# A missing or malformed identity is never used to drop by name.
+valid_oid() { case "$1" in "" | *[!0-9]*) return 1 ;; esac; }
+# one_field TEXT PREFIX: the value only when TEXT holds exactly one PREFIX= line.
+one_field() {
+	_n=$(printf '%s\n' "$1" | grep -c "^$2=" || true)
+	[ "$_n" = 1 ] || return 1
+	printf '%s\n' "$1" | sed -n "s/^$2=//p"
+}
+# live_id: the live database identity, only after a successful command and exactly one valid value.
+# "none" is the absence sentinel and is kept separate from a numeric oid.
+live_id() {
+	_rc=0
+	_out=$(db sh /tmp/spj-restore-db.sh identity 2>/dev/null) || _rc=$?
+	[ "$_rc" = 0 ] || return 1
+	_id=$(one_field "$_out" LIVE) || return 1
+	case "$_id" in none) echo none ;; *) valid_oid "$_id" || return 1; echo "$_id" ;; esac
+}
+# Bind the live identity before staging. Swap receives this value, not a later re-read.
+live0=$(live_id) || {
+	echo "The live database identity could not be read before staging; nothing was changed." >&2
+	cleanup
+	stopped
+	exit 1
+}
 
 if ! out=$(db sh /tmp/spj-restore-db.sh stage /tmp/spj-restore.dump "$schema"); then
 	echo "$out"
@@ -104,9 +129,6 @@ fi
 echo "$out"
 staging=$(printf '%s\n' "$out" | sed -n 's/^STAGING=//p')
 staging_oid=$(printf '%s\n' "$out" | sed -n 's/^STAGING_OID=//p')
-# Only the staging database this run created (by identity) is ever dropped (Correction Round 9).
-# A missing or malformed identity is never used to drop by name.
-valid_oid() { case "$1" in "" | *[!0-9]*) return 1 ;; esac; }
 discard() {
 	if ! valid_oid "$staging_oid"; then
 		echo "The staging database $staging was left for checking: its identity is missing or malformed." >&2
@@ -122,12 +144,6 @@ if ! valid_oid "$staging_oid"; then
 	stopped
 	exit 1
 fi
-# one_field TEXT PREFIX: the value only when TEXT holds exactly one PREFIX= line.
-one_field() {
-	_n=$(printf '%s\n' "$1" | grep -c "^$2=" || true)
-	[ "$_n" = 1 ] || return 1
-	printf '%s\n' "$1" | sed -n "s/^$2=//p"
-}
 # The original staging OID is carried through migration, swap and cleanup (Correction Round 10).
 # The identity command must succeed; its output is not trusted when the command failed.
 same_stage() {
@@ -137,15 +153,6 @@ same_stage() {
 	_oid=$(one_field "$_out" OID) || return 1
 	valid_oid "$_oid" || return 1
 	[ "$_oid" = "$staging_oid" ]
-}
-# live_id: the live database identity, only after a successful command and exactly one valid value.
-# "none" is the absence sentinel and is kept separate from a numeric oid.
-live_id() {
-	_rc=0
-	_out=$(db sh /tmp/spj-restore-db.sh identity 2>/dev/null) || _rc=$?
-	[ "$_rc" = 0 ] || return 1
-	_id=$(one_field "$_out" LIVE) || return 1
-	case "$_id" in none) echo none ;; *) valid_oid "$_id" || return 1; echo "$_id" ;; esac
 }
 same_stage || { echo "The staging database is no longer the one this run made; the live database was not changed. Copies are kept." >&2; cleanup; stopped; exit 1; }
 
@@ -173,15 +180,21 @@ if [ "$v" != "$schema" ]; then
 fi
 
 same_stage || { echo "The staging database is no longer the one this run made; the live database was not changed. Copies are kept." >&2; cleanup; stopped; exit 1; }
-# Bind the live identity before the swap. A later refusal needs this value read back successfully.
-live0=$(live_id) || {
+# The identity bound before staging must still be the live database. Swap is given that identity.
+_live_now=$(live_id) || {
 	echo "The live database identity could not be read before the swap; the database is not proven as it was. Copies are kept." >&2
 	cleanup
 	stopped
 	exit 3
 }
+[ "$_live_now" = "$live0" ] || {
+	echo "The live database identity changed during staging (before: $live0, now: $_live_now); the database was not swapped. Copies are kept." >&2
+	cleanup
+	stopped
+	exit 3
+}
 phase=risky
-src=0; out=$(db sh /tmp/spj-restore-db.sh swap "$staging" "$staging_oid") || src=$?
+src=0; out=$(db sh /tmp/spj-restore-db.sh swap "$staging" "$staging_oid" "$live0") || src=$?
 if [ "$src" != 0 ]; then
 	echo "$out"
 	# Exit 1 alone is not proof. A refusal needs the swap's own LIVE_UNCHANGED line for the bound
@@ -287,6 +300,25 @@ recover() {
 	stopped
 	exit 1
 }
+
+if [ -n "${SPJ_WRITERS_STAY_STOPPED:-}" ]; then
+	rc=0
+	v=$(db sh /tmp/spj-restore-db.sh version spj) || rc=$?
+	[ "$rc" = 0 ] || recover "the schema check failed (exit $rc)"
+	[ "$v" = "$schema" ] || recover "the database is at schema $v, not $schema"
+	cleanup
+	echo "Rolled back to $commit (schema $schema) with $file."
+	echo "The API, web and caddy stay stopped: a deploy failure is open."
+	echo "After deploy.sh resolve, start the earlier version and check health:"
+	echo "  docker compose up -d api"
+	echo "  docker compose exec -T api wget -qO- http://127.0.0.1:8080/api/v1/health"
+	echo "  docker compose up -d web caddy"
+	if [ -n "$fallback" ]; then
+		echo "The database as it was before is kept as $fallback. Once you have checked the earlier version, remove it with:"
+		echo "  docker compose exec db dropdb -U spj $fallback"
+	fi
+	exit 0
+fi
 
 rc=0
 docker compose up -d api || rc=$?

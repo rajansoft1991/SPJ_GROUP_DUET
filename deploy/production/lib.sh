@@ -285,15 +285,25 @@ hold_release() {
 		protect_list_ok "$_spj_t" || { rm -f "$_spj_t"; return 1; }
 		mv -f "$_spj_t" "$_spj_prot" || { rm -f "$_spj_t"; return 1; }
 		protect_list_ok "$_spj_prot" || return 1
+		while IFS= read -r _spj_line || [ -n "$_spj_line" ]; do
+			[ -n "$_spj_line" ] || return 1
+			grep -qxF "$_spj_line" "$_spj_prot" && return 1
+		done < "$_spj_hold"
 	fi
-	rm -f "$_spj_hold"
+	rm -f "$_spj_hold" || return 1
+	[ ! -e "$_spj_hold" ] && [ ! -L "$_spj_hold" ] || return 1
 	return 0
 }
 # clean_close: verified success or verified clean back-out. Temporary holds of this operation go;
 # the obligation goes only after those holds are released. Incident names that were already listed stay.
+# A failed removal, or a required state file that is still present, is a failure.
 clean_close() {
 	hold_release || return 1
-	rm -f "$SPJ_STATE_DIR/required-backups" "$SPJ_STATE_DIR/PROTECT_FAILED" "$SPJ_STATE_DIR/protect-obligation"
+	for _spj_close in required-backups PROTECT_FAILED protect-obligation; do
+		rm -f "$SPJ_STATE_DIR/$_spj_close" || return 1
+		[ ! -e "$SPJ_STATE_DIR/$_spj_close" ] && [ ! -L "$SPJ_STATE_DIR/$_spj_close" ] || return 1
+	done
+	[ ! -e "$SPJ_STATE_DIR/protect-hold" ] && [ ! -L "$SPJ_STATE_DIR/protect-hold" ] || return 1
 	return 0
 }
 # sum_text TEXT NAME: the digest of TEXT when it is exactly one checksum record for NAME

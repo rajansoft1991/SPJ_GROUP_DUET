@@ -221,6 +221,7 @@ func newRestoreRigWith(t *testing.T, e relEnv, apiBin string) *restoreRig {
 		"FAKE_LOG=" + r.log, "FAKE_SANDBOX=" + filepath.Join(r.dir, "container"), "FAKE_DB=" + r.dbName,
 		"FAKE_PGHOST=" + host, "FAKE_PGPORT=" + u.Port(), "FAKE_PGUSER=" + u.User.Username(), "FAKE_PGPASSWORD=" + pw,
 		"FAKE_API_WRAPPER=" + filepath.Join(bin, "api-wrapper"), "FAKE_API_PORT=" + strconv.Itoa(r.port),
+		"FAKE_SERVE=1", "SPJ_RESTORE_WAIT=8",
 	}
 	t.Cleanup(func() { r.stopAPI() })
 	return r

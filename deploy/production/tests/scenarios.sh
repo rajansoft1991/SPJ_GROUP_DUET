@@ -417,10 +417,12 @@ if want partial; then
 	printf 'RESTORE\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" restore "$b") > "$T/restore.log" 2>&1
 	check "restore of the protected backup with separate logins" bash -c "grep -q 'Restored ' $T/restore.log && [ \"$(schema)\" = $s0 ]"
 	grep -q 'Restored ' "$T/restore.log" || { echo "--- restore output:"; tail -n 40 "$T/restore.log"; }
-	check "after the restore: serving" bash -c "for i in \$(seq 50); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' ${SPJT}-api-1 2>/dev/null)\" = healthy ] && exit 0; sleep 3; done; exit 1"
-	check "after the restore: objects still owned by the schema owner" bash -c "cd $SPJ_ROOT/deploy && . $P/lib.sh && spj_env && [ \"\$(docker compose exec -T db psql -X -U spj -d spj -Atc \"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND pg_get_userbyid(c.relowner) <> 'spj_owner'\")\" = 0 ]"
+	check "after the restore: writers stay stopped while the deploy failure is open" bash -c "[ \"\$(docker inspect -f '{{.State.Status}}' ${SPJT}-api-1 2>/dev/null)\" != running ] && [ -f $SPJ_VAR/state/FAILED ]"
 	resolve_tty
 	check "resolve clears the failure" test ! -f "$SPJ_VAR/state/FAILED"
+	dcp up -d api web >/dev/null 2>&1
+	check "after resolve: serving" bash -c "for i in \$(seq 50); do [ \"\$(docker inspect -f '{{.State.Health.Status}}' ${SPJT}-api-1 2>/dev/null)\" = healthy ] && exit 0; sleep 3; done; exit 1"
+	check "after the restore: objects still owned by the schema owner" bash -c "cd $SPJ_ROOT/deploy && . $P/lib.sh && spj_env && [ \"\$(docker compose exec -T db psql -X -U spj -d spj -Atc \"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND pg_get_userbyid(c.relowner) <> 'spj_owner'\")\" = 0 ]"
 	for f in "$work"/backend/internal/db/migrations/*infra01_*.sql; do git -C "$work" rm -q "$f"; done
 	tip=$(commit "test: partial migration removed")
 	deploy "$tip" 15; check "deploy after recovery" test "$(current)" = "$tip"
@@ -756,10 +758,12 @@ if want cr6; then
 	for i in api web; do docker tag "${SPJT}-$i:previous" "${SPJT}-$i:latest"; done
 	printf 'ROLLBACK\n' | (cd "$SPJ_ROOT/deploy" && sh "$P/spj-ops" rollback "$br" "$a") > "$T/rollback.log" 2>&1; rrc=$?
 	[ "$rrc" = 0 ] || tail -n 30 "$T/rollback.log"
-	wait_serving
-	check "  manual rollback to A: serving A, schema back, the failed commit B guarded" bash -c "[ $rrc = 0 ] && [ \"$(current)\" = $a ] && [ \"$(schema)\" = $s0 ] && grep -q '^$b ' $G"
+	check "  manual rollback to A while the deploy failure is open: writers stay stopped, schema back, B guarded" bash -c "[ $rrc = 0 ] && [ \"$(current)\" = $a ] && [ \"$(schema)\" = $s0 ] && grep -q '^$b ' $G && [ -f $S/FAILED ] && [ \"$(state api)\" != running ]"
 	resolve_tty
 	check "  resolve keeps B guarded" bash -c "[ ! -f $S/FAILED ] && grep -q '^$b ' $G"
+	dcp up -d api web caddy >/dev/null 2>&1
+	wait_serving
+	check "  after resolve: serving A" serving
 	# 3. GitHub retries B automatically (its status is a failure): refused before any change.
 	for r in 92 93; do
 		gate_deploy "$b" "$r"; arc=$?

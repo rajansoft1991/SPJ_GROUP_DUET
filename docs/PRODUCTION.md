@@ -296,7 +296,16 @@ refused and pruning pauses until `deploy.sh resolve`. Before the restore or roll
 `spj-ops` writes `state/IN_PROGRESS` (`kind=restore` or `kind=rollback`). If that command is killed,
 `deploy.sh resolve` clears the marker; there is no deploy commit to guard. A restore or rollback is
 refused while another restore or rollback marker is open. While a **deploy** `IN_PROGRESS` or `FAILED`
-is open, restore and rollback still run, writers stay stopped, and the deploy marker is left in place.
+is open, restore and rollback still run, writers stay stopped even after a successful restore or
+rollback, and the deploy marker is left in place. A successful recovery does not start the API, web
+or Caddy. After `deploy.sh resolve`, start the services and check the API health:
+`docker compose up -d api web` (rollback: `up -d api`, health, then `up -d web caddy`) and
+`docker compose exec -T api wget -qO- http://127.0.0.1:8080/api/v1/health`.
+`restore.sh` and `rollback.sh` bind the live database identity before staging and pass that identity
+to `prepare` and `swap`. A missing identity, a concurrent replacement, or an identity that is not the
+bound one is refused before the live database is renamed. An originally absent database is bound as
+`none`. Temporary protection cleanup fails if a hold or obligation file cannot be removed or is still
+present; permanent and incident names stay listed, and a later retry can finish the cleanup.
 `restore-db.sh` owns a staging database only after proving the name free and creating it itself; a
 catalog error, a failed or ambiguous create or a same-name database is never dropped. The staging
 database identity recorded when it was created is checked before `api -migrate-only`, again after

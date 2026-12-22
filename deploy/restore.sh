@@ -98,7 +98,7 @@ docker compose cp "$file" db:/tmp/spj-restore.dump
 
 phase=risky
 prc=0
-out=$(db sh /tmp/spj-restore-db.sh prepare /tmp/spj-restore.dump) || prc=$?
+out=$(db sh /tmp/spj-restore-db.sh prepare /tmp/spj-restore.dump "$id0") || prc=$?
 if [ "$prc" != 0 ]; then
 	echo "$out"
 	if [ "$prc" = 10 ]; then
@@ -167,8 +167,30 @@ if ! docker compose run --rm $release_env api -release; then
 	exit 1
 fi
 phase=safe
-docker compose up -d api web || { phase=risky; unresolved "the API and web could not be started after the restore"; }
-echo "Restored $file."
+if [ -n "${SPJ_WRITERS_STAY_STOPPED:-}" ]; then
+	echo "Restored $file."
+	echo "The API and web stay stopped: a deploy failure is open."
+	echo "After deploy.sh resolve, start them and check health:"
+	echo "  docker compose up -d api web"
+	echo "  docker compose exec -T api wget -qO- http://127.0.0.1:8080/api/v1/health"
+else
+	docker compose up -d api web || { phase=risky; unresolved "the API and web could not be started after the restore"; }
+	healthy=""
+	# SPJ_RESTORE_WAIT: seconds to wait for the API health check (default 120).
+	for _ in $(seq $(( ${SPJ_RESTORE_WAIT:-120} / 2 ))); do
+		if docker compose exec -T api wget -qO- http://127.0.0.1:8080/api/v1/health >/dev/null 2>&1; then
+			healthy=yes
+			break
+		fi
+		sleep 2
+	done
+	if [ -z "$healthy" ]; then
+		docker compose stop api web || true
+		phase=risky
+		unresolved "the API health check did not pass after the restore"
+	fi
+	echo "Restored $file."
+fi
 if [ -n "$fallback" ]; then
 	echo "The database as it was before is kept as $fallback. Once you have checked the restored data, remove it with:"
 	echo "  docker compose exec db dropdb -U spj $fallback"

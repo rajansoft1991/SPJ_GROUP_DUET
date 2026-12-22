@@ -6,7 +6,7 @@ Never put secrets, passwords, tokens or real business data here.
 |---|---|
 | Task, branch and PR | INFRA-01, `infra/production-ci-cd`, PR "INFRA-01: Secure Production Deployment and Automated CI/CD" |
 | Current developer and reviewer | CURSOR-20261222-infra46 since 2026-12-22T17:00:15Z, taking over from CURSOR-R10-46. Independent review is still required. The author cannot approve. |
-| Previous pushed full SHA | `0802fbcc79882e5743e08e0e129a4d9a497dcda4` (docs-only evidence head; CI 50710868013 and infra 50710868016 green). Prior code head `5a69ec1c1537b8a9ad9cfc587335e52a82670fda`. This checkpoint fixes the four recovery and retention gaps below. |
+| Previous pushed full SHA | `84221a2b321052848d676c2affbd89dd35c4d30f` (four recovery gaps). This checkpoint fixes the three later findings: writers restarting during an open deploy incident, live identity not carried into prepare and swap, and cleanup reported successful when a state file remained. |
 | Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44) |
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
@@ -337,7 +337,19 @@ Local checks on `0b738acd0087e247d0cdae7e61e204385ba38361`: restore 83/83 part 1
 | 3 | Protection list append | Old append already kept a missing newline and an unreadable list. A partial copy was not separately proven. | The old list is copied and compared before publish. A failed read, copy, write, rename or readback keeps the original names. | Partial copy, missing newline, duplicate, failed rename. |
 | 4 | Successful deploy left its pre-deploy backup permanently protected | Code inspection and the new scenario check: success removed `required-backups` and left the name in `protected-backups`. | `protect-hold` records only this operation's new temporary names. Clean success and verified clean back-out release those holds. Permanent, unknown and incident names stay. | Backup prune of five expired copies; offsite obligation pause; scenario after the second deploy. |
 
-Local checks on this working tree before the push: restore 121/121; backup 69/69; offsite stand-in 73/73; real rclone 56/56 with 3 fault-injection SKIPs; static 143/143; dbproof 9/9; scenario safety 30/30 with takeover SKIP because production-like `spj-db-1` already existed; ShellCheck clean. Isolated Docker scenarios are recorded after they finish on the pushed SHA. F30 integration with #45 stays pending until #45 is merged and main is green. #45 and #47 were not imported.
+Local checks on `84221a2b321052848d676c2affbd89dd35c4d30f`: restore 121/121; backup 69/69; offsite stand-in 73/73; real rclone 56/56 with 3 fault-injection SKIPs; static 143/143; dbproof 9/9; scenario safety 30/30 with takeover SKIP because production-like `spj-db-1` already existed; ShellCheck clean. The isolated Docker scenario run of that SHA was interrupted by a later edit of the test file and is not evidence. F30 integration with #45 stays pending until #45 is merged and main is green. #45 was not imported.
+
+## Three later findings (on 84221a2)
+
+"Old" is `84221a2b321052848d676c2affbd89dd35c4d30f`. Isolated synthetic fixtures only.
+
+| # | Finding | Old (84221a2) | Correction | Tests |
+|---|---|---|---|---|
+| 1 high | Successful restore or rollback started writers while an earlier deploy incident was open | **Reproduced**: with `SPJ_WRITERS_STAY_STOPPED=1`, successful restore exited 0 and logged `up -d api web`; successful rollback started `up -d api` and `up -d web caddy`. | Success leaves writers stopped while that flag is set, prints the resolve-then-start-and-check-health steps, and still checks API health when writers are allowed to start. | Restore and rollback stand-in; scenarios partial restore and cr6 rollback stay stopped until resolve. |
+| 2 high | prepare and swap re-read the live identity instead of the identity bound by the outer operation | **Reproduced** on PostgreSQL 17: live OID 16384 was replaced by 16397 after staging; swap exited 0 and renamed the replacement aside. | `restore.sh` passes its bound identity to prepare. `rollback.sh` binds the identity before staging and passes it to swap. prepare and swap refuse a missing or different identity before mutation. `none` remains the absent sentinel. | prepare with a wrong identity; swap after a concurrent live replacement; existing absent, same-name and fallback-race cases. |
+| 3 medium | Temporary cleanup ignored `rm` failure and returned success | **Reproduced**: `protect-obligation` as a directory made `clean_close` return 0 and left the directory; a failing `rm` made `hold_release` return 0 while `protect-hold` remained. | `hold_release` and `clean_close` fail if removal fails or a required file remains. Hold names must be gone from the protection list. Permanent names stay. A retry can finish. | Directory obligation, failing `rm`, and retry controls. |
+
+Local checks on this working tree before the push: restore 130/130; backup 69/69; offsite stand-in 73/73; real rclone 56/56 with 3 SKIPs; static 143/143; dbproof 9/9; scenario safety 30/30 with the same takeover SKIP; ShellCheck clean. Isolated Docker scenarios and GitHub CI are recorded after they finish on the pushed SHA.
 
 ## Next action
 

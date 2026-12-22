@@ -3,8 +3,10 @@
 # pg_restore and createdb are there) and is copied in by those scripts; it is not meant to be run by
 # hand.
 #
-#   restore-db.sh prepare DUMP           stage DUMP, mark it unfinished (restore_pending), then
-#                                        swap it in (restore.sh); the release clears the mark. Exit 0:
+#   restore-db.sh prepare DUMP EXPECTED  stage DUMP, mark it unfinished (restore_pending), then
+#                                        swap it in (restore.sh); the release clears the mark. EXPECTED
+#                                        is the live identity the outer operation bound (an oid, or
+#                                        none). A different identity is refused before mutation. Exit 0:
 #                                        swapped in. Exit 10: refused or failed with the live database
 #                                        proven the same database as before (LIVE_UNCHANGED=<oid|none>).
 #                                        Exit 3: the live database is not proven as it was. Any other
@@ -15,7 +17,8 @@
 #                                        applied migration is exactly SCHEMA. Prints STAGING=<name>.
 #                                        The live database is not touched.
 #   restore-db.sh version NAME           print the highest applied migration of database NAME.
-#   restore-db.sh swap STAGING OID       the live database becomes <db>_before_restore_<time>
+#   restore-db.sh swap STAGING OID EXPECTED
+#                                        the live database becomes <db>_before_restore_<time>
 #                                        (kept, unchanged) and STAGING takes the live name, only
 #                                        while STAGING is still the database whose OID this run
 #                                        recorded. Prints FALLBACK=<name> (empty when there was no
@@ -116,13 +119,20 @@ stage() {
 	echo "STAGING_OID=$soid"
 }
 
+# expected_live VALUE: the identity the outer operation bound. "none" or a numeric oid.
+expected_live() {
+	case "$1" in none) return 0 ;; "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac
+}
+
 swap() {
-	staging="$1" want="${2:-}"
+	staging="$1" want="${2:-}" expect="${3:-}"
 	plain "$staging"
 	case "$staging" in "${DB}"_restore_*) ;; *) echo "$staging is not a staging database of a restore" >&2; exit 2 ;; esac
 	case "$want" in "" | *[!0-9]*) echo "swap needs the staging database identity recorded by this run; nothing was changed." >&2; exit 2 ;; esac
-	# Identity bound before any rename. A refusal prints LIVE_UNCHANGED only when that identity is read again.
+	expected_live "$expect" || { echo "swap needs the live database identity bound by the outer operation; nothing was changed." >&2; exit 2; }
+	# The outer identity is checked before any rename. A later read must still be that identity.
 	live_before=$(live_id) || { echo "the live database identity cannot be read; nothing was changed." >&2; exit 3; }
+	[ "$live_before" = "$expect" ] || { echo "the live database identity $live_before is not the identity bound by the outer operation ($expect); nothing was changed." >&2; exit 3; }
 	refuse_unchanged() {
 		_now=$(live_id 2>/dev/null) || _now=
 		if [ -n "$_now" ] && [ "$_now" = "$live_before" ]; then
@@ -227,9 +237,14 @@ pending() {
 }
 
 prepare() {
+	# The outer operation's live identity is required. prepare refuses before staging when the
+	# database it can read is not that identity, and passes the same identity to swap.
+	expect="${2:-}"
+	expected_live "$expect" || { echo "prepare needs the live database identity bound by the outer operation; nothing was changed." >&2; exit 2; }
 	# The live database's identity before anything; every exit that is not a swap ends by proving it
 	# again (exit 10) or says it is not proven (exit 3). Correction Round 9.
 	id0=$(live_id) || { echo "the live database cannot be read; nothing was changed." >&2; exit 3; }
+	[ "$id0" = "$expect" ] || { echo "the live database identity $id0 is not the identity bound by the outer operation ($expect); nothing was changed." >&2; exit 3; }
 	unchanged() {
 		id1=$(live_id 2>/dev/null) || id1=unreadable
 		if [ "$id1" = "$id0" ]; then echo "LIVE_UNCHANGED=$id1"; exit 10; fi
@@ -246,7 +261,7 @@ prepare() {
 		echo "could not mark the restored copy as unfinished." >&2
 		unchanged
 	fi
-	src=0; (swap "$staging" "$soid") || src=$?
+	src=0; (swap "$staging" "$soid" "$expect") || src=$?
 	case "$src" in
 		0) return 0 ;;
 		1) discard "$staging" "$soid" >/dev/null 2>&1 || echo "the staging database $staging was left for checking." >&2
@@ -301,14 +316,14 @@ rollback() {
 list() { q "SELECT datname FROM pg_database WHERE datname = '$DB' OR datname LIKE '${DB}\\_%' ORDER BY 1"; }
 
 case "${1:-}" in
-	prepare) prepare "${2:?usage: restore-db.sh prepare DUMP}" ;;
+	prepare) prepare "${2:?usage: restore-db.sh prepare DUMP EXPECTED}" "${3:-}" ;;
 	stage) stage "${2:?usage: restore-db.sh stage DUMP [SCHEMA]}" "${3:-}" ;;
 	version) plain "${2:?usage: restore-db.sh version NAME}"; version "$2" ;;
-	swap) swap "${2:?usage: restore-db.sh swap STAGING OID}" "${3:-}" ;;
+	swap) swap "${2:?usage: restore-db.sh swap STAGING OID EXPECTED}" "${3:-}" "${4:-}" ;;
 	discard) discard "${2:?usage: restore-db.sh discard STAGING OID}" "${3:-}" ;;
 	identity) i=$(live_id) || { echo "the live database cannot be read" >&2; exit 1; }; echo "LIVE=$i" ;;
 	oid) plain "${2:?usage: restore-db.sh oid NAME}"; o=$(oid_of "$2") || { echo "$2 cannot be read" >&2; exit 1; }; echo "OID=$o" ;;
 	rollback) rollback "${2:?usage: restore-db.sh rollback NAME [OID]}" "${3:-}" ;;
 	list) list ;;
-	*) echo "usage: restore-db.sh prepare DUMP | identity | stage DUMP [SCHEMA] | version NAME | swap STAGING OID | discard STAGING OID | rollback NAME [OID] | list" >&2; exit 2 ;;
+	*) echo "usage: restore-db.sh prepare DUMP EXPECTED | identity | stage DUMP [SCHEMA] | version NAME | swap STAGING OID EXPECTED | discard STAGING OID | rollback NAME [OID] | list" >&2; exit 2 ;;
 esac

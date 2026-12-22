@@ -46,7 +46,10 @@ if [ -e "$F/restore-prepare-fails" ] && [[ "$all" == *"spj-restore-db.sh prepare
   echo "fault-bin: restore prepare failed (fault restore-prepare-fails)" >&2; exit 1
 fi
 if [ -e "$F/restore-prepare-refused" ] && [[ "$all" == *"spj-restore-db.sh prepare /tmp/spj-restore.dump "* ]]; then
-  args=("$@"); args[$#-1]=/dev/null
+  args=("$@")
+  for i in "${!args[@]}"; do
+    [ "${args[$i]}" = /tmp/spj-restore.dump ] && args[$i]=/dev/null
+  done
   exec "$real" "${args[@]}"
 fi
 if [ -e "$F/restore-release-fails" ] && [[ "$all" == *" api -release "* ]]; then

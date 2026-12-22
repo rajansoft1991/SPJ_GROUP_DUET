@@ -58,6 +58,7 @@ case "$*" in
 		[ -z "${CP_FAIL:-}" ] || [ "$n" = 0 ] || exit 1
 		exit 0 ;;
 	*"up -d api web"*) [ -z "${UP_FAIL:-}" ] || exit 1; exit 0 ;;
+	*"wget -qO- http://127.0.0.1:8080/api/v1/health"*) [ -z "${HEALTH_FAIL:-}" ] || exit 1; exit 0 ;;
 esac
 exit 0
 SH
@@ -128,7 +129,13 @@ SH
 	check "restore.sh: failed release and the helper copy failed: NOT started, exit 3" \
 		bash -c "! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ] && grep -q 'RESTORE UNRESOLVED' $T/p1/out"
 	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" rs
-	check "restore.sh: control, a successful restore starts the API and web, exit 0" bash -c "grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 0 ]"
+	check "restore.sh: control, a successful restore starts the API and web, exit 0" bash -c "grep -q 'up -d api web' $T/p1/log && grep -q 'wget -qO- http://127.0.0.1:8080/api/v1/health' $T/p1/log && [ \$(cat $T/p1/rc) = 0 ]"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" SPJ_WRITERS_STAY_STOPPED=1 rs
+	check "restore.sh: successful restore while a deploy failure is open does not start writers" \
+		bash -c "! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 0 ] && grep -q 'deploy failure is open' $T/p1/out && grep -q 'prepare /tmp/spj-restore.dump 16384' $T/p1/log"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" HEALTH_FAIL=1 SPJ_RESTORE_WAIT=2 rs
+	check "restore.sh: health check failure after a successful restore keeps writers stopped, exit 3" \
+		bash -c "[ \$(cat $T/p1/rc) = 3 ] && grep -q 'RESTORE UNRESOLVED' $T/p1/out && grep -q 'stop api web' $T/p1/log"
 	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" UP_FAIL=1 rs
 	check "restore.sh: restart after a successful swap failed: NOT started as success, exit 3" \
 		bash -c "[ \$(cat $T/p1/rc) = 3 ] && grep -q 'RESTORE UNRESOLVED' $T/p1/out"
@@ -227,7 +234,7 @@ SH
 	rb() {
 		: > "$T/rb/log"
 		echo "${LIVE0:-222}" > "$T/rb/live"
-		(cd "$T/rb/repo/deploy" && printf 'ROLLBACK\n' | env PATH="$T/rb/bin:$PATH" LOG="$T/rb/log" LIVEF="$T/rb/live" \
+		(cd "$T/rb/repo/deploy" && printf 'ROLLBACK\n' | env PATH="$T/rb/bin:$PATH" LOG="$T/rb/log" LIVEF="$T/rb/live" SPJ_WRITERS_STAY_STOPPED="${SPJ_WRITERS_STAY_STOPPED:-}" \
 			STAGE_OID="${STAGE_OID-444}" STAGE_PRINT="${STAGE_PRINT-444}" OID_FAIL="${OID_FAIL:-}" \
 			OID_AFTER_MIGRATE="${OID_AFTER_MIGRATE:-}" WEB_FAIL="${WEB_FAIL:-}" \
 			OID_PRINT_FAIL="${OID_PRINT_FAIL:-}" OID_DUP="${OID_DUP:-}" OID_RAW="${OID_RAW:-}" \
@@ -236,11 +243,14 @@ SH
 			${SWAP_OUT+SWAP_OUT="$SWAP_OUT"} \
 			sh ./rollback.sh "$T/rb/backup.dump" "${RBREF:-$rbcommit}") > "$T/rb/out" 2>&1
 		echo $? > "$T/rb/rc"
-		unset STAGE_OID STAGE_PRINT OID_FAIL OID_AFTER_MIGRATE WEB_FAIL OID_PRINT_FAIL OID_DUP OID_RAW LIVE_FAIL LIVE_RAW SWAP_LOST SWAP_UNCHANGED SWAP_CHANGED SWAP_OUT LIVE0 RBREF
+		unset STAGE_OID STAGE_PRINT OID_FAIL OID_AFTER_MIGRATE WEB_FAIL OID_PRINT_FAIL OID_DUP OID_RAW LIVE_FAIL LIVE_RAW SWAP_LOST SWAP_UNCHANGED SWAP_CHANGED SWAP_OUT LIVE0 RBREF SPJ_WRITERS_STAY_STOPPED
 	}
 	STAGE_OID=444 rb
-	check "rollback.sh: swap is called with the original staging OID" \
-		bash -c "grep -q 'swap spj_restore_1 444' $T/rb/log && [ \$(cat $T/rb/rc) = 0 ]"
+	check "rollback.sh: swap is called with the original staging OID and the bound live identity" \
+		bash -c "grep -q 'swap spj_restore_1 444 222' $T/rb/log && [ \$(cat $T/rb/rc) = 0 ]"
+	SPJ_WRITERS_STAY_STOPPED=1 rb
+	check "rollback.sh: successful rollback while a deploy failure is open does not start writers" \
+		bash -c "[ \$(cat $T/rb/rc) = 0 ] && ! grep -q 'up -d api' $T/rb/log && ! grep -q 'up -d web' $T/rb/log && grep -q 'deploy failure is open' $T/rb/out && grep -q 'swap spj_restore_1 444 222' $T/rb/log"
 	STAGE_OID=555 rb
 	check "rollback.sh: same-name replacement before swap is refused, live database not swapped" \
 		bash -c "! grep -q 'swap spj_restore_1' $T/rb/log && [ \$(cat $T/rb/rc) != 0 ]"
@@ -284,8 +294,8 @@ SH
 	check "rollback.sh: swap exit 1 and live identity changed: exit 3, copies kept" \
 		bash -c "[ \$(cat $T/rb/rc) = 3 ] && ! grep -q DISCARD $T/rb/log"
 	LIVE_FAIL=1 rb
-	check "rollback.sh: live identity unreadable before swap: no swap, not called unchanged" \
-		bash -c "! grep -q 'swap spj_restore_1' $T/rb/log && [ \$(cat $T/rb/rc) != 0 ] && [ \$(cat $T/rb/rc) != 1 ]"
+	check "rollback.sh: live identity unreadable before staging: no stage, no swap, refused" \
+		bash -c "! grep -q 'stage ' $T/rb/log && ! grep -q 'swap spj_restore_1' $T/rb/log && [ \$(cat $T/rb/rc) = 1 ]"
 	LIVE0=none SWAP_UNCHANGED=1 rb
 	check "rollback.sh: absent at start, swap proves LIVE_UNCHANGED=none and readback matches: exit 1" \
 		bash -c "[ \$(cat $T/rb/rc) = 1 ] && grep -q 'database was not changed' $T/rb/out"
@@ -690,6 +700,28 @@ SH
 	hold_release
 	check "clean close releases only this operation's temporary hold" \
 		bash -c "grep -qx permanent.dump $T/real/var/state/protected-backups && ! grep -qx hold.dump $T/real/var/state/protected-backups && [ ! -e $T/real/var/state/protect-hold ]"
+	# Cleanup must fail when a required state file cannot be removed, and a retry must finish.
+	printf 'hold.dump\n' > "$SPJ_STATE_DIR/protect-hold"
+	printf 'permanent.dump\nhold.dump\n' > "$SPJ_STATE_DIR/protected-backups"
+	mkdir "$SPJ_STATE_DIR/protect-obligation"
+	crc=0; clean_close || crc=$?
+	check "clean_close fails when the obligation cannot be removed and leaves it in place" \
+		bash -c "[ $crc != 0 ] && [ -d $T/real/var/state/protect-obligation ] && grep -qx permanent.dump $T/real/var/state/protected-backups"
+	rmdir "$SPJ_STATE_DIR/protect-obligation"
+	crc=0; clean_close || crc=$?
+	check "clean_close retry removes the obligation and keeps the permanent protection" \
+		bash -c "[ $crc = 0 ] && [ ! -e $T/real/var/state/protect-obligation ] && grep -qx permanent.dump $T/real/var/state/protected-backups"
+	printf 'hold.dump\n' > "$SPJ_STATE_DIR/protect-hold"
+	printf 'permanent.dump\nhold.dump\n' > "$SPJ_STATE_DIR/protected-backups"
+	mkdir -p "$T/real/rmbin"
+	printf '#!/bin/sh\nexit 1\n' > "$T/real/rmbin/rm"
+	chmod +x "$T/real/rmbin/rm"
+	hrc=0; PATH="$T/real/rmbin:$PATH" hold_release || hrc=$?
+	check "hold_release fails when the hold file cannot be removed" \
+		bash -c "[ $hrc != 0 ] && [ -e $T/real/var/state/protect-hold ] && grep -qx permanent.dump $T/real/var/state/protected-backups && ! grep -qx hold.dump $T/real/var/state/protected-backups"
+	hrc=0; hold_release || hrc=$?
+	check "hold_release retry removes the hold and keeps the permanent protection" \
+		bash -c "[ $hrc = 0 ] && [ ! -e $T/real/var/state/protect-hold ] && grep -qx permanent.dump $T/real/var/state/protected-backups"
 	unset SPJ_ROOT SPJ_VAR SPJ_LOG_DIR SPJ_CONFIG_DIR SPJ_SECRETS_DIR SPJ_STATE_DIR SPJ_BACKUP_DIR
 fi
 
@@ -741,7 +773,7 @@ SH
 
 	# The owner's combined case, through prepare (where "set -e" does not apply to stage): catalog
 	# lookups fail, then createdb fails, then the role step fails.
-	rdbx "catalog create roles" 20300101000000 prepare /tmp/good.dump
+	rdbx "catalog create roles" 20300101000000 prepare /tmp/good.dump "$o0"
 	check "prepare: catalog error, failed create and failed roles: no dropdb of a name this run did not create" \
 		bash -c "[ '$(dropped)' = 0 ] && [ \$(cat $T/rc) != 0 ] && [ '$(liveoid)' = '$o0' ]"
 	rdbx catalog 20300101000001 stage /tmp/good.dump
@@ -773,32 +805,53 @@ SH
 	check "discard with its own identity: dropped" bash -c "[ \$(cat $T/rc) = 0 ] && ! echo '$(dbs)' | grep -q 20300101000006"
 
 	# prepare: proven-unchanged ends (exit 10) and the unresolved one (exit 3).
-	rdbx "" 20300101000007 prepare /tmp/bad.dump
+	rdbx "" 20300101000007 prepare /tmp/bad.dump "$o0"
 	check "prepare: a file that is not a backup: exit 10 with the live identity proven the same" \
 		bash -c "[ \$(cat $T/rc) = 10 ] && grep -qx 'LIVE_UNCHANGED=$o0' $T/o && [ '$(liveoid)' = '$o0' ]"
-	rdbx catalog 20300101000008 prepare /tmp/good.dump
+	rdbx catalog 20300101000008 prepare /tmp/good.dump "$o0"
 	check "prepare: catalog lookup fails: exit 10 (refused, live database proven), nothing dropped" \
 		bash -c "[ \$(cat $T/rc) = 10 ] && [ '$(dropped)' = 0 ]"
 	docker exec -d -u postgres "$C" psql -X -U spj -d spj -c "SELECT pg_sleep(20)"
 	sleep 2
-	rdbx "" 20300101000009 prepare /tmp/good.dump
+	rdbx "" 20300101000009 prepare /tmp/good.dump "$o0"
 	check "prepare: the live database is in use: exit 10, this run's staging database dropped, live database the same" \
 		bash -c "[ \$(cat $T/rc) = 10 ] && ! echo '$(dbs)' | grep -q 20300101000009 && [ '$(liveoid)' = '$o0' ]"
 	ps_ "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'spj' AND pid <> pg_backend_pid()" >/dev/null
 	sleep 1
-	rdbx renameback 20300101000010 prepare /tmp/good.dump
+	rdbx renameback 20300101000010 prepare /tmp/good.dump "$o0"
 	check "prepare: the restored copy cannot take the live name and the original cannot be renamed back: exit 3, every copy kept" \
 		bash -c "[ \$(cat $T/rc) = 3 ] && echo '$(dbs)' | grep -q spj_restore_20300101000010 && echo '$(dbs)' | grep -q spj_before_restore_20300101000010"
 	# Put the synthetic live database back by hand for the control.
 	ps_ "ALTER DATABASE spj_before_restore_20300101000010 RENAME TO spj" >/dev/null
-	rdbx "" 20300101000011 prepare /tmp/good.dump
+	rdbx "" 20300101000011 prepare /tmp/good.dump "$o0"
 	check "prepare: control, a good dump is swapped in (exit 0) and the old database kept aside" \
 		bash -c "[ \$(cat $T/rc) = 0 ] && grep -q '^FALLBACK=spj_before_restore_20300101000011' $T/o && grep -q '^FALLBACK_OID=$o0' $T/o"
-	# Put the original live database back, then replace a staging name before swap.
+	# Identity bound by the outer operation. A replacement must be refused before mutation.
 	foid=$(ps_ "SELECT oid FROM pg_database WHERE datname = 'spj_before_restore_20300101000011'")
 	ps_ "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'spj' AND pid <> pg_backend_pid()" >/dev/null
 	rdbx "" 0 rollback spj_before_restore_20300101000011 "$foid"
 	o0=$(liveoid)
+	rdbx "" 20300101000015 prepare /tmp/good.dump 1
+	check "prepare: an unexpected live identity is refused before staging" \
+		bash -c "[ \$(cat $T/rc) = 3 ] && [ '$(liveoid)' = '$o0' ] && ! echo '$(dbs)' | grep -q 20300101000015"
+	rdbx "" 20300101000016 stage /tmp/good.dump
+	soid=$(sed -n 's/^STAGING_OID=//p' "$T/o")
+	ps_ "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'spj' AND pid <> pg_backend_pid()" >/dev/null
+	ps_ "DROP DATABASE spj" >/dev/null
+	ps_ "CREATE DATABASE spj" >/dev/null
+	repl=$(liveoid)
+	rdbx "" 20300101000016 swap spj_restore_20300101000016 "$soid" "$o0"
+	check "swap: a concurrent replacement of the live database is refused before mutation" \
+		bash -c "[ \$(cat $T/rc) = 3 ] && [ '$(liveoid)' = '$repl' ] && [ '$repl' != '$o0' ] && echo '$(dbs)' | grep -q 20300101000016"
+	ps_ "DROP DATABASE spj" >/dev/null
+	ps_ "ALTER DATABASE spj_restore_20300101000016 RENAME TO spj" >/dev/null || true
+	# The replacement is not the original. Recreate a live database for the remaining controls.
+	if [ "$(ps_ "SELECT count(*) FROM pg_database WHERE datname = 'spj'")" = 0 ]; then
+		ps_ "CREATE DATABASE spj" >/dev/null
+		ps_ "CREATE TABLE goose_db_version (id serial, version_id bigint, is_applied bool); INSERT INTO goose_db_version (version_id, is_applied) VALUES (1, true)" spj >/dev/null
+	fi
+	o0=$(liveoid)
+	# Replace a staging name before swap.
 	rdbx "" 20300101000012 stage /tmp/good.dump
 	soid=$(sed -n 's/^STAGING_OID=//p' "$T/o")
 	ps_ "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'spj_restore_20300101000012' AND pid <> pg_backend_pid()" >/dev/null
@@ -806,16 +859,16 @@ SH
 	ps_ "CREATE DATABASE spj_restore_20300101000012" >/dev/null
 	ps_ "CREATE TABLE replaced (x int); INSERT INTO replaced VALUES (555)" spj_restore_20300101000012 >/dev/null
 	noid=$(ps_ "SELECT oid FROM pg_database WHERE datname = 'spj_restore_20300101000012'")
-	rdbx "" 0 swap spj_restore_20300101000012 "$soid"
+	rdbx "" 0 swap spj_restore_20300101000012 "$soid" "$o0"
 	check "swap: same-name replacement is refused before the live database is touched" \
 		bash -c "[ \$(cat $T/rc) != 0 ] && [ '$(liveoid)' = '$o0' ] && [ '$noid' != '$soid' ] && [ \"\$(docker exec -u postgres $C psql -X -U spj -d spj_restore_20300101000012 -Atc 'SELECT x FROM replaced')\" = 555 ]"
-	rdbx "" 0 swap spj_restore_20300101000012
+	rdbx "" 0 swap spj_restore_20300101000012 "" "$o0"
 	check "swap: missing recorded identity is refused, live database unchanged" \
 		bash -c "[ \$(cat $T/rc) != 0 ] && [ '$(liveoid)' = '$o0' ]"
 	ps_ "DROP DATABASE spj_restore_20300101000012" >/dev/null
 	rdbx "" 20300101000013 stage /tmp/good.dump
 	soid=$(sed -n 's/^STAGING_OID=//p' "$T/o")
-	rdbx "" 0 swap spj_restore_20300101000013 "$soid"
+	rdbx "" 0 swap spj_restore_20300101000013 "$soid" "$o0"
 	check "swap: control, the recorded staging identity is promoted and the old live database kept" \
 		bash -c "[ \$(cat $T/rc) = 0 ] && [ '$(liveoid)' = '$soid' ] && grep -q '^FALLBACK_OID=$o0' $T/o"
 	# Put the original live database back, then occupy the fallback name before the swap.
@@ -826,14 +879,14 @@ SH
 	rdbx "" 20300101000014 stage /tmp/good.dump
 	soid=$(sed -n 's/^STAGING_OID=//p' "$T/o")
 	ps_ "CREATE DATABASE spj_before_restore_20300101000014" >/dev/null
-	rdbx "" 20300101000014 swap spj_restore_20300101000014 "$soid"
+	rdbx "" 20300101000014 swap spj_restore_20300101000014 "$soid" "$o0"
 	check "swap: an occupied fallback name is refused before the live database is renamed" \
 		bash -c "[ \$(cat $T/rc) != 0 ] && [ '$(liveoid)' = '$o0' ]"
 	ps_ "DROP DATABASE spj_before_restore_20300101000014" >/dev/null
 	# Race: another session creates the fallback name while the swap is starting.
 	( ps_ "CREATE DATABASE spj_before_restore_20300101000014" >/dev/null ) &
 	race=$!
-	rdbx "" 20300101000014 swap spj_restore_20300101000014 "$soid"
+	rdbx "" 20300101000014 swap spj_restore_20300101000014 "$soid" "$o0"
 	wait "$race" || true
 	live_now=$(liveoid)
 	check "swap race on the fallback name: the original database is not lost" \
