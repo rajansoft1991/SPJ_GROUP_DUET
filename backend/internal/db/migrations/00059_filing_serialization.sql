@@ -153,7 +153,8 @@ BEGIN
   IF p_company IS NULL OR p_day IS NULL THEN
     RETURN;
   END IF;
-  PERFORM pg_advisory_xact_lock(hashtextextended(p_company::text || '|' || COALESCE(p_gstin, '') || '|' || p_day::text, 59));
+  -- YYYY-MM-DD keeps the lock identity and sort order the same in every DateStyle.
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_company::text || '|' || COALESCE(p_gstin, '') || '|' || to_char(p_day, 'YYYY-MM-DD'), 59));
 END
 $$;
 -- +goose StatementEnd
@@ -169,7 +170,7 @@ BEGIN
   END IF;
   FOREACH scope IN ARRAY p_scopes LOOP
     parts := string_to_array(scope, '|');
-    PERFORM lock_gst_day(parts[1]::uuid, parts[2], parts[3]::date);
+    PERFORM lock_gst_day(parts[1]::uuid, parts[2], to_date(parts[3], 'YYYY-MM-DD'));
   END LOOP;
 END
 $$;
@@ -177,7 +178,7 @@ $$;
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION gst_scope_key(p_company uuid, p_gstin text, p_day date) RETURNS text LANGUAGE sql IMMUTABLE AS $$
-  SELECT p_company::text || '|' || COALESCE(p_gstin, '') || '|' || p_day::text
+  SELECT p_company::text || '|' || COALESCE(p_gstin, '') || '|' || to_char(p_day, 'YYYY-MM-DD')
 $$;
 -- +goose StatementEnd
 
@@ -235,7 +236,7 @@ CREATE OR REPLACE FUNCTION begin_gst_filing(p_company uuid, p_gstin text, p_star
 BEGIN
   PERFORM require_gst_read_committed();
   PERFORM lock_gst_filing_period(p_company, p_gstin, p_start, p_end);
-  PERFORM set_config('app.gst_filing_scope', p_company::text || '|' || COALESCE(p_gstin, '') || '|' || p_start::text || '|' || p_end::text, true);
+  PERFORM set_config('app.gst_filing_scope', p_company::text || '|' || COALESCE(p_gstin, '') || '|' || to_char(p_start, 'YYYY-MM-DD') || '|' || to_char(p_end, 'YYYY-MM-DD'), true);
 END
 $$;
 -- +goose StatementEnd
@@ -249,7 +250,7 @@ DECLARE
 BEGIN
   PERFORM require_gst_read_committed();
   scope := NULLIF(current_setting('app.gst_filing_scope', true), '');
-  IF scope IS DISTINCT FROM (NEW.company_id::text || '|' || NEW.gstin || '|' || NEW.period_start::text || '|' || NEW.period_end::text) THEN
+  IF scope IS DISTINCT FROM (NEW.company_id::text || '|' || NEW.gstin || '|' || to_char(NEW.period_start, 'YYYY-MM-DD') || '|' || to_char(NEW.period_end, 'YYYY-MM-DD')) THEN
     RAISE EXCEPTION 'GST filing must lock the period before reading figures'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'gst_filing_lock';
   END IF;
