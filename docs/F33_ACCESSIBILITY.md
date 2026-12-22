@@ -8,13 +8,28 @@ Headless Google Chrome 157.0.8103.50 on Linux ran the candidate frontend at `htt
 
 - Sign-in Tab and Shift+Tab reached the password visibility button. Enter and Space changed Show password to Hide password, kept the value, and did not submit. A visible focus outline was present.
 - `admin@spj.local` stopped at two-step sign-in setup, so the signed-in checks used `store@spj.local`.
-- At 375x812 and 1280x800, Items, Stock ledger, Stock adjustments and New stock adjustment did not overflow the page. Wide tables scrolled inside their own container. On the new-adjustment page the breadcrumb sat partly under the sticky header; the Items page at the same width showed the breadcrumb in full.
+- At 375x812 and 1280x800, Items, Stock ledger, Stock adjustments and New stock adjustment did not overflow the page. Wide tables scrolled inside their own container. On the new-adjustment page the breadcrumb sat partly under the sticky header; the Items page at the same width showed the breadcrumb in full. The later correction for that overlap is recorded below.
 - Cancelling the company and branch switcher kept a typed stock-adjustment note.
 - With the browser offline, Save showed "Cannot reach the server. Check your connection and try again." and kept the draft. After reconnect the write did not submit by itself. One explicit retry saved the draft. The database was not rechecked in this browser run.
 - After sign-out, a second tab moved to sign-in and the previous draft was gone. The reverse direction, admin after the store user, stopped at two-step setup. No store draft remained visible.
 - A 640x400 viewport was used only as a simulated stand-in for 200% zoom. Native 200% zoom was not tested.
 
 Lost-response retry was not repeated in this Linux browser run. The earlier Windows Chrome and Edge record remains the lost-response evidence. Physical devices, native zoom, Linux Firefox, macOS Safari, Android and iOS stay on the owner checklist.
+
+## New stock adjustment breadcrumb, 22 December 2026
+
+The same Linux Chrome, candidate frontend on port 3001 and synthetic PostgreSQL 17 database were used. At scroll position 0 the breadcrumb was fully visible. After a 40 px scroll at 375x812 the breadcrumb sat under the sticky header and the title moved up against the header. That matches the earlier overlap note.
+
+The breadcrumb now stays directly below the sticky header while the page header is on screen. Focused controls use a scroll offset so they stay below the header and the breadcrumb. Measured on New stock adjustment:
+
+- 375x812 and 1280x800, at the top and after a 40 px scroll: the breadcrumb text was fully below the header and received the pointer hit.
+- Keyboard focus on a breadcrumb link showed a 2 px outline and stayed below the header. Keyboard focus on Branch stayed below the breadcrumb.
+- A 640x400 viewport was used only as a simulated stand-in for 200% zoom, at the top and after a 40 px scroll. The breadcrumb stayed below the header. Native 200% zoom was not tested.
+- Horizontal menu at 1280x800, after a 48 px scroll: the breadcrumb stayed below the menu bar.
+
+`admin@spj.local` and `ravi@spj.local` stopped at two-step setup. No MFA bypass was used. The lost-response check used `deepak@spj.local`, who signed in without two-step setup. On New stock adjustment, Save and approve committed, then the browser response was dropped. The form kept the reference and showed "Cannot reach the server. Check your connection and try again." One manual retry used the same idempotency key. PostgreSQL 17 then had one posted adjustment `BHWD/SA/2627/0002`, one line, one stock move, one creation audit and one approval audit. A second retry was not needed. This is a loopback browser simulation, not a physical disconnection.
+
+F33 stays open. Physical devices, native 200% zoom, Linux Firefox, macOS Safari, Android and iOS remain on the owner checklist. F02 and F28 stay PENDING. F35 waits for the owner.
 
 ## Automated browser record, 19 December 2026
 

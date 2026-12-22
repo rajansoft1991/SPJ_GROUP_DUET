@@ -142,6 +142,25 @@ html[data-density="compact"] { font-size: 14.5px; --nav-item-h: 2.05rem; }
   :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 }
 
+/* Keep the breadcrumb below the sticky top bar, and keep focused controls clear of both. */
+html { scroll-padding-top: 6rem; }
+.crumb-bar {
+  position: sticky;
+  top: calc(3.5rem + 1px);
+  z-index: 20;
+  margin-inline: -1rem;
+  padding: 0.25rem 1rem;
+  background: var(--background);
+}
+@media (width >= 40rem) {
+  .crumb-bar { margin-inline: -1.5rem; padding-inline: 1.5rem; }
+}
+@media (width >= 64rem) {
+  .crumb-bar { margin-inline: -2rem; padding-inline: 2rem; }
+  html[data-layout="horizontal"] { scroll-padding-top: 9rem; }
+  html[data-layout="horizontal"] .crumb-bar { top: calc(6.5rem + 1px); }
+}
+
 /* Thin, quiet scrollbars for the sidebar and menus */
 .scrollbar-thin { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
 .scrollbar-none { scrollbar-width: none; }
