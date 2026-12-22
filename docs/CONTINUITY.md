@@ -1,17 +1,19 @@
 # Step 00-C · Collaboration & Project Continuity
 
-This is the one shared working procedure for every agent on SPJ_GROUP_DUET: CLAUDE, CODEX-1, CODEX-2 or any other.
+This is the shared working procedure for Cursor (CURSOR), Claude Duet (CLAUDE), CODEX-1 and CODEX-2.
 A new session must be able to continue from GitHub alone, with no private chat history.
 
-**Status: simplified by amendment F01-B (proposed, 16 December 2026).** It applies once Rajan merges it. It replaces
-the earlier record process (owner generations, assignment and confirmation records, mandatory coordination comments).
-Records already posted, including Issue #38, stay as history and are not required for any future work.
+**Rajan's working model, 21 December 2026 (IST).** Apply this revision after merge and successful main checks.
+Keep the simplified process from F01-B. Past authorship, reviews, handoffs and Issue #38 remain historical evidence.
+No new coordination thread, generation number or confirmation step is required.
 
 Each policy has one home. Link to it, never copy it.
 
 | Policy | Where it lives |
 |---|---|
 | The ordered steps F00 to F35, the six batches, their gates and proof, and the Definition of DONE | [Foundation Guide](FOUNDATION_GUIDE.md) |
+| Proposed B07–B12 after F35 and separate owner adoption | [Next batches](NEXT_BATCHES.md) |
+| Updating the owner's PC after a verified merge | [Owner pull](#owner-pull) |
 | Roles, the workflow, checkpoints, review, interruption and handover | This file |
 | The fields of the handoff file kept on each branch | [Handoff template](HANDOFF.md) |
 | Short checklist for every session | [AGENTS.md](../AGENTS.md), with a pointer in [CLAUDE.md](../CLAUDE.md) |
@@ -20,23 +22,41 @@ Each policy has one home. Link to it, never copy it.
 
 ## The workflow
 
-**Develop → Review → Merge → Next batch.**
+**One implementation writer at a time. Several assigned drafts may await review. Rajan merges one at a time.**
 
-| Role | Who | Does |
-|---|---|---|
-| Developer | Any one active agent | Writes, tests and pushes on the batch branch |
-| Reviewer | Any one other active agent | Reviews and publishes the technical verdict, PASS or FAIL, on the PR |
-| Owner | Rajan | Merges, and gives the owner decisions that a gate in the guide asks for |
+### Four agent roles
 
-- **One developer at a time.** Only the agent named on the PR's *Current developer* line edits tracked files or
-  pushes.
-- **The reviewer** checks out and tests in its own workspace, and publishes its technical verdict itself as a review or
-  comment on the PR, starting with its session label. It makes no tracked edits or pushes and does not edit the PR
-  description.
-- **One reviewer is enough.** CODEX-1 and CODEX-2 are interchangeable. Never require two reviews or two approvals. An
-  agent that reaches its usage limit is replaced by another active agent, which continues from the PR.
-- **No self-approval.** An agent that wrote commits for a candidate never approves that candidate. Supplying planning
-  instructions, review comments or correction prompts does not stop an agent from reviewing.
+| Agent | Responsibility |
+|---|---|
+| Cursor (CURSOR) | Primary developer. Implement, test, correct and push the assigned change. |
+| Claude Duet (CLAUDE) | Business planning and independent review when assigned. Alternate implementation writer only after explicit handover. |
+| Codex Account 1 (CODEX-1) | Review, documentation, planning and assignment of the next approved task. No implementation or coding fixes. |
+| Codex Account 2 (CODEX-2) | Same duties and limits as CODEX-1. Either account can start or resume this work. |
+| Owner (Rajan) | Selects reviewers, decides owner gates and alone decides merges and releases. |
+
+- **Branch ownership.** Each assignment has one writer and one original branch. Follow the [branch map](#cloud-branches).
+  Only one implementation branch receives edits at a time. CI, read-only review and business planning may run in parallel.
+- **Codex coordination.** The active Codex account can check evidence, consolidate corrections, prepare documentation
+  and assign the next eligible ID to Cursor or Claude within the approved queue. Assignment respects Rajan's choices,
+  the current developer, dependencies, holds and owner gates. It does not transfer branch ownership.
+  A separate documentation-only assignment from Rajan permits Codex to publish that documentation on its own
+  branch. For that PR only, the *Current developer* line identifies the documentation author. Its author cannot
+  approve that PR. It may proceed alongside implementation only on separate documents. Check for overlapping
+  paths and policies before writing. If they overlap, pause the affected edits and agree ownership first.
+- **One independent PASS is sufficient.** For a Cursor-only candidate, Rajan may choose CODEX-1, CODEX-2 or
+  Claude Duet alone. If Claude wrote any part, including a correction or takeover, select an eligible Codex account.
+  For a Codex-authored documentation PR, Claude or the other eligible Codex account can review.
+  Rajan may request one or two additional opinions from eligible reviewers for his own assurance. No second
+  approval is required. Resolve reported failures under [Review](#review) regardless of who found them.
+- **One Codex account at a time.** Use the account Rajan selects or the available one. Do not repeat a completed
+  review on an unchanged SHA because accounts changed. Only give separate Codex opinions at Rajan's explicit
+  request, in sequence. Use the [handover rules](#interruption-and-handover) for unfinished checks.
+- **No self-approval.** Anyone who contributed commits to the candidate is ineligible to approve it, even after
+  changing roles or sessions. Planning, review comments or task instructions alone do not disqualify a reviewer.
+- **Reviewers** use isolated cloud checks and GitHub CI. Identify the session, PR, base, head, evidence and verdict.
+  Use the owner-authorised channel. When review is private, the writer records the attributed outcome and remaining
+  work in the handoff or PR description. Do not publish private chats or impersonate a reviewer. Reviewers do not
+  edit the candidate, push to its branch or change its description.
 - **Approvals.** GitHub required approvals stay at zero. The internal technical review is still mandatory before a
   merge.
 - **Rajan decides.** Rajan alone merges, decides any release, and gives the owner decisions named in the guide's
@@ -45,95 +65,228 @@ Each policy has one home. Link to it, never copy it.
 - **Sessions.** A session label is `<agent label>-<YYYYMMDD>-<short suffix>`, for example `CLAUDE-20270105-a`. Labels
   name sessions in commits, handoffs and verdicts. They are not separate GitHub identities.
 
+## Cloud branches
+
+Work through GitHub in isolated cloud workspaces with disposable synthetic databases. Keep project work off
+Rajan's PC and away from live systems. Give each PR a clean checkout. Verify the repository, PR, branch,
+authorised paths, current writer, expected full remote SHA and target `main` before editing or pushing.
+An agent window may still name a prior branch. Check the actual checkout. Stop if it cannot use the assigned ref.
+
+| Assignment | Branch and limits |
+|---|---|
+| Cursor, normal implementation | `cursor` to `main`. Keep the branch for reuse. |
+| Cursor, authorised Pre-B07 groups | Use the existing mapping below. Never push a group to a different PR. |
+| Duet, business planning or review | Read-only. No branch writes. |
+| Duet, separately assigned implementation | `duet` to `main` after handover. Keep the branch for reuse. |
+| Codex documentation | Only a separately assigned docs branch, such as #47. No implementation rights. |
+| Existing #45 and #46 | Preserve original branches, scope, authorship and holds. Resume only on explicit assignment. |
+
+### One developer at a time
+
+One session edits implementation at any instant. A reviewer can examine a frozen head while the writer works
+on a different authorised draft. A planning session cannot become a second implementation writer. Confirm the
+previous writer has stopped before a takeover. No shared working copy, automatic switch or unassigned branch.
+
+Use the [Foundation Guide](FOUNDATION_GUIDE.md#ordered-queue) for B01–B06. These batches remain sequential.
+The [B07–B12 plan](NEXT_BATCHES.md) needs F35 acceptance and separate owner adoption. Its batches also stay
+sequential unless Rajan separately changes that plan. A rule update or a queue of drafts cannot open a batch.
+
+### Pre-B07 queue
+
+Rajan authorised a separate Draft PR for each group below. This is a list of assignments, not a live status
+board. Check GitHub before resuming. Never reopen merged work or duplicate its PR.
+
+| Group | Existing PR | Cursor branch | Integration constraint |
+|---|---|---|---|
+| G01 | [#48](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/48) | `cursor` | Merged at [f2dafdc](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/f2dafdc551f8d645a9bc3904adc99505e2e15cde). Retain 00054. |
+| G02 | [#49](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/49) | `cursor-g02` | Merged at [f37c273](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/f37c273f44a92108554fa56c962c3fc15d318269). Retain 00055–00056. |
+| G03 | [#50](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/50) | `cursor-g03` | Merged at [b56a05b](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/b56a05b58200bedaa3935f8ba6129adb4eef5211). Retain 00057–00059. |
+| G04 | [#51](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/51) | `cursor-g04` | Merged at [7229398](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/7229398698e5f0728e51c67670db3d3529d2a2c6). Evidence only. |
+| G05 | [#52](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/52) | `cursor-g05` | Merged at [11e76a6](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/11e76a66cd4f79894189e5a599b2f0f69441aa34). Evidence only. |
+| G06 | [#53](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/53) | `cursor-g06` | Merged at [d90b096](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/d90b096cd6a618b9bd9cd28fad1dc67111f6a28c). |
+| G07 | [#54](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/54) | `cursor-g07` | Merged at [e79300f](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/e79300f331463d5b9a5170c69dc01ece21a30b83). Proposals only. |
+
+Main `11e76a66cd4f79894189e5a599b2f0f69441aa34` contains #48–#54 and migrations `00054` through `00059`. Do not reopen those PRs or add the same migrations again. #45 and #46 stay separate holds.
+
+1. **Choose the next safe action.** Respect an owner pause first. At a safe checkpoint, address failed checks
+   and corrections, prioritising data integrity, access and financial risk. Then take the next independent
+   authorised item. G01–G07 are merged on main. Do not restart that correction order. #45 and #46 stay on
+   their own holds until separately assigned. This record does not decide a merge.
+2. **Switch without losing work.** Push and verify a coherent checkpoint and handoff on the original PR.
+   Record the next action, dependency, CI and review status. Freeze that head. If safe checkpointing fails,
+   preserve the session and resolve the interruption before switching. Never carry uncommitted work between PRs.
+3. **Wait only where needed.** A pending review, group CI or decision blocks the affected step. Continue an
+   independent authorised draft. A partially dependent group may prepare and test its independent part, but
+   stays on hold for integration. Record what must land first. Never import another draft into a tracked branch.
+   Combined previews are allowed only in disposable synthetic tests. They do not replace checks on the final head.
+4. **Return for corrections.** Use the same PR and branch. Check the finding against the latest SHA, avoid
+   duplicate requests, reproduce, fix, retest and push. Update the PR and request a fresh review. Continue
+   other eligible drafts while waiting. When none remain, report the exact blockers and stop.
+5. **Integrate serially.** Apply the [merge procedure](#merge). Resolve conflicts on the assigned branch,
+   preserving both changes and migration history. Recheck shared files, data ownership, fresh installs,
+   upgrades, readiness and affected regressions. Keep Product Master, negative stock, Stop Billing, Loose Sale,
+   Pricing and all unassigned implementation out of this queue. None of those holds grants permission to build
+   the feature. No automatic expansion beyond these groups.
+
+### Business planning
+
+While Cursor implements, Duet can analyse a named GitHub main SHA and report privately to Rajan.
+Separate shipped behaviour, draft changes, proposals, missing evidence and decisions. Start with common
+Masters, Vouchers, Registers and Reports. Map industry-specific needs onto the same common functions
+without duplicating postings. Identify dependencies, examples and acceptance tests. Bring questions to
+Rajan before turning a proposal into implementation. Use synthetic examples only.
+
+Business planning and review grant no repository edits, PR creation, implementation, live database access,
+deployment or settings changes. Review tests may use an isolated disposable synthetic database. If Rajan later assigns implementation, use the [handover procedure](#interruption-and-handover).
+Independent review is a separate read-only task. A reviewer who contributed commits cannot sign off.
+
+
 ## Continuity lives in GitHub
 
-Continuity is the batch branch, its commits, its draft PR and its handoff file. Nothing else is mandatory: no
-coordination Issue, no generation numbers, no assignment or checkpoint comments.
+For a new batch, start only on a single explicit assignment to one named session. An idle agent or a
+prompt containing just the rules is never a second assignment. Before the first edit check all open PRs
+and the latest owner instruction. If two implementation sessions claim ownership, stop and resolve it with Rajan.
+After the first push record the assignment in the PR. When pausing, mark the PR as on hold and leave the
+last verified full SHA and next unfinished item visible. An old developer label alone cannot reactivate a PR.
 
-- **One branch and one draft PR per batch,** created from current main, for example `batch/b01-foundation`. B06 also
-  has one PR; its F35 verdict is recorded on that PR after the merge (see [Merge](#merge)).
-- **The first line of the PR description** is `Current developer: <session label> since <UTC time>`. It is the only
-  place that says who may write. The PR description also gives the latest pushed full SHA, its CI result and the next
-  step.
-- **The handoff file** `docs/handoffs/<batch ID>.md`, built from the [template](HANDOFF.md), is updated in each
-  checkpoint commit. It says who is developing, where each ID stands and what comes next. A commit cannot contain its
-  own SHA, so the handoff gives the previous pushed SHA.
+Use the assigned branch and existing Draft PR with the [handoff template](HANDOFF.md). For an assigned
+documentation-only PR, keep the handoff in the description. Include `Current developer: <session label> since <UTC time>`
+in the description, along with active or waiting status. Record the assignment,
+main base SHA, latest pushed full SHA, prerequisite evidence, checks, next action and blockers. Keep previous authorship.
+The handoff records the previous pushed SHA because a commit cannot contain its own SHA. No extra issue required.
+A Pre-B07 group waiting for review keeps its assigned developer, but only the group currently being edited has an
+active writer. An open PR, a CI failure notification or a usage reset never assigns a new writer.
 
 ## Develop
 
-1. **Start.** Once the previous batch is merged and post-merge main CI is green (see [Merge](#merge)), the next batch
-   in the [guide](FOUNDATION_GUIDE.md#ordered-queue) starts without a new approval, unless Rajan has said to hold. One
-   active agent takes it as developer. Create the branch from current main. Before the first push, check that no
-   remote branch of that name exists; if one does, do not adopt it, and ask Rajan. Open the draft PR right after the
-   first push, with the *Current developer* line.
-2. **Work through the IDs in order.** The current ID is the first ID of the batch that is not yet VERIFIED, DONE or
+1. **Start or resume.** Read current main instructions and the assignment. Verify the remote branch name and
+   tip, all open PRs, sole ownership and main CI. For a new task the branch must be idle, its previous work merged and verified
+   (or unused), and its tip equal to or an ancestor of current main. Fast-forward only your branch to green main.
+   Verify equality before editing. If missing, diverged, carrying unmerged work or already assigned, stop and
+   reconcile. Never reset it. With a confirmed assignment, push the first scoped checkpoint and immediately open a
+   separate draft PR from your branch to main. For an existing task resume its PR and verified tip without
+   reinitialising. If interrupted before PR creation, verify the pushed checkpoint, assignment and handoff first.
+2. **Work through the IDs in the approved guide's displayed order.** Do not sort by number. The current ID is the first ID of the batch that is not yet VERIFIED, DONE or
    PENDING with an accepted risk in the handoff (states are in the
    [guide](FOUNDATION_GUIDE.md#one-task-at-a-time)). When its proof passes, mark it VERIFIED, awaiting review, with
    its evidence, and go on to the next ID without asking again. Evidence-only IDs, such as reading a setting, need no
    code change; record the evidence in the handoff.
 3. **Gates.** Where the guide names an owner decision for an ID, ask Rajan once, record his answer, and continue. Until
-   he answers, work only on what does not depend on it. A permanent restriction (live data, deployment, credentials,
+   he answers, stay on the current item and pause at the gate. A permanent restriction (live data, deployment, credentials,
    repository settings) is never done by an agent; Rajan does it and the agent records the result.
-4. **Before each edit and each push** check that the PR's *Current developer* line names your own session; before
-   the PR exists, check instead that the remote branch is still absent. Before each push also check that the remote
-   branch tip equals your last pushed full SHA (after a takeover, your starting SHA). If a check fails, stop writing
-   and [reconcile](#reconciliation-read-only); ask Rajan only if that does not settle it. Never adopt an unknown
-   commit.
+4. **Before each edit and push** verify assignment, remote branch, PR target, ownership and expected full SHA.
+   Before the first PR use the named assignment and verified starting tip. Afterwards the *Current developer*
+   line must name your session and the remote tip must match your last verified push. Recheck implementation
+   ownership and scope. On disagreement stop and [reconcile](#reconciliation-read-only).
 
 ## Checkpoints
 
-- Commit each coherent change together with the updated handoff file.
+- Commit each coherent change with its handoff. For a documentation-only PR update the PR description instead.
 - Push about every 15 to 20 minutes of active work, before long checks and before breaks. Push normally, never forced.
-  A local commit is not a checkpoint.
-- After each push, check that the local and remote full SHA match, and update the PR description with the new SHA,
+  Only a verified GitHub push is a checkpoint.
+- After each push, check that the cloud checkout and remote full SHA match, and update the PR description with the new SHA,
   checks run and next step.
 
 ## Review
 
-1. When every ID in the PR is VERIFIED (in B06, F30 to F34), apart from any PENDING ID, push the last checkpoint,
-   confirm CI is green, mark the PR ready for review and name the tested full SHA.
-2. The reviewer reads the PR, the handoff, the diff and the CI, runs any check it needs, and publishes one verdict on
-   the PR for that exact full SHA: PASS or FAIL for each ID. A PENDING ID gets no PASS or FAIL; the verdict lists it as
-   PENDING with its accepted risk.
+1. Identify the exact base and head, scope, proof and exclusions. For a batch, verify each pre-merge ID
+   (F30–F34 for B06, F86–F94 for B12 if adopted), excluding approved PENDING items. A group can request
+   review while still Draft. Report incomplete work honestly. Failed, missing or pending required checks block PASS.
+2. Review one candidate at a time. Inspect its assignment, handoff, diff, CI, previous corrections and dependencies.
+   Record PASS, FAIL or HOLD for the tested scope and full SHA in the authorised channel. List accepted PENDING
+   items without a verdict. Recheck the live head before sending one consolidated correction request. Queue it
+   for a safe checkpoint without interrupting another edit. Track delivery so the same correction is not sent twice.
 3. **On FAIL** the failed IDs, and any later IDs whose work or proof depends on them, go back from VERIFIED to open.
    The developer fixes them on the same branch and PR and re-verifies each one in order; the other IDs stay VERIFIED.
    The developer then asks for review again. No new approval from Rajan is needed.
-4. A new commit voids an earlier PASS. The reviewer reviews the new head, and the new verdict covers every ID in the
+4. A new head voids an earlier PASS. If main advances follow [Merge](#merge) before final sign-off. The reviewer reviews the new head, and the new verdict covers every ID in the
    PR.
 
 ## Merge
 
-1. Rajan merges after a PASS on the latest head and green CI.
-2. The developer then checks merged main: the merge commit carries exactly the reviewed head's changes, and post-merge
-   main CI has finished green. Only then is every VERIFIED ID in the PR DONE and may the next batch start. A PENDING
-   ID stays PENDING.
-3. **Failed or still pending post-merge main CI blocks the next batch.** The developer reports it to Rajan, and a fix
-   goes through a reviewed PR before the next batch starts.
+1. **Queue one PR.** Rajan selects the first eligible PR. Freeze its head during final review. Confirm the latest
+   green main is an ancestor of that head, no unresolved findings or conflicts remain, all required checks passed
+   and one eligible independent reviewer recorded PASS on that exact full SHA. Mark ready before merging.
+   Recheck base and head immediately before merging. If either moved, re-evaluate before proceeding. Only Rajan merges into main. For `cursor`
+   and `duet` choose **Create a merge commit**, keep the branch, and avoid squash, rebase or auto-merge.
+   This preserves ancestry for [long-running branches](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/about-pull-request-merges).
+2. **Verify main.** The developer checks the actual merge commit, reviewed contents, both parents for these
+   persistent branches and green post-merge CI on that commit. Record evidence on the merged PR. Only then mark
+   its VERIFIED work DONE. PENDING stays PENDING. Only the next assigned developer fast-forwards its own idle branch before reuse. Give Rajan the [owner pull](#owner-pull) details.
+   Failed or pending main checks block further merges, dependent work and new starts. Report failures to Rajan.
+   A recovery fix needs a separately reviewed PR. Never bypass the checks or erase branch history.
+3. **Refresh a resumed PR.** If main changed, the sole active developer brings verified main into the
+   assigned branch, preserving all commits. Use a normal merge of main **into the writer's own branch** when it
+   has unique commits. This is the allowed sync direction, never a merge into main or from the peer branch.
+   Stop on an ownership conflict, resolve agreed conflicts on that branch and push normally. Check the entire
+   remaining diff against main, run combined regression tests for both changes and all required CI, update
+   the handoff and request fresh independent PASS for the new head. Repeat steps 1–2. If sync leaves no diff,
+   report it instead of merging an empty PR. Never reuse a stale PASS.
+
 4. **B06** stays one PR. It is reviewed and merged once F30 to F34 are VERIFIED, and merged main and its post-merge CI
    are checked as above. The developer then waits for Rajan's instruction for F35. F35 is an evidence-only review of
    the merged revision: the reviewer publishes the F35 verdict on the same B06 PR, naming the merged main full SHA and
    listing every PENDING ID with its risk. Rajan's written decision to accept or hold the foundation closes F35. There
-   is no separate F35 PR, and nothing starts after F35.
+   is no separate F35 PR. No later programme starts automatically.
+5. **B12 if adopted.** Prepare the F95 decision pack before review. Record the owner decision on the same PR
+   after verifying merged main. Never count F95 as passed by a reviewer or by the merge alone. A HOLD keeps
+   the release blocked. No deployment follows automatically.
+
+## Owner pull
+
+**GitHub first.** The active developer pushes only to the assigned branch. The PR targets `main` directly.
+Rajan merges after final independent PASS and successful required checks. There is no preliminary transfer
+or direct push to main. After successful post-merge verification, publish the merged PR link, reviewed head,
+verified **main commit** and its green CI link on the merged PR. The reviewed branch head and merged main
+commit can differ. Give Rajan the latter for his PC. If CI is pending, failed or cancelled, hold the update.
+
+**Only Rajan updates his local copy.** No agent, workflow or deployment job may write to his computer.
+The final pull is a separate owner action after each verified merge. It brings GitHub main to the PC.
+Never pull `cursor`, `duet` or an unmerged PR into the owner's checkout. Do not push from the PC.
+
+1. In the intended checkout, confirm `origin` points to `rajansoft1991/SPJ_GROUP_DUET`, the current branch
+   is `main` and no merge or rebase is in progress. Inspect `git status --porcelain --untracked-files=all`.
+   If there are edits, untracked work, unexpected local commits or a different branch, stop and preserve them.
+   Never clean, reset, switch, discard, stash or overwrite automatically. Keep private settings and data safe.
+2. Use a two-step pull so the exact commit can be checked. Run `git fetch origin refs/heads/main`, then
+   `git rev-parse FETCH_HEAD`. It must equal the full verified main SHA from the merged PR. If main advanced,
+   wait for the latest reviewed merge and its own green main checks. If HEAD is already that SHA, only verify.
+3. Otherwise, confirm `git merge-base --is-ancestor HEAD <verified-main-SHA>` succeeds. Replace the placeholder
+   with that exact full commit ID. If ancestry fails, stop. Update with
+   `git merge --ff-only --no-overwrite-ignore <verified-main-SHA>`. Stop on any error and preserve the checkout.
+   This applies the [verified fetch](https://git-scm.com/docs/git-fetch) as a
+   [fast-forward](https://git-scm.com/docs/git-merge) without creating a local merge commit.
+4. Verify `git rev-parse HEAD` matches the approved main SHA and the tree is clean. Rajan can confirm the
+   SHA in the existing PR or chat. Record `LOCAL VERIFIED` only on that confirmation. Otherwise report
+   `LOCAL PENDING` or `LOCAL BLOCKED` with a reason. Do not claim the PC is current from GitHub evidence.
+   If main advanced during the update, report the actual PC SHA and check the new target separately.
+
+Keep GitHub completion and PC status separate. A pull updates source files only. It does not authorise
+database migration, data replacement, build, restart, deployment or another batch. No extra commit is
+needed to record the owner result.
 
 ## Interruption and handover
 
-- **When.** Another active agent may become the developer only when the current developer has stopped (usage limit,
-  reset or no longer available) or Rajan says so.
-- **Starting point.** The successor reads the PR, the handoff, the commits and the CI. It reads the remote branch tip
-  and the PR's actual head SHA from GitHub. They must be the same full SHA, and the handoff in that commit must give a
-  previous pushed SHA from the same branch history. That verified SHA is the takeover starting point. If anything does
-  not match, it [reconciles](#reconciliation-read-only) first.
-- **First push by the successor.** Before any edit, it changes the *Current developer* line to its own session, the
-  time and the starting SHA. Its first commit sits on top of the starting SHA, and its handoff names the successor and
-  gives the starting SHA as the previous pushed SHA. Just before the push it checks that the remote tip still equals
-  the starting SHA, then pushes normally, checks that the local and remote full SHA match, and updates the PR
-  description.
-- **The replaced developer** stops writing as soon as the line no longer names it, even with work in progress, and never
-  pushes to that branch again. If it still holds unpushed work, it describes that work in a PR comment, without pushing,
-  and the current developer decides whether to redo it. It becomes the developer again only by the same takeover step.
-- **Two developers.** If two agents both believe they are the developer, both stop writing and ask Rajan.
-- **Unpushed work** is invisible to everyone else and counts as lost unless the current developer redoes it.
-- **Changing the reviewer** needs no approval: the new reviewer reviews the latest head from the PR.
+- **Developer limit or change.** Pause the affected assignment. Keep its PR, head and evidence. A different
+  session of the same agent verifies the assignment, PR head, remote tip, handoff and CI, confirms the previous
+  session stopped, then records its own *Current developer* line, UTC time and starting SHA before editing.
+  Its first checkpoint continues that history. A superseded session must stop and never push stale work.
+  If ownership is unclear, both stop and ask Rajan. On a change between agents, freeze the previous head.
+  Only after Rajan selects the successor and the previous session stops may the successor resume the same task.
+  Preserve the old PR, history and authorship. Never push to another agent's branch. If continuation needs a
+  different branch, agree the transfer with Rajan first, link the verified checkpoint and mark the old PR
+  superseded before opening the replacement. Only one candidate may advance. Repeat CI and independent review.
+  The replacement may import only the explicitly authorised, frozen checkpoint, with original authorship,
+  into its own clean branch based on verified main. Compare the complete transferred diff, link both PRs and
+  preserve prior findings. Never merge the old PR too. If the checkpoint cannot be verified, stay paused.
+- **Unpushed work** cannot be assumed recoverable. Report the last verified push, unfinished checks and any
+  missing changes. Do not mark an interrupted task complete.
+- **Review or planning handover.** If CODEX-1 reaches its limit, CODEX-2 continues, and vice versa. Follow
+  Rajan's choice when specified. Use the existing PR and handoff, including the last reviewed full SHA, evidence,
+  open findings and next unchecked item. The successor verifies the remote head, reuses evidence that still applies
+  and finishes unchecked or affected work. Treat missing evidence as unverified. A new head needs a new verdict.
+  Changing the reviewer does not change the developer or require a second review. Reviewers report progress through
+  the authorised channel. The developer carries that reference into the next handoff without a commit just for rotation.
 
 ### Reconciliation (read-only)
 
@@ -141,25 +294,25 @@ When the remote tip, the PR head, the SHA in the PR description or the handoff d
 interrupted push or a description that was not updated, first compare them without changing anything:
 
 - **Push interrupted before it landed.** The remote tip still equals the last pushed SHA and the PR description agrees.
-  The developer that made the local commit pushes again normally.
+  The still-assigned cloud session rechecks ownership and retries a normal push if its work survives.
 - **Push landed, description not updated.** The SHA in the PR description is an ancestor of the remote tip, the
   newer commits stay inside the batch scope, and their handoff names the developer who was current then and gives a
   previous SHA in that chain. Treat the remote tip as the recorded state, update the PR description, and continue (a
   successor uses it as its starting point).
 - **PR head not yet updated.** If the remote tip and the PR head differ only for a moment, read both again.
 - **Anything else** (an unrelated or rewritten history, a commit outside the batch scope, a handoff naming an agent that
-  was not developer, or two agents both pushing) stops all writing; ask Rajan.
+  was not developer, or competing writers on the same scope) stops the affected writes. Ask Rajan.
 
 ## Rules that always apply
 
-- Never push to main, force push, rewrite pushed history, delete branches or merge. Rajan merges.
-- CI (`Backend` and `Frontend`) must pass on the head that is reviewed and merged, and post-merge main CI must be green
+- Never push or merge into main, force push, rewrite pushed history or delete branches. Rajan alone merges PRs.
+- All required checks (including `Backend` and `Frontend`) must pass on the head that is reviewed and merged, and post-merge main CI must be green
   before the next batch starts. Report every failed or skipped check.
 - Use synthetic data only. Never commit secrets, passwords, tokens, real business data, backups, local settings or
   build output. Never touch live data, deployment, credentials or repository settings.
 - Preserve the locked architecture: the six levels in order, G1 to G7 including G6a and G6b, the optional Head Office
   with at most one active, views 04, 05 and 07, and the Business / Modules navigation.
-- Change only what the current batch needs. Never start an ID outside the current batch.
+- Change only the current assignment. Switch groups only under the [Pre-B07 queue](#pre-b07-queue).
 
 ## F28 staging deferral
 
@@ -179,14 +332,30 @@ F06, the B01 review and merge, or the later batches; B01 continues from F03, and
 merge. It becomes VERIFIED only when Rajan applies the protection and an agent reads the effective rules and records
 them; until then the F35 verdict lists it and Rajan decides on the risk there.
 
-## Simple example (hypothetical)
+## Example and agent prompts
 
-1. CLAUDE creates `batch/b0X` from main and pushes A with the handoff, then B. Each push updates the PR.
-2. CLAUDE reaches its usage limit after B. CODEX-2 reads the remote tip and the PR head: both are B, and B's handoff
-   gives A as the previous SHA. CODEX-2 changes the *Current developer* line to itself with starting SHA B, commits C
-   on top of B with a handoff giving B as the previous SHA, checks the remote tip is still B, and pushes C. When CLAUDE
-   comes back it sees the line, writes nothing and does not push.
-3. CODEX-1 reviews C and publishes FAIL on one ID. That ID and the later ID that depends on it go back to open.
-   CODEX-2 fixes and re-verifies both with D. CODEX-1 reviews D: PASS. CI is green.
-4. Rajan merges. CODEX-2 checks merged main and waits for post-merge main CI to finish green. Every VERIFIED ID is
-   DONE, and the next batch starts.
+For example, G02 may wait for independent review while Cursor fixes G03 checks and Duet plans common
+reports. G03 still waits for G02 to land before final integration. After Rajan merges G02, verify main,
+refresh G03 and repeat affected checks and independent review. No second implementation writer is needed.
+
+### Cursor prompt
+
+> Use the existing authorised cloud session for rajansoft1991/SPJ_GROUP_DUET. Read current main instructions,
+> your assignment, PR, handoff and latest feedback. Confirm original branch, expected remote SHA and scope.
+> Work on one branch at a time. Preserve checkpoints. Follow the [Pre-B07 queue](#pre-b07-queue) only if assigned.
+> Correct failures first, then continue the next independent authorised draft during review or CI. Identify
+> blocked dependencies and never import unmerged work. Keep a separate PR and handoff per group.
+> Verify green main, sync it into your assigned branch before final review, run synthetic regressions and CI,
+> and report the exact head, evidence, gaps and next action. Only Rajan merges. Verify post-merge checks.
+> Do not start an unassigned batch, edit other branches, deploy or use local or live data.
+
+### Claude Duet prompt
+
+> Confirm the assigned role first. For business planning, read the named main commit and follow
+> [business planning](#business-planning). Report common coverage first and separate industry-specific needs.
+> For independent review, read the named PR, compare the current main and exact head, check changes, evidence,
+> dependencies and exceptions, and report findings with references and a verdict for that SHA. Do not edit,
+> approve your own work or start implementation. Do not publish a private review without permission.
+> For separately assigned development, confirm the previous implementation writer stopped, verify the
+> handover and use only your authorised cloud branch. Follow the assigned guide and checkpoint rules.
+> Obtain one independent Codex review. Only Rajan merges. No local work, live data or deployment.
