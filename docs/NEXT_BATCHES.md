@@ -2,8 +2,8 @@
 
 **B07–B12 · F36–F95 · प्रस्तावित कार्यसूची · कोई नया batch चालू नहीं है**
 
-Cursor एक बार में एक ही शाखा पर बदलाव करेगा। [Pre-B07](CONTINUITY.md#pre-b07-queue) में हर मंज़ूर समूह का अलग Draft PR है।
-एक PR की जाँच के दौरान दूसरे स्वतंत्र समूह पर काम हो सकता है। पहले ज़रूरी सुधार करें। Claude Duet साथ में
+Cursor एक बार में एक ही शाखा पर बदलाव करेगा। [Pre-B07](CONTINUITY.md#pre-b07-queue) के #48–#54 main पर merge हो चुके हैं।
+उन्हें दोबारा न खोलें। एक PR की जाँच के दौरान दूसरे स्वतंत्र समूह पर काम हो सकता है। पहले ज़रूरी सुधार करें। Claude Duet साथ में
 [कारोबार की योजना](CONTINUITY.md#business-planning) बना सकता है। इससे कोड बदलने की अनुमति नहीं मिलती।
 B07–B12 के लिए पुराना क्रम लागू रहेगा। F35 की स्वीकृति और राजन की अलग मंज़ूरी के बाद ही पहला batch खुलेगा।
 
@@ -43,7 +43,7 @@ B07–B12 के लिए पुराना क्रम लागू रह�
 | B11 | F76 → F77 → F78 → F79 → F80 → F81 → F82 → F83 → F84 → F85 |
 | B12 | F86 → F87 → F88 → F89 → F90 → F91 → F92 → F93 → F94 → F95 |
 
-B09 में सूची और तारीख़ का नियम F61 पहले तय होगा। F58–F60 में पहचान, duplicate और पुराना इतिहास सुरक्षित करने के बाद F57 का Dashboard बनेगा। Party का निर्णय F64 पर लेकर ही F65 में बदलाव और वापसी का अभ्यास होगा। F95 का अंतिम निर्णय merge के बाद दर्ज होगा।
+B09 में सूची और तारीख़ का नियम F61 पर दर्ज है: group का वर्ष 1 अप्रैल–31 मार्च, IST, और यह केवल list filter है। F58–F60 में पहचान, duplicate और पुराना इतिहास सुरक्षित करने के बाद F57 का Dashboard बनेगा। F64 पर group party का निर्णय दर्ज है; कार्यान्वयन पूरा नहीं है। F65 बदलाव और वापसी का अभ्यास उसके बाद करेगा। F95 का अंतिम निर्णय merge के बाद दर्ज होगा।
 
 ## Early checks for every batch
 
@@ -123,7 +123,7 @@ any changes, preserve authorship and do not change the owner of an existing PR b
 
 ## B07 · Database integrity and document correctness · F36–F45
 
-**Decisions and constraints** — Agree D2 and D3 numbering for new issues only, rounding by currency and the handling of existing exceptions. No bulk rewriting.
+**Decisions and constraints** — D3 future numbering is the 4+2+4+6 design in F42. 1 April 2027 is a proposed document-date target only, and activation stays off. Historical numbers stay. Agree D2 rounding by currency and the handling of existing exceptions. No bulk rewriting.
 
 **Why this order** — F36–F38 first establish a restorable baseline, safe migrations and valid ownership links. F39–F41 protect balances and reversals before F42–F44 address numbering, Hindi validation and duplicate saves. Keep D3 on hold until its proof passes. F45 reconciles everything.
 
@@ -161,8 +161,8 @@ any changes, preserve authorship and do not change the owner of an existing PR b
 
 ### F42 · D3 • Stock transfer का नंबर
 
-- [ ] Approve a compact, unique scheme for future transfers without editing branch codes, issued numbers or historical links. Keep the affected e-way path on hold until verified.
-- **Proof** — Test four-character branches, counters 9999 and 10000, year change, collisions, cancellation and repeated submission. The same number fits the current 16-character application check throughout.
+- [ ] The approved future format is 4+2+4+6: four-character branch, two-character type, four-digit fiscal year and a six-digit serial padded with leading zeroes. Example shape: `MH04TI2627000001`. Historical numbers stay as issued. TI remains the transfer tax invoice marker in the design. The design list CT, RF, DC, GT and TI is not the registry now in `backend/internal/codes/voucher.go`, which records SI, PI, CN, DN, ST, PS, PR, RC, PY, JV, QT, SO, PO, GR, SA, SR, YE, PD, PL and SE. Live issue still uses the current formats, including `BRANCH/TI/FY/NNNN`. A branch whose code is not four characters continues only an eligible existing series. 1 April 2027 is a proposed document-date design target only. Activation stays off: `CutoverDate` is empty and live approval does not issue the new format. Do not renumber history. Keep the e-way path on hold until the activated format is verified.
+- **Proof** — Test four-character branches, the six-digit serial, year change, collisions, cancellation and repeated submission. Show that a non-four-character legacy branch stays on its eligible existing series. The same number fits the current 16-character application check throughout. Proof of the design is not live activation.
 
 ### F43 · D2 • POS और पुराने branch codes
 
@@ -254,8 +254,8 @@ any changes, preserve authorship and do not change the owner of an existing PR b
 
 ### F61 · View List का date contract
 
-- [ ] Specify T25–T35 as reusable behaviour, including 12 options in total, Current Quarter by default and All Dates only for Master and Voucher lists. Confirm date field, FY interpretation and reset sequence.
-- **Proof** — Test quarter and FY boundaries, midnight IST, 29 February and future due or planned dates. Old authorised active masters remain searchable during entry. Reports and duplicate checks ignore list filters.
+- [ ] Specify T25–T35 as reusable behaviour, including 12 options in total, Current Quarter by default and All Dates only for Master and Voucher lists. Every Universal Master list uses the group financial year 1 April–31 March in IST, whether zero, one or many companies are selected. That year is a list filter only. It does not change stored masters, company books or report totals. Confirm the date field and reset sequence.
+- **Proof** — Test quarter and FY boundaries, midnight IST, 29 February and future due or planned dates, with zero, one and many companies selected. Old authorised active masters remain searchable during entry. Reports and duplicate checks ignore list filters.
 
 ### F58 · साझा पहचान और स्थानीय settings
 
@@ -287,10 +287,10 @@ any changes, preserve authorship and do not change the owner of an existing PR b
 - [ ] Define group account classifications and controlled banking references. Separate company ledger instances, ownership, branch eligibility, opening balances and restricted documents from shared definitions.
 - **Proof** — Two companies can use the same classification without seeing each other's bank details or balances. Verify access logs, limited exports, verified bank changes and retention decisions.
 
-### F64 · Party • आखिरी लंबित पहचान निर्णय
+### F64 · Party • group पहचान
 
-- [ ] Decide whether one legal party may have customer and supplier roles across companies. Record identity matching, multiple registrations, addresses, credit terms, contacts and dispute handling. Build only the approved model.
-- **Proof** — Review one party in two companies, both roles, partial payment, independent credit holds, bank changes and old invoices. Never net two companies by default. Keep F64 blocked until the owner decides.
+- [ ] One universal party belongs to the group. The same party may be a customer and a supplier. Each company keeps its own accounts, terms, visibility and balances. There is no automatic netting between companies and no automatic merge of similar parties. Record identity matching, multiple registrations, addresses, contacts and dispute handling when this model is built. The decision is recorded. The implementation is not built.
+- **Proof** — Review one party in two companies, both roles, partial payment, independent credit holds, bank changes and old invoices. Each company balance stays separate. A similar name is not merged automatically.
 
 ### F65 · Master migration और वापसी अभ्यास
 
@@ -477,8 +477,8 @@ any changes, preserve authorship and do not change the owner of an existing PR b
 
 - Identity codes, when creating organisation records: 5–30 characters for Business Category, Business Sub-Category and Type of Business. Exactly 4 for other organisation levels including Company, Branch, Head Office and Location. Reject duplicates at the approved scope before save and enforce again in the database. Lock identity after creation. Preserve historical values and voucher references. Do not impose this length on unrelated identifiers.
 - Retain setup without a head office, explicit conversion, one primary type per company and G1–G7. Business entry needs a valid mapping. An empty mapping does not infer a type. One business branch can use multiple approved functions. Different activities such as Palamu Fertilizer and Palamu Cement use separate branches. Verify any explicit All rule against G5 before rollout.
-- Shared definitions do not belong to a company, branch, business category or FY. Company-specific terms, postings and stock stay local. A user still needs the correct group and rights. A party identity decision is pending. Preserve common and branch bank options and optional, traceable HO expense attribution.
-- Master and Voucher **View Lists only** default to Current Quarter. Keep Current Month, Previous Month, Current Quarter, Previous Quarter, 1st Quarter, 2nd Quarter, 3rd Quarter, 4th Quarter, Current Year, Previous Year, Custom Date Range and All Dates. Confirm the calendar for Year and reset behaviour before build. All Dates removes only date filtering. Keep row limits and access independent. India time, DD/MM/YYYY and 24-hour time with seconds. Bill and report dates through today. Future due, delivery and planning dates are valid.
+- Shared definitions do not belong to a company, branch, business category or FY. Company-specific terms, postings and stock stay local. A user still needs the correct group and rights. One group party may serve more than one company; accounts, terms, visibility and balances stay with each company. Do not net or merge them automatically. This decision is not an implemented master. Preserve common and branch bank options and optional, traceable HO expense attribution.
+- Master and Voucher **View Lists only** default to Current Quarter. Keep Current Month, Previous Month, Current Quarter, Previous Quarter, 1st Quarter, 2nd Quarter, 3rd Quarter, 4th Quarter, Current Year, Previous Year, Custom Date Range and All Dates. Current Year and Previous Year on every Universal Master list use the group year 1 April–31 March in IST, with zero, one or many companies selected, and only as a list filter. All Dates removes only date filtering. Keep row limits and access independent. India time, DD/MM/YYYY and 24-hour time with seconds. Bill and report dates through today. Future due, delivery and planning dates are valid.
 - The capacity fixture targets 100 companies, 500 branches, 500 registered users and 100 concurrent users. A short profile/permission read test is not a mixed transaction benchmark. Test one host first. Avoid speculative infrastructure. Devices, recovery time and recovery point are owner targets, not delivered guarantees.
 
 ## Earlier findings and new owners

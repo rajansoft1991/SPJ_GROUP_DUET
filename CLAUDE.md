@@ -192,8 +192,8 @@ Codex account reviews it. CODEX-1 and CODEX-2 alternate on review, documentation
 of approved work. Neither implements fixes. One independent PASS suffices. Rajan may ask for additional
 opinions and alone decides merges and releases.
 
-Use GitHub in the cloud. Cursor corrects one assigned branch at a time and can have multiple
-[Pre-B07 drafts](docs/CONTINUITY.md#pre-b07-queue) awaiting review. Never edit those branches as Duet.
+Use GitHub in the cloud. Cursor corrects one assigned branch at a time. The
+[Pre-B07 groups](docs/CONTINUITY.md#pre-b07-queue) #48–#54 are merged. Do not reopen them. Never edit those branches as Duet.
 During Cursor development, Duet may [analyse common ERP and specific businesses](docs/CONTINUITY.md#business-planning)
 against an identified main commit or conduct an assigned independent review. Report the result without editing
 the repository. A review or plan never authorises building the feature.

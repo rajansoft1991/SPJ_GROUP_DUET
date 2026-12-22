@@ -2,7 +2,7 @@
 
 Use one handoff per assignment on its own branch. Keep the existing `docs/handoffs/<ID>.md` for a
 batch or Pre-B07 group. Update it with each checkpoint. A documentation-only assignment may keep this
-record in its PR description. A read-only review or business analysis does not create a file.
+record in its PR description. Merged Pre-B07 groups stay in history. Do not open a second handoff for the same group. A read-only review or business analysis does not create a file.
 The PR description carries the same status in short. The rules are in the
 [continuity procedure](CONTINUITY.md#continuity-lives-in-github).
 

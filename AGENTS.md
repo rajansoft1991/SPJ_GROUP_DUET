@@ -17,9 +17,10 @@ Follow the [working rules](docs/CONTINUITY.md#the-workflow) once merged and veri
 3. **Cloud only.** Use GitHub, isolated cloud checkouts and synthetic data. Keep project files, tests and databases off
    Rajan's PC. Verify the [branch map](docs/CONTINUITY.md#cloud-branches) before each edit. Each group keeps
    its original branch, Draft PR to `main` and handoff. No cross-PR copying or branch reuse with open work.
-4. **Check scope.** In the [Pre-B07 queue](docs/CONTINUITY.md#pre-b07-queue), checkpoint before switching.
-   Correct failures first. While an independent draft awaits review or CI, continue the next authorised independent
-   item. Respect dependencies. [Duet business planning](docs/CONTINUITY.md#business-planning) is read-only.
+4. **Check scope.** The [Pre-B07 queue](docs/CONTINUITY.md#pre-b07-queue) records #48–#54 as merged, with
+   migrations `00054`–`00059`. Do not duplicate that work. Checkpoint before switching. Correct failures first.
+   While an independent draft awaits review or CI, continue the next authorised independent item. Respect
+   dependencies. [Duet business planning](docs/CONTINUITY.md#business-planning) is read-only.
    Foundation batches stay sequential. F35 acceptance and separate owner adoption are required before B07.
 5. **Verify before edits and pushes.** Follow [start and resume](docs/CONTINUITY.md#develop). Verify assignment,
    expected tip and current developer. For a new task fast-forward the clean idle branch to verified main.

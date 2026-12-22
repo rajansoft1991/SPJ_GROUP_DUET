@@ -99,17 +99,19 @@ board. Check GitHub before resuming. Never reopen merged work or duplicate its P
 | Group | Existing PR | Cursor branch | Integration constraint |
 |---|---|---|---|
 | G01 | [#48](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/48) | `cursor` | Merged at [f2dafdc](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/f2dafdc551f8d645a9bc3904adc99505e2e15cde). Retain 00054. |
-| G02 | [#49](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/49) | `cursor-g02` | Include verified G01. Preserve 00055–56 and readiness checks. |
-| G03 | [#50](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/50) | `cursor-g03` | Integrate after G02. Retest 00054–58 together, including upgrade and readiness. |
-| G04 | [#51](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/51) | `cursor-g04` | Evidence only. No access policy change. |
-| G05 | [#52](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/52) | `cursor-g05` | Evidence only. Preserve infrastructure holds. |
-| G06 | [#53](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/53) | `cursor-g06` | Recheck overlap with G01 and shared documentation before integration. |
-| G07 | [#54](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/54) | `cursor-g07` | Proposals and evidence only. No change to stock policy. |
+| G02 | [#49](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/49) | `cursor-g02` | Merged at [f37c273](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/f37c273f44a92108554fa56c962c3fc15d318269). Retain 00055–00056. |
+| G03 | [#50](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/50) | `cursor-g03` | Merged at [b56a05b](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/b56a05b58200bedaa3935f8ba6129adb4eef5211). Retain 00057–00059. |
+| G04 | [#51](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/51) | `cursor-g04` | Merged at [7229398](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/7229398698e5f0728e51c67670db3d3529d2a2c6). Evidence only. |
+| G05 | [#52](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/52) | `cursor-g05` | Merged at [11e76a6](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/11e76a66cd4f79894189e5a599b2f0f69441aa34). Evidence only. |
+| G06 | [#53](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/53) | `cursor-g06` | Merged at [d90b096](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/d90b096cd6a618b9bd9cd28fad1dc67111f6a28c). |
+| G07 | [#54](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/54) | `cursor-g07` | Merged at [e79300f](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/e79300f331463d5b9a5170c69dc01ece21a30b83). Proposals only. |
+
+Main `11e76a66cd4f79894189e5a599b2f0f69441aa34` contains #48–#54 and migrations `00054` through `00059`. Do not reopen those PRs or add the same migrations again. #45 and #46 stay separate holds.
 
 1. **Choose the next safe action.** Respect an owner pause first. At a safe checkpoint, address failed checks
    and corrections, prioritising data integrity, access and financial risk. Then take the next independent
-   authorised item. The current correction order is G02, G03, G06, G04, G05, G07 unless reprioritised by Rajan.
-   This order does not decide the order of merges.
+   authorised item. G01–G07 are merged on main. Do not restart that correction order. #45 and #46 stay on
+   their own holds until separately assigned. This record does not decide a merge.
 2. **Switch without losing work.** Push and verify a coherent checkpoint and handoff on the original PR.
    Record the next action, dependency, CI and review status. Freeze that head. If safe checkpointing fails,
    preserve the session and resolve the interruption before switching. Never carry uncommitted work between PRs.

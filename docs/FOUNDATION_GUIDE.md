@@ -27,9 +27,10 @@ Use [CLAUDE.md](../CLAUDE.md), [the locked architecture](ARCHITECTURE.md) and [t
 
 **Batches.** Each batch has its own draft PR to `main`. New implementation uses the assigned persistent
 [cloud branch](CONTINUITY.md#cloud-branches), `cursor` or `duet`. No work on Rajan's computer.
-B01–B06 keep their [ordered queue](#ordered-queue). The separate [Pre-B07 drafts](CONTINUITY.md#pre-b07-queue)
-do not open a foundation batch, complete a foundation ID or change any proof. Review their impact on the merged
-candidate before relying on earlier evidence. Duet may [plan business work](CONTINUITY.md#business-planning) alongside them.
+B01–B06 keep their [ordered queue](#ordered-queue). The [Pre-B07 groups](CONTINUITY.md#pre-b07-queue) #48–#54
+are merged on main `11e76a66cd4f79894189e5a599b2f0f69441aa34` with migrations `00054`–`00059`. They do not open
+a foundation batch, complete a foundation ID or change any proof. Do not duplicate that backlog. Duet may
+[plan business work](CONTINUITY.md#business-planning) alongside remaining holds.
 Follow the [merge sequence](CONTINUITY.md#merge) before reusing a branch. The developer works through the IDs one at a time, in order, and moves to the next ID without a new prompt once the preceding ID's proof has passed. Where a gate below needs an owner decision, the developer asks Rajan once, records the answer and continues; a decision already recorded does not stop it again. The permanent restrictions below are never done by an agent. Within B01–B06, only after Rajan merges, merged contents are verified and post-merge main CI is green may the assigned developer proceed to the next eligible batch, unless Rajan says to hold. Failed or pending post-merge main CI blocks the next batch.
 
 **Definition of DONE.** Every ID requires the stated proof, a PASS from one reviewer who wrote none of its commits on the latest full SHA, green CI, Rajan's merge of the PR it was reviewed in, and a check that merged main carries the reviewed changes and its post-merge CI is green. For policy, access settings or evidence-only steps, record the decision or observed control, the date and the evidence in the batch handoff, without manufacturing an empty code change. A new commit voids an earlier PASS until it is reviewed. For any prerequisite already complete, apply this same proof instead of silently skipping it.
