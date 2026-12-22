@@ -520,7 +520,8 @@ func versions(t *testing.T) (previous, latest int64) {
 // A migration that adds no table names another object it adds: "policy:table.name" for a
 // row-level security policy (00049 adds the type_limit policies, B05 CR1).
 var newestTables = map[int64]string{46: "demo_installations", 47: "role_assignment_types", 48: "security_incidents",
-	49: "policy:sales_invoices.type_limit", 50: "column:sessions.rotated_at", 51: "column:audit_log.spool_id", 52: "policy:sales_invoices.own_records_by_type", 53: "audit_invoice_dispatch", 54: "request_keys"}
+	49: "policy:sales_invoices.type_limit", 50: "column:sessions.rotated_at", 51: "column:audit_log.spool_id", 52: "policy:sales_invoices.own_records_by_type", 53: "audit_invoice_dispatch", 54: "request_keys",
+	55: "trigger:journal_entries.journal_balance_on_entries", 56: "trigger:sales_invoices.reference_integrity"}
 
 // newestProbe is the query that answers the newest migration's object, or "absent".
 func newestProbe(t *testing.T) string {
@@ -529,6 +530,11 @@ func newestProbe(t *testing.T) string {
 	if p, ok := strings.CutPrefix(obj, "column:"); ok {
 		tbl, col, _ := strings.Cut(p, ".")
 		return "SELECT CASE WHEN EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='" + tbl + "' AND column_name='" + col + "') THEN '" + p + "' END"
+	}
+	if p, ok := strings.CutPrefix(obj, "trigger:"); ok {
+		tbl, trg, _ := strings.Cut(p, ".")
+		return `SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+			WHERE c.relname = '` + tbl + `' AND t.tgname = '` + trg + `' AND NOT t.tgisinternal) THEN '` + p + `' END`
 	}
 	if p, ok := strings.CutPrefix(obj, "policy:"); ok {
 		tbl, pol, _ := strings.Cut(p, ".")
