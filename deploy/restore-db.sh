@@ -141,20 +141,35 @@ swap() {
 	[ "$soid" = "$want" ] || refuse_unchanged "$staging is not the staging database this run made (oid $soid, want $want); nothing was changed."
 	fallback=""
 	oid=""
+	# Original and fallback identities are bound before any rename. An empty pair is allowed only
+	# when the live database is proven absent.
+	live_now=$(live_id) || { echo "the live database identity cannot be read; nothing was changed." >&2; exit 3; }
+	[ "$live_now" = "$live_before" ] || { echo "the live database identity changed before the swap (before: $live_before, now: $live_now); nothing was changed." >&2; exit 3; }
 	ls=$(dbstate "$DB") || { echo "the database catalog could not be read; nothing was changed." >&2; exit 3; }
-	if [ "$ls" = present ]; then
+	if [ "$live_before" = none ]; then
+		[ "$ls" = absent ] || { echo "the live database was proven absent, but $DB is now present; nothing was changed." >&2; exit 3; }
+	elif [ "$ls" = present ]; then
 		n=$(in_use "$DB") || n=unknown
 		if [ "$n" != 0 ]; then
 			refuse_unchanged "$n connection(s) still use database $DB (API, web or a backup job); stop them and try again. Nothing was changed."
 		fi
 		oid=$(oid_of "$DB") || { echo "the identity of database $DB cannot be read; nothing was changed." >&2; exit 3; }
+		[ "$oid" = "$live_before" ] || { echo "the live database identity $oid is not the identity bound before the swap ($live_before); nothing was changed." >&2; exit 3; }
 		fallback="${DB}_before_restore_${ts}"
+		fb=$(dbstate "$fallback") || { echo "the fallback name $fallback could not be checked; nothing was changed." >&2; exit 3; }
+		[ "$fb" = absent ] || refuse_unchanged "the fallback name $fallback is already in use; nothing was changed."
 		if ! q "ALTER DATABASE \"$DB\" RENAME TO \"$fallback\""; then
 			# A failed reply is checked, never assumed: the rename may have happened.
 			if [ "$(oid_of "$DB" 2>/dev/null)" = "$oid" ]; then refuse_unchanged "database $DB could not be set aside; nothing was changed."; fi
 			echo "setting $DB aside reported a failure and $DB is no longer proven to be the same database (it may now be $fallback). Keep the API stopped and check by hand." >&2
 			exit 3
 		fi
+		# The set-aside database must still be the original before the staging copy takes the live name.
+		[ "$(oid_of "$fallback" 2>/dev/null)" = "$oid" ] || { echo "after setting $DB aside, $fallback is not the original database (want oid $oid); keep the API stopped and check by hand." >&2; exit 3; }
+		[ "$(dbstate "$DB" 2>/dev/null)" = absent ] || { echo "after setting $DB aside, the live name $DB is not proven absent; keep the API stopped and check by hand." >&2; exit 3; }
+	else
+		echo "the live database identity $live_before is not proven present or absent; nothing was changed." >&2
+		exit 3
 	fi
 	if ! q "ALTER DATABASE \"$staging\" RENAME TO \"$DB\""; then
 		if [ "$(oid_of "$DB" 2>/dev/null)" = "$soid" ]; then
@@ -173,6 +188,12 @@ swap() {
 		fi
 	fi
 	[ "$(oid_of "$DB" 2>/dev/null)" = "$want" ] || { echo "after the swap $DB is not proven to be the restored copy this run made; keep the API stopped and check by hand." >&2; exit 3; }
+	if [ "$live_before" = none ]; then
+		[ -z "$fallback" ] && [ -z "$oid" ] || { echo "the swap printed a fallback although the live database was proven absent; keep the API stopped and check by hand." >&2; exit 3; }
+	else
+		[ -n "$fallback" ] && [ "$oid" = "$live_before" ] || { echo "the fallback identity is not the original database; keep the API stopped and check by hand." >&2; exit 3; }
+		[ "$(oid_of "$fallback" 2>/dev/null)" = "$oid" ] || { echo "after the swap $fallback is not the original database (want oid $oid); keep the API stopped and check by hand." >&2; exit 3; }
+	fi
 	echo "restored into $DB (schema version $(version "$DB"))"
 	echo "FALLBACK=$fallback"
 	echo "FALLBACK_OID=$oid"

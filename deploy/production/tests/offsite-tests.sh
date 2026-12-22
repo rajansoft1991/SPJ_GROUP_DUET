@@ -254,6 +254,13 @@ check "  lookalike, unrelated, foreign temporary and nested objects are untouche
 	bash -c "for o in spj-2019-manual.sql.gz.age spj-predeploy-manual.dump.age spj-predeploy-2000-01-01_100000-short.dump.age notes.txt other-system-backup.dump.age sub/spj-2000-01-01_023000.dump.age $D.age.part-123456789abc; do [ -e $T/remote/\$o ] || exit 1; done"
 fresh; rc=$(run)
 for i in 1 2 3 4 5 6 7 8; do oldconfirmed "spj-2000-01-0${i}_023000.dump.age" "2000-01-0$i"; done
+printf 'spj-2000-01-01_023000.dump\n' > "$T/var/state/protect-obligation"
+rc=$(run)
+check "remote prune while a protection obligation is open: paused, the old copies stay" \
+	bash -c "[ -e $T/remote/spj-2000-01-01_023000.dump.age ] && grep -q 'protection obligation' $T/out"
+rm -f "$T/var/state/protect-obligation"
+fresh; rc=$(run)
+for i in 1 2 3 4 5 6 7 8; do oldconfirmed "spj-2000-01-0${i}_023000.dump.age" "2000-01-0$i"; done
 printf 'spj-2000-01-01_023000.dump\nnot a backup name' > "$T/var/state/protected-backups"
 rc=$(run)
 check "a protection list with a line that is not a backup name: pruning refused (exit 1), nothing removed" \

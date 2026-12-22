@@ -271,6 +271,8 @@ if [ "$rc" != 0 ]; then
 	log "remote pruning skipped: this cycle was not fully successful"
 elif [ -n "$(ls -A "$PEND" 2>/dev/null)" ]; then
 	log "remote pruning skipped: an upload is still pending"; rc=1
+elif [ -e "$SPJ_VAR/state/protect-obligation" ] || [ -L "$SPJ_VAR/state/protect-obligation" ]; then
+	log "remote pruning paused: a protection obligation is open"
 elif [ -e "$SPJ_VAR/state/FAILED" ] || [ -e "$SPJ_VAR/state/IN_PROGRESS" ] || [ -e "$SPJ_VAR/state/PROTECT_FAILED" ] || [ -L "$SPJ_VAR/state/FAILED" ] || [ -L "$SPJ_VAR/state/IN_PROGRESS" ]; then
 	log "remote pruning paused: a deploy failure is open"
 elif [ -f "$SPJ_VAR/state/required-backups" ] && ! while IFS= read -r _rq || [ -n "$_rq" ]; do [ -z "$_rq" ] || grep -qxF "$_rq" "$PROTECT" 2>/dev/null || exit 1; done < "$SPJ_VAR/state/required-backups"; then

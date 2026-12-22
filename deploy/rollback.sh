@@ -206,8 +206,22 @@ fi
 echo "$out"
 fallback=$(one_field "$out" FALLBACK) || fallback=
 fallback_oid=$(one_field "$out" FALLBACK_OID) || fallback_oid=
-if [ -n "$fallback" ]; then
-	case "$fallback_oid" in "" | *[!0-9]*) fallback_oid= ;; esac
+# Exactly one name and one identity. An empty pair is allowed only when the live database was
+# proven absent before the swap. Anything else keeps writers stopped and does not start the API.
+if ! one_field "$out" FALLBACK >/dev/null || ! one_field "$out" FALLBACK_OID >/dev/null; then
+	echo "The swap did not print exactly one fallback name and one fallback identity; copies are kept." >&2
+	stopped
+	exit 3
+fi
+if [ "$live0" = none ]; then
+	if [ -n "$fallback" ] || [ -n "$fallback_oid" ]; then
+		echo "The swap printed a fallback although the live database was proven absent; copies are kept." >&2
+		stopped
+		exit 3
+	fi
+else
+	case "$fallback" in "" | *[!A-Za-z0-9_]*) echo "The fallback database name is missing or malformed; copies are kept." >&2; stopped; exit 3 ;; esac
+	case "$fallback_oid" in "" | *[!0-9]*) echo "The fallback database identity is missing or malformed; copies are kept." >&2; stopped; exit 3 ;; esac
 	if [ "$fallback_oid" != "$live0" ]; then
 		echo "The set-aside database identity is not the database this rollback started from; copies are kept." >&2
 		stopped

@@ -128,6 +128,17 @@ foid=$(printf '%s\n' "$out" | sed -n 's/^FALLBACK_OID=//p')
 if [ "$_fn" != 1 ] || [ "$_fo" != 1 ]; then
 	unresolved "the restore helper did not print exactly one fallback name and one fallback identity"
 fi
+# An empty pair is allowed only when this restore started with no live database. Any other missing,
+# malformed or mismatched pair keeps writers stopped and does not run the release.
+if [ "$id0" = none ]; then
+	if [ -n "$fallback" ] || [ -n "$foid" ]; then
+		unresolved "the restore helper printed a fallback although the live database was proven absent"
+	fi
+else
+	case "$fallback" in "" | *[!A-Za-z0-9_]*) unresolved "the fallback database name is missing or malformed" ;; esac
+	case "$foid" in "" | *[!0-9]*) unresolved "the fallback database identity is missing or malformed" ;; esac
+	[ "$foid" = "$id0" ] || unresolved "the fallback identity $foid is not the database this restore started from ($id0)"
+fi
 
 # A backup from an earlier version gets this version's migrations and historical updates; the API
 # itself never changes the database when it starts (docs/RELEASE.md).

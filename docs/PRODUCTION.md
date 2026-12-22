@@ -46,7 +46,7 @@ Found during the check (not in the list):
 | `/opt/spj-group-duet` | spjdeploy | Git checkout; `deploy.sh` checks out each deployed commit (detached). |
 | `/var/lib/spj-group-duet/config` | spjdeploy 750 | `compose.env` (domain, APP_ENV, folders, backup times), `api.env` (non-secret API settings), `offsite.env`, `allowed-ssh-keys` (approved keys with their roles). |
 | `/var/lib/spj-group-duet/secrets` | spjdeploy 700, files 600 | `compose.env` (superuser, runtime and maintenance passwords), `owner.env` (schema owner password), `api.env` (JWT_SECRET, MFA_ENCRYPTION_KEY, SMTP_PASSWORD). |
-| `/var/lib/spj-group-duet/state` | spjdeploy 750 | `current_commit`, `previous_commit`, `FAILED`, `IN_PROGRESS`, `protected-backups`, `required-backups`, `PROTECT_FAILED`, `rolled-back-commits`, `offsite-sent`, `deploy.lock`, `offsite.lock`. None of them may be a link (Correction Round 8: deploys, restores and rollbacks refuse). |
+| `/var/lib/spj-group-duet/state` | spjdeploy 750 | `current_commit`, `previous_commit`, `FAILED`, `IN_PROGRESS`, `protected-backups`, `required-backups`, `PROTECT_FAILED`, `protect-obligation`, `protect-hold`, `rolled-back-commits`, `offsite-sent`, `deploy.lock`, `offsite.lock`. None of them may be a link (Correction Round 8: deploys, restores and rollbacks refuse). |
 | `/var/lib/spj-group-duet/backups` | 10001 (the API user) | Database dumps (`plain/`, `meta/` inside). |
 | `/var/log/spj-group-duet` | spjdeploy 750 | `deploy.log` (one JSON line per deploy attempt), `deploy-*.log` (full output, last 50), `ssh-gate.log`, `disk.log`. |
 | Docker volume `spj_db-data` | Docker | PostgreSQL data. `caddy-data` holds the certificates. |
@@ -317,13 +317,17 @@ commit id to `rollback.sh`, which refuses a branch or other moving name. Success
 normal next deploy while an earlier marker is still open. The protected-backup list is rewritten with
 one name per line, including when the previous last line had no newline; a failed write is recorded
 as `backups_protected=NO` and in `state/PROTECT_FAILED`. Before a restore, rollback or release can
-put a backup at risk, its exact name is written to `state/required-backups` and to
-`state/protected-backups`. `resolve` refuses a
-malformed list, and it refuses while any required name is missing from `protected-backups`, even
-when the remaining lines are valid. Repair the list by adding those exact names. Do not change
-`backups_protected=NO` to yes by hand. After the names are listed, `resolve` checks the list and
-may clear the incident. An incident with no required backup and a trustworthy list can still be
-resolved. While protection cannot be proved, deploys and local and remote pruning stay blocked.
+put a backup at risk, its exact name is written first to `state/protect-obligation`, then to
+`state/required-backups` and `state/protected-backups`. The obligation is independent of those
+two lists: if both appends miss the same name, `resolve` still refuses until that name is listed.
+`resolve` refuses a malformed list, and it refuses while any required or obligated name is missing
+from `protected-backups`, even when the remaining lines are valid. Repair the list by adding those
+exact names. Do not change `backups_protected=NO` to yes by hand. After the names are listed,
+`resolve` checks the list and may clear the incident. Incident protections stay listed. An incident
+with no required backup and a trustworthy list can still be resolved. While protection cannot be
+proved, deploys and local and remote pruning stay blocked. A successful deploy or a verified clean
+back-out releases only that operation's temporary pre-deploy hold. Permanent, unknown and incident
+protections stay.
 Local and offsite pruning pause on an unreadable or malformed protection list. An offsite
 confirmation that is duplicated, conflicting or accompanied by a malformed row stays as written
 across later cycles, is not counted, and is not used to delete a copy, until it is reconciled by hand.
@@ -333,7 +337,12 @@ whole list untrusted: fresh unrelated backups are not confirmed or pruned until 
 removes or corrects that row by hand and runs the offsite copy again. Later size checks are
 metadata only; the digest is read from the remote bytes when a copy is sent. A restore or
 rollback restarts writers only when every `LIVE_UNCHANGED` line names the database identity
-bound before the operation and a fresh read returns that same identity. An automatic put-back
+bound before the operation and a fresh read returns that same identity. Before the swap renames
+anything, the original identity is read again and the fallback name must be free. After a
+successful swap, restore and rollback continue only when the fallback name and identity are one
+consistent pair for that original database. An empty pair is accepted only when the live database
+was proven absent. A missing, duplicate, malformed or mismatched pair keeps writers stopped, skips
+the release or the API start, and leaves the incident unresolved. An automatic put-back
 runs only when the fallback identity is that original identity, and the live identity is read
 again afterward. A missing, conflicting or changed identity keeps writers stopped and copies kept.
 

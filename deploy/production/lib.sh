@@ -154,7 +154,7 @@ state_write() {
 # resolve, restore and rollback refuse while any is, so no marker, record, list or lock is ever read
 # through or written through a link (a dangling IN_PROGRESS link would otherwise pass "no marker").
 state_links() {
-	for _spj_n in current_commit previous_commit FAILED IN_PROGRESS rolled-back-commits protected-backups required-backups PROTECT_FAILED deploy.lock offsite-sent offsite.lock; do
+	for _spj_n in current_commit previous_commit FAILED IN_PROGRESS rolled-back-commits protected-backups required-backups PROTECT_FAILED protect-obligation protect-hold deploy.lock offsite-sent offsite.lock; do
 		[ ! -L "$SPJ_STATE_DIR/$_spj_n" ] || echo "$SPJ_STATE_DIR/$_spj_n"
 	done
 }
@@ -179,8 +179,24 @@ protect_list_ok() {
 		protect_name "$_spj_p" || return 1
 	done < "$1"
 }
-# protect_add FILE NAME: append NAME without joining it to a previous line that had no newline.
-# Existing names stay. The complete list is read back before success.
+# protect_names_kept FILE COPY: every name in COPY is still an exact line of FILE.
+protect_names_kept() {
+	[ -f "$2" ] || return 0
+	while IFS= read -r _spj_p || [ -n "$_spj_p" ]; do
+		[ -n "$_spj_p" ] || return 1
+		grep -qxF "$_spj_p" "$1" || return 1
+	done < "$2"
+}
+# protect_restore FILE COPY: put the saved original back. COPY empty means the list did not exist.
+protect_restore() {
+	if [ -n "$2" ] && [ -f "$2" ]; then
+		mv -f "$2" "$1" || return 1
+	else
+		rm -f "$1" || return 1
+	fi
+}
+# protect_add FILE NAME: copy the old list, prove the copy matches, build the new list, validate it,
+# and only then publish. A failed read, copy, write, rename or readback leaves the original names.
 protect_add() {
 	_spj_f=$1 _spj_n=$2
 	protect_name "$_spj_n" || return 1
@@ -191,26 +207,93 @@ protect_add() {
 		return
 	fi
 	_spj_old=
-	if [ -f "$_spj_f" ]; then
+	if [ -e "$_spj_f" ]; then
+		[ -f "$_spj_f" ] || return 1
 		_spj_old=$(mktemp "$_spj_f.old.XXXXXX" 2>/dev/null) || return 1
-		while IFS= read -r _spj_p || [ -n "$_spj_p" ]; do
-			printf '%s\n' "$_spj_p"
-		done < "$_spj_f" > "$_spj_old" || { rm -f "$_spj_old"; return 1; }
+		cp "$_spj_f" "$_spj_old" || { rm -f "$_spj_old"; return 1; }
+		cmp -s "$_spj_f" "$_spj_old" || { rm -f "$_spj_old"; return 1; }
+		protect_list_ok "$_spj_old" || { rm -f "$_spj_old"; return 1; }
 	fi
 	_spj_t=$(mktemp "$_spj_f.XXXXXX" 2>/dev/null) || { rm -f "$_spj_old"; return 1; }
 	{
-		[ -z "$_spj_old" ] || cat "$_spj_old"
+		if [ -n "$_spj_old" ]; then
+			while IFS= read -r _spj_p || [ -n "$_spj_p" ]; do
+				printf '%s\n' "$_spj_p"
+			done < "$_spj_old" || exit 1
+		fi
 		printf '%s\n' "$_spj_n"
 	} > "$_spj_t" || { rm -f "$_spj_t" "$_spj_old"; return 1; }
+	protect_list_ok "$_spj_t" || { rm -f "$_spj_t" "$_spj_old"; return 1; }
+	grep -qxF "$_spj_n" "$_spj_t" || { rm -f "$_spj_t" "$_spj_old"; return 1; }
+	protect_names_kept "$_spj_t" "$_spj_old" || { rm -f "$_spj_t" "$_spj_old"; return 1; }
 	mv -f "$_spj_t" "$_spj_f" || { rm -f "$_spj_t" "$_spj_old"; return 1; }
-	protect_list_ok "$_spj_f" || { rm -f "$_spj_old"; return 1; }
-	grep -qxF "$_spj_n" "$_spj_f" || { rm -f "$_spj_old"; return 1; }
-	if [ -n "$_spj_old" ]; then
-		while IFS= read -r _spj_p || [ -n "$_spj_p" ]; do
-			grep -qxF "$_spj_p" "$_spj_f" || { rm -f "$_spj_old"; return 1; }
-		done < "$_spj_old"
+	if ! protect_list_ok "$_spj_f" || ! grep -qxF "$_spj_n" "$_spj_f" || ! protect_names_kept "$_spj_f" "$_spj_old"; then
+		protect_restore "$_spj_f" "$_spj_old" || true
 		rm -f "$_spj_old"
+		return 1
 	fi
+	rm -f "$_spj_old"
+	return 0
+}
+# obligation_add NAME: independent proof, written before either list is appended. Resolve, deploy
+# and pruning stay blocked until every obligated name is listed in protected-backups.
+obligation_add() {
+	protect_name "$1" || return 1
+	[ ! -L "$SPJ_STATE_DIR/protect-obligation" ] || return 1
+	protect_add "$SPJ_STATE_DIR/protect-obligation" "$1"
+}
+# obligation_open: an obligation file exists and is not yet proven by the protection list.
+obligation_open() {
+	_spj_ob="$SPJ_STATE_DIR/protect-obligation"
+	[ -e "$_spj_ob" ] || [ -L "$_spj_ob" ] || return 1
+	[ ! -L "$_spj_ob" ] && [ -f "$_spj_ob" ] && [ -r "$_spj_ob" ] || return 0
+	protect_list_ok "$_spj_ob" || return 0
+	while IFS= read -r _spj_p || [ -n "$_spj_p" ]; do
+		[ -n "$_spj_p" ] || return 0
+		grep -qxF "$_spj_p" "$SPJ_STATE_DIR/protected-backups" 2>/dev/null || return 0
+	done < "$_spj_ob"
+	return 1
+}
+# hold_note NAME: remember a name this operation is protecting only for itself. A name that was
+# already listed stays a permanent or incident protection and is not recorded here.
+hold_note() {
+	protect_name "$1" || return 1
+	if [ -f "$SPJ_STATE_DIR/protected-backups" ] && grep -qxF "$1" "$SPJ_STATE_DIR/protected-backups"; then
+		return 0
+	fi
+	[ ! -L "$SPJ_STATE_DIR/protect-hold" ] || return 1
+	protect_add "$SPJ_STATE_DIR/protect-hold" "$1"
+}
+# hold_release: drop only this operation's temporary holds. Other names stay.
+hold_release() {
+	_spj_hold="$SPJ_STATE_DIR/protect-hold"
+	_spj_prot="$SPJ_STATE_DIR/protected-backups"
+	[ -e "$_spj_hold" ] || [ -L "$_spj_hold" ] || return 0
+	[ ! -L "$_spj_hold" ] && [ -f "$_spj_hold" ] || return 1
+	protect_list_ok "$_spj_hold" || return 1
+	if [ -e "$_spj_prot" ] || [ -L "$_spj_prot" ]; then
+		protect_list_ok "$_spj_prot" || return 1
+		_spj_t=$(mktemp "$_spj_prot.XXXXXX" 2>/dev/null) || return 1
+		: > "$_spj_t" || { rm -f "$_spj_t"; return 1; }
+		while IFS= read -r _spj_line || [ -n "$_spj_line" ]; do
+			[ -n "$_spj_line" ] || { rm -f "$_spj_t"; return 1; }
+			if grep -qxF "$_spj_line" "$_spj_hold"; then
+				continue
+			fi
+			printf '%s\n' "$_spj_line" >> "$_spj_t" || { rm -f "$_spj_t"; return 1; }
+		done < "$_spj_prot"
+		protect_list_ok "$_spj_t" || { rm -f "$_spj_t"; return 1; }
+		mv -f "$_spj_t" "$_spj_prot" || { rm -f "$_spj_t"; return 1; }
+		protect_list_ok "$_spj_prot" || return 1
+	fi
+	rm -f "$_spj_hold"
+	return 0
+}
+# clean_close: verified success or verified clean back-out. Temporary holds of this operation go;
+# the obligation goes only after those holds are released. Incident names that were already listed stay.
+clean_close() {
+	hold_release || return 1
+	rm -f "$SPJ_STATE_DIR/required-backups" "$SPJ_STATE_DIR/PROTECT_FAILED" "$SPJ_STATE_DIR/protect-obligation"
 	return 0
 }
 # sum_text TEXT NAME: the digest of TEXT when it is exactly one checksum record for NAME

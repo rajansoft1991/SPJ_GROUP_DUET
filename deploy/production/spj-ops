@@ -228,6 +228,11 @@ reason=spj-ops $cmd of $name started" || {
 		wrote_progress=1
 	fi
 	# Record the recovery backup before the risky script runs, so a later failure still names it.
+	obligation_add "$name" || {
+		rm -f "$staged"
+		echo "the required backup $name could not be recorded as an obligation; nothing was changed" >&2
+		exit 1
+	}
 	protect_add "$SPJ_STATE_DIR/required-backups" "$name" || {
 		rm -f "$staged"
 		echo "the required backup $name could not be recorded; nothing was changed" >&2
@@ -298,7 +303,7 @@ reason=spj-ops $cmd of $name is unresolved (exit $rc): $1" ||
 			audit_line "manual-$cmd"
 			[ "$wrote_progress" = 0 ] || rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
 			if [ ! -e "$SPJ_STATE_DIR/FAILED" ] && [ ! -e "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
-				rm -f "$SPJ_STATE_DIR/required-backups" "$SPJ_STATE_DIR/PROTECT_FAILED"
+				rm -f "$SPJ_STATE_DIR/required-backups" "$SPJ_STATE_DIR/PROTECT_FAILED" "$SPJ_STATE_DIR/protect-obligation"
 			fi
 			if [ -e "$SPJ_STATE_DIR/FAILED" ] || [ -e "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
 				echo "deploy record: current commit ${to:-unknown} (was ${from:-none}); an earlier marker is still open, so the next deploy does not run normally"
@@ -312,7 +317,7 @@ reason=spj-ops $cmd of $name is unresolved (exit $rc): $1" ||
 		refused)
 			[ "$wrote_progress" = 0 ] || rm -f "$SPJ_STATE_DIR/IN_PROGRESS"
 			if [ ! -e "$SPJ_STATE_DIR/FAILED" ] && [ ! -e "$SPJ_STATE_DIR/IN_PROGRESS" ]; then
-				rm -f "$SPJ_STATE_DIR/required-backups"
+				rm -f "$SPJ_STATE_DIR/required-backups" "$SPJ_STATE_DIR/protect-obligation"
 			fi
 			exit 1
 			;;

@@ -311,6 +311,10 @@ prune() {
 		log "pruning paused: a deploy failure is open or the state folder cannot be read"
 		return 0
 	fi
+	if [ -e /state/protect-obligation ] || [ -L /state/protect-obligation ]; then
+		log "pruning paused: a protection obligation is open"
+		return 0
+	fi
 	if [ -f /state/required-backups ]; then
 		while IFS= read -r _rq || [ -n "$_rq" ]; do
 			[ -n "$_rq" ] || continue

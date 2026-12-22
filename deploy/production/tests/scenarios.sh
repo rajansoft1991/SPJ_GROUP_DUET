@@ -334,6 +334,9 @@ if want second; then
 	check "second deploy: gate status works" bash -c "SSH_ORIGINAL_COMMAND=status sh $P/ssh-gate.sh deploy-key | grep -q 'current commit:  $tip'"
 	check "second deploy: predeploy backup recorded" bash -c "tail -n 1 $SPJ_LOG_DIR/deploy.log | grep -q '\"backup\":\"spj-predeploy-'"
 	check "second deploy: serving" serving
+	pre=$(sed -n 's/.*"backup":"\([^"]*\)".*/\1/p' "$SPJ_LOG_DIR/deploy.log" | tail -n 1)
+	check "second deploy: this operation's temporary predeploy hold is released" \
+		bash -c "! grep -qxF '$pre' $SPJ_VAR/state/protected-backups 2>/dev/null && [ ! -e $SPJ_VAR/state/protect-hold ] && [ ! -e $SPJ_VAR/state/protect-obligation ]"
 fi
 
 if want stale; then

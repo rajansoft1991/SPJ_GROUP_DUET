@@ -5,8 +5,8 @@ Never put secrets, passwords, tokens or real business data here.
 | Field | Entry |
 |---|---|
 | Task, branch and PR | INFRA-01, `infra/production-ci-cd`, PR "INFRA-01: Secure Production Deployment and Automated CI/CD" |
-| Current developer and reviewer | CURSOR-R10-46 since 2026-12-20T16:03:10Z, taking over from CLAUDE at `9dd02a3de31edc59d81f02022c046c50ad77166c`. Reviewer: CODEX-2 (Round 9 HOLD; independent re-review required after Round 10). |
-| Previous pushed full SHA | `5a69ec1c1537b8a9ad9cfc587335e52a82670fda` (consolidated failure audit, CI green). This checkpoint records that evidence and changes docs only. Takeover starting SHA `9dd02a3de31edc59d81f02022c046c50ad77166c`. Baseline for the previous five findings: `2427dbbd2c213139e237135a964de6be061b0127`. Reviewed baseline for this audit: `d11bacd9652c280cf18802c74f32fb3981b8a65e`. |
+| Current developer and reviewer | CURSOR-20261222-infra46 since 2026-12-22T17:00:15Z, taking over from CURSOR-R10-46. Independent review is still required. The author cannot approve. |
+| Previous pushed full SHA | `0802fbcc79882e5743e08e0e129a4d9a497dcda4` (docs-only evidence head; CI 50710868013 and infra 50710868016 green). Prior code head `5a69ec1c1537b8a9ad9cfc587335e52a82670fda`. This checkpoint fixes the four recovery and retention gaps below. |
 | Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44) |
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
@@ -326,6 +326,19 @@ Status: proven = assertion ran on this code; simulated = stand-in Docker, databa
 
 Local checks on `0b738acd0087e247d0cdae7e61e204385ba38361`: restore 83/83 part 1 and 19/19 part 2; offsite stand-in 72/72; offsite real rclone 55/55 with 3 fault-injection SKIPs; backup 67/67; static 143/143; dbproof 9/9; scenario safety 30/30 with takeover SKIP because production-like `spj-db-1` already existed; scenarios 209/209; ShellCheck clean; compose check and both Caddyfiles valid. The same scenarios passed 209/209 again on `5a69ec1c1537b8a9ad9cfc587335e52a82670fda`. The interrupt wait is 300 s so a slow image build still reaches the migration before the kill. GitHub on `5a69ec1c1537b8a9ad9cfc587335e52a82670fda`: [CI run 50706791619](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/50706791619) 8/8; [infra run 50706791613](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/50706791613): static 143/143, backup 67/67, offsite 72/72, real rclone 55/55 with 3 SKIPs, restore 102/102, dbproof 9/9, scenario safety 34/34, scenarios 209/209. This evidence commit is docs only.
 
+## Recovery and retention gaps on 0802fbc
+
+"Old" is `0802fbcc79882e5743e08e0e129a4d9a497dcda4`. Isolated synthetic fixtures only. No live server, real data, credentials or deployment. Previous safeguards stay.
+
+| # | Finding | Old (0802fbc) | Correction | Tests |
+|---|---|---|---|---|
+| 1 | Restore and rollback continued after a mismatched or empty fallback pair | **Reproduced** (stand-in): fallback OID 222 with original 16384 still ran the release and started writers; an empty pair did the same; rollback with no fallback pair started the API. | Swap rechecks the original identity and requires a free fallback name before rename, then proves the set-aside OID. Restore and rollback accept one consistent pair, or an empty pair only when the live database was proven absent. Anything else keeps writers stopped and does not release or start. | Restore part 1 and rollback stand-in; PostgreSQL 17 occupied fallback name and race. |
+| 2 | Resolve cleared an incident when both lists missed the same append | **Reproduced**: `FAILED` with `backups_protected=yes`, no required list and no `PROTECT_FAILED`, resolve cleared the marker. | `protect-obligation` is written before either list. Resolve, deploy and local and remote pruning stay blocked until every obligated name is listed. Nested names, a crash and a zero-obligation control are covered. | Restore part 1 resolve cases. |
+| 3 | Protection list append | Old append already kept a missing newline and an unreadable list. A partial copy was not separately proven. | The old list is copied and compared before publish. A failed read, copy, write, rename or readback keeps the original names. | Partial copy, missing newline, duplicate, failed rename. |
+| 4 | Successful deploy left its pre-deploy backup permanently protected | Code inspection and the new scenario check: success removed `required-backups` and left the name in `protected-backups`. | `protect-hold` records only this operation's new temporary names. Clean success and verified clean back-out release those holds. Permanent, unknown and incident names stay. | Backup prune of five expired copies; offsite obligation pause; scenario after the second deploy. |
+
+Local checks on this working tree before the push: restore 121/121; backup 69/69; offsite stand-in 73/73; real rclone 56/56 with 3 fault-injection SKIPs; static 143/143; dbproof 9/9; scenario safety 30/30 with takeover SKIP because production-like `spj-db-1` already existed; ShellCheck clean. Isolated Docker scenarios are recorded after they finish on the pushed SHA. F30 integration with #45 stays pending until #45 is merged and main is green. #45 and #47 were not imported.
+
 ## Next action
 
-Independent review of this head (the author cannot approve). Automatic deploy stays off. No merge, VPS or deployment.
+Independent review of this head (the author cannot approve). Automatic deploy stays off. No merge, VPS or deployment. F30 integration with #45 waits for that merge and green main.

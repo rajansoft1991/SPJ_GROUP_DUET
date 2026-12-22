@@ -132,6 +132,51 @@ SH
 	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" UP_FAIL=1 rs
 	check "restore.sh: restart after a successful swap failed: NOT started as success, exit 3" \
 		bash -c "[ \$(cat $T/p1/rc) = 3 ] && grep -q 'RESTORE UNRESOLVED' $T/p1/out"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=222" RELEASE_RC=0 rs
+	check "restore.sh: fallback identity 222 is not the original 16384: no release, writers stay stopped" \
+		bash -c "! grep -q ' api -release' $T/p1/log && ! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ]"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=\nFALLBACK_OID=" RELEASE_RC=0 rs
+	check "restore.sh: empty fallback pair with a live original: no release, writers stay stopped" \
+		bash -c "! grep -q ' api -release' $T/p1/log && ! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ]"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=not-a-number" RELEASE_RC=0 rs
+	check "restore.sh: malformed fallback identity: no release, writers stay stopped" \
+		bash -c "! grep -q ' api -release' $T/p1/log && ! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ]"
+	ID_BEFORE=none ID_AFTER=none PREP_RC=0 PREP_OUT="FALLBACK=\nFALLBACK_OID=" RELEASE_RC=0 rs
+	check "restore.sh: empty fallback pair only when the live database was proven absent: release runs, exit 0" \
+		bash -c "grep -q ' api -release' $T/p1/log && grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 0 ]"
+	# protect_add keeps the original names when the old list cannot be copied in full.
+	mkdir -p "$T/p1/prot"
+	. "$repo/deploy/production/lib.sh"
+	printf 'A.dump\nB.dump\n' > "$T/p1/prot/list"
+	mkdir -p "$T/p1/prot/bin"
+	cat > "$T/p1/prot/bin/cp" <<'SH'
+#!/bin/sh
+# partial copy: only the first line
+head -n 1 "$1" > "$2"
+SH
+	chmod +x "$T/p1/prot/bin/cp"
+	PATH="$T/p1/prot/bin:$PATH" protect_add "$T/p1/prot/list" C.dump && prc=0 || prc=1
+	check "protect_add: a partial copy of [A,B] does not publish C and keeps A and B" \
+		bash -c "[ $prc = 1 ] && grep -qx A.dump $T/p1/prot/list && grep -qx B.dump $T/p1/prot/list && ! grep -qx C.dump $T/p1/prot/list"
+	printf 'A.dump\nB.dump' > "$T/p1/prot/list"
+	protect_add "$T/p1/prot/list" C.dump
+	check "protect_add: a last line without a newline keeps A and B and adds C" \
+		bash -c "grep -qx A.dump $T/p1/prot/list && grep -qx B.dump $T/p1/prot/list && grep -qx C.dump $T/p1/prot/list"
+	protect_add "$T/p1/prot/list" C.dump
+	check "protect_add: a duplicate name stays one line and keeps the originals" \
+		bash -c "[ \$(grep -cx C.dump $T/p1/prot/list) = 1 ] && grep -qx A.dump $T/p1/prot/list && grep -qx B.dump $T/p1/prot/list"
+	cat > "$T/p1/prot/bin/mv" <<'SH'
+#!/bin/sh
+echo "mv: simulated failure" >&2
+exit 1
+SH
+	chmod +x "$T/p1/prot/bin/mv"
+	printf 'A.dump\nB.dump\n' > "$T/p1/prot/list"
+	PATH="$T/p1/prot/bin:$PATH" protect_add "$T/p1/prot/list" C.dump && prc=0 || prc=1
+	check "protect_add: a failed rename keeps A and B and does not publish C" \
+		bash -c "[ $prc = 1 ] && grep -qx A.dump $T/p1/prot/list && grep -qx B.dump $T/p1/prot/list && ! grep -qx C.dump $T/p1/prot/list"
+	rm -f "$T/p1/prot/bin/mv" "$T/p1/prot/bin/cp"
+	unset SPJ_ROOT SPJ_VAR SPJ_LOG_DIR SPJ_CONFIG_DIR SPJ_SECRETS_DIR SPJ_STATE_DIR SPJ_BACKUP_DIR
 fi
 
 # --- Part 1b: rollback.sh staging OID, and spj-ops durable markers --------------------------------
@@ -170,6 +215,7 @@ case "\$*" in
 		if [ -n "\${SWAP_UNCHANGED:-}" ]; then echo "LIVE_UNCHANGED=\$(cat "\$LIVEF")"; exit 1; fi
 		if [ -n "\${SWAP_CHANGED:-}" ]; then echo 444 > "\$LIVEF"; echo "swap failed"; exit 1; fi
 		echo 111 > "\$LIVEF"
+		if [ -n "\${SWAP_OUT+x}" ]; then printf '%b' "\$SWAP_OUT"; exit 0; fi
 		printf 'FALLBACK=spj_before_restore_1\nFALLBACK_OID=222\n'; exit 0 ;;
 	*"migrate-only"*) echo "MIGRATE \$*" >> "\$LOG"; exit 0 ;;
 	*"up -d web caddy"*) [ -z "\${WEB_FAIL:-}" ] || exit 1; exit 0 ;;
@@ -187,9 +233,10 @@ SH
 			OID_PRINT_FAIL="${OID_PRINT_FAIL:-}" OID_DUP="${OID_DUP:-}" OID_RAW="${OID_RAW:-}" \
 			LIVE_FAIL="${LIVE_FAIL:-}" LIVE_RAW="${LIVE_RAW:-}" \
 			SWAP_LOST="${SWAP_LOST:-}" SWAP_UNCHANGED="${SWAP_UNCHANGED:-}" SWAP_CHANGED="${SWAP_CHANGED:-}" \
+			${SWAP_OUT+SWAP_OUT="$SWAP_OUT"} \
 			sh ./rollback.sh "$T/rb/backup.dump" "${RBREF:-$rbcommit}") > "$T/rb/out" 2>&1
 		echo $? > "$T/rb/rc"
-		unset STAGE_OID STAGE_PRINT OID_FAIL OID_AFTER_MIGRATE WEB_FAIL OID_PRINT_FAIL OID_DUP OID_RAW LIVE_FAIL LIVE_RAW SWAP_LOST SWAP_UNCHANGED SWAP_CHANGED LIVE0 RBREF
+		unset STAGE_OID STAGE_PRINT OID_FAIL OID_AFTER_MIGRATE WEB_FAIL OID_PRINT_FAIL OID_DUP OID_RAW LIVE_FAIL LIVE_RAW SWAP_LOST SWAP_UNCHANGED SWAP_CHANGED SWAP_OUT LIVE0 RBREF
 	}
 	STAGE_OID=444 rb
 	check "rollback.sh: swap is called with the original staging OID" \
@@ -248,6 +295,15 @@ SH
 	RBREF=HEAD rb
 	check "rollback.sh: mutable ref HEAD is refused before any database change" \
 		bash -c "[ \$(cat $T/rb/rc) != 0 ] && ! grep -q 'swap spj_restore_1' $T/rb/log && ! grep -q 'stop api' $T/rb/log"
+	SWAP_OUT='' rb
+	check "rollback.sh: swap success without a fallback pair does not start the API" \
+		bash -c "[ \$(cat $T/rb/rc) = 3 ] && ! grep -q 'up -d api' $T/rb/log"
+	SWAP_OUT='FALLBACK=spj_before_restore_1\nFALLBACK_OID=999\n' rb
+	check "rollback.sh: fallback identity 999 is not the original 222: API not started" \
+		bash -c "[ \$(cat $T/rb/rc) = 3 ] && ! grep -q 'up -d api' $T/rb/log"
+	SWAP_OUT='FALLBACK=\nFALLBACK_OID=\n' rb
+	check "rollback.sh: empty fallback pair with a live original does not start the API" \
+		bash -c "[ \$(cat $T/rb/rc) = 3 ] && ! grep -q 'up -d api' $T/rb/log"
 
 	# spj-ops restore with stand-in docker: durable marker before the script, FAILED on uncertainty,
 	# existing FAILED kept, writers never inferred as stopped.
@@ -593,6 +649,48 @@ SH
 	printf 'RESOLVED\n' | script -qc "env SPJ_ROOT=$T/real/root SPJ_VAR=$T/real/var SPJ_LOG_DIR=$T/real/log sh $repo/deploy/production/deploy.sh resolve" /dev/null > "$T/real/b2b.res" 2>&1 || true
 	check "B2: resolve does not clear the incident while the required backup is unprotected" \
 		bash -c "[ -e $T/real/var/state/IN_PROGRESS ] || [ -e $T/real/var/state/FAILED ]"
+
+	# Both lists missed the same append. The obligation is the independent proof.
+	rm -f "$T/real/var/state/IN_PROGRESS" "$T/real/var/state/FAILED" "$T/real/var/state/required-backups" "$T/real/var/state/PROTECT_FAILED" "$T/real/var/state/protect-obligation"
+	printf 'time=2026-12-22T00:00:00Z\ncommit=0123456789abcdef0123456789abcdef01234567\nbackups_protected=yes\nreason=both lists missed\n' > "$T/real/var/state/FAILED"
+	printf 'spj-predeploy-2026-12-01_100000-aaaaaaaaaaaa.dump\n' > "$T/real/var/state/protected-backups"
+	printf '%s\n' "$N2" > "$T/real/var/state/protect-obligation"
+	printf 'RESOLVED\n' | script -qc "env SPJ_ROOT=$T/real/root SPJ_VAR=$T/real/var SPJ_LOG_DIR=$T/real/log sh $repo/deploy/production/deploy.sh resolve" /dev/null > "$T/real/ob.res" 2>&1 || true
+	check "resolve refuses when both lists missed the obligated backup" \
+		bash -c "[ -e $T/real/var/state/FAILED ] && grep -qxF $N2 $T/real/var/state/protect-obligation"
+	printf '%s\n' "$N2" >> "$T/real/var/state/protected-backups"
+	printf 'RESOLVED\n' | script -qc "env SPJ_ROOT=$T/real/root SPJ_VAR=$T/real/var SPJ_LOG_DIR=$T/real/log sh $repo/deploy/production/deploy.sh resolve" /dev/null > "$T/real/ob.ok" 2>&1 || true
+	check "resolve clears the incident after the obligated name is listed, and keeps the protection" \
+		bash -c "[ ! -e $T/real/var/state/FAILED ] && [ ! -e $T/real/var/state/protect-obligation ] && grep -qxF $N2 $T/real/var/state/protected-backups"
+	# Nested obligation: one of two names missing.
+	printf 'time=2026-12-22T00:00:00Z\ncommit=0123456789abcdef0123456789abcdef01234567\nbackups_protected=yes\nreason=nested\n' > "$T/real/var/state/FAILED"
+	printf '%s\n%s\n' "$N2" "spj-predeploy-2026-12-04_100000-dddddddddddd.dump" > "$T/real/var/state/protect-obligation"
+	printf 'RESOLVED\n' | script -qc "env -u SPJ_STATE_DIR SPJ_ROOT=$T/real/root SPJ_VAR=$T/real/var SPJ_LOG_DIR=$T/real/log sh $repo/deploy/production/deploy.sh resolve" /dev/null > "$T/real/ob.nest" 2>&1 || true
+	check "resolve refuses a nested obligation while one name is missing" \
+		bash -c "[ -e $T/real/var/state/FAILED ] || { cat $T/real/ob.nest; exit 1; }"
+	# Crash: interrupted marker and an obligation, neither list written.
+	rm -f "$T/real/var/state/FAILED" "$T/real/var/state/protected-backups" "$T/real/var/state/required-backups"
+	printf '2026-12-22T00:00:00Z 0123456789abcdef0123456789abcdef01234567\n' > "$T/real/var/state/IN_PROGRESS"
+	printf '%s\n' "$N2" > "$T/real/var/state/protect-obligation"
+	printf 'RESOLVED\n' | script -qc "env SPJ_ROOT=$T/real/root SPJ_VAR=$T/real/var SPJ_LOG_DIR=$T/real/log sh $repo/deploy/production/deploy.sh resolve" /dev/null > "$T/real/ob.crash" 2>&1 || true
+	check "resolve refuses a crash that left an obligation and no protection list" \
+		bash -c "[ -e $T/real/var/state/IN_PROGRESS ]"
+	# Zero-obligation control.
+	rm -f "$T/real/var/state/IN_PROGRESS" "$T/real/var/state/protect-obligation" "$T/real/var/state/required-backups" "$T/real/var/state/PROTECT_FAILED"
+	printf 'time=2026-12-22T00:00:00Z\ncommit=0123456789abcdef0123456789abcdef01234567\nbackups_protected=yes\nreason=none\n' > "$T/real/var/state/FAILED"
+	printf 'spj-predeploy-2026-12-01_100000-aaaaaaaaaaaa.dump\n' > "$T/real/var/state/protected-backups"
+	printf 'RESOLVED\n' | script -qc "env SPJ_ROOT=$T/real/root SPJ_VAR=$T/real/var SPJ_LOG_DIR=$T/real/log sh $repo/deploy/production/deploy.sh resolve" /dev/null > "$T/real/ob.zero" 2>&1 || true
+	check "resolve accepts a valid zero-obligation incident" \
+		bash -c "[ ! -e $T/real/var/state/FAILED ] && grep -q resolved $T/real/ob.zero"
+	# Temporary hold release keeps a permanent name and drops only this operation's hold.
+	. "$repo/deploy/production/lib.sh"
+	SPJ_STATE_DIR=$T/real/var/state
+	printf 'permanent.dump\nhold.dump\n' > "$SPJ_STATE_DIR/protected-backups"
+	printf 'hold.dump\n' > "$SPJ_STATE_DIR/protect-hold"
+	hold_release
+	check "clean close releases only this operation's temporary hold" \
+		bash -c "grep -qx permanent.dump $T/real/var/state/protected-backups && ! grep -qx hold.dump $T/real/var/state/protected-backups && [ ! -e $T/real/var/state/protect-hold ]"
+	unset SPJ_ROOT SPJ_VAR SPJ_LOG_DIR SPJ_CONFIG_DIR SPJ_SECRETS_DIR SPJ_STATE_DIR SPJ_BACKUP_DIR
 fi
 
 # --- Part 2: restore-db.sh under the container shell --------------------------------------------------
@@ -720,6 +818,26 @@ SH
 	rdbx "" 0 swap spj_restore_20300101000013 "$soid"
 	check "swap: control, the recorded staging identity is promoted and the old live database kept" \
 		bash -c "[ \$(cat $T/rc) = 0 ] && [ '$(liveoid)' = '$soid' ] && grep -q '^FALLBACK_OID=$o0' $T/o"
+	# Put the original live database back, then occupy the fallback name before the swap.
+	foid=$(ps_ "SELECT oid FROM pg_database WHERE datname = 'spj_before_restore_20300101000013'")
+	ps_ "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'spj' AND pid <> pg_backend_pid()" >/dev/null
+	rdbx "" 0 rollback spj_before_restore_20300101000013 "$foid"
+	o0=$(liveoid)
+	rdbx "" 20300101000014 stage /tmp/good.dump
+	soid=$(sed -n 's/^STAGING_OID=//p' "$T/o")
+	ps_ "CREATE DATABASE spj_before_restore_20300101000014" >/dev/null
+	rdbx "" 20300101000014 swap spj_restore_20300101000014 "$soid"
+	check "swap: an occupied fallback name is refused before the live database is renamed" \
+		bash -c "[ \$(cat $T/rc) != 0 ] && [ '$(liveoid)' = '$o0' ]"
+	ps_ "DROP DATABASE spj_before_restore_20300101000014" >/dev/null
+	# Race: another session creates the fallback name while the swap is starting.
+	( ps_ "CREATE DATABASE spj_before_restore_20300101000014" >/dev/null ) &
+	race=$!
+	rdbx "" 20300101000014 swap spj_restore_20300101000014 "$soid"
+	wait "$race" || true
+	live_now=$(liveoid)
+	check "swap race on the fallback name: the original database is not lost" \
+		bash -c "[ '$live_now' = '$o0' ] || [ \"\$(docker exec -u postgres $C psql -X -U spj -d postgres -Atc \"SELECT oid FROM pg_database WHERE datname='spj_before_restore_20300101000014'\")\" = '$o0' ]"
 fi
 
 echo

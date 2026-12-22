@@ -136,6 +136,17 @@ rm -f "$T/state/protected-backups"
 old_pre; printf 'not a backup name\n' > "$T/state/protected-backups"; KEEP=1 STATE=1 run "" prune
 check "prune when the protection list holds a malformed name: paused, nothing removed" bash -c "[ \"$(pre_count)\" = 6 ] && grep -q 'pruning paused' $T/out"
 rm -f "$T/state/protected-backups"
+old_pre
+printf 'spj-predeploy-2000-01-01_000000-aaaaaaaaaaaa.dump\n' > "$T/state/protect-obligation"
+KEEP=1 STATE=1 run "" prune
+check "prune while a protection obligation is open: paused, five expired copies stay" bash -c "[ \"$(pre_count)\" = 6 ] && grep -q 'protection obligation' $T/out"
+rm -f "$T/state/protect-obligation"
+old_pre
+printf 'spj-predeploy-2000-01-02_000000-aaaaaaaaaaaa.dump\n' > "$T/state/protected-backups"
+KEEP=1 STATE=1 run "" prune
+check "five expired pre-deploy copies: newest 3 and the permanent protection stay, the others go" \
+	bash -c "[ \"$(pre_count)\" = 4 ] && docker run --rm -v $T/b:/b postgres:17-alpine test -f /b/spj-predeploy-2000-01-02_000000-aaaaaaaaaaaa.dump"
+rm -f "$T/state/protected-backups"
 
 # Correction Round 8: concurrent and interrupted operations. Same-second names never collide, a failed
 # operation never removes another one's backup or checksum, and an interrupted one publishes nothing.
