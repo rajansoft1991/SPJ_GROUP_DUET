@@ -187,6 +187,7 @@ function UnitDialog({ unit, onClose }: { unit: UnitOfMeasure | null; onClose: ()
     },
   });
   const submit = () => {
+    if (save.isPending) return;
     setTried(true);
     if (!unit && unitCodeProblem(code, true)) return;
     save.mutate();
@@ -232,14 +233,15 @@ function UnitDialog({ unit, onClose }: { unit: UnitOfMeasure | null; onClose: ()
             id="uom-code"
             className="font-mono uppercase"
             required
-            disabled={!!unit}
+            disabled={!!unit || save.isPending}
             value={code}
             aria-invalid={!!codeError}
+            aria-describedby={codeError ? "uom-code-error" : "uom-code-hint"}
             onChange={(e) => setCode(e.target.value.toUpperCase())}
           />
         </Field>
         <Field label="Name" htmlFor="uom-name" error={errors.name}>
-          <Input id="uom-name" maxLength={60} required value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
+          <Input id="uom-name" maxLength={60} required disabled={save.isPending} value={name} aria-invalid={!!errors.name} aria-describedby={errors.name ? "uom-name-error" : undefined} onChange={(e) => setName(e.target.value)} />
         </Field>
         <button type="submit" className="hidden" />
       </form>

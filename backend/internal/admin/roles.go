@@ -242,10 +242,10 @@ type roleInput struct {
 func (in *roleInput) check() map[string]string {
 	in.Name, in.Description = strings.TrimSpace(in.Name), strings.TrimSpace(in.Description)
 	f := map[string]string{}
-	if len(in.Name) < 2 || len(in.Name) > 60 {
+	if httpx.CharCount(in.Name) < 2 || httpx.CharCount(in.Name) > 60 {
 		f["name"] = "Use 2 to 60 characters."
 	}
-	if len(in.Description) > 200 {
+	if httpx.CharCount(in.Description) > 200 {
 		f["description"] = "Keep it under 200 characters."
 	}
 	return f

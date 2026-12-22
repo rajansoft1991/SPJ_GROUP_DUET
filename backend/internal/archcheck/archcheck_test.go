@@ -47,7 +47,7 @@ func TestModulesDocDiagram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := string(b)
+	doc := strings.ReplaceAll(string(b), "\r\n", "\n")
 	i, j := strings.Index(doc, beginMark), strings.Index(doc, endMark)
 	if i < 0 || j < i {
 		t.Fatalf("%s has no diagram markers", modulesDoc)

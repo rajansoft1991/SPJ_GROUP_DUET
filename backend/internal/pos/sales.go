@@ -389,7 +389,7 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 	}
 	name := strings.TrimSpace(in.CustomerName)
 	phone := strings.ReplaceAll(strings.TrimSpace(in.CustomerPhone), " ", "")
-	if len(name) > 100 {
+	if httpx.CharCount(name) > 100 {
 		bad["customerName"] = "Keep the name under 100 characters."
 	}
 	if phone != "" && !phonePattern(phone) {
@@ -431,7 +431,7 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 	card := money(in.Card, "card", bad)
 	tendered := money(in.Tendered, "tendered", bad)
 	ref := strings.TrimSpace(in.PaymentRef)
-	if len(ref) > 60 {
+	if httpx.CharCount(ref) > 60 {
 		bad["paymentRef"] = "Keep the reference under 60 characters."
 	}
 	if len(bad) > 0 {
@@ -677,7 +677,7 @@ func (h *Handler) cancelSale(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reason := strings.TrimSpace(in.Reason)
-	if len(reason) < 3 || len(reason) > 200 {
+	if httpx.CharCount(reason) < 3 || httpx.CharCount(reason) > 200 {
 		fail(w, r, invalid(map[string]string{"reason": "Say why the sale is cancelled (3 to 200 characters)."}))
 		return
 	}

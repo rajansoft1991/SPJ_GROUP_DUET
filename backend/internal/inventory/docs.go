@@ -117,10 +117,10 @@ func (d *docs) parse(in *docInput, cost bool) (*parsedDoc, map[string]string) {
 		f["date"] = "Use a date within the last three years."
 	}
 	p.ref, p.notes = strings.TrimSpace(in.Reference), strings.TrimSpace(in.Notes)
-	if len(p.ref) > 40 {
+	if httpx.CharCount(p.ref) > 40 {
 		f["reference"] = "Keep it under 40 characters."
 	}
-	if len(p.notes) > 1000 {
+	if httpx.CharCount(p.notes) > 1000 {
 		f["notes"] = "Keep it under 1,000 characters."
 	}
 	if len(in.Lines) == 0 {
@@ -158,7 +158,7 @@ func (d *docs) parse(in *docInput, cost bool) (*parsedDoc, map[string]string) {
 				}
 			}
 		}
-		if len(dl.note) > 120 {
+		if httpx.CharCount(dl.note) > 120 {
 			f[key+"note"] = "Keep it under 120 characters."
 		}
 		p.lines = append(p.lines, dl)
@@ -663,7 +663,7 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
-	if len(in.Reason) < 3 || len(in.Reason) > 200 {
+	if httpx.CharCount(in.Reason) < 3 || httpx.CharCount(in.Reason) > 200 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
 			map[string]string{"reason": "Give a reason of 3 to 200 characters."})
 		return
@@ -739,7 +739,7 @@ func (d *docs) receive(w http.ResponseWriter, r *http.Request) {
 	case date.After(tax.Today()):
 		bad["date"] = "The goods cannot arrive in the future."
 	}
-	if len(in.Note) > 500 {
+	if httpx.CharCount(in.Note) > 500 {
 		bad["note"] = "Keep it under 500 characters."
 	}
 	if len(bad) > 0 {

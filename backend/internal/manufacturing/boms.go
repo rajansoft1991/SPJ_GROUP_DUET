@@ -244,7 +244,7 @@ func parseLines(in []lineInput, bad map[string]string) []parsedLine {
 		p.item = id
 		p.qty = qty(l.Qty, f+"qty", bad)
 		p.note = strings.TrimSpace(l.Note)
-		if len(p.note) > 200 {
+		if httpx.CharCount(p.note) > 200 {
 			bad[f+"note"] = "Use at most 200 characters."
 		}
 		out = append(out, p)
@@ -261,7 +261,7 @@ func parseBOM(in bomInput) (parsedBOM, map[string]string) {
 	if len(p.code) > 30 {
 		bad["code"] = "Use at most 30 characters."
 	}
-	if p.name == "" || len(p.name) > 120 {
+	if p.name == "" || httpx.CharCount(p.name) > 120 {
 		bad["name"] = "Give the BOM a name, up to 120 characters."
 	}
 	id, err := uuid.Parse(in.ItemID)
@@ -271,7 +271,7 @@ func parseBOM(in bomInput) (parsedBOM, map[string]string) {
 	p.item = id
 	p.output = qty(in.OutputQty, "outputQty", bad)
 	p.overhead = money(in.Overhead, "overhead", bad)
-	if len(p.notes) > 1000 {
+	if httpx.CharCount(p.notes) > 1000 {
 		bad["notes"] = "Use at most 1000 characters."
 	}
 	p.lines = parseLines(in.Lines, bad)

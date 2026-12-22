@@ -84,7 +84,7 @@ func TestRouteInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := string(b)
+	doc := strings.ReplaceAll(string(b), "\r\n", "\n")
 	i, j := strings.Index(doc, routesBegin), strings.Index(doc, routesEnd)
 	if i < 0 || j < i {
 		t.Fatalf("%s has no inventory markers", routesDoc)

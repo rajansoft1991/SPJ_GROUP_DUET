@@ -109,7 +109,7 @@ func (in *locationInput) check(creating bool) map[string]string {
 			f["code"] = msg
 		}
 	}
-	if len(in.Name) < 2 || len(in.Name) > 80 {
+	if httpx.CharCount(in.Name) < 2 || httpx.CharCount(in.Name) > 80 {
 		f["name"] = "Use 2 to 80 characters."
 	}
 	checkAddress(&in.Address, f)

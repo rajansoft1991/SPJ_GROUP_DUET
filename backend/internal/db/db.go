@@ -31,6 +31,14 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 func openConfig(ctx context.Context, cfg *pgxpool.Config) (*pgxpool.Pool, error) {
 	cfg.MaxConns = 20
 	cfg.MaxConnIdleTime = 5 * time.Minute
+	// Business dates, including role Valid To and current_date, follow the Indian calendar
+	// even when the database server itself is set to UTC.
+	if cfg.ConnConfig.RuntimeParams == nil {
+		cfg.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	if cfg.ConnConfig.RuntimeParams["timezone"] == "" {
+		cfg.ConnConfig.RuntimeParams["timezone"] = "Asia/Kolkata"
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err

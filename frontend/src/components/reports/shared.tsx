@@ -14,6 +14,7 @@ import { Select } from "@/components/ui/controls";
 import { Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { today } from "@/components/admin/shared";
 
 export { formatDate, Loaded, ReportsPage, Segmented } from "@/components/finance/shared";
 
@@ -75,17 +76,17 @@ export function ReportFilters({
         <>
           <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
             From
-            <Input type="date" className="h-9 w-[9.5rem]" value={get("from") || values.from || ""} onChange={(e) => set({ from: e.target.value })} />
+            <Input type="date" className="h-9 w-[9.5rem]" max={today()} value={get("from") || values.from || ""} onChange={(e) => set({ from: e.target.value })} />
           </label>
           <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
             to
-            <Input type="date" className="h-9 w-[9.5rem]" value={get("to") || values.to || ""} onChange={(e) => set({ to: e.target.value })} />
+            <Input type="date" className="h-9 w-[9.5rem]" max={today()} value={get("to") || values.to || ""} onChange={(e) => set({ to: e.target.value })} />
           </label>
         </>
       ) : (
         <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
           As of
-          <Input type="date" className="h-9 w-[9.5rem]" value={get("asOf") || values.asOf || ""} onChange={(e) => set({ asOf: e.target.value })} />
+          <Input type="date" className="h-9 w-[9.5rem]" max={today()} value={get("asOf") || values.asOf || ""} onChange={(e) => set({ asOf: e.target.value })} />
         </label>
       )}
       {!branchId && branches.length > 1 && (
