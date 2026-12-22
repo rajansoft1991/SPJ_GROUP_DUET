@@ -121,6 +121,23 @@ describe("Units of measure", () => {
     expect(server.mutations()).toEqual([expect.objectContaining({ method: "POST", path: "/c/c-sdfa/masters/units", body: { code: "BOX", name: "Boxes" } })]);
   });
 
+  it("keeps the typed unit after a failed save, and can save again", async () => {
+    server.on("GET", /\/masters\/units\?/, list(EDIT));
+    server.on("POST", /\/masters\/units$/, { error: { code: "internal", message: "Try again." } }, 500);
+    show(<UnitsView />);
+    await userEvent.click(await screen.findByRole("button", { name: /Add unit/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "box");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Boxes");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    expect(await within(dialog).findByText("Try again.")).toBeTruthy();
+    expect((within(dialog).getByLabelText("Code") as HTMLInputElement).value).toBe("BOX");
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).disabled).toBe(false);
+    server.replace("POST", /\/masters\/units$/, { id: "u-BOX" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(2));
+  });
+
   it("renames without changing the code", async () => {
     server.on("GET", /\/masters\/units\?/, list(EDIT));
     server.on("PUT", /\/masters\/units\/u-KGS$/, { id: "u-KGS" });
@@ -221,7 +238,22 @@ describe("Units of measure", () => {
     await userEvent.clear(code);
     await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
     expect(within(dialog).getByText("Enter 2 to 8 capital letters, such as KGS.")).toBeTruthy();
+    expect(code.getAttribute("aria-describedby")).toBe("uom-code-error");
+    expect(document.getElementById("uom-code-error")?.textContent).toBe("Enter 2 to 8 capital letters, such as KGS.");
     expect(server.mutations()).toHaveLength(0);
+  });
+
+  it("associates a refused unit code with the field and keeps keyboard focus on the form", async () => {
+    const dialog = await openAdd();
+    const code = within(dialog).getByLabelText("Code") as HTMLInputElement;
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    expect(within(dialog).getByRole("alert").textContent).toBe("Enter 2 to 8 capital letters, such as KGS.");
+    expect(code.getAttribute("aria-invalid")).toBe("true");
+    expect(code.getAttribute("aria-describedby")).toBe("uom-code-error");
+    code.focus();
+    expect(document.activeElement).toBe(code);
+    await userEvent.tab();
+    expect(document.activeElement).toBe(within(dialog).getByLabelText("Name"));
   });
 
   it("puts a valid lower-case code in capitals and adds it", async () => {
@@ -303,10 +335,7 @@ describe("Units form while a save is still on its way (#35, B02 correction round
   // is pending: Enter pressed again and the name edited meanwhile. One save only should reach the
   // server, and nothing typed while it is pending should be lost unseen.
   //
-  // Known pre-existing defect D4 (docs/evidence/b02/defects.md): the form sends a second and third
-  // save for each extra Enter, and the name stays editable while the rename is pending. The same
-  // units.tsx is on the pre-B02 baseline b0bbb38. B02 does not change the form; these tests state the
-  // right behaviour and are marked "fails" so that they turn red, as a reminder, once D4 is fixed.
+  // One pending save only: a second Enter is ignored, and the name stays fixed until the save finishes.
   function held() {
     let release: (v: unknown) => void = () => {};
     const answer = new Promise((r) => (release = r));
@@ -314,7 +343,7 @@ describe("Units form while a save is still on its way (#35, B02 correction round
   }
   const list = { units: [unit("NOS", "Numbers", true, 4), unit("KGS", "Kilograms")], can: EDIT };
 
-  it.fails("D4: sends one rename for repeated Enter while the first is pending, and keeps the name fixed meanwhile", async () => {
+  it("D4: sends one rename for repeated Enter while the first is pending, and keeps the name fixed meanwhile", async () => {
     const h = held();
     server.on("GET", /\/masters\/units\?/, list);
     server.on("PUT", /\/masters\/units\/u-KGS$/, () => h.answer.then(() => ({ id: "u-KGS" })));
@@ -336,7 +365,7 @@ describe("Units form while a save is still on its way (#35, B02 correction round
     expect(editedWhilePending).toBe("Kilogram");
   });
 
-  it.fails("D4: sends one new unit for repeated Enter while the first is pending", async () => {
+  it("D4: sends one new unit for repeated Enter while the first is pending", async () => {
     const h = held();
     server.on("GET", /\/masters\/units\?/, list);
     server.on("POST", /\/masters\/units$/, () => h.answer.then(() => ({ id: "u-BOX" })));
@@ -347,9 +376,28 @@ describe("Units form while a save is still on its way (#35, B02 correction round
     await userEvent.type(within(dialog).getByLabelText("Name"), "Boxes{Enter}");
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
     await userEvent.type(within(dialog).getByLabelText("Name"), "{Enter}{Enter}");
+    expect((within(dialog).getByLabelText("Code") as HTMLInputElement).disabled).toBe(true);
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).disabled).toBe(true);
     h.release(null);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(server.mutations()).toEqual([expect.objectContaining({ method: "POST", body: { code: "BOX", name: "Boxes" } })]);
+  });
+
+  it("sends one new unit when Enter and the button are used together", async () => {
+    const h = held();
+    server.on("GET", /\/masters\/units\?/, list);
+    server.on("POST", /\/masters\/units$/, () => h.answer.then(() => ({ id: "u-BOX" })));
+    show(<UnitsView />);
+    await userEvent.click(await screen.findByRole("button", { name: /Add unit/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "box");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Boxes");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "{Enter}");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    h.release(null);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(server.mutations()).toHaveLength(1);
   });
 });
 

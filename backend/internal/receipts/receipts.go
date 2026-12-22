@@ -94,7 +94,7 @@ func (in *receiptInput) parse() (*parsedReceipt, map[string]string) {
 		f["vehicleNo"] = "Use 4 to 15 letters and digits, like MH12AB1234."
 	}
 	p.notes = strings.TrimSpace(in.Notes)
-	if len(p.notes) > 1000 {
+	if httpx.CharCount(p.notes) > 1000 {
 		f["notes"] = "Keep it under 1,000 characters."
 	}
 	if len(in.Lines) == 0 {
@@ -555,7 +555,7 @@ func (h *Handler) cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
-	if len(in.Reason) < 3 || len(in.Reason) > 200 {
+	if httpx.CharCount(in.Reason) < 3 || httpx.CharCount(in.Reason) > 200 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
 			map[string]string{"reason": "Give a reason of 3 to 200 characters."})
 		return

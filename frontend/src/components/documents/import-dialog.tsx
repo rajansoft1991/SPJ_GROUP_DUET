@@ -6,6 +6,7 @@ import { Download, FileUp, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { downloadFile, formatAmount, formatFixed, parseFixed, useModuleCall, type DocumentModule } from "@/lib/documents";
+import { makeRequestIdentity, REQUEST_IDENTITY_ERROR } from "@/lib/request-identity";
 import { Button } from "@/components/ui/button";
 import { FormDialog, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert } from "@/components/ui/display";
@@ -111,7 +112,12 @@ function ImportDialog<T extends ImportRow>({ spec, onClose }: { spec: ImportSpec
       setFileError("The file is larger than 900 KB. Split it into smaller files.");
       return;
     }
-    commitKey.current = crypto.randomUUID();
+    try {
+      commitKey.current = makeRequestIdentity();
+    } catch {
+      setFileError(REQUEST_IDENTITY_ERROR);
+      return;
+    }
     setFile({ name: f.name, text: await f.text() });
   };
 

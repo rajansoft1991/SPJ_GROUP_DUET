@@ -316,15 +316,21 @@ func (d *docs) readFilter(r *http.Request, q *req) (docFilter, map[string]string
 	if _, ok := stock.Reasons[f.reason]; !ok || d.k.name != "adjustment" {
 		f.reason = ""
 	}
+	today := tax.Today().Format(tax.DateLayout)
 	for k, dt := range map[string]string{"from": f.from, "to": f.to} {
 		if dt != "" {
 			if _, err := time.Parse(tax.DateLayout, dt); err != nil {
 				bad[k] = "Use a date like 2026-04-01."
+			} else if dt > today {
+				bad[k] = "The date cannot be in the future."
 			}
 		}
 	}
-	if len(f.search) > 80 {
-		f.search = f.search[:80]
+	if f.from != "" && f.to != "" && f.from > f.to {
+		bad["from"] = "The start comes after the end."
+	}
+	if httpx.CharCount(f.search) > 80 {
+		f.search = httpx.ClipChars(f.search, 80)
 	}
 	var branchMsg string
 	f.branch, branchMsg = listbranch.Parse(r, q.scope.Branch)

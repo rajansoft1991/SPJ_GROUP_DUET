@@ -245,7 +245,7 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 		key = &k
 	}
 	reason := strings.TrimSpace(in.Reason)
-	if len(reason) < 3 || len(reason) > 200 {
+	if httpx.CharCount(reason) < 3 || httpx.CharCount(reason) > 200 {
 		bad["reason"] = "Say why the goods came back (3 to 200 characters)."
 	}
 	asked := map[int]int64{}
@@ -278,7 +278,7 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 	upi := money(in.UPI, "upi", bad)
 	card := money(in.Card, "card", bad)
 	ref := strings.TrimSpace(in.PaymentRef)
-	if len(ref) > 60 {
+	if httpx.CharCount(ref) > 60 {
 		bad["paymentRef"] = "Keep the reference under 60 characters."
 	}
 	if len(bad) > 0 {
@@ -635,7 +635,7 @@ func (h *Handler) cancelReturn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reason := strings.TrimSpace(in.Reason)
-	if len(reason) < 3 || len(reason) > 200 {
+	if httpx.CharCount(reason) < 3 || httpx.CharCount(reason) > 200 {
 		fail(w, r, invalid(map[string]string{"reason": "Say why the return is cancelled (3 to 200 characters)."}))
 		return
 	}

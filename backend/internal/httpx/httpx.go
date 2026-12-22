@@ -125,6 +125,23 @@ func Decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+// CharCount is the number of characters in s. Field limits that say "characters" use this,
+// so a Hindi letter counts as one character rather than its UTF-8 bytes.
+func CharCount(s string) int { return utf8.RuneCountInString(s) }
+
+// ClipChars keeps the first n characters of s, without splitting a character.
+func ClipChars(s string, n int) string {
+	if n < 0 || utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	i := 0
+	for count := 0; count < n; count++ {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+	}
+	return s[:i]
+}
+
 // ClientIP returns the caller's IP (chi's RealIP middleware has already applied proxy headers).
 func ClientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
