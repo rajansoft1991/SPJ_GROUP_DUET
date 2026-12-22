@@ -1,6 +1,20 @@
 # F33 · Accessibility and platform coverage
 
-Status on 19 December 2026 remains open. The [target matrix](TECHNICAL_BASELINE.md#owner-targets) requires real devices.
+Status on 22 December 2026 remains open. The [target matrix](TECHNICAL_BASELINE.md#owner-targets) requires real devices.
+
+## Linux Chrome recheck, 22 December 2026
+
+Headless Google Chrome 157.0.8103.50 on Linux ran the candidate frontend at `http://127.0.0.1:3001` against an isolated API and PostgreSQL 17 demo database. Viewports were simulated. This is a real browser engine. It is not a physical device and not native 200% zoom.
+
+- Sign-in Tab and Shift+Tab reached the password visibility button. Enter and Space changed Show password to Hide password, kept the value, and did not submit. A visible focus outline was present.
+- `admin@spj.local` stopped at two-step sign-in setup, so the signed-in checks used `store@spj.local`.
+- At 375x812 and 1280x800, Items, Stock ledger, Stock adjustments and New stock adjustment did not overflow the page. Wide tables scrolled inside their own container. On the new-adjustment page the breadcrumb sat partly under the sticky header; the Items page at the same width showed the breadcrumb in full.
+- Cancelling the company and branch switcher kept a typed stock-adjustment note.
+- With the browser offline, Save showed "Cannot reach the server. Check your connection and try again." and kept the draft. After reconnect the write did not submit by itself. One explicit retry saved the draft. The database was not rechecked in this browser run.
+- After sign-out, a second tab moved to sign-in and the previous draft was gone. The reverse direction, admin after the store user, stopped at two-step setup. No store draft remained visible.
+- A 640x400 viewport was used only as a simulated stand-in for 200% zoom. Native 200% zoom was not tested.
+
+Lost-response retry was not repeated in this Linux browser run. The earlier Windows Chrome and Edge record remains the lost-response evidence. Physical devices, native zoom, Linux Firefox, macOS Safari, Android and iOS stay on the owner checklist.
 
 ## Automated browser record, 19 December 2026
 

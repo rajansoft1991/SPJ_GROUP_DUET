@@ -1,6 +1,6 @@
 # F34 · Combined release rehearsal
 
-Status on 19 December 2026: rehearsal implemented and passing on synthetic data. VERIFIED only for what a
+Status on 22 December 2026: the rehearsal on the integrated candidate reached schema 59. VERIFIED only for what a
 throwaway cluster can show. There is no deployed server, so the items under [Limits](#limits-and-exceptions)
 stay with Rajan.
 
@@ -13,8 +13,10 @@ API: the previous release (`5202ca4`, main before B05, schema 46) and the candid
 1. **Fresh install.** The candidate's release command on an empty database, readiness 200, admin sign-in.
 2. **Previous release in use.** The previous release installs on a cluster with WAL archiving, posts a journal
    and makes a sales invoice. A physical base backup is taken.
-3. **Upgrade.** The candidate's `-release` takes one `before-release-` safety backup, applies migrations 47 to
-   53, and the earlier entry is still posted. Readiness 200.
+3. **Upgrade.** The candidate's `-release` takes one `before-release-` safety backup, applies every migration
+   after the previous release through the candidate build's current schema, and the earlier entry is still
+   posted. The test fails if the fresh install, the upgrade or the recovered database is not at that current
+   schema. Readiness 200.
 4. **Access matrix.** Through the API: a role with invoice View and a company grant (privilege change), then
    own records only (ownership change), then revocation and a new grant. Each step is checked from the
    reader's own session and has its audit row (`role.created`, `role.permissions_saved`,
@@ -37,24 +39,30 @@ The rehearsal also fails for negative durations, a recovery above two hours or l
 15 minutes. These are synthetic test limits. They do not measure an off-server transfer or prove production
 capacity. Use the PR's final Release rehearsal job for the current measurements.
 
-## Earlier evidence
+## Evidence on the integrated candidate
 
-Local run on 19 December 2026, PostgreSQL 16.15, `archive_timeout` 20 s, candidate built from this branch,
-previous release `5202ca4`: **PASS** in 29 s.
+CI [Release rehearsal (F34)](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/51056712892/job/157642312926)
+on `9fa2e6f426d571e18f91136ea7edd011c6044d52`, PostgreSQL 17.12, `archive_timeout` 60 s, previous release
+`5202ca4`: **PASS** in 68 s.
 
 | Measure | Result |
 |---|---|
-| Fresh install to readiness | 1.8 s, schema 53 |
-| Upgrade 46 → 53 with safety backup | 0.4 s |
+| Fresh install to readiness | 1.371 s, schema 59 |
+| Upgrade 46 → 59 with safety backup | 0.438 s |
 | Access matrix | granted 200 (1 invoice), own records 200 (0), revoked 403, granted again 200 (0) |
-| Recovery to a ready API (restore, verify, replay, start) | 0.9 s |
-| Archive lag after the last commit (loss window) | 17.3 s with `archive_timeout` 20 s |
-| Committed entries lost | 0 |
-| Audit trail end, foreign keys | 21 / 21, 295 / 0 not validated |
-| Rollback restore to the previous release ready | 1.5 s |
+| Recovery to a ready API (restore, verify, replay, start) | 0.666 s |
+| Archive lag after the last commit (loss window) | 57.671 s with `archive_timeout` 60 s |
+| Committed entries checked / lost | 2 / 0 |
+| Audit trail end, foreign keys | 21 / 21, 310 / 0 not validated |
+| Rollback restore to the previous release ready | 1.428 s, schema 46 |
 
-The CI job on the final SHA records the same report with PostgreSQL 17 and `archive_timeout` 60 s. The run
-link goes in the handoff.
+The earlier local PostgreSQL 16 run on 19 December 2026 upgraded 46 to 53. That schema is no longer the
+candidate schema. Use the PR's final Release rehearsal job after any later revision.
+
+## Earlier evidence
+
+Local run on 19 December 2026, PostgreSQL 16.15, `archive_timeout` 20 s, candidate built from this branch,
+previous release `5202ca4`: **PASS** in 29 s. Fresh install schema 53. Upgrade 46 to 53.
 
 ## Limits and exceptions
 

@@ -66,7 +66,12 @@ func TestF34Rehearsal(t *testing.T) {
 	ready(t, a, "fresh install")
 	a.signIn(t)
 	a.stop()
-	m["freshInstall"] = map[string]any{"schema": fresh.sql(t, dbName, schemaSQL), "toReady": since(start)}
+	freshSchema := fresh.sql(t, dbName, schemaSQL)
+	wantSchema := buildSchema(t, cfg.api)
+	if freshSchema != wantSchema {
+		t.Fatalf("fresh install schema %s, candidate build schema %s", freshSchema, wantSchema)
+	}
+	m["freshInstall"] = map[string]any{"schema": freshSchema, "toReady": since(start)}
 	fresh.stop(t, "fast")
 
 	// 2. The previous release on a server with WAL archiving.
@@ -78,6 +83,9 @@ func TestF34Rehearsal(t *testing.T) {
 	prod.sql(t, "postgres", "CREATE DATABASE "+dbName)
 	migrateAndSeedWith(t, prev, prod)
 	prevSchema := prod.sql(t, dbName, schemaSQL)
+	if got := buildSchema(t, prev); prevSchema != got {
+		t.Fatalf("previous release schema %s, previous build schema %s", prevSchema, got)
+	}
 	a = startAPIWith(t, prev, prod, safetyDir)
 	company, branch := a.signIn(t)
 	beforeUpgrade := a.journal(t, company, branch, "F34 entry before the upgrade", 250)
@@ -94,6 +102,9 @@ func TestF34Rehearsal(t *testing.T) {
 	n1, _ := strconv.Atoi(prevSchema)
 	if n2, _ := strconv.Atoi(candSchema); n2 <= n1 {
 		t.Fatalf("schema %s after the upgrade, previous release %s: no schema change to rehearse", candSchema, prevSchema)
+	}
+	if candSchema != wantSchema {
+		t.Fatalf("schema %s after the upgrade, candidate build schema %s: the upgrade did not reach the current schema", candSchema, wantSchema)
 	}
 	safety := dumps(t, safetyDir, "before-release-")
 	if len(safety) != 1 {
@@ -176,6 +187,9 @@ func TestF34Rehearsal(t *testing.T) {
 	same(t, "recovery after the upgrade and access changes", before, fingerprint(t, rec, ""), true)
 	a = startAPIWith(t, cfg.api, rec, filepath.Join(root, "recovered-backups"))
 	ready(t, a, "after recovery")
+	if got := rec.sql(t, dbName, schemaSQL); got != wantSchema {
+		t.Fatalf("recovered schema %s, candidate build schema %s", got, wantSchema)
+	}
 	toReady := time.Since(start)
 	lag := archivedAt.Sub(lastCommit)
 	if err := checkRecoveryWindow(toReady, lag); err != nil {
@@ -241,6 +255,20 @@ func TestF34Rehearsal(t *testing.T) {
 }
 
 const schemaSQL = `SELECT max(version_id) FROM goose_db_version WHERE is_applied`
+
+// buildSchema is the highest migration this API binary knows.
+func buildSchema(t *testing.T, bin string) string {
+	t.Helper()
+	out, err := exec.Command(bin, "-schema-version").CombinedOutput()
+	if err != nil {
+		t.Fatalf("schema-version: %v\n%s", err, out)
+	}
+	s := strings.TrimSpace(string(out))
+	if s == "" {
+		t.Fatal("schema-version printed nothing")
+	}
+	return s
+}
 
 func since(t0 time.Time) string { return time.Since(t0).Round(time.Millisecond).String() }
 
