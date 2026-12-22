@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {workflow,inventory,scan,webProxy} from './policy.mjs';
+import {workflow,productionWorkflow,workflowInventory,inventory,scan,webProxy} from './policy.mjs';
 const read = p => readFileSync(p,'utf8');
 const ci = read('.github/workflows/ci.yml');
 test('accept checked-in workflow and reject drift', () => {
@@ -12,6 +12,76 @@ test('accept checked-in workflow and reject drift', () => {
     assert.notEqual(change,ci);
     assert.throws(()=>workflow(change));
   }
+});
+test('accept the approved workflow inventory and reject extras', () => {
+  assert.deepEqual(workflowInventory(['.github/workflows/ci.yml','README.md']), ['.github/workflows/ci.yml']);
+  assert.deepEqual(workflowInventory([
+    '.github/workflows/server-check.yml','.github/workflows/ci.yml',
+    '.github/workflows/infra.yml','.github/workflows/deploy.yml',
+  ]), ['.github/workflows/ci.yml','.github/workflows/deploy.yml','.github/workflows/infra.yml','.github/workflows/server-check.yml']);
+  assert.throws(()=>workflowInventory(['.github/workflows/ci.yml','.github/workflows/deploy.yml']), /workflow inventory/);
+  assert.throws(()=>workflowInventory(['.github/workflows/ci.yml','.github/workflows/extra.yml']), /workflow inventory/);
+});
+test('reject unpinned or over-privileged production workflows', () => {
+  const pin = (name, sha) => `actions/${name}@${sha}`;
+  const deploy = `on:
+  workflow_run:
+    workflows: ["CI"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  statuses: read
+jobs:
+  deploy:
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: ${pin('checkout','11d5960a326750d5838078e36cf38b85af677262')}
+        with:
+          persist-credentials: false
+      - env:
+          KEY: \${{ secrets.VPS_SSH_KEY }}
+`;
+  productionWorkflow('.github/workflows/deploy.yml', deploy);
+  assert.throws(()=>productionWorkflow('.github/workflows/deploy.yml', deploy.replace(/checkout@[a-f0-9]{40}/,'checkout@v4')), /unapproved action/);
+  productionWorkflow('.github/workflows/deploy.yml', deploy.replace('persist-credentials: false','ref: main\n          persist-credentials: false'));
+  assert.throws(()=>productionWorkflow('.github/workflows/deploy.yml', deploy.replace('persist-credentials: false','persist-credentials: true')), /persist credentials/);
+  assert.throws(()=>productionWorkflow('.github/workflows/deploy.yml', deploy.replace('statuses: write','statuses: write\n      contents: write')), /permissions/);
+  assert.throws(()=>productionWorkflow('.github/workflows/deploy.yml', deploy.replace('VPS_SSH_KEY','OTHER_KEY')), /secret/);
+  assert.throws(()=>productionWorkflow('.github/workflows/deploy.yml', deploy.replace('workflow_dispatch:','pull_request:')), /triggers/);
+  const infra = `on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lint:
+    steps:
+      - uses: ${pin('checkout','11d5960a326750d5838078e36cf38b85af677262')}
+        with:
+          persist-credentials: false
+      - uses: ${pin('upload-artifact','ea165f8d65b6e75b540449e92b4886f43607fa02')}
+`;
+  productionWorkflow('.github/workflows/infra.yml', infra);
+  assert.throws(()=>productionWorkflow('.github/workflows/infra.yml', infra.replace('contents: read','contents: write')), /permissions/);
+  assert.throws(()=>productionWorkflow('.github/workflows/infra.yml', infra+'\n          KEY: ${{ secrets.VPS_SSH_KEY }}\n'), /secrets/);
+  const check = `on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    steps:
+      - env:
+          KEY: \${{ secrets.VPS_CHECK_SSH_KEY }}
+`;
+  productionWorkflow('.github/workflows/server-check.yml', check);
+  assert.throws(()=>productionWorkflow('.github/workflows/server-check.yml', check.replace('VPS_CHECK_SSH_KEY','VPS_SSH_KEY')), /secret/);
+  assert.throws(()=>productionWorkflow('.github/workflows/server-check.yml', check.replace('workflow_dispatch:','push:')), /workflow_dispatch/);
 });
 test('refuse missing checksums, untrusted registries and manifest drift', () => {
   const pkg = JSON.parse(read('frontend/package.json'));

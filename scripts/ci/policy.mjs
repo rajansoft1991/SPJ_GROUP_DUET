@@ -15,25 +15,130 @@ const fail = message => { throw new Error(message); };
 const git = (...args) => execFileSync('git', args, {encoding: 'utf8'}).trimEnd();
 export const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
-export function workflow(source) {
-  const body = source.replace(/\r\n/g, '\n');
-  if (!/^permissions:\n  contents: read\n\n/m.test(body) ||
-      (body.match(/^\s*permissions:/gm) || []).length !== 1 ||
-      /\bpull_request_target\b|\bwrite-all\b|\bsecrets\s*[.[]/.test(body))
-    fail('workflow must have a read-only token and no secret inputs');
+const ciWorkflow = '.github/workflows/ci.yml';
+const productionWorkflows = [
+  '.github/workflows/deploy.yml',
+  '.github/workflows/infra.yml',
+  '.github/workflows/server-check.yml',
+];
+const approvedInventories = [
+  [ciWorkflow],
+  [ciWorkflow, ...productionWorkflows],
+];
+
+function checkoutDiscardsCredentials(lines, n, anywhere) {
+  if (lines[n+1]?.trim() !== 'with:') return false;
+  if (!anywhere) return lines[n+2]?.trim() === 'persist-credentials: false';
+  const indent = lines[n].match(/^\s*/)[0].length;
+  let discarded = false;
+  for (let i = n + 2; i < lines.length; i++) {
+    if (!lines[i].trim()) continue;
+    if (lines[i].match(/^\s*/)[0].length <= indent) break;
+    if (lines[i].trim() === 'persist-credentials: true') return false;
+    if (lines[i].trim() === 'persist-credentials: false') discarded = true;
+  }
+  return discarded;
+}
+
+function pinnedActions(body, {requireFullInventory, persistAnywhere = false}) {
   const actions = [];
   const lines = body.split('\n');
   for (const [n,line] of lines.entries()) {
     if (!/\buses\s*:/.test(line)) continue;
     const m = line.match(/^ +(?:- )?uses: actions\/([\w-]+)@([0-9a-f]{40})(?: +#.*)?$/);
     if (!m || pins.get(m[1]) !== m[2]) fail('unapproved action on line '+(n+1));
-    if (m[1] === 'checkout' && !(lines[n+1]?.trim() === 'with:' &&
-        lines[n+2]?.trim() === 'persist-credentials: false'))
+    if (m[1] === 'checkout' && !checkoutDiscardsCredentials(lines, n, persistAnywhere))
       fail('checkout may not persist credentials');
     actions.push(m[1]);
   }
-  if (new Set(actions).size !== pins.size) fail('unexpected action inventory');
+  if (requireFullInventory && new Set(actions).size !== pins.size) fail('unexpected action inventory');
+  return actions;
+}
+
+function secretNames(body) {
+  return [...body.matchAll(/\bsecrets\s*[.[]\s*([A-Z0-9_]+)/g)].map(m => m[1]);
+}
+
+function permissionBlocks(body) {
+  const lines = body.split('\n');
+  const blocks = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*permissions:\s*$/.test(lines[i])) continue;
+    const indent = lines[i].match(/^\s*/)[0].length;
+    const entries = [];
+    for (let j = i + 1; j < lines.length; j++) {
+      if (!lines[j].trim()) break;
+      const m = lines[j].match(/^(\s*)([\w-]+):\s*(\S+)\s*$/);
+      if (!m || m[1].length <= indent) break;
+      entries.push(m[2]+':'+m[3]);
+    }
+    blocks.push(entries.sort().join(','));
+  }
+  return blocks;
+}
+
+function triggerBlock(body) {
+  const m = body.match(/^on:\n([\s\S]*?)\n(?:permissions:|concurrency:)/m);
+  if (!m) fail('workflow triggers are missing');
+  return m[1];
+}
+
+export function workflow(source) {
+  const body = source.replace(/\r\n/g, '\n');
+  if (!/^permissions:\n  contents: read\n\n/m.test(body) ||
+      (body.match(/^\s*permissions:/gm) || []).length !== 1 ||
+      /\bpull_request_target\b|\bwrite-all\b|\bsecrets\s*[.[]/.test(body))
+    fail('workflow must have a read-only token and no secret inputs');
+  pinnedActions(body, {requireFullInventory: true});
   return Object.fromEntries(pins);
+}
+
+// Approved production workflows may appear only together with CI. Each file keeps
+// its own trigger, permission and secret allowlist. Actions stay pinned.
+export function productionWorkflow(path, source) {
+  const body = source.replace(/\r\n/g, '\n');
+  if (/\bpull_request_target\b|\bwrite-all\b/.test(body)) fail('unauthorized workflow trigger or permission');
+  const secrets = secretNames(body);
+  const blocks = permissionBlocks(body);
+  const triggers = triggerBlock(body);
+  const actions = pinnedActions(body, {requireFullInventory: false, persistAnywhere: true});
+  if (path === '.github/workflows/deploy.yml') {
+    if (!/^\s*workflow_run:\s*$/m.test(triggers) || !/^\s*workflow_dispatch:\s*$/m.test(triggers) ||
+        /^\s*pull_request/m.test(triggers) || /^\s*push:/m.test(triggers))
+      fail('deploy triggers must stay workflow_run and workflow_dispatch');
+    if (blocks.join('|') !== 'actions:read,contents:read,statuses:read|contents:read,statuses:write')
+      fail('deploy permissions exceed the approved set');
+    const allowed = new Set(['VPS_SSH_KEY','VPS_KNOWN_HOSTS','VPS_HOST','VPS_PORT','VPS_USER']);
+    if (!secrets.length || secrets.some(name => !allowed.has(name))) fail('deploy secret is not approved');
+    if (actions.some(name => name !== 'checkout')) fail('unexpected action inventory');
+    return;
+  }
+  if (path === '.github/workflows/infra.yml') {
+    if (!/^\s*push:\s*$/m.test(triggers) || !/^\s*pull_request:\s*$/m.test(triggers) ||
+        !/^\s*workflow_dispatch:\s*$/m.test(triggers) || /^\s*workflow_run:/m.test(triggers))
+      fail('infra triggers must stay push, pull_request and workflow_dispatch');
+    if (blocks.join('|') !== 'contents:read') fail('infra permissions exceed the approved set');
+    if (secrets.length) fail('infra workflow must not use secrets');
+    if (actions.some(name => name !== 'checkout' && name !== 'upload-artifact')) fail('unexpected action inventory');
+    return;
+  }
+  if (path === '.github/workflows/server-check.yml') {
+    if (!/^\s*workflow_dispatch:\s*$/m.test(triggers) || /^\s*(?:push|pull_request|workflow_run):/m.test(triggers))
+      fail('server check may run only by workflow_dispatch');
+    if (blocks.join('|') !== 'contents:read') fail('server check permissions exceed the approved set');
+    const allowed = new Set(['VPS_CHECK_SSH_KEY','VPS_KNOWN_HOSTS','VPS_HOST','VPS_PORT','VPS_USER']);
+    if (!secrets.length || secrets.some(name => !allowed.has(name))) fail('server check secret is not approved');
+    if (actions.length) fail('unexpected action inventory');
+    return;
+  }
+  fail('review workflow inventory');
+}
+
+export function workflowInventory(paths) {
+  const workflows = [...paths].filter(p => /^\.github\/workflows\/.*\.ya?ml$/.test(p)).sort();
+  const key = workflows.join('\n');
+  if (!approvedInventories.some(list => list.join('\n') === key)) fail('review workflow inventory');
+  return workflows;
 }
 
 // Check the proxy baked into the standalone Next server, including its route path.
@@ -93,13 +198,13 @@ export function scan(path, data) {
 
 export function check() {
   const paths = git('ls-files','-z').split('\0').filter(Boolean);
-  const workflows = paths.filter(p => /^\.github\/workflows\/.*\.ya?ml$/.test(p));
-  if (workflows.length !== 1 || workflows[0] !== '.github/workflows/ci.yml') fail('review workflow inventory');
+  const workflows = workflowInventory(paths);
   for (const p of paths) scan(p,readFileSync(p,'latin1'));
   const read = p => readFileSync(p,'utf8');
-  const actions = workflow(read(workflows[0]));
+  const actions = workflow(read(ciWorkflow));
+  for (const p of workflows) if (p !== ciWorkflow) productionWorkflow(p, read(p));
   const inputs = ['backend/go.mod','backend/go.sum','frontend/package.json','frontend/package-lock.json',
-    'frontend/.nvmrc','frontend/next.config.ts',workflows[0],'backend/Dockerfile','frontend/Dockerfile','deploy/docker-compose.yml'];
+    'frontend/.nvmrc','frontend/next.config.ts',...workflows,'backend/Dockerfile','frontend/Dockerfile','deploy/docker-compose.yml'];
   const hashes = Object.fromEntries(inputs.map(path => [path,sha(readFileSync(path))]));
   const deps = inventory(JSON.parse(read(inputs[2])),JSON.parse(read(inputs[3])),read(inputs[0]),read(inputs[1]));
   return {hashes, actions, ...deps};
