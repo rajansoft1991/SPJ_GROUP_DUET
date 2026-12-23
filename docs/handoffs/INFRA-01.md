@@ -6,7 +6,7 @@ Never put secrets, passwords, tokens or real business data here.
 |---|---|
 | Task, branch and PR | INFRA-01, `infra/production-ci-cd`, PR "INFRA-01: Secure Production Deployment and Automated CI/CD" |
 | Current developer and reviewer | CURSOR-20261222-infra46 since 2026-12-22T17:00:15Z, taking over from CURSOR-R10-46. Independent review is still required. The author cannot approve. |
-| Previous pushed full SHA | `325e9749526ef18d5b73a7bc315dc073ff5c8ac2`. This checkpoint pins the four mutable workflow actions and fixes restore startup so a partial start, lost reply, unhealthy API or web, or failed stop is verified before any stopped claim. |
+| Previous pushed full SHA | `95d00fa8e22aca1c460186403cc8929df352747e`. This checkpoint aligns production backup failure events with the F31 support collector. The reviewed head before this correction is that SHA. |
 | Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44) |
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
@@ -22,7 +22,17 @@ Never put secrets, passwords, tokens or real business data here.
 | Owner decisions, Correction Round 10 | 2026-12-20, Rajan reassigned development to CURSOR-R10-46 on PR 46 from reviewed head `9dd02a3de31edc59d81f02022c046c50ad77166c`. Round 9 finished; Codex verdict HOLD. Fix four findings (durable restore/rollback blocking, staging OID binding, confirmed offsite retention minima, strict paired backup health) with old FAIL / new PASS regressions. Same limits: no merge, VPS, deployment, real data, live keys, secrets or settings; automatic deploy off; no self-approval. |
 | Decisions still needed | (1) independent review and merge; (2) the owner's first server check; (3) staging first or production directly; (4) off-server storage provider; (5) turning on automatic deploy. RPO 15 min, RTO 2 h, off-server recovery evidence, F02 and F28 stay separate pending items. |
 
-## Current checkpoint (R03, from 325e974)
+## Current checkpoint (backup alert contract, from 95d00fa)
+
+Isolated synthetic fixtures only. #45 stays frozen at `8254836a5f4c17966bf8c792f7104b4f5ffd049b`. Main stays `c9b2e5196fb76d510d52790ade233be29584f1b8`. Combined proof is a disposable local tree and is not a GitHub check. Automatic deploy stays off.
+
+The production backup script kept the human line `backup FAILED: ...`. The F31 collector accepts only `time=...Z level=ERROR msg=backup_failed source=(scheduled|manual) stage=(directory|dump|ownership|publish|retention)`. The old line was not recognised.
+
+`deploy/production/backup.sh` now writes that marker once per failed operation. `now`, `predeploy`, `prune` and `verify` use `source=manual`. The daily loop uses `source=scheduled`. The marker carries no path, size, password or database text. The human line stays. A second `fail` in the same operation does not send another marker. A successful backup writes no marker. Health, retention, protected backups and failure records are unchanged.
+
+Local: `backup-alert-tests.sh` 7/7, and 9/9 when the frozen #45 collector is the receiver. Old production output failed collector recognition. Corrected manual dump output reached the test receiver as `backup_failed` `manual` `dump`, with no private text. A successful backup produced no alert. `backup-tests.sh` 69/69. Static 143/143. ShellCheck clean.
+
+## Previous checkpoint (R03, from 325e974)
 
 Isolated synthetic fixtures only. #45 stays frozen at `8254836a5f4c17966bf8c792f7104b4f5ffd049b`. Main stays `c9b2e5196fb76d510d52790ade233be29584f1b8`. Combined proof is a disposable local tree and is not a GitHub check.
 

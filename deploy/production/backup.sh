@@ -144,7 +144,26 @@ if [ ! -e "$B/meta/installed-at" ] && [ ! -L "$B/meta/installed-at" ] && [ ! -e 
 fi
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S %Z') backup: $*"; }
-fail() { echo "$(date '+%Y-%m-%d %H:%M:%S %Z') backup FAILED: $*" >&2; }
+# fail STAGE TEXT: the human line stays on stderr. One structured marker per operation is what the
+# support collector accepts. STAGE is only directory, dump, ownership, publish or retention. The
+# marker never carries TEXT, a path, a size or a database message. A second fail in the same
+# operation keeps the human line and does not send another alert.
+source=scheduled
+alert_mark=$B/meta/.backup-alerted
+begin_alert() { rm -f "$alert_mark"; }
+fail() {
+	stage=$1
+	shift
+	echo "$(date '+%Y-%m-%d %H:%M:%S %Z') backup FAILED: $*" >&2
+	case "$stage" in
+		directory|dump|ownership|publish|retention) ;;
+		*) stage=dump ;;
+	esac
+	[ -e "$alert_mark" ] && return 0
+	: > "$alert_mark" 2>/dev/null || true
+	printf '\ntime=%s level=ERROR msg=backup_failed source=%s stage=%s\n' \
+		"$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$source" "$stage" >&2
+}
 
 free_mb() { df -Pm "$B" | awk 'NR==2 {print $4}'; }
 db_mb() { psql -X -Atc "SELECT (pg_database_size(current_database()) / 1048576)::int" 2>/dev/null || echo 0; }
@@ -157,7 +176,7 @@ space_ok() {
 	min=${BACKUP_MIN_FREE_MB:-4096}
 	[ "$need" -gt "$min" ] || need=$min
 	if [ "$free" -lt "$need" ]; then
-		fail "only ${free} MB free in $B, need ${need} MB; no backup written"
+		fail directory "only ${free} MB free in $B, need ${need} MB; no backup written"
 		return 1
 	fi
 	used=$(df -P "$B" | awk 'NR==2 {gsub("%","",$5); print $5}')
@@ -171,18 +190,18 @@ space_ok() {
 # also match its checksum in meta/; for the files this script writes the checksum must exist.
 verify() {
 	f=$1 as=${2:-$1}
-	[ -s "$f" ] || { fail "$f is empty or missing"; return 1; }
+	[ -s "$f" ] || { fail dump "$f is empty or missing"; return 1; }
 	case "$as" in
 		*.dump)
-			toc=$(pg_restore --list "$f" 2>/dev/null) || { fail "$f cannot be read by pg_restore"; return 1; }
+			toc=$(pg_restore --list "$f" 2>/dev/null) || { fail dump "$f cannot be read by pg_restore"; return 1; }
 			printf '%s\n' "$toc" | grep 'TABLE DATA public goose_db_version' >/dev/null ||
-				{ fail "$f has no schema history (goose_db_version)"; return 1; }
-			pg_restore -f /dev/null "$f" 2>/dev/null || { fail "$f cannot be read to its end (truncated or damaged)"; return 1; } ;;
+				{ fail dump "$f has no schema history (goose_db_version)"; return 1; }
+			pg_restore -f /dev/null "$f" 2>/dev/null || { fail dump "$f cannot be read to its end (truncated or damaged)"; return 1; } ;;
 		*.sql.gz)
-			gzip -t "$f" 2>/dev/null || { fail "$f is not a complete gzip file"; return 1; }
+			gzip -t "$f" 2>/dev/null || { fail dump "$f is not a complete gzip file"; return 1; }
 			gzip -dc "$f" | tail -n 5 | grep 'PostgreSQL database dump complete' >/dev/null ||
-				{ fail "$f does not end like a complete dump"; return 1; } ;;
-		*) fail "$f: unknown kind"; return 1 ;;
+				{ fail dump "$f does not end like a complete dump"; return 1; } ;;
+		*) fail dump "$f: unknown kind"; return 1 ;;
 	esac
 	# A temporary file (VERIFY FILE FINAL) has no checksum yet.
 	[ "$as" = "$f" ] || return 0
@@ -192,9 +211,9 @@ verify() {
 	n=$(basename "$f")
 	m="$B/meta/$n.sha256"
 	if [ -e "$m" ] || [ -L "$m" ]; then
-		sum_bound "$f" "$m" || { fail "$f does not match a valid checksum record of its own in $m"; return 1; }
+		sum_bound "$f" "$m" || { fail dump "$f does not match a valid checksum record of its own in $m"; return 1; }
 	elif ours "$n"; then
-		fail "$f has no checksum in meta/"; return 1
+		fail dump "$f has no checksum in meta/"; return 1
 	fi
 	return 0
 }
@@ -209,10 +228,10 @@ checksum() {
 	n=$(basename "$1")
 	sum=$(cd "$(dirname "$1")" && sha256sum "$n") || return 1
 	case "$sum" in [0-9a-f]*"  $n") ;; *) return 1 ;; esac
-	[ "${sum%%  *}" = "$2" ] || { fail "$1 changed while it was moved into place"; return 1; }
+	[ "${sum%%  *}" = "$2" ] || { fail publish "$1 changed while it was moved into place"; return 1; }
 	st=$(mktemp "$B/meta/.$n.sha256.XXXXXX") || return 1
 	printf '%s\n' "$sum" > "$st" || { rm -f "$st"; return 1; }
-	ln "$st" "$B/meta/$n.sha256" 2>/dev/null || { rm -f "$st"; fail "a checksum $B/meta/$n.sha256 already exists"; return 1; }
+	ln "$st" "$B/meta/$n.sha256" 2>/dev/null || { rm -f "$st"; fail publish "a checksum $B/meta/$n.sha256 already exists"; return 1; }
 	MADE_SUM=yes
 	rm -f "$st"
 	[ "$(cat "$B/meta/$n.sha256" 2>/dev/null)" = "$sum" ]
@@ -233,13 +252,13 @@ publish() {
 	}
 	want=$(sha256sum < "$part" 2>/dev/null | cut -d' ' -f1)
 	case "$want" in [0-9a-f]*) [ "${#want}" = 64 ] || want= ;; *) want= ;; esac
-	[ -n "$want" ] || { fail "could not read the checksum of $part"; unpublish; return 1; }
-	if ! ln "$part" "$final" 2>/dev/null; then fail "could not publish $final (it exists already, or the link failed)"; unpublish; return 1; fi
+	[ -n "$want" ] || { fail publish "could not read the checksum of $part"; unpublish; return 1; }
+	if ! ln "$part" "$final" 2>/dev/null; then fail publish "could not publish $final (it exists already, or the link failed)"; unpublish; return 1; fi
 	MADE_FINAL=yes
 	rm -f "$part"
-	if [ ! -s "$final" ] || [ -e "$part" ]; then fail "$final is not in place after publishing"; unpublish; return 1; fi
-	if [ -n "$owner" ] && ! chown "$owner" "$final"; then fail "could not give $final to the API user"; unpublish; return 1; fi
-	if ! checksum "$final" "$want"; then fail "could not write the checksum of $final"; unpublish; return 1; fi
+	if [ ! -s "$final" ] || [ -e "$part" ]; then fail publish "$final is not in place after publishing"; unpublish; return 1; fi
+	if [ -n "$owner" ] && ! chown "$owner" "$final"; then fail ownership "could not give $final to the API user"; unpublish; return 1; fi
+	if ! checksum "$final" "$want"; then fail publish "could not write the checksum of $final"; unpublish; return 1; fi
 	if ! verify "$final"; then unpublish; return 1; fi
 	return 0
 }
@@ -251,10 +270,10 @@ tmpfor() { mktemp "$1.tmp.XXXXXX"; }
 # custom NAME: writes /backups/NAME through its own temporary file, checks it, then gives it to the API user.
 custom() {
 	out="$B/$1"
-	[ ! -e "$out" ] || { fail "$out already exists"; return 1; }
-	part=$(tmpfor "$out") || { fail "cannot make a temporary file for $out"; return 1; }
+	[ ! -e "$out" ] || { fail directory "$out already exists"; return 1; }
+	part=$(tmpfor "$out") || { fail directory "cannot make a temporary file for $out"; return 1; }
 	if ! pg_dump -Fc --no-owner -f "$part" 2>"$part.err"; then
-		fail "pg_dump: $(head -c 400 "$part.err")"
+		fail dump "pg_dump: $(head -c 400 "$part.err")"
 		rm -f "$part" "$part.err"
 		return 1
 	fi
@@ -266,12 +285,12 @@ custom() {
 
 plain() {
 	out="$B/plain/$1"
-	[ ! -e "$out" ] || { fail "$out already exists"; return 1; }
-	part=$(tmpfor "$out") || { fail "cannot make a temporary file for $out"; return 1; }
+	[ ! -e "$out" ] || { fail directory "$out already exists"; return 1; }
+	part=$(tmpfor "$out") || { fail directory "cannot make a temporary file for $out"; return 1; }
 	rm -f "$part.rc"
 	{ pg_dump -Fp --no-owner || echo "$?" > "$part.rc"; } | gzip -6 > "$part"
 	if [ -e "$part.rc" ] || [ ! -s "$part" ]; then
-		fail "plain pg_dump failed"
+		fail dump "plain pg_dump failed"
 		rm -f "$part" "$part.rc"
 		return 1
 	fi
@@ -360,7 +379,7 @@ free_name() {
 	for sfx in "" -2 -3 -4 -5 -6 -7 -8 -9; do
 		[ -e "$1/$2$sfx.$3" ] || { echo "$2$sfx.$3"; return 0; }
 	done
-	fail "no free name for $2.$3"; return 1
+	fail directory "no free name for $2.$3"; return 1
 }
 # locked CMD...: one backup operation at a time (daily, now, predeploy, prune); waits up to
 # BACKUP_LOCK_WAIT seconds (default 3600) for another one to finish.
@@ -368,7 +387,7 @@ locked() {
 	( w=0
 	  # BusyBox flock has no wait time: try every 2 seconds.
 	  until flock -n 8; do
-		w=$((w + 2)); [ "$w" -le "${BACKUP_LOCK_WAIT:-3600}" ] || { fail "another backup operation is still running"; exit 1; }
+		w=$((w + 2)); [ "$w" -le "${BACKUP_LOCK_WAIT:-3600}" ] || { fail directory "another backup operation is still running"; exit 1; }
 		sleep 2
 	  done
 	  "$@" ) 8>"$B/meta/.lock"
@@ -386,35 +405,39 @@ daily() {
 	# It names the completed pair, so the health check can see that both are there (Correction Round 9).
 	rec="epoch=$(date +%s) custom=$cname plain=$pname"
 	if ! { echo "$rec" > "$B/meta/last-daily-ok.tmp" && mv -f "$B/meta/last-daily-ok.tmp" "$B/meta/last-daily-ok" && [ "$(cat "$B/meta/last-daily-ok")" = "$rec" ]; }; then
-		fail "could not write the daily success marker"; rm -f "$B/meta/last-daily-ok.tmp"; return 1
+		fail publish "could not write the daily success marker"; rm -f "$B/meta/last-daily-ok.tmp"; return 1
 	fi
-	prune || fail "pruning after the daily backup failed (the backup itself is in place)"
+	prune || fail retention "pruning after the daily backup failed (the backup itself is in place)"
 }
 # daily_run: a daily backup that did not complete is recorded (meta/last-daily-failed), so the
 # health check reports it until a later daily backup succeeds.
 daily_run() {
 	locked daily && return 0
 	{ echo "epoch=$(date +%s)" > "$B/meta/last-daily-failed.tmp" && mv -f "$B/meta/last-daily-failed.tmp" "$B/meta/last-daily-failed"; } 2>/dev/null ||
-		fail "could not record the failed daily backup"
+		fail directory "could not record the failed daily backup"
 	return 1
 }
 
 case "${1:-}" in
-	now) daily_run; exit $? ;;
+	now|predeploy|prune|verify) source=manual ;;
+esac
+case "${1:-}" in
+	now) begin_alert; daily_run; exit $? ;;
 	predeploy)
+		begin_alert
 		sha=${2:-}
-		case "$sha" in *[!0-9a-f]* | "") fail "predeploy needs the commit (hex)"; exit 2 ;; esac
+		case "$sha" in *[!0-9a-f]* | "") fail directory "predeploy needs the commit (hex)"; exit 2 ;; esac
 		predeploy() {
 			space_ok || return 1
 			name=$(free_name "$B" "spj-predeploy-$(stamp)-$(printf '%.12s' "$sha")" dump) || return 1
 			custom "$name" || return 1
 			# Printed only for a dump that is in place, owned, checksummed and verified.
-			[ -s "$B/$name" ] && verify "$B/$name" || { fail "$name is not published"; return 1; }
+			[ -s "$B/$name" ] && verify "$B/$name" || { fail publish "$name is not published"; return 1; }
 			echo "BACKUP=$name"
 		}
 		locked predeploy; exit $? ;;
-	prune) locked prune; exit $? ;;
-	verify) verify "${2:?file}" "${3:-}" && log "ok: $2"; exit $? ;;
+	prune) begin_alert; locked prune; exit $? ;;
+	verify) begin_alert; verify "${2:?file}" "${3:-}" && log "ok: $2"; exit $? ;;
 	"") ;;
 	*) echo "usage: backup.sh [now | predeploy SHA | prune | verify FILE [AS] | health]" >&2; exit 2 ;;
 esac
@@ -422,6 +445,7 @@ esac
 log "daily backups at ${BACKUP_TIME:-02:30} (custom + plain SQL), keeping ${BACKUP_KEEP_DAYS:-14} days; pre-release ${PRERELEASE_KEEP_DAYS:-30} days"
 while true; do
 	if [ "$(date +%H:%M)" = "${BACKUP_TIME:-02:30}" ]; then
+		begin_alert
 		daily_run || true
 		sleep 61
 	fi

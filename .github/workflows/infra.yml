@@ -41,7 +41,7 @@ jobs:
           shellcheck -S warning -s sh deploy/production/*.sh deploy/production/spj-ops \
             deploy/restore.sh deploy/rollback.sh deploy/restore-db.sh
           shellcheck -S warning deploy/production/tests/scenarios.sh deploy/production/tests/static-tests.sh \
-            deploy/production/tests/backup-tests.sh deploy/production/tests/offsite-tests.sh \
+            deploy/production/tests/backup-tests.sh deploy/production/tests/backup-alert-tests.sh deploy/production/tests/offsite-tests.sh \
             deploy/production/tests/dbproof-tests.sh deploy/production/tests/scenario-safety-tests.sh \
             deploy/production/tests/restore-tests.sh \
             deploy/production/tests/fault-bin/docker deploy/production/tests/fault-bin/git
@@ -51,6 +51,8 @@ jobs:
           deploy/production/tests/static-tests.sh
       - name: Backup publishing with injected failures (real PostgreSQL 17, throwaway containers)
         run: deploy/production/tests/backup-tests.sh
+      - name: Backup failure alerts match the support collector contract
+        run: deploy/production/tests/backup-alert-tests.sh
       - name: Off-server copy, retention and upload failures (stand-in rclone; real age for the recovery round trip)
         run: |
           command -v age >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
