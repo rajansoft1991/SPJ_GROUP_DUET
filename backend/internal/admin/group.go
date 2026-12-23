@@ -469,6 +469,20 @@ func primaryProblem(err error) (field, msg string) {
 	}
 }
 
+// typeInUseProblem recognises the database refusal when a save would drop a company type that
+// a document still uses. The foreign key rolls the save back. The message names that refusal
+// instead of the general error. Any other error returns empty.
+func typeInUseProblem(err error) string {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23503" {
+		return ""
+	}
+	if !strings.Contains(pgErr.ConstraintName, "business_type") && !strings.Contains(pgErr.TableName, "company_business_types") {
+		return ""
+	}
+	return "A type of business used by documents cannot be removed. The company's types were not changed."
+}
+
 func isUnique(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
@@ -1110,6 +1124,10 @@ func (h *Handler) saveCompanyTypes(w http.ResponseWriter, r *http.Request) {
 	})
 	if f, msg := primaryProblem(err); f != "" {
 		invalid(w, map[string]string{f: msg})
+		return
+	}
+	if msg := typeInUseProblem(err); msg != "" {
+		invalid(w, map[string]string{"typeIds": msg})
 		return
 	}
 	if err != nil {
