@@ -12,6 +12,8 @@ previous pushed SHA.
 | Field | Entry |
 |---|---|
 | Assignment, ID, original branch → main, PR and permitted paths | |
+| Reserved files, schema objects, migration numbers, API routes and named registrations | |
+| Peer branch and head checked, overlap decision, upstream owner and next safe integration point | |
 | Queue state, prerequisites, waiting reason, next independent item | |
 | Current developer, session and start time (the PR line controls writes) | |
 | Previous contributors to this candidate, including earlier sessions | |

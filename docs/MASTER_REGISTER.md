@@ -45,7 +45,7 @@ are not changed here. Rajan's decisions G1 to G7 and the Head Office rule stand 
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Organisation and system | 4 | 3 | 0 | 1 | 0 | 0 | 8 |
 | Party | 0 | 3 | 7 | 0 | 0 | 0 | 10 |
-| Products and items | 1 | 2 | 8 | 0 | 0 | 0 | 11 |
+| Products and items | 1 | 2 | 6 | 2 | 0 | 0 | 11 |
 | Accounting and banking | 0 | 4 | 2 | 0 | 0 | 0 | 6 |
 | Tax and geography | 0 | 5 | 4 | 0 | 0 | 1 | 10 |
 | Inventory and logistics | 0 | 1 | 3 | 0 | 0 | 2 | 6 |
@@ -53,7 +53,7 @@ are not changed here. Rajan's decisions G1 to G7 and the Head Office rule stand 
 | People and production | 0 | 3 | 5 | 0 | 0 | 2 | 10 |
 | Business-specific (one path per business category, later) | 0 | 0 | 15 | 0 | 0 | 0 | 15 |
 | Universal data transition | 0 | 0 | 0 | 0 | 1 | 0 | 1 |
-| **All** | **5** | **24** | **49** | **1** | **1** | **5** | **85** |
+| **All** | **5** | **24** | **47** | **3** | **1** | **5** | **85** |
 
 ## 4. Register
 
@@ -96,12 +96,12 @@ Target: one Party identity per group with roles (customer, supplier, transporter
 | MR-PRD-01 | Item | What is bought, sold, stocked or made | `items` (code, name, hsn_code free text, unit free text, sale/purchase price, gst_rate, kind goods/service, reorder_level) | Reusable definition + company facts | Company | Group definition; company prices and ledgers | code, name, kind, UoM, HSN/SAC, GST rate, category, brand | PRD-02, TAX-02, TAX-03 | Items, all vouchers, POS | MD master.item; CO inventory.item | P1 | MASTER-05 | Planned (not run): Existing documents keep their item after mapping | Partial |
 | MR-PRD-02 | Unit of Measure | Correct quantities everywhere (BAG, KGS, TON, QTL, LTR...) | MASTER-02: table `units_of_measure` (migration `00039_units_of_measure.sql`), one list per group, seeded 1:1 with the 24 codes of the old fixed list in the same order (each new group gets them too), plus any code an item already used; Masters > Units of measure screen; the Item form and the item import accept only active units (`backend/internal/inventory/items.go`, `item_import.go`); an item keeps its saved unit | Reusable definition (reference) | Group | Group (unchanged) | code, name, active, order, version; still to add: decimals and a configurable GST UQC per unit (MASTER-05); today e-invoices map the code with `einvoice.UQC` (PKT as PAC, unlisted codes as OTH) | MASTER-02 | Items (first consumer), all lines | MD master.uom (VIEW, CREATE, EDIT; given to no one by default; adding or changing needs the right given at the group) | P0 | MASTER-02 | Executed on PostgreSQL: `backend/internal/masters/masters_db_test.go` (seeded 1:1, rights at the group, shared in one group only, item form and import use active units, row policy), `masters_shared_db_test.go` (F17, [SHARED_MASTERS.md](SHARED_MASTERS.md): one definition across two companies, two financial years and a later branch, use separate from edit rights, local settings per company, isolated from another group), `masters_round1_db_test.go` (changes made from an older view refused with 409 in both orders and from two companies, retry on purpose, no-op saves, Hindi and long-name search, codes items already use), `backend/internal/seed/demo_units_db_test.go` (demo group has the codes its items use, other groups the standard 24, no default grants); `frontend/src/components/masters/masters.test.tsx` (dashboard, buttons follow rights, rename, inactive, history, code refused not cut, conflict shown and retried). Desktop 1280 px and mobile 375 px not yet checked in a real browser (to do before this status is final) | Complete and verified |
 | MR-PRD-03 | Unit conversion | Bag to kg, ton to quintal, per item | None | Reusable definition | - | Group (per item or global) | from unit, to unit, factor, item (optional) | PRD-02 | Items, lines, stock | MD master.uom | P1 | MASTER-05 | Planned (not run): Conversion never changes saved quantities | Missing |
-| MR-PRD-04 | Item category and brand | Grouping for reports and rules | None | Reusable definition | - | Group | name, parent, brand | PRD-01 | Items, reports | MD master.item | P1 | MASTER-05 | Planned (not run): category tree has no cycles; deactivating a category hides it from new items only; a report by category totals to the same figure as the ungrouped report | Missing |
+| MR-PRD-04 | Product classification | Grouping for reports and rules | [UM-01](UM-01.md) definitions in #56, item integration pending | Reusable definition | - | Group | group, sub-group, independent category | PRD-01 for item links | Items, reports | MD per catalogue | P1 | UM-01, then MASTER-05 | Planned (not run): reuse UM-01. Selecting a sub-group fills its parent. Allow group alone or neither. Category stays independent. Grouped totals match the original report. Brand is deferred. | Planned |
 | MR-PRD-05 | Price list / rate card | Different rates by party, branch or date | Single `sale_price`/`purchase_price` on item | Operational fact | Company | Company (+ branch, date range) | list, item, UoM, rate, from/to | PRD-01, PTY-02 | Invoices, orders, POS | CO sales.price | P2 | MASTER-05 | Planned (not run): Rate picked by date; saved documents unchanged | Missing |
 | MR-PRD-06 | Discount scheme | Trade and cash discounts | Line discount only on documents | Operational fact | Document | Company | scheme, basis, %, validity | PRD-05 | Invoices | CO sales.price | P3 | MASTER-05 | Planned (not run): a scheme applies only inside its validity dates; its discount equals the line discount a user would type; saved invoices unchanged | Missing |
 | MR-PRD-07 | Batch / lot / expiry | Traceability (needed for fertilizer, rice, petroleum) | None | Operational fact | - | Company + branch | batch no, mfg/expiry, item | PRD-01 | Receipts, invoices, stock | CO inventory | P2 | MASTER-05 | Planned (not run): a receipt records batch and expiry; a sale can pick only a batch with stock; an expired batch warns; batch totals equal branch stock | Missing |
 | MR-PRD-08 | Serial number | Individual units | None | Operational fact | - | Company | serial, item | PRD-01 | Stock | CO inventory | P4 | Later | Planned (not run): a serial number is in stock at most once; sale and return move it; a duplicate is refused | Missing |
-| MR-PRD-09 | Manufacturer / marketer | Who makes a product (for example a fertilizer company), for reports and MFMS | None | Reusable definition (Party role) | - | Group | party link | PTY-01, PRD-01 | Items, purchase reports | MD master.item | P3 | MASTER-05 | Planned (not run): an item names at most one manufacturer; a manufacturer is a role on a Party, never a copy of the supplier | Missing |
+| MR-PRD-09 | Manufacturer and future marketer | Identify who makes a product for reports and MFMS | [UM-01](UM-01.md) directory in #56, item integration pending | Reusable definition | - | Group | manufacturer reference | PRD-01 for item links | Items, purchase reports | MD master.manufacturer | P3 | UM-01, then MASTER-05 | Planned (not run): reuse the independent Manufacturer directory. Require selection only when the product requires it. Never auto-create a Party, supplier or operating Company. A future Party link requires verified matching. Marketer is deferred. | Planned |
 | MR-PRD-10 | Item attributes (grade, variety, specification) | Grade, variety and specification without a separate master for each field | None: only the item name | Dependent values (controlled list per category) | - | Group | attribute, allowed values, category | PRD-04 | Items, reports; used by BIZ-CEM-01, BIZ-RM-01, fuel grades | MD master.item | P3 | MASTER-05 | Planned (not run): a value comes from its list; reports group by attribute; no item is copied per grade | Missing |
 | MR-PRD-11 | Barcode and alternate codes | Scan at POS; supplier, oil company or MFMS product codes | POS finds an item by its own code or name only (`frontend/src/components/pos/billing.tsx`); a barcode works only if it equals the item code | Dependent values of an item | Item code only | Group (code types); codes per item | code type, code, item, unit | PRD-01, PRD-02 | POS, purchase import, items | MD master.item | P2 | MASTER-05 | Planned (not run): a code belongs to one item in a group; scanning adds that item with its unit; a duplicate code is refused | Partial |
 
@@ -215,10 +215,10 @@ Every entry of the MASTER-01 checklist has its own ID, or is combined into one, 
 | Customer, supplier, transporter | PTY-02, PTY-03, PTY-06 | Own IDs (roles on the Party) |
 | Broker, agent | PTY-07 | Combined: one role master for brokers and agents (commission) |
 | Goods and service items | PRD-01 | Combined: `items.kind` goods or service already |
-| Category, group, brand | PRD-04 | Combined: one tree with brand as its own level |
-| Manufacturer | PRD-09 | Own ID (new); a role on a Party |
+| Category, group, brand | PRD-04 | [UM-01](UM-01.md) separates Product Group, linked Sub-Group and independent Product Category. Brand stays deferred. |
+| Manufacturer | PRD-09 | [UM-01](UM-01.md) gives manufacturers a separate shared directory. Future verified Party linkage stays separate from ERP company and supplier records. |
 | Grade, variety, specification | PRD-10 | Own ID (new); controlled attributes, not a master per field |
-| Packaging, pack | PRD-03 | Combined: a pack is a unit with a conversion (bag of 50 kg) |
+| Packaging, pack | PRD-03 | [UM-01](UM-01.md) owns separate Packing Size definitions with existing UoM. Item-specific conversion stays deferred. |
 | Unit of measure, precision | PRD-02 | Combined: precision is a field of the unit |
 | Item-specific conversions | PRD-03 | Own ID |
 | Barcode, alternate code | PRD-11 | Own ID (new) |
@@ -276,6 +276,12 @@ Every entry of the MASTER-01 checklist has its own ID, or is combined into one, 
 | Rice milling: outputs | BIZ-RM-02 | Own ID |
 
 ## 5. Completion plan (one PR at a time, each with its own review)
+
+**23 December 2026 amendment.** Rajan separately assigned [UM-01](UM-01.md) on `duet` ahead of the
+remaining master sequence. That assignment controls the five definitions only and supersedes earlier
+grouping and sequencing proposals for those definitions. MR-PRD-03, 04 and 09 remain open for their
+remaining integration work. Reuse any delivered catalogue. Do not convert old data, create an Item,
+merge Parties or mark MASTER-05 complete through this assignment.
 
 | Order | PR | What it delivers | Why in this order |
 | --- | --- | --- | --- |
