@@ -1,5 +1,6 @@
 // Package masters serves the Master Dashboard (MASTER-02): definitions that belong to a whole group
-// of companies and are shared by every company in it. The first master is Unit of Measure.
+// of companies and are shared by every company in it. The first master is Unit of Measure; UM-01 adds
+// Product Group, Product Sub-Group, Product Category, Manufacturer and Packing Size (catalogue.go).
 //
 // Rules (docs/MASTER_DASHBOARD_DESIGN.md):
 //   - The group is the privacy boundary. Every query is limited to the group of the company the
@@ -50,18 +51,27 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Route("/masters", func(r chi.Router) {
 		r.Use(needView)
 		r.Get("/", h.dashboard)
-		r.Get("/units", h.listUnits)
-		r.Post("/units", h.createUnit)
-		r.Put("/units/{unitID}", h.updateUnit)
-		r.Get("/units/{unitID}/history", h.unitHistory)
+		r.With(need(ResUnit)).Get("/units", h.listUnits)
+		r.With(need(ResUnit)).Post("/units", h.createUnit)
+		r.With(need(ResUnit)).Put("/units/{unitID}", h.updateUnit)
+		r.With(need(ResUnit)).Get("/units/{unitID}/history", h.unitHistory)
+		h.catalogueRoutes(r)
 	})
 }
 
-// needView lets a request in only with View on a master screen in this company.
+// needView lets a request in only with View on at least one master screen in this company. Each
+// master's own routes then need View on that master (need), so a user allowed only one master never
+// needs another master's right, Unit of Measure included.
 func needView(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s := authz.ScopeFrom(r.Context())
-		if s == nil || !s.Perms.Can(ResUnit, authz.View) {
+		ok := false
+		if s != nil {
+			for _, res := range masterResources() {
+				ok = ok || s.Perms.Can(res, authz.View)
+			}
+		}
+		if !ok {
 			httpx.Fail(w, http.StatusForbidden, "forbidden", "You do not have permission for this action.")
 			return
 		}
@@ -108,20 +118,7 @@ type rights struct {
 	Edit   bool `json:"edit"`
 }
 
-func (q *req) rights(tx pgx.Tx) (rights, error) {
-	out := rights{View: q.perms.Can(ResUnit, authz.View)}
-	if q.perms.SuperAdmin {
-		out.Create, out.Edit = q.perms.Can(ResUnit, authz.Create), q.perms.Can(ResUnit, authz.Edit)
-		return out, nil
-	}
-	held, err := atGroup(q.ctx, tx, q.p.UserID, q.group, ResUnit)
-	if err != nil {
-		return out, err
-	}
-	out.Create = held&authz.Create != 0 && q.perms.Can(ResUnit, authz.Create)
-	out.Edit = held&authz.Edit != 0 && q.perms.Can(ResUnit, authz.Edit)
-	return out, nil
-}
+func (q *req) rights(tx pgx.Tx) (rights, error) { return q.rightsOn(tx, ResUnit) }
 
 // tx runs fn under the row policies of this company, which limit units to its group.
 func (h *Handler) tx(q *req, fn func(pgx.Tx) error) error {
@@ -141,7 +138,9 @@ type masterCard struct {
 	Path     string `json:"path"`
 	Active   int    `json:"active"`
 	Inactive int    `json:"inactive"`
-	Can      rights `json:"can"`
+	// Blocked: active entries not available for new use because their parent or unit is inactive.
+	Blocked int    `json:"blocked"`
+	Can     rights `json:"can"`
 }
 
 func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -149,17 +148,26 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 	var groupName string
 	var companies int
 	card := masterCard{Key: "uom", Title: "Units of measure", Path: "masters/units"}
+	var cards []masterCard
 	err := h.tx(q, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(q.ctx, `SELECT g.name, (SELECT count(*) FROM companies c WHERE c.group_id = g.id)
 			  FROM company_groups g WHERE g.id = $1`, q.group).Scan(&groupName, &companies); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FILTER (WHERE is_active), count(*) FILTER (WHERE NOT is_active)
-			  FROM units_of_measure WHERE group_id = $1`, q.group).Scan(&card.Active, &card.Inactive); err != nil {
-			return err
+		// Only the masters the user may view are listed (UM-01).
+		if q.perms.Can(ResUnit, authz.View) {
+			if err := tx.QueryRow(q.ctx, `SELECT count(*) FILTER (WHERE is_active), count(*) FILTER (WHERE NOT is_active)
+				  FROM units_of_measure WHERE group_id = $1`, q.group).Scan(&card.Active, &card.Inactive); err != nil {
+				return err
+			}
+			var err error
+			if card.Can, err = q.rights(tx); err != nil {
+				return err
+			}
+			cards = append(cards, card)
 		}
-		var err error
-		card.Can, err = q.rights(tx)
+		more, err := q.catalogueCards(tx)
+		cards = append(cards, more...)
 		return err
 	})
 	if err != nil {
@@ -168,7 +176,7 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"group":   map[string]any{"id": q.group, "name": groupName, "companies": companies},
-		"masters": []masterCard{card},
+		"masters": append([]masterCard{}, cards...),
 	})
 }
 
