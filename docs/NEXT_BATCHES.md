@@ -2,12 +2,12 @@
 
 **B07–B12 · F36–F95 · प्रस्तावित कार्यसूची · कोई नया batch चालू नहीं है**
 
-Cursor एक बार में एक ही शाखा पर बदलाव करेगा। [Pre-B07](CONTINUITY.md#pre-b07-queue) के #48–#54 main पर merge हो चुके हैं।
-उन्हें दोबारा न खोलें। एक PR की जाँच के दौरान दूसरे स्वतंत्र समूह पर काम हो सकता है। पहले ज़रूरी सुधार करें। Claude Duet साथ में
-[कारोबार की योजना](CONTINUITY.md#business-planning) बना सकता है। इससे कोड बदलने की अनुमति नहीं मिलती।
+Cursor अपने platform और foundation के काम पर और Claude Duet अलग [UM-01](UM-01.md) के पाँच Universal Masters पर साथ काम कर सकते हैं।
+हर काम की अपनी branch, फ़ाइलों की तय सीमा, अलग test database और अपना PR होगा। [Pre-B07](CONTINUITY.md#pre-b07-queue) के #48–#54 merge हो चुके हैं।
+उन्हें दोबारा न खोलें। UM-01 केवल अलग coding assignment है। B09 में उसके परिणाम जाँचें और मौजूदा सुविधा दोबारा न बनाएँ।
 B07–B12 के लिए पुराना क्रम लागू रहेगा। F35 की स्वीकृति और राजन की अलग मंज़ूरी के बाद ही पहला batch खुलेगा।
 
-[Current foundation](FOUNDATION_GUIDE.md) · [Cloud working rules](CONTINUITY.md#one-developer-at-a-time) · [Handoff](HANDOFF.md) · [Architecture](ARCHITECTURE.md)
+[Current foundation](FOUNDATION_GUIDE.md) · [Cloud working rules](CONTINUITY.md#parallel-work) · [Handoff](HANDOFF.md) · [Architecture](ARCHITECTURE.md)
 
 [Cursor का निर्देश](CONTINUITY.md#cursor-prompt) · [Duet का निर्देश](CONTINUITY.md#claude-duet-prompt) · [राजन के लिए अंतिम pull](CONTINUITY.md#owner-pull)
 
@@ -56,8 +56,8 @@ B09 में सूची और तारीख़ का नियम F61 प
 ## Open-work reconciliation · R01–R12
 
 Refresh all evidence. R01–R12 are checks on existing work, not twelve new PRs. An earlier finding may
-already be resolved. Record its proof on the current candidate before proposing a fix. Use one developer for
-any changes, preserve authorship and do not change the owner of an existing PR by inference.
+already be resolved. Record its proof on the current candidate before proposing a fix. Keep one developer per
+assigned scope, preserve authorship and never change the owner of an existing PR by inference.
 
 ### R01 · PR #44 · verified baseline
 
@@ -67,7 +67,7 @@ any changes, preserve authorship and do not change the owner of an existing PR b
 ### R02 · Cloud workspace and branch safety
 
 - [ ] Confirm the assigned GitHub branch, verified parent and clean cloud checkout. The previous local alignment task is retired from agent work. Do not access or alter the owner's PC.
-- **Proof** — Record remote and cloud commit equality, isolated synthetic data and a single implementation writer. Separate read-only analysis from development.
+- **Proof** — Record remote and cloud commit equality, isolated synthetic data, one writer per assignment and the peer conflict check. Separate read-only analysis from development.
 
 ### R03 · #45 + #46 · Combined CI
 

@@ -3,7 +3,9 @@
 This is the shared working procedure for Cursor (CURSOR), Claude Duet (CLAUDE), CODEX-1 and CODEX-2.
 A new session must be able to continue from GitHub alone, with no private chat history.
 
-**Rajan's working model, 21 December 2026 (IST).** Apply this revision after merge and successful main checks.
+**Rajan's working model, 23 December 2026 (IST).** This revision becomes the default after merge and green main CI.
+Rajan's explicit parallel assignment for [UM-01](UM-01.md) allows independent draft work immediately
+alongside Cursor. Record this narrow exception in the UM-01 PR and handoff. It grants no merge or release.
 Keep the simplified process from F01-B. Past authorship, reviews, handoffs and Issue #38 remain historical evidence.
 No new coordination thread, generation number or confirmation step is required.
 
@@ -22,20 +24,20 @@ Each policy has one home. Link to it, never copy it.
 
 ## The workflow
 
-**One implementation writer at a time. Several assigned drafts may await review. Rajan merges one at a time.**
+**Two developers may work in parallel. Each scope and branch has one writer. Rajan merges one reviewed PR at a time.**
 
 ### Four agent roles
 
 | Agent | Responsibility |
 |---|---|
-| Cursor (CURSOR) | Primary developer. Implement, test, correct and push the assigned change. |
-| Claude Duet (CLAUDE) | Business planning and independent review when assigned. Alternate implementation writer only after explicit handover. |
+| Cursor (CURSOR) | Foundation, platform, CI/CD, deployment scripts, shared access and assigned corrections. |
+| Claude Duet (CLAUDE) | Assigned business features, starting with UM-01. Other planning and eligible independent review are read-only. |
 | Codex Account 1 (CODEX-1) | Review, documentation, planning and assignment of the next approved task. No implementation or coding fixes. |
 | Codex Account 2 (CODEX-2) | Same duties and limits as CODEX-1. Either account can start or resume this work. |
 | Owner (Rajan) | Selects reviewers, decides owner gates and alone decides merges and releases. |
 
 - **Branch ownership.** Each assignment has one writer and one original branch. Follow the [branch map](#cloud-branches).
-  Only one implementation branch receives edits at a time. CI, read-only review and business planning may run in parallel.
+  Each developer edits at most one implementation branch at a time. Follow [parallel work](#parallel-work).
 - **Codex coordination.** The active Codex account can check evidence, consolidate corrections, prepare documentation
   and assign the next eligible ID to Cursor or Claude within the approved queue. Assignment respects Rajan's choices,
   the current developer, dependencies, holds and owner gates. It does not transfer branch ownership.
@@ -77,15 +79,40 @@ An agent window may still name a prior branch. Check the actual checkout. Stop i
 | Cursor, normal implementation | `cursor` to `main`. Keep the branch for reuse. |
 | Cursor, authorised Pre-B07 groups | Use the existing mapping below. Never push a group to a different PR. |
 | Duet, business planning or review | Read-only. No branch writes. |
-| Duet, separately assigned implementation | `duet` to `main` after handover. Keep the branch for reuse. |
+| Duet, authorised business development | `duet` to `main`. Keep the branch for reuse. Transfer of existing work still requires handover. |
 | Codex documentation | Only a separately assigned docs branch, such as #47. No implementation rights. |
 | Existing #45 and #46 | Preserve original branches, scope, authorship and holds. Resume only on explicit assignment. |
 
-### One developer at a time
+<a id="one-developer-at-a-time"></a>
 
-One session edits implementation at any instant. A reviewer can examine a frozen head while the writer works
-on a different authorised draft. A planning session cannot become a second implementation writer. Confirm the
-previous writer has stopped before a takeover. No shared working copy, automatic switch or unassigned branch.
+### Parallel work
+
+1. **Identify the owner.** Cursor works on `cursor` for new platform assignments. Existing #45 and #46
+   stay on `batch/b06-foundation` and `infra/production-ci-cd` respectively, one active correction at a time.
+   Duet works on `duet` for [UM-01](UM-01.md) and later explicitly assigned business work. Each uses an isolated
+   GitHub cloud checkout, synthetic database, fixtures and build output. No shared writable workspace or live data.
+2. **Reserve the work.** Before the first edit, list the bounded paths, schema objects, migration IDs,
+   API contracts, menu and permission entries in the assignment. Mirror these reservations in each PR and
+   its own handoff at first push. Check open PRs, active assignments and both remote tips at start, resume
+   and before push. Diff against the common ancestor with main, including renames. A free branch does not
+   claim a shared file. Never assume another writer has stopped just because a session is idle.
+3. **Give every shared change one writer.** Cursor owns shared infrastructure, authentication, authorisation
+   behaviour, workflows, deployment, schema tooling and the common app shell. Duet owns assigned business
+   data, handlers and screens. Use existing extension points. Record exact additive registrations and the
+   sole editor before touching a central registry. If paths, schema numbers, interfaces or behaviour collide,
+   freeze that part, identify the upstream PR and owner in both handoffs, and continue only unrelated work.
+   No simultaneous edits to a shared file. Resolve unclear ownership with Rajan. Never change another PR.
+4. **Order dependent work.** Reserve migration numbers across main and all drafts before writing. Keep
+   existing migrations immutable. A later migration waits for its prerequisite to land and pass on main.
+   No out-of-order merges, draft imports, cherry-picks from peers or shared databases. For a needed contract,
+   agree on the producer, let its PR land first, then consume it from green main. A disposable combined
+   preview is evidence only. Each draft must build against its own base before requesting review.
+5. **Integrate serially.** Send corrections to the same author at a safe checkpoint without interrupting
+   current work. Prioritise #45, then #46 for the release. Keep UM-01 independent of them and integrate it
+   after the workflow amendment is on green main and the release changes are reconciled. Recheck the final
+   diff, migration sequence, contracts and affected regressions after every main update. Follow [merge](#merge).
+   One independent PASS on the current head per PR suffices. Only Rajan merges. A transfer of the same
+   task still requires the [previous writer to stop](#interruption-and-handover).
 
 Use the [Foundation Guide](FOUNDATION_GUIDE.md#ordered-queue) for B01–B06. These batches remain sequential.
 The [B07–B12 plan](NEXT_BATCHES.md) needs F35 acceptance and separate owner adoption. Its batches also stay
@@ -130,22 +157,23 @@ Main `11e76a66cd4f79894189e5a599b2f0f69441aa34` contains #48–#54 and migration
 
 ### Business planning
 
-While Cursor implements, Duet can analyse a named GitHub main SHA and report privately to Rajan.
+For planning-only assignments, Duet can analyse a named GitHub main SHA and report privately to Rajan.
 Separate shipped behaviour, draft changes, proposals, missing evidence and decisions. Start with common
 Masters, Vouchers, Registers and Reports. Map industry-specific needs onto the same common functions
 without duplicating postings. Identify dependencies, examples and acceptance tests. Bring questions to
 Rajan before turning a proposal into implementation. Use synthetic examples only.
 
-Business planning and review grant no repository edits, PR creation, implementation, live database access,
-deployment or settings changes. Review tests may use an isolated disposable synthetic database. If Rajan later assigns implementation, use the [handover procedure](#interruption-and-handover).
+Planning and review grant no repository edits, PR creation, implementation, live database access,
+deployment or settings changes. Review tests may use an isolated disposable synthetic database.
+A separate business assignment follows [parallel work](#parallel-work).
 Independent review is a separate read-only task. A reviewer who contributed commits cannot sign off.
 
 
 ## Continuity lives in GitHub
 
-For a new batch, start only on a single explicit assignment to one named session. An idle agent or a
-prompt containing just the rules is never a second assignment. Before the first edit check all open PRs
-and the latest owner instruction. If two implementation sessions claim ownership, stop and resolve it with Rajan.
+For each new task use an explicit assignment to one named session. Neither inactivity nor a rules-only
+prompt creates an assignment. Before editing check other assignments, open PRs and the latest owner instruction.
+If two sessions claim the same work, stop the disputed edits and resolve ownership with Rajan.
 After the first push record the assignment in the PR. When pausing, mark the PR as on hold and leave the
 last verified full SHA and next unfinished item visible. An old developer label alone cannot reactivate a PR.
 
@@ -154,13 +182,12 @@ documentation-only PR, keep the handoff in the description. Include `Current dev
 in the description, along with active or waiting status. Record the assignment,
 main base SHA, latest pushed full SHA, prerequisite evidence, checks, next action and blockers. Keep previous authorship.
 The handoff records the previous pushed SHA because a commit cannot contain its own SHA. No extra issue required.
-A Pre-B07 group waiting for review keeps its assigned developer, but only the group currently being edited has an
-active writer. An open PR, a CI failure notification or a usage reset never assigns a new writer.
+A draft awaiting review retains its assigned developer. Each developer has at most one active implementation task. An open PR, a CI failure notification or a usage reset never assigns a new writer.
 
 ## Develop
 
 1. **Start or resume.** Read current main instructions and the assignment. Verify the remote branch name and
-   tip, all open PRs, sole ownership and main CI. For a new task the branch must be idle, its previous work merged and verified
+   tip, all open PRs, exclusive ownership of the assigned scope and main CI. For a new task the branch must be idle, its previous work merged and verified
    (or unused), and its tip equal to or an ancestor of current main. Fast-forward only your branch to green main.
    Verify equality before editing. If missing, diverged, carrying unmerged work or already assigned, stop and
    reconcile. Never reset it. With a confirmed assignment, push the first scoped checkpoint and immediately open a
@@ -215,7 +242,7 @@ active writer. An open PR, a CI failure notification or a usage reset never assi
    its VERIFIED work DONE. PENDING stays PENDING. Only the next assigned developer fast-forwards its own idle branch before reuse. Give Rajan the [owner pull](#owner-pull) details.
    Failed or pending main checks block further merges, dependent work and new starts. Report failures to Rajan.
    A recovery fix needs a separately reviewed PR. Never bypass the checks or erase branch history.
-3. **Refresh a resumed PR.** If main changed, the sole active developer brings verified main into the
+3. **Refresh a resumed PR.** If main changed, the assigned PR writer brings verified main into the
    assigned branch, preserving all commits. Use a normal merge of main **into the writer's own branch** when it
    has unique commits. This is the allowed sync direction, never a merge into main or from the peer branch.
    Stop on an ownership conflict, resolve agreed conflicts on that branch and push normally. Check the entire
@@ -334,15 +361,17 @@ them; until then the F35 verdict lists it and Rajan decides on the risk there.
 
 ## Example and agent prompts
 
-For example, G02 may wait for independent review while Cursor fixes G03 checks and Duet plans common
-reports. G03 still waits for G02 to land before final integration. After Rajan merges G02, verify main,
-refresh G03 and repeat affected checks and independent review. No second implementation writer is needed.
+For example, Cursor can finish #46 while Duet builds separate catalogue screens. If a shared registry
+needs edits from both, the first writer finishes that change before the dependent writer integrates it.
+Keep their PRs, databases and evidence separate.
 
 ### Cursor prompt
 
 > Use the existing authorised cloud session for rajansoft1991/SPJ_GROUP_DUET. Read current main instructions,
 > your assignment, PR, handoff and latest feedback. Confirm original branch, expected remote SHA and scope.
-> Work on one branch at a time. Preserve checkpoints. Follow the [Pre-B07 queue](#pre-b07-queue) only if assigned.
+> Follow [parallel work](#parallel-work). Reserve your files, migrations and contracts. Leave UM-01 and
+> `duet` to Claude. Retain #45 and #46 on their original branches. Use `cursor` for new platform work.
+> Work on one branch at a time and preserve checkpoints. Never restart merged Pre-B07 groups.
 > Correct failures first, then continue the next independent authorised draft during review or CI. Identify
 > blocked dependencies and never import unmerged work. Keep a separate PR and handoff per group.
 > Verify green main, sync it into your assigned branch before final review, run synthetic regressions and CI,
@@ -356,6 +385,7 @@ refresh G03 and repeat affected checks and independent review. No second impleme
 > For independent review, read the named PR, compare the current main and exact head, check changes, evidence,
 > dependencies and exceptions, and report findings with references and a verdict for that SHA. Do not edit,
 > approve your own work or start implementation. Do not publish a private review without permission.
-> For separately assigned development, confirm the previous implementation writer stopped, verify the
-> handover and use only your authorised cloud branch. Follow the assigned guide and checkpoint rules.
+> For separately assigned business development, follow [parallel work](#parallel-work). Implement
+> [UM-01](UM-01.md) only if assigned. Use `duet`, keep a separate Draft PR to main, reserve migrations and
+> check peer scopes. A transfer of the same task requires handover. Follow checkpoint and merge rules.
 > Obtain one independent Codex review. Only Rajan merges. No local work, live data or deployment.

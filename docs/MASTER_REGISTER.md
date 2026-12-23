@@ -215,10 +215,10 @@ Every entry of the MASTER-01 checklist has its own ID, or is combined into one, 
 | Customer, supplier, transporter | PTY-02, PTY-03, PTY-06 | Own IDs (roles on the Party) |
 | Broker, agent | PTY-07 | Combined: one role master for brokers and agents (commission) |
 | Goods and service items | PRD-01 | Combined: `items.kind` goods or service already |
-| Category, group, brand | PRD-04 | Combined: one tree with brand as its own level |
-| Manufacturer | PRD-09 | Own ID (new); a role on a Party |
+| Category, group, brand | PRD-04 | [UM-01](UM-01.md) separates Product Group, linked Sub-Group and independent Product Category. Brand stays deferred. |
+| Manufacturer | PRD-09 | [UM-01](UM-01.md) gives manufacturers a separate shared directory. Future verified Party linkage stays separate from ERP company and supplier records. |
 | Grade, variety, specification | PRD-10 | Own ID (new); controlled attributes, not a master per field |
-| Packaging, pack | PRD-03 | Combined: a pack is a unit with a conversion (bag of 50 kg) |
+| Packaging, pack | PRD-03 | [UM-01](UM-01.md) owns separate Packing Size definitions with existing UoM. Item-specific conversion stays deferred. |
 | Unit of measure, precision | PRD-02 | Combined: precision is a field of the unit |
 | Item-specific conversions | PRD-03 | Own ID |
 | Barcode, alternate code | PRD-11 | Own ID (new) |
@@ -276,6 +276,12 @@ Every entry of the MASTER-01 checklist has its own ID, or is combined into one, 
 | Rice milling: outputs | BIZ-RM-02 | Own ID |
 
 ## 5. Completion plan (one PR at a time, each with its own review)
+
+**23 December 2026 amendment.** Rajan separately assigned [UM-01](UM-01.md) on `duet` ahead of the
+remaining master sequence. That assignment controls the five definitions only and supersedes earlier
+grouping and sequencing proposals for those definitions. MR-PRD-03, 04 and 09 remain open for their
+remaining integration work. Reuse any delivered catalogue. Do not convert old data, create an Item,
+merge Parties or mark MASTER-05 complete through this assignment.
 
 | Order | PR | What it delivers | Why in this order |
 | --- | --- | --- | --- |
