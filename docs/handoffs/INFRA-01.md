@@ -6,8 +6,8 @@ Never put secrets, passwords, tokens or real business data here.
 |---|---|
 | Task, branch and PR | INFRA-01, `infra/production-ci-cd`, PR "INFRA-01: Secure Production Deployment and Automated CI/CD" |
 | Current developer and reviewer | CURSOR-20261222-infra46 since 2026-12-22T17:00:15Z, taking over from CURSOR-R10-46. Independent review is still required. The author cannot approve. |
-| Previous pushed full SHA | `8c3afa320bddb6d9ddf205bed967c1e21a7b1e95`. This checkpoint keeps alert dedup local to one backup operation and sends early directory, ownership, lock and retention failures to the collector. |
-| Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44) |
+| Previous pushed full SHA | `e05d4963bfcf2fe3bae8b7aff312e5bc3ede6c1d`. Operation-local backup alerts. This checkpoint merges verified main `4ec2e2c6d26e91bb76cc76338ef82e34c9177483` into the PR branch. |
+| Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44). Integrated main is `4ec2e2c6d26e91bb76cc76338ef82e34c9177483` (merge of PR 45). |
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
 | Owner decisions, Correction Round 1 | 2026-12-19 11:17 UTC, in the task thread: no server check, merge or deploy yet; corrections and synthetic tests on this branch only, baseline `36755a6c878430c4f7e2cdbaac2ddbc44d6427d5` (CI and 66/66 scenarios in run 50477989933); no VPS access, settings or secrets changes; `SPJ_DEPLOY_ENABLED` stays off; then one independent review. |
@@ -22,7 +22,20 @@ Never put secrets, passwords, tokens or real business data here.
 | Owner decisions, Correction Round 10 | 2026-12-20, Rajan reassigned development to CURSOR-R10-46 on PR 46 from reviewed head `9dd02a3de31edc59d81f02022c046c50ad77166c`. Round 9 finished; Codex verdict HOLD. Fix four findings (durable restore/rollback blocking, staging OID binding, confirmed offsite retention minima, strict paired backup health) with old FAIL / new PASS regressions. Same limits: no merge, VPS, deployment, real data, live keys, secrets or settings; automatic deploy off; no self-approval. |
 | Decisions still needed | (1) independent review and merge; (2) the owner's first server check; (3) staging first or production directly; (4) off-server storage provider; (5) turning on automatic deploy. RPO 15 min, RTO 2 h, off-server recovery evidence, F02 and F28 stay separate pending items. |
 
-## Current checkpoint (operation-local backup alerts, from 8c3afa3)
+## Current checkpoint (final integration of main 4ec2e2c)
+
+Isolated synthetic fixtures only. Main is `4ec2e2c6d26e91bb76cc76338ef82e34c9177483`, tree `535b7fb913dbedc9390d79b2add276ece5902baa`, identical to frozen #45 `8254836a5f4c17966bf8c792f7104b4f5ffd049b`. Main push CI [51347577368](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/51347577368) succeeded. The #45 exception stays limited to #45. F33 physical devices and native 200% zoom stay pending HTTPS staging. Automatic deploy stays off.
+
+Verified main was merged into `infra/production-ci-cd` with a normal merge `1e3ba1e0be4d73dd539cf5687d174972e12c153e`, parents `e05d4963bfcf2fe3bae8b7aff312e5bc3ede6c1d` and `4ec2e2c6d26e91bb76cc76338ef82e34c9177483`. Both histories are kept. `deploy/backup.sh`, `backend/cmd/api/support.go` and `scripts/ci/policy.mjs` match main. Production compose still mounts `deploy/production/backup.sh` and keeps the `spj-api` / `spj-web` image names. The operation-local alert file `/tmp/spj-backup-alert.*` is unchanged.
+
+Local on the merged tree, before the handoff commit:
+- `node scripts/ci/policy.mjs` passed. `node --test scripts/ci/policy.test.mjs` 7/7.
+- `SUPPORT_BIN` built from the merged API: `backup-alert-tests.sh` 16/16. Overlap kept both markers. Directory, ownership and retention each emitted one marker. Pause emitted none. Overlap and retention markers reached the designated test receiver.
+- `backup-tests.sh` 69/69. `static-tests.sh` 143/143, including HTTPS readiness READY. `restore-tests.sh` 137/137. ShellCheck clean on `backup.sh` and `backup-alert-tests.sh`.
+
+GitHub CI and infra scenarios on the integrated head are required before review. No server action, live settings, secrets, release or deployment.
+
+## Previous checkpoint (operation-local backup alerts, from 8c3afa3)
 
 Isolated synthetic fixtures only. #45 stays frozen at `8254836a5f4c17966bf8c792f7104b4f5ffd049b`. Main stays `c9b2e5196fb76d510d52790ade233be29584f1b8`. Automatic deploy stays off.
 
