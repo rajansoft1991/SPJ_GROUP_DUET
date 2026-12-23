@@ -33,7 +33,9 @@ fi
 shift
 sub=$1; shift
 has_api() { case " $* " in *" api "*) return 0 ;; esac; return 1; }
+has_web() { case " $* " in *" web "*) return 0 ;; esac; return 1; }
 api_pid() { [ -s "$FAKE_SANDBOX/api.pid" ] && cat "$FAKE_SANDBOX/api.pid"; }
+web_up() { [ -f "$FAKE_SANDBOX/web.up" ]; }
 case "$sub" in
   up)
     # FAKE_UP_FAIL=N: "up api" itself exits N; with FAKE_UP_PARTIAL the API has started first.
@@ -43,6 +45,7 @@ case "$sub" in
       echo "stand-in: api could not be created" >&2
       exit "$FAKE_UP_FAIL"
     fi
+    if has_web "$@"; then mkdir -p "$FAKE_SANDBOX"; : > "$FAKE_SANDBOX/web.up"; fi
     if has_api "$@" && { [ -n "${FAKE_SERVE:-}" ] || [ -n "${FAKE_UP_PARTIAL:-}" ]; }; then
       pid=$(api_pid || true)
       if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
@@ -70,6 +73,7 @@ case "$sub" in
     [ -n "${FAKE_PS_FAIL:-}" ] && exit 1
     pid=$(api_pid || true)
     if has_api "$@" && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "fake-api-$pid"; fi
+    if has_web "$@" && web_up; then echo "fake-web"; fi
     exit 0 ;;
   stop)
     # FAKE_STOP_FAIL: "stop api" (alone) fails and the API keeps running.
@@ -77,6 +81,7 @@ case "$sub" in
       echo "stand-in: api could not be stopped" >&2
       exit 1
     fi
+    if has_web "$@" || [ $# -eq 0 ]; then rm -f "$FAKE_SANDBOX/web.up"; fi
     if has_api "$@" || [ $# -eq 0 ]; then
       pid=$(api_pid || true)
       if [ -n "$pid" ]; then
@@ -103,6 +108,10 @@ case "$sub" in
       pid=$(api_pid || true)
       [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || exit 1
       exec curl -fsS "http://127.0.0.1:$FAKE_API_PORT/api/v1/health"
+    fi
+    if [ "$1" = web ]; then
+      web_up || exit 1
+      exit 0
     fi
     [ "$1" = db ] || exit 2
     shift
@@ -221,6 +230,7 @@ func newRestoreRigWith(t *testing.T, e relEnv, apiBin string) *restoreRig {
 		"FAKE_LOG=" + r.log, "FAKE_SANDBOX=" + filepath.Join(r.dir, "container"), "FAKE_DB=" + r.dbName,
 		"FAKE_PGHOST=" + host, "FAKE_PGPORT=" + u.Port(), "FAKE_PGUSER=" + u.User.Username(), "FAKE_PGPASSWORD=" + pw,
 		"FAKE_API_WRAPPER=" + filepath.Join(bin, "api-wrapper"), "FAKE_API_PORT=" + strconv.Itoa(r.port),
+		"FAKE_SERVE=1", "SPJ_RESTORE_WAIT=8",
 	}
 	t.Cleanup(func() { r.stopAPI() })
 	return r

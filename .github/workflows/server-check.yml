@@ -1,0 +1,54 @@
+# Read-only check of the production server (INFRA-01, Phase 08), run by hand only.
+#
+# - Runs only from main (a run started on any other branch stops before anything else), only in the
+#   "production-check" environment (the owner adds himself as its required reviewer), and only with
+#   the dedicated check key VPS_CHECK_SSH_KEY, which the server's SSH gate allows to run "check" and
+#   nothing else. Nothing from the repository is sent to the server: it runs the check script of
+#   the commit it already has.
+# - The server prints an allowlisted PASS / FAIL / UNKNOWN / PENDING summary; this job fails unless it
+#   says READY (or READY FOR FIRST DEPLOY: only HTTPS pending before the first deploy).
+# - Before the gate and the check key exist, the owner runs the same script on the server himself
+#   (docs/PRODUCTION.md, "First check by the owner").
+name: Server check (read-only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Its own group: a server check never takes the place of a pending deploy run (deploy.yml).
+concurrency:
+  group: production-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Read-only server check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production-check
+    steps:
+      - name: SSH settings (strict host key, check-only key)
+        env:
+          KEY: ${{ secrets.VPS_CHECK_SSH_KEY }}
+          KNOWN: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          [ -n "$KEY" ] || { echo "VPS_CHECK_SSH_KEY is not set: the check-only key is an owner step (docs/PRODUCTION.md)"; exit 1; }
+          [ -n "$KNOWN" ] || { echo "VPS_KNOWN_HOSTS is empty"; exit 1; }
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/spj_check && chmod 600 ~/.ssh/spj_check
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
+      - name: Check the server
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          ssh -i ~/.ssh/spj_check -p "${VPS_PORT:-22}" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=20 \
+            "$VPS_USER@$VPS_HOST" check
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/spj_check

@@ -1,0 +1,106 @@
+# Checks the production deploy scripts (INFRA-01). It uses no secret and never reaches the server:
+# the scenarios run against a throwaway Docker "server" on the runner, with the real Dockerfiles and
+# synthetic data only. It runs on every push to main (deploy.yml requires its success on the exact
+# commit before any deploy), on pull requests that change the deploy files, and by hand.
+name: Production deploy scripts (INFRA-01)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "deploy/**"
+      - "backend/Dockerfile"
+      - "frontend/Dockerfile"
+      - "backend/internal/db/migrations/**"
+      - ".github/workflows/infra.yml"
+      - ".github/workflows/deploy.yml"
+      - ".github/workflows/server-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infra-${{ github.ref }}
+  # Runs on main are evidence for a deploy and are never cancelled by a newer push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: Shell and compose checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: shellcheck
+        run: |
+          shellcheck --version | head -2
+          shellcheck -S warning -s sh deploy/production/*.sh deploy/production/spj-ops \
+            deploy/restore.sh deploy/rollback.sh deploy/restore-db.sh
+          shellcheck -S warning deploy/production/tests/scenarios.sh deploy/production/tests/static-tests.sh \
+            deploy/production/tests/backup-tests.sh deploy/production/tests/backup-alert-tests.sh deploy/production/tests/offsite-tests.sh \
+            deploy/production/tests/dbproof-tests.sh deploy/production/tests/scenario-safety-tests.sh \
+            deploy/production/tests/restore-tests.sh \
+            deploy/production/tests/fault-bin/docker deploy/production/tests/fault-bin/git
+      - name: Gate, server check, CI gate and workflow policy tests (no Docker, no secrets)
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user pyyaml
+          deploy/production/tests/static-tests.sh
+      - name: Backup publishing with injected failures (real PostgreSQL 17, throwaway containers)
+        run: deploy/production/tests/backup-tests.sh
+      - name: Backup failure alerts match the support collector contract
+        run: deploy/production/tests/backup-alert-tests.sh
+      - name: Off-server copy, retention and upload failures (stand-in rclone; real age for the recovery round trip)
+        run: |
+          command -v age >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          SPJ_REQUIRE_AGE=1 deploy/production/tests/offsite-tests.sh
+      - name: Off-server copy with the real rclone on a disposable local-folder remote (no cloud)
+        run: |
+          command -v rclone >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq rclone; }
+          REAL_RCLONE=1 deploy/production/tests/offsite-tests.sh
+      - name: Restore only resumes writers when the database is proven unchanged; staging database ownership (real PostgreSQL 17, container shell)
+        run: deploy/production/tests/restore-tests.sh
+      - name: Database "unchanged" proof and writer stop, race tests (real PostgreSQL 17)
+        run: deploy/production/tests/dbproof-tests.sh
+      - name: The scenario script never deletes or changes what it did not make (sentinel files, inherited settings)
+        run: deploy/production/tests/scenario-safety-tests.sh
+      - name: Production compose file resolves, only Caddy publishes ports, no owner login in the API
+        run: |
+          d=$(mktemp -d)
+          export SPJ_ROOT=$PWD SPJ_VAR=$d/var SPJ_LOG_DIR=$d/log
+          mkdir -p "$SPJ_VAR/config" "$SPJ_VAR/state"; install -d -m 700 "$SPJ_VAR/secrets"
+          sh deploy/production/spj-ops init-config spj-ci.example.com staging
+          sh deploy/production/spj-ops gen-secrets
+          sh deploy/production/spj-ops check
+      - name: Caddyfiles are valid
+        run: |
+          for f in deploy/Caddyfile deploy/production/Caddyfile; do
+            docker run --rm -e DOMAIN=app.example.test -v "$PWD/$f:/etc/caddy/Caddyfile:ro" caddy:2-alpine \
+              caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          done
+
+  scenarios:
+    name: Deploy, failure and rollback scenarios
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    needs: lint
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scenarios (real images, synthetic data)
+        run: |
+          set -o pipefail
+          git config --global user.email ci@example.invalid
+          git config --global user.name ci
+          deploy/production/tests/scenarios.sh 2>&1 | tee scenarios.log
+      - name: Keep the scenario log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: infra-01-scenarios
+          path: scenarios.log

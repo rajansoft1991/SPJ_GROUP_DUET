@@ -149,7 +149,10 @@ The regression harness also serves this build with separate logins (`candidate-r
 
 ## Future owner actions (not done in B02)
 
-These need the server owner and are not applied by B02:
+These need the server owner and are not applied by B02. INFRA-01 prepares steps 1 to 4 for the
+production server (`deploy/production`, [PRODUCTION.md](PRODUCTION.md)); they still run only after the
+owner approves.
+
 
 1. Choose the three login names and passwords, and keep the passwords outside the repository.
 2. Run `deploy/db-roles.sql` on the production database as a superuser.
