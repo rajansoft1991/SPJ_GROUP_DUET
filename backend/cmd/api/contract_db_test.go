@@ -626,6 +626,12 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // blank it) and returns the status and body.
 func call(t *testing.T, cl *http.Client, base, method, path string, body any, hdr map[string]string) (int, []byte) {
 	t.Helper()
+	status, data, _ := callWithRequestID(t, cl, base, method, path, body, hdr)
+	return status, data
+}
+
+func callWithRequestID(t *testing.T, cl *http.Client, base, method, path string, body any, hdr map[string]string) (int, []byte, string) {
+	t.Helper()
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -650,7 +656,7 @@ func call(t *testing.T, cl *http.Client, base, method, path string, body any, hd
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, b
+	return resp.StatusCode, b, resp.Header.Get("X-Request-ID")
 }
 
 // snapshot fingerprints every table in the public schema.

@@ -9,6 +9,7 @@ import { z } from "zod";
 import { useState } from "react";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { homeFor } from "@/lib/session";
+import { announceSessionChange } from "@/lib/session-change";
 import type { MeResponse } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/display";
@@ -33,6 +34,9 @@ export function LoginForm() {
   const [challenge, setChallenge] = useState<string | null>(null);
 
   const finish = async () => {
+    // Both successful login paths have new cookies before /me is fetched.
+    announceSessionChange();
+    qc.clear();
     const me = await api<MeResponse>("/me");
     qc.setQueryData(["me"], me);
     router.replace(homeFor(me, params.get("next")));

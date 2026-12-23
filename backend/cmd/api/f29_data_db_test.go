@@ -181,17 +181,21 @@ func TestF29DataHandling(t *testing.T) {
 			}
 			return sha256.Sum256(raw)
 		}
-		var names, ids [2]string
+		var names, ids, requests [2]string
 		var first [sha256.Size]byte
 		for i := range names {
 			// An incoming request ID can be reused. Group by the server's restore ID.
-			st, _ := call(t, client, f.ts.URL, "POST", backups+"/"+file+"/restore", map[string]string{"confirm": "RESTORE"}, map[string]string{"X-Request-ID": "f29-reused"})
+			st, _, id := callWithRequestID(t, client, f.ts.URL, "POST", backups+"/"+file+"/restore", map[string]string{"confirm": "RESTORE"}, map[string]string{"X-Request-ID": "f29-reused"})
+			if len(id) != 26 || id == "f29-reused" || id == requests[0] {
+				t.Fatal("expected a fresh server request ID for each restore")
+			}
+			requests[i] = id
 			if st != 422 {
 				t.Fatalf("invalid restore %d: HTTP %d", i, st)
 			}
 			err := f.pool.QueryRow(f.ctx, `SELECT details->>'safetyCopy',details->>'restoreId' FROM audit_log
-				WHERE entity_id=$1 AND request_id='f29-reused' AND action='backup.restore_refused' AND result='refused'
-				ORDER BY id DESC LIMIT 1`, file).Scan(&names[i], &ids[i])
+				WHERE entity_id=$1 AND request_id=$2 AND action='backup.restore_refused' AND result='refused'
+				ORDER BY id DESC LIMIT 1`, file, id).Scan(&names[i], &ids[i])
 			if err != nil || ids[i] == "" || !strings.HasPrefix(names[i], "before-restore-") || filepath.Base(names[i]) != names[i] {
 				t.Fatalf("missing safety copy or restore ID: %v", err)
 			}
@@ -242,7 +246,10 @@ func TestF29DataHandling(t *testing.T) {
 			client := f.signIn("superadmin", f.password)
 			const state = `SELECT md5(coalesce(string_agg(i::text,',' ORDER BY id),'')) FROM items i`
 			before := f.one(state)
-			st, _ := call(t, client, f.ts.URL, "POST", backups+"/"+file+"/restore", map[string]string{"confirm": "RESTORE"}, map[string]string{"X-Request-ID": req})
+			st, _, serverID := callWithRequestID(t, client, f.ts.URL, "POST", backups+"/"+file+"/restore", map[string]string{"confirm": "RESTORE"}, map[string]string{"X-Request-ID": req})
+			if len(serverID) != 26 || serverID == req {
+				t.Fatal("missing or client-supplied restore request ID")
+			}
 			if tc.outage {
 				f.run(`ALTER TABLE audit_log DROP CONSTRAINT f29_terminal`)
 				if n, err := audit.Reconcile(f.ctx, f.pool, spool); err != nil || n != 1 {
@@ -255,14 +262,14 @@ func TestF29DataHandling(t *testing.T) {
 			if st != tc.status || before != f.one(state) {
 				t.Errorf("%s: status %d or items changed", req, st)
 			}
-			if f.one(`SELECT count(*)::text FROM audit_log WHERE request_id=$1 AND action LIKE 'backup.%'`, req) != "2" ||
+			if f.one(`SELECT count(*)::text FROM audit_log WHERE request_id=$1 AND action LIKE 'backup.%'`, serverID) != "2" ||
 				f.one(`SELECT count(*)::text FROM audit_log a JOIN audit_log o USING(request_id,user_id,company_id,entity_id)
 				WHERE a.request_id=$1 AND a.user_id=$2 AND a.company_id=$3 AND a.entity_id=$4
 				AND a.action='backup.restore_requested' AND a.result='success' AND a.id<o.id
 				AND a.details->>'restoreId'<>'' AND a.details->>'restoreId'=o.details->>'restoreId'
 				AND o.details->>'actorId'=a.user_id::text AND o.action=$5 AND o.result=$6
 				AND o.details->>'stage'=$7 AND o.details->>'committed'='false'`,
-					req, f.ids["superadmin"], f.company, file, tc.action, tc.result, tc.stage) != "1" {
+					serverID, f.ids["superadmin"], f.company, file, tc.action, tc.result, tc.stage) != "1" {
 				t.Errorf("%s: missing or mismatched attempt and outcome", req)
 			}
 		}
