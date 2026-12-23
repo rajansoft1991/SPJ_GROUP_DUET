@@ -156,6 +156,36 @@ type Entry struct {
 	Quantity     *string    `json:"quantity,omitempty"`
 	Unit         *string    `json:"unit,omitempty"`
 	UnitName     *string    `json:"unitName,omitempty"`
+	UnitActive   *bool      `json:"unitActive,omitempty"`
+	// Available: the entry may be chosen for new use now. Active is the entry's own state; an active
+	// entry whose parent product group or unit is inactive is not available, and Blocked says why.
+	Available bool   `json:"available"`
+	Blocked   string `json:"blockedReason,omitempty"`
+}
+
+// fromClause is the FROM clause of entries of c (alias e), with the entry each depends on: the parent
+// product group (p) of a sub-group, the unit of measure (u) of a packing size.
+func fromClause(c catalogue) string {
+	switch c.Kind {
+	case kindSub:
+		return ` FROM product_sub_groups e JOIN product_groups p ON p.id = e.product_group_id`
+	case kindPack:
+		return ` FROM packing_sizes e JOIN units_of_measure u ON u.group_id = e.group_id AND u.code = e.unit_code`
+	}
+	return ` FROM ` + c.Table + ` e`
+}
+
+// availableSQL is true for an entry that may be chosen for new use: active itself, and its parent
+// product group or its unit active too. An entry's own active flag is never changed by its parent's
+// or unit's state; only its availability follows them.
+func availableSQL(c catalogue) string {
+	switch c.Kind {
+	case kindSub:
+		return `(e.is_active AND p.is_active)`
+	case kindPack:
+		return `(e.is_active AND u.is_active)`
+	}
+	return `e.is_active`
 }
 
 // selectFrom is the SELECT list and FROM clause that reads entries of c as Entry (alias e).
@@ -163,14 +193,13 @@ func selectFrom(c catalogue) string {
 	cols := `e.id, e.code, e.name, e.is_active, e.version, e.created_at, e.updated_at, `
 	switch c.Kind {
 	case kindSub:
-		return cols + `p.id, p.code, p.name, p.is_active, NULL::text, NULL::text, NULL::text, NULL::text
-		  FROM product_sub_groups e JOIN product_groups p ON p.id = e.product_group_id`
+		cols += `p.id, p.code, p.name, p.is_active, NULL::text, NULL::text, NULL::text, NULL::text, NULL::boolean`
 	case kindPack:
-		return cols + `NULL::uuid, NULL::text, NULL::text, NULL::boolean, e.pack_kind, trim_scale(e.quantity)::text, e.unit_code, u.name
-		  FROM packing_sizes e JOIN units_of_measure u ON u.group_id = e.group_id AND u.code = e.unit_code`
+		cols += `NULL::uuid, NULL::text, NULL::text, NULL::boolean, e.pack_kind, trim_scale(e.quantity)::text, e.unit_code, u.name, u.is_active`
+	default:
+		cols += `NULL::uuid, NULL::text, NULL::text, NULL::boolean, NULL::text, NULL::text, NULL::text, NULL::text, NULL::boolean`
 	}
-	return cols + `NULL::uuid, NULL::text, NULL::text, NULL::boolean, NULL::text, NULL::text, NULL::text, NULL::text
-	  FROM ` + c.Table + ` e`
+	return cols + fromClause(c)
 }
 
 func scanEntry(row pgx.Row) (Entry, error) {
@@ -179,11 +208,21 @@ func scanEntry(row pgx.Row) (Entry, error) {
 	var pcode, pname *string
 	var pactive *bool
 	err := row.Scan(&e.ID, &e.Code, &e.Name, &e.Active, &e.Version, &e.CreatedAt, &e.UpdatedAt,
-		&pid, &pcode, &pname, &pactive, &e.PackKind, &e.Quantity, &e.Unit, &e.UnitName)
-	if err == nil && pid != nil {
+		&pid, &pcode, &pname, &pactive, &e.PackKind, &e.Quantity, &e.Unit, &e.UnitName, &e.UnitActive)
+	if err != nil {
+		return e, err
+	}
+	if pid != nil {
 		e.ProductGroup = &Ref{ID: *pid, Code: *pcode, Name: *pname, Active: *pactive}
 	}
-	return e, err
+	e.Available = e.Active
+	switch {
+	case e.Active && e.ProductGroup != nil && !e.ProductGroup.Active:
+		e.Available, e.Blocked = false, fmt.Sprintf("Its product group %s is inactive.", e.ProductGroup.Code)
+	case e.Active && e.UnitActive != nil && !*e.UnitActive:
+		e.Available, e.Blocked = false, fmt.Sprintf("Its unit %s is inactive.", *e.Unit)
+	}
+	return e, nil
 }
 
 // getEntry reads one entry of this group; with lock it locks the entry's own row.
@@ -202,8 +241,10 @@ func (h *Handler) listEntries(c catalogue) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := begin(r)
 		v := r.URL.Query()
+		// active: available for new use; blocked: active itself but its parent or unit is inactive;
+		// inactive: made inactive itself; all.
 		status := v.Get("status")
-		if status != "inactive" && status != "all" {
+		if status != "inactive" && status != "all" && status != "blocked" {
 			status = "active"
 		}
 		search, ok := searchTerm(v.Get("q"))
@@ -228,8 +269,10 @@ func (h *Handler) listEntries(c catalogue) http.HandlerFunc {
 			}
 			parent = &id
 		}
+		avail := availableSQL(c)
 		where := ` WHERE e.group_id = $1
-		   AND ($2 = 'all' OR e.is_active = ($2 = 'active'))
+		   AND ($2 = 'all' OR ($2 = 'active' AND ` + avail + `) OR ($2 = 'inactive' AND NOT e.is_active)
+		        OR ($2 = 'blocked' AND e.is_active AND NOT ` + avail + `))
 		   AND ($3 = '' OR e.code ILIKE $3 || '%' OR e.name ILIKE '%' || $3 || '%'`
 		if c.Kind == kindPack {
 			where += ` OR e.pack_kind ILIKE '%' || $3 || '%'`
@@ -244,7 +287,7 @@ func (h *Handler) listEntries(c catalogue) http.HandlerFunc {
 		var total int
 		var can rights
 		err := h.tx(q, func(tx pgx.Tx) error {
-			if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM `+c.Table+` e`+where, q.group, status, search, parent).Scan(&total); err != nil {
+			if err := tx.QueryRow(q.ctx, `SELECT count(*)`+fromClause(c)+where, q.group, status, search, parent).Scan(&total); err != nil {
 				return err
 			}
 			rows, err := tx.Query(q.ctx, `SELECT `+selectFrom(c)+where+` ORDER BY e.code LIMIT $5 OFFSET $6`,
@@ -787,8 +830,10 @@ func (q *req) catalogueCards(tx pgx.Tx) ([]masterCard, error) {
 			continue
 		}
 		card := masterCard{Key: c.Key, Title: c.Title, Path: "masters/" + c.Key}
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FILTER (WHERE is_active), count(*) FILTER (WHERE NOT is_active)
-			  FROM `+c.Table+` WHERE group_id = $1`, q.group).Scan(&card.Active, &card.Inactive); err != nil {
+		avail := availableSQL(c)
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FILTER (WHERE `+avail+`), count(*) FILTER (WHERE NOT e.is_active),
+			       count(*) FILTER (WHERE e.is_active AND NOT `+avail+`)`+fromClause(c)+` WHERE e.group_id = $1`,
+			q.group).Scan(&card.Active, &card.Inactive, &card.Blocked); err != nil {
 			return nil, err
 		}
 		var err error

@@ -345,7 +345,7 @@ func TestProductSubGroupParent(t *testing.T) {
 		t.Fatalf("reactivate under an inactive parent: %d %v", st, out)
 	}
 	tmt := entries(func() map[string]any {
-		_, o := w.call("sgViewer", http.MethodGet, w.a1, "/masters/product-sub-groups?q=TMT", nil)
+		_, o := w.call("sgViewer", http.MethodGet, w.a1, "/masters/product-sub-groups?status=all&q=TMT", nil)
 		return o
 	}())[0]["id"].(string)
 	if st, out := w.call("sgEditor", http.MethodPut, w.a1, "/masters/product-sub-groups/"+tmt, map[string]any{"isActive": false, "version": 1}); st != http.StatusOK {
@@ -453,5 +453,120 @@ func TestPackingSize(t *testing.T) {
 	// No stock or item is touched by any of this.
 	if n := w.count(`SELECT count(*) FROM stock_moves m JOIN companies c ON c.id = m.company_id WHERE c.group_id = $1`, w.gA); n != 0 {
 		t.Fatalf("stock moves: %d", n)
+	}
+}
+
+// Correction round 1, item 1: a stale rename, retried with the fresh version and only the name, keeps
+// what someone else changed meanwhile (a pack's quantity, a sub-group's parent), and the history shows
+// each person's own change only.
+func TestStaleRetryKeepsConcurrentChange(t *testing.T) {
+	w := newWorld(t)
+	w.um01Roles("ps", "master.packing_size")
+	w.um01Roles("pg", "master.product_group")
+	w.um01Roles("sg", "master.product_sub_group")
+	pack := w.create("psEditor", "/masters/packing-sizes", map[string]any{"code": "BAG50", "name": "Cement bag", "packKind": "Bag", "quantity": "50", "unit": "KGS"})
+	path := "/masters/packing-sizes/" + pack
+	// B changes the quantity; A, who opened version 1, renames.
+	if st, out := w.call("psEditor", http.MethodPut, w.a2, path, map[string]any{"quantity": "45", "version": 1}); st != http.StatusOK {
+		t.Fatalf("B: %d %v", st, out)
+	}
+	st, out := w.call("psEditor", http.MethodPut, w.a1, path, map[string]any{"name": "Cement bag big", "version": 1})
+	if st != http.StatusConflict {
+		t.Fatalf("A stale: %d %v", st, out)
+	}
+	now := errorOf(out)["details"].(map[string]any)
+	if now["quantity"] != "45" || now["version"] != float64(2) {
+		t.Fatalf("latest values in the conflict: %v", now)
+	}
+	if st, out := w.call("psEditor", http.MethodPut, w.a1, path, map[string]any{"name": "Cement bag big", "version": 2}); st != http.StatusOK || out["quantity"] != "45" || out["name"] != "Cement bag big" {
+		t.Fatalf("A retry: %d %v", st, out)
+	}
+	_, out = w.call("psViewer", http.MethodGet, w.a1, path+"/history", nil)
+	h := out["history"].([]any)
+	last, prev := h[0].(map[string]any)["details"].(map[string]any), h[1].(map[string]any)["details"].(map[string]any)
+	if _, ok := last["quantity"]; ok || last["name"] == nil {
+		t.Fatalf("A's history entry: %v", last)
+	}
+	if q := prev["quantity"].(map[string]any); q["from"] != "50" || q["to"] != "45" {
+		t.Fatalf("B's history entry: %v", prev)
+	}
+
+	cem := w.create("pgEditor", "/masters/product-groups", map[string]any{"code": "CEM", "name": "Cement"})
+	stl := w.create("pgEditor", "/masters/product-groups", map[string]any{"code": "STL", "name": "Steel"})
+	sub := w.create("sgEditor", "/masters/product-sub-groups", map[string]any{"code": "MIX", "name": "Mixed", "productGroupId": cem})
+	spath := "/masters/product-sub-groups/" + sub
+	if st, out := w.call("sgEditor", http.MethodPut, w.a2, spath, map[string]any{"productGroupId": stl, "version": 1}); st != http.StatusOK {
+		t.Fatalf("B moves: %d %v", st, out)
+	}
+	if st, _ := w.call("sgEditor", http.MethodPut, w.a1, spath, map[string]any{"name": "Mixed goods", "version": 1}); st != http.StatusConflict {
+		t.Fatalf("A stale rename: %d", st)
+	}
+	st, out = w.call("sgEditor", http.MethodPut, w.a1, spath, map[string]any{"name": "Mixed goods", "version": 2})
+	if st != http.StatusOK || out["productGroup"].(map[string]any)["code"] != "STL" {
+		t.Fatalf("A retry keeps B's parent: %d %v", st, out)
+	}
+}
+
+// Correction round 1, item 2: an entry whose unit or parent is made inactive keeps its own active flag
+// but is no longer available for new use; it is findable as blocked with the reason, and comes back by
+// itself when the unit or parent is active again. An entry made inactive by hand stays inactive.
+func TestAvailabilityFollowsDependencies(t *testing.T) {
+	w := newWorld(t)
+	w.um01Roles("ps", "master.packing_size")
+	w.um01Roles("pg", "master.product_group")
+	w.um01Roles("sg", "master.product_sub_group")
+	w.create("psEditor", "/masters/packing-sizes", map[string]any{"code": "POUCH", "name": "Pouch 500 g", "packKind": "Pouch", "quantity": "500", "unit": "GMS"})
+	manual := w.create("psEditor", "/masters/packing-sizes", map[string]any{"code": "POUCH1K", "name": "Pouch 1000 g", "packKind": "Pouch", "quantity": "1000", "unit": "GMS"})
+	if st, _ := w.call("psEditor", http.MethodPut, w.a1, "/masters/packing-sizes/"+manual, map[string]any{"isActive": false, "version": 1}); st != http.StatusOK {
+		t.Fatal("manual deactivation")
+	}
+	list := func(user, path string) map[string]any {
+		_, out := w.call(user, http.MethodGet, w.a1, path, nil)
+		return out
+	}
+	w.sql(`UPDATE units_of_measure SET is_active = false WHERE group_id = $1 AND code = 'GMS'`, w.gA)
+	if out := list("psViewer", "/masters/packing-sizes"); len(entries(out)) != 0 {
+		t.Fatalf("a pack of an inactive unit is offered: %v", out)
+	}
+	out := list("psViewer", "/masters/packing-sizes?status=blocked")
+	if !slices.Equal(entryCodes(out), []string{"POUCH"}) {
+		t.Fatalf("blocked packs: %v", out)
+	}
+	if e := entries(out)[0]; e["active"] != true || e["available"] != false || e["blockedReason"] == "" || e["unitActive"] != false {
+		t.Fatalf("blocked pack: %v", e)
+	}
+	if !slices.Equal(entryCodes(list("psViewer", "/masters/packing-sizes?status=inactive")), []string{"POUCH1K"}) {
+		t.Fatal("the manually inactive pack is not listed as inactive")
+	}
+	if n := w.count(`SELECT count(*) FROM packing_sizes WHERE group_id = $1 AND is_active`, w.gA); n != 1 {
+		t.Fatalf("the unit's state changed packs' own flags: %d active", n)
+	}
+	w.sql(`UPDATE units_of_measure SET is_active = true WHERE group_id = $1 AND code = 'GMS'`, w.gA)
+	if !slices.Equal(entryCodes(list("psViewer", "/masters/packing-sizes")), []string{"POUCH"}) {
+		t.Fatal("restoring the unit did not restore the pack, or restored the manually inactive one")
+	}
+
+	cem := w.create("pgEditor", "/masters/product-groups", map[string]any{"code": "CEM", "name": "Cement"})
+	w.create("sgEditor", "/masters/product-sub-groups", map[string]any{"code": "PPC", "name": "PPC", "productGroupId": cem})
+	if st, _ := w.call("pgEditor", http.MethodPut, w.a1, "/masters/product-groups/"+cem, map[string]any{"isActive": false, "version": 1}); st != http.StatusOK {
+		t.Fatal("parent deactivation")
+	}
+	if out := list("sgViewer", "/masters/product-sub-groups"); len(entries(out)) != 0 {
+		t.Fatalf("a sub-group of an inactive parent is offered: %v", out)
+	}
+	if e := entries(list("sgViewer", "/masters/product-sub-groups?status=blocked"))[0]; e["code"] != "PPC" || e["available"] != false || e["active"] != true {
+		t.Fatalf("blocked sub-group: %v", e)
+	}
+	_, out = w.call("sgViewer", http.MethodGet, w.a1, "/masters", nil)
+	for _, m := range out["masters"].([]any) {
+		if card := m.(map[string]any); card["key"] == "product-sub-groups" && (card["blocked"] != float64(1) || card["active"] != float64(0)) {
+			t.Fatalf("dashboard counts: %v", card)
+		}
+	}
+	if st, _ := w.call("pgEditor", http.MethodPut, w.a1, "/masters/product-groups/"+cem, map[string]any{"isActive": true, "version": 2}); st != http.StatusOK {
+		t.Fatal("parent reactivation")
+	}
+	if !slices.Equal(entryCodes(list("sgViewer", "/masters/product-sub-groups")), []string{"PPC"}) {
+		t.Fatal("restoring the parent did not restore the sub-group")
 	}
 }

@@ -25,12 +25,12 @@ const VIEW: MasterRights = { view: true, create: false, edit: false };
 const EDIT: MasterRights = { view: true, create: true, edit: true };
 
 const entry = (code: string, name: string, extra: Partial<CatalogueEntry> = {}): CatalogueEntry => ({
-  id: `e-${code}`, code, name, active: true, version: 2, createdAt: "2026-12-23T10:00:00Z", updatedAt: null, ...extra,
+  id: `e-${code}`, code, name, active: true, available: true, version: 2, createdAt: "2026-12-23T10:00:00Z", updatedAt: null, ...extra,
 });
 
 let server: ReturnType<typeof installServer>;
 
-function show(ui: ReactNode, permissions: Record<string, Action[]>) {
+function show(ui: ReactNode, permissions: Record<string, Action[]>, modules = ["admin"]) {
   const { sdfa } = world();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
@@ -39,7 +39,7 @@ function show(ui: ReactNode, permissions: Record<string, Action[]>) {
         m={me([sdfa])}
         companyId={sdfa.id}
         initial={{ view: "company", companyId: sdfa.id, branchId: null, typeId: null }}
-        extra={{ perms: perms(sdfa, { modules: ["admin"], permissions }) }}
+        extra={{ perms: perms(sdfa, { modules, permissions }) }}
       >
         {ui}
       </Harness>
@@ -64,6 +64,20 @@ describe("Master Dashboard with UM-01 masters", () => {
     expect(card.getAttribute("data-master")).toBe("product-groups");
     expect(within(card).getByRole("link", { name: /Open Product groups/ }).getAttribute("href")).toBe("/c/c-sdfa/masters/product-groups");
     expect(document.querySelector("[data-master='uom']")).toBeNull();
+  });
+
+  it("opens with only the Unit of Measure right, and stays closed with no master right or with Administration off", async () => {
+    server.on("GET", /\/masters\/$/, { group: { id: "g1", name: "Synthetic Group", companies: 2 }, masters: [] });
+    const a = show(<MasterDashboardView />, { "master.uom": ["VIEW"] });
+    await waitFor(() => expect(server.calls.some((c) => /\/masters\/$/.test(c.path))).toBe(true));
+    a.unmount();
+    server.calls.length = 0;
+    const b = show(<MasterDashboardView />, { "sales.invoice": ["VIEW"] });
+    expect(screen.getByText(/You cannot open/)).toBeTruthy();
+    b.unmount();
+    show(<MasterDashboardView />, { "master.packing_size": ["VIEW"] }, ["sales"]);
+    expect(screen.getByText(/You cannot open/)).toBeTruthy();
+    expect(server.calls).toHaveLength(0);
   });
 
   it("lists each UM-01 master in the menu on its own right", () => {
@@ -133,7 +147,7 @@ describe("Product groups", () => {
     expect(server.mutations()).toHaveLength(0);
   });
 
-  it("edits the name with the version, never the code, and shows a change made meanwhile", async () => {
+  it("edits the name with the version, never the code, and shows a same-field change made meanwhile", async () => {
     server.on("GET", /\/masters\/product-groups\?/, list(EDIT, [entry("CEM", "Cement")]));
     server.on("PUT", /\/masters\/product-groups\/e-CEM$/, {
       error: { code: "changed_meanwhile", message: "Someone else changed it.", details: entry("CEM", "Cement and clinker", { version: 3 }) },
@@ -146,13 +160,90 @@ describe("Product groups", () => {
     await userEvent.clear(name);
     await userEvent.type(name, "Cements");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-    expect(await within(dialog).findByText(/It is now named Cement and clinker/)).toBeTruthy();
+    expect(await within(dialog).findByText(/Name: now Cement and clinker, yours Cements/)).toBeTruthy();
     expect(server.mutations()[0]).toMatchObject({ method: "PUT", body: { name: "Cements", version: 2 } });
-    expect(Object.keys(server.mutations()[0].body as object)).not.toContain("code");
+    expect(Object.keys(server.mutations()[0].body as object).sort()).toEqual(["name", "version"]);
+    // The typing is kept; saving again is a choice, with the fresh version.
+    expect((name as HTMLInputElement).value).toBe("Cements");
     server.replace("PUT", /\/masters\/product-groups\/e-CEM$/, entry("CEM", "Cements", { version: 4 }));
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save my change anyway" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save my values" }));
     await waitFor(() => expect(server.mutations()).toHaveLength(2));
     expect(server.mutations()[1]).toMatchObject({ body: { name: "Cements", version: 3 } });
+  });
+
+  it("can keep the other person's value for a field both changed", async () => {
+    server.on("GET", /\/masters\/product-groups\?/, list(EDIT, [entry("CEM", "Cement")]));
+    server.on("PUT", /\/masters\/product-groups\/e-CEM$/, {
+      error: { code: "changed_meanwhile", message: "Someone else changed it.", details: entry("CEM", "Cement and clinker", { version: 3 }) },
+    }, 409);
+    show(<CatalogueView catalogueKey={spec.key} />, perm);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit CEM" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "s");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Keep Cement and clinker" }));
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Cement and clinker");
+    // Nothing left to change against the latest version: Save stays off and nothing more is sent.
+    expect((within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(server.mutations()).toHaveLength(1);
+  });
+
+  it("asks once before dropping unsaved typing, on Escape, the X, Cancel; not when nothing changed or after a save", async () => {
+    server.on("GET", /\/masters\/product-groups\?/, list(EDIT, [entry("CEM", "Cement")]));
+    server.on("POST", /\/masters\/product-groups$/, entry("STL", "Steel"));
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    show(<CatalogueView catalogueKey={spec.key} />, perm);
+    // Clean: closes without a question.
+    await userEvent.click(await screen.findByRole("button", { name: "Edit CEM" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(ask).not.toHaveBeenCalled();
+    // Dirty: each way of closing asks, and a no keeps the typing.
+    await userEvent.click(screen.getByRole("button", { name: /Add product group/ }));
+    let dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "STL");
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(ask).toHaveBeenCalledTimes(3);
+    expect((within(dialog).getByLabelText("Code") as HTMLInputElement).value).toBe("STL");
+    // A yes closes, asked once.
+    ask.mockReturnValue(true);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(ask).toHaveBeenCalledTimes(4);
+    // After a successful save: no question.
+    await userEvent.click(screen.getByRole("button", { name: /Add product group/ }));
+    dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "STL");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Steel");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add product group" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(ask).toHaveBeenCalledTimes(4);
+    ask.mockRestore();
+  });
+
+  it("keeps a pasted 21-character code whole, says it is too long, and sends nothing; 20 is fine", async () => {
+    server.on("GET", /\/masters\/product-groups\?/, list(EDIT, []));
+    server.on("POST", /\/masters\/product-groups$/, entry("A".repeat(20), "Twenty"));
+    show(<CatalogueView catalogueKey={spec.key} />, perm);
+    await userEvent.click(await screen.findByRole("button", { name: /Add product group/ }));
+    const dialog = screen.getByRole("dialog");
+    const code = within(dialog).getByLabelText("Code") as HTMLInputElement;
+    expect(code.maxLength).toBe(-1);
+    await userEvent.click(code);
+    await userEvent.paste("ABCDEFGHIJKLMNOPQRSTU");
+    expect(code.value).toBe("ABCDEFGHIJKLMNOPQRSTU");
+    expect(within(dialog).getByText(/this has 21/)).toBeTruthy();
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Twenty one");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add product group" }));
+    expect(server.mutations()).toHaveLength(0);
+    await userEvent.clear(code);
+    await userEvent.paste("ABCDEFGHIJKLMNOPQRST");
+    expect(within(dialog).queryByText(/this has/)).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add product group" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toMatchObject({ code: "ABCDEFGHIJKLMNOPQRST" });
   });
 
   it("makes an entry inactive only after asking, sending the status alone", async () => {
@@ -255,5 +346,44 @@ describe("Packing sizes", () => {
     expect(within(dialog).getByText(/up to 3 decimals/)).toBeTruthy();
     expect(server.mutations()).toHaveLength(0);
     expect(server.calls.some((c) => c.path.includes("/masters/units"))).toBe(false);
+  });
+
+  it("sends only the name on a rename, takes the other person's new quantity, and retries with the fresh version", async () => {
+    const bag = entry("BAG50", "Cement bag", { packKind: "Bag", quantity: "50", unit: "KGS", unitName: "Kilograms", unitActive: true });
+    server.on("GET", /\/masters\/packing-sizes\/units$/, { units: [{ code: "KGS", name: "Kilograms" }] });
+    server.on("GET", /\/masters\/packing-sizes\?/, list(EDIT, [bag]));
+    server.on("PUT", /\/masters\/packing-sizes\/e-BAG50$/, { error: { code: "changed_meanwhile", message: "Changed.", details: { ...bag, quantity: "45", version: 3 } } }, 409);
+    show(<CatalogueView catalogueKey="packing-sizes" />, { "master.packing_size": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Edit BAG50" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Name"), " big");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByText(/save again to apply them/)).toBeTruthy();
+    expect(server.mutations()[0].body).toEqual({ name: "Cement bag big", version: 2 });
+    expect((within(dialog).getByLabelText("Quantity") as HTMLInputElement).value).toBe("45");
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Cement bag big");
+    server.replace("PUT", /\/masters\/packing-sizes\/e-BAG50$/, { ...bag, name: "Cement bag big", quantity: "45", version: 4 });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(2));
+    expect(server.mutations()[1].body).toEqual({ name: "Cement bag big", version: 3 });
+  });
+
+  it("shows a pack whose unit is inactive as not available with the reason, and marks the old unit in the edit list", async () => {
+    const pouch = entry("POUCH", "Pouch 500 g", {
+      packKind: "Pouch", quantity: "500", unit: "GMS", unitName: "Grams", unitActive: false, available: false, blockedReason: "Its unit GMS is inactive.",
+    });
+    server.on("GET", /\/masters\/packing-sizes\/units$/, { units: [{ code: "KGS", name: "Kilograms" }] });
+    server.on("GET", /\/masters\/packing-sizes\?/, list(EDIT, [pouch]));
+    show(<CatalogueView catalogueKey="packing-sizes" />, { "master.packing_size": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("radio", { name: "Not available" }));
+    await waitFor(() => expect(server.calls.some((c) => c.path.includes("status=blocked"))).toBe(true));
+    const badge = await screen.findByTestId("blocked-POUCH");
+    expect(within(badge).getByText("Not available")).toBeTruthy();
+    expect(within(badge).getByText("Its unit GMS is inactive.")).toBeTruthy();
+    expect(screen.getByText(/unit inactive/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Edit POUCH" }));
+    const unit = within(screen.getByRole("dialog")).getByLabelText("Unit of measure");
+    expect(within(unit).getByRole("option", { name: "GMS · Grams (inactive)" })).toBeTruthy();
+    expect(within(unit).getByRole("option", { name: "KGS · Kilograms" })).toBeTruthy();
   });
 });

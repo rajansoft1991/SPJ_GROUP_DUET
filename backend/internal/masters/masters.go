@@ -138,7 +138,9 @@ type masterCard struct {
 	Path     string `json:"path"`
 	Active   int    `json:"active"`
 	Inactive int    `json:"inactive"`
-	Can      rights `json:"can"`
+	// Blocked: active entries not available for new use because their parent or unit is inactive.
+	Blocked int    `json:"blocked"`
+	Can     rights `json:"can"`
 }
 
 func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {

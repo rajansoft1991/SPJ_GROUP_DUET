@@ -10,7 +10,18 @@ import { useCompany } from "@/components/shell/context";
 /** What the signed-in user may do with a group master. Changing one needs the right given at the group. */
 export type MasterRights = { view: boolean; create: boolean; edit: boolean };
 
-export type MasterCard = { key: string; title: string; path: string; active: number; inactive: number; can: MasterRights };
+export type MasterCard = {
+  key: string;
+  title: string;
+  path: string;
+  /** Available for new use. */
+  active: number;
+  /** Made inactive themselves. */
+  inactive: number;
+  /** Active themselves, but their parent product group or unit is inactive (UM-01 masters only). */
+  blocked?: number;
+  can: MasterRights;
+};
 
 export type MasterDashboard = {
   group: { id: string; name: string; companies: number };
@@ -162,6 +173,7 @@ export function catalogue(key: string): CatalogueSpec {
 
 /** Every master screen; View on any one of them opens the Master Dashboard. */
 export const MASTER_RESOURCES = ["master.uom", ...CATALOGUES.map((c) => c.resource)];
+// The menu keeps the same list (lib/menu.ts GROUP_MASTER_RESOURCES); a test checks they match.
 
 export type MasterRef = { id: string; code: string; name: string; active: boolean };
 
@@ -181,7 +193,16 @@ export type CatalogueEntry = {
   quantity?: string;
   unit?: string;
   unitName?: string;
+  /** Packing sizes only: whether the pack's unit of measure is active. */
+  unitActive?: boolean;
+  /** May be chosen for new use: active itself, and its parent product group or unit active too. */
+  available: boolean;
+  /** Why an active entry is not available, when it is not. */
+  blockedReason?: string;
 };
+
+/** Which entries a UM-01 list shows: available, active but blocked by their parent or unit, inactive, or all. */
+export type CatalogueStatus = "active" | "blocked" | "inactive" | "all";
 
 export type CatalogueResponse = { entries: CatalogueEntry[]; total: number; page: number; pageSize: number; can: MasterRights };
 
@@ -220,6 +241,8 @@ export function entryCodeProblem(raw: string, submitted: boolean): string | null
   const code = raw.trim().toUpperCase();
   if (/[^A-Z0-9_-]/.test(code)) return "Use only A to Z, 0 to 9, - and _, with no spaces. The code cannot change later.";
   if (code && !/^[A-Z0-9]/.test(code)) return "Start with a letter or a digit.";
+  // Too long is said at once and nothing is cut: a code cannot change after it is added.
+  if (code.length > 20) return `Use 2 to 20 characters; this has ${code.length}. Nothing was cut, so shorten it yourself.`;
   if (!submitted) return null;
   if (code.length < 2 || code.length > 20) return code ? `Use 2 to 20 characters; this has ${code.length}.` : "Enter a code of 2 to 20 characters, such as CEMENT.";
   return null;

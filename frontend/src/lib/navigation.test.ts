@@ -3,7 +3,8 @@
  * same pages under the same rights, and a menu style never adds access. Synthetic data only.
  */
 import { describe, expect, it } from "vitest";
-import { ACTIONS_NEW, DESTINATIONS, ENTRY_HINT, ENTRY_LABEL, MENU, NAV_SECTIONS, visibleMenu, type EntryScope, type MenuGroup } from "./menu";
+import { ACTIONS_NEW, DESTINATIONS, ENTRY_HINT, ENTRY_LABEL, GROUP_MASTER_RESOURCES, MENU, NAV_SECTIONS, visibleMenu, type EntryScope, type MenuGroup } from "./menu";
+import { MASTER_RESOURCES } from "./masters";
 import {
   BUSINESS_SECTIONS, businessMenu, contextSummary, loadMenuStyle, menuFor, navSections, orderedGroups, resolveActive, saveMenuStyle, searchEntries, unclassifiedGroups,
 } from "./navigation";
@@ -337,5 +338,33 @@ describe("sections by stable id (point 3)", () => {
     expect(navSections(odd).at(-1)).toMatchObject({ id: "other", label: "Other" });
     expect(new Set(NAV_SECTIONS.map((x) => x.id)).size).toBe(NAV_SECTIONS.length);
     expect(navSections([{ ...m[0], items: [] }])).toEqual([]); // no empty section
+  });
+});
+
+describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in both menus and search", () => {
+  const dashboardIn = (groups: MenuGroup[]) => groups.some((g) => g.items.some((i) => i.key === "masters.dashboard"));
+  const cases: [string, Record<string, Action[]>, string[], boolean][] = [
+    ["one new master only", { "master.packing_size": ["VIEW"] }, ALL_MODULES, true],
+    ["Unit of measure only", { "master.uom": ["VIEW"] }, ALL_MODULES, true],
+    ["no master right", { "sales.invoice": ["VIEW"] }, ALL_MODULES, false],
+    ["a master right with Administration off", { "master.packing_size": ["VIEW"], "master.uom": ["VIEW"] }, ALL_MODULES.filter((m) => m !== "admin"), false],
+  ];
+  it.each(cases)("%s", (_, permissions, modules, shown) => {
+    const q = p({ permissions, modules });
+    expect(dashboardIn(visibleMenu(q))).toBe(shown);
+    expect(dashboardIn(menuFor("modules", q, null))).toBe(shown);
+    expect(dashboardIn(menuFor("business", q, null))).toBe(shown);
+    expect(searchEntries(q, null).some((e) => e.item.key === "masters.dashboard")).toBe(shown);
+  });
+
+  it("opens nothing else: with one new master, the Units page and the other masters stay hidden", () => {
+    const q = p({ permissions: { "master.packing_size": ["VIEW"] } });
+    for (const groups of [visibleMenu(q), menuFor("business", q, null)]) {
+      expect(keys(groups).filter((k) => k.startsWith("masters."))).toEqual(["masters.dashboard", "masters.packing-sizes"]);
+    }
+  });
+
+  it("uses the same list of masters as the dashboard screen", () => {
+    expect([...GROUP_MASTER_RESOURCES].sort()).toEqual([...MASTER_RESOURCES].sort());
   });
 });

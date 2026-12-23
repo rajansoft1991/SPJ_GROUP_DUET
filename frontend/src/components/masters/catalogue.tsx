@@ -1,13 +1,14 @@
 "use client";
 
 import { useState } from "react";
+import { confirmLeave, useUnsavedChanges } from "@/lib/unsaved";
 import { useMutation } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, History, Pencil, Plus, Tags } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
   CATALOGUE_PAGE_SIZE, catalogue, catalogueChanges, entryCodeProblem, packQuantityProblem, useMasters, useMastersCall,
-  type CatalogueEntry, type CatalogueResponse, type CatalogueSpec, type MasterRef, type UnitHistoryEntry, type UnitStatus,
+  type CatalogueEntry, type CatalogueResponse, type CatalogueSpec, type CatalogueStatus, type MasterRef, type UnitHistoryEntry,
 } from "@/lib/masters";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
@@ -41,7 +42,7 @@ export function CatalogueView({ catalogueKey }: { catalogueKey: string }) {
 const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 function CatalogueBody({ spec }: { spec: CatalogueSpec }) {
-  const [status, setStatus] = useState<UnitStatus>("active");
+  const [status, setStatus] = useState<CatalogueStatus>("active");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [parent, setParent] = useState("");
@@ -66,6 +67,7 @@ function CatalogueBody({ spec }: { spec: CatalogueSpec }) {
             }}
             options={[
               { value: "active", label: "Active" },
+              ...(spec.kind === "plain" ? [] : [{ value: "blocked" as const, label: "Not available" }]),
               { value: "inactive", label: "Inactive" },
               { value: "all", label: "All" },
             ]}
@@ -120,7 +122,13 @@ function CatalogueBody({ spec }: { spec: CatalogueSpec }) {
               <Card className="overflow-hidden">
                 {d.entries.length === 0 ? (
                   <EmptyState icon={<Tags />} title={`No ${spec.title.toLowerCase()} here`}>
-                    {q.trim() || parent ? "Nothing matches the search." : status === "inactive" ? "None has been made inactive." : "The list is empty."}
+                    {q.trim() || parent
+                      ? "Nothing matches the search."
+                      : status === "inactive"
+                        ? "None has been made inactive."
+                        : status === "blocked"
+                          ? `No active ${spec.noun} is held back by an inactive ${spec.kind === "sub" ? "product group" : "unit"}.`
+                          : "The list is empty."}
                   </EmptyState>
                 ) : (
                   <Table>
@@ -144,19 +152,18 @@ function CatalogueBody({ spec }: { spec: CatalogueSpec }) {
                           {spec.kind === "sub" && (
                             <TD>
                               {e.productGroup?.code} · {e.productGroup?.name}
-                              {e.productGroup && !e.productGroup.active && (
-                                <Badge tone="neutral" className="ml-2">
-                                  Group inactive
-                                </Badge>
-                              )}
+                              {e.productGroup && !e.productGroup.active && <span className="text-muted-foreground"> (inactive)</span>}
                             </TD>
                           )}
                           {spec.kind === "pack" && (
                             <TD className="tabular-nums">
                               {e.packKind} of {e.quantity} {e.unit}
+                              {e.unitActive === false && <span className="text-muted-foreground"> (unit inactive)</span>}
                             </TD>
                           )}
-                          <TD>{e.active ? <Badge tone="success">Active</Badge> : <Badge tone="neutral">Inactive</Badge>}</TD>
+                          <TD>
+                            <EntryStatus entry={e} />
+                          </TD>
                           <TD>
                             <div className="flex justify-end gap-1">
                               {d.can.edit && (
@@ -207,6 +214,21 @@ function CatalogueBody({ spec }: { spec: CatalogueSpec }) {
   );
 }
 
+/**
+ * An entry's own state and whether it may be chosen for new use. An active entry whose product group
+ * or unit is inactive keeps its own active state but is not available; the reason is shown.
+ */
+function EntryStatus({ entry }: { entry: CatalogueEntry }) {
+  if (!entry.active) return <Badge tone="neutral">Inactive</Badge>;
+  if (entry.available) return <Badge tone="success">Active</Badge>;
+  return (
+    <div className="space-y-0.5" data-testid={`blocked-${entry.code}`}>
+      <Badge tone="warning">Not available</Badge>
+      <div className="text-[0.75rem] text-muted-foreground">{entry.blockedReason}</div>
+    </div>
+  );
+}
+
 /** The entry as it is now when someone else changed it first (HTTP 409), or null for any other error. */
 function changedMeanwhile(err: unknown): CatalogueEntry | null {
   if (!(err instanceof ApiError) || err.status !== 409 || err.code !== "changed_meanwhile") return null;
@@ -225,34 +247,63 @@ function ChangedMeanwhile({ spec, now, what }: { spec: CatalogueSpec; now: Catal
   );
 }
 
+/** The editable fields of an entry, as the form holds them. */
+type Draft = { name: string; productGroupId: string; packKind: string; quantity: string; unit: string };
+type DraftField = keyof Draft;
+
+const EMPTY: Draft = { name: "", productGroupId: "", packKind: "", quantity: "", unit: "" };
+
+function draftOf(e: CatalogueEntry): Draft {
+  return { name: e.name, productGroupId: e.productGroup?.id ?? "", packKind: e.packKind ?? "", quantity: e.quantity ?? "", unit: e.unit ?? "" };
+}
+
+const FIELD_LABEL: Record<DraftField, string> = {
+  name: "Name", productGroupId: "Product group", packKind: "Kind of pack", quantity: "Quantity", unit: "Unit of measure",
+};
+
+/** How the server compares a field: names and kinds with spaces tidied, quantities as numbers. */
+function same(field: DraftField, a: string, b: string) {
+  if (field === "quantity") return a.trim() === b.trim() || (a.trim() !== "" && b.trim() !== "" && Number(a) === Number(b));
+  if (field === "name" || field === "packKind") return a.trim().replace(/\s+/g, " ") === b.trim().replace(/\s+/g, " ");
+  return a === b;
+}
+
+/** A field both people changed to different values, as found after someone else saved first. */
+type FieldConflict = { field: DraftField; mine: string; theirs: string };
+
 function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: CatalogueEntry | null; onClose: () => void }) {
   const { call, refresh } = useMastersCall();
+  const fields: DraftField[] = spec.kind === "sub" ? ["name", "productGroupId"] : spec.kind === "pack" ? ["name", "packKind", "quantity", "unit"] : ["name"];
   const [code, setCode] = useState(entry?.code ?? "");
-  const [name, setName] = useState(entry?.name ?? "");
-  const [productGroupId, setProductGroupId] = useState(entry?.productGroup?.id ?? "");
-  const [packKind, setPackKind] = useState(entry?.packKind ?? "");
-  const [quantity, setQuantity] = useState(entry?.quantity ?? "");
-  const [unit, setUnit] = useState(entry?.unit ?? "");
-  const [tried, setTried] = useState(false);
-  // The version the change is made from. After someone else's change it moves to theirs, so that
-  // saving again is a deliberate choice made after seeing the entry as it is now.
-  const [version, setVersion] = useState(entry?.version ?? 0);
+  const [draft, setDraft] = useState<Draft>(entry ? draftOf(entry) : EMPTY);
+  // The entry as it was when the edit started, or as it is now after someone else's change was
+  // shown. Only the fields the user changed against it are sent, with its version.
+  const [base, setBase] = useState<CatalogueEntry | null>(entry);
+  const [conflicts, setConflicts] = useState<FieldConflict[]>([]);
   const [now, setNow] = useState<CatalogueEntry | null>(null);
+  const [tried, setTried] = useState(false);
   const parents = useMasters<{ productGroups: MasterRef[] }>(`${spec.key}/parents`, spec.kind === "sub");
   const units = useMasters<{ units: { code: string; name: string }[] }>(`${spec.key}/units`, spec.kind === "pack");
 
+  const set = (f: DraftField, v: string) => {
+    setDraft((d) => ({ ...d, [f]: v }));
+    setConflicts((cs) => cs.filter((c) => c.field !== f));
+  };
+  const baseDraft = base ? draftOf(base) : EMPTY;
+  const changed = base ? fields.filter((f) => !same(f, draft[f], baseDraft[f])) : fields;
+  const dirty = base ? changed.length > 0 : !!code.trim() || fields.some((f) => draft[f].trim() !== "");
   const codeProblem = entry ? null : entryCodeProblem(code, tried);
-  const quantityProblem = spec.kind === "pack" && tried ? packQuantityProblem(quantity) : null;
+  const quantityProblem = spec.kind === "pack" && tried && (!base || changed.includes("quantity")) ? packQuantityProblem(draft.quantity) : null;
+
   const body = () => {
-    const b: Record<string, unknown> = { name };
-    if (!entry) b.code = code.trim();
-    if (spec.kind === "sub") b.productGroupId = productGroupId || null;
-    if (spec.kind === "pack") Object.assign(b, { packKind, quantity: quantity.trim(), unit });
-    if (entry) b.version = version;
+    const b: Record<string, unknown> = {};
+    if (!base) b.code = code.trim();
+    for (const f of changed) b[f] = f === "productGroupId" ? draft[f] || null : draft[f].trim();
+    if (base) b.version = base.version;
     return b;
   };
   const save = useMutation({
-    mutationFn: () => (entry ? call<CatalogueEntry>(`${spec.key}/${entry.id}`, "PUT", body()) : call(spec.key, "POST", body())),
+    mutationFn: () => (base ? call<CatalogueEntry>(`${spec.key}/${base.id}`, "PUT", body()) : call(spec.key, "POST", body())),
     onSuccess: () => {
       toast.success(entry ? `${entry.code} saved.` : `${code.trim().toUpperCase()} added for every company of the group.`);
       refresh();
@@ -260,44 +311,71 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
     },
     onError: (e) => {
       const current = changedMeanwhile(e);
-      if (current) {
-        setNow(current);
-        setVersion(current.version);
-        refresh();
+      if (!current || !base) return;
+      // Fields the user did not touch take the latest values; a field both changed differently is
+      // shown, and the user's value is kept only when they save again on purpose.
+      const orig = draftOf(base);
+      const theirs = draftOf(current);
+      const found: FieldConflict[] = [];
+      const next = { ...draft };
+      for (const f of fields) {
+        if (same(f, draft[f], orig[f])) next[f] = theirs[f];
+        else if (!same(f, theirs[f], orig[f]) && !same(f, theirs[f], draft[f])) found.push({ field: f, mine: draft[f], theirs: theirs[f] });
       }
+      setDraft(next);
+      setConflicts(found);
+      setNow(current);
+      setBase(current);
+      refresh();
     },
   });
+  useUnsavedChanges(dirty && !save.isSuccess);
+  const close = () => {
+    if (save.isPending) return;
+    // Escape, the X, the backdrop and Cancel all come here; unsaved work is dropped only on a yes.
+    if (dirty && !confirmLeave(`Closing this ${spec.noun}`)) return;
+    onClose();
+  };
   const submit = () => {
     if (save.isPending) return;
     setTried(true);
-    if (!entry && entryCodeProblem(code, true)) return;
-    if (spec.kind === "pack" && packQuantityProblem(quantity)) return;
+    if (!base && entryCodeProblem(code, true)) return;
+    if (spec.kind === "pack" && (!base || changed.includes("quantity")) && packQuantityProblem(draft.quantity)) return;
+    if (base && changed.length === 0) return;
     save.mutate();
   };
   const conflict = now && changedMeanwhile(save.error) ? now : null;
   const errors = fieldErrors(save.error);
   const general = conflict ? null : formError(save.error, ["code", "name", "productGroupId", "packKind", "quantity", "unit"]);
   const codeError = codeProblem ?? errors.code;
-  // The current parent stays listed while editing, even when it is no longer active.
+  // The current parent and unit stay listed while editing, marked when no longer active.
   const parentChoices = [...(parents.data?.productGroups ?? [])];
-  if (entry?.productGroup && !parentChoices.some((p) => p.id === entry.productGroup!.id)) parentChoices.unshift(entry.productGroup);
-  const unitChoices = [...(units.data?.units ?? [])];
-  if (entry?.unit && !unitChoices.some((u) => u.code === entry.unit)) unitChoices.unshift({ code: entry.unit, name: entry.unitName ?? entry.unit });
+  const curParent = base?.productGroup;
+  if (curParent && !parentChoices.some((p) => p.id === curParent.id)) parentChoices.unshift(curParent);
+  const unitChoices = (units.data?.units ?? []).map((u) => ({ ...u, active: true }));
+  if (base?.unit && !unitChoices.some((u) => u.code === base.unit)) unitChoices.unshift({ code: base.unit, name: base.unitName ?? base.unit, active: base.unitActive !== false });
+  const shown = (f: DraftField, v: string) => {
+    if (f === "productGroupId") {
+      const p = parentChoices.find((x) => x.id === v) ?? (now?.productGroup?.id === v ? now.productGroup : undefined);
+      return p ? `${p.code} · ${p.name}` : "none";
+    }
+    return v || "blank";
+  };
   const id = (f: string) => `${spec.key}-${f}`;
 
   return (
     <FormDialog
       open
-      onOpenChange={(o) => !o && !save.isPending && onClose()}
+      onOpenChange={(o) => !o && close()}
       title={entry ? `Edit ${entry.code}` : `Add a ${spec.noun}`}
       description="The change shows in every company of the group."
       footer={
         <>
-          <Button variant="ghost" disabled={save.isPending} onClick={onClose}>
+          <Button variant="ghost" disabled={save.isPending} onClick={close}>
             Cancel
           </Button>
-          <Button loading={save.isPending} onClick={submit}>
-            {conflict ? "Save my change anyway" : entry ? "Save" : `Add ${spec.noun}`}
+          <Button loading={save.isPending} disabled={!!base && changed.length === 0} onClick={submit}>
+            {conflicts.length > 0 ? "Save my values" : entry ? "Save" : `Add ${spec.noun}`}
           </Button>
         </>
       }
@@ -310,7 +388,26 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
           submit();
         }}
       >
-        {conflict && <ChangedMeanwhile spec={spec} now={conflict} what="change" />}
+        {conflict && (
+          <Alert tone="error" title={`Someone else changed this ${spec.noun}`}>
+            Nothing of yours was saved. The form now shows the latest values, with your own changes kept
+            {conflicts.length === 0 ? "; save again to apply them." : ". Both of you changed:"}
+            {conflicts.length > 0 && (
+              <ul className="mt-2 space-y-1">
+                {conflicts.map((c) => (
+                  <li key={c.field} className="flex flex-wrap items-center gap-2">
+                    <span>
+                      {FIELD_LABEL[c.field]}: now {shown(c.field, c.theirs)}, yours {shown(c.field, c.mine)}.
+                    </span>
+                    <Button type="button" variant="outline" size="sm" onClick={() => set(c.field, c.theirs)}>
+                      Keep {shown(c.field, c.theirs)}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Alert>
+        )}
         {general && <Alert tone="error">{general}</Alert>}
         <Field
           label="Code"
@@ -322,7 +419,6 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
             id={id("code")}
             className="font-mono uppercase"
             required
-            maxLength={20}
             disabled={!!entry || save.isPending}
             value={code}
             aria-invalid={!!codeError}
@@ -330,7 +426,7 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
           />
         </Field>
         <Field label="Name" htmlFor={id("name")} error={errors.name} hint="Hindi, English or both, as people know it.">
-          <Input id={id("name")} maxLength={80} required disabled={save.isPending} value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
+          <Input id={id("name")} maxLength={80} required disabled={save.isPending} value={draft.name} aria-invalid={!!errors.name} onChange={(e) => set("name", e.target.value)} />
         </Field>
         {spec.kind === "sub" && (
           <Field label="Product group" htmlFor={id("parent")} error={errors.productGroupId}>
@@ -338,13 +434,13 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
               id={id("parent")}
               required
               disabled={save.isPending}
-              value={productGroupId}
+              value={draft.productGroupId}
               aria-invalid={!!errors.productGroupId}
-              onChange={(e) => setProductGroupId(e.target.value)}
+              onChange={(e) => set("productGroupId", e.target.value)}
             >
               <option value="">Choose a product group</option>
               {parentChoices.map((p) => (
-                <option key={p.id} value={p.id}>
+                <option key={p.id} value={p.id} disabled={!p.active && p.id !== curParent?.id}>
                   {p.code} · {p.name}
                   {p.active ? "" : " (inactive)"}
                 </option>
@@ -355,7 +451,7 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
         {spec.kind === "pack" && (
           <>
             <Field label="Kind of pack" htmlFor={id("kind")} error={errors.packKind} hint="Bag, Bottle, Drum, Box…">
-              <Input id={id("kind")} maxLength={30} required disabled={save.isPending} value={packKind} aria-invalid={!!errors.packKind} onChange={(e) => setPackKind(e.target.value)} />
+              <Input id={id("kind")} maxLength={30} required disabled={save.isPending} value={draft.packKind} aria-invalid={!!errors.packKind} onChange={(e) => set("packKind", e.target.value)} />
             </Field>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Quantity" htmlFor={id("qty")} error={quantityProblem ?? errors.quantity} hint="Exact, up to 3 decimals.">
@@ -364,17 +460,18 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
                   inputMode="decimal"
                   required
                   disabled={save.isPending}
-                  value={quantity}
+                  value={draft.quantity}
                   aria-invalid={!!(quantityProblem ?? errors.quantity)}
-                  onChange={(e) => setQuantity(e.target.value)}
+                  onChange={(e) => set("quantity", e.target.value)}
                 />
               </Field>
               <Field label="Unit of measure" htmlFor={id("unit")} error={errors.unit}>
-                <Select id={id("unit")} required disabled={save.isPending} value={unit} aria-invalid={!!errors.unit} onChange={(e) => setUnit(e.target.value)}>
+                <Select id={id("unit")} required disabled={save.isPending} value={draft.unit} aria-invalid={!!errors.unit} onChange={(e) => set("unit", e.target.value)}>
                   <option value="">Choose a unit</option>
                   {unitChoices.map((u) => (
                     <option key={u.code} value={u.code}>
                       {u.code} · {u.name}
+                      {u.active ? "" : " (inactive)"}
                     </option>
                   ))}
                 </Select>

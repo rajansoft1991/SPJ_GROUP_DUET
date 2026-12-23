@@ -63,6 +63,7 @@ function DashboardBody() {
                     <div className="flex flex-wrap gap-2">
                       <Badge tone="success">{m.active} active</Badge>
                       <Badge tone="neutral">{m.inactive} inactive</Badge>
+                      {!!m.blocked && <Badge tone="warning">{m.blocked} not available</Badge>}
                     </div>
                     <Link href={href(m.path)} className={buttonClass("outline", "sm", "mt-auto self-start")}>
                       Open {m.title}
