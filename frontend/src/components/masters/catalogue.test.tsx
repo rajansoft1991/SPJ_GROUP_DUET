@@ -11,7 +11,7 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Harness, me, perms, world } from "@/test/world";
 import { installServer } from "@/test/server";
-import { CATALOGUES, catalogue, entryCodeProblem, packQuantityProblem, type CatalogueEntry, type MasterRights } from "@/lib/masters";
+import { CATALOGUES, catalogue, catalogueChanges, entryCodeProblem, packQuantityProblem, type CatalogueEntry, type MasterRights } from "@/lib/masters";
 import { MENU } from "@/lib/menu";
 import type { Action } from "@/lib/types";
 
@@ -200,5 +200,60 @@ describe("UM-01 rules in words", () => {
     expect(packQuantityProblem("0")).not.toBeNull();
     expect(packQuantityProblem("1.2345")).not.toBeNull();
     expect(packQuantityProblem("-1")).not.toBeNull();
+  });
+
+  it("describes changes of a pack and of a sub-group's parent", () => {
+    const pack = catalogue("packing-sizes");
+    expect(catalogueChanges(pack, "master.packing_size_created", { name: "Cement bag", packKind: "Bag", quantity: "50", unit: "KGS" })).toEqual([
+      "added as Cement bag",
+      "Bag of 50 KGS",
+    ]);
+    const sub = catalogue("product-sub-groups");
+    expect(catalogueChanges(sub, "master.product_sub_group_updated", { productGroup: { from: { code: "CEM" }, to: { code: "STEEL" } } })).toEqual([
+      "moved from CEM to STEEL",
+    ]);
+  });
+});
+
+describe("Product sub-groups", () => {
+  it("adds a sub-group under the chosen product group, filters by parent, and needs no product group right", async () => {
+    const cem = { id: "pg-CEM", code: "CEM", name: "Cement", active: true };
+    server.on("GET", /\/masters\/product-sub-groups\/parents$/, { productGroups: [cem] });
+    server.on("GET", /\/masters\/product-sub-groups\?/, list(EDIT, [entry("PPC", "PPC cement", { productGroup: cem })]));
+    server.on("POST", /\/masters\/product-sub-groups$/, { id: "e-OPC", code: "OPC" }, 201);
+    show(<CatalogueView catalogueKey="product-sub-groups" />, { "master.product_sub_group": ["VIEW", "CREATE", "EDIT"] });
+    const row = (await screen.findByText("PPC cement")).closest("tr") as HTMLElement;
+    expect(within(row).getByText(/CEM · Cement/)).toBeTruthy();
+    await userEvent.selectOptions(screen.getByLabelText("Filter by product group"), "pg-CEM");
+    await waitFor(() => expect(server.calls.at(-1)!.path).toContain("parent=pg-CEM"));
+    await userEvent.click(screen.getByRole("button", { name: /Add product sub-group/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "opc");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "OPC cement");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Product group"), "pg-CEM");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add product sub-group" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0]).toMatchObject({ body: { code: "OPC", name: "OPC cement", productGroupId: "pg-CEM" } });
+    expect(server.calls.some((c) => c.path.includes("/masters/product-groups"))).toBe(false);
+  });
+});
+
+describe("Packing sizes", () => {
+  it("offers the group's units without the unit right and refuses an inexact quantity before sending", async () => {
+    server.on("GET", /\/masters\/packing-sizes\/units$/, { units: [{ code: "KGS", name: "Kilograms" }] });
+    server.on("GET", /\/masters\/packing-sizes\?/, list(EDIT, [entry("BAG50", "Cement bag", { packKind: "Bag", quantity: "50", unit: "KGS", unitName: "Kilograms" })]));
+    show(<CatalogueView catalogueKey="packing-sizes" />, { "master.packing_size": ["VIEW", "CREATE", "EDIT"] });
+    expect(await screen.findByText("Bag of 50 KGS")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Add packing size/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "BTL500");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Bottle half kilo");
+    await userEvent.type(within(dialog).getByLabelText("Kind of pack"), "Bottle");
+    await userEvent.type(within(dialog).getByLabelText("Quantity"), "0.5005");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Unit of measure"), "KGS");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add packing size" }));
+    expect(within(dialog).getByText(/up to 3 decimals/)).toBeTruthy();
+    expect(server.mutations()).toHaveLength(0);
+    expect(server.calls.some((c) => c.path.includes("/masters/units"))).toBe(false);
   });
 });

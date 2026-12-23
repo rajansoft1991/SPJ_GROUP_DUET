@@ -10,7 +10,7 @@
  */
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
-  CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, Percent, Receipt, Ruler,
+  CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, PackageOpen, Percent, Receipt, Ruler,
   ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Tags, Trash2, Truck, Undo2, UserRound, Users,
   Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
@@ -190,6 +190,10 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "masters", "group-master", { key: "masters.dashboard", title: "Master Dashboard", path: "masters", resource: "master.uom", icon: Database, description: "The group's shared masters, with what each holds and what you may change." }),
   d("admin", "masters", "group-master", { key: "masters.units", title: "Units of measure", path: "masters/units", resource: "master.uom", icon: Ruler, description: "Units such as NOS, KGS and LTR, one list for every company of the group." }),
   d("admin", "masters", "group-master", { key: "masters.product-groups", title: "Product groups", path: "masters/product-groups", resource: "master.product_group", icon: FolderTree, description: "How products are grouped, one list for every company of the group." }),
+  d("admin", "masters", "group-master", { key: "masters.product-sub-groups", title: "Product sub-groups", path: "masters/product-sub-groups", resource: "master.product_sub_group", icon: FolderTree, description: "Sub-groups, each under one product group." }),
+  d("admin", "masters", "group-master", { key: "masters.product-categories", title: "Product categories", path: "masters/product-categories", resource: "master.product_category", icon: Tags, description: "Product categories, separate from product groups." }),
+  d("admin", "masters", "group-master", { key: "masters.manufacturers", title: "Manufacturers", path: "masters/manufacturers", resource: "master.manufacturer", icon: Factory, description: "Who makes the goods: a directory, not a customer or supplier." }),
+  d("admin", "masters", "group-master", { key: "masters.packing-sizes", title: "Packing sizes", path: "masters/packing-sizes", resource: "master.packing_size", icon: PackageOpen, description: "Named packs such as a 50 KGS bag, in the group's units." }),
   // Group Business (group administrators)
   d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, description: "The group's name and the whole tree from categories down to branches." }),
   d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Top level such as Trading or Services, with default modules." }),

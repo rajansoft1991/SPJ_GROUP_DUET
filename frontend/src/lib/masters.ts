@@ -136,6 +136,22 @@ export const CATALOGUES: CatalogueSpec[] = [
     key: "product-groups", resource: "master.product_group", entity: "product_group", title: "Product groups", noun: "product group", kind: "plain",
     description: "How products are grouped, the same in every company of the group. Not the Group of Companies.",
   },
+  {
+    key: "product-sub-groups", resource: "master.product_sub_group", entity: "product_sub_group", title: "Product sub-groups", noun: "product sub-group", kind: "sub",
+    description: "Each sub-group sits under exactly one product group of this group of companies.",
+  },
+  {
+    key: "product-categories", resource: "master.product_category", entity: "product_category", title: "Product categories", noun: "product category", kind: "plain",
+    description: "A product classification of its own, separate from product groups and from Business Category.",
+  },
+  {
+    key: "manufacturers", resource: "master.manufacturer", entity: "manufacturer", title: "Manufacturers", noun: "manufacturer", kind: "plain",
+    description: "Who makes the goods. A manufacturer is not a company, customer, supplier or ledger of yours.",
+  },
+  {
+    key: "packing-sizes", resource: "master.packing_size", entity: "packing_size", title: "Packing sizes", noun: "packing size", kind: "pack",
+    description: "Named packs such as a 50 KGS bag or a 500 MLT bottle, in this group's units of measure. Stock is not converted.",
+  },
 ];
 
 export function catalogue(key: string): CatalogueSpec {

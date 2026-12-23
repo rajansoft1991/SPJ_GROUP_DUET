@@ -63,6 +63,10 @@ const (
 
 var catalogues = []catalogue{
 	{"product-groups", ResProductGroup, "product_group", "product_groups", "Product groups", "product group", kindPlain},
+	{"product-sub-groups", ResProductSubGroup, "product_sub_group", "product_sub_groups", "Product sub-groups", "product sub-group", kindSub},
+	{"product-categories", ResProductCategory, "product_category", "product_categories", "Product categories", "product category", kindPlain},
+	{"manufacturers", ResManufacturer, "manufacturer", "manufacturers", "Manufacturers", "manufacturer", kindPlain},
+	{"packing-sizes", ResPackingSize, "packing_size", "packing_sizes", "Packing sizes", "packing size", kindPack},
 }
 
 // masterResources are every master screen; any one of them opens /masters.

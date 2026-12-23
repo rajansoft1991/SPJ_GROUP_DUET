@@ -275,3 +275,183 @@ func TestProductGroupListPaging(t *testing.T) {
 		t.Fatalf("search: %v", out)
 	}
 }
+
+// A sub-group has exactly one parent product group of the same owning group. A missing, inactive or
+// other group's parent is refused clearly; the list filters by parent; names are unique within a
+// parent; a sub-group cannot be made active again under an inactive parent.
+func TestProductSubGroupParent(t *testing.T) {
+	w := newWorld(t)
+	w.um01Roles("pg", "master.product_group")
+	w.um01Roles("sg", "master.product_sub_group")
+	cem := w.create("pgEditor", "/masters/product-groups", map[string]any{"code": "CEM", "name": "Cement"})
+	stl := w.create("pgEditor", "/masters/product-groups", map[string]any{"code": "STL", "name": "Steel"})
+	st, out := w.call("pgOther", http.MethodPost, w.b1, "/masters/product-groups", map[string]any{"code": "BGRP", "name": "Group B products"})
+	if st != http.StatusCreated {
+		t.Fatalf("group B parent: %d %v", st, out)
+	}
+	other := out["id"].(string)
+
+	// The sub-group form gets its parents with the sub-group right alone.
+	st, out = w.call("sgViewer", http.MethodGet, w.a1, "/masters/product-sub-groups/parents", nil)
+	if st != http.StatusOK || len(out["productGroups"].([]any)) != 2 {
+		t.Fatalf("parents: %d %v", st, out)
+	}
+	if st, _ := w.call("sgViewer", http.MethodGet, w.a1, "/masters/product-groups", nil); st != http.StatusForbidden {
+		t.Fatalf("product groups with the sub-group right only: %d", st)
+	}
+
+	ppc := w.create("sgEditor", "/masters/product-sub-groups", map[string]any{"code": "PPC", "name": "PPC cement", "productGroupId": cem})
+	w.create("sgEditor", "/masters/product-sub-groups", map[string]any{"code": "TMT", "name": "TMT bars", "productGroupId": stl})
+	for _, c := range []struct {
+		body  map[string]any
+		field string
+	}{
+		{map[string]any{"code": "OPC", "name": "OPC cement"}, "productGroupId"},
+		{map[string]any{"code": "OPC", "name": "OPC cement", "productGroupId": other}, "productGroupId"},
+		{map[string]any{"code": "OPC", "name": "OPC cement", "productGroupId": "00000000-0000-0000-0000-000000000001"}, "productGroupId"},
+		{map[string]any{"code": "PPC2", "name": "ppc  CEMENT", "productGroupId": cem}, "name"},
+		{map[string]any{"code": "ppc", "name": "Another", "productGroupId": stl}, "code"},
+	} {
+		st, out := w.call("sgEditor", http.MethodPost, w.a1, "/masters/product-sub-groups", c.body)
+		if st != http.StatusUnprocessableEntity || fieldOf(out, c.field) == "" {
+			t.Fatalf("%v: %d %v", c.body, st, out)
+		}
+	}
+	// The same name under another parent is a different sub-group.
+	w.create("sgEditor", "/masters/product-sub-groups", map[string]any{"code": "PPCS", "name": "PPC cement", "productGroupId": stl})
+
+	_, out = w.call("sgViewer", http.MethodGet, w.a2, "/masters/product-sub-groups?parent="+cem, nil)
+	if !slices.Equal(entryCodes(out), []string{"PPC"}) {
+		t.Fatalf("filter by parent: %v", out)
+	}
+	if pg := entries(out)[0]["productGroup"].(map[string]any); pg["code"] != "CEM" || pg["id"] != cem {
+		t.Fatalf("parent in the list: %v", pg)
+	}
+
+	// Moving to another parent is recorded; an inactive parent cannot take a sub-group.
+	if st, out := w.call("sgEditor", http.MethodPut, w.a1, "/masters/product-sub-groups/"+ppc, map[string]any{"productGroupId": stl, "version": 1}); st != http.StatusUnprocessableEntity || fieldOf(out, "name") == "" {
+		t.Fatalf("move onto a parent holding the same name: %d %v", st, out)
+	}
+	if st, out := w.call("pgEditor", http.MethodPut, w.a1, "/masters/product-groups/"+stl, map[string]any{"isActive": false, "version": 1}); st != http.StatusOK {
+		t.Fatalf("deactivate parent: %d %v", st, out)
+	}
+	if st, out := w.call("sgEditor", http.MethodPost, w.a1, "/masters/product-sub-groups", map[string]any{"code": "WIRE", "name": "Wire", "productGroupId": stl}); st != http.StatusUnprocessableEntity || fieldOf(out, "productGroupId") == "" {
+		t.Fatalf("child under an inactive parent: %d %v", st, out)
+	}
+	if st, out := w.call("sgEditor", http.MethodPut, w.a1, "/masters/product-sub-groups/"+ppc, map[string]any{"isActive": false, "version": 1}); st != http.StatusOK {
+		t.Fatalf("deactivate child: %d %v", st, out)
+	}
+	if st, out := w.call("sgEditor", http.MethodPut, w.a1, "/masters/product-sub-groups/"+ppc, map[string]any{"productGroupId": stl, "isActive": true, "version": 2}); st != http.StatusUnprocessableEntity {
+		t.Fatalf("reactivate under an inactive parent: %d %v", st, out)
+	}
+	tmt := entries(func() map[string]any {
+		_, o := w.call("sgViewer", http.MethodGet, w.a1, "/masters/product-sub-groups?q=TMT", nil)
+		return o
+	}())[0]["id"].(string)
+	if st, out := w.call("sgEditor", http.MethodPut, w.a1, "/masters/product-sub-groups/"+tmt, map[string]any{"isActive": false, "version": 1}); st != http.StatusOK {
+		t.Fatalf("deactivate TMT: %d %v", st, out)
+	}
+	if st, out := w.call("sgEditor", http.MethodPut, w.a1, "/masters/product-sub-groups/"+tmt, map[string]any{"isActive": true, "version": 2}); st != http.StatusUnprocessableEntity || fieldOf(out, "isActive") == "" {
+		t.Fatalf("reactivate under its own inactive parent: %d %v", st, out)
+	}
+	// The database itself keeps a sub-group inside its parent's group.
+	if _, err := w.pool.Exec(context.Background(), `UPDATE product_sub_groups SET product_group_id = $2 WHERE id = $1`, ppc, other); err == nil {
+		t.Fatal("the database let a sub-group point into another group")
+	}
+	_, out = w.call("sgViewer", http.MethodGet, w.a1, "/masters/product-sub-groups/"+ppc+"/history", nil)
+	if n := len(out["history"].([]any)); n != 2 {
+		t.Fatalf("sub-group history: %v", out)
+	}
+}
+
+// Product Category and Manufacturer: shared in the group, isolated from other groups, unique,
+// locked codes, and nothing else is created (no company, customer, supplier or ledger).
+func TestCategoryAndManufacturer(t *testing.T) {
+	w := newWorld(t)
+	for _, m := range []struct{ key, path, res, table string }{
+		{"pc", "/masters/product-categories", "master.product_category", "product_categories"},
+		{"mf", "/masters/manufacturers", "master.manufacturer", "manufacturers"},
+	} {
+		w.um01Roles(m.key, m.res)
+		before := w.count(`SELECT (SELECT count(*) FROM companies) + (SELECT count(*) FROM customers) + (SELECT count(*) FROM suppliers) + (SELECT count(*) FROM accounts)`)
+		id := w.create(m.key+"Editor", m.path, map[string]any{"code": "ACC", "name": "ACC Limited"})
+		if after := w.count(`SELECT (SELECT count(*) FROM companies) + (SELECT count(*) FROM customers) + (SELECT count(*) FROM suppliers) + (SELECT count(*) FROM accounts)`); after != before {
+			t.Fatalf("%s created companies, parties or ledgers: %d → %d", m.key, before, after)
+		}
+		if _, out := w.call(m.key+"Viewer", http.MethodGet, w.a2, m.path+"?q=acc", nil); !slices.Equal(entryCodes(out), []string{"ACC"}) {
+			t.Fatalf("%s in A2: %v", m.key, out)
+		}
+		if _, out := w.call(m.key+"Other", http.MethodGet, w.b1, m.path, nil); len(entries(out)) != 0 {
+			t.Fatalf("%s seen by group B: %v", m.key, out)
+		}
+		if st, out := w.call(m.key+"Editor", http.MethodPost, w.a1, m.path, map[string]any{"code": "ACC2", "name": "acc limited"}); st != http.StatusUnprocessableEntity || fieldOf(out, "name") == "" {
+			t.Fatalf("%s duplicate name: %d %v", m.key, st, out)
+		}
+		if st, _ := w.call(m.key+"CompanyEditor", http.MethodPost, w.a1, m.path, map[string]any{"code": "UTC", "name": "UltraTech"}); st != http.StatusForbidden {
+			t.Fatalf("%s company-level create: %d", m.key, st)
+		}
+		if _, err := w.pool.Exec(context.Background(), `UPDATE `+m.table+` SET code = 'ACX' WHERE id = $1`, id); err == nil {
+			t.Fatalf("%s code changed in the database", m.key)
+		}
+		if st, out := w.call(m.key+"Editor", http.MethodPut, w.a1, m.path+"/"+id, map[string]any{"isActive": false, "version": 1}); st != http.StatusOK || out["active"] != false {
+			t.Fatalf("%s deactivate: %d %v", m.key, st, out)
+		}
+	}
+}
+
+// A packing size is a named pack of an exact positive quantity of an active unit of the same group.
+// The same pack written differently (50 and 50.000) is one pack; invalid packs are refused; the form
+// gets its units with the packing size right alone.
+func TestPackingSize(t *testing.T) {
+	w := newWorld(t)
+	w.um01Roles("ps", "master.packing_size")
+	st, out := w.call("psViewer", http.MethodGet, w.a1, "/masters/packing-sizes/units", nil)
+	if st != http.StatusOK || len(out["units"].([]any)) != len(oldList) {
+		t.Fatalf("units for the form: %d %v", st, out)
+	}
+	if st, _ := w.call("psViewer", http.MethodGet, w.a1, "/masters/units", nil); st != http.StatusForbidden {
+		t.Fatalf("unit screen with the packing right only: %d", st)
+	}
+	id := w.create("psEditor", "/masters/packing-sizes", map[string]any{"code": "BAG50", "name": "Cement bag 50 kg", "packKind": "Bag", "quantity": "50.000", "unit": "kgs"})
+	_, out = w.call("psViewer", http.MethodGet, w.a2, "/masters/packing-sizes", nil)
+	if e := entries(out)[0]; e["quantity"] != "50" || e["unit"] != "KGS" || e["packKind"] != "Bag" {
+		t.Fatalf("stored pack: %v", e)
+	}
+	w.sql(`UPDATE units_of_measure SET is_active = false WHERE group_id = $1 AND code = 'GMS'`, w.gA)
+	for _, c := range []struct {
+		body  map[string]any
+		field string
+	}{
+		{map[string]any{"code": "BAG50B", "name": "Another bag", "packKind": "bag", "quantity": "50", "unit": "KGS"}, "quantity"},
+		{map[string]any{"code": "ZERO", "name": "Zero pack", "packKind": "Bag", "quantity": "0", "unit": "KGS"}, "quantity"},
+		{map[string]any{"code": "NEG", "name": "Negative pack", "packKind": "Bag", "quantity": "-5", "unit": "KGS"}, "quantity"},
+		{map[string]any{"code": "FINE", "name": "Too fine", "packKind": "Bag", "quantity": "1.2345", "unit": "KGS"}, "quantity"},
+		{map[string]any{"code": "NOUNIT", "name": "No unit", "packKind": "Bag", "quantity": "1", "unit": "XYZ"}, "unit"},
+		{map[string]any{"code": "OLDUNIT", "name": "Inactive unit", "packKind": "Pouch", "quantity": "500", "unit": "GMS"}, "unit"},
+		{map[string]any{"code": "NOKIND", "name": "No kind", "packKind": "", "quantity": "1", "unit": "KGS"}, "packKind"},
+	} {
+		st, out := w.call("psEditor", http.MethodPost, w.a1, "/masters/packing-sizes", c.body)
+		if st != http.StatusUnprocessableEntity || fieldOf(out, c.field) == "" {
+			t.Fatalf("%v: %d %v", c.body, st, out)
+		}
+	}
+	// 25 KGS bag and 50 LTR drum are other packs.
+	w.create("psEditor", "/masters/packing-sizes", map[string]any{"code": "BAG25", "name": "Bag 25 kg", "packKind": "Bag", "quantity": "25", "unit": "KGS"})
+	w.create("psEditor", "/masters/packing-sizes", map[string]any{"code": "DRUM50", "name": "Drum 50 litre", "packKind": "Drum", "quantity": "50", "unit": "LTR"})
+	// A change to the pack is recorded with old and new values; it cannot become a duplicate.
+	if st, out := w.call("psEditor", http.MethodPut, w.a1, "/masters/packing-sizes/"+id, map[string]any{"quantity": "25.0", "version": 1}); st != http.StatusUnprocessableEntity || fieldOf(out, "quantity") == "" {
+		t.Fatalf("change into a duplicate pack: %d %v", st, out)
+	}
+	if st, out := w.call("psEditor", http.MethodPut, w.a1, "/masters/packing-sizes/"+id, map[string]any{"quantity": "45.5", "version": 1}); st != http.StatusOK || out["quantity"] != "45.5" {
+		t.Fatalf("change quantity: %d %v", st, out)
+	}
+	_, out = w.call("psViewer", http.MethodGet, w.a1, "/masters/packing-sizes/"+id+"/history", nil)
+	q := out["history"].([]any)[0].(map[string]any)["details"].(map[string]any)["quantity"].(map[string]any)
+	if q["from"] != "50" || q["to"] != "45.5" {
+		t.Fatalf("history of the quantity: %v", q)
+	}
+	// No stock or item is touched by any of this.
+	if n := w.count(`SELECT count(*) FROM stock_moves m JOIN companies c ON c.id = m.company_id WHERE c.group_id = $1`, w.gA); n != 0 {
+		t.Fatalf("stock moves: %d", n)
+	}
+}
