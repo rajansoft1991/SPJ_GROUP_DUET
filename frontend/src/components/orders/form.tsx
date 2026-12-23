@@ -40,6 +40,8 @@ import { PageHeader } from "@/components/shell/page-header";
 import { CustomerDialog } from "@/components/sales/customers";
 import { SupplierDialog } from "@/components/purchase/suppliers";
 import { KeepOpen } from "@/components/documents/shared";
+import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { addDays, fieldErrors, formError, Loaded, Lookup, moduleLabel, OrderPage } from "./shared";
 
 /** New quotation or order, or a draft to edit. */
@@ -143,7 +145,7 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
         }))
       : [blankLine()],
   );
-  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const identity = useRequestIdentity();
   const [newParty, setNewParty] = useState(false);
 
   const branch = options.branches.find((b) => b.id === branchId);
@@ -191,9 +193,10 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
 
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
+      assertRequestIdentity(!order, identity.key);
       const { id } = order
         ? await call<{ id: string }>(order.id, "PUT", body)
-        : await call<{ id: string }>("", "POST", body, { "Idempotency-Key": idempotencyKey });
+        : await call<{ id: string }>("", "POST", body, { "Idempotency-Key": identity.key });
       if (!approve) return { id, number: null, approveError: null };
       try {
         const { number } = await call<{ number: string }>(`${id}/approve`, "POST");
@@ -213,6 +216,7 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
   const tracked = useTrackedChanges(body, save.isSuccess);
   // Nothing is sent while the branch or type still has to be chosen, or may no longer be used.
   const submit = (approve: boolean) => {
+    if (!order && !identity.ready) return;
     if (!entry.blocked && !save.isPending) save.mutate(approve);
   };
   const errors = fieldErrors(save.error);
@@ -233,6 +237,7 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
         if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
       }}
     >
+      {!order && <RequestIdentityAlert error={identity.error} onRetry={identity.retry} />}
       {stale ? (
         <Alert tone="error" title={`Someone else saved this ${k.noun} after you opened it`}>
           <p>Reload it to see their changes; what you typed here will be lost.</p>
@@ -691,11 +696,11 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
           <Link href={href(orderHref(k, order?.id ?? ""))} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={entry.blocked} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={entry.blocked || (!order && !identity.ready)} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || entry.blocked} onClick={() => submit(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || entry.blocked || (!order && !identity.ready)} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

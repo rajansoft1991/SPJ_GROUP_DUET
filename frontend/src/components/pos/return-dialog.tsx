@@ -6,7 +6,7 @@ import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
-  formatAmount, formatFixed, lineMath, parseFixed, roundRupee, trimZeros, usePOS, usePOSCall,
+  formatAmount, formatFixed, parseFixed, refundDue, returnShare, trimZeros, usePOS, usePOSCall,
   type CounterResponse, type SaleResponse,
 } from "@/lib/pos";
 import { cn } from "@/lib/utils";
@@ -42,14 +42,17 @@ export function ReturnDialog({ data, onClose, onDone }: { data: SaleResponse; on
   const { call, refresh } = usePOSCall();
 
   // The refund as the server works it out: the sale's own price, discount and rate for the
-  // quantity; the last of a line takes what is left of it; a sale coming back whole pays back
-  // what it cost less earlier returns.
+  // quantity; the last of a line takes what is left of it; rupee rounding is applied to the
+  // cumulative entitlement, less refunds already paid. A sale coming back whole pays back what
+  // it cost less earlier returns.
   const left = (l: (typeof lines)[number]) => (parseFixed(l.qty, 3) ?? ZERO) - (parseFixed(l.returned || "0", 3) ?? ZERO);
   let sum = ZERO;
+  let priorLines = ZERO;
   let bad = false;
   let whole = true;
   let any = false;
   for (const l of lines) {
+    priorLines += parseFixed(l.returnedTotal || "0", 2) ?? ZERO;
     const raw = (qty[l.lineNo] ?? "").trim();
     const q = raw === "" ? ZERO : parseFixed(raw, 3);
     if (q === null || q < ZERO || q > left(l)) {
@@ -59,14 +62,19 @@ export function ReturnDialog({ data, onClose, onDone }: { data: SaleResponse; on
     if (q !== left(l)) whole = false;
     if (q === ZERO) continue;
     any = true;
-    if (q === left(l)) {
+    const sold = parseFixed(l.qty, 3) ?? ZERO;
+    const already = parseFixed(l.returnedTotal || "0", 2) ?? ZERO;
+    const lineTotal = parseFixed(l.total, 2) ?? ZERO;
+    if (q === left(l) || sold === ZERO) {
       // The rest of the line: its total less what came back of it before.
-      sum += (parseFixed(l.total, 2) ?? ZERO) - (parseFixed(l.returnedTotal || "0", 2) ?? ZERO);
+      sum += lineTotal - already;
     } else {
-      sum += lineMath(formatFixed(q, 3), l.price, l.discountPct, l.gstRate, s.inter)?.total ?? ZERO;
+      // Each posted component of the sale line, allocated on its own.
+      sum += returnShare(l, q);
     }
   }
-  const refund = whole ? (parseFixed(s.total, 2) ?? ZERO) - (parseFixed(s.returned, 2) ?? ZERO) : roundRupee(sum);
+  const refund = refundDue(priorLines, sum, parseFixed(s.returned, 2) ?? ZERO, parseFixed(s.total, 2) ?? ZERO, whole);
+  const overRefunded = refund < ZERO;
   const pay =
     mode === "split"
       ? { cash: parseFixed(split.cash || "0", 2), upi: parseFixed(split.upi || "0", 2), card: parseFixed(split.card || "0", 2) }
@@ -93,7 +101,7 @@ export function ReturnDialog({ data, onClose, onDone }: { data: SaleResponse; on
   });
   const errors = fieldErrors(save.error);
   const general = formError(save.error, ["reason", "cash", "upi", "card", "paymentRef", "lines", ...lines.map((_, i) => `lines.${i}.qty`)]);
-  const ready = !!session && any && !bad && reason.trim().length >= 3 && pay.cash !== null && pay.upi !== null && pay.card !== null && paid === refund;
+  const ready = !!session && any && !bad && !overRefunded && reason.trim().length >= 3 && pay.cash !== null && pay.upi !== null && pay.card !== null && paid === refund;
 
   return (
     <FormDialog
@@ -133,6 +141,11 @@ export function ReturnDialog({ data, onClose, onDone }: { data: SaleResponse; on
         >
           {general && <Alert tone="error">{general}</Alert>}
           {save.error && !general && Object.keys(errors).length === 0 && <Alert tone="error">{errorMessage(save.error)}</Alert>}
+          {overRefunded && (
+            <Alert tone="error" title="This sale needs manual reconciliation">
+              Earlier returns already paid back more than the sale cost. No further return is saved until that is reconciled.
+            </Alert>
+          )}
           <div className="overflow-x-auto rounded-md border">
             <table className="w-full text-sm">
               <thead className="bg-muted/60 text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">

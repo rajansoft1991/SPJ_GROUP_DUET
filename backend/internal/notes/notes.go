@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -67,7 +68,7 @@ func (in *noteInput) parse() (*parsedNote, map[string]string) {
 		f["noteDate"] = "It cannot be in the future."
 	}
 	p.notes = strings.TrimSpace(in.Notes)
-	if len(p.notes) > 1000 {
+	if httpx.CharCount(p.notes) > 1000 {
 		f["notes"] = "Keep it under 1,000 characters."
 	}
 	if len(in.Lines) == 0 {
@@ -273,12 +274,28 @@ func (h *Handler) create(k *kind) http.HandlerFunc {
 		}
 		err = h.tx(q, k.resource, authz.Create, func(tx pgx.Tx) error {
 			if key != nil {
-				err := findKey(tx)
-				if err == nil {
+				replay := func() (bool, error) {
+					var kind string
+					err := tx.QueryRow(q.ctx, `SELECT id, kind FROM notes WHERE idempotency_key = $1`, *key).Scan(&id, &kind)
+					if errors.Is(err, pgx.ErrNoRows) {
+						return false, nil
+					}
+					if err != nil {
+						return false, err
+					}
+					if kind != k.key {
+						return false, idem.ErrOtherTarget
+					}
 					status = http.StatusOK
-					return nil
+					return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
 				}
-				if !errors.Is(err, pgx.ErrNoRows) {
+				if found, err := replay(); err != nil || found {
+					return err
+				}
+				if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+					return err
+				}
+				if found, err := replay(); err != nil || found {
 					return err
 				}
 			}
@@ -306,7 +323,12 @@ func (h *Handler) create(k *kind) http.HandlerFunc {
 		var pgErr *pgconn.PgError
 		if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 			status = http.StatusOK
-			err = h.tx(q, k.resource, authz.Create, findKey)
+			err = h.tx(q, k.resource, authz.Create, func(tx pgx.Tx) error {
+				if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+					return err
+				}
+				return findKey(tx)
+			})
 		}
 		if err != nil {
 			fail(w, r, err)
@@ -522,7 +544,7 @@ func (h *Handler) cancel(k *kind) http.HandlerFunc {
 			return
 		}
 		in.Reason = strings.TrimSpace(in.Reason)
-		if len(in.Reason) < 3 || len(in.Reason) > 200 {
+		if httpx.CharCount(in.Reason) < 3 || httpx.CharCount(in.Reason) > 200 {
 			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
 				map[string]string{"reason": "Give a reason of 3 to 200 characters."})
 			return

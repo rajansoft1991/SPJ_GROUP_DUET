@@ -32,6 +32,8 @@ import { useTrackedChanges } from "@/lib/unsaved";
 import { useBranchGuard, useKeepOpen } from "@/lib/form-context";
 import { PageHeader } from "@/components/shell/page-header";
 import { KeepOpen } from "@/components/documents/shared";
+import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { addressText, fieldErrors, formatDate, formError, Loaded, Lookup, ReceiptPage } from "./shared";
 
 /** New goods receipt, or a draft to edit. A new one starts from ?order= or a pick of the purchase order. */
@@ -174,7 +176,7 @@ function ReceiptForm({
       }),
     ),
   );
-  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const identity = useRequestIdentity();
 
   const values = useMemo(
     () =>
@@ -206,9 +208,10 @@ function ReceiptForm({
 
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
+      assertRequestIdentity(!receipt, identity.key);
       const { id } = receipt
         ? await call<{ id: string }>(receipt.id, "PUT", body)
-        : await call<{ id: string }>("", "POST", body, { "Idempotency-Key": idempotencyKey });
+        : await call<{ id: string }>("", "POST", body, { "Idempotency-Key": identity.key });
       if (!approve) return { id, number: null, approveError: null };
       try {
         const { number } = await call<{ number: string }>(`${id}/approve`, "POST");
@@ -239,6 +242,7 @@ function ReceiptForm({
   const guard = useTrackedChanges(body, save.isSuccess);
   // Nothing is sent where the user may no longer make or edit this receipt.
   const submit = (approve: boolean) => {
+    if (!receipt && !identity.ready) return;
     if (!branchGuard.blocked && !save.isPending) save.mutate(approve);
   };
 
@@ -254,6 +258,7 @@ function ReceiptForm({
         if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault();
       }}
     >
+      {!receipt && <RequestIdentityAlert error={identity.error} onRetry={identity.retry} />}
       {stale ? (
         <Alert tone="error" title="Someone else saved this goods receipt after you opened it">
           <p>Reload it to see their changes; what you typed here will be lost.</p>
@@ -445,11 +450,11 @@ function ReceiptForm({
           <Link href={href(receiptHref(receipt?.id ?? ""))} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={picked.length === 0 || branchGuard.blocked} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={picked.length === 0 || branchGuard.blocked || (!receipt && !identity.ready)} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || picked.length === 0 || branchGuard.blocked} onClick={() => submit(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || picked.length === 0 || branchGuard.blocked || (!receipt && !identity.ready)} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

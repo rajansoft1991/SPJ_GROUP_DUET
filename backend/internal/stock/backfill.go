@@ -15,8 +15,8 @@ import (
 
 // Backfill gives a value at cost to the stock moves written before costing existed, by replaying
 // each company's stock ledger in the order it was written, and rebuilds the stock positions. The
-// cost of transfers and of stock taken out by adjustments is written back to their lines. It runs
-// at every start and does nothing once every move has a value.
+// cost of transfers and of stock taken out by adjustments is written back to their lines. Release
+// runs it. An ordinary start does not. It does nothing once every move has a value.
 //
 // Entries already in the accounts keep the values they were posted at.
 func Backfill(ctx context.Context, pool *pgxpool.Pool) error {

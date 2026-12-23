@@ -36,7 +36,7 @@ const STATUS_TONE: Record<LeaveStatus, "warning" | "success" | "danger" | "outli
 
 export function LeaveView() {
   const [tab, setTab] = useState<Tab>("requests");
-  const [year, setYear] = useState(new Date().getFullYear());
+  const [year, setYear] = useState(() => Number(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date()).slice(0, 4)));
   const [branch, setBranch] = useState("");
   const [status, setStatus] = useState<StatusFilter>("pending");
   const [search, setSearch] = useState("");
@@ -73,7 +73,7 @@ export function LeaveView() {
         {tab !== "types" && (
           <Select aria-label="Year" className="h-9 w-auto" value={year} onChange={(e) => setYear(Number(e.target.value))}>
             {[0, 1, 2].map((d) => {
-              const y = new Date().getFullYear() + 1 - d;
+              const y = Number(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date()).slice(0, 4)) + 1 - d;
               return (
                 <option key={y} value={y}>
                   {y}

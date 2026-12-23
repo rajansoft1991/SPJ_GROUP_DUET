@@ -13,6 +13,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -381,7 +382,7 @@ func parseOutputs(in []outputInput, bad map[string]string) []parsedOutput {
 		p.qty = qty(l.Qty, f+"qty", bad)
 		p.rate = money(l.Rate, f+"rate", bad)
 		p.note = strings.TrimSpace(l.Note)
-		if len(p.note) > 200 {
+		if httpx.CharCount(p.note) > 200 {
 			bad[f+"note"] = "Use at most 200 characters."
 		}
 		out = append(out, p)
@@ -412,10 +413,10 @@ func parseOrder(in orderInput) (parsedOrder, map[string]string) {
 		bad["date"] = "The production date cannot be in the future."
 	}
 	p.reference, p.notes = strings.TrimSpace(in.Reference), strings.TrimSpace(in.Notes)
-	if len(p.reference) > 60 {
+	if httpx.CharCount(p.reference) > 60 {
 		bad["reference"] = "Use at most 60 characters."
 	}
-	if len(p.notes) > 1000 {
+	if httpx.CharCount(p.notes) > 1000 {
 		bad["notes"] = "Use at most 1000 characters."
 	}
 	if in.Overhead != nil && strings.TrimSpace(string(*in.Overhead)) != "" {
@@ -577,12 +578,35 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusForbidden, "forbidden", "You may not make production orders at this branch.")
 		return
 	}
+	var key *uuid.UUID
+	if k, err := uuid.Parse(r.Header.Get("Idempotency-Key")); err == nil {
+		key = &k
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
+	status := http.StatusCreated
+	var replay string
 	err = h.tx(q, resOrder, authz.Create, func(tx pgx.Tx) error {
+		if key != nil {
+			held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+			if err != nil {
+				return err
+			}
+			if held {
+				replay, err = idem.Load(q.ctx, tx, q.company, *key)
+				if err != nil {
+					return err
+				}
+				if replay == "" {
+					return errors.New("the earlier production order left no answer")
+				}
+				status = http.StatusOK
+				return errReplay
+			}
+		}
 		if err := h.resolve(q, tx, &p); err != nil {
 			return err
 		}
@@ -598,14 +622,23 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		q.audit(tx, "manufacturing.production_order_created", "production_order", id.String(), p.details())
+		if key != nil {
+			return idem.Save(q.ctx, tx, q.company, *key, id.String())
+		}
 		return nil
 	})
+	if errors.Is(err, errReplay) {
+		httpx.JSON(w, status, map[string]any{"id": replay})
+		return
+	}
 	if err != nil {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+	httpx.JSON(w, status, map[string]any{"id": id})
 }
+
+var errReplay = errors.New("repeated request")
 
 type lockedOrder struct {
 	branch uuid.UUID
@@ -857,7 +890,7 @@ func (h *Handler) cancelOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
-	if in.Reason == "" || len(in.Reason) > 300 {
+	if in.Reason == "" || httpx.CharCount(in.Reason) > 300 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
 			map[string]string{"reason": "Say why the production order is cancelled."})
 		return

@@ -8,7 +8,7 @@ import { Ban, BookOpen, Printer, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { can } from "@/lib/permissions";
-import { formatAmount, RETURN_STATUS_LABEL, SALE_STATUS_LABEL, SALE_TONE, stateName, trimZeros, usePOS, usePOSCall, type ReturnsResponse, type SaleResponse } from "@/lib/pos";
+import { formatAmount, formatFixed, RETURN_STATUS_LABEL, SALE_STATUS_LABEL, SALE_TONE, stateName, sumMoney, trimZeros, usePOS, usePOSCall, type ReturnsResponse, type SaleResponse } from "@/lib/pos";
 import { formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { FormDialog, Textarea } from "@/components/ui/controls";
@@ -144,7 +144,7 @@ function Detail({ data }: { data: SaleResponse }) {
                     <td className="px-2 py-3 text-right tabular-nums">{l.discountPct === "0" ? "—" : `${l.discountPct}%`}</td>
                     <td className="px-2 py-3 text-right tabular-nums">{formatAmount(l.taxable)}</td>
                     <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums">
-                      {formatAmount((Number(l.cgst) + Number(l.sgst) + Number(l.igst)).toFixed(2))}
+                      {formatAmount(formatFixed(sumMoney([l.cgst, l.sgst, l.igst]), 2))}
                       <div className="text-[0.75rem] text-muted-foreground">{trimZeros(l.gstRate)}%</div>
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums">

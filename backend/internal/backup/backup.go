@@ -64,6 +64,7 @@ type Store struct {
 	pgBin string
 	dbURL string // without the password
 	pass  string
+	now   func() time.Time
 }
 
 func NewStore(dir, pgBin, databaseURL string) (*Store, error) {
@@ -206,7 +207,11 @@ func (s *Store) Path(name string) (string, error) {
 }
 
 func (s *Store) newName(prefix string) string {
-	stem := prefix + time.Now().In(india).Format("2006-01-02_150405")
+	now := s.now
+	if now == nil {
+		now = time.Now
+	}
+	stem := prefix + now().In(india).Format("2006-01-02_150405")
 	// Keep the canonical F09 release filename for rollback tooling.
 	if prefix != "before-release-" {
 		stem += "-" + rand.Text()
@@ -214,10 +219,7 @@ func (s *Store) newName(prefix string) string {
 	return stem + ".dump"
 }
 
-// publish links a complete, closed private file into the catalogue. Link is
-// atomic and cannot replace an existing destination, even across processes.
-// Keep both paths in the same directory. Never fall back to a replacing rename.
-// The caller removes its own temporary name on both success and failure.
+// Claim a closed private file in the same directory. Never replace an existing dump.
 func (s *Store) publish(part, name string) (File, error) {
 	if !validName.MatchString(name) {
 		return File{}, os.ErrInvalid
@@ -229,86 +231,89 @@ func (s *Store) publish(part, name string) (File, error) {
 	if !info.Mode().IsRegular() {
 		return File{}, os.ErrInvalid
 	}
-	if err := os.Link(part, filepath.Join(s.dir, name)); err != nil {
+	stem := strings.TrimSuffix(name, ".dump")
+	for range 8 {
+		if !validName.MatchString(name) {
+			return File{}, os.ErrInvalid
+		}
+		err = publishExclusive(part, filepath.Join(s.dir, name))
+		if err == nil {
+			return File{Name: name, Size: info.Size(), CreatedAt: info.ModTime(), Kind: kindOf(name)}, nil
+		}
 		if !errors.Is(err, os.ErrExist) {
 			return File{}, err
 		}
-		// One bounded retry, also protected by no-replace publication.
-		name = strings.TrimSuffix(name, ".dump") + "-" + rand.Text() + ".dump"
-		if !validName.MatchString(name) {
-			return File{}, os.ErrExist
-		}
-		if err := os.Link(part, filepath.Join(s.dir, name)); err != nil {
-			return File{}, err
-		}
+		name = stem + "-" + rand.Text() + ".dump"
 	}
-	return File{Name: name, Size: info.Size(), CreatedAt: info.ModTime(), Kind: kindOf(name)}, nil
+	return File{}, err
 }
 
-// Create writes a new backup of the whole database and returns it.
-func (s *Store) Create(ctx context.Context, prefix string) (File, error) {
+// Each writer owns a private temporary file on the destination volume.
+// fill must close the file before returning. Never publish a partial dump.
+func (s *Store) stage(prefix string, fill func(*os.File) error) (result File, err error) {
 	if err := os.MkdirAll(s.dir, 0o750); err != nil {
 		return File{}, err
 	}
-	name := s.newName(prefix)
-	// Reserve a private file before invoking pg_dump. Do not follow old partial files.
-	file, err := os.CreateTemp(s.dir, ".backup-*.part")
-	if err != nil {
-		return File{}, err
-	}
-	part := file.Name()
-	defer os.Remove(part)
-	if err := file.Close(); err != nil {
-		return File{}, err
-	}
-	cmd, err := s.command(ctx, "pg_dump", "--format=custom", "--no-owner", "--file="+part, "--dbname="+s.dbURL)
-	if err != nil {
-		return File{}, err
-	}
-	if err := run(cmd); err != nil {
-		return File{}, err
-	}
-	return s.publish(part, name)
-}
-
-// Save keeps an uploaded file as a backup, after checking that pg_restore can read it.
-func (s *Store) Save(ctx context.Context, original string, body io.Reader) (File, error) {
-	if err := os.MkdirAll(s.dir, 0o750); err != nil {
-		return File{}, err
-	}
-	if !strings.EqualFold(filepath.Ext(original), ".dump") {
-		return File{}, ErrNotBackup
-	}
-	// Never use the sender's filename in storage, response paths or audit entries.
-	name := s.newName("uploaded-")
-	f, err := os.CreateTemp(s.dir, ".upload-*.part")
+	f, err := os.CreateTemp(s.dir, ".backup-*.part")
 	if err != nil {
 		return File{}, err
 	}
 	part := f.Name()
-	defer os.Remove(part)
-	// Only custom format dumps are accepted. Validate the signature before
-	// storing a large body, and check the catalogue with pg_restore below.
-	var magic [5]byte
-	if _, err = io.ReadFull(body, magic[:]); err == io.EOF || err == io.ErrUnexpectedEOF || (err == nil && string(magic[:]) != "PGDMP") {
-		err = ErrNotBackup
-	}
-	if err == nil {
-		_, err = f.Write(magic[:])
-	}
-	if err == nil {
-		_, err = io.Copy(f, body)
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
+	defer func() {
+		// A successful Windows move already consumed our temporary name.
+		if err != nil || runtime.GOOS != "windows" {
+			os.Remove(part)
+		}
+	}()
+	if err := fill(f); err != nil {
 		return File{}, err
 	}
-	if err := s.Verify(ctx, part); err != nil {
+	return s.publish(part, s.newName(prefix))
+}
+
+// Create writes a new backup of the whole database and returns it.
+func (s *Store) Create(ctx context.Context, prefix string) (File, error) {
+	return s.stage(prefix, func(f *os.File) error {
+		if err := f.Close(); err != nil {
+			return err
+		}
+		cmd, err := s.command(ctx, "pg_dump", "--format=custom", "--no-owner", "--file="+f.Name(), "--dbname="+s.dbURL)
+		if err != nil {
+			return err
+		}
+		return run(cmd)
+	})
+}
+
+// Save keeps an uploaded file as a backup, after checking that pg_restore can read it.
+func (s *Store) Save(ctx context.Context, original string, body io.Reader) (File, error) {
+	if !strings.EqualFold(filepath.Ext(original), ".dump") {
 		return File{}, ErrNotBackup
 	}
-	return s.publish(part, name)
+	// Keep the client filename out of paths and audit references.
+	return s.stage("uploaded-", func(f *os.File) error {
+		var magic [5]byte
+		_, err := io.ReadFull(body, magic[:])
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || (err == nil && string(magic[:]) != "PGDMP") {
+			err = ErrNotBackup
+		}
+		if err == nil {
+			_, err = f.Write(magic[:])
+		}
+		if err == nil {
+			_, err = io.Copy(f, body)
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.Verify(ctx, f.Name()); err != nil {
+			return ErrNotBackup
+		}
+		return nil
+	})
 }
 
 // ErrNotBackup means a file is not a pg_dump custom-format backup.

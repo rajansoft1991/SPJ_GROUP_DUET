@@ -13,6 +13,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -200,18 +201,28 @@ type returnLine struct {
 	backTotal                                 int64
 }
 
-// share works out the part of a sale line taken back. The amounts are the sale's own price,
-// discount and rate for the quantity; the last of the line to come back takes whatever of the
-// sale line's amounts is left, so a sale returned in parts gives back exactly what it charged.
-func (l *returnLine) share(qty int64, inter bool) {
+// share works out the part of a sale line taken back. The entitlement is the original line's
+// posted amounts for everything returned so far, less what earlier returns already took.
+// The last of the line takes whatever of the sale line is left, so parts add back to the sale.
+func (l *returnLine) share(qty int64) {
 	l.qty = qty
-	if qty+l.backQty == l.soldQty {
-		l.taxable = l.soldTaxable - l.backTaxable
-		l.cgst, l.sgst, l.igst = l.soldCGST-l.backCGST, l.soldSGST-l.backSGST, l.soldIGST-l.backIGST
-		l.total = l.soldTotal - l.backTotal
-		return
+	cum := l.backQty + qty
+	taxable, cgst, sgst, igst := l.soldTaxable, l.soldCGST, l.soldSGST, l.soldIGST
+	if cum != l.soldQty && l.soldQty > 0 {
+		// Each posted component is allocated on its own. Rounding the line total and the
+		// taxable value separately can make cumulative GST fall, and the next part is then refused.
+		taxable = tax.MulDiv(l.soldTaxable, cum, 1, l.soldQty)
+		cgst = tax.MulDiv(l.soldCGST, cum, 1, l.soldQty)
+		sgst = tax.MulDiv(l.soldSGST, cum, 1, l.soldQty)
+		igst = tax.MulDiv(l.soldIGST, cum, 1, l.soldQty)
 	}
-	l.compute(inter)
+	total := taxable + cgst + sgst + igst
+	if cum == l.soldQty || l.soldQty <= 0 {
+		total = l.soldTotal
+	}
+	l.taxable = taxable - l.backTaxable
+	l.cgst, l.sgst, l.igst = cgst-l.backCGST, sgst-l.backSGST, igst-l.backIGST
+	l.total = total - l.backTotal
 }
 
 func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
@@ -234,7 +245,7 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 		key = &k
 	}
 	reason := strings.TrimSpace(in.Reason)
-	if len(reason) < 3 || len(reason) > 200 {
+	if httpx.CharCount(reason) < 3 || httpx.CharCount(reason) > 200 {
 		bad["reason"] = "Say why the goods came back (3 to 200 characters)."
 	}
 	asked := map[int]int64{}
@@ -267,7 +278,7 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 	upi := money(in.UPI, "upi", bad)
 	card := money(in.Card, "card", bad)
 	ref := strings.TrimSpace(in.PaymentRef)
-	if len(ref) > 60 {
+	if httpx.CharCount(ref) > 60 {
 		bad["paymentRef"] = "Keep the reference under 60 characters."
 	}
 	if len(bad) > 0 {
@@ -278,21 +289,38 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 	var no, totalText string
 	err = h.tx(q, resSale, authz.Edit, func(tx pgx.Tx) error {
 		if key != nil {
-			err := tx.QueryRow(q.ctx, `SELECT id, return_no, total::text FROM pos_returns WHERE idempotency_key = $1`, *key).Scan(&id, &no, &totalText)
-			if err == nil {
-				return nil
-			} else if err != pgx.ErrNoRows {
+			replay := func() (bool, error) {
+				var owner uuid.UUID
+				err := tx.QueryRow(q.ctx, `SELECT id, sale_id, return_no, total::text FROM pos_returns WHERE idempotency_key = $1`, *key).Scan(&id, &owner, &no, &totalText)
+				if err == pgx.ErrNoRows {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				if owner != saleID {
+					return false, idem.ErrOtherTarget
+				}
+				return true, idem.SameTarget(q.ctx, tx, q.company, key, saleID, httpx.Raw(r))
+			}
+			if found, err := replay(); err != nil || found {
+				return err
+			}
+			if _, err := idem.HoldTarget(q.ctx, tx, q.company, key, saleID, httpx.Raw(r)); err != nil {
+				return err
+			}
+			if found, err := replay(); err != nil || found {
 				return err
 			}
 		}
 		// The sale, locked so two returns of it cannot both take the same goods back.
 		var saleBranch uuid.UUID
 		var saleNo, saleStatus, pos, gstin, name, phone, branchName string
-		var saleTotal, saleIGST int64
+		var saleTotal int64
 		err := tx.QueryRow(q.ctx, `SELECT d.branch_id, b.name, d.sale_no, d.status, d.place_of_supply, d.customer_gstin, d.customer_name,
-			d.customer_phone, (d.total * 100)::bigint, (d.igst * 100)::bigint
+			d.customer_phone, (d.total * 100)::bigint
 			FROM pos_sales d JOIN branches b ON b.id = d.branch_id WHERE d.id = $1 FOR UPDATE OF d`, saleID).
-			Scan(&saleBranch, &branchName, &saleNo, &saleStatus, &pos, &gstin, &name, &phone, &saleTotal, &saleIGST)
+			Scan(&saleBranch, &branchName, &saleNo, &saleStatus, &pos, &gstin, &name, &phone, &saleTotal)
 		if err != nil {
 			return err
 		}
@@ -325,7 +353,6 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, today); err != nil {
 			return err
 		}
-		inter := saleIGST > 0
 		// The sale's lines with what has come back of each so far.
 		rows, err := tx.Query(q.ctx, `
 			SELECT l.line_no, l.item_id, l.description, l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.price * 100)::bigint,
@@ -383,7 +410,7 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
-			l.share(asked[n], inter)
+			l.share(asked[n])
 			lines = append(lines, l)
 		}
 		if len(fields) > 0 {
@@ -396,21 +423,29 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 		}
 		var subtotal, cgst, sgst, igst, sum int64
 		for _, l := range lines {
+			if l.taxable < 0 || l.cgst < 0 || l.sgst < 0 || l.igst < 0 || l.total < 0 {
+				return conflict("over_refunded", "Sale "+saleNo+" has already been refunded for more than it cost. Reconcile it manually. This return was not saved.")
+			}
 			subtotal += l.taxable
 			cgst += l.cgst
 			sgst += l.sgst
 			igst += l.igst
 			sum += l.total
 		}
-		rounded := (sum + 50) / 100 * 100
-		if allBack {
-			// The whole sale is back: give back what it cost, less what earlier returns gave back.
-			var before int64
-			if err := tx.QueryRow(q.ctx, `SELECT (COALESCE(sum(total), 0) * 100)::bigint FROM pos_returns WHERE sale_id = $1 AND status = 'posted'`,
-				saleID).Scan(&before); err != nil {
-				return err
-			}
-			rounded = saleTotal - before
+		// Line totals are the unrounded entitlement. Header totals are what was actually paid back.
+		var priorLines, before int64
+		if err := tx.QueryRow(q.ctx, `SELECT (COALESCE(sum(rl.total), 0) * 100)::bigint
+			FROM pos_return_lines rl JOIN pos_returns r ON r.id = rl.return_id
+			WHERE r.sale_id = $1 AND r.status = 'posted'`, saleID).Scan(&priorLines); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(q.ctx, `SELECT (COALESCE(sum(total), 0) * 100)::bigint FROM pos_returns
+			WHERE sale_id = $1 AND status = 'posted'`, saleID).Scan(&before); err != nil {
+			return err
+		}
+		rounded := refundDue(priorLines, sum, before, saleTotal, allBack)
+		if rounded < 0 {
+			return conflict("over_refunded", "Sale "+saleNo+" has already been refunded for more than it cost. Reconcile it manually. This return was not saved.")
 		}
 		roundOff := rounded - sum
 		if cash+upi+card != rounded {
@@ -464,14 +499,40 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 	var pgErr *pgconn.PgError
 	if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 		err = h.tx(q, resSale, authz.Edit, func(tx pgx.Tx) error {
-			return tx.QueryRow(q.ctx, `SELECT id, return_no, total::text FROM pos_returns WHERE idempotency_key = $1`, *key).Scan(&id, &no, &totalText)
+			var owner uuid.UUID
+			if err := tx.QueryRow(q.ctx, `SELECT id, sale_id, return_no, total::text FROM pos_returns WHERE idempotency_key = $1`, *key).Scan(&id, &owner, &no, &totalText); err != nil {
+				return err
+			}
+			if owner != saleID {
+				return idem.ErrOtherTarget
+			}
+			return idem.SameTarget(q.ctx, tx, q.company, key, saleID, httpx.Raw(r))
 		})
 	}
 	if err != nil {
+		var ce *clientError
+		if errors.As(err, &ce) && ce.code == "over_refunded" {
+			// The posted returns stay as they are. The refusal itself is the reconciliation flag.
+			q.audit(h.pool, "pos.return_over_refunded_refused", "pos_sale", saleID.String(), map[string]any{
+				"sale": saleID.String()})
+		}
 		fail(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "number": no, "total": totalText})
+}
+
+// refundDue is the money to pay back for this return, in paise. Rounding is applied once to the
+// cumulative line entitlement of everything returned so far, then earlier posted refunds are
+// subtracted, so separate partial returns cannot add up to more than the sale. When the whole
+// sale is back, the refund is whatever of the sale total has not already been paid back. A
+// negative result means the sale was already refunded for more than it cost.
+func refundDue(priorLineTotals, thisLineTotals, priorRefunds, saleTotal int64, allBack bool) int64 {
+	if allBack {
+		return saleTotal - priorRefunds
+	}
+	cumulative := priorLineTotals + thisLineTotals
+	return (cumulative+50)/100*100 - priorRefunds
 }
 
 // drawerCash is the cash that should be in a session's drawer now: the float, plus cash kept from
@@ -574,7 +635,7 @@ func (h *Handler) cancelReturn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reason := strings.TrimSpace(in.Reason)
-	if len(reason) < 3 || len(reason) > 200 {
+	if httpx.CharCount(reason) < 3 || httpx.CharCount(reason) > 200 {
 		fail(w, r, invalid(map[string]string{"reason": "Say why the return is cancelled (3 to 200 characters)."}))
 		return
 	}

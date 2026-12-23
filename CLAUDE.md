@@ -186,8 +186,23 @@ Do not re-ask the owner a decided policy; ask only about details marked undecide
 
 ## Shared agent process
 
-Several agents (CLAUDE, CODEX-1, CODEX-2) may work on this repository: one develops, any one other reviews, and the
-owner merges. Before any change, and again on resume and before every push, follow [AGENTS.md](AGENTS.md). The
-ordered task list is the [Foundation Guide](docs/FOUNDATION_GUIDE.md), the workflow, checkpoint and handover rules are
-in the [continuity procedure](docs/CONTINUITY.md), and each batch branch keeps a handoff file from the
-[handoff template](docs/HANDOFF.md).
+Once the procedure is merged and verified, Cursor leads implementation and Duet can plan in parallel. Claude may be
+the sole independent reviewer of Cursor-only work when Rajan selects it. If Claude writes a change, an eligible
+Codex account reviews it. CODEX-1 and CODEX-2 alternate on review, documentation, planning and assignment
+of approved work. Neither implements fixes. One independent PASS suffices. Rajan may ask for additional
+opinions and alone decides merges and releases.
+
+Use GitHub in the cloud. Cursor corrects one assigned branch at a time. The
+[Pre-B07 groups](docs/CONTINUITY.md#pre-b07-queue) #48–#54 are merged. Do not reopen them. Never edit those branches as Duet.
+During Cursor development, Duet may [analyse common ERP and specific businesses](docs/CONTINUITY.md#business-planning)
+against an identified main commit or conduct an assigned independent review. Report the result without editing
+the repository. A review or plan never authorises building the feature.
+
+To implement, wait for Rajan's explicit assignment and a verified handover after Cursor has stopped writing.
+Use [cloud branches](docs/CONTINUITY.md#cloud-branches) and the [merge order](docs/CONTINUITY.md#merge).
+Keep development and tests off Rajan's PC. After verified merge give Rajan the [owner pull details](docs/CONTINUITY.md#owner-pull).
+The [Claude Duet prompt](docs/CONTINUITY.md#claude-duet-prompt) alone assigns no task.
+
+Read [AGENTS.md](AGENTS.md) at the start, on resume and before any push. Follow the
+[four agent roles](docs/CONTINUITY.md#four-agent-roles), the [Foundation Guide](docs/FOUNDATION_GUIDE.md)
+and the [handoff template](docs/HANDOFF.md).

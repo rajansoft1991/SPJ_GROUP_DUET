@@ -14,6 +14,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -388,7 +389,7 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 	}
 	name := strings.TrimSpace(in.CustomerName)
 	phone := strings.ReplaceAll(strings.TrimSpace(in.CustomerPhone), " ", "")
-	if len(name) > 100 {
+	if httpx.CharCount(name) > 100 {
 		bad["customerName"] = "Keep the name under 100 characters."
 	}
 	if phone != "" && !phonePattern(phone) {
@@ -430,7 +431,7 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 	card := money(in.Card, "card", bad)
 	tendered := money(in.Tendered, "tendered", bad)
 	ref := strings.TrimSpace(in.PaymentRef)
-	if len(ref) > 60 {
+	if httpx.CharCount(ref) > 60 {
 		bad["paymentRef"] = "Keep the reference under 60 characters."
 	}
 	if len(bad) > 0 {
@@ -442,13 +443,26 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 	var change int64
 	err = h.tx(q, resSale, authz.Create, func(tx pgx.Tx) error {
 		if key != nil {
-			var existing uuid.UUID
-			err := tx.QueryRow(q.ctx, `SELECT id, sale_no, total::text, (change_due * 100)::bigint FROM pos_sales WHERE idempotency_key = $1`, *key).
-				Scan(&existing, &no, &totalText, &change)
-			if err == nil {
+			replay := func() (bool, error) {
+				var existing uuid.UUID
+				err := tx.QueryRow(q.ctx, `SELECT id, sale_no, total::text, (change_due * 100)::bigint FROM pos_sales WHERE idempotency_key = $1`, *key).
+					Scan(&existing, &no, &totalText, &change)
+				if err == pgx.ErrNoRows {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
 				id = existing
-				return nil
-			} else if err != pgx.ErrNoRows {
+				return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
+			}
+			if found, err := replay(); err != nil || found {
+				return err
+			}
+			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
+			if found, err := replay(); err != nil || found {
 				return err
 			}
 		}
@@ -562,6 +576,9 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 	if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 		// The same sale was sent twice at once; answer with the one that was saved.
 		err = h.tx(q, resSale, authz.Create, func(tx pgx.Tx) error {
+			if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				return err
+			}
 			return tx.QueryRow(q.ctx, `SELECT id, sale_no, total::text, (change_due * 100)::bigint FROM pos_sales WHERE idempotency_key = $1`, *key).
 				Scan(&id, &no, &totalText, &change)
 		})
@@ -660,7 +677,7 @@ func (h *Handler) cancelSale(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reason := strings.TrimSpace(in.Reason)
-	if len(reason) < 3 || len(reason) > 200 {
+	if httpx.CharCount(reason) < 3 || httpx.CharCount(reason) > 200 {
 		fail(w, r, invalid(map[string]string{"reason": "Say why the sale is cancelled (3 to 200 characters)."}))
 		return
 	}

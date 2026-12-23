@@ -47,11 +47,11 @@ export function Field({
       </div>
       {children}
       {error ? (
-        <p className="text-[0.8125rem] text-destructive" role="alert">
+        <p id={`${htmlFor}-error`} className="text-[0.8125rem] text-destructive" role="alert">
           {error}
         </p>
       ) : hint ? (
-        <p className="text-[0.8125rem] text-muted-foreground">{hint}</p>
+        <p id={`${htmlFor}-hint`} className="text-[0.8125rem] text-muted-foreground">{hint}</p>
       ) : null}
     </div>
   );
@@ -65,9 +65,10 @@ export function PasswordInput({ className, ...props }: React.ComponentProps<"inp
       <button
         type="button"
         onClick={() => setShow((s) => !s)}
-        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-md text-muted-foreground hover:text-foreground"
+        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
         aria-label={show ? "Hide password" : "Show password"}
-        tabIndex={-1}
+        aria-controls={props.id}
+        disabled={props.disabled}
       >
         {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
       </button>

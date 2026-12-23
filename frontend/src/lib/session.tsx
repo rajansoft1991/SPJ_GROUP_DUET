@@ -3,6 +3,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { api } from "./api";
+import { toast } from "sonner";
+import { announceSessionChange } from "./session-change";
+import { confirmLeave, discardEndedSession } from "./unsaved";
 import { usePreferences, type Preferences } from "./preferences";
 import type { MeResponse, PermissionsResponse } from "./types";
 
@@ -28,11 +31,18 @@ export function usePermissions(companyId: string | undefined) {
 export function useSignOut() {
   const qc = useQueryClient();
   return async () => {
-    await api("/auth/logout", { method: "POST" }).catch(() => undefined);
+    if (!confirmLeave("Signing out")) return;
+    try {
+      await api("/auth/logout", { method: "POST" });
+    } catch {
+      toast.error("Sign-out could not be confirmed. Reconnect and try again before leaving this device.");
+      return;
+    }
+    announceSessionChange();
+    discardEndedSession();
     qc.clear();
     // A full page load on purpose, so nothing of the signed-out user stays in memory.
-    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-    window.location.assign("/login");
+    window.location.replace("/login");
   };
 }
 
@@ -79,7 +89,10 @@ export function PreferencesSync({ me }: { me: MeResponse | undefined }) {
         api("/me/preferences", { method: "PUT", body: p }).catch(() => undefined);
       }, 600);
     });
-    return () => setPersist(null);
+    return () => {
+      window.clearTimeout(timer.current);
+      setPersist(null);
+    };
   }, [me, hydrateFromServer, setPersist]);
 
   return null;

@@ -3,6 +3,8 @@ package httpx
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,36 +73,74 @@ func Internal(w http.ResponseWriter, r *http.Request, err error) {
 	Fail(w, http.StatusInternalServerError, "internal", "Something went wrong. Please try again.")
 }
 
+type rawBodyKey struct{}
+
+// Raw is the JSON body Decode read, so a repeated request can be compared with the first one.
+func Raw(r *http.Request) []byte {
+	b, _ := r.Context().Value(rawBodyKey{}).([]byte)
+	return b
+}
+
+func keepRaw(r *http.Request, raw []byte) {
+	*r = *r.WithContext(context.WithValue(r.Context(), rawBodyKey{}, raw))
+}
+
 // Decode reads a JSON body of at most 1 MiB and rejects unknown fields.
 func Decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	var body io.Reader = http.MaxBytesReader(w, r.Body, 1<<20)
+	limited := http.MaxBytesReader(w, r.Body, 1<<20)
 	// The CSV endpoints accept text inside a single, bounded UTF-8 JSON envelope.
 	// Read to EOF so trailing bytes cannot escape the limit on chunked requests.
-	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/import") {
+	importPath := strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/import")
+	if importPath {
 		kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if err != nil || kind != "application/json" || (params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8")) {
 			Fail(w, 415, "unsupported_type", "Submit the CSV as UTF-8 JSON.")
 			return false
 		}
-		raw, err := io.ReadAll(body)
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
+	}
+	raw, err := io.ReadAll(limited)
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		if importPath {
 			Fail(w, 413, "too_large", "The import request exceeds 1 MiB. Split the file.")
 			return false
 		}
-		if err != nil || !utf8.Valid(raw) || !json.Valid(raw) || bytes.TrimSpace(raw)[0] != '{' {
-			Fail(w, 400, "bad_request", "Expected a single UTF-8 JSON object.")
-			return false
-		}
-		body = bytes.NewReader(raw)
+		Fail(w, http.StatusBadRequest, "bad_request", "The request body is not valid JSON.")
+		return false
 	}
-	dec := json.NewDecoder(body)
+	if err != nil {
+		Fail(w, http.StatusBadRequest, "bad_request", "The request body is not valid JSON.")
+		return false
+	}
+	if importPath && (!utf8.Valid(raw) || !json.Valid(raw) || len(bytes.TrimSpace(raw)) == 0 || bytes.TrimSpace(raw)[0] != '{') {
+		Fail(w, 400, "bad_request", "Expected a single UTF-8 JSON object.")
+		return false
+	}
+	keepRaw(r, raw)
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
 		Fail(w, http.StatusBadRequest, "bad_request", "The request body is not valid JSON.")
 		return false
 	}
 	return true
+}
+
+// CharCount is the number of characters in s. Field limits that say "characters" use this,
+// so a Hindi letter counts as one character rather than its UTF-8 bytes.
+func CharCount(s string) int { return utf8.RuneCountInString(s) }
+
+// ClipChars keeps the first n characters of s, without splitting a character.
+func ClipChars(s string, n int) string {
+	if n < 0 || utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	i := 0
+	for count := 0; count < n; count++ {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+	}
+	return s[:i]
 }
 
 // ClientIP returns the caller's IP (chi's RealIP middleware has already applied proxy headers).
@@ -147,19 +187,52 @@ func routeName(r *http.Request) string {
 	return "unmatched"
 }
 
+// A method is a client-supplied token, not necessarily a standard HTTP verb.
+func logMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return method
+	default:
+		return "OTHER"
+	}
+}
+
 // Logger writes one structured log line per request.
 func Logger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A caller-provided ID could contain credentials or impersonate another request.
+		id := rand.Text()
+		r = r.WithContext(context.WithValue(r.Context(), middleware.RequestIDKey, id))
+		w.Header().Set("X-Request-ID", id)
 		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		start := time.Now()
 		next.ServeHTTP(ww, r)
-		if strings.HasSuffix(r.URL.Path, "/health") {
-			return
+		status := ww.Status()
+		if status == 0 {
+			status = http.StatusOK
 		}
-		slog.Info("http",
-			"method", r.Method, "path", routeName(r), "status", ww.Status(),
-			"ms", time.Since(start).Milliseconds(), "request_id", middleware.GetReqID(r.Context()))
+		slog.Info("http", "area", requestArea(r.URL.Path), "status", status,
+			"ms", time.Since(start).Milliseconds(), "request_id", id,
+			"method", logMethod(r.Method), "path", routeName(r))
 	})
+}
+
+// Keep tenant IDs, file names and user-supplied path segments out of access logs.
+func requestArea(path string) string {
+	switch path {
+	case "/api/v1/auth/login", "/api/v1/auth/mfa/verify":
+		return "signin"
+	case "/api/v1/health/ready", "/api/v1/health":
+		return "readiness"
+	}
+	if tail, ok := strings.CutPrefix(path, "/api/v1/c/"); ok {
+		_, route, found := strings.Cut(tail, "/")
+		if found && (route == "admin/backups" || strings.HasPrefix(route, "admin/backups/")) {
+			return "backup"
+		}
+	}
+	return "other"
 }
 
 // RateLimiter is a small fixed-window limiter keyed by any string (IP, email, ...).

@@ -93,13 +93,21 @@ func (h *Handler) listAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	status := r.URL.Query().Get("status")
-	branch := branchFilter(q)
+	branch, err := h.branchFilter(q)
+	if err = noteBadBranch(bad, err); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if len(bad) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the filters.", bad)
+		return
+	}
 	var list []account
 	if err := h.companyTx(q, func(tx pgx.Tx) error { return ensureChart(q, tx) }); err != nil {
 		fail(w, r, err)
 		return
 	}
-	err := h.tx(q, resAccount, authz.View, func(tx pgx.Tx) error {
+	err = h.tx(q, resAccount, authz.View, func(tx pgx.Tx) error {
 		all, err := loadAccounts(q, tx, nil, asOf, branch)
 		if err != nil {
 			return err
@@ -151,13 +159,13 @@ func (in *accountInput) check() map[string]string {
 	if !codePattern.MatchString(in.Code) {
 		f["code"] = "Use 1 to 10 letters, digits or hyphens."
 	}
-	if len(in.Name) < 2 || len(in.Name) > 80 {
+	if httpx.CharCount(in.Name) < 2 || httpx.CharCount(in.Name) > 80 {
 		f["name"] = "Enter a name of 2 to 80 characters."
 	}
 	if _, ok := ledger.GroupOf(in.Group); !ok {
 		f["group"] = "Choose a group."
 	}
-	if len(in.Description) > 200 {
+	if httpx.CharCount(in.Description) > 200 {
 		f["description"] = "Keep it under 200 characters."
 	}
 	return f
@@ -301,13 +309,21 @@ func (h *Handler) exportAccounts(w http.ResponseWriter, r *http.Request) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the filters.", bad)
 		return
 	}
-	branch := branchFilter(q)
+	branch, err := h.branchFilter(q)
+	if err = noteBadBranch(bad, err); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	if len(bad) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the filters.", bad)
+		return
+	}
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF}) // byte order mark, so Excel reads the file as UTF-8
 	cw := tax.NewCSVWriter(&buf)
 	_ = cw.Write([]string{"Balances as of " + asOf.Format(tax.DateLayout)})
 	_ = cw.Write([]string{"Code", "Account", "Group", "Nature", "Debit balance", "Credit balance", "Status"})
-	err := h.tx(q, resAccount, authz.Download, func(tx pgx.Tx) error {
+	err = h.tx(q, resAccount, authz.Download, func(tx pgx.Tx) error {
 		list, err := loadAccounts(q, tx, nil, asOf, branch)
 		if err != nil {
 			return err
@@ -479,7 +495,12 @@ func (h *Handler) ledgerQuery(q *req, r *http.Request) (from, to time.Time, bran
 	if from.After(to) {
 		bad["from"] = "The start comes after the end."
 	}
-	branch = branchFilter(q)
+	var branchErr error
+	branch, branchErr = h.branchFilter(q)
+	if branchErr = noteBadBranch(bad, branchErr); branchErr != nil {
+		err = branchErr
+		return
+	}
 	if id, e := uuid.Parse(r.URL.Query().Get("party")); e == nil {
 		party = &id
 	}

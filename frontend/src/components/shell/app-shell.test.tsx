@@ -28,16 +28,17 @@ vi.mock("@/lib/session", () => ({
   usePermissions: () => ({ data: h.perms, error: null, refetch: vi.fn() }),
   PreferencesSync: () => null,
   rememberCompany: vi.fn(),
+  useSignOut: () => vi.fn(),
 }));
 vi.mock("@/lib/preferences", () => ({ usePreferences: () => ({ prefs: { layout: "horizontal", sidebarCollapsed: false } }) }));
 vi.mock("./top-nav", async () => {
   const { ContextSelector } = await import("./context-selector");
-  return { TopNav: () => <ContextSelector /> };
+  const { UserMenu } = await import("./menus");
+  return { TopNav: () => <><ContextSelector /><UserMenu /></> };
 });
 vi.mock("./horizontal-menu", () => ({ HorizontalMenu: () => null }));
 vi.mock("./sidebar", () => ({ Sidebar: () => null, MobileNav: () => null, SIDEBAR_WIDTH: "", SIDEBAR_WIDTH_COLLAPSED: "" }));
 vi.mock("./appearance", () => ({ Customizer: () => null }));
-vi.mock("./command-palette", () => ({ CommandPalette: () => null }));
 
 const { AppShell } = await import("./app-shell");
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -88,6 +89,31 @@ beforeEach(() => {
 });
 
 describe("app shell", () => {
+  it("keeps a draft on cancelling company changes from the account menu and keyboard search", async () => {
+    const u = userEvent.setup();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      renderShell(true);
+      const input = screen.getByLabelText("narration") as HTMLInputElement;
+      await u.type(input, "Pending draft");
+      await u.click(screen.getByRole("button", { name: "Account menu" }));
+      await u.click(screen.getByText("Switch company"));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      await u.keyboard("{Control>}k{/Control}");
+      await u.click(within(await screen.findByRole("dialog")).getByText(h.me.companies[1].name));
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(h.push).not.toHaveBeenCalled();
+      expect(input.value).toBe("Pending draft");
+      expect(mounts).toBe(1);
+      confirm.mockReturnValue(true);
+      await u.keyboard("{Control>}k{/Control}");
+      await u.click(within(await screen.findByRole("dialog")).getByText(h.me.companies[1].name));
+      expect(h.push).toHaveBeenCalledWith("/c/" + h.me.companies[1].id + "/dashboard");
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
   it("changing the branch keeps the open editor and what was typed (no remount)", async () => {
     const u = userEvent.setup();
     renderShell(true);

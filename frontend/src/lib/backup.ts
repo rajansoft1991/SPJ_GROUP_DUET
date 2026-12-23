@@ -41,12 +41,16 @@ async function failure(res: Response, fallback: string) {
 }
 
 /** Saves a backup file to the user's computer. */
-export async function downloadBackup(companyId: string, name: string) {
+export async function downloadBackup(companyId: string, name: string, retried = false) {
   const res = await fetch(`/api/v1/c/${companyId}/admin/backups/${encodeURIComponent(name)}/download`, {
     headers: { "X-Requested-With": "XMLHttpRequest" },
     credentials: "same-origin",
     cache: "no-store",
   });
+  if (res.status === 401 && !retried) {
+    const { refreshSession } = await import("@/lib/api");
+    if (await refreshSession()) return downloadBackup(companyId, name, true);
+  }
   if (!res.ok) throw await failure(res, "The download failed. Please try again.");
   const url = URL.createObjectURL(await res.blob());
   const a = document.createElement("a");

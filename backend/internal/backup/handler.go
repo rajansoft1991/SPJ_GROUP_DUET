@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -181,15 +182,21 @@ func allowLong(w http.ResponseWriter) {
 	_ = rc.SetWriteDeadline(deadline)
 }
 
+// Never include tool output, filenames or connection details in diagnostics.
+func logBackupError(r *http.Request, operation string, err error) {
+	slog.Error(operation, "request_id", middleware.GetReqID(r.Context()), "error_type", fmt.Sprintf("%T", err))
+}
+
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	files, err := h.store.List()
 	if err != nil {
-		slog.Error("list backups")
+		logBackupError(r, "list backups", err)
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup folder could not be read.")
 		return
 	}
 	problem := ""
 	if err := h.store.Check(); err != nil {
+		logBackupError(r, "check backup tools", err)
 		problem = "Backup tools are unavailable. Check the server configuration."
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"files": files, "folder": "Private server backup directory", "problem": problem})
@@ -233,7 +240,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	f, err := h.store.Create(ctx, "spj_group_duet-")
 	if err != nil {
-		slog.Error("create backup")
+		logBackupError(r, "create backup", err)
 		httpx.Fail(w, http.StatusInternalServerError, "backup_failed", "The backup could not be made. Check server storage and backup tools.")
 		return
 	}
@@ -244,6 +251,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 	allowLong(w)
 	if err := h.store.Check(); err != nil {
+		logBackupError(r, "check backup tools", err)
 		httpx.Fail(w, http.StatusInternalServerError, "backup_failed", "Backup tools are unavailable.")
 		return
 	}
@@ -272,7 +280,7 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 			map[string]string{"file": "This file is not a database backup made by SPJ GROUP ERP or pg_dump."})
 		return
 	case err != nil:
-		slog.Error("upload backup")
+		logBackupError(r, "upload backup", err)
 		httpx.Fail(w, http.StatusInternalServerError, "upload_failed", "The file could not be saved. Please try again.")
 		return
 	}
@@ -296,6 +304,7 @@ func (h *Handler) download(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
+		logBackupError(r, "read backup", err)
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup could not be read.")
 		return
 	}
@@ -337,7 +346,7 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 			httpx.Fail(w, http.StatusNotFound, "not_found", "That backup is not there any more.")
 			return
 		}
-		slog.Error("delete backup")
+		logBackupError(r, "delete backup", err)
 		httpx.Fail(w, http.StatusInternalServerError, "internal", "The backup could not be deleted.")
 		return
 	}
@@ -407,7 +416,7 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 	safety, err := h.store.Create(ctx, "before-restore-")
 	if err != nil {
 		stop("backup.restore_failed", "safety_copy")
-		slog.Error("backup before restore")
+		logBackupError(r, "backup before restore", err)
 		httpx.Fail(w, http.StatusInternalServerError, "backup_failed",
 			"Nothing was restored because the safety copy could not be made.")
 		return
@@ -434,7 +443,7 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		stop("backup.restore_failed", "restore")
-		slog.Error("restore backup")
+		logBackupError(r, "restore backup", err)
 		httpx.Fail(w, http.StatusInternalServerError, "restore_failed", "Nothing was restored. Verify the selected backup and server configuration.")
 		return
 	}
@@ -465,7 +474,7 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 	audit.Write(noteCtx, h.pool, entry)
 	h.endRestore()
 	if err != nil {
-		slog.Error("after restore")
+		logBackupError(r, "after restore", err)
 		httpx.Fail(w, http.StatusInternalServerError, "restore_incomplete",
 			"The backup was restored, but bringing it up to this version of the app failed, so the app stays closed to business requests. "+
 				"Run api -release -while-serving on the server to finish it.")

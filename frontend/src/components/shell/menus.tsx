@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { Bell, Building2, Inbox, KeyRound, LogOut, Monitor, Moon, Palette, Sun, UserRound } from "lucide-react";
 import { usePreferences, type ThemeMode } from "@/lib/preferences";
+import { confirmLeave } from "@/lib/unsaved";
 import { useSignOut } from "@/lib/session";
 import { Avatar, Badge } from "@/components/ui/display";
 import {
@@ -94,7 +95,7 @@ export function UserMenu() {
   const u = me.user;
   return (
     <DropdownMenu modal={false}>
-      <DropdownMenuTrigger className="ml-1 flex items-center gap-2 rounded-full outline-none ring-offset-2 ring-offset-background focus-visible:ring-2 focus-visible:ring-primary">
+      <DropdownMenuTrigger aria-label="Account menu" className="ml-1 flex items-center gap-2 rounded-full outline-none ring-offset-2 ring-offset-background focus-visible:ring-2 focus-visible:ring-primary">
         <Avatar name={u.fullName} />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-64">
@@ -128,7 +129,13 @@ export function UserMenu() {
           Appearance
         </DropdownMenuItem>
         <DropdownMenuItem asChild>
-          <Link href="/select-company">
+          <Link
+            href="/select-company"
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+              if (!confirmLeave("Opening the company list")) event.preventDefault();
+            }}
+          >
             <Building2 />
             Switch company
           </Link>

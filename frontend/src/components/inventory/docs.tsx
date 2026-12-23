@@ -112,11 +112,11 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
             )}
             <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
               From
-              <Input type="date" className="h-9 w-[9.5rem]" value={get("from")} max={get("to") || undefined} onChange={(e) => setParams({ from: e.target.value })} />
+              <Input type="date" className="h-9 w-[9.5rem]" value={get("from")} max={get("to") || new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date())} onChange={(e) => setParams({ from: e.target.value })} />
             </label>
             <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
               to
-              <Input type="date" className="h-9 w-[9.5rem]" value={get("to")} min={get("from") || undefined} onChange={(e) => setParams({ to: e.target.value })} />
+              <Input type="date" className="h-9 w-[9.5rem]" value={get("to")} min={get("from") || undefined} max={new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date())} onChange={(e) => setParams({ to: e.target.value })} />
             </label>
             {!branchId && company.branches.length > 1 && (
               <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>

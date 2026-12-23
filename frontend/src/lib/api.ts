@@ -28,7 +28,7 @@ type Options = {
 
 let refreshing: Promise<boolean> | null = null;
 
-function refreshSession(): Promise<boolean> {
+export function refreshSession(): Promise<boolean> {
   if (!refreshing) {
     refreshing = fetch("/api/v1/auth/refresh", {
       method: "POST",

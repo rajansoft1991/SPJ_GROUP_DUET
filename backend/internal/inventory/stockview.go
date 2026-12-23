@@ -3,6 +3,7 @@ package inventory
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/exportcap"
 	"spjerp/internal/httpx"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -124,10 +126,12 @@ func readStockQuery(r *http.Request) (stockQuery, map[string]string) {
 	if f.asOf != "" {
 		if _, err := time.Parse(tax.DateLayout, f.asOf); err != nil {
 			bad["asOf"] = "Use a date like 2026-03-31."
+		} else if f.asOf > tax.Today().Format(tax.DateLayout) {
+			bad["asOf"] = "The date cannot be in the future."
 		}
 	}
-	if len(f.search) > 80 {
-		f.search = f.search[:80]
+	if httpx.CharCount(f.search) > 80 {
+		f.search = httpx.ClipChars(f.search, 80)
 	}
 	return f, bad
 }
@@ -148,6 +152,20 @@ func (h *Handler) stockRows(q *req, tx pgx.Tx, f stockQuery, ids []uuid.UUID, li
 	})
 }
 
+// badBranch writes the refusal for a branch filter that is not a branch the caller may see.
+// It reports whether it wrote a response.
+func badBranch(w http.ResponseWriter, r *http.Request, err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errBadBranch) {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the filters.", map[string]string{"branch": "Choose a branch of this company."})
+		return true
+	}
+	httpx.Internal(w, r, err)
+	return true
+}
+
 // hideCost blanks the cost columns of stock rows, for a caller who may not see costs.
 func hideCost(list []stockRow) {
 	for i := range list {
@@ -166,8 +184,7 @@ func (h *Handler) stockSummary(w http.ResponseWriter, r *http.Request) {
 	page = max(page, 1)
 	const size = 50
 	branches, err := h.stockBranches(q, authz.View, r.URL.Query().Get("branch"))
-	if err != nil {
-		httpx.Internal(w, r, err)
+	if badBranch(w, r, err) {
 		return
 	}
 	ids := branchIDs(branches)
@@ -232,8 +249,7 @@ func (h *Handler) stockLayers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	branches, err := h.stockBranches(q, authz.View, r.URL.Query().Get("branch"))
-	if err != nil {
-		httpx.Internal(w, r, err)
+	if badBranch(w, r, err) {
 		return
 	}
 	var method string
@@ -271,8 +287,7 @@ func (h *Handler) exportStock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	branches, err := h.stockBranches(q, authz.Download, r.URL.Query().Get("branch"))
-	if err != nil {
-		httpx.Internal(w, r, err)
+	if badBranch(w, r, err) {
 		return
 	}
 	header := []string{"Code", "Item", "Unit"}
@@ -296,10 +311,14 @@ func (h *Handler) exportStock(w http.ResponseWriter, r *http.Request) {
 	_ = cw.Write(header)
 	n := 0
 	err = h.tx(q, resLedger, authz.Download, func(tx pgx.Tx) error {
-		list, err := h.stockRows(q, tx, f, branchIDs(branches), exportLimit, 0)
+		list, err := h.stockRows(q, tx, f, branchIDs(branches), exportLimit+1, 0)
 		if err != nil {
 			return err
 		}
+		if len(list) > exportLimit {
+			return exportcap.ErrTooLarge
+		}
+		truncated := false
 		for _, s := range list {
 			rec := []string{tax.SafeCell(s.Code), tax.SafeCell(s.Name), s.Unit}
 			for _, b := range branches {
@@ -327,7 +346,7 @@ func (h *Handler) exportStock(w http.ResponseWriter, r *http.Request) {
 			_ = cw.Write(append(rec, s.ReorderLevel, flag))
 			n++
 		}
-		q.audit(tx, "inventory.stock_exported", "stock", "", map[string]any{"rows": n, "asOf": asOf})
+		q.audit(tx, "inventory.stock_exported", "stock", "", map[string]any{"rows": n, "asOf": asOf, "truncated": truncated})
 		return nil
 	})
 	if err != nil {
@@ -385,12 +404,18 @@ func readLedgerQuery(r *http.Request) (ledgerQuery, map[string]string) {
 	if _, ok := docTypeLabel[f.docType]; !ok {
 		f.docType = ""
 	}
+	today := tax.Today().Format(tax.DateLayout)
 	for k, d := range map[string]string{"from": f.from, "to": f.to} {
 		if d != "" {
 			if _, err := time.Parse(tax.DateLayout, d); err != nil {
 				bad[k] = "Use a date like 2026-04-01."
+			} else if d > today {
+				bad[k] = "The date cannot be in the future."
 			}
 		}
+	}
+	if f.from != "" && f.to != "" && f.from > f.to {
+		bad["from"] = "The start comes after the end."
 	}
 	return f, bad
 }
@@ -462,8 +487,7 @@ func (h *Handler) ledger(w http.ResponseWriter, r *http.Request) {
 	page = max(page, 1)
 	const size = 50
 	branches, err := h.stockBranches(q, authz.View, r.URL.Query().Get("branch"))
-	if err != nil {
-		httpx.Internal(w, r, err)
+	if badBranch(w, r, err) {
 		return
 	}
 	ids := branchIDs(branches)
@@ -532,8 +556,7 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	branches, err := h.stockBranches(q, authz.Download, r.URL.Query().Get("branch"))
-	if err != nil {
-		httpx.Internal(w, r, err)
+	if badBranch(w, r, err) {
 		return
 	}
 	header := []string{"Date", "Document", "Type", "Branch", "Item code", "Item", "Unit", "Narration", "In", "Out", "Cost rate", "Value"}
@@ -550,7 +573,7 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 	_ = cw.Write(header)
 	n := 0
 	err = h.tx(q, resLedger, authz.Download, func(tx pgx.Tx) error {
-		rows, err := tx.Query(q.ctx, ledgerSQL+ledgerOrder(f)+` LIMIT `+strconv.Itoa(exportLimit),
+		rows, err := tx.Query(q.ctx, ledgerSQL+ledgerOrder(f)+` LIMIT `+strconv.Itoa(exportLimit+1),
 			f.item, branchIDs(branches), f.docType, f.from, f.to)
 		if err != nil {
 			return err
@@ -559,6 +582,10 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		if len(list) > exportLimit {
+			return exportcap.ErrTooLarge
+		}
+		truncated := false
 		for _, m := range list {
 			in, out := m.Qty, ""
 			if strings.HasPrefix(m.Qty, "-") {
@@ -581,7 +608,7 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 			_ = cw.Write(rec)
 			n++
 		}
-		q.audit(tx, "inventory.ledger_exported", "stock", "", map[string]any{"rows": n})
+		q.audit(tx, "inventory.ledger_exported", "stock", "", map[string]any{"rows": n, "truncated": truncated})
 		return nil
 	})
 	if err != nil {

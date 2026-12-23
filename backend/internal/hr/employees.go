@@ -110,8 +110,8 @@ func (h *Handler) listEmployees(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	v := r.URL.Query()
 	search := strings.TrimSpace(v.Get("q"))
-	if len(search) > 80 {
-		search = search[:80]
+	if httpx.CharCount(search) > 80 {
+		search = httpx.ClipChars(search, 80)
 	}
 	status := v.Get("status")
 	if status != "left" && status != "all" {
@@ -265,7 +265,7 @@ func (in *employeeInput) check() (*parsedEmployee, map[string]string) {
 	if in.Code != "" && !empCode.MatchString(in.Code) {
 		bad["code"] = "Use up to 20 capital letters, digits or dashes, or leave it blank for the next number."
 	}
-	if in.Name == "" || len(in.Name) > 120 {
+	if in.Name == "" || httpx.CharCount(in.Name) > 120 {
 		bad["name"] = "Enter the employee's name."
 	}
 	if id, err := uuid.Parse(in.BranchID); err != nil {
@@ -274,7 +274,7 @@ func (in *employeeInput) check() (*parsedEmployee, map[string]string) {
 		p.branch = id
 	}
 	for field, v := range map[string]string{"designation": in.Designation, "department": in.Department, "bankName": in.BankName} {
-		if len(v) > 80 {
+		if httpx.CharCount(v) > 80 {
 			bad[field] = "Use at most 80 characters."
 		}
 	}
