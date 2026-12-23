@@ -6,7 +6,7 @@ Never put secrets, passwords, tokens or real business data here.
 |---|---|
 | Task, branch and PR | INFRA-01, `infra/production-ci-cd`, PR "INFRA-01: Secure Production Deployment and Automated CI/CD" |
 | Current developer and reviewer | CURSOR-20261222-infra46 since 2026-12-22T17:00:15Z, taking over from CURSOR-R10-46. Independent review is still required. The author cannot approve. |
-| Previous pushed full SHA | `84221a2b321052848d676c2affbd89dd35c4d30f` (four recovery gaps). This checkpoint fixes the three later findings: writers restarting during an open deploy incident, live identity not carried into prepare and swap, and cleanup reported successful when a state file remained. |
+| Previous pushed full SHA | `325e9749526ef18d5b73a7bc315dc073ff5c8ac2`. This checkpoint pins the four mutable workflow actions and fixes restore startup so a partial start, lost reply, unhealthy API or web, or failed stop is verified before any stopped claim. |
 | Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44) |
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
@@ -21,6 +21,17 @@ Never put secrets, passwords, tokens or real business data here.
 | Owner decisions, Correction Round 9 | 2026-12-20 08:01 UTC, in the task thread ("start work" 14:27 UTC): independent review HOLD on `a14d86831c5f386ab8c09902a39df5d1a341f727`; reproduce and fix seven items (off-server copy and retention, restore after uncertain changes, staging database ownership, checksum bound to the selected backup, SSH inventory last line, HTTPS readiness, backup health evidence) on isolated synthetic fixtures, with permanent regressions, real rclone only on a disposable local remote, one old FAIL / new PASS table; no merge, VPS, deployment, real data, live keys, secrets or settings; automatic deploy off; no self-approval. |
 | Owner decisions, Correction Round 10 | 2026-12-20, Rajan reassigned development to CURSOR-R10-46 on PR 46 from reviewed head `9dd02a3de31edc59d81f02022c046c50ad77166c`. Round 9 finished; Codex verdict HOLD. Fix four findings (durable restore/rollback blocking, staging OID binding, confirmed offsite retention minima, strict paired backup health) with old FAIL / new PASS regressions. Same limits: no merge, VPS, deployment, real data, live keys, secrets or settings; automatic deploy off; no self-approval. |
 | Decisions still needed | (1) independent review and merge; (2) the owner's first server check; (3) staging first or production directly; (4) off-server storage provider; (5) turning on automatic deploy. RPO 15 min, RTO 2 h, off-server recovery evidence, F02 and F28 stay separate pending items. |
+
+## Current checkpoint (R03, from 325e974)
+
+Isolated synthetic fixtures only. #45 stays frozen at `8254836a5f4c17966bf8c792f7104b4f5ffd049b`. Main stays `c9b2e5196fb76d510d52790ade233be29584f1b8`. Combined proof is a disposable local tree and is not a GitHub check.
+
+| # | Finding | Old (325e974) | Correction | Tests |
+|---|---|---|---|---|
+| 1 | Combined #45 policy rejected mutable action tags in `deploy.yml` and `infra.yml` | **Confirmed**: checkout and upload-artifact used `@v4`. | All four uses pinned to the approved SHAs. Checkout credentials stay discarded. Triggers, permissions, secrets and the deploy-off gate are unchanged. `ci.yml` is unchanged. | #46 static workflow checks. Combined tree runs #45 `scripts/ci/policy.mjs` and `policy.test.mjs` without loosening that policy. |
+| 2 | Restore startup failure could leave writers running and still say they stay stopped | **Reproduced** (stand-in): partial `up -d api web` exited 3, left the API running, and printed stay stopped. Health timeout with a failed later stop left API and web running and still printed stay stopped. | Partial start, lost start reply, unhealthy API or web, and a failed stop call unresolved, stop writers, and report the verified state. A running or unreadable state is never reported as stopped. Success still starts writers only when no deploy incident is open. | Restore stand-in: partial start, failed stop, unreadable state, unhealthy web, lost reply, partial restart after a proven refusal, normal success, open-incident success. |
+
+Local suites on the pre-push tree: restore 137/137; static 143/143; backup 69/69; offsite 73/73; real rclone 56/56 with 3 SKIPs; dbproof 9/9; scenario safety 30/30 with takeover SKIP because production-like `spj-db-1` already existed; ShellCheck clean. Docker scenarios and GitHub checks on the pushed SHA are recorded after that run.
 
 ## What to review first
 
@@ -353,4 +364,4 @@ Local checks before the push of `54aa69d3d83a61839f9871c5484d130f29024019`: rest
 
 ## Next action
 
-Independent review of this head (the author cannot approve). Automatic deploy stays off. No merge, VPS or deployment. F30 integration with #45 waits for that merge and green main.
+Independent review of this head (the author cannot approve). Automatic deploy stays off. No merge, VPS or deployment. #45 stays frozen. Combined policy proof is local only until both pull requests are on main.

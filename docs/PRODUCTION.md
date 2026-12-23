@@ -290,7 +290,7 @@ restore only when the live database is positively proven to be the same database
 (`restore-db.sh prepare` exit 10 and the same identity read again; after a failed release, the set-aside
 database put back and checked by identity) and no deploy failure is open. Anything else (an unexpected
 exit, a killed command, a lost reply, an identity that differs or cannot be read) is **unresolved**:
-`restore.sh` exits 3, the API and web stay stopped, every database copy is kept, and `spj-ops` writes
+`restore.sh` exits 3, stops the API and web, checks that neither is still running, and never reports them stopped when that check fails or cannot be read. Every database copy is kept, and `spj-ops` writes
 `state/FAILED` (`kind=restore`, `writers=unknown`: writer status is not inferred), so deploys are
 refused and pruning pauses until `deploy.sh resolve`. Before the restore or rollback script runs,
 `spj-ops` writes `state/IN_PROGRESS` (`kind=restore` or `kind=rollback`). If that command is killed,

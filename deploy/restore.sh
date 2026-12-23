@@ -29,7 +29,9 @@ on_exit() {
 	erc=$?
 	if [ "$erc" != 0 ] && [ "$erc" != 3 ] && [ "$phase" = risky ]; then
 		echo "RESTORE UNRESOLVED: restore stopped unexpectedly (exit $erc)" >&2
-		echo "The API and web stay stopped. Every database copy is kept." >&2
+		stop_writers || true
+		report_writers
+		echo "Every database copy is kept." >&2
 		exit 3
 	fi
 }
@@ -61,19 +63,42 @@ case "$schema" in
 		echo "To go back to an earlier version use ./rollback.sh (docs/RELEASE.md). Nothing was changed." >&2
 		exit 1 ;;
 esac
+# writers_stopped succeeds only when Docker answers and lists no running api or web container.
+writers_stopped() {
+	_api=$(docker compose ps --status running -q api 2>/dev/null) || return 1
+	_web=$(docker compose ps --status running -q web 2>/dev/null) || return 1
+	[ -z "$_api" ] && [ -z "$_web" ]
+}
+# stop_writers stops the API and web, then checks the actual state. A failed stop is not ignored.
+stop_writers() {
+	docker compose stop api web || true
+	writers_stopped
+}
+# report_writers says the verified state. It never claims stopped when a service is running or unknown.
+report_writers() {
+	if writers_stopped; then
+		echo "The API and web stay stopped." >&2
+	elif docker compose ps --status running -q api >/dev/null 2>&1 && docker compose ps --status running -q web >/dev/null 2>&1; then
+		echo "The API or web is still running. Stop them and check: docker compose ps --status running api web" >&2
+	else
+		echo "The API and web state is unknown. Do not treat them as stopped." >&2
+	fi
+}
 # writers_back: after a failure with the database proven as it was, start them again, unless a
 # deploy failure is open.
 writers_back() {
 	if [ -n "${SPJ_WRITERS_STAY_STOPPED:-}" ]; then
 		echo "The API and web stay stopped: a deploy failure is open (deploy.sh status)." >&2
 	else
-		docker compose up -d api web
+		docker compose up -d api web || unresolved "the API and web could not be started again"
 	fi
 }
-# unresolved WHY: the database is not proven as it was. Writers stay stopped, the copies stay.
+# unresolved WHY: the database is not proven as it was. Stop writers, verify the state, keep copies.
 unresolved() {
 	echo "RESTORE UNRESOLVED: $1" >&2
-	echo "The API and web stay stopped. Every database copy is kept (restore-db.sh list shows them); check them by hand (docs/RECOVERY.md)." >&2
+	stop_writers || true
+	report_writers
+	echo "Every database copy is kept (restore-db.sh list shows them); check them by hand (docs/RECOVERY.md)." >&2
 	exit 3
 }
 cleanup() { docker compose exec -T db rm -f /tmp/spj-restore.dump /tmp/spj-restore-db.sh >/dev/null 2>&1 || true; }
@@ -147,7 +172,9 @@ if ! docker compose run --rm $release_env api -release; then
 		# There was no database before this restore, so there is nothing to put back. The API and web
 		# stay stopped: the restored database has not been released for this version.
 		echo "The release failed on the restored data. There was no earlier database, so nothing was put back." >&2
-		echo "The API and web stay stopped. Fix the cause and run: docker compose run --rm api -release, then docker compose up -d (docs/RECOVERY.md)." >&2
+		stop_writers || true
+		report_writers
+		echo "Fix the cause and run: docker compose run --rm api -release, then docker compose up -d (docs/RECOVERY.md)." >&2
 		exit 3
 	fi
 	docker compose cp restore-db.sh db:/tmp/spj-restore-db.sh || unresolved "the helper script could not be copied after the release failed"
@@ -166,29 +193,29 @@ if ! docker compose run --rm $release_env api -release; then
 	echo "The release failed on the restored data, so the database was put back as it was. See the messages above." >&2
 	exit 1
 fi
-phase=safe
 if [ -n "${SPJ_WRITERS_STAY_STOPPED:-}" ]; then
+	phase=safe
 	echo "Restored $file."
 	echo "The API and web stay stopped: a deploy failure is open."
 	echo "After deploy.sh resolve, start them and check health:"
 	echo "  docker compose up -d api web"
 	echo "  docker compose exec -T api wget -qO- http://127.0.0.1:8080/api/v1/health"
 else
-	docker compose up -d api web || { phase=risky; unresolved "the API and web could not be started after the restore"; }
+	docker compose up -d api web || unresolved "the API and web could not be started after the restore"
 	healthy=""
-	# SPJ_RESTORE_WAIT: seconds to wait for the API health check (default 120).
+	# SPJ_RESTORE_WAIT: seconds to wait for the API and web health checks (default 120).
 	for _ in $(seq $(( ${SPJ_RESTORE_WAIT:-120} / 2 ))); do
-		if docker compose exec -T api wget -qO- http://127.0.0.1:8080/api/v1/health >/dev/null 2>&1; then
+		if docker compose exec -T api wget -qO- http://127.0.0.1:8080/api/v1/health >/dev/null 2>&1 &&
+			docker compose exec -T web wget -qO- http://127.0.0.1:3000/login >/dev/null 2>&1; then
 			healthy=yes
 			break
 		fi
 		sleep 2
 	done
 	if [ -z "$healthy" ]; then
-		docker compose stop api web || true
-		phase=risky
-		unresolved "the API health check did not pass after the restore"
+		unresolved "the API or web health check did not pass after the restore"
 	fi
+	phase=safe
 	echo "Restored $file."
 fi
 if [ -n "$fallback" ]; then

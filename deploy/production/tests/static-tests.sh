@@ -433,6 +433,11 @@ need('secrets.' not in yaml.safe_dump(dp['jobs']['gate']), 'deploy: the gate job
 inf, inft = load('infra.yml')
 need(inf['on'].get('push', {}).get('branches') == ['main'] and 'paths' not in inf['on']['push'], 'infra: every push to main')
 need('secrets.' not in inft, 'infra: no secrets')
+need('actions/checkout@11d5960a326750d5838078e36cf38b85af677262' in dpt and 'actions/checkout@v4' not in dpt, 'deploy: checkout pinned')
+need('persist-credentials: false' in dpt, 'deploy: checkout discards credentials')
+need(inft.count('actions/checkout@11d5960a326750d5838078e36cf38b85af677262') == 2 and 'actions/checkout@v4' not in inft, 'infra: both checkouts pinned')
+need('actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' in inft and 'actions/upload-artifact@v4' not in inft, 'infra: upload-artifact pinned')
+need(inft.count('persist-credentials: false') == 2, 'infra: checkouts discard credentials')
 for n in os.listdir(d):
     if 'pull_request_target' in open(os.path.join(d, n)).read():
         fails.append(n + ': pull_request_target')

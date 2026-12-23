@@ -57,14 +57,33 @@ case "$*" in
 		n=$(cat "$CNT.cp" 2>/dev/null || echo 0); echo $((n + 1)) > "$CNT.cp"
 		[ -z "${CP_FAIL:-}" ] || [ "$n" = 0 ] || exit 1
 		exit 0 ;;
-	*"up -d api web"*) [ -z "${UP_FAIL:-}" ] || exit 1; exit 0 ;;
+	*"up -d api web"*)
+		[ -z "${UP_PARTIAL:-}" ] || echo api >> "$LOG.running"
+		if [ -n "${UP_LOST:-}" ]; then echo api >> "$LOG.running"; echo web >> "$LOG.running"; exit 255; fi
+		[ -z "${UP_FAIL:-}" ] || exit 1
+		echo api >> "$LOG.running"; echo web >> "$LOG.running"
+		exit 0 ;;
+	*"stop api web"*)
+		n=$(cat "$LOG.stops" 2>/dev/null || echo 0); echo $((n + 1)) > "$LOG.stops"
+		if [ -n "${STOP_FAIL:-}" ] && [ "$n" -ge 1 ]; then exit 1; fi
+		: > "$LOG.running"
+		exit 0 ;;
+	*"ps --status running -q api"*)
+		[ -z "${PS_FAIL:-}" ] || exit 1
+		grep -qx api "$LOG.running" 2>/dev/null && echo fake-api
+		exit 0 ;;
+	*"ps --status running -q web"*)
+		[ -z "${PS_FAIL:-}" ] || exit 1
+		grep -qx web "$LOG.running" 2>/dev/null && echo fake-web
+		exit 0 ;;
 	*"wget -qO- http://127.0.0.1:8080/api/v1/health"*) [ -z "${HEALTH_FAIL:-}" ] || exit 1; exit 0 ;;
+	*"wget -qO- http://127.0.0.1:3000/login"*) [ -z "${WEB_HEALTH_FAIL:-}" ] || exit 1; exit 0 ;;
 esac
 exit 0
 SH
 	chmod +x "$T/p1/bin/docker"
 	rs() { # rs NAME: run restore.sh with the stand-in; log in $T/p1/log, output in $T/p1/out, rc in $T/p1/rc
-		: > "$T/p1/log"; rm -f "$T/p1/cnt" "$T/p1/cnt.cp"
+		: > "$T/p1/log"; : > "$T/p1/log.running"; rm -f "$T/p1/cnt" "$T/p1/cnt.cp" "$T/p1/log.stops"
 		(cd "$T/p1/deploy" && printf 'RESTORE\n' | env PATH="$T/p1/bin:$PATH" LOG="$T/p1/log" CNT="$T/p1/cnt" sh ./restore.sh "$T/p1/backup.dump") > "$T/p1/out" 2>&1
 		echo $? > "$T/p1/rc"
 	}
@@ -129,7 +148,7 @@ SH
 	check "restore.sh: failed release and the helper copy failed: NOT started, exit 3" \
 		bash -c "! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ] && grep -q 'RESTORE UNRESOLVED' $T/p1/out"
 	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" rs
-	check "restore.sh: control, a successful restore starts the API and web, exit 0" bash -c "grep -q 'up -d api web' $T/p1/log && grep -q 'wget -qO- http://127.0.0.1:8080/api/v1/health' $T/p1/log && [ \$(cat $T/p1/rc) = 0 ]"
+	check "restore.sh: control, a successful restore starts the API and web, exit 0" bash -c "grep -q 'up -d api web' $T/p1/log && grep -q 'wget -qO- http://127.0.0.1:8080/api/v1/health' $T/p1/log && grep -q 'wget -qO- http://127.0.0.1:3000/login' $T/p1/log && [ \$(cat $T/p1/rc) = 0 ]"
 	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" SPJ_WRITERS_STAY_STOPPED=1 rs
 	check "restore.sh: successful restore while a deploy failure is open does not start writers" \
 		bash -c "! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 0 ] && grep -q 'deploy failure is open' $T/p1/out && grep -q 'prepare /tmp/spj-restore.dump 16384' $T/p1/log"
@@ -138,7 +157,28 @@ SH
 		bash -c "[ \$(cat $T/p1/rc) = 3 ] && grep -q 'RESTORE UNRESOLVED' $T/p1/out && grep -q 'stop api web' $T/p1/log"
 	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" UP_FAIL=1 rs
 	check "restore.sh: restart after a successful swap failed: NOT started as success, exit 3" \
-		bash -c "[ \$(cat $T/p1/rc) = 3 ] && grep -q 'RESTORE UNRESOLVED' $T/p1/out"
+		bash -c "[ \$(cat $T/p1/rc) = 3 ] && grep -q 'RESTORE UNRESOLVED' $T/p1/out && grep -q 'stop api web' $T/p1/log && grep -q 'stay stopped' $T/p1/out"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" UP_FAIL=1 UP_PARTIAL=1 rs
+	check "restore.sh: partial start after a successful swap is stopped and verified, exit 3" \
+		bash -c "[ \$(cat $T/p1/rc) = 3 ] && grep -q 'stop api web' $T/p1/log && ! grep -qx api $T/p1/log.running && grep -q 'stay stopped' $T/p1/out"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" UP_FAIL=1 UP_PARTIAL=1 STOP_FAIL=1 rs
+	check "restore.sh: partial start whose stop fails does not claim stopped" \
+		bash -c "[ \$(cat $T/p1/rc) = 3 ] && grep -qx api $T/p1/log.running && ! grep -q 'stay stopped' $T/p1/out && grep -q 'still running' $T/p1/out"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" HEALTH_FAIL=1 STOP_FAIL=1 SPJ_RESTORE_WAIT=2 rs
+	check "restore.sh: health timeout with a failed stop does not claim stopped" \
+		bash -c "[ \$(cat $T/p1/rc) = 3 ] && grep -qx api $T/p1/log.running && ! grep -q 'stay stopped' $T/p1/out && grep -q 'still running' $T/p1/out"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" WEB_HEALTH_FAIL=1 SPJ_RESTORE_WAIT=2 rs
+	check "restore.sh: unhealthy web after a successful restore stops writers, exit 3" \
+		bash -c "[ \$(cat $T/p1/rc) = 3 ] && grep -q 'stop api web' $T/p1/log && grep -q 'stay stopped' $T/p1/out"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" HEALTH_FAIL=1 PS_FAIL=1 SPJ_RESTORE_WAIT=2 rs
+	check "restore.sh: health timeout with an unreadable service state does not claim stopped" \
+		bash -c "[ \$(cat $T/p1/rc) = 3 ] && ! grep -q 'stay stopped' $T/p1/out && grep -q 'state is unknown' $T/p1/out"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=16384" UP_LOST=1 rs
+	check "restore.sh: lost start reply after the API and web began is stopped and verified, exit 3" \
+		bash -c "[ \$(cat $T/p1/rc) = 3 ] && grep -q 'stop api web' $T/p1/log && ! grep -qx api $T/p1/log.running && ! grep -qx web $T/p1/log.running && grep -q 'stay stopped' $T/p1/out"
+	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=10 PREP_OUT="LIVE_UNCHANGED=16384" UP_FAIL=1 UP_PARTIAL=1 rs
+	check "restore.sh: partial restart after a proven unchanged refusal is stopped and verified, exit 3" \
+		bash -c "[ \$(cat $T/p1/rc) = 3 ] && grep -q 'stop api web' $T/p1/log && ! grep -qx api $T/p1/log.running && grep -q 'stay stopped' $T/p1/out"
 	ID_BEFORE=16384 ID_AFTER=16384 PREP_RC=0 PREP_OUT="FALLBACK=spj_before_restore_1\nFALLBACK_OID=222" RELEASE_RC=0 rs
 	check "restore.sh: fallback identity 222 is not the original 16384: no release, writers stay stopped" \
 		bash -c "! grep -q ' api -release' $T/p1/log && ! grep -q 'up -d api web' $T/p1/log && [ \$(cat $T/p1/rc) = 3 ]"
