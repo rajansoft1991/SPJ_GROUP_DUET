@@ -81,14 +81,13 @@ An agent window may still name a prior branch. Check the actual checkout. Stop i
 | Duet, business planning or review | Read-only. No branch writes. |
 | Duet, authorised business development | `duet` to `main`. Keep the branch for reuse. Transfer of existing work still requires handover. |
 | Codex documentation | Only a separately assigned docs branch, such as #47. No implementation rights. |
-| Existing #45 and #46 | Preserve original branches, scope, authorship and holds. Resume only on explicit assignment. |
+| Merged work | #45 (`batch/b06-foundation`) and #46 (`infra/production-ci-cd`) are historical. Preserve both branches and their evidence. |
 
 <a id="one-developer-at-a-time"></a>
 
 ### Parallel work
 
-1. **Identify the owner.** Cursor works on `cursor` for new platform assignments. Existing #45 and #46
-   stay on `batch/b06-foundation` and `infra/production-ci-cd` respectively, one active correction at a time.
+1. **Identify the owner.** Cursor uses `cursor` for new platform assignments.
    Duet works on `duet` for [UM-01](UM-01.md) and later explicitly assigned business work. Each uses an isolated
    GitHub cloud checkout, synthetic database, fixtures and build output. No shared writable workspace or live data.
 2. **Reserve the work.** Before the first edit, list the bounded paths, schema objects, migration IDs,
@@ -98,7 +97,9 @@ An agent window may still name a prior branch. Check the actual checkout. Stop i
    claim a shared file. Never assume another writer has stopped just because a session is idle.
 3. **Give every shared change one writer.** Cursor owns shared infrastructure, authentication, authorisation
    behaviour, workflows, deployment, schema tooling and the common app shell. Duet owns assigned business
-   data, handlers and screens. Use existing extension points. Record exact additive registrations and the
+   data, handlers and screens. The [UM-01 exception](UM-01.md#ownership-and-dependencies) lets Duet edit the
+   Master Dashboard menu visibility check only. Server permission policy stays with Cursor.
+   Use existing extension points. Record exact additive registrations and the
    sole editor before touching a central registry. If paths, schema numbers, interfaces or behaviour collide,
    freeze that part, identify the upstream PR and owner in both handoffs, and continue only unrelated work.
    No simultaneous edits to a shared file. Resolve unclear ownership with Rajan. Never change another PR.
@@ -108,9 +109,18 @@ An agent window may still name a prior branch. Check the actual checkout. Stop i
    agree on the producer, let its PR land first, then consume it from green main. A disposable combined
    preview is evidence only. Each draft must build against its own base before requesting review.
 5. **Integrate serially.** Send corrections to the same author at a safe checkpoint without interrupting
-   current work. Prioritise #45, then #46 for the release. Keep UM-01 independent of them and integrate it
-   after the workflow amendment is on green main and the release changes are reconciled. Recheck the final
-   diff, migration sequence, contracts and affected regressions after every main update. Follow [merge](#merge).
+   current work. Rajan merged [#45](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/45) at [4ec2e2c](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/4ec2e2c6d26e91bb76cc76338ef82e34c9177483)
+   and [#46](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/46) at [02645a6](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/02645a68f9b8e262b507ea4db0e2d809fa95989f).
+   Follow this order for **#46 → #55 → #56**.
+   - Verify CI and Infrastructure on the #46 merge commit. Refresh the #55 documentation branch from green main,
+     then verify the complete diff, required checks and independent review before Rajan merges #55.
+   - Verify CI and Infrastructure on the #55 merge commit. Only then may Duet bring verified main into
+     `duet` for #56. Check the final diff, migration order, affected tests and required checks, then obtain
+     an independent verdict on the refreshed head before Rajan decides on #56.
+   - A live deployment is unnecessary for this sequence. Keep release decisions separate. The #45 exception
+     applies only to #45. F33 remains pending on approved HTTPS staging.
+
+   Follow [merge](#merge) for each PR.
    One independent PASS on the current head per PR suffices. Only Rajan merges. A transfer of the same
    task still requires the [previous writer to stop](#interruption-and-handover).
 
@@ -133,12 +143,12 @@ board. Check GitHub before resuming. Never reopen merged work or duplicate its P
 | G06 | [#53](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/53) | `cursor-g06` | Merged at [d90b096](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/d90b096cd6a618b9bd9cd28fad1dc67111f6a28c). |
 | G07 | [#54](https://github.com/rajansoft1991/SPJ_GROUP_DUET/pull/54) | `cursor-g07` | Merged at [e79300f](https://github.com/rajansoft1991/SPJ_GROUP_DUET/commit/e79300f331463d5b9a5170c69dc01ece21a30b83). Proposals only. |
 
-Main `11e76a66cd4f79894189e5a599b2f0f69441aa34` contains #48–#54 and migrations `00054` through `00059`. Do not reopen those PRs or add the same migrations again. #45 and #46 stay separate holds.
+Main `11e76a66cd4f79894189e5a599b2f0f69441aa34` contains #48–#54 and migrations `00054` through `00059`. Do not reopen those PRs or add the same migrations again. See the [integration order](#parallel-work).
 
 1. **Choose the next safe action.** Respect an owner pause first. At a safe checkpoint, address failed checks
    and corrections, prioritising data integrity, access and financial risk. Then take the next independent
-   authorised item. G01–G07 are merged on main. Do not restart that correction order. #45 and #46 stay on
-   their own holds until separately assigned. This record does not decide a merge.
+   authorised item. G01–G07 are merged on main. Do not restart that correction order.
+   This record does not decide a merge.
 2. **Switch without losing work.** Push and verify a coherent checkpoint and handoff on the original PR.
    Record the next action, dependency, CI and review status. Freeze that head. If safe checkpointing fails,
    preserve the session and resolve the interruption before switching. Never carry uncommitted work between PRs.
@@ -250,9 +260,10 @@ A draft awaiting review retains its assigned developer. Each developer has at mo
    the handoff and request fresh independent PASS for the new head. Repeat steps 1–2. If sync leaves no diff,
    report it instead of merging an empty PR. Never reuse a stale PASS.
 
-4. **B06** stays one PR. It is reviewed and merged once F30 to F34 are VERIFIED, and merged main and its post-merge CI
-   are checked as above. The developer then waits for Rajan's instruction for F35. F35 is an evidence-only review of
-   the merged revision: the reviewer publishes the F35 verdict on the same B06 PR, naming the merged main full SHA and
+4. **B06.** Rajan merged #45 with F33 deferred to HTTPS staging under a one-PR exception.
+   Preserve the verification records for F30–F32 and F34. Wait for Rajan's instruction for F35.
+   For F35, the reviewer checks the merged revision and publishes the verdict on the same B06 PR,
+   naming the merged main full SHA and
    listing every PENDING ID with its risk. Rajan's written decision to accept or hold the foundation closes F35. There
    is no separate F35 PR. No later programme starts automatically.
 5. **B12 if adopted.** Prepare the F95 decision pack before review. Record the owner decision on the same PR
@@ -361,7 +372,7 @@ them; until then the F35 verdict lists it and Rajan decides on the risk there.
 
 ## Example and agent prompts
 
-For example, Cursor can finish #46 while Duet builds separate catalogue screens. If a shared registry
+For example, Cursor can maintain deployment scripts while Duet builds separate catalogue screens. If a shared registry
 needs edits from both, the first writer finishes that change before the dependent writer integrates it.
 Keep their PRs, databases and evidence separate.
 
@@ -370,7 +381,7 @@ Keep their PRs, databases and evidence separate.
 > Use the existing authorised cloud session for rajansoft1991/SPJ_GROUP_DUET. Read current main instructions,
 > your assignment, PR, handoff and latest feedback. Confirm original branch, expected remote SHA and scope.
 > Follow [parallel work](#parallel-work). Reserve your files, migrations and contracts. Leave UM-01 and
-> `duet` to Claude. Retain #45 and #46 on their original branches. Use `cursor` for new platform work.
+> `duet` to Claude. Preserve the merged #45 and #46 history. Use `cursor` for new platform work.
 > Work on one branch at a time and preserve checkpoints. Never restart merged Pre-B07 groups.
 > Correct failures first, then continue the next independent authorised draft during review or CI. Identify
 > blocked dependencies and never import unmerged work. Keep a separate PR and handoff per group.
