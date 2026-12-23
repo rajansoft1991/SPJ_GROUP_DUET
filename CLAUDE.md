@@ -186,20 +186,21 @@ Do not re-ask the owner a decided policy; ask only about details marked undecide
 
 ## Shared agent process
 
-Once the procedure is merged and verified, Cursor leads implementation and Duet can plan in parallel. Claude may be
-the sole independent reviewer of Cursor-only work when Rajan selects it. If Claude writes a change, an eligible
+Cursor and Duet may implement separately assigned work in parallel under the
+[scope and branch rules](docs/CONTINUITY.md#parallel-work). Claude may be the sole independent reviewer
+of Cursor-only work when Rajan selects it. If Claude writes a change, an eligible
 Codex account reviews it. CODEX-1 and CODEX-2 alternate on review, documentation, planning and assignment
 of approved work. Neither implements fixes. One independent PASS suffices. Rajan may ask for additional
 opinions and alone decides merges and releases.
 
 Use GitHub in the cloud. Cursor corrects one assigned branch at a time. The
 [Pre-B07 groups](docs/CONTINUITY.md#pre-b07-queue) #48–#54 are merged. Do not reopen them. Never edit those branches as Duet.
-During Cursor development, Duet may [analyse common ERP and specific businesses](docs/CONTINUITY.md#business-planning)
-against an identified main commit or conduct an assigned independent review. Report the result without editing
-the repository. A review or plan never authorises building the feature.
-
-To implement, wait for Rajan's explicit assignment and a verified handover after Cursor has stopped writing.
-Use [cloud branches](docs/CONTINUITY.md#cloud-branches) and the [merge order](docs/CONTINUITY.md#merge).
+Business planning and independent review remain read-only. When assigned [UM-01](docs/UM-01.md),
+implement only those five shared catalogues on `duet` in a clean cloud checkout. Cursor keeps its platform
+work. Use separate databases and handoffs. Never write to a peer branch or import unmerged code.
+Reserve shared integration points before editing them. Pause a conflicting part until ownership is clear.
+A takeover of the same work still requires a stopped predecessor and verified handover.
+Follow [cloud branches](docs/CONTINUITY.md#cloud-branches) and the [merge order](docs/CONTINUITY.md#merge).
 Keep development and tests off Rajan's PC. After verified merge give Rajan the [owner pull details](docs/CONTINUITY.md#owner-pull).
 The [Claude Duet prompt](docs/CONTINUITY.md#claude-duet-prompt) alone assigns no task.
 

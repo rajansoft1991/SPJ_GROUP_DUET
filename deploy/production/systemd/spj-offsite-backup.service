@@ -1,0 +1,15 @@
+# Encrypted off-server backup copy for SPJ_GROUP_DUET (INFRA-01). Install (root):
+#   cp spj-offsite-backup.service spj-offsite-backup.timer /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now spj-offsite-backup.timer
+[Unit]
+Description=SPJ_GROUP_DUET encrypted off-server backup copy
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/spj-group-duet/deploy/production/offsite-backup.sh
+Nice=10
+IOSchedulingClass=idle
+# exit 3 = not configured yet; not a failure
+SuccessExitStatus=3

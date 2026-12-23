@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Fault injection for scenarios.sh only (INFRA-01). With $SPJ_FAULT_DIR/checkout-previous holding a
+# commit, "git ... checkout ... <that commit>" exits 1; every other call goes to the real git.
+self_dir=$(cd "$(dirname "$0")" && pwd)
+real=
+IFS=: read -ra dirs <<< "$PATH"
+for d in "${dirs[@]}"; do
+  [ "$d" = "$self_dir" ] && continue
+  [ -x "$d/git" ] && { real="$d/git"; break; }
+done
+F=${SPJ_FAULT_DIR:-/nonexistent}
+if [ -s "$F/checkout-previous" ] && [[ " $* " == *" checkout "* ]] && [ "${*: -1}" = "$(cat "$F/checkout-previous")" ]; then
+  echo "fault-bin: checkout refused (fault checkout-previous)" >&2; exit 1
+fi
+exec "$real" "$@"
