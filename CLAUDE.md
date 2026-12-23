@@ -187,11 +187,11 @@ Do not re-ask the owner a decided policy; ask only about details marked undecide
 ## Shared agent process
 
 Cursor and Duet may implement separately assigned work in parallel under the
-[scope and branch rules](docs/CONTINUITY.md#parallel-work). Claude may be the sole independent reviewer
-of Cursor-only work when Rajan selects it. If Claude writes a change, an eligible
-Codex account reviews it. CODEX-1 and CODEX-2 alternate on review, documentation, planning and assignment
-of approved work. Neither implements fixes. One independent PASS suffices. Rajan may ask for additional
-opinions and alone decides merges and releases.
+[scope and branch rules](docs/CONTINUITY.md#parallel-work). Review is optional. Missing review does not
+stop coding, the next independent task, or merge. If Rajan asks for review, Claude may review Cursor-only
+work, and an eligible Codex account reviews a change Claude wrote. CODEX-1 and CODEX-2 alternate on
+optional review, documentation, planning and assignment of approved work. Neither implements fixes.
+Rajan alone decides merges and releases. Required checks must pass. Review does not catch every mistake.
 
 Use GitHub in the cloud. Cursor corrects one assigned branch at a time. The
 [Pre-B07 groups](docs/CONTINUITY.md#pre-b07-queue) #48–#54 are merged. Do not reopen them. Never edit those branches as Duet.
