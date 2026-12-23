@@ -1,0 +1,2 @@
+# Match the module diagram generator on Windows and Linux checkouts.
+docs/MODULES.md text eol=lf

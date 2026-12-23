@@ -84,7 +84,11 @@ func TestF29SameSecondNames(t *testing.T) {
 					t.Fatalf("publish %s: %+v %v", prefix, file, err)
 				}
 				files[i] = file
-				if err := os.Remove(part); err != nil {
+				if runtime.GOOS == "windows" {
+					if _, err := os.Lstat(part); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("expected publication to consume temporary file, got %v", err)
+					}
+				} else if err := os.Remove(part); err != nil {
 					t.Fatal(err)
 				}
 			}

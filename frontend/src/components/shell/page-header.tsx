@@ -11,7 +11,7 @@ export function Breadcrumbs({ items }: { items: Crumb[] }) {
   const { company, href } = useCompany();
   const all: Crumb[] = [{ label: company.name, href: href("dashboard") }, ...items];
   return (
-    <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-[0.8125rem] text-muted-foreground">
+    <nav aria-label="Breadcrumb" className="crumb-bar flex min-w-0 items-center gap-1 text-[0.8125rem] text-muted-foreground">
       {all.map((c, i) => (
         <span key={`${c.label}-${i}`} className="flex min-w-0 items-center gap-1">
           {i > 0 && <ChevronRight className="size-3.5 shrink-0 opacity-60" />}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily SPJ_GROUP_DUET off-server backup copy (after the 02:30 IST daily backup)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 Asia/Kolkata
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

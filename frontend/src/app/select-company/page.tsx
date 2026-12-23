@@ -74,7 +74,7 @@ export default function SelectCompanyPage() {
               <span className="hidden text-sm font-medium sm:inline">{me.data.user.fullName}</span>
             </div>
           )}
-          <Button variant="ghost" size="sm" onClick={signOut}>
+          <Button variant="ghost" size="sm" aria-label="Sign out" onClick={signOut}>
             <LogOut />
             <span className="hidden sm:inline">Sign out</span>
           </Button>

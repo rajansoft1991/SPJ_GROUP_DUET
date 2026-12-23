@@ -35,6 +35,7 @@ func main() {
 }
 
 func run() error {
+	support := flag.Bool("support", false, "filter API log from stdin into redacted NDJSON on stdout and alerts on stderr, then exit")
 	envFile := flag.String("env", ".env", "path to the .env file")
 	releaseFlag := flag.Bool("release", false, "apply pending migrations and historical backfills (and the demo seed when SEED_DEMO=true), "+
 		"after a safety backup, then exit; ordinary start-up never does this")
@@ -66,6 +67,17 @@ func run() error {
 	flag.StringVar(&in.AdminEmail, "admin-email", "", "setup: super admin's email")
 	flag.StringVar(&in.AdminName, "admin-name", "", "setup: super admin's full name")
 	flag.Parse()
+	if *support {
+		if flag.NFlag() != 1 || flag.NArg() != 0 {
+			fmt.Fprintln(os.Stderr, "use -support alone")
+			os.Exit(2)
+		}
+		if err := supportBundle(os.Stdin, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, "support collection failed, discard incomplete output")
+			os.Exit(1)
+		}
+		return nil
+	}
 	*releaseFlag = *releaseFlag || *migrateOnly
 	if *schemaVersion {
 		v, err := db.MigrationVersions()
@@ -211,6 +223,7 @@ func run() error {
 	r, ready := srvParts.router, srvParts.ready
 	ready.Check(ctx)
 	go ready.Run(ctx, cfg.ReadyInterval)
+	go observePool(ctx, pool, ready)
 	audit.SetSpoolDir(filepath.Join(cfg.BackupDir, "audit-spool"))
 	go srvParts.incidents.Run(ctx, time.Minute) // B05 F27: security alerts to the super admins
 

@@ -1,0 +1,169 @@
+# Production deploy (INFRA-01, Phase 18). OFF until the owner turns it on.
+#
+# A deploy happens only when ALL of these hold, checked in this order before any SSH:
+#   - the repository variable SPJ_DEPLOY_ENABLED is "true" (not set = off);
+#   - started from main: by the end of the CI or infrastructure-scenario workflow for a push to main
+#     of this repository (never a pull request or a fork), or by hand from main for one commit;
+#   - the commit is still the tip of main;
+#   - BOTH "CI" and "Production deploy scripts (INFRA-01)" finished with success for a push of exactly
+#     that commit to main (deploy/production/ci-gate.sh: missing or still running waits for the other
+#     workflow; failed, cancelled or unreadable refuses; an automatic run decides on the CURRENT tip
+#     (so a cancelled pending run loses nothing) and skips a tip that already carries a successful
+#     "spj/production-deploy" status; by hand, anything but success on the tip refuses);
+#   - the "production" environment lets the job go on (the owner as required reviewer).
+# Deploy runs wait in line (queue: max); the server check has its own group. The server side
+# (deploy.sh behind the deploy-key gate) checks the commit again, locks, backs up, migrates, verifies
+# and records each attempt; a busy server (exit 75) is retried.
+name: Deploy to production
+
+on:
+  workflow_run:
+    workflows: ["CI", "Production deploy scripts (INFRA-01)"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Full 40-character commit of main (must be the tip, with CI and infrastructure scenarios passed)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  statuses: read
+
+# Every deploy run (automatic or by hand) waits in line: "queue: max" keeps up to 100 pending runs
+# instead of the default, where a newer pending run cancels the older one. The read-only server check
+# has its own group, so it can never take a pending deploy's place either.
+concurrency:
+  group: production-deploy
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: CI and scenarios passed on the exact tip of main
+    if: >-
+      vars.SPJ_DEPLOY_ENABLED == 'true' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.gate.outputs.sha }}
+      decision: ${{ steps.gate.outputs.decision }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check both workflows on the commit
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_PATH: ${{ github.event.workflow_run.path }}
+          INPUT_SHA: ${{ inputs.commit }}
+        run: |
+          set -u
+          tip=$(gh api "repos/$REPO/commits/main" --jq .sha) || tip=
+          # An automatic run decides on the tip of main as it is NOW, whichever commit's workflow
+          # started it: GitHub may cancel an older pending run of this group, and the run that stays
+          # must still deploy the newest eligible commit.
+          if [ "$EVENT" = workflow_dispatch ]; then sha=$INPUT_SHA mode=manual; else
+            sha=$tip mode=auto
+            echo "started by $RUN_PATH for $RUN_SHA; deciding on the tip $tip"
+          fi
+          printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$' || { echo "not a full commit"; exit 1; }
+          d=$(mktemp -d)
+          gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&branch=main&event=push&per_page=50" > "$d/ci.json" || echo '{}' > "$d/ci.json"
+          gh api "repos/$REPO/actions/workflows/infra.yml/runs?head_sha=$sha&branch=main&event=push&per_page=50" > "$d/infra.json" || echo '{}' > "$d/infra.json"
+          gh api "repos/$REPO/commits/$sha/statuses?per_page=100" > "$d/statuses.json" || rm -f "$d/statuses.json"
+          rc=0
+          out=$(sh deploy/production/ci-gate.sh "$mode" "$sha" "$tip" "$d/ci.json" "$d/infra.json" "$d/statuses.json") || rc=$?
+          echo "$out"
+          decision=$(printf '%s\n' "$out" | sed -n 's/^DECISION=//p')
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+          # deploy, wait (the other workflow's completion checks again) and skip (stale, or already
+          # deployed) end green; only a refusal is red.
+          case "$rc" in 0 | 3 | 4) exit 0 ;; *) exit 1 ;; esac
+
+  deploy:
+    name: Deploy the tested commit
+    needs: gate
+    if: needs.gate.outputs.decision == 'deploy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      statuses: write
+    environment:
+      name: production
+      url: https://app.spjlive.com
+    steps:
+      - name: SSH settings (strict host key, deploy key)
+        env:
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          [ -n "$KNOWN" ] || { echo "VPS_KNOWN_HOSTS is empty"; exit 1; }
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/spj_deploy && chmod 600 ~/.ssh/spj_deploy
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
+      - name: Deploy on the server (through the deploy-key gate)
+        id: deploy
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          SHA: ${{ needs.gate.outputs.sha }}
+          RUN_ID: ${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          # A run started by hand says so: only then may the server bring back a commit that was
+          # rolled back by hand (its durable rollback guard; GitHub's status plays no part there).
+          how=; [ "$EVENT" = workflow_dispatch ] && how=" manual"
+          # Exit 75 from the server: another deploy, restore, rollback or resolve holds the lock. Wait
+          # and try again (up to 30 minutes), so this deploy is delayed, not lost.
+          for attempt in $(seq 30); do
+            rc=0
+            ssh -i ~/.ssh/spj_deploy -p "${VPS_PORT:-22}" -o IdentitiesOnly=yes -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+              -o ConnectTimeout=20 -o ServerAliveInterval=30 "$VPS_USER@$VPS_HOST" "deploy $SHA $RUN_ID$how" || rc=$?
+            [ "$rc" = 75 ] || exit "$rc"
+            echo "the server is busy (attempt $attempt of 30); trying again in 60 seconds"
+            sleep 60
+          done
+          echo "the server stayed busy for 30 minutes"; exit 75
+      - name: Record the deployed commit (status spj/production-deploy)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ needs.gate.outputs.sha }}
+          RESULT: ${{ steps.deploy.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          case "$RESULT" in success) st=success ;; *) st=failure ;; esac
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f state="$st" -f context=spj/production-deploy \
+            -f description="deploy $RESULT" -f target_url="$RUN_URL" >/dev/null || echo "could not record the status"
+      - name: Server status after the deploy
+        if: always()
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          ssh -i ~/.ssh/spj_deploy -p "${VPS_PORT:-22}" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            -o ConnectTimeout=20 "$VPS_USER@$VPS_HOST" status || true
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/spj_deploy

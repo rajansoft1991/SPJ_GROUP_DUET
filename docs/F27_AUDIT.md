@@ -31,7 +31,7 @@ users, local mail sink; in the CI step "B05 evidence". The IST display is checke
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Role created by one admin and edited by another: two entries with their own actor, company, `success`, the request id sent with each request and the time; a wrong password is recorded as `failed` with its request id | pass |
+| 1 | Role created by one admin and edited by another: two entries with their own actor, company, `success`, the server-issued `X-Request-ID` returned with each response and the time. A wrong password is recorded as `failed` with its own server-issued ID. Client IDs are ignored | pass |
 | 2 | Password, token, one-time code and a nested secret given as details are stored as `[redacted]`; other details kept | pass |
 | 3 | `UPDATE`, `DELETE` and `TRUNCATE` on the trail as the database owner are refused; the count is unchanged | pass |
 | 4 | With the audit store failing: a role change fails and no role is saved; an export is refused; reading roles works; sign-in goes on; failures counted; alert mail reaches the super admin; the spool holds the entries; after the store recovers, reconcile writes them (the role entry as `failed`, the sign-in as it happened) and closes the spool | pass |

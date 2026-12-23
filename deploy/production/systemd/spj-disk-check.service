@@ -1,0 +1,8 @@
+# Disk usage warning for SPJ_GROUP_DUET (INFRA-01). Writes to the journal and to
+# /var/log/spj-group-duet/disk.log when a watched filesystem is above 80% or under 10 GB free.
+[Unit]
+Description=SPJ_GROUP_DUET disk usage check
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/spj-group-duet/deploy/production/disk-check.sh

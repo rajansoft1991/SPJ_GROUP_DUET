@@ -1,0 +1,160 @@
+# SPJ_GROUP_DUET production overlay (INFRA-01). Used together with ../docker-compose.yml:
+#
+#   COMPOSE_FILE=deploy/docker-compose.yml:deploy/production/compose.prod.yml
+#   COMPOSE_ENV_FILES=/var/lib/spj-group-duet/config/compose.env,/var/lib/spj-group-duet/secrets/compose.env
+#
+# deploy/production/spj-ops and deploy.sh set both. Never run the base file alone on the server.
+#
+# What changes against the base file:
+# - The API serves with the runtime login (F10, not a superuser, no BYPASSRLS, owns nothing) and
+#   backs up and restores with the maintenance login. The owner's password is never given to a
+#   serving container: deploy.sh passes MIGRATION_DATABASE_URL only to the one-off release run.
+# - Settings and secrets come from /var/lib/spj-group-duet, outside the Git checkout.
+# - Backups go to /var/lib/spj-group-duet/backups; the backup service uses the production script
+#   (daily custom and plain SQL dumps, checks, retention, disk check) as the maintenance login.
+# - Only Caddy publishes ports (80, 443). db, api and web stay on the private compose network.
+# - Health checks, restart policies, memory and CPU limits and log rotation on every service.
+# - Images are tagged by commit (SPJ_API_TAG, SPJ_WEB_TAG, default latest; deploy.sh moves latest).
+name: spj
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  db:
+    environment:
+      TZ: Asia/Kolkata
+    # Tuned for the 4 CPU / 16 GB server; PostgreSQL gets about a quarter of the memory as buffers.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=2GB
+      - -c
+      - effective_cache_size=8GB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=512MB
+      - -c
+      - max_connections=150
+      - -c
+      - wal_compression=on
+      - -c
+      - log_min_duration_statement=2000
+      - -c
+      - password_encryption=scram-sha-256
+    shm_size: "1g"
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: "3.0"
+          memory: 6g
+    logging: *logging
+
+  api:
+    image: ${SPJ_IMAGE_PREFIX:-spj}-api:${SPJ_API_TAG:-latest}
+    pull_policy: never
+    # deploy/.env is not used on the production server.
+    env_file: !override
+      - ${SPJ_CONFIG_DIR:-/var/lib/spj-group-duet/config}/api.env
+      - ${SPJ_SECRETS_DIR:-/var/lib/spj-group-duet/secrets}/api.env
+    environment:
+      DATABASE_URL: postgres://${SPJ_RUNTIME_USER:-spj_runtime}:${SPJ_RUNTIME_PASSWORD:?set SPJ_RUNTIME_PASSWORD in secrets/compose.env}@db:5432/spj?sslmode=disable
+      MAINTENANCE_DATABASE_URL: postgres://${SPJ_MAINTENANCE_USER:-spj_maintenance}:${SPJ_MAINTENANCE_PASSWORD:?set SPJ_MAINTENANCE_PASSWORD in secrets/compose.env}@db:5432/spj?sslmode=disable&options=-c%20role%3D${SPJ_OWNER_USER:-spj_owner}
+      SEED_DEMO: "false"
+      COOKIE_SECURE: "true"
+      REQUIRE_SERVER_PROFILE: "true"
+    volumes: !override
+      - ${SPJ_BACKUP_DIR:-/var/lib/spj-group-duet/backups}:/backups
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/v1/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 60s
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2g
+    logging: *logging
+
+  web:
+    image: ${SPJ_IMAGE_PREFIX:-spj}-web:${SPJ_WEB_TAG:-latest}
+    pull_policy: never
+    depends_on: !override
+      api:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/login >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1g
+    logging: *logging
+
+  caddy:
+    # 80 and 443 on the server; the scenario tests move them (SPJ_HTTP_PORT, SPJ_HTTPS_PORT).
+    ports: !override
+      - "${SPJ_HTTP_PORT:-80}:80"
+      - "${SPJ_HTTPS_PORT:-443}:443"
+      - "${SPJ_HTTPS_PORT:-443}:443/udp"
+    volumes: !override
+      - ./production/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    # Caddy keeps answering (a maintenance page) while api and web are stopped for a release.
+    depends_on: !reset []
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2019/config/ >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256m
+    logging: *logging
+
+  backup:
+    environment: !override
+      PGHOST: db
+      PGDATABASE: spj
+      PGUSER: ${SPJ_MAINTENANCE_USER:-spj_maintenance}
+      PGPASSWORD: ${SPJ_MAINTENANCE_PASSWORD:?set SPJ_MAINTENANCE_PASSWORD in secrets/compose.env}
+      PGOPTIONS: -c role=${SPJ_OWNER_USER:-spj_owner}
+      BACKUP_TIME: ${BACKUP_TIME:-02:30}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      PRERELEASE_KEEP_DAYS: ${PRERELEASE_KEEP_DAYS:-30}
+      PLAIN_KEEP_DAYS: ${PLAIN_KEEP_DAYS:-14}
+      BACKUP_MIN_FREE_MB: ${BACKUP_MIN_FREE_MB:-4096}
+      TZ: Asia/Kolkata
+    volumes: !override
+      - ./production/backup.sh:/backup.sh:ro
+      - ${SPJ_BACKUP_DIR:-/var/lib/spj-group-duet/backups}:/backups
+      - ${SPJ_STATE_DIR:-/var/lib/spj-group-duet/state}:/state:ro
+    healthcheck:
+      # backup.sh health: the last daily backup succeeded within 26 hours and none failed since, or a
+      # genuinely new install is younger than 26 hours; read from /backups/meta, so a restart never resets it.
+      test: ["CMD", "/bin/sh", "/backup.sh", "health"]
+      interval: 5m
+      timeout: 10s
+      retries: 1
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+    logging: *logging

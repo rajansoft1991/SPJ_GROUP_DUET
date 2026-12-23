@@ -12,6 +12,13 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
  */
 const dirty = new Map<string, { stable: boolean }>();
 
+// A session that has ended cannot be kept open by cancelling the browser's
+// leave prompt. Ordinary context changes still go through confirmLeave.
+export function discardEndedSession() {
+  dirty.clear();
+  window.removeEventListener("beforeunload", onBeforeUnload);
+}
+
 function onBeforeUnload(e: BeforeUnloadEvent) {
   if (dirty.size) {
     e.preventDefault();
