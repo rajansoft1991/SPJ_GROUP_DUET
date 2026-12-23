@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ArrowRight, Database } from "lucide-react";
-import { useMasters, type MasterDashboard, type MasterRights } from "@/lib/masters";
+import { MASTER_RESOURCES, useMasters, type MasterDashboard, type MasterRights } from "@/lib/masters";
 import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
@@ -22,9 +22,12 @@ export function rightsLabel(can: MasterRights) {
  * group sees the same lists. Only masters the user may view are shown, and it never grants anything.
  */
 export function MasterDashboardView() {
+  const { perms } = useCompany();
+  // View on any one master opens the dashboard; the server lists only the masters the user may view.
+  const resource = MASTER_RESOURCES.find((r) => perms.permissions[r]?.includes("VIEW")) ?? "master.uom";
   return (
     <AdminPage
-      resource="master.uom"
+      resource={resource}
       section="Masters"
       title="Master Dashboard"
       description="Masters kept once for the whole group and shared by every company in it."

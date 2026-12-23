@@ -189,6 +189,7 @@ export const DESTINATIONS: Destination[] = [
   // until they are given; changing a list needs the right given at the group itself.
   d("admin", "masters", "group-master", { key: "masters.dashboard", title: "Master Dashboard", path: "masters", resource: "master.uom", icon: Database, description: "The group's shared masters, with what each holds and what you may change." }),
   d("admin", "masters", "group-master", { key: "masters.units", title: "Units of measure", path: "masters/units", resource: "master.uom", icon: Ruler, description: "Units such as NOS, KGS and LTR, one list for every company of the group." }),
+  d("admin", "masters", "group-master", { key: "masters.product-groups", title: "Product groups", path: "masters/product-groups", resource: "master.product_group", icon: FolderTree, description: "How products are grouped, one list for every company of the group." }),
   // Group Business (group administrators)
   d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, description: "The group's name and the whole tree from categories down to branches." }),
   d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Top level such as Trading or Services, with default modules." }),
