@@ -14,7 +14,7 @@ pass=0 failn=0
 ok() { pass=$((pass + 1)); echo "PASS: $1"; }
 bad() { failn=$((failn + 1)); echo "FAIL: $1"; }
 check() { local _cn=$1; shift; if "$@"; then ok "$_cn"; else bad "$_cn"; fi; }
-cleanup() { docker rm -f "$id-db" "$id-sched" >/dev/null 2>&1; docker network rm "$id" >/dev/null 2>&1; docker run --rm -v "$T:/t" postgres:17-alpine rm -rf /t/b >/dev/null 2>&1; rm -rf "$T"; }
+cleanup() { docker rm -f "$id-db" "$id-sched" >/dev/null 2>&1; docker network rm "$id" >/dev/null 2>&1; docker run --rm -v "$T:/t" postgres:17-alpine rm -rf /t/b /t/bdir /t/state >/dev/null 2>&1; rm -rf "$T"; }
 trap cleanup EXIT
 
 marker='^time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z level=ERROR msg=backup_failed source=(scheduled|manual) stage=(directory|dump|ownership|publish|retention)$'
@@ -92,6 +92,97 @@ docker rm -f "$id-sched" >/dev/null 2>&1 || true
 check "scheduled dump failure emits one scheduled dump marker" bash -c "
 	[ \"\$(grep -Ec '$marker' $T/sched || true)\" = 1 ] && grep -q 'source=scheduled stage=dump' $T/sched && grep -q 'backup FAILED:' $T/sched"
 
+# Overlap on one shared volume: the scheduled dump holds the lock, the manual run clears its own
+# dedup and then fails. Each operation must keep its own marker.
+cat > "$T/fault/pg_dump" << 'SH'
+#!/bin/sh
+if [ "${FAULT:-}" = overlap ]; then
+	if [ ! -f /backups/meta/dump-started ]; then
+		echo started > /backups/meta/dump-started
+		sleep 6
+	fi
+	echo "pg_dump: connection failed for private-user" >&2
+	exit 1
+fi
+if [ "${FAULT:-}" = pg_dump ]; then
+	echo "pg_dump: connection failed for private-user" >&2
+	exit 1
+fi
+PATH=${PATH#/fault:} exec pg_dump "$@"
+SH
+chmod +x "$T/fault/pg_dump"
+bt=$(docker run --rm -e TZ=Asia/Kolkata postgres:17-alpine date +%H:%M)
+docker run --rm -v "$T:/t" postgres:17-alpine sh -c 'rm -rf /t/b; mkdir -p /t/b' >/dev/null
+docker rm -f "$id-sched" >/dev/null 2>&1 || true
+docker run -d --name "$id-sched" --network "$id" -e PGHOST="$id-db" -e PGUSER=spj -e PGPASSWORD=pw -e PGDATABASE=spj \
+	-e BACKUP_MIN_FREE_MB=1 -e TZ=Asia/Kolkata -e BACKUP_TIME="$bt" -e FAULT=overlap -v "$T/b:/backups" -v "$script:/backup.sh:ro" -v "$T/fault:/fault:ro" \
+	postgres:17-alpine sh -c 'export PATH=/fault:$PATH; sh /backup.sh' >/dev/null
+for _ in $(seq 1 30); do
+	docker run --rm -v "$T/b:/b" postgres:17-alpine test -f /b/meta/dump-started && break
+	sleep 1
+done
+docker run --rm --network "$id" -e PGHOST="$id-db" -e PGUSER=spj -e PGPASSWORD=pw -e PGDATABASE=spj \
+	-e BACKUP_MIN_FREE_MB=1 -e BACKUP_LOCK_WAIT=20 -e TZ=Asia/Kolkata -e FAULT=overlap -v "$T/b:/backups" -v "$script:/backup.sh:ro" -v "$T/fault:/fault:ro" \
+	postgres:17-alpine sh -c 'export PATH=/fault:$PATH; sh /backup.sh now' > "$T/manual" 2>&1 || true
+sleep 1
+docker logs "$id-sched" > "$T/sched" 2>&1 || true
+docker rm -f "$id-sched" >/dev/null 2>&1 || true
+check "overlapping scheduled and manual failures each emit their own marker" bash -c "
+	[ \"\$(grep -Ec '$marker' $T/sched || true)\" = 1 ] && grep -q 'source=scheduled stage=dump' $T/sched &&
+	[ \"\$(grep -Ec '$marker' $T/manual || true)\" = 1 ] && grep -q 'source=manual stage=dump' $T/manual"
+
+docker run --rm -v "$T:/t" postgres:17-alpine sh -c 'rm -rf /t/bdir; echo x > /t/bdir'
+docker run --rm -e BACKUP_MIN_FREE_MB=1 -e TZ=Asia/Kolkata -v "$T/bdir:/backups" -v "$script:/backup.sh:ro" \
+	postgres:17-alpine sh /backup.sh now > "$T/dir" 2>&1 || true
+check "directory creation failure emits one manual directory marker" bash -c "
+	[ \"\$(grep -Ec '$marker' $T/dir || true)\" = 1 ] && grep -q 'source=manual stage=directory' $T/dir && grep -q 'backup FAILED:' $T/dir"
+
+cat > "$T/fault/chown" << 'SH'
+#!/bin/sh
+if [ "${FAULT:-}" = chown ]; then case "$*" in */backups|*/backups/) echo "chown refused" >&2; exit 1 ;; esac; fi
+PATH=${PATH#/fault:} exec chown "$@"
+SH
+chmod +x "$T/fault/chown"
+docker run --rm -v "$T:/t" postgres:17-alpine sh -c 'rm -rf /t/b; mkdir -p /t/b' >/dev/null
+docker run --rm -e BACKUP_MIN_FREE_MB=1 -e TZ=Asia/Kolkata -e FAULT=chown -v "$T/b:/backups" -v "$script:/backup.sh:ro" -v "$T/fault:/fault:ro" \
+	postgres:17-alpine sh -c 'export PATH=/fault:$PATH; sh /backup.sh now' > "$T/own" 2>&1 || true
+check "ownership failure before the backup starts emits one manual ownership marker" bash -c "
+	[ \"\$(grep -Ec '$marker' $T/own || true)\" = 1 ] && grep -q 'source=manual stage=ownership' $T/own"
+
+cat > "$T/fault/rm" << 'SH'
+#!/bin/sh
+if [ "${FAULT:-}" = rm ]; then case "$*" in *spj-2000-*) echo "rm refused" >&2; exit 1 ;; esac; fi
+PATH=${PATH#/fault:} exec rm "$@"
+SH
+chmod +x "$T/fault/rm"
+docker run --rm -v "$T:/t" postgres:17-alpine sh -c 'rm -rf /t/b /t/state; mkdir -p /t/b/meta /t/b/plain /t/state
+	for i in 1 2 3 4 5; do f=/t/b/spj-2000-01-0${i}_023000.dump; echo x > $f; touch -d 2000-01-0$i $f; done'
+docker run --rm --network "$id" -e PGHOST="$id-db" -e PGUSER=spj -e PGPASSWORD=pw -e PGDATABASE=spj \
+	-e BACKUP_MIN_FREE_MB=1 -e TZ=Asia/Kolkata -e FAULT=rm -v "$T/b:/backups" -v "$T/state:/state" -v "$script:/backup.sh:ro" -v "$T/fault:/fault:ro" \
+	postgres:17-alpine sh -c 'export PATH=/fault:$PATH; sh /backup.sh prune' > "$T/prune" 2>&1 || true
+check "retention delete failure emits one manual retention marker and no success log" bash -c "
+	[ \"\$(grep -Ec '$marker' $T/prune || true)\" = 1 ] && grep -q 'source=manual stage=retention' $T/prune && ! grep -q 'backup: disk:' $T/prune"
+
+docker run --rm -v "$T:/t" postgres:17-alpine sh -c 'rm -rf /t/b; mkdir -p /t/b' >/dev/null
+docker run --rm --network "$id" -e PGHOST="$id-db" -e PGUSER=spj -e PGPASSWORD=pw -e PGDATABASE=spj \
+	-e BACKUP_MIN_FREE_MB=1 -e TZ=Asia/Kolkata -v "$T/b:/backups" -v "$script:/backup.sh:ro" \
+	postgres:17-alpine sh /backup.sh now > "$T/ok" 2>&1
+kept=$(docker run --rm -v "$T/b:/b" postgres:17-alpine sh -c 'ls /b/spj-2*.dump | wc -l')
+docker run --rm -v "$T:/t" postgres:17-alpine sh -c 'for i in 1 2 3 4 5; do f=/t/b/spj-2000-01-0${i}_023000.dump; echo x > $f; touch -d 2000-01-0$i $f; done'
+docker run --rm --network "$id" -e PGHOST="$id-db" -e PGUSER=spj -e PGPASSWORD=pw -e PGDATABASE=spj \
+	-e BACKUP_MIN_FREE_MB=1 -e TZ=Asia/Kolkata -e FAULT=rm -v "$T/b:/backups" -v "$T/state:/state" -v "$script:/backup.sh:ro" -v "$T/fault:/fault:ro" \
+	postgres:17-alpine sh -c 'export PATH=/fault:$PATH; sh /backup.sh now' > "$T/dailyret" 2>&1 || true
+still=$(docker run --rm -v "$T/b:/b" postgres:17-alpine sh -c 'ls /b/spj-2*.dump | wc -l')
+check "daily retention failure keeps the published backup and emits one retention marker" bash -c "
+	[ \"\$(grep -Ec '$marker' $T/dailyret || true)\" = 1 ] && grep -q 'source=manual stage=retention' $T/dailyret && [ \"$still\" -gt \"$kept\" ] && ! grep -q 'backup: disk:' $T/dailyret"
+
+docker run --rm -v "$T:/t" postgres:17-alpine mkdir -p /t/state/FAILED
+docker run --rm --network "$id" -e PGHOST="$id-db" -e PGUSER=spj -e PGPASSWORD=pw -e PGDATABASE=spj \
+	-e BACKUP_MIN_FREE_MB=1 -e TZ=Asia/Kolkata -v "$T/b:/backups" -v "$T/state:/state" -v "$script:/backup.sh:ro" \
+	postgres:17-alpine sh /backup.sh prune > "$T/pause" 2>&1 || true
+check "intentional retention pause emits no failure marker" bash -c "
+	grep -q 'pruning paused' $T/pause && [ \"\$(grep -Ec '$marker' $T/pause || true)\" = 0 ]"
+
 if [ -n "${SUPPORT_BIN:-}" ]; then
 	run pg_dump now
 	printf '%s\n' "$old" > "$T/old.log"
@@ -104,6 +195,11 @@ if [ -n "${SUPPORT_BIN:-}" ]; then
 		ok "corrected format reaches the designated test receiver"
 	else
 		bad "corrected format did not reach the designated test receiver"
+	fi
+	if "$SUPPORT_BIN" -support < "$T/manual" > "$T/ov.bundle" 2> "$T/ov.recv" && grep -q '"source":"manual"' "$T/ov.recv" && grep -q '"stage":"dump"' "$T/ov.recv" && "$SUPPORT_BIN" -support < "$T/prune" > "$T/rt.bundle" 2> "$T/rt.recv" && grep -q '"stage":"retention"' "$T/rt.recv"; then
+		ok "overlap and retention markers reach the designated test receiver"
+	else
+		bad "overlap or retention marker did not reach the designated test receiver"
 	fi
 fi
 

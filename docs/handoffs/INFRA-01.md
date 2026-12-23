@@ -6,7 +6,7 @@ Never put secrets, passwords, tokens or real business data here.
 |---|---|
 | Task, branch and PR | INFRA-01, `infra/production-ci-cd`, PR "INFRA-01: Secure Production Deployment and Automated CI/CD" |
 | Current developer and reviewer | CURSOR-20261222-infra46 since 2026-12-22T17:00:15Z, taking over from CURSOR-R10-46. Independent review is still required. The author cannot approve. |
-| Previous pushed full SHA | `95d00fa8e22aca1c460186403cc8929df352747e`. This checkpoint aligns production backup failure events with the F31 support collector. The reviewed head before this correction is that SHA. |
+| Previous pushed full SHA | `8c3afa320bddb6d9ddf205bed967c1e21a7b1e95`. This checkpoint keeps alert dedup local to one backup operation and sends early directory, ownership, lock and retention failures to the collector. |
 | Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44) |
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
@@ -22,7 +22,17 @@ Never put secrets, passwords, tokens or real business data here.
 | Owner decisions, Correction Round 10 | 2026-12-20, Rajan reassigned development to CURSOR-R10-46 on PR 46 from reviewed head `9dd02a3de31edc59d81f02022c046c50ad77166c`. Round 9 finished; Codex verdict HOLD. Fix four findings (durable restore/rollback blocking, staging OID binding, confirmed offsite retention minima, strict paired backup health) with old FAIL / new PASS regressions. Same limits: no merge, VPS, deployment, real data, live keys, secrets or settings; automatic deploy off; no self-approval. |
 | Decisions still needed | (1) independent review and merge; (2) the owner's first server check; (3) staging first or production directly; (4) off-server storage provider; (5) turning on automatic deploy. RPO 15 min, RTO 2 h, off-server recovery evidence, F02 and F28 stay separate pending items. |
 
-## Current checkpoint (backup alert contract, from 95d00fa)
+## Current checkpoint (operation-local backup alerts, from 8c3afa3)
+
+Isolated synthetic fixtures only. #45 stays frozen at `8254836a5f4c17966bf8c792f7104b4f5ffd049b`. Main stays `c9b2e5196fb76d510d52790ade233be29584f1b8`. Automatic deploy stays off.
+
+On `8c3afa3`, every operation shared `/backups/meta/.backup-alerted` and cleared it before the lock. A scheduled failure wrote the marker, then a waiting manual failure was suppressed. Reproduced on a shared synthetic volume: scheduled marker 1, manual marker 0. A directory creation failure and a retention delete failure both exited without a collector marker.
+
+Dedup is now a file unique to the operation, inherited by nested shells, and reset for each scheduled cycle. The marker is written before that file, so a metadata write failure cannot hide the alert. `mkdir`, `chown` and lock-file open failures emit one marker. A retention delete failure returns non-zero, emits one retention marker, and does not print the later disk log. A published backup stays in place. An intentional retention pause still emits no marker. Success still emits none.
+
+Local: old overlap reproduced as above. New `backup-alert-tests.sh` 13/13, and 16/16 with the frozen #45 collector, including overlap, directory, ownership, retention and pause. Overlap and retention markers reached the test receiver. `backup-tests.sh` 69/69. ShellCheck clean.
+
+## Previous checkpoint (backup alert contract, from 95d00fa)
 
 Isolated synthetic fixtures only. #45 stays frozen at `8254836a5f4c17966bf8c792f7104b4f5ffd049b`. Main stays `c9b2e5196fb76d510d52790ade233be29584f1b8`. Combined proof is a disposable local tree and is not a GitHub check. Automatic deploy stays off.
 

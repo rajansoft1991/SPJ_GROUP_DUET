@@ -134,23 +134,25 @@ health() {
 }
 if [ "${1:-}" = health ]; then health; exit $?; fi
 
-mkdir -p "$B/plain" "$B/meta"
-chown "$API_UID:$API_UID" "$B"
-# A genuinely new install (no backup evidence, no daily dump): the start of its grace period, once.
-daily_exists() { for f in "$B"/spj-*.dump; do [ -e "$f" ] && managed daily "$(basename "$f")" && return 0; done; return 1; }
-if [ ! -e "$B/meta/installed-at" ] && [ ! -L "$B/meta/installed-at" ] && [ ! -e "$B/meta/last-daily-ok" ] && [ ! -e "$B/meta/last-daily-failed" ] &&
-	! daily_exists; then
-	(set -C; echo "epoch=$(date +%s)" > "$B/meta/installed-at") 2>/dev/null || true
-fi
-
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S %Z') backup: $*"; }
 # fail STAGE TEXT: the human line stays on stderr. One structured marker per operation is what the
 # support collector accepts. STAGE is only directory, dump, ownership, publish or retention. The
-# marker never carries TEXT, a path, a size or a database message. A second fail in the same
-# operation keeps the human line and does not send another alert.
+# marker never carries TEXT, a path, a size or a database message. Dedup is local to this operation:
+# a file unique to this process, inherited by nested shells, and never shared with another operation.
+# The marker is written before that file, so a metadata write failure cannot hide the alert.
 source=scheduled
-alert_mark=$B/meta/.backup-alerted
-begin_alert() { rm -f "$alert_mark"; }
+case "${1:-}" in
+	now|predeploy|prune|verify) source=manual ;;
+esac
+alert_sent=0
+alert_mark=
+begin_alert() {
+	alert_sent=0
+	[ -z "$alert_mark" ] || rm -f "$alert_mark"
+	alert_mark=$(mktemp /tmp/spj-backup-alert.XXXXXX 2>/dev/null) || alert_mark=
+	[ -z "$alert_mark" ] || rm -f "$alert_mark"
+}
+end_alert() { [ -z "$alert_mark" ] || rm -f "$alert_mark"; alert_mark=; alert_sent=0; }
 fail() {
 	stage=$1
 	shift
@@ -159,11 +161,25 @@ fail() {
 		directory|dump|ownership|publish|retention) ;;
 		*) stage=dump ;;
 	esac
-	[ -e "$alert_mark" ] && return 0
-	: > "$alert_mark" 2>/dev/null || true
+	if [ "$alert_sent" = 1 ] || { [ -n "$alert_mark" ] && [ -e "$alert_mark" ]; }; then
+		return 1
+	fi
+	alert_sent=1
 	printf '\ntime=%s level=ERROR msg=backup_failed source=%s stage=%s\n' \
 		"$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$source" "$stage" >&2
+	[ -z "$alert_mark" ] || : > "$alert_mark" 2>/dev/null || true
+	return 1
 }
+begin_alert
+mkdir -p "$B/plain" "$B/meta" || { fail directory "cannot create the backup folders"; end_alert; exit 1; }
+chown "$API_UID:$API_UID" "$B" || { fail ownership "cannot give the backup folder to the API user"; end_alert; exit 1; }
+# A genuinely new install (no backup evidence, no daily dump): the start of its grace period, once.
+daily_exists() { for f in "$B"/spj-*.dump; do [ -e "$f" ] && managed daily "$(basename "$f")" && return 0; done; return 1; }
+if [ ! -e "$B/meta/installed-at" ] && [ ! -L "$B/meta/installed-at" ] && [ ! -e "$B/meta/last-daily-ok" ] && [ ! -e "$B/meta/last-daily-failed" ] &&
+	! daily_exists; then
+	(set -C; echo "epoch=$(date +%s)" > "$B/meta/installed-at") 2>/dev/null || true
+fi
+
 
 free_mb() { df -Pm "$B" | awk 'NR==2 {print $4}'; }
 db_mb() { psql -X -Atc "SELECT (pg_database_size(current_database()) / 1048576)::int" 2>/dev/null || echo 0; }
@@ -319,9 +335,9 @@ $keep
 $f
 "*) continue ;; esac
 		if protected "$name"; then log "kept (protected): $name"; continue; fi
-		rm -f "$f" "$B/meta/$name.sha256"
+		rm -f "$f" "$B/meta/$name.sha256" || exit 1
 		log "removed after $days days: $name"
-	done
+	done || return 1
 }
 prune() {
 	# While a deploy failure is open (or the state folder cannot be read), nothing is pruned: the
@@ -363,12 +379,12 @@ prune() {
 		log "pruning paused: a deploy marker is a link"
 		return 0
 	fi
-	prune_kind "$B" daily "${BACKUP_KEEP_DAYS:-14}"
-	prune_kind "$B" predeploy "${PRERELEASE_KEEP_DAYS:-30}"
-	prune_kind "$B" release "${PRERELEASE_KEEP_DAYS:-30}"
-	prune_kind "$B/plain" plain "${PLAIN_KEEP_DAYS:-14}"
-	find "$B" "$B/plain" -maxdepth 1 -type f \( -name '*.part' -o -name '*.tmp.??????' \) -mtime +0 -delete
-	find "$B/meta" -maxdepth 1 -type f -name '.*.sha256.??????' -mtime +0 -delete
+	prune_kind "$B" daily "${BACKUP_KEEP_DAYS:-14}" || return 1
+	prune_kind "$B" predeploy "${PRERELEASE_KEEP_DAYS:-30}" || return 1
+	prune_kind "$B" release "${PRERELEASE_KEEP_DAYS:-30}" || return 1
+	prune_kind "$B/plain" plain "${PLAIN_KEEP_DAYS:-14}" || return 1
+	find "$B" "$B/plain" -maxdepth 1 -type f \( -name '*.part' -o -name '*.tmp.??????' \) -mtime +0 -delete || return 1
+	find "$B/meta" -maxdepth 1 -type f -name '.*.sha256.??????' -mtime +0 -delete || return 1
 	log "disk: $(free_mb) MB free in $B"
 }
 
@@ -384,13 +400,14 @@ free_name() {
 # locked CMD...: one backup operation at a time (daily, now, predeploy, prune); waits up to
 # BACKUP_LOCK_WAIT seconds (default 3600) for another one to finish.
 locked() {
+	( : ) 8>"$B/meta/.lock" || { fail directory "cannot open the backup lock"; return 1; }
 	( w=0
 	  # BusyBox flock has no wait time: try every 2 seconds.
 	  until flock -n 8; do
 		w=$((w + 2)); [ "$w" -le "${BACKUP_LOCK_WAIT:-3600}" ] || { fail directory "another backup operation is still running"; exit 1; }
 		sleep 2
 	  done
-	  "$@" ) 8>"$B/meta/.lock"
+	  "$@" ) 8>"$B/meta/.lock" || return 1
 }
 
 daily() {
@@ -407,7 +424,10 @@ daily() {
 	if ! { echo "$rec" > "$B/meta/last-daily-ok.tmp" && mv -f "$B/meta/last-daily-ok.tmp" "$B/meta/last-daily-ok" && [ "$(cat "$B/meta/last-daily-ok")" = "$rec" ]; }; then
 		fail publish "could not write the daily success marker"; rm -f "$B/meta/last-daily-ok.tmp"; return 1
 	fi
-	prune || fail retention "pruning after the daily backup failed (the backup itself is in place)"
+	if ! prune; then
+		fail retention "pruning after the daily backup failed (the backup itself is in place)"
+		return 1
+	fi
 }
 # daily_run: a daily backup that did not complete is recorded (meta/last-daily-failed), so the
 # health check reports it until a later daily backup succeeds.
@@ -419,14 +439,11 @@ daily_run() {
 }
 
 case "${1:-}" in
-	now|predeploy|prune|verify) source=manual ;;
-esac
-case "${1:-}" in
-	now) begin_alert; daily_run; exit $? ;;
+	now) begin_alert; daily_run; rc=$?; end_alert; exit $rc ;;
 	predeploy)
 		begin_alert
 		sha=${2:-}
-		case "$sha" in *[!0-9a-f]* | "") fail directory "predeploy needs the commit (hex)"; exit 2 ;; esac
+		case "$sha" in *[!0-9a-f]* | "") fail directory "predeploy needs the commit (hex)"; end_alert; exit 2 ;; esac
 		predeploy() {
 			space_ok || return 1
 			name=$(free_name "$B" "spj-predeploy-$(stamp)-$(printf '%.12s' "$sha")" dump) || return 1
@@ -435,9 +452,9 @@ case "${1:-}" in
 			[ -s "$B/$name" ] && verify "$B/$name" || { fail publish "$name is not published"; return 1; }
 			echo "BACKUP=$name"
 		}
-		locked predeploy; exit $? ;;
-	prune) begin_alert; locked prune; exit $? ;;
-	verify) begin_alert; verify "${2:?file}" "${3:-}" && log "ok: $2"; exit $? ;;
+		locked predeploy; rc=$?; end_alert; exit $rc ;;
+	prune) begin_alert; if locked prune; then end_alert; exit 0; fi; fail retention "pruning failed"; end_alert; exit 1 ;;
+	verify) begin_alert; verify "${2:?file}" "${3:-}" && log "ok: $2"; rc=$?; end_alert; exit $rc ;;
 	"") ;;
 	*) echo "usage: backup.sh [now | predeploy SHA | prune | verify FILE [AS] | health]" >&2; exit 2 ;;
 esac
@@ -447,6 +464,7 @@ while true; do
 	if [ "$(date +%H:%M)" = "${BACKUP_TIME:-02:30}" ]; then
 		begin_alert
 		daily_run || true
+		end_alert
 		sleep 61
 	fi
 	sleep 20
