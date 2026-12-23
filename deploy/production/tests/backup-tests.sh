@@ -275,6 +275,23 @@ in_b "printf 'epoch=%s custom=%s plain=%s\n' \"\$(date +%s)\" '$c2' '$p2' > /b/m
 hc
 check "health: same-second pair with matching -2 suffix: healthy" healthy
 
+# A plain file alone can occupy the base name. Both new outputs must take one free stem.
+fresh_b
+in_b 'mkdir -p /b/plain /b/meta; printf "prior-plain\n" > /b/plain/spj-2030-05-01_000000.sql.gz; sha256sum /b/plain/spj-2030-05-01_000000.sql.gz | cut -d" " -f1 > /b/prior.sha'
+FIXED_STAMP=2030-05-01_000000 KEEP=1 run "" now
+check "plain-only collision: daily exit 0" bash -c "[ \$(cat $T/rc) = 0 ]"
+pair=$(in_b 'test -s /b/spj-2030-05-01_000000-2.dump && test -s /b/plain/spj-2030-05-01_000000-2.sql.gz && test ! -e /b/spj-2030-05-01_000000.dump && echo same')
+check "plain-only collision: both new files use the same -2 suffix" test "$pair" = same
+prior=$(in_b 'got=$(sha256sum /b/plain/spj-2030-05-01_000000.sql.gz | cut -d" " -f1); want=$(cat /b/prior.sha); [ "$got" = "$want" ] && grep -qx prior-plain /b/plain/spj-2030-05-01_000000.sql.gz && echo same')
+check "plain-only collision: the prior plain file is unchanged" test "$prior" = same
+hc
+check "plain-only collision: health passes" healthy
+fresh_b
+in_b 'mkdir -p /b/plain /b/meta; for sfx in "" -2 -3 -4 -5 -6 -7 -8 -9; do printf "kept\n" > /b/plain/spj-2030-05-02_000000$sfx.sql.gz; done'
+FIXED_STAMP=2030-05-02_000000 KEEP=1 run "" now
+kept=$(in_b 'n=0; for sfx in "" -2 -3 -4 -5 -6 -7 -8 -9; do grep -qx kept /b/plain/spj-2030-05-02_000000$sfx.sql.gz && n=$((n+1)); done; dumps=$(ls /b/spj-*.dump 2>/dev/null | wc -l); marker=nomarker; [ ! -e /b/meta/last-daily-ok ] || marker=marker; echo "$n $dumps $marker"')
+check "exhausted names: daily fails, one alert, no success record, existing plain files kept" bash -c "[ \$(cat $T/rc) != 0 ] && [ \$(grep -c 'msg=backup_failed' $T/out) = 1 ] && [ '$kept' = '9 0 nomarker' ]"
+
 # Correction Round 9: a checksum file must hold exactly one record for the selected file's own name,
 # and the selected bytes must have that digest. Both formats, two valid archives A and B.
 pair() { fresh_b; FIXED_STAMP=2030-02-01_000000 KEEP=1 run "" now; FIXED_STAMP=2030-02-02_000000 KEEP=1 run "" now; }

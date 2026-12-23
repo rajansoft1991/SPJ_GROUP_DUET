@@ -397,6 +397,17 @@ free_name() {
 	done
 	fail directory "no free name for $2.$3"; return 1
 }
+# free_pair STAMP: one stem whose daily dump, plain file and both checksum paths are all free.
+# Called under the lock, before either output is created, so the published pair keeps one identity.
+free_pair() {
+	for sfx in "" -2 -3 -4 -5 -6 -7 -8 -9; do
+		stem="spj-$1$sfx"
+		[ -e "$B/$stem.dump" ] || [ -e "$B/plain/$stem.sql.gz" ] ||
+			[ -e "$B/meta/$stem.dump.sha256" ] || [ -e "$B/meta/$stem.sql.gz.sha256" ] ||
+			{ echo "$stem"; return 0; }
+	done
+	fail directory "no free name for spj-$1.dump"; return 1
+}
 # locked CMD...: one backup operation at a time (daily, now, predeploy, prune); waits up to
 # BACKUP_LOCK_WAIT seconds (default 3600) for another one to finish.
 locked() {
@@ -414,9 +425,10 @@ daily() {
 	space_ok || return 1
 	s=$(stamp)
 	# (cname and pname: the helpers below use n, m and sum for their own work.)
-	cname=$(free_name "$B" "spj-$s" dump) || return 1
+	stem=$(free_pair "$s") || return 1
+	cname=$stem.dump
+	pname=$stem.sql.gz
 	custom "$cname" || return 1
-	pname=$(free_name "$B/plain" "${cname%.dump}" sql.gz) || return 1
 	plain "$pname" || return 1
 	# The success marker (the service's health check reads it) only after both are published.
 	# It names the completed pair, so the health check can see that both are there (Correction Round 9).

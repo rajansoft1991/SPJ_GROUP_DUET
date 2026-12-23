@@ -6,7 +6,7 @@ Never put secrets, passwords, tokens or real business data here.
 |---|---|
 | Task, branch and PR | INFRA-01, `infra/production-ci-cd`, PR "INFRA-01: Secure Production Deployment and Automated CI/CD" |
 | Current developer and reviewer | CURSOR-20261222-infra46 since 2026-12-22T17:00:15Z, taking over from CURSOR-R10-46. Independent review is still required. The author cannot approve. |
-| Previous pushed full SHA | `e05d4963bfcf2fe3bae8b7aff312e5bc3ede6c1d`. Operation-local backup alerts. This checkpoint merges verified main `4ec2e2c6d26e91bb76cc76338ef82e34c9177483` into the PR branch. |
+| Previous pushed full SHA | `bb267ab53f0246382b8a19aa2c98dcf449656c19`. Main `4ec2e2c6d26e91bb76cc76338ef82e34c9177483` is integrated. This checkpoint gives one daily backup a single free publication stem. |
 | Started from main full SHA | `20e7faafa35d9c5c7198d0f63e4061a7f825512f` (merge of PR 44). Integrated main is `4ec2e2c6d26e91bb76cc76338ef82e34c9177483` (merge of PR 45). |
 | Scope | Infrastructure only: `deploy/production/**`, three new workflows, `docs/PRODUCTION.md`, small changes to `deploy/Caddyfile`, `deploy/restore.sh`, `deploy/rollback.sh`, `deploy/restore-db.sh`. No ERP business logic, no migration, no change to `ci.yml`, `README.md`, `backend/cmd/api/main.go` or `deploy/backup.sh` (all touched by the open B06 PR 45). |
 | Owner decisions received | 2026-12-19, owner's INFRA-01 spec (Phases 08-20) and "aapko jaha se lagta waha se suru kijiye". Every server step, automatic deploy, and real company/admin data waits for the owner's explicit yes. |
@@ -22,7 +22,17 @@ Never put secrets, passwords, tokens or real business data here.
 | Owner decisions, Correction Round 10 | 2026-12-20, Rajan reassigned development to CURSOR-R10-46 on PR 46 from reviewed head `9dd02a3de31edc59d81f02022c046c50ad77166c`. Round 9 finished; Codex verdict HOLD. Fix four findings (durable restore/rollback blocking, staging OID binding, confirmed offsite retention minima, strict paired backup health) with old FAIL / new PASS regressions. Same limits: no merge, VPS, deployment, real data, live keys, secrets or settings; automatic deploy off; no self-approval. |
 | Decisions still needed | (1) independent review and merge; (2) the owner's first server check; (3) staging first or production directly; (4) off-server storage provider; (5) turning on automatic deploy. RPO 15 min, RTO 2 h, off-server recovery evidence, F02 and F28 stay separate pending items. |
 
-## Current checkpoint (final integration of main 4ec2e2c)
+## Current checkpoint (one free stem for a daily pair)
+
+Isolated synthetic fixtures only. Head before this correction: `bb267ab53f0246382b8a19aa2c98dcf449656c19`. Main stays `4ec2e2c6d26e91bb76cc76338ef82e34c9177483`. CI on `bb267ab` passed 10/10. Infra run [51350043390](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/51350043390) had no failed job when reviewed; scenarios were still running. Automatic deploy stays off. F33 stays pending HTTPS staging.
+
+On `bb267ab`, `daily()` chose the dump name and the plain name separately. With only `plain/spj-2026-12-23_023000.sql.gz` present, the fixed-stamp run published `spj-2026-12-23_023000.dump` and `spj-2026-12-23_023000-2.sql.gz`, wrote `last-daily-ok`, and health rejected the pair. The prior plain file stayed unchanged. Empty and both-occupied controls already chose matching names.
+
+Under the existing lock, one free stem is chosen before either output is created. A stem is free only when the dump, the plain file and both checksum paths are free. Occupied candidates are skipped. Existing files stay. If no stem is free, the run fails with one directory alert and writes no success record. Health still requires identical publication IDs.
+
+Local on this correction: the same fixed-stamp plain-only fixture published matching `-2` names, left the prior plain file unchanged, and health passed. Empty and both-occupied controls matched. Exhausted names exited 1 with one alert and no success record. `backup-tests.sh` 74/74. ShellCheck clean. Alert tests were not changed.
+
+## Previous checkpoint (final integration of main 4ec2e2c)
 
 Isolated synthetic fixtures only. Main is `4ec2e2c6d26e91bb76cc76338ef82e34c9177483`, tree `535b7fb913dbedc9390d79b2add276ece5902baa`, identical to frozen #45 `8254836a5f4c17966bf8c792f7104b4f5ffd049b`. Main push CI [51347577368](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/51347577368) succeeded. The #45 exception stays limited to #45. F33 physical devices and native 200% zoom stay pending HTTPS staging. Automatic deploy stays off.
 
