@@ -17,7 +17,7 @@ Follow the [working rules](docs/CONTINUITY.md#the-workflow) once merged and veri
    The writer may review that writer's own PR: Cursor may review Cursor's work, and Duet may review Duet's work.
    Rajan may instead choose Duet or Codex to review Cursor, or Cursor or Codex to review Duet.
    A reviewer does not edit the candidate during the review. Only Rajan merges. Required checks must pass.
-   PENDING IDs (F02 and F28) receive no PASS or FAIL.
+   The PENDING ID F28 receives no PASS or FAIL. F02 is recorded in the [continuity procedure](docs/CONTINUITY.md#f02-branch-protection-verified-awaiting-merge-of-this-record).
 3. **Cloud only.** Use GitHub, isolated cloud checkouts and synthetic data. Keep project files, tests and databases off
    Rajan's PC. Verify the [branch map](docs/CONTINUITY.md#cloud-branches) before each edit. Each group keeps
    its original branch, Draft PR to `main` and handoff. No cross-PR copying or branch reuse with open work.

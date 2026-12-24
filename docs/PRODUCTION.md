@@ -544,7 +544,7 @@ stand-in API image): the same, scenarios 154 of 154. The same tests against the 
 - **Off-server copies already recorded are checked by size on later runs**, not read back each time (a full read-back happens when a copy is sent); a copy changed at the remote to the same size would be noticed only by a restore drill. The real `rclone` was tested on a disposable local-folder remote only (Correction Round 9).
 - **The staging database volume is removed by the owner**, not by any script (section 3, "From staging to production").
 - Monitoring is local (health checks, `deploy.log`, `disk.log`); no alert reaches a phone yet.
-- Branch protection on main is still deferred (F02, owner-accepted risk); the deploy workflow's checks do not replace it.
+- Branch protection on main is recorded in the [F02 record](CONTINUITY.md#f02-branch-protection-verified-awaiting-merge-of-this-record) (VERIFIED, awaiting merge of that record). The deploy workflow's checks do not replace it.
 - F28 (staging) is satisfied only after the first staging deploy on the real server.
 
 ## Activation checklist
@@ -565,4 +565,4 @@ Each line waits for the owner's explicit approval. Nothing below has been done y
 
 Separate pending decisions or checks, not covered by this PR: RPO 15 minutes (WAL archiving and point-in-time
 recovery), RTO 2 hours (needs a timed restore drill on the real server), off-server recovery evidence, F02
-branch protection, F28 staging.
+branch protection (VERIFIED, awaiting merge of the record), F28 staging.

@@ -354,19 +354,32 @@ interrupted push or a description that was not updated, first compare them witho
 
 On 18 December 2026 Rajan chose to proceed with F29 and later B06 without a staging URL. F28 stays PENDING for development only. The risk is unverified browser, ingress, cookie and cache behaviour on the deployed topology. Record that risk without a PASS or FAIL. Do not release to production until an owner-approved HTTPS staging run with synthetic data and independent review closes F28. Use [the F28 checklist](F28_BROWSER_INGRESS.md). F29 does not stand in for staging. Owner merge and green main CI still apply before B06. A missing review does not block that merge. Carry both open risks into F35 if still pending.
 
-## F02 branch protection: pending, owner-accepted risk
+## F02 branch protection: verified, awaiting merge of this record
 
-F02 is **PENDING, not VERIFIED**. Rajan deferred the GitHub branch protection on 16 December 2026 and accepted the
-risk. Evidence read on 16 December 2026 at main `880c32d22052b160d013c359a14264f742709b5f`: main has no branch
-protection and no rulesets, so GitHub itself does not block direct pushes, force pushes or deletion of main; every
-agent works through one GitHub identity, so GitHub cannot tell agents apart or enforce independent approvals; CI runs
-on every pull request and on pushes to main.
+F02 is **VERIFIED, awaiting Rajan's merge decision**. It is not DONE until this record is on main and that main CI
+is green. Rajan deferred protection on 16 December 2026 and accepted the risk. On 24 December 2026 he applied
+repository ruleset `30409262` ("Main Branch Protection"). Cursor read the effective rules the same day at
+14:07 IST, with main at `3a2dec768be34f7bd38ccb1088808d4b44a8c7a6`.
 
-Until F02 is done, "no direct push to main" and "no force push" are workflow rules that every agent follows; GitHub
-does not enforce them. F02 is excluded from every PASS or FAIL verdict while it is PENDING. It does not block F03 to
-F06, the B01 review and merge, or the later batches; B01 continues from F03, and F02 stays PENDING after the B01
-merge. It becomes VERIFIED only when Rajan applies the protection and an agent reads the effective rules and records
-them; until then the F35 verdict lists it and Rajan decides on the risk there.
+Effective rules on `main`, from `GET /repos/rajansoft1991/SPJ_GROUP_DUET/rules/branches/main`:
+
+- Ruleset `30409262` is active and targets only `refs/heads/main`. It is the only repository ruleset.
+- Deletion of `main` is blocked.
+- Force push (`non_fast_forward`) is blocked.
+- Updates to `main` require a pull request. Required approving reviews are 0. Code-owner review, last-push
+  approval and review-thread resolution are off. Stale-review dismissal is off. Allowed merge methods are
+  merge, squash and rebase.
+- Required status checks are `Backend` and `Frontend`, both from GitHub Actions (integration `15368`). The
+  branch does not have to be up to date with `main` before merge (`strict` is false).
+- This session's bypass is `never`. The ruleset response did not include a bypass-actor list.
+
+Owner merge path: Rajan opens or uses a pull request, waits for `Backend` and `Frontend` to pass on the head,
+and merges. No second approval is required. GitHub documents that the extra approval for unattributed Copilot
+pull requests has no effect when the required approval count is 0.
+
+Real limit: Rajan and every agent still use one GitHub identity, `rajansoft1991`. GitHub cannot tell those
+actors apart and cannot enforce an independent approval. This record does not claim independent enforced
+approvals. Rajan remains the only person who merges.
 
 ## Example and agent prompts
 

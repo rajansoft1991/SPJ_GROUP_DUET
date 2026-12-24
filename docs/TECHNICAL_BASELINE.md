@@ -67,7 +67,7 @@ Backups hold every class above except the server secrets, and are useless for tw
 
 ## Current permissions
 
-- GitHub: one identity with full rights; no branch protection or rulesets (F02, PENDING with accepted risk).
+- GitHub: one identity with full rights. Ruleset `30409262` protects `main` (F02 VERIFIED, awaiting merge of the record): pull request required, `Backend` and `Frontend` required, deletion and force push blocked. Independent approvals are not enforced. See the [F02 record](CONTINUITY.md#f02-branch-protection-verified-awaiting-merge-of-this-record).
 - Database: the API runs as a superuser in every environment.
 - Application: roles give what; company and branch scope give where (decisions G1–G7 in `docs/ARCHITECTURE.md`).
 - Server: containers run as user 10001 for the API and web; Caddy and PostgreSQL use their images' defaults.
