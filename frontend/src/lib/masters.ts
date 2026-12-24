@@ -3,7 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { api } from "./api";
-import { useCompany } from "@/components/shell/context";
+import { useMasterScope } from "@/components/masters/scope";
 
 // Types of the /c/{companyId}/masters API (MASTER-02: group masters).
 
@@ -122,27 +122,27 @@ export const UNIT_ACTION: Record<string, string> = {
 };
 
 export function useMasters<T>(path: string, enabled = true) {
-  const { companyId } = useCompany();
+  const { key, base } = useMasterScope();
   return useQuery({
-    queryKey: ["masters", companyId, path],
-    queryFn: ({ signal }) => api<T>(`/c/${companyId}/masters/${path}`, { signal }),
+    queryKey: ["masters", key, path],
+    queryFn: ({ signal }) => api<T>(`${base}/${path}`, { signal }),
     enabled,
   });
 }
 
-/** Calls a masters endpoint of the current company and refreshes the master lists and item forms. */
+/** Calls a masters endpoint of the current company or group and refreshes the master lists and item forms. */
 export function useMastersCall() {
-  const { companyId } = useCompany();
+  const { key, base, inCompany } = useMasterScope();
   const qc = useQueryClient();
   const call = useCallback(
-    <T,>(path: string, method: "POST" | "PUT", body?: unknown) => api<T>(`/c/${companyId}/masters/${path}`, { method, body }),
-    [companyId],
+    <T,>(path: string, method: "POST" | "PUT", body?: unknown) => api<T>(`${base}/${path}`, { method, body }),
+    [base],
   );
   const refresh = useCallback(() => {
-    qc.invalidateQueries({ queryKey: ["masters", companyId] });
+    qc.invalidateQueries({ queryKey: ["masters", key] });
     // The item form lists the active units.
-    qc.invalidateQueries({ queryKey: ["inventory", companyId] });
-  }, [qc, companyId]);
+    if (inCompany) qc.invalidateQueries({ queryKey: ["inventory", key] });
+  }, [qc, key, inCompany]);
   return { call, refresh };
 }
 

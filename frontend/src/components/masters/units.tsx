@@ -13,11 +13,12 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
-import { useCompany } from "@/components/shell/context";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
-import { AdminPage, Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
+import { Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
 import { rightsLabel } from "./dashboard";
+import { MasterPage } from "./frame";
+import { useMasterScope } from "./scope";
 
 /**
  * Units of measure (MR-PRD-02): one list for every company of the group. Units are never deleted:
@@ -25,17 +26,16 @@ import { rightsLabel } from "./dashboard";
  * active again. The code cannot change after it is added.
  */
 export function UnitsView() {
-  const { href } = useCompany();
+  const { href } = useMasterScope();
   return (
-    <AdminPage
+    <MasterPage
       resource="master.uom"
-      section="Masters"
       title="Units of measure"
       description="One list for every company of the group. Items choose their unit from the active units."
       crumbs={[{ label: "Master Dashboard", href: href("masters") }, { label: "Units of measure" }]}
     >
       <UnitsBody />
-    </AdminPage>
+    </MasterPage>
   );
 }
 
@@ -335,7 +335,7 @@ function ChangedMeanwhile({ now, what }: { now: UnitState; what: string }) {
 }
 
 function UnitDialog({ unit, onClose }: { unit: UnitOfMeasure | null; onClose: () => void }) {
-  const { companyId } = useCompany();
+  const { base } = useMasterScope();
   const { call, refresh } = useMastersCall();
   const [code, setCode] = useState(unit?.code ?? "");
   const [name, setName] = useState(unit?.name ?? "");
@@ -365,7 +365,7 @@ function UnitDialog({ unit, onClose }: { unit: UnitOfMeasure | null; onClose: ()
       if (!unit && fieldErrors(e).code?.includes("already has the unit")) {
         const wantCode = code.trim().toUpperCase();
         const wantName = name.trim();
-        void api<UnitsResponse>(`/c/${companyId}/masters/units?status=all&q=${encodeURIComponent(wantCode)}`)
+        void api<UnitsResponse>(`${base}/units?status=all&q=${encodeURIComponent(wantCode)}`)
           .then((listed) => {
             if (listed.units.some((u) => u.code === wantCode && u.name === wantName)) {
               toast.success(`${wantCode} added for every company of the group.`);

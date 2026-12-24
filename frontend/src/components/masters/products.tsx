@@ -13,11 +13,12 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
-import { useCompany } from "@/components/shell/context";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
-import { AdminPage, Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
+import { Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
 import { rightsLabel } from "./dashboard";
+import { MasterPage } from "./frame";
+import { useMasterScope } from "./scope";
 
 /**
  * PM-01 Product Master: one product list for every company of the group. A product's name, kind,
@@ -25,24 +26,25 @@ import { rightsLabel } from "./dashboard";
  * from the review list, one at a time. Nothing is linked by a name match.
  */
 export function ProductsView() {
-  const { href } = useCompany();
+  const { href } = useMasterScope();
   return (
-    <AdminPage
+    <MasterPage
       resource="master.product"
-      section="Masters"
       title="Products"
       description="One product list for the group. Name, HSN, GST and unit are set here once; each company links its own items."
       crumbs={[{ label: "Master Dashboard", href: href("masters") }, { label: "Products" }]}
     >
       <ProductsBody />
-    </AdminPage>
+    </MasterPage>
   );
 }
 
 type Tab = "products" | "link";
 
 function ProductsBody() {
+  const { inCompany } = useMasterScope();
   const [tab, setTab] = useState<Tab>("products");
+  if (!inCompany) return <ProductList />;
   return (
     <div className="space-y-4">
       <Segmented

@@ -182,7 +182,7 @@ jobs:
         run: |
           go test -count=1 -v ./internal/masters/ | tee masters.log
           ../scripts/ci/require-ran.sh masters.log
-          ../scripts/ci/require-ran.sh masters.log TestUnitSharedAcrossCompaniesYearsAndBranch TestF61ListDates TestF58SharedIdentity TestF59DuplicateAndLockedCode TestF60DeactivateRestore TestF80ListDatesLoad
+          ../scripts/ci/require-ran.sh masters.log TestUnitSharedAcrossCompaniesYearsAndBranch TestF61ListDates TestF58SharedIdentity TestF59DuplicateAndLockedCode TestF60DeactivateRestore TestF80ListDatesLoad TestF57GroupMasters
       - name: Start-up preflight and sign-in key rotation on PostgreSQL 17 (F05, F06; must not skip)
         env:
           SPJ_REQUIRE_DB_TESTS: "1"

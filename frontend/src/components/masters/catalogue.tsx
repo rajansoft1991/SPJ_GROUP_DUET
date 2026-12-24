@@ -14,11 +14,12 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
-import { useCompany } from "@/components/shell/context";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
-import { AdminPage, Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
+import { Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
 import { rightsLabel } from "./dashboard";
+import { MasterPage } from "./frame";
+import { useMasterScope } from "./scope";
 
 /**
  * One UM-01 master (Product Group, Product Sub-Group, Product Category, Manufacturer or Packing
@@ -27,17 +28,16 @@ import { rightsLabel } from "./dashboard";
  */
 export function CatalogueView({ catalogueKey }: { catalogueKey: string }) {
   const spec = catalogue(catalogueKey);
-  const { href } = useCompany();
+  const { href } = useMasterScope();
   return (
-    <AdminPage
+    <MasterPage
       resource={spec.resource}
-      section="Masters"
       title={spec.title}
       description={spec.description}
       crumbs={[{ label: "Master Dashboard", href: href("masters") }, { label: spec.title }]}
     >
       <CatalogueBody spec={spec} />
-    </AdminPage>
+    </MasterPage>
   );
 }
 

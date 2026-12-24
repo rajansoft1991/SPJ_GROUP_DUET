@@ -59,15 +59,18 @@ type Product struct {
 	Locked      bool `json:"locked"`
 }
 
-func (h *Handler) productRoutes(r chi.Router) {
+func (h *Handler) productRoutes(r chi.Router, groupOnly bool) {
 	r.Route("/products", func(r chi.Router) {
 		r.Use(need(ResProduct))
 		r.Get("/", h.listProducts)
 		r.Post("/", h.createProduct)
 		r.Get("/choices", h.productChoices)
-		r.Get("/link-review", h.linkReview)
 		r.Put("/{productID}", h.updateProduct)
 		r.Get("/{productID}/history", h.productHistory)
+		if groupOnly {
+			return
+		}
+		r.Get("/link-review", h.linkReview)
 		r.Post("/{productID}/links", h.linkItem)
 		r.Post("/{productID}/links/{itemID}/unlink", h.unlinkItem)
 	})

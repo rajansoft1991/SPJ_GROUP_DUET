@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Harness, me, perms, world } from "@/test/world";
+import { GroupMastersContext } from "./scope";
 import { installServer } from "@/test/server";
 import type { MasterRights, UnitOfMeasure } from "@/lib/masters";
 import { resolveListDates } from "@/lib/list-dates";
@@ -73,6 +74,24 @@ describe("Master Dashboard", () => {
     show(<MasterDashboardView />, []);
     expect(screen.getByText("You cannot open Master Dashboard")).toBeTruthy();
     expect(server.calls).toHaveLength(0);
+  });
+
+  it("opens with no company chosen and links inside the group", async () => {
+    server.on("GET", /\/g\/g1\/masters\/$/, {
+      group: { id: "g1", name: "Synthetic Group", companies: 3 },
+      masters: [{ key: "uom", title: "Units of measure", path: "masters/units", active: 24, inactive: 1, can: VIEW }],
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <GroupMastersContext.Provider value={{ groupId: "g1", name: "Synthetic Group", permissions: { "master.uom": ["VIEW"] } }}>
+          <MasterDashboardView />
+        </GroupMastersContext.Provider>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Group: Synthetic Group")).toBeTruthy();
+    const card = document.querySelector("[data-master='uom']") as HTMLElement;
+    expect(within(card).getByRole("link", { name: /Open Units of measure/ }).getAttribute("href")).toBe("/g/g1/masters/units");
   });
 
   it("names the rights in plain words", () => {

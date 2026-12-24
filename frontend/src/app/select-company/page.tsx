@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Building2, Clock, LogOut, MapPin, Search, ShieldCheck, Star } from "lucide-react";
+import { Building2, Clock, Database, LogOut, MapPin, Search, ShieldCheck, Star } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { lastCompany, rememberCompany, useMe, useSignOut } from "@/lib/session";
 import { LEVEL_LABEL, type Company } from "@/lib/types";
@@ -55,6 +56,13 @@ export default function SelectCompanyPage() {
     [me.data, q],
   );
   const groups = byCategory(filtered);
+  const masterGroups = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const c of me.data?.companies ?? []) {
+      if (!seen.has(c.groupId)) seen.set(c.groupId, c.group);
+    }
+    return [...seen.entries()].map(([id, name]) => ({ id, name }));
+  }, [me.data]);
 
   const open = (c: Company) => {
     rememberCompany(c.id);
@@ -101,6 +109,21 @@ export default function SelectCompanyPage() {
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: 6 }).map((_, i) => (
               <Skeleton key={i} className="h-44 rounded-xl" />
+            ))}
+          </div>
+        )}
+
+        {masterGroups.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {masterGroups.map((g) => (
+              <Link
+                key={g.id}
+                href={`/g/${g.id}/masters`}
+                className="inline-flex items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm font-medium hover:border-primary/40"
+              >
+                <Database className="size-4" />
+                Master Dashboard · {g.name}
+              </Link>
             ))}
           </div>
         )}

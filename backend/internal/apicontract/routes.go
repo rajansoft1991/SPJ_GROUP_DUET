@@ -14,7 +14,7 @@ type Route struct {
 	Method string
 	Path   string // below /api/v1
 	Access string // public, session, password-current, mfa-ready
-	Scope  string // none or company
+	Scope  string // none, company or group
 	// Checked is true when a middleware on the route itself checks a permission
 	// (authz.Require or a module's own check). False routes check inside the handler, if at all.
 	Checked bool
@@ -42,6 +42,8 @@ func Classify(method, path string, middlewares []string) Route {
 			r.Access = "mfa-ready"
 		case strings.Contains(m, "authz.(*Engine).CompanyScope"):
 			r.Scope = "company"
+		case strings.Contains(m, "authz.(*Engine).GroupScope"):
+			r.Scope = "group"
 		case permissionMW.MatchString(m):
 			r.Checked = true
 		case !plainMW.MatchString(m):
