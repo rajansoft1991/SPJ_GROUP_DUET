@@ -4,7 +4,7 @@
 |---|---|
 | Current developer | CLAUDE-20261224-party03 (Claude Duet, COMMON-00 thread) since 2026-12-24T18:55:00Z. |
 | Assignment | Rajan, 25 December 2026 00:22 IST: "next ready krein tab tak". Party rules are Rajan's decisions of 21 December 2026 (COMMON-00/COMMON-01). Kept locally until Rajan says to push. |
-| Branch → main | `duet-party03` → `main`, not pushed. Built on `duet-party02` for migration order (after PARTY-01 #75 and PARTY-02). |
+| Branch → main | `duet-party03` → `main`. Pushed on Rajan's word of 25 December 2026 01:05 IST ("dono pr 03 & 04 bhi push kar dein"). Built on `duet-party02` for migration order (after PARTY-01 #75 and PARTY-02). |
 | Reserved | Migration `00070_party03_auto_link.sql`. `backend/internal/masters/party_balances.go`, `party03_db_test.go`, this handoff. |
 | Shared registrations | `readiness_db_test.go` newestTables 70; `archcheck/ownership.json` reads masters → ledger-engine (journal entries and lines), sales (customers), purchase (suppliers); generated `docs/API_ROUTES.md`, `docs/MODULES.md`; `masters.Handler` holds its own permission engine; balance column in the party accounts dialog. |
 | Not changed | Customer and supplier rules, journal posting, balances themselves, documents, stock, pricing, billing, CI, infrastructure. |
