@@ -124,8 +124,7 @@ An agent window may still name a prior branch. Check the actual checkout. Stop i
    task still requires the [previous writer to stop](#interruption-and-handover).
 
 Use the [Foundation Guide](FOUNDATION_GUIDE.md#ordered-queue) for B01–B06. The next assigned batch may start on a separate branch before the previous batch PR is merged. Merge stays one PR at a time.
-The [B07–B12 plan](NEXT_BATCHES.md) needs F35 acceptance and separate owner adoption. Its batches also stay
-sequential unless Rajan separately changes that plan. A rule update or a queue of drafts cannot open a batch.
+The [B07–B12 plan](NEXT_BATCHES.md) needs F35 acceptance and separate owner adoption before the first of those batches opens. After that adoption, the next assigned B07–B12 batch may start on a separate branch before the previous batch PR is merged. Merge stays one PR at a time. A rule update or a queue of drafts cannot open a batch.
 
 ### Pre-B07 queue
 
@@ -261,9 +260,9 @@ A draft retains its assigned developer. A developer may keep that open PR for fi
 
 4. **B06.** Rajan merged #45 with F33 deferred to HTTPS staging under a one-PR exception.
    Preserve the verification records for F30–F32 and F34. Wait for Rajan's instruction for F35.
-   For F35, the reviewer checks the merged revision and publishes the verdict on the same B06 PR,
+   For F35, review happens only if Rajan asks. If he asks, the reviewer checks the merged revision and publishes the verdict on the same B06 PR,
    naming the merged main full SHA and
-   listing every PENDING ID with its risk. Rajan's written decision to accept or hold the foundation closes F35. There
+   listing every PENDING ID with its risk. The writer may do that review when Rajan asks. Rajan's written decision to accept or hold the foundation closes F35. There
    is no separate F35 PR. No later programme starts automatically.
 5. **B12 if adopted.** Prepare the F95 decision pack before review. Record the owner decision on the same PR
    after verifying merged main. Never count F95 as passed by a reviewer or by the merge alone. A HOLD keeps

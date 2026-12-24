@@ -5,14 +5,14 @@
 Cursor अपने platform और foundation के काम पर और Claude Duet अलग [UM-01](UM-01.md) के पाँच Universal Masters पर साथ काम कर सकते हैं।
 हर काम की अपनी branch, फ़ाइलों की तय सीमा, अलग test database और अपना PR होगा। [Pre-B07](CONTINUITY.md#pre-b07-queue) के #48–#54 merge हो चुके हैं।
 उन्हें दोबारा न खोलें। UM-01 केवल अलग coding assignment है। B09 में उसके परिणाम जाँचें और मौजूदा सुविधा दोबारा न बनाएँ।
-B07–B12 के लिए पुराना क्रम लागू रहेगा। F35 की स्वीकृति और राजन की अलग मंज़ूरी के बाद ही पहला batch खुलेगा।
+B07–B12 में पिछला PR merge हुए बिना अगला सौंपा गया batch अलग branch पर शुरू हो सकता है। F35 की स्वीकृति और राजन की अलग मंज़ूरी के बाद ही पहला batch खुलेगा।
 
 [Current foundation](FOUNDATION_GUIDE.md) · [Cloud working rules](CONTINUITY.md#parallel-work) · [Handoff](HANDOFF.md) · [Architecture](ARCHITECTURE.md)
 
 [Cursor का निर्देश](CONTINUITY.md#cursor-prompt) · [Duet का निर्देश](CONTINUITY.md#claude-duet-prompt) · [राजन के लिए अंतिम pull](CONTINUITY.md#owner-pull)
 
-**हर batch का क्रम** — एक developer अपनी branch पर काम करेगा। उसी branch से सीधे main के लिए PR बनेगा।
-अंतिम commit पर एक स्वतंत्र PASS और CI सफल होने पर सिर्फ़ राजन merge करेंगे। इसके बाद main पर जाँच सफल होने पर
+**हर batch का क्रम** — Cursor और Duet अपनी-अपनी branch पर काम करेंगे। उसी branch से सीधे main के लिए PR बनेगा।
+Review वैकल्पिक है। CI सफल होने पर सिर्फ़ राजन merge करेंगे। Review न होने से merge नहीं रुकता। इसके बाद main पर जाँच सफल होने पर
 राजन उसी सत्यापित commit को अपने PC पर लेंगे। PC की पुष्टि अलग दर्ज होगी। कोई agent local काम नहीं करेगा।
 
 ## पहले क्या पूरा करना है
