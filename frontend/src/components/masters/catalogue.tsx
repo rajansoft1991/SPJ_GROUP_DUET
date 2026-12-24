@@ -7,8 +7,8 @@ import { ChevronLeft, ChevronRight, History, Pencil, Plus, Tags } from "lucide-r
 import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
-  CATALOGUE_PAGE_SIZE, catalogue, catalogueChanges, entryCodeProblem, packQuantityProblem, useMasters, useMastersCall,
-  type CatalogueEntry, type CatalogueResponse, type CatalogueSpec, type CatalogueStatus, type MasterRef, type UnitHistoryEntry,
+  CATALOGUE_PAGE_SIZE, catalogue, catalogueChanges, dimensionOf, entryCodeProblem, exactProduct, packQuantityProblem, useMasters, useMastersCall,
+  type CatalogueEntry, type Dimension, type CatalogueResponse, type CatalogueSpec, type CatalogueStatus, type MasterRef, type UnitHistoryEntry,
 } from "@/lib/masters";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
@@ -159,6 +159,7 @@ function CatalogueBody({ spec }: { spec: CatalogueSpec }) {
                             <TD className="tabular-nums">
                               {e.packKind} of {e.quantity} {e.unit}
                               {e.unitActive === false && <span className="text-muted-foreground"> (unit inactive)</span>}
+                              <PackBase entry={e} />
                             </TD>
                           )}
                           <TD>
@@ -283,7 +284,10 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
   const [now, setNow] = useState<CatalogueEntry | null>(null);
   const [tried, setTried] = useState(false);
   const parents = useMasters<{ productGroups: MasterRef[] }>(`${spec.key}/parents`, spec.kind === "sub");
-  const units = useMasters<{ units: { code: string; name: string }[] }>(`${spec.key}/units`, spec.kind === "pack");
+  const units = useMasters<{ units: { code: string; name: string; dimension: string | null; baseFactor: string | null; decimals: number | null }[] }>(
+    `${spec.key}/units`,
+    spec.kind === "pack",
+  );
 
   const set = (f: DraftField, v: string) => {
     setDraft((d) => ({ ...d, [f]: v }));
@@ -293,7 +297,12 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
   const changed = base ? fields.filter((f) => !same(f, draft[f], baseDraft[f])) : fields;
   const dirty = base ? changed.length > 0 : !!code.trim() || fields.some((f) => draft[f].trim() !== "");
   const codeProblem = entry ? null : entryCodeProblem(code, tried);
-  const quantityProblem = spec.kind === "pack" && tried && (!base || changed.includes("quantity")) ? packQuantityProblem(draft.quantity) : null;
+  // UM-02: the chosen unit's decimals limit the quantity, and its factor gives the base quantity.
+  const chosen = (units.data?.units ?? []).find((u) => u.code === draft.unit.trim().toUpperCase());
+  const recheck = !base || changed.includes("quantity") || changed.includes("unit");
+  const quantityProblem = spec.kind === "pack" && tried && recheck ? packQuantityProblem(draft.quantity, chosen?.decimals) : null;
+  const chosenDim = dimensionOf(chosen?.dimension as Dimension | null | undefined);
+  const preview = chosenDim && chosen?.baseFactor && !packQuantityProblem(draft.quantity) ? exactProduct(draft.quantity, chosen.baseFactor) : null;
 
   const body = () => {
     const b: Record<string, unknown> = {};
@@ -340,7 +349,7 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
     if (save.isPending) return;
     setTried(true);
     if (!base && entryCodeProblem(code, true)) return;
-    if (spec.kind === "pack" && (!base || changed.includes("quantity")) && packQuantityProblem(draft.quantity)) return;
+    if (spec.kind === "pack" && recheck && packQuantityProblem(draft.quantity, chosen?.decimals)) return;
     if (base && changed.length === 0) return;
     save.mutate();
   };
@@ -353,7 +362,7 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
   const curParent = base?.productGroup;
   if (curParent && !parentChoices.some((p) => p.id === curParent.id)) parentChoices.unshift(curParent);
   const unitChoices = (units.data?.units ?? []).map((u) => ({ ...u, active: true }));
-  if (base?.unit && !unitChoices.some((u) => u.code === base.unit)) unitChoices.unshift({ code: base.unit, name: base.unitName ?? base.unit, active: base.unitActive !== false });
+  if (base?.unit && !unitChoices.some((u) => u.code === base.unit)) unitChoices.unshift({ code: base.unit, name: base.unitName ?? base.unit, active: base.unitActive !== false, dimension: base.unitDimension ?? null, baseFactor: null, decimals: base.unitDecimals ?? null });
   const shown = (f: DraftField, v: string) => {
     if (f === "productGroupId") {
       const p = parentChoices.find((x) => x.id === v) ?? (now?.productGroup?.id === v ? now.productGroup : undefined);
@@ -477,11 +486,33 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
                 </Select>
               </Field>
             </div>
+            {draft.unit && units.data && (
+              <p className="text-[0.8125rem] text-muted-foreground" data-testid="pack-preview">
+                {chosenDim
+                  ? `${chosen?.code} measures ${chosenDim.label.toLowerCase()}.${preview ? ` This pack is ${preview} ${chosenDim.base}.` : ""} A pack of the same kind with the same amount is refused.`
+                  : `${draft.unit.toUpperCase()} has no dimension set, so it is not compared with other units.`}
+              </p>
+            )}
           </>
         )}
         <button type="submit" className="hidden" />
       </form>
     </FormDialog>
+  );
+}
+
+/** UM-02: the pack in its dimension's base, and any older equal pack kept for review. */
+function PackBase({ entry }: { entry: CatalogueEntry }) {
+  const dim = dimensionOf(entry.unitDimension);
+  return (
+    <div className="text-[0.8125rem] text-muted-foreground" data-testid={`pack-base-${entry.code}`}>
+      {dim ? `= ${entry.baseQuantity} ${dim.base} · ${dim.label}` : "Dimension unknown"}
+      {entry.sameAs && entry.sameAs.length > 0 && (
+        <span className="ml-2">
+          <Badge tone="warning">Same as {entry.sameAs.join(", ")}: review</Badge>
+        </span>
+      )}
+    </div>
   );
 }
 
