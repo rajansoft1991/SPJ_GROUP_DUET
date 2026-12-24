@@ -2,8 +2,9 @@
 
 | Field | Entry |
 |---|---|
+| Current developer | CLAUDE-20261224-party01 (Claude Duet, COMMON-00 thread) since 2026-12-24T18:26:00Z. |
 | Assignment | Rajan, 24 December 2026 18:47 IST: work batch after batch. Party rules are Rajan's decisions of 21 December 2026 (COMMON-00/COMMON-01). Held locally on Rajan's word of 24 December 2026 19:48 IST: no new PR until he clears the earlier PRs. |
-| Branch → main | `duet-party01` → `main`, not pushed. Built on `duet-pm06` (PR #74) for migration order. |
+| Branch → main | `duet-party01` → `main`. Built on `duet-pm06` (PR #74); main `4ac8a51`, which holds the whole Product Master stack (#67, #70–#74) and B08 #68, merged in with a merge commit. Pushed on Rajan's word of 24 December 2026 23:55 IST ("push krke ready krein"). |
 | Reserved | Migration `00068_party01_parties.sql`. `backend/internal/masters/parties.go`, `party01_db_test.go`, `party_check_test.go`, `frontend/src/components/masters/parties*.tsx`, `frontend/src/app/c/[companyId]/masters/parties/`, this handoff. |
 | Shared registrations | New resource `master.party` (VIEW, CREATE, EDIT, APPROVE; given to nobody by default); `readiness_db_test.go` newestTables 68; `archcheck/ownership.json` tables `parties`, `party_gstins`; `lib/menu.ts` and `lib/masters.ts` master lists; menu item Masters > Parties; generated `docs/API_ROUTES.md`, `docs/MODULES.md`. |
 | Not changed | customers, suppliers, documents, posting, stock, pricing, billing, CI, infrastructure. |
@@ -25,3 +26,7 @@ Customer and supplier roles and each company's account; linking existing custome
 
 - `internal/masters`: `TestPartyIdentity`, `TestPartyGSTHistoryAndApproval`, `TestGSTINCheck`, whole package; `internal/db`, `archcheck`, `inventory`, `authz`, `cmd/api` pass; readiness upgrade to 68 pass.
 - Frontend: typecheck, eslint; vitest 549/549 (4 Parties tests, navigation updated).
+
+## Checkpoint, 24 December 2026 18:30 UTC
+
+Main `4ac8a51` merged in, no conflicts; migration 00068 is still free on main. Local checks on this head: masters, inventory, archcheck, route inventory, readiness (upgrade to 68), frontend vitest 549/549 and typecheck. Next: CI on the pushed head, then ready for review.
