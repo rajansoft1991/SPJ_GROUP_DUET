@@ -205,6 +205,7 @@
   "locations": "organisation",
   "mfa_challenges": "identity",
   "mfa_recovery_codes": "identity",
+  "migration_checksums": "platform",
   "modules": "organisation",
   "note_lines": "trade-documents",
   "notes": "trade-documents",
@@ -736,6 +737,86 @@
   }
  ],
  "reads": [
+  {
+   "from": "platform",
+   "to": "organisation",
+   "via": "F36 read-only baseline: company, branch and numbering counters",
+   "tables": [
+    "companies",
+    "number_series"
+   ]
+  },
+  {
+   "from": "platform",
+   "to": "ledger-engine",
+   "via": "F36 read-only baseline: posted balances and journal sources",
+   "tables": [
+    "journal_entries",
+    "journal_lines"
+   ]
+  },
+  {
+   "from": "platform",
+   "to": "stock-engine",
+   "via": "F36 read-only baseline: stock quantity and move sources",
+   "tables": [
+    "stock_moves"
+   ]
+  },
+  {
+   "from": "platform",
+   "to": "sales",
+   "via": "F36 read-only baseline: invoice and POS source links",
+   "tables": [
+    "pos_returns",
+    "pos_sales",
+    "pos_sessions",
+    "sales_invoices"
+   ]
+  },
+  {
+   "from": "platform",
+   "to": "purchase",
+   "via": "F36 read-only baseline: bill and goods-receipt source links",
+   "tables": [
+    "goods_receipts",
+    "purchase_bills"
+   ]
+  },
+  {
+   "from": "platform",
+   "to": "inventory",
+   "via": "F36 read-only baseline: stock document and production source links",
+   "tables": [
+    "production_orders",
+    "stock_docs"
+   ]
+  },
+  {
+   "from": "platform",
+   "to": "accounting",
+   "via": "F36 read-only baseline: payment and closing source links",
+   "tables": [
+    "fiscal_closings",
+    "payments"
+   ]
+  },
+  {
+   "from": "platform",
+   "to": "trade-documents",
+   "via": "F36 read-only baseline: note source links",
+   "tables": [
+    "notes"
+   ]
+  },
+  {
+   "from": "platform",
+   "to": "hr",
+   "via": "F36 read-only baseline: payroll source links",
+   "tables": [
+    "payroll_runs"
+   ]
+  },
   {
    "from": "accounting",
    "to": "hr",

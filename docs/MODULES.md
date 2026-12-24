@@ -235,7 +235,7 @@ flowchart TD
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 
 - Go packages: `internal/audit`, `internal/config`, `internal/db`, `internal/exportcap`, `internal/httpx`, `internal/idem`, `internal/mail`, `internal/testdb`
-- Tables: `audit_log`, `request_keys`, `security_incidents`
+- Tables: `audit_log`, `migration_checksums`, `request_keys`, `security_incidents`
 - Frontend: `app/c/[companyId]/admin/audit`
 
 **Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
@@ -415,6 +415,15 @@ flowchart TD
 
 | From | To | Tables | For |
 |---|---|---|---|
+| platform | organisation | companies, number_series | F36 read-only baseline: company, branch and numbering counters |
+| platform | ledger-engine | journal_entries, journal_lines | F36 read-only baseline: posted balances and journal sources |
+| platform | stock-engine | stock_moves | F36 read-only baseline: stock quantity and move sources |
+| platform | sales | pos_returns, pos_sales, pos_sessions, sales_invoices | F36 read-only baseline: invoice and POS source links |
+| platform | purchase | goods_receipts, purchase_bills | F36 read-only baseline: bill and goods-receipt source links |
+| platform | inventory | production_orders, stock_docs | F36 read-only baseline: stock document and production source links |
+| platform | accounting | fiscal_closings, payments | F36 read-only baseline: payment and closing source links |
+| platform | trade-documents | notes | F36 read-only baseline: note source links |
+| platform | hr | payroll_runs | F36 read-only baseline: payroll source links |
 | accounting | hr | payroll_runs | party balances, allocations and GST credit from source documents |
 | accounting | identity | users | user names on documents and audit views |
 | accounting | inventory | items, production_orders, stock_doc_lines, stock_docs | party balances, allocations and GST credit from source documents |

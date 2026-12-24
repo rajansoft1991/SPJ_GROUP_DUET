@@ -185,6 +185,35 @@ jobs:
           go test -count=1 -v -run '^TestJWTSecretRotationKeepsUnrevokedSessions$' ./internal/auth/ | tee rotation.log
           ../scripts/ci/require-ran.sh preflight.log TestPreflightRealDatabase
           ../scripts/ci/require-ran.sh rotation.log TestJWTSecretRotationKeepsUnrevokedSessions
+      - name: F36 baseline and F37 migration guard on PostgreSQL 17 (must not skip)
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+        run: |
+          go test -count=1 -v -run '^TestF36Baseline$' ./internal/db/ | tee f36.log
+          ../scripts/ci/require-ran.sh f36.log TestF36Baseline
+          go test -count=1 -v -run '^TestF37MigrationGuard$' ./internal/db/ | tee f37.log
+          ../scripts/ci/require-ran.sh f37.log TestF37MigrationGuard
+          go test -count=1 -v -run '^TestF38CompanyBranchLinks$' ./cmd/api/ | tee f38.log
+          ../scripts/ci/require-ran.sh f38.log TestF38CompanyBranchLinks
+          go test -count=1 -v -run '^TestJournalAndReferenceIntegrity$' ./internal/db/ | tee integrity.log
+          ../scripts/ci/require-ran.sh integrity.log TestJournalAndReferenceIntegrity
+          go test -count=1 -v -run '^TestPeriodLocks$' ./internal/db/ | tee period.log
+          ../scripts/ci/require-ran.sh period.log TestPeriodLocks
+          go test -count=1 -v -run '^TestF44ReasonBoundaries$' ./cmd/api/ | tee f44.log
+          ../scripts/ci/require-ran.sh f44.log TestF44ReasonBoundaries
+          go test -count=1 -v -run '^TestF41SalesApprovalAtomic$' ./cmd/api/ | tee f41.log
+          ../scripts/ci/require-ran.sh f41.log TestF41SalesApprovalAtomic
+          go test -count=1 -v -run '^TestF41OtherPostingPathsAtomic$' ./cmd/api/ | tee f41p.log
+          ../scripts/ci/require-ran.sh f41p.log TestF41OtherPostingPathsAtomic
+          go test -count=1 -v -run '^TestF42TransferNumberDesign$' ./cmd/api/ | tee f42.log
+          ../scripts/ci/require-ran.sh f42.log TestF42TransferNumberDesign
+          go test -count=1 -v -run '^TestF43POSNumberLengths$' ./internal/pos/ | tee f43len.log
+          ../scripts/ci/require-ran.sh f43len.log TestF43POSNumberLengths
+          go test -count=1 -v -run '^TestF43POSNumbersLive$' ./cmd/api/ | tee f43.log
+          ../scripts/ci/require-ran.sh f43.log TestF43POSNumbersLive
+          go test -count=1 -v -run '^TestF45LedgerStockReconcile$' ./cmd/api/ | tee f45.log
+          ../scripts/ci/require-ran.sh f45.log TestF45LedgerStockReconcile
       - name: Migrations and demo seed on PostgreSQL 17
         env:
           APP_ENV: development
