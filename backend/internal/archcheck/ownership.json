@@ -260,7 +260,10 @@
   "users": "identity",
   "products": "masters",
   "product_units": "masters",
-  "product_codes": "masters"
+  "product_codes": "masters",
+  "product_attributes": "masters",
+  "product_attribute_values": "masters",
+  "product_attribute_choices": "masters"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",

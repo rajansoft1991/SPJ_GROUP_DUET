@@ -72,6 +72,7 @@ func (h *Handler) productRoutes(r chi.Router) {
 		r.Post("/{productID}/links/{itemID}/unlink", h.unlinkItem)
 		h.productUnitRoutes(r)
 		h.productCodeRoutes(r)
+		h.productAttributeRoutes(r)
 	})
 }
 
