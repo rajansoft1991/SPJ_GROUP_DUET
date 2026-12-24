@@ -28,7 +28,7 @@ func unitsOf(out map[string]any) []map[string]any {
 // pairs two units of one known dimension, and locks once an item of the group is linked.
 func TestProductOtherUnits(t *testing.T) {
 	w := pmWorld(t)
-	id := w.create("pmEditor", "/masters/products", cement()) // unit KGS
+	id := w.approved(w.create("pmEditor", "/masters/products", cement())) // unit KGS
 	path := "/masters/products/" + id + "/units"
 
 	for _, c := range []struct {

@@ -25,8 +25,8 @@ func TestItemFromGroupProduct(t *testing.T) {
 	w := pmWorld(t)
 	itemsB := w.role(w.gB, "ITEMSB", "inventory.item:VIEW", "inventory.item:CREATE")
 	w.user("itemsB", itemsB, "groupB")
-	id := w.create("pmEditor", "/masters/products", cement())
-	old := w.create("pmEditor", "/masters/products", map[string]any{"code": "OLD", "name": "Old cement", "kind": "goods", "hsn": "2523", "gstRate": "28", "unit": "KGS"})
+	id := w.approved(w.create("pmEditor", "/masters/products", cement()))
+	old := w.approved(w.create("pmEditor", "/masters/products", map[string]any{"code": "OLD", "name": "Old cement", "kind": "goods", "hsn": "2523", "gstRate": "28", "unit": "KGS"}))
 	if st, out := w.call("pmEditor", http.MethodPut, w.a1, "/masters/products/"+old, map[string]any{"isActive": false, "version": 1}); st != http.StatusOK {
 		t.Fatalf("deactivate: %d %v", st, out)
 	}

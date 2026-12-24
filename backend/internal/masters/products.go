@@ -57,6 +57,14 @@ type Product struct {
 	// name, kind, HSN, GST rate and unit are locked.
 	LinkedItems int  `json:"linkedItems"`
 	Locked      bool `json:"locked"`
+	// PM-06: pending, approved or rejected. Only an approved product can be linked to an item.
+	Approval        string     `json:"approval"`
+	SubmittedBy     *string    `json:"submittedBy"` // name of the person who sent it for approval
+	SubmittedByYou  bool       `json:"submittedByYou"`
+	ApprovedBy      *string    `json:"approvedBy"`
+	ApprovedAt      *time.Time `json:"approvedAt"`
+	RejectionReason *string    `json:"rejectionReason"`
+	submitter       *uuid.UUID
 }
 
 func (h *Handler) productRoutes(r chi.Router) {
@@ -73,6 +81,7 @@ func (h *Handler) productRoutes(r chi.Router) {
 		h.productUnitRoutes(r)
 		h.productCodeRoutes(r)
 		h.productAttributeRoutes(r)
+		h.productApprovalRoutes(r)
 	})
 }
 
@@ -80,8 +89,11 @@ const productSelect = `SELECT p.id, p.code, p.name, p.kind, p.hsn_code, trim_sca
 	pg.id, pg.code, pg.name, pg.is_active, sg.id, sg.code, sg.name, sg.is_active,
 	pc.id, pc.code, pc.name, pc.is_active, mf.id, mf.code, mf.name, mf.is_active,
 	ps.id, ps.code, ps.name, ps.is_active,
-	p.is_active, p.version, p.created_at, p.updated_at, pm01_product_items(p.group_id, p.id)
+	p.is_active, p.version, p.created_at, p.updated_at, pm01_product_items(p.group_id, p.id),
+	p.approval_status, p.submitted_by, su.full_name, ua.full_name, p.approved_at, p.rejection_reason
   FROM products p
+  LEFT JOIN users su              ON su.id = p.submitted_by
+  LEFT JOIN users ua              ON ua.id = p.approved_by
   LEFT JOIN product_groups pg     ON pg.id = p.product_group_id
   LEFT JOIN product_sub_groups sg ON sg.id = p.product_sub_group_id
   LEFT JOIN product_categories pc ON pc.id = p.category_id
@@ -109,7 +121,8 @@ func scanProduct(row pgx.Row) (Product, error) {
 	for i := range refs {
 		t = append(t, refs[i].targets()...)
 	}
-	t = append(t, &p.Active, &p.Version, &p.CreatedAt, &p.UpdatedAt, &p.LinkedItems)
+	t = append(t, &p.Active, &p.Version, &p.CreatedAt, &p.UpdatedAt, &p.LinkedItems,
+		&p.Approval, &p.submitter, &p.SubmittedBy, &p.ApprovedBy, &p.ApprovedAt, &p.RejectionReason)
 	if err := row.Scan(t...); err != nil {
 		return p, err
 	}
@@ -146,17 +159,22 @@ func (h *Handler) listProducts(w http.ResponseWriter, r *http.Request) {
 	if size < 1 || size > MaxPageSize {
 		size = 25
 	}
-	where := ` WHERE p.group_id = $1 AND ($2 = 'all' OR p.is_active = ($2 = 'active'))
+	approval := v.Get("approval")
+	if approval != "pending" && approval != "approved" && approval != "rejected" {
+		approval = ""
+	}
+	where := ` WHERE p.group_id = $1 AND ($2 = 'all' OR p.is_active = ($2 = 'active')) AND ($4 = '' OR p.approval_status = $4)
 	   AND ($3 = '' OR p.code ILIKE $3 || '%' OR p.name ILIKE '%' || $3 || '%' OR p.hsn_code LIKE $3 || '%'
 	        OR EXISTS (SELECT 1 FROM product_codes pc WHERE pc.product_id = p.id AND pc.is_active AND pc.code = upper($3)))`
 	var list []Product
 	var total int
 	var can rights
+	var canApprove bool
 	err := h.tx(q, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM products p`+where, q.group, status, search).Scan(&total); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM products p`+where, q.group, status, search, approval).Scan(&total); err != nil {
 			return err
 		}
-		rows, err := tx.Query(q.ctx, productSelect+where+` ORDER BY p.code LIMIT $4 OFFSET $5`, q.group, status, search, size, (page-1)*size)
+		rows, err := tx.Query(q.ctx, productSelect+where+` ORDER BY p.code LIMIT $5 OFFSET $6`, q.group, status, search, approval, size, (page-1)*size)
 		if err != nil {
 			return err
 		}
@@ -164,7 +182,10 @@ func (h *Handler) listProducts(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		can, err = q.rightsOn(tx, ResProduct)
+		if can, err = q.rightsOn(tx, ResProduct); err != nil {
+			return err
+		}
+		canApprove, err = q.canApprove(tx)
 		return err
 	})
 	if err != nil {
@@ -174,8 +195,11 @@ func (h *Handler) listProducts(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []Product{}
 	}
+	for i := range list {
+		q.mark(&list[i])
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"products": list, "total": total, "page": page, "pageSize": size, "can": can,
-		"canLink": q.perms.Can(resItem, authz.Edit)})
+		"canLink": q.perms.Can(resItem, authz.Edit), "canApprove": canApprove})
 }
 
 // productInput is a new product, or a change to one: in a change only the fields sent are changed,
@@ -411,8 +435,8 @@ func (h *Handler) createProduct(w http.ResponseWriter, r *http.Request) {
 			return fieldErrors(f)
 		}
 		if _, err := tx.Exec(q.ctx, `INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code,
-			product_group_id, product_sub_group_id, category_id, manufacturer_id, packing_size_id, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9, $10, $11, $12, $13, $14)`,
+			product_group_id, product_sub_group_id, category_id, manufacturer_id, packing_size_id, created_by, submitted_by, submitted_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9, $10, $11, $12, $13, $14, $14, now())`,
 			id, q.group, d.Code, d.Name, d.Kind, d.HSN, tax.FormatFixed(d.GST, tax.ScalePct), d.Unit,
 			d.Refs[0], d.Refs[1], d.Refs[2], d.Refs[3], d.Refs[4], q.p.UserID); err != nil {
 			return productDuplicate(err, d)
@@ -553,11 +577,24 @@ func (h *Handler) updateProduct(w http.ResponseWriter, r *http.Request) {
 		} else if len(f) > 0 {
 			return fieldErrors(f)
 		}
+		// PM-06: a new name, kind, HSN, GST rate or unit needs approval again; so does any change to a
+		// rejected product. The person making the change is the one who submits it.
+		resubmit := identity || (old.Approval == "rejected" && refsChanged)
+		if resubmit {
+			details["approval"] = map[string]any{"from": old.Approval, "to": "pending"}
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE products SET name = $2, kind = $3, hsn_code = $4, gst_rate = $5::numeric, unit_code = $6,
 			product_group_id = $7, product_sub_group_id = $8, category_id = $9, manufacturer_id = $10, packing_size_id = $11,
-			is_active = $12, updated_by = $13, updated_at = now(), version = version + 1 WHERE id = $1`,
+			is_active = $12, updated_by = $13, updated_at = now(), version = version + 1,
+			approval_status = CASE WHEN $14 THEN 'pending' ELSE approval_status END,
+			submitted_by = CASE WHEN $14 THEN $13 ELSE submitted_by END,
+			submitted_at = CASE WHEN $14 THEN now() ELSE submitted_at END,
+			approved_by = CASE WHEN $14 THEN NULL ELSE approved_by END,
+			approved_at = CASE WHEN $14 THEN NULL ELSE approved_at END,
+			rejection_reason = CASE WHEN $14 THEN NULL ELSE rejection_reason END
+			WHERE id = $1`,
 			id, d.Name, d.Kind, d.HSN, tax.FormatFixed(d.GST, tax.ScalePct), d.Unit,
-			d.Refs[0], d.Refs[1], d.Refs[2], d.Refs[3], d.Refs[4], d.Active, q.p.UserID); err != nil {
+			d.Refs[0], d.Refs[1], d.Refs[2], d.Refs[3], d.Refs[4], d.Active, q.p.UserID, resubmit); err != nil {
 			return productDuplicate(err, d)
 		}
 		if now, err = getProduct(q.ctx, tx, q.group, id, false); err != nil {
@@ -581,6 +618,7 @@ func (h *Handler) updateProduct(w http.ResponseWriter, r *http.Request) {
 		replyProduct(w, r, err)
 		return
 	}
+	q.mark(&now)
 	httpx.JSON(w, http.StatusOK, now)
 }
 
@@ -753,7 +791,7 @@ func (h *Handler) linkReview(w http.ResponseWriter, r *http.Request) {
 			COALESCE((SELECT json_agg(json_build_object('id', p.id, 'code', p.code, 'name', p.name,
 			                 'sameName', lower(p.name) = lower(i.name)) ORDER BY lower(p.name) = lower(i.name) DESC, p.code)
 			            FROM products p
-			           WHERE p.group_id = $3 AND p.is_active AND p.kind = i.kind AND p.hsn_code = i.hsn_code
+			           WHERE p.group_id = $3 AND p.is_active AND p.approval_status = 'approved' AND p.kind = i.kind AND p.hsn_code = i.hsn_code
 			             AND p.gst_rate = i.gst_rate AND p.unit_code = i.unit
 			             AND NOT EXISTS (SELECT 1 FROM items x WHERE x.company_id = i.company_id AND x.product_id = p.id)), '[]'::json)`+where+` ORDER BY i.code LIMIT 100`,
 			q.company, search, q.group)
@@ -804,6 +842,9 @@ func (h *Handler) linkItem(w http.ResponseWriter, r *http.Request) {
 		}
 		if !p.Active {
 			return fieldErrors{"productId": fmt.Sprintf("%s is inactive. Make it active first.", p.Code)}
+		}
+		if p.Approval != "approved" {
+			return fieldErrors{"productId": fmt.Sprintf("%s is not approved yet. A master approver approves it first.", p.Code)}
 		}
 		var it struct {
 			code, name, kind, hsn, gst, unit string

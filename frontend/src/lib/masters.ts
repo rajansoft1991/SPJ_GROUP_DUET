@@ -361,9 +361,24 @@ export type Product = {
   /** Items linked to it in every company of the group. */
   linkedItems: number;
   locked: boolean;
+  /** PM-06: only an approved product can be linked to an item. */
+  approval: "pending" | "approved" | "rejected";
+  submittedBy: string | null;
+  submittedByYou: boolean;
+  approvedBy: string | null;
+  approvedAt: string | null;
+  rejectionReason: string | null;
 };
 
-export type ProductsResponse = { products: Product[]; total: number; page: number; pageSize: number; can: MasterRights; canLink: boolean };
+export type ProductsResponse = {
+  products: Product[];
+  total: number;
+  page: number;
+  pageSize: number;
+  can: MasterRights;
+  canLink: boolean;
+  canApprove: boolean;
+};
 
 export type ProductChoices = {
   productGroups: MasterRef[];
@@ -400,6 +415,9 @@ export const PRODUCT_ACTION: Record<string, string> = {
   "master.product_code_added": "Code added",
   "master.product_code_changed": "Code changed",
   "master.product_attributes_changed": "Attributes changed",
+  "master.product_approved": "Approved",
+  "master.product_rejected": "Rejected",
+  "master.product_submitted": "Sent for approval again",
 };
 
 /** PM-05: a product attribute of the group (grade, variety, quality) with its allowed values. */
@@ -488,6 +506,8 @@ export function productChanges(action: string, details: Record<string, unknown>)
     return parts;
   }
   if (action === "master.product_created") return [`added as ${String(details.name ?? "")}`];
+  if (action === "master.product_rejected") return [String(details.reason ?? "")];
+  if (action === "master.product_approved" || action === "master.product_submitted") return [];
   const parts: string[] = [];
   for (const [key, label] of [["name", "name"], ["kind", "kind"], ["hsn", "HSN"], ["gstRate", "GST"], ["unit", "unit"]] as const) {
     const p = details[key] as { from?: unknown; to?: unknown } | undefined;
