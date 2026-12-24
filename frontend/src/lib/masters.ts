@@ -394,12 +394,13 @@ export const PRODUCT_ACTION: Record<string, string> = {
   "master.product_reactivated": "Made active again",
   "master.product_item_linked": "Item linked",
   "master.product_item_unlinked": "Item unlinked",
+  "master.product_item_created": "Item made from it",
 };
 
 /** The words for one history entry of a product. */
 export function productChanges(action: string, details: Record<string, unknown>): string[] {
   const item = details.item as { code?: unknown } | undefined;
-  if (action === "master.product_item_linked" || action === "master.product_item_unlinked") {
+  if (action === "master.product_item_linked" || action === "master.product_item_unlinked" || action === "master.product_item_created") {
     const parts = [String(item?.code ?? "")];
     const n = details.itemName as { from?: unknown; to?: unknown } | undefined;
     if (n && typeof n === "object") parts.push(`renamed from ${String(n.from ?? "")} to ${String(n.to ?? "")}`);
