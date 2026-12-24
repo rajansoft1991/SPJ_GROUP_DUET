@@ -1,6 +1,6 @@
-# F28 · Browser, API and network boundaries · VERIFIED, awaiting Rajan's acceptance
+# F28 · Browser, API and network boundaries · PENDING
 
-**Status:** VERIFIED, awaiting Rajan's acceptance. F28 receives no PASS or FAIL here: the independent review on the deployed topology on 24 December 2026 (evidence below) records what was seen, and only Rajan accepts it. Until he accepts it, the [deferral](CONTINUITY.md#f28-staging-deferral) wording stays as it is.
+**Status:** PENDING. F28 has no PASS and no FAIL. The production observation of 24 December 2026 below is not F28 proof and does not close F28. Closing F28 still needs an owner-approved HTTPS staging run with synthetic data only, the checklist below, an independent review, and Rajan's written decision. The [deferral](CONTINUITY.md#f28-staging-deferral) wording stays as it is.
 
 ## Why
 
@@ -33,11 +33,17 @@ Nothing else is needed to resume.
 Security headers, `RequireXHR` and cookie settings exist in code and are covered by unit tests from earlier batches.
 They are listed only so the staging run knows what to check; they are not F28 verification.
 
-## Independent review, 24 December 2026
+## Production observation, 24 December 2026 (not F28 proof)
 
-Server: `https://app.spjlive.com` (Caddy, HTTPS), named by Rajan. Rajan ran each command and browser check himself from his own
-computer and pasted the output; the reviewer (Claude Duet) did not sign in and read no business data. Whether this server holds only
-synthetic data was not confirmed, so no check wrote data.
+This is an observation of the production server, not staging proof, and it does not close F28. Rajan named the server
+`https://app.spjlive.com` (Caddy, HTTPS), ran each command and browser check himself from his own computer and pasted the
+output. The reviewer (Claude Duet) did not sign in and read no business data. Its limits:
+
+- It ran on the production server, not on an approved staging server.
+- Synthetic-only data was not confirmed, so no check wrote data.
+- SameSite was taken from code, not read from the live cookies.
+- Proxy-header handling was compared with the Caddyfile, not seen at run time.
+- Mixed content was not recorded.
 
 | Check | Evidence | What was seen |
 |---|---|---|
@@ -50,7 +56,7 @@ synthetic data was not confirmed, so no check wrote data.
 | Cookies | Logout response: `access_token` and `refresh_token` `HttpOnly; Secure`, `spj_auth` `Secure`. SameSite (Strict, Strict, Lax) is fixed in `internal/auth/handlers.go`, not read at run time | As expected; SameSite from code |
 | After logout | An access token from before logout answers 401 afterwards; Back shows the sign-in page | As expected |
 
-Observations (all five stay open; none is fixed in this record):
+Findings (all five stay open; none is fixed in this record):
 
 1. **Medium.** No `Content-Security-Policy` on web pages. Add one in Caddy or `next.config.ts` (infra, Cursor).
 2. Low. Logout revokes the session only through the refresh cookie; also revoke the session named in the access token.
