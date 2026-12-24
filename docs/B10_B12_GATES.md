@@ -4,7 +4,7 @@ These IDs stay open until the named owner decision. No live data, production lau
 
 | ID | Gate |
 |---|---|
-| F66 | Partial. `TestF66BooksPeriods` and `TestF66YearBoundary`. Mixed-period opening policy stays with the accounting owner. |
+| F66 | Partial. `TestF66BooksPeriods`, `TestF66YearBoundary` and `TestF66StartedYears`. Mixed-period opening policy stays with the accounting owner. |
 | F67–F69 | G6b bank ownership, G6a common expenses, allocation rounding. |
 | F70–F75 | Accounting-owner policies for open items, intercompany, valuation, elimination and acceptance. |
 | F77–F79 | Public and internal API policy before contract freeze. F76 recount is in `docs/B11_F76_ROUTES.md`. |

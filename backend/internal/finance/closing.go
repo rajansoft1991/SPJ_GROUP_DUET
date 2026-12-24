@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
@@ -302,6 +303,7 @@ func (h *Handler) closeYear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
+	q.ctx = db.ClearWorkingYear(q.ctx)
 	if all, _ := q.perms.Branches(resPeriod, authz.Approve); !all {
 		fail(w, r, forbidden("Closing a year covers every branch, so it needs the right for the whole company."))
 		return
@@ -403,6 +405,7 @@ func (h *Handler) reopenYear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
+	q.ctx = db.ClearWorkingYear(q.ctx)
 	if all, _ := q.perms.Branches(resPeriod, authz.Delete); !all {
 		fail(w, r, forbidden("Reopening a year covers every branch, so it needs the right for the whole company."))
 		return

@@ -15,6 +15,7 @@ import (
 	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
+	"spjerp/internal/ledger"
 	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
@@ -326,6 +327,10 @@ func (h *Handler) importInvoices(w http.ResponseWriter, r *http.Request) {
 				} else if !errors.Is(err, pgx.ErrNoRows) {
 					return err
 				}
+			}
+			if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
+				errs = append(errs, importError{Row: g.Rows[0].N, Column: "Invoice date", Message: err.Error()})
+				continue
 			}
 			t := p.totals
 			item := importedInvoice{Key: g.Key, Row: g.Rows[0].N, Branch: p.branch.Name, Customer: customerName(p.cust),

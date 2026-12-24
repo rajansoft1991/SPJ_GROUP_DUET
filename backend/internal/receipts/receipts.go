@@ -324,6 +324,9 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		if err := h.check(q, tx, p, authz.Create, id); err != nil {
 			return err
 		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
+			return err
+		}
 		o := p.order
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO goods_receipts (id, company_id, branch_id, business_type_id, receipt_date, order_id, supplier_id, supplier,
@@ -412,6 +415,9 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 			return invalid(map[string]string{"orderId": "The order of a goods receipt cannot be changed. Delete this draft and make a new one."})
 		}
 		if err := h.check(q, tx, p, authz.Edit, id); err != nil {
+			return err
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `
@@ -753,6 +759,9 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 		}
 		t := tax.ComputeTotalsRC(amounts, reverse)
 		billDate := today // the receipt and the supplier's invoice are both dated on or before today
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, billDate); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO purchase_bills (id, company_id, branch_id, business_type_id, bill_date, supplier_id, supplier,
 			       supplier_invoice_no, supplier_invoice_date, supplier_invoice_fy, due_date, place_of_supply, supply_type,

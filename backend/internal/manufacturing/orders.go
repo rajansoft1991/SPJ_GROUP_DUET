@@ -615,6 +615,9 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolve(q, tx, &p); err != nil {
 			return err
 		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `INSERT INTO production_orders (id, company_id, branch_id, bom_id, item_id, qty, order_date, reference, notes, overhead, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6::bigint / 1000.0, $7, $8, $9, $10::bigint / 100.0, $11)`,
 			id, q.company, p.branch, p.bom, p.item, p.qty, p.date, p.reference, p.notes, p.overhead, q.p.UserID); err != nil {
@@ -693,6 +696,9 @@ func (h *Handler) updateOrder(w http.ResponseWriter, r *http.Request) {
 			return forbidden("You may not change production orders at this branch.")
 		}
 		if err := h.resolve(q, tx, &p); err != nil {
+			return err
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE production_orders SET branch_id = $2, bom_id = $3, item_id = $4, qty = $5::bigint / 1000.0, order_date = $6,

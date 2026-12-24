@@ -382,6 +382,9 @@ func (d *docs) create(w http.ResponseWriter, r *http.Request) {
 		if err := d.resolve(q, tx, p, authz.Create); err != nil {
 			return err
 		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO stock_docs (id, company_id, kind, branch_id, to_branch_id, doc_date, reason, reference, notes, idempotency_key, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), NULLIF($9, ''), $10, $11)`,
@@ -463,6 +466,9 @@ func (d *docs) update(w http.ResponseWriter, r *http.Request) {
 			return conflict("stale", fmt.Sprintf("Someone else saved this %s after you opened it. Reload it to see their changes.", d.k.noun))
 		}
 		if err := d.resolve(q, tx, p, authz.Edit); err != nil {
+			return err
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `

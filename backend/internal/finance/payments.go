@@ -548,6 +548,9 @@ func (h *Handler) updatePayment(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolvePayment(q, tx, p, authz.Edit); err != nil {
 			return err
 		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `
 			UPDATE payments SET branch_id = $2, party_id = $3, party_name = $4, account_id = $5, payment_date = $6, amount = $7::numeric,
 			       mode = $8, instrument_no = NULLIF($9, ''), instrument_date = $10, reference = NULLIF($11, ''), narration = $12,

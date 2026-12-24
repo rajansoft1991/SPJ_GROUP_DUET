@@ -240,6 +240,10 @@ func (h *Handler) importJournals(w http.ResponseWriter, r *http.Request) {
 			if len(fields) > 0 {
 				continue
 			}
+			if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
+				add(g.rows[0].N, "Date", err.Error())
+				continue
+			}
 			g.out.Total, g.out.Narration = tax.Money(p.total), p.narration
 			if !in.Commit || len(errs) > 0 {
 				continue

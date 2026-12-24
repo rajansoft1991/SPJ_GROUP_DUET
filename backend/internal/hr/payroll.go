@@ -189,6 +189,9 @@ func (h *Handler) createRun(w http.ResponseWriter, r *http.Request) {
 		if err := opscope.CheckReady(q.ctx, tx, q.company, branch, "This branch"); err != nil {
 			return err
 		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, pay); err != nil {
+			return err
+		}
 		_, err := tx.Exec(q.ctx, `INSERT INTO payroll_runs (id, company_id, branch_id, period, pay_date, notes, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`, id, q.company, branch, period, pay, in.Notes, q.p.UserID)
 		var pg *pgconn.PgError
@@ -530,6 +533,9 @@ func (h *Handler) updateRun(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(negative) > 0 {
 			return invalid(map[string]string{"adjustments": "Net pay would be below zero for " + strings.Join(negative, ", ") + ". Lower their other deductions."})
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, pay); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE payroll_runs SET pay_date = $2, notes = $3, version = version + 1, updated_by = $4, updated_at = now()
 			WHERE id = $1`, id, pay, in.Notes, q.p.UserID); err != nil {

@@ -30,6 +30,12 @@ func WithWorkingYear(ctx context.Context, fy string) context.Context {
 	return context.WithValue(ctx, workingYearKey{}, fy)
 }
 
+// ClearWorkingYear drops the working year for a books action that names its own year,
+// such as closing or reopening that year.
+func ClearWorkingYear(ctx context.Context) context.Context {
+	return context.WithValue(ctx, workingYearKey{}, "")
+}
+
 // WorkingYear is the financial year set by WithWorkingYear, or empty.
 func WorkingYear(ctx context.Context) string {
 	s, _ := ctx.Value(workingYearKey{}).(string)
