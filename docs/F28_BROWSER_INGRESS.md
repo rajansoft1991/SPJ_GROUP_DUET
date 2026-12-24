@@ -6,9 +6,10 @@
 
 F28 must test the deployed topology (browser → HTTPS edge → web app → API) in an approved staging environment
 (FOUNDATION_GUIDE F28; Rajan, 2026-12-17 19:45Z: "F28 requires actual approved staging evidence").
-`docs/TECHNICAL_BASELINE.md` records that no test, staging or production server exists; Rajan's instruction is to work
-locally. Local runs have no Caddy, no HTTPS and no real ingress, so they cannot stand in for staging evidence, and no
-part of F28 is claimed from them.
+A production server now runs at `https://app.spjlive.com` (Rajan, 24 December 2026). No approved staging server exists.
+Production cannot stand in for staging, because synthetic-only data is not confirmed there and F28 requires staging
+proof. Local runs have no Caddy, no HTTPS and no real ingress, so they cannot stand in for staging evidence either. No
+part of F28 is claimed from production or from local runs.
 
 ## Smallest owner action
 
