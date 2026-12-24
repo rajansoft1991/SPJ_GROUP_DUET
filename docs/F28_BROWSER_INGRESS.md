@@ -1,6 +1,6 @@
-# F28 · Browser, API and network boundaries · PENDING
+# F28 · Browser, API and network boundaries · VERIFIED, awaiting owner acceptance
 
-**Status:** PENDING for development, unverified. See [the owner decision](CONTINUITY.md#f28-staging-deferral). F29 can proceed. Production is on hold until staging proof passes.
+**Status:** VERIFIED by independent review on the deployed topology on 24 December 2026 (evidence below), awaiting Rajan's acceptance. Until he accepts it, the [deferral](CONTINUITY.md#f28-staging-deferral) wording stays as it is.
 
 ## Why
 
@@ -32,3 +32,28 @@ Nothing else is needed to resume.
 
 Security headers, `RequireXHR` and cookie settings exist in code and are covered by unit tests from earlier batches.
 They are listed only so the staging run knows what to check; they are not F28 verification.
+
+## Independent review, 24 December 2026
+
+Server: `https://app.spjlive.com` (Caddy, HTTPS), named by Rajan. Rajan ran each command and browser check himself from his own
+computer and pasted the output; the reviewer (Claude Duet) did not sign in and read no business data. Whether this server holds only
+synthetic data was not confirmed, so no check wrote data.
+
+| Check | Evidence | Result |
+|---|---|---|
+| HTTPS and HSTS | `http://` answers 308 to `https://`; `Strict-Transport-Security: max-age=31536000; includeSubDomains` on pages and API | Pass |
+| Response headers | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy` on pages and API | Pass, CSP missing (below) |
+| Cache | Signed-out `/api/v1/me` and signed-in dashboard API: `Cache-Control: no-store` | Pass |
+| Bad requests | Signed-out `/api/v1/me` 401; POST to `/api/v1/auth/logout` with a foreign `Origin` and no `X-Requested-With`: 403 | Pass |
+| Trusted ingress | Ports 8080 and 3000 give no answer from outside; 5432 times out | Pass |
+| Proxy headers | Deployed headers match `deploy/production/Caddyfile`, which removes `True-Client-IP` and sets `X-Real-IP`. The API request log has no client IP, so this was not seen at run time | Pass by config |
+| Cookies | Logout response: `access_token` and `refresh_token` `HttpOnly; Secure`, `spj_auth` `Secure`. SameSite (Strict, Strict, Lax) is fixed in `internal/auth/handlers.go`, not read at run time | Pass |
+| After logout | An access token from before logout answers 401 afterwards; Back shows the sign-in page | Pass |
+
+Observations (none blocks production):
+
+1. **Medium.** No `Content-Security-Policy` on web pages. Add one in Caddy or `next.config.ts` (infra, Cursor).
+2. Low. Logout revokes the session only through the refresh cookie; also revoke the session named in the access token.
+3. Low. The API request log has no client IP, so proxy-header handling cannot be checked at run time.
+4. Low. `Server: Caddy` on the HTTP redirect and `Via: 1.1 Caddy` on HTTPS responses.
+5. Low. The prerendered sign-in page has `Cache-Control: s-maxage=31536000`; a shared cache could keep an old page after a release.
