@@ -185,6 +185,15 @@ jobs:
           go test -count=1 -v -run '^TestJWTSecretRotationKeepsUnrevokedSessions$' ./internal/auth/ | tee rotation.log
           ../scripts/ci/require-ran.sh preflight.log TestPreflightRealDatabase
           ../scripts/ci/require-ran.sh rotation.log TestJWTSecretRotationKeepsUnrevokedSessions
+      - name: F36 baseline and F37 migration guard on PostgreSQL 17 (must not skip)
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
+        run: |
+          go test -count=1 -v -run '^TestF36Baseline$' ./internal/db/ | tee f36.log
+          ../scripts/ci/require-ran.sh f36.log TestF36Baseline
+          go test -count=1 -v -run '^TestF37MigrationGuard$' ./internal/db/ | tee f37.log
+          ../scripts/ci/require-ran.sh f37.log TestF37MigrationGuard
       - name: Migrations and demo seed on PostgreSQL 17
         env:
           APP_ENV: development
