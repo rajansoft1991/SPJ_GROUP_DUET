@@ -58,6 +58,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(need(ResUnit)).Put("/units/{unitID}", h.updateUnit)
 		r.With(need(ResUnit)).Get("/units/{unitID}/history", h.unitHistory)
 		h.catalogueRoutes(r)
+		h.productRoutes(r)
 	})
 }
 
@@ -169,7 +170,14 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 			cards = append(cards, card)
 		}
 		more, err := q.catalogueCards(tx)
+		if err != nil {
+			return err
+		}
 		cards = append(cards, more...)
+		pc, err := q.productCard(tx)
+		if pc != nil {
+			cards = append(cards, *pc)
+		}
 		return err
 	})
 	if err != nil {

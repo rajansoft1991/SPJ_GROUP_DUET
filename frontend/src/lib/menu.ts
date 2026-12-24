@@ -146,7 +146,7 @@ const d = (module: string, business: BusinessSection, scope: DataScope, x: Omit<
  * the Master Dashboard; it is used for that item only and grants nothing.
  */
 export const GROUP_MASTER_RESOURCES = [
-  "master.uom", "master.product_group", "master.product_sub_group", "master.product_category", "master.manufacturer", "master.packing_size",
+  "master.uom", "master.product_group", "master.product_sub_group", "master.product_category", "master.manufacturer", "master.packing_size", "master.product",
 ] as const;
 
 /** Every page, once. Order inside a module is the Modules menu order. */
@@ -207,6 +207,7 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "masters", "group-master", { key: "masters.product-categories", title: "Product categories", path: "masters/product-categories", resource: "master.product_category", icon: Tags, description: "Product categories, separate from product groups." }),
   d("admin", "masters", "group-master", { key: "masters.manufacturers", title: "Manufacturers", path: "masters/manufacturers", resource: "master.manufacturer", icon: Factory, description: "Who makes the goods: a directory, not a customer or supplier." }),
   d("admin", "masters", "group-master", { key: "masters.packing-sizes", title: "Packing sizes", path: "masters/packing-sizes", resource: "master.packing_size", icon: PackageOpen, description: "Named packs such as a 50 KGS bag, in the group's units." }),
+  d("admin", "masters", "group-master", { key: "masters.products", title: "Products", path: "masters/products", resource: "master.product", icon: Package, description: "One product list for the group: name, HSN, GST and unit set once, linked to each company's items." }),
   // Group Business (group administrators)
   d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, description: "The group's name and the whole tree from categories down to branches." }),
   d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Top level such as Trading or Services, with default modules." }),

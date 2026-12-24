@@ -256,7 +256,8 @@
   "demo_installations": "operations",
   "request_keys": "platform",
   "user_permission_overrides": "identity",
-  "users": "identity"
+  "users": "identity",
+  "products": "masters"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -727,6 +728,11 @@
    "from": "trade-documents",
    "to": "tax-compliance",
    "via": "e-invoice and e-way bill settings and generation"
+  },
+  {
+   "from": "masters",
+   "to": "shared-libraries",
+   "via": "PM-01: GST rate list and HSN pattern for group products"
   }
  ],
  "reads": [
@@ -1414,6 +1420,14 @@
    "tables": [
     "sales_invoices"
    ]
+  },
+  {
+   "from": "inventory",
+   "to": "masters",
+   "via": "PM-01: the group product an item is linked to",
+   "tables": [
+    "products"
+   ]
   }
  ],
  "write_exceptions": [
@@ -1696,6 +1710,11 @@
    "package": "internal/seed",
    "table": "users",
    "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/masters",
+   "table": "items",
+   "reason": "PM-01: linking a company item to a group product sets items.product_id and the item's name in one audited step; inventory keeps the item rules and refuses identity changes of a linked item (items.go)."
   }
  ],
  "dynamic_writers": [

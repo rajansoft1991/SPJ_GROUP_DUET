@@ -1,0 +1,559 @@
+"use client";
+
+import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { ChevronLeft, ChevronRight, History, Link2, Package, Pencil, Plus } from "lucide-react";
+import { toast } from "sonner";
+import { ApiError, errorMessage } from "@/lib/api";
+import {
+  CATALOGUE_PAGE_SIZE, PRODUCT_ACTION, entryCodeProblem, productChanges, useMasters, useMastersCall,
+  type LinkReviewItem, type Product, type ProductChoices, type ProductsResponse, type UnitHistoryEntry,
+} from "@/lib/masters";
+import { Button } from "@/components/ui/button";
+import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
+import { Alert, Badge, Card } from "@/components/ui/display";
+import { Field, Input } from "@/components/ui/form";
+import { useCompany } from "@/components/shell/context";
+import { AdminPage, Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
+import { rightsLabel } from "./dashboard";
+
+/**
+ * PM-01 Product Master: one product list for every company of the group. A product's name, kind,
+ * HSN, GST rate and unit are set once at the group; each company links its own items to products
+ * from the review list, one at a time. Nothing is linked by a name match.
+ */
+export function ProductsView() {
+  const { href } = useCompany();
+  return (
+    <AdminPage
+      resource="master.product"
+      section="Masters"
+      title="Products"
+      description="One product list for the group. Name, HSN, GST and unit are set here once; each company links its own items."
+      crumbs={[{ label: "Master Dashboard", href: href("masters") }, { label: "Products" }]}
+    >
+      <ProductsBody />
+    </AdminPage>
+  );
+}
+
+type Tab = "products" | "link";
+
+function ProductsBody() {
+  const [tab, setTab] = useState<Tab>("products");
+  return (
+    <div className="space-y-4">
+      <Segmented
+        label="Products view"
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: "products", label: "Products" },
+          { value: "link", label: "Link this company's items" },
+        ]}
+      />
+      {tab === "products" ? <ProductList /> : <LinkReview />}
+    </div>
+  );
+}
+
+function ProductList() {
+  const [status, setStatus] = useState<"active" | "inactive" | "all">("active");
+  const [q, setQ] = useState("");
+  const [page, setPage] = useState(1);
+  const params = new URLSearchParams({ status, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE) });
+  const query = useMasters<ProductsResponse>(`products?${params}`);
+  const [editing, setEditing] = useState<Product | "new" | null>(null);
+  const [switching, setSwitching] = useState<Product | null>(null);
+  const [history, setHistory] = useState<Product | null>(null);
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Segmented
+            label="Which products"
+            value={status}
+            onChange={(v) => {
+              setStatus(v);
+              setPage(1);
+            }}
+            options={[
+              { value: "active", label: "Active" },
+              { value: "inactive", label: "Inactive" },
+              { value: "all", label: "All" },
+            ]}
+          />
+          <Input
+            type="search"
+            aria-label="Search products"
+            placeholder="Search code, name or HSN"
+            className="h-8 w-56"
+            maxLength={60}
+            value={q}
+            onChange={(e) => {
+              setQ(e.target.value);
+              setPage(1);
+            }}
+          />
+        </div>
+        {query.data?.can.create && (
+          <Button onClick={() => setEditing("new")}>
+            <Plus />
+            Add product
+          </Button>
+        )}
+      </div>
+      <Loaded query={query}>
+        {(d) => (
+          <>
+            <p className="text-[0.8125rem] text-muted-foreground" data-testid="product-rights">
+              {rightsLabel(d.can)}
+              {!d.can.create && !d.can.edit && ". Adding or changing a product needs the right given at the group."}
+            </p>
+            <Card className="overflow-hidden">
+              {d.products.length === 0 ? (
+                <EmptyState icon={<Package />} title="No products here">
+                  {q.trim() ? "No product matches the search." : "The list is empty."}
+                </EmptyState>
+              ) : (
+                <Table>
+                  <THead>
+                    <tr>
+                      <TH className="w-32">Code</TH>
+                      <TH>Name</TH>
+                      <TH>HSN · GST · Unit</TH>
+                      <TH>Classification</TH>
+                      <TH className="text-right">Linked items</TH>
+                      <TH>Status</TH>
+                      <TH className="w-48">
+                        <span className="sr-only">Actions</span>
+                      </TH>
+                    </tr>
+                  </THead>
+                  <tbody>
+                    {d.products.map((p) => (
+                      <TR key={p.id} data-product={p.code}>
+                        <TD className="font-mono font-medium">{p.code}</TD>
+                        <TD>
+                          {p.name}
+                          <div className="text-[0.8125rem] text-muted-foreground">{p.kind === "service" ? "Service" : "Goods"}</div>
+                        </TD>
+                        <TD className="tabular-nums">
+                          {p.hsn} · {p.gstRate}% · {p.unit}
+                        </TD>
+                        <TD className="text-[0.8125rem]">
+                          {[p.productGroup, p.productSubGroup, p.category, p.manufacturer, p.packingSize]
+                            .filter(Boolean)
+                            .map((r) => r!.code)
+                            .join(" · ") || <span className="text-muted-foreground">Not set</span>}
+                        </TD>
+                        <TD className="text-right tabular-nums">
+                          {p.linkedItems}
+                          {p.locked && <div className="text-[0.8125rem] text-muted-foreground">locked</div>}
+                        </TD>
+                        <TD>{p.active ? <Badge tone="success">Active</Badge> : <Badge tone="neutral">Inactive</Badge>}</TD>
+                        <TD>
+                          <div className="flex justify-end gap-1">
+                            {d.can.edit && (
+                              <>
+                                <Button variant="ghost" size="sm" aria-label={`Edit ${p.code}`} onClick={() => setEditing(p)}>
+                                  <Pencil />
+                                  Edit
+                                </Button>
+                                <Button variant="ghost" size="sm" onClick={() => setSwitching(p)}>
+                                  {p.active ? `Make ${p.code} inactive` : `Make ${p.code} active`}
+                                </Button>
+                              </>
+                            )}
+                            <Button variant="ghost" size="icon-sm" aria-label={`History of ${p.code}`} onClick={() => setHistory(p)}>
+                              <History className="text-muted-foreground" />
+                            </Button>
+                          </div>
+                        </TD>
+                      </TR>
+                    ))}
+                  </tbody>
+                </Table>
+              )}
+            </Card>
+            {d.total > d.pageSize && (
+              <div className="flex items-center justify-end gap-2 text-[0.8125rem] text-muted-foreground">
+                Page {d.page} of {Math.ceil(d.total / d.pageSize)}
+                <Button variant="ghost" size="icon-sm" aria-label="Previous page" disabled={page <= 1} onClick={() => setPage(page - 1)}>
+                  <ChevronLeft />
+                </Button>
+                <Button variant="ghost" size="icon-sm" aria-label="Next page" disabled={page * d.pageSize >= d.total} onClick={() => setPage(page + 1)}>
+                  <ChevronRight />
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </Loaded>
+      {editing && <ProductDialog product={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+      {switching && <SwitchDialog product={switching} onClose={() => setSwitching(null)} />}
+      {history && <HistoryDialog product={history} onClose={() => setHistory(null)} />}
+    </div>
+  );
+}
+
+function changedMeanwhile(err: unknown): Product | null {
+  if (!(err instanceof ApiError) || err.status !== 409 || err.code !== "changed_meanwhile") return null;
+  const d = err.details as Partial<Product> | undefined;
+  return d && typeof d.version === "number" ? (d as Product) : null;
+}
+
+type Draft = {
+  code: string; name: string; kind: string; hsn: string; gstRate: string; unit: string;
+  productGroupId: string; productSubGroupId: string; categoryId: string; manufacturerId: string; packingSizeId: string;
+};
+
+const draftOf = (p: Product | null): Draft => ({
+  code: p?.code ?? "",
+  name: p?.name ?? "",
+  kind: p?.kind ?? "goods",
+  hsn: p?.hsn ?? "",
+  gstRate: p?.gstRate ?? "",
+  unit: p?.unit ?? "",
+  productGroupId: p?.productGroup?.id ?? "",
+  productSubGroupId: p?.productSubGroup?.id ?? "",
+  categoryId: p?.category?.id ?? "",
+  manufacturerId: p?.manufacturer?.id ?? "",
+  packingSizeId: p?.packingSize?.id ?? "",
+});
+
+const FIELDS: (keyof Draft)[] = ["name", "kind", "hsn", "gstRate", "unit", "productGroupId", "productSubGroupId", "categoryId", "manufacturerId", "packingSizeId"];
+
+function ProductDialog({ product, onClose }: { product: Product | null; onClose: () => void }) {
+  const { call, refresh } = useMastersCall();
+  const choices = useMasters<ProductChoices>("products/choices");
+  const base = draftOf(product);
+  const [draft, setDraft] = useState<Draft>(base);
+  const [version, setVersion] = useState(product?.version ?? 0);
+  const [tried, setTried] = useState(false);
+  const [now, setNow] = useState<Product | null>(null);
+  const set = (k: keyof Draft, v: string) => setDraft((d) => ({ ...d, [k]: v, ...(k === "productGroupId" ? { productSubGroupId: "" } : {}) }));
+  const changed = FIELDS.filter((k) => draft[k].trim() !== base[k].trim());
+  const codeProblem = product ? null : entryCodeProblem(draft.code, tried);
+  const locked = !!product?.locked;
+  const save = useMutation({
+    mutationFn: () => {
+      if (!product) return call("products", "POST", { ...draft, code: draft.code.trim() });
+      const body: Record<string, unknown> = { version };
+      for (const k of changed) body[k] = draft[k];
+      return call<Product>(`products/${product.id}`, "PUT", body);
+    },
+    onSuccess: () => {
+      toast.success(product ? `${product.code} saved for every company of the group.` : `${draft.code.trim().toUpperCase()} added for every company of the group.`);
+      refresh();
+      onClose();
+    },
+    onError: (e) => {
+      const current = changedMeanwhile(e);
+      if (current) {
+        setNow(current);
+        setVersion(current.version);
+        refresh();
+      }
+    },
+  });
+  const submit = () => {
+    if (save.isPending) return;
+    setTried(true);
+    if (!product && entryCodeProblem(draft.code, true)) return;
+    if (product && changed.length === 0) {
+      onClose();
+      return;
+    }
+    save.mutate();
+  };
+  const conflict = now && changedMeanwhile(save.error) ? now : null;
+  const errors = fieldErrors(save.error);
+  const general = conflict ? null : formError(save.error, ["code", ...FIELDS]);
+  const c = choices.data;
+  const subs = (c?.subGroups ?? []).filter((s) => s.parentId === draft.productGroupId);
+  const keep = (list: { id: string; code: string; name: string }[], current: { id: string; code: string; name: string } | null | undefined) =>
+    current && !list.some((x) => x.id === current.id) ? [current, ...list] : list;
+  const select = (k: keyof Draft, label: string, list: { id: string; code: string; name: string }[], disabled = false) => (
+    <Field label={label} htmlFor={`pm-${k}`} error={errors[k]}>
+      <Select id={`pm-${k}`} disabled={disabled || save.isPending} value={draft[k]} onChange={(e) => set(k, e.target.value)}>
+        <option value="">Not set</option>
+        {list.map((x) => (
+          <option key={x.id} value={x.id}>
+            {x.code} · {x.name}
+          </option>
+        ))}
+      </Select>
+    </Field>
+  );
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && !save.isPending && onClose()}
+      title={product ? `Edit ${product.code}` : "Add a product"}
+      description="The product is shared by every company of the group."
+      footer={
+        <>
+          <Button variant="ghost" disabled={save.isPending} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button loading={save.isPending} onClick={submit}>
+            {conflict ? "Save anyway" : product ? "Save" : "Add product"}
+          </Button>
+        </>
+      }
+    >
+      <form
+        className="space-y-4"
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+      >
+        {conflict && (
+          <Alert tone="error" title="Someone else changed this product">
+            It is now {conflict.name}, {conflict.hsn} at {conflict.gstRate}% in {conflict.unit}. Your change was not saved. Check it, then save again if you still want it.
+          </Alert>
+        )}
+        {general && <Alert tone="error">{general}</Alert>}
+        {locked && (
+          <Alert tone="info">
+            {product!.linkedItems} company items are linked to {product!.code}, so its name, kind, HSN, GST rate and unit can no longer change. Its classification can.
+          </Alert>
+        )}
+        <Field label="Code" htmlFor="pm-code" error={codeProblem ?? errors.code} hint={product ? "The code cannot change." : "2 to 20 capital letters, digits, - or _. It cannot change later."}>
+          <Input id="pm-code" className="font-mono uppercase" disabled={!!product || save.isPending} value={draft.code} onChange={(e) => set("code", e.target.value.toUpperCase())} />
+        </Field>
+        <Field label="Name" htmlFor="pm-name" error={errors.name}>
+          <Input id="pm-name" maxLength={120} disabled={locked || save.isPending} value={draft.name} onChange={(e) => set("name", e.target.value)} />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Kind" htmlFor="pm-kind" error={errors.kind}>
+            <Select id="pm-kind" disabled={locked || save.isPending} value={draft.kind} onChange={(e) => set("kind", e.target.value)}>
+              <option value="goods">Goods</option>
+              <option value="service">Service</option>
+            </Select>
+          </Field>
+          <Field label="HSN / SAC" htmlFor="pm-hsn" error={errors.hsn} hint="4, 6 or 8 digits; services start with 99.">
+            <Input id="pm-hsn" inputMode="numeric" maxLength={8} disabled={locked || save.isPending} value={draft.hsn} onChange={(e) => set("hsn", e.target.value)} />
+          </Field>
+          <Field label="GST rate" htmlFor="pm-gstRate" error={errors.gstRate}>
+            <Select id="pm-gstRate" disabled={locked || save.isPending} value={draft.gstRate} onChange={(e) => set("gstRate", e.target.value)}>
+              <option value="">Choose a rate</option>
+              {(c?.gstRates ?? []).map((r) => (
+                <option key={r} value={r}>
+                  {r}%
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Unit of measure" htmlFor="pm-unit" error={errors.unit}>
+            <Select id="pm-unit" disabled={locked || save.isPending} value={draft.unit} onChange={(e) => set("unit", e.target.value)}>
+              <option value="">Choose a unit</option>
+              {keep((c?.units ?? []).map((u) => ({ id: u.code, code: u.code, name: u.name })), product ? { id: product.unit, code: product.unit, name: product.unit } : null).map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.code} · {u.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          {select("productGroupId", "Product group", keep(c?.productGroups ?? [], product?.productGroup))}
+          {select("productSubGroupId", "Product sub-group", keep(subs, draft.productGroupId === base.productGroupId ? product?.productSubGroup : null), !draft.productGroupId)}
+          {select("categoryId", "Category", keep(c?.categories ?? [], product?.category))}
+          {select("manufacturerId", "Manufacturer", keep(c?.manufacturers ?? [], product?.manufacturer))}
+          {select("packingSizeId", "Packing size", keep(c?.packingSizes ?? [], product?.packingSize))}
+        </div>
+        <button type="submit" className="hidden" />
+      </form>
+    </FormDialog>
+  );
+}
+
+function SwitchDialog({ product, onClose }: { product: Product; onClose: () => void }) {
+  const { call, refresh } = useMastersCall();
+  const save = useMutation({
+    mutationFn: () => call<Product>(`products/${product.id}`, "PUT", { isActive: !product.active, version: product.version }),
+    onSuccess: () => {
+      toast.success(product.active ? `${product.code} is now inactive.` : `${product.code} is active again.`);
+      refresh();
+      onClose();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  return (
+    <ConfirmDialog
+      open
+      onOpenChange={(o) => !o && !save.isPending && onClose()}
+      title={product.active ? `Make ${product.code} inactive?` : `Make ${product.code} active again?`}
+      confirmLabel={product.active ? "Make inactive" : "Make active"}
+      destructive={product.active}
+      loading={save.isPending}
+      onConfirm={() => save.mutate()}
+    >
+      {product.active ? (
+        <p>No company item can be newly linked to {product.code}. Items already linked keep it, and its history stays.</p>
+      ) : (
+        <p>Every company of the group can link items to {product.code} again.</p>
+      )}
+    </ConfirmDialog>
+  );
+}
+
+function HistoryDialog({ product, onClose }: { product: Product; onClose: () => void }) {
+  const query = useMasters<{ history: UnitHistoryEntry[] }>(`products/${product.id}/history`);
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`History of ${product.code}`}
+      description="Changes made from any company of the group, newest first."
+      footer={
+        <Button variant="ghost" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <Loaded query={query} rows={3}>
+        {(d) =>
+          d.history.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No changes yet.</p>
+          ) : (
+            <ul className="space-y-3 text-sm">
+              {d.history.map((e, i) => (
+                <li key={i} className="space-y-0.5">
+                  <div className="font-medium">
+                    {PRODUCT_ACTION[e.action] ?? e.action} <span className="font-normal">{productChanges(e.action, e.details).join(", ")}</span>
+                  </div>
+                  <div className="text-[0.8125rem] text-muted-foreground">
+                    {new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(e.at))}
+                    {e.userName ? ` · ${e.userName}` : ""}
+                    {e.company ? ` · from ${e.company}` : ""}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )
+        }
+      </Loaded>
+    </FormDialog>
+  );
+}
+
+/**
+ * This company's items that are not linked yet, each with the group's products of the same kind,
+ * HSN, GST rate and unit. A person picks the product and links; the item then takes its name.
+ */
+function LinkReview() {
+  const [q, setQ] = useState("");
+  const query = useMasters<{ items: LinkReviewItem[]; total: number; canLink: boolean }>(`products/link-review?q=${encodeURIComponent(q.trim())}`);
+  const [linking, setLinking] = useState<{ item: LinkReviewItem; productId: string } | null>(null);
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  return (
+    <div className="space-y-4">
+      <Input type="search" aria-label="Search items" placeholder="Search item code or name" className="h-8 w-56" maxLength={60} value={q} onChange={(e) => setQ(e.target.value)} />
+      <Loaded query={query}>
+        {(d) => (
+          <>
+            <p className="text-[0.8125rem] text-muted-foreground">
+              {d.total} items of this company are not linked. A product is offered only when its kind, HSN, GST rate and unit equal the item&apos;s.
+              {!d.canLink && " Linking needs the right to edit this company's items."}
+            </p>
+            <Card className="overflow-hidden">
+              {d.items.length === 0 ? (
+                <EmptyState icon={<Link2 />} title="Nothing to link">
+                  Every active item of this company is linked.
+                </EmptyState>
+              ) : (
+                <Table>
+                  <THead>
+                    <tr>
+                      <TH className="w-28">Item</TH>
+                      <TH>Name</TH>
+                      <TH>HSN · GST · Unit</TH>
+                      <TH>Product</TH>
+                      <TH className="w-24">
+                        <span className="sr-only">Actions</span>
+                      </TH>
+                    </tr>
+                  </THead>
+                  <tbody>
+                    {d.items.map((it) => {
+                      const choice = picked[it.id] ?? it.candidates.find((c) => c.sameName)?.id ?? "";
+                      return (
+                        <TR key={it.id} data-item={it.code}>
+                          <TD className="font-mono font-medium">{it.code}</TD>
+                          <TD>{it.name}</TD>
+                          <TD className="tabular-nums">
+                            {it.hsn} · {it.gstRate}% · {it.unit}
+                          </TD>
+                          <TD>
+                            {it.candidates.length === 0 ? (
+                              <span className="text-[0.8125rem] text-muted-foreground">No product with the same HSN, GST and unit</span>
+                            ) : (
+                              <Select aria-label={`Product for ${it.code}`} value={choice} onChange={(e) => setPicked({ ...picked, [it.id]: e.target.value })}>
+                                <option value="">Choose a product</option>
+                                {it.candidates.map((c) => (
+                                  <option key={c.id} value={c.id}>
+                                    {c.code} · {c.name}
+                                    {c.sameName ? " (same name)" : ""}
+                                  </option>
+                                ))}
+                              </Select>
+                            )}
+                          </TD>
+                          <TD>
+                            {d.canLink && it.candidates.length > 0 && (
+                              <Button variant="ghost" size="sm" disabled={!choice} onClick={() => setLinking({ item: it, productId: choice })}>
+                                Link
+                              </Button>
+                            )}
+                          </TD>
+                        </TR>
+                      );
+                    })}
+                  </tbody>
+                </Table>
+              )}
+            </Card>
+          </>
+        )}
+      </Loaded>
+      {linking && <LinkDialog item={linking.item} productId={linking.productId} onClose={() => setLinking(null)} />}
+    </div>
+  );
+}
+
+function LinkDialog({ item, productId, onClose }: { item: LinkReviewItem; productId: string; onClose: () => void }) {
+  const { call, refresh } = useMastersCall();
+  const product = item.candidates.find((c) => c.id === productId)!;
+  const save = useMutation({
+    mutationFn: () => call(`products/${productId}/links`, "POST", { itemId: item.id }),
+    onSuccess: () => {
+      toast.success(`${item.code} is linked to ${product.code}.`);
+      refresh();
+      onClose();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const renamed = item.name !== product.name;
+  return (
+    <ConfirmDialog
+      open
+      onOpenChange={(o) => !o && !save.isPending && onClose()}
+      title={`Link ${item.code} to ${product.code}?`}
+      confirmLabel="Link"
+      loading={save.isPending}
+      onConfirm={() => save.mutate()}
+    >
+      {renamed && (
+        <p>
+          The item is renamed from {item.name} to {product.name}.
+        </p>
+      )}
+      <p>Its prices, stock and documents stay as they are. Afterwards its name, kind, HSN, GST rate and unit follow the product.</p>
+    </ConfirmDialog>
+  );
+}

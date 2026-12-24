@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-396 routes are registered under /api/v1; 21 are in the contract. 89 frontend call sites name a path whose module could not be worked out and are not checked.
+404 routes are registered under /api/v1; 21 are in the contract. 93 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -23,7 +23,7 @@ is a hint, not proof.
 | c/hr | 21 | 0 | 11 |
 | c/inventory | 35 | 0 | 34 |
 | c/manufacturing | 16 | 0 | 13 |
-| c/masters | 27 | 0 | 19 |
+| c/masters | 35 | 0 | 22 |
 | c/me | 1 | 1 | 1 |
 | c/payroll | 15 | 0 | 14 |
 | c/pos | 15 | 0 | 10 |
@@ -247,6 +247,14 @@ is a hint, not proof.
 | GET | `/c/{companyID}/masters/product-sub-groups/parents` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/masters/product-sub-groups/{entryID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | GET | `/c/{companyID}/masters/product-sub-groups/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/masters/products` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/masters.ts |
+| POST | `/c/{companyID}/masters/products` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/masters.ts |
+| GET | `/c/{companyID}/masters/products/choices` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/masters/products/link-review` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/masters/products/{productID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
+| GET | `/c/{companyID}/masters/products/{productID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/products/{productID}/links` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/products/{productID}/links/{itemID}/unlink` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/masters/units` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/masters.ts |
 | POST | `/c/{companyID}/masters/units` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/masters.ts |
 | PUT | `/c/{companyID}/masters/units/{unitID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
