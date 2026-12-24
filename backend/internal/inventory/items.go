@@ -657,7 +657,7 @@ func loadGroupProduct(ctx context.Context, tx pgx.Tx, company, id uuid.UUID) (gr
 	var gp groupProduct
 	var active bool
 	err := tx.QueryRow(ctx, `
-		SELECT p.id, p.code, p.name, p.kind, p.hsn_code, p.gst_rate::text, p.unit_code, p.is_active
+		SELECT p.id, p.code, p.name, p.kind, p.hsn_code, p.gst_rate::text, p.unit_code, p.is_active AND p.approval_status = 'approved'
 		  FROM products p JOIN companies c ON c.group_id = p.group_id
 		 WHERE c.id = $1 AND p.id = $2 FOR SHARE OF p`, company, id).
 		Scan(&gp.ID, &gp.Code, &gp.Name, &gp.Kind, &gp.HSN, &gp.GSTRate, &gp.Unit, &active)
@@ -668,7 +668,7 @@ func loadGroupProduct(ctx context.Context, tx pgx.Tx, company, id uuid.UUID) (gr
 		return gp, err
 	}
 	if !active {
-		return gp, invalid(map[string]string{"productId": fmt.Sprintf("%s is inactive in Product Master.", gp.Code)})
+		return gp, invalid(map[string]string{"productId": fmt.Sprintf("%s is inactive or not yet approved in Product Master.", gp.Code)})
 	}
 	var have string
 	err = tx.QueryRow(ctx, `SELECT code FROM items WHERE company_id = $1 AND product_id = $2 ORDER BY code LIMIT 1`, company, id).Scan(&have)
@@ -705,7 +705,7 @@ func (h *Handler) listGroupProducts(w http.ResponseWriter, r *http.Request) {
 		rows, err := tx.Query(q.ctx, `
 			SELECT p.id, p.code, p.name, p.kind, p.hsn_code, p.gst_rate::text, p.unit_code
 			  FROM products p JOIN companies c ON c.group_id = p.group_id
-			 WHERE c.id = $1 AND p.is_active
+			 WHERE c.id = $1 AND p.is_active AND p.approval_status = 'approved'
 			   AND NOT EXISTS (SELECT 1 FROM items i WHERE i.company_id = $1 AND i.product_id = p.id)
 			   AND ($2 = '' OR p.code ILIKE $2 || '%' OR p.name ILIKE '%' || $2 || '%')
 			 ORDER BY p.name LIMIT 50`, q.company, search)

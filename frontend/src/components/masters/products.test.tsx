@@ -24,7 +24,8 @@ const EDIT: MasterRights = { view: true, create: true, edit: true };
 const product = (extra: Partial<Product> = {}): Product => ({
   id: "p-CEM", code: "CEM-PPC", name: "PPC Cement", kind: "goods", hsn: "2523", gstRate: "18", unit: "KGS",
   productGroup: { id: "g1", code: "CEM", name: "Cement", active: true }, productSubGroup: null, category: null, manufacturer: null, packingSize: null,
-  active: true, version: 2, createdAt: "2026-12-24T10:00:00Z", updatedAt: null, linkedItems: 0, locked: false, ...extra,
+  active: true, version: 2, createdAt: "2026-12-24T10:00:00Z", updatedAt: null, linkedItems: 0, locked: false,
+  approval: "approved", submittedBy: null, submittedByYou: false, approvedBy: "Synthetic approver", approvedAt: "2026-12-24T10:00:00Z", rejectionReason: null, ...extra,
 });
 const choices = {
   productGroups: [{ id: "g1", code: "CEM", name: "Cement", active: true }], subGroups: [], categories: [], manufacturers: [], packingSizes: [],
@@ -46,7 +47,7 @@ function show(permissions: Record<string, Action[]>) {
   );
 }
 
-const list = (can: MasterRights, products: Product[], canLink = false) => ({ products, total: products.length, page: 1, pageSize: 25, can, canLink });
+const list = (can: MasterRights, products: Product[], canLink = false, canApprove = false) => ({ products, total: products.length, page: 1, pageSize: 25, can, canLink, canApprove });
 
 beforeEach(() => {
   server = installServer();
@@ -241,5 +242,37 @@ describe("Products", () => {
     expect(productChanges("master.product_attributes_changed", { attributes: { GRADE: { from: "43", to: "53" }, QUALITY: { from: "Premium", to: "" } } })).toEqual([
       "GRADE 53", "QUALITY cleared",
     ]);
+  });
+  it("PM-06: an approver approves a product someone else sent, and never their own", async () => {
+    server.on("GET", /\/masters\/products\?/, list(VIEW, [
+      product({ approval: "pending", submittedBy: "Synthetic maker", approvedBy: null, approvedAt: null }),
+      product({ id: "p-SUG", code: "SUGAR", name: "Sugar", approval: "pending", submittedBy: "Me", submittedByYou: true, approvedBy: null, approvedAt: null }),
+    ], false, true));
+    server.on("POST", /\/masters\/products\/p-CEM\/approve$/, product());
+    show({ "master.product": ["VIEW", "APPROVE"] });
+    const cem = (await screen.findByText("PPC Cement")).closest("[data-product]") as HTMLElement;
+    expect(within(cem).getByText("Waiting for approval")).toBeTruthy();
+    expect(within(cem).getByText(/sent by Synthetic maker/)).toBeTruthy();
+    const sugar = screen.getByText("Sugar").closest("[data-product]") as HTMLElement;
+    expect(within(sugar).getByText(/sent by you/)).toBeTruthy();
+    expect(within(sugar).queryByRole("button", { name: /Approve/ })).toBeNull();
+    await userEvent.click(within(cem).getByRole("button", { name: "Approve CEM-PPC" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ version: 2, reason: "" });
+  });
+
+  it("PM-06: a rejection carries a reason; the maker sends it again", async () => {
+    server.on("GET", /\/masters\/products\?/, list(EDIT, [product({ approval: "rejected", rejectionReason: "HSN should be 252329", approvedBy: null, approvedAt: null })]));
+    server.on("POST", /\/masters\/products\/p-CEM\/submit$/, product({ approval: "pending" }));
+    show({ "master.product": ["VIEW", "CREATE", "EDIT"] });
+    const row = (await screen.findByText("PPC Cement")).closest("[data-product]") as HTMLElement;
+    expect(within(row).getByText("Rejected")).toBeTruthy();
+    expect(within(row).getByText(/HSN should be 252329/)).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: /Approve/ })).toBeNull();
+    await userEvent.click(within(row).getByRole("button", { name: "Send again" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ version: 2 });
   });
 });

@@ -60,9 +60,10 @@ function ProductsBody() {
 
 function ProductList() {
   const [status, setStatus] = useState<"active" | "inactive" | "all">("active");
+  const [approval, setApproval] = useState<"" | "pending">("");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
-  const params = new URLSearchParams({ status, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE) });
+  const params = new URLSearchParams({ status, approval, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE) });
   const query = useMasters<ProductsResponse>(`products?${params}`);
   const [editing, setEditing] = useState<Product | "new" | null>(null);
   const [switching, setSwitching] = useState<Product | null>(null);
@@ -70,6 +71,8 @@ function ProductList() {
   const [units, setUnits] = useState<{ product: Product; canEdit: boolean } | null>(null);
   const [codes, setCodes] = useState<{ product: Product; canEdit: boolean } | null>(null);
   const [attrs, setAttrs] = useState<{ product: Product; canEdit: boolean } | null>(null);
+  const [deciding, setDeciding] = useState<{ product: Product; approve: boolean } | null>(null);
+  const resubmit = useResubmit();
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -85,6 +88,18 @@ function ProductList() {
               { value: "active", label: "Active" },
               { value: "inactive", label: "Inactive" },
               { value: "all", label: "All" },
+            ]}
+          />
+          <Segmented
+            label="Approval"
+            value={approval}
+            onChange={(v) => {
+              setApproval(v);
+              setPage(1);
+            }}
+            options={[
+              { value: "", label: "Any approval" },
+              { value: "pending", label: "Waiting for approval" },
             ]}
           />
           <Input
@@ -141,6 +156,18 @@ function ProductList() {
                         <TD>
                           {p.name}
                           <div className="text-[0.8125rem] text-muted-foreground">{p.kind === "service" ? "Service" : "Goods"}</div>
+                          {p.approval === "pending" && (
+                            <div className="mt-1 text-[0.8125rem]">
+                              <Badge tone="warning">Waiting for approval</Badge>
+                              {p.submittedBy && <span className="text-muted-foreground"> · sent by {p.submittedByYou ? "you" : p.submittedBy}</span>}
+                            </div>
+                          )}
+                          {p.approval === "rejected" && (
+                            <div className="mt-1 text-[0.8125rem]">
+                              <Badge tone="danger">Rejected</Badge>
+                              {p.rejectionReason && <span className="text-muted-foreground"> · {p.rejectionReason}</span>}
+                            </div>
+                          )}
                         </TD>
                         <TD className="tabular-nums">
                           {p.hsn} · {p.gstRate}% · {p.unit}
@@ -157,7 +184,22 @@ function ProductList() {
                         </TD>
                         <TD>{p.active ? <Badge tone="success">Active</Badge> : <Badge tone="neutral">Inactive</Badge>}</TD>
                         <TD>
-                          <div className="flex justify-end gap-1">
+                          <div className="flex flex-wrap justify-end gap-1">
+                            {d.canApprove && p.approval === "pending" && !p.submittedByYou && (
+                              <>
+                                <Button size="sm" onClick={() => setDeciding({ product: p, approve: true })}>
+                                  Approve {p.code}
+                                </Button>
+                                <Button variant="ghost" size="sm" onClick={() => setDeciding({ product: p, approve: false })}>
+                                  Reject
+                                </Button>
+                              </>
+                            )}
+                            {d.can.edit && p.approval === "rejected" && (
+                              <Button variant="ghost" size="sm" loading={resubmit.isPending} onClick={() => resubmit.mutate(p)}>
+                                Send again
+                              </Button>
+                            )}
                             {d.can.edit && (
                               <>
                                 <Button variant="ghost" size="sm" aria-label={`Edit ${p.code}`} onClick={() => setEditing(p)}>
@@ -209,6 +251,7 @@ function ProductList() {
       {units && <UnitsDialog product={units.product} canEdit={units.canEdit} onClose={() => setUnits(null)} />}
       {codes && <CodesDialog product={codes.product} canEdit={codes.canEdit} onClose={() => setCodes(null)} />}
       {attrs && <ProductAttributesDialog product={attrs.product} canEdit={attrs.canEdit} onClose={() => setAttrs(null)} />}
+      {deciding && <DecisionDialog product={deciding.product} approve={deciding.approve} onClose={() => setDeciding(null)} />}
     </div>
   );
 }
@@ -958,6 +1001,73 @@ function ProductAttributesDialog({ product, canEdit, onClose }: { product: Produ
           )
         }
       </Loaded>
+    </FormDialog>
+  );
+}
+
+/** PM-06: send a rejected product for approval again, unchanged. */
+function useResubmit() {
+  const { call, refresh } = useMastersCall();
+  return useMutation({
+    mutationFn: (p: Product) => call<Product>(`products/${p.id}/submit`, "POST", { version: p.version }),
+    onSuccess: (p) => {
+      toast.success(`${p.code} sent for approval again.`);
+      refresh();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+}
+
+/** PM-06: a master approver approves a product, or rejects it with a reason for the person who sent it. */
+function DecisionDialog({ product, approve, onClose }: { product: Product; approve: boolean; onClose: () => void }) {
+  const { call, refresh } = useMastersCall();
+  const [reason, setReason] = useState("");
+  const decide = useMutation({
+    mutationFn: () => call<Product>(`products/${product.id}/${approve ? "approve" : "reject"}`, "POST", { version: product.version, reason }),
+    onSuccess: () => {
+      toast.success(approve ? `${product.code} approved.` : `${product.code} rejected.`);
+      refresh();
+      onClose();
+    },
+  });
+  const errors = fieldErrors(decide.error);
+  const general = formError(decide.error, ["reason"]);
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && !decide.isPending && onClose()}
+      title={approve ? `Approve ${product.code}?` : `Reject ${product.code}?`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button form="decide-form" type="submit" variant={approve ? "primary" : "destructive"} loading={decide.isPending}>
+            {approve ? "Approve" : "Reject"}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="decide-form"
+        className="space-y-3 text-sm"
+        onSubmit={(e) => {
+          e.preventDefault();
+          decide.mutate();
+        }}
+      >
+        {general && <Alert tone="error">{general}</Alert>}
+        <p>
+          {product.name} · {product.kind === "service" ? "SAC" : "HSN"} {product.hsn} · GST {product.gstRate}% · {product.unit}
+        </p>
+        {approve ? (
+          <p className="text-muted-foreground">Once approved, every company of the group can link its items to {product.code}.</p>
+        ) : (
+          <Field label="Reason" htmlFor="decide-reason" error={errors.reason} hint="The person who sent it sees this.">
+            <Input id="decide-reason" maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} />
+          </Field>
+        )}
+      </form>
     </FormDialog>
   );
 }

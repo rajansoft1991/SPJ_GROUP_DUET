@@ -132,7 +132,7 @@ func TestProductMasterRightsAndValidation(t *testing.T) {
 // takes the product's name, and the product's identity locks once any item of the group is linked.
 func TestProductItemLinking(t *testing.T) {
 	w := pmWorld(t)
-	id := w.create("pmEditor", "/masters/products", cement())
+	id := w.approved(w.create("pmEditor", "/masters/products", cement()))
 	w.itemIn(w.a1, "C1", "KGS") // hsn 3401, gst 18: differs from the product
 	ctx := context.Background()
 	addItem := func(company uuid.UUID, code, name string) uuid.UUID {
@@ -256,7 +256,7 @@ func TestProductItemLinking(t *testing.T) {
 // session's own group.
 func TestProductLinkStaysInGroup(t *testing.T) {
 	w := pmWorld(t)
-	id := w.create("pmEditor", "/masters/products", cement())
+	id := w.approved(w.create("pmEditor", "/masters/products", cement()))
 	ctx := context.Background()
 	err := db.InCompanyTx(ctx, w.pool, w.users["otherGroup"], []uuid.UUID{w.b1}, nil, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO items (id, company_id, code, name, hsn_code, unit, gst_rate, product_id)
@@ -273,4 +273,12 @@ func TestProductLinkStaysInGroup(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "outside the session") {
 		t.Fatalf("count for another group: %v", err)
 	}
+}
+
+// approved marks a product approved directly, for tests about what comes after approval (PM-06 has
+// its own test of the approval itself).
+func (w *world) approved(id string) string {
+	w.t.Helper()
+	w.sql(`UPDATE products SET approval_status = 'approved', approved_at = now() WHERE id = $1`, id)
+	return id
 }
