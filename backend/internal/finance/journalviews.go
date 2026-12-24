@@ -47,7 +47,8 @@ type journalView struct {
 	Lines        []journalLineView `json:"lines"`
 	Debit        string            `json:"debit"`  // of the lines the caller can see
 	Credit       string            `json:"credit"` // of the lines the caller can see
-	Partial      bool              `json:"partial"`
+	Partial       bool             `json:"partial"`
+	CompanyCommon bool             `json:"companyCommon"`
 	ReversalOf   *ref              `json:"reversalOf"`
 	ReversedBy   *ref              `json:"reversedBy"`
 	PrintCount   int               `json:"printCount"`
@@ -69,12 +70,12 @@ func (h *Handler) loadJournal(q *req, tx pgx.Tx, id uuid.UUID) (*journalView, er
 	var toID, revOf *uuid.UUID
 	var toCode, toName, revOfNo *string
 	err := tx.QueryRow(q.ctx, `
-		SELECT x.id, x.source, x.source_id, x.entry_no, x.status, b.id, b.code, b.name, tb.id, tb.code, tb.name,
+		SELECT x.id, x.source, x.source_id, x.entry_no, x.status, COALESCE(b.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(b.code, 'CO'), COALESCE(b.name, 'Company common'), tb.id, tb.code, tb.name,
 		       to_char(x.entry_date, 'YYYY-MM-DD'), x.narration, COALESCE(x.reference, ''), x.total::text,
 		       x.reversal_of, o.entry_no, x.print_count, x.version, cu.full_name, x.created_at, uu.full_name, x.updated_at,
-		       pu.full_name, x.posted_at, xu.full_name, x.cancelled_at, x.cancel_reason
+		       pu.full_name, x.posted_at, xu.full_name, x.cancelled_at, x.cancel_reason, x.company_common
 		  FROM journal_entries x
-		  JOIN branches b          ON b.id = x.branch_id
+		  LEFT JOIN branches b     ON b.id = x.branch_id
 		  LEFT JOIN branches tb    ON tb.id = x.to_branch_id
 		  LEFT JOIN journal_entries o ON o.id = x.reversal_of
 		  JOIN users cu            ON cu.id = x.created_by
@@ -84,7 +85,7 @@ func (h *Handler) loadJournal(q *req, tx pgx.Tx, id uuid.UUID) (*journalView, er
 		 WHERE x.id = $1 AND x.deleted_at IS NULL`, id).
 		Scan(&v.ID, &v.Source, &v.SourceID, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &toID, &toCode, &toName,
 			&v.Date, &v.Narration, &v.Reference, &v.Total, &revOf, &revOfNo, &v.PrintCount, &v.Version, &v.CreatedBy, &v.CreatedAt,
-			&v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason)
+			&v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason, &v.CompanyCommon)
 	if err != nil {
 		return nil, err
 	}
@@ -104,11 +105,11 @@ func (h *Handler) loadJournal(q *req, tx pgx.Tx, id uuid.UUID) (*journalView, er
 	}
 	rows, err := tx.Query(q.ctx, `
 		SELECT l.line_no, a.id, a.code, a.name, a.system_key, l.party_type, l.party_id, COALESCE(c.name, s.name, ''),
-		       b.id, b.code, b.name, l.debit::text, l.credit::text, COALESCE(l.narration, ''),
+		       COALESCE(b.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(b.code, 'CO'), COALESCE(b.name, 'Company common'), l.debit::text, l.credit::text, COALESCE(l.narration, ''),
 		       (l.debit * 100)::bigint, (l.credit * 100)::bigint
 		  FROM journal_lines l
 		  JOIN accounts a ON a.id = l.account_id
-		  JOIN branches b ON b.id = l.branch_id
+		  LEFT JOIN branches b ON b.id = l.branch_id
 		  LEFT JOIN customers c ON l.party_type = 'customer' AND c.id = l.party_id
 		  LEFT JOIN suppliers s ON l.party_type = 'supplier' AND s.id = l.party_id
 		 WHERE l.entry_id = $1 ORDER BY l.line_no`, id)
@@ -325,7 +326,7 @@ var journalSorts = map[string]string{
 func sourceList() []map[string]string {
 	out := []map[string]string{}
 	for _, s := range []string{ledger.SourceManual, ledger.SourceSales, ledger.SourcePurchase, ledger.SourceAdjustment, ledger.SourceTransfer,
-		ledger.SourcePayment, ledger.SourceCreditNote, ledger.SourceDebitNote, ledger.SourceReceipt, ledger.SourcePayroll, ledger.SourceProduction, ledger.SourcePOSSale, ledger.SourcePOSSession, ledger.SourceClosing} {
+		ledger.SourcePayment, ledger.SourceCreditNote, ledger.SourceDebitNote, ledger.SourceReceipt, ledger.SourcePayroll, ledger.SourceProduction, ledger.SourcePOSSale, ledger.SourcePOSSession, ledger.SourceClosing, ledger.SourceAllocation} {
 		out = append(out, map[string]string{"value": s, "label": sourceLabels[s]})
 	}
 	return out
@@ -370,10 +371,10 @@ func (h *Handler) listJournals(w http.ResponseWriter, r *http.Request) {
 		}
 		rows, err = tx.Query(q.ctx, `
 			SELECT x.id, x.entry_no, x.status, to_char(x.entry_date, 'YYYY-MM-DD'), x.source, x.source_id,
-			       b.id, b.code, b.name, tb.id, tb.code, tb.name, x.narration, COALESCE(x.reference, ''), x.total::text,
+			       COALESCE(b.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(b.code, 'CO'), COALESCE(b.name, 'Company common'), tb.id, tb.code, tb.name, x.narration, COALESCE(x.reference, ''), x.total::text,
 			       x.reversal_of IS NOT NULL, u.full_name
 			  FROM journal_entries x
-			  JOIN branches b ON b.id = x.branch_id
+			  LEFT JOIN branches b ON b.id = x.branch_id
 			  LEFT JOIN branches tb ON tb.id = x.to_branch_id
 			  JOIN users u ON u.id = x.created_by
 			 WHERE `+journalWhere+` AND ($6 = '' OR x.status = $6)
@@ -426,12 +427,12 @@ func (h *Handler) exportJournals(w http.ResponseWriter, r *http.Request) {
 	n := 0
 	err := h.tx(q, resJournal, authz.Download, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
-			SELECT to_char(x.entry_date, 'YYYY-MM-DD'), COALESCE(x.entry_no, ''), x.source, x.status, x.reversal_of IS NOT NULL, lb.name,
+			SELECT to_char(x.entry_date, 'YYYY-MM-DD'), COALESCE(x.entry_no, ''), x.source, x.status, x.reversal_of IS NOT NULL, COALESCE(lb.name, 'Company common'),
 			       x.narration, a.code, a.name, COALESCE(c.name, s.name, ''), l.debit::text, l.credit::text, COALESCE(l.narration, '')
 			  FROM journal_entries x
 			  JOIN journal_lines l ON l.entry_id = x.id
 			  JOIN accounts a ON a.id = l.account_id
-			  JOIN branches lb ON lb.id = l.branch_id
+			  LEFT JOIN branches lb ON lb.id = l.branch_id
 			  LEFT JOIN customers c ON l.party_type = 'customer' AND c.id = l.party_id
 			  LEFT JOIN suppliers s ON l.party_type = 'supplier' AND s.id = l.party_id
 			 WHERE `+journalWhere+` AND ($6 = '' OR x.status = $6)
@@ -534,5 +535,13 @@ func (h *Handler) journalOptions(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"branches": branches, "accounts": accounts, "today": tax.Today().Format(tax.DateLayout)})
+	var headOffice *branchInfo
+	var ho branchInfo
+	if err := h.pool.QueryRow(q.ctx, `SELECT id, code, name, is_active FROM branches WHERE company_id = $1 AND kind = 'head_office' AND is_active`, q.company).
+		Scan(&ho.ID, &ho.Code, &ho.Name, &ho.Active); err == nil {
+		headOffice = &ho
+	}
+	companyWide, _ := q.perms.Branches(resJournal, authz.Create)
+	httpx.JSON(w, http.StatusOK, map[string]any{"branches": branches, "accounts": accounts, "today": tax.Today().Format(tax.DateLayout),
+		"headOffice": headOffice, "companyWide": companyWide})
 }

@@ -35,12 +35,39 @@ type account struct {
 	Debit       string    `json:"debit"`
 	Credit      string    `json:"credit"`
 	Balance     string    `json:"balance"`
-	Moved       bool      `json:"moved"`
-	dr, cr      int64
-	created     time.Time
+	Moved         bool       `json:"moved"`
+	OwnerBranchID *uuid.UUID `json:"ownerBranchId,omitempty"`
+	dr, cr        int64
+	created       time.Time
 }
 
 func (a *account) net() int64 { return a.dr - a.cr }
+
+func (h *Handler) fillBankOwners(q *req, tx pgx.Tx, list []account) error {
+	rows, err := tx.Query(q.ctx, `SELECT id, owner_branch_id FROM accounts WHERE group_code = 'cash_bank' AND owner_branch_id IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	owners := map[uuid.UUID]uuid.UUID{}
+	for rows.Next() {
+		var id, br uuid.UUID
+		if err := rows.Scan(&id, &br); err != nil {
+			return err
+		}
+		owners[id] = br
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range list {
+		if br, ok := owners[list[i].ID]; ok {
+			id := br
+			list[i].OwnerBranchID = &id
+		}
+	}
+	return nil
+}
 
 func ist() *time.Location {
 	loc, err := time.LoadLocation("Asia/Kolkata")
@@ -140,7 +167,7 @@ func (h *Handler) listAccounts(w http.ResponseWriter, r *http.Request) {
 			}
 			list = append(list, a)
 		}
-		return nil
+		return h.fillBankOwners(q, tx, list)
 	})
 	if err != nil {
 		fail(w, r, err)
@@ -391,6 +418,7 @@ var sourceLabels = map[string]string{
 	ledger.SourceCreditNote: "Credit note", ledger.SourceDebitNote: "Debit note", ledger.SourceReceipt: "Goods receipt",
 	ledger.SourcePayroll: "Payroll run", ledger.SourceProduction: "Production order",
 	ledger.SourcePOSSale: "Counter sale", ledger.SourcePOSSession: "Cash session",
+	ledger.SourceAllocation: "Expense allocation",
 }
 
 // ---- Account ledger ----
@@ -460,11 +488,11 @@ func (h *Handler) readLedger(q *req, tx pgx.Tx, id uuid.UUID, from, to time.Time
 	}
 	rows, err := tx.Query(q.ctx, `
 		SELECT to_char(e.entry_date, 'YYYY-MM-DD'), e.id, e.entry_no, e.source, e.source_id, e.narration, COALESCE(l.narration, ''),
-		       l.party_id, COALESCE(c.name, s.name, ''), b.id, b.code, b.name,
+		       l.party_id, COALESCE(c.name, s.name, ''), COALESCE(b.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(b.code, 'CO'), COALESCE(b.name, 'Company common'),
 		       (l.debit * 100)::bigint, (l.credit * 100)::bigint, e.reversal_of IS NOT NULL, e.status
 		  FROM journal_lines l
 		  JOIN journal_entries e ON e.id = l.entry_id
-		  JOIN branches b ON b.id = l.branch_id
+		  LEFT JOIN branches b ON b.id = l.branch_id
 		  LEFT JOIN customers c ON l.party_type = 'customer' AND c.id = l.party_id
 		  LEFT JOIN suppliers s ON l.party_type = 'supplier' AND s.id = l.party_id
 		 WHERE `+where+` AND e.entry_date BETWEEN $4 AND $5

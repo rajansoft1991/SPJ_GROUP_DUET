@@ -345,6 +345,11 @@ func (h *Handler) resolvePayment(q *req, tx pgx.Tx, p *parsedPayment, action aut
 		bad["accountId"] = p.accountName + " is closed."
 	}
 	if len(bad) == 0 {
+		if err := h.checkBankUse(q, tx, p.in.AccountID, p.branch.ID); err != nil {
+			return err
+		}
+	}
+	if len(bad) == 0 {
 		ids := make([]uuid.UUID, len(p.allocs))
 		for i, a := range p.allocs {
 			ids[i] = a.docID
@@ -641,6 +646,9 @@ func (h *Handler) approvePayment(w http.ResponseWriter, r *http.Request) {
 		}
 		if !accActive {
 			return conflict("account_closed", accName+" can no longer take payments. Edit the draft and choose another account.")
+		}
+		if err := h.checkBankUse(q, tx, s.accountID, s.branch); err != nil {
+			return err
 		}
 		if !branchActive {
 			return conflict("branch_closed", s.branchNm+" is closed.")

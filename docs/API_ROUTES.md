@@ -12,14 +12,14 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-471 routes are registered under /api/v1; 21 are in the contract. 102 frontend call sites name a path whose module could not be worked out and are not checked.
+476 routes are registered under /api/v1; 21 are in the contract. 102 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
 | auth | 8 | 8 | 8 |
 | c/admin | 61 | 0 | 25 |
 | c/dashboard | 1 | 0 | 1 |
-| c/finance | 48 | 0 | 47 |
+| c/finance | 53 | 0 | 52 |
 | c/hr | 21 | 0 | 11 |
 | c/inventory | 36 | 0 | 35 |
 | c/manufacturing | 16 | 0 | 13 |
@@ -111,8 +111,11 @@ is a hint, not proof.
 | POST | `/c/{companyID}/finance/accounts` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/accounts.tsx |
 | GET | `/c/{companyID}/finance/accounts/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/finance/accounts.tsx |
 | PUT | `/c/{companyID}/finance/accounts/{accountID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/finance/accounts.tsx |
+| GET | `/c/{companyID}/finance/accounts/{accountID}/bank` | mfa-ready | company | yes | not yet | components/finance/accounts.tsx |
+| PUT | `/c/{companyID}/finance/accounts/{accountID}/bank` | mfa-ready | company | yes | not yet | components/finance/accounts.tsx |
 | GET | `/c/{companyID}/finance/accounts/{accountID}/ledger` | mfa-ready | company | yes | not yet | components/finance/ledger.tsx |
 | GET | `/c/{companyID}/finance/accounts/{accountID}/ledger/export` | mfa-ready | company | yes | not yet | components/finance/ledger.tsx |
+| POST | `/c/{companyID}/finance/allocations/{allocationID}/reverse` | mfa-ready | company | yes | not yet | components/finance/journal-detail.tsx |
 | GET | `/c/{companyID}/finance/bank` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/bank.tsx |
 | PUT | `/c/{companyID}/finance/bank/clearances` | mfa-ready | company | yes | not yet | components/finance/bank.tsx |
 | GET | `/c/{companyID}/finance/bank/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/finance/bank.tsx |
@@ -132,6 +135,8 @@ is a hint, not proof.
 | DELETE | `/c/{companyID}/finance/journals/{entryID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/finance/journal-detail.tsx, components/finance/journal-form.tsx, components/finance/journals.tsx |
 | GET | `/c/{companyID}/finance/journals/{entryID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/finance/journal-detail.tsx, components/finance/journal-form.tsx, components/finance/journals.tsx |
 | PUT | `/c/{companyID}/finance/journals/{entryID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/finance/journal-detail.tsx, components/finance/journal-form.tsx, components/finance/journals.tsx |
+| GET | `/c/{companyID}/finance/journals/{entryID}/allocations` | mfa-ready | company | yes | not yet | components/finance/journal-detail.tsx |
+| POST | `/c/{companyID}/finance/journals/{entryID}/allocations` | mfa-ready | company | yes | not yet | components/finance/journal-detail.tsx |
 | POST | `/c/{companyID}/finance/journals/{entryID}/approve` | mfa-ready | company | yes | not yet | components/finance/journal-detail.tsx, components/finance/journal-form.tsx |
 | POST | `/c/{companyID}/finance/journals/{entryID}/cancel` | mfa-ready | company | yes | not yet | components/finance/journal-detail.tsx |
 | GET | `/c/{companyID}/finance/journals/{entryID}/print` | mfa-ready | company | yes | not yet | components/finance/journal-print.tsx |

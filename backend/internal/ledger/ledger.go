@@ -46,6 +46,7 @@ const (
 	SourcePOSSale         = "pos.sale"
 	SourcePOSSession      = "pos.session"
 	SourcePOSReturn       = "pos.return"
+	SourceAllocation      = "finance.allocation"
 )
 
 // Group is a fixed heading of the chart of accounts.
@@ -290,6 +291,13 @@ type entry struct {
 	lines           []line
 }
 
+func nilUUID(id uuid.UUID) any {
+	if id == uuid.Nil {
+		return nil
+	}
+	return id
+}
+
 // ErrUnbalanced means a posting's debits and credits differ: a bug, never a user's mistake.
 var ErrUnbalanced = errors.New("ledger: posting does not balance")
 
@@ -360,7 +368,7 @@ func post(ctx context.Context, tx pgx.Tx, e entry, userID uuid.UUID) error {
 		INSERT INTO journal_entries (id, company_id, branch_id, to_branch_id, source, source_id, entry_no, entry_date, narration,
 		                             total, status, created_by, posted_by, posted_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, 'posted', $11, $11, now())`,
-		id, e.company, e.branch, e.toBranch, e.source, e.sourceID, e.number, e.date, e.narration, tax.Money(debits), userID); err != nil {
+		id, e.company, nilUUID(e.branch), e.toBranch, e.source, e.sourceID, e.number, e.date, e.narration, tax.Money(debits), userID); err != nil {
 		return err
 	}
 	for i, l := range lines {
@@ -374,7 +382,7 @@ func post(ctx context.Context, tx pgx.Tx, e entry, userID uuid.UUID) error {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO journal_lines (entry_id, line_no, company_id, branch_id, account_id, party_type, party_id, debit, credit, narration)
 			VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, $8::numeric, $9::numeric, NULLIF($10, ''))`,
-			id, i+1, e.company, l.branch, acc, l.partyType, l.partyID, tax.Money(l.debit), tax.Money(l.credit), l.narration); err != nil {
+			id, i+1, e.company, nilUUID(l.branch), acc, l.partyType, l.partyID, tax.Money(l.debit), tax.Money(l.credit), l.narration); err != nil {
 			return err
 		}
 	}
@@ -416,9 +424,9 @@ func ReverseEntry(ctx context.Context, tx pgx.Tx, orig, userID uuid.UUID) error 
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO journal_entries (id, company_id, branch_id, to_branch_id, source, source_id, entry_no, entry_date, narration,
-		                             reference, total, status, reversal_of, created_by, posted_by, posted_at)
+		                             reference, total, status, reversal_of, created_by, posted_by, posted_at, company_common)
 		SELECT $1, company_id, branch_id, to_branch_id, source, source_id, entry_no, entry_date,
-		       'Reversal: ' || narration, reference, total, 'posted', id, $3, $3, now()
+		       'Reversal: ' || narration, reference, total, 'posted', id, $3, $3, now(), company_common
 		  FROM journal_entries WHERE id = $2`, id, orig, userID); err != nil {
 		return err
 	}

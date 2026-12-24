@@ -110,14 +110,14 @@ type ClosingBranch struct {
 // year's entries, leaving out closings.
 func YearResult(ctx context.Context, tx pgx.Tx, company uuid.UUID, start, end time.Time) (map[uuid.UUID]map[uuid.UUID]int64, map[uuid.UUID]string, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT l.branch_id, b.code, l.account_id, (sum(l.debit - l.credit) * 100)::bigint
+		SELECT COALESCE(l.branch_id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(b.code, 'CO'), l.account_id, (sum(l.debit - l.credit) * 100)::bigint
 		  FROM journal_lines l
 		  JOIN journal_entries e ON e.id = l.entry_id
 		  JOIN accounts a ON a.id = l.account_id
-		  JOIN branches b ON b.id = l.branch_id
+		  LEFT JOIN branches b ON b.id = l.branch_id
 		 WHERE e.company_id = $1 AND e.status <> 'draft' AND e.deleted_at IS NULL AND e.source <> $4
 		   AND e.entry_date BETWEEN $2 AND $3 AND a.nature IN ('income','expense')
-		 GROUP BY l.branch_id, b.code, l.account_id
+		 GROUP BY 1, 2, l.account_id
 		HAVING sum(l.debit - l.credit) <> 0`, company, start, end, SourceClosing)
 	if err != nil {
 		return nil, nil, err

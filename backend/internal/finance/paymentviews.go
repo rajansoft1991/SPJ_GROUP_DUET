@@ -498,23 +498,37 @@ func (h *Handler) paymentOptions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	type accountOpt struct {
-		ID   uuid.UUID `json:"id"`
-		Code string    `json:"code"`
-		Name string    `json:"name"`
-		Cash bool      `json:"cash"`
+		ID            uuid.UUID  `json:"id"`
+		Code          string     `json:"code"`
+		Name          string     `json:"name"`
+		Cash          bool       `json:"cash"`
+		OwnerBranchID *uuid.UUID `json:"ownerBranchId,omitempty"`
 	}
 	var accounts []accountOpt
 	err = h.companyTx(q, func(tx pgx.Tx) error {
 		if err := ensureChart(q, tx); err != nil {
 			return err
 		}
-		rows, err := tx.Query(q.ctx, `SELECT id, code, name, system_key IS NOT DISTINCT FROM 'cash' FROM accounts
+		rows, err := tx.Query(q.ctx, `SELECT id, code, name, system_key IS NOT DISTINCT FROM 'cash', owner_branch_id FROM accounts
 			WHERE group_code = 'cash_bank' AND is_active ORDER BY (system_key IS NOT DISTINCT FROM 'bank') DESC, code`)
 		if err != nil {
 			return err
 		}
-		accounts, err = pgx.CollectRows(rows, pgx.RowToStructByPos[accountOpt])
-		return err
+		all, err := pgx.CollectRows(rows, pgx.RowToStructByPos[accountOpt])
+		if err != nil {
+			return err
+		}
+		accounts = []accountOpt{}
+		for _, a := range all {
+			ok, err := h.operableAccount(q, tx, a.ID, uuid.Nil)
+			if err != nil {
+				return err
+			}
+			if ok {
+				accounts = append(accounts, a)
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		fail(w, r, err)

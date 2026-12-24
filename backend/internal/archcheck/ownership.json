@@ -164,6 +164,7 @@
   "attendance": "hr",
   "audit_log": "platform",
   "security_incidents": "platform",
+  "bank_account_operators": "accounting",
   "bank_clearances": "accounting",
   "bank_reconciliations": "accounting",
   "bom_lines": "inventory",
@@ -181,6 +182,7 @@
   "company_financial_years": "accounting",
   "company_groups": "organisation",
   "company_modules": "organisation",
+  "company_number_series": "accounting",
   "customers": "sales",
   "document_emails": "sales",
   "einvoice_settings": "tax-compliance",
@@ -188,6 +190,8 @@
   "employees": "hr",
   "ewaybill_settings": "tax-compliance",
   "ewaybills": "tax-compliance",
+  "expense_allocation_lines": "accounting",
+  "expense_allocations": "accounting",
   "fiscal_closings": "accounting",
   "goods_receipt_lines": "purchase",
   "goods_receipts": "purchase",
@@ -849,8 +853,9 @@
   {
    "from": "accounting",
    "to": "identity",
-   "via": "user names on documents and audit views",
+   "via": "user names on documents and audit views, and the users who may operate a bank account",
    "tables": [
+    "role_assignments",
     "users"
    ]
   },

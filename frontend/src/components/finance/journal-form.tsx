@@ -118,6 +118,7 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
   // Never moves to another branch by itself (docs/OPERATIONAL_VIEWS.md, context resolution).
   const [start] = useState(() => (entry ? { branchId: entry.branch.id, refused: false } : startBranch(allowed, workingBranch, pending)));
   const [branchId, setBranchId] = useState(start.branchId);
+  const [companyCommon, setCompanyCommon] = useState(!!entry?.companyCommon);
   // The entry's own branch stays listed when the user may no longer use it, with the reason.
   const branches = withOwnBranch(allowed, options.branches, branchId, company);
   const branchGuard = useBranchGuard("finance.journal", branchId, !!entry, options.branches, true);
@@ -138,7 +139,7 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
   );
   const identity = useRequestIdentity();
   const accounts = new Map(options.accounts.map((a) => [a.id, a]));
-  const canApprove = !!branchId && can(perms, "finance.journal", "APPROVE", branchId);
+  const canApprove = companyCommon ? options.companyWide : !!branchId && can(perms, "finance.journal", "APPROVE", branchId);
   const future = date > options.today;
 
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -160,7 +161,8 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
 
   // What would be saved: sent on save, and compared to find unsaved work.
   const body = {
-    branchId: branchId || null,
+    branchId: companyCommon && !options.headOffice ? null : branchId || null,
+    companyCommon,
     date,
     narration,
     reference,
@@ -206,7 +208,7 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
   // Nothing is sent while the branch still has to be chosen, or may no longer be used.
   const submit = (approve: boolean) => {
     if (!entry && !identity.ready) return;
-    if (!branchGuard.blocked && !save.isPending) save.mutate(approve);
+    if ((companyCommon || !branchGuard.blocked) && !save.isPending) save.mutate(approve);
   };
 
   return (
@@ -242,10 +244,41 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
       <Card>
         <CardHeader title="Voucher" description="Every line is booked in the books of this branch. Approval gives it the branch's next JV number." />
         <CardBody className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          {options.companyWide && (
+            <label className="flex items-start gap-2 text-sm md:col-span-2 xl:col-span-4">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={companyCommon}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  setCompanyCommon(on);
+                  if (on && options.headOffice) setBranchId(options.headOffice.id);
+                  if (on && !options.headOffice) setBranchId("");
+                }}
+              />
+              <span>
+                Company common expense
+                <span className="block text-[0.8125rem] text-muted-foreground">
+                  {options.headOffice
+                    ? `Booked once at ${options.headOffice.name}. No business type is assigned.`
+                    : "This company has no Head Office. The expense is booked at company level. No branch is used as a stand-in."}
+                </span>
+              </span>
+            </label>
+          )}
           <Field label="Branch" htmlFor="jv-branch" error={errors.branchId} hint={refusedText(start.refused && !branchId, company, workingBranch)}>
-            <Select id="jv-branch" required value={branchId} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
-              {branches.length === 0 && <option value="">No branch available</option>}
-              {branches.length > 0 && !branchId && <option value="">Choose a branch</option>}
+            <Select
+              id="jv-branch"
+              required={!companyCommon || !!options.headOffice}
+              disabled={companyCommon}
+              value={companyCommon && options.headOffice ? options.headOffice.id : branchId}
+              aria-invalid={!!errors.branchId}
+              onChange={(e) => setBranchId(e.target.value)}
+            >
+              {companyCommon && !options.headOffice && <option value="">Company level</option>}
+              {branches.length === 0 && !companyCommon && <option value="">No branch available</option>}
+              {branches.length > 0 && !branchId && !companyCommon && <option value="">Choose a branch</option>}
               {branches.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name}
@@ -476,11 +509,11 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
           <Link href={href(entry ? `finance/journals/${entry.id}` : "finance/journals")} className={buttonClass("ghost")}>
             Cancel
           </Link>
-          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={branchGuard.blocked || (!entry && !identity.ready)} loading={save.isPending && save.variables === false}>
+          <Button type="submit" variant={canApprove ? "outline" : "primary"} disabled={(!companyCommon && branchGuard.blocked) || (!entry && !identity.ready)} loading={save.isPending && save.variables === false}>
             Save draft
           </Button>
           {canApprove && (
-            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || future || branchGuard.blocked || (!entry && !identity.ready)} onClick={() => submit(true)}>
+            <Button type="button" loading={save.isPending && save.variables === true} disabled={save.isPending || future || (!companyCommon && branchGuard.blocked) || (!entry && !identity.ready)} onClick={() => submit(true)}>
               Save and approve
             </Button>
           )}

@@ -50,6 +50,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resAccount, authz.Download)).Get("/accounts/export", h.exportAccounts)
 		r.With(authz.Require(resAccount, authz.Create)).Post("/accounts", h.createAccount)
 		r.With(authz.Require(resAccount, authz.Edit)).Put("/accounts/{accountID}", h.updateAccount)
+		r.With(authz.Require(resAccount, authz.View)).Get("/accounts/{accountID}/bank", h.getBankAccess)
+		r.With(authz.Require(resAccount, authz.Edit)).Put("/accounts/{accountID}/bank", h.saveBankAccess)
 		r.With(authz.Require(resAccount, authz.Read)).Get("/accounts/{accountID}/ledger", h.accountLedger)
 		r.With(authz.Require(resAccount, authz.Download)).Get("/accounts/{accountID}/ledger/export", h.exportLedger)
 		r.With(authz.Require(resAccount, authz.Read)).Get("/parties", h.lookupParties)
@@ -68,6 +70,9 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resJournal, authz.Delete)).Post("/journals/{entryID}/cancel", h.cancelJournal)
 		r.With(authz.Require(resJournal, authz.Print)).Get("/journals/{entryID}/print", h.printJournal)
 		r.With(authz.Require(resJournal, authz.Print)).Post("/journals/{entryID}/print", h.recordJournalPrint)
+		r.With(authz.Require(resJournal, authz.Read)).Get("/journals/{entryID}/allocations", h.listAllocations)
+		r.With(authz.Require(resJournal, authz.Approve)).Post("/journals/{entryID}/allocations", h.createAllocation)
+		r.With(authz.Require(resJournal, authz.Delete)).Post("/allocations/{allocationID}/reverse", h.reverseAllocation)
 
 		r.With(authz.Require(resPayment, authz.View)).Get("/payments", h.listPayments)
 		r.With(authz.Require(resPayment, authz.Download)).Get("/payments/export", h.exportPayments)

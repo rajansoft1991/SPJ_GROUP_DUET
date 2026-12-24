@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Download, ListChecks, Lock, Pencil, Plus, Search, X } from "lucide-react";
 import { toast } from "sonner";
@@ -204,7 +204,7 @@ export function AccountsView() {
         {branch || branchId ? " at the chosen branch" : " at every branch you can see"}. A balance underlined in amber sits on the unusual side for its
         kind of account, such as a bank account in credit.
       </p>
-      {editing && list.data && <AccountDialog account={editing === "new" ? null : editing} groups={list.data.groups} onClose={() => setEditing(null)} />}
+      {editing && list.data && <AccountDialog account={editing === "new" ? null : editing} groups={list.data.groups} branches={list.data.branches} onClose={() => setEditing(null)} />}
     </FinancePage>
   );
 }
@@ -276,19 +276,39 @@ function GroupRows({
   );
 }
 
-export function AccountDialog({ account, groups, onClose }: { account: Account | null; groups: AccountGroup[]; onClose: () => void }) {
+export function AccountDialog({ account, groups, branches = [], onClose }: { account: Account | null; groups: AccountGroup[]; branches?: { id: string; code: string; name: string }[]; onClose: () => void }) {
   const { call, refresh } = useFinanceCall();
   const [code, setCode] = useState(account?.code ?? "");
   const [name, setName] = useState(account?.name ?? "");
   const [group, setGroup] = useState(account?.group ?? "indirect_expenses");
   const [description, setDescription] = useState(account?.description ?? "");
   const [active, setActive] = useState(account?.active ?? true);
+  const [ownerBranchId, setOwnerBranchId] = useState(account?.ownerBranchId ?? "");
+  const [operators, setOperators] = useState<string[]>([]);
+  const [bankUsers, setBankUsers] = useState<{ id: string; name: string }[]>([]);
   const system = !!account?.systemKey;
+  const cashBank = group === "cash_bank";
+
+  const bank = useFinance<{ ownerBranchId: string | null; operators: string[]; users: { id: string; name: string }[] }>(
+    `accounts/${account?.id}/bank`,
+    { enabled: !!account && account.group === "cash_bank" },
+  );
+  useEffect(() => {
+    if (!bank.data) return;
+    setBankUsers(bank.data.users);
+    setOperators(bank.data.operators);
+    setOwnerBranchId(bank.data.ownerBranchId ?? "");
+  }, [bank.data]);
 
   const save = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const body = { code, name, group, description, active };
-      return account ? call<void>(`accounts/${account.id}`, "PUT", body) : call<{ id: string }>("accounts", "POST", body).then(() => undefined);
+      if (account) {
+        await call<void>(`accounts/${account.id}`, "PUT", body);
+        if (cashBank) await call<void>(`accounts/${account.id}/bank`, "PUT", { ownerBranchId: ownerBranchId || null, operators });
+        return;
+      }
+      await call<{ id: string }>("accounts", "POST", body);
     },
     onSuccess: () => {
       toast.success(account ? `${name} saved.` : `${code} ${name} added.`);
@@ -368,6 +388,35 @@ export function AccountDialog({ account, groups, onClose }: { account: Account |
         <Field label="Description" htmlFor="ac-desc" error={errors.description} hint="Optional: what goes in this account.">
           <Textarea id="ac-desc" rows={2} maxLength={200} value={description} onChange={(e) => setDescription(e.target.value)} />
         </Field>
+        {account && cashBank && (
+          <>
+            <Field label="Owner" htmlFor="ac-owner" hint="Company common, or one branch. A branch account cannot pay for another branch.">
+              <Select id="ac-owner" value={ownerBranchId} onChange={(e) => setOwnerBranchId(e.target.value)}>
+                <option value="">Company common</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Operators" htmlFor="ac-operators" hint="Leave empty to keep the current payment right. Once anyone is chosen, only those users operate this account.">
+              <div id="ac-operators" className="max-h-40 space-y-1 overflow-auto rounded-lg border p-2 text-sm">
+                {bankUsers.map((u) => (
+                  <label key={u.id} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={operators.includes(u.id)}
+                      onChange={(e) => setOperators((cur) => (e.target.checked ? [...cur, u.id] : cur.filter((id) => id !== u.id)))}
+                    />
+                    {u.name}
+                  </label>
+                ))}
+                {bankUsers.length === 0 && <p className="text-muted-foreground">No users to list yet.</p>}
+              </div>
+            </Field>
+          </>
+        )}
         {account && (
           <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
             <div>

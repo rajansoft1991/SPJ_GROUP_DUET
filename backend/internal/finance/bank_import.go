@@ -165,6 +165,9 @@ func (h *Handler) importBankStatement(w http.ResponseWriter, r *http.Request) {
 		if !exists {
 			return invalid(map[string]string{"accountId": "Choose a bank account of this company."})
 		}
+		if err := h.checkBankUse(q, tx, in.AccountID, uuid.Nil); err != nil {
+			return err
+		}
 		if len(errs) > 0 {
 			return errDryRunFinance
 		}

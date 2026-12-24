@@ -140,10 +140,12 @@ make (G). In short, today:
 - Operational views: only 04 Business Type Wise, 05 Company Wise (default) and 07 Branch Wise are
   built. 01, 02, 03, 06, 08, 09 and 10 are future views, each needing separate owner approval
   (search `TODO(operational-views)`).
-- Locations are owned by the Group and their code, name and address are synchronised across
-  Companies (conflicts with G7).
-- Bank accounts are company-level with no owner Branch or per-user operating right; there is no
-  expense allocation among Branches (G6a, G6b).
+- Locations on this branch are company-owned (`locations.company_id`, migration `00068`). Two
+  Companies at one address keep independent records. View 08 is still future.
+- Bank accounts have an owner (the Company or one Branch) and an optional operator list (G6b).
+  An empty operator list keeps the earlier payment right. Company Common expenses book at the
+  Head Office, or at company level when there is none, and may be allocated to Branches (G6a).
+  Residual paise stay common. Branch profitability before and after allocation is still partial.
 - "Exactly one Primary Business Type" is enforced by the application and, at commit, by the
   database for every Company a transaction touches (migration `00044`). A Company that was
   already inconsistent is listed by `api -org-check` and is not repaired automatically.

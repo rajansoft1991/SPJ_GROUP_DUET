@@ -408,7 +408,9 @@ function PaymentForm({
           </Field>
           <Field label={kind === "receipt" ? "Received into" : "Paid from"} htmlFor="pv-account" error={errors.accountId}>
             <Select id="pv-account" required value={accountId} aria-invalid={!!errors.accountId} onChange={(e) => setAccountId(e.target.value)}>
-              {options.accounts.map((a) => (
+              {options.accounts
+                .filter((a) => !a.ownerBranchId || a.ownerBranchId === branchId)
+                .map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.code} {a.name}
                 </option>
