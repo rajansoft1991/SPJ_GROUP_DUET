@@ -438,15 +438,45 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	err := h.companyTx(q, resItem, authz.Edit, func(tx pgx.Tx) error {
 		var old struct {
-			name, kind, unit, sale, purchase, gst, rorl string
-			active, moved                               bool
+			name, kind, hsn, unit, sale, purchase, gst, rorl string
+			active, moved                                    bool
+			product                                          *string
 		}
 		if err := tx.QueryRow(q.ctx, `
-			SELECT name, kind, unit, sale_price::text, purchase_price::text, gst_rate::text, reorder_level::text, is_active,
-			       EXISTS (SELECT 1 FROM stock_moves m WHERE m.item_id = items.id)
+			SELECT name, kind, hsn_code, unit, sale_price::text, purchase_price::text, gst_rate::text, reorder_level::text, is_active,
+			       EXISTS (SELECT 1 FROM stock_moves m WHERE m.item_id = items.id),
+			       (SELECT p.code FROM products p WHERE p.id = items.product_id)
 			  FROM items WHERE id = $1 FOR UPDATE`, id).
-			Scan(&old.name, &old.kind, &old.unit, &old.sale, &old.purchase, &old.gst, &old.rorl, &old.active, &old.moved); err != nil {
+			Scan(&old.name, &old.kind, &old.hsn, &old.unit, &old.sale, &old.purchase, &old.gst, &old.rorl, &old.active, &old.moved, &old.product); err != nil {
 			return err
+		}
+		// PM-01: an item linked to a group product keeps the product's name, kind, HSN, GST rate and
+		// unit; the company may change its prices and its other own fields.
+		if old.product != nil {
+			oldGST, err := tax.ParseFixed(old.gst, tax.ScalePct)
+			if err != nil {
+				return err
+			}
+			f := map[string]string{}
+			msg := fmt.Sprintf("This item is linked to the group product %s, so this is set in Product Master.", *old.product)
+			if p.in.Name != old.name {
+				f["name"] = msg
+			}
+			if p.in.Kind != old.kind {
+				f["kind"] = msg
+			}
+			if p.in.HSN != old.hsn {
+				f["hsn"] = msg
+			}
+			if p.gst != oldGST {
+				f["gstRate"] = msg
+			}
+			if p.in.Unit != old.unit {
+				f["unit"] = msg
+			}
+			if len(f) > 0 {
+				return invalid(f)
+			}
 		}
 		if old.moved && old.kind != p.in.Kind {
 			return invalid(map[string]string{"kind": "This item has stock movements, so it cannot change between goods and service."})

@@ -1,0 +1,137 @@
+/**
+ * PM-01: the Product Master screen. Buttons follow the server's rights; a linked product shows its
+ * name, HSN, GST and unit locked; items are linked only by a person's choice from the review list.
+ * Synthetic data only; the API is a test double that records each request.
+ */
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Harness, me, perms, world } from "@/test/world";
+import { installServer } from "@/test/server";
+import { productChanges, type MasterRights, type Product } from "@/lib/masters";
+import type { Action } from "@/lib/types";
+
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("next/link", () => ({ default: ({ href, children, ...p }: { href: string; children: ReactNode }) => <a href={href} {...p}>{children}</a> }));
+
+const { ProductsView } = await import("./products");
+
+const VIEW: MasterRights = { view: true, create: false, edit: false };
+const EDIT: MasterRights = { view: true, create: true, edit: true };
+
+const product = (extra: Partial<Product> = {}): Product => ({
+  id: "p-CEM", code: "CEM-PPC", name: "PPC Cement", kind: "goods", hsn: "2523", gstRate: "18", unit: "KGS",
+  productGroup: { id: "g1", code: "CEM", name: "Cement", active: true }, productSubGroup: null, category: null, manufacturer: null, packingSize: null,
+  active: true, version: 2, createdAt: "2026-12-24T10:00:00Z", updatedAt: null, linkedItems: 0, locked: false, ...extra,
+});
+const choices = {
+  productGroups: [{ id: "g1", code: "CEM", name: "Cement", active: true }], subGroups: [], categories: [], manufacturers: [], packingSizes: [],
+  units: [{ code: "KGS", name: "Kilograms" }, { code: "NOS", name: "Numbers" }], gstRates: ["0", "5", "18", "28"],
+};
+
+let server: ReturnType<typeof installServer>;
+
+function show(permissions: Record<string, Action[]>) {
+  const { sdfa } = world();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <Harness m={me([sdfa])} companyId={sdfa.id} initial={{ view: "company", companyId: sdfa.id, branchId: null, typeId: null }}
+        extra={{ perms: perms(sdfa, { modules: ["admin", "inventory"], permissions }) }}>
+        <ProductsView />
+      </Harness>
+    </QueryClientProvider>,
+  );
+}
+
+const list = (can: MasterRights, products: Product[], canLink = false) => ({ products, total: products.length, page: 1, pageSize: 25, can, canLink });
+
+beforeEach(() => {
+  server = installServer();
+  server.on("GET", /\/masters\/products\/choices$/, choices);
+});
+
+describe("Products", () => {
+  it("view only: lists products with HSN, GST, unit and linked count, and no Add or Edit", async () => {
+    server.on("GET", /\/masters\/products\?/, list(VIEW, [product({ linkedItems: 3, locked: true })]));
+    show({ "master.product": ["VIEW"] });
+    const row = (await screen.findByText("PPC Cement")).closest("[data-product]") as HTMLElement;
+    expect(within(row).getByText("2523 · 18% · KGS")).toBeTruthy();
+    expect(within(row).getByText("locked")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Add product/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Edit/ })).toBeNull();
+  });
+
+  it("adds a product with every required field", async () => {
+    server.on("GET", /\/masters\/products\?/, list(EDIT, []));
+    server.on("POST", /\/masters\/products$/, { id: "p1", code: "SUGAR" }, 201);
+    show({ "master.product": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("button", { name: /Add product/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "sugar");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Sugar");
+    await userEvent.type(within(dialog).getByLabelText(/HSN/), "1701");
+    await waitFor(() => expect(within(dialog).getByRole("option", { name: "5%" })).toBeTruthy());
+    await userEvent.selectOptions(within(dialog).getByLabelText("GST rate"), "5");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Unit of measure"), "KGS");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add product" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toMatchObject({ code: "SUGAR", name: "Sugar", kind: "goods", hsn: "1701", gstRate: "5", unit: "KGS" });
+  });
+
+  it("keeps a linked product's identity locked and sends only the classification", async () => {
+    server.on("GET", /\/masters\/products\?/, list(EDIT, [product({ linkedItems: 2, locked: true, productGroup: null })]));
+    server.on("PUT", /\/masters\/products\/p-CEM$/, product({ linkedItems: 2, locked: true, version: 3 }));
+    show({ "master.product": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Edit CEM-PPC" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/2 company items are linked/)).toBeTruthy();
+    for (const label of ["Name", "Kind", "GST rate", "Unit of measure"]) {
+      expect((within(dialog).getByLabelText(label) as HTMLInputElement).disabled).toBe(true);
+    }
+    await waitFor(() => expect(within(dialog).getByRole("option", { name: "CEM · Cement" })).toBeTruthy());
+    await userEvent.selectOptions(within(dialog).getByLabelText("Product group"), "g1");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ productGroupId: "g1", version: 2 });
+  });
+
+  it("links an item only after a person chooses the product and confirms, showing the rename", async () => {
+    server.on("GET", /\/masters\/products\?/, list(VIEW, [], true));
+    server.on("GET", /\/masters\/products\/link-review/, {
+      total: 2, canLink: true,
+      items: [
+        { id: "i1", code: "CEM1", name: "ppc cement", kind: "goods", hsn: "2523", gstRate: "18", unit: "KGS", candidates: [{ id: "p-CEM", code: "CEM-PPC", name: "PPC Cement", sameName: true }] },
+        { id: "i2", code: "SOAP", name: "Soap", kind: "goods", hsn: "3401", gstRate: "18", unit: "NOS", candidates: [] },
+      ],
+    });
+    server.on("POST", /\/masters\/products\/p-CEM\/links$/, { itemId: "i1", productId: "p-CEM", name: "PPC Cement" });
+    show({ "master.product": ["VIEW"], "inventory.item": ["VIEW", "EDIT"] });
+    await userEvent.click(await screen.findByRole("radio", { name: "Link this company's items" }));
+    const row = (await screen.findByText("ppc cement")).closest("[data-item]") as HTMLElement;
+    expect(server.mutations()).toHaveLength(0);
+    expect(screen.getByText(/No product with the same HSN, GST and unit/)).toBeTruthy();
+    // A product with the same name is marked, but nothing is chosen until the person picks it.
+    const pick = within(row).getByLabelText("Product for CEM1") as HTMLSelectElement;
+    expect(pick.value).toBe("");
+    expect((within(row).getByRole("button", { name: "Link" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.selectOptions(pick, "p-CEM");
+    await userEvent.click(within(row).getByRole("button", { name: "Link" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/renamed from ppc cement to PPC Cement/)).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Link" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ itemId: "i1" });
+  });
+
+  it("describes history entries in words", () => {
+    expect(productChanges("master.product_item_linked", { item: { code: "CEM1" }, itemName: { from: "ppc cement", to: "PPC Cement" } })).toEqual([
+      "CEM1", "renamed from ppc cement to PPC Cement",
+    ]);
+    expect(productChanges("master.product_updated", { gstRate: { from: "18", to: "28" }, productGroup: { from: null, to: "x" } })).toEqual([
+      "GST changed from 18 to 28", "product group changed",
+    ]);
+  });
+});

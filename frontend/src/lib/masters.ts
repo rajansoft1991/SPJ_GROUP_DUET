@@ -244,7 +244,7 @@ export function catalogue(key: string): CatalogueSpec {
 }
 
 /** Every master screen; View on any one of them opens the Master Dashboard. */
-export const MASTER_RESOURCES = ["master.uom", ...CATALOGUES.map((c) => c.resource)];
+export const MASTER_RESOURCES = ["master.uom", ...CATALOGUES.map((c) => c.resource), "master.product"];
 // The menu keeps the same list (lib/menu.ts GROUP_MASTER_RESOURCES); a test checks they match.
 
 export type MasterRef = { id: string; code: string; name: string; active: boolean };
@@ -336,4 +336,83 @@ export function packQuantityProblem(raw: string, decimals?: number | null): stri
     if (used > decimals) return decimals === 0 ? "This unit takes whole numbers only, like 500." : `This unit takes up to ${decimals} decimals.`;
   }
   return null;
+}
+
+// ---- PM-01: Product Master ----
+
+/** One group-wide product. Name, kind, HSN, GST rate and unit lock once any company item is linked. */
+export type Product = {
+  id: string;
+  code: string;
+  name: string;
+  kind: "goods" | "service";
+  hsn: string;
+  gstRate: string;
+  unit: string;
+  productGroup: MasterRef | null;
+  productSubGroup: MasterRef | null;
+  category: MasterRef | null;
+  manufacturer: MasterRef | null;
+  packingSize: MasterRef | null;
+  active: boolean;
+  version: number;
+  createdAt: string;
+  updatedAt: string | null;
+  /** Items linked to it in every company of the group. */
+  linkedItems: number;
+  locked: boolean;
+};
+
+export type ProductsResponse = { products: Product[]; total: number; page: number; pageSize: number; can: MasterRights; canLink: boolean };
+
+export type ProductChoices = {
+  productGroups: MasterRef[];
+  subGroups: (MasterRef & { parentId?: string })[];
+  categories: MasterRef[];
+  manufacturers: MasterRef[];
+  packingSizes: (MasterRef & { unit: string })[];
+  units: { code: string; name: string }[];
+  gstRates: string[];
+};
+
+/** A company item not yet linked, with the group's products it could be linked to. */
+export type LinkReviewItem = {
+  id: string;
+  code: string;
+  name: string;
+  kind: string;
+  hsn: string;
+  gstRate: string;
+  unit: string;
+  candidates: { id: string; code: string; name: string; sameName: boolean }[];
+};
+
+export const PRODUCT_ACTION: Record<string, string> = {
+  "master.product_created": "Added",
+  "master.product_updated": "Changed",
+  "master.product_deactivated": "Made inactive",
+  "master.product_reactivated": "Made active again",
+  "master.product_item_linked": "Item linked",
+  "master.product_item_unlinked": "Item unlinked",
+};
+
+/** The words for one history entry of a product. */
+export function productChanges(action: string, details: Record<string, unknown>): string[] {
+  const item = details.item as { code?: unknown } | undefined;
+  if (action === "master.product_item_linked" || action === "master.product_item_unlinked") {
+    const parts = [String(item?.code ?? "")];
+    const n = details.itemName as { from?: unknown; to?: unknown } | undefined;
+    if (n && typeof n === "object") parts.push(`renamed from ${String(n.from ?? "")} to ${String(n.to ?? "")}`);
+    return parts;
+  }
+  if (action === "master.product_created") return [`added as ${String(details.name ?? "")}`];
+  const parts: string[] = [];
+  for (const [key, label] of [["name", "name"], ["kind", "kind"], ["hsn", "HSN"], ["gstRate", "GST"], ["unit", "unit"]] as const) {
+    const p = details[key] as { from?: unknown; to?: unknown } | undefined;
+    if (p && typeof p === "object") parts.push(`${label} changed from ${String(p.from ?? "")} to ${String(p.to ?? "")}`);
+  }
+  for (const [key, label] of [["productGroup", "product group"], ["productSubGroup", "sub-group"], ["category", "category"], ["manufacturer", "manufacturer"], ["packingSize", "packing size"]] as const) {
+    if (details[key]) parts.push(`${label} changed`);
+  }
+  return parts;
 }

@@ -184,6 +184,7 @@ flowchart TD
   ledger_engine --> shared_libraries
   masters --> identity
   masters --> platform
+  masters --> shared_libraries
   operations --> identity
   operations --> ledger_engine
   operations --> masters
@@ -258,7 +259,7 @@ flowchart TD
 **Shared masters** (`masters`, layer 3). Group-wide master definitions, starting with units of measure.
 
 - Go packages: `internal/masters`
-- Tables: `manufacturers`, `packing_sizes`, `product_categories`, `product_groups`, `product_sub_groups`, `units_of_measure`
+- Tables: `manufacturers`, `packing_sizes`, `product_categories`, `product_groups`, `product_sub_groups`, `products`, `units_of_measure`
 - Frontend: `app/c/[companyId]/masters`, `components/masters`, `lib/masters.ts`
 
 **Stock engine** (`stock-engine`, layer 3). Records stock moves, FIFO layers and costs for every module that moves stock.
@@ -408,6 +409,7 @@ flowchart TD
 | trade-documents | shared-libraries | money and GST maths, PDF and CSV helpers |
 | trade-documents | stock-engine | stock moves and costing |
 | trade-documents | tax-compliance | e-invoice and e-way bill settings and generation |
+| masters | shared-libraries | PM-01: GST rate list and HSN pattern for group products |
 
 ### Allowed reads of another module's tables
 
@@ -493,6 +495,7 @@ flowchart TD
 | trade-documents | organisation | branches, business_types, companies | company, branch and business type context |
 | trade-documents | purchase | goods_receipt_lines, goods_receipts, purchase_bills | order conversion and notes against invoices and bills |
 | trade-documents | sales | sales_invoices | order conversion and notes against invoices and bills |
+| inventory | masters | products | PM-01: the group product an item is linked to |
 
 ### Existing cross-module writes (reviewed exceptions)
 
@@ -554,6 +557,7 @@ flowchart TD
 | internal/seed | stock_docs | inventory | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/seed | suppliers | purchase | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/seed | users | identity | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/masters | items | inventory | PM-01: linking a company item to a group product sets items.product_id and the item's name in one audited step; inventory keeps the item rules and refuses identity changes of a linked item (items.go). |
 
 ### Writes whose table is chosen at run time
 
