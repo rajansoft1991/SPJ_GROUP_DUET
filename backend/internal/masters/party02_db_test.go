@@ -56,6 +56,10 @@ func (w *world) approvedParty(body map[string]any) string {
 
 func TestPartyAccounts(t *testing.T) {
 	w := party02World(t)
+	// C1 exists before its party is approved, like every account today: it is not linked by itself
+	// (PARTY-03 links only accounts created after the party).
+	c1 := w.account("customers", w.a1, "C1", "Shiva Steel Jharkhand", gstinS1) // registration of S
+	s1 := w.account("suppliers", w.a2, "S1", "Shiva Steel", gstinS1)
 	s := w.approvedParty(map[string]any{"legalName": "Shiva Steel Private Limited", "pan": panS,
 		"gstins": []map[string]any{{"gstin": gstinS1, "validFrom": "2019-04-01"}}})
 	// R stays pending for now: an unapproved party takes no accounts.
@@ -65,12 +69,9 @@ func TestPartyAccounts(t *testing.T) {
 	}
 	r := out["id"].(string)
 
-	c1 := w.account("customers", w.a1, "C1", "Shiva Steel Jharkhand", gstinS1)    // registration of S
 	c2 := w.account("customers", w.a1, "C2", "Shiva Steel Bihar office", gstinS2) // only S's PAN
 	c4 := w.account("customers", w.a1, "C4", "Ram Traders", gstinR)               // PAN of R, R pending
 	c5 := w.account("customers", w.a1, "C5", "Shiva Steel Private Limited", "")   // same name, no GSTIN
-	s1 := w.account("suppliers", w.a2, "S1", "Shiva Steel", gstinS1)
-
 	// Review: only accounts with a GSTIN, each with its party and how it matches; nothing linked.
 	st, out = w.call("acLooker", http.MethodGet, w.a1, "/masters/parties/account-review?role=customer", nil)
 	if st != http.StatusOK || out["canLink"] != false || out["canConfirmPAN"] != false {

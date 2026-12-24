@@ -10,7 +10,7 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Harness, me, perms, world } from "@/test/world";
 import { installServer } from "@/test/server";
-import { gstinCheck, gstinHint, partyChanges, type MasterRights, type Party } from "@/lib/masters";
+import { balanceWords, gstinCheck, gstinHint, partyChanges, type MasterRights, type Party } from "@/lib/masters";
 import type { Action } from "@/lib/types";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -130,12 +130,28 @@ describe("Parties", () => {
         { companyId: "a2", companyCode: "PLM", companyName: "PLM", role: "supplier", id: "s1", code: "S1", name: "Shiva Steel", gstin: "20AABCS1234F1Z5", active: true },
       ],
     });
+    server.on("GET", /\/masters\/parties\/p1\/balances$/, {
+      hiddenCompanies: 1,
+      balances: [{ companyId: "a1", companyCode: "SDFA", companyName: "SDFA", role: "customer", id: "c1", code: "C1", name: "Shiva Steel Jharkhand", balance: "1000.00" }],
+    });
     show({ "master.party": ["VIEW"] });
     await userEvent.click(await screen.findByRole("button", { name: "Accounts of PTY00001" }));
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText(/Customer and Supplier in the group/)).toBeTruthy();
     expect(within(dialog).getByText(/Shiva Steel Jharkhand/)).toBeTruthy();
     expect(within(dialog).getByText("Supplier")).toBeTruthy();
+    const c1 = within(dialog).getByText(/Shiva Steel Jharkhand/).closest("[data-account]") as HTMLElement;
+    expect(await within(c1).findByText("₹1,000.00 receivable")).toBeTruthy();
+    const s1 = dialog.querySelector('[data-account="S1"]') as HTMLElement;
+    expect(within(s1).getByText("Not shown")).toBeTruthy();
+    expect(within(dialog).getByText(/1 company is not shown/)).toBeTruthy();
+  });
+
+  it("words party balances without netting", () => {
+    expect(balanceWords("customer", "1000.00")).toBe("₹1,000.00 receivable");
+    expect(balanceWords("supplier", "-400.00")).toBe("₹400.00 payable");
+    expect(balanceWords("supplier", "50.00")).toBe("₹50.00 advance to the supplier");
+    expect(balanceWords("customer", "0.00")).toBe("Nothing due");
   });
 
   it("checks a GSTIN's last character the same way as the server, and words history", () => {

@@ -119,6 +119,7 @@ func (h *Handler) partyRoutes(r chi.Router) {
 		r.Post("/{partyID}/reject", func(w http.ResponseWriter, r *http.Request) { h.decideParty(w, r, "reject") })
 		r.Post("/{partyID}/submit", func(w http.ResponseWriter, r *http.Request) { h.decideParty(w, r, "submit") })
 		r.Get("/{partyID}/accounts", h.partyAccounts)
+		r.Get("/{partyID}/balances", h.partyBalances)
 		r.Post("/{partyID}/accounts", h.linkAccount)
 		r.Post("/{partyID}/accounts/{role}/{accountID}/unlink", h.unlinkAccount)
 	})
