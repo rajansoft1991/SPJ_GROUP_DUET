@@ -259,7 +259,8 @@
   "user_permission_overrides": "identity",
   "users": "identity",
   "products": "masters",
-  "product_units": "masters"
+  "product_units": "masters",
+  "product_codes": "masters"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",

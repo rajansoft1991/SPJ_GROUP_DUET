@@ -2,12 +2,12 @@
 
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, History, Link2, Package, Pencil, Plus, Ruler } from "lucide-react";
+import { ChevronLeft, ChevronRight, History, Link2, Package, Pencil, Plus, Ruler, ScanBarcode } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
-  CATALOGUE_PAGE_SIZE, PRODUCT_ACTION, entryCodeProblem, productChanges, useMasters, useMastersCall,
-  type LinkReviewItem, type Product, type ProductChoices, type ProductUnit, type ProductUnitsResponse, type ProductsResponse, type UnitHistoryEntry,
+  CATALOGUE_PAGE_SIZE, PRODUCT_ACTION, PRODUCT_CODE_TYPE, entryCodeProblem, productChanges, useMasters, useMastersCall,
+  type LinkReviewItem, type Product, type ProductChoices, type ProductCode, type ProductCodesResponse, type ProductUnit, type ProductUnitsResponse, type ProductsResponse, type UnitHistoryEntry,
 } from "@/lib/masters";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
@@ -67,6 +67,7 @@ function ProductList() {
   const [switching, setSwitching] = useState<Product | null>(null);
   const [history, setHistory] = useState<Product | null>(null);
   const [units, setUnits] = useState<{ product: Product; canEdit: boolean } | null>(null);
+  const [codes, setCodes] = useState<{ product: Product; canEdit: boolean } | null>(null);
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -169,6 +170,9 @@ function ProductList() {
                             <Button variant="ghost" size="icon-sm" aria-label={`Other units of ${p.code}`} onClick={() => setUnits({ product: p, canEdit: d.can.edit })}>
                               <Ruler className="text-muted-foreground" />
                             </Button>
+                            <Button variant="ghost" size="icon-sm" aria-label={`Codes of ${p.code}`} onClick={() => setCodes({ product: p, canEdit: d.can.edit })}>
+                              <ScanBarcode className="text-muted-foreground" />
+                            </Button>
                             <Button variant="ghost" size="icon-sm" aria-label={`History of ${p.code}`} onClick={() => setHistory(p)}>
                               <History className="text-muted-foreground" />
                             </Button>
@@ -198,6 +202,7 @@ function ProductList() {
       {switching && <SwitchDialog product={switching} onClose={() => setSwitching(null)} />}
       {history && <HistoryDialog product={history} onClose={() => setHistory(null)} />}
       {units && <UnitsDialog product={units.product} canEdit={units.canEdit} onClose={() => setUnits(null)} />}
+      {codes && <CodesDialog product={codes.product} canEdit={codes.canEdit} onClose={() => setCodes(null)} />}
     </div>
   );
 }
@@ -555,6 +560,136 @@ function UnitsDialog({ product, canEdit, onClose }: { product: Product; canEdit:
                 <Button type="submit" loading={add.isPending}>
                   <Plus />
                   Add unit
+                </Button>
+              </form>
+            )}
+          </div>
+        )}
+      </Loaded>
+    </FormDialog>
+  );
+}
+
+/**
+ * PM-04: barcodes and the codes others use for a product. A code belongs to one product of the group
+ * for its kind and never changes; a wrong one is made inactive.
+ */
+function CodesDialog({ product, canEdit, onClose }: { product: Product; canEdit: boolean; onClose: () => void }) {
+  const query = useMasters<ProductCodesResponse>(`products/${product.id}/codes`);
+  const { call, refresh } = useMastersCall();
+  const [type, setType] = useState("barcode");
+  const [code, setCode] = useState("");
+  const [unit, setUnit] = useState("");
+  const [source, setSource] = useState("");
+  const reload = () => {
+    query.refetch();
+    refresh();
+  };
+  const add = useMutation({
+    mutationFn: () => call<ProductCode>(`products/${product.id}/codes`, "POST", { type, code, unit, source }),
+    onSuccess: (c) => {
+      toast.success(`${PRODUCT_CODE_TYPE[c.type] ?? c.type} ${c.code} added.`);
+      setCode("");
+      setSource("");
+      reload();
+    },
+  });
+  const change = useMutation({
+    mutationFn: (c: ProductCode) => call<ProductCode>(`products/${product.id}/codes/${c.id}`, "PUT", { isActive: !c.active, version: c.version }),
+    onSuccess: reload,
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const errors = fieldErrors(add.error);
+  const general = formError(add.error, ["type", "code", "unit", "source"]);
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Codes of ${product.code}`}
+      description="Barcodes and the codes suppliers, oil companies or MFMS use for this product. The same in every company of the group."
+      footer={
+        <Button variant="ghost" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <Loaded query={query} rows={2}>
+        {(d) => (
+          <div className="space-y-4">
+            {d.codes.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No other code yet.</p>
+            ) : (
+              <ul className="divide-y rounded-lg border text-sm" aria-label="Codes">
+                {d.codes.map((c) => (
+                  <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2" data-code={c.code}>
+                    <span className={c.active ? "" : "text-muted-foreground"}>
+                      <span className="text-muted-foreground">{PRODUCT_CODE_TYPE[c.type] ?? c.type}</span> <code>{c.code}</code>
+                      <span className="text-muted-foreground">
+                        {" "}
+                        · per {c.unit ?? d.unit}
+                        {c.source ? ` · ${c.source}` : ""}
+                      </span>
+                      {!c.active && (
+                        <Badge tone="neutral" className="ml-2">
+                          Inactive
+                        </Badge>
+                      )}
+                    </span>
+                    {canEdit && (
+                      <Button variant="ghost" size="sm" onClick={() => change.mutate(c)}>
+                        {c.active ? `Make ${c.code} inactive` : `Make ${c.code} active`}
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {canEdit && (
+              <form
+                className="space-y-3 rounded-lg border p-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  add.mutate();
+                }}
+              >
+                {general && <Alert tone="error">{general}</Alert>}
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Kind of code" htmlFor="pc-type" error={errors.type}>
+                    <Select id="pc-type" value={type} onChange={(e) => setType(e.target.value)}>
+                      {d.types.map((t) => (
+                        <option key={t} value={t}>
+                          {PRODUCT_CODE_TYPE[t] ?? t}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label="Code" htmlFor="pc-code" error={errors.code} hint="Letters, digits and . / _ -">
+                    <Input
+                      id="pc-code"
+                      required
+                      maxLength={40}
+                      className="font-mono uppercase"
+                      value={code}
+                      aria-invalid={!!errors.code}
+                      onChange={(e) => setCode(e.target.value.toUpperCase())}
+                    />
+                  </Field>
+                  <Field label="Unit it means" htmlFor="pc-unit" error={errors.unit}>
+                    <Select id="pc-unit" value={unit} onChange={(e) => setUnit(e.target.value)}>
+                      {d.units.map((u, i) => (
+                        <option key={u} value={i === 0 ? "" : u}>
+                          {u}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label="Source" htmlFor="pc-source" error={errors.source} hint="Optional, like the supplier's name.">
+                    <Input id="pc-source" maxLength={60} value={source} onChange={(e) => setSource(e.target.value)} />
+                  </Field>
+                </div>
+                <Button type="submit" loading={add.isPending}>
+                  <Plus />
+                  Add code
                 </Button>
               </form>
             )}

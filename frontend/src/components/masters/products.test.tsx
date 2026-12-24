@@ -172,4 +172,33 @@ describe("Products", () => {
       "BAG", "quantity 50 to 49.5", "made inactive",
     ]);
   });
+  it("PM-04: lists a product's codes and adds a barcode for one of its units", async () => {
+    server.on("GET", /\/masters\/products\?/, list(EDIT, [product()]));
+    server.on("GET", /\/masters\/products\/p-CEM\/codes$/, {
+      unit: "KGS", units: ["KGS", "BAG"], types: ["barcode", "supplier", "oil_company", "mfms", "other"],
+      codes: [{ id: "c1", type: "supplier", code: "ACC-PPC-50", unit: null, source: "ACC Limited", active: true, version: 1, createdAt: "2026-12-24T10:00:00Z", updatedAt: null }],
+    });
+    server.on("POST", /\/masters\/products\/p-CEM\/codes$/, { id: "c2", type: "barcode", code: "8901234567890", unit: "BAG", source: null, active: true, version: 1, createdAt: "2026-12-24T10:00:00Z", updatedAt: null }, 201);
+    show({ "master.product": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Codes of CEM-PPC" }));
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByText("ACC-PPC-50")).toBeTruthy();
+    expect(within(dialog).getByText(/per KGS · ACC Limited/)).toBeTruthy();
+    await userEvent.type(within(dialog).getByLabelText("Code"), "8901234567890");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Unit it means"), "BAG");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add code" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ type: "barcode", code: "8901234567890", unit: "BAG", source: "" });
+  });
+
+  it("PM-04: view only shows codes without Add", async () => {
+    server.on("GET", /\/masters\/products\?/, list(VIEW, [product()]));
+    server.on("GET", /\/masters\/products\/p-CEM\/codes$/, { unit: "KGS", units: ["KGS"], types: ["barcode"], codes: [] });
+    show({ "master.product": ["VIEW"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Codes of CEM-PPC" }));
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByText("No other code yet.")).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Add code" })).toBeNull();
+    expect(productChanges("master.product_code_changed", { codeType: "barcode", otherCode: "8901", active: false })).toEqual(["Barcode 8901", "made inactive"]);
+  });
 });

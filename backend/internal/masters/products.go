@@ -71,6 +71,7 @@ func (h *Handler) productRoutes(r chi.Router) {
 		r.Post("/{productID}/links", h.linkItem)
 		r.Post("/{productID}/links/{itemID}/unlink", h.unlinkItem)
 		h.productUnitRoutes(r)
+		h.productCodeRoutes(r)
 	})
 }
 
@@ -145,7 +146,8 @@ func (h *Handler) listProducts(w http.ResponseWriter, r *http.Request) {
 		size = 25
 	}
 	where := ` WHERE p.group_id = $1 AND ($2 = 'all' OR p.is_active = ($2 = 'active'))
-	   AND ($3 = '' OR p.code ILIKE $3 || '%' OR p.name ILIKE '%' || $3 || '%' OR p.hsn_code LIKE $3 || '%')`
+	   AND ($3 = '' OR p.code ILIKE $3 || '%' OR p.name ILIKE '%' || $3 || '%' OR p.hsn_code LIKE $3 || '%'
+	        OR EXISTS (SELECT 1 FROM product_codes pc WHERE pc.product_id = p.id AND pc.is_active AND pc.code = upper($3)))`
 	var list []Product
 	var total int
 	var can rights
