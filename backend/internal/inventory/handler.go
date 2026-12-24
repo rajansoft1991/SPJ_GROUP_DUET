@@ -71,6 +71,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resItem, authz.View)).Get("/items", h.listItems)
 		r.With(authz.Require(resItem, authz.Download)).Get("/items/export", h.exportItems)
 		r.With(authz.Require(resItem, authz.Create)).Post("/items", h.createItem)
+		r.With(authz.Require(resItem, authz.Create)).Get("/items/group-products", h.listGroupProducts)
 		r.With(authz.Require(resItem, authz.Import)).Get("/items/import/template", h.itemTemplate)
 		r.With(authz.Require(resItem, authz.Import)).Post("/items/import", h.importItems)
 		r.With(authz.Require(resItem, authz.Edit)).Put("/items/{itemID}", h.updateItem)

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { AlertTriangle, Boxes, Download, Pencil, Plus, Search } from "lucide-react";
+import { AlertTriangle, Boxes, Download, Link2, Pencil, Plus, Search } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { can } from "@/lib/permissions";
@@ -15,6 +15,7 @@ import {
   trimZeros,
   useInventory,
   useInventoryCall,
+  type GroupProductChoice,
   type Item,
   type ItemKind,
   type ItemsResponse,
@@ -157,6 +158,14 @@ export function ItemsView() {
                           <div className="text-[0.75rem] text-muted-foreground">
                             <code>{it.code}</code> · {it.kind === "service" ? "SAC" : "HSN"} {it.hsn} · per {it.unit}
                           </div>
+                          {it.product && (
+                            <div className="mt-1">
+                              <Badge tone="outline" title="Name, kind, HSN, GST rate and unit are set in Product Master">
+                                <Link2 className="size-3" />
+                                Group product {it.product.code}
+                              </Badge>
+                            </div>
+                          )}
                         </TD>
                         <TD>
                           <Badge tone={it.kind === "goods" ? "neutral" : "outline"}>{it.kind === "goods" ? "Goods" : "Service"}</Badge>
@@ -246,7 +255,21 @@ function ItemDialog({
     Object.fromEntries(branches.map((b) => [b.id, item?.branchLevels?.[b.id] !== undefined ? trimZeros(item.branchLevels[b.id]) : ""])),
   );
   const [isActive, setIsActive] = useState(item?.isActive ?? true);
+  // PM-02: a new item may be made from a group product; it then takes the product's fields.
+  const [fromProduct, setFromProduct] = useState<GroupProductChoice | null>(null);
+  const linked = item?.product ?? fromProduct;
   const fixed = !!item?.moved;
+  const lockedHint = linked ? `Set in Product Master (${linked.code}).` : undefined;
+  const pick = (p: GroupProductChoice | null) => {
+    setFromProduct(p);
+    if (p) {
+      setName(p.name);
+      setKind(p.kind);
+      setHsn(p.hsn);
+      setUnit(p.unit);
+      setGstRate(p.gstRate);
+    }
+  };
 
   const save = useMutation({
     mutationFn: () => {
@@ -264,7 +287,7 @@ function ItemDialog({
       };
       return item
         ? call<void>(`items/${item.id}`, "PUT", { ...body, isActive }).then(() => ({ code: item.code }))
-        : call<{ id: string; code: string }>("items", "POST", { ...body, code });
+        : call<{ id: string; code: string }>("items", "POST", { ...body, code, ...(fromProduct ? { productId: fromProduct.id } : {}) });
     },
     onSuccess: ({ code: saved }) => {
       toast.success(item ? `${name} saved.` : `${name} added as ${saved}.`);
@@ -275,6 +298,7 @@ function ItemDialog({
   const errors = fieldErrors(save.error);
   const general = formError(save.error, [
     "code",
+    "productId",
     "name",
     "kind",
     "hsn",
@@ -312,17 +336,29 @@ function ItemDialog({
         }}
       >
         {general && <Alert tone="error">{general}</Alert>}
-        <Field label="Kind" htmlFor="it-kind" error={errors.kind} hint={fixed ? "Fixed: this item has stock movements." : undefined}>
+        {!item && <GroupProductPicker value={fromProduct} onChange={pick} error={errors.productId} />}
+        {item?.product && (
+          <Alert tone="info">
+            Linked to the group product {item.product.code}. Its name, kind, HSN, GST rate and unit are set in Product Master. Prices, reorder levels
+            and status are this company&apos;s.
+          </Alert>
+        )}
+        <Field
+          label="Kind"
+          htmlFor="it-kind"
+          error={errors.kind}
+          hint={lockedHint ?? (fixed ? "Fixed: this item has stock movements." : undefined)}
+        >
           <Segmented
             label="Kind"
             value={kind}
             onChange={(v) => {
-              if (fixed) return;
+              if (fixed || linked) return;
               setKind(v);
               if (v === "service" && unit === "NOS") setUnit("JOB");
               if (v === "goods" && unit === "JOB") setUnit("NOS");
             }}
-            className={cn(fixed && "pointer-events-none opacity-60")}
+            className={cn((fixed || linked) && "pointer-events-none opacity-60")}
             options={[
               { value: "goods", label: "Goods — carries stock" },
               { value: "service", label: "Service" },
@@ -342,8 +378,17 @@ function ItemDialog({
               onChange={(e) => setCode(e.target.value.toUpperCase())}
             />
           </Field>
-          <Field label="Name" htmlFor="it-name" error={errors.name}>
-            <Input id="it-name" required maxLength={120} autoFocus value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
+          <Field label="Name" htmlFor="it-name" error={errors.name} hint={lockedHint}>
+            <Input
+              id="it-name"
+              required
+              maxLength={120}
+              autoFocus={!linked}
+              disabled={!!linked}
+              value={name}
+              aria-invalid={!!errors.name}
+              onChange={(e) => setName(e.target.value)}
+            />
           </Field>
         </div>
         <div className="grid gap-4 sm:grid-cols-3">
@@ -351,11 +396,12 @@ function ItemDialog({
             label={kind === "service" ? "SAC code" : "HSN code"}
             htmlFor="it-hsn"
             error={errors.hsn}
-            hint={kind === "service" ? "Starts with 99." : "4, 6 or 8 digits."}
+            hint={lockedHint ?? (kind === "service" ? "Starts with 99." : "4, 6 or 8 digits.")}
           >
             <Input
               id="it-hsn"
               required
+              disabled={!!linked}
               inputMode="numeric"
               className="font-mono"
               maxLength={8}
@@ -365,14 +411,14 @@ function ItemDialog({
               onChange={(e) => setHsn(e.target.value.replace(/\D/g, ""))}
             />
           </Field>
-          <Field label="Unit" htmlFor="it-unit" error={errors.unit} hint={fixed ? "Fixed: stock is counted in it." : "From the group's Units of measure list. An e-invoice sends the matching GST unit, which can differ: PKT goes as PAC, and a code GST does not list goes as OTH."}>
+          <Field label="Unit" htmlFor="it-unit" error={errors.unit} hint={lockedHint ?? (fixed ? "Fixed: stock is counted in it." : "From the group's Units of measure list. An e-invoice sends the matching GST unit, which can differ: PKT goes as PAC, and a code GST does not list goes as OTH.")}>
             <Input
               id="it-unit"
               required
               list="it-units"
               className="uppercase"
               maxLength={8}
-              disabled={fixed}
+              disabled={fixed || !!linked}
               value={unit}
               aria-invalid={!!errors.unit}
               onChange={(e) => setUnit(e.target.value.toUpperCase().replace(/[^A-Z]/g, ""))}
@@ -385,8 +431,8 @@ function ItemDialog({
               ))}
             </datalist>
           </Field>
-          <Field label="GST rate" htmlFor="it-gst" error={errors.gstRate}>
-            <Select id="it-gst" value={gstRate} aria-invalid={!!errors.gstRate} onChange={(e) => setGstRate(e.target.value)}>
+          <Field label="GST rate" htmlFor="it-gst" error={errors.gstRate} hint={lockedHint}>
+            <Select id="it-gst" disabled={!!linked} value={gstRate} aria-invalid={!!errors.gstRate} onChange={(e) => setGstRate(e.target.value)}>
               {gstRates.map((r) => (
                 <option key={r} value={r}>
                   {trimZeros(r)}%
@@ -474,5 +520,66 @@ function ItemDialog({
         )}
       </form>
     </FormDialog>
+  );
+}
+
+/** PM-02: choose a group product to make the new item from, or leave it blank for a company-only item. */
+function GroupProductPicker({
+  value,
+  onChange,
+  error,
+}: {
+  value: GroupProductChoice | null;
+  onChange: (p: GroupProductChoice | null) => void;
+  error?: string;
+}) {
+  const [search, setSearch] = useState("");
+  const q = useDebounced(search.trim());
+  const list = useInventory<{ products: GroupProductChoice[] }>(`items/group-products?${new URLSearchParams({ q })}`, { keepPrevious: true });
+  if (value) {
+    return (
+      <Field label="Group product" htmlFor="it-product" error={error}>
+        <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
+          <div>
+            <div className="text-sm font-medium">{value.name}</div>
+            <div className="text-[0.75rem] text-muted-foreground">
+              <code>{value.code}</code> · {value.kind === "service" ? "SAC" : "HSN"} {value.hsn} · {trimZeros(value.gstRate)}% · per {value.unit}
+            </div>
+          </div>
+          <Button id="it-product" variant="ghost" size="sm" onClick={() => onChange(null)}>
+            Clear
+          </Button>
+        </div>
+      </Field>
+    );
+  }
+  const options = list.data?.products ?? [];
+  if (!q && list.data && options.length === 0) return null; // the group has no product this company lacks
+  return (
+    <Field label="Group product" htmlFor="it-product" error={error} hint="Optional. The item then takes the product's name, HSN, GST rate and unit.">
+      <Input
+        id="it-product"
+        type="search"
+        placeholder="Search the group's products by name or code…"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+      />
+      {options.length > 0 && (
+        <ul className="mt-2 max-h-40 overflow-y-auto rounded-lg border" aria-label="Group products">
+          {options.map((p) => (
+            <li key={p.id}>
+              <button
+                type="button"
+                className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-muted"
+                onClick={() => onChange(p)}
+              >
+                <span>{p.name}</span>
+                <code className="text-[0.75rem] text-muted-foreground">{p.code}</code>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Field>
   );
 }
