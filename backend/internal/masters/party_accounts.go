@@ -30,15 +30,23 @@ const (
 type accountRole struct {
 	name, table, resource, label string
 	link, unlink                 string // the two writes, spelled out per table
+	nextCode, insert             string // PARTY-05: a new account made from a party
+	prefix                       string
 }
 
 var accountRoles = map[string]accountRole{
 	"customer": {"customer", "customers", resCustomer, "customer",
 		`UPDATE customers SET party_id = $2, updated_by = $3, updated_at = now() WHERE id = $1`,
-		`UPDATE customers SET party_id = NULL, updated_by = $2, updated_at = now() WHERE id = $1`},
+		`UPDATE customers SET party_id = NULL, updated_by = $2, updated_at = now() WHERE id = $1`,
+		`SELECT COALESCE(max(substring(code FROM 2)::int), 0) + 1 FROM customers WHERE company_id = $1 AND code ~ '^C[0-9]{1,9}$'`,
+		`INSERT INTO customers (id, company_id, code, name, gstin, state_code, credit_days, created_by, party_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, "C"},
 	"supplier": {"supplier", "suppliers", resSupplier, "supplier",
 		`UPDATE suppliers SET party_id = $2, updated_by = $3, updated_at = now() WHERE id = $1`,
-		`UPDATE suppliers SET party_id = NULL, updated_by = $2, updated_at = now() WHERE id = $1`},
+		`UPDATE suppliers SET party_id = NULL, updated_by = $2, updated_at = now() WHERE id = $1`,
+		`SELECT COALESCE(max(substring(code FROM 2)::int), 0) + 1 FROM suppliers WHERE company_id = $1 AND code ~ '^S[0-9]{1,9}$'`,
+		`INSERT INTO suppliers (id, company_id, code, name, gstin, state_code, credit_days, created_by, party_id, pan)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, "S"},
 }
 
 func roleOf(w http.ResponseWriter, s string) (accountRole, bool) {

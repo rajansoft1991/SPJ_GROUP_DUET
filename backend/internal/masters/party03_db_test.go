@@ -191,3 +191,48 @@ func TestPartyLedger(t *testing.T) {
 		t.Fatalf("group B: %d", st)
 	}
 }
+
+// PARTY-05: a company makes its own customer or supplier from a party's registration, linked at once;
+// never twice for one GSTIN; needs the right to add accounts in the company.
+func TestPartyNewAccount(t *testing.T) {
+	w := party02World(t)
+	maker := w.role(w.gA, "ACMAKE", "master.party:VIEW", "sales.customer:VIEW", "sales.customer:CREATE", "purchase.supplier:VIEW", "purchase.supplier:CREATE")
+	w.user("acMaker", maker, "group")
+	s := w.approvedParty(map[string]any{"legalName": "Shiva Steel Private Limited", "pan": panS,
+		"gstins": []map[string]any{{"gstin": gstinS1, "validFrom": "2019-04-01"}, {"gstin": gstinS2, "validFrom": "2020-01-01"}}})
+	_, out := w.call("ptyViewer", http.MethodGet, w.a1, "/masters/parties?q="+panS, nil)
+	regs := map[string]string{}
+	for _, x := range parties(out)[0]["gstins"].([]any) {
+		g := x.(map[string]any)
+		regs[g["gstin"].(string)] = g["id"].(string)
+	}
+	make := func(user string, company uuid.UUID, role, gstin string) (int, map[string]any) {
+		return w.call(user, http.MethodPost, company, "/masters/parties/"+s+"/accounts/new", map[string]any{"role": role, "gstinId": regs[gstin], "creditDays": 45})
+	}
+	if st, _ := make("acLinker", w.a1, "customer", gstinS1); st != http.StatusForbidden {
+		t.Fatalf("without the right to add customers: %d", st)
+	}
+	st, out := make("acMaker", w.a1, "customer", gstinS1)
+	if st != http.StatusCreated || out["code"] != "C0001" {
+		t.Fatalf("make customer: %d %v", st, out)
+	}
+	if n := w.count(`SELECT count(*) FROM customers WHERE id = $1 AND party_id = $2 AND name = 'Shiva Steel Private Limited' AND gstin = $3 AND state_code = '20' AND credit_days = 45`, out["id"], s, gstinS1); n != 1 {
+		t.Fatal("customer not made from the party")
+	}
+	if st, out := make("acMaker", w.a1, "customer", gstinS1); st != http.StatusUnprocessableEntity || !strings.Contains(fieldOf(out, "gstinId"), "C0001") {
+		t.Fatalf("second customer with the GSTIN: %d %v", st, out)
+	}
+	st, out = make("acMaker", w.a2, "supplier", gstinS2)
+	if st != http.StatusCreated || out["code"] != "S0001" {
+		t.Fatalf("make supplier: %d %v", st, out)
+	}
+	if n := w.count(`SELECT count(*) FROM suppliers WHERE id = $1 AND party_id = $2 AND pan = $3 AND state_code = '10'`, out["id"], s, panS); n != 1 {
+		t.Fatal("supplier not made from the party")
+	}
+	if st, out := w.call("acMaker", http.MethodPost, w.a1, "/masters/parties/"+s+"/accounts/new", map[string]any{"role": "customer", "gstinId": uuid.New()}); st != http.StatusUnprocessableEntity || fieldOf(out, "gstinId") == "" {
+		t.Fatalf("unknown registration: %d %v", st, out)
+	}
+	if st, _ := w.call("ptyOther", http.MethodPost, w.b1, "/masters/parties/"+s+"/accounts/new", map[string]any{"role": "customer", "gstinId": regs[gstinS1]}); st != http.StatusForbidden && st != http.StatusNotFound {
+		t.Fatalf("group B: %d", st)
+	}
+}

@@ -172,6 +172,32 @@ describe("Parties", () => {
     expect(within(dialog).getByText(/nothing is set off across companies/)).toBeTruthy();
   });
 
+  it("makes this company's customer from a party's registration", async () => {
+    server.on("GET", /\/masters\/parties\?/, list(VIEW, [party()]));
+    server.on("GET", /\/masters\/parties\/p1\/accounts$/, { customer: false, supplier: false, accounts: [] });
+    server.on("GET", /\/masters\/parties\/p1\/balances$/, { hiddenCompanies: 0, balances: [] });
+    server.on("POST", /\/masters\/parties\/p1\/accounts\/new$/, { id: "c9", code: "C0009", role: "customer", partyId: "p1" }, 201);
+    show({ "master.party": ["VIEW"], "sales.customer": ["VIEW", "CREATE"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Accounts of PTY00001" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.clear(within(dialog).getByLabelText("Credit days"));
+    await userEvent.type(within(dialog).getByLabelText("Credit days"), "45");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Make customer" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ role: "customer", gstinId: "g1", creditDays: 45 });
+  });
+
+  it("offers no account making without the right to add accounts", async () => {
+    server.on("GET", /\/masters\/parties\?/, list(VIEW, [party()]));
+    server.on("GET", /\/masters\/parties\/p1\/accounts$/, { customer: false, supplier: false, accounts: [] });
+    server.on("GET", /\/masters\/parties\/p1\/balances$/, { hiddenCompanies: 0, balances: [] });
+    show({ "master.party": ["VIEW"], "sales.customer": ["VIEW"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Accounts of PTY00001" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText(/No company has linked/);
+    expect(within(dialog).queryByRole("button", { name: /Make/ })).toBeNull();
+  });
+
   it("words party balances without netting", () => {
     expect(balanceWords("customer", "1000.00")).toBe("₹1,000.00 receivable");
     expect(balanceWords("supplier", "-400.00")).toBe("₹400.00 payable");

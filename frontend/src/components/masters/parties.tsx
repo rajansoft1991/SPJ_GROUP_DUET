@@ -11,10 +11,11 @@ import {
   type UnitHistoryEntry,
 } from "@/lib/masters";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog, EmptyState, FormDialog, Table, TD, TH, THead, TR } from "@/components/ui/controls";
+import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { can } from "@/lib/permissions";
 import { AdminPage, Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
 import { rightsLabel } from "./dashboard";
 
@@ -733,6 +734,8 @@ function AccountLinkDialog({ role, account, onClose }: { role: "customer" | "sup
 function PartyAccountsDialog({ party, onClose }: { party: Party; onClose: () => void }) {
   const query = useMasters<PartyAccountsResponse>(`parties/${party.id}/accounts`);
   const balances = useMasters<PartyBalancesResponse>(`parties/${party.id}/balances`);
+  const { perms } = useCompany();
+  const canMake = party.approval === "approved" && party.active && (can(perms, "sales.customer", "CREATE") || can(perms, "purchase.supplier", "CREATE"));
   const balanceOf = (role: string, id: string) => balances.data?.balances.find((b) => b.role === role && b.id === id);
   return (
     <FormDialog open onOpenChange={(o) => !o && onClose()} title={`Accounts of ${party.code}`} footer={<Button variant="ghost" onClick={onClose}>Close</Button>}>
@@ -783,6 +786,7 @@ function PartyAccountsDialog({ party, onClose }: { party: Party; onClose: () => 
           )
         }
       </Loaded>
+      {canMake && <NewAccountForm party={party} />}
     </FormDialog>
   );
 }
@@ -879,6 +883,62 @@ function PartyLedgerDialog({ party, onClose }: { party: Party; onClose: () => vo
         }
       </Loaded>
     </FormDialog>
+  );
+}
+
+/**
+ * PARTY-05: make this company's own customer or supplier from the party, with its legal name and one
+ * active registration, linked at once. Code and credit days stay the company's.
+ */
+function NewAccountForm({ party }: { party: Party }) {
+  const { perms } = useCompany();
+  const roles = (["customer", "supplier"] as const).filter((r) => can(perms, r === "customer" ? "sales.customer" : "purchase.supplier", "CREATE"));
+  const regs = party.gstins.filter((g) => g.active && !g.cancelledFrom);
+  const [role, setRole] = useState<"customer" | "supplier">(roles[0]);
+  const [gstinId, setGstinId] = useState(regs[0]?.id ?? "");
+  const [days, setDays] = useState("30");
+  const { call, refresh } = useMastersCall();
+  const save = useMutation({
+    mutationFn: () => call<{ code: string }>(`parties/${party.id}/accounts/new`, "POST", { role, gstinId, creditDays: Number(days) }),
+    onSuccess: (r) => {
+      toast.success(`${roleWord[role] === "customer" ? "Customer" : "Supplier"} ${r.code} made from ${party.code} in this company.`);
+      refresh();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  if (regs.length === 0) {
+    return <p className="text-[0.8125rem] text-muted-foreground">{party.code} has no active GST registration, so no account can be made from it here.</p>;
+  }
+  return (
+    <div className="space-y-2 border-t pt-3">
+      <p className="text-[0.8125rem] font-medium">Make an account in this company</p>
+      <div className="flex flex-wrap items-end gap-3">
+        <Field label="As" htmlFor="party-new-role">
+          <Select id="party-new-role" value={role} onChange={(e) => setRole(e.target.value as "customer" | "supplier")}>
+            {roles.map((r) => (
+              <option key={r} value={r}>
+                {r === "customer" ? "Customer" : "Supplier"}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Registration" htmlFor="party-new-gstin">
+          <Select id="party-new-gstin" value={gstinId} onChange={(e) => setGstinId(e.target.value)}>
+            {regs.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.gstin}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Credit days" htmlFor="party-new-days">
+          <Input id="party-new-days" type="number" min={0} max={365} className="w-24" value={days} onChange={(e) => setDays(e.target.value)} />
+        </Field>
+        <Button loading={save.isPending} onClick={() => save.mutate()}>
+          Make {role}
+        </Button>
+      </div>
+    </div>
   );
 }
 
