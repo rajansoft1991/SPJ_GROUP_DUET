@@ -473,6 +473,7 @@ flowchart TD
 | purchase | inventory | items | item details and stock documents |
 | purchase | organisation | branches, business_types, companies | company, branch and business type context |
 | purchase | trade-documents | order_lines, orders | goods receipts and bills created from purchase orders |
+| reports | accounting | payment_allocations, payments | receipts and payments not set against bills, for receivable and payable ageing |
 | reports | inventory | item_branch_levels, items | report data |
 | reports | ledger-engine | accounts, journal_entries | report data |
 | reports | organisation | branches, business_types, companies | company, branch and business type context |

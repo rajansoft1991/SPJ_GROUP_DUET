@@ -1301,6 +1301,15 @@
   },
   {
    "from": "reports",
+   "to": "accounting",
+   "via": "receipts and payments not set against bills, for receivable and payable ageing",
+   "tables": [
+    "payment_allocations",
+    "payments"
+   ]
+  },
+  {
+   "from": "reports",
    "to": "inventory",
    "via": "report data",
    "tables": [
