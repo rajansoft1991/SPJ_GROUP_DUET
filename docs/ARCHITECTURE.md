@@ -255,8 +255,11 @@ Integrity the database enforces today:
   `company_business_types_same_group`,
   [00002_organisation.sql:64-86](../backend/internal/db/migrations/00002_organisation.sql#L64-L86)).
 - At most one Primary Business Type per Company (unique index `one_primary_type`,
-  [00002_organisation.sql:61](../backend/internal/db/migrations/00002_organisation.sql#L61)). See
-  Section E2 for what this does not guarantee.
+  [00002_organisation.sql:61](../backend/internal/db/migrations/00002_organisation.sql#L61)).
+  Exactly one valid Primary is also required at commit for every Company a transaction touches
+  (constraint `company_primary_business_type`,
+  [00044_primary_business_type.sql](../backend/internal/db/migrations/00044_primary_business_type.sql)).
+  See D2.
 - One Branch per Company at one `location_id` (`UNIQUE (company_id, location_id)`,
   [00035_shared_locations.sql:36](../backend/internal/db/migrations/00035_shared_locations.sql#L36)).
 - A Branch can only carry Types of Business that its own Company has (composite foreign keys in
@@ -465,15 +468,15 @@ Checked in the code on 14 December 2026, for decisions G6a and G6b.
 | Company create and type save | Backend validation, [group.go:687-714](../backend/internal/admin/group.go#L687-L714) | The chosen list has at least one Type, and the Primary is in the list |
 | Saving the types | [group.go:716-732](../backend/internal/admin/group.go#L716-L732) | In one transaction: removes dropped Types, clears every primary flag, then sets exactly one |
 | First Company from `api -setup` | [setup.go:127-132](../backend/internal/seed/setup.go#L127-L132) | The first chosen Type is Primary |
-| Database | unique index `one_primary_type` | **At most one** Primary per Company. It does not stop a Company from having none. |
+| Database | unique index `one_primary_type`; deferred constraint `company_primary_business_type` ([00044](../backend/internal/db/migrations/00044_primary_business_type.sql)) | The index allows **at most one** Primary. At commit, every Company the transaction touches must have **exactly one valid** Primary: the Type, its Sub-Category and Category are not deleted, and the Category is in the Company's Group. A transaction that would leave none, or an invalid link, is rolled back. A Company that was already inconsistent is left unchanged and listed by `api -org-check`. |
 
 Behaviour when Types change:
 
 - Changing the Primary: the save replaces it in the same transaction.
 - Removing a Type that no document uses: allowed; branch mappings for that Type are removed with it.
 - Removing a Type that documents use (even a deleted draft): the database refuses it through the
-  foreign key from those documents, the whole save is rolled back, and the screen shows only
-  "Something went wrong" (checked on the cloud test database on 14 December 2026). See Section E3.
+  foreign key from those documents, the whole save is rolled back, and the screen says the type
+  cannot be removed because documents use it.
 
 ### D3. Hierarchy-based access control
 
@@ -609,8 +612,8 @@ an owner decision, the decision is named.
 | No. | Limitation | Evidence |
 |---|---|---|
 | E1 | **No Business-Type isolation inside a Company.** A grant at Type, Sub-Category or Category level opens the whole Company (all branches, all Types, all documents, all reports) of every Company that has that Type. Conflicts with G1. Step 00-B: when the rule is enforced, such grants no longer count for entry, edit, approval and approval limits of invoices, bills, quotations and orders, or for credit/debit notes and goods receipts; everything else unchanged. G1 is not fully isolated. | D3, [engine.go:145-203](../backend/internal/authz/engine.go#L145-L203) |
-| E2 | **"Exactly one Primary" is enforced by the application only.** The database allows zero Primary Types for a Company (for example after a direct SQL change). All Companies on the cloud test database have exactly one today. | D2 |
-| E3 | **Removing a Type that documents use fails with a general error** ("Something went wrong") instead of a clear message. Data stays correct because the save is rolled back. | D2 |
+| E2 | **Resolved by F16:** exactly one valid Primary is checked by the database at commit for every Company a transaction touches (migration `00044`). The index `one_primary_type` still stops a second Primary. A Company that was already inconsistent is not repaired automatically; `api -org-check` lists it. | D2, [ORG_INTEGRITY.md](ORG_INTEGRITY.md) |
+| E3 | **Resolved:** removing a Type that documents use is refused with a clear message. The save is still rolled back, so the company's types stay as they were. | D2 |
 | E4 | **Branch Business Type mapping limits entry only when the operational scope rule is enforced.** With `OPERATIONAL_SCOPE` off (the default) it restricts nothing and an empty mapping has no effect, which conflicts with G2, G3 and G4. With it enforced, sales invoices, quotations, orders, purchase bills, credit/debit notes and goods receipts need a mapped Type at the branch, and an unmapped branch takes none of them; other records, menus, modules and reports are not limited. | D4 |
 | E5 | **Modules are per Company, not per branch or per Type.** A Company with a manufacturing Type and a trading Type shows Manufacturing to every user of the Company whose role allows it, at every branch. | D5 |
 | E6 | **Many records carry no Business Type** (journals, payments, stock, POS, payroll, production, masters). This is not in itself a gap: G6a rules out a universal mandatory Type field. Which records need a business attribution is an open design detail (G6a). | C6 |
@@ -634,8 +637,8 @@ These are **not built**. Each needs its own approved scope before work starts.
 
 | No. | Requirement | Linked to |
 |---|---|---|
-| F1 | Database guarantee of exactly one Primary Business Type per Company (for example a deferred constraint trigger). | E2 |
-| F2 | Clear message when a Type cannot be removed because documents use it. | E3 |
+| F1 | ~~Database guarantee of exactly one Primary Business Type per Company~~ (built in F16, migration `00044`). | E2 |
+| F2 | ~~Clear message when a Type cannot be removed because documents use it~~ (built: the type save returns that message and changes nothing). | E3 |
 | F3 | Delegated access as decided in G1: role templates plus explicit Company and Branch scope, business matching only inside that scope, each grant evaluated as an action-and-scope pair, server-side checks and row-level security to match. | E1, E12, E13, G1 |
 | F4 | Operational Branch Business Type mapping as decided in G2 to G4: mapping required before business-specific entry and approval, empty means none, explicit All only over eligible choices, reporting kept separate. | E4, E14, G2, G3, G4 |
 | F5 | Business attribution on the records that need it, chosen record by record (G6a). No universal mandatory Type field. | E6, G6a |

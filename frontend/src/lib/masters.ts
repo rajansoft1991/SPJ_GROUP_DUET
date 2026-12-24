@@ -10,7 +10,18 @@ import { useCompany } from "@/components/shell/context";
 /** What the signed-in user may do with a group master. Changing one needs the right given at the group. */
 export type MasterRights = { view: boolean; create: boolean; edit: boolean };
 
-export type MasterCard = { key: string; title: string; path: string; active: number; inactive: number; can: MasterRights };
+export type MasterCard = {
+  key: string;
+  title: string;
+  path: string;
+  /** Available for new use. */
+  active: number;
+  /** Made inactive themselves. */
+  inactive: number;
+  /** Active themselves, but their parent product group or unit is inactive (UM-01 masters only). */
+  blocked?: number;
+  can: MasterRights;
+};
 
 export type MasterDashboard = {
   group: { id: string; name: string; companies: number };
@@ -109,5 +120,137 @@ export function unitCodeProblem(raw: string, submitted: boolean): string | null 
   if (/[^A-Z]/.test(code)) return "Use only the letters A to Z, no digits, spaces or punctuation. The code cannot change later.";
   if (!submitted) return null;
   if (code.length < 2 || code.length > 8) return code ? `Use 2 to 8 letters; this has ${code.length}.` : "Enter 2 to 8 capital letters, such as KGS.";
+  return null;
+}
+
+// ---- UM-01: product reference masters ----
+
+/** The shape of a UM-01 master: code and name only, with a parent product group, or a pack. */
+export type CatalogueKind = "plain" | "sub" | "pack";
+
+export type CatalogueSpec = {
+  /** Path below /masters, and the dashboard card key. */
+  key: string;
+  /** Permission screen. */
+  resource: string;
+  /** Audit entity: actions are master.{entity}_created and so on. */
+  entity: string;
+  title: string;
+  /** One entry, in a sentence: "product group". */
+  noun: string;
+  description: string;
+  kind: CatalogueKind;
+};
+
+export const CATALOGUES: CatalogueSpec[] = [
+  {
+    key: "product-groups", resource: "master.product_group", entity: "product_group", title: "Product groups", noun: "product group", kind: "plain",
+    description: "How products are grouped, the same in every company of the group. Not the Group of Companies.",
+  },
+  {
+    key: "product-sub-groups", resource: "master.product_sub_group", entity: "product_sub_group", title: "Product sub-groups", noun: "product sub-group", kind: "sub",
+    description: "Each sub-group sits under exactly one product group of this group of companies.",
+  },
+  {
+    key: "product-categories", resource: "master.product_category", entity: "product_category", title: "Product categories", noun: "product category", kind: "plain",
+    description: "A product classification of its own, separate from product groups and from Business Category.",
+  },
+  {
+    key: "manufacturers", resource: "master.manufacturer", entity: "manufacturer", title: "Manufacturers", noun: "manufacturer", kind: "plain",
+    description: "Who makes the goods. A manufacturer is not a company, customer, supplier or ledger of yours.",
+  },
+  {
+    key: "packing-sizes", resource: "master.packing_size", entity: "packing_size", title: "Packing sizes", noun: "packing size", kind: "pack",
+    description: "Named packs such as a 50 KGS bag or a 500 MLT bottle, in this group's units of measure. Stock is not converted.",
+  },
+];
+
+export function catalogue(key: string): CatalogueSpec {
+  const spec = CATALOGUES.find((c) => c.key === key);
+  if (!spec) throw new Error(`unknown master ${key}`);
+  return spec;
+}
+
+/** Every master screen; View on any one of them opens the Master Dashboard. */
+export const MASTER_RESOURCES = ["master.uom", ...CATALOGUES.map((c) => c.resource)];
+// The menu keeps the same list (lib/menu.ts GROUP_MASTER_RESOURCES); a test checks they match.
+
+export type MasterRef = { id: string; code: string; name: string; active: boolean };
+
+export type CatalogueEntry = {
+  id: string;
+  code: string;
+  name: string;
+  active: boolean;
+  /** Goes up by one with each change; a change names the version it was made from. */
+  version: number;
+  createdAt: string;
+  updatedAt: string | null;
+  /** Product sub-groups only. */
+  productGroup?: MasterRef;
+  /** Packing sizes only. */
+  packKind?: string;
+  quantity?: string;
+  unit?: string;
+  unitName?: string;
+  /** Packing sizes only: whether the pack's unit of measure is active. */
+  unitActive?: boolean;
+  /** May be chosen for new use: active itself, and its parent product group or unit active too. */
+  available: boolean;
+  /** Why an active entry is not available, when it is not. */
+  blockedReason?: string;
+};
+
+/** Which entries a UM-01 list shows: available, active but blocked by their parent or unit, inactive, or all. */
+export type CatalogueStatus = "active" | "blocked" | "inactive" | "all";
+
+export type CatalogueResponse = { entries: CatalogueEntry[]; total: number; page: number; pageSize: number; can: MasterRights };
+
+export const CATALOGUE_PAGE_SIZE = 25;
+
+/** The words for one history entry of a UM-01 master, in a fixed order. */
+export function catalogueChanges(spec: CatalogueSpec, action: string, details: Record<string, unknown>): string[] {
+  const kind = action.slice(`master.${spec.entity}_`.length);
+  if (kind === "created") {
+    const parts = [`added as ${String(details.name ?? "")}`];
+    const pg = details.productGroup as { code?: unknown } | undefined;
+    if (pg && typeof pg === "object" && pg.code) parts.push(`under ${String(pg.code)}`);
+    if (details.quantity) parts.push(`${String(details.packKind ?? "")} of ${String(details.quantity)} ${String(details.unit ?? "")}`);
+    return parts;
+  }
+  const parts: string[] = [];
+  const pair = (key: string) => details[key] as { from?: unknown; to?: unknown } | undefined;
+  const name = pair("name");
+  if (name && typeof name === "object") parts.push(`renamed from ${String(name.from ?? "")} to ${String(name.to ?? "")}`);
+  const pg = details.productGroup as { from?: { code?: unknown }; to?: { code?: unknown } } | undefined;
+  if (pg && typeof pg === "object" && pg.from && pg.to) parts.push(`moved from ${String(pg.from.code ?? "")} to ${String(pg.to.code ?? "")}`);
+  for (const [key, label] of [["packKind", "pack"], ["quantity", "quantity"], ["unit", "unit"]] as const) {
+    const p = pair(key);
+    if (p && typeof p === "object") parts.push(`${label} changed from ${String(p.from ?? "")} to ${String(p.to ?? "")}`);
+  }
+  if (kind === "deactivated") parts.push("made inactive");
+  if (kind === "reactivated") parts.push("made active again");
+  return parts;
+}
+
+/**
+ * Why a code cannot be used for a UM-01 master entry, or null when it can. The code is only put in
+ * capitals; nothing is removed or cut.
+ */
+export function entryCodeProblem(raw: string, submitted: boolean): string | null {
+  const code = raw.trim().toUpperCase();
+  if (/[^A-Z0-9_-]/.test(code)) return "Use only A to Z, 0 to 9, - and _, with no spaces. The code cannot change later.";
+  if (code && !/^[A-Z0-9]/.test(code)) return "Start with a letter or a digit.";
+  // Too long is said at once and nothing is cut: a code cannot change after it is added.
+  if (code.length > 20) return `Use 2 to 20 characters; this has ${code.length}. Nothing was cut, so shorten it yourself.`;
+  if (!submitted) return null;
+  if (code.length < 2 || code.length > 20) return code ? `Use 2 to 20 characters; this has ${code.length}.` : "Enter a code of 2 to 20 characters, such as CEMENT.";
+  return null;
+}
+
+/** Why a pack quantity cannot be used, or null: a number above 0 with up to 3 decimals, never rounded. */
+export function packQuantityProblem(raw: string): string | null {
+  const s = raw.trim();
+  if (!/^[0-9]{1,12}(\.[0-9]{1,3})?$/.test(s) || Number(s) <= 0) return "Enter a quantity above 0 with up to 3 decimals, like 50 or 0.5.";
   return null;
 }

@@ -144,8 +144,9 @@ make (G). In short, today:
   Companies (conflicts with G7).
 - Bank accounts are company-level with no owner Branch or per-user operating right; there is no
   expense allocation among Branches (G6a, G6b).
-- "Exactly one Primary Business Type" is enforced by the application; the database only stops
-  more than one.
+- "Exactly one Primary Business Type" is enforced by the application and, at commit, by the
+  database for every Company a transaction touches (migration `00044`). A Company that was
+  already inconsistent is listed by `api -org-check` and is not repaired automatically.
 - Modules are decided once per Company (union of its Types, then the Company's own on, off or
   follow switch), not per branch or per Type.
 - Only general modules exist; no industry-specific module is built yet.

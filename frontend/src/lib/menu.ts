@@ -10,7 +10,7 @@
  */
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
-  CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, Percent, Receipt, Ruler,
+  CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, PackageOpen, Percent, Receipt, Ruler,
   ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Tags, Trash2, Truck, Undo2, UserRound, Users,
   Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
@@ -96,6 +96,11 @@ export type MenuItem = {
   superAdminOnly?: boolean;
   /** What the rows cover. */
   scope: DataScope;
+  /**
+   * Master Dashboard only: VIEW on any one of these group-master screens shows the item, instead of
+   * VIEW on `resource` alone. The dashboard itself lists only the masters the user may view.
+   */
+  anyMaster?: readonly string[];
   /** A direct create entry point (opens the same editor as the page's own Add button). */
   create?: boolean;
   /** For a create entry point: where the new entry is made (may differ from the list's scope). */
@@ -135,6 +140,14 @@ export const DASHBOARD = { title: "Dashboard", path: "dashboard", icon: LayoutDa
 export type Destination = Omit<MenuItem, "create"> & { module: string; business: BusinessSection };
 
 const d = (module: string, business: BusinessSection, scope: DataScope, x: Omit<MenuItem, "scope" | "create">): Destination => ({ ...x, module, business, scope });
+
+/**
+ * Every group-master screen (Units of measure and the UM-01 product masters). VIEW on any one opens
+ * the Master Dashboard; it is used for that item only and grants nothing.
+ */
+export const GROUP_MASTER_RESOURCES = [
+  "master.uom", "master.product_group", "master.product_sub_group", "master.product_category", "master.manufacturer", "master.packing_size",
+] as const;
 
 /** Every page, once. Order inside a module is the Modules menu order. */
 export const DESTINATIONS: Destination[] = [
@@ -187,8 +200,13 @@ export const DESTINATIONS: Destination[] = [
   d("reports", "reports", "branch", { key: "reports.gst", title: "GST returns", path: "reports/gst", resource: "reports.gst", icon: Receipt, description: "GSTR-1 and GSTR-3B for a month." }),
   // Group masters (MASTER-02): one list for every company of the group. No one holds these rights
   // until they are given; changing a list needs the right given at the group itself.
-  d("admin", "masters", "group-master", { key: "masters.dashboard", title: "Master Dashboard", path: "masters", resource: "master.uom", icon: Database, description: "The group's shared masters, with what each holds and what you may change." }),
+  d("admin", "masters", "group-master", { key: "masters.dashboard", title: "Master Dashboard", path: "masters", resource: "master.uom", anyMaster: GROUP_MASTER_RESOURCES, icon: Database, description: "The group's shared masters, with what each holds and what you may change." }),
   d("admin", "masters", "group-master", { key: "masters.units", title: "Units of measure", path: "masters/units", resource: "master.uom", icon: Ruler, description: "Units such as NOS, KGS and LTR, one list for every company of the group." }),
+  d("admin", "masters", "group-master", { key: "masters.product-groups", title: "Product groups", path: "masters/product-groups", resource: "master.product_group", icon: FolderTree, description: "How products are grouped, one list for every company of the group." }),
+  d("admin", "masters", "group-master", { key: "masters.product-sub-groups", title: "Product sub-groups", path: "masters/product-sub-groups", resource: "master.product_sub_group", icon: FolderTree, description: "Sub-groups, each under one product group." }),
+  d("admin", "masters", "group-master", { key: "masters.product-categories", title: "Product categories", path: "masters/product-categories", resource: "master.product_category", icon: Tags, description: "Product categories, separate from product groups." }),
+  d("admin", "masters", "group-master", { key: "masters.manufacturers", title: "Manufacturers", path: "masters/manufacturers", resource: "master.manufacturer", icon: Factory, description: "Who makes the goods: a directory, not a customer or supplier." }),
+  d("admin", "masters", "group-master", { key: "masters.packing-sizes", title: "Packing sizes", path: "masters/packing-sizes", resource: "master.packing_size", icon: PackageOpen, description: "Named packs such as a 50 KGS bag, in the group's units." }),
   // Group Business (group administrators)
   d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, description: "The group's name and the whole tree from categories down to branches." }),
   d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Top level such as Trading or Services, with default modules." }),
@@ -269,12 +287,14 @@ export const MENU: MenuGroup[] = MODULE_GROUPS.map(({ business, ...g }) => ({
   items: DESTINATIONS.filter((x) => x.module === g.module && (!business || x.business === business)).map(strip),
 }));
 
+
 /** Whether the user may open the page: module on, and VIEW where the rules say. */
-export function mayOpen(p: PermissionsResponse, module: string, i: Pick<MenuItem, "resource" | "groupOnly" | "superAdminOnly">) {
+export function mayOpen(p: PermissionsResponse, module: string, i: Pick<MenuItem, "resource" | "groupOnly" | "superAdminOnly" | "anyMaster">) {
   if (!moduleEnabled(p, module)) return false;
   // Administration is company-wide only: a grant limited to one branch never opens it.
   if (i.superAdminOnly) return p.superAdmin;
   if (i.groupOnly) return p.groupAdmin;
+  if (module === "admin" && i.anyMaster) return i.anyMaster.some((r) => !!p.permissions[r]?.includes("VIEW"));
   if (module === "admin") return !!p.permissions[i.resource]?.includes("VIEW");
   return can(p, i.resource, "VIEW");
 }
