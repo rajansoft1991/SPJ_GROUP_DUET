@@ -202,6 +202,8 @@ jobs:
           ../scripts/ci/require-ran.sh period.log TestPeriodLocks
           go test -count=1 -v -run '^TestF44ReasonBoundaries$' ./cmd/api/ | tee f44.log
           ../scripts/ci/require-ran.sh f44.log TestF44ReasonBoundaries
+          go test -count=1 -v -run '^TestF41SalesApprovalAtomic$' ./cmd/api/ | tee f41.log
+          ../scripts/ci/require-ran.sh f41.log TestF41SalesApprovalAtomic
       - name: Migrations and demo seed on PostgreSQL 17
         env:
           APP_ENV: development
