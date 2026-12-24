@@ -160,13 +160,13 @@ jobs:
           ../scripts/ci/require-ran.sh f20.log TestTemplate TestSmallOrganisationAndEscalation TestDelegation TestExitAndTransfer TestCentralReviewAndBroadAccess TestConflictsFollowScope TestDelegationThirtyDayLimit TestTransferKeepsTheNewPlacement TestConflictsAggregateRights TestDecisionShowsScopeAmountRiskAndLimits TestDelegationStaysWithItsSourceHolding TestConflictsFromEffectiveRights TestDecisionFollowsKindAndRisk TestKindIdentityDecidesRiskAndPolicy TestOwnerMatrixKindsAreSensitive TestDelegationSourceMustBeUnique
           go test -count=1 -v ./internal/f22access/ | tee f22.log
           ../scripts/ci/require-ran.sh f22.log TestNoCrossProduct TestEmptyMeansNoneAndAllIsExplicit TestBranchExceptionStaysLocal TestDenyAndExpiry TestDelegationLimits TestExceptionsAreBoundToResourceAndBranch TestDelegationKeepsTheSourceLimits TestMissingTypeContextFailsClosed TestBusinessWorkNeedsItsType TestMalformedExceptionNeverAllows
-      - name: B08 evidence on PostgreSQL 17 (F46, F47; must not skip)
+      - name: B08 evidence on PostgreSQL 17 (F46, F47, F48; must not skip)
         env:
           SPJ_REQUIRE_DB_TESTS: "1"
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
         run: |
-          go test -count=1 -v -run '^(TestF46GrantInventory|TestF47CompanyLocations)$' ./cmd/api/ | tee b08.log
-          ../scripts/ci/require-ran.sh b08.log TestF46GrantInventory TestF47CompanyLocations
+          go test -count=1 -v -run '^(TestF46GrantInventory|TestF47CompanyLocations|TestF48BranchReadiness)$' ./cmd/api/ | tee b08.log
+          ../scripts/ci/require-ran.sh b08.log TestF46GrantInventory TestF47CompanyLocations TestF48BranchReadiness
       - name: B05 evidence on PostgreSQL 17 (F24 onward; must not skip)
         env:
           SPJ_REQUIRE_DB_TESTS: "1"
