@@ -2,7 +2,7 @@
 
 | Field | Entry |
 |---|---|
-| Assignment, ID, original branch → main, PR and permitted paths | Pause autovacuum during the deploy unchanged-proof window. Branch `cursor/infra-proof-autovacuum-9bfb` → `main`. Paths: `deploy/production/dbproof.sh`, `deploy/production/deploy.sh`, `deploy/production/tests/dbproof-tests.sh`, `deploy/production/tests/scenarios.sh`, `docs/PRODUCTION.md`, this handoff. |
+| Assignment, ID, original branch → main, PR and permitted paths | Pause autovacuum during the deploy unchanged-proof window. Branch `cursor-infra-proof-autovacuum-9bfb` → `main`. Paths: `deploy/production/dbproof.sh`, `deploy/production/deploy.sh`, `deploy/production/tests/dbproof-tests.sh`, `deploy/production/tests/scenarios.sh`, `docs/PRODUCTION.md`, this handoff. |
 | Reserved files, schema objects, migration numbers, API routes and named registrations | No migration. No schema change. |
 | Peer branch and head checked, overlap decision, upstream owner and next safe integration point | B08 draft `#68` is separate and does not touch these deploy proof files. |
 | Queue state, prerequisites, waiting reason, next independent item | Main `6c6e829c580d41f0b3d8e32a3d5f1f802fe012d7` CI passed; INFRA-01 failed, so the production deploy gate refused. |
@@ -11,7 +11,7 @@
 | Review requested by Rajan, if any: none, the writer, or the named reviewer | none |
 | On a review handover, previous reviewer → successor, reviewed SHA and PR evidence link | none |
 | Completed checks, open findings and next unchecked item for the successor | See checks below. |
-| Cloud session, assigned branch → main and starting main full SHA | `cursor/infra-proof-autovacuum-9bfb` from `6c6e829c580d41f0b3d8e32a3d5f1f802fe012d7` |
+| Cloud session, assigned branch → main and starting main full SHA | `cursor-infra-proof-autovacuum-9bfb` from `6c6e829c580d41f0b3d8e32a3d5f1f802fe012d7` |
 | Priority, prerequisite evidence, previous batch merge SHA and green main CI | B07 merge `6c6e829`. Main INFRA-01 run 51581836804 failed 207/5. |
 | Active writer for this PR, last safe checkpoint and any stopped session | CURSOR |
 | Other open drafts, overlapping files or migrations, integration order and isolation checks | `#68` B08 draft. This fix should merge before the next production deploy. |
