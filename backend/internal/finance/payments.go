@@ -300,7 +300,7 @@ func checkAllocations(p *parsedPayment, docs map[uuid.UUID]openDoc, already map[
 
 // resolvePayment checks the parsed payment against the database.
 func (h *Handler) resolvePayment(q *req, tx pgx.Tx, p *parsedPayment, action authz.Action) error {
-	branches, err := h.companyBranches(q)
+	branches, err := h.companyBranchesOn(q, tx)
 	if err != nil {
 		return err
 	}

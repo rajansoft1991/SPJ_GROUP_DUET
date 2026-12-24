@@ -28,8 +28,9 @@ export function YearPicker() {
     if (next) saveFiscalYear(companyId, next);
   }, [companyId, years.data]);
 
-  if (!years.data) return null;
-  if (years.data.years.length === 0) {
+  const rows = years.data?.years;
+  if (!rows) return null;
+  if (rows.length === 0) {
     return <span className="hidden text-xs text-muted-foreground md:inline">No financial year started</span>;
   }
   return (
@@ -46,7 +47,7 @@ export function YearPicker() {
           saveFiscalYear(companyId, next);
         }}
       >
-        {years.data.years.map((y) => (
+        {rows.map((y) => (
           <option key={y.fiscalYear} value={y.fiscalYear}>
             {y.label}
             {y.status === "closed" ? " (closed)" : ""}

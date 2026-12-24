@@ -35,13 +35,13 @@ type journalLineInput struct {
 }
 
 type journalInput struct {
-	BranchID       uuid.UUID          `json:"branchId"`
-	CompanyCommon  bool               `json:"companyCommon"`
-	Date           string             `json:"date"`
-	Narration      string             `json:"narration"`
-	Reference      string             `json:"reference"`
-	Lines          []journalLineInput `json:"lines"`
-	Version        int                `json:"version"`
+	BranchID      uuid.UUID          `json:"branchId"`
+	CompanyCommon bool               `json:"companyCommon"`
+	Date          string             `json:"date"`
+	Narration     string             `json:"narration"`
+	Reference     string             `json:"reference"`
+	Lines         []journalLineInput `json:"lines"`
+	Version       int                `json:"version"`
 }
 
 type journalLine struct {
@@ -157,7 +157,7 @@ func (h *Handler) resolveJournal(q *req, tx pgx.Tx, p *parsedJournal, action aut
 			return err
 		}
 	} else {
-		branches, err := h.companyBranches(q)
+		branches, err := h.companyBranchesOn(q, tx)
 		if err != nil {
 			return err
 		}

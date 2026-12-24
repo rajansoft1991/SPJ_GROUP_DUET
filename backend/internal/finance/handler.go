@@ -201,9 +201,19 @@ type branchInfo struct {
 	Active bool      `json:"-"`
 }
 
+type branchQuerier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
 // companyBranches lists every branch of the company, head office first.
 func (h *Handler) companyBranches(q *req) ([]branchInfo, error) {
-	rows, err := h.pool.Query(q.ctx, `
+	return h.companyBranchesOn(q, h.pool)
+}
+
+// companyBranchesOn reads branches on the given pool or transaction. A write that already
+// holds a pool connection must use its transaction, or concurrent writes can exhaust the pool.
+func (h *Handler) companyBranchesOn(q *req, db branchQuerier) ([]branchInfo, error) {
+	rows, err := db.Query(q.ctx, `
 		SELECT id, code, name, is_active FROM branches WHERE company_id = $1
 		 ORDER BY (kind = 'head_office') DESC, name`, q.company)
 	if err != nil {

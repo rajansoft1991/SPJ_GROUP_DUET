@@ -103,7 +103,7 @@ func (h *Handler) importJournals(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err := h.tx(q, resJournal, authz.Import, func(tx pgx.Tx) error {
-		branches, err := h.companyBranches(q)
+		branches, err := h.companyBranchesOn(q, tx)
 		if err != nil {
 			return err
 		}

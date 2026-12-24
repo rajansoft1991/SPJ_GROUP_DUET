@@ -46,7 +46,7 @@ func TestFiledGSTFigures(t *testing.T) {
 	if err := tx0.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	must(`INSERT INTO locations (id, group_id, code, name) VALUES ($1, $2, 'HOMA', 'A')`, loc, group)
+	must(`INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, 'HOMA', 'A', '{"state":"10"}')`, loc, group)
 	must(`INSERT INTO branches (id, company_id, code, name, location_id, gstin, address)
 	      VALUES ($1, $2, 'HOMA', 'A', $3, $4, '{"state":"10"}')`, branch, company, loc, gstA)
 	must(`INSERT INTO customers (id, company_id, code, name, state_code) VALUES ($1, $2, 'C1', 'Buyer', '10')`, cust, company)

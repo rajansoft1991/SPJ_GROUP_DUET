@@ -223,7 +223,7 @@ func (h *Handler) closingStatus(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			branches, err := h.companyBranches(q)
+			branches, err := h.companyBranchesOn(q, tx)
 			if err != nil {
 				return err
 			}

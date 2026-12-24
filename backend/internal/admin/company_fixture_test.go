@@ -41,12 +41,18 @@ func insertCompany(t *testing.T, db txStarter, id, group uuid.UUID, code, name s
 		run(`INSERT INTO business_types (id, sub_category_id, code, name) VALUES ($1, $2, 'TRADING', 'Synthetic trading')`, primary, sub)
 	}
 	run(`INSERT INTO company_business_types (company_id, business_type_id, is_primary) VALUES ($1, $2, true)`, id, primary)
-	run(`INSERT INTO company_financial_years (id, company_id, fiscal_year, start_date, end_date)
-		SELECT gen_random_uuid(), $1,
-		       lpad((y % 100)::text, 2, '0') || lpad(((y + 1) % 100)::text, 2, '0'),
-		       make_date(y, 4, 1), make_date(y + 1, 3, 31)
-		  FROM generate_series(2022, CASE WHEN extract(month FROM current_date) < 4
-		       THEN extract(year FROM current_date)::int - 1 ELSE extract(year FROM current_date)::int END) AS y`, id)
+	var years bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('public.company_financial_years') IS NOT NULL`).Scan(&years); err != nil {
+		t.Fatal(err)
+	}
+	if years {
+		run(`INSERT INTO company_financial_years (id, company_id, fiscal_year, start_date, end_date)
+			SELECT gen_random_uuid(), $1,
+			       lpad((y % 100)::text, 2, '0') || lpad(((y + 1) % 100)::text, 2, '0'),
+			       make_date(y, 4, 1), make_date(y + 1, 3, 31)
+			  FROM generate_series(2022, CASE WHEN extract(month FROM current_date) < 4
+			       THEN extract(year FROM current_date)::int - 1 ELSE extract(year FROM current_date)::int END) AS y`, id)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
