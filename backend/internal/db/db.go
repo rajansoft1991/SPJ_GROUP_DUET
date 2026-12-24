@@ -68,7 +68,14 @@ func OpenServing(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	return openConfig(ctx, cfg)
 }
 
+// migrateLockKey serializes upgrade jobs on one database. The lock is held on one
+// connection for the whole migrate, including the checksum check.
+const migrateLockKey int64 = 87201437
+
 // Migrate applies every pending migration embedded in the binary.
+// It refuses to continue when an applied migration's recorded checksum no longer
+// matches the file in this build. Two callers on the same database run one after
+// the other, and each version is applied once.
 func Migrate(url string) error {
 	sqlDB, err := sql.Open("pgx", url)
 	if err != nil {
@@ -80,7 +87,23 @@ func Migrate(url string) error {
 	if err := goose.SetDialect("postgres"); err != nil {
 		return err
 	}
-	return goose.Up(sqlDB, "migrations")
+	ctx := context.Background()
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, migrateLockKey); err != nil {
+		return err
+	}
+	defer conn.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, migrateLockKey)
+	if err := refuseEditedMigrations(ctx, conn); err != nil {
+		return err
+	}
+	if err := goose.Up(sqlDB, "migrations"); err != nil {
+		return err
+	}
+	return recordMigrationChecksums(ctx, conn)
 }
 
 // txGuards holds, per connection pool, a check that runs first in every transaction WithTx opens

@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { History, Pencil, Plus, Ruler } from "lucide-react";
 import { toast } from "sonner";
-import { ApiError, errorMessage } from "@/lib/api";
+import { ApiError, api, errorMessage } from "@/lib/api";
 import {
   DIMENSIONS, UNIT_ACTION, baseFactorProblem, dimensionOf, unitChanges, unitCodeProblem, useMasters, useMastersCall,
   type Dimension, type UnitHistoryEntry, type UnitOfMeasure, type UnitState, type UnitStatus, type UnitsResponse,
@@ -319,6 +319,7 @@ function ChangedMeanwhile({ now, what }: { now: UnitState; what: string }) {
 }
 
 function UnitDialog({ unit, onClose }: { unit: UnitOfMeasure | null; onClose: () => void }) {
+  const { companyId } = useCompany();
   const { call, refresh } = useMastersCall();
   const [code, setCode] = useState(unit?.code ?? "");
   const [name, setName] = useState(unit?.name ?? "");
@@ -342,6 +343,21 @@ function UnitDialog({ unit, onClose }: { unit: UnitOfMeasure | null; onClose: ()
         setNow(current);
         setVersion(current.version);
         refresh();
+        return;
+      }
+      // A lost reply can leave the unit saved. A retry that finds the same code and name is that save, not a conflict.
+      if (!unit && fieldErrors(e).code?.includes("already has the unit")) {
+        const wantCode = code.trim().toUpperCase();
+        const wantName = name.trim();
+        void api<UnitsResponse>(`/c/${companyId}/masters/units?status=all&q=${encodeURIComponent(wantCode)}`)
+          .then((listed) => {
+            if (listed.units.some((u) => u.code === wantCode && u.name === wantName)) {
+              toast.success(`${wantCode} added for every company of the group.`);
+              refresh();
+              onClose();
+            }
+          })
+          .catch(() => undefined);
       }
     },
   });

@@ -247,8 +247,8 @@ is a hint, not proof.
 | GET | `/c/{companyID}/masters/product-sub-groups/parents` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/masters/product-sub-groups/{entryID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | GET | `/c/{companyID}/masters/product-sub-groups/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
-| GET | `/c/{companyID}/masters/units` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/masters.ts |
-| POST | `/c/{companyID}/masters/units` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/masters.ts |
+| GET | `/c/{companyID}/masters/units` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/masters.ts, components/masters/units.tsx |
+| POST | `/c/{companyID}/masters/units` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/masters.ts, components/masters/units.tsx |
 | PUT | `/c/{companyID}/masters/units/{unitID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | GET | `/c/{companyID}/masters/units/{unitID}/history` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/me/permissions` | mfa-ready | company | in handler or none | company.me.permissions | lib/documents.ts, lib/hr.ts, lib/session.tsx |
