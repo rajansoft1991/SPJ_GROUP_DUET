@@ -21,6 +21,6 @@
 | Per ID or group, status, proof, CI result and residual risks including any accepted deferral | Autovacuum pause for the proof window, with a state record so a kill or reboot can be repaired. Residual: a manual `ANALYZE` during the window still counts as a change. A wraparound vacuum that starts after the age check still fails closed. |
 | Current ID and exact next action | Run dbproof tests and INFRA scenarios, then wait for Rajan to merge. |
 | Owner decisions received (date and where) and decisions still needed | Rajan asked on 24 December 2026 to make the INFRA fix. |
-| Checks run and the SHA each ran on; checks pending, failed or skipped | Review fix is on the working tree after `51c37f7`. Local checks are recorded after they run. |
+| Checks run and the SHA each ran on; checks pending, failed or skipped | Local `dbproof-tests.sh`: 27 passed. Local scenarios `first migfail interrupt` on `fc58143`: 25 passed, 0 failed. PR CI pending. |
 | Blockers, unpushed work and anything unknown | Production deploy stays blocked until main INFRA-01 is green. |
 | Data effects, recovery and rollback | Deploy pauses autovacuum only for the proof window and turns it back on with RESET. A leftover pause record is cleared by resolve or the next deploy. No database rows are rewritten. |
