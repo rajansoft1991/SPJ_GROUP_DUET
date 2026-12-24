@@ -4,8 +4,8 @@ Baseline in `docs/NEXT_BATCHES.md`: 374 routes, 21 detailed contracts, 86 unreso
 
 Current generated inventory (`docs/API_ROUTES.md`, `TestRouteInventory`):
 
-- 438 routes under `/api/v1`
+- 451 routes under `/api/v1`
 - 21 in the contract
-- 93 frontend call sites whose module could not be worked out
+- 97 frontend call sites whose module could not be worked out
 
-F57 added `/g/{groupID}/masters` (33 routes) and `GET /c/{companyID}/masters/session`. F61 added query parameters only.
+F57 added `/g/{groupID}/masters` and `GET /c/{companyID}/masters/session`. Main then added product units and product codes (PM-03, PM-04) on the company and group product routes. F61 added query parameters only. F62 added no route.
