@@ -264,6 +264,11 @@ func (h *Handler) updateCustomer(w http.ResponseWriter, r *http.Request) {
 		q.audit(tx, "sales.customer_updated", "customer", cid.String(), details)
 		return nil
 	})
+	if linkedGSTIN(err) {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+			map[string]string{"gstin": "This customer is linked to a group party, so its GSTIN must carry the party's PAN. Unlink it in Masters → Parties first."})
+		return
+	}
 	if err != nil {
 		fail(w, r, err)
 		return
@@ -302,4 +307,11 @@ func anyOf(q *req, actions ...authz.Action) authz.Action {
 		}
 	}
 	return actions[0]
+}
+
+// linkedGSTIN reports the PARTY-02 refusal: a customer linked to a group party keeps a GSTIN that
+// carries the party's PAN (trigger party02_account_party).
+func linkedGSTIN(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.ConstraintName == "account_party_pan"
 }
