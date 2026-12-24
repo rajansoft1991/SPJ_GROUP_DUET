@@ -561,8 +561,8 @@ flowchart TD
 | internal/seed | suppliers | purchase | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/seed | users | identity | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/masters | items | inventory | PM-01: linking a company item to a group product sets items.product_id and the item's name in one audited step; inventory keeps the item rules and refuses identity changes of a linked item (items.go). |
-| internal/masters | customers | sales | PARTY-02: linking a company customer to a group party sets customers.party_id in one audited step; sales keeps every customer rule, and a trigger keeps a linked customer's GSTIN carrying the party's PAN. |
-| internal/masters | suppliers | purchase | PARTY-02: linking a company supplier to a group party sets suppliers.party_id in one audited step; purchase keeps every supplier rule, and a trigger keeps a linked supplier's GSTIN carrying the party's PAN. |
+| internal/masters | customers | sales | PARTY-02/05: linking a company customer to a group party sets customers.party_id, and making one from a party inserts it with the party's name and registration, each in one audited step; sales keeps every customer rule, and a trigger keeps a linked customer's GSTIN carrying the party's PAN. |
+| internal/masters | suppliers | purchase | PARTY-02/05: linking a company supplier to a group party sets suppliers.party_id, and making one from a party inserts it with the party's name, PAN and registration, each in one audited step; purchase keeps every supplier rule, and a trigger keeps a linked supplier's GSTIN carrying the party's PAN. |
 
 ### Writes whose table is chosen at run time
 

@@ -1832,12 +1832,12 @@
   {
    "package": "internal/masters",
    "table": "customers",
-   "reason": "PARTY-02: linking a company customer to a group party sets customers.party_id in one audited step; sales keeps every customer rule, and a trigger keeps a linked customer's GSTIN carrying the party's PAN."
+   "reason": "PARTY-02/05: linking a company customer to a group party sets customers.party_id, and making one from a party inserts it with the party's name and registration, each in one audited step; sales keeps every customer rule, and a trigger keeps a linked customer's GSTIN carrying the party's PAN."
   },
   {
    "package": "internal/masters",
    "table": "suppliers",
-   "reason": "PARTY-02: linking a company supplier to a group party sets suppliers.party_id in one audited step; purchase keeps every supplier rule, and a trigger keeps a linked supplier's GSTIN carrying the party's PAN."
+   "reason": "PARTY-02/05: linking a company supplier to a group party sets suppliers.party_id, and making one from a party inserts it with the party's name, PAN and registration, each in one audited step; purchase keeps every supplier rule, and a trigger keeps a linked supplier's GSTIN carrying the party's PAN."
   }
  ],
  "dynamic_writers": [
