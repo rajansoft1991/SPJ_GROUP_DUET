@@ -11,7 +11,8 @@
 -- item at a time by a person, from a review list; nothing is linked by a name match. On linking, the
 -- item's kind, HSN, GST rate and unit must already equal the product's, and its name takes the
 -- product's name (audited). After that the company may change the item's prices and other company
--- fields, but not its name, kind, HSN, GST rate or unit. A product's name, kind, HSN, GST rate and unit
+-- fields, but not its name, kind, HSN, GST rate or unit (enforced by a trigger). A company links at
+-- most one item to each product (enforced by a unique index). A product's name, kind, HSN, GST rate and unit
 -- lock once any item is linked to it, so no linked item's tax ever changes from here.
 --
 -- No stock, posting, pricing or billing logic changes. Rows are never deleted: a product is made
@@ -67,9 +68,29 @@ GRANT SELECT, INSERT, UPDATE ON products TO erp_app;
 CREATE TRIGGER um01_code_locked BEFORE UPDATE OF code ON products FOR EACH ROW
   WHEN (NEW.code IS DISTINCT FROM OLD.code) EXECUTE FUNCTION um01_refuse_code_change();
 
--- An item's link to its group's product. NULL for every existing item.
+-- An item's link to its group's product. NULL for every existing item. A company links at most one
+-- item to each product, so one group product never splits into two items of the same company.
 ALTER TABLE items ADD COLUMN product_id uuid REFERENCES products(id);
 CREATE INDEX items_product ON items (product_id) WHERE product_id IS NOT NULL;
+CREATE UNIQUE INDEX items_company_product_key ON items (company_id, product_id) WHERE product_id IS NOT NULL;
+
+-- +goose StatementBegin
+-- A linked item keeps the product's name, kind, HSN, GST rate and unit, whoever writes it. Linking
+-- (product_id was NULL) may set the name; unlinking alone changes none of these fields.
+CREATE FUNCTION pm01_linked_item_fixed() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  IF OLD.product_id IS NOT NULL AND (NEW.name IS DISTINCT FROM OLD.name OR NEW.kind IS DISTINCT FROM OLD.kind
+      OR NEW.hsn_code IS DISTINCT FROM OLD.hsn_code OR NEW.gst_rate IS DISTINCT FROM OLD.gst_rate
+      OR NEW.unit IS DISTINCT FROM OLD.unit) THEN
+    RAISE EXCEPTION 'a linked item keeps its product''s name, kind, HSN, GST rate and unit'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'linked_item_fixed';
+  END IF;
+  RETURN NEW;
+END
+$f$;
+-- +goose StatementEnd
+CREATE TRIGGER pm01_linked_item_fixed BEFORE UPDATE OF name, kind, hsn_code, gst_rate, unit ON items
+  FOR EACH ROW EXECUTE FUNCTION pm01_linked_item_fixed();
 
 -- +goose StatementBegin
 -- The link stays inside the item's own group, whoever writes it.
@@ -124,6 +145,9 @@ DELETE FROM resources WHERE code = 'master.product';
 DROP FUNCTION pm01_product_items(uuid, uuid);
 DROP TRIGGER pm01_item_product_group ON items;
 DROP FUNCTION pm01_item_product_in_group();
+DROP TRIGGER pm01_linked_item_fixed ON items;
+DROP FUNCTION pm01_linked_item_fixed();
+DROP INDEX items_company_product_key;
 DROP INDEX items_product;
 ALTER TABLE items DROP COLUMN product_id;
 DROP TABLE products;
