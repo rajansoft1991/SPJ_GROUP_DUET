@@ -187,16 +187,17 @@ Do not re-ask the owner a decided policy; ask only about details marked undecide
 
 ## Shared agent process
 
-Cursor and Duet may implement separately assigned work in parallel under the
-[scope and branch rules](docs/CONTINUITY.md#parallel-work). Claude may be the sole independent reviewer
-of Cursor-only work when Rajan selects it. If Claude writes a change, an eligible
-Codex account reviews it. CODEX-1 and CODEX-2 alternate on review, documentation, planning and assignment
-of approved work. Neither implements fixes. One independent PASS suffices. Rajan may ask for additional
-opinions and alone decides merges and releases.
+Cursor and Duet both implement separately assigned work in parallel under the
+[scope and branch rules](docs/CONTINUITY.md#parallel-work). Review is not mandatory. Missing review does not
+stop coding, a push, the next assigned task, or merge. After the code is written and known gaps are fixed,
+Rajan may ask for no review, or may ask the writer to review that writer's own PR. Rajan may instead ask
+Duet or Codex to review Cursor, or Cursor or Codex to review Duet. CODEX-1 and CODEX-2 do not code.
+They may review, document, plan or assign approved work when asked. Rajan alone decides merges and releases.
+Required checks must pass. A gap or an unmerged PR does not stop the next assigned work on a separate branch.
 
-Use GitHub in the cloud. Cursor corrects one assigned branch at a time. The
+Use GitHub in the cloud. Cursor and Duet each keep their own branch and PR. The
 [Pre-B07 groups](docs/CONTINUITY.md#pre-b07-queue) #48–#54 are merged. Do not reopen them. Never edit those branches as Duet.
-Business planning and independent review remain read-only. When assigned [UM-01](docs/UM-01.md),
+Business planning remains read-only. A review does not edit the candidate. When assigned [UM-01](docs/UM-01.md),
 implement only those five shared catalogues on `duet` in a clean cloud checkout. Cursor keeps its platform
 work. Use separate databases and handoffs. Never write to a peer branch or import unmerged code.
 Reserve shared integration points before editing them. Pause a conflicting part until ownership is clear.
