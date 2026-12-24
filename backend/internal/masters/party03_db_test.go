@@ -7,10 +7,13 @@ package masters_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+
+	"spjerp/internal/auth"
 )
 
 // postParty posts one balanced journal on the company: debit for a customer, credit for a supplier.
@@ -234,5 +237,52 @@ func TestPartyNewAccount(t *testing.T) {
 	}
 	if st, _ := w.call("ptyOther", http.MethodPost, w.b1, "/masters/parties/"+s+"/accounts/new", map[string]any{"role": "customer", "gstinId": regs[gstinS1]}); st != http.StatusForbidden && st != http.StatusNotFound {
 		t.Fatalf("group B: %d", st)
+	}
+}
+
+// raw calls the router and returns the status, the body as text and the content type.
+func (w *world) raw(user string, company uuid.UUID, path string) (int, string, string) {
+	w.t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "/c/"+company.String()+path, nil)
+	r = r.WithContext(auth.WithPrincipal(r.Context(), &auth.Principal{UserID: w.users[user]}))
+	rec := httptest.NewRecorder()
+	w.router.ServeHTTP(rec, r)
+	return rec.Code, rec.Body.String(), rec.Header().Get("Content-Type")
+}
+
+// PARTY-06: the party ledger as CSV, only where the user may read and download ledgers; audited.
+func TestPartyLedgerExport(t *testing.T) {
+	w := party02World(t)
+	s := w.approvedParty(map[string]any{"legalName": "Shiva Steel Private Limited", "pan": panS,
+		"gstins": []map[string]any{{"gstin": gstinS1, "validFrom": "2019-04-01"}}})
+	c1 := w.account("customers", w.a1, "N1", "Shiva Steel", gstinS1)
+	s1 := w.account("suppliers", w.a2, "NS1", "Shiva Steel", gstinS1)
+	w.postParty(w.a1, "customer", c1, "1000.00")
+	w.postParty(w.a2, "supplier", s1, "400.00")
+	w.sql(`INSERT INTO company_modules (company_id, module_id, enabled)
+		SELECT c, id, true FROM modules, unnest($1::uuid[]) c WHERE code = 'finance' ON CONFLICT DO NOTHING`, []uuid.UUID{w.a1, w.a2})
+	read := w.role(w.gA, "PTYREAD", "master.party:VIEW", "finance.account:VIEW", "finance.account:READ")
+	w.user("ptyReader", read, "group")
+	down := w.role(w.gA, "PTYDOWN", "master.party:VIEW", "finance.account:VIEW", "finance.account:READ", "finance.account:DOWNLOAD")
+	w.user("ptyDownloader", down, "group")
+
+	path := "/masters/parties/" + s + "/ledger/export?from=2026-04-01&to=2027-03-31"
+	if st, _, _ := w.raw("ptyReader", w.a1, path); st != http.StatusForbidden {
+		t.Fatalf("without download: %d", st)
+	}
+	st, body, ctype := w.raw("ptyDownloader", w.a1, path)
+	if st != http.StatusOK || !strings.HasPrefix(ctype, "text/csv") {
+		t.Fatalf("export: %d %s %s", st, ctype, body)
+	}
+	for _, want := range []string{"PTY00001 Shiva Steel Private Limited", "COA1,customer,N1", "COA2,supplier,NS1", "2026-06-01,COA1,customer,N1", ",1000.00", "-400.00"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("export lacks %q:\n%s", want, body)
+		}
+	}
+	if n := w.count(`SELECT count(*) FROM audit_log WHERE action = 'master.party_ledger_exported' AND entity_id = $1`, s); n != 1 {
+		t.Fatalf("export audit: %d", n)
+	}
+	if st, _, _ := w.raw("ptyDownloader", w.a1, "/masters/parties/"+s+"/ledger/export?from=2026-08-01&to=2026-07-01"); st != http.StatusUnprocessableEntity {
+		t.Fatalf("reversed period: %d", st)
 	}
 }

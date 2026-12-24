@@ -2,9 +2,10 @@
 
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { BookOpen, ChevronLeft, ChevronRight, Handshake, History, Link2, Pencil, Plus, Trash2, Users } from "lucide-react";
+import { BookOpen, ChevronLeft, ChevronRight, Download, Handshake, History, Link2, Pencil, Plus, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
+import { downloadFile } from "@/lib/documents";
 import {
   CATALOGUE_PAGE_SIZE, PARTY_ACTION, balanceWords, gstinHint, partyChanges, useMasters, useMastersCall,
   type AccountReviewResponse, type PartiesResponse, type Party, type PartyAccountsResponse, type PartyBalancesResponse, type PartyGSTIN, type PartyLedgerResponse, type ReviewAccount,
@@ -803,6 +804,11 @@ function PartyLedgerDialog({ party, onClose }: { party: Party; onClose: () => vo
   if (from) params.set("from", from);
   if (to) params.set("to", to);
   const query = useMasters<PartyLedgerResponse>(`parties/${party.id}/ledger${params.size ? `?${params}` : ""}`);
+  const { companyId } = useCompany();
+  const download = useMutation({
+    mutationFn: () => downloadFile(`/c/${companyId}/masters/parties/${party.id}/ledger/export?${params}`, null),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
   return (
     <FormDialog open onOpenChange={(o) => !o && onClose()} title={`Ledger of ${party.code}`} className="sm:max-w-4xl" footer={<Button variant="ghost" onClick={onClose}>Close</Button>}>
       <div className="flex flex-wrap gap-3">
@@ -812,6 +818,10 @@ function PartyLedgerDialog({ party, onClose }: { party: Party; onClose: () => vo
         <Field label="To" htmlFor="party-ledger-to">
           <Input id="party-ledger-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
         </Field>
+        <Button variant="ghost" className="self-end" loading={download.isPending} onClick={() => download.mutate()}>
+          <Download />
+          Download CSV
+        </Button>
       </div>
       <Loaded query={query}>
         {(d) =>
