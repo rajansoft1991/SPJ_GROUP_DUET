@@ -16,12 +16,13 @@ import { Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { FinancePage, formatDate, Loaded, Pager, Segmented, StatusBadge } from "./shared";
+import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
 
 type Tab = "" | DocumentStatus;
 const SORTABLE = { number: "Number", date: "Date", amount: "Amount" } as const;
 
 export function JournalsView() {
-  const { companyId, branchId, href } = useCompany();
+  const { companyId, company, branchId, href } = useCompany();
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
@@ -47,7 +48,8 @@ export function JournalsView() {
     timer.current = window.setTimeout(() => setParams({ q: v.trim() }), 300);
   };
 
-  const query = new URLSearchParams({ status, q: get("q"), source: get("source"), from: get("from"), to: get("to"), sort, page: String(page) });
+  const period = usePeriod(get, company.fiscalYearStart);
+  const query = new URLSearchParams({ status, q: get("q"), source: get("source"), from: period.from, to: period.to, sort, page: String(page) });
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useFinance<JournalsResponse>(`journals?${query}`, { keepPrevious: true });
 
@@ -61,7 +63,7 @@ export function JournalsView() {
     onError: (e) => toast.error(errorMessage(e)),
   });
 
-  const filtered = !!(get("q") || get("from") || get("to") || get("branch") || get("source"));
+  const filtered = !!(get("q") || period.from || period.to || get("branch") || get("source"));
   const counts = list.data?.counts;
 
   return (
@@ -121,14 +123,7 @@ export function JournalsView() {
                 </option>
               ))}
             </Select>
-            <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
-              From
-              <Input type="date" className="h-9 w-[9.5rem]" value={get("from")} max={get("to") || undefined} onChange={(e) => setParams({ from: e.target.value })} />
-            </label>
-            <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
-              to
-              <Input type="date" className="h-9 w-[9.5rem]" value={get("to")} min={get("from") || undefined} onChange={(e) => setParams({ to: e.target.value })} />
-            </label>
+            <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
             {!branchId && (list.data?.branches.length ?? 0) > 1 && (
               <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
                 <option value="">All branches</option>

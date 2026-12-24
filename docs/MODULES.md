@@ -230,7 +230,7 @@ flowchart TD
 
 - Go packages: none
 - Tables: none
-- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.test.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/request-identity.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api.ts`, `lib/documents.ts`, `lib/download.test.ts`, `lib/f21-decision-path.test.ts`, `lib/f27-audit-time.test.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/request-identity.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
+- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.test.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/request-identity.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api.ts`, `lib/documents.ts`, `lib/download.test.ts`, `lib/f21-decision-path.test.ts`, `lib/f27-audit-time.test.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/period.test.ts`, `lib/period.ts`, `lib/request-identity.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
 
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 

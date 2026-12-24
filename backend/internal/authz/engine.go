@@ -110,7 +110,7 @@ func (e *Engine) Companies(ctx context.Context, p *auth.Principal) ([]Company, e
 
 	// All active companies with their group.
 	rows, err = e.pool.Query(ctx,
-		`SELECT c.id, c.code, c.short_name, c.legal_name, c.base_currency, g.id, g.name
+		`SELECT c.id, c.code, c.short_name, c.legal_name, c.base_currency, c.fiscal_year_start, g.id, g.name
 		   FROM companies c JOIN company_groups g ON g.id = c.group_id
 		  WHERE c.status = 'active' AND g.status = 'active'
 		  ORDER BY g.name, c.short_name`)
@@ -119,7 +119,7 @@ func (e *Engine) Companies(ctx context.Context, p *auth.Principal) ([]Company, e
 	}
 	all, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Company, error) {
 		var c Company
-		err := r.Scan(&c.ID, &c.Code, &c.Name, &c.LegalName, &c.Currency, &c.GroupID, &c.Group)
+		err := r.Scan(&c.ID, &c.Code, &c.Name, &c.LegalName, &c.Currency, &c.FiscalYearStart, &c.GroupID, &c.Group)
 		c.Types, c.Branches, c.Grants = []TypePath{}, []Branch{}, []Grant{}
 		return c, err
 	})

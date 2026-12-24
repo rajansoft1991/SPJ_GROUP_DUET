@@ -12,6 +12,7 @@ import { Badge, Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { formatDate, InventoryPage, Loaded, Pager, Segmented, StatusBadge } from "./shared";
+import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
 
 type Tab = "" | DocumentStatus | "in_transit";
 const SORTABLE = { number: "Number", date: "Date", value: "Value" } as const;
@@ -51,11 +52,12 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
     timer.current = window.setTimeout(() => setParams({ q: v.trim() }), 300);
   };
 
-  const query = new URLSearchParams({ status, q: get("q"), from: get("from"), to: get("to"), reason: get("reason"), sort, page: String(page) });
+  const period = usePeriod(get, company.fiscalYearStart);
+  const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, reason: get("reason"), sort, page: String(page) });
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useInventory<StockDocsResponse>(`${kind}s?${query}`, { keepPrevious: true });
 
-  const filtered = !!(get("q") || get("from") || get("to") || get("branch") || get("reason"));
+  const filtered = !!(get("q") || period.from || period.to || get("branch") || get("reason"));
   const counts = list.data?.counts;
   const Icon = kind === "transfer" ? ArrowLeftRight : SlidersHorizontal;
 
@@ -110,14 +112,7 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
                 ))}
               </Select>
             )}
-            <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
-              From
-              <Input type="date" className="h-9 w-[9.5rem]" value={get("from")} max={get("to") || new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date())} onChange={(e) => setParams({ from: e.target.value })} />
-            </label>
-            <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
-              to
-              <Input type="date" className="h-9 w-[9.5rem]" value={get("to")} min={get("from") || undefined} max={new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date())} onChange={(e) => setParams({ to: e.target.value })} />
-            </label>
+            <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
             {!branchId && company.branches.length > 1 && (
               <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
                 <option value="">All branches</option>
