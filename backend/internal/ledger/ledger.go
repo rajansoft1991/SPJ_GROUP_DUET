@@ -308,7 +308,8 @@ func LockDate(ctx context.Context, tx pgx.Tx, company uuid.UUID) (*time.Time, er
 	return d, err
 }
 
-// CheckOpen refuses a date on or before the end of the latest closed year.
+// CheckOpen refuses a date on or before the end of the latest closed year, a date whose
+// financial year has not been started, and a date outside the working year when one is chosen.
 func CheckOpen(ctx context.Context, tx pgx.Tx, company uuid.UUID, date time.Time) error {
 	d, err := LockDate(ctx, tx, company)
 	if err != nil {
@@ -317,7 +318,7 @@ func CheckOpen(ctx context.Context, tx pgx.Tx, company uuid.UUID, date time.Time
 	if d != nil && !date.After(*d) {
 		return &LockedError{Through: *d}
 	}
-	return nil
+	return CheckYear(ctx, tx, company, date)
 }
 
 // post writes an approved document's entry. A document whose lines are all zero posts nothing.

@@ -178,6 +178,7 @@
   "business_types": "organisation",
   "companies": "organisation",
   "company_business_types": "organisation",
+  "company_financial_years": "accounting",
   "company_groups": "organisation",
   "company_modules": "organisation",
   "customers": "sales",
@@ -301,6 +302,15 @@
   "app/c/[companyId]/sales/ewaybills": "tax-compliance",
   "app/c/[companyId]/sales/orders": "trade-documents",
   "app/c/[companyId]/sales/quotations": "trade-documents",
+  "app/g/[groupId]/layout.tsx": "client-shell",
+  "app/g/[groupId]/masters/manufacturers/page.tsx": "masters",
+  "app/g/[groupId]/masters/packing-sizes/page.tsx": "masters",
+  "app/g/[groupId]/masters/page.tsx": "masters",
+  "app/g/[groupId]/masters/product-categories/page.tsx": "masters",
+  "app/g/[groupId]/masters/product-groups/page.tsx": "masters",
+  "app/g/[groupId]/masters/product-sub-groups/page.tsx": "masters",
+  "app/g/[groupId]/masters/products/page.tsx": "masters",
+  "app/g/[groupId]/masters/units/page.tsx": "masters",
   "app/favicon.ico": "client-shell",
   "app/globals.css": "client-shell",
   "app/layout.tsx": "client-shell",
@@ -334,6 +344,7 @@
   "components/views": "client-shell",
   "lib/admin.ts": "organisation",
   "lib/api.ts": "client-shell",
+  "lib/fiscal-year.ts": "client-shell",
   "lib/backup.test.ts": "operations",
   "lib/backup.ts": "operations",
   "lib/codes.test.ts": "organisation",
@@ -350,6 +361,8 @@
   "lib/form-context.ts": "identity",
   "lib/hr.ts": "hr",
   "lib/inventory.ts": "inventory",
+  "lib/list-dates.test.ts": "client-shell",
+  "lib/list-dates.ts": "client-shell",
   "lib/manufacturing.ts": "inventory",
   "lib/masters.ts": "masters",
   "lib/menu.ts": "client-shell",
@@ -987,6 +1000,7 @@
    "to": "accounting",
    "via": "posting sources: reads the documents it turns into journals",
    "tables": [
+    "company_financial_years",
     "fiscal_closings",
     "payment_allocations",
     "payments"
@@ -1520,6 +1534,11 @@
   }
  ],
  "write_exceptions": [
+  {
+   "package": "internal/seed",
+   "table": "company_financial_years",
+   "reason": "Demo seed starts the demo companies' financial years before it posts demo documents. A real first setup starts no year."
+  },
   {
    "package": "internal/admin",
    "table": "role_approval_limits",

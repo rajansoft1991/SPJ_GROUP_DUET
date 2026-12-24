@@ -20,6 +20,22 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
+type workingYearKey struct{}
+
+// WithWorkingYear records the financial year the user is working in.
+func WithWorkingYear(ctx context.Context, fy string) context.Context {
+	if fy == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, workingYearKey{}, fy)
+}
+
+// WorkingYear is the financial year set by WithWorkingYear, or empty.
+func WorkingYear(ctx context.Context) string {
+	s, _ := ctx.Value(workingYearKey{}).(string)
+	return s
+}
+
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {

@@ -432,6 +432,9 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolvePayment(q, tx, p, authz.Create); err != nil {
 			return err
 		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO payments (id, company_id, branch_id, kind, party_type, party_id, party_name, account_id, payment_date, amount,
 			                      mode, instrument_no, instrument_date, reference, narration, idempotency_key, created_by,

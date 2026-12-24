@@ -62,6 +62,7 @@ branch the user may see; never filtered by line of business. "Whole company" = t
 | finance.payments | Payments and receipts | `finance/payments` | Open list/page | `finance.payment` | finance.payment VIEW; module `finance` on | Follows the working branch | Finance | Registers | Built, in both menus |
 | finance.tds | TDS register | `finance/tds` | Open list/page | `finance.payment` | finance.payment VIEW; module `finance` on | Follows the working branch | Finance | Registers | Built, in both menus |
 | finance.bank | Bank reconciliation | `finance/bank` | Open list/page | `finance.bank` | finance.bank VIEW; module `finance` on | Whole company | Finance | Compliance & closing | Built, in both menus |
+| finance.years | Financial years | `finance/years` | Open list/page | `finance.period` | finance.period VIEW; module `finance` on | Whole company | Finance | Masters | Built, in both menus |
 | finance.closing | Year-end closing | `finance/closing` | Open list/page | `finance.period` | finance.period VIEW; module `finance` on | Whole company | Finance | Compliance & closing | Built, in both menus |
 | hr.employees | Employees | `hr/employees` | Open list/page | `hr.employee` | hr.employee VIEW; module `hr` on | Follows the working branch | HR | Masters | Built, in both menus |
 | hr.attendance | Attendance | `hr/attendance` | Open list/page | `hr.attendance` | hr.attendance VIEW; module `hr` on | Follows the working branch | HR | HR & payroll | Built, in both menus |

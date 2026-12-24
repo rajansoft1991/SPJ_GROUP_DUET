@@ -12,14 +12,14 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-469 routes are registered under /api/v1; 21 are in the contract. 102 frontend call sites name a path whose module could not be worked out and are not checked.
+471 routes are registered under /api/v1; 21 are in the contract. 102 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
 | auth | 8 | 8 | 8 |
 | c/admin | 61 | 0 | 25 |
 | c/dashboard | 1 | 0 | 1 |
-| c/finance | 46 | 0 | 45 |
+| c/finance | 48 | 0 | 47 |
 | c/hr | 21 | 0 | 11 |
 | c/inventory | 36 | 0 | 35 |
 | c/manufacturing | 16 | 0 | 13 |
@@ -153,6 +153,8 @@ is a hint, not proof.
 | POST | `/c/{companyID}/finance/payments/{paymentID}/print` | mfa-ready | company | yes | not yet | components/finance/payment-print.tsx |
 | GET | `/c/{companyID}/finance/tds` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/tds.tsx |
 | GET | `/c/{companyID}/finance/tds/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/finance/tds.tsx |
+| GET | `/c/{companyID}/finance/years` | mfa-ready | company | in handler or none | not yet | lib/documents.ts, lib/hr.ts, components/finance/years.tsx, components/shell/year-picker.tsx |
+| POST | `/c/{companyID}/finance/years/start` | mfa-ready | company | yes | not yet | components/finance/years.tsx |
 | GET | `/c/{companyID}/hr/attendance` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/hr/attendance.tsx |
 | PUT | `/c/{companyID}/hr/attendance` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/hr/attendance.tsx |
 | POST | `/c/{companyID}/hr/attendance/import` | mfa-ready | company | yes | not yet | none found |

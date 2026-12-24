@@ -3,6 +3,8 @@
  * cookies; an expired access token is refreshed once (shared by parallel requests) and retried.
  */
 
+import { workingFiscalYear } from "@/lib/fiscal-year";
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -59,6 +61,8 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
   const headers: Record<string, string> = { ...opts.headers, "X-Requested-With": "XMLHttpRequest", Accept: "application/json" };
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   if (opts.branchId) headers["X-Branch-ID"] = opts.branchId;
+  const fy = workingFiscalYear();
+  if (fy && path.startsWith("/c/")) headers["X-Fiscal-Year"] = fy;
 
   const res = await fetch(`/api/v1${path}`, {
     method: opts.method ?? "GET",

@@ -253,6 +253,9 @@ func demoGroup(ctx context.Context, pool *pgxpool.Pool) (uuid.UUID, string, erro
 
 // demoDocuments adds the masters that sales and purchase documents need, and opening stock.
 func demoDocuments(ctx context.Context, pool *pgxpool.Pool, group uuid.UUID) error {
+	if err := startDemoYears(ctx, pool, group); err != nil {
+		return err
+	}
 	if err := demoSales(ctx, pool, group); err != nil {
 		return err
 	}
@@ -524,6 +527,26 @@ func demoLegacyKey(k string) string {
 		}
 	}
 	return k
+}
+
+// startDemoYears starts each demo company's years from 2022 through the current year, so demo
+// documents can be entered. A real first setup does not start a year.
+func startDemoYears(ctx context.Context, pool *pgxpool.Pool, group uuid.UUID) error {
+	_, err := pool.Exec(ctx, `
+		INSERT INTO company_financial_years (id, company_id, fiscal_year, start_date, end_date)
+		SELECT gen_random_uuid(), c.id,
+		       CASE WHEN c.fiscal_year_start = 1 THEN y::text
+		            ELSE lpad((y % 100)::text, 2, '0') || lpad(((y + 1) % 100)::text, 2, '0') END,
+		       make_date(y, c.fiscal_year_start, 1),
+		       (make_date(y, c.fiscal_year_start, 1) + interval '1 year' - interval '1 day')::date
+		  FROM companies c
+		  CROSS JOIN generate_series(2022, CASE
+		       WHEN extract(month FROM current_date) < c.fiscal_year_start
+		       THEN extract(year FROM current_date)::int - 1
+		       ELSE extract(year FROM current_date)::int END) AS y
+		 WHERE c.group_id = $1
+		ON CONFLICT (company_id, fiscal_year) DO NOTHING`, group)
+	return err
 }
 
 // ensureLocation returns this company's location with this code and name, adding it when it is new.

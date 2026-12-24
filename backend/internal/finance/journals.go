@@ -335,6 +335,9 @@ func (h *Handler) createJournal(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolveJournal(q, tx, p, authz.Create); err != nil {
 			return err
 		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO journal_entries (id, company_id, branch_id, source, entry_date, narration, reference, total, idempotency_key, created_by)
 			VALUES ($1, $2, $3, 'manual', $4, $5, NULLIF($6, ''), $7::numeric, $8, $9)`,
@@ -442,6 +445,9 @@ func (h *Handler) updateJournal(w http.ResponseWriter, r *http.Request) {
 			return conflict("stale", "Someone else saved this journal after you opened it. Reload it to see their changes.")
 		}
 		if err := h.resolveJournal(q, tx, p, authz.Edit); err != nil {
+			return err
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `

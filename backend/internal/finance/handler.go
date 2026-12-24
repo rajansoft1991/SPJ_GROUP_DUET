@@ -93,6 +93,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resBank, authz.Import)).Post("/bank/statement/import", h.importBankStatement)
 		r.With(authz.Require(resBank, authz.Create)).Post("/bank/reconciliations", h.saveReconciliation)
 
+		r.Get("/years", h.listYears)
+		r.With(authz.Require(resPeriod, authz.Approve)).Post("/years/start", h.startYear)
 		r.With(authz.Require(resPeriod, authz.View)).Get("/closing", h.closingStatus)
 		r.With(authz.Require(resPeriod, authz.Approve)).Post("/closing", h.closeYear)
 		r.With(authz.Require(resPeriod, authz.Delete)).Post("/closing/{closingID}/reopen", h.reopenYear)
@@ -296,6 +298,7 @@ func (q *req) audit(db audit.Execer, action, entity, entityID string, details ma
 func fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ce *clientError
 	var locked *ledger.LockedError
+	var yearErr *ledger.YearError
 	switch {
 	case errors.As(err, &ce):
 		if len(ce.fields) > 0 {
@@ -305,6 +308,8 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		}
 	case errors.As(err, &locked):
 		httpx.Fail(w, http.StatusConflict, "period_closed", locked.Error())
+	case errors.As(err, &yearErr):
+		httpx.Fail(w, http.StatusConflict, yearErr.Code, yearErr.Error())
 	case errors.Is(err, errNoAccess):
 		httpx.Fail(w, http.StatusForbidden, "forbidden", "You do not have permission for this action.")
 	case errors.Is(err, pgx.ErrNoRows):

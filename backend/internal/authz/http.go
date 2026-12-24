@@ -25,6 +25,8 @@ type Scope struct {
 	pool   *pgxpool.Pool
 	Perms  *PermissionSet
 	Branch *uuid.UUID // from X-Branch-ID, already checked
+	// FiscalYear is the working year from X-Fiscal-Year, when the client sent one.
+	FiscalYear string
 	// Companies is set by GroupScope: the companies of that group the user may open.
 	// Empty on a company request.
 	Companies []uuid.UUID
@@ -83,6 +85,7 @@ func (e *Engine) CompanyScope(next http.Handler) http.Handler {
 			return
 		}
 		scope := &Scope{Perms: ps, pool: e.pool}
+		ctx := r.Context()
 		if h := r.Header.Get("X-Branch-ID"); h != "" {
 			bid, err := uuid.Parse(h)
 			if err != nil || !ps.Company.hasBranch(bid) {
@@ -91,7 +94,15 @@ func (e *Engine) CompanyScope(next http.Handler) http.Handler {
 			}
 			scope.Branch = &bid
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), scopeKey{}, scope)))
+		if h := r.Header.Get("X-Fiscal-Year"); h != "" {
+			if len(h) != 4 || h[0] < '0' || h[0] > '9' || h[1] < '0' || h[1] > '9' || h[2] < '0' || h[2] > '9' || h[3] < '0' || h[3] > '9' {
+				httpx.Fail(w, http.StatusBadRequest, "bad_fiscal_year", "Choose a financial year.")
+				return
+			}
+			scope.FiscalYear = h
+			ctx = db.WithWorkingYear(ctx, h)
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, scopeKey{}, scope)))
 	})
 }
 
