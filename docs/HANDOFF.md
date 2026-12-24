@@ -17,7 +17,7 @@ previous pushed SHA.
 | Queue state, prerequisites, waiting reason, next independent item | |
 | Current developer, session and start time (the PR line controls writes) | |
 | Previous contributors to this candidate, including earlier sessions | |
-| Active independent reviewer and any optional opinions requested by Rajan | |
+| Review requested by Rajan, if any: none, the writer, or the named reviewer | |
 | On a review handover, previous reviewer → successor, reviewed SHA and PR evidence link | |
 | Completed checks, open findings and next unchecked item for the successor | |
 | Cloud session, assigned branch → main and starting main full SHA | |

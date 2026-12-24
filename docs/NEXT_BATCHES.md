@@ -49,7 +49,7 @@ B09 में सूची और तारीख़ का नियम F61 प
 
 - **First priority is preventing loss and unintended access.** Before a change, capture a failing example or a proven baseline. Before schema or data-shape changes, rehearse backup, restore and rollback on isolated synthetic data. Check tenant and business isolation before widening any read, write or export. A confirmed data-loss, unauthorised-access or financial-integrity defect stops affected work immediately. Follow the owner pause procedure for an out-of-scope fix.
 - **Avoid late surprises.** Record API compatibility and migration impacts with each change. Run affected regressions, including denial, retries and audit failure where relevant. Verify recovery and performance at the point of change. B11 and B12 repeat those checks across the integrated system. They are not the first time a safeguard is tested.
-- **Use the displayed order.** IDs are stable references. Within each batch follow the headings below. Proceed after proof on the same assignment. Keep one PR per batch, one independent PASS on the latest full SHA, Rajan's merge and green post-merge verification before the next batch. An unanswered decision blocks its dependent work. Do not bypass it by switching developers or opening a different batch.
+- **Use the displayed order.** IDs are stable references. Within each batch follow the headings below. Proceed after proof on the same assignment. Keep one PR per batch. Review is not mandatory. Rajan's merge and green post-merge verification still apply. The next assigned batch may start on a separate branch before the previous PR is merged. An unanswered decision blocks its dependent work. Do not bypass it by switching developers or opening a different batch.
 - **Record actual outcomes.** Preserve the [six levels](ARCHITECTURE.md), G1–G7, both menu styles and views 04, 05 and 07. Use cloud-only synthetic fixtures. No local files, live data, credentials, settings, deployment or automatic feature work. Use an approved redacted GitHub register for the T references. If evidence or an approved environment is missing, report the specific gap. Never invent a result.
 - **Pending risks.** F02 and F28 retain their existing owner-approved treatment. No PASS for unverified work. F28 still holds production. Neither deferral can substitute for a required later test. Prepare F95 before merge. Record the owner decision after merge as described in the [merge procedure](CONTINUITY.md#merge).
 
@@ -464,7 +464,7 @@ assigned scope, preserve authorship and never change the owner of an existing PR
 ### F94 · नई तुलना और शेष जोखिम
 
 - [ ] Rescore all 11 categories with the baseline, same weights, evidence references and limitations. Reconcile every old finding and T01–T64 disposition. Separate pending product work from defects.
-- **Proof** — One independent reviewer records evidence for each result. Document regressions, residual risks, owner, review date and next action. Do not award a point merely for completing an ID.
+- **Proof** — Record evidence for each result. A review is recorded only when Rajan asks for one. Document regressions, residual risks, owner, review date and next action. Do not award a point merely for completing an ID.
 
 ### F95 · Owner decision और अगला To-Do
 

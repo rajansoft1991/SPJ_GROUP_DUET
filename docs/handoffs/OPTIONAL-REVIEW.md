@@ -1,10 +1,11 @@
-# Optional review
+# Parallel developers, optional review
 
 | Field | Entry |
 |---|---|
-| Assignment | Rajan, 23 December 2026: work and merge must not stop because review is missing. Documentation only. |
-| Current developer | CURSOR-OPTIONAL-REVIEW since 2026-12-23T18:10:00Z |
-| Started from main | `61eb0679d1c66b32c573e6d1254ec37de5af59e3` |
-| Rule | Review is optional. Required checks, one merge at a time, separate branches, and Rajan's merge stay. Review does not catch every mistake. |
+| Assignment | Rajan, 24 December 2026: reopen PR #60 and replace the old review rule. Documentation only. |
+| Current developer | CURSOR-OPTIONAL-REVIEW since 2026-12-24T04:50:00Z |
+| Started from main | `f54fa96ea05b3c5f7c811b103e979c7cd206ffd1` |
+| Rule | Cursor and Duet both develop on separate branches and PRs. Review is not mandatory. The writer may review that writer's own PR when Rajan asks. Rajan may instead choose the other developer, Codex, or no review. A gap, error, or unmerged PR does not stop the next assigned task. Required checks and Rajan's merge stay. |
+| Withdrawn | The earlier rule that one independent reviewer, who wrote none of the commits, must pass a PR before merge. |
 | Owner decisions still needed | None for this rule text. |
 | Data effects | None. |
