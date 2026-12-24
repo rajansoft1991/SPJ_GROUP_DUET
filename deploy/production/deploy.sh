@@ -220,7 +220,8 @@ protect_backups() {
 # unresolved REASON: fail closed. Writers stop, the actual state is recorded, backups are protected,
 # and only then does FAILED replace IN_PROGRESS, so a deploy never looks finished when it is not.
 unresolved() {
-	release_autovacuum || true
+	av_fail=
+	release_autovacuum || av_fail=1
 	trap - EXIT
 	if stop_writers; then writers=stopped; else writers=$(writers_state); [ "$writers" = stopped ] && writers=unknown; fi
 	running=$(dc ps --status running --services 2>/dev/null | tr '\n' ' ') || running=unknown
@@ -239,13 +240,13 @@ backup=${backup:-none}
 services_running=${running:-none}
 writers=$writers
 backups_protected=$protected
-reason=$1"
+reason=$1${av_fail:+; autovacuum could not be turned back on}"
 	# IN_PROGRESS is removed only once FAILED is proven written, so a full disk or an unwritable state
 	# folder still leaves a marker that refuses every new deploy.
 	marker=FAILED
 	rm -f "$FAILED.tmp" 2>/dev/null || true
 	if { printf '%s\n' "$record" > "$FAILED.tmp" && mv -f "$FAILED.tmp" "$FAILED"; } 2>/dev/null &&
-		[ -f "$FAILED" ] && grep -qxF "reason=$1" "$FAILED" 2>/dev/null; then
+		[ -f "$FAILED" ] && grep -qxF "reason=$1${av_fail:+; autovacuum could not be turned back on}" "$FAILED" 2>/dev/null; then
 		rm -f "$INPROGRESS" 2>/dev/null || true
 	else
 		marker=IN_PROGRESS
@@ -265,7 +266,7 @@ reason=$1"
 	fi
 	if [ "$protected" = yes ]; then pl="protected from pruning"; else pl="PROTECTION FAILED ($PROTECT_FAIL); pruning is paused while this failure is open"; fi
 	cat >&2 <<MSG
-DEPLOY FAILED, UNRESOLVED: $1
+DEPLOY FAILED, UNRESOLVED: $1${av_fail:+; autovacuum could not be turned back on}
 Database: $DB_STATE, schema ${DB_SCHEMA:-unknown} (before the deploy: ${schema_before:-unknown}). Nothing was restored.
 $wl
 New deploys are refused until this is resolved (state/$marker holds the record).
@@ -280,7 +281,7 @@ MSG
 # is started and verified; only a verified recovery closes the deploy. With no previous release and
 # the database still proven empty, nothing was serving, so the deploy may simply run again.
 back_out() {
-	release_autovacuum || true
+	release_autovacuum || unresolved "$2; autovacuum could not be turned back on"
 	if [ -z "$cur" ]; then
 		db_state
 		if [ "$DB_STATE" = empty ] && { [ "$ROLE_STATE" = none ] || [ "$ROLE_STATE" = all ]; } && stop_writers; then
@@ -310,6 +311,9 @@ status)
 	if [ -e "$GUARD" ]; then echo "rollback guard (automatic deploys of these are refused):"; sed 's/^/  /' "$GUARD" 2>/dev/null || echo "  (cannot be read: every automatic deploy is refused)"; fi
 	if [ -f "$FAILED" ]; then echo "UNRESOLVED FAILURE:"; sed 's/^/  /' "$FAILED"; else echo "unresolved failure: none"; fi
 	if [ -f "$INPROGRESS" ]; then echo "DEPLOY IN PROGRESS, INTERRUPTED OR UNRESOLVED:"; sed 's/^/  /' "$INPROGRESS"; fi
+	if [ -e "$SPJ_STATE_DIR/autovacuum-paused" ] || [ -L "$SPJ_STATE_DIR/autovacuum-paused" ]; then
+		echo "autovacuum pause left by an earlier deploy: resolve, or the next deploy, turns it back on"
+	fi
 	echo "last deploys:"; tail -n 5 "$AUDIT" 2>/dev/null | sed 's/^/  /' || true
 	exit 0 ;;
 resolve)
@@ -349,6 +353,10 @@ resolve)
 	# Both lists can miss the same append. The obligation is the independent proof.
 	if obligation_open; then
 		die "a protection obligation is still open; list every obligated backup in $PROTECT, then resolve again; nothing was resolved"
+	fi
+	# A killed deploy cannot run its exit handler. The pause record is what puts autovacuum back.
+	if [ -e "$SPJ_STATE_DIR/autovacuum-paused" ] || [ -L "$SPJ_STATE_DIR/autovacuum-paused" ]; then
+		restore_paused_autovacuum || die "${RESTORE_WHY:-autovacuum could not be turned back on}; nothing was resolved"
 	fi
 	# The failed or interrupted commit never comes back automatically (Correction Round 6): it is
 	# guarded before the marker goes, and a marker whose commit cannot be read or guarded stays.
@@ -450,6 +458,10 @@ on_exit() {
 	if [ "$rc" != 0 ] && [ -f "$INPROGRESS" ]; then unresolved "unexpected error while: ${step:-unknown step}"; fi
 }
 trap on_exit EXIT
+# dash does not run the EXIT trap on these signals unless the shell exits through them.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 git -C "$SPJ_ROOT" archive "$sha" | tar -x -C "$build"
 say "building images for $sha"
 if ! docker build -q --label "$LABEL=$sha" -t "$IMGP-api:$sha" "$build/backend" >/dev/null ||
@@ -476,6 +488,9 @@ case "$DB_STATE:$ROLE_STATE" in
 	versioned:none) refuse "the database has data (schema $DB_SCHEMA) but not the separate logins; take a backup and create them by hand" ;;
 	*) refuse "unexpected database state $DB_STATE with logins $ROLE_STATE" ;;
 esac
+# An interrupted deploy is refused above until resolve. If the marker was removed by hand, the
+# pause record still has to be cleared before this deploy reads the database.
+restore_paused_autovacuum || refuse "${RESTORE_WHY:-an earlier deploy left autovacuum paused and it could not be turned back on}"
 fresh=
 if [ "$DB_STATE" = empty ]; then fresh=yes; schema_before=0; else schema_before=$DB_SCHEMA; fi
 if [ "$schema_before" -gt "$target" ]; then refuse "the database (schema $schema_before) is newer than $sha (schema $target)"; fi

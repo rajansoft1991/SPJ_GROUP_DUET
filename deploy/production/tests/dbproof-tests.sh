@@ -32,6 +32,8 @@ docker exec "$C" psql -X -q -U spj -d spj -c "CREATE ROLE spj_runtime LOGIN; CRE
 q() { docker exec -i "$C" psql -X -q -v ON_ERROR_STOP=1 -U spj -d spj -Atc "$1" < /dev/null 2>/dev/null; }
 dc() { [ "$1" = exec ] && shift 3; docker exec -i "$C" "$@"; }
 export SPJ_RUNTIME_USER=spj_runtime SPJ_OWNER_USER=spj_owner SPJ_QUIESCE_WAIT=6
+export SPJ_STATE_DIR=$T/state
+mkdir -p "$SPJ_STATE_DIR"
 # shellcheck source=deploy/production/dbproof.sh
 . "${DBPROOF:-$repo/deploy/production/dbproof.sh}"
 
@@ -110,16 +112,29 @@ check "ANALYZE after the mark commits a transaction id: changed" changed "$m"
 
 check "autovacuum can be paused for the proof window" hold_autovacuum
 check "  paused autovacuum reads off" test "$(q 'SHOW autovacuum')" = off
+check "  the pause is recorded before it can be lost" grep -qx 'previous=on' "$SPJ_STATE_DIR/autovacuum-paused"
 m=$(mark_db)
 check "  marked while autovacuum is paused" test -n "$m"
 q "BEGIN; INSERT INTO t VALUES (7); COMMIT;" >/dev/null
 check "  a committed write is still changed while autovacuum is paused" changed "$m"
 check "autovacuum is turned back on" release_autovacuum
 check "  autovacuum reads on again" test "$(q 'SHOW autovacuum')" = on
+check "  the pause record is removed" test ! -e "$SPJ_STATE_DIR/autovacuum-paused"
+check "  RESET leaves no autovacuum override" bash -c "! docker exec '$C' grep -q '^autovacuum' /var/lib/postgresql/data/postgresql.auto.conf"
+
+# A killed deploy cannot run release. The record is what the next resolve uses.
+check "a pause can be left behind" hold_autovacuum
+# shellcheck disable=SC2034 # read by release_autovacuum in dbproof.sh
+PROOF_AUTOVACUUM_HELD=
+check "  the left pause still reads off" test "$(q 'SHOW autovacuum')" = off
+check "a leftover pause is restored from the record" restore_paused_autovacuum
+check "  autovacuum reads on after that restore" test "$(q 'SHOW autovacuum')" = on
+check "  the leftover record is gone" test ! -e "$SPJ_STATE_DIR/autovacuum-paused"
 
 q "ALTER SYSTEM SET autovacuum = off" >/dev/null
 q "SELECT pg_reload_conf()" >/dev/null
 check "a pause leaves autovacuum off when it was already off" hold_autovacuum
+check "  an already-off pause writes no record" test ! -e "$SPJ_STATE_DIR/autovacuum-paused"
 release_autovacuum || bad "  release after an already-off pause failed"
 check "  release does not turn that off setting back on" test "$(q 'SHOW autovacuum')" = off
 q "ALTER SYSTEM SET autovacuum = on" >/dev/null

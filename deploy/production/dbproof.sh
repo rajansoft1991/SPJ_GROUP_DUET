@@ -13,8 +13,11 @@
 #     change. Autovacuum's ANALYZE or VACUUM also commits an id, in any database of the cluster, and
 #     would turn a safe back-out into an unresolved stop. hold_autovacuum pauses autovacuum for the
 #     proof window and waits until no worker is left; release_autovacuum puts the previous setting
-#     back. mark_db also analyzes every database itself just before marking, so pending statistics
-#     work does not commit in the window.
+#     back. The pause is written to state/autovacuum-paused before ALTER SYSTEM, so a kill or a
+#     reboot can be repaired by resolve or by the next deploy. Putting it back uses ALTER SYSTEM
+#     RESET, not a permanent SET on. A database already at the wraparound freeze age is refused,
+#     because that vacuum still runs while autovacuum is off. mark_db also analyzes every database
+#     itself just before marking, so pending statistics work does not commit in the window.
 #   - sequences: nextval and setval change a sequence without a transaction id, so every sequence's
 #     last value is compared.
 #   - definitions and rights: a hash of tables, columns, constraints, functions, schemas, triggers,
@@ -57,16 +60,55 @@ settled() {
 	case "$a$o$b" in *[!0-9]* | "") return 1 ;; esac
 	[ "$o" = 0 ] && [ "$a" = "$b" ] && echo "$a"
 }
+# autovacuum_hold_file: the record written before this deploy pauses autovacuum.
+autovacuum_hold_file() {
+	[ -n "${SPJ_STATE_DIR:-}" ] || return 1
+	printf '%s\n' "$SPJ_STATE_DIR/autovacuum-paused"
+}
+# restore_autovacuum_on: RESET the pause this deploy wrote, then prove SHOW autovacuum is on.
+# RESET drops our override. If postgresql.conf itself leaves autovacuum off, SET on so the
+# pause we made is undone. The record is removed only after that proof.
+restore_autovacuum_on() {
+	q "ALTER SYSTEM RESET autovacuum" > /dev/null || return 1
+	q "SELECT pg_reload_conf()" > /dev/null || return 1
+	now=$(q "SHOW autovacuum") || return 1
+	if [ "$now" != on ]; then
+		q "ALTER SYSTEM SET autovacuum = on" > /dev/null || return 1
+		q "SELECT pg_reload_conf()" > /dev/null || return 1
+		now=$(q "SHOW autovacuum") || return 1
+	fi
+	[ "$now" = on ]
+}
+# restore_paused_autovacuum: repair a pause left by a killed deploy or a reboot. No record: success.
+# RESTORE_WHY says why a present record could not be cleared.
+restore_paused_autovacuum() {
+	RESTORE_WHY=
+	f=$(autovacuum_hold_file) || return 0
+	[ -e "$f" ] || [ -L "$f" ] || return 0
+	[ ! -L "$f" ] || { RESTORE_WHY="the autovacuum pause record is a link"; return 1; }
+	prev=$(sed -n 's/^previous=//p' "$f" | head -n 1)
+	[ "$prev" = on ] || { RESTORE_WHY="the autovacuum pause record cannot be read"; return 1; }
+	restore_autovacuum_on || { RESTORE_WHY="autovacuum could not be turned back on"; return 1; }
+	rm -f "$f" || { RESTORE_WHY="the autovacuum pause record could not be removed"; return 1; }
+	PROOF_AUTOVACUUM_HELD=
+	return 0
+}
 # hold_autovacuum: pause autovacuum for the proof window. A worker already running is waited out.
 # HOLD_WHY says why the pause could not be proven. Safe to call twice.
 hold_autovacuum() {
 	HOLD_WHY=
 	[ "${PROOF_AUTOVACUUM_HELD:-}" = 1 ] && return 0
+	f=$(autovacuum_hold_file) || { HOLD_WHY="no state folder for the autovacuum pause record"; return 1; }
+	[ ! -L "$f" ] || { HOLD_WHY="the autovacuum pause record is a link"; return 1; }
+	if [ -f "$f" ]; then
+		restore_paused_autovacuum || { HOLD_WHY=${RESTORE_WHY:-the earlier autovacuum pause could not be cleared}; return 1; }
+	fi
 	prev=$(q "SHOW autovacuum") || { HOLD_WHY="the autovacuum setting could not be read"; return 1; }
 	case "$prev" in on | off) ;; *) HOLD_WHY="the autovacuum setting is not on or off"; return 1 ;; esac
 	PROOF_AUTOVACUUM_PREV=$prev
 	if [ "$prev" = on ]; then
-		q "ALTER SYSTEM SET autovacuum = off" > /dev/null || { HOLD_WHY="autovacuum could not be paused"; return 1; }
+		printf 'previous=on\n' > "$f" || { HOLD_WHY="the autovacuum pause could not be recorded"; return 1; }
+		q "ALTER SYSTEM SET autovacuum = off" > /dev/null || { HOLD_WHY="autovacuum could not be paused"; rm -f "$f"; return 1; }
 		q "SELECT pg_reload_conf()" > /dev/null || { HOLD_WHY="the autovacuum pause was not reloaded"; PROOF_AUTOVACUUM_HELD=1; release_autovacuum; return 1; }
 	fi
 	PROOF_AUTOVACUUM_HELD=1
@@ -76,7 +118,7 @@ hold_autovacuum() {
 			HOLD_WHY="autovacuum workers could not be read"; release_autovacuum; return 1
 		}
 		case "$n" in "" | *[!0-9]*) HOLD_WHY="autovacuum workers could not be read"; release_autovacuum; return 1 ;; esac
-		[ "$n" = 0 ] && return 0
+		[ "$n" = 0 ] && break
 		if [ "$(date +%s)" -ge "$end" ]; then
 			HOLD_WHY="an autovacuum worker was still running after ${SPJ_AUTOVACUUM_WAIT:-30} s"
 			release_autovacuum
@@ -84,13 +126,27 @@ hold_autovacuum() {
 		fi
 		sleep 1
 	done
+	# Wraparound vacuums ignore autovacuum=off. If a database is already at that age, do not start
+	# the proof window: the vacuum could commit an id and the deploy would stop unresolved.
+	near=$(q "SELECT count(*) FROM pg_database WHERE datallowconn AND (age(datfrozenxid) >= current_setting('autovacuum_freeze_max_age')::bigint OR mxid_age(datminmxid) >= current_setting('autovacuum_multixact_freeze_max_age')::bigint)") || {
+		HOLD_WHY="the wraparound age could not be read"; release_autovacuum; return 1
+	}
+	case "$near" in "" | *[!0-9]*) HOLD_WHY="the wraparound age could not be read"; release_autovacuum; return 1 ;; esac
+	if [ "$near" != 0 ]; then
+		HOLD_WHY="a database is at the wraparound freeze age, so a vacuum can still run"
+		release_autovacuum
+		return 1
+	fi
+	return 0
 }
 # release_autovacuum: put back the setting hold_autovacuum saved. A no-op when nothing is held.
+# The pause record stays until the restore is proven, so a later resolve can finish it.
 release_autovacuum() {
 	[ "${PROOF_AUTOVACUUM_HELD:-}" = 1 ] || return 0
 	if [ "${PROOF_AUTOVACUUM_PREV:-}" = on ]; then
-		q "ALTER SYSTEM SET autovacuum = on" > /dev/null || return 1
-		q "SELECT pg_reload_conf()" > /dev/null || return 1
+		restore_autovacuum_on || return 1
+		f=$(autovacuum_hold_file) || return 1
+		rm -f "$f" || return 1
 	fi
 	PROOF_AUTOVACUUM_HELD=
 	return 0
