@@ -25,14 +25,17 @@ func (h *Handler) productApprovalRoutes(r chi.Router) {
 }
 
 // canApprove: master.product APPROVE in this company and given at the group (a super admin holds it).
-func (q *req) canApprove(tx pgx.Tx) (bool, error) {
-	if !q.perms.Can(ResProduct, authz.Approve) {
+func (q *req) canApprove(tx pgx.Tx) (bool, error) { return q.canApproveOn(tx, ResProduct) }
+
+// canApproveOn: APPROVE on a group master screen, in this company and given at the group.
+func (q *req) canApproveOn(tx pgx.Tx, res string) (bool, error) {
+	if !q.perms.Can(res, authz.Approve) {
 		return false, nil
 	}
 	if q.perms.SuperAdmin {
 		return true, nil
 	}
-	held, err := atGroup(q.ctx, tx, q.p.UserID, q.group, ResProduct)
+	held, err := atGroup(q.ctx, tx, q.p.UserID, q.group, res)
 	return held&authz.Approve != 0, err
 }
 

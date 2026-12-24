@@ -75,7 +75,7 @@ func masterResources() []string {
 	for _, c := range catalogues {
 		out = append(out, c.Res)
 	}
-	return append(out, ResProduct)
+	return append(out, ResProduct, ResParty)
 }
 
 // need lets a request in only with View on the given master screen in this company.

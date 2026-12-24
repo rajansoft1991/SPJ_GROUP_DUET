@@ -263,7 +263,9 @@
   "product_codes": "masters",
   "product_attributes": "masters",
   "product_attribute_values": "masters",
-  "product_attribute_choices": "masters"
+  "product_attribute_choices": "masters",
+  "parties": "masters",
+  "party_gstins": "masters"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
