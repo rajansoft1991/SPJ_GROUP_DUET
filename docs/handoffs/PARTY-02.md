@@ -4,7 +4,7 @@
 |---|---|
 | Current developer | CLAUDE-20261224-party02 (Claude Duet, COMMON-00 thread) since 2026-12-24T18:35:00Z. |
 | Assignment | Rajan, 25 December 2026 00:03 IST: "ise green hone dein tabtak aage ka kam bhi krein waise hi jaise ise apne pas reserve rakhke kiya tha". Party rules are Rajan's decisions of 21 December 2026 (COMMON-00/COMMON-01). Kept locally until Rajan says to push. |
-| Branch → main | `duet-party02` → `main`, not pushed. Built on `duet-party01` (PR #75) for migration order. |
+| Branch → main | `duet-party02` → `main`. PARTY-01 #75 is merged; main `348dc68` merged in. Pushed on Rajan's word of 25 December 2026 00:45 IST ("push krein dono ... ek ke bad ek"). |
 | Reserved | Migration `00069_party02_accounts.sql`. `backend/internal/masters/party_accounts.go`, `party02_db_test.go`, this handoff. |
 | Shared registrations | `readiness_db_test.go` newestTables 69; `archcheck/ownership.json` write exceptions masters → customers, suppliers; generated `docs/API_ROUTES.md`, `docs/MODULES.md`; party routes in `parties.go`; Parties screen tabs in `frontend/src/components/masters/parties.tsx`, types in `lib/masters.ts`. |
 | Narrow change outside masters | `sales/customers.go` and `purchase/suppliers.go`: an update refused by the new trigger answers with a field message on the GSTIN instead of an internal error. |
