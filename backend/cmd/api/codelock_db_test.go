@@ -347,7 +347,9 @@ func TestCodeLock(t *testing.T) {
 		// for one head office code. Exactly one wins each race; every other answer is a 422 at the
 		// field that clashed, with the generic duplicate message, and leaves no company, location or
 		// branch behind.
-		race := func(label string, coCode func(i int) string, hoCode string) {
+		// want is how many Adds should be accepted: one when they clash, n when each is a different
+		// company, because head office codes are unique per company (G7).
+		race := func(label string, coCode func(i int) string, hoCode string, want int) {
 			t.Helper()
 			type answer struct {
 				st int
@@ -383,13 +385,19 @@ func TestCodeLock(t *testing.T) {
 			cos := one(`SELECT count(*)::text FROM companies WHERE group_id = $1 AND short_name LIKE $2`, grp, "Synthetic "+label+" %")
 			locs := one(`SELECT count(*)::text FROM locations WHERE group_id = $1 AND code = $2`, grp, hoCode)
 			brs := one(`SELECT count(*)::text FROM branches b JOIN companies c ON c.id = b.company_id WHERE c.group_id = $1 AND b.code = $2`, grp, hoCode)
-			if won != 1 || cos != "1" || locs != "1" || brs != "1" {
-				t.Fatalf("%s: %d accepted; companies %s, head office locations %s, branches %s; want 1 each", label, won, cos, locs, brs)
+			w := fmt.Sprint(want)
+			if won != want || cos != w || locs != w || brs != w {
+				t.Fatalf("%s: %d accepted; companies %s, head office locations %s, branches %s; want %d each", label, won, cos, locs, brs, want)
+			}
+			if want > 1 {
+				if per := one(`SELECT count(DISTINCT company_id)::text FROM locations WHERE group_id = $1 AND code = $2`, grp, hoCode); per != w {
+					t.Fatalf("%s: head office locations belong to %s companies, want %d", label, per, want)
+				}
 			}
 		}
-		race("same company and head office", func(int) string { return "RCCO" }, "RCHO")
-		race("one head office code", func(i int) string { return fmt.Sprintf("RCA%d", i) }, "RCH2")
-		t.Logf("%d concurrent company Adds with a new head office, twice: one accepted each time, the rest refused at the clashing field with nothing left behind", n)
+		race("same company and head office", func(int) string { return "RCCO" }, "RCHO", 1)
+		race("one head office code", func(i int) string { return fmt.Sprintf("RCA%d", i) }, "RCH2", n)
+		t.Logf("%d concurrent company Adds with a new head office: one accepted when they are the same company; all accepted, each with its own head office location, when the companies differ (G7)", n)
 	})
 
 	t.Run("codes are locked on Edit", func(t *testing.T) {

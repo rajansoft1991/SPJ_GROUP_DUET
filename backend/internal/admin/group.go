@@ -1007,9 +1007,13 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		loc := uuid.Nil
 		if ho.LocationID != nil {
 			var locCode string
-			if err := tx.QueryRow(q.ctx, `SELECT id, code FROM locations WHERE id = $1 AND group_id = $2 AND deleted_at IS NULL`, *ho.LocationID, q.nodes.group.ID).Scan(&loc, &locCode); err != nil {
+			// A new company owns no location yet, so it may take only an unassigned one that no branch
+			// uses (G7); another company's location stays that company's.
+			if err := tx.QueryRow(q.ctx, `SELECT id, code FROM locations l WHERE id = $1 AND group_id = $2 AND deleted_at IS NULL
+				AND retired_at IS NULL AND company_id IS NULL AND NOT EXISTS (SELECT 1 FROM branches b WHERE b.location_id = l.id)
+				FOR NO KEY UPDATE`, *ho.LocationID, q.nodes.group.ID).Scan(&loc, &locCode); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
-					return errLocation{"headOffice.locationId", "Choose a location of this group."}
+					return errLocation{"headOffice.locationId", "Choose an unassigned location of this group, or add a new one. Each company keeps its own location record."}
 				}
 				return err
 			}
@@ -1018,15 +1022,18 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 			if !codes.Conforms(codes.Branch, locCode) {
 				return errLocation{"headOffice.locationId", legacyLocationMsg}
 			}
+			if _, err := tx.Exec(q.ctx, `UPDATE locations SET company_id = $2 WHERE id = $1`, loc, id); err != nil {
+				return err
+			}
 		} else {
-			if taken, err := codeTaken(q.ctx, tx, q.nodes.group.ID, ho.Code, uuid.Nil); err != nil {
+			if taken, err := codeTaken(q.ctx, tx, q.nodes.group.ID, id, ho.Code, uuid.Nil); err != nil {
 				return err
 			} else if taken {
 				return errLocation{"headOffice.code", codes.MsgDuplicate}
 			}
 			loc = uuid.Must(uuid.NewV7())
-			if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)`,
-				loc, q.nodes.group.ID, ho.Code, ho.Name, address{City: ho.City, State: ho.State}); err != nil {
+			if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, company_id, code, name, address) VALUES ($1, $2, $3, $4, $5, $6)`,
+				loc, q.nodes.group.ID, id, ho.Code, ho.Name, address{City: ho.City, State: ho.State}); err != nil {
 				return err
 			}
 		}

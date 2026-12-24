@@ -139,14 +139,15 @@ func TestMappingNeverMakesHeadOffice(t *testing.T) {
 	if heads(t, ctx, tx, f.a)+heads(t, ctx, tx, f.b) != 0 {
 		t.Fatal("a head office appeared")
 	}
-	// Case 12: close and reopen an ordinary branch with no head office: still a branch.
-	if _, _, err := detach(ctx, tx, f.b, f.locs[0], false); err != nil {
+	// Case 12: close and reopen an ordinary branch with no head office: still a branch. LOC1 is
+	// company A's own location since A opened it (G7), so A closes and reopens it.
+	if _, _, err := detach(ctx, tx, f.a, f.locs[0], false); err != nil {
 		t.Fatal(err)
 	}
-	if taken := open(t, ctx, tx, f.b, f.locs[0]); taken != nil {
+	if taken := open(t, ctx, tx, f.a, f.locs[0]); taken != nil {
 		t.Fatal("reopening an ordinary branch reported a head office change")
 	}
-	if k := kinds(t, ctx, tx, f.b)["LOC1"]; k != "branch" {
+	if k := kinds(t, ctx, tx, f.a)["LOC1"]; k != "branch" {
 		t.Fatalf("reopened branch is %q, want branch", k)
 	}
 }
@@ -209,13 +210,18 @@ func TestClosingHeadOffice(t *testing.T) {
 }
 
 // Cases 10 and 14: the database refuses a second open head office in a company, and a head office
-// in one company does not affect another company at the same location.
+// in one company does not affect another company at the same place. Since G7 each company keeps
+// its own location row there, with the same code if it likes.
 func TestOneOpenHeadOfficePerCompany(t *testing.T) {
 	ctx, tx := begin(t, testPool(t))
 	f := newOrg(t, ctx, tx)
-	for _, c := range []uuid.UUID{f.a, f.b} {
-		open(t, ctx, tx, c, f.locs[0])
-		open(t, ctx, tx, c, f.locs[1])
+	open(t, ctx, tx, f.a, f.locs[0])
+	open(t, ctx, tx, f.a, f.locs[1])
+	for _, code := range []string{"LOC1", "LOC2"} {
+		l := uuid.New()
+		exec(t, ctx, tx, `INSERT INTO locations (id, group_id, company_id, code, name, address) VALUES ($1, $2, $3, $4, $5, '{"state":"Jharkhand"}')`,
+			l, f.group, f.b, code, "Synthetic "+code)
+		open(t, ctx, tx, f.b, l)
 	}
 	exec(t, ctx, tx, `UPDATE branches SET kind = 'head_office' WHERE company_id = $1 AND code = 'LOC1'`, f.a)
 	if k := kinds(t, ctx, tx, f.b)["LOC1"]; k != "branch" {

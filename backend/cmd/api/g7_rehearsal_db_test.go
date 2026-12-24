@@ -459,17 +459,25 @@ func TestG7Rehearsal(t *testing.T) {
 		undo()
 		t.Logf("%s: reversal refused (%s), nothing changed", what, strings.Join(got, ", "))
 	}
-	refused("retired Ranchi original renamed through the location screen", "original_changed", func() {
+	// Since the G7 build (00071) the location screens no longer reach a retired original at all:
+	// editing or deleting it is refused as not found, and nothing changes.
+	{
+		state := g7State(t, pool)
 		if st, b := call(t, super, ts.URL, "PUT", groupPath("/locations/"+original.String()), map[string]any{"code": "RNC", "name": "Ranchi Renamed",
-			"address": map[string]string{"line1": "1 Main Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}}, nil); st != 204 {
-			t.Fatalf("edit original: %d %s", st, b)
+			"address": map[string]string{"line1": "1 Main Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}}, nil); st != 404 {
+			t.Fatalf("edit retired original: want 404, got %d %s", st, b)
 		}
-	}, restoreOriginal)
-	refused("retired Ranchi original deleted through the location screen", "original_deleted", func() {
-		if st, b := call(t, super, ts.URL, "DELETE", groupPath("/locations/"+original.String()), nil, nil); st != 204 {
-			t.Fatalf("delete original: %d %s", st, b)
+		if st, b := call(t, super, ts.URL, "DELETE", groupPath("/locations/"+original.String()), nil, nil); st != 404 {
+			t.Fatalf("delete retired original: want 404, got %d %s", st, b)
 		}
-	}, restoreOriginal)
+		after := g7State(t, pool)
+		delete(state, "sessions") // the two requests touch the caller's session, nothing else
+		delete(after, "sessions")
+		if diff := changed(state, after); len(diff) > 0 {
+			t.Fatalf("after the refused edit and delete of the retired original: changed %v", diff)
+		}
+		t.Logf("retired Ranchi original: edit and delete through the location screen refused as not found, nothing changed")
+	}
 	refused("retired Ranchi original reopened", "original_changed", func() {
 		if _, err := pool.Exec(ctx, `UPDATE locations SET retired_at = NULL WHERE id = $1`, original); err != nil {
 			t.Fatal(err)
@@ -521,7 +529,8 @@ func TestG7Rehearsal(t *testing.T) {
 		}
 		screenAfter["sessions"] = start["sessions"]
 	}
-	if diff := changed(start, screenAfter); len(diff) != 1 || diff[0] != "audit_log (without g7 entries)" {
+	// The screens refuse the retired original as not found since the G7 build, so they add no entry.
+	if diff := changed(start, screenAfter); len(diff) != 0 {
 		t.Fatalf("after the clean reversal following the refusals: changed %v", diff)
 	}
 	var screenAudit, otherAudit int
@@ -530,10 +539,10 @@ func TestG7Rehearsal(t *testing.T) {
 		FROM audit_log WHERE at >= $2`, original.String(), stepStart).Scan(&screenAudit, &otherAudit); err != nil {
 		t.Fatal(err)
 	}
-	if screenAudit != 2 || otherAudit != 0 {
-		t.Fatalf("audit during the refusals: %d location screen entries (want 2), %d others", screenAudit, otherAudit)
+	if screenAudit != 0 || otherAudit != 0 {
+		t.Fatalf("audit during the refusals: %d location screen entries (want 0), %d others", screenAudit, otherAudit)
 	}
-	t.Log("after the edits were undone the reversal ran cleanly: every branch on an open location of its own group, every table equal to its start apart from the location screen's two audit entries and optional admin activity touch")
+	t.Log("after the edits were undone the reversal ran cleanly: every branch on an open location of its own group, every table equal to its start apart from an optional admin activity touch")
 
 	// 8. Convert again and edit each company independently through the real API.
 	if _, err := g7rehearsal.Convert(ctx, pool, w.group["G1"], g7rehearsal.Options{Actor: "f15-test"}); err != nil {
@@ -695,6 +704,168 @@ func TestG7Rehearsal(t *testing.T) {
 	}
 	expectState(t, pool, edited, "after the refused reversal")
 	t.Logf("reversal after edits refused, nothing changed: %s", strings.ReplaceAll(err.Error(), "\n", " "))
+
+	// 11. The G7 build (00071): the screens keep every company's locations its own.
+	callOut := func(method, path string, body, out any) (int, []byte) {
+		t.Helper()
+		st, b := call(t, super, ts.URL, method, path, body, nil)
+		if out != nil && st < 300 {
+			if err := json.Unmarshal(b, out); err != nil {
+				t.Fatalf("%s %s: %v %s", method, path, err, b)
+			}
+		}
+		return st, b
+	}
+	addr := map[string]string{"line1": "1 New Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}
+	owner := func(loc uuid.UUID) string {
+		t.Helper()
+		var co *uuid.UUID
+		if err := pool.QueryRow(ctx, `SELECT company_id FROM locations WHERE id = $1`, loc).Scan(&co); err != nil {
+			t.Fatal(err)
+		}
+		if co == nil {
+			return "none"
+		}
+		return co.String()
+	}
+	addBranch := func(company uuid.UUID, code string) (int, uuid.UUID, []byte) {
+		t.Helper()
+		var out struct {
+			ID uuid.UUID `json:"id"`
+		}
+		st, b := callOut("POST", fmt.Sprintf("/c/%s/admin/branches", company),
+			map[string]any{"code": code, "name": "Synthetic " + code, "kind": "branch", "address": addr}, &out)
+		return st, out.ID, b
+	}
+	// The same new code at two companies: each gets its own location.
+	stA, brA, b := addBranch(w.co["A"], "NEW1")
+	if stA != 201 {
+		t.Fatalf("Alpha NEW1: %d %s", stA, b)
+	}
+	stB, brB, b := addBranch(w.co["B"], "NEW1")
+	if stB != 201 {
+		t.Fatalf("Beta NEW1: %d %s", stB, b)
+	}
+	_, _, _, _, _, locA := branch(brA)
+	_, _, _, _, _, locB := branch(brB)
+	if locA == locB || owner(locA) != w.co["A"].String() || owner(locB) != w.co["B"].String() {
+		t.Fatalf("NEW1 locations: Alpha %s (%s), Beta %s (%s)", locA, owner(locA), locB, owner(locB))
+	}
+	if st, _, b := addBranch(w.co["A"], "NEW1"); st != 422 || !strings.Contains(string(b), `"code"`) {
+		t.Fatalf("Alpha NEW1 twice: %d %s", st, b)
+	}
+	editBranch(w.co["B"], brB, map[string]any{"name": "Beta New Depot", "kind": "branch", "address": map[string]string{"line1": "2 Depot Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834002"}})
+	if _, n, a, _, _, _ := branch(brA); n != "Synthetic NEW1" || !strings.Contains(a, "1 New Road") {
+		t.Fatalf("Alpha's NEW1 changed by Beta's edit: %s %s", n, a)
+	}
+	t.Log("build: Alpha and Beta both added NEW1, each on its own location; Alpha cannot add NEW1 twice; Beta's edit left Alpha's NEW1 as it was")
+
+	// A location added for two companies is two independent rows; another company cannot join one.
+	var created struct {
+		IDs []uuid.UUID `json:"ids"`
+	}
+	if st, b := callOut("POST", groupPath("/locations"), map[string]any{"code": "TWO1", "name": "Synthetic Two", "address": addr,
+		"companyIds": []uuid.UUID{w.co["A"], w.co["B"]}}, &created); st != 201 || len(created.IDs) != 2 {
+		t.Fatalf("location for two companies: %d %s", st, b)
+	}
+	owners := map[string]bool{owner(created.IDs[0]): true, owner(created.IDs[1]): true}
+	if !owners[w.co["A"].String()] || !owners[w.co["B"].String()] {
+		t.Fatalf("TWO1 owners: %v", owners)
+	}
+	aTwo := created.IDs[0]
+	if owner(aTwo) != w.co["A"].String() {
+		aTwo = created.IDs[1]
+	}
+	if st, b := callOut("PUT", groupPath("/locations/"+aTwo.String()+"/companies"), map[string]any{"companyIds": []uuid.UUID{w.co["A"], w.co["B"]}}, nil); st != 422 ||
+		!strings.Contains(string(b), "companyIds") {
+		t.Fatalf("Beta added to Alpha's TWO1: %d %s", st, b)
+	}
+	var groupOut struct {
+		Locations []struct {
+			ID        uuid.UUID  `json:"id"`
+			CompanyID *uuid.UUID `json:"companyId"`
+		} `json:"locations"`
+	}
+	if st, b := callOut("GET", groupPath("/"), nil, &groupOut); st != 200 {
+		t.Fatalf("group: %d %s", st, b)
+	}
+	listed := map[uuid.UUID]*uuid.UUID{}
+	for _, l := range groupOut.Locations {
+		listed[l.ID] = l.CompanyID
+	}
+	if _, ok := listed[original]; ok {
+		t.Fatal("the retired Ranchi original is listed")
+	}
+	if c := listed[aTwo]; c == nil || *c != w.co["A"] {
+		t.Fatalf("Alpha's TWO1 listed with company %v", c)
+	}
+	t.Log("build: TWO1 for Alpha and Beta made two independent rows; adding Beta to Alpha's is refused; the group list shows each owner and no retired original")
+
+	// An unassigned location goes to the first company that takes it, and only to that one.
+	var una struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if st, b := callOut("POST", groupPath("/locations"), map[string]any{"code": "UNA1", "name": "Synthetic Unassigned", "address": addr,
+		"companyIds": []uuid.UUID{}}, &una); st != 201 || owner(una.ID) != "none" {
+		t.Fatalf("unassigned location: %d %s", st, b)
+	}
+	openLocs := func(company uuid.UUID) []uuid.UUID {
+		rows, err := pool.Query(ctx, `SELECT location_id FROM branches WHERE company_id = $1 AND is_active`, company)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	if st, b := callOut("PUT", groupPath(fmt.Sprintf("/companies/%s/locations", w.co["A"])), map[string]any{"locationIds": append(openLocs(w.co["A"]), una.ID)}, nil); st != 204 {
+		t.Fatalf("Alpha takes UNA1: %d %s", st, b)
+	}
+	if owner(una.ID) != w.co["A"].String() {
+		t.Fatalf("UNA1 owner after Alpha took it: %s", owner(una.ID))
+	}
+	betaBefore := openLocs(w.co["B"])
+	if st, b := callOut("PUT", groupPath(fmt.Sprintf("/companies/%s/locations", w.co["B"])), map[string]any{"locationIds": append(betaBefore, una.ID)}, nil); st != 422 {
+		t.Fatalf("Beta takes Alpha's UNA1: %d %s", st, b)
+	}
+	if len(openLocs(w.co["B"])) != len(betaBefore) {
+		t.Fatal("Beta's open locations changed by a refused change")
+	}
+	t.Log("build: an unassigned location became Alpha's when Alpha took it; Beta's try to take it was refused and changed nothing")
+
+	// A new company may start at an unassigned location, never at another company's.
+	var typ uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT business_type_id FROM company_business_types WHERE company_id = $1 AND is_primary`, w.co["A"]).Scan(&typ); err != nil {
+		t.Fatal(err)
+	}
+	var una2 struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if st, b := callOut("POST", groupPath("/locations"), map[string]any{"code": "UNA2", "name": "Synthetic Unassigned Two", "address": addr,
+		"companyIds": []uuid.UUID{}}, &una2); st != 201 {
+		t.Fatalf("second unassigned location: %d %s", st, b)
+	}
+	newCompany := func(code string, loc uuid.UUID) (int, []byte) {
+		return callOut("POST", groupPath("/companies"), map[string]any{"code": code, "shortName": "Synthetic " + code,
+			"legalName": "Synthetic " + code + " Private Limited", "taxId": "", "fiscalYearStart": 4, "typeIds": []string{typ.String()},
+			"primaryTypeId": typ.String(), "headOffice": map[string]any{"locationId": loc}}, nil)
+	}
+	if st, b := newCompany("ZETA", locA); st != 422 || !strings.Contains(string(b), "headOffice.locationId") {
+		t.Fatalf("new company at Alpha's location: %d %s", st, b)
+	}
+	if st, b := newCompany("ETAC", una2.ID); st != 201 {
+		t.Fatalf("new company at an unassigned location: %d %s", st, b)
+	}
+	var etac uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT id FROM companies WHERE code = 'ETAC'`).Scan(&etac); err != nil {
+		t.Fatal(err)
+	}
+	if owner(una2.ID) != etac.String() || owner(locA) != w.co["A"].String() {
+		t.Fatalf("owners after the new company: UNA2 %s, Alpha NEW1 %s", owner(una2.ID), owner(locA))
+	}
+	t.Log("build: a new company could not start at Alpha's location; it started at an unassigned one, which became its own")
 }
 
 const g7Password = "Synthetic-G7-Pass-1"
