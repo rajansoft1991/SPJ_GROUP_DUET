@@ -24,6 +24,7 @@ import (
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
 
@@ -186,6 +187,8 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ce *clientError
 	var locked *ledger.LockedError
 	switch {
+	case opscope.Write(w, err):
+		return
 	case errors.As(err, &ce):
 		if len(ce.fields) > 0 {
 			httpx.FailFields(w, ce.status, ce.code, ce.message, ce.fields)

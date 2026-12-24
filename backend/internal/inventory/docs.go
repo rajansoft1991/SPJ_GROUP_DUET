@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
+	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -192,11 +193,17 @@ func (d *docs) resolve(q *req, tx pgx.Tx, p *parsedDoc, action authz.Action) err
 	if !q.perms.CanAt(d.k.resource, action, p.branch.ID) {
 		return forbidden(fmt.Sprintf("You cannot %s %s at %s.", verb(action), d.plural(), p.branch.Name))
 	}
+	if err := opscope.CheckReady(q.ctx, tx, q.company, p.branch.ID, p.branch.Name); err != nil {
+		return err
+	}
 	if d.k.name == "transfer" {
 		if p.to, ok = find(*p.in.ToBranchID); !ok {
 			return invalid(map[string]string{"toBranchId": "Choose a branch of this company."})
 		}
 		if _, err := transferRoute(p.branch, p.to); err != nil {
+			return err
+		}
+		if err := opscope.CheckReady(q.ctx, tx, q.company, p.to.ID, p.to.Name); err != nil {
 			return err
 		}
 	}
@@ -496,6 +503,9 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 		if !q.perms.CanAt(d.k.resource, authz.Approve, s.branch) {
 			return forbidden(fmt.Sprintf("You cannot approve %s at %s.", d.plural(), s.branchNm))
 		}
+		if err := opscope.CheckReady(q.ctx, tx, q.company, s.branch, s.branchNm); err != nil {
+			return err
+		}
 		if s.status != "draft" {
 			return conflict("not_draft", fmt.Sprintf("This %s is already approved.", d.k.noun))
 		}
@@ -525,6 +535,9 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 				if errors.As(err, &ce) {
 					return conflict("branch_changed", ce.fields["toBranchId"])
 				}
+				return err
+			}
+			if err := opscope.CheckReady(q.ctx, tx, q.company, to.ID, to.Name); err != nil {
 				return err
 			}
 		}
@@ -677,6 +690,14 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 		if !q.perms.CanAt(d.k.resource, authz.Delete, s.branch) {
 			return forbidden(fmt.Sprintf("You cannot cancel %s at %s.", d.plural(), s.branchNm))
 		}
+		if err := opscope.CheckReady(q.ctx, tx, q.company, s.branch, s.branchNm); err != nil {
+			return err
+		}
+		if s.to != nil {
+			if err := opscope.CheckReady(q.ctx, tx, q.company, *s.to, "the receiving branch"); err != nil {
+				return err
+			}
+		}
 		if s.status != "posted" {
 			return conflict("not_posted", fmt.Sprintf("Only approved %s can be cancelled. A draft can be deleted.", d.plural()))
 		}
@@ -765,6 +786,9 @@ func (d *docs) receive(w http.ResponseWriter, r *http.Request) {
 		}
 		if !canReceive(q, d.k.resource, to) {
 			return forbidden("You cannot receive transfers at " + toName + ".")
+		}
+		if err := opscope.CheckReady(q.ctx, tx, q.company, to, toName); err != nil {
+			return err
 		}
 		if in.Version != 0 && in.Version != version {
 			return conflict("stale", "This transfer changed since you opened it. Reload it and try again.")

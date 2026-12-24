@@ -15,6 +15,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
+	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -491,11 +492,15 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedOrder) error {
 		return err
 	}
 	var active bool
-	err := tx.QueryRow(q.ctx, `SELECT is_active FROM branches WHERE id = $1 AND company_id = $2`, p.branch, q.company).Scan(&active)
+	var branchName string
+	err := tx.QueryRow(q.ctx, `SELECT is_active, name FROM branches WHERE id = $1 AND company_id = $2`, p.branch, q.company).Scan(&active, &branchName)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !active) {
 		return invalid(map[string]string{"branchId": "Choose an open branch of this company."})
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return opscope.CheckReady(q.ctx, tx, q.company, p.branch, branchName)
 }
 
 // checkOutputs makes sure every by-product is an active goods item of the company.
@@ -801,6 +806,13 @@ func (h *Handler) completeOrder(w http.ResponseWriter, r *http.Request) {
 		if !q.allowedAt(resOrder, authz.Approve, x.branch) {
 			return forbidden("You may not complete production orders at this branch.")
 		}
+		var completeName string
+		if err := tx.QueryRow(q.ctx, `SELECT name FROM branches WHERE id = $1`, x.branch).Scan(&completeName); err != nil {
+			return err
+		}
+		if err := opscope.CheckReady(q.ctx, tx, q.company, x.branch, completeName); err != nil {
+			return err
+		}
 		if x.date.After(tax.Today()) {
 			return conflict("future_date", "The production date is in the future. Change it to today or earlier first.")
 		}
@@ -905,6 +917,13 @@ func (h *Handler) cancelOrder(w http.ResponseWriter, r *http.Request) {
 		}
 		if !q.allowedAt(resOrder, authz.Delete, x.branch) {
 			return forbidden("You may not cancel production orders at this branch.")
+		}
+		var cancelName string
+		if err := tx.QueryRow(q.ctx, `SELECT name FROM branches WHERE id = $1`, x.branch).Scan(&cancelName); err != nil {
+			return err
+		}
+		if err := opscope.CheckReady(q.ctx, tx, q.company, x.branch, cancelName); err != nil {
+			return err
 		}
 		// The finished goods go back out, so they must still be at the branch.
 		var item uuid.UUID

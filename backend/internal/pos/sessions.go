@@ -12,6 +12,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
 
@@ -200,6 +201,9 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request) {
 		}
 		if !ok {
 			return invalid(map[string]string{"branchId": "Choose the store."})
+		}
+		if err := opscope.CheckReady(q.ctx, tx, q.company, branch, "This store"); err != nil {
+			return err
 		}
 		var open string
 		err := tx.QueryRow(q.ctx, `SELECT session_no FROM pos_sessions WHERE branch_id = $1 AND opened_by = $2 AND status = 'open'`, branch, q.p.UserID).Scan(&open)

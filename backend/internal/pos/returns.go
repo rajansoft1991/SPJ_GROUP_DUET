@@ -15,6 +15,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
+	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -329,6 +330,9 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 		}
 		if !q.allowedAt(resSale, authz.Edit, saleBranch) {
 			return forbidden("You may not take goods back at this store.")
+		}
+		if err := opscope.CheckReady(q.ctx, tx, q.company, saleBranch, branchName); err != nil {
+			return err
 		}
 		var sessBranch, openedBy uuid.UUID
 		var sessStatus, sessNo string
@@ -656,6 +660,9 @@ func (h *Handler) cancelReturn(w http.ResponseWriter, r *http.Request) {
 		}
 		if !q.allowedAt(resSale, authz.Delete, branch) {
 			return forbidden("You may not cancel counter returns at this store.")
+		}
+		if err := opscope.CheckReady(q.ctx, tx, q.company, branch, "This store"); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pos_returns SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(), cancel_reason = $3 WHERE id = $1`,
 			id, q.p.UserID, reason); err != nil {
