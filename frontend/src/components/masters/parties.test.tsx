@@ -1,0 +1,105 @@
+/**
+ * PARTY-01: the Parties screen. Buttons follow the server's rights; a new party sends PAN and GST
+ * registrations with their effective dates; a master approver approves only parties someone else
+ * sent. Synthetic PANs and GSTINs only.
+ */
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Harness, me, perms, world } from "@/test/world";
+import { installServer } from "@/test/server";
+import { gstinCheck, gstinHint, partyChanges, type MasterRights, type Party } from "@/lib/masters";
+import type { Action } from "@/lib/types";
+
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("next/link", () => ({ default: ({ href, children, ...p }: { href: string; children: ReactNode }) => <a href={href} {...p}>{children}</a> }));
+
+const { PartiesView } = await import("./parties");
+
+const VIEW: MasterRights = { view: true, create: false, edit: false };
+const EDIT: MasterRights = { view: true, create: true, edit: true };
+
+const party = (extra: Partial<Party> = {}): Party => ({
+  id: "p1", code: "PTY00001", legalName: "Shiva Steel Private Limited", tradeName: null, pan: "AABCS1234F",
+  gstins: [{ id: "g1", gstin: "20AABCS1234F1Z5", stateCode: "20", validFrom: "2019-04-01", cancelledFrom: null, active: true }],
+  active: true, version: 1, approval: "approved", submittedBy: null, submittedByYou: false, approvedBy: "Synthetic approver",
+  approvedAt: "2026-12-24T10:00:00Z", rejectionReason: null, createdAt: "2026-12-24T10:00:00Z", updatedAt: null, ...extra,
+});
+const list = (can: MasterRights, parties: Party[], canApprove = false) => ({ parties, total: parties.length, page: 1, pageSize: 25, can, canApprove });
+
+let server: ReturnType<typeof installServer>;
+
+function show(permissions: Record<string, Action[]>) {
+  const { sdfa } = world();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <Harness m={me([sdfa])} companyId={sdfa.id} initial={{ view: "company", companyId: sdfa.id, branchId: null, typeId: null }}
+        extra={{ perms: perms(sdfa, { modules: ["admin"], permissions }) }}>
+        <PartiesView />
+      </Harness>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  server = installServer();
+});
+
+describe("Parties", () => {
+  it("view only: lists the party with PAN and registrations, and no Add or Edit", async () => {
+    server.on("GET", /\/masters\/parties\?/, list(VIEW, [party(), party({ id: "p2", code: "PTY00002", legalName: "Ram Kirana", pan: null, gstins: [] })]));
+    show({ "master.party": ["VIEW"] });
+    const row = (await screen.findByText("Shiva Steel Private Limited")).closest("[data-party]") as HTMLElement;
+    expect(within(row).getByText("AABCS1234F")).toBeTruthy();
+    expect(within(row).getByText(/from 2019-04-01/)).toBeTruthy();
+    const ram = screen.getByText("Ram Kirana").closest("[data-party]") as HTMLElement;
+    expect(within(ram).getByText("Unregistered")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Add party/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Edit/ })).toBeNull();
+  });
+
+  it("adds a party, offering the PAN carried by its GSTIN", async () => {
+    server.on("GET", /\/masters\/parties\?/, list(EDIT, []));
+    server.on("POST", /\/masters\/parties$/, { id: "p9", code: "PTY00009" }, 201);
+    show({ "master.party": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("button", { name: /Add party/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Legal name"), "Ram Traders");
+    await userEvent.click(within(dialog).getByRole("button", { name: /Add GSTIN/ }));
+    await userEvent.type(within(dialog).getByLabelText("GSTIN 1"), "20aapfr5678k1zn");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Use PAN AAPFR5678K from the GSTIN" }));
+    await userEvent.type(within(dialog).getByLabelText("Effective from"), "2021-07-01");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add party" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({
+      code: "", legalName: "Ram Traders", tradeName: "", pan: "AAPFR5678K", gstins: [{ gstin: "20AAPFR5678K1ZN", validFrom: "2021-07-01" }],
+    });
+  });
+
+  it("a master approver approves a party someone else sent, never their own", async () => {
+    server.on("GET", /\/masters\/parties\?/, list(VIEW, [
+      party({ approval: "pending", submittedBy: "Synthetic maker", approvedBy: null, approvedAt: null }),
+      party({ id: "p2", code: "PTY00002", legalName: "Ram Traders", approval: "pending", submittedBy: "Me", submittedByYou: true }),
+    ], true));
+    server.on("POST", /\/masters\/parties\/p1\/approve$/, party());
+    show({ "master.party": ["VIEW", "APPROVE"] });
+    const own = (await screen.findByText("Ram Traders")).closest("[data-party]") as HTMLElement;
+    expect(within(own).queryByRole("button", { name: /Approve/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Approve PTY00001" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ version: 1, reason: "" });
+  });
+
+  it("checks a GSTIN's last character the same way as the server, and words history", () => {
+    expect(gstinCheck("27AAPFU0939F1Z")).toBe("V");
+    expect(gstinHint("20AABCS1234F1Z5")).toBeNull();
+    expect(gstinHint("20AABCS1234F1Z4")).toMatch(/last character/);
+    expect(partyChanges("master.party_gstin_changed", { gstin: "20AABCS1234F1Z5", cancelledFrom: "2024-03-31" })).toEqual([
+      "20AABCS1234F1Z5", "cancelled from 2024-03-31",
+    ]);
+  });
+});
