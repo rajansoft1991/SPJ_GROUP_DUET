@@ -66,14 +66,17 @@ func (h *Handler) listCustomers(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status") // active (default) | inactive | all
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
+	from, to := httpx.ListDates(r)
 	const size = 50
 	var list []customer
 	var total int
 	err := h.tx(q, resCustomer, authz.View, func(tx pgx.Tx) error {
 		where := `($1 = '' OR c.name ILIKE '%' || $1 || '%' OR c.code ILIKE $1 || '%' OR c.gstin ILIKE '%' || $1 || '%'
 		          OR c.phone ILIKE '%' || $1 || '%')
-		      AND ($2 = 'all' OR c.is_active = ($2 <> 'inactive'))`
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM customers c WHERE `+where, search, status).Scan(&total); err != nil {
+		      AND ($2 = 'all' OR c.is_active = ($2 <> 'inactive'))
+		      AND ($3 = '' OR (c.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $3::date)
+		      AND ($4 = '' OR (c.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $4::date)`
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM customers c WHERE `+where, search, status, from, to).Scan(&total); err != nil {
 			return err
 		}
 		rows, err := tx.Query(q.ctx, `
@@ -81,7 +84,7 @@ func (h *Handler) listCustomers(w http.ResponseWriter, r *http.Request) {
 			       (SELECT count(*) FROM sales_invoices i WHERE i.customer_id = c.id AND i.status = 'posted'),
 			       (SELECT COALESCE(sum(i.total), 0)::text FROM sales_invoices i WHERE i.customer_id = c.id AND i.status = 'posted')
 			  FROM customers c WHERE `+where+`
-			 ORDER BY c.name LIMIT $3 OFFSET $4`, search, status, size, (page-1)*size)
+			 ORDER BY c.name LIMIT $5 OFFSET $6`, search, status, from, to, size, (page-1)*size)
 		if err != nil {
 			return err
 		}

@@ -143,16 +143,19 @@ func (h *Handler) listProducts(w http.ResponseWriter, r *http.Request) {
 	if size < 1 || size > MaxPageSize {
 		size = 25
 	}
+	from, to := httpx.ListDates(r)
 	where := ` WHERE p.group_id = $1 AND ($2 = 'all' OR p.is_active = ($2 = 'active'))
-	   AND ($3 = '' OR p.code ILIKE $3 || '%' OR p.name ILIKE '%' || $3 || '%' OR p.hsn_code LIKE $3 || '%')`
+	   AND ($3 = '' OR p.code ILIKE $3 || '%' OR p.name ILIKE '%' || $3 || '%' OR p.hsn_code LIKE $3 || '%')
+	   AND ($4 = '' OR (p.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $4::date)
+	   AND ($5 = '' OR (p.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $5::date)`
 	var list []Product
 	var total int
 	var can rights
 	err := h.tx(q, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM products p`+where, q.group, status, search).Scan(&total); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM products p`+where, q.group, status, search, from, to).Scan(&total); err != nil {
 			return err
 		}
-		rows, err := tx.Query(q.ctx, productSelect+where+` ORDER BY p.code LIMIT $4 OFFSET $5`, q.group, status, search, size, (page-1)*size)
+		rows, err := tx.Query(q.ctx, productSelect+where+` ORDER BY p.code LIMIT $6 OFFSET $7`, q.group, status, search, from, to, size, (page-1)*size)
 		if err != nil {
 			return err
 		}

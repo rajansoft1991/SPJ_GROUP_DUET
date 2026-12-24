@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Harness, me, perms, world } from "@/test/world";
 import { installServer } from "@/test/server";
 import type { MasterRights, UnitOfMeasure } from "@/lib/masters";
+import { resolveListDates } from "@/lib/list-dates";
 import type { Action } from "@/lib/types";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -102,11 +103,13 @@ describe("Units of measure", () => {
     server.on("GET", /\/masters\/units\?/, list(VIEW));
     show(<UnitsView />);
     await screen.findByText("Numbers");
-    expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/units?status=active&q=");
+    const dates = resolveListDates({});
+    const dated = (status: string, q: string) => `/c/c-sdfa/masters/units?status=${status}&q=${q}&from=${dates.from}&to=${dates.to}`;
+    expect(server.calls.at(-1)!.path).toBe(dated("active", ""));
     await userEvent.click(screen.getByRole("radio", { name: "Inactive" }));
-    await waitFor(() => expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/units?status=inactive&q="));
+    await waitFor(() => expect(server.calls.at(-1)!.path).toBe(dated("inactive", "")));
     await userEvent.type(screen.getByLabelText("Search units"), "kg");
-    await waitFor(() => expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/units?status=inactive&q=kg"));
+    await waitFor(() => expect(server.calls.at(-1)!.path).toBe(dated("inactive", "kg")));
   });
 
   it("adds a unit with an upper-case code, and shows the server's field message", async () => {

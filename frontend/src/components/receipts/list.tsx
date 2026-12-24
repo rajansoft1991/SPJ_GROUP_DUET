@@ -11,6 +11,8 @@ import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/co
 import { Badge, Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 import { BillingBadge, formatDate, Loaded, Pager, ReceiptPage, Segmented, StatusBadge } from "./shared";
 
 export function ReceiptsView() {
@@ -40,7 +42,8 @@ export function ReceiptsView() {
     timer.current = window.setTimeout(() => setParams({ q: v.trim() }), 300);
   };
 
-  const query = new URLSearchParams({ status, q: get("q"), from: get("from"), to: get("to"), order: get("order"), sort, page: String(page) });
+  const dates = resolveListDates({ range: get("range"), from: get("from"), to: get("to") });
+  const query = new URLSearchParams({ status, q: get("q"), from: dates.from, to: dates.to, order: get("order"), sort, page: String(page) });
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useReceipts<ReceiptsResponse>(`?${query}`, { keepPrevious: true });
 
@@ -99,14 +102,7 @@ export function ReceiptsView() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {get("order") && <Badge tone="primary">One order only</Badge>}
-            <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
-              From
-              <Input type="date" className="h-9 w-[9.5rem]" value={get("from")} max={get("to") || undefined} onChange={(e) => setParams({ from: e.target.value })} />
-            </label>
-            <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
-              to
-              <Input type="date" className="h-9 w-[9.5rem]" value={get("to")} min={get("from") || undefined} onChange={(e) => setParams({ to: e.target.value })} />
-            </label>
+            <ListDateFilter range={get("range")} from={get("from")} to={get("to")} onChange={(next) => setParams(next)} />
             {!branchId && company.branches.length > 1 && (
               <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
                 <option value="">All branches</option>
@@ -124,7 +120,7 @@ export function ReceiptsView() {
                 onClick={() => {
                   window.clearTimeout(timer.current);
                   setSearch("");
-                  setParams({ q: "", from: "", to: "", branch: "", order: "" });
+                  setParams({ q: "", range: "", from: "", to: "", branch: "", order: "" });
                 }}
               >
                 <X />

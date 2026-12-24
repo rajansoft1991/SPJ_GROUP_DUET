@@ -80,7 +80,9 @@ var itemFrom = `
 	WHERE ($1 = '' OR i.name ILIKE '%' || $1 || '%' OR i.code ILIKE $1 || '%' OR i.hsn_code LIKE $1 || '%')
 	  AND ($2 = '' OR i.kind = $2)
 	  AND ($3 = 'all' OR i.is_active = ($3 <> 'inactive'))
-	  AND (NOT $5 OR ` + itemLow + `)`
+	  AND (NOT $5 OR ` + itemLow + `)
+	  AND ($6 = '' OR (i.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $6::date)
+	  AND ($7 = '' OR (i.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $7::date)`
 
 // itemLow: the item is at or below its reorder level at the working branch, or at any branch in
 // view when there is none.
@@ -107,13 +109,14 @@ func scanItem(row pgx.CollectableRow) (item, error) {
 }
 
 type itemQuery struct {
-	search, kind, status string
-	low                  bool
+	search, kind, status, from, to string
+	low                            bool
 }
 
 func readItemQuery(r *http.Request) itemQuery {
 	v := r.URL.Query()
-	f := itemQuery{search: strings.TrimSpace(v.Get("q")), kind: v.Get("kind"), status: v.Get("status"), low: v.Get("low") == "1"}
+	from, to := httpx.ListDates(r)
+	f := itemQuery{search: strings.TrimSpace(v.Get("q")), kind: v.Get("kind"), status: v.Get("status"), from: from, to: to, low: v.Get("low") == "1"}
 	if f.kind != "goods" && f.kind != "service" {
 		f.kind = ""
 	}
@@ -135,7 +138,7 @@ func (h *Handler) listItems(w http.ResponseWriter, r *http.Request) {
 	var list []item
 	var units []masters.UnitChoice
 	var total, lowCount int
-	args := []any{f.search, f.kind, f.status, q.scope.Branch, f.low}
+	args := []any{f.search, f.kind, f.status, q.scope.Branch, f.low, f.from, f.to}
 	err := h.tx(q, resItem, authz.View, func(tx pgx.Tx) error {
 		var err error
 		if units, err = masters.ActiveUnits(q.ctx, tx, q.company); err != nil {
@@ -144,11 +147,11 @@ func (h *Handler) listItems(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(q.ctx, `SELECT count(*) `+itemFrom, args...).Scan(&total); err != nil {
 			return err
 		}
-		lowArgs := []any{"", "", "active", q.scope.Branch, true}
+		lowArgs := []any{"", "", "active", q.scope.Branch, true, "", ""}
 		if err := tx.QueryRow(q.ctx, `SELECT count(*) `+itemFrom, lowArgs...).Scan(&lowCount); err != nil {
 			return err
 		}
-		rows, err := tx.Query(q.ctx, `SELECT `+itemCols+itemFrom+` ORDER BY i.name LIMIT $6 OFFSET $7`,
+		rows, err := tx.Query(q.ctx, `SELECT `+itemCols+itemFrom+` ORDER BY i.name LIMIT $8 OFFSET $9`,
 			append(args, size, (page-1)*size)...)
 		if err != nil {
 			return err
@@ -560,7 +563,7 @@ func (h *Handler) exportItems(w http.ResponseWriter, r *http.Request) {
 	cost := q.seesCost()
 	err := h.tx(q, resItem, authz.Download, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `SELECT `+itemCols+itemFrom+` ORDER BY i.name LIMIT `+strconv.Itoa(exportLimit+1),
-			f.search, f.kind, f.status, q.scope.Branch, f.low)
+			f.search, f.kind, f.status, q.scope.Branch, f.low, f.from, f.to)
 		if err != nil {
 			return err
 		}

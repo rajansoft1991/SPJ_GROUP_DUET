@@ -15,6 +15,8 @@ import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 import { AdminPage, Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
 import { rightsLabel } from "./dashboard";
 
@@ -46,7 +48,11 @@ function CatalogueBody({ spec }: { spec: CatalogueSpec }) {
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [parent, setParent] = useState("");
-  const params = new URLSearchParams({ status, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE) });
+  const [range, setRange] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const dates = resolveListDates({ range, from, to });
+  const params = new URLSearchParams({ status, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE), from: dates.from, to: dates.to });
   if (spec.kind === "sub" && parent) params.set("parent", parent);
   const query = useMasters<CatalogueResponse>(`${spec.key}?${params}`);
   const parents = useMasters<{ productGroups: MasterRef[] }>(`${spec.key}/parents`, spec.kind === "sub");
@@ -81,6 +87,17 @@ function CatalogueBody({ spec }: { spec: CatalogueSpec }) {
             value={q}
             onChange={(e) => {
               setQ(e.target.value);
+              setPage(1);
+            }}
+          />
+          <ListDateFilter
+            range={range}
+            from={from}
+            to={to}
+            onChange={(next) => {
+              setRange(next.range);
+              setFrom(next.from);
+              setTo(next.to);
               setPage(1);
             }}
           />

@@ -12,6 +12,8 @@ import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { fieldErrors, formError, Loaded, Pager, PurchasePage, Segmented, supplierStateLabel, useDebounced } from "./shared";
 import { SupplierImportButton } from "./supplier-import";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 
 type StatusFilter = "active" | "inactive" | "all";
 
@@ -19,8 +21,12 @@ export function SuppliersView() {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<StatusFilter>("active");
   const [page, setPage] = useState(1);
+  const [range, setRange] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const q = useDebounced(search.trim());
-  const params = new URLSearchParams({ q, status, page: String(page) });
+  const dates = resolveListDates({ range, from, to });
+  const params = new URLSearchParams({ q, status, page: String(page), from: dates.from, to: dates.to });
   const list = usePurchase<SuppliersResponse>(`suppliers?${params}`, { keepPrevious: true });
   const [editing, setEditing] = useState<Supplier | "new" | null>(null);
 
@@ -69,6 +75,17 @@ export function SuppliersView() {
               { value: "inactive", label: "Inactive" },
               { value: "all", label: "All" },
             ]}
+          />
+          <ListDateFilter
+            range={range}
+            from={from}
+            to={to}
+            onChange={(next) => {
+              setRange(next.range);
+              setFrom(next.from);
+              setTo(next.to);
+              setPage(1);
+            }}
           />
         </div>
         <Loaded query={list}>

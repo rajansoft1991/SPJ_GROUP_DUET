@@ -27,6 +27,8 @@ import { Field, Input } from "@/components/ui/form";
 import { CODE_LOCKED } from "@/lib/codes";
 import { useCompany } from "@/components/shell/context";
 import { BranchFilter, fieldErrors, formatDate, formError, HrPage, Loaded, Pager, Segmented, today, useDebounced } from "./shared";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 
 type StatusFilter = "active" | "left" | "all";
 
@@ -36,8 +38,12 @@ export function EmployeesView() {
   const [status, setStatus] = useState<StatusFilter>("active");
   const [branch, setBranch] = useState("");
   const [page, setPage] = useState(1);
+  const [range, setRange] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const q = useDebounced(search.trim());
-  const params = new URLSearchParams({ q, status, branch, page: String(page) });
+  const dates = resolveListDates({ range, from, to });
+  const params = new URLSearchParams({ q, status, branch, page: String(page), from: dates.from, to: dates.to });
   const list = useHr<EmployeesResponse>(`employees?${params}`, { keepPrevious: true });
   const [editing, setEditing] = useState<Employee | "new" | null>(null);
 
@@ -102,6 +108,17 @@ export function EmployeesView() {
                 { value: "left", label: "Left" },
                 { value: "all", label: "All" },
               ]}
+            />
+            <ListDateFilter
+              range={range}
+              from={from}
+              to={to}
+              onChange={(next) => {
+                setRange(next.range);
+                setFrom(next.from);
+                setTo(next.to);
+                setPage(1);
+              }}
             />
           </div>
         </div>

@@ -11,6 +11,8 @@ import { Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { Badge } from "@/components/ui/display";
 import { useCompany } from "@/components/shell/context";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 import { BranchFilter, Loaded, Pager, payments, POSPage, Segmented, useDebounced } from "./shared";
 import { SessionsLink } from "./sessions";
 
@@ -19,11 +21,13 @@ export function SalesView() {
   const [status, setStatus] = useState<"" | SaleStatus>("");
   const [branch, setBranch] = useState("");
   const [search, setSearch] = useState("");
+  const [range, setRange] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
   const q = useDebounced(search.trim(), 250);
-  const list = usePOS<SalesResponse>(`sales?${new URLSearchParams({ status, branch, q, from, to, page: String(page) })}`, { keepPrevious: true });
+  const dates = resolveListDates({ range, from, to });
+  const list = usePOS<SalesResponse>(`sales?${new URLSearchParams({ status, branch, q, from: dates.from, to: dates.to, page: String(page) })}`, { keepPrevious: true });
   const counts = list.data?.counts ?? {};
   const reset = () => setPage(1);
 
@@ -59,8 +63,17 @@ export function SalesView() {
               }}
             />
           </div>
-          <Input aria-label="From" type="date" className="h-9 w-40" value={from} onChange={(e) => (setFrom(e.target.value), reset())} />
-          <Input aria-label="To" type="date" className="h-9 w-40" value={to} onChange={(e) => (setTo(e.target.value), reset())} />
+          <ListDateFilter
+            range={range}
+            from={from}
+            to={to}
+            onChange={(next) => {
+              setRange(next.range);
+              setFrom(next.from);
+              setTo(next.to);
+              reset();
+            }}
+          />
           <BranchFilter branches={list.data?.branches} value={branch} onChange={(v) => (setBranch(v), reset())} />
           <Segmented
             label="Status"

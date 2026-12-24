@@ -37,9 +37,23 @@ type account struct {
 	Balance     string    `json:"balance"`
 	Moved       bool      `json:"moved"`
 	dr, cr      int64
+	created     time.Time
 }
 
 func (a *account) net() int64 { return a.dr - a.cr }
+
+func ist() *time.Location {
+	loc, err := time.LoadLocation("Asia/Kolkata")
+	if err != nil {
+		return time.FixedZone("IST", 5*3600+30*60)
+	}
+	return loc
+}
+
+func accountInListDates(a account, from, to string) bool {
+	day := a.created.In(ist()).Format("2006-01-02")
+	return (from == "" || day >= from) && (to == "" || day <= to)
+}
 
 // loadAccounts reads the chart with each account's debits and credits from `from` (nil: the
 // beginning) to `to`, at one branch or at every branch the transaction may see. A period (from
@@ -55,7 +69,7 @@ func loadAccounts(q *req, tx pgx.Tx, from *time.Time, to time.Time, branch *uuid
 		     AND ($3::uuid IS NULL OR l.branch_id = $3)
 		   GROUP BY l.account_id)
 		SELECT a.id, a.code, a.name, a.group_code, a.nature, a.system_key, a.is_active, COALESCE(a.description, ''),
-		       (COALESCE(bal.dr, 0) * 100)::bigint, (COALESCE(bal.cr, 0) * 100)::bigint, bal.account_id IS NOT NULL
+		       (COALESCE(bal.dr, 0) * 100)::bigint, (COALESCE(bal.cr, 0) * 100)::bigint, bal.account_id IS NOT NULL, a.created_at
 		  FROM accounts a LEFT JOIN bal ON bal.account_id = a.id
 		 ORDER BY a.code`, from, to, branch)
 	if err != nil {
@@ -63,7 +77,7 @@ func loadAccounts(q *req, tx pgx.Tx, from *time.Time, to time.Time, branch *uuid
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (account, error) {
 		var a account
-		err := r.Scan(&a.ID, &a.Code, &a.Name, &a.Group, &a.Nature, &a.SystemKey, &a.Active, &a.Description, &a.dr, &a.cr, &a.Moved)
+		err := r.Scan(&a.ID, &a.Code, &a.Name, &a.Group, &a.Nature, &a.SystemKey, &a.Active, &a.Description, &a.dr, &a.cr, &a.Moved, &a.created)
 		g, _ := ledger.GroupOf(a.Group)
 		a.GroupName = g.Name
 		if a.SystemKey != nil {
@@ -93,6 +107,7 @@ func (h *Handler) listAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	status := r.URL.Query().Get("status")
+	from, to := httpx.ListDates(r)
 	branch, err := h.branchFilter(q)
 	if err = noteBadBranch(bad, err); err != nil {
 		httpx.Internal(w, r, err)
@@ -118,6 +133,9 @@ func (h *Handler) listAccounts(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if (status == "active" && !a.Active) || (status == "inactive" && a.Active) {
+				continue
+			}
+			if !accountInListDates(a, from, to) {
 				continue
 			}
 			list = append(list, a)
@@ -305,6 +323,7 @@ func (h *Handler) exportAccounts(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	bad := map[string]string{}
 	asOf := dateParam(r, "asOf", tax.Today(), bad)
+	from, to := httpx.ListDates(r)
 	if len(bad) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the filters.", bad)
 		return
@@ -328,6 +347,13 @@ func (h *Handler) exportAccounts(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		kept := list[:0]
+		for _, a := range list {
+			if accountInListDates(a, from, to) {
+				kept = append(kept, a)
+			}
+		}
+		list = kept
 		for _, a := range list {
 			drB, crB := split(a.net())
 			status := "Active"

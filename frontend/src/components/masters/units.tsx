@@ -14,6 +14,8 @@ import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 import { AdminPage, Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
 import { rightsLabel } from "./dashboard";
 
@@ -40,7 +42,11 @@ export function UnitsView() {
 function UnitsBody() {
   const [status, setStatus] = useState<UnitStatus>("active");
   const [q, setQ] = useState("");
-  const query = useMasters<UnitsResponse>(`units?status=${status}&q=${encodeURIComponent(q.trim())}`);
+  const [range, setRange] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const dates = resolveListDates({ range, from, to });
+  const query = useMasters<UnitsResponse>(`units?status=${status}&q=${encodeURIComponent(q.trim())}&from=${dates.from}&to=${dates.to}`);
   const [editing, setEditing] = useState<UnitOfMeasure | "new" | null>(null);
   const [switching, setSwitching] = useState<UnitOfMeasure | null>(null);
   const [history, setHistory] = useState<UnitOfMeasure | null>(null);
@@ -68,6 +74,16 @@ function UnitsBody() {
             maxLength={60}
             value={q}
             onChange={(e) => setQ(e.target.value)}
+          />
+          <ListDateFilter
+            range={range}
+            from={from}
+            to={to}
+            onChange={(next) => {
+              setRange(next.range);
+              setFrom(next.from);
+              setTo(next.to);
+            }}
           />
         </div>
         {query.data?.can.create && (

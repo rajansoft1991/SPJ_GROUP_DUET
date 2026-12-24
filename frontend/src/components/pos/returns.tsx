@@ -21,6 +21,8 @@ import { buttonClass } from "@/components/ui/button";
 import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
 import { BranchFilter, fieldErrors, formatDate, Info, Loaded, Pager, payments, POSPage, Segmented, useDebounced } from "./shared";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 
 const TONE: Record<ReturnStatus, "warning" | "outline"> = { posted: "warning", cancelled: "outline" };
 
@@ -30,11 +32,13 @@ export function ReturnsView({ saleId, sessionId }: { saleId?: string; sessionId?
   const [status, setStatus] = useState<"" | ReturnStatus>("");
   const [branch, setBranch] = useState("");
   const [search, setSearch] = useState("");
+  const [range, setRange] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
   const q = useDebounced(search.trim(), 250);
-  const params = new URLSearchParams({ status, branch, q, from, to, page: String(page), sale: saleId ?? "", session: sessionId ?? "" });
+  const dates = resolveListDates({ range, from, to });
+  const params = new URLSearchParams({ status, branch, q, from: dates.from, to: dates.to, page: String(page), sale: saleId ?? "", session: sessionId ?? "" });
   const list = usePOS<ReturnsResponse>(`returns?${params}`, { keepPrevious: true });
   const counts = list.data?.counts ?? {};
   const reset = () => setPage(1);
@@ -57,8 +61,17 @@ export function ReturnsView({ saleId, sessionId }: { saleId?: string; sessionId?
               onChange={(e) => (setSearch(e.target.value), reset())}
             />
           </div>
-          <Input aria-label="From" type="date" className="h-9 w-40" value={from} onChange={(e) => (setFrom(e.target.value), reset())} />
-          <Input aria-label="To" type="date" className="h-9 w-40" value={to} onChange={(e) => (setTo(e.target.value), reset())} />
+          <ListDateFilter
+            range={range}
+            from={from}
+            to={to}
+            onChange={(next) => {
+              setRange(next.range);
+              setFrom(next.from);
+              setTo(next.to);
+              reset();
+            }}
+          />
           <BranchFilter branches={list.data?.branches} value={branch} onChange={(v) => (setBranch(v), reset())} />
           <Segmented
             label="Status"

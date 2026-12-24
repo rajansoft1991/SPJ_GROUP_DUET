@@ -26,6 +26,8 @@ import { Field, Input } from "@/components/ui/form";
 import { CODE_LOCKED } from "@/lib/codes";
 import { useCompany } from "@/components/shell/context";
 import { Balance, fieldErrors, FinancePage, formatDate, formError, Loaded, Segmented, useDebounced } from "./shared";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 
 type StatusFilter = "active" | "inactive" | "all";
 
@@ -38,8 +40,12 @@ export function AccountsView() {
   const [status, setStatus] = useState<StatusFilter>("active");
   const [asOf, setAsOf] = useState("");
   const [branch, setBranch] = useState("");
+  const [range, setRange] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const q = useDebounced(search.trim());
-  const params = new URLSearchParams({ q, status: status === "all" ? "" : status });
+  const dates = resolveListDates({ range, from, to });
+  const params = new URLSearchParams({ q, status: status === "all" ? "" : status, from: dates.from, to: dates.to });
   if (asOf) params.set("asOf", asOf);
   if (!branchId && branch) params.set("branch", branch);
   const list = useFinance<AccountsResponse>(`accounts?${params}`, { keepPrevious: true });
@@ -101,6 +107,16 @@ export function AccountsView() {
                 { value: "inactive", label: "Closed" },
                 { value: "all", label: "All" },
               ]}
+            />
+            <ListDateFilter
+              range={range}
+              from={from}
+              to={to}
+              onChange={(next) => {
+                setRange(next.range);
+                setFrom(next.from);
+                setTo(next.to);
+              }}
             />
             <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
               Balances as of

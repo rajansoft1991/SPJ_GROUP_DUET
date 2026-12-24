@@ -27,6 +27,8 @@ import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { fieldErrors, formError, InventoryPage, Loaded, Pager, Segmented, useDebounced, useSeesCost } from "./shared";
 import { ItemImportButton } from "./item-import";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 
 type StatusFilter = "active" | "inactive" | "all";
 type KindFilter = "" | ItemKind;
@@ -39,8 +41,12 @@ export function ItemsView() {
   const [status, setStatus] = useState<StatusFilter>("active");
   const [low, setLow] = useState(false);
   const [page, setPage] = useState(1);
+  const [range, setRange] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const q = useDebounced(search.trim());
-  const params = new URLSearchParams({ q, kind, status, page: String(page) });
+  const dates = resolveListDates({ range, from, to });
+  const params = new URLSearchParams({ q, kind, status, page: String(page), from: dates.from, to: dates.to });
   if (low) params.set("low", "1");
   const list = useInventory<ItemsResponse>(`items?${params}`, { keepPrevious: true });
   const [editing, setEditing] = useState<Item | "new" | null>(null);
@@ -121,6 +127,17 @@ export function ItemsView() {
               Low stock
               {list.data && list.data.lowCount > 0 && <span className="tabular-nums">{list.data.lowCount}</span>}
             </Button>
+            <ListDateFilter
+              range={range}
+              from={from}
+              to={to}
+              onChange={(next) => {
+                setRange(next.range);
+                setFrom(next.from);
+                setTo(next.to);
+                setPage(1);
+              }}
+            />
           </div>
         </div>
         <Loaded query={list} rows={8}>

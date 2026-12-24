@@ -75,14 +75,17 @@ func (h *Handler) listSuppliers(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status") // active (default) | inactive | all
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
+	from, to := httpx.ListDates(r)
 	const size = 50
 	var list []supplier
 	var total int
 	err := h.tx(q, resSupplier, authz.View, func(tx pgx.Tx) error {
 		where := `($1 = '' OR s.name ILIKE '%' || $1 || '%' OR s.code ILIKE $1 || '%' OR s.gstin ILIKE '%' || $1 || '%'
 		          OR s.phone ILIKE '%' || $1 || '%')
-		      AND ($2 = 'all' OR s.is_active = ($2 <> 'inactive'))`
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM suppliers s WHERE `+where, search, status).Scan(&total); err != nil {
+		      AND ($2 = 'all' OR s.is_active = ($2 <> 'inactive'))
+		      AND ($3 = '' OR (s.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $3::date)
+		      AND ($4 = '' OR (s.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $4::date)`
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM suppliers s WHERE `+where, search, status, from, to).Scan(&total); err != nil {
 			return err
 		}
 		// Bill totals count only the bills this user may see: the branch limit applies to them too.
@@ -91,7 +94,7 @@ func (h *Handler) listSuppliers(w http.ResponseWriter, r *http.Request) {
 			       (SELECT count(*) FROM purchase_bills b WHERE b.supplier_id = s.id AND b.status = 'posted'),
 			       (SELECT COALESCE(sum(b.total), 0)::text FROM purchase_bills b WHERE b.supplier_id = s.id AND b.status = 'posted')
 			  FROM suppliers s WHERE `+where+`
-			 ORDER BY s.name LIMIT $3 OFFSET $4`, search, status, size, (page-1)*size)
+			 ORDER BY s.name LIMIT $5 OFFSET $6`, search, status, from, to, size, (page-1)*size)
 		if err != nil {
 			return err
 		}
