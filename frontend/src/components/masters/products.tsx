@@ -742,7 +742,8 @@ function HistoryDialog({ product, onClose }: { product: Product; onClose: () => 
 
 /**
  * This company's items that are not linked yet, each with the group's products of the same kind,
- * HSN, GST rate and unit. A person picks the product and links; the item then takes its name.
+ * HSN, GST rate and unit. A person picks the product and links; the item then takes its name. A product
+ * whose name matches is only marked, never chosen for the person.
  */
 function LinkReview() {
   const [q, setQ] = useState("");
@@ -779,7 +780,7 @@ function LinkReview() {
                   </THead>
                   <tbody>
                     {d.items.map((it) => {
-                      const choice = picked[it.id] ?? it.candidates.find((c) => c.sameName)?.id ?? "";
+                      const choice = picked[it.id] ?? "";
                       return (
                         <TR key={it.id} data-item={it.code}>
                           <TD className="font-mono font-medium">{it.code}</TD>
