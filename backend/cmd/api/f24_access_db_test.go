@@ -149,6 +149,9 @@ func newF24Fixture(t *testing.T, mode string) *f24Fixture {
 		t.Fatal(err)
 	}
 	f.run(`INSERT INTO users (id, email, full_name, password_hash, is_super_admin) VALUES ($1, 'admin.f24@example.invalid', 'Synthetic admin', $2, true)`, uuid.New(), hash)
+	// A second super admin for step 9: the first one opens every export route in step 0, and each new
+	// export route brings it nearer the export pause (20 exports in ten minutes, F27).
+	f.run(`INSERT INTO users (id, email, full_name, password_hash, is_super_admin) VALUES ($1, 'salaryadmin.f24@example.invalid', 'Synthetic salary admin', $2, true)`, uuid.New(), hash)
 	f.user("mainreader", "branch_id", f.caMain, "", "")
 	f.user("cbreader", "company_id", f.cb, "", "")
 	f.user("expired", "company_id", f.ca, "2000-01-01", "yesterday")
@@ -898,7 +901,7 @@ func f24Sweep(t *testing.T, mode string) {
 		for _, c := range []struct {
 			key  string
 			want bool // may see the CA/SIDE salary
-		}{{"admin", true}, {"hronly", false}, {"hrpaymain", false}, {"hreditmain", false}} {
+		}{{"salaryadmin", true}, {"hronly", false}, {"hrpaymain", false}, {"hreditmain", false}} {
 			cl := f.login(c.key)
 			for _, p := range []string{ca + "/hr/employees", ca + "/hr/employees/" + emp, ca + "/hr/employees/export"} {
 				st, b := call(t, cl, f.ts.URL, "GET", p, nil, nil)
