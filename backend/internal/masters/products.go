@@ -747,8 +747,9 @@ func gstRates() []string {
 }
 
 // reviewItem is one of this company's items not linked to a product, with the products of the group
-// it could be linked to: active, with the same kind, HSN, GST rate and unit. SameName marks a product
-// whose name equals the item's (ignoring case); it is only a hint, never linked by itself.
+// it could be linked to: active, with the same kind, HSN, GST rate and unit, and not already linked to
+// another item of this company. SameName marks a product whose name equals the item's (ignoring case);
+// it is only a hint, never chosen or linked by itself.
 type reviewItem struct {
 	ID         uuid.UUID   `json:"id"`
 	Code       string      `json:"code"`
@@ -791,7 +792,8 @@ func (h *Handler) linkReview(w http.ResponseWriter, r *http.Request) {
 			                 'sameName', lower(p.name) = lower(i.name)) ORDER BY lower(p.name) = lower(i.name) DESC, p.code)
 			            FROM products p
 			           WHERE p.group_id = $3 AND p.is_active AND p.approval_status = 'approved' AND p.kind = i.kind AND p.hsn_code = i.hsn_code
-			             AND p.gst_rate = i.gst_rate AND p.unit_code = i.unit), '[]'::json)`+where+` ORDER BY i.code LIMIT 100`,
+			             AND p.gst_rate = i.gst_rate AND p.unit_code = i.unit
+			             AND NOT EXISTS (SELECT 1 FROM items x WHERE x.company_id = i.company_id AND x.product_id = p.id)), '[]'::json)`+where+` ORDER BY i.code LIMIT 100`,
 			q.company, search, q.group)
 		if err != nil {
 			return err
@@ -860,6 +862,16 @@ func (h *Handler) linkItem(w http.ResponseWriter, r *http.Request) {
 		if it.linked != nil {
 			return fieldErrors{"itemId": fmt.Sprintf("%s is already linked to a product.", it.code)}
 		}
+		// One item per product in a company: a second item linked to the same product would split
+		// the company's stock and sales of one group product across two items.
+		var other string
+		err = tx.QueryRow(q.ctx, `SELECT code FROM items WHERE company_id = $1 AND product_id = $2 ORDER BY code LIMIT 1`, q.company, pid).Scan(&other)
+		if err == nil {
+			return fieldErrors{"itemId": fmt.Sprintf("This company's item %s is already linked to %s. A company links one item to each product.", other, p.Code)}
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		var diffs []string
 		if it.kind != p.Kind {
 			diffs = append(diffs, fmt.Sprintf("kind %s, product %s", it.kind, p.Kind))
@@ -880,7 +892,10 @@ func (h *Handler) linkItem(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `UPDATE items SET product_id = $2, name = $3 WHERE id = $1`, in.ItemID, pid, p.Name); err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-				return fieldErrors{"itemId": fmt.Sprintf("This company already has an item named %s.", p.Name)}
+				if pgErr.ConstraintName == "items_company_product_key" {
+					return fieldErrors{"itemId": fmt.Sprintf("Another item of this company was just linked to %s. A company links one item to each product.", p.Code)}
+				}
+				return fieldErrors{"itemId": "This item could not take the product's name because of another record. Look at the item again."}
 			}
 			return err
 		}

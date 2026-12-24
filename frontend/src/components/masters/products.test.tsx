@@ -114,6 +114,11 @@ describe("Products", () => {
     const row = (await screen.findByText("ppc cement")).closest("[data-item]") as HTMLElement;
     expect(server.mutations()).toHaveLength(0);
     expect(screen.getByText(/No product with the same HSN, GST and unit/)).toBeTruthy();
+    // A product with the same name is marked, but nothing is chosen until the person picks it.
+    const pick = within(row).getByLabelText("Product for CEM1") as HTMLSelectElement;
+    expect(pick.value).toBe("");
+    expect((within(row).getByRole("button", { name: "Link" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.selectOptions(pick, "p-CEM");
     await userEvent.click(within(row).getByRole("button", { name: "Link" }));
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(/renamed from ppc cement to PPC Cement/)).toBeTruthy();

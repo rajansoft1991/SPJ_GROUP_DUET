@@ -449,8 +449,11 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
-			map[string]string{"code": "Another item already uses this code."})
+		fields := map[string]string{"code": "Another item already uses this code."}
+		if pgErr.ConstraintName == "items_company_product_key" {
+			fields = map[string]string{"productId": "Another item of this company was just made from this group product. A company has one item for each product."}
+		}
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
 		return
 	}
 	if err != nil {
