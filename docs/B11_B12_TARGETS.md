@@ -11,7 +11,7 @@ Owner, 25 December 2026: choose best targets and record them. Cloud synthetic re
 | Response time | No new p95 number. Measure on the approved capacity fixture before sign-off. | Unmeasured. |
 | Audit retention | 8 years (`docs/B05_OWNER_DECISIONS.md`). | Already decided. |
 | Import ceiling | 3000 rows and 500 documents (`backend/internal/csvimport`). | Already in code. |
-| Export | Keep bounded exports and the 12 list-date choices. | F61 and F80 partial proofs already in. |
+| Export | Keep bounded exports and the 12 list-date choices. | F61, `TestF80ListDatesLoad` and `TestF80JournalExport`. |
 | Two API instances | No second process until a measured need. | Deferred to F82. |
 
 ## B12

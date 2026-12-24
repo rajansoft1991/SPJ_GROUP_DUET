@@ -211,6 +211,220 @@ func TestF70SafePolicies(t *testing.T) {
 	}
 }
 
+// TestF69AllocationMethods proves percent and equal allocation, leftover paise stay
+// common, and a closed year refuses a new allocation.
+func TestF69AllocationMethods(t *testing.T) {
+	w := startBooks(t, "f69")
+	today := tax.Today()
+	fy := tax.FiscalYear(today, 4)
+	prevStart := time.Date(today.Year(), 4, 1, 0, 0, 0, 0, time.UTC)
+	if int(today.Month()) < 4 {
+		prevStart = time.Date(today.Year()-1, 4, 1, 0, 0, 0, 0, time.UTC)
+	}
+	prevStart = prevStart.AddDate(-1, 0, 0)
+	prev := tax.FiscalYear(prevStart, 4)
+	prevEnd := prevStart.AddDate(1, 0, -1).Format("2006-01-02")
+	w.startYear(t, w.a, prev)
+	w.startYear(t, w.a, fy)
+
+	postCommon := func(date, year, amount string) string {
+		t.Helper()
+		st, body := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/finance/journals", map[string]any{
+			"companyCommon": true, "date": date, "narration": "Synthetic F69 " + amount,
+			"lines": []map[string]any{{"accountId": w.salary.String(), "debit": amount}, {"accountId": w.common.String(), "credit": amount}},
+		}, map[string]string{"X-Fiscal-Year": year})
+		if st != 201 {
+			t.Fatalf("common journal: %d %s", st, body)
+		}
+		var created struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(body, &created); err != nil || created.ID == "" {
+			t.Fatalf("journal id: %s", body)
+		}
+		if st, body := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/finance/journals/"+created.ID+"/approve", map[string]any{}, map[string]string{"X-Fiscal-Year": year}); st != 200 {
+			t.Fatalf("approve: %d %s", st, body)
+		}
+		return created.ID
+	}
+	listed := func(id string) (residual, allocated string) {
+		t.Helper()
+		st, body := call(t, w.admin, w.ts.URL, "GET", "/c/"+w.a.String()+"/finance/journals/"+id+"/allocations", nil, nil)
+		if st != 200 {
+			t.Fatalf("list: %d %s", st, body)
+		}
+		var out struct {
+			Residual  string `json:"residual"`
+			Allocated string `json:"allocated"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Residual, out.Allocated
+	}
+	reversePosted := func(id string) {
+		t.Helper()
+		st, body := call(t, w.admin, w.ts.URL, "GET", "/c/"+w.a.String()+"/finance/journals/"+id+"/allocations", nil, nil)
+		if st != 200 {
+			t.Fatalf("list before reverse: %d %s", st, body)
+		}
+		var out struct {
+			Allocs []struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+			} `json:"allocations"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range out.Allocs {
+			if a.Status == "posted" {
+				if st, body := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/finance/allocations/"+a.ID+"/reverse",
+					map[string]string{"reason": "Synthetic F69 reverse"}, nil); st != 204 {
+					t.Fatalf("reverse: %d %s", st, body)
+				}
+			}
+		}
+	}
+
+	pctID := postCommon(today.Format("2006-01-02"), fy, "10000.00")
+	if st, body := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/finance/journals/"+pctID+"/allocations", map[string]any{
+		"method": "percent", "date": today.Format("2006-01-02"),
+		"lines": []map[string]any{{"branchId": w.a1.String(), "percent": "60"}, {"branchId": w.a2.String(), "percent": "25"}},
+	}, map[string]string{"X-Fiscal-Year": fy}); st != 201 {
+		t.Fatalf("percent allocate: %d %s", st, body)
+	}
+	if residual, allocated := listed(pctID); residual != "1500.00" || allocated != "8500.00" {
+		t.Fatalf("percent residual %s allocated %s", residual, allocated)
+	}
+	reversePosted(pctID)
+
+	eqID := postCommon(today.Format("2006-01-02"), fy, "10000.01")
+	if st, body := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/finance/journals/"+eqID+"/allocations", map[string]any{
+		"method": "equal", "date": today.Format("2006-01-02"),
+		"lines": []map[string]any{{"branchId": w.a1.String()}, {"branchId": w.a2.String()}},
+	}, map[string]string{"X-Fiscal-Year": fy}); st != 201 {
+		t.Fatalf("equal allocate: %d %s", st, body)
+	}
+	if residual, allocated := listed(eqID); residual != "0.01" || allocated != "10000.00" {
+		t.Fatalf("equal residual %s allocated %s", residual, allocated)
+	}
+
+	closedID := postCommon(prevEnd, prev, "100.00")
+	if st, body := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/finance/closing", map[string]any{"fiscalYear": prev}, map[string]string{"X-Fiscal-Year": fy}); st != 200 {
+		t.Fatalf("close: %d %s", st, body)
+	}
+	if st, body := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/finance/journals/"+closedID+"/allocations", map[string]any{
+		"method": "amount", "date": prevEnd,
+		"lines": []map[string]any{{"branchId": w.a1.String(), "amount": "40.00"}},
+	}, map[string]string{"X-Fiscal-Year": prev}); st != 409 {
+		t.Fatalf("closed year allocate: %d %s", st, body)
+	}
+}
+
+// TestF71toF75SafePolicies proves the recorded F71–F75 choices on synthetic books:
+// no auto pair, in-company stock only, no consolidation rows, company-scoped reports.
+func TestF71toF75SafePolicies(t *testing.T) {
+	w := startBooks(t, "f71")
+	fy := tax.FiscalYear(tax.Today(), 4)
+	w.startYear(t, w.a, fy)
+	w.startYear(t, w.b, fy)
+	today := tax.Today().Format("2006-01-02")
+	ctx := context.Background()
+
+	if st, body := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/finance/journals", map[string]any{
+		"branchId": w.a1.String(), "date": today, "narration": "Synthetic F71 sale",
+		"lines": []map[string]any{
+			{"accountId": w.recvA.String(), "debit": "25.00", "partyId": w.custA.String()},
+			{"accountId": w.sales.String(), "credit": "25.00"},
+		},
+	}, map[string]string{"X-Fiscal-Year": fy}); st != 201 {
+		t.Fatalf("A journal: %d %s", st, body)
+	}
+	var bJournals, bPayments int
+	if err := w.pool.QueryRow(ctx, `SELECT count(*) FROM journal_entries WHERE company_id = $1`, w.b).Scan(&bJournals); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.pool.QueryRow(ctx, `SELECT count(*) FROM payments WHERE company_id = $1`, w.b).Scan(&bPayments); err != nil {
+		t.Fatal(err)
+	}
+	if bJournals != 0 || bPayments != 0 {
+		t.Fatalf("F71 auto-created company B books: journals %d payments %d", bJournals, bPayments)
+	}
+
+	item := uuid.New()
+	if _, err := w.pool.Exec(ctx, `INSERT INTO items (id, company_id, code, name, hsn_code, unit, gst_rate) VALUES ($1, $2, 'F72IT', 'Synthetic item', '2523', 'KGS', 18)`, item, w.a); err != nil {
+		t.Fatal(err)
+	}
+	var bBranch uuid.UUID
+	if err := w.pool.QueryRow(ctx, `SELECT id FROM branches WHERE company_id = $1 LIMIT 1`, w.b).Scan(&bBranch); err != nil {
+		t.Fatal(err)
+	}
+	st, body := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/inventory/adjustments", map[string]any{
+		"branchId": w.a1.String(), "date": today, "reason": "count",
+		"lines": []map[string]any{{"itemId": item.String(), "quantity": "5", "rate": "10"}},
+	}, map[string]string{"X-Fiscal-Year": fy})
+	if st != 201 {
+		t.Fatalf("stock in: %d %s", st, body)
+	}
+	var adj struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &adj); err != nil || adj.ID == "" {
+		t.Fatalf("adjustment id: %s", body)
+	}
+	st, body = call(t, w.admin, w.ts.URL, "GET", "/c/"+w.a.String()+"/inventory/adjustments/"+adj.ID, nil, nil)
+	if st != 200 {
+		t.Fatalf("get adjustment: %d %s", st, body)
+	}
+	var ver struct {
+		Version int `json:"version"`
+	}
+	_ = json.Unmarshal(body, &ver)
+	if st, body := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/inventory/adjustments/"+adj.ID+"/approve", map[string]any{"version": ver.Version}, map[string]string{"X-Fiscal-Year": fy}); st != 200 {
+		t.Fatalf("approve stock: %d %s", st, body)
+	}
+	if st, body := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/inventory/transfers", map[string]any{
+		"branchId": w.a1.String(), "toBranchId": w.a2.String(), "date": today, "reason": "move",
+		"lines": []map[string]any{{"itemId": item.String(), "quantity": "1"}},
+	}, map[string]string{"X-Fiscal-Year": fy}); st != 201 {
+		t.Fatalf("in-company transfer: %d %s", st, body)
+	}
+	if st, body := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/inventory/transfers", map[string]any{
+		"branchId": w.a1.String(), "toBranchId": bBranch.String(), "date": today, "reason": "cross",
+		"lines": []map[string]any{{"itemId": item.String(), "quantity": "1"}},
+	}, map[string]string{"X-Fiscal-Year": fy}); st != 422 && st != 404 && st != 403 {
+		t.Fatalf("cross-company transfer: %d %s", st, body)
+	}
+	var bMoves int
+	if err := w.pool.QueryRow(ctx, `SELECT count(*) FROM stock_moves WHERE company_id = $1`, w.b).Scan(&bMoves); err != nil {
+		t.Fatal(err)
+	}
+	if bMoves != 0 {
+		t.Fatalf("company B stock moved: %d", bMoves)
+	}
+
+	var tables int
+	if err := w.pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name ILIKE '%consolidat%'`).Scan(&tables); err != nil {
+		t.Fatal(err)
+	}
+	if tables != 0 {
+		t.Fatalf("consolidation tables present: %d", tables)
+	}
+
+	if st, body := call(t, w.admin, w.ts.URL, "GET", "/c/"+w.b.String()+"/reports/finance/trial-balance", nil, nil); st != 200 {
+		t.Fatalf("B trial balance: %d %s", st, body)
+	} else if strings.Contains(string(body), "Synthetic F71 sale") || strings.Contains(string(body), w.recvA.String()) {
+		t.Fatalf("B trial balance leaked A: %s", body)
+	}
+	if st, body := call(t, w.clerk, w.ts.URL, "GET", "/c/"+w.a.String()+"/reports/finance/trial-balance", nil, nil); st != 403 {
+		t.Fatalf("clerk trial balance: %d %s", st, body)
+	}
+	if st, body := call(t, w.admin, w.ts.URL, "GET", "/c/"+w.b.String()+"/finance/accounts/"+w.recvA.String()+"/ledger", nil, nil); st != 404 && st != 403 && st != 422 {
+		t.Fatalf("cross-company ledger: %d %s", st, body)
+	}
+}
+
 type booksWorld struct {
 	pool                         *pgxpool.Pool
 	ts                           *httptest.Server
@@ -266,20 +480,20 @@ func startBooks(t *testing.T, tag string) booksWorld {
 	exec(`INSERT INTO business_categories (id, group_id, code, name) VALUES ($1, $2, 'TRADE', 'Trade')`, cat, g)
 	exec(`INSERT INTO business_sub_categories (id, category_id, code, name) VALUES ($1, $2, 'GOODS', 'Goods')`, sub, cat)
 	exec(`INSERT INTO business_types (id, sub_category_id, code, name) VALUES ($1, $2, 'WHOLESALE', 'Wholesale')`, typ, sub)
-	exec(`INSERT INTO business_category_modules (category_id, module_id) SELECT $1, id FROM modules WHERE code IN ('admin', 'finance', 'purchase', 'sales')`, cat)
+	exec(`INSERT INTO business_category_modules (category_id, module_id) SELECT $1, id FROM modules WHERE code IN ('admin', 'finance', 'purchase', 'sales', 'inventory', 'reports')`, cat)
 
 	w := booksWorld{pool: pool}
 	w.a, w.b = uuid.New(), uuid.New()
 	insertCompany(t, pool, w.a, g, strings.ToUpper(tag)+"A", "Synthetic A", typ)
 	insertCompany(t, pool, w.b, g, strings.ToUpper(tag)+"B", "Synthetic B", typ)
-	exec(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code IN ('admin', 'finance', 'purchase', 'sales')`, w.a)
-	exec(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code IN ('admin', 'finance', 'purchase', 'sales')`, w.b)
+	exec(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code IN ('admin', 'finance', 'purchase', 'sales', 'inventory', 'reports')`, w.a)
+	exec(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code IN ('admin', 'finance', 'purchase', 'sales', 'inventory', 'reports')`, w.b)
 	exec(`DELETE FROM company_financial_years WHERE company_id IN ($1, $2)`, w.a, w.b)
 
 	addBranch := func(co uuid.UUID, code string) uuid.UUID {
 		loc, br := uuid.New(), uuid.New()
-		exec(`INSERT INTO locations (id, group_id, company_id, code, name) VALUES ($1, $2, $3, $4, $4)`, loc, g, co, code)
-		exec(`INSERT INTO branches (id, company_id, code, name, location_id) VALUES ($1, $2, $3, $3, $4)`, br, co, code, loc)
+		exec(`INSERT INTO locations (id, group_id, company_id, code, name, address) VALUES ($1, $2, $3, $4, $4, '{"state":"Jharkhand"}')`, loc, g, co, code)
+		exec(`INSERT INTO branches (id, company_id, code, name, location_id, address) VALUES ($1, $2, $3, $3, $4, '{"state":"Jharkhand"}')`, br, co, code, loc)
 		return br
 	}
 	w.a1 = addBranch(w.a, strings.ToUpper(tag)+"1")

@@ -11,4 +11,4 @@ Owner, 25 December 2026: choose the best safe option, record it, then prove it o
 | F74 | Reports stay inside the caller's company and report rights. A restricted user cannot read another company's totals. A multi-type company counts once in company totals. | G4 keeps reporting scope separate from entry mapping. |
 | F75 | Prove the synthetic period on this build: start, post, close, reopen, year carry, bank access, common expense and allocation. Accounting-owner sign-off stays after the pack. No live posting. | F75 asks for a reproducible synthetic reconciliation, not production. |
 
-Proof on this branch: `TestF70SafePolicies` plus the existing F66, F67 and F68 tests.
+Proof on this branch: `TestF70SafePolicies`, `TestF71toF75SafePolicies`, `TestF69AllocationMethods`, plus the existing F66, F67 and F68 tests.

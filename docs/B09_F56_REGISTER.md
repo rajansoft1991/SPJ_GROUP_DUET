@@ -1,6 +1,6 @@
 # F56 · Excel and Master Register
 
-Status: **BLOCKED**.
+Status: **deferred** (owner, 25 December 2026).
 
 The approved redacted T01–T64 requirements register is not in this repository, on `main`, or in GitHub issues. `docs/MASTER_REGISTER.md` is present. `docs/SPJ ERP remaining work.pdf` is an older remaining-work note and does not contain T01–T64.
 
