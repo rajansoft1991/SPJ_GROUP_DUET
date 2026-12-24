@@ -161,7 +161,15 @@ results=()
 
 ok() { pass=$((pass+1)); results+=("PASS $1"); echo "PASS: $1"; }
 bad() { failn=$((failn+1)); results+=("FAIL $1"); echo "FAIL: $1"; }
-check() { local name=$1; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
+check() {
+	local name=$1; shift
+	if "$@"; then ok "$name"; else
+		bad "$name"
+		# The deploy prints only its last lines. A failed check needs the reason deploy.sh wrote.
+		if [ -f "$T/last.log" ]; then echo "---- last deploy log ----"; cat "$T/last.log"; echo "---- end last deploy log ----"; fi
+		if [ -f "${SPJ_VAR:-}/state/FAILED" ]; then echo "---- FAILED ----"; cat "$SPJ_VAR/state/FAILED"; echo "---- end FAILED ----"; fi
+	fi
+}
 
 dcp() { (cd "$SPJ_ROOT/deploy" && . "$P/lib.sh" && spj_env && docker compose "$@"); }
 state() { docker inspect -f '{{.State.Status}}' "${SPJT}-$1-1" 2>/dev/null || echo none; }
@@ -965,10 +973,14 @@ if want interrupt; then
 	kill -9 -- -"$pid" 2>/dev/null; docker ps -q --filter name=${SPJT}-api-run | xargs -r docker kill >/dev/null
 	sleep 2
 	check "interrupted deploy: api and web stay stopped" bash -c "[ \"$(state api)\" != running ] && [ \"$(state web)\" != running ]"
+	check "  the killed deploy leaves the autovacuum pause recorded" grep -qx 'previous=on' "$SPJ_VAR/state/autovacuum-paused"
+	check "  autovacuum stays off after the kill" test "$(dcp exec -T db psql -X -U spj -d spj -Atc 'SHOW autovacuum' < /dev/null)" = off
 	echo "x" >> "$work/docs/ENVIRONMENTS.md"; tip2=$(commit "test: after interrupt")
 	deploy "$tip2" 19
 	check "after an interrupted deploy, new deploys are refused until resolved" grep -q 'interrupted' "$T/last.log"
 	resolve_tty
+	check "  resolve turns autovacuum back on" test "$(dcp exec -T db psql -X -U spj -d spj -Atc 'SHOW autovacuum' < /dev/null)" = on
+	check "  resolve removes the pause record" test ! -e "$SPJ_VAR/state/autovacuum-paused"
 	git -C "$work" rm -q "$(ls "$work"/backend/internal/db/migrations/*infra01_slow.sql)"
 	tip=$(commit "test: slow migration removed")
 	deploy "$tip" 20; check "deploy after the interrupted one is resolved" test "$(current)" = "$tip"
