@@ -202,6 +202,32 @@ func TestProductItemLinking(t *testing.T) {
 	if n := w.count(`SELECT count(*) FROM items WHERE id = $1 AND product_id = $2 AND name = 'PPC Cement'`, a1, id); n != 1 {
 		t.Fatal("A1 item not linked or renamed")
 	}
+	// The review no longer offers a product that this company already linked to another item.
+	_, out = w.call("linker", http.MethodGet, w.a1, "/masters/products/link-review", nil)
+	for _, x := range out["items"].([]any) {
+		if it := x.(map[string]any); it["code"] == "CEM2" && len(it["candidates"].([]any)) != 0 {
+			t.Fatalf("CEM2 still offered a product already linked in A1: %v", it["candidates"])
+		}
+	}
+	// The database itself refuses a second item of A1 for the product, and any change to a linked
+	// item's name, kind, HSN, GST rate or unit, whoever writes it. Its price may still change.
+	sqlA1 := func(stmt string, args ...any) error {
+		return db.InCompanyTx(ctx, w.pool, w.users["groupEditor"], []uuid.UUID{w.a1}, nil, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, stmt, args...)
+			return err
+		})
+	}
+	if err := sqlA1(`UPDATE items SET product_id = $2 WHERE id = $1`, a1b, id); err == nil || !strings.Contains(err.Error(), "items_company_product_key") {
+		t.Fatalf("second link in the database: %v", err)
+	}
+	for _, set := range []string{"name = 'My cement'", "kind = 'service'", "hsn_code = '252321'", "gst_rate = 28", "unit = 'TON'"} {
+		if err := sqlA1(`UPDATE items SET `+set+` WHERE id = $1`, a1); err == nil || !strings.Contains(err.Error(), "keeps its product") {
+			t.Fatalf("linked item %s in the database: %v", set, err)
+		}
+	}
+	if err := sqlA1(`UPDATE items SET sale_price = 390 WHERE id = $1`, a1); err != nil {
+		t.Fatalf("price of a linked item in the database: %v", err)
+	}
 	// Counted across the group; identity locked, classification and status still change.
 	_, out = w.call("pmViewer", http.MethodGet, w.a1, "/masters/products", nil)
 	if p := products(out)[0]; p["linkedItems"] != float64(2) || p["locked"] != true {
@@ -250,6 +276,10 @@ func TestProductItemLinking(t *testing.T) {
 	}
 	if n := w.count(`SELECT count(*) FROM items WHERE id = $1 AND product_id IS NULL AND name = 'PPC Cement'`, a1); n != 1 {
 		t.Fatal("unlink")
+	}
+	// Once unlinked, the item is the company's own again.
+	if err := sqlA1(`UPDATE items SET name = 'PPC cement bag' WHERE id = $1`, a1); err != nil {
+		t.Fatalf("rename after unlink: %v", err)
 	}
 	// No stock moved.
 	if n := w.count(`SELECT count(*) FROM stock_moves m JOIN companies c ON c.id = m.company_id WHERE c.group_id = $1`, w.gA); n != 0 {
