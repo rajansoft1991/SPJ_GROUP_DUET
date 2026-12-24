@@ -399,7 +399,22 @@ export const PRODUCT_ACTION: Record<string, string> = {
   "master.product_unit_changed": "Unit changed",
   "master.product_code_added": "Code added",
   "master.product_code_changed": "Code changed",
+  "master.product_attributes_changed": "Attributes changed",
 };
+
+/** PM-05: a product attribute of the group (grade, variety, quality) with its allowed values. */
+export type ProductAttributeDef = {
+  id: string;
+  code: string;
+  name: string;
+  category: MasterRef | null;
+  active: boolean;
+  version: number;
+  values: { id: string; value: string; active: boolean }[];
+  createdAt: string;
+  updatedAt: string | null;
+};
+export type ProductAttributeChoice = { attribute: ProductAttributeDef; valueId: string | null; value: string | null };
 
 /** PM-04: kinds of other code of a product, with their words. */
 export const PRODUCT_CODE_TYPE: Record<string, string> = {
@@ -445,6 +460,12 @@ export function productChanges(action: string, details: Record<string, unknown>)
     const n = details.itemName as { from?: unknown; to?: unknown } | undefined;
     if (n && typeof n === "object") parts.push(`renamed from ${String(n.from ?? "")} to ${String(n.to ?? "")}`);
     return parts;
+  }
+  if (action === "master.product_attributes_changed") {
+    const changes = (details.attributes ?? {}) as Record<string, { from?: unknown; to?: unknown }>;
+    return Object.entries(changes)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([code, c]) => (String(c?.to ?? "") ? `${code} ${String(c.to)}` : `${code} cleared`));
   }
   if (action === "master.product_code_added" || action === "master.product_code_changed") {
     const parts = [`${PRODUCT_CODE_TYPE[String(details.codeType)] ?? String(details.codeType ?? "")} ${String(details.otherCode ?? "")}`];

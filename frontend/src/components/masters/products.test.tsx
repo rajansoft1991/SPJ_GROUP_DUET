@@ -206,4 +206,45 @@ describe("Products", () => {
     expect(within(dialog).queryByRole("button", { name: "Add code" })).toBeNull();
     expect(productChanges("master.product_code_changed", { codeType: "barcode", otherCode: "8901", active: false })).toEqual(["Barcode 8901", "made inactive"]);
   });
+  it("PM-05: adds an attribute with its values for one category", async () => {
+    server.on("GET", /\/masters\/products\?/, list(EDIT, []));
+    server.on("GET", /\/masters\/products\/attributes$/, { attributes: [], can: EDIT });
+    server.replace("GET", /\/masters\/products\/choices$/, { ...choices, categories: [{ id: "c1", code: "CEMENT", name: "Cement", active: true }] });
+    server.on("POST", /\/masters\/products\/attributes$/, { id: "a1", code: "GRADE", name: "Grade", category: null, active: true, version: 1, values: [], createdAt: "2026-12-24T10:00:00Z", updatedAt: null }, 201);
+    show({ "master.product": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("radio", { name: "Attributes" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Add attribute/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "grade");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Grade");
+    await waitFor(() => expect(within(dialog).getByRole("option", { name: "Cement" })).toBeTruthy());
+    await userEvent.selectOptions(within(dialog).getByLabelText("For"), "c1");
+    await userEvent.type(within(dialog).getByLabelText("Values"), "43, 53{enter}OPC 53");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add attribute" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ code: "GRADE", name: "Grade", categoryId: "c1", values: ["43", "53", "OPC 53"] });
+  });
+
+  it("PM-05: sets a product's value and sends only the changed attribute", async () => {
+    const grade = {
+      id: "a1", code: "GRADE", name: "Grade", category: null, active: true, version: 1, createdAt: "2026-12-24T10:00:00Z", updatedAt: null,
+      values: [{ id: "v43", value: "43", active: true }, { id: "v53", value: "53", active: true }, { id: "vold", value: "33", active: false }],
+    };
+    server.on("GET", /\/masters\/products\?/, list(EDIT, [product()]));
+    server.on("GET", /\/masters\/products\/p-CEM\/attributes$/, { attributes: [{ attribute: grade, valueId: "v43", value: "43" }] });
+    server.on("PUT", /\/masters\/products\/p-CEM\/attributes$/, { attributes: [] });
+    show({ "master.product": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Attributes of CEM-PPC" }));
+    const dialog = screen.getByRole("dialog");
+    const select = (await within(dialog).findByLabelText("Grade")) as HTMLSelectElement;
+    expect(select.value).toBe("v43");
+    expect(within(dialog).queryByRole("option", { name: "33" })).toBeNull();
+    await userEvent.selectOptions(select, "v53");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ values: { a1: "v53" } });
+    expect(productChanges("master.product_attributes_changed", { attributes: { GRADE: { from: "43", to: "53" }, QUALITY: { from: "Premium", to: "" } } })).toEqual([
+      "GRADE 53", "QUALITY cleared",
+    ]);
+  });
 });
