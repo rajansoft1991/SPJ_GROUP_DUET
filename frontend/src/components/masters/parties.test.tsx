@@ -14,6 +14,8 @@ import { balanceWords, gstinCheck, gstinHint, partyChanges, type MasterRights, t
 import type { Action } from "@/lib/types";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+const downloadFile = vi.fn(async () => {});
+vi.mock("@/lib/documents", () => ({ downloadFile }));
 vi.mock("next/link", () => ({ default: ({ href, children, ...p }: { href: string; children: ReactNode }) => <a href={href} {...p}>{children}</a> }));
 
 const { PartiesView } = await import("./parties");
@@ -170,6 +172,10 @@ describe("Parties", () => {
     expect(within(dialog).getByText("₹1,000.00 receivable")).toBeTruthy();
     expect(within(dialog).getByText("₹400.00 payable")).toBeTruthy();
     expect(within(dialog).getByText(/nothing is set off across companies/)).toBeTruthy();
+    await userEvent.type(within(dialog).getByLabelText("From"), "2026-04-01");
+    await userEvent.click(within(dialog).getByRole("button", { name: /Download CSV/ }));
+    await waitFor(() => expect(downloadFile).toHaveBeenCalled());
+    expect((downloadFile.mock.calls[0] as unknown[])[0]).toMatch(/\/masters\/parties\/p1\/ledger\/export\?from=2026-04-01$/);
   });
 
   it("makes this company's customer from a party's registration", async () => {

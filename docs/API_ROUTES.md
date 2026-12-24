@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-436 routes are registered under /api/v1; 21 are in the contract. 109 frontend call sites name a path whose module could not be worked out and are not checked.
+437 routes are registered under /api/v1; 21 are in the contract. 109 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -23,7 +23,7 @@ is a hint, not proof.
 | c/hr | 21 | 0 | 11 |
 | c/inventory | 36 | 0 | 35 |
 | c/manufacturing | 16 | 0 | 13 |
-| c/masters | 66 | 0 | 25 |
+| c/masters | 67 | 0 | 26 |
 | c/me | 1 | 1 | 1 |
 | c/payroll | 15 | 0 | 14 |
 | c/pos | 15 | 0 | 10 |
@@ -249,6 +249,7 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/masters/parties/{partyID}/gstins/{gstinID}` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/masters/parties/{partyID}/history` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/masters/parties/{partyID}/ledger` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/masters/parties/{partyID}/ledger/export` | mfa-ready | company | yes | not yet | components/masters/parties.tsx |
 | POST | `/c/{companyID}/masters/parties/{partyID}/reject` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/masters/parties/{partyID}/submit` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/masters/product-categories` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/masters.ts |

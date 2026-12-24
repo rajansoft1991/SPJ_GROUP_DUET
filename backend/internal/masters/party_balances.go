@@ -55,10 +55,11 @@ func (h *Handler) partyCompanies(q *req, pid uuid.UUID) ([]uuid.UUID, error) {
 
 // ledgerCompanies keeps the companies where the user may read account ledgers for the whole company
 // (finance.account READ) and counts the others.
-func (h *Handler) ledgerCompanies(q *req, companies []uuid.UUID) (allowed []uuid.UUID, hidden int) {
+// With download, the user must also hold finance.account DOWNLOAD there (exports).
+func (h *Handler) ledgerCompanies(q *req, companies []uuid.UUID, download bool) (allowed []uuid.UUID, hidden int) {
 	for _, c := range companies {
 		ps, err := h.engine.Load(q.ctx, q.p, c)
-		if err == nil && ps != nil && ps.Can(resLedger, authz.Read) {
+		if err == nil && ps != nil && ps.Can(resLedger, authz.Read) && (!download || ps.Can(resLedger, authz.Download)) {
 			allowed = append(allowed, c)
 		} else {
 			hidden++
@@ -79,7 +80,7 @@ func (h *Handler) partyBalances(w http.ResponseWriter, r *http.Request) {
 		replyParty(w, r, err)
 		return
 	}
-	allowed, hidden := h.ledgerCompanies(q, companies)
+	allowed, hidden := h.ledgerCompanies(q, companies, false)
 	list := []partyBalance{}
 	if len(allowed) > 0 {
 		err = db.InCompanyTx(q.ctx, h.pool, q.p.UserID, allowed, nil, func(tx pgx.Tx) error {

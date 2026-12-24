@@ -97,81 +97,88 @@ func (h *Handler) partyLedger(w http.ResponseWriter, r *http.Request) {
 		replyParty(w, r, err)
 		return
 	}
-	allowed, hidden := h.ledgerCompanies(q, companies)
-	accounts, lines, truncated := []ledgerAccount{}, []ledgerLine{}, false
-	if len(allowed) > 0 {
-		err = db.InCompanyTx(q.ctx, h.pool, q.p.UserID, allowed, nil, func(tx pgx.Tx) error {
-			const accts = `WITH accts AS (
-				  SELECT company_id, 'customer'::text AS role, id, code, name FROM customers WHERE party_id = $1
-				  UNION ALL
-				  SELECT company_id, 'supplier'::text, id, code, name FROM suppliers WHERE party_id = $1),
-				posted AS (
-				  SELECT l.company_id, l.party_type, l.party_id, e.entry_date, e.posted_at, e.created_at, e.id AS entry_id, l.line_no,
-				         COALESCE(e.entry_no, '') AS entry_no, e.source, e.narration, (l.debit * 100)::bigint AS dr, (l.credit * 100)::bigint AS cr
-				    FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
-				   WHERE e.status <> 'draft' AND e.deleted_at IS NULL AND l.party_id IS NOT NULL)`
-			rows, err := tx.Query(q.ctx, accts+`
-				SELECT c.code, c.short_name, a.role, a.code, a.name,
-				       COALESCE(sum(p.dr - p.cr) FILTER (WHERE p.entry_date < $2), 0)::bigint,
-				       COALESCE(sum(p.dr) FILTER (WHERE p.entry_date BETWEEN $2 AND $3), 0)::bigint,
-				       COALESCE(sum(p.cr) FILTER (WHERE p.entry_date BETWEEN $2 AND $3), 0)::bigint
-				  FROM accts a JOIN companies c ON c.id = a.company_id
-				  LEFT JOIN posted p ON p.company_id = a.company_id AND p.party_type = a.role AND p.party_id = a.id AND p.entry_date <= $3
-				 GROUP BY c.code, c.short_name, a.role, a.code, a.name
-				 ORDER BY c.code, a.role, a.code`, pid, from, to)
-			if err != nil {
-				return err
-			}
-			opening := map[string]int64{}
-			for rows.Next() {
-				var x ledgerAccount
-				var op, dr, cr int64
-				if err := rows.Scan(&x.CompanyCode, &x.CompanyName, &x.Role, &x.Code, &x.Name, &op, &dr, &cr); err != nil {
-					rows.Close()
-					return err
-				}
-				opening[x.CompanyCode+"/"+x.Role+"/"+x.Code] = op
-				x.Opening, x.Debit, x.Credit, x.Closing = tax.Money(op), tax.Money(dr), tax.Money(cr), tax.Money(op+dr-cr)
-				accounts = append(accounts, x)
-			}
-			rows.Close()
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			rows, err = tx.Query(q.ctx, accts+`
-				SELECT to_char(p.entry_date, 'YYYY-MM-DD'), c.code, a.role, a.code, p.entry_no, p.source, p.narration, p.dr, p.cr
-				  FROM accts a JOIN companies c ON c.id = a.company_id
-				  JOIN posted p ON p.company_id = a.company_id AND p.party_type = a.role AND p.party_id = a.id
-				 WHERE p.entry_date BETWEEN $2 AND $3
-				 ORDER BY p.entry_date, c.code, p.posted_at, p.created_at, p.entry_id, p.line_no
-				 LIMIT `+fmt.Sprint(partyLedgerLimit+1), pid, from, to)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			running := opening
-			for rows.Next() {
-				var x ledgerLine
-				var dr, cr int64
-				if err := rows.Scan(&x.Date, &x.CompanyCode, &x.Role, &x.Account, &x.Number, &x.Source, &x.Narration, &dr, &cr); err != nil {
-					return err
-				}
-				if len(lines) == partyLedgerLimit {
-					truncated = true
-					break
-				}
-				key := x.CompanyCode + "/" + x.Role + "/" + x.Account
-				running[key] += dr - cr
-				x.Debit, x.Credit, x.Balance = tax.Money(dr), tax.Money(cr), tax.Money(running[key])
-				lines = append(lines, x)
-			}
-			return rows.Err()
-		})
-		if err != nil {
-			httpx.Internal(w, r, err)
-			return
-		}
+	allowed, hidden := h.ledgerCompanies(q, companies, false)
+	accounts, lines, truncated, err := h.readPartyLedger(q, allowed, pid, from, to, partyLedgerLimit)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"from": from.Format(tax.DateLayout), "to": to.Format(tax.DateLayout),
 		"accounts": accounts, "lines": lines, "truncated": truncated, "hiddenCompanies": hidden})
+}
+
+// readPartyLedger reads the party's accounts and posted lines in the companies given, up to limit lines.
+func (h *Handler) readPartyLedger(q *req, allowed []uuid.UUID, pid uuid.UUID, from, to time.Time, limit int) (accounts []ledgerAccount, lines []ledgerLine, truncated bool, err error) {
+	accounts, lines = []ledgerAccount{}, []ledgerLine{}
+	if len(allowed) == 0 {
+		return accounts, lines, false, nil
+	}
+	err = db.InCompanyTx(q.ctx, h.pool, q.p.UserID, allowed, nil, func(tx pgx.Tx) error {
+		const accts = `WITH accts AS (
+			  SELECT company_id, 'customer'::text AS role, id, code, name FROM customers WHERE party_id = $1
+			  UNION ALL
+			  SELECT company_id, 'supplier'::text, id, code, name FROM suppliers WHERE party_id = $1),
+			posted AS (
+			  SELECT l.company_id, l.party_type, l.party_id, e.entry_date, e.posted_at, e.created_at, e.id AS entry_id, l.line_no,
+			         COALESCE(e.entry_no, '') AS entry_no, e.source, e.narration, (l.debit * 100)::bigint AS dr, (l.credit * 100)::bigint AS cr
+			    FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
+			   WHERE e.status <> 'draft' AND e.deleted_at IS NULL AND l.party_id IS NOT NULL)`
+		rows, err := tx.Query(q.ctx, accts+`
+			SELECT c.code, c.short_name, a.role, a.code, a.name,
+			       COALESCE(sum(p.dr - p.cr) FILTER (WHERE p.entry_date < $2), 0)::bigint,
+			       COALESCE(sum(p.dr) FILTER (WHERE p.entry_date BETWEEN $2 AND $3), 0)::bigint,
+			       COALESCE(sum(p.cr) FILTER (WHERE p.entry_date BETWEEN $2 AND $3), 0)::bigint
+			  FROM accts a JOIN companies c ON c.id = a.company_id
+			  LEFT JOIN posted p ON p.company_id = a.company_id AND p.party_type = a.role AND p.party_id = a.id AND p.entry_date <= $3
+			 GROUP BY c.code, c.short_name, a.role, a.code, a.name
+			 ORDER BY c.code, a.role, a.code`, pid, from, to)
+		if err != nil {
+			return err
+		}
+		opening := map[string]int64{}
+		for rows.Next() {
+			var x ledgerAccount
+			var op, dr, cr int64
+			if err := rows.Scan(&x.CompanyCode, &x.CompanyName, &x.Role, &x.Code, &x.Name, &op, &dr, &cr); err != nil {
+				rows.Close()
+				return err
+			}
+			opening[x.CompanyCode+"/"+x.Role+"/"+x.Code] = op
+			x.Opening, x.Debit, x.Credit, x.Closing = tax.Money(op), tax.Money(dr), tax.Money(cr), tax.Money(op+dr-cr)
+			accounts = append(accounts, x)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows, err = tx.Query(q.ctx, accts+`
+			SELECT to_char(p.entry_date, 'YYYY-MM-DD'), c.code, a.role, a.code, p.entry_no, p.source, p.narration, p.dr, p.cr
+			  FROM accts a JOIN companies c ON c.id = a.company_id
+			  JOIN posted p ON p.company_id = a.company_id AND p.party_type = a.role AND p.party_id = a.id
+			 WHERE p.entry_date BETWEEN $2 AND $3
+			 ORDER BY p.entry_date, c.code, p.posted_at, p.created_at, p.entry_id, p.line_no
+			 LIMIT `+fmt.Sprint(limit+1), pid, from, to)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		running := opening
+		for rows.Next() {
+			var x ledgerLine
+			var dr, cr int64
+			if err := rows.Scan(&x.Date, &x.CompanyCode, &x.Role, &x.Account, &x.Number, &x.Source, &x.Narration, &dr, &cr); err != nil {
+				return err
+			}
+			if len(lines) == limit {
+				truncated = true
+				break
+			}
+			key := x.CompanyCode + "/" + x.Role + "/" + x.Account
+			running[key] += dr - cr
+			x.Debit, x.Credit, x.Balance = tax.Money(dr), tax.Money(cr), tax.Money(running[key])
+			lines = append(lines, x)
+		}
+		return rows.Err()
+	})
+	return accounts, lines, truncated, err
 }

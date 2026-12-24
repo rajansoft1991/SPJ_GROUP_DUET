@@ -121,6 +121,7 @@ func (h *Handler) partyRoutes(r chi.Router) {
 		r.Get("/{partyID}/accounts", h.partyAccounts)
 		r.Get("/{partyID}/balances", h.partyBalances)
 		r.Get("/{partyID}/ledger", h.partyLedger)
+		r.Get("/{partyID}/ledger/export", h.exportPartyLedger)
 		r.Post("/{partyID}/accounts", h.linkAccount)
 		r.Post("/{partyID}/accounts/new", h.newPartyAccount)
 		r.Post("/{partyID}/accounts/{role}/{accountID}/unlink", h.unlinkAccount)
