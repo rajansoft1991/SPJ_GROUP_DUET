@@ -214,7 +214,7 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "group", "group", { key: "group.sub-categories", title: "Business Sub-Category", path: "admin/sub-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Second level inside a business category." }),
   d("admin", "group", "group", { key: "group.types", title: "Type of Business", path: "admin/business-types", resource: "admin.company", icon: Tags, groupOnly: true, description: "Third level, such as Fixed Pump or Wholesale." }),
   d("admin", "group", "group", { key: "group.companies", title: "Company", path: "admin/group-companies", resource: "admin.company", icon: Building2, groupOnly: true, description: "Companies of the group, their types of business and locations." }),
-  d("admin", "group", "group", { key: "group.branches", title: "Branch Location", path: "admin/group-branches", resource: "admin.company", icon: MapPin, groupOnly: true, description: "Branches made once for the group and shared by companies." }),
+  d("admin", "group", "group", { key: "group.branches", title: "Branch Location", path: "admin/group-branches", resource: "admin.company", icon: MapPin, groupOnly: true, description: "Each company's own locations. Two companies at one address keep independent records." }),
   // Administration (company-wide rights only)
   d("admin", "admin", "company", { key: "admin.company", title: "Company settings", path: "admin/company", resource: "admin.company", icon: Building2, description: "Legal details, numbering and defaults." }),
   d("admin", "admin", "company", { key: "admin.branches", title: "This company's branches", path: "admin/branches", resource: "admin.branch", icon: MapPin, description: "Branches, plants, warehouses and stores." }),

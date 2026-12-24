@@ -130,7 +130,7 @@ export type BranchRow = {
   gstin: string;
   isActive: boolean;
   users: number;
-  /** Other companies of the group open at the same location. */
+  /** Always empty after G7: a location belongs to one company. Kept so older screens still parse. */
   sharedWith: string[];
   /** Types of business this company runs at the branch. */
   types: BranchType[];

@@ -20,6 +20,7 @@ import (
 
 	"spjerp/internal/auth"
 	"spjerp/internal/config"
+	spjdb "spjerp/internal/db"
 	"spjerp/internal/g7rehearsal"
 	"spjerp/internal/release"
 	"spjerp/internal/testdb"
@@ -70,6 +71,11 @@ func TestG7Rehearsal(t *testing.T) {
 	if _, err := release.Run(ctx, release.Options{DatabaseURL: dbURL, NoBackup: true, WhileServing: true, RuntimeRole: pc.User, Note: "F15 G7 rehearsal"}); err != nil {
 		t.Fatal(err)
 	}
+	// F47 applies G7 in migration 00064. The F15 rehearsal still proves the conversion against the
+	// shared schema that existed before that migration.
+	if err := spjdb.MigrateTo(dbURL, 63); err != nil {
+		t.Fatal(err)
+	}
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)
@@ -84,15 +90,15 @@ func TestG7Rehearsal(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.MFAForAdmins = false // admin two-step sign-in (on by default since B05 F25) is covered by f25_signin_db_test.go
-	srv, err := newServer(cfg, pool, time.Minute, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ts := httptest.NewServer(srv.router)
-	defer ts.Close()
 
 	w := seedG7World(t, pool)
+	var ts *httptest.Server
+	var super *http.Client
 	login := func(email string) *http.Client {
+		t.Helper()
+		if ts == nil {
+			t.Fatal("API server is not started")
+		}
 		jar, _ := cookiejar.New(nil)
 		cl := &http.Client{Jar: jar}
 		if st, body := call(t, cl, ts.URL, "POST", "/auth/login", map[string]string{"email": email, "password": g7Password}, nil); st != 200 {
@@ -100,9 +106,26 @@ func TestG7Rehearsal(t *testing.T) {
 		}
 		return cl
 	}
-	super := login(w.superEmail)
+	startAPI := func() {
+		t.Helper()
+		if ts != nil {
+			return
+		}
+		srv, err := newServer(cfg, pool, time.Minute, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts = httptest.NewServer(srv.router)
+		super = login(w.superEmail)
+	}
+	defer func() {
+		if ts != nil {
+			ts.Close()
+		}
+	}()
 	editBranch := func(company, branch uuid.UUID, body map[string]any) {
 		t.Helper()
+		startAPI()
 		if st, b := call(t, super, ts.URL, "PUT", fmt.Sprintf("/c/%s/admin/branches/%s", company, branch), body, nil); st != 204 {
 			t.Fatalf("edit branch %s: %d %s", branch, st, b)
 		}
@@ -120,14 +143,13 @@ func TestG7Rehearsal(t *testing.T) {
 		return
 	}
 
-	// 1. Today's shared model: editing Beta's Ranchi address changes Alpha's too.
-	editBranch(w.co["B"], w.br["B-RNC"], map[string]any{"name": "Ranchi", "kind": "head_office",
-		"address": map[string]string{"line1": "1A Main Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}})
-	_, _, aAddr, _, _, _ := branch(w.br["A-RNC"])
-	if !strings.Contains(aAddr, "1A Main Road") {
-		t.Fatalf("expected today's shared model to copy Beta's address to Alpha, got %s", aAddr)
+	// 1. Shared model before conversion: both companies' Ranchi branches point to one location.
+	_, _, _, _, _, aLoc := branch(w.br["A-RNC"])
+	_, _, _, _, _, bLoc := branch(w.br["B-RNC"])
+	if aLoc != bLoc {
+		t.Fatalf("expected today's shared model: Alpha and Beta Ranchi share a location, got %s and %s", aLoc, bLoc)
 	}
-	t.Logf("before conversion (today's shared model): editing Beta Fuels' Ranchi address also changed Alpha Traders' to %s", aAddr)
+	t.Log("before conversion (today's shared model): Alpha and Beta Ranchi share one location row")
 
 	start := g7State(t, pool)
 	history := expectHistory(t, pool, w, "before conversion")
@@ -393,152 +415,28 @@ func TestG7Rehearsal(t *testing.T) {
 	expectState(t, pool, start, "after reversing both groups")
 	t.Log("two groups converted, the first reversed alone: it is back to its start while the second stays converted; reversing the second returns the whole database to its start")
 
-	// F25 throttles activity updates. A slow run crosses the one-second
-	// threshold while a fast run may leave last_used_at unchanged.
-	screenSession := func() (string, time.Time) {
-		t.Helper()
-		var fingerprint string
-		var used time.Time
-		err := pool.QueryRow(ctx, `SELECT
-  md5(string_agg((CASE WHEN u.email=$1 THEN to_jsonb(s)-'last_used_at' ELSE to_jsonb(s) END)::text, ',' ORDER BY s.id)),
-  CASE WHEN count(*) FILTER (WHERE u.email=$1)=1 THEN max(s.last_used_at) FILTER (WHERE u.email=$1) END
-  FROM sessions s JOIN users u ON u.id=s.user_id`, w.superEmail).Scan(&fingerprint, &used)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return fingerprint, used
-	}
-	beforeState, beforeUsed := screenSession()
-	var stepStart time.Time
-	if err := pool.QueryRow(ctx, `SELECT now()`).Scan(&stepStart); err != nil {
+	// After the F15 reverse drill, repair the synthetic ambiguous group, then apply 00064.
+	if _, err := pool.Exec(ctx, `UPDATE branches SET name = l.name FROM locations l WHERE branches.location_id = l.id AND branches.id = $1`, w.br["E-BKR"]); err != nil {
 		t.Fatal(err)
 	}
-	// 7c. The retired original of a split has no branches, so today's location screens let an
-	// administrator edit or delete it. Reversal must then be refused with nothing changed, never
-	// reopen it under a branch; the same for missing or changed rows of the rehearsal's own records.
-	if _, err := g7rehearsal.Convert(ctx, pool, w.group["G1"], g7rehearsal.Options{Actor: "f15-test"}); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE locations SET deleted_at = NULL WHERE id = (SELECT location_id FROM branches WHERE id = $1)`, w.br["E-JSR"]); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT from_location_id, to_location_id FROM g7_branch_moves WHERE branch_id = $1`, w.br["A-RNC"]).Scan(&original, &copyLoc); err != nil {
+	if err := spjdb.Migrate(dbURL); err != nil {
 		t.Fatal(err)
 	}
-	var origRow string
-	if err := pool.QueryRow(ctx, `SELECT l::text FROM locations l WHERE id = $1`, original).Scan(&origRow); err != nil {
+	startAPI()
+	var retiredNow, ownedNow int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE retired_at IS NOT NULL), count(*) FILTER (WHERE company_id IS NOT NULL)
+		FROM locations WHERE group_id = $1`, w.group["G1"]).Scan(&retiredNow, &ownedNow); err != nil {
 		t.Fatal(err)
 	}
-	restoreOriginal := func() {
-		t.Helper()
-		if _, err := pool.Exec(ctx, `UPDATE locations l SET code = o.code, name = o.name, address = o.address, deleted_at = o.deleted_at, deleted_by = o.deleted_by,
-			retired_at = o.retired_at, company_id = o.company_id, group_id = o.group_id FROM (SELECT (($2)::locations).*) o WHERE l.id = $1`, original, origRow); err != nil {
-			t.Fatal(err)
-		}
+	if retiredNow != 2 || ownedNow != 7 {
+		t.Fatalf("production conversion: retired %d owned %d", retiredNow, ownedNow)
 	}
-	groupPath := func(path string) string { return fmt.Sprintf("/c/%s/admin/group%s", w.co["A"], path) }
-	refused := func(what, wantKind string, change func(), undo func()) {
-		t.Helper()
-		change()
-		state := g7State(t, pool)
-		err := g7rehearsal.Reverse(ctx, pool, w.group["G1"], "f15-test")
-		var e g7rehearsal.ErrEdited
-		if !errors.As(err, &e) {
-			t.Fatalf("%s: reversal not refused: %v", what, err)
-		}
-		var got []string
-		for _, f := range e.Findings {
-			got = append(got, f.Kind)
-		}
-		if !strings.Contains(","+strings.Join(got, ",")+",", ","+wantKind+",") {
-			t.Fatalf("%s: want finding %s, got %v", what, wantKind, got)
-		}
-		expectState(t, pool, state, "after the refused reversal ("+what+")")
-		var conv int
-		pool.QueryRow(ctx, `SELECT count(*) FROM g7_conversions WHERE group_id = $1`, w.group["G1"]).Scan(&conv)
-		if conv != 1 {
-			t.Fatalf("%s: conversion record lost", what)
-		}
-		undo()
-		t.Logf("%s: reversal refused (%s), nothing changed", what, strings.Join(got, ", "))
-	}
-	refused("retired Ranchi original renamed through the location screen", "original_changed", func() {
-		if st, b := call(t, super, ts.URL, "PUT", groupPath("/locations/"+original.String()), map[string]any{"code": "RNC", "name": "Ranchi Renamed",
-			"address": map[string]string{"line1": "1 Main Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}}, nil); st != 204 {
-			t.Fatalf("edit original: %d %s", st, b)
-		}
-	}, restoreOriginal)
-	refused("retired Ranchi original deleted through the location screen", "original_deleted", func() {
-		if st, b := call(t, super, ts.URL, "DELETE", groupPath("/locations/"+original.String()), nil, nil); st != 204 {
-			t.Fatalf("delete original: %d %s", st, b)
-		}
-	}, restoreOriginal)
-	refused("retired Ranchi original reopened", "original_changed", func() {
-		if _, err := pool.Exec(ctx, `UPDATE locations SET retired_at = NULL WHERE id = $1`, original); err != nil {
-			t.Fatal(err)
-		}
-	}, restoreOriginal)
-	refused("retired Ranchi original given to a company of the second group", "original_changed", func() {
-		if _, err := pool.Exec(ctx, `UPDATE locations SET company_id = $2 WHERE id = $1`, original, w.co["C"]); err != nil {
-			t.Fatal(err)
-		}
-	}, restoreOriginal)
-	refused("retired Ranchi original moved to the second group", "original_changed", func() {
-		if _, err := pool.Exec(ctx, `UPDATE locations SET group_id = $2 WHERE id = $1`, original, w.group["G2"]); err != nil {
-			t.Fatal(err)
-		}
-	}, restoreOriginal)
-	ghost := uuid.New()
-	refused("split record whose original row is missing", "original_missing", func() {
-		pool.Exec(ctx, `UPDATE g7_splits SET original_location_id = $2 WHERE new_location_id = $1`, copyLoc, ghost)
-	}, func() {
-		pool.Exec(ctx, `UPDATE g7_splits SET original_location_id = $2 WHERE new_location_id = $1`, copyLoc, original)
-	})
-	refused("split record whose company copy is missing", "copy_missing", func() {
-		pool.Exec(ctx, `INSERT INTO g7_splits (new_location_id, original_location_id, group_id, company_id, code, name, address)
-			SELECT $1, original_location_id, group_id, company_id, code, name, address FROM g7_splits WHERE new_location_id = $2`, ghost, copyLoc)
-	}, func() { pool.Exec(ctx, `DELETE FROM g7_splits WHERE new_location_id = $1`, ghost) })
-	refused("moved branch that no longer exists", "branch_missing", func() {
-		pool.Exec(ctx, `INSERT INTO g7_branch_moves (branch_id, group_id, from_location_id, to_location_id) VALUES ($1, $2, $3, $4)`,
-			ghost, w.group["G1"], original, copyLoc)
-	}, func() { pool.Exec(ctx, `DELETE FROM g7_branch_moves WHERE branch_id = $1`, ghost) })
-	if err := g7rehearsal.Reverse(ctx, pool, w.group["G1"], "f15-test"); err != nil {
-		t.Fatal(err)
-	}
-	var badBranches int
-	pool.QueryRow(ctx, `SELECT count(*) FROM branches b JOIN companies c ON c.id = b.company_id LEFT JOIN locations l ON l.id = b.location_id
-		WHERE c.group_id = $1 AND (l.id IS NULL OR l.deleted_at IS NOT NULL OR l.group_id <> c.group_id)`, w.group["G1"]).Scan(&badBranches)
-	if badBranches != 0 {
-		t.Fatalf("%d branch(es) on a missing, deleted or other group's location", badBranches)
-	}
-	// Only the two screen requests can touch the admin's activity clock.
-	// Keep the complete session fingerprint for every conversion/reversal above.
-	screenAfter := g7State(t, pool)
-	nowState, nowUsed := screenSession()
-	if nowState != beforeState || nowUsed.Before(beforeUsed) {
-		t.Fatal("session changed beyond the administrator's activity timestamp")
-	}
-	if nowUsed.After(beforeUsed) {
-		if nowUsed.Before(stepStart) {
-			t.Fatal("session touched before screen requests")
-		}
-		screenAfter["sessions"] = start["sessions"]
-	}
-	if diff := changed(start, screenAfter); len(diff) != 1 || diff[0] != "audit_log (without g7 entries)" {
-		t.Fatalf("after the clean reversal following the refusals: changed %v", diff)
-	}
-	var screenAudit, otherAudit int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action IN ('group.location_updated', 'group.location_deleted') AND entity_id = $1),
-		count(*) FILTER (WHERE action NOT LIKE 'g7.%' AND action NOT IN ('group.location_updated', 'group.location_deleted', 'auth.login'))
-		FROM audit_log WHERE at >= $2`, original.String(), stepStart).Scan(&screenAudit, &otherAudit); err != nil {
-		t.Fatal(err)
-	}
-	if screenAudit != 2 || otherAudit != 0 {
-		t.Fatalf("audit during the refusals: %d location screen entries (want 2), %d others", screenAudit, otherAudit)
-	}
-	t.Log("after the edits were undone the reversal ran cleanly: every branch on an open location of its own group, every table equal to its start apart from the location screen's two audit entries and optional admin activity touch")
+	t.Log("production migration 00064 split the shared locations and kept the retired originals")
 
-	// 8. Convert again and edit each company independently through the real API.
-	if _, err := g7rehearsal.Convert(ctx, pool, w.group["G1"], g7rehearsal.Options{Actor: "f15-test"}); err != nil {
-		t.Fatal(err)
-	}
+	// 8. Edit each company independently through the real API.
 	ac, an, aa, aact, ag, aloc := branch(w.br["A-RNC"])
 	// CODE-LOCK-01 (B04) reconciles B03's F15 step: a code is locked after creation, so Beta's
 	// try to change its Ranchi code (RNC to RNB) is refused at the code field and changes nothing
@@ -686,15 +584,12 @@ func TestG7Rehearsal(t *testing.T) {
 	pool.Exec(ctx, `DELETE FROM locations WHERE name = 'Synthetic code check'`)
 	t.Log("codes: new 3-letter codes (GYA, RNC, PLM) are refused by the CODE-LOCK-01 rule; with 4-character codes Beta cannot reuse its own or its closed PLM1, and Alpha may use PLM1 (unique per company)")
 
-	// 10. A reversal after edits is refused with nothing changed.
-	edited := g7State(t, pool)
-	err = g7rehearsal.Reverse(ctx, pool, w.group["G1"], "f15-test")
-	var ed g7rehearsal.ErrEdited
-	if !errors.As(err, &ed) {
-		t.Fatalf("reversal after edits: %v", err)
+	// 10. Production Down refuses after an independent edit.
+	if downErr := spjdb.MigrateTo(dbURL, 63); downErr == nil {
+		t.Fatal("00064 Down succeeded after an independent edit")
+	} else {
+		t.Logf("00064 Down refused after edits: %v", downErr)
 	}
-	expectState(t, pool, edited, "after the refused reversal")
-	t.Logf("reversal after edits refused, nothing changed: %s", strings.ReplaceAll(err.Error(), "\n", " "))
 }
 
 const g7Password = "Synthetic-G7-Pass-1"

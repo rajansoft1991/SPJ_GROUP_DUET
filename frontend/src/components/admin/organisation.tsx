@@ -266,12 +266,6 @@ export function BranchDialog({
         {/* Editing waits while a save is on its way, so what is sent is what gets marked as saved. */}
         <fieldset disabled={save.isPending} className="m-0 min-w-0 space-y-4 border-0 p-0">
         {general && <Alert tone="error">{general}</Alert>}
-        {branch && branch.sharedWith.length > 0 && (
-          <Alert tone="info">
-            {branch.sharedWith.join(", ")} also work at this location. A new code, name or address changes it for them too; the kind, GSTIN and
-            whether it is open stay this company&apos;s own.
-          </Alert>
-        )}
         <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
           <Field label="Code" htmlFor="br-code" error={branch ? errors.code : codeCheck.error(errors.code)} hint={branch ? CODE_LOCKED : codeHint("branch")}>
             <Input

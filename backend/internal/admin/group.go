@@ -1007,7 +1007,7 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		loc := uuid.Nil
 		if ho.LocationID != nil {
 			var locCode string
-			if err := tx.QueryRow(q.ctx, `SELECT id, code FROM locations WHERE id = $1 AND group_id = $2 AND deleted_at IS NULL`, *ho.LocationID, q.nodes.group.ID).Scan(&loc, &locCode); err != nil {
+			if err := tx.QueryRow(q.ctx, `SELECT id, code FROM locations WHERE id = $1 AND group_id = $2 AND deleted_at IS NULL AND retired_at IS NULL`, *ho.LocationID, q.nodes.group.ID).Scan(&loc, &locCode); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return errLocation{"headOffice.locationId", "Choose a location of this group."}
 				}
@@ -1018,15 +1018,20 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 			if !codes.Conforms(codes.Branch, locCode) {
 				return errLocation{"headOffice.locationId", legacyLocationMsg}
 			}
+			owned, err := ownLocation(q.ctx, tx, id, loc)
+			if err != nil {
+				return err
+			}
+			loc = owned
 		} else {
-			if taken, err := codeTaken(q.ctx, tx, q.nodes.group.ID, ho.Code, uuid.Nil); err != nil {
+			if taken, err := codeTaken(q.ctx, tx, q.nodes.group.ID, id, ho.Code, uuid.Nil); err != nil {
 				return err
 			} else if taken {
 				return errLocation{"headOffice.code", codes.MsgDuplicate}
 			}
 			loc = uuid.Must(uuid.NewV7())
-			if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)`,
-				loc, q.nodes.group.ID, ho.Code, ho.Name, address{City: ho.City, State: ho.State}); err != nil {
+			if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, company_id, code, name, address) VALUES ($1, $2, $3, $4, $5, $6)`,
+				loc, q.nodes.group.ID, id, ho.Code, ho.Name, address{City: ho.City, State: ho.State}); err != nil {
 				return err
 			}
 		}

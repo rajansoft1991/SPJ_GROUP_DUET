@@ -73,7 +73,7 @@ func (h *Handler) groupCodeAvailable(w http.ResponseWriter, r *http.Request) {
 	case "company":
 		cl, scope, sql = codes.Company, q.nodes.group.ID, `SELECT EXISTS (SELECT 1 FROM companies WHERE group_id = $1 AND upper(btrim(code)) = $2)`
 	case "location", "headOffice":
-		cl, scope, sql = codes.Branch, q.nodes.group.ID, `SELECT EXISTS (SELECT 1 FROM locations WHERE group_id = $1 AND upper(btrim(code)) = $2)`
+		cl, scope, sql = codes.Branch, q.nodes.group.ID, `SELECT EXISTS (SELECT 1 FROM locations WHERE group_id = $1 AND company_id IS NULL AND retired_at IS NULL AND upper(btrim(code)) = $2)`
 	default:
 		invalid(w, map[string]string{"level": "Choose category, subCategory, type, company, location or headOffice."})
 		return
@@ -90,7 +90,7 @@ func (h *Handler) groupCodeAvailable(w http.ResponseWriter, r *http.Request) {
 }
 
 // branchCodeAvailable answers for a new branch of the company: GET /branches/code-available?code=.
-// A new branch makes a new location of the group, so the code must be free in both.
+// A new branch makes a new location of this company, so the code must be free in both.
 func (h *Handler) branchCodeAvailable(w http.ResponseWriter, r *http.Request) {
 	if q, ok := h.load(w, r); ok {
 		h.answerBranchCode(w, r, q)
@@ -110,7 +110,7 @@ func (h *Handler) answerBranchCode(w http.ResponseWriter, r *http.Request, q *re
 	taken := false
 	if msg == "" {
 		err := h.pool.QueryRow(q.ctx, `
-			SELECT EXISTS (SELECT 1 FROM locations WHERE group_id = (SELECT group_id FROM companies WHERE id = $1) AND upper(btrim(code)) = $2)
+			SELECT EXISTS (SELECT 1 FROM locations WHERE company_id = $1 AND upper(btrim(code)) = $2)
 			    OR EXISTS (SELECT 1 FROM branches WHERE company_id = $1 AND upper(btrim(code)) = $2)`, q.company, canon).Scan(&taken)
 		if err != nil {
 			httpx.Internal(w, r, err)

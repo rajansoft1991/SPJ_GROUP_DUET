@@ -106,6 +106,48 @@ func Migrate(url string) error {
 	return recordMigrationChecksums(ctx, conn)
 }
 
+// MigrateTo moves the schema to version, up or down. Tests use it to rehearse a change against
+// the schema that existed before a later migration. The same checksum guard as Migrate applies.
+func MigrateTo(url string, version int64) error {
+	sqlDB, err := sql.Open("pgx", url)
+	if err != nil {
+		return err
+	}
+	defer sqlDB.Close()
+	goose.SetBaseFS(migrations)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, migrateLockKey); err != nil {
+		return err
+	}
+	defer conn.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, migrateLockKey)
+	if err := refuseEditedMigrations(ctx, conn); err != nil {
+		return err
+	}
+	current, err := goose.GetDBVersion(sqlDB)
+	if err != nil {
+		return err
+	}
+	switch {
+	case version > current:
+		err = goose.UpTo(sqlDB, "migrations", version)
+	case version < current:
+		err = goose.DownTo(sqlDB, "migrations", version)
+	}
+	if err != nil {
+		return err
+	}
+	return recordMigrationChecksums(ctx, conn)
+}
+
 // txGuards holds, per connection pool, a check that runs first in every transaction WithTx opens
 // on that pool (B05 F26). main registers auth.RecheckInTx for the serving pool, so a signed-in
 // user's rights and session are read again inside the transaction and a change made meanwhile on

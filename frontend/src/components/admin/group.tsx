@@ -81,7 +81,7 @@ export function GroupCompaniesView() {
 
 export function GroupBranchesView() {
   return (
-    <GroupPage title="Branch Location" description="Branches made once for the group, the companies that work at each, and the business each company runs there.">
+    <GroupPage title="Branch Location" description="Each company's own locations. Two companies at one address keep independent records.">
       {(d) => <BranchesView d={d} />}
     </GroupPage>
   );
@@ -293,7 +293,6 @@ function LocationsDialog({ d, company, onClose }: { d: GroupSetup; company: Grou
                     <div className="mt-1">
                       <BranchTypes names={b.types.map((t) => t.name)} />
                     </div>
-                    {b.sharedWith.length > 0 && <div className="text-[0.75rem] text-muted-foreground">Also used by {b.sharedWith.join(", ")}</div>}
                   </div>
                   {data.canEdit && (
                     <Button variant="ghost" size="icon-sm" aria-label={`Edit ${b.name}`} onClick={() => setEditing(b)}>
@@ -880,8 +879,8 @@ function BranchesView({ d }: { d: GroupSetup }) {
         )}
       </Card>
       <p className="text-[0.8125rem] text-muted-foreground">
-        A branch is made once for the group and can be used by several companies. Each company keeps its own stock, bill numbers, GSTIN and
-        accounts there. Taking a company off a branch closes that company&apos;s branch; its records stay.
+        Each company owns its location code, name and address. Two companies can work at the same street address with independent records.
+        Taking a company off a location closes that company&apos;s branch; its records stay.
       </p>
       {editing && <GroupBranchDialog d={d} location={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
       {companiesOf && <BranchCompaniesDialog d={d} location={companiesOf} onClose={() => setCompaniesOf(null)} />}
@@ -924,13 +923,12 @@ export function GroupBranchDialog({ d, location, onClose }: { d: GroupSetup; loc
   const codeCheck = useCodeCheck("branch", code, location ? null : "group/code-available?level=location");
   const general = formError(save.error, ["code", "name", "companyIds", "address.line1", "address.line2", "address.city", "address.state", "address.postalCode"]);
   const addr = (k: keyof Address) => (e: React.ChangeEvent<HTMLInputElement>) => setAddress((a) => ({ ...a, [k]: e.target.value }));
-  const users = location?.companies.filter((c) => c.isActive).map((c) => c.shortName) ?? [];
   return (
     <FormDialog
       open
       onOpenChange={(o) => !o && onClose()}
       title={location ? `Edit ${location.name}` : "Add a branch"}
-      description={location ? undefined : `It is kept once for ${d.group.name}. Tick the companies that work here.`}
+      description={location ? undefined : `Each ticked company gets its own location with this code, name and address.`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -951,7 +949,6 @@ export function GroupBranchDialog({ d, location, onClose }: { d: GroupSetup; loc
         }}
       >
         {general && <Alert tone="error">{general}</Alert>}
-        {users.length > 1 && <Alert tone="info">This changes the branch for {users.join(", ")}.</Alert>}
         <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
           <Field label="Code" htmlFor="gb-code" error={location ? errors.code : codeCheck.error(errors.code)} hint={location ? CODE_LOCKED : codeHint("branch")}>
             <Input

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -258,19 +257,19 @@ func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 				return errLocation{"kind", fmt.Sprintf("%s (%s) is already the head office. Add this location as a branch; to move the head office, use Make head office on it afterwards.", cur.Name, cur.Code)}
 			}
 		}
-		// A new location is kept for the whole group, so other companies can be added to it later.
+		// A new location belongs to this company. Another company at the same address keeps its own row.
 		var group uuid.UUID
 		if err := tx.QueryRow(q.ctx, `SELECT group_id FROM companies WHERE id = $1`, q.company).Scan(&group); err != nil {
 			return err
 		}
-		if taken, err := codeTaken(q.ctx, tx, group, in.code, uuid.Nil); err != nil {
+		if taken, err := codeTaken(q.ctx, tx, group, q.company, in.code, uuid.Nil); err != nil {
 			return err
 		} else if taken {
 			return errLocation{"code", codes.MsgDuplicate}
 		}
 		loc := uuid.Must(uuid.NewV7())
-		if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)`,
-			loc, group, in.code, in.Name, addr); err != nil {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, company_id, code, name, address) VALUES ($1, $2, $3, $4, $5, $6)`,
+			loc, group, q.company, in.code, in.Name, addr); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx,
@@ -345,34 +344,18 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		if err != nil {
 			return err
 		}
-		// The location's code, name and address are copied to every company there, so all of
-		// them are locked, in id order, with this one.
-		rows, err := tx.Query(q.ctx, `SELECT DISTINCT company_id FROM branches WHERE location_id = $1`, loc)
-		if err != nil {
-			return err
-		}
-		companies, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-		if err != nil {
-			return err
-		}
-		if !slices.Contains(companies, q.company) {
-			companies = append(companies, q.company)
-		}
-		if err := lockCompanies(q.ctx, tx, companies); err != nil {
+		if err := lockCompany(q.ctx, tx, q.company); err != nil {
 			return err
 		}
 		var oldName, oldKind, oldCode, short string
 		var oldActive bool
 		var locAddr []byte
-		var shared []string
 		err = tx.QueryRow(q.ctx, `
-			SELECT b.name, b.kind, b.is_active, b.code, l.address, c.short_name,
-			       COALESCE((SELECT array_agg(oc.short_name ORDER BY oc.short_name) FROM branches o JOIN companies oc ON oc.id = o.company_id
-			                  WHERE o.location_id = b.location_id AND o.id <> b.id), '{}')
+			SELECT b.name, b.kind, b.is_active, b.code, l.address, c.short_name
 			  FROM branches b JOIN locations l ON l.id = b.location_id JOIN companies c ON c.id = b.company_id
 			 WHERE b.id = $1 AND b.company_id = $2
 			   FOR UPDATE OF b`,
-			bid, q.company).Scan(&oldName, &oldKind, &oldActive, &oldCode, &locAddr, &short, &shared)
+			bid, q.company).Scan(&oldName, &oldKind, &oldActive, &oldCode, &locAddr, &short)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound
 		}
@@ -386,12 +369,7 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		}
 		var oldAddr address
 		_ = json.Unmarshal(locAddr, &oldAddr)
-		// The name and address belong to the location, which other companies may also use.
 		locChanged := in.Name != oldName || in.Address != oldAddr
-		if locChanged && len(shared) > 0 && !q.actor.can(q.nodes.group, "admin.company", authz.Edit) {
-			return errLocation{"name", "This location is also used by " + strings.Join(shared, ", ") +
-				". Only a group administrator can change its name or address."}
-		}
 		active := oldActive
 		if in.IsActive != nil {
 			active = *in.IsActive
