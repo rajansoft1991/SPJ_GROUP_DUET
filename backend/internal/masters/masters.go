@@ -16,8 +16,10 @@ package masters
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"regexp"
 	"strings"
@@ -192,7 +194,34 @@ type Unit struct {
 	UpdatedAt *time.Time `json:"updatedAt"`
 	// Version goes up by one with each change. A change names the version it was made from.
 	Version int `json:"version"`
+	unitDefinition
 }
+
+// unitDefinition is what a unit measures (UM-02): its dimension, its exact factor to the
+// dimension's base (kg, L, m, m², items) and its decimals. Nil dimension means unknown.
+type unitDefinition struct {
+	Dimension  *string `json:"dimension"`
+	BaseFactor *string `json:"baseFactor"`
+	Decimals   *int    `json:"decimals"`
+	// Standard: the definition is the project's own seeded one, not set by a person.
+	Standard bool `json:"standard"`
+	// GroupItems and Packs count what uses the unit in every company of the group. Once either is
+	// above zero a known dimension and factor are locked.
+	GroupItems int  `json:"groupItems"`
+	Packs      int  `json:"packs"`
+	Locked     bool `json:"locked"`
+}
+
+// unitDefinitionSQL reads unitDefinition for the unit u (with the lateral use counts n).
+const unitDefinitionSQL = `u.dimension, trim_scale(u.base_factor)::text, u.decimals,
+	(u.dimension IS NOT NULL AND u.dimension_set_by IS NULL), n.items, n.packs`
+const unitUsesJoin = ` CROSS JOIN LATERAL um02_unit_uses(u.group_id, u.code) n`
+
+func (d *unitDefinition) scanTargets() []any {
+	return []any{&d.Dimension, &d.BaseFactor, &d.Decimals, &d.Standard, &d.GroupItems, &d.Packs}
+}
+
+func (d *unitDefinition) settle() { d.Locked = d.Dimension != nil && d.GroupItems+d.Packs > 0 }
 
 func (h *Handler) listUnits(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
@@ -210,8 +239,8 @@ func (h *Handler) listUnits(w http.ResponseWriter, r *http.Request) {
 	err := h.tx(q, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
 			SELECT u.id, u.code, u.name, u.sort_order, u.is_active,
-			       (SELECT count(*) FROM items i WHERE i.unit = u.code), u.updated_at, u.version
-			  FROM units_of_measure u
+			       (SELECT count(*) FROM items i WHERE i.unit = u.code), u.updated_at, u.version, `+unitDefinitionSQL+`
+			  FROM units_of_measure u`+unitUsesJoin+`
 			 WHERE u.group_id = $1
 			   AND ($2 = 'all' OR u.is_active = ($2 = 'active'))
 			   AND ($3 = '' OR u.code ILIKE $3 || '%' OR u.name ILIKE '%' || $3 || '%')
@@ -221,7 +250,9 @@ func (h *Handler) listUnits(w http.ResponseWriter, r *http.Request) {
 		}
 		list, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Unit, error) {
 			var u Unit
-			err := r.Scan(&u.ID, &u.Code, &u.Name, &u.SortOrder, &u.Active, &u.Items, &u.UpdatedAt, &u.Version)
+			err := r.Scan(append([]any{&u.ID, &u.Code, &u.Name, &u.SortOrder, &u.Active, &u.Items, &u.UpdatedAt, &u.Version},
+				u.scanTargets()...)...)
+			u.settle()
 			return u, err
 		})
 		if err != nil {
@@ -345,11 +376,18 @@ func (h *Handler) createUnit(w http.ResponseWriter, r *http.Request) {
 // unitChange is a change to one unit. Only the fields sent are changed: a status change leaves
 // the name as it is now, and a rename leaves the status. Version is the version the change was
 // made from; a change from an older version is refused (409) with the unit as it is now.
+//
+// UM-02: dimension, baseFactor and decimals follow the same rule. Left out, they stay as they are;
+// sent as null, they are cleared (a dimension and its factor together); dimension and baseFactor are
+// always sent together.
 type unitChange struct {
-	Code     *string `json:"code"`
-	Name     *string `json:"name"`
-	IsActive *bool   `json:"isActive"`
-	Version  *int    `json:"version"`
+	Code       *string         `json:"code"`
+	Name       *string         `json:"name"`
+	IsActive   *bool           `json:"isActive"`
+	Version    *int            `json:"version"`
+	Dimension  json.RawMessage `json:"dimension"`
+	BaseFactor json.RawMessage `json:"baseFactor"`
+	Decimals   json.RawMessage `json:"decimals"`
 }
 
 // unitState is a unit as it is now, as sent back after a change or with a conflict.
@@ -359,7 +397,84 @@ type unitState struct {
 	Name    string    `json:"name"`
 	Active  bool      `json:"active"`
 	Version int       `json:"version"`
+	unitDefinition
 }
+
+// Dimensions are what a unit can measure, with the base its factor counts in.
+var Dimensions = map[string]string{"mass": "kilograms", "volume": "litres", "length": "metres", "area": "square metres", "count": "single items (NOS)"}
+
+var factorText = regexp.MustCompile(`^[0-9]{1,18}(\.[0-9]{1,12})?$`)
+
+// exactFactor checks a base factor: a number above 0 with up to 12 decimals and 18 whole digits,
+// read as an exact fraction and never as a float. It returns the shortest form (0.0010 → 0.001).
+func exactFactor(raw string) (string, bool) {
+	t := strings.TrimSpace(raw)
+	if !factorText.MatchString(t) {
+		return "", false
+	}
+	r, ok := new(big.Rat).SetString(t)
+	if !ok || r.Sign() <= 0 {
+		return "", false
+	}
+	out := r.FloatString(12)
+	return strings.TrimRight(strings.TrimRight(out, "0"), "."), true
+}
+
+// definitionChange is the UM-02 part of a unit change, checked before any database work.
+type definitionChange struct {
+	setDefinition bool    // dimension and factor were sent
+	dimension     *string // nil: clear
+	factor        *string
+	setDecimals   bool
+	decimals      *int // nil: clear
+}
+
+func (in *unitChange) definition() (definitionChange, map[string]string) {
+	var d definitionChange
+	f := map[string]string{}
+	isNull := func(m json.RawMessage) bool { return strings.TrimSpace(string(m)) == "null" }
+	if len(in.Dimension) > 0 || len(in.BaseFactor) > 0 {
+		d.setDefinition = true
+		switch {
+		case len(in.Dimension) > 0 && isNull(in.Dimension) && (len(in.BaseFactor) == 0 || isNull(in.BaseFactor)):
+			// clear both
+		case len(in.Dimension) == 0 || isNull(in.Dimension):
+			f["dimension"] = "Choose what the unit measures: mass, volume, length, area or count."
+		default:
+			var dim string
+			if json.Unmarshal(in.Dimension, &dim) != nil || Dimensions[dim] == "" {
+				f["dimension"] = "Choose what the unit measures: mass, volume, length, area or count."
+				break
+			}
+			d.dimension = &dim
+			var raw string
+			if len(in.BaseFactor) == 0 || isNull(in.BaseFactor) || json.Unmarshal(in.BaseFactor, &raw) != nil {
+				f["baseFactor"] = fmt.Sprintf("Enter how many %s one unit is, like 50 or 0.001.", Dimensions[dim])
+				break
+			}
+			if v, ok := exactFactor(raw); ok {
+				d.factor = &v
+			} else {
+				f["baseFactor"] = fmt.Sprintf("Enter how many %s one unit is: a number above 0 with up to 12 decimals, like 50 or 0.001.", Dimensions[dim])
+			}
+		}
+	}
+	if len(in.Decimals) > 0 {
+		d.setDecimals = true
+		if !isNull(in.Decimals) {
+			var n int
+			if json.Unmarshal(in.Decimals, &n) != nil || n < 0 || n > 3 {
+				f["decimals"] = "Choose 0 to 3 decimals."
+			} else {
+				d.decimals = &n
+			}
+		}
+	}
+	return d, f
+}
+
+func sameText(a, b *string) bool { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
+func sameInt(a, b *int) bool     { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
 
 type conflict struct{ now unitState }
 
@@ -379,8 +494,13 @@ func (h *Handler) updateUnit(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusBadRequest, "version_required", "Open the unit again and repeat the change.")
 		return
 	}
-	if in.Name == nil && in.IsActive == nil {
-		httpx.Fail(w, http.StatusBadRequest, "nothing_to_change", "Send a new name or a new status.")
+	def, df := in.definition()
+	if in.Name == nil && in.IsActive == nil && !def.setDefinition && !def.setDecimals {
+		httpx.Fail(w, http.StatusBadRequest, "nothing_to_change", "Send a new name, status, dimension or decimals.")
+		return
+	}
+	if len(df) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", df)
 		return
 	}
 	if in.Name != nil {
@@ -398,11 +518,13 @@ func (h *Handler) updateUnit(w http.ResponseWriter, r *http.Request) {
 		var old unitState
 		// The group filter and the row policy both keep other groups' units out. The row lock makes
 		// the version check and the write one step: a second change waits, then sees the new version.
-		if err := tx.QueryRow(q.ctx, `SELECT id, code, name, is_active, version FROM units_of_measure
-			 WHERE id = $1 AND group_id = $2 FOR UPDATE`,
-			id, q.group).Scan(&old.ID, &old.Code, &old.Name, &old.Active, &old.Version); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT u.id, u.code, u.name, u.is_active, u.version, `+unitDefinitionSQL+`
+			  FROM units_of_measure u`+unitUsesJoin+`
+			 WHERE u.id = $1 AND u.group_id = $2 FOR UPDATE OF u`,
+			id, q.group).Scan(append([]any{&old.ID, &old.Code, &old.Name, &old.Active, &old.Version}, old.scanTargets()...)...); err != nil {
 			return err
 		}
+		old.settle()
 		can, err := q.rights(tx)
 		if err != nil {
 			return err
@@ -420,25 +542,65 @@ func (h *Handler) updateUnit(w http.ResponseWriter, r *http.Request) {
 		if in.IsActive != nil {
 			now.Active = *in.IsActive
 		}
+		if def.setDefinition {
+			now.Dimension, now.BaseFactor = def.dimension, def.factor
+		}
+		if def.setDecimals {
+			now.Decimals = def.decimals
+		}
 		nameChanged, activeChanged := now.Name != old.Name, now.Active != old.Active
-		if !nameChanged && !activeChanged {
+		definitionChanged := !sameText(now.Dimension, old.Dimension) || !sameText(now.BaseFactor, old.BaseFactor)
+		decimalsChanged := !sameInt(now.Decimals, old.Decimals)
+		if !nameChanged && !activeChanged && !definitionChanged && !decimalsChanged {
 			now = old // nothing to save: no write, so the last editor, time, version and history stay true
 			return nil
 		}
 		if *in.Version != old.Version {
 			return conflict{now: old}
 		}
+		// A known dimension and factor are locked once anything uses the unit: an item's stock or a
+		// packing size was entered on that meaning. Setting one for the first time stays allowed.
+		if definitionChanged && old.Locked {
+			return fieldErrors{"dimension": fmt.Sprintf("%s is used by %d items and %d packing sizes in the group, so what it measures can no longer change.",
+				old.Code, old.GroupItems, old.Packs)}
+		}
+		if decimalsChanged && now.Decimals != nil {
+			var code, qty string
+			err := tx.QueryRow(q.ctx, `SELECT code, trim_scale(quantity)::text FROM packing_sizes
+				 WHERE group_id = $1 AND unit_code = $2 AND scale(trim_scale(quantity)) > $3 ORDER BY code LIMIT 1`,
+				q.group, old.Code, *now.Decimals).Scan(&code, &qty)
+			if err == nil {
+				return fieldErrors{"decimals": fmt.Sprintf("Packing size %s has %s %s, which needs more decimals. Change that packing size first.", code, qty, old.Code)}
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
 		if err := tx.QueryRow(q.ctx, `UPDATE units_of_measure
-			   SET name = $2, is_active = $3, updated_by = $4, updated_at = now(), version = version + 1
+			   SET name = $2, is_active = $3, updated_by = $4, updated_at = now(), version = version + 1,
+			       dimension = $5, base_factor = $6::numeric, decimals = $7,
+			       dimension_set_by = CASE WHEN $8 THEN $4 ELSE dimension_set_by END,
+			       dimension_set_at = CASE WHEN $8 THEN now() ELSE dimension_set_at END
 			 WHERE id = $1 RETURNING version`,
-			id, now.Name, now.Active, q.p.UserID).Scan(&now.Version); err != nil {
+			id, now.Name, now.Active, q.p.UserID, now.Dimension, now.BaseFactor, now.Decimals, definitionChanged).Scan(&now.Version); err != nil {
 			return err
 		}
+		if definitionChanged {
+			now.Standard = false
+		}
+		now.settle()
 		// One entry per change, naming every field that changed.
 		details := map[string]any{"code": old.Code, "version": now.Version}
 		action := "master.uom_updated"
 		if nameChanged {
 			details["name"] = map[string]string{"from": old.Name, "to": now.Name}
+		}
+		if definitionChanged {
+			details["dimension"] = map[string]*string{"from": old.Dimension, "to": now.Dimension}
+			details["baseFactor"] = map[string]*string{"from": old.BaseFactor, "to": now.BaseFactor}
+		}
+		if decimalsChanged {
+			details["decimals"] = map[string]*int{"from": old.Decimals, "to": now.Decimals}
 		}
 		if activeChanged {
 			details["active"] = map[string]bool{"from": old.Active, "to": now.Active}

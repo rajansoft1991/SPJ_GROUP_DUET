@@ -18,8 +18,9 @@
 -- can set the dimension of an unknown unit later; that change is audited.
 --
 -- No item, stock movement, document or packing size quantity changes. Stock stays in each item's own
--- unit. The dimension of a unit that a packing size uses can no longer change (it can still be set
--- once, from unknown); that rule is in the application, which locks the unit row while it checks.
+-- unit. A known dimension and factor of a unit that an item or a packing size uses can no longer
+-- change (an unknown one can still be set once); that rule is in the application, which locks the
+-- unit row while it checks. Decimals apply to packing sizes; stock and documents keep their own limit.
 
 -- +goose Up
 ALTER TABLE units_of_measure
@@ -69,7 +70,35 @@ END
 $$;
 -- +goose StatementEnd
 
+-- um02_unit_uses counts what uses a unit across every company of its group: items (each company
+-- sees only its own items through row security) and packing sizes. A unit's dimension and factor
+-- lock once anything uses it. It answers only for a group the caller's companies belong to, so it
+-- tells nothing about another group. It returns counts only, never a row.
+-- +goose StatementBegin
+CREATE FUNCTION um02_unit_uses(p_group uuid, p_code text, OUT items bigint, OUT packs bigint)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE session_companies text := current_setting('app.company_ids', true);
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM companies c
+                  WHERE c.group_id = p_group AND c.id = ANY (NULLIF(session_companies, '')::uuid[])) THEN
+    RAISE EXCEPTION 'um02_unit_uses: group outside the session' USING ERRCODE = '42501';
+  END IF;
+  -- Items are row-secured per company; count them for every company of this one group, then put
+  -- the session's own company list back.
+  PERFORM set_config('app.company_ids',
+    COALESCE((SELECT '{' || string_agg(id::text, ',') || '}' FROM companies WHERE group_id = p_group), ''), true);
+  SELECT count(*) INTO items FROM items i JOIN companies c ON c.id = i.company_id
+   WHERE c.group_id = p_group AND i.unit = p_code;
+  SELECT count(*) INTO packs FROM packing_sizes s WHERE s.group_id = p_group AND s.unit_code = p_code;
+  PERFORM set_config('app.company_ids', COALESCE(session_companies, ''), true);
+END
+$$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION um02_unit_uses(uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION um02_unit_uses(uuid, text) TO erp_app;
+
 -- +goose Down
+DROP FUNCTION um02_unit_uses(uuid, text);
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION seed_units_of_new_group() RETURNS trigger LANGUAGE plpgsql AS $f$
 BEGIN
