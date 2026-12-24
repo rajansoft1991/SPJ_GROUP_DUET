@@ -122,6 +122,20 @@ describe("Units of measure", () => {
     expect(server.mutations()).toEqual([expect.objectContaining({ method: "POST", path: "/c/c-sdfa/masters/units", body: { code: "BOX", name: "Boxes" } })]);
   });
 
+  it("D4: a lost reply that already saved the unit is not shown as a conflict on retry", async () => {
+    server.on("GET", /\/masters\/units\?/, list(EDIT));
+    server.on("POST", /\/masters\/units$/, { error: { code: "validation", message: "Check the form.", fields: { code: "The group already has the unit BOX." } } }, 422);
+    show(<UnitsView />);
+    await userEvent.click(await screen.findByRole("button", { name: /Add unit/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "box");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Boxes");
+    server.replace("GET", /\/masters\/units\?/, list(EDIT, [unit("NOS", "Numbers", true, 4), unit("KGS", "Kilograms"), unit("BOX", "Boxes")]));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(server.mutations()).toHaveLength(1);
+  });
+
   it("keeps the typed unit after a failed save, and can save again", async () => {
     server.on("GET", /\/masters\/units\?/, list(EDIT));
     server.on("POST", /\/masters\/units$/, { error: { code: "internal", message: "Try again." } }, 500);

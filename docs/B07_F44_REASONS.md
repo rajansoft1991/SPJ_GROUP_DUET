@@ -6,4 +6,4 @@ Reasons are counted in Unicode letters. `httpx.CharCount` is used by head office
 
 The Units form ignores a second submit while a save is pending and locks the fields. Frontend `masters` tests for D4 passed: repeated Enter sends one rename and one new unit.
 
-A lost response is not re-proved in this note. The server still keeps one unit for one code.
+A lost reply that already saved the unit is treated as that save when the retry finds the same code and name. A genuine duplicate with a different or missing unit still shows the field error. Frontend `masters` test `D4: a lost reply that already saved the unit is not shown as a conflict on retry` passed.

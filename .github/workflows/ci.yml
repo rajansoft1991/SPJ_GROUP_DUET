@@ -204,6 +204,16 @@ jobs:
           ../scripts/ci/require-ran.sh f44.log TestF44ReasonBoundaries
           go test -count=1 -v -run '^TestF41SalesApprovalAtomic$' ./cmd/api/ | tee f41.log
           ../scripts/ci/require-ran.sh f41.log TestF41SalesApprovalAtomic
+          go test -count=1 -v -run '^TestF41OtherPostingPathsAtomic$' ./cmd/api/ | tee f41p.log
+          ../scripts/ci/require-ran.sh f41p.log TestF41OtherPostingPathsAtomic
+          go test -count=1 -v -run '^TestF42TransferNumberDesign$' ./cmd/api/ | tee f42.log
+          ../scripts/ci/require-ran.sh f42.log TestF42TransferNumberDesign
+          go test -count=1 -v -run '^TestF43POSNumberLengths$' ./internal/pos/ | tee f43len.log
+          ../scripts/ci/require-ran.sh f43len.log TestF43POSNumberLengths
+          go test -count=1 -v -run '^TestF43POSNumbersLive$' ./cmd/api/ | tee f43.log
+          ../scripts/ci/require-ran.sh f43.log TestF43POSNumbersLive
+          go test -count=1 -v -run '^TestF45LedgerStockReconcile$' ./cmd/api/ | tee f45.log
+          ../scripts/ci/require-ran.sh f45.log TestF45LedgerStockReconcile
       - name: Migrations and demo seed on PostgreSQL 17
         env:
           APP_ENV: development
