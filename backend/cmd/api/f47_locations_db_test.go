@@ -50,7 +50,7 @@ func TestF47CompanyLocations(t *testing.T) {
 	if _, err := release.Run(ctx, release.Options{DatabaseURL: dbURL, NoBackup: true, WhileServing: true, RuntimeRole: pc.User, Note: "F47 locations"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := spjdb.MigrateTo(dbURL, 63); err != nil {
+	if err := spjdb.MigrateTo(dbURL, 65); err != nil {
 		t.Fatal(err)
 	}
 
@@ -125,7 +125,7 @@ func TestF47CompanyLocations(t *testing.T) {
 	defer adm.Exec(context.Background(), "DROP DATABASE IF EXISTS "+clone+" WITH (FORCE)")
 	cu, _ := url.Parse(dbURL)
 	cu.Path = "/" + clone
-	if err := spjdb.MigrateTo(cu.String(), 63); err != nil {
+	if err := spjdb.MigrateTo(cu.String(), 65); err != nil {
 		t.Fatal(err)
 	}
 	if err := spjdb.Migrate(cu.String()); err != nil {

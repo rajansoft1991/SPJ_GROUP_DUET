@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-438 routes are registered under /api/v1; 21 are in the contract. 93 frontend call sites name a path whose module could not be worked out and are not checked.
+451 routes are registered under /api/v1; 21 are in the contract. 97 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -21,9 +21,9 @@ is a hint, not proof.
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 46 | 0 | 45 |
 | c/hr | 21 | 0 | 11 |
-| c/inventory | 35 | 0 | 34 |
+| c/inventory | 36 | 0 | 35 |
 | c/manufacturing | 16 | 0 | 13 |
-| c/masters | 36 | 0 | 23 |
+| c/masters | 42 | 0 | 23 |
 | c/me | 1 | 1 | 1 |
 | c/payroll | 15 | 0 | 14 |
 | c/pos | 15 | 0 | 10 |
@@ -31,7 +31,7 @@ is a hint, not proof.
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 13 | 0 | 10 |
 | c/sales | 68 | 0 | 47 |
-| g | 33 | 0 | 1 |
+| g | 39 | 0 | 1 |
 | health | 3 | 3 | 1 |
 | me | 9 | 9 | 9 |
 
@@ -188,6 +188,7 @@ is a hint, not proof.
 | GET | `/c/{companyID}/inventory/items` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/inventory/items.tsx |
 | POST | `/c/{companyID}/inventory/items` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/inventory/items.tsx |
 | GET | `/c/{companyID}/inventory/items/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx, components/inventory/items.tsx |
+| GET | `/c/{companyID}/inventory/items/group-products` | mfa-ready | company | yes | not yet | components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx, components/inventory/items.tsx |
 | POST | `/c/{companyID}/inventory/items/import` | mfa-ready | company | yes | not yet | components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx, components/inventory/items.tsx |
 | GET | `/c/{companyID}/inventory/items/import/template` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/inventory/items/{itemID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx, components/inventory/items.tsx |
@@ -253,9 +254,15 @@ is a hint, not proof.
 | GET | `/c/{companyID}/masters/products/choices` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/masters/products/link-review` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/masters/products/{productID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
+| GET | `/c/{companyID}/masters/products/{productID}/codes` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/products/{productID}/codes` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/masters/products/{productID}/codes/{codeID}` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/masters/products/{productID}/history` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/masters/products/{productID}/links` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/masters/products/{productID}/links/{itemID}/unlink` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/masters/products/{productID}/units` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/products/{productID}/units` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/masters/products/{productID}/units/{unitID}` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/masters/session` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
 | GET | `/c/{companyID}/masters/units` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
 | POST | `/c/{companyID}/masters/units` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
@@ -457,7 +464,13 @@ is a hint, not proof.
 | POST | `/g/{groupID}/masters/products` | mfa-ready | group | yes | not yet | none found |
 | GET | `/g/{groupID}/masters/products/choices` | mfa-ready | group | yes | not yet | none found |
 | PUT | `/g/{groupID}/masters/products/{productID}` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/products/{productID}/codes` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/products/{productID}/codes` | mfa-ready | group | yes | not yet | none found |
+| PUT | `/g/{groupID}/masters/products/{productID}/codes/{codeID}` | mfa-ready | group | yes | not yet | none found |
 | GET | `/g/{groupID}/masters/products/{productID}/history` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/products/{productID}/units` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/products/{productID}/units` | mfa-ready | group | yes | not yet | none found |
+| PUT | `/g/{groupID}/masters/products/{productID}/units/{unitID}` | mfa-ready | group | yes | not yet | none found |
 | GET | `/g/{groupID}/masters/session` | mfa-ready | group | yes | not yet | app/g/[groupId]/layout.tsx |
 | GET | `/g/{groupID}/masters/units` | mfa-ready | group | yes | not yet | none found |
 | POST | `/g/{groupID}/masters/units` | mfa-ready | group | yes | not yet | none found |

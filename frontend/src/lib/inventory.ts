@@ -9,6 +9,17 @@ export * from "./documents";
 
 export type ItemKind = "goods" | "service";
 
+/** A group product a new item can be made from (PM-02). */
+export type GroupProductChoice = {
+  id: string;
+  code: string;
+  name: string;
+  kind: ItemKind;
+  hsn: string;
+  gstRate: string;
+  unit: string;
+};
+
 export type Item = {
   id: string;
   code: string;
@@ -28,6 +39,8 @@ export type Item = {
   low: boolean;
   /** Has stock movements: kind and unit are fixed. */
   moved: boolean;
+  /** The group product this item is linked to; its name, kind, HSN, GST rate and unit are then set in Product Master. */
+  product: { id: string; code: string; name: string } | null;
   createdAt: string;
   updatedAt: string | null;
 };

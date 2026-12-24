@@ -67,6 +67,8 @@ func (h *Handler) productRoutes(r chi.Router, groupOnly bool) {
 		r.Get("/choices", h.productChoices)
 		r.Put("/{productID}", h.updateProduct)
 		r.Get("/{productID}/history", h.productHistory)
+		h.productUnitRoutes(r)
+		h.productCodeRoutes(r)
 		if groupOnly {
 			return
 		}
@@ -148,7 +150,8 @@ func (h *Handler) listProducts(w http.ResponseWriter, r *http.Request) {
 	}
 	from, to := httpx.ListDates(r)
 	where := ` WHERE p.group_id = $1 AND ($2 = 'all' OR p.is_active = ($2 = 'active'))
-	   AND ($3 = '' OR p.code ILIKE $3 || '%' OR p.name ILIKE '%' || $3 || '%' OR p.hsn_code LIKE $3 || '%')
+	   AND ($3 = '' OR p.code ILIKE $3 || '%' OR p.name ILIKE '%' || $3 || '%' OR p.hsn_code LIKE $3 || '%'
+	        OR EXISTS (SELECT 1 FROM product_codes pc WHERE pc.product_id = p.id AND pc.is_active AND pc.code = upper($3)))
 	   AND ($4 = '' OR (p.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $4::date)
 	   AND ($5 = '' OR (p.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $5::date)`
 	var list []Product

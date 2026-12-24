@@ -28,6 +28,13 @@ import (
 // 99) do not. Once an item has stock movements its kind and unit are fixed, since every quantity
 // already recorded is in that unit.
 
+// itemProduct names the group product an item is linked to.
+type itemProduct struct {
+	ID   uuid.UUID `json:"id"`
+	Code string    `json:"code"`
+	Name string    `json:"name"`
+}
+
 type item struct {
 	ID            uuid.UUID         `json:"id"`
 	Code          string            `json:"code"`
@@ -44,8 +51,11 @@ type item struct {
 	OnHand        *string           `json:"onHand"` // nil for services
 	Low           bool              `json:"low"`    // at or below the reorder level at a branch in view
 	Moved         bool              `json:"moved"`  // has stock movements: kind and unit are fixed
-	CreatedAt     time.Time         `json:"createdAt"`
-	UpdatedAt     *time.Time        `json:"updatedAt"`
+	// Product is the group product the item is linked to (PM-01). Its name, kind, HSN, GST rate and
+	// unit are then set in Product Master. nil when not linked.
+	Product   *itemProduct `json:"product"`
+	CreatedAt time.Time    `json:"createdAt"`
+	UpdatedAt *time.Time   `json:"updatedAt"`
 }
 
 // Units come from the group's Unit of Measure master (MASTER-02, package masters). An item keeps the
@@ -92,16 +102,23 @@ var itemLow = `(i.kind = 'goods' AND cardinality(` + stock.LowBranches("i.id", "
 var itemCols = `i.id, i.code, i.name, i.kind, i.hsn_code, i.unit, i.sale_price::text, i.purchase_price::text, i.gst_rate::text,
 	i.reorder_level::text, COALESCE((SELECT jsonb_object_agg(bl.branch_id::text, bl.reorder_level::text) FROM item_branch_levels bl WHERE bl.item_id = i.id), '{}'::jsonb),
 	i.is_active, COALESCE(s.q, 0)::text, ` + itemLow + `,
-	EXISTS (SELECT 1 FROM stock_moves x WHERE x.item_id = i.id), i.created_at, i.updated_at`
+	EXISTS (SELECT 1 FROM stock_moves x WHERE x.item_id = i.id), i.created_at, i.updated_at,
+	(SELECT json_build_object('id', p.id, 'code', p.code, 'name', p.name) FROM products p WHERE p.id = i.product_id)`
 
 func scanItem(row pgx.CollectableRow) (item, error) {
 	var it item
 	var onHand string
-	var levels []byte
+	var levels, product []byte
 	err := row.Scan(&it.ID, &it.Code, &it.Name, &it.Kind, &it.HSN, &it.Unit, &it.SalePrice, &it.PurchasePrice, &it.GSTRate,
-		&it.ReorderLevel, &levels, &it.IsActive, &onHand, &it.Low, &it.Moved, &it.CreatedAt, &it.UpdatedAt)
+		&it.ReorderLevel, &levels, &it.IsActive, &onHand, &it.Low, &it.Moved, &it.CreatedAt, &it.UpdatedAt, &product)
 	it.BranchLevels = map[string]string{}
 	_ = json.Unmarshal(levels, &it.BranchLevels)
+	if len(product) > 0 {
+		it.Product = &itemProduct{}
+		if err == nil {
+			err = json.Unmarshal(product, it.Product)
+		}
+	}
 	if it.Kind == "goods" {
 		it.OnHand = &onHand
 	}
@@ -207,6 +224,9 @@ type itemInput struct {
 	// not watched there. Branches left out use the item's level. nil leaves the overrides as they are.
 	BranchLevels map[string]tax.Dec `json:"branchLevels"`
 	IsActive     *bool              `json:"isActive"`
+	// ProductID, on create only, makes the item from a group product (PM-02): the item takes the
+	// product's name, kind, HSN, GST rate and unit, whatever the request says, and is linked to it.
+	ProductID *uuid.UUID `json:"productId"`
 }
 
 type parsedItem struct {
@@ -363,15 +383,13 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
-	p, f := in.check()
-	if len(f) > 0 {
-		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
-		return
+	if in.ProductID == nil { // a product's fields are known only inside the transaction
+		if _, f := in.check(); len(f) > 0 {
+			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
+			return
+		}
 	}
 	q := begin(r)
-	if !q.seesCost() { // the form had no purchase price to fill in
-		p.purchase = 0
-	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		httpx.Internal(w, r, err)
@@ -379,6 +397,22 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 	}
 	var code string
 	err = h.tx(q, resItem, authz.Create, func(tx pgx.Tx) error {
+		var product *groupProduct
+		if in.ProductID != nil {
+			gp, err := loadGroupProduct(q.ctx, tx, q.company, *in.ProductID)
+			if err != nil {
+				return err
+			}
+			product = &gp
+			in.Name, in.Kind, in.HSN, in.Unit, in.GSTRate = gp.Name, gp.Kind, gp.HSN, gp.Unit, tax.Dec(gp.GSTRate)
+		}
+		p, f := in.check()
+		if len(f) > 0 {
+			return invalid(f)
+		}
+		if !q.seesCost() { // the form had no purchase price to fill in
+			p.purchase = 0
+		}
 		if err := checkUnit(q.ctx, tx, q.company, p.in.Unit, ""); err != nil {
 			return err
 		}
@@ -393,13 +427,19 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 			code = fmt.Sprintf("%s%03d", prefix, n)
 		}
 		if _, err := tx.Exec(q.ctx, `
-			INSERT INTO items (id, company_id, code, name, kind, hsn_code, unit, sale_price, purchase_price, gst_rate, reorder_level, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9::numeric, $10::numeric, $11::numeric, $12)`,
+			INSERT INTO items (id, company_id, code, name, kind, hsn_code, unit, sale_price, purchase_price, gst_rate, reorder_level, created_by, product_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9::numeric, $10::numeric, $11::numeric, $12, $13)`,
 			id, q.company, code, p.in.Name, p.in.Kind, p.in.HSN, p.in.Unit, tax.Money(p.sale), tax.Money(p.purchase),
-			tax.FormatFixed(p.gst, tax.ScalePct), tax.FormatFixed(p.rorl, tax.ScaleQty), q.p.UserID); err != nil {
+			tax.FormatFixed(p.gst, tax.ScalePct), tax.FormatFixed(p.rorl, tax.ScaleQty), q.p.UserID, in.ProductID); err != nil {
 			return err
 		}
 		details := map[string]any{"item": p.in.Name, "code": code, "kind": p.in.Kind}
+		if product != nil {
+			details["product"] = product.Code
+			// The product's own history shows which company made an item from it.
+			q.audit(tx, "master.product_item_created", "product", product.ID.String(),
+				map[string]any{"code": product.Code, "item": map[string]any{"id": id, "code": code}})
+		}
 		levels, err := q.saveLevels(tx, id, p)
 		if err != nil {
 			return err
@@ -412,8 +452,11 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
-			map[string]string{"code": "Another item already uses this code."})
+		fields := map[string]string{"code": "Another item already uses this code."}
+		if pgErr.ConstraintName == "items_company_product_key" {
+			fields = map[string]string{"productId": "Another item of this company was just made from this group product. A company has one item for each product."}
+		}
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
 		return
 	}
 	if err != nil {
@@ -606,4 +649,88 @@ func sendCSV(w http.ResponseWriter, name string, body []byte) {
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(body)
+}
+
+// groupProduct is a product of the company's group (PM-01), as an item made from it needs it.
+type groupProduct struct {
+	ID                                   uuid.UUID
+	Code, Name, Kind, HSN, GSTRate, Unit string
+}
+
+// loadGroupProduct reads an active product of the company's group for a new item, and refuses one
+// that this company has already made or linked an item for.
+func loadGroupProduct(ctx context.Context, tx pgx.Tx, company, id uuid.UUID) (groupProduct, error) {
+	var gp groupProduct
+	var active bool
+	err := tx.QueryRow(ctx, `
+		SELECT p.id, p.code, p.name, p.kind, p.hsn_code, p.gst_rate::text, p.unit_code, p.is_active
+		  FROM products p JOIN companies c ON c.group_id = p.group_id
+		 WHERE c.id = $1 AND p.id = $2 FOR SHARE OF p`, company, id).
+		Scan(&gp.ID, &gp.Code, &gp.Name, &gp.Kind, &gp.HSN, &gp.GSTRate, &gp.Unit, &active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return gp, invalid(map[string]string{"productId": "Choose a product of your group."})
+	}
+	if err != nil {
+		return gp, err
+	}
+	if !active {
+		return gp, invalid(map[string]string{"productId": fmt.Sprintf("%s is inactive in Product Master.", gp.Code)})
+	}
+	var have string
+	err = tx.QueryRow(ctx, `SELECT code FROM items WHERE company_id = $1 AND product_id = $2 ORDER BY code LIMIT 1`, company, id).Scan(&have)
+	if err == nil {
+		return gp, invalid(map[string]string{"productId": fmt.Sprintf("This company already has item %s for %s.", have, gp.Code)})
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return gp, err
+	}
+	return gp, nil
+}
+
+// groupProductChoice is a group product a new item can be made from.
+type groupProductChoice struct {
+	ID      uuid.UUID `json:"id"`
+	Code    string    `json:"code"`
+	Name    string    `json:"name"`
+	Kind    string    `json:"kind"`
+	HSN     string    `json:"hsn"`
+	GSTRate string    `json:"gstRate"`
+	Unit    string    `json:"unit"`
+}
+
+// listGroupProducts lists the group's active products that this company has no item for yet, for
+// the new-item form. It needs the right to create items, not the right to view Product Master.
+func (h *Handler) listGroupProducts(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	if httpx.CharCount(search) > 80 {
+		search = httpx.ClipChars(search, 80)
+	}
+	var list []groupProductChoice
+	err := h.tx(q, resItem, authz.Create, func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `
+			SELECT p.id, p.code, p.name, p.kind, p.hsn_code, p.gst_rate::text, p.unit_code
+			  FROM products p JOIN companies c ON c.group_id = p.group_id
+			 WHERE c.id = $1 AND p.is_active
+			   AND NOT EXISTS (SELECT 1 FROM items i WHERE i.company_id = $1 AND i.product_id = p.id)
+			   AND ($2 = '' OR p.code ILIKE $2 || '%' OR p.name ILIKE '%' || $2 || '%')
+			 ORDER BY p.name LIMIT 50`, q.company, search)
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (groupProductChoice, error) {
+			var x groupProductChoice
+			err := r.Scan(&x.ID, &x.Code, &x.Name, &x.Kind, &x.HSN, &x.GSTRate, &x.Unit)
+			return x, err
+		})
+		return err
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	if list == nil {
+		list = []groupProductChoice{}
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"products": list})
 }

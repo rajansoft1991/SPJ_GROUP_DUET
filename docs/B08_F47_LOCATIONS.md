@@ -1,6 +1,6 @@
 # F47 · G7 company-owned locations
 
-Migration `00064_g7_company_locations.sql` promotes the F15 rehearsal (docs/G7_REHEARSAL.md) into the live schema.
+Migration `00066_g7_company_locations.sql` promotes the F15 rehearsal (docs/G7_REHEARSAL.md) into the live schema. Main already holds `00064` and `00065` for product units and codes.
 
 ## What changes
 
@@ -26,7 +26,7 @@ After G7, `locations` has `FORCE ROW LEVEL SECURITY` and policy `company_isolati
 
 ## Reversal
 
-`00064` Down restores the shared model only while no split copy has been edited and no moved branch has been moved again. After an independent edit, reverse from a backup taken before the upgrade.
+`00066` Down restores the shared model only while no split copy has been edited and no moved branch has been moved again. After an independent edit, reverse from a backup taken before the upgrade.
 
 ## Proof
 

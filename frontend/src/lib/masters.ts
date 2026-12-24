@@ -394,15 +394,76 @@ export const PRODUCT_ACTION: Record<string, string> = {
   "master.product_reactivated": "Made active again",
   "master.product_item_linked": "Item linked",
   "master.product_item_unlinked": "Item unlinked",
+  "master.product_item_created": "Item made from it",
+  "master.product_unit_added": "Unit added",
+  "master.product_unit_changed": "Unit changed",
+  "master.product_code_added": "Code added",
+  "master.product_code_changed": "Code changed",
 };
+
+/** PM-04: kinds of other code of a product, with their words. */
+export const PRODUCT_CODE_TYPE: Record<string, string> = {
+  barcode: "Barcode",
+  supplier: "Supplier code",
+  oil_company: "Oil company code",
+  mfms: "MFMS code",
+  other: "Other code",
+};
+
+/** PM-04: one other code of a product. unit null means the product's own unit. */
+export type ProductCode = {
+  id: string;
+  type: string;
+  code: string;
+  unit: string | null;
+  source: string | null;
+  active: boolean;
+  version: number;
+  createdAt: string;
+  updatedAt: string | null;
+};
+export type ProductCodesResponse = { unit: string; units: string[]; types: string[]; codes: ProductCode[] };
+
+/** PM-03: one other unit of a product: 1 unit = quantity of the product's own unit. */
+export type ProductUnit = {
+  id: string;
+  unit: string;
+  unitName: string;
+  quantity: string;
+  active: boolean;
+  version: number;
+  createdAt: string;
+  updatedAt: string | null;
+};
+export type ProductUnitsResponse = { unit: string; locked: boolean; units: ProductUnit[] };
 
 /** The words for one history entry of a product. */
 export function productChanges(action: string, details: Record<string, unknown>): string[] {
   const item = details.item as { code?: unknown } | undefined;
-  if (action === "master.product_item_linked" || action === "master.product_item_unlinked") {
+  if (action === "master.product_item_linked" || action === "master.product_item_unlinked" || action === "master.product_item_created") {
     const parts = [String(item?.code ?? "")];
     const n = details.itemName as { from?: unknown; to?: unknown } | undefined;
     if (n && typeof n === "object") parts.push(`renamed from ${String(n.from ?? "")} to ${String(n.to ?? "")}`);
+    return parts;
+  }
+  if (action === "master.product_code_added" || action === "master.product_code_changed") {
+    const parts = [`${PRODUCT_CODE_TYPE[String(details.codeType)] ?? String(details.codeType ?? "")} ${String(details.otherCode ?? "")}`];
+    const u = details.unit;
+    if (typeof u === "string") parts.push(`unit ${u}`);
+    else if (u && typeof u === "object") parts.push(`unit ${String((u as { from?: unknown }).from ?? "")} to ${String((u as { to?: unknown }).to ?? "")}`);
+    const src = details.source as { from?: unknown; to?: unknown } | undefined;
+    if (src && typeof src === "object") parts.push(`source changed to ${String(src.to ?? "") || "none"}`);
+    if (typeof details.active === "boolean") parts.push(details.active ? "made active" : "made inactive");
+    return parts;
+  }
+  if (action === "master.product_unit_added") {
+    return [`1 ${String(details.unit ?? "")} = ${String(details.quantity ?? "")} ${String(details.productUnit ?? "")}`];
+  }
+  if (action === "master.product_unit_changed") {
+    const parts = [String(details.unit ?? "")];
+    const q = details.quantity as { from?: unknown; to?: unknown } | undefined;
+    if (q && typeof q === "object") parts.push(`quantity ${String(q.from ?? "")} to ${String(q.to ?? "")}`);
+    if (typeof details.active === "boolean") parts.push(details.active ? "made active" : "made inactive");
     return parts;
   }
   if (action === "master.product_created") return [`added as ${String(details.name ?? "")}`];
