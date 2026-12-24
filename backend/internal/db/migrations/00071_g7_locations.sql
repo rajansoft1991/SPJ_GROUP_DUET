@@ -133,13 +133,11 @@ BEGIN
       FROM branches b JOIN locations x ON x.id = b.location_id JOIN companies c ON c.id = b.company_id
      WHERE x.group_id = g.id AND x.company_id IS NOT NULL
        AND (b.code <> x.code OR b.name <> x.name OR COALESCE(b.address, '{}') <> x.address);
+    -- The conversion itself is recorded here, with its counts; the audit trail gets an entry only
+    -- for a split, the one step that changes what a company sees (a release adds no other entry).
     INSERT INTO g7_conversions (group_id, actor, report)
     VALUES (g.id, 'migration 00071', jsonb_build_object('owned', n_owned, 'shared', n_shared, 'unlinked', n_unlinked,
                                                         'newLocations', n_new, 'leftAsItWas', n_left));
-    INSERT INTO audit_log (action, entity, entity_id, details)
-    VALUES ('g7.conversion', 'group', g.id::text,
-            jsonb_build_object('owned', n_owned, 'shared', n_shared, 'unlinked', n_unlinked, 'newLocations', n_new,
-                               'leftAsItWas', n_left, 'actor', 'migration 00071'));
   END LOOP;
 
   -- Every branch on a company-owned location is on its own company's, and none is on a retired row.

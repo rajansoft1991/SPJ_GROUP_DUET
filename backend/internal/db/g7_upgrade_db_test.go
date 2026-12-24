@@ -197,8 +197,8 @@ func TestG7UpgradeSplitsSharedLocations(t *testing.T) {
 	if n := count(`SELECT count(*) FROM g7_conversions`); n != 2 {
 		t.Fatalf("conversions: %d", n)
 	}
-	if n := count(`SELECT count(*) FROM audit_log`) - auditBefore; n != 3 {
-		t.Fatalf("audit entries added: %d, want 2 conversions and 1 split", n)
+	if n := count(`SELECT count(*) FROM audit_log`) - auditBefore; n != 1 {
+		t.Fatalf("audit entries added: %d, want 1 (the Ranchi split)", n)
 	}
 
 	// Codes are unique per company: Beta may use Alpha's PALM; Alpha may not use it twice.
