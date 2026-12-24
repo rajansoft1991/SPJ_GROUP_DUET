@@ -11,7 +11,10 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Harness, me, perms, world } from "@/test/world";
 import { installServer } from "@/test/server";
-import { CATALOGUES, catalogue, catalogueChanges, entryCodeProblem, packQuantityProblem, type CatalogueEntry, type MasterRights } from "@/lib/masters";
+import {
+  CATALOGUES, baseFactorProblem, catalogue, catalogueChanges, entryCodeProblem, exactProduct, packQuantityProblem, unitChanges,
+  type CatalogueEntry, type MasterRights,
+} from "@/lib/masters";
 import { MENU } from "@/lib/menu";
 import type { Action } from "@/lib/types";
 
@@ -385,5 +388,70 @@ describe("Packing sizes", () => {
     const unit = within(screen.getByRole("dialog")).getByLabelText("Unit of measure");
     expect(within(unit).getByRole("option", { name: "GMS · Grams (inactive)" })).toBeTruthy();
     expect(within(unit).getByRole("option", { name: "KGS · Kilograms" })).toBeTruthy();
+  });
+});
+
+describe("Packing sizes, UM-02 unit dimension", () => {
+  const units = {
+    units: [
+      { code: "KGS", name: "Kilograms", dimension: "mass", baseFactor: "1", decimals: 2 },
+      { code: "GMS", name: "Grams", dimension: "mass", baseFactor: "0.001", decimals: 0 },
+      { code: "PCS", name: "Pieces", dimension: null, baseFactor: null, decimals: null },
+    ],
+  };
+
+  it("shows each pack in its base with its dimension, unknown units as unknown, and older equal packs for review", async () => {
+    server.on("GET", /\/masters\/packing-sizes\/units$/, units);
+    server.on("GET", /\/masters\/packing-sizes\?/, list(VIEW, [
+      entry("BAG50", "Bag kg", { packKind: "Bag", quantity: "50", unit: "KGS", unitDimension: "mass", baseQuantity: "50", sameAs: ["OLDBAG"] }),
+      entry("BOX1D", "Box dozen", { packKind: "Box", quantity: "1", unit: "DOZ", unitDimension: "count", baseQuantity: "12" }),
+      entry("BAG50P", "Bag pieces", { packKind: "Bag", quantity: "50", unit: "PCS" }),
+    ]));
+    show(<CatalogueView catalogueKey="packing-sizes" />, { "master.packing_size": ["VIEW"] });
+    expect((await screen.findByTestId("pack-base-BAG50")).textContent).toBe("= 50 kg · MassSame as OLDBAG: review");
+    expect(screen.getByTestId("pack-base-BOX1D").textContent).toBe("= 12 NOS · Count");
+    expect(screen.getByTestId("pack-base-BAG50P").textContent).toBe("Dimension unknown");
+  });
+
+  it("checks the unit's own decimals before sending and previews the exact base quantity", async () => {
+    server.on("GET", /\/masters\/packing-sizes\/units$/, units);
+    server.on("GET", /\/masters\/packing-sizes\?/, list(EDIT, []));
+    server.on("POST", /\/masters\/packing-sizes$/, entry("P500", "Pouch"));
+    show(<CatalogueView catalogueKey="packing-sizes" />, { "master.packing_size": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("button", { name: /Add packing size/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "P500");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Pouch");
+    await userEvent.type(within(dialog).getByLabelText("Kind of pack"), "Pouch");
+    await userEvent.type(within(dialog).getByLabelText("Quantity"), "500.5");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Unit of measure"), "GMS");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add packing size" }));
+    expect(within(dialog).getByText("This unit takes whole numbers only, like 500.")).toBeTruthy();
+    expect(server.mutations()).toHaveLength(0);
+    const qty = within(dialog).getByLabelText("Quantity");
+    await userEvent.clear(qty);
+    await userEvent.type(qty, "500");
+    expect(within(dialog).getByTestId("pack-preview").textContent).toContain("This pack is 0.5 kg.");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Unit of measure"), "PCS");
+    expect(within(dialog).getByTestId("pack-preview").textContent).toContain("PCS has no dimension set");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add packing size" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+  });
+
+  it("computes exact base quantities and decimals without floats", () => {
+    expect(exactProduct("0.05", "1000")).toBe("50");
+    expect(exactProduct("50000", "0.001")).toBe("50");
+    expect(exactProduct("0.1", "0.2")).toBe("0.02");
+    expect(exactProduct("3", "0.09290304")).toBe("0.27870912");
+    expect(exactProduct("1e3", "1")).toBeNull();
+    expect(packQuantityProblem("50.500", 1)).toBeNull();
+    expect(packQuantityProblem("1.25", 1)).toBe("This unit takes up to 1 decimals.");
+    expect(baseFactorProblem("0.001")).toBeNull();
+    expect(baseFactorProblem("0")).not.toBeNull();
+    expect(baseFactorProblem("0.0000000000001")).not.toBeNull();
+    expect(unitChanges("master.uom_updated", { dimension: { from: null, to: "mass" }, baseFactor: { from: null, to: "50" }, decimals: { from: null, to: 0 } })).toEqual([
+      "measure changed from unknown to mass (1 = 50 kg)",
+      "decimals changed from not set to 0",
+    ]);
   });
 });

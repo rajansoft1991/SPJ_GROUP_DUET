@@ -22,6 +22,7 @@ const { UnitsView } = await import("./units");
 
 const unit = (code: string, name: string, active = true, items = 0): UnitOfMeasure => ({
   id: `u-${code}`, code, name, sortOrder: 1, active, items, updatedAt: null, version: 3,
+  dimension: null, baseFactor: null, decimals: null, standard: false, groupItems: items, packs: 0, locked: false,
 });
 const VIEW: MasterRights = { view: true, create: false, edit: false };
 const EDIT: MasterRights = { view: true, create: true, edit: true };
@@ -421,5 +422,55 @@ describe("unit change words", () => {
     );
     expect(auditEntryText(entry("master.uom_reactivated", { code: "BAG" }))).toBe("Unit BAG: made active again for the whole group");
     expect(auditEntryText(entry("master.uom_updated", { code: "BAG", name: { from: "Bag", to: "Bags" } }))).toBe("Unit BAG: renamed from Bag to Bags for the whole group");
+  });
+});
+
+describe("Units of measure, UM-02 dimension", () => {
+  const kgs = { ...unit("KGS", "Kilograms"), dimension: "mass" as const, baseFactor: "1", standard: true };
+  const bag = unit("BAG", "Bags");
+  const used = { ...unit("PKT", "Packets"), dimension: "count" as const, baseFactor: "4", groupItems: 2, packs: 1, locked: true };
+
+  it("shows what each unit measures, standard or unknown, and its decimals; no Measure button without the edit right", async () => {
+    server.on("GET", /\/masters\/units\?/, { units: [kgs, bag, used], can: VIEW });
+    show(<UnitsView />);
+    expect((await screen.findByTestId("measure-KGS")).textContent).toBe("Mass · 1 KGS = 1 kg (standard)Up to 3 decimals");
+    expect(screen.getByTestId("measure-BAG").textContent).toBe("UnknownUp to 3 decimals");
+    expect(screen.getByTestId("measure-PKT").textContent).toBe("Count · 1 PKT = 4 NOSUp to 3 decimals · locked, in use");
+    expect(screen.queryByRole("button", { name: /Measure of/ })).toBeNull();
+  });
+
+  it("sets an unknown unit's dimension and factor with the version, refusing an inexact factor first", async () => {
+    server.on("GET", /\/masters\/units\?/, { units: [bag], can: { view: true, create: true, edit: true } });
+    server.on("PUT", /\/masters\/units\/u-BAG$/, { ...bag, dimension: "mass", baseFactor: "50", version: 4 });
+    show(<UnitsView />, ["VIEW", "CREATE", "EDIT"]);
+    await userEvent.click(await screen.findByRole("button", { name: "Measure of BAG" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Dimension"), "mass");
+    await userEvent.type(within(dialog).getByLabelText("1 BAG equals how many kg"), "1e2");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(within(dialog).getByText(/above 0 with up to 12 decimals/)).toBeTruthy();
+    expect(server.mutations()).toHaveLength(0);
+    const factor = within(dialog).getByLabelText("1 BAG equals how many kg");
+    await userEvent.clear(factor);
+    await userEvent.type(factor, "50");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Decimals"), "0");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ dimension: "mass", baseFactor: "50", decimals: 0, version: 3 });
+  });
+
+  it("keeps a used unit's dimension and factor locked and sends only the decimals", async () => {
+    server.on("GET", /\/masters\/units\?/, { units: [used], can: { view: true, create: true, edit: true } });
+    server.on("PUT", /\/masters\/units\/u-PKT$/, { ...used, decimals: 0, version: 4 });
+    show(<UnitsView />, ["VIEW", "CREATE", "EDIT"]);
+    await userEvent.click(await screen.findByRole("button", { name: "Measure of PKT" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/2 items and 1 packing sizes in the group use PKT/)).toBeTruthy();
+    expect((within(dialog).getByLabelText("Dimension") as HTMLSelectElement).disabled).toBe(true);
+    expect((within(dialog).getByLabelText("1 PKT equals how many NOS") as HTMLInputElement).disabled).toBe(true);
+    await userEvent.selectOptions(within(dialog).getByLabelText("Decimals"), "0");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ decimals: 0, version: 3 });
   });
 });

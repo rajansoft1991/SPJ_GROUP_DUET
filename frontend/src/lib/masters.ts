@@ -39,10 +39,68 @@ export type UnitOfMeasure = {
   updatedAt: string | null;
   /** Goes up by one with each change; a change names the version it was made from. */
   version: number;
+} & UnitDefinition;
+
+/**
+ * UM-02: what a unit measures. A null dimension is unknown: nothing is guessed from a code or name.
+ * The factor is exact text, never a float: how many of the dimension's base one unit is.
+ */
+export type UnitDefinition = {
+  dimension: Dimension | null;
+  baseFactor: string | null;
+  /** 0 to 3, or null for today's limit of three decimals. */
+  decimals: number | null;
+  /** The project's own definition of a seeded unit, not set by a person. */
+  standard: boolean;
+  /** Items in every company of the group, and packing sizes, that use the unit. */
+  groupItems: number;
+  packs: number;
+  /** A known dimension and factor that can no longer change because the unit is used. */
+  locked: boolean;
 };
 
+export type Dimension = "mass" | "volume" | "length" | "area" | "count";
+
+/** Each dimension, with the base its factor counts in. */
+export const DIMENSIONS: { value: Dimension; label: string; base: string }[] = [
+  { value: "mass", label: "Mass", base: "kg" },
+  { value: "volume", label: "Volume", base: "L" },
+  { value: "length", label: "Length", base: "m" },
+  { value: "area", label: "Area", base: "m²" },
+  { value: "count", label: "Count", base: "NOS" },
+];
+
+export function dimensionOf(d: Dimension | null | undefined) {
+  return DIMENSIONS.find((x) => x.value === d) ?? null;
+}
+
+/**
+ * The exact product of two plain decimals ("0.05" × "1000" = "50"), with BigInt and never a float,
+ * in its shortest form. Null when either is not a plain decimal.
+ */
+export function exactProduct(a: string, b: string): string | null {
+  const parse = (x: string) => {
+    const m = /^([0-9]+)(?:\.([0-9]+))?$/.exec(x.trim());
+    return m ? { n: BigInt(m[1] + (m[2] ?? "")), scale: (m[2] ?? "").length } : null;
+  };
+  const x = parse(a), y = parse(b);
+  if (!x || !y) return null;
+  const digits = (x.n * y.n).toString().padStart(x.scale + y.scale + 1, "0");
+  const cut = digits.length - (x.scale + y.scale);
+  const whole = digits.slice(0, cut).replace(/^0+(?=\d)/, "");
+  const frac = digits.slice(cut).replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : whole;
+}
+
+/** Why a base factor cannot be used, or null: above 0, up to 18 whole digits and 12 decimals, never rounded. */
+export function baseFactorProblem(raw: string): string | null {
+  const s = raw.trim();
+  if (!/^[0-9]{1,18}(\.[0-9]{1,12})?$/.test(s) || !/[1-9]/.test(s)) return "Enter a number above 0 with up to 12 decimals, like 50 or 0.001.";
+  return null;
+}
+
 /** A unit as it is now: the answer to a change, and the details of a 409 when someone changed it first. */
-export type UnitState = { id: string; code: string; name: string; active: boolean; version: number };
+export type UnitState = { id: string; code: string; name: string; active: boolean; version: number } & Partial<UnitDefinition>;
 
 export type UnitsResponse = { units: UnitOfMeasure[]; can: MasterRights };
 
@@ -58,7 +116,7 @@ export type UnitHistoryEntry = {
 
 export const UNIT_ACTION: Record<string, string> = {
   "master.uom_created": "Added",
-  "master.uom_updated": "Renamed",
+  "master.uom_updated": "Changed",
   "master.uom_deactivated": "Made inactive",
   "master.uom_reactivated": "Made active again",
 };
@@ -108,6 +166,20 @@ export function unitChanges(action: string, details: Record<string, unknown>): s
           ? true
           : null;
   if (nowActive !== null) parts.push(nowActive ? "made active again" : "made inactive");
+  const dim = details.dimension as { from?: unknown; to?: unknown } | undefined;
+  const factor = details.baseFactor as { from?: unknown; to?: unknown } | undefined;
+  if (dim && typeof dim === "object") {
+    const words = (d: unknown, f: unknown) => {
+      const x = dimensionOf(d as Dimension);
+      return x ? `${x.label.toLowerCase()} (1 = ${String(f ?? "")} ${x.base})` : "unknown";
+    };
+    parts.push(`measure changed from ${words(dim.from, factor?.from)} to ${words(dim.to, factor?.to)}`);
+  }
+  const dec = details.decimals as { from?: unknown; to?: unknown } | undefined;
+  if (dec && typeof dec === "object") {
+    const words = (v: unknown) => (v === null || v === undefined ? "not set" : String(v));
+    parts.push(`decimals changed from ${words(dec.from)} to ${words(dec.to)}`);
+  }
   return parts;
 }
 
@@ -195,6 +267,12 @@ export type CatalogueEntry = {
   unitName?: string;
   /** Packing sizes only: whether the pack's unit of measure is active. */
   unitActive?: boolean;
+  /** Packing sizes only (UM-02): what the unit measures and the pack in that dimension's base; absent when unknown. */
+  unitDimension?: Dimension;
+  baseQuantity?: string;
+  unitDecimals?: number;
+  /** Packing sizes only: other packs of the same kind with the same amount, saved before UM-02, kept for review. */
+  sameAs?: string[];
   /** May be chosen for new use: active itself, and its parent product group or unit active too. */
   available: boolean;
   /** Why an active entry is not available, when it is not. */
@@ -249,8 +327,13 @@ export function entryCodeProblem(raw: string, submitted: boolean): string | null
 }
 
 /** Why a pack quantity cannot be used, or null: a number above 0 with up to 3 decimals, never rounded. */
-export function packQuantityProblem(raw: string): string | null {
+export function packQuantityProblem(raw: string, decimals?: number | null): string | null {
   const s = raw.trim();
   if (!/^[0-9]{1,12}(\.[0-9]{1,3})?$/.test(s) || Number(s) <= 0) return "Enter a quantity above 0 with up to 3 decimals, like 50 or 0.5.";
+  // UM-02: the unit's own decimals, counted after trailing zeros are dropped (50.500 has 1).
+  if (decimals !== null && decimals !== undefined) {
+    const used = (s.split(".")[1] ?? "").replace(/0+$/, "").length;
+    if (used > decimals) return decimals === 0 ? "This unit takes whole numbers only, like 500." : `This unit takes up to ${decimals} decimals.`;
+  }
   return null;
 }

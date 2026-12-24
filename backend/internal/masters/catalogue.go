@@ -157,6 +157,14 @@ type Entry struct {
 	Unit         *string    `json:"unit,omitempty"`
 	UnitName     *string    `json:"unitName,omitempty"`
 	UnitActive   *bool      `json:"unitActive,omitempty"`
+	// UM-02: what the pack's unit measures, the pack's quantity in that dimension's base (kg, L, m,
+	// m², items) and how many decimals the unit allows; empty when the unit's dimension is unknown.
+	UnitDimension *string `json:"unitDimension,omitempty"`
+	BaseQuantity  *string `json:"baseQuantity,omitempty"`
+	UnitDecimals  *int    `json:"unitDecimals,omitempty"`
+	// SameAs names other packs of the same kind with the same base quantity: equal packs made
+	// before UM-02, kept for someone to review. A new one is refused.
+	SameAs []string `json:"sameAs,omitempty"`
 	// Available: the entry may be chosen for new use now. Active is the entry's own state; an active
 	// entry whose parent product group or unit is inactive is not available, and Blocked says why.
 	Available bool   `json:"available"`
@@ -188,16 +196,25 @@ func availableSQL(c catalogue) string {
 	return `e.is_active`
 }
 
+// noPackFacts fills the UM-02 pack columns for the masters that are not packing sizes.
+const noPackFacts = `, NULL::text, NULL::text, NULL::smallint, NULL::text[]`
+
 // selectFrom is the SELECT list and FROM clause that reads entries of c as Entry (alias e).
 func selectFrom(c catalogue) string {
 	cols := `e.id, e.code, e.name, e.is_active, e.version, e.created_at, e.updated_at, `
 	switch c.Kind {
 	case kindSub:
-		cols += `p.id, p.code, p.name, p.is_active, NULL::text, NULL::text, NULL::text, NULL::text, NULL::boolean`
+		cols += `p.id, p.code, p.name, p.is_active, NULL::text, NULL::text, NULL::text, NULL::text, NULL::boolean` + noPackFacts
 	case kindPack:
-		cols += `NULL::uuid, NULL::text, NULL::text, NULL::boolean, e.pack_kind, trim_scale(e.quantity)::text, e.unit_code, u.name, u.is_active`
+		cols += `NULL::uuid, NULL::text, NULL::text, NULL::boolean, e.pack_kind, trim_scale(e.quantity)::text, e.unit_code, u.name, u.is_active,
+		         u.dimension, trim_scale(e.quantity * u.base_factor)::text, u.decimals,
+		         (SELECT array_agg(o.code ORDER BY o.code) FROM packing_sizes o
+		            JOIN units_of_measure ou ON ou.group_id = o.group_id AND ou.code = o.unit_code
+		           WHERE o.group_id = e.group_id AND o.id <> e.id AND lower(o.pack_kind) = lower(e.pack_kind)
+		             AND u.dimension IS NOT NULL AND ou.dimension = u.dimension
+		             AND o.quantity * ou.base_factor = e.quantity * u.base_factor)`
 	default:
-		cols += `NULL::uuid, NULL::text, NULL::text, NULL::boolean, NULL::text, NULL::text, NULL::text, NULL::text, NULL::boolean`
+		cols += `NULL::uuid, NULL::text, NULL::text, NULL::boolean, NULL::text, NULL::text, NULL::text, NULL::text, NULL::boolean` + noPackFacts
 	}
 	return cols + fromClause(c)
 }
@@ -207,10 +224,16 @@ func scanEntry(row pgx.Row) (Entry, error) {
 	var pid *uuid.UUID
 	var pcode, pname *string
 	var pactive *bool
+	var decimals *int16
 	err := row.Scan(&e.ID, &e.Code, &e.Name, &e.Active, &e.Version, &e.CreatedAt, &e.UpdatedAt,
-		&pid, &pcode, &pname, &pactive, &e.PackKind, &e.Quantity, &e.Unit, &e.UnitName, &e.UnitActive)
+		&pid, &pcode, &pname, &pactive, &e.PackKind, &e.Quantity, &e.Unit, &e.UnitName, &e.UnitActive,
+		&e.UnitDimension, &e.BaseQuantity, &decimals, &e.SameAs)
 	if err != nil {
 		return e, err
+	}
+	if decimals != nil {
+		d := int(*decimals)
+		e.UnitDecimals = &d
 	}
 	if pid != nil {
 		e.ProductGroup = &Ref{ID: *pid, Code: *pcode, Name: *pname, Active: *pactive}
@@ -337,14 +360,27 @@ func (h *Handler) parentChoices(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"productGroups": list})
 }
 
+// packUnit is a unit as the packing size form offers it, with what it measures (UM-02).
+type packUnit struct {
+	Code       string  `json:"code"`
+	Name       string  `json:"name"`
+	Dimension  *string `json:"dimension"`
+	BaseFactor *string `json:"baseFactor"`
+	Decimals   *int16  `json:"decimals"`
+}
+
 // unitChoices lists the group's active units of measure for the packing size form. It needs View on
 // packing sizes only: a user allowed packing sizes does not need the Unit of Measure screen.
 func (h *Handler) unitChoices(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
-	var list []UnitChoice
+	var list []packUnit
 	err := h.tx(q, func(tx pgx.Tx) error {
-		var err error
-		list, err = ActiveUnits(q.ctx, tx, q.company)
+		rows, err := tx.Query(q.ctx, `SELECT code, name, dimension, trim_scale(base_factor)::text, decimals
+			  FROM units_of_measure WHERE group_id = $1 AND is_active ORDER BY sort_order, code`, q.group)
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, pgx.RowToStructByPos[packUnit])
 		return err
 	})
 	if err != nil {
@@ -352,9 +388,61 @@ func (h *Handler) unitChoices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if list == nil {
-		list = []UnitChoice{}
+		list = []packUnit{}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"units": list})
+}
+
+// packRules checks a pack against its unit (UM-02) before it is saved: the quantity fits the unit's
+// decimals, and no pack of the same kind in the group holds the same amount of the same dimension
+// (50 KGS and 50000 GMS are one pack). Packs of one kind in one group are checked one at a time, so
+// two people adding equal packs at once cannot both succeed. self is the pack being changed, if any.
+func packRules(ctx context.Context, tx pgx.Tx, group uuid.UUID, kind, qty, unit string, self *uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		"um02-pack:"+group.String()+":"+strings.ToLower(kind)); err != nil {
+		return err
+	}
+	var dim, factor *string
+	var decimals *int16
+	if err := tx.QueryRow(ctx, `SELECT dimension, base_factor::text, decimals FROM units_of_measure
+		 WHERE group_id = $1 AND code = $2 FOR SHARE`, group, unit).Scan(&dim, &factor, &decimals); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fieldErrors{"unit": "Choose a unit of measure of this group of companies."}
+		}
+		return err
+	}
+	if decimals != nil && decimalPlaces(qty) > int(*decimals) {
+		if *decimals == 0 {
+			return fieldErrors{"quantity": fmt.Sprintf("%s takes whole numbers only, like 500.", unit)}
+		}
+		return fieldErrors{"quantity": fmt.Sprintf("%s takes up to %d decimals.", unit, *decimals)}
+	}
+	if dim == nil {
+		return nil
+	}
+	var code, oqty, ounit string
+	err := tx.QueryRow(ctx, `
+		SELECT o.code, trim_scale(o.quantity)::text, o.unit_code FROM packing_sizes o
+		  JOIN units_of_measure ou ON ou.group_id = o.group_id AND ou.code = o.unit_code
+		 WHERE o.group_id = $1 AND lower(o.pack_kind) = lower($2) AND ou.dimension = $3
+		   AND o.quantity * ou.base_factor = $4::numeric * $5::numeric
+		   AND ($6::uuid IS NULL OR o.id <> $6)
+		 ORDER BY o.code LIMIT 1`, group, kind, *dim, qty, *factor, self).Scan(&code, &oqty, &ounit)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fieldErrors{"quantity": fmt.Sprintf("This is the same amount as %s (%s of %s %s). Use that packing size instead.", code, kind, oqty, ounit)}
+}
+
+// decimalPlaces counts the decimals of a quantity already in its shortest form.
+func decimalPlaces(qty string) int {
+	if i := strings.IndexByte(qty, '.'); i >= 0 {
+		return len(qty) - i - 1
+	}
+	return 0
 }
 
 // plainSQL are the writes of the masters with only a code and a name, spelled out per table so that
@@ -548,6 +636,9 @@ func (h *Handler) createEntry(c catalogue) http.HandlerFunc {
 				if f != nil {
 					return fieldErrors(f)
 				}
+				if err := packRules(q.ctx, tx, q.group, in.PackKind, in.Quantity, in.Unit, nil); err != nil {
+					return err
+				}
 				details["packKind"], details["quantity"], details["unit"] = in.PackKind, in.Quantity, in.Unit
 				_, err = tx.Exec(q.ctx, `INSERT INTO packing_sizes (id, group_id, code, name, pack_kind, quantity, unit_code, created_by)
 					VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8)`, id, q.group, in.Code, in.Name, in.PackKind, in.Quantity, in.Unit, q.p.UserID)
@@ -727,6 +818,11 @@ func (h *Handler) updateEntry(c catalogue) http.HandlerFunc {
 						return fieldErrors{"isActive": fmt.Sprintf("Its unit %s is inactive. Make the unit active first.", *now.Unit)}
 					}
 					return fieldErrors(f)
+				}
+			}
+			if c.Kind == kindPack && (*now.PackKind != *old.PackKind || *now.Quantity != *old.Quantity || *now.Unit != *old.Unit) {
+				if err := packRules(q.ctx, tx, q.group, *now.PackKind, *now.Quantity, *now.Unit, &id); err != nil {
+					return err
 				}
 			}
 			ein := entryInput{Code: old.Code, Name: now.Name}
