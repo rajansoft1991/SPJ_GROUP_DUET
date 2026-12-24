@@ -551,6 +551,19 @@ export type AccountReviewResponse = { accounts: ReviewAccount[]; total: number; 
 export type PartyAccount = { companyId: string; companyCode: string; companyName: string; role: "customer" | "supplier"; id: string; code: string; name: string; gstin: string | null; active: boolean };
 export type PartyAccountsResponse = { accounts: PartyAccount[]; customer: boolean; supplier: boolean };
 
+/** PARTY-03: one linked account's posted balance in its company (debit minus credit). Never netted across companies. */
+export type PartyBalance = { companyId: string; companyCode: string; companyName: string; role: "customer" | "supplier"; id: string; code: string; name: string; balance: string };
+export type PartyBalancesResponse = { balances: PartyBalance[]; hiddenCompanies: number };
+
+/** How a party balance reads: a customer's debit is receivable, a supplier's credit is payable. */
+export function balanceWords(role: "customer" | "supplier", balance: string): string {
+  const n = Number(balance);
+  if (n === 0) return "Nothing due";
+  const amount = Math.abs(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (role === "customer") return n > 0 ? `₹${amount} receivable` : `₹${amount} advance from the customer`;
+  return n < 0 ? `₹${amount} payable` : `₹${amount} advance to the supplier`;
+}
+
 export type PartiesResponse = { parties: Party[]; total: number; page: number; pageSize: number; can: MasterRights; canApprove: boolean };
 
 export const PARTY_ACTION: Record<string, string> = {

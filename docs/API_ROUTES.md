@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-433 routes are registered under /api/v1; 21 are in the contract. 108 frontend call sites name a path whose module could not be worked out and are not checked.
+434 routes are registered under /api/v1; 21 are in the contract. 108 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -23,7 +23,7 @@ is a hint, not proof.
 | c/hr | 21 | 0 | 11 |
 | c/inventory | 36 | 0 | 35 |
 | c/manufacturing | 16 | 0 | 13 |
-| c/masters | 63 | 0 | 25 |
+| c/masters | 64 | 0 | 25 |
 | c/me | 1 | 1 | 1 |
 | c/payroll | 15 | 0 | 14 |
 | c/pos | 15 | 0 | 10 |
@@ -243,6 +243,7 @@ is a hint, not proof.
 | POST | `/c/{companyID}/masters/parties/{partyID}/accounts` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/masters/parties/{partyID}/accounts/{role}/{accountID}/unlink` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/masters/parties/{partyID}/approve` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/masters/parties/{partyID}/balances` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/masters/parties/{partyID}/gstins` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/masters/parties/{partyID}/gstins/{gstinID}` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/masters/parties/{partyID}/history` | mfa-ready | company | yes | not yet | none found |

@@ -451,8 +451,11 @@ flowchart TD
 | platform | identity | users | B05 F27: a security alert names the user an incident is about |
 | masters | identity | actions, resources, role_assignments, role_permissions, users | who may edit shared masters |
 | masters | inventory | items | units in use by items before a unit is closed |
+| masters | ledger-engine | journal_entries, journal_lines | PARTY-03: a party's posted balance per linked account, company by company, for users who may read that company's ledgers |
 | masters | organisation | companies, company_groups | company, branch and business type context |
 | masters | platform | audit_log | audit history |
+| masters | purchase | suppliers | PARTY-02/03: a company's suppliers offered for and linked to a group party, and their balances |
+| masters | sales | customers | PARTY-02/03: a company's customers offered for and linked to a group party, and their balances |
 | operations | identity | actions, resource_actions, resources, roles, users | user names on documents and audit views |
 | operations | inventory | boms, items, stock_docs | release backfill and demo seed checks |
 | operations | ledger-engine | accounts, journal_entries | release backfill and demo seed checks |

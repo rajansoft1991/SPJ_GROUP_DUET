@@ -6,8 +6,8 @@ import { ChevronLeft, ChevronRight, Handshake, History, Link2, Pencil, Plus, Tra
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
-  CATALOGUE_PAGE_SIZE, PARTY_ACTION, gstinHint, partyChanges, useMasters, useMastersCall,
-  type AccountReviewResponse, type PartiesResponse, type Party, type PartyAccountsResponse, type PartyGSTIN, type ReviewAccount,
+  CATALOGUE_PAGE_SIZE, PARTY_ACTION, balanceWords, gstinHint, partyChanges, useMasters, useMastersCall,
+  type AccountReviewResponse, type PartiesResponse, type Party, type PartyAccountsResponse, type PartyBalancesResponse, type PartyGSTIN, type ReviewAccount,
   type UnitHistoryEntry,
 } from "@/lib/masters";
 import { Button } from "@/components/ui/button";
@@ -720,9 +720,15 @@ function AccountLinkDialog({ role, account, onClose }: { role: "customer" | "sup
   );
 }
 
-/** PARTY-02: a party's roles: its customer and supplier accounts in every company of the group. */
+/**
+ * PARTY-02: a party's roles: its customer and supplier accounts in every company of the group.
+ * PARTY-03: each account's posted balance beside it, company by company, never netted; shown only for
+ * companies whose ledgers the user may read.
+ */
 function PartyAccountsDialog({ party, onClose }: { party: Party; onClose: () => void }) {
   const query = useMasters<PartyAccountsResponse>(`parties/${party.id}/accounts`);
+  const balances = useMasters<PartyBalancesResponse>(`parties/${party.id}/balances`);
+  const balanceOf = (role: string, id: string) => balances.data?.balances.find((b) => b.role === role && b.id === id);
   return (
     <FormDialog open onOpenChange={(o) => !o && onClose()} title={`Accounts of ${party.code}`} footer={<Button variant="ghost" onClick={onClose}>Close</Button>}>
       <Loaded query={query}>
@@ -741,21 +747,33 @@ function PartyAccountsDialog({ party, onClose }: { party: Party; onClose: () => 
                     <TH>Role</TH>
                     <TH>Account</TH>
                     <TH>GSTIN</TH>
+                    <TH>Balance</TH>
                   </tr>
                 </THead>
                 <tbody>
                   {d.accounts.map((a) => (
-                    <TR key={a.role + a.id}>
+                    <TR key={a.role + a.id} data-account={a.code}>
                       <TD>{a.companyCode} · {a.companyName}</TD>
                       <TD>{a.role === "customer" ? "Customer" : "Supplier"}{!a.active && " (inactive)"}</TD>
                       <TD>
                         <span className="font-mono">{a.code}</span> · {a.name}
                       </TD>
                       <TD className="font-mono">{a.gstin ?? "None"}</TD>
+                      <TD className="text-[0.8125rem] tabular-nums">
+                        {(() => {
+                          const b = balanceOf(a.role, a.id);
+                          return b ? balanceWords(a.role, b.balance) : <span className="text-muted-foreground">Not shown</span>;
+                        })()}
+                      </TD>
                     </TR>
                   ))}
                 </tbody>
               </Table>
+              <p className="text-[0.8125rem] text-muted-foreground">
+                Balances are posted entries of each company and are never set off against each other.
+                {balances.data && balances.data.hiddenCompanies > 0 &&
+                  ` ${balances.data.hiddenCompanies} ${balances.data.hiddenCompanies === 1 ? "company is" : "companies are"} not shown, because reading their ledgers needs the right there.`}
+              </p>
             </div>
           )
         }

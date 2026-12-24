@@ -1092,6 +1092,15 @@
   },
   {
    "from": "masters",
+   "to": "ledger-engine",
+   "via": "PARTY-03: a party's posted balance per linked account, company by company, for users who may read that company's ledgers",
+   "tables": [
+    "journal_entries",
+    "journal_lines"
+   ]
+  },
+  {
+   "from": "masters",
    "to": "organisation",
    "via": "company, branch and business type context",
    "tables": [
@@ -1105,6 +1114,22 @@
    "via": "audit history",
    "tables": [
     "audit_log"
+   ]
+  },
+  {
+   "from": "masters",
+   "to": "purchase",
+   "via": "PARTY-02/03: a company's suppliers offered for and linked to a group party, and their balances",
+   "tables": [
+    "suppliers"
+   ]
+  },
+  {
+   "from": "masters",
+   "to": "sales",
+   "via": "PARTY-02/03: a company's customers offered for and linked to a group party, and their balances",
+   "tables": [
+    "customers"
    ]
   },
   {
