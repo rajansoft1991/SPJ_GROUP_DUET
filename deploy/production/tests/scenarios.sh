@@ -161,7 +161,15 @@ results=()
 
 ok() { pass=$((pass+1)); results+=("PASS $1"); echo "PASS: $1"; }
 bad() { failn=$((failn+1)); results+=("FAIL $1"); echo "FAIL: $1"; }
-check() { local name=$1; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
+check() {
+	local name=$1; shift
+	if "$@"; then ok "$name"; else
+		bad "$name"
+		# The deploy prints only its last lines. A failed check needs the reason deploy.sh wrote.
+		if [ -f "$T/last.log" ]; then echo "---- last deploy log ----"; cat "$T/last.log"; echo "---- end last deploy log ----"; fi
+		if [ -f "${SPJ_VAR:-}/state/FAILED" ]; then echo "---- FAILED ----"; cat "$SPJ_VAR/state/FAILED"; echo "---- end FAILED ----"; fi
+	fi
+}
 
 dcp() { (cd "$SPJ_ROOT/deploy" && . "$P/lib.sh" && spj_env && docker compose "$@"); }
 state() { docker inspect -f '{{.State.Status}}' "${SPJT}-$1-1" 2>/dev/null || echo none; }

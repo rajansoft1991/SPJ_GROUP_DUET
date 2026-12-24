@@ -220,6 +220,7 @@ protect_backups() {
 # unresolved REASON: fail closed. Writers stop, the actual state is recorded, backups are protected,
 # and only then does FAILED replace IN_PROGRESS, so a deploy never looks finished when it is not.
 unresolved() {
+	release_autovacuum || true
 	trap - EXIT
 	if stop_writers; then writers=stopped; else writers=$(writers_state); [ "$writers" = stopped ] && writers=unknown; fi
 	running=$(dc ps --status running --services 2>/dev/null | tr '\n' ' ') || running=unknown
@@ -279,6 +280,7 @@ MSG
 # is started and verified; only a verified recovery closes the deploy. With no previous release and
 # the database still proven empty, nothing was serving, so the deploy may simply run again.
 back_out() {
+	release_autovacuum || true
 	if [ -z "$cur" ]; then
 		db_state
 		if [ "$DB_STATE" = empty ] && { [ "$ROLE_STATE" = none ] || [ "$ROLE_STATE" = all ]; } && stop_writers; then
@@ -443,6 +445,7 @@ build=$(mktemp -d "$SPJ_STATE_DIR/build-XXXXXX")
 step=
 on_exit() {
 	rc=$?
+	release_autovacuum || true
 	rm -rf "$build"
 	if [ "$rc" != 0 ] && [ -f "$INPROGRESS" ]; then unresolved "unexpected error while: ${step:-unknown step}"; fi
 }
@@ -551,7 +554,9 @@ say "release: migrations and historical updates"
 owner_url
 # The release may commit more than migrations (grants, historical backfills, release records), and
 # a backfill commits per company. mark_db/unchanged_since prove whether anything was written.
-fp_release=$(mark_db) || fp_release=
+# Autovacuum commits a transaction id of its own. Pause it for this proof window, or a failed
+# release that changed nothing can look changed and stay unresolved.
+if hold_autovacuum; then fp_release=$(mark_db) || fp_release=; else fp_release=; fi
 rc=0
 SPJ_API_TAG=$sha dc run --rm --no-deps -T -e MIGRATION_DATABASE_URL api -release < /dev/null || rc=$?
 unset MIGRATION_DATABASE_URL
@@ -580,7 +585,7 @@ for i in api web; do
 	docker tag "$IMGP-$i:$sha" "$IMGP-$i:latest"
 done
 # Writes from here on come from the new version itself.
-fp_started=$(mark_db) || fp_started=
+if hold_autovacuum; then fp_started=$(mark_db) || fp_started=; else fp_started=; fi
 bad=''
 if ! dc up -d --no-build >/dev/null 2>&1; then bad="docker compose up failed"
 elif ! verify_release "$sha"; then bad=$VERIFY_FAIL; fi
@@ -611,6 +616,7 @@ step="recording"
 state_write "$CURRENT" "$sha"
 # A successful deploy is the owner's current decision: the rollback guard has done its job.
 rm -f "$GUARD"
+release_autovacuum || unresolved "the deploy succeeded, but autovacuum could not be turned back on"
 trap - EXIT
 rm -rf "$build"
 clean_close || unresolved "the deploy succeeded, but this deploy's temporary backup holds could not be released"

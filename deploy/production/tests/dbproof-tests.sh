@@ -104,6 +104,27 @@ m=$(mark_db)
 q "SELECT nextval('s')" >/dev/null
 check "a sequence advanced (no transaction id): changed" changed "$m"
 
+m=$(mark_db)
+q "ANALYZE t" >/dev/null
+check "ANALYZE after the mark commits a transaction id: changed" changed "$m"
+
+check "autovacuum can be paused for the proof window" hold_autovacuum
+check "  paused autovacuum reads off" test "$(q 'SHOW autovacuum')" = off
+m=$(mark_db)
+check "  marked while autovacuum is paused" test -n "$m"
+q "BEGIN; INSERT INTO t VALUES (7); COMMIT;" >/dev/null
+check "  a committed write is still changed while autovacuum is paused" changed "$m"
+check "autovacuum is turned back on" release_autovacuum
+check "  autovacuum reads on again" test "$(q 'SHOW autovacuum')" = on
+
+q "ALTER SYSTEM SET autovacuum = off" >/dev/null
+q "SELECT pg_reload_conf()" >/dev/null
+check "a pause leaves autovacuum off when it was already off" hold_autovacuum
+release_autovacuum || bad "  release after an already-off pause failed"
+check "  release does not turn that off setting back on" test "$(q 'SHOW autovacuum')" = off
+q "ALTER SYSTEM SET autovacuum = on" >/dev/null
+q "SELECT pg_reload_conf()" >/dev/null
+
 echo
 echo "== database proof race tests: $pass passed, $failn failed"
 [ "$failn" = 0 ]

@@ -10,9 +10,11 @@
 #   - transactions: every transaction that writes anything gets a transaction id; mark_db records
 #     the next id while no writing transaction is open, and unchanged_since requires that every id
 #     assigned since then is ABORTED (pg_xact_status). Committed or still-running ids count as a
-#     change, also those of autovacuum's ANALYZE (in any database of the cluster), which can only turn
-#     a back-out into an unresolved stop. mark_db analyzes every database itself just before marking,
-#     so that pending statistics work does not commit in the window.
+#     change. Autovacuum's ANALYZE or VACUUM also commits an id, in any database of the cluster, and
+#     would turn a safe back-out into an unresolved stop. hold_autovacuum pauses autovacuum for the
+#     proof window and waits until no worker is left; release_autovacuum puts the previous setting
+#     back. mark_db also analyzes every database itself just before marking, so pending statistics
+#     work does not commit in the window.
 #   - sequences: nextval and setval change a sequence without a transaction id, so every sequence's
 #     last value is compared.
 #   - definitions and rights: a hash of tables, columns, constraints, functions, schemas, triggers,
@@ -55,6 +57,45 @@ settled() {
 	case "$a$o$b" in *[!0-9]* | "") return 1 ;; esac
 	[ "$o" = 0 ] && [ "$a" = "$b" ] && echo "$a"
 }
+# hold_autovacuum: pause autovacuum for the proof window. A worker already running is waited out.
+# HOLD_WHY says why the pause could not be proven. Safe to call twice.
+hold_autovacuum() {
+	HOLD_WHY=
+	[ "${PROOF_AUTOVACUUM_HELD:-}" = 1 ] && return 0
+	prev=$(q "SHOW autovacuum") || { HOLD_WHY="the autovacuum setting could not be read"; return 1; }
+	case "$prev" in on | off) ;; *) HOLD_WHY="the autovacuum setting is not on or off"; return 1 ;; esac
+	PROOF_AUTOVACUUM_PREV=$prev
+	if [ "$prev" = on ]; then
+		q "ALTER SYSTEM SET autovacuum = off" > /dev/null || { HOLD_WHY="autovacuum could not be paused"; return 1; }
+		q "SELECT pg_reload_conf()" > /dev/null || { HOLD_WHY="the autovacuum pause was not reloaded"; PROOF_AUTOVACUUM_HELD=1; release_autovacuum; return 1; }
+	fi
+	PROOF_AUTOVACUUM_HELD=1
+	end=$(( $(date +%s) + ${SPJ_AUTOVACUUM_WAIT:-30} ))
+	while :; do
+		n=$(q "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'autovacuum worker'") || {
+			HOLD_WHY="autovacuum workers could not be read"; release_autovacuum; return 1
+		}
+		case "$n" in "" | *[!0-9]*) HOLD_WHY="autovacuum workers could not be read"; release_autovacuum; return 1 ;; esac
+		[ "$n" = 0 ] && return 0
+		if [ "$(date +%s)" -ge "$end" ]; then
+			HOLD_WHY="an autovacuum worker was still running after ${SPJ_AUTOVACUUM_WAIT:-30} s"
+			release_autovacuum
+			return 1
+		fi
+		sleep 1
+	done
+}
+# release_autovacuum: put back the setting hold_autovacuum saved. A no-op when nothing is held.
+release_autovacuum() {
+	[ "${PROOF_AUTOVACUUM_HELD:-}" = 1 ] || return 0
+	if [ "${PROOF_AUTOVACUUM_PREV:-}" = on ]; then
+		q "ALTER SYSTEM SET autovacuum = on" > /dev/null || return 1
+		q "SELECT pg_reload_conf()" > /dev/null || return 1
+	fi
+	PROOF_AUTOVACUUM_HELD=
+	return 0
+}
+
 # mark_db: prints "XID SEQ CAT", or fails when it cannot be proven that no writing transaction is open.
 mark_db() {
 	# Statistics for every database of the cluster first (transaction ids are cluster-wide): pending

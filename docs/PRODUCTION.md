@@ -231,7 +231,10 @@ be reset, and do not see sequences; all three were reproduced):
   the PostgreSQL server. `mark_db` analyzes every database (`vacuumdb --all --analyze-only`, so that
   pending automatic statistics work, also in `template1` and `postgres`, does not commit later; a run
   without it showed exactly that), waits until no writing transaction is open, and records the next id. `unchanged_since` requires every id assigned since then to be **aborted**
-  (`pg_xact_status`); a committed or still running one, autovacuum's included, counts as a change.
+  (`pg_xact_status`); a committed or still running one counts as a change. Autovacuum is paused for
+  that window and put back afterwards, because its own `ANALYZE` or `VACUUM` commits an id and would
+  otherwise turn a safe back-out into an unresolved stop. If the pause cannot be proven, the mark
+  fails and going back is not treated as safe.
   "No transaction open" is an exact count (Correction Round 5): ids in the snapshot's list, ids held by
   any session, prepared transactions; read between two equal readings of the next id. The snapshot's
   `xmin = xmax` alone was not enough: an open transaction holding the newest id leaves both equal (the
