@@ -860,6 +860,16 @@ func (h *Handler) linkItem(w http.ResponseWriter, r *http.Request) {
 		if it.linked != nil {
 			return fieldErrors{"itemId": fmt.Sprintf("%s is already linked to a product.", it.code)}
 		}
+		// One item per product in a company: a second item linked to the same product would split
+		// the company's stock and sales of one group product across two items.
+		var other string
+		err = tx.QueryRow(q.ctx, `SELECT code FROM items WHERE company_id = $1 AND product_id = $2 ORDER BY code LIMIT 1`, q.company, pid).Scan(&other)
+		if err == nil {
+			return fieldErrors{"itemId": fmt.Sprintf("This company's item %s is already linked to %s. A company links one item to each product.", other, p.Code)}
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		var diffs []string
 		if it.kind != p.Kind {
 			diffs = append(diffs, fmt.Sprintf("kind %s, product %s", it.kind, p.Kind))
@@ -880,7 +890,7 @@ func (h *Handler) linkItem(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `UPDATE items SET product_id = $2, name = $3 WHERE id = $1`, in.ItemID, pid, p.Name); err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-				return fieldErrors{"itemId": fmt.Sprintf("This company already has an item named %s.", p.Name)}
+				return fieldErrors{"itemId": "This item could not take the product's name because of another record. Look at the item again."}
 			}
 			return err
 		}

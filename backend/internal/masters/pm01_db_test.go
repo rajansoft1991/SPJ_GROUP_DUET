@@ -194,6 +194,11 @@ func TestProductItemLinking(t *testing.T) {
 	if st, _ := w.call("linker", http.MethodPost, w.a2, "/masters/products/"+id+"/links", map[string]any{"itemId": a2}); st != http.StatusOK {
 		t.Fatalf("link A2: %d", st)
 	}
+	// A company links one item to each product: a second matching item of A1 is refused.
+	a1b := addItem(w.a1, "CEM2", "PPC cement loose")
+	if st, out := w.call("linker", http.MethodPost, w.a1, "/masters/products/"+id+"/links", map[string]any{"itemId": a1b}); st != http.StatusUnprocessableEntity || !strings.Contains(fieldOf(out, "itemId"), "CEM1") {
+		t.Fatalf("second item for the product: %d %v", st, out)
+	}
 	if n := w.count(`SELECT count(*) FROM items WHERE id = $1 AND product_id = $2 AND name = 'PPC Cement'`, a1, id); n != 1 {
 		t.Fatal("A1 item not linked or renamed")
 	}
