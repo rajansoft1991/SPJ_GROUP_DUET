@@ -94,6 +94,50 @@ describe("Parties", () => {
     expect(server.mutations()[0].body).toEqual({ version: 1, reason: "" });
   });
 
+  it("links a customer only through its GSTIN, after a person confirms; PAN-only needs a master approver", async () => {
+    server.on("GET", /\/masters\/parties\?/, list(VIEW, [party()]));
+    server.on("GET", /\/masters\/parties\/account-review/, {
+      total: 3, canLink: true, canConfirmPAN: false,
+      accounts: [
+        { id: "c1", code: "C1", name: "Shiva Steel Jharkhand", gstin: "20AABCS1234F1Z5", candidate: { id: "p1", code: "PTY00001", name: "Shiva Steel Private Limited", match: "gstin" } },
+        { id: "c2", code: "C2", name: "Shiva Steel Bihar", gstin: "10AABCS1234F1Z6", candidate: { id: "p1", code: "PTY00001", name: "Shiva Steel Private Limited", match: "pan" } },
+        { id: "c3", code: "C3", name: "Ram Traders", gstin: "20AAPFR5678K1ZN", candidate: null },
+      ],
+    });
+    server.on("POST", /\/masters\/parties\/p1\/accounts$/, { accountId: "c1", partyId: "p1", role: "customer", match: "gstin" });
+    show({ "master.party": ["VIEW"], "sales.customer": ["VIEW", "EDIT"] });
+    await userEvent.click(await screen.findByRole("radio", { name: "Link this company's customers" }));
+    const c1 = (await screen.findByText("Shiva Steel Jharkhand")).closest("[data-account]") as HTMLElement;
+    const c2 = screen.getByText("Shiva Steel Bihar").closest("[data-account]") as HTMLElement;
+    const c3 = screen.getByText("Ram Traders").closest("[data-account]") as HTMLElement;
+    expect(within(c2).getByText(/Only the PAN matches/)).toBeTruthy();
+    expect(within(c2).queryByRole("button", { name: "Link" })).toBeNull();
+    expect(within(c3).getByText("No approved party with this PAN")).toBeTruthy();
+    expect(within(c3).queryByRole("button", { name: "Link" })).toBeNull();
+    expect(server.mutations()).toHaveLength(0);
+    await userEvent.click(within(c1).getByRole("button", { name: "Link" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Link" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ role: "customer", accountId: "c1" });
+  });
+
+  it("shows a party's customer and supplier accounts across the group", async () => {
+    server.on("GET", /\/masters\/parties\?/, list(VIEW, [party()]));
+    server.on("GET", /\/masters\/parties\/p1\/accounts$/, {
+      customer: true, supplier: true,
+      accounts: [
+        { companyId: "a1", companyCode: "SDFA", companyName: "SDFA", role: "customer", id: "c1", code: "C1", name: "Shiva Steel Jharkhand", gstin: "20AABCS1234F1Z5", active: true },
+        { companyId: "a2", companyCode: "PLM", companyName: "PLM", role: "supplier", id: "s1", code: "S1", name: "Shiva Steel", gstin: "20AABCS1234F1Z5", active: true },
+      ],
+    });
+    show({ "master.party": ["VIEW"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Accounts of PTY00001" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(/Customer and Supplier in the group/)).toBeTruthy();
+    expect(within(dialog).getByText(/Shiva Steel Jharkhand/)).toBeTruthy();
+    expect(within(dialog).getByText("Supplier")).toBeTruthy();
+  });
+
   it("checks a GSTIN's last character the same way as the server, and words history", () => {
     expect(gstinCheck("27AAPFU0939F1Z")).toBe("V");
     expect(gstinHint("20AABCS1234F1Z5")).toBeNull();

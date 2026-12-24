@@ -2,15 +2,16 @@
 
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Handshake, History, Pencil, Plus, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Handshake, History, Link2, Pencil, Plus, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
   CATALOGUE_PAGE_SIZE, PARTY_ACTION, gstinHint, partyChanges, useMasters, useMastersCall,
-  type PartiesResponse, type Party, type PartyGSTIN, type UnitHistoryEntry,
+  type AccountReviewResponse, type PartiesResponse, type Party, type PartyAccountsResponse, type PartyGSTIN, type ReviewAccount,
+  type UnitHistoryEntry,
 } from "@/lib/masters";
 import { Button } from "@/components/ui/button";
-import { EmptyState, FormDialog, Table, TD, TH, THead, TR } from "@/components/ui/controls";
+import { ConfirmDialog, EmptyState, FormDialog, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
@@ -20,7 +21,8 @@ import { rightsLabel } from "./dashboard";
 /**
  * PARTY-01: one party list for every company of the group. One party per PAN; each GST registration
  * keeps its effective date. A separate master approver approves new parties and changes to the legal
- * name, PAN or registrations. Customer and supplier roles come later.
+ * name, PAN or registrations. PARTY-02: each company links its own customer and supplier accounts to a
+ * party, one at a time, only through the GSTIN; a party's accounts show its roles across the group.
  */
 export function PartiesView() {
   const { href } = useCompany();
@@ -32,8 +34,29 @@ export function PartiesView() {
       description="One record per business for the group: legal name, PAN and GST registrations. Same PAN means the same party."
       crumbs={[{ label: "Master Dashboard", href: href("masters") }, { label: "Parties" }]}
     >
-      <PartyList />
+      <PartiesBody />
     </AdminPage>
+  );
+}
+
+type PartiesTab = "parties" | "customer" | "supplier";
+
+function PartiesBody() {
+  const [tab, setTab] = useState<PartiesTab>("parties");
+  return (
+    <div className="space-y-4">
+      <Segmented
+        label="Parties view"
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: "parties", label: "Parties" },
+          { value: "customer", label: "Link this company's customers" },
+          { value: "supplier", label: "Link this company's suppliers" },
+        ]}
+      />
+      {tab === "parties" ? <PartyList /> : <AccountReview key={tab} role={tab} />}
+    </div>
   );
 }
 
@@ -49,6 +72,7 @@ function PartyList() {
   const [editing, setEditing] = useState<Party | "new" | null>(null);
   const [history, setHistory] = useState<Party | null>(null);
   const [deciding, setDeciding] = useState<{ party: Party; approve: boolean } | null>(null);
+  const [accounts, setAccounts] = useState<Party | null>(null);
   const { call, refresh } = useMastersCall();
   const resubmit = useMutation({
     mutationFn: (p: Party) => call<Party>(`parties/${p.id}/submit`, "POST", { version: p.version }),
@@ -191,6 +215,9 @@ function PartyList() {
                                 Edit
                               </Button>
                             )}
+                            <Button variant="ghost" size="icon-sm" aria-label={`Accounts of ${p.code}`} onClick={() => setAccounts(p)}>
+                              <Users className="text-muted-foreground" />
+                            </Button>
                             <Button variant="ghost" size="icon-sm" aria-label={`History of ${p.code}`} onClick={() => setHistory(p)}>
                               <History className="text-muted-foreground" />
                             </Button>
@@ -219,6 +246,7 @@ function PartyList() {
       {editing === "new" && <NewPartyDialog onClose={() => setEditing(null)} />}
       {editing && editing !== "new" && <EditPartyDialog party={editing} onClose={() => setEditing(null)} />}
       {history && <PartyHistoryDialog party={history} onClose={() => setHistory(null)} />}
+      {accounts && <PartyAccountsDialog party={accounts} onClose={() => setAccounts(null)} />}
       {deciding && <PartyDecisionDialog party={deciding.party} approve={deciding.approve} onClose={() => setDeciding(null)} />}
     </div>
   );
@@ -576,3 +604,163 @@ function PartyHistoryDialog({ party, onClose }: { party: Party; onClose: () => v
     </FormDialog>
   );
 }
+
+const roleWord = { customer: "customer", supplier: "supplier" } as const;
+
+/**
+ * PARTY-02: this company's active customers or suppliers that have a GSTIN and are not linked yet,
+ * each with the party whose PAN its GSTIN carries. Nothing is linked by name, and nothing is linked
+ * until a person presses Link and confirms. A GSTIN that is not one of the party's registrations
+ * (PAN only) needs a master approver of parties.
+ */
+function AccountReview({ role }: { role: "customer" | "supplier" }) {
+  const [q, setQ] = useState("");
+  const query = useMasters<AccountReviewResponse>(`parties/account-review?role=${role}&q=${encodeURIComponent(q.trim())}`);
+  const [linking, setLinking] = useState<ReviewAccount | null>(null);
+  const word = roleWord[role];
+  return (
+    <div className="space-y-4">
+      <Input type="search" aria-label={`Search ${word}s`} placeholder="Search code, name or GSTIN" className="h-8 w-56" maxLength={60} value={q} onChange={(e) => setQ(e.target.value)} />
+      <Loaded query={query}>
+        {(d) => (
+          <>
+            <p className="text-[0.8125rem] text-muted-foreground">
+              {d.total} {word}s of this company with a GSTIN are not linked. A party is offered only when the GSTIN carries its PAN.
+              {!d.canLink && ` Linking needs the right to edit this company's ${word}s.`}
+            </p>
+            <Card className="overflow-hidden">
+              {d.accounts.length === 0 ? (
+                <EmptyState icon={<Link2 />} title="Nothing to link">
+                  Every active {word} of this company with a GSTIN is linked.
+                </EmptyState>
+              ) : (
+                <Table>
+                  <THead>
+                    <tr>
+                      <TH className="w-28">Code</TH>
+                      <TH>Name</TH>
+                      <TH>GSTIN</TH>
+                      <TH>Party</TH>
+                      <TH className="w-24">
+                        <span className="sr-only">Actions</span>
+                      </TH>
+                    </tr>
+                  </THead>
+                  <tbody>
+                    {d.accounts.map((a) => {
+                      const c = a.candidate;
+                      const allowed = d.canLink && c !== null && (c.match === "gstin" || d.canConfirmPAN);
+                      return (
+                        <TR key={a.id} data-account={a.code}>
+                          <TD className="font-mono font-medium">{a.code}</TD>
+                          <TD>{a.name}</TD>
+                          <TD className="font-mono">{a.gstin}</TD>
+                          <TD className="text-[0.8125rem]">
+                            {c === null ? (
+                              <span className="text-muted-foreground">No approved party with this PAN</span>
+                            ) : (
+                              <>
+                                {c.code} · {c.name}
+                                <div className="text-muted-foreground">
+                                  {c.match === "gstin" ? "GSTIN is a registration of this party" : "Only the PAN matches; a master approver confirms"}
+                                </div>
+                              </>
+                            )}
+                          </TD>
+                          <TD>
+                            {allowed && (
+                              <Button variant="ghost" size="sm" onClick={() => setLinking(a)}>
+                                Link
+                              </Button>
+                            )}
+                          </TD>
+                        </TR>
+                      );
+                    })}
+                  </tbody>
+                </Table>
+              )}
+            </Card>
+          </>
+        )}
+      </Loaded>
+      {linking && <AccountLinkDialog role={role} account={linking} onClose={() => setLinking(null)} />}
+    </div>
+  );
+}
+
+function AccountLinkDialog({ role, account, onClose }: { role: "customer" | "supplier"; account: ReviewAccount; onClose: () => void }) {
+  const { call, refresh } = useMastersCall();
+  const party = account.candidate!;
+  const save = useMutation({
+    mutationFn: () => call(`parties/${party.id}/accounts`, "POST", { role, accountId: account.id }),
+    onSuccess: () => {
+      toast.success(`${account.code} is linked to ${party.code}.`);
+      refresh();
+      onClose();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  return (
+    <ConfirmDialog
+      open
+      onOpenChange={(o) => !o && !save.isPending && onClose()}
+      title={`Link ${account.code} to ${party.code}?`}
+      confirmLabel="Link"
+      loading={save.isPending}
+      onConfirm={() => save.mutate()}
+    >
+      {party.match === "pan" && (
+        <p>
+          {account.gstin} is not one of the registrations of {party.code}; only its PAN matches. You confirm that this {roleWord[role]} is {party.name}.
+        </p>
+      )}
+      <p>The {roleWord[role]}&apos;s code, credit days, balance and documents stay with this company. Its GSTIN must keep carrying the party&apos;s PAN.</p>
+    </ConfirmDialog>
+  );
+}
+
+/** PARTY-02: a party's roles: its customer and supplier accounts in every company of the group. */
+function PartyAccountsDialog({ party, onClose }: { party: Party; onClose: () => void }) {
+  const query = useMasters<PartyAccountsResponse>(`parties/${party.id}/accounts`);
+  return (
+    <FormDialog open onOpenChange={(o) => !o && onClose()} title={`Accounts of ${party.code}`} footer={<Button variant="ghost" onClick={onClose}>Close</Button>}>
+      <Loaded query={query}>
+        {(d) =>
+          d.accounts.length === 0 ? (
+            <p className="text-[0.8125rem] text-muted-foreground">No company has linked a customer or supplier to {party.code} yet.</p>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-[0.8125rem]">
+                {[d.customer && "Customer", d.supplier && "Supplier"].filter(Boolean).join(" and ") || "No active role"} in the group. Each company keeps its own account and balance.
+              </p>
+              <Table>
+                <THead>
+                  <tr>
+                    <TH>Company</TH>
+                    <TH>Role</TH>
+                    <TH>Account</TH>
+                    <TH>GSTIN</TH>
+                  </tr>
+                </THead>
+                <tbody>
+                  {d.accounts.map((a) => (
+                    <TR key={a.role + a.id}>
+                      <TD>{a.companyCode} · {a.companyName}</TD>
+                      <TD>{a.role === "customer" ? "Customer" : "Supplier"}{!a.active && " (inactive)"}</TD>
+                      <TD>
+                        <span className="font-mono">{a.code}</span> · {a.name}
+                      </TD>
+                      <TD className="font-mono">{a.gstin ?? "None"}</TD>
+                    </TR>
+                  ))}
+                </tbody>
+              </Table>
+            </div>
+          )
+        }
+      </Loaded>
+    </FormDialog>
+  );
+}
+

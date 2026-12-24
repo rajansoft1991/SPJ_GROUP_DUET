@@ -542,6 +542,15 @@ export type Party = {
   updatedAt: string | null;
 };
 
+/** PARTY-02: a company account offered for a party through its GSTIN. "gstin": the GSTIN is one of the party's registrations; "pan": it only carries the party's PAN. */
+export type AccountCandidate = { id: string; code: string; name: string; match: "gstin" | "pan" };
+export type ReviewAccount = { id: string; code: string; name: string; gstin: string; candidate: AccountCandidate | null };
+export type AccountReviewResponse = { accounts: ReviewAccount[]; total: number; canLink: boolean; canConfirmPAN: boolean };
+
+/** PARTY-02: one customer or supplier account linked to a party, in any company of the group. */
+export type PartyAccount = { companyId: string; companyCode: string; companyName: string; role: "customer" | "supplier"; id: string; code: string; name: string; gstin: string | null; active: boolean };
+export type PartyAccountsResponse = { accounts: PartyAccount[]; customer: boolean; supplier: boolean };
+
 export type PartiesResponse = { parties: Party[]; total: number; page: number; pageSize: number; can: MasterRights; canApprove: boolean };
 
 export const PARTY_ACTION: Record<string, string> = {
@@ -552,6 +561,10 @@ export const PARTY_ACTION: Record<string, string> = {
   "master.party_approved": "Approved",
   "master.party_rejected": "Rejected",
   "master.party_submitted": "Sent for approval again",
+  "master.party_customer_linked": "Customer linked",
+  "master.party_customer_unlinked": "Customer unlinked",
+  "master.party_supplier_linked": "Supplier linked",
+  "master.party_supplier_unlinked": "Supplier unlinked",
 };
 
 /** The words for one history entry of a party. */
