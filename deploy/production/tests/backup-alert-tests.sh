@@ -14,6 +14,22 @@ pass=0 failn=0
 ok() { pass=$((pass + 1)); echo "PASS: $1"; }
 bad() { failn=$((failn + 1)); echo "FAIL: $1"; }
 check() { local _cn=$1; shift; if "$@"; then ok "$_cn"; else bad "$_cn"; fi; }
+# backup.sh checks BACKUP_TIME once, then sleeps 20s. If the minute changes between
+# reading the clock and that first check, the scheduled run waits until the next day
+# and the 40s poll sees no marker. Sample the clock only while enough of the minute remains.
+sched_time() {
+	local sec
+	while true; do
+		sec=$(docker run --rm -e TZ=Asia/Kolkata postgres:17-alpine date +%S)
+		sec=${sec#0}
+		[ -n "$sec" ] || sec=0
+		if [ "$sec" -le 25 ]; then
+			docker run --rm -e TZ=Asia/Kolkata postgres:17-alpine date +%H:%M
+			return
+		fi
+		sleep 2
+	done
+}
 cleanup() { docker rm -f "$id-db" "$id-sched" >/dev/null 2>&1; docker network rm "$id" >/dev/null 2>&1; docker run --rm -v "$T:/t" postgres:17-alpine rm -rf /t/b /t/bdir /t/state >/dev/null 2>&1; rm -rf "$T"; }
 trap cleanup EXIT
 
@@ -77,7 +93,7 @@ check "bad predeploy argument is a manual directory failure" bash -c "
 	[ \$(cat $T/rc) != 0 ] && [ \"$(markers)\" = 1 ] && grep -q 'source=manual stage=directory' $T/out"
 
 # Scheduled loop: BACKUP_TIME is the container clock. A dump fault must alert as scheduled.
-bt=$(docker run --rm -e TZ=Asia/Kolkata postgres:17-alpine date +%H:%M)
+bt=$(sched_time)
 docker run --rm -v "$T:/t" postgres:17-alpine sh -c 'rm -rf /t/b; mkdir -p /t/b' >/dev/null
 docker rm -f "$id-sched" >/dev/null 2>&1 || true
 docker run -d --name "$id-sched" --network "$id" -e PGHOST="$id-db" -e PGUSER=spj -e PGPASSWORD=pw -e PGDATABASE=spj \
@@ -111,7 +127,7 @@ fi
 PATH=${PATH#/fault:} exec pg_dump "$@"
 SH
 chmod +x "$T/fault/pg_dump"
-bt=$(docker run --rm -e TZ=Asia/Kolkata postgres:17-alpine date +%H:%M)
+bt=$(sched_time)
 docker run --rm -v "$T:/t" postgres:17-alpine sh -c 'rm -rf /t/b; mkdir -p /t/b' >/dev/null
 docker rm -f "$id-sched" >/dev/null 2>&1 || true
 docker run -d --name "$id-sched" --network "$id" -e PGHOST="$id-db" -e PGUSER=spj -e PGPASSWORD=pw -e PGDATABASE=spj \
