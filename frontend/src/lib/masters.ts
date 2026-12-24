@@ -361,9 +361,24 @@ export type Product = {
   /** Items linked to it in every company of the group. */
   linkedItems: number;
   locked: boolean;
+  /** PM-06: only an approved product can be linked to an item. */
+  approval: "pending" | "approved" | "rejected";
+  submittedBy: string | null;
+  submittedByYou: boolean;
+  approvedBy: string | null;
+  approvedAt: string | null;
+  rejectionReason: string | null;
 };
 
-export type ProductsResponse = { products: Product[]; total: number; page: number; pageSize: number; can: MasterRights; canLink: boolean };
+export type ProductsResponse = {
+  products: Product[];
+  total: number;
+  page: number;
+  pageSize: number;
+  can: MasterRights;
+  canLink: boolean;
+  canApprove: boolean;
+};
 
 export type ProductChoices = {
   productGroups: MasterRef[];
@@ -399,7 +414,25 @@ export const PRODUCT_ACTION: Record<string, string> = {
   "master.product_unit_changed": "Unit changed",
   "master.product_code_added": "Code added",
   "master.product_code_changed": "Code changed",
+  "master.product_attributes_changed": "Attributes changed",
+  "master.product_approved": "Approved",
+  "master.product_rejected": "Rejected",
+  "master.product_submitted": "Sent for approval again",
 };
+
+/** PM-05: a product attribute of the group (grade, variety, quality) with its allowed values. */
+export type ProductAttributeDef = {
+  id: string;
+  code: string;
+  name: string;
+  category: MasterRef | null;
+  active: boolean;
+  version: number;
+  values: { id: string; value: string; active: boolean }[];
+  createdAt: string;
+  updatedAt: string | null;
+};
+export type ProductAttributeChoice = { attribute: ProductAttributeDef; valueId: string | null; value: string | null };
 
 /** PM-04: kinds of other code of a product, with their words. */
 export const PRODUCT_CODE_TYPE: Record<string, string> = {
@@ -446,6 +479,12 @@ export function productChanges(action: string, details: Record<string, unknown>)
     if (n && typeof n === "object") parts.push(`renamed from ${String(n.from ?? "")} to ${String(n.to ?? "")}`);
     return parts;
   }
+  if (action === "master.product_attributes_changed") {
+    const changes = (details.attributes ?? {}) as Record<string, { from?: unknown; to?: unknown }>;
+    return Object.entries(changes)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([code, c]) => (String(c?.to ?? "") ? `${code} ${String(c.to)}` : `${code} cleared`));
+  }
   if (action === "master.product_code_added" || action === "master.product_code_changed") {
     const parts = [`${PRODUCT_CODE_TYPE[String(details.codeType)] ?? String(details.codeType ?? "")} ${String(details.otherCode ?? "")}`];
     const u = details.unit;
@@ -467,6 +506,8 @@ export function productChanges(action: string, details: Record<string, unknown>)
     return parts;
   }
   if (action === "master.product_created") return [`added as ${String(details.name ?? "")}`];
+  if (action === "master.product_rejected") return [String(details.reason ?? "")];
+  if (action === "master.product_approved" || action === "master.product_submitted") return [];
   const parts: string[] = [];
   for (const [key, label] of [["name", "name"], ["kind", "kind"], ["hsn", "HSN"], ["gstRate", "GST"], ["unit", "unit"]] as const) {
     const p = details[key] as { from?: unknown; to?: unknown } | undefined;

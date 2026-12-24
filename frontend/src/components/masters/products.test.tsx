@@ -24,7 +24,8 @@ const EDIT: MasterRights = { view: true, create: true, edit: true };
 const product = (extra: Partial<Product> = {}): Product => ({
   id: "p-CEM", code: "CEM-PPC", name: "PPC Cement", kind: "goods", hsn: "2523", gstRate: "18", unit: "KGS",
   productGroup: { id: "g1", code: "CEM", name: "Cement", active: true }, productSubGroup: null, category: null, manufacturer: null, packingSize: null,
-  active: true, version: 2, createdAt: "2026-12-24T10:00:00Z", updatedAt: null, linkedItems: 0, locked: false, ...extra,
+  active: true, version: 2, createdAt: "2026-12-24T10:00:00Z", updatedAt: null, linkedItems: 0, locked: false,
+  approval: "approved", submittedBy: null, submittedByYou: false, approvedBy: "Synthetic approver", approvedAt: "2026-12-24T10:00:00Z", rejectionReason: null, ...extra,
 });
 const choices = {
   productGroups: [{ id: "g1", code: "CEM", name: "Cement", active: true }], subGroups: [], categories: [], manufacturers: [], packingSizes: [],
@@ -46,7 +47,7 @@ function show(permissions: Record<string, Action[]>) {
   );
 }
 
-const list = (can: MasterRights, products: Product[], canLink = false) => ({ products, total: products.length, page: 1, pageSize: 25, can, canLink });
+const list = (can: MasterRights, products: Product[], canLink = false, canApprove = false) => ({ products, total: products.length, page: 1, pageSize: 25, can, canLink, canApprove });
 
 beforeEach(() => {
   server = installServer();
@@ -205,5 +206,78 @@ describe("Products", () => {
     expect(await within(dialog).findByText("No other code yet.")).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: "Add code" })).toBeNull();
     expect(productChanges("master.product_code_changed", { codeType: "barcode", otherCode: "8901", active: false })).toEqual(["Barcode 8901", "made inactive"]);
+  });
+  it("PM-05: adds an attribute with its values for one category", async () => {
+    server.on("GET", /\/masters\/products\?/, list(EDIT, []));
+    server.on("GET", /\/masters\/products\/attributes$/, { attributes: [], can: EDIT });
+    server.replace("GET", /\/masters\/products\/choices$/, { ...choices, categories: [{ id: "c1", code: "CEMENT", name: "Cement", active: true }] });
+    server.on("POST", /\/masters\/products\/attributes$/, { id: "a1", code: "GRADE", name: "Grade", category: null, active: true, version: 1, values: [], createdAt: "2026-12-24T10:00:00Z", updatedAt: null }, 201);
+    show({ "master.product": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("radio", { name: "Attributes" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Add attribute/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "grade");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Grade");
+    await waitFor(() => expect(within(dialog).getByRole("option", { name: "Cement" })).toBeTruthy());
+    await userEvent.selectOptions(within(dialog).getByLabelText("For"), "c1");
+    await userEvent.type(within(dialog).getByLabelText("Values"), "43, 53{enter}OPC 53");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add attribute" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ code: "GRADE", name: "Grade", categoryId: "c1", values: ["43", "53", "OPC 53"] });
+  });
+
+  it("PM-05: sets a product's value and sends only the changed attribute", async () => {
+    const grade = {
+      id: "a1", code: "GRADE", name: "Grade", category: null, active: true, version: 1, createdAt: "2026-12-24T10:00:00Z", updatedAt: null,
+      values: [{ id: "v43", value: "43", active: true }, { id: "v53", value: "53", active: true }, { id: "vold", value: "33", active: false }],
+    };
+    server.on("GET", /\/masters\/products\?/, list(EDIT, [product()]));
+    server.on("GET", /\/masters\/products\/p-CEM\/attributes$/, { attributes: [{ attribute: grade, valueId: "v43", value: "43" }] });
+    server.on("PUT", /\/masters\/products\/p-CEM\/attributes$/, { attributes: [] });
+    show({ "master.product": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Attributes of CEM-PPC" }));
+    const dialog = screen.getByRole("dialog");
+    const select = (await within(dialog).findByLabelText("Grade")) as HTMLSelectElement;
+    expect(select.value).toBe("v43");
+    expect(within(dialog).queryByRole("option", { name: "33" })).toBeNull();
+    await userEvent.selectOptions(select, "v53");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ values: { a1: "v53" } });
+    expect(productChanges("master.product_attributes_changed", { attributes: { GRADE: { from: "43", to: "53" }, QUALITY: { from: "Premium", to: "" } } })).toEqual([
+      "GRADE 53", "QUALITY cleared",
+    ]);
+  });
+  it("PM-06: an approver approves a product someone else sent, and never their own", async () => {
+    server.on("GET", /\/masters\/products\?/, list(VIEW, [
+      product({ approval: "pending", submittedBy: "Synthetic maker", approvedBy: null, approvedAt: null }),
+      product({ id: "p-SUG", code: "SUGAR", name: "Sugar", approval: "pending", submittedBy: "Me", submittedByYou: true, approvedBy: null, approvedAt: null }),
+    ], false, true));
+    server.on("POST", /\/masters\/products\/p-CEM\/approve$/, product());
+    show({ "master.product": ["VIEW", "APPROVE"] });
+    const cem = (await screen.findByText("PPC Cement")).closest("[data-product]") as HTMLElement;
+    expect(within(cem).getByText("Waiting for approval")).toBeTruthy();
+    expect(within(cem).getByText(/sent by Synthetic maker/)).toBeTruthy();
+    const sugar = screen.getByText("Sugar").closest("[data-product]") as HTMLElement;
+    expect(within(sugar).getByText(/sent by you/)).toBeTruthy();
+    expect(within(sugar).queryByRole("button", { name: /Approve/ })).toBeNull();
+    await userEvent.click(within(cem).getByRole("button", { name: "Approve CEM-PPC" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ version: 2, reason: "" });
+  });
+
+  it("PM-06: a rejection carries a reason; the maker sends it again", async () => {
+    server.on("GET", /\/masters\/products\?/, list(EDIT, [product({ approval: "rejected", rejectionReason: "HSN should be 252329", approvedBy: null, approvedAt: null })]));
+    server.on("POST", /\/masters\/products\/p-CEM\/submit$/, product({ approval: "pending" }));
+    show({ "master.product": ["VIEW", "CREATE", "EDIT"] });
+    const row = (await screen.findByText("PPC Cement")).closest("[data-product]") as HTMLElement;
+    expect(within(row).getByText("Rejected")).toBeTruthy();
+    expect(within(row).getByText(/HSN should be 252329/)).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: /Approve/ })).toBeNull();
+    await userEvent.click(within(row).getByRole("button", { name: "Send again" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ version: 2 });
   });
 });

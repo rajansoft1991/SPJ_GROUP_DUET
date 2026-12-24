@@ -71,9 +71,9 @@ func TestG7Rehearsal(t *testing.T) {
 	if _, err := release.Run(ctx, release.Options{DatabaseURL: dbURL, NoBackup: true, WhileServing: true, RuntimeRole: pc.User, Note: "F15 G7 rehearsal"}); err != nil {
 		t.Fatal(err)
 	}
-	// F47 applies G7 in migration 00066. The F15 rehearsal still proves the conversion against the
+	// F47 applies G7 in migration 00068. The F15 rehearsal still proves the conversion against the
 	// shared schema that existed before that migration.
-	if err := spjdb.MigrateTo(dbURL, 65); err != nil {
+	if err := spjdb.MigrateTo(dbURL, 67); err != nil {
 		t.Fatal(err)
 	}
 	pool, err := pgxpool.New(ctx, dbURL)
@@ -415,7 +415,7 @@ func TestG7Rehearsal(t *testing.T) {
 	expectState(t, pool, start, "after reversing both groups")
 	t.Log("two groups converted, the first reversed alone: it is back to its start while the second stays converted; reversing the second returns the whole database to its start")
 
-	// After the F15 reverse drill, repair the synthetic ambiguous group, then apply 00066.
+	// After the F15 reverse drill, repair the synthetic ambiguous group, then apply 00068.
 	if _, err := pool.Exec(ctx, `UPDATE branches SET name = l.name FROM locations l WHERE branches.location_id = l.id AND branches.id = $1`, w.br["E-BKR"]); err != nil {
 		t.Fatal(err)
 	}
@@ -434,7 +434,7 @@ func TestG7Rehearsal(t *testing.T) {
 	if retiredNow != 2 || ownedNow != 7 {
 		t.Fatalf("production conversion: retired %d owned %d", retiredNow, ownedNow)
 	}
-	t.Log("production migration 00066 split the shared locations and kept the retired originals")
+	t.Log("production migration 00068 split the shared locations and kept the retired originals")
 
 	// 8. Edit each company independently through the real API.
 	ac, an, aa, aact, ag, aloc := branch(w.br["A-RNC"])
@@ -585,10 +585,10 @@ func TestG7Rehearsal(t *testing.T) {
 	t.Log("codes: new 3-letter codes (GYA, RNC, PLM) are refused by the CODE-LOCK-01 rule; with 4-character codes Beta cannot reuse its own or its closed PLM1, and Alpha may use PLM1 (unique per company)")
 
 	// 10. Production Down refuses after an independent edit.
-	if downErr := spjdb.MigrateTo(dbURL, 65); downErr == nil {
-		t.Fatal("00066 Down succeeded after an independent edit")
+	if downErr := spjdb.MigrateTo(dbURL, 67); downErr == nil {
+		t.Fatal("00068 Down succeeded after an independent edit")
 	} else {
-		t.Logf("00066 Down refused after edits: %v", downErr)
+		t.Logf("00068 Down refused after edits: %v", downErr)
 	}
 }
 

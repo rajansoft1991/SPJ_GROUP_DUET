@@ -2,12 +2,12 @@
 
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, History, Link2, Package, Pencil, Plus, Ruler, ScanBarcode } from "lucide-react";
+import { ChevronLeft, ChevronRight, History, Link2, Package, Pencil, Plus, Ruler, ScanBarcode, Tags } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
   CATALOGUE_PAGE_SIZE, PRODUCT_ACTION, PRODUCT_CODE_TYPE, entryCodeProblem, productChanges, useMasters, useMastersCall,
-  type LinkReviewItem, type Product, type ProductChoices, type ProductCode, type ProductCodesResponse, type ProductUnit, type ProductUnitsResponse, type ProductsResponse, type UnitHistoryEntry,
+  type LinkReviewItem, type MasterRights, type Product, type ProductChoices, type ProductAttributeChoice, type ProductAttributeDef, type ProductCode, type ProductCodesResponse, type ProductUnit, type ProductUnitsResponse, type ProductsResponse, type UnitHistoryEntry,
 } from "@/lib/masters";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
@@ -39,7 +39,7 @@ export function ProductsView() {
   );
 }
 
-type Tab = "products" | "link";
+type Tab = "products" | "attributes" | "link";
 
 function ProductsBody() {
   const { inCompany } = useMasterScope();
@@ -53,29 +53,34 @@ function ProductsBody() {
         onChange={setTab}
         options={[
           { value: "products", label: "Products" },
+          { value: "attributes", label: "Attributes" },
           { value: "link", label: "Link this company's items" },
         ]}
       />
-      {tab === "products" ? <ProductList /> : <LinkReview />}
+      {tab === "products" ? <ProductList /> : tab === "attributes" ? <AttributeList /> : <LinkReview />}
     </div>
   );
 }
 
 function ProductList() {
   const [status, setStatus] = useState<"active" | "inactive" | "all">("active");
+  const [approval, setApproval] = useState<"" | "pending">("");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [range, setRange] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const dates = resolveListDates({ range, from, to });
-  const params = new URLSearchParams({ status, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE), from: dates.from, to: dates.to });
+  const params = new URLSearchParams({ status, approval, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE), from: dates.from, to: dates.to });
   const query = useMasters<ProductsResponse>(`products?${params}`);
   const [editing, setEditing] = useState<Product | "new" | null>(null);
   const [switching, setSwitching] = useState<Product | null>(null);
   const [history, setHistory] = useState<Product | null>(null);
   const [units, setUnits] = useState<{ product: Product; canEdit: boolean } | null>(null);
   const [codes, setCodes] = useState<{ product: Product; canEdit: boolean } | null>(null);
+  const [attrs, setAttrs] = useState<{ product: Product; canEdit: boolean } | null>(null);
+  const [deciding, setDeciding] = useState<{ product: Product; approve: boolean } | null>(null);
+  const resubmit = useResubmit();
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -91,6 +96,18 @@ function ProductList() {
               { value: "active", label: "Active" },
               { value: "inactive", label: "Inactive" },
               { value: "all", label: "All" },
+            ]}
+          />
+          <Segmented
+            label="Approval"
+            value={approval}
+            onChange={(v) => {
+              setApproval(v);
+              setPage(1);
+            }}
+            options={[
+              { value: "", label: "Any approval" },
+              { value: "pending", label: "Waiting for approval" },
             ]}
           />
           <Input
@@ -158,6 +175,18 @@ function ProductList() {
                         <TD>
                           {p.name}
                           <div className="text-[0.8125rem] text-muted-foreground">{p.kind === "service" ? "Service" : "Goods"}</div>
+                          {p.approval === "pending" && (
+                            <div className="mt-1 text-[0.8125rem]">
+                              <Badge tone="warning">Waiting for approval</Badge>
+                              {p.submittedBy && <span className="text-muted-foreground"> · sent by {p.submittedByYou ? "you" : p.submittedBy}</span>}
+                            </div>
+                          )}
+                          {p.approval === "rejected" && (
+                            <div className="mt-1 text-[0.8125rem]">
+                              <Badge tone="danger">Rejected</Badge>
+                              {p.rejectionReason && <span className="text-muted-foreground"> · {p.rejectionReason}</span>}
+                            </div>
+                          )}
                         </TD>
                         <TD className="tabular-nums">
                           {p.hsn} · {p.gstRate}% · {p.unit}
@@ -174,7 +203,22 @@ function ProductList() {
                         </TD>
                         <TD>{p.active ? <Badge tone="success">Active</Badge> : <Badge tone="neutral">Inactive</Badge>}</TD>
                         <TD>
-                          <div className="flex justify-end gap-1">
+                          <div className="flex flex-wrap justify-end gap-1">
+                            {d.canApprove && p.approval === "pending" && !p.submittedByYou && (
+                              <>
+                                <Button size="sm" onClick={() => setDeciding({ product: p, approve: true })}>
+                                  Approve {p.code}
+                                </Button>
+                                <Button variant="ghost" size="sm" onClick={() => setDeciding({ product: p, approve: false })}>
+                                  Reject
+                                </Button>
+                              </>
+                            )}
+                            {d.can.edit && p.approval === "rejected" && (
+                              <Button variant="ghost" size="sm" loading={resubmit.isPending} onClick={() => resubmit.mutate(p)}>
+                                Send again
+                              </Button>
+                            )}
                             {d.can.edit && (
                               <>
                                 <Button variant="ghost" size="sm" aria-label={`Edit ${p.code}`} onClick={() => setEditing(p)}>
@@ -191,6 +235,9 @@ function ProductList() {
                             </Button>
                             <Button variant="ghost" size="icon-sm" aria-label={`Codes of ${p.code}`} onClick={() => setCodes({ product: p, canEdit: d.can.edit })}>
                               <ScanBarcode className="text-muted-foreground" />
+                            </Button>
+                            <Button variant="ghost" size="icon-sm" aria-label={`Attributes of ${p.code}`} onClick={() => setAttrs({ product: p, canEdit: d.can.edit })}>
+                              <Tags className="text-muted-foreground" />
                             </Button>
                             <Button variant="ghost" size="icon-sm" aria-label={`History of ${p.code}`} onClick={() => setHistory(p)}>
                               <History className="text-muted-foreground" />
@@ -222,6 +269,8 @@ function ProductList() {
       {history && <HistoryDialog product={history} onClose={() => setHistory(null)} />}
       {units && <UnitsDialog product={units.product} canEdit={units.canEdit} onClose={() => setUnits(null)} />}
       {codes && <CodesDialog product={codes.product} canEdit={codes.canEdit} onClose={() => setCodes(null)} />}
+      {attrs && <ProductAttributesDialog product={attrs.product} canEdit={attrs.canEdit} onClose={() => setAttrs(null)} />}
+      {deciding && <DecisionDialog product={deciding.product} approve={deciding.approve} onClose={() => setDeciding(null)} />}
     </div>
   );
 }
@@ -715,6 +764,329 @@ function CodesDialog({ product, canEdit, onClose }: { product: Product; canEdit:
           </div>
         )}
       </Loaded>
+    </FormDialog>
+  );
+}
+
+/**
+ * PM-05: the group's product attributes (grade, variety, quality), each with its list of values, for
+ * every product or only one product category.
+ */
+function AttributeList() {
+  const query = useMasters<{ attributes: ProductAttributeDef[]; can: MasterRights }>("products/attributes");
+  const [editing, setEditing] = useState<ProductAttributeDef | "new" | null>(null);
+  return (
+    <div className="space-y-4">
+      <Loaded query={query} rows={3}>
+        {(d) => (
+          <>
+            {d.can.create && (
+              <div className="flex justify-end">
+                <Button onClick={() => setEditing("new")}>
+                  <Plus />
+                  Add attribute
+                </Button>
+              </div>
+            )}
+            <Card className="overflow-hidden">
+              {d.attributes.length === 0 ? (
+                <EmptyState icon={<Tags />} title="No attributes yet">
+                  Add one, like Grade with 43 and 53, so products are not copied for each grade.
+                </EmptyState>
+              ) : (
+                <Table>
+                  <THead>
+                    <tr>
+                      <TH>Attribute</TH>
+                      <TH>For</TH>
+                      <TH>Values</TH>
+                      <TH>Status</TH>
+                      <TH className="w-12">
+                        <span className="sr-only">Edit</span>
+                      </TH>
+                    </tr>
+                  </THead>
+                  <tbody>
+                    {d.attributes.map((a) => (
+                      <TR key={a.id} data-attribute={a.code}>
+                        <TD>
+                          <div className="font-medium">{a.name}</div>
+                          <code className="text-[0.75rem] text-muted-foreground">{a.code}</code>
+                        </TD>
+                        <TD>{a.category ? a.category.name : "Every product"}</TD>
+                        <TD className="text-[0.8125rem]">
+                          {a.values.map((v, i) => (
+                            <span key={v.id} className={v.active ? "" : "text-muted-foreground line-through"}>
+                              {i > 0 ? ", " : ""}
+                              {v.value}
+                            </span>
+                          ))}
+                        </TD>
+                        <TD>{a.active ? <Badge tone="success">Active</Badge> : <Badge tone="neutral">Inactive</Badge>}</TD>
+                        <TD>
+                          {d.can.edit && (
+                            <Button variant="ghost" size="icon-sm" aria-label={`Edit ${a.code}`} onClick={() => setEditing(a)}>
+                              <Pencil className="text-muted-foreground" />
+                            </Button>
+                          )}
+                        </TD>
+                      </TR>
+                    ))}
+                  </tbody>
+                </Table>
+              )}
+            </Card>
+          </>
+        )}
+      </Loaded>
+      {editing && <AttributeDialog attribute={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+    </div>
+  );
+}
+
+function AttributeDialog({ attribute, onClose }: { attribute: ProductAttributeDef | null; onClose: () => void }) {
+  const { call, refresh } = useMastersCall();
+  const choices = useMasters<ProductChoices>("products/choices");
+  const [code, setCode] = useState(attribute?.code ?? "");
+  const [name, setName] = useState(attribute?.name ?? "");
+  const [categoryId, setCategoryId] = useState(attribute?.category?.id ?? "");
+  const [values, setValues] = useState("");
+  const [active, setActive] = useState(attribute?.active ?? true);
+  const list = values.split(/[\n,]/).map((v) => v.trim()).filter(Boolean);
+  const save = useMutation({
+    mutationFn: () =>
+      attribute
+        ? call<ProductAttributeDef>(`products/attributes/${attribute.id}`, "PUT", { name, categoryId, values: list, isActive: active, version: attribute.version })
+        : call<ProductAttributeDef>("products/attributes", "POST", { code, name, categoryId, values: list }),
+    onSuccess: (a) => {
+      toast.success(attribute ? `${a.code} saved.` : `${a.code} added.`);
+      refresh();
+      onClose();
+    },
+  });
+  const toggle = useMutation({
+    mutationFn: (v: { id: string; active: boolean }) => call<ProductAttributeDef>(`products/attributes/${attribute?.id}/values/${v.id}`, "PUT", { isActive: !v.active }),
+    onSuccess: () => {
+      refresh();
+      onClose();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, ["code", "name", "categoryId", "values"]);
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={attribute ? `Edit ${attribute.code}` : "Add an attribute"}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button form="attr-form" type="submit" loading={save.isPending}>
+            {attribute ? "Save" : "Add attribute"}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="attr-form"
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        {general && <Alert tone="error">{general}</Alert>}
+        <div className="grid gap-4 sm:grid-cols-[9rem_minmax(0,1fr)]">
+          <Field label="Code" htmlFor="at-code" error={errors.code} hint={attribute ? "Fixed" : undefined}>
+            <Input id="at-code" className="font-mono uppercase" maxLength={20} disabled={!!attribute} value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} />
+          </Field>
+          <Field label="Name" htmlFor="at-name" error={errors.name}>
+            <Input id="at-name" maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+        </div>
+        <Field label="For" htmlFor="at-cat" error={errors.categoryId} hint="Every product, or only the products of one category.">
+          <Select id="at-cat" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+            <option value="">Every product</option>
+            {(choices.data?.categories ?? []).map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        {attribute && attribute.values.length > 0 && (
+          <ul className="divide-y rounded-lg border text-sm" aria-label="Values">
+            {attribute.values.map((v) => (
+              <li key={v.id} className="flex items-center justify-between gap-2 px-3 py-1.5">
+                <span className={v.active ? "" : "text-muted-foreground"}>{v.value}</span>
+                <Button type="button" variant="ghost" size="sm" onClick={() => toggle.mutate(v)}>
+                  {v.active ? `Make ${v.value} inactive` : `Make ${v.value} active`}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Field label={attribute ? "Values to add" : "Values"} htmlFor="at-values" error={errors.values} hint="One per line or separated by commas.">
+          <textarea
+            id="at-values"
+            rows={3}
+            className="w-full rounded-md border bg-transparent px-3 py-2 text-sm"
+            value={values}
+            onChange={(e) => setValues(e.target.value)}
+          />
+        </Field>
+        {attribute && (
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} />
+            Active
+          </label>
+        )}
+      </form>
+    </FormDialog>
+  );
+}
+
+/** PM-05: one product's value of each attribute that applies to it. */
+function ProductAttributesDialog({ product, canEdit, onClose }: { product: Product; canEdit: boolean; onClose: () => void }) {
+  const query = useMasters<{ attributes: ProductAttributeChoice[] }>(`products/${product.id}/attributes`);
+  const { call, refresh } = useMastersCall();
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const save = useMutation({
+    mutationFn: () => call<{ attributes: ProductAttributeChoice[] }>(`products/${product.id}/attributes`, "PUT", { values: picked }),
+    onSuccess: () => {
+      toast.success(`Attributes of ${product.code} saved.`);
+      refresh();
+      onClose();
+    },
+  });
+  const errors = fieldErrors(save.error);
+  const general = formError(save.error, Object.keys(picked).map((k) => `values.${k}`));
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Attributes of ${product.code}`}
+      description="The same for every company of the group."
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            {canEdit ? "Cancel" : "Close"}
+          </Button>
+          {canEdit && (
+            <Button form="pattr-form" type="submit" disabled={Object.keys(picked).length === 0} loading={save.isPending}>
+              Save
+            </Button>
+          )}
+        </>
+      }
+    >
+      <Loaded query={query} rows={2}>
+        {(d) =>
+          d.attributes.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No attribute applies to this product yet. Add one on the Attributes tab.</p>
+          ) : (
+            <form
+              id="pattr-form"
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                save.mutate();
+              }}
+            >
+              {general && <Alert tone="error">{general}</Alert>}
+              {d.attributes.map((pa) => (
+                <Field key={pa.attribute.id} label={pa.attribute.name} htmlFor={`pa-${pa.attribute.id}`} error={errors[`values.${pa.attribute.id}`]}>
+                  <Select
+                    id={`pa-${pa.attribute.id}`}
+                    disabled={!canEdit}
+                    value={picked[pa.attribute.id] ?? pa.valueId ?? ""}
+                    onChange={(e) => setPicked((p) => ({ ...p, [pa.attribute.id]: e.target.value }))}
+                  >
+                    <option value="">None</option>
+                    {pa.attribute.values
+                      .filter((v) => v.active || v.id === pa.valueId)
+                      .map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.value}
+                        </option>
+                      ))}
+                  </Select>
+                </Field>
+              ))}
+            </form>
+          )
+        }
+      </Loaded>
+    </FormDialog>
+  );
+}
+
+/** PM-06: send a rejected product for approval again, unchanged. */
+function useResubmit() {
+  const { call, refresh } = useMastersCall();
+  return useMutation({
+    mutationFn: (p: Product) => call<Product>(`products/${p.id}/submit`, "POST", { version: p.version }),
+    onSuccess: (p) => {
+      toast.success(`${p.code} sent for approval again.`);
+      refresh();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+}
+
+/** PM-06: a master approver approves a product, or rejects it with a reason for the person who sent it. */
+function DecisionDialog({ product, approve, onClose }: { product: Product; approve: boolean; onClose: () => void }) {
+  const { call, refresh } = useMastersCall();
+  const [reason, setReason] = useState("");
+  const decide = useMutation({
+    mutationFn: () => call<Product>(`products/${product.id}/${approve ? "approve" : "reject"}`, "POST", { version: product.version, reason }),
+    onSuccess: () => {
+      toast.success(approve ? `${product.code} approved.` : `${product.code} rejected.`);
+      refresh();
+      onClose();
+    },
+  });
+  const errors = fieldErrors(decide.error);
+  const general = formError(decide.error, ["reason"]);
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && !decide.isPending && onClose()}
+      title={approve ? `Approve ${product.code}?` : `Reject ${product.code}?`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button form="decide-form" type="submit" variant={approve ? "primary" : "destructive"} loading={decide.isPending}>
+            {approve ? "Approve" : "Reject"}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="decide-form"
+        className="space-y-3 text-sm"
+        onSubmit={(e) => {
+          e.preventDefault();
+          decide.mutate();
+        }}
+      >
+        {general && <Alert tone="error">{general}</Alert>}
+        <p>
+          {product.name} · {product.kind === "service" ? "SAC" : "HSN"} {product.hsn} · GST {product.gstRate}% · {product.unit}
+        </p>
+        {approve ? (
+          <p className="text-muted-foreground">Once approved, every company of the group can link its items to {product.code}.</p>
+        ) : (
+          <Field label="Reason" htmlFor="decide-reason" error={errors.reason} hint="The person who sent it sees this.">
+            <Input id="decide-reason" maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} />
+          </Field>
+        )}
+      </form>
     </FormDialog>
   );
 }

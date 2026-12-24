@@ -29,7 +29,7 @@ func TestF62Reuse(t *testing.T) {
 	w.grant("f62a1", stock, &w.a1, nil)
 	w.grant("f62a2", stock, &w.a2, nil)
 
-	id := w.create("pmEditor", "/masters/products", cement())
+	id := w.approved(w.create("pmEditor", "/masters/products", cement()))
 	units := "/masters/products/" + id + "/units"
 	if st, out := w.call("pmEditor", http.MethodPost, w.a1, units, map[string]any{"unit": "TON", "quantity": "1000"}); st != http.StatusUnprocessableEntity || fieldOf(out, "unit") == "" {
 		t.Fatalf("same-dimension conversion: %d %v", st, out)
@@ -182,7 +182,7 @@ func TestF62Reuse(t *testing.T) {
 		t.Fatalf("saved invoice: %s %s %s", desc, qty, rate)
 	}
 
-	svc := w.create("pmEditor", "/masters/products", map[string]any{"code": "F62-SVC", "name": "Site survey", "kind": "service", "hsn": "9983", "gstRate": "18", "unit": "JOB"})
+	svc := w.approved(w.create("pmEditor", "/masters/products", map[string]any{"code": "F62-SVC", "name": "Site survey", "kind": "service", "hsn": "9983", "gstRate": "18", "unit": "JOB"}))
 	service := func(user string, company uuid.UUID, code, price string) string {
 		t.Helper()
 		st, out := w.call(user, http.MethodPost, company, "/inventory/items", map[string]any{
