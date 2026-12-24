@@ -134,4 +134,47 @@ describe("Products", () => {
       "GST changed from 18 to 28", "product group changed",
     ]);
   });
+  it("PM-03: view only shows a product's other units without Add or Change", async () => {
+    server.on("GET", /\/masters\/products\?/, list(VIEW, [product()]));
+    server.on("GET", /\/masters\/products\/p-CEM\/units$/, {
+      unit: "KGS", locked: false,
+      units: [{ id: "u1", unit: "BAG", unitName: "Bag", quantity: "50", active: true, version: 1, createdAt: "2026-12-24T10:00:00Z", updatedAt: null }],
+    });
+    show({ "master.product": ["VIEW"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Other units of CEM-PPC" }));
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByText(/1 BAG =/)).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Add unit" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Change" })).toBeNull();
+  });
+
+  it("PM-03: adds an other unit, and a locked product offers no Change", async () => {
+    server.on("GET", /\/masters\/products\?/, list(EDIT, [product({ linkedItems: 1, locked: true })]));
+    server.on("GET", /\/masters\/products\/p-CEM\/units$/, {
+      unit: "KGS", locked: true,
+      units: [{ id: "u1", unit: "BOX", unitName: "Box", quantity: "25", active: true, version: 1, createdAt: "2026-12-24T10:00:00Z", updatedAt: null }],
+    });
+    server.replace("GET", /\/masters\/products\/choices$/, { ...choices, units: [...choices.units, { code: "BAG", name: "Bag" }] });
+    server.on("POST", /\/masters\/products\/p-CEM\/units$/, { id: "u2", unit: "BAG", unitName: "Bag", quantity: "50", active: true, version: 1, createdAt: "2026-12-24T10:00:00Z", updatedAt: null }, 201);
+    show({ "master.product": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Other units of CEM-PPC" }));
+    const dialog = screen.getByRole("dialog");
+    await within(dialog).findByText(/1 BOX =/);
+    expect(within(dialog).queryByRole("button", { name: "Change" })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Make BOX inactive" })).toBeTruthy();
+    await waitFor(() => expect(within(dialog).getByRole("option", { name: "BAG · Bag" })).toBeTruthy());
+    expect(within(dialog).queryByRole("option", { name: "KGS · Kilograms" })).toBeNull();
+    await userEvent.selectOptions(within(dialog).getByLabelText("Other unit"), "BAG");
+    await userEvent.type(within(dialog).getByLabelText("KGS in 1 BAG"), "50");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add unit" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ unit: "BAG", quantity: "50" });
+  });
+
+  it("PM-03: describes unit history entries in words", () => {
+    expect(productChanges("master.product_unit_added", { unit: "BAG", quantity: "50", productUnit: "KGS" })).toEqual(["1 BAG = 50 KGS"]);
+    expect(productChanges("master.product_unit_changed", { unit: "BAG", quantity: { from: "50", to: "49.5" }, active: false })).toEqual([
+      "BAG", "quantity 50 to 49.5", "made inactive",
+    ]);
+  });
 });

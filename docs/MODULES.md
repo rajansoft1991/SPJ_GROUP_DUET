@@ -259,7 +259,7 @@ flowchart TD
 **Shared masters** (`masters`, layer 3). Group-wide master definitions, starting with units of measure.
 
 - Go packages: `internal/masters`
-- Tables: `manufacturers`, `packing_sizes`, `product_categories`, `product_groups`, `product_sub_groups`, `products`, `units_of_measure`
+- Tables: `manufacturers`, `packing_sizes`, `product_categories`, `product_groups`, `product_sub_groups`, `product_units`, `products`, `units_of_measure`
 - Frontend: `app/c/[companyId]/masters`, `components/masters`, `lib/masters.ts`
 
 **Stock engine** (`stock-engine`, layer 3). Records stock moves, FIFO layers and costs for every module that moves stock.

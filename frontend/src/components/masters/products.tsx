@@ -2,12 +2,12 @@
 
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, History, Link2, Package, Pencil, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight, History, Link2, Package, Pencil, Plus, Ruler } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
   CATALOGUE_PAGE_SIZE, PRODUCT_ACTION, entryCodeProblem, productChanges, useMasters, useMastersCall,
-  type LinkReviewItem, type Product, type ProductChoices, type ProductsResponse, type UnitHistoryEntry,
+  type LinkReviewItem, type Product, type ProductChoices, type ProductUnit, type ProductUnitsResponse, type ProductsResponse, type UnitHistoryEntry,
 } from "@/lib/masters";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
@@ -66,6 +66,7 @@ function ProductList() {
   const [editing, setEditing] = useState<Product | "new" | null>(null);
   const [switching, setSwitching] = useState<Product | null>(null);
   const [history, setHistory] = useState<Product | null>(null);
+  const [units, setUnits] = useState<{ product: Product; canEdit: boolean } | null>(null);
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -165,6 +166,9 @@ function ProductList() {
                                 </Button>
                               </>
                             )}
+                            <Button variant="ghost" size="icon-sm" aria-label={`Other units of ${p.code}`} onClick={() => setUnits({ product: p, canEdit: d.can.edit })}>
+                              <Ruler className="text-muted-foreground" />
+                            </Button>
                             <Button variant="ghost" size="icon-sm" aria-label={`History of ${p.code}`} onClick={() => setHistory(p)}>
                               <History className="text-muted-foreground" />
                             </Button>
@@ -193,6 +197,7 @@ function ProductList() {
       {editing && <ProductDialog product={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
       {switching && <SwitchDialog product={switching} onClose={() => setSwitching(null)} />}
       {history && <HistoryDialog product={history} onClose={() => setHistory(null)} />}
+      {units && <UnitsDialog product={units.product} canEdit={units.canEdit} onClose={() => setUnits(null)} />}
     </div>
   );
 }
@@ -399,6 +404,164 @@ function SwitchDialog({ product, onClose }: { product: Product; onClose: () => v
         <p>Every company of the group can link items to {product.code} again.</p>
       )}
     </ConfirmDialog>
+  );
+}
+
+/**
+ * PM-03: the other units a product is counted in, each as "1 BAG = 50 KGS". The same for every
+ * company of the group. The quantity locks once an item is linked; a wrong one is made inactive.
+ */
+function UnitsDialog({ product, canEdit, onClose }: { product: Product; canEdit: boolean; onClose: () => void }) {
+  const query = useMasters<ProductUnitsResponse>(`products/${product.id}/units`);
+  const choices = useMasters<ProductChoices>("products/choices");
+  const { call, refresh } = useMastersCall();
+  const [unit, setUnit] = useState("");
+  const [quantity, setQuantity] = useState("");
+  const [editing, setEditing] = useState<{ row: ProductUnit; quantity: string } | null>(null);
+  const reload = () => {
+    query.refetch();
+    refresh();
+  };
+  const add = useMutation({
+    mutationFn: () => call<ProductUnit>(`products/${product.id}/units`, "POST", { unit, quantity }),
+    onSuccess: (u) => {
+      toast.success(`1 ${u.unit} = ${u.quantity} ${product.unit} added.`);
+      setUnit("");
+      setQuantity("");
+      reload();
+    },
+  });
+  const change = useMutation({
+    mutationFn: (v: { row: ProductUnit; body: Record<string, unknown> }) =>
+      call<ProductUnit>(`products/${product.id}/units/${v.row.id}`, "PUT", { ...v.body, version: v.row.version }),
+    onSuccess: () => {
+      setEditing(null);
+      reload();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const errors = fieldErrors(add.error);
+  const general = formError(add.error, ["unit", "quantity"]);
+  const others = (choices.data?.units ?? []).filter((u) => u.code !== product.unit);
+  return (
+    <FormDialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Other units of ${product.code}`}
+      description={`${product.name} is counted in ${product.unit}. Each other unit says how much ${product.unit} one of it holds, the same in every company.`}
+      footer={
+        <Button variant="ghost" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <Loaded query={query} rows={2}>
+        {(d) => (
+          <div className="space-y-4">
+            {d.units.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No other unit yet.</p>
+            ) : (
+              <ul className="divide-y rounded-lg border text-sm" aria-label="Other units">
+                {d.units.map((u) => (
+                  <li key={u.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2" data-unit={u.unit}>
+                    {editing?.row.id === u.id ? (
+                      <form
+                        className="flex items-center gap-2"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          change.mutate({ row: u, body: { quantity: editing.quantity } });
+                        }}
+                      >
+                        <span>1 {u.unit} =</span>
+                        <Input
+                          aria-label={`Quantity of ${product.unit} in 1 ${u.unit}`}
+                          inputMode="decimal"
+                          className="h-8 w-28 text-right tabular-nums"
+                          value={editing.quantity}
+                          onChange={(e) => setEditing({ row: u, quantity: e.target.value })}
+                        />
+                        <span>{product.unit}</span>
+                        <Button type="submit" size="sm" loading={change.isPending}>
+                          Save
+                        </Button>
+                        <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(null)}>
+                          Cancel
+                        </Button>
+                      </form>
+                    ) : (
+                      <span className={u.active ? "" : "text-muted-foreground"}>
+                        1 {u.unit} = <span className="tabular-nums">{u.quantity}</span> {product.unit}
+                        <span className="text-muted-foreground"> · {u.unitName}</span>
+                        {!u.active && (
+                          <Badge tone="neutral" className="ml-2">
+                            Inactive
+                          </Badge>
+                        )}
+                      </span>
+                    )}
+                    {canEdit && editing?.row.id !== u.id && (
+                      <div className="flex gap-1">
+                        {!d.locked && u.active && (
+                          <Button variant="ghost" size="sm" onClick={() => setEditing({ row: u, quantity: u.quantity })}>
+                            Change
+                          </Button>
+                        )}
+                        <Button variant="ghost" size="sm" onClick={() => change.mutate({ row: u, body: { isActive: !u.active } })}>
+                          {u.active ? `Make ${u.unit} inactive` : `Make ${u.unit} active`}
+                        </Button>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {d.locked && (
+              <p className="text-[0.8125rem] text-muted-foreground">
+                Items are linked to {product.code}, so a quantity can no longer change. Make a wrong one inactive.
+              </p>
+            )}
+            {canEdit && (
+              <form
+                className="space-y-3 rounded-lg border p-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  add.mutate();
+                }}
+              >
+                {general && <Alert tone="error">{general}</Alert>}
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Other unit" htmlFor="pu-unit" error={errors.unit}>
+                    <Select id="pu-unit" value={unit} aria-invalid={!!errors.unit} onChange={(e) => setUnit(e.target.value)}>
+                      <option value="">Choose…</option>
+                      {others.map((u) => (
+                        <option key={u.code} value={u.code}>
+                          {u.code} · {u.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label={`${product.unit} in 1 ${unit || "unit"}`} htmlFor="pu-qty" error={errors.quantity} hint="Exact, up to 6 decimals.">
+                    <Input
+                      id="pu-qty"
+                      inputMode="decimal"
+                      className="text-right tabular-nums"
+                      placeholder="50"
+                      value={quantity}
+                      aria-invalid={!!errors.quantity}
+                      onChange={(e) => setQuantity(e.target.value)}
+                    />
+                  </Field>
+                </div>
+                <Button type="submit" loading={add.isPending}>
+                  <Plus />
+                  Add unit
+                </Button>
+              </form>
+            )}
+          </div>
+        )}
+      </Loaded>
+    </FormDialog>
   );
 }
 

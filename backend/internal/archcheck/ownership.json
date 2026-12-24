@@ -258,7 +258,8 @@
   "request_keys": "platform",
   "user_permission_overrides": "identity",
   "users": "identity",
-  "products": "masters"
+  "products": "masters",
+  "product_units": "masters"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
