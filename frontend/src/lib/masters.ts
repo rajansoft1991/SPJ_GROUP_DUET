@@ -564,6 +564,11 @@ export function balanceWords(role: "customer" | "supplier", balance: string): st
   return n < 0 ? `₹${amount} payable` : `₹${amount} advance to the supplier`;
 }
 
+/** PARTY-04: one party ledger across the group; each line led by its company code, each company with its own balance. */
+export type PartyLedgerAccount = { companyCode: string; companyName: string; role: "customer" | "supplier"; code: string; name: string; opening: string; debit: string; credit: string; closing: string };
+export type PartyLedgerLine = { date: string; companyCode: string; role: "customer" | "supplier"; account: string; number: string; source: string; narration: string; debit: string; credit: string; balance: string };
+export type PartyLedgerResponse = { from: string; to: string; accounts: PartyLedgerAccount[]; lines: PartyLedgerLine[]; truncated: boolean; hiddenCompanies: number };
+
 export type PartiesResponse = { parties: Party[]; total: number; page: number; pageSize: number; can: MasterRights; canApprove: boolean };
 
 export const PARTY_ACTION: Record<string, string> = {

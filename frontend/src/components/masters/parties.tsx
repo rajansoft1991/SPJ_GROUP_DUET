@@ -2,12 +2,12 @@
 
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Handshake, History, Link2, Pencil, Plus, Trash2, Users } from "lucide-react";
+import { BookOpen, ChevronLeft, ChevronRight, Handshake, History, Link2, Pencil, Plus, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
   CATALOGUE_PAGE_SIZE, PARTY_ACTION, balanceWords, gstinHint, partyChanges, useMasters, useMastersCall,
-  type AccountReviewResponse, type PartiesResponse, type Party, type PartyAccountsResponse, type PartyBalancesResponse, type PartyGSTIN, type ReviewAccount,
+  type AccountReviewResponse, type PartiesResponse, type Party, type PartyAccountsResponse, type PartyBalancesResponse, type PartyGSTIN, type PartyLedgerResponse, type ReviewAccount,
   type UnitHistoryEntry,
 } from "@/lib/masters";
 import { Button } from "@/components/ui/button";
@@ -73,6 +73,7 @@ function PartyList() {
   const [history, setHistory] = useState<Party | null>(null);
   const [deciding, setDeciding] = useState<{ party: Party; approve: boolean } | null>(null);
   const [accounts, setAccounts] = useState<Party | null>(null);
+  const [ledger, setLedger] = useState<Party | null>(null);
   const { call, refresh } = useMastersCall();
   const resubmit = useMutation({
     mutationFn: (p: Party) => call<Party>(`parties/${p.id}/submit`, "POST", { version: p.version }),
@@ -218,6 +219,9 @@ function PartyList() {
                             <Button variant="ghost" size="icon-sm" aria-label={`Accounts of ${p.code}`} onClick={() => setAccounts(p)}>
                               <Users className="text-muted-foreground" />
                             </Button>
+                            <Button variant="ghost" size="icon-sm" aria-label={`Ledger of ${p.code}`} onClick={() => setLedger(p)}>
+                              <BookOpen className="text-muted-foreground" />
+                            </Button>
                             <Button variant="ghost" size="icon-sm" aria-label={`History of ${p.code}`} onClick={() => setHistory(p)}>
                               <History className="text-muted-foreground" />
                             </Button>
@@ -247,6 +251,7 @@ function PartyList() {
       {editing && editing !== "new" && <EditPartyDialog party={editing} onClose={() => setEditing(null)} />}
       {history && <PartyHistoryDialog party={history} onClose={() => setHistory(null)} />}
       {accounts && <PartyAccountsDialog party={accounts} onClose={() => setAccounts(null)} />}
+      {ledger && <PartyLedgerDialog party={ledger} onClose={() => setLedger(null)} />}
       {deciding && <PartyDecisionDialog party={deciding.party} approve={deciding.approve} onClose={() => setDeciding(null)} />}
     </div>
   );
@@ -774,6 +779,101 @@ function PartyAccountsDialog({ party, onClose }: { party: Party; onClose: () => 
                 {balances.data && balances.data.hiddenCompanies > 0 &&
                   ` ${balances.data.hiddenCompanies} ${balances.data.hiddenCompanies === 1 ? "company is" : "companies are"} not shown, because reading their ledgers needs the right there.`}
               </p>
+            </div>
+          )
+        }
+      </Loaded>
+    </FormDialog>
+  );
+}
+
+/**
+ * PARTY-04: the party's ledger across the group. Each line starts with its company code; each company
+ * keeps its own opening, running and closing balance, and nothing is set off across companies. The
+ * period defaults to the financial year so far.
+ */
+function PartyLedgerDialog({ party, onClose }: { party: Party; onClose: () => void }) {
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const params = new URLSearchParams();
+  if (from) params.set("from", from);
+  if (to) params.set("to", to);
+  const query = useMasters<PartyLedgerResponse>(`parties/${party.id}/ledger${params.size ? `?${params}` : ""}`);
+  return (
+    <FormDialog open onOpenChange={(o) => !o && onClose()} title={`Ledger of ${party.code}`} className="sm:max-w-4xl" footer={<Button variant="ghost" onClick={onClose}>Close</Button>}>
+      <div className="flex flex-wrap gap-3">
+        <Field label="From" htmlFor="party-ledger-from">
+          <Input id="party-ledger-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+        </Field>
+        <Field label="To" htmlFor="party-ledger-to">
+          <Input id="party-ledger-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+        </Field>
+      </div>
+      <Loaded query={query}>
+        {(d) =>
+          d.accounts.length === 0 ? (
+            <p className="text-[0.8125rem] text-muted-foreground">
+              {d.hiddenCompanies > 0 ? "Reading these companies' ledgers needs the right there." : `No company has linked a customer or supplier to ${party.code} yet.`}
+            </p>
+          ) : (
+            <div className="space-y-3">
+              <p className="text-[0.8125rem] text-muted-foreground">
+                {d.from} to {d.to}. Each company keeps its own balance; nothing is set off across companies.
+                {d.hiddenCompanies > 0 && ` ${d.hiddenCompanies} ${d.hiddenCompanies === 1 ? "company is" : "companies are"} not shown, because reading their ledgers needs the right there.`}
+              </p>
+              <Table>
+                <THead>
+                  <tr>
+                    <TH>Company</TH>
+                    <TH>Account</TH>
+                    <TH className="text-right">Opening</TH>
+                    <TH className="text-right">Closing</TH>
+                  </tr>
+                </THead>
+                <tbody>
+                  {d.accounts.map((a) => (
+                    <TR key={a.companyCode + a.role + a.code} data-ledger-account={a.companyCode}>
+                      <TD className="font-mono">{a.companyCode}</TD>
+                      <TD>
+                        {a.role === "customer" ? "Customer" : "Supplier"} {a.code} · {a.name}
+                      </TD>
+                      <TD className="text-right tabular-nums">{balanceWords(a.role, a.opening)}</TD>
+                      <TD className="text-right tabular-nums">{balanceWords(a.role, a.closing)}</TD>
+                    </TR>
+                  ))}
+                </tbody>
+              </Table>
+              {d.lines.length === 0 ? (
+                <p className="text-[0.8125rem] text-muted-foreground">No posted entries in this period.</p>
+              ) : (
+                <Table>
+                  <THead>
+                    <tr>
+                      <TH>Date</TH>
+                      <TH>Company</TH>
+                      <TH>Voucher</TH>
+                      <TH>Narration</TH>
+                      <TH className="text-right">Debit</TH>
+                      <TH className="text-right">Credit</TH>
+                      <TH className="text-right">Balance</TH>
+                    </tr>
+                  </THead>
+                  <tbody>
+                    {d.lines.map((l, i) => (
+                      <TR key={i} data-ledger-line={l.companyCode}>
+                        <TD className="tabular-nums">{l.date}</TD>
+                        <TD className="font-mono">{l.companyCode}</TD>
+                        <TD className="font-mono">{l.number || l.source}</TD>
+                        <TD>{l.narration}</TD>
+                        <TD className="text-right tabular-nums">{Number(l.debit) ? l.debit : ""}</TD>
+                        <TD className="text-right tabular-nums">{Number(l.credit) ? l.credit : ""}</TD>
+                        <TD className="text-right tabular-nums">{l.balance}</TD>
+                      </TR>
+                    ))}
+                  </tbody>
+                </Table>
+              )}
+              {d.truncated && <Alert tone="info">Only the first 1,000 lines are shown. Choose a shorter period to see the rest.</Alert>}
             </div>
           )
         }

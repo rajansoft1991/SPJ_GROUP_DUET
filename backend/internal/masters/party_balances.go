@@ -35,16 +35,11 @@ type partyBalance struct {
 	Balance     string    `json:"balance"`
 }
 
-func (h *Handler) partyBalances(w http.ResponseWriter, r *http.Request) {
-	pid, err := uuid.Parse(chi.URLParam(r, "partyID"))
-	if err != nil {
-		httpx.Fail(w, http.StatusNotFound, "not_found", "This party was not found.")
-		return
-	}
-	q := begin(r)
-	// Which companies hold an account of the party (codes only, through the security definer).
+// partyCompanies returns the companies of the group that hold an account of the party (through the
+// security definer, which returns codes only), after checking the party is in this group.
+func (h *Handler) partyCompanies(q *req, pid uuid.UUID) ([]uuid.UUID, error) {
 	var companies []uuid.UUID
-	err = h.tx(q, func(tx pgx.Tx) error {
+	err := h.tx(q, func(tx pgx.Tx) error {
 		if _, err := getParty(q, tx, pid, false); err != nil {
 			return err
 		}
@@ -55,12 +50,12 @@ func (h *Handler) partyBalances(w http.ResponseWriter, r *http.Request) {
 		companies, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 		return err
 	})
-	if err != nil {
-		replyParty(w, r, err)
-		return
-	}
-	var allowed []uuid.UUID
-	hidden := 0
+	return companies, err
+}
+
+// ledgerCompanies keeps the companies where the user may read account ledgers for the whole company
+// (finance.account READ) and counts the others.
+func (h *Handler) ledgerCompanies(q *req, companies []uuid.UUID) (allowed []uuid.UUID, hidden int) {
 	for _, c := range companies {
 		ps, err := h.engine.Load(q.ctx, q.p, c)
 		if err == nil && ps != nil && ps.Can(resLedger, authz.Read) {
@@ -69,6 +64,22 @@ func (h *Handler) partyBalances(w http.ResponseWriter, r *http.Request) {
 			hidden++
 		}
 	}
+	return allowed, hidden
+}
+
+func (h *Handler) partyBalances(w http.ResponseWriter, r *http.Request) {
+	pid, err := uuid.Parse(chi.URLParam(r, "partyID"))
+	if err != nil {
+		httpx.Fail(w, http.StatusNotFound, "not_found", "This party was not found.")
+		return
+	}
+	q := begin(r)
+	companies, err := h.partyCompanies(q, pid)
+	if err != nil {
+		replyParty(w, r, err)
+		return
+	}
+	allowed, hidden := h.ledgerCompanies(q, companies)
 	list := []partyBalance{}
 	if len(allowed) > 0 {
 		err = db.InCompanyTx(q.ctx, h.pool, q.p.UserID, allowed, nil, func(tx pgx.Tx) error {

@@ -147,6 +147,31 @@ describe("Parties", () => {
     expect(within(dialog).getByText(/1 company is not shown/)).toBeTruthy();
   });
 
+  it("shows one ledger across the group, each line led by its company code, never netted", async () => {
+    server.on("GET", /\/masters\/parties\?/, list(VIEW, [party()]));
+    server.on("GET", /\/masters\/parties\/p1\/ledger/, {
+      from: "2026-04-01", to: "2026-12-24", truncated: false, hiddenCompanies: 0,
+      accounts: [
+        { companyCode: "SDFA", companyName: "SDFA", role: "customer", code: "C1", name: "Shiva Steel", opening: "0.00", debit: "1000.00", credit: "0.00", closing: "1000.00" },
+        { companyCode: "PLM", companyName: "PLM", role: "supplier", code: "S1", name: "Shiva Steel", opening: "0.00", debit: "0.00", credit: "400.00", closing: "-400.00" },
+      ],
+      lines: [
+        { date: "2026-06-01", companyCode: "SDFA", role: "customer", account: "C1", number: "SDFASI2627000001", source: "sales.invoice", narration: "Invoice", debit: "1000.00", credit: "0.00", balance: "1000.00" },
+        { date: "2026-06-02", companyCode: "PLM", role: "supplier", account: "S1", number: "", source: "purchase.bill", narration: "Bill", debit: "0.00", credit: "400.00", balance: "-400.00" },
+      ],
+    });
+    show({ "master.party": ["VIEW"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Ledger of PTY00001" }));
+    const dialog = await screen.findByRole("dialog");
+    const sdfa = (await within(dialog).findAllByText("SDFA")).map((e) => e.closest("[data-ledger-line]")).find(Boolean) as HTMLElement;
+    expect(within(sdfa).getByText("SDFASI2627000001")).toBeTruthy();
+    const plm = dialog.querySelector('[data-ledger-line="PLM"]') as HTMLElement;
+    expect(within(plm).getByText("-400.00")).toBeTruthy();
+    expect(within(dialog).getByText("₹1,000.00 receivable")).toBeTruthy();
+    expect(within(dialog).getByText("₹400.00 payable")).toBeTruthy();
+    expect(within(dialog).getByText(/nothing is set off across companies/)).toBeTruthy();
+  });
+
   it("words party balances without netting", () => {
     expect(balanceWords("customer", "1000.00")).toBe("₹1,000.00 receivable");
     expect(balanceWords("supplier", "-400.00")).toBe("₹400.00 payable");

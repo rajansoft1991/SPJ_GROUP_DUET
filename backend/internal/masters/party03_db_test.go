@@ -125,3 +125,69 @@ func TestPartyAutoLinkAndBalances(t *testing.T) {
 		t.Fatalf("group B: %d", st)
 	}
 }
+
+// PARTY-04: one ledger across the group, each line led by its company's code; each company keeps its
+// own running balance; only companies whose ledgers the user may read.
+func TestPartyLedger(t *testing.T) {
+	w := party02World(t)
+	s := w.approvedParty(map[string]any{"legalName": "Shiva Steel Private Limited", "pan": panS,
+		"gstins": []map[string]any{{"gstin": gstinS1, "validFrom": "2019-04-01"}}})
+	c1 := w.account("customers", w.a1, "N1", "Shiva Steel", gstinS1)
+	s1 := w.account("suppliers", w.a2, "NS1", "Shiva Steel", gstinS1)
+	w.postParty(w.a1, "customer", c1, "1000.00") // 2026-06-01
+	w.postParty(w.a2, "supplier", s1, "400.00")  // 2026-06-01
+	w.postParty(w.a1, "customer", c1, "250.00")
+	ledger := w.role(w.gA, "PTYLEDGER", "master.party:VIEW", "finance.account:VIEW", "finance.account:READ")
+	w.user("ptyLedger", ledger, "group")
+	w.sql(`INSERT INTO company_modules (company_id, module_id, enabled)
+		SELECT c, id, true FROM modules, unnest($1::uuid[]) c WHERE code = 'finance' ON CONFLICT DO NOTHING`, []uuid.UUID{w.a1, w.a2})
+
+	st, out := w.call("ptyLedger", http.MethodGet, w.a1, "/masters/parties/"+s+"/ledger?from=2026-04-01&to=2027-03-31", nil)
+	if st != http.StatusOK || out["hiddenCompanies"] != float64(0) || out["truncated"] != false {
+		t.Fatalf("ledger: %d %v", st, out)
+	}
+	lines := out["lines"].([]any)
+	if len(lines) != 3 {
+		t.Fatalf("lines: %v", lines)
+	}
+	last := map[string]string{}
+	for _, x := range lines {
+		l := x.(map[string]any)
+		if l["companyCode"] == "" || l["date"] != "2026-06-01" {
+			t.Fatalf("line: %v", l)
+		}
+		last[l["companyCode"].(string)] = l["balance"].(string)
+	}
+	// Each company runs its own balance; 1,250 receivable in A1 is never netted with 400 payable in A2.
+	if last["COA1"] != "1250.00" || last["COA2"] != "-400.00" {
+		t.Fatalf("running balances: %v", last)
+	}
+	closing := map[string]string{}
+	for _, x := range out["accounts"].([]any) {
+		a := x.(map[string]any)
+		closing[a["companyCode"].(string)] = a["opening"].(string) + "|" + a["closing"].(string)
+	}
+	if closing["COA1"] != "0.00|1250.00" || closing["COA2"] != "0.00|-400.00" {
+		t.Fatalf("accounts: %v", closing)
+	}
+	// A later period opens with the earlier balance and has no lines.
+	_, out = w.call("ptyLedger", http.MethodGet, w.a1, "/masters/parties/"+s+"/ledger?from=2026-07-01&to=2026-07-31", nil)
+	if len(out["lines"].([]any)) != 0 {
+		t.Fatalf("July lines: %v", out["lines"])
+	}
+	for _, x := range out["accounts"].([]any) {
+		if a := x.(map[string]any); a["companyCode"] == "COA1" && a["opening"] != "1250.00" {
+			t.Fatalf("July opening: %v", a)
+		}
+	}
+	// Bad period; no ledger right; group B.
+	if st, out := w.call("ptyLedger", http.MethodGet, w.a1, "/masters/parties/"+s+"/ledger?from=2026-08-01&to=2026-07-01", nil); st != http.StatusUnprocessableEntity || fieldOf(out, "to") == "" {
+		t.Fatalf("reversed period: %d %v", st, out)
+	}
+	if st, out := w.call("ptyViewer", http.MethodGet, w.a1, "/masters/parties/"+s+"/ledger?from=2026-04-01&to=2027-03-31", nil); st != http.StatusOK || len(out["lines"].([]any)) != 0 || out["hiddenCompanies"] != float64(2) {
+		t.Fatalf("no ledger right: %d %v", st, out)
+	}
+	if st, _ := w.call("ptyOther", http.MethodGet, w.b1, "/masters/parties/"+s+"/ledger", nil); st != http.StatusNotFound {
+		t.Fatalf("group B: %d", st)
+	}
+}
