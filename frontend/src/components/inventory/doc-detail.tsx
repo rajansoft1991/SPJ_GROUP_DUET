@@ -7,7 +7,8 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ArrowRight, Ban, BookOpen, CheckCircle2, PackageCheck, Pencil, Printer, Trash2, Truck } from "lucide-react";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
+import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
 import { can } from "@/lib/permissions";
 import { DOC_KIND, formatAmount, formatQty, isNegative, rupees, useInventory, useInventoryCall, type StockDoc, type StockDocKind } from "@/lib/inventory";
 import { cn, formatDateTime } from "@/lib/utils";
@@ -45,21 +46,29 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
   const { call, refresh } = useInventoryCall();
   const [dialog, setDialog] = useState<Dialog>(null);
   const [reason, setReason] = useState("");
+  const [override, setOverride] = useState(false);
+  const mayOverride = canOverrideNegative(perms, d.branch.id);
   const [received, setReceived] = useState(localToday);
   const [receiptNote, setReceiptNote] = useState("");
   const canLedger = can(perms, "inventory.stock_ledger", "VIEW", branchId);
   const cost = d.can.cost !== false; // without the right to see costs the API leaves rates and values out
 
   const approve = useMutation({
-    mutationFn: () => call<{ number: string }>(`${kind}s/${d.id}/approve`, "POST"),
+    mutationFn: () => call<{ number: string }>(`${kind}s/${d.id}/approve`, "POST", override ? { overrideNegativeStock: true } : undefined),
     onSuccess: ({ number }) => {
       toast.success(`${Noun} ${number} approved.`);
       setDialog(null);
+      setOverride(false);
       refresh();
     },
     onError: (e) => {
+      if (isShortStock(e) && mayOverride && !override) {
+        setOverride(true);
+        return;
+      }
       toast.error(errorMessage(e), { duration: 10000 });
       setDialog(null);
+      setOverride(false);
     },
   });
   const remove = useMutation({
@@ -75,11 +84,15 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
     },
   });
   const cancel = useMutation({
-    mutationFn: () => call<void>(`${kind}s/${d.id}/cancel`, "POST", { reason }),
+    mutationFn: () => call<void>(`${kind}s/${d.id}/cancel`, "POST", { reason, overrideNegativeStock: override }),
     onSuccess: () => {
       toast.success(`${Noun} ${d.number} cancelled.`);
       setDialog(null);
+      setOverride(false);
       refresh();
+    },
+    onError: (e) => {
+      if (isShortStock(e) && mayOverride && !override) setOverride(true);
     },
   });
   const cancelErrors = fieldErrors(cancel.error);
@@ -178,7 +191,7 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
       )}
       {short && (
         <Alert tone="error" className="mb-6" title={`Not enough stock at ${d.branch.name}`}>
-          At today&apos;s stock, some lines would take {d.branch.name} below zero, so approval will be refused. Count the stock, or change the quantities.
+          At today&apos;s stock, some lines would take {d.branch.name} below zero. Approval is refused unless this branch is allowed to go below zero, or you override with the right. Count the stock, or change the quantities.
         </Alert>
       )}
 
@@ -333,12 +346,18 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
 
       <ConfirmDialog
         open={dialog === "approve"}
-        onOpenChange={(o) => !o && setDialog(null)}
-        title={`Approve this ${k.noun}?`}
-        confirmLabel="Approve"
+        onOpenChange={(o) => {
+          if (!o) {
+            setDialog(null);
+            setOverride(false);
+          }
+        }}
+        title={override ? `Post this ${k.noun} below zero?` : `Approve this ${k.noun}?`}
+        confirmLabel={override ? "Override and approve" : "Approve"}
         loading={approve.isPending}
         onConfirm={() => approve.mutate()}
       >
+        {override && <p className="mb-2">{approve.error instanceof ApiError ? approve.error.message : "There is not enough stock."} You can post anyway. The override is recorded.</p>}
         <p>
           It gets the next {k.noun} number of {d.branch.name} for its financial year, and{" "}
           {transfer
@@ -416,10 +435,11 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
         onOpenChange={(o) => {
           if (!o) {
             setDialog(null);
+            setOverride(false);
             cancel.reset();
           }
         }}
-        title={`Cancel ${d.number}?`}
+        title={override ? `Cancel ${d.number} below zero?` : `Cancel ${d.number}?`}
         description={
           transfer
             ? `The goods go back to ${d.branch.name} in the stock ledger${d.inTransit ? "" : `, out of ${d.toBranch?.name}`}. The number stays used and the transfer stays on record, marked cancelled.`
@@ -432,7 +452,7 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
               Keep it
             </Button>
             <Button variant="destructive" form="cancel-form" type="submit" loading={cancel.isPending}>
-              Cancel {k.noun}
+              {override ? "Override and cancel" : `Cancel ${k.noun}`}
             </Button>
           </>
         }
@@ -445,7 +465,8 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
           }}
           className="space-y-3"
         >
-          {cancel.error && !cancelErrors.reason && <Alert tone="error">{errorMessage(cancel.error)}</Alert>}
+          {override && <Alert tone="error">{cancel.error instanceof ApiError ? cancel.error.message : "There is not enough stock."} You can cancel anyway. The override is recorded.</Alert>}
+          {cancel.error && !cancelErrors.reason && !override && <Alert tone="error">{errorMessage(cancel.error)}</Alert>}
           <Field label="Reason" htmlFor="cancel-reason" error={cancelErrors.reason} hint="Kept in the audit log.">
             <Textarea
               id="cancel-reason"

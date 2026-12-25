@@ -6,7 +6,8 @@ import { createPortal } from "react-dom";
 import { useMutation } from "@tanstack/react-query";
 import { Ban, BookOpen, Printer, Search, Undo2 } from "lucide-react";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
+import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
 import { can } from "@/lib/permissions";
 import {
   formatAmount, formatFixed, RETURN_STATUS_LABEL, stateName, sumMoney, trimZeros, usePOS, usePOSCall,
@@ -160,14 +161,20 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
   const { call, refresh } = usePOSCall();
   const [cancelling, setCancelling] = useState(false);
   const [reason, setReason] = useState("");
+  const [override, setOverride] = useState(false);
+  const mayOverride = canOverrideNegative(perms, r.branchId);
   const inBrowser = useSyncExternalStore(subscribe, () => true, () => false);
   const inter = Number(r.igst) !== 0;
   const cancel = useMutation({
-    mutationFn: () => call<void>(`returns/${r.id}/cancel`, "POST", { reason }),
+    mutationFn: () => call<void>(`returns/${r.id}/cancel`, "POST", { reason, overrideNegativeStock: override }),
     onSuccess: () => {
       toast.success(`Return ${r.number} cancelled.`);
       setCancelling(false);
+      setOverride(false);
       refresh();
+    },
+    onError: (e) => {
+      if (isShortStock(e) && mayOverride && !override) setOverride(true);
     },
   });
   const cancelErrors = fieldErrors(cancel.error);
@@ -315,10 +322,11 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
         onOpenChange={(v) => {
           if (!v) {
             setCancelling(false);
+            setOverride(false);
             cancel.reset();
           }
         }}
-        title={`Cancel ${r.number}?`}
+        title={override ? `Cancel ${r.number} below zero?` : `Cancel ${r.number}?`}
         description="The goods go out of stock again and the accounting entry is reversed. Take the money back from the customer first. The return number stays used."
         className="max-w-md"
         footer={
@@ -327,7 +335,7 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
               Keep it
             </Button>
             <Button variant="destructive" form="pos-return-cancel" type="submit" loading={cancel.isPending}>
-              Cancel return
+              {override ? "Override and cancel" : "Cancel return"}
             </Button>
           </>
         }
@@ -340,7 +348,8 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
             cancel.mutate();
           }}
         >
-          {cancel.error && !cancelErrors.reason && <Alert tone="error">{errorMessage(cancel.error)}</Alert>}
+          {override && <Alert tone="error">{cancel.error instanceof ApiError ? cancel.error.message : "There is not enough stock."} You can cancel anyway. The override is recorded.</Alert>}
+          {cancel.error && !cancelErrors.reason && !override && <Alert tone="error">{errorMessage(cancel.error)}</Alert>}
           <Field label="Reason" htmlFor="pos-return-cancel-reason" error={cancelErrors.reason} hint="Kept in the audit log.">
             <Textarea id="pos-return-cancel-reason" autoFocus required minLength={3} maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} />
           </Field>

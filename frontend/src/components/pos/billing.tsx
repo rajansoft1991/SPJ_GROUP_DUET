@@ -5,7 +5,8 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { CheckCircle2, Printer, ShoppingCart, Trash2, Wallet } from "lucide-react";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
+import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
 import {
   formatAmount, formatFixed, lineMath, parseFixed, roundRupee, STATES, stateName, trimZeros, usePOS, usePOSCall,
   type CounterItem, type CounterResponse, type Session,
@@ -69,8 +70,9 @@ function NoSession({ data }: { data: CounterResponse }) {
 }
 
 function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: Record<string, string> }) {
-  const { href } = useCompany();
+  const { href, perms } = useCompany();
   const { call, refresh } = usePOSCall();
+  const [override, setOverride] = useState(false);
   const [sessionId, setSessionId] = useState(sessions[0].id);
   const session = sessions.find((s) => s.id === sessionId) ?? sessions[0];
   const [lines, setLines] = useState<CartLine[]>([]);
@@ -135,9 +137,11 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
         card: rupees(pay.card ?? ZERO),
         tendered: mode === "cash" || mode === "split" ? tendered : "",
         paymentRef: mode === "cash" ? "" : ref,
+        overrideNegativeStock: override,
       }),
     onSuccess: (r) => {
       setDone(r);
+      setOverride(false);
       toast.success(`Bill ${r.number} saved.`);
       setLines([]);
       setName("");
@@ -151,7 +155,15 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
       setKey(newKey());
       refresh();
     },
-    onError: (e) => toast.error(errorMessage(e)),
+    onError: (e) => {
+      if (isShortStock(e) && canOverrideNegative(perms, session.branchId) && !override) {
+        setOverride(true);
+        setKey(newKey());
+        return;
+      }
+      toast.error(errorMessage(e));
+      setOverride(false);
+    },
   });
   const errors = fieldErrors(save.error);
   const general = formError(save.error, [
@@ -344,6 +356,11 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
             </div>
           </dl>
           {general && <Alert tone="error">{general}</Alert>}
+          {override && (
+            <Alert tone="error" title="Not enough stock">
+              {save.error instanceof ApiError ? save.error.message : "This bill would take stock below zero."} Save again to post anyway. The override is recorded.
+            </Alert>
+          )}
           <div role="radiogroup" aria-label="Paid by" className="grid grid-cols-4 gap-1 rounded-lg bg-muted p-1">
             {(["cash", "upi", "card", "split"] as const).map((m) => (
               <button

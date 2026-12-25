@@ -617,6 +617,12 @@ func (h *Handler) getCompany(w http.ResponseWriter, r *http.Request) {
 	ewbSecretName, ewbPasswordName := einvoice.EWBSecretNames(c.Code)
 	ewbHasSecret, ewbHasPassword := einvoice.EWBSecretsSet(c.Code)
 
+	neg, err := h.loadNegativeStock(q)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"einvoice": map[string]any{
 			"settings": einv,
@@ -637,7 +643,146 @@ func (h *Handler) getCompany(w http.ResponseWriter, r *http.Request) {
 		"modules":          modules,
 		"canEdit":          q.scope.Perms.Can("admin.company", authz.Edit),
 		"canManageModules": q.actor.can(q.nodes.group, "admin.company", authz.Edit),
+		"negativeStock":    neg,
 	})
+}
+
+type negativeStockView struct {
+	Branches   []negativeStockBranch `json:"branches"`
+	Exemptions []negativeStockPair   `json:"exemptions"`
+}
+
+type negativeStockBranch struct {
+	ID    uuid.UUID           `json:"id"`
+	Code  string              `json:"code"`
+	Name  string              `json:"name"`
+	Types []negativeStockType `json:"types"`
+}
+
+type negativeStockType struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+type negativeStockPair struct {
+	BranchID uuid.UUID `json:"branchId"`
+	TypeID   uuid.UUID `json:"typeId"`
+}
+
+func (h *Handler) loadNegativeStock(q *req) (negativeStockView, error) {
+	var out negativeStockView
+	err := db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, nil, func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `
+			SELECT b.id, b.code, b.name, t.id, t.name
+			  FROM branches b
+			  JOIN branch_business_types m ON m.branch_id = b.id
+			  JOIN business_types t ON t.id = m.business_type_id
+			 WHERE b.company_id = $1 AND b.is_active
+			 ORDER BY b.name, t.name`, q.company)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		byID := map[uuid.UUID]int{}
+		for rows.Next() {
+			var b negativeStockBranch
+			var typ negativeStockType
+			if err := rows.Scan(&b.ID, &b.Code, &b.Name, &typ.ID, &typ.Name); err != nil {
+				return err
+			}
+			i, ok := byID[b.ID]
+			if !ok {
+				b.Types = []negativeStockType{typ}
+				out.Branches = append(out.Branches, b)
+				byID[b.ID] = len(out.Branches) - 1
+				continue
+			}
+			out.Branches[i].Types = append(out.Branches[i].Types, typ)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		ex, err := tx.Query(q.ctx, `SELECT branch_id, business_type_id FROM negative_stock_exemptions WHERE company_id = $1`, q.company)
+		if err != nil {
+			return err
+		}
+		defer ex.Close()
+		for ex.Next() {
+			var p negativeStockPair
+			if err := ex.Scan(&p.BranchID, &p.TypeID); err != nil {
+				return err
+			}
+			out.Exemptions = append(out.Exemptions, p)
+		}
+		if out.Branches == nil {
+			out.Branches = []negativeStockBranch{}
+		}
+		if out.Exemptions == nil {
+			out.Exemptions = []negativeStockPair{}
+		}
+		return ex.Err()
+	})
+	return out, err
+}
+
+// saveNegativeStock replaces the branch and Type of Business pairs that may go below zero.
+func (h *Handler) saveNegativeStock(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Exemptions []negativeStockPair `json:"exemptions"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q, ok := h.load(w, r)
+	if !ok {
+		return
+	}
+	seen := map[string]bool{}
+	for _, p := range in.Exemptions {
+		if p.BranchID == uuid.Nil || p.TypeID == uuid.Nil {
+			invalid(w, map[string]string{"exemptions": "Choose a branch and a Type of Business for each exemption."})
+			return
+		}
+		key := p.BranchID.String() + ":" + p.TypeID.String()
+		if seen[key] {
+			invalid(w, map[string]string{"exemptions": "Each branch and Type of Business pair can be listed once."})
+			return
+		}
+		seen[key] = true
+	}
+	err := db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, nil, func(tx pgx.Tx) error {
+		for _, p := range in.Exemptions {
+			var ok bool
+			if err := tx.QueryRow(q.ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM branches b
+					  JOIN branch_business_types m ON m.branch_id = b.id AND m.business_type_id = $3
+					 WHERE b.id = $2 AND b.company_id = $1)`, q.company, p.BranchID, p.TypeID).Scan(&ok); err != nil {
+				return err
+			}
+			if !ok {
+				return &httpx.Problem{Status: http.StatusUnprocessableEntity, Code: "validation",
+					Message: "Each exemption must be a Type of Business mapped at that branch."}
+			}
+		}
+		if _, err := tx.Exec(q.ctx, `DELETE FROM negative_stock_exemptions WHERE company_id = $1`, q.company); err != nil {
+			return err
+		}
+		for _, p := range in.Exemptions {
+			if _, err := tx.Exec(q.ctx, `
+				INSERT INTO negative_stock_exemptions (company_id, branch_id, business_type_id, created_by)
+				VALUES ($1, $2, $3, $4)`, q.company, p.BranchID, p.TypeID, q.p.UserID); err != nil {
+				return err
+			}
+		}
+		q.audit(tx, "settings.negative_stock_saved", "company", q.company.String(), map[string]any{"exemptions": len(in.Exemptions)})
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 var taxID = regexp.MustCompile(`^[0-9A-Z]{5,20}$`)

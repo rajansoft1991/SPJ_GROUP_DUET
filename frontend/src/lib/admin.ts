@@ -173,6 +173,12 @@ export type CompanySettings = {
   ewaybill: { settings: EWayBillSettings; secrets: { clientSecret: EInvoiceSecret; password: EInvoiceSecret } };
   canEdit: boolean;
   canManageModules: boolean;
+  negativeStock: NegativeStockSettings;
+};
+
+export type NegativeStockSettings = {
+  branches: { id: string; code: string; name: string; types: { id: string; name: string }[] }[];
+  exemptions: { branchId: string; typeId: string }[];
 };
 
 export type GroupModule = { code: string; name: string };

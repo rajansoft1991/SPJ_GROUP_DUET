@@ -6,7 +6,8 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Ban, CheckCircle2, Pencil, Printer, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
+import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
 import {
   amountInWords,
   formatAmount,
@@ -48,22 +49,30 @@ type Dialog = "approve" | "delete" | "cancel" | null;
 const sum = (...v: string[]) => v.reduce((t, x) => t + (parseFixed(x, 2) ?? BigInt(0)), BigInt(0));
 
 function Detail({ k, n }: { k: NoteKind; n: Note }) {
-  const { href } = useCompany();
+  const { href, perms } = useCompany();
   const router = useRouter();
   const { call, refresh } = useNotesCall(k);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [reason, setReason] = useState("");
+  const [override, setOverride] = useState(false);
+  const mayOverride = canOverrideNegative(perms, n.branch.id);
 
   const approve = useMutation({
-    mutationFn: () => call<{ number: string }>(`${n.id}/approve`, "POST"),
+    mutationFn: () => call<{ number: string }>(`${n.id}/approve`, "POST", override ? { overrideNegativeStock: true } : undefined),
     onSuccess: ({ number }) => {
       toast.success(`${k.singular} ${number} approved.`);
       setDialog(null);
+      setOverride(false);
       refresh();
     },
     onError: (e) => {
+      if (isShortStock(e) && mayOverride && !override) {
+        setOverride(true);
+        return;
+      }
       toast.error(errorMessage(e));
       setDialog(null);
+      setOverride(false);
     },
   });
   const remove = useMutation({
@@ -79,11 +88,15 @@ function Detail({ k, n }: { k: NoteKind; n: Note }) {
     },
   });
   const cancel = useMutation({
-    mutationFn: () => call<void>(`${n.id}/cancel`, "POST", { reason }),
+    mutationFn: () => call<void>(`${n.id}/cancel`, "POST", { reason, overrideNegativeStock: override }),
     onSuccess: () => {
       toast.success(`${k.singular} ${n.number} cancelled.`);
       setDialog(null);
+      setOverride(false);
       refresh();
+    },
+    onError: (e) => {
+      if (isShortStock(e) && mayOverride && !override) setOverride(true);
     },
   });
   const cancelErrors = fieldErrors(cancel.error);
@@ -304,12 +317,18 @@ function Detail({ k, n }: { k: NoteKind; n: Note }) {
 
       <ConfirmDialog
         open={dialog === "approve"}
-        onOpenChange={(v) => !v && setDialog(null)}
-        title={`Approve this ${k.noun}?`}
-        confirmLabel="Approve"
+        onOpenChange={(v) => {
+          if (!v) {
+            setDialog(null);
+            setOverride(false);
+          }
+        }}
+        title={override ? `Post this ${k.noun} below zero?` : `Approve this ${k.noun}?`}
+        confirmLabel={override ? "Override and approve" : "Approve"}
         loading={approve.isPending}
         onConfirm={() => approve.mutate()}
       >
+        {override && <p className="mb-2">{approve.error instanceof ApiError ? approve.error.message : "There is not enough stock."} You can post anyway. The override is recorded.</p>}
         <p>It gets the next number in the series of {n.branch.name} for its financial year.</p>
         <p>
           It reduces what is owed on {docLabel}
@@ -335,10 +354,11 @@ function Detail({ k, n }: { k: NoteKind; n: Note }) {
         onOpenChange={(v) => {
           if (!v) {
             setDialog(null);
+            setOverride(false);
             cancel.reset();
           }
         }}
-        title={`Cancel ${n.number}?`}
+        title={override ? `Cancel ${n.number} below zero?` : `Cancel ${n.number}?`}
         description={`What it changed is undone: ${docLabel} is owed in full again${isReturn ? " and the stock goes back" : ""}. The number stays used.`}
         className="max-w-md"
         footer={
@@ -347,7 +367,7 @@ function Detail({ k, n }: { k: NoteKind; n: Note }) {
               Keep it
             </Button>
             <Button variant="destructive" form="cancel-form" type="submit" loading={cancel.isPending}>
-              Cancel {k.noun}
+              {override ? "Override and cancel" : `Cancel ${k.noun}`}
             </Button>
           </>
         }
@@ -360,7 +380,8 @@ function Detail({ k, n }: { k: NoteKind; n: Note }) {
           }}
           className="space-y-3"
         >
-          {cancel.error && !cancelErrors.reason && <Alert tone="error">{errorMessage(cancel.error)}</Alert>}
+          {override && <Alert tone="error">{cancel.error instanceof ApiError ? cancel.error.message : "There is not enough stock."} You can cancel anyway. The override is recorded.</Alert>}
+          {cancel.error && !cancelErrors.reason && !override && <Alert tone="error">{errorMessage(cancel.error)}</Alert>}
           <Field label="Reason" htmlFor="cancel-reason" error={cancelErrors.reason} hint="Kept in the audit log.">
             <Textarea
               id="cancel-reason"

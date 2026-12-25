@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -110,4 +113,34 @@ func withLegacyCodes(t *testing.T, pool interface {
 	set(false)
 	defer set(true)
 	fn()
+}
+
+// openStock puts quantity of item at branch through an approved opening adjustment, so a later
+// sale is not refused for want of stock.
+func openStock(t *testing.T, cl *http.Client, tsURL, base, branch, item, qty string) {
+	t.Helper()
+	today := time.Now().Format("2006-01-02")
+	st, b := call(t, cl, tsURL, "POST", base+"/inventory/adjustments", map[string]any{
+		"branchId": branch, "date": today, "reason": "opening",
+		"lines": []map[string]any{{"itemId": item, "quantity": qty, "rate": "1"}},
+	}, nil)
+	if st != http.StatusCreated {
+		t.Fatalf("opening stock: %d %s", st, b)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(b, &created)
+	st, b = call(t, cl, tsURL, "GET", base+"/inventory/adjustments/"+created.ID, nil, nil)
+	if st != http.StatusOK {
+		t.Fatalf("opening stock get: %d %s", st, b)
+	}
+	var ver struct {
+		Version int `json:"version"`
+	}
+	_ = json.Unmarshal(b, &ver)
+	st, b = call(t, cl, tsURL, "POST", base+"/inventory/adjustments/"+created.ID+"/approve", map[string]any{"version": ver.Version}, nil)
+	if st != http.StatusOK {
+		t.Fatalf("opening stock approve: %d %s", st, b)
+	}
 }

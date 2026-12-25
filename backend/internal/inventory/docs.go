@@ -499,6 +499,13 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var in struct {
+		Version               int  `json:"version"`
+		OverrideNegativeStock bool `json:"overrideNegativeStock"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
 	q := begin(r)
 	var number string
 	err := d.h.tx(q, d.k.resource, authz.Approve, func(tx pgx.Tx) error {
@@ -547,7 +554,8 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if err := d.checkStock(q, tx, id, from, false); err != nil {
+		overrode, err := d.checkStock(q, tx, id, from, in.OverrideNegativeStock)
+		if err != nil {
 			return err
 		}
 
@@ -595,6 +603,9 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 		if inter {
 			details["supply"] = "inter-state, tax invoice"
 		}
+		if overrode {
+			details["negativeStockOverride"] = true
+		}
 		q.audit(tx, "inventory."+d.k.entity+"_approved", d.k.entity, id.String(), details)
 		return nil
 	})
@@ -605,62 +616,117 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"number": number})
 }
 
-// checkStock refuses to take the sending branch below zero. The items are locked first, so two
-// approvals that draw on the same stock run one after the other.
-func (d *docs) checkStock(q *req, tx pgx.Tx, id uuid.UUID, at branchInfo, _ bool) error {
+// checkStock refuses to take the sending branch below zero unless the branch is exempt or the
+// caller overrides with the right. The items are locked first, so two approvals that draw on the
+// same stock run one after the other.
+func (d *docs) checkStock(q *req, tx pgx.Tx, id uuid.UUID, at branchInfo, override bool) (bool, error) {
 	rows, err := tx.Query(q.ctx, `
-		SELECT l.item_id, (l.qty * 1000)::bigint, i.name, i.unit FROM stock_doc_lines l JOIN items i ON i.id = l.item_id
+		SELECT l.item_id, (l.qty * 1000)::bigint FROM stock_doc_lines l
 		 WHERE l.doc_id = $1 ORDER BY l.line_no`, id)
 	if err != nil {
-		return err
+		return false, err
 	}
-	type need struct {
-		id         uuid.UUID
-		qty        int64
-		name, unit string
-	}
-	var out []need
+	need := map[uuid.UUID]int64{}
 	for rows.Next() {
-		var n need
-		if err := rows.Scan(&n.id, &n.qty, &n.name, &n.unit); err != nil {
+		var item uuid.UUID
+		var qty int64
+		if err := rows.Scan(&item, &qty); err != nil {
 			rows.Close()
-			return err
+			return false, err
 		}
-		if d.k.name == "transfer" || n.qty < 0 {
-			if n.qty < 0 {
-				n.qty = -n.qty
+		if d.k.name == "transfer" || qty < 0 {
+			if qty < 0 {
+				qty = -qty
 			}
-			out = append(out, n)
+			need[item] += qty
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return false, err
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	ids := make([]uuid.UUID, len(out))
-	for i, n := range out {
-		ids[i] = n.id
-	}
-	if _, err := tx.Exec(q.ctx, `SELECT 1 FROM items WHERE id = ANY($1) ORDER BY id FOR UPDATE`, ids); err != nil {
-		return err
-	}
-	have, err := stock.OnHand(q.ctx, tx, at.ID, ids)
+	overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+		Company: q.company, Branch: at.ID, BranchName: at.Name,
+		Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, at.ID),
+	}, need)
 	if err != nil {
-		return err
+		return false, issueErr(err)
 	}
-	var short []string
-	for _, n := range out {
-		if h := have[n.id]; h < n.qty {
-			short = append(short, fmt.Sprintf("%s has %s %s, %s needed", n.name, qtyText(h), n.unit, qtyText(n.qty)))
+	return overrode, nil
+}
+
+// checkCancelStock refuses a cancel that would take a branch below zero: a positive adjustment
+// coming back out, or a received transfer leaving the receiving branch.
+func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, override bool) (bool, error) {
+	if d.k.name == "adjustment" {
+		rows, err := tx.Query(q.ctx, `SELECT item_id, (qty * 1000)::bigint FROM stock_doc_lines WHERE doc_id = $1`, id)
+		if err != nil {
+			return false, err
 		}
+		need := map[uuid.UUID]int64{}
+		for rows.Next() {
+			var item uuid.UUID
+			var qty int64
+			if err := rows.Scan(&item, &qty); err != nil {
+				rows.Close()
+				return false, err
+			}
+			if qty > 0 {
+				need[item] += qty
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return false, err
+		}
+		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: s.branch, BranchName: s.branchNm,
+			Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+		}, need)
+		if err != nil {
+			return false, issueErr(err)
+		}
+		return overrode, nil
 	}
-	if len(short) > 0 {
-		return conflict("short_stock", fmt.Sprintf("Not enough stock at %s: %s.", at.Name, strings.Join(short, "; ")))
+	if s.to == nil {
+		return false, nil
 	}
-	return nil
+	var received bool
+	var toName string
+	if err := tx.QueryRow(q.ctx, `
+		SELECT (NOT needs_receipt OR received_at IS NOT NULL), b.name
+		  FROM stock_docs d JOIN branches b ON b.id = d.to_branch_id WHERE d.id = $1`, id).Scan(&received, &toName); err != nil {
+		return false, err
+	}
+	if !received {
+		return false, nil
+	}
+	rows, err := tx.Query(q.ctx, `SELECT item_id, (qty * 1000)::bigint FROM stock_doc_lines WHERE doc_id = $1`, id)
+	if err != nil {
+		return false, err
+	}
+	need := map[uuid.UUID]int64{}
+	for rows.Next() {
+		var item uuid.UUID
+		var qty int64
+		if err := rows.Scan(&item, &qty); err != nil {
+			rows.Close()
+			return false, err
+		}
+		need[item] += qty
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+		Company: q.company, Branch: *s.to, BranchName: toName,
+		Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, *s.to),
+	}, need)
+	if err != nil {
+		return false, issueErr(err)
+	}
+	return overrode, nil
 }
 
 // qtyText writes thousandths without trailing zeros: 12500 → "12.5".
@@ -676,7 +742,8 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Reason string `json:"reason"`
+		Reason                string `json:"reason"`
+		OverrideNegativeStock bool   `json:"overrideNegativeStock"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -707,6 +774,10 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 		if s.status != "posted" {
 			return conflict("not_posted", fmt.Sprintf("Only approved %s can be cancelled. A draft can be deleted.", d.plural()))
 		}
+		overrode, err := d.checkCancelStock(q, tx, id, s, in.OverrideNegativeStock)
+		if err != nil {
+			return err
+		}
 		if d.k.resource == einvoice.DocTransfer {
 			if ewb, err := einvoice.ActiveEWB(q.ctx, tx, einvoice.DocTransfer, id); err != nil {
 				return err
@@ -729,8 +800,11 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		q.audit(tx, "inventory."+d.k.entity+"_cancelled", d.k.entity, id.String(), map[string]any{
-			"number": *s.number, "branch": s.branchNm, "reason": in.Reason})
+		details := map[string]any{"number": *s.number, "branch": s.branchNm, "reason": in.Reason}
+		if overrode {
+			details["negativeStockOverride"] = true
+		}
+		q.audit(tx, "inventory."+d.k.entity+"_cancelled", d.k.entity, id.String(), details)
 		return nil
 	})
 	if err != nil {

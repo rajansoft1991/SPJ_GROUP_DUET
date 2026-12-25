@@ -474,6 +474,13 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var in struct {
+		Version               int  `json:"version"`
+		OverrideNegativeStock bool `json:"overrideNegativeStock"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
 	q := begin(r)
 	var number string
 	err := h.tx(q, resInvoice, authz.Approve, func(tx pgx.Tx) error {
@@ -496,6 +503,17 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.date.After(tax.Today()) {
 			return conflict("future_date", "An invoice dated in the future cannot be approved yet. Change its date or approve it on that day.")
+		}
+		need, err := stock.InvoiceNeed(q.ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID,
+			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+		}, need)
+		if err != nil {
+			return issueErr(err)
 		}
 		var startMonth int
 		var branchCode string
@@ -528,8 +546,11 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.SalesInvoice(q.ctx, tx, id, q.p.UserID); err != nil {
 			return err
 		}
-		q.audit(tx, "sales.invoice_approved", "sales_invoice", id.String(), map[string]any{
-			"number": number, "customer": s.customer, "total": s.total})
+		details := map[string]any{"number": number, "customer": s.customer, "total": s.total}
+		if overrode {
+			details["negativeStockOverride"] = true
+		}
+		q.audit(tx, "sales.invoice_approved", "sales_invoice", id.String(), details)
 		return nil
 	})
 	if err != nil {

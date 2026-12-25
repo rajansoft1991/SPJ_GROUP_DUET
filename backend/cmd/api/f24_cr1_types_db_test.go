@@ -298,6 +298,8 @@ func f24cr1(t *testing.T, access, op string) {
 		t.Fatalf("customer: %d %s", st, b)
 	}
 	f.cust = f24ID(b)
+	openStock(t, f.admin, f.ts.URL, base, f.mix.String(), f.item, "50")
+	openStock(t, f.admin, f.ts.URL, base, f.two.String(), f.item, "50")
 
 	retOK := f.draft(f.mix, f.ret, "CR1RETOK", "4444", true)
 	whoSecret := f.draft(f.mix, f.who, "CR1WHOSECRET", "77777", true)

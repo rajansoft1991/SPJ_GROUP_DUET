@@ -222,6 +222,9 @@ func TestF23ScopeModes(t *testing.T) {
 	}
 	cust := idOf(b)
 	today := time.Now().Format("2006-01-02")
+	admin := login("admin")
+	openStock(t, admin, ts.URL, base, one.String(), item, "50")
+	openStock(t, admin, ts.URL, base, two.String(), item, "50")
 	invoice := func(cl *http.Client, url string, br uuid.UUID, typ *uuid.UUID) (int, string, string) {
 		t.Helper()
 		body := map[string]any{"branchId": br.String(), "customerId": cust, "invoiceDate": today, "dueDate": today,
@@ -493,7 +496,7 @@ func TestF23ScopeModes(t *testing.T) {
 		}
 		return n, total
 	}
-	admin := login("admin")
+	admin = login("admin")
 	approver := login("approver")
 	var draftA, draftB, draftC string
 

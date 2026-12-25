@@ -58,6 +58,37 @@ func mkInvoice(t *testing.T, c *client, company, branch, customer string, ls ...
 	return r.P("id").S()
 }
 
+// ensureStockAt adds opening stock when the branch does not already hold qty of the item.
+func ensureStockAt(t *testing.T, c *client, prefix, branch, item, qty string) {
+	t.Helper()
+	if item == "" || branch == "" {
+		return
+	}
+	c = login(t, "admin@spj.local")
+	need := 0.0
+	for _, r := range qty {
+		if r == '.' {
+			break
+		}
+		if r >= '0' && r <= '9' {
+			need = need*10 + float64(r-'0')
+		}
+	}
+	have := 0.0
+	row := c.get(prefix+"/inventory/stock").P("items").Find("id", item)
+	if row.Exists() {
+		have = row.P("byBranch." + branch).F()
+	}
+	if have+1e-9 >= need {
+		return
+	}
+	id := c.call("POST", prefix+"/inventory/adjustments", map[string]any{
+		"branchId": branch, "date": today(), "reason": "opening",
+		"lines": []map[string]any{{"itemId": item, "quantity": qty, "rate": "1"}},
+	}, http.StatusCreated).P("id").S()
+	approve(t, c, prefix+"/inventory/adjustments/"+id)
+}
+
 var billSeq int
 
 func mkBill(t *testing.T, c *client, company, branch, supplier string, ls ...line) string {
@@ -72,6 +103,18 @@ func mkBill(t *testing.T, c *client, company, branch, supplier string, ls ...lin
 // approve reads the document's version and approves it; path is the document's own URL.
 func approve(t *testing.T, c *client, path string) J {
 	t.Helper()
+	if i := strings.Index(path, "/sales/invoices/"); i >= 0 {
+		inv := c.get(path)
+		branch := inv.P("branch.id").S()
+		prefix := path[:i]
+		for _, line := range inv.P("lines").Arr() {
+			item := line.P("itemId").S()
+			if item == "" {
+				item = line.P("item.id").S()
+			}
+			ensureStockAt(t, c, prefix, branch, item, line.P("quantity").S())
+		}
+	}
 	v := c.get(path).P("version").S()
 	if v == "" {
 		v = "1"

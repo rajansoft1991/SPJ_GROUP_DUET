@@ -26,6 +26,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/opscope"
+	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
 
@@ -223,6 +224,18 @@ func invalid(fields map[string]string) error {
 
 func forbidden(msg string) error {
 	return &clientError{status: http.StatusForbidden, code: "forbidden", message: msg}
+}
+
+func issueErr(err error) error {
+	var short *stock.ShortError
+	if errors.As(err, &short) {
+		return conflict("short_stock", short.Msg)
+	}
+	var ov stock.OverrideError
+	if errors.As(err, &ov) {
+		return forbidden(ov.Error())
+	}
+	return err
 }
 
 func conflict(code, msg string) error {

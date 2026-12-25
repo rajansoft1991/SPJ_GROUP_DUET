@@ -780,8 +780,9 @@ func (h *Handler) deleteOrder(w http.ResponseWriter, r *http.Request) {
 }
 
 type actionInput struct {
-	Version int    `json:"version"`
-	Reason  string `json:"reason"`
+	Version               int    `json:"version"`
+	Reason                string `json:"reason"`
+	OverrideNegativeStock bool   `json:"overrideNegativeStock"`
 }
 
 // shortage lists what the branch lacks: each item with what it has and what is needed.
@@ -876,12 +877,12 @@ func (h *Handler) completeOrder(w http.ResponseWriter, r *http.Request) {
 			x.branch).Scan(&branchName, &branchCode, &startMonth); err != nil {
 			return err
 		}
-		short, err := shortage(q, tx, x.branch, need)
+		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: x.branch, BranchName: branchName,
+			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, x.branch),
+		}, need)
 		if err != nil {
-			return err
-		}
-		if len(short) > 0 {
-			return conflict("short_stock", fmt.Sprintf("Not enough stock at %s: %s.", branchName, strings.Join(short, "; ")))
+			return issueErr(err)
 		}
 		fy := tax.FiscalYear(x.date, startMonth)
 		if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, $3, $4)
@@ -914,7 +915,11 @@ func (h *Handler) completeOrder(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.Production(q.ctx, tx, id, q.p.UserID); err != nil {
 			return err
 		}
-		q.audit(tx, "manufacturing.production_order_completed", "production_order", id.String(), map[string]any{"number": number, "cost": total})
+		details := map[string]any{"number": number, "cost": total}
+		if overrode {
+			details["negativeStockOverride"] = true
+		}
+		q.audit(tx, "manufacturing.production_order_completed", "production_order", id.String(), details)
 		return nil
 	})
 	if err != nil {

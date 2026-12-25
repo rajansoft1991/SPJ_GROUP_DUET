@@ -6,7 +6,8 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Ban, BookOpen, CheckCircle2, Pencil, Printer, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
+import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
 import { can } from "@/lib/permissions";
 import {
   costOf,
@@ -54,19 +55,27 @@ function Detail({ data }: { data: OrderResponse }) {
   const { call, refresh } = useMfgCall();
   const [dialog, setDialog] = useState<Dialog>(null);
   const [reason, setReason] = useState("");
+  const [override, setOverride] = useState(false);
+  const mayOverride = canOverrideNegative(perms, o.branchId);
   const draft = o.status === "draft";
   const canJournal = can(perms, "finance.journal", "VIEW", null);
 
   const complete = useMutation({
-    mutationFn: () => call<{ number: string }>(`production/${o.id}/complete`, "POST", { version: o.version }),
+    mutationFn: () => call<{ number: string }>(`production/${o.id}/complete`, "POST", { version: o.version, overrideNegativeStock: override }),
     onSuccess: ({ number }) => {
       toast.success(`Production order ${number} completed.`);
       setDialog(null);
+      setOverride(false);
       refresh();
     },
     onError: (e) => {
+      if (isShortStock(e) && mayOverride && !override) {
+        setOverride(true);
+        return;
+      }
       toast.error(errorMessage(e), { duration: 10000 });
       setDialog(null);
+      setOverride(false);
     },
   });
   const remove = useMutation({
@@ -348,11 +357,12 @@ function Detail({ data }: { data: OrderResponse }) {
       <ConfirmDialog
         open={dialog === "complete"}
         onOpenChange={(v) => !v && setDialog(null)}
-        title="Complete this production order?"
-        confirmLabel="Complete"
+        title={override ? "Complete below zero?" : "Complete this production order?"}
+        confirmLabel={override ? "Override and complete" : "Complete"}
         loading={complete.isPending}
         onConfirm={() => complete.mutate()}
       >
+        {override && <p className="mb-2">{complete.error instanceof ApiError ? complete.error.message : "There is not enough stock."} You can complete anyway. The override is recorded.</p>}
         <p>
           The components leave the stock of {o.branch}{cost ? " at their average cost" : ""} and {trimZeros(o.qty)} {o.item.unit} of {o.item.name} come in on {formatDate(o.date)}{cost ? `, at the cost of the components plus ₹${formatAmount(overhead)} overhead` : ""}. The order gets the next production number of {o.branch} and is posted to the books.
         </p>

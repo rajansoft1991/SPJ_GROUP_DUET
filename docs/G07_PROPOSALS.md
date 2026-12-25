@@ -6,7 +6,7 @@ Proposals only. Measured on main `20e7faafa35d9c5c7198d0f63e4061a7f825512f` with
 
 HOLD-RAJAN. CUR-001 and DUET-008 stay on hold. This group does not add a stock check, a permission, a ban, or a Product setting.
 
-On 25 December 2026 Rajan recorded D2: negative stock is blocked by default; an admin may allow it by branch and Type of Business; where the block applies, an override still works; goods below zero use the last known cost; a purchase-bill cancel that would take already sold goods below zero is refused and corrected by debit note. That decision is not built in this file.
+On 25 December 2026 Rajan recorded D2: negative stock is blocked by default; an admin may allow it by branch and Type of Business; where the block applies, a user with the override right may post anyway and the override is recorded; goods below zero use the last known cost; a purchase-bill cancel that would take already sold goods below zero is refused and corrected by debit note. Runtime follows that decision. This file remains the earlier proposal record.
 
 ## 07.2 Consumed receipt cancellation and residual value
 
@@ -36,7 +36,7 @@ Replay on current main `f2dafdc551f8d645a9bc3904adc99505e2e15cde`, disposable Po
 
 This trace ends at quantity `1.000` and ₹0.00. It is not the consumed-bill cancel, and it is not the reported ending of zero quantity and minus ₹600. The consumed-bill steps above used a goods receipt, then a bill made from that receipt. A direct bill was not used in that cancel sequence.
 
-The consumed-bill cancel is still an open stock-policy risk. No reversal, valuation, account mapping or negative-balance change is proposed for implementation until Rajan decides.
+The consumed-bill cancel was an open stock-policy risk on that baseline. D2 now refuses a purchase-bill cancel that would take already sold goods below zero; the correction is a debit note.
 
 ## 07.3 Product pricing and related controls
 

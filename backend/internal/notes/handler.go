@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net/http"
 	"spjerp/internal/opscope"
+	"spjerp/internal/stock"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -207,6 +208,18 @@ func forbidden(msg string) error {
 
 func conflict(code, msg string) error {
 	return &clientError{status: http.StatusConflict, code: code, message: msg}
+}
+
+func issueErr(err error) error {
+	var short *stock.ShortError
+	if errors.As(err, &short) {
+		return conflict("short_stock", short.Msg)
+	}
+	var ov stock.OverrideError
+	if errors.As(err, &ov) {
+		return forbidden(ov.Error())
+	}
+	return err
 }
 
 func urlID(w http.ResponseWriter, r *http.Request, param string) (uuid.UUID, bool) {

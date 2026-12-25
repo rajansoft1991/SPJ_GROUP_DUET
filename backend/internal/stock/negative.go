@@ -1,0 +1,206 @@
+package stock
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"spjerp/internal/tax"
+)
+
+// NegativeStock is the right to post a document that takes a branch below zero, where the
+// company still blocks negative stock.
+const NegativeStock = "inventory.negative_stock"
+
+// Issue is one stock-out check: the branch, the document's Type of Business when it has one,
+// and whether the caller asked to override a block and may do so.
+type Issue struct {
+	Company, Branch uuid.UUID
+	BranchName      string
+	TypeID          *uuid.UUID
+	Override        bool
+	CanOverride     bool
+	Hard            bool // refuse a shortage even when the branch and type are exempt
+}
+
+// ShortError is a refused stock-out. Handlers turn it into 409 short_stock.
+type ShortError struct{ Msg string }
+
+func (e *ShortError) Error() string { return e.Msg }
+
+// OverrideError is an override asked by a caller who does not hold the right.
+type OverrideError struct{}
+
+func (OverrideError) Error() string { return "You cannot override a shortage of stock." }
+
+// CheckIssue refuses to take the branch below zero unless the branch and type are exempt, or
+// the caller overrides with the right. overrode is true only when that override was used.
+func CheckIssue(ctx context.Context, tx pgx.Tx, in Issue, need map[uuid.UUID]int64) (overrode bool, err error) {
+	if len(need) == 0 {
+		return false, nil
+	}
+	ids := make([]uuid.UUID, 0, len(need))
+	for id, qty := range need {
+		if qty > 0 {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM items WHERE id = ANY($1) ORDER BY id FOR UPDATE`, ids); err != nil {
+		return false, err
+	}
+	have, err := OnHand(ctx, tx, in.Branch, ids)
+	if err != nil {
+		return false, err
+	}
+	rows, err := tx.Query(ctx, `SELECT id, name, unit FROM items WHERE id = ANY($1) ORDER BY name`, ids)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	var short []string
+	for rows.Next() {
+		var id uuid.UUID
+		var name, unit string
+		if err := rows.Scan(&id, &name, &unit); err != nil {
+			return false, err
+		}
+		if have[id] < need[id] {
+			short = append(short, fmt.Sprintf("%s has %s %s, %s needed", name, qtyText(have[id]), unit, qtyText(need[id])))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if len(short) == 0 {
+		return false, nil
+	}
+	if !in.Hard {
+		allowed, err := negativeAllowed(ctx, tx, in)
+		if err != nil {
+			return false, err
+		}
+		if allowed {
+			return false, nil
+		}
+	}
+	if in.Override {
+		if !in.CanOverride {
+			return false, OverrideError{}
+		}
+		return true, nil
+	}
+	return false, &ShortError{Msg: fmt.Sprintf("Not enough stock at %s: %s.", in.BranchName, strings.Join(short, "; "))}
+}
+
+func negativeAllowed(ctx context.Context, tx pgx.Tx, in Issue) (bool, error) {
+	if in.TypeID != nil {
+		var ok bool
+		err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM negative_stock_exemptions
+				 WHERE company_id = $1 AND branch_id = $2 AND business_type_id = $3)`,
+			in.Company, in.Branch, *in.TypeID).Scan(&ok)
+		return ok, err
+	}
+	// POS, production and stock documents have no Type. They may go below zero only when the
+	// branch is mapped and every mapped Type is exempt. An empty mapping stays blocked.
+	var ok bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM branch_business_types WHERE branch_id = $1)
+		   AND NOT EXISTS (
+		         SELECT 1 FROM branch_business_types b
+		          WHERE b.branch_id = $1
+		            AND NOT EXISTS (
+		                  SELECT 1 FROM negative_stock_exemptions e
+		                   WHERE e.branch_id = b.branch_id AND e.business_type_id = b.business_type_id))`,
+		in.Branch).Scan(&ok)
+	return ok, err
+}
+
+func qtyText(v int64) string {
+	s := tax.FormatFixed(v, tax.ScaleQty)
+	return strings.TrimRight(strings.TrimRight(s, "0"), ".")
+}
+
+// InvoiceNeed is the goods quantity a sales invoice will take out, in thousandths.
+func InvoiceNeed(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (map[uuid.UUID]int64, error) {
+	return loadNeed(ctx, tx, `
+		SELECT l.item_id, (sum(l.quantity) * 1000)::bigint
+		  FROM sales_invoice_lines l JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		 WHERE l.invoice_id = $1 GROUP BY l.item_id`, invoiceID)
+}
+
+// POSNeed is the goods quantity a counter sale will take out, in thousandths.
+func POSNeed(ctx context.Context, tx pgx.Tx, saleID uuid.UUID) (map[uuid.UUID]int64, error) {
+	return loadNeed(ctx, tx, `
+		SELECT l.item_id, (sum(l.quantity) * 1000)::bigint
+		  FROM pos_sale_lines l JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		 WHERE l.sale_id = $1 GROUP BY l.item_id`, saleID)
+}
+
+// BillCancelNeed is the goods a purchase-bill cancel will take back out, in thousandths.
+// Lines billed from a goods receipt did not bring stock in with the bill.
+func BillCancelNeed(ctx context.Context, tx pgx.Tx, billID uuid.UUID) (map[uuid.UUID]int64, error) {
+	return loadNeed(ctx, tx, `
+		SELECT l.item_id, (sum(l.quantity) * 1000)::bigint
+		  FROM purchase_bill_lines l
+		  JOIN purchase_bills b ON b.id = l.bill_id
+		  JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		  LEFT JOIN goods_receipt_lines g ON g.receipt_id = b.receipt_id AND g.line_no = l.receipt_line_no
+		 WHERE l.bill_id = $1 AND g.line_no IS NULL
+		 GROUP BY l.item_id`, billID)
+}
+
+// DebitReturnNeed is the goods a debit-note return will take out, in thousandths.
+func DebitReturnNeed(ctx context.Context, tx pgx.Tx, noteID uuid.UUID) (map[uuid.UUID]int64, error) {
+	return loadNeed(ctx, tx, `
+		SELECT l.item_id, (sum(l.quantity) * 1000)::bigint
+		  FROM note_lines l
+		  JOIN notes n ON n.id = l.note_id
+		  JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		 WHERE l.note_id = $1 AND n.kind = 'debit_note' AND n.reason = 'return'
+		 GROUP BY l.item_id`, noteID)
+}
+
+// POSReturnNeed is the goods a counter-return cancel will take back out, in thousandths.
+func POSReturnNeed(ctx context.Context, tx pgx.Tx, returnID uuid.UUID) (map[uuid.UUID]int64, error) {
+	return loadNeed(ctx, tx, `
+		SELECT l.item_id, (sum(l.quantity) * 1000)::bigint
+		  FROM pos_return_lines l JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		 WHERE l.return_id = $1 GROUP BY l.item_id`, returnID)
+}
+
+// CreditCancelNeed is the goods a credit-note cancel will take back out, in thousandths.
+func CreditCancelNeed(ctx context.Context, tx pgx.Tx, noteID uuid.UUID) (map[uuid.UUID]int64, error) {
+	return loadNeed(ctx, tx, `
+		SELECT l.item_id, (sum(l.quantity) * 1000)::bigint
+		  FROM note_lines l
+		  JOIN notes n ON n.id = l.note_id
+		  JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		 WHERE l.note_id = $1 AND n.kind = 'credit_note' AND n.reason = 'return'
+		 GROUP BY l.item_id`, noteID)
+}
+
+func loadNeed(ctx context.Context, tx pgx.Tx, q string, id uuid.UUID) (map[uuid.UUID]int64, error) {
+	rows, err := tx.Query(ctx, q, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	need := map[uuid.UUID]int64{}
+	for rows.Next() {
+		var item uuid.UUID
+		var qty int64
+		if err := rows.Scan(&item, &qty); err != nil {
+			return nil, err
+		}
+		need[item] = qty
+	}
+	return need, rows.Err()
+}

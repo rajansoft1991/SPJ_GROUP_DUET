@@ -6,7 +6,8 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Ban, CheckCircle2, Pencil, Printer, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
+import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
 import { amountInWords, formatAmount, parseFixed, trimZeros, useSales, useSalesCall, type Invoice } from "@/lib/sales";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
@@ -36,22 +37,30 @@ export function InvoiceDetailView({ invoiceId }: { invoiceId: string }) {
 type Dialog = "approve" | "delete" | "cancel" | null;
 
 function Detail({ inv }: { inv: Invoice }) {
-  const { href } = useCompany();
+  const { href, perms } = useCompany();
   const router = useRouter();
   const { call, refresh } = useSalesCall();
   const [dialog, setDialog] = useState<Dialog>(null);
   const [reason, setReason] = useState("");
+  const [override, setOverride] = useState(false);
+  const mayOverride = canOverrideNegative(perms, inv.branch.id);
 
   const approve = useMutation({
-    mutationFn: () => call<{ number: string }>(`invoices/${inv.id}/approve`, "POST"),
+    mutationFn: () => call<{ number: string }>(`invoices/${inv.id}/approve`, "POST", override ? { overrideNegativeStock: true } : undefined),
     onSuccess: ({ number }) => {
       toast.success(`Invoice ${number} approved.`);
       setDialog(null);
+      setOverride(false);
       refresh();
     },
     onError: (e) => {
+      if (isShortStock(e) && mayOverride && !override) {
+        setOverride(true);
+        return;
+      }
       toast.error(errorMessage(e));
       setDialog(null);
+      setOverride(false);
     },
   });
   const remove = useMutation({
@@ -293,16 +302,27 @@ function Detail({ inv }: { inv: Invoice }) {
 
       <ConfirmDialog
         open={dialog === "approve"}
-        onOpenChange={(o) => !o && setDialog(null)}
-        title="Approve this invoice?"
-        confirmLabel="Approve"
+        onOpenChange={(o) => {
+          if (!o) {
+            setDialog(null);
+            setOverride(false);
+          }
+        }}
+        title={override ? "Post this invoice below zero?" : "Approve this invoice?"}
+        confirmLabel={override ? "Override and approve" : "Approve"}
         loading={approve.isPending}
         onConfirm={() => approve.mutate()}
       >
-        <p>
-          It gets the next number in the series of {inv.branch.name} for its financial year, and ₹{formatAmount(inv.total)} is billed to {c.name}.
-        </p>
-        <p>After that it cannot be edited or deleted, only cancelled.</p>
+        {override ? (
+          <p>{approve.error instanceof ApiError ? approve.error.message : "There is not enough stock."} You can post anyway. The override is recorded.</p>
+        ) : (
+          <>
+            <p>
+              It gets the next number in the series of {inv.branch.name} for its financial year, and ₹{formatAmount(inv.total)} is billed to {c.name}.
+            </p>
+            <p>After that it cannot be edited or deleted, only cancelled.</p>
+          </>
+        )}
       </ConfirmDialog>
 
       <ConfirmDialog

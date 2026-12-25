@@ -488,6 +488,7 @@ export function CompanyView() {
             <div className="space-y-6">
               <DetailsCard key={JSON.stringify(s.company)} s={s} />
               <CostingCard key={s.company.costingMethod} s={s} />
+              <NegativeStockCard key={JSON.stringify(s.negativeStock)} s={s} />
               <EInvoiceSettingsCard key={JSON.stringify(s.einvoice.settings)} s={s} />
               <EWayBillSettingsCard key={JSON.stringify(s.ewaybill.settings)} s={s} />
               <TypesCard s={s} />
@@ -595,6 +596,85 @@ const COSTING_HELP: Record<CostingMethod, string> = {
   weighted_average: "Every unit of an item at a location costs the same: the average of what is in stock. Each receipt changes the average.",
   fifo: "Goods leave in the order they came in, so a sale or issue takes the cost of the oldest stock still on hand.",
 };
+
+function pairKey(branchId: string, typeId: string) {
+  return `${branchId}:${typeId}`;
+}
+
+function NegativeStockCard({ s }: { s: CompanySettings }) {
+  const { call, refresh } = useAdminCall();
+  const start = new Set(s.negativeStock.exemptions.map((e) => pairKey(e.branchId, e.typeId)));
+  const [picked, setPicked] = useState(start);
+  const dirty = [...picked].sort().join() !== [...start].sort().join();
+  const save = useMutation({
+    mutationFn: () =>
+      call("company/negative-stock", "PUT", {
+        exemptions: [...picked].map((k) => {
+          const [branchId, typeId] = k.split(":");
+          return { branchId, typeId };
+        }),
+      }),
+    onSuccess: () => {
+      toast.success("Negative stock exemptions saved.");
+      refresh(true);
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const toggle = (branchId: string, typeId: string, on: boolean) => {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      const k = pairKey(branchId, typeId);
+      if (on) next.add(k);
+      else next.delete(k);
+      return next;
+    });
+  };
+  return (
+    <Card>
+      <CardHeader
+        title="Negative stock"
+        description="Stock cannot go below zero unless this branch and Type of Business are allowed, or a user with the override right posts anyway."
+      />
+      <CardBody className="space-y-4">
+        {s.negativeStock.branches.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Map a Type of Business to a branch before allowing negative stock there.</p>
+        ) : (
+          <div className="space-y-4">
+            {s.negativeStock.branches.map((b) => (
+              <div key={b.id}>
+                <p className="mb-2 text-sm font-medium">
+                  {b.name} <span className="font-mono text-muted-foreground">{b.code}</span>
+                </p>
+                <div className="space-y-2">
+                  {b.types.map((t) => (
+                    <label key={t.id} className="flex items-center gap-2 text-sm">
+                      <Checkbox
+                        checked={picked.has(pairKey(b.id, t.id))}
+                        disabled={!s.canEdit}
+                        onCheckedChange={(v) => toggle(b.id, t.id, v === true)}
+                      />
+                      Allow below zero for {t.name}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        {s.canEdit && dirty && (
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="ghost" onClick={() => setPicked(new Set(start))}>
+              Discard
+            </Button>
+            <Button type="button" loading={save.isPending} onClick={() => save.mutate()}>
+              Save exemptions
+            </Button>
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  );
+}
 
 function CostingCard({ s }: { s: CompanySettings }) {
   const current = s.company.costingMethod;

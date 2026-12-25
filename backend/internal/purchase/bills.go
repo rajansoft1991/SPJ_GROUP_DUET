@@ -663,6 +663,19 @@ func (h *Handler) cancelBill(w http.ResponseWriter, r *http.Request) {
 		} else if len(notes) > 0 {
 			return conflict("has_notes", "Approved notes reduce this bill ("+strings.Join(notes, ", ")+"). Cancel them before cancelling the bill.")
 		}
+		need, err := stock.BillCancelNeed(q.ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID, Hard: true,
+		}, need); err != nil {
+			var short *stock.ShortError
+			if errors.As(err, &short) {
+				return conflict("short_stock", "This bill cannot be cancelled because the goods are no longer all at "+s.branchNm+". Correct it with a debit note.")
+			}
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE purchase_bills SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(),
 			cancel_reason = $3, version = version + 1 WHERE id = $1`, id, q.p.UserID, in.Reason); err != nil {
 			return err

@@ -300,18 +300,19 @@ type saleLineInput struct {
 }
 
 type saleInput struct {
-	IdempotencyKey string          `json:"idempotencyKey"`
-	SessionID      string          `json:"sessionId"`
-	CustomerName   string          `json:"customerName"`
-	CustomerPhone  string          `json:"customerPhone"`
-	CustomerGSTIN  string          `json:"customerGstin"`
-	PlaceOfSupply  string          `json:"placeOfSupply"`
-	Lines          []saleLineInput `json:"lines"`
-	Cash           tax.Dec         `json:"cash"`
-	UPI            tax.Dec         `json:"upi"`
-	Card           tax.Dec         `json:"card"`
-	Tendered       tax.Dec         `json:"tendered"`
-	PaymentRef     string          `json:"paymentRef"`
+	IdempotencyKey        string          `json:"idempotencyKey"`
+	SessionID             string          `json:"sessionId"`
+	CustomerName          string          `json:"customerName"`
+	CustomerPhone         string          `json:"customerPhone"`
+	CustomerGSTIN         string          `json:"customerGstin"`
+	PlaceOfSupply         string          `json:"placeOfSupply"`
+	Lines                 []saleLineInput `json:"lines"`
+	Cash                  tax.Dec         `json:"cash"`
+	UPI                   tax.Dec         `json:"upi"`
+	Card                  tax.Dec         `json:"card"`
+	Tendered              tax.Dec         `json:"tendered"`
+	PaymentRef            string          `json:"paymentRef"`
+	OverrideNegativeStock bool            `json:"overrideNegativeStock"`
 }
 
 type saleLine struct {
@@ -565,6 +566,21 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		need, err := stock.POSNeed(q.ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		var branchName string
+		if err := tx.QueryRow(q.ctx, `SELECT name FROM branches WHERE id = $1`, branch).Scan(&branchName); err != nil {
+			return err
+		}
+		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: branch, BranchName: branchName,
+			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, branch),
+		}, need)
+		if err != nil {
+			return issueErr(err)
+		}
 		if err := stock.POSSale(q.ctx, tx, id, q.p.UserID, false); err != nil {
 			return err
 		}
@@ -572,8 +588,12 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		totalText = tax.Money(rounded)
-		q.audit(tx, "pos.sale_created", "pos_sale", id.String(), map[string]any{"number": no, "total": totalText, "lines": len(lines),
-			"cash": tax.Money(cash), "upi": tax.Money(upi), "card": tax.Money(card)})
+		details := map[string]any{"number": no, "total": totalText, "lines": len(lines),
+			"cash": tax.Money(cash), "upi": tax.Money(upi), "card": tax.Money(card)}
+		if overrode {
+			details["negativeStockOverride"] = true
+		}
+		q.audit(tx, "pos.sale_created", "pos_sale", id.String(), details)
 		return nil
 	})
 	var pgErr *pgconn.PgError
@@ -667,7 +687,8 @@ func (h *Handler) getSale(w http.ResponseWriter, r *http.Request) {
 }
 
 type cancelInput struct {
-	Reason string `json:"reason"`
+	Reason                string `json:"reason"`
+	OverrideNegativeStock bool   `json:"overrideNegativeStock"`
 }
 
 func (h *Handler) cancelSale(w http.ResponseWriter, r *http.Request) {
