@@ -91,16 +91,19 @@ type Grant struct {
 }
 
 type Company struct {
-	ID          uuid.UUID  `json:"id"`
-	Code        string     `json:"code"`
-	Name        string     `json:"name"`
-	LegalName   string     `json:"legalName"`
-	Currency    string     `json:"currency"`
-	GroupID     uuid.UUID  `json:"groupId"`
-	Group       string     `json:"group"`
-	Types       []TypePath `json:"types"`
-	Branches    []Branch   `json:"branches"`    // the branches this user may work in
-	AllBranches bool       `json:"allBranches"` // true when a company-wide grant applies
+	ID        uuid.UUID `json:"id"`
+	Code      string    `json:"code"`
+	Name      string    `json:"name"`
+	LegalName string    `json:"legalName"`
+	Currency  string    `json:"currency"`
+	// FiscalYearStart is the month (1-12) the company's financial year starts in. Voucher lists
+	// count their period presets (quarters, financial years) from it (COMMON-05).
+	FiscalYearStart int        `json:"fiscalYearStart"`
+	GroupID         uuid.UUID  `json:"groupId"`
+	Group           string     `json:"group"`
+	Types           []TypePath `json:"types"`
+	Branches        []Branch   `json:"branches"`    // the branches this user may work in
+	AllBranches     bool       `json:"allBranches"` // true when a company-wide grant applies
 	// ScopedAll is true when a grant at the company or its group (or super admin) covers it:
 	// company-wide access whose place the grant states. A category, sub-category or type grant
 	// also gives AllBranches today, but not ScopedAll.

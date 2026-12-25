@@ -24,7 +24,7 @@ export function branch(id: string, code: string, name: string, types: string[], 
 
 export function company(id: string, code: string, name: string, types: TypePath[], branches: Branch[], wide = true): Company {
   return {
-    id, code, name, legalName: name + " Pvt Ltd", currency: "INR", groupId: "g1", group: "SPJ GROUP",
+    id, code, name, legalName: name + " Pvt Ltd", currency: "INR", fiscalYearStart: 4, groupId: "g1", group: "SPJ GROUP",
     types: types.map((t) => ({ ...t })), branches, allBranches: wide, scopedAll: wide, grants: [],
   };
 }

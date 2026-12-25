@@ -363,6 +363,8 @@
   "lib/operational-context.ts": "identity",
   "lib/orders.ts": "trade-documents",
   "lib/password-policy.ts": "identity",
+  "lib/period.test.ts": "client-shell",
+  "lib/period.ts": "client-shell",
   "lib/permissions.ts": "identity",
   "lib/pos-money.test.ts": "sales",
   "lib/pos-receipt-parity.test.tsx": "sales",
