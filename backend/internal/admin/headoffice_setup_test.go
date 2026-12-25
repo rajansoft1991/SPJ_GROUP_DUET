@@ -53,7 +53,7 @@ func emptyDatabase(t *testing.T) *pgxpool.Pool {
 
 func setupInput() seed.SetupInput {
 	return seed.SetupInput{GroupCode: "SYNG", GroupName: "Synthetic group", CompanyCode: "SYNT", LegalName: "Synthetic Traders",
-		State: "Bihar", GSTIN: "10ABCDE1234F1Z5", Types: []string{"WHOLESALE"}, AdminEmail: "owner@example.com", AdminName: "Synthetic Owner"}
+		State: "Bihar", GSTIN: "10ABCDE1234F1ZF", Types: []string{"WHOLESALE"}, AdminEmail: "owner@example.com", AdminName: "Synthetic Owner"}
 }
 
 func poolExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
@@ -88,7 +88,7 @@ func TestSetupDefaultHasNoHeadOffice(t *testing.T) {
 	want(t, "no head office designation event", count(t, pool, `SELECT count(*) FROM audit_log WHERE action = 'settings.branch_classification'`), 0)
 	want(t, "branches", count(t, pool, `SELECT count(*) FROM branches`), 0)
 	want(t, "locations", count(t, pool, `SELECT count(*) FROM locations`), 0)
-	want(t, "company", count(t, pool, `SELECT count(*) FROM companies WHERE id = $1 AND tax_id = '10ABCDE1234F1Z5'`, res.CompanyID), 1)
+	want(t, "company", count(t, pool, `SELECT count(*) FROM companies WHERE id = $1 AND tax_id = '10ABCDE1234F1ZF'`, res.CompanyID), 1)
 	want(t, "primary type", count(t, pool, `SELECT count(*) FROM company_business_types WHERE company_id = $1 AND is_primary`, res.CompanyID), 1)
 	want(t, "super admin", count(t, pool, `SELECT count(*) FROM users WHERE email = 'owner@example.com' AND is_super_admin AND must_change_password`), 1)
 	if count(t, pool, `SELECT count(*) FROM accounts WHERE company_id = $1`, res.CompanyID) == 0 {

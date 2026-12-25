@@ -258,7 +258,7 @@ export function CustomerDialog({
               id="cu-gstin"
               className="font-mono uppercase"
               maxLength={15}
-              placeholder="27AABCS1234F1Z5"
+              placeholder="27AABCS1234F1ZR"
               value={gstin}
               aria-invalid={!!errors.gstin}
               onChange={(e) => {

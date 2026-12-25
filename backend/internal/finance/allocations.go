@@ -178,6 +178,9 @@ func (h *Handler) createAllocation(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return invalid(map[string]string{"date": "Enter the date."})
 		}
+		if tax.BeforeBooksStart(day) {
+			return invalid(map[string]string{"date": "Use a date on or after 1 January 2008."})
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, day); err != nil {
 			return err
 		}

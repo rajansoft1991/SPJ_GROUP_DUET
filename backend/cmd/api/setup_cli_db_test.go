@@ -103,7 +103,7 @@ func TestSetupWithoutATerminal(t *testing.T) {
 	}
 	// The README's own example, word for word.
 	readme := []string{"-company-code", "SPJT", "-legal-name", "SPJ Traders Private Limited", "-short-name", "SPJ Traders",
-		"-state", "Jharkhand", "-gstin", "20ABCDE1234F1Z5", "-types", "WHOLESALE", "-head-office", "no",
+		"-state", "Jharkhand", "-gstin", "20ABCDE1234F1ZE", "-types", "WHOLESALE", "-head-office", "no",
 		"-admin-email", "setup.cli@example.invalid", "-admin-name", "Synthetic Admin"}
 
 	t.Run("without a group code setup stops and writes nothing", func(t *testing.T) {

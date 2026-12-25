@@ -40,6 +40,7 @@ import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { useTrackedChanges } from "@/lib/unsaved";
 import { useBranchGuard, useKeepOpen } from "@/lib/form-context";
+import { formYearDates } from "@/lib/fiscal-year";
 import { KeepOpen } from "@/components/documents/shared";
 import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
 import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
@@ -170,13 +171,14 @@ function NoteForm({
   onReload?: () => void;
   onChangeDoc?: () => void;
 }) {
-  const { perms, href } = useCompany();
+  const { perms, href, company, companyId } = useCompany();
   const router = useRouter();
   const { call, refresh } = useNotesCall(k, { anyBranch: true });
   // The note's branch is its source document's (a draft keeps its own): rights are checked there.
   const branchId = note?.branch.id ?? source.branchId ?? "";
   const branchGuard = useBranchGuard(k.resource, branchId, !!note, [{ id: branchId, name: note?.branch.name ?? source.branch }]);
-  const [noteDate, setNoteDate] = useState(note?.noteDate ?? source.today);
+  const yearDates = formYearDates(companyId, source.today, company.fiscalYearStart);
+  const [noteDate, setNoteDate] = useState(note?.noteDate ?? yearDates.max);
   const [reason, setReason] = useState<NoteReason>(note?.reason ?? "return");
   const [notes, setNotes] = useState(note?.notes ?? "");
   const [lines, setLines] = useState<LineDraft[]>(() =>
@@ -354,8 +356,8 @@ function NoteForm({
                 id="note-date"
                 type="date"
                 required
-                min={source.date}
-                max={source.today}
+                min={source.date > yearDates.min ? source.date : yearDates.min}
+                max={yearDates.max}
                 value={noteDate}
                 aria-invalid={!!errors.noteDate}
                 onChange={(e) => setNoteDate(e.target.value)}

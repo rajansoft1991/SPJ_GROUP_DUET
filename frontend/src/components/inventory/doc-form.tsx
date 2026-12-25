@@ -35,6 +35,7 @@ import { useCompany } from "@/components/shell/context";
 import { useTrackedChanges } from "@/lib/unsaved";
 import { refusedText, startBranch, useBranchGuard, useKeepOpen, withOwnBranch } from "@/lib/form-context";
 import { usesGST } from "@/lib/documents";
+import { formYearDates } from "@/lib/fiscal-year";
 import { KeepOpen } from "@/components/documents/shared";
 import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
 import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
@@ -141,7 +142,8 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
   const branches = withOwnBranch(allowed, options.branches, branchId, company);
   const branchGuard = useBranchGuard(k.resource, branchId, !!doc, options.branches, true);
   const [toBranchId, setToBranchId] = useState(doc?.toBranch?.id ?? "");
-  const [date, setDate] = useState(doc?.date ?? options.today);
+  const yearDates = formYearDates(companyId, options.today, company.fiscalYearStart);
+  const [date, setDate] = useState(doc?.date ?? yearDates.max);
   const [reason, setReason] = useState<Reason | "">(doc?.reason ?? (transfer ? "" : "count"));
   const [reference, setReference] = useState(doc?.reference ?? "");
   const [notes, setNotes] = useState(doc?.notes ?? "");
@@ -354,7 +356,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
             </Field>
           )}
           <Field label="Date" htmlFor="sd-date" error={errors.date} hint={transfer ? "When the goods leave." : "When the stock changed."}>
-            <Input id="sd-date" type="date" required max={options.today} value={date} aria-invalid={!!errors.date} onChange={(e) => setDate(e.target.value)} />
+            <Input id="sd-date" type="date" required min={yearDates.min} max={yearDates.max} value={date} aria-invalid={!!errors.date} onChange={(e) => setDate(e.target.value)} />
           </Field>
           <Field label="Reference" htmlFor="sd-ref" error={errors.reference} hint={transfer ? "Indent or vehicle number." : "Count sheet or report number."}>
             <Input id="sd-ref" maxLength={40} value={reference} aria-invalid={!!errors.reference} onChange={(e) => setReference(e.target.value)} />

@@ -28,6 +28,7 @@ import { EmptyState, FormDialog, Select, Table, TD, TH, THead, TR, Textarea } fr
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { formYearDates } from "@/lib/fiscal-year";
 import { BranchFilter, fieldErrors, formatDate, formError, Loaded, MfgPage, Pager, Segmented, useDebounced, useDefaultBranch, useSeesCost } from "./shared";
 import { LinesEditor, linesCost, newKey, type EditLine } from "./lines-editor";
 import { OutputsEditor, outputsValue, type EditOutput } from "./outputs-editor";
@@ -203,13 +204,15 @@ export function OrderDialog({ data, onClose }: { data?: OrderResponse; onClose: 
 function OrderForm({ options, data, onClose, onCreated }: { options: OrderOptions; data?: OrderResponse; onClose: () => void; onCreated: (id: string) => void }) {
   const o = data?.order;
   const cost = useSeesCost();
+  const { company, companyId } = useCompany();
   const { call, refresh } = useMfgCall();
   const defaultBranch = useDefaultBranch(options.branches);
   const [branchId, setBranchId] = useState(o?.branchId ?? defaultBranch);
   const [bomId, setBomId] = useState(o?.bomId ?? options.boms[0]?.id ?? "");
   const bom = options.boms.find((b) => b.id === bomId);
   const [qty, setQty] = useState(o?.qty ?? bom?.outputQty ?? "1");
-  const [date, setDate] = useState(o?.date ?? options.today);
+  const yearDates = formYearDates(companyId, options.today, company.fiscalYearStart);
+  const [date, setDate] = useState(o?.date ?? yearDates.max);
   const [reference, setReference] = useState(o?.reference ?? "");
   const [notes, setNotes] = useState(o?.notes ?? "");
   const [overhead, setOverhead] = useState(o ? trimZeros(o.overhead) : bom ? scaledOverhead(bom, bom.outputQty) : "");
@@ -337,7 +340,7 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
               />
             </Field>
             <Field label="Date" htmlFor="po-date" error={errors.date}>
-              <Input id="po-date" type="date" required max={options.today} value={date} onChange={(e) => setDate(e.target.value)} />
+              <Input id="po-date" type="date" required min={yearDates.min} max={yearDates.max} value={date} onChange={(e) => setDate(e.target.value)} />
             </Field>
             {cost && (
               <Field label="Overhead" htmlFor="po-overhead" error={errors.overhead} hint="Added to the cost.">

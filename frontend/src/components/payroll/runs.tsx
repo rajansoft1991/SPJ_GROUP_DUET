@@ -23,7 +23,8 @@ import { EmptyState, FormDialog, Select, Table, TD, TH, THead, TR, Textarea } fr
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { BranchFilter, fieldErrors, formError, Loaded, PayrollPage, Segmented, useDefaultBranch } from "@/components/hr/shared";
+import { BranchFilter, fieldErrors, formError, Loaded, PayrollPage, Segmented, today, useDefaultBranch } from "@/components/hr/shared";
+import { formYearDates } from "@/lib/fiscal-year";
 
 export const RUN_TONE: Record<RunStatus, "warning" | "success" | "outline"> = { draft: "warning", approved: "success", cancelled: "outline" };
 
@@ -142,11 +143,17 @@ function monthEnd(month: string) {
 
 function NewRunDialog({ branches, onClose }: { branches: BranchRef[]; onClose: () => void }) {
   const router = useRouter();
-  const { href } = useCompany();
+  const { href, company, companyId } = useCompany();
   const { call, refresh } = usePeopleCall("payroll");
+  const yearDates = formYearDates(companyId, today(), company.fiscalYearStart);
   const [branchId, setBranchId] = useState(useDefaultBranch(branches));
   const [month, setMonth] = useState(lastMonth());
-  const [payDate, setPayDate] = useState(monthEnd(lastMonth()));
+  const [payDate, setPayDate] = useState(() => {
+    const end = monthEnd(lastMonth());
+    if (end < yearDates.min) return yearDates.min;
+    if (end > yearDates.max) return yearDates.max;
+    return end;
+  });
   const [notes, setNotes] = useState("");
   const save = useMutation({
     mutationFn: () => call<{ id: string; employees: number }>("runs", "POST", { branchId, month, payDate, notes }),
@@ -207,7 +214,7 @@ function NewRunDialog({ branches, onClose }: { branches: BranchRef[]; onClose: (
             />
           </Field>
           <Field label="Pay date" htmlFor="run-pay" error={errors.payDate} hint="Salaries are booked on this date.">
-            <Input id="run-pay" type="date" required value={payDate} onChange={(e) => setPayDate(e.target.value)} />
+            <Input id="run-pay" type="date" required min={yearDates.min} max={yearDates.max} value={payDate} onChange={(e) => setPayDate(e.target.value)} />
           </Field>
         </div>
         <Field label="Notes" htmlFor="run-notes" error={errors.notes}>

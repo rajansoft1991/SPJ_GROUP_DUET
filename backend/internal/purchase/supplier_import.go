@@ -114,6 +114,12 @@ func (h *Handler) importSuppliers(w http.ResponseWriter, r *http.Request) {
 			add(row.N, supplierField[k], msg)
 			bad = true
 		}
+		if s.GSTIN != "" && s.check()["gstin"] == "" {
+			if p := importGSTINProblem(s.GSTIN); p != "" {
+				add(row.N, "GSTIN", p)
+				bad = true
+			}
+		}
 		if s.Code != "" {
 			if first, dup := codes[s.Code]; dup {
 				add(row.N, "Code", fmt.Sprintf("Row %d of this file has the same code.", first))

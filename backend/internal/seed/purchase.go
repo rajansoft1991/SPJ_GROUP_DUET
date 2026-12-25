@@ -20,10 +20,10 @@ type demoSupplier struct {
 // Fictional suppliers; the GSTINs have the right shape but are made up. One is unregistered and
 // one is abroad, so bills can show what GST does in those cases.
 var demoSuppliers = []demoSupplier{
-	{"S0001", "Mahalaxmi Steel Industries", "27AAGFM2231K1Z5", "27", "Plot 45, MIDC Taloja", "Navi Mumbai", "410208", 30},
-	{"S0002", "Gujarat Cables", "24AABCG7781P1Z3", "24", "GIDC Vatva Phase 1", "Ahmedabad", "382445", 45},
-	{"S0003", "Shree Ganesh Packaging", "27AAMFS9087D1Z8", "27", "Gala 9, Vasai East", "Palghar", "401208", 15},
-	{"S0004", "Karnataka Lighting Company", "29AAHCK4410E1Z6", "29", "Peenya Industrial Area", "Bengaluru", "560058", 30},
+	{"S0001", "Mahalaxmi Steel Industries", "27AAGFM2231K1ZC", "27", "Plot 45, MIDC Taloja", "Navi Mumbai", "410208", 30},
+	{"S0002", "Gujarat Cables", "24AABCG7781P1Z0", "24", "GIDC Vatva Phase 1", "Ahmedabad", "382445", 45},
+	{"S0003", "Shree Ganesh Packaging", "27AAMFS9087D1ZN", "27", "Gala 9, Vasai East", "Palghar", "401208", 15},
+	{"S0004", "Karnataka Lighting Company", "29AAHCK4410E1ZR", "29", "Peenya Industrial Area", "Bengaluru", "560058", 30},
 	{"S0005", "Ramesh Tempo Services", "", "27", "Shivaji Chowk", "Kalyan", "421301", 0},
 	{"S0006", "Brightway Electronics Ltd", "", "96", "Bao'an District", "Shenzhen", "", 60},
 }

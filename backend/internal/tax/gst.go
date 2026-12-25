@@ -85,6 +85,33 @@ func BranchGSTIN(state, branchGSTIN, companyGSTIN string) string {
 // GSTINPattern is the shape of a GST identification number: state, PAN, entity, Z, check character.
 var GSTINPattern = regexp.MustCompile(`^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$`)
 
+const gstinChars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+// GSTINCheck is the check character of the first 14 characters of a GSTIN.
+func GSTINCheck(first14 string) byte {
+	sum := 0
+	for i := 0; i < 14; i++ {
+		v := strings.IndexByte(gstinChars, first14[i])
+		p := v * (1 + i%2)
+		sum += p/36 + p%36
+	}
+	return gstinChars[(36-sum%36)%36]
+}
+
+// GSTINProblem explains why a GSTIN is not valid, or "" when it is.
+func GSTINProblem(g string) string {
+	if !GSTINPattern.MatchString(g) {
+		return "A GSTIN is 15 characters: state code, PAN, entity number, Z and a check character."
+	}
+	if StateName(g[:2]) == "" {
+		return g[:2] + " is not a GST state code."
+	}
+	if GSTINCheck(g[:14]) != g[14] {
+		return "The last character does not match the rest: check the GSTIN for a typing mistake."
+	}
+	return ""
+}
+
 // HSNPattern accepts 4, 6 or 8 digit HSN (goods) and SAC (services) codes.
 var HSNPattern = regexp.MustCompile(`^[0-9]{4}([0-9]{2}){0,2}$`)
 

@@ -157,7 +157,7 @@ func (in *supplierInput) check() map[string]string {
 	if in.GSTIN != "" {
 		switch {
 		case !tax.GSTINPattern.MatchString(in.GSTIN):
-			f["gstin"] = "A GSTIN has 15 characters, like 27AABCS1234F1Z5."
+			f["gstin"] = "A GSTIN has 15 characters, like 27AABCS1234F1ZR."
 		case in.StateCode == "":
 			in.StateCode = in.GSTIN[:2]
 		case in.StateCode != in.GSTIN[:2]:
@@ -198,6 +198,8 @@ func (in *supplierInput) check() map[string]string {
 	return f
 }
 
+func importGSTINProblem(g string) string { return tax.GSTINProblem(g) }
+
 func (h *Handler) createSupplier(w http.ResponseWriter, r *http.Request) {
 	var in supplierInput
 	if !httpx.Decode(w, r, &in) {
@@ -206,6 +208,13 @@ func (h *Handler) createSupplier(w http.ResponseWriter, r *http.Request) {
 	if f := in.check(); len(f) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
 		return
+	}
+	if in.GSTIN != "" {
+		if p := tax.GSTINProblem(in.GSTIN); p != "" {
+			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+				map[string]string{"gstin": p})
+			return
+		}
 	}
 	q := begin(r)
 	id, err := uuid.NewV7()
@@ -263,10 +272,15 @@ func (h *Handler) updateSupplier(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	addr, _ := json.Marshal(in.Address)
 	err := h.tx(q, resSupplier, authz.Edit, func(tx pgx.Tx) error {
-		var oldName string
+		var oldName, oldGSTIN string
 		var active bool
-		if err := tx.QueryRow(q.ctx, `SELECT name, is_active FROM suppliers WHERE id = $1 FOR UPDATE`, sid).Scan(&oldName, &active); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT name, COALESCE(gstin, ''), is_active FROM suppliers WHERE id = $1 FOR UPDATE`, sid).Scan(&oldName, &oldGSTIN, &active); err != nil {
 			return err
+		}
+		if in.GSTIN != "" && in.GSTIN != oldGSTIN {
+			if p := tax.GSTINProblem(in.GSTIN); p != "" {
+				return invalid(map[string]string{"gstin": p})
+			}
 		}
 		if in.IsActive != nil {
 			active = *in.IsActive

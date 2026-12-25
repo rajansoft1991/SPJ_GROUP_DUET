@@ -67,6 +67,8 @@ func (in *noteInput) parse() (*parsedNote, map[string]string) {
 		f["noteDate"] = "Enter the date."
 	} else if p.date.After(tax.Today()) {
 		f["noteDate"] = "It cannot be in the future."
+	} else if tax.BeforeBooksStart(p.date) {
+		f["noteDate"] = "Use a date on or after 1 January 2008."
 	}
 	p.notes = strings.TrimSpace(in.Notes)
 	if httpx.CharCount(p.notes) > 1000 {

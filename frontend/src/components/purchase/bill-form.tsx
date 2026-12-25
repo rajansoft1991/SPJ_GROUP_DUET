@@ -35,6 +35,7 @@ import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/displa
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { ENTRY_TEXT, useEntryContext, useKeepOpen } from "@/lib/form-context";
+import { formYearDates } from "@/lib/fiscal-year";
 import { useTrackedChanges } from "@/lib/unsaved";
 import { PageHeader } from "@/components/shell/page-header";
 import { SupplierDialog, type PickedSupplier } from "./suppliers";
@@ -123,7 +124,7 @@ const FORM_FIELDS = [
 const ZERO = "0.00";
 
 function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bill; onReload?: () => void }) {
-  const { perms, href } = useCompany();
+  const { perms, href, company, companyId } = useCompany();
   const router = useRouter();
   const { call, refresh } = usePurchaseCall({ anyBranch: true });
   const entry = useEntryContext(options, bill ? { ...bill, linked: bill.linked } : undefined, "purchase.bill");
@@ -131,7 +132,8 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
   const [supplier, setSupplier] = useState<PickedSupplier | null>(bill ? { ...bill.supplier, id: bill.supplierId, creditDays: 0 } : null);
   const [invoiceNo, setInvoiceNo] = useState(bill?.supplierInvoiceNo ?? "");
   const [invoiceDate, setInvoiceDate] = useState(bill?.supplierInvoiceDate ?? "");
-  const [billDate, setBillDate] = useState(bill?.billDate ?? options.today);
+  const yearDates = formYearDates(companyId, options.today, company.fiscalYearStart);
+  const [billDate, setBillDate] = useState(bill?.billDate ?? yearDates.max);
   const [dueDate, setDueDate] = useState(bill?.dueDate ?? options.today);
   const [dueTouched, setDueTouched] = useState(!!bill);
   const [pos, setPos] = useState(bill?.placeOfSupply ?? "");
@@ -442,8 +444,8 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                 id="pb-date"
                 type="date"
                 required
-                min={invoiceDate || undefined}
-                max={options.today}
+                min={invoiceDate && invoiceDate > yearDates.min ? invoiceDate : yearDates.min}
+                max={yearDates.max}
                 value={billDate}
                 aria-invalid={!!errors.billDate}
                 onChange={(e) => {

@@ -850,6 +850,8 @@ func (d *docs) receive(w http.ResponseWriter, r *http.Request) {
 		bad["date"] = "Enter the date the goods arrived."
 	case date.After(tax.Today()):
 		bad["date"] = "The goods cannot arrive in the future."
+	case tax.BeforeBooksStart(date):
+		bad["date"] = "Use a date on or after 1 January 2008."
 	}
 	if httpx.CharCount(in.Note) > 500 {
 		bad["note"] = "Keep it under 500 characters."

@@ -9,19 +9,19 @@ import (
 
 func TestSetupInput(t *testing.T) {
 	ok := SetupInput{GroupCode: "spjg", GroupName: "SPJ Group", CompanyCode: "spjt", LegalName: "SPJ Traders",
-		State: "jharkhand", GSTIN: "20abcde1234f1z5", Types: []string{" wholesale ", ""},
+		State: "jharkhand", GSTIN: "20abcde1234f1ze", Types: []string{" wholesale ", ""},
 		AdminEmail: "Owner@Example.com", AdminName: "Rajan"}
 	in, err := normaliseSetup(ok)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if in.State != "Jharkhand" || in.CompanyCode != "SPJT" || in.ShortName != "SPJ Traders" ||
-		len(in.Types) != 1 || in.Types[0] != "WHOLESALE" || in.GSTIN != "20ABCDE1234F1Z5" {
+		len(in.Types) != 1 || in.Types[0] != "WHOLESALE" || in.GSTIN != "20ABCDE1234F1ZE" {
 		t.Fatalf("not normalised: %+v", in)
 	}
 
 	bad := ok
-	bad.State, bad.GSTIN = "Bihar", "20ABCDE1234F1Z5"
+	bad.State, bad.GSTIN = "Bihar", "20ABCDE1234F1ZE"
 	if _, err := normaliseSetup(bad); err == nil || !strings.Contains(err.Error(), "starts with 10") {
 		t.Fatalf("GSTIN of another state accepted: %v", err)
 	}

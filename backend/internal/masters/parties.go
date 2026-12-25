@@ -26,6 +26,7 @@ import (
 	"spjerp/internal/audit"
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/tax"
 )
 
 // ResParty is the screen of the Party master.
@@ -36,40 +37,24 @@ const maxPartyGSTINs = 40
 var (
 	partyCodePattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{1,19}$`)
 	// PANPattern: 5 letters (the 4th is the holder type), 4 digits, a letter.
-	PANPattern   = regexp.MustCompile(`^[A-Z]{3}[ABCEFGHJLPT][A-Z][0-9]{4}[A-Z]$`)
-	gstinPattern = regexp.MustCompile(`^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$`)
+	PANPattern = regexp.MustCompile(`^[A-Z]{3}[ABCEFGHJLPT][A-Z][0-9]{4}[A-Z]$`)
 	// gstStart is the day GST began; no registration is older.
 	gstStart = time.Date(2017, 7, 1, 0, 0, 0, 0, time.UTC)
 )
 
-const gstinChars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-
 // GSTINCheck is the check character of the first 14 characters of a GSTIN (the published
 // mod-36 method: alternate factors 1 and 2, each product's quotient and remainder by 36 summed).
 func GSTINCheck(first14 string) byte {
-	sum := 0
-	for i := 0; i < 14; i++ {
-		v := strings.IndexByte(gstinChars, first14[i])
-		p := v * (1 + i%2)
-		sum += p/36 + p%36
-	}
-	return gstinChars[(36-sum%36)%36]
+	return tax.GSTINCheck(first14)
 }
 
 // gstinProblem explains why a GSTIN is not valid, or "" when it is.
 func gstinProblem(g string) string {
-	if !gstinPattern.MatchString(g) {
-		return "A GSTIN is 15 characters: state code, PAN, entity number, Z and a check character."
-	}
-	st, _ := strconv.Atoi(g[:2])
-	if st < 1 || (st > 38 && st != 97) {
-		return fmt.Sprintf("%s is not a GST state code.", g[:2])
+	if p := tax.GSTINProblem(g); p != "" {
+		return p
 	}
 	if !PANPattern.MatchString(g[2:12]) {
 		return "Characters 3 to 12 of a GSTIN are a PAN, and these are not."
-	}
-	if GSTINCheck(g[:14]) != g[14] {
-		return "The last character does not match the rest: check the GSTIN for a typing mistake."
 	}
 	return ""
 }

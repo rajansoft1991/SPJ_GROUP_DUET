@@ -445,7 +445,7 @@ sudo docker compose build
 ```bash
 sudo docker compose run --rm api -setup \
   -group-code SPJG -company-code SPJT -legal-name "SPJ Traders Private Limited" -short-name "SPJ Traders" \
-  -state Jharkhand -gstin 20ABCDE1234F1Z5 -types WHOLESALE -head-office no \
+  -state Jharkhand -gstin 20ABCDE1234F1ZE -types WHOLESALE -head-office no \
   -admin-email you@yourcompany.in -admin-name "Your Name"
 sudo docker compose up -d
 sudo docker compose ps          # every service should say Up; api and web say (healthy)

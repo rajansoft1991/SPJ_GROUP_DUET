@@ -355,6 +355,7 @@
   "components/views": "client-shell",
   "lib/admin.ts": "organisation",
   "lib/api.ts": "client-shell",
+  "lib/fiscal-year.test.ts": "client-shell",
   "lib/fiscal-year.ts": "client-shell",
   "lib/backup.test.ts": "operations",
   "lib/backup.ts": "operations",
