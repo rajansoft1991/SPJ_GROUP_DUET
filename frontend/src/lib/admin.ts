@@ -200,9 +200,13 @@ export type GroupCompany = {
   modules: string[];
   locations: { id: string; name: string; kind: BranchKind; isActive: boolean; types: string[] }[];
 };
-/** A location kept once for the group, with each company that has a branch there. */
+/**
+ * A branch location of the group. Each belongs to one company (G7): companyId names it, or is null
+ * while the location is unassigned. Two companies at one address keep separate locations.
+ */
 export type GroupLocation = {
   id: string;
+  companyId: string | null;
   code: string;
   name: string;
   address: Address;

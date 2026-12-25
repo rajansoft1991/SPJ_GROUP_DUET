@@ -1011,8 +1011,10 @@ refusal of another Branch's account are **missing**, because accounts have no ow
 
 **Same street address versus same `location_id`.** A street address is text. Two records with the
 same address are still two records, and nothing joins or merges them. A `location_id` is one row:
-today, every Company branch pointing to the same `location_id` gets the same code, name and address
-through `syncLocation` ([locations.go:122-127](../backend/internal/admin/locations.go#L122-L127)).
+before the G7 build, every Company branch pointing to the same `location_id` got the same code, name
+and address through `syncLocation`. Since the G7 build (G7-01, migration 00071, see
+[handoffs/G7-01.md](handoffs/G7-01.md)) every location row belongs to one Company, so `syncLocation`
+reaches that Company's branches only.
 
 **Options compared.**
 

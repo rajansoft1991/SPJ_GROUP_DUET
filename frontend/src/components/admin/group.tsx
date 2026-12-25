@@ -81,7 +81,7 @@ export function GroupCompaniesView() {
 
 export function GroupBranchesView() {
   return (
-    <GroupPage title="Branch Location" description="Branches made once for the group, the companies that work at each, and the business each company runs there.">
+    <GroupPage title="Branch Location" description="The branch locations of every company in the group, the company that keeps each, and the business it runs there.">
       {(d) => <BranchesView d={d} />}
     </GroupPage>
   );
@@ -544,6 +544,8 @@ export function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => vo
   // New codes are checked as they are typed (CODE-LOCK-01); the server still decides on Add.
   const codeCheck = useCodeCheck("company", code, "group/code-available?level=company");
   const hoCheck = useCodeCheck("branch", hoCode, hoLocation === NEW_HEAD_OFFICE ? "group/code-available?level=headOffice" : null);
+  // A new company may start only at a location no company keeps yet (G7).
+  const freeLocations = d.locations.filter((l) => l.companyId === null && l.companies.length === 0);
   const general = formError(save.error, [
     "code",
     "shortName",
@@ -637,9 +639,9 @@ export function CompanyDialog({ d, onClose }: { d: GroupSetup; onClose: () => vo
           <Select id="co-ho-at" value={hoLocation} onChange={(e) => setHoLocation(e.target.value)}>
             <option value={NO_HEAD_OFFICE}>No head office</option>
             <option value={NEW_HEAD_OFFICE}>Create a new head office</option>
-            {d.locations.length > 0 && (
-              <optgroup label="Use an existing location as head office">
-                {d.locations.map((l) => (
+            {freeLocations.length > 0 && (
+              <optgroup label="Use an unassigned location as head office">
+                {freeLocations.map((l) => (
                   <option key={l.id} value={l.id}>
                     {l.name} ({l.code}){place(l.address) ? `, ${place(l.address)}` : ""}
                   </option>
@@ -794,7 +796,7 @@ function place(a: Address) {
   return [a.city, a.state].filter(Boolean).join(", ");
 }
 
-/** Branches kept once for the whole group, and the companies that work at each. */
+/** The branch locations of the group, each kept by one company or unassigned (G7). */
 function BranchesView({ d }: { d: GroupSetup }) {
   const { call, refresh } = useAdminCall();
   const [editing, setEditing] = useState<GroupLocation | "new" | null>(null);
@@ -846,7 +848,11 @@ function BranchesView({ d }: { d: GroupSetup }) {
                     <TD className="text-[0.8125rem]">{place(l.address) || "—"}</TD>
                     <TD>
                       <div className="flex flex-wrap gap-1">
-                        {open.length === 0 && <span className="text-[0.8125rem] text-muted-foreground">No company yet</span>}
+                        {open.length === 0 && (
+                          <span className="text-[0.8125rem] text-muted-foreground">
+                            {l.companyId === null ? "Unassigned" : `${d.companies.find((c) => c.id === l.companyId)?.shortName ?? "Its company"}, closed`}
+                          </span>
+                        )}
                         {open.map((c) => (
                           <Badge key={c.companyId} tone={c.kind === "head_office" ? "primary" : "neutral"}>
                             {c.shortName} · {BRANCH_KIND_LABEL[c.kind]}
@@ -880,8 +886,9 @@ function BranchesView({ d }: { d: GroupSetup }) {
         )}
       </Card>
       <p className="text-[0.8125rem] text-muted-foreground">
-        A branch is made once for the group and can be used by several companies. Each company keeps its own stock, bill numbers, GSTIN and
-        accounts there. Taking a company off a branch closes that company&apos;s branch; its records stay.
+        Each branch location belongs to one company, which keeps its own code, name, address, stock, bill numbers, GSTIN and accounts there.
+        Two companies at one address keep two separate locations, and a change to one never changes the other. An unassigned location
+        becomes a company&apos;s own when that company is ticked. Taking a company off its location closes the branch; its records stay.
       </p>
       {editing && <GroupBranchDialog d={d} location={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
       {companiesOf && <BranchCompaniesDialog d={d} location={companiesOf} onClose={() => setCompaniesOf(null)} />}
@@ -902,7 +909,7 @@ function BranchesView({ d }: { d: GroupSetup }) {
   );
 }
 
-/** Adds a group branch, or changes its code, name and address for every company that uses it. */
+/** Adds branch locations (one per ticked company, or one unassigned), or changes one location's name and address. */
 export function GroupBranchDialog({ d, location, onClose }: { d: GroupSetup; location: GroupLocation | null; onClose: () => void }) {
   const { call, refresh } = useAdminCall();
   const [code, setCode] = useState(location?.code ?? "");
@@ -930,7 +937,7 @@ export function GroupBranchDialog({ d, location, onClose }: { d: GroupSetup; loc
       open
       onOpenChange={(o) => !o && onClose()}
       title={location ? `Edit ${location.name}` : "Add a branch"}
-      description={location ? undefined : `It is kept once for ${d.group.name}. Tick the companies that work here.`}
+      description={location ? undefined : "Each ticked company gets its own location with this code, name and address. Leave all unticked to keep one unassigned."}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -995,7 +1002,7 @@ export function GroupBranchDialog({ d, location, onClose }: { d: GroupSetup; loc
         </div>
         {!location && (
           <TickList
-            legend="Companies at this branch"
+            legend="Companies that keep this branch"
             items={d.companies.filter((c) => c.status === "active").map((c) => ({ id: c.id, label: c.shortName, detail: c.code }))}
             ids={ids}
             onChange={setIds}
@@ -1007,7 +1014,7 @@ export function GroupBranchDialog({ d, location, onClose }: { d: GroupSetup; loc
   );
 }
 
-/** Which companies work at a group branch. */
+/** The company at a branch location: its owner, or one company for an unassigned location. */
 function BranchCompaniesDialog({ d, location, onClose }: { d: GroupSetup; location: GroupLocation; onClose: () => void }) {
   const { call, refresh } = useAdminCall();
   const [ids, setIds] = useState(location.companies.filter((c) => c.isActive).map((c) => c.companyId));
@@ -1043,9 +1050,14 @@ function BranchCompaniesDialog({ d, location, onClose }: { d: GroupSetup; locati
         {general && <Alert tone="error">{general}</Alert>}
         <TickList
           legend="Companies"
-          hint="A newly ticked company opens here as an ordinary branch. A company taken off keeps its records here, and can be ticked again later. Taking off a company's head office removes its head office designation, after you confirm."
+          hint={
+            (location.companyId === null
+              ? "Tick one company: the location becomes its own. "
+              : "This location belongs to one company; another company at the same address adds its own location. ") +
+            "A ticked company opens here as an ordinary branch. A company taken off keeps its records here, and can be ticked again later. Taking off a company's head office removes its head office designation, after you confirm."
+          }
           items={d.companies
-            .filter((c) => c.status === "active" || ids.includes(c.id))
+            .filter((c) => (location.companyId === null ? c.status === "active" : c.id === location.companyId) || ids.includes(c.id))
             .map((c) => ({ id: c.id, label: c.shortName, detail: headOf.has(c.id) ? "Head office here" : c.code }))}
           ids={ids}
           onChange={setIds}
@@ -1057,7 +1069,7 @@ function BranchCompaniesDialog({ d, location, onClose }: { d: GroupSetup; locati
   );
 }
 
-/** Which group branches a company works at. */
+/** The branch locations a company works at: its own, and unassigned ones it may take (G7). */
 function CompanyBranchesDialog({ d, company, onClose }: { d: GroupSetup; company: GroupCompany; onClose: () => void }) {
   const { call, refresh } = useAdminCall();
   const mine = (l: GroupLocation) => l.companies.find((c) => c.companyId === company.id);
@@ -1092,12 +1104,12 @@ function CompanyBranchesDialog({ d, company, onClose }: { d: GroupSetup; company
       <div className="space-y-3">
         {general && <Alert tone="error">{general}</Alert>}
         <TickList
-          legend="Group branches"
+          legend="Branch locations"
           hint={
-            "Every branch you tick opens for this company as an ordinary branch, with its own stock and bill numbers; the order makes no difference. Taking one off closes it for this company; its records stay. " +
+            "Shown are this company's own locations and unassigned ones; an unassigned location you tick becomes this company's. Every location you tick opens as an ordinary branch, with its own stock and bill numbers; the order makes no difference. Taking one off closes it for this company; its records stay. " +
             HEAD_OFFICE_OPTIONAL
           }
-          items={d.locations.map((l) => {
+          items={d.locations.filter((l) => l.companyId === company.id || l.companyId === null || mine(l)).map((l) => {
             const m = mine(l);
             const others = l.companies.filter((c) => c.companyId !== company.id && c.isActive).map((c) => c.shortName);
             const head = m?.kind === "head_office" && m.isActive;

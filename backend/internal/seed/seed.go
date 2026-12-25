@@ -332,7 +332,7 @@ func seed(ctx context.Context, tx pgx.Tx, hash string) (uuid.UUID, error) {
 			bid := newID()
 			ids["branch:"+c.code+"/"+b.code] = bid
 			code := demoBranchCode[c.code+"/"+b.code]
-			loc, err := ensureLocation(ctx, tx, groupID, code, b.name, map[string]string{})
+			loc, err := ensureLocation(ctx, tx, groupID, cid, code, b.name, map[string]string{})
 			if err != nil {
 				return groupID, err
 			}
@@ -526,17 +526,18 @@ func demoLegacyKey(k string) string {
 	return k
 }
 
-// ensureLocation returns the group's location with this code and name, adding it when it is new.
+// ensureLocation returns the company's location with this code and name, adding it when it is new.
+// Every company owns its own location rows (G7, 00071), so two companies at one place have two.
 // It reads first and inserts only a new one: the database checks every new location code
 // (CODE-LOCK-01, 00045), so an insert that would only meet an existing row is not tried.
-func ensureLocation(ctx context.Context, tx pgx.Tx, groupID uuid.UUID, code, name string, address any) (uuid.UUID, error) {
+func ensureLocation(ctx context.Context, tx pgx.Tx, groupID, companyID uuid.UUID, code, name string, address any) (uuid.UUID, error) {
 	var id uuid.UUID
-	err := tx.QueryRow(ctx, `SELECT id FROM locations WHERE group_id = $1 AND code = $2 AND name = $3 AND deleted_at IS NULL`,
-		groupID, code, name).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT id FROM locations WHERE company_id = $1 AND code = $2 AND name = $3 AND deleted_at IS NULL`,
+		companyID, code, name).Scan(&id)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return id, err
 	}
-	err = tx.QueryRow(ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		newID(), groupID, code, name, address).Scan(&id)
+	err = tx.QueryRow(ctx, `INSERT INTO locations (id, group_id, company_id, code, name, address) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+		newID(), groupID, companyID, code, name, address).Scan(&id)
 	return id, err
 }
