@@ -135,12 +135,12 @@ func TestPR17_ImportCustomersSuppliersBills(t *testing.T) {
 	pre := co("SPJT")
 	cc, sc := unique("IC"), unique("IS")
 	head := "Code,Name,GSTIN,State,Address line 1,Address line 2,City,PIN,Email,Phone,Credit days\n"
-	a.call("POST", pre+"/sales/customers/import", map[string]any{"csv": head + cc + ",Imported customer,,Jharkhand,Main Road,,Ranchi,834001,,,15\n", "commit": true}, http.StatusOK)
+	importCommit(t, a, pre+"/sales/customers/import", head+cc+",Imported customer,,Jharkhand,Main Road,,Ranchi,834001,,,15\n")
 	if !a.get(pre+"/sales/customers").P("items").Find("code", cc).Exists() {
 		t.Error("the imported customer is missing")
 	}
 	g := gstin("20")
-	a.call("POST", pre+"/purchase/suppliers/import", map[string]any{"csv": head + sc + ",Imported supplier," + g + ",,Main Road,,Ranchi,834001,,,15\n", "commit": true}, http.StatusOK)
+	importCommit(t, a, pre+"/purchase/suppliers/import", head+sc+",Imported supplier,"+g+",,Main Road,,Ranchi,834001,,,15\n")
 	if !a.get(pre+"/purchase/suppliers").P("items").Find("code", sc).Exists() {
 		t.Fatal("the imported supplier is missing")
 	}
@@ -178,8 +178,8 @@ func TestPR18_TransfersInTransitItemImportIGST(t *testing.T) {
 
 	// Item import.
 	ic := unique("II")
-	a.call("POST", pre+"/inventory/items/import", map[string]any{"csv": "Code,Name,Kind,HSN/SAC,Unit,Sale price,Purchase price,GST %,Reorder level\n" +
-		ic + ",Imported pipe,Goods,7306,NOS,450,380,18,20\n", "commit": true}, http.StatusOK)
+	importCommit(t, a, pre+"/inventory/items/import", "Code,Name,Kind,HSN/SAC,Unit,Sale price,Purchase price,GST %,Reorder level\n"+
+		ic+",Imported pipe,Goods,7306,NOS,450,380,18,20\n")
 	if !a.get(pre+"/inventory/items").P("items").Find("code", ic).Exists() {
 		t.Error("the imported item is missing")
 	}

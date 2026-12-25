@@ -1048,10 +1048,10 @@ B each record a Location at one street address. Renaming Company A's Location, c
 changing its settings or access leaves Company B's Location exactly as it was. Saving a third
 Location with the same address does not merge it with either. Proof: `TestF47CompanyLocations`.
 
-### Rollout considerations (for any future build of G1 to G7)
+### Rollout considerations (G7 is built; G1 to G6 enforcement is still off)
 
-- **Existing shared Locations:** split per Company as in G7, keeping every branch id; no data moves
-  between Companies.
+- **Existing shared Locations:** G7-01 split them per Company (`00071`), keeping every branch id; no data moves
+  between Companies. Location row-level security followed in `00076`.
 - **Unconfigured Branches:** list every Branch with no mapping and have an administrator review it
   **before** G2 to G4 enforcement is switched on. An unmapped Branch is never treated as "All".
 - **Historic records:** keep the Business Type each document recorded. No historical

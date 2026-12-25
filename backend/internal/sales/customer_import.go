@@ -14,13 +14,16 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/tax"
 )
 
+var errCustomerImportReplay = errors.New("customer import replay")
+
 // Customer import: a CSV file with one row per customer, checked exactly as the customer form
-// checks it. A code or GSTIN that a customer already has is refused, so a file imported twice adds
-// nobody twice. A blank code gets the next free C0001-style code. Nothing is saved unless every
-// row is correct.
+// checks it. A code or GSTIN that a customer already has is refused. A blank code gets the next
+// free C0001-style code. A commit needs one Idempotency-Key, so a retry of the same request does
+// not add the rows twice. Nothing is saved unless every row is correct.
 
 var customerColumns = []string{"Code", "Name", "GSTIN", "State", "Address line 1", "Address line 2", "City", "PIN",
 	"Email", "Phone", "Credit days"}
@@ -58,6 +61,16 @@ func (h *Handler) importCustomers(w http.ResponseWriter, r *http.Request) {
 	var in importInput
 	if !httpx.Decode(w, r, &in) {
 		return
+	}
+	var key uuid.UUID
+	if in.Commit {
+		k, msg := idem.CommitKey(r)
+		if msg != "" {
+			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+				map[string]string{"idempotencyKey": msg})
+			return
+		}
+		key = k
 	}
 	rows, errs := csvimport.ReadRows(in.CSV, customerColumns, customerMaxRows)
 	if rows == nil {
@@ -127,7 +140,24 @@ func (h *Handler) importCustomers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out []importedCustomer
+	var replay string
 	err := h.tx(q, resCustomer, authz.Import, func(tx pgx.Tx) error {
+		if in.Commit {
+			held, err := idem.HoldOp(q.ctx, tx, q.company, key, r.URL.Path, httpx.Raw(r))
+			if err != nil {
+				return err
+			}
+			if held {
+				replay, err = idem.Load(q.ctx, tx, q.company, key)
+				if err != nil {
+					return err
+				}
+				if replay == "" {
+					return errors.New("the earlier import left no answer")
+				}
+				return errCustomerImportReplay
+			}
+		}
 		var next int
 		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(max(substring(code FROM 2)::int), 0) + 1 FROM customers WHERE code ~ '^C[0-9]{1,9}$'`).Scan(&next); err != nil {
 			return err
@@ -187,8 +217,18 @@ func (h *Handler) importCustomers(w http.ResponseWriter, r *http.Request) {
 			return errDryRun
 		}
 		q.audit(tx, "sales.customers_imported", "customer", "", map[string]any{"customers": len(out)})
-		return nil
+		saved, err := json.Marshal(map[string]any{"ok": true, "committed": true, "errors": []importError{}, "customers": out})
+		if err != nil {
+			return err
+		}
+		return idem.Save(q.ctx, tx, q.company, key, string(saved))
 	})
+	if errors.Is(err, errCustomerImportReplay) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(replay))
+		return
+	}
 	if err != nil && !errors.Is(err, errDryRun) {
 		fail(w, r, err)
 		return

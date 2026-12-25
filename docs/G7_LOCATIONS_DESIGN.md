@@ -8,9 +8,8 @@ kept and listed for review (section 9). F15 rehearses exactly this design.
 every group on release, as this design describes, and the screens keep each company's locations its
 own. See [handoffs/G7-01.md](handoffs/G7-01.md) for what was built and its evidence.
 
-Design only. Nothing in this document changes storage, data or behaviour. F15 (an isolated
-rehearsal on a disposable database with synthetic data) starts only after Rajan approves the
-three choices in section 9. No live conversion is authorised.
+This file is the approved design. G7-01 later built it: migration `00071` converted every group,
+and `00076` added location row-level security. The design text below is the approved record.
 
 ## 1. The rule being implemented
 
@@ -168,9 +167,9 @@ the in-transaction reconciliation.
 
 F15: on a disposable database with this synthetic example, add the columns (a new migration;
 applied migrations are never edited), run the conversion, verify the counts above, run the reversal,
-and verify the database is back to its start. No live conversion. Application changes (sync limited to
-one company, per-company code rule, per-company screens) come with the rehearsal for review. F16 and
-F17 follow the B03 instruction.
+and verify the database is back to its start. That rehearsal was the F15 plan; G7-01 later converted
+live groups. Application changes (sync limited to one company, per-company code rule, per-company
+screens) came with that build. F16 and F17 follow the B03 instruction.
 
 ## 9. Decisions needed from Rajan (approve together)
 
