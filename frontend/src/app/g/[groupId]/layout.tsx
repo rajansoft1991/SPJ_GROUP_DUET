@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { LogOut } from "lucide-react";
-import { useEffect } from "react";
+import { Suspense, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useMe, useSignOut } from "@/lib/session";
@@ -18,6 +18,14 @@ type Session = { group: { id: string; name: string }; permissions: Record<string
 
 /** Group masters: no company, branch, business or financial year is chosen. */
 export default function GroupMastersLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <Suspense fallback={<Skeleton className="m-8 h-40 rounded-xl" />}>
+      <GroupMastersShell>{children}</GroupMastersShell>
+    </Suspense>
+  );
+}
+
+function GroupMastersShell({ children }: { children: React.ReactNode }) {
   const { groupId } = useParams<{ groupId: string }>();
   const me = useMe();
   const router = useRouter();

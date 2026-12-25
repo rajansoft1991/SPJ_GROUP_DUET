@@ -267,4 +267,46 @@ func TestF47CompanyLocations(t *testing.T) {
 			t.Fatalf("second group saw first group: %d", n)
 		}
 	})
+
+	// The serving login is erp_app, as in candidate-roles. Location writes must set WA-07 scope.
+	appCfg, err := pgxpool.ParseConfig(dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appCfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, `SET ROLE erp_app`)
+		return err
+	}
+	appPool, err := pgxpool.NewWithConfig(ctx, appCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer appPool.Close()
+	appSrv, err := newServer(cfg, appPool, time.Minute, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appTS := httptest.NewServer(appSrv.router)
+	defer appTS.Close()
+	appJar, _ := cookiejar.New(nil)
+	appCl := &http.Client{Jar: appJar}
+	if st, body := call(t, appCl, appTS.URL, "POST", "/auth/login", map[string]string{"email": "f47.super@example.invalid", "password": "Synthetic-F47-Pass-1"}, nil); st != 200 {
+		t.Fatalf("restricted login: %d %s", st, body)
+	}
+	branchAddr := map[string]string{"line1": "2 Depot Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}
+	if st, b := call(t, appCl, appTS.URL, "POST", fmt.Sprintf("/c/%s/admin/branches", coA), map[string]any{
+		"code": "F47A", "name": "Restricted branch", "kind": "branch", "address": branchAddr, "typeIds": []string{typ.String()},
+	}, nil); st != 201 {
+		t.Fatalf("restricted branch create: %d %s", st, b)
+	}
+	if st, b := call(t, appCl, appTS.URL, "POST", fmt.Sprintf("/c/%s/admin/group/locations", coA), map[string]any{
+		"code": "F47L", "name": "Restricted location", "address": branchAddr, "companyIds": []string{coA.String()},
+	}, nil); st != 201 {
+		t.Fatalf("restricted group location: %d %s", st, b)
+	}
+	if st, b := call(t, appCl, appTS.URL, "POST", fmt.Sprintf("/c/%s/admin/group/companies/%s/branches", coA, coA), map[string]any{
+		"code": "F47B", "name": "Restricted group branch", "kind": "branch", "address": branchAddr, "typeIds": []string{typ.String()},
+	}, nil); st != 201 {
+		t.Fatalf("restricted group branch: %d %s", st, b)
+	}
 }

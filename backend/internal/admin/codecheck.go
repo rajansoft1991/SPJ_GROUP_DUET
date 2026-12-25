@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
 	"spjerp/internal/codes"
@@ -87,7 +88,15 @@ func (h *Handler) groupCodeAvailable(w http.ResponseWriter, r *http.Request) {
 	canon, msg := codes.Check(cl, raw)
 	taken := false
 	if msg == "" {
-		if err := h.pool.QueryRow(q.ctx, sql, scope, canon).Scan(&taken); err != nil {
+		var err error
+		if level == "location" {
+			err = h.inGroup(q, func(tx pgx.Tx) error {
+				return tx.QueryRow(q.ctx, sql, scope, canon).Scan(&taken)
+			})
+		} else {
+			err = h.pool.QueryRow(q.ctx, sql, scope, canon).Scan(&taken)
+		}
+		if err != nil {
 			httpx.Internal(w, r, err)
 			return
 		}
@@ -115,9 +124,11 @@ func (h *Handler) answerBranchCode(w http.ResponseWriter, r *http.Request, q *re
 	canon, msg := codes.Check(codes.Branch, strings.TrimSpace(r.URL.Query().Get("code")))
 	taken := false
 	if msg == "" {
-		err := h.pool.QueryRow(q.ctx, `
+		err := h.inCompany(q, func(tx pgx.Tx) error {
+			return tx.QueryRow(q.ctx, `
 			SELECT EXISTS (SELECT 1 FROM locations WHERE company_id = $1 AND upper(btrim(code)) = $2)
 			    OR EXISTS (SELECT 1 FROM branches WHERE company_id = $1 AND upper(btrim(code)) = $2)`, q.company, canon).Scan(&taken)
+		})
 		if err != nil {
 			httpx.Internal(w, r, err)
 			return

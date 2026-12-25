@@ -282,7 +282,7 @@ func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		return
 	}
 	addr, _ := json.Marshal(in.Address)
-	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+	err = h.inCompany(q, func(tx pgx.Tx) error {
 		if err := lockCompany(q.ctx, tx, q.company); err != nil {
 			return err
 		}
@@ -386,7 +386,7 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		}
 		return
 	}
-	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+	err := h.inCompany(q, func(tx pgx.Tx) error {
 		var loc uuid.UUID
 		err := tx.QueryRow(q.ctx, `SELECT location_id FROM branches WHERE id = $1 AND company_id = $2`, bid, q.company).Scan(&loc)
 		if errors.Is(err, pgx.ErrNoRows) {

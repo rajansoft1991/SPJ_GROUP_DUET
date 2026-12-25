@@ -3,7 +3,7 @@
  * cookies; an expired access token is refreshed once (shared by parallel requests) and retried.
  */
 
-import { workingFiscalYear } from "@/lib/fiscal-year";
+import { workingFiscalYear } from "./fiscal-year";
 
 export class ApiError extends Error {
   constructor(

@@ -236,6 +236,13 @@ func InCompanyTx(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID, comp
 	})
 }
 
+// SetCompanyIDs replaces the transaction company scope. A group transaction that creates a
+// company uses this before writing that company's location rows.
+func SetCompanyIDs(ctx context.Context, tx pgx.Tx, companyIDs []uuid.UUID) error {
+	_, err := tx.Exec(ctx, `SELECT set_config('app.company_ids', $1, true)`, uuidArray(companyIDs))
+	return err
+}
+
 func uuidArray(ids []uuid.UUID) string {
 	if len(ids) == 0 {
 		return ""

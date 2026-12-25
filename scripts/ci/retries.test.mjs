@@ -2,7 +2,10 @@
 // Exercise the shipped API client with a local transport and no network access.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { api } from '../../frontend/src/lib/api.ts';
+import { register } from 'node:module';
+
+register('./retries-resolve.mjs', import.meta.url);
+const { api } = await import('../../frontend/src/lib/api.ts');
 
 test('F32 sensitive writes stop on transport failure and server errors', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('offline'); });

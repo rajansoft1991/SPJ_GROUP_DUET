@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
-	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 )
 
@@ -57,26 +56,30 @@ func (h *Handler) groupBin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := []groupBinItem{}
-	for _, level := range groupBinOrder {
-		rows, err := h.pool.Query(q.ctx, groupBinTable[level].list+` ORDER BY t.deleted_at DESC LIMIT 500`, q.nodes.group.ID)
-		if err != nil {
-			httpx.Internal(w, r, err)
-			return
-		}
-		for rows.Next() {
-			var it groupBinItem
-			if err := rows.Scan(&it.Level, &it.ID, &it.Code, &it.Name, &it.Parent, &it.ParentDeleted, &it.When, &it.By); err != nil {
-				rows.Close()
-				httpx.Internal(w, r, err)
-				return
+	err := h.inGroup(q, func(tx pgx.Tx) error {
+		for _, level := range groupBinOrder {
+			rows, err := tx.Query(q.ctx, groupBinTable[level].list+` ORDER BY t.deleted_at DESC LIMIT 500`, q.nodes.group.ID)
+			if err != nil {
+				return err
 			}
-			out = append(out, it)
+			for rows.Next() {
+				var it groupBinItem
+				if err := rows.Scan(&it.Level, &it.ID, &it.Code, &it.Name, &it.Parent, &it.ParentDeleted, &it.When, &it.By); err != nil {
+					rows.Close()
+					return err
+				}
+				out = append(out, it)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			httpx.Internal(w, r, err)
-			return
-		}
+		return nil
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": out})
 }
@@ -94,8 +97,10 @@ func (h *Handler) groupBinRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var it groupBinItem
-	if err := h.pool.QueryRow(q.ctx, t.list+` AND t.id = $2`, q.nodes.group.ID, id).
-		Scan(&it.Level, &it.ID, &it.Code, &it.Name, &it.Parent, &it.ParentDeleted, &it.When, &it.By); err != nil {
+	if err := h.inGroup(q, func(tx pgx.Tx) error {
+		return tx.QueryRow(q.ctx, t.list+` AND t.id = $2`, q.nodes.group.ID, id).
+			Scan(&it.Level, &it.ID, &it.Code, &it.Name, &it.Parent, &it.ParentDeleted, &it.When, &it.By)
+	}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.Fail(w, http.StatusNotFound, "not_found", "It is no longer in the Recycle Bin.")
 			return
@@ -107,7 +112,7 @@ func (h *Handler) groupBinRestore(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusConflict, "cannot_restore", "What it sits under is in the Recycle Bin too. Put that back first.")
 		return
 	}
-	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+	err = h.inGroup(q, func(tx pgx.Tx) error {
 		// The parent check above ran outside the transaction; lock the parent chain and check it
 		// again, as a create does, so a delete of the parent at the same time cannot leave this
 		// row restored under a deleted parent (F16).
