@@ -5,7 +5,7 @@ Current developer: CURSOR since 2026-12-26.
 | Field | Record |
 |---|---|
 | Assignment | Rajan, 26 December 2026: prepare the next work and push it. After PR #96, leftover entry gates for company, branch and financial year. |
-| Branch | `cursor/entry-gate-followup-9bfb`, from `main` at `4b10f04`. |
+| Branch | `cursor-entry-gate-followup-9bfb`, from `main` at `4b10f04`. The slash form cannot be pushed while the remote branch `cursor` exists. |
 | Branch choice | A new POS session, manufacturing order, payroll run or employee no longer takes the first allowed branch. The working branch, or the only allowed branch, is used. Otherwise the user chooses. |
 | Year | The browser refuses a save with no year chosen for allocations, quotations, attendance and leave. POS session open, attendance mark and import, and leave create, approve and reject call `ledger.CheckOpen`. Attendance and leave dates stay inside the chosen year. |
 | HSN | An invoice, bill, quotation or order line linked to an item refuses an HSN or SAC that does not match goods or a service. |
