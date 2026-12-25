@@ -6,7 +6,7 @@ import { costOf, formatAmount, parseQty, trimQty, type ItemRef } from "@/lib/man
 import { Button } from "@/components/ui/button";
 import { Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Input } from "@/components/ui/form";
-import { Lookup } from "./shared";
+import { Lookup, useSeesCost } from "./shared";
 
 export type EditLine = { key: string; item: ItemRef; qty: string; note: string };
 
@@ -41,6 +41,7 @@ export function LinesEditor({
   onHand?: Record<string, string>;
   disabled?: boolean;
 }) {
+  const cost = useSeesCost();
   const update = (key: string, patch: Partial<EditLine>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   return (
     <div className="overflow-hidden rounded-lg border">
@@ -52,7 +53,7 @@ export function LinesEditor({
               <TH>Component</TH>
               <TH className="w-32 text-right">Quantity</TH>
               {onHand && <TH className="w-28 text-right">At branch</TH>}
-              <TH className="w-28 text-right">Est. cost</TH>
+              {cost && <TH className="w-28 text-right">Est. cost</TH>}
               <TH>Note</TH>
               <TH className="w-10" />
             </tr>
@@ -68,7 +69,8 @@ export function LinesEditor({
                   <TD>
                     <div className="font-medium">{l.item.name}</div>
                     <div className="text-[0.75rem] text-muted-foreground">
-                      {l.item.code} · ₹{l.item.rate} per {l.item.unit}
+                      {l.item.code}
+                      {cost && l.item.rate ? ` · ₹${l.item.rate} per ${l.item.unit}` : ` · ${l.item.unit}`}
                     </div>
                     {errors[`lines.${i}.itemId`] && <p className="text-[0.75rem] text-destructive">{errors[`lines.${i}.itemId`]}</p>}
                   </TD>
@@ -93,7 +95,7 @@ export function LinesEditor({
                       {short && <div className="text-[0.6875rem] font-normal">Short</div>}
                     </TD>
                   )}
-                  <TD className="text-right tabular-nums">{q === null ? "—" : formatAmount(costOf(q, l.item.rate))}</TD>
+                  {cost && <TD className="text-right tabular-nums">{q === null ? "—" : formatAmount(costOf(q, l.item.rate))}</TD>}
                   <TD>
                     <Input
                       aria-label={`Note for ${l.item.name}`}
@@ -137,7 +139,7 @@ export function LinesEditor({
                   <span className="font-medium">{it.name}</span> <span className="text-muted-foreground">{it.code}</span>
                 </span>
                 <span className="text-[0.75rem] text-muted-foreground tabular-nums">
-                  ₹{it.rate}/{it.unit}
+                  {cost && it.rate ? `₹${it.rate}/${it.unit}` : it.unit}
                 </span>
               </div>
             )}

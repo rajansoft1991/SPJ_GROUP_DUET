@@ -23,12 +23,13 @@ import { Checkbox, ConfirmDialog, EmptyState, FormDialog, Table, TD, TH, THead, 
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { CODE_LOCKED } from "@/lib/codes";
-import { fieldErrors, formatDate, formError, Loaded, Lookup, MfgPage, Segmented, useDebounced } from "./shared";
+import { fieldErrors, formatDate, formError, Loaded, Lookup, MfgPage, Segmented, useDebounced, useSeesCost } from "./shared";
 import { LinesEditor, linesCost, newKey, type EditLine } from "./lines-editor";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
 
 export function BomsView() {
+  const cost = useSeesCost();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<"active" | "inactive" | "all">("active");
   const [range, setRange] = useState("");
@@ -53,7 +54,7 @@ export function BomsView() {
     <MfgPage
       resource="manufacturing.bom"
       title="Bills of materials"
-      description="What goes into one batch of each product you make: the components, their quantities and the overhead per batch. Production orders start from a BOM."
+      description={cost ? "What goes into one batch of each product you make: the components, their quantities and the overhead per batch. Production orders start from a BOM." : "What goes into one batch of each product you make: the components and their quantities. Production orders start from a BOM."}
       actions={
         list.data?.can.create && (
           <Button onClick={() => setEditing("new")}>
@@ -105,7 +106,7 @@ export function BomsView() {
                       <TH>Makes</TH>
                       <TH className="text-right">Batch</TH>
                       <TH className="text-right">Components</TH>
-                      <TH className="text-right">Overhead per batch</TH>
+                      {cost && <TH className="text-right">Overhead per batch</TH>}
                       <TH className="text-right">Orders</TH>
                       <TH className="w-24" />
                     </tr>
@@ -127,7 +128,7 @@ export function BomsView() {
                           {b.outputQty} {b.item.unit}
                         </TD>
                         <TD className="text-right tabular-nums">{b.components}</TD>
-                        <TD className="text-right tabular-nums">{formatAmount(b.overhead)}</TD>
+                        {cost && <TD className="text-right tabular-nums">{formatAmount(b.overhead)}</TD>}
                         <TD className="text-right tabular-nums">{b.orders}</TD>
                         <TD>
                           <div className="flex justify-end gap-1">
@@ -192,6 +193,7 @@ function EditBom({ id, onClose }: { id: string; onClose: () => void }) {
 
 export function BomDialog({ data, onClose }: { data?: BomResponse; onClose: () => void }) {
   const b = data?.bom;
+  const cost = useSeesCost();
   const readOnly = !!data && !data.can.edit;
   const { call, refresh } = useMfgCall();
   const [code, setCode] = useState(b?.code ?? "");
@@ -205,7 +207,7 @@ export function BomDialog({ data, onClose }: { data?: BomResponse; onClose: () =
   const save = useMutation({
     mutationFn: () => {
       const body = {
-        code, name, itemId: item?.id ?? "", outputQty, overhead, notes, isActive: active,
+        code, name, itemId: item?.id ?? "", outputQty, overhead: cost ? overhead : "", notes, isActive: active,
         lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note })),
       };
       return b ? call(`boms/${b.id}`, "PUT", body) : call<{ code: string }>("boms", "POST", body);
@@ -229,7 +231,7 @@ export function BomDialog({ data, onClose }: { data?: BomResponse; onClose: () =
       onOpenChange={(o) => !o && onClose()}
       className="max-w-4xl"
       title={b ? (readOnly ? b.code : `Edit ${b.code}`) : "New bill of materials"}
-      description={b ? `Added by ${b.createdBy} on ${formatDate(b.createdAt)}${b.updatedBy ? `, last changed by ${b.updatedBy}` : ""}. Orders already made keep their own components.` : "List what goes into one batch. Costs below use each item's current average cost."}
+      description={b ? `Added by ${b.createdBy} on ${formatDate(b.createdAt)}${b.updatedBy ? `, last changed by ${b.updatedBy}` : ""}. Orders already made keep their own components.` : cost ? "List what goes into one batch. Costs below use each item's current average cost." : "List what goes into one batch."}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -303,25 +305,29 @@ export function BomDialog({ data, onClose }: { data?: BomResponse; onClose: () =
           <Field label={`Batch makes${item ? ` (${item.unit})` : ""}`} htmlFor="bom-output" error={errors.outputQty}>
             <Input id="bom-output" inputMode="decimal" required disabled={readOnly} className="text-right tabular-nums" value={outputQty} onChange={(e) => setOutputQty(e.target.value)} />
           </Field>
-          <Field label="Overhead per batch" htmlFor="bom-overhead" error={errors.overhead} hint="Labour, power, machine time.">
-            <Input id="bom-overhead" inputMode="decimal" disabled={readOnly} className="text-right tabular-nums" placeholder="0" value={overhead} onChange={(e) => setOverhead(e.target.value)} />
-          </Field>
+          {cost && (
+            <Field label="Overhead per batch" htmlFor="bom-overhead" error={errors.overhead} hint="Labour, power, machine time.">
+              <Input id="bom-overhead" inputMode="decimal" disabled={readOnly} className="text-right tabular-nums" placeholder="0" value={overhead} onChange={(e) => setOverhead(e.target.value)} />
+            </Field>
+          )}
         </div>
         <LinesEditor id="bom-add-line" lines={lines} setLines={setLines} errors={errors} lookupPath={(q) => `boms/items?q=${encodeURIComponent(q)}`} exclude={item?.id} disabled={readOnly} />
-        <div className="grid gap-2 rounded-lg bg-muted/40 p-3 text-sm sm:grid-cols-3">
-          <div>
-            <div className="text-[0.75rem] text-muted-foreground">Materials per batch</div>
-            <div className="font-medium tabular-nums">{formatAmount(material)}</div>
+        {cost && (
+          <div className="grid gap-2 rounded-lg bg-muted/40 p-3 text-sm sm:grid-cols-3">
+            <div>
+              <div className="text-[0.75rem] text-muted-foreground">Materials per batch</div>
+              <div className="font-medium tabular-nums">{formatAmount(material)}</div>
+            </div>
+            <div>
+              <div className="text-[0.75rem] text-muted-foreground">With overhead</div>
+              <div className="font-medium tabular-nums">{formatAmount(material + oh)}</div>
+            </div>
+            <div>
+              <div className="text-[0.75rem] text-muted-foreground">Estimated cost per {item?.unit ?? "unit"}</div>
+              <div className="font-semibold tabular-nums">{perUnit === null ? "—" : formatAmount(perUnit)}</div>
+            </div>
           </div>
-          <div>
-            <div className="text-[0.75rem] text-muted-foreground">With overhead</div>
-            <div className="font-medium tabular-nums">{formatAmount(material + oh)}</div>
-          </div>
-          <div>
-            <div className="text-[0.75rem] text-muted-foreground">Estimated cost per {item?.unit ?? "unit"}</div>
-            <div className="font-semibold tabular-nums">{perUnit === null ? "—" : formatAmount(perUnit)}</div>
-          </div>
-        </div>
+        )}
         <Field label="Notes" htmlFor="bom-notes" error={errors.notes}>
           <Textarea id="bom-notes" rows={2} maxLength={1000} disabled={readOnly} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Process steps, quality checks" />
         </Field>

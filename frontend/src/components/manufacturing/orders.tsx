@@ -28,7 +28,7 @@ import { EmptyState, FormDialog, Select, Table, TD, TH, THead, TR, Textarea } fr
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { BranchFilter, fieldErrors, formatDate, formError, Loaded, MfgPage, Pager, Segmented, useDebounced, useDefaultBranch } from "./shared";
+import { BranchFilter, fieldErrors, formatDate, formError, Loaded, MfgPage, Pager, Segmented, useDebounced, useDefaultBranch, useSeesCost } from "./shared";
 import { LinesEditor, linesCost, newKey, type EditLine } from "./lines-editor";
 import { OutputsEditor, outputsValue, type EditOutput } from "./outputs-editor";
 import { ListDateFilter } from "@/components/documents/list-dates";
@@ -36,6 +36,7 @@ import { resolveListDates } from "@/lib/list-dates";
 
 export function OrdersView() {
   const { href } = useCompany();
+  const cost = useSeesCost();
   const [status, setStatus] = useState<"" | OrderStatus>("");
   const [branch, setBranch] = useState("");
   const [search, setSearch] = useState("");
@@ -54,7 +55,7 @@ export function OrdersView() {
     <MfgPage
       resource="manufacturing.production_order"
       title="Production orders"
-      description="Each order makes a product at a branch. Completing it takes the components out of stock at cost and adds the finished goods at the cost of the components plus the overhead."
+      description={cost ? "Each order makes a product at a branch. Completing it takes the components out of stock at cost and adds the finished goods at the cost of the components plus the overhead." : "Each order makes a product at a branch. Completing it takes the components out of stock and adds the finished goods."}
       actions={
         list.data?.can.create && (
           <Button onClick={() => setCreating(true)}>
@@ -129,7 +130,7 @@ export function OrdersView() {
                       <TH>Product</TH>
                       <TH className="text-right">Quantity</TH>
                       <TH>Branch</TH>
-                      <TH className="text-right">Cost</TH>
+                      {cost && <TH className="text-right">Cost</TH>}
                       <TH>Status</TH>
                     </tr>
                   </THead>
@@ -151,7 +152,7 @@ export function OrdersView() {
                           {trimZeros(o.qty)} {o.item.unit}
                         </TD>
                         <TD>{o.branch}</TD>
-                        <TD className="text-right tabular-nums">{o.status === "draft" ? "—" : formatAmount(o.totalCost)}</TD>
+                        {cost && <TD className="text-right tabular-nums">{o.status === "draft" ? "—" : formatAmount(o.totalCost)}</TD>}
                         <TD>
                           <Badge tone={ORDER_TONE[o.status]}>{ORDER_STATUS_LABEL[o.status]}</Badge>
                         </TD>
@@ -201,6 +202,7 @@ export function OrderDialog({ data, onClose }: { data?: OrderResponse; onClose: 
 
 function OrderForm({ options, data, onClose, onCreated }: { options: OrderOptions; data?: OrderResponse; onClose: () => void; onCreated: (id: string) => void }) {
   const o = data?.order;
+  const cost = useSeesCost();
   const { call, refresh } = useMfgCall();
   const defaultBranch = useDefaultBranch(options.branches);
   const [branchId, setBranchId] = useState(o?.branchId ?? defaultBranch);
@@ -232,9 +234,9 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
   const save = useMutation({
     mutationFn: () => {
       const body = {
-        version: o?.version ?? 0, branchId, bomId, qty, date, reference, notes, overhead,
+        version: o?.version ?? 0, branchId, bomId, qty, date, reference, notes, overhead: cost ? overhead : undefined,
         lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note })),
-        outputs: outputs.map((x) => ({ itemId: x.item.id, qty: x.qty, rate: x.rate || "0", note: x.note })),
+        outputs: outputs.map((x) => ({ itemId: x.item.id, qty: x.qty, rate: cost ? x.rate || "0" : "0", note: x.note })),
       };
       return o ? call(`production/${o.id}`, "PUT", body) : call<{ id: string }>("production", "POST", body, { "Idempotency-Key": idempotencyKey.current });
     },
@@ -337,19 +339,21 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
             <Field label="Date" htmlFor="po-date" error={errors.date}>
               <Input id="po-date" type="date" required max={options.today} value={date} onChange={(e) => setDate(e.target.value)} />
             </Field>
-            <Field label="Overhead" htmlFor="po-overhead" error={errors.overhead} hint="Added to the cost.">
-              <Input
-                id="po-overhead"
-                inputMode="decimal"
-                className="text-right tabular-nums"
-                placeholder="0"
-                value={overhead}
-                onChange={(e) => {
-                  setOverhead(e.target.value);
-                  setOhTouched(true);
-                }}
-              />
-            </Field>
+            {cost && (
+              <Field label="Overhead" htmlFor="po-overhead" error={errors.overhead} hint="Added to the cost.">
+                <Input
+                  id="po-overhead"
+                  inputMode="decimal"
+                  className="text-right tabular-nums"
+                  placeholder="0"
+                  value={overhead}
+                  onChange={(e) => {
+                    setOverhead(e.target.value);
+                    setOhTouched(true);
+                  }}
+                />
+              </Field>
+            )}
             <Field label="Reference" htmlFor="po-ref" error={errors.reference}>
               <Input id="po-ref" maxLength={60} placeholder="Job card no." value={reference} onChange={(e) => setReference(e.target.value)} />
             </Field>
@@ -378,11 +382,13 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
             </p>
             <OutputsEditor id="po-add-output" outputs={outputs} setOutputs={setOutputs} errors={errors} lookupPath={(q) => `production/items?q=${encodeURIComponent(q)}`} exclude={notOutputs} />
           </div>
-          <p className="text-[0.8125rem] text-muted-foreground">
-            Estimated cost today: materials {formatAmount(material)} + overhead {formatAmount(oh)}
-            {byproducts > BigInt(0) && <> − by-products {formatAmount(byproducts)}</>} ={" "}
-            <span className="font-medium text-foreground">{formatAmount(material + oh - byproducts)}</span>. The real cost is taken from stock when the order is completed.
-          </p>
+          {cost && (
+            <p className="text-[0.8125rem] text-muted-foreground">
+              Estimated cost today: materials {formatAmount(material)} + overhead {formatAmount(oh)}
+              {byproducts > BigInt(0) && <> − by-products {formatAmount(byproducts)}</>} ={" "}
+              <span className="font-medium text-foreground">{formatAmount(material + oh - byproducts)}</span>. The real cost is taken from stock when the order is completed.
+            </p>
+          )}
           <Field label="Notes" htmlFor="po-notes" error={errors.notes}>
             <Textarea id="po-notes" rows={2} maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />
           </Field>

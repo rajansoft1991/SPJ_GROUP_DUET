@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Input } from "@/components/ui/form";
 import { newKey } from "./lines-editor";
-import { Lookup } from "./shared";
+import { Lookup, useSeesCost } from "./shared";
 
 export type EditOutput = { key: string; item: ItemRef; qty: string; rate: string; note: string };
 
@@ -36,6 +36,7 @@ export function OutputsEditor({
   lookupPath: (q: string) => string;
   exclude: Set<string>;
 }) {
+  const cost = useSeesCost();
   const update = (key: string, patch: Partial<EditOutput>) => setOutputs((os) => os.map((o) => (o.key === key ? { ...o, ...patch } : o)));
   return (
     <div className="overflow-hidden rounded-lg border">
@@ -47,8 +48,8 @@ export function OutputsEditor({
                 <TH className="w-8">#</TH>
                 <TH>By-product or scrap</TH>
                 <TH className="w-32 text-right">Quantity</TH>
-                <TH className="w-28 text-right">Rate</TH>
-                <TH className="w-28 text-right">Value</TH>
+                {cost && <TH className="w-28 text-right">Rate</TH>}
+                {cost && <TH className="w-28 text-right">Value</TH>}
                 <TH>Note</TH>
                 <TH className="w-10" />
               </tr>
@@ -63,7 +64,8 @@ export function OutputsEditor({
                     <TD>
                       <div className="font-medium">{o.item.name}</div>
                       <div className="text-[0.75rem] text-muted-foreground">
-                        {o.item.code} · stock cost ₹{o.item.rate} per {o.item.unit}
+                        {o.item.code}
+                        {cost && o.item.rate ? ` · stock cost ₹${o.item.rate} per ${o.item.unit}` : ` · ${o.item.unit}`}
                       </div>
                       {errors[`outputs.${i}.itemId`] && <p className="text-[0.75rem] text-destructive">{errors[`outputs.${i}.itemId`]}</p>}
                     </TD>
@@ -81,19 +83,21 @@ export function OutputsEditor({
                       </div>
                       {errors[`outputs.${i}.qty`] && <p className="text-[0.75rem] text-destructive">{errors[`outputs.${i}.qty`]}</p>}
                     </TD>
-                    <TD className="text-right">
-                      <Input
-                        aria-label={`Rate per ${o.item.unit} of ${o.item.name}`}
-                        inputMode="decimal"
-                        className="h-8 w-24 text-right tabular-nums"
-                        placeholder="0"
-                        aria-invalid={!!errors[`outputs.${i}.rate`] || r === null}
-                        value={o.rate}
-                        onChange={(e) => update(o.key, { rate: e.target.value })}
-                      />
-                      {errors[`outputs.${i}.rate`] && <p className="text-[0.75rem] text-destructive">{errors[`outputs.${i}.rate`]}</p>}
-                    </TD>
-                    <TD className="text-right tabular-nums">{q === null || r === null ? "—" : formatAmount(costOf(q, o.rate || "0"))}</TD>
+                    {cost && (
+                      <TD className="text-right">
+                        <Input
+                          aria-label={`Rate per ${o.item.unit} of ${o.item.name}`}
+                          inputMode="decimal"
+                          className="h-8 w-24 text-right tabular-nums"
+                          placeholder="0"
+                          aria-invalid={!!errors[`outputs.${i}.rate`] || r === null}
+                          value={o.rate}
+                          onChange={(e) => update(o.key, { rate: e.target.value })}
+                        />
+                        {errors[`outputs.${i}.rate`] && <p className="text-[0.75rem] text-destructive">{errors[`outputs.${i}.rate`]}</p>}
+                      </TD>
+                    )}
+                    {cost && <TD className="text-right tabular-nums">{q === null || r === null ? "—" : formatAmount(costOf(q, o.rate || "0"))}</TD>}
                     <TD>
                       <Input
                         aria-label={`Note for ${o.item.name}`}
@@ -129,7 +133,7 @@ export function OutputsEditor({
                 <span className="font-medium">{it.name}</span> <span className="text-muted-foreground">{it.code}</span>
               </span>
               <span className="text-[0.75rem] text-muted-foreground tabular-nums">
-                ₹{it.rate}/{it.unit}
+                {cost && it.rate ? `₹${it.rate}/${it.unit}` : it.unit}
               </span>
             </div>
           )}
@@ -144,7 +148,7 @@ export function OutputsEditor({
               toast.info(`${it.name} is already on line ${existing + 1}.`);
               return;
             }
-            setOutputs((os) => [...os, { key: newKey(), item: it, qty: "", rate: it.rate, note: "" }]);
+            setOutputs((os) => [...os, { key: newKey(), item: it, qty: "", rate: cost ? it.rate : "", note: "" }]);
           }}
         />
         {errors.outputs && <p className="px-1 pt-1 text-[0.75rem] text-destructive">{errors.outputs}</p>}

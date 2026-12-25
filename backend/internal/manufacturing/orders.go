@@ -148,6 +148,9 @@ func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []row{}
 	for _, x := range list {
+		if !q.seesCost() {
+			hideOrder(&x)
+		}
 		out = append(out, row{x, q.orderCan(x)})
 	}
 	view, err := h.branches(q, resOrder, authz.View)
@@ -194,6 +197,9 @@ func (h *Handler) orderOptions(w http.ResponseWriter, r *http.Request) {
 			if b.Lines, err = loadBOMLines(q, tx, b.ID); err != nil {
 				return err
 			}
+			if !q.seesCost() {
+				hideBOMOption(&b)
+			}
 			boms = append(boms, b)
 		}
 		return nil
@@ -221,6 +227,9 @@ func (h *Handler) lookupOrderItems(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, r, err)
 		return
+	}
+	if !q.seesCost() {
+		hideItems(items)
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -318,6 +327,15 @@ func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, r, err)
 		return
+	}
+	if !q.seesCost() {
+		hideOrder(&x)
+		for i := range lines {
+			hideOrderLine(&lines[i])
+		}
+		for i := range outputs {
+			hideOutput(&outputs[i])
+		}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"order": x, "lines": lines, "outputs": outputs, "can": q.orderCan(x), "company": company})
 }
@@ -612,7 +630,13 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 				return errReplay
 			}
 		}
+		if !q.seesCost() {
+			p.overheadGiven = false
+		}
 		if err := h.resolve(q, tx, &p); err != nil {
+			return err
+		}
+		if err := keepOrderCosts(q, tx, nil, &p); err != nil {
 			return err
 		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
@@ -696,6 +720,9 @@ func (h *Handler) updateOrder(w http.ResponseWriter, r *http.Request) {
 			return forbidden("You may not change production orders at this branch.")
 		}
 		if err := h.resolve(q, tx, &p); err != nil {
+			return err
+		}
+		if err := keepOrderCosts(q, tx, &id, &p); err != nil {
 			return err
 		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
@@ -894,7 +921,11 @@ func (h *Handler) completeOrder(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"id": id, "number": number, "totalCost": total})
+	out := map[string]any{"id": id, "number": number}
+	if q.seesCost() {
+		out["totalCost"] = total
+	}
+	httpx.JSON(w, http.StatusOK, out)
 }
 
 func (h *Handler) cancelOrder(w http.ResponseWriter, r *http.Request) {

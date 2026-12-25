@@ -31,7 +31,12 @@ import (
 const (
 	resBOM   = "manufacturing.bom"
 	resOrder = "manufacturing.production_order"
+	// resCost is the same field-level right inventory uses: purchase prices, cost rates and stock values.
+	resCost = "inventory.cost"
 )
+
+// seesCost: the caller may see BOM rates, overhead and production costs.
+func (q *req) seesCost() bool { return anywhere(q.scope, resCost, authz.View) }
 
 type Handler struct {
 	pool *pgxpool.Pool

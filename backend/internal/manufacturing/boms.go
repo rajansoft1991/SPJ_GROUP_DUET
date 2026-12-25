@@ -107,6 +107,11 @@ func (h *Handler) listBOMs(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []bomRow{}
 	}
+	if !q.seesCost() {
+		for i := range list {
+			hideBOM(&list[i])
+		}
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"boms": list, "can": q.bomCan()})
 }
 
@@ -146,6 +151,12 @@ func (h *Handler) getBOM(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
+	if !q.seesCost() {
+		hideBOM(&x)
+		for i := range lines {
+			hideBOMLine(&lines[i])
+		}
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"bom": x, "lines": lines, "can": q.bomCan()})
 }
 
@@ -161,6 +172,9 @@ func (h *Handler) lookupBOMItems(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, r, err)
 		return
+	}
+	if !q.seesCost() {
+		hideItems(items)
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -367,6 +381,9 @@ func (h *Handler) createBOM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = h.companyTx(q, resBOM, authz.Create, func(tx pgx.Tx) error {
+		if !q.seesCost() {
+			p.overhead = 0
+		}
 		if err := checkGoods(q, tx, p.item, p.lines, "itemId"); err != nil {
 			return err
 		}
@@ -427,6 +444,9 @@ func (h *Handler) updateBOM(w http.ResponseWriter, r *http.Request) {
 			return invalid(map[string]string{"code": codes.MsgLocked})
 		}
 		p.code = stored
+		if err := keepBOMOverhead(q, tx, id, &p); err != nil {
+			return err
+		}
 		if err := checkGoods(q, tx, p.item, p.lines, "itemId"); err != nil {
 			return err
 		}
