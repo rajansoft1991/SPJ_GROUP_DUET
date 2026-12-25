@@ -14,13 +14,16 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/tax"
 )
 
+var errSupplierImportReplay = errors.New("supplier import replay")
+
 // Supplier import: a CSV file with one row per supplier, checked exactly as the supplier form
-// checks it. A code or GSTIN that a supplier already has is refused, so a file imported twice adds
-// nobody twice. A blank code gets the next free S0001-style code. Nothing is saved unless every
-// row is correct.
+// checks it. A code or GSTIN that a supplier already has is refused. A blank code gets the next
+// free S0001-style code. A commit needs one Idempotency-Key, so a retry of the same request does
+// not add the rows twice. Nothing is saved unless every row is correct.
 
 var supplierColumns = []string{"Code", "Name", "GSTIN", "State", "Address line 1", "Address line 2", "City", "PIN",
 	"Email", "Phone", "Credit days"}
@@ -58,6 +61,16 @@ func (h *Handler) importSuppliers(w http.ResponseWriter, r *http.Request) {
 	var in importInput
 	if !httpx.Decode(w, r, &in) {
 		return
+	}
+	var key uuid.UUID
+	if in.Commit {
+		k, msg := idem.CommitKey(r)
+		if msg != "" {
+			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+				map[string]string{"idempotencyKey": msg})
+			return
+		}
+		key = k
 	}
 	rows, errs := csvimport.ReadRows(in.CSV, supplierColumns, supplierMaxRows)
 	if rows == nil {
@@ -133,7 +146,24 @@ func (h *Handler) importSuppliers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out []importedSupplier
+	var replay string
 	err := h.tx(q, resSupplier, authz.Import, func(tx pgx.Tx) error {
+		if in.Commit {
+			held, err := idem.HoldOp(q.ctx, tx, q.company, key, r.URL.Path, httpx.Raw(r))
+			if err != nil {
+				return err
+			}
+			if held {
+				replay, err = idem.Load(q.ctx, tx, q.company, key)
+				if err != nil {
+					return err
+				}
+				if replay == "" {
+					return errors.New("the earlier import left no answer")
+				}
+				return errSupplierImportReplay
+			}
+		}
 		var next int
 		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(max(substring(code FROM 2)::int), 0) + 1 FROM suppliers WHERE code ~ '^S[0-9]{1,9}$'`).Scan(&next); err != nil {
 			return err
@@ -193,8 +223,18 @@ func (h *Handler) importSuppliers(w http.ResponseWriter, r *http.Request) {
 			return errDryRun
 		}
 		q.audit(tx, "purchase.suppliers_imported", "supplier", "", map[string]any{"suppliers": len(out)})
-		return nil
+		saved, err := json.Marshal(map[string]any{"ok": true, "committed": true, "errors": []importError{}, "suppliers": out})
+		if err != nil {
+			return err
+		}
+		return idem.Save(q.ctx, tx, q.company, key, string(saved))
 	})
+	if errors.Is(err, errSupplierImportReplay) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(replay))
+		return
+	}
 	if err != nil && !errors.Is(err, errDryRun) {
 		fail(w, r, err)
 		return
