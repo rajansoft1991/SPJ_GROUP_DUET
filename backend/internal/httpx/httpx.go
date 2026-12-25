@@ -64,28 +64,47 @@ type Problem struct {
 func (p *Problem) Error() string { return p.Message }
 
 // Internal logs the error and returns a generic 500, unless the error is a Problem
-// or a filed GST period refusal from the database.
+// or a known database refusal that the caller can correct.
 func Internal(w http.ResponseWriter, r *http.Request, err error) {
 	var pr *Problem
 	if errors.As(err, &pr) {
 		Fail(w, pr.Status, pr.Code, pr.Message)
 		return
 	}
-	if filedGSTPeriod(err) {
-		Fail(w, http.StatusConflict, "gst_period_filed", "This GST period is filed. The voucher cannot be changed.")
+	if status, code, msg, ok := databaseRefusal(err); ok {
+		Fail(w, status, code, msg)
 		return
 	}
 	slog.Error("request failed", "error_type", fmt.Sprintf("%T", err), "path", routeName(r), "request_id", middleware.GetReqID(r.Context()))
 	Fail(w, http.StatusInternalServerError, "internal", "Something went wrong. Please try again.")
 }
 
-// filedGSTPeriod reports the database refusal that keeps a filed GST period unchanged.
-func filedGSTPeriod(err error) bool {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && strings.Contains(pgErr.Message, "GST period is filed") {
-		return true
+// databaseRefusal maps a database check that protects posted books to a conflict.
+// The public message does not repeat the database text.
+func databaseRefusal(err error) (int, string, string, bool) {
+	msg := databaseMessage(err)
+	switch {
+	case strings.Contains(msg, "GST period is filed"):
+		return http.StatusConflict, "gst_period_filed", "This GST period is filed. The voucher cannot be changed.", true
+	case strings.Contains(msg, "filed GST history cannot be edited"):
+		return http.StatusConflict, "gst_period_filed", "This GST period is filed. The voucher cannot be changed.", true
+	case strings.Contains(msg, "posted GSTIN cannot be changed"):
+		return http.StatusConflict, "gstin_locked", "The GSTIN on a posted voucher cannot be changed.", true
+	case strings.Contains(msg, "dated in a closed financial year"), strings.Contains(msg, "closed books refuse"):
+		return http.StatusConflict, "period_closed", "The books are closed for that date. The voucher cannot be changed.", true
 	}
-	return err != nil && strings.Contains(err.Error(), "GST period is filed")
+	return 0, "", "", false
+}
+
+func databaseMessage(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Message
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 type rawBodyKey struct{}

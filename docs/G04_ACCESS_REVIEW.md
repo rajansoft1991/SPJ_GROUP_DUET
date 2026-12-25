@@ -34,7 +34,7 @@ Company transactions switch to `erp_app`. Migration `00042` revokes update, dele
 
 `auth/service.go` `Profile` returns the stored `default_company_id`. It does not grant access and it does not choose the landing page. `frontend/src/lib/session.tsx` `homeFor` checks a required password change, then required MFA setup, then a safe `next` path, then the last eligible company in this browser, then the stored default if that company is eligible, then a sole company, otherwise the company picker. Actual access is the server grant check.
 
-PR #47 is a documentation plan. It names a later F47 check of location row-level security. That check is not built on this main, and this review does not change #47.
+PR #47 is a documentation plan. It names a later F47 check of location row-level security. That check was not built on the main this review read. G7-01 later added `00076` and `TestF47CompanyLocations`. This review does not change #47.
 
 Schema observations stay separate from application disclosures. The BOM rate above is an application response. No runtime grant was added or removed.
 

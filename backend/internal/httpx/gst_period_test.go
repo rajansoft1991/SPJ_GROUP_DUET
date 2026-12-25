@@ -34,3 +34,19 @@ func TestOtherDatabaseErrorStaysInternal(t *testing.T) {
 		t.Fatalf("status %d", rec.Code)
 	}
 }
+
+func TestClosedYearDatabaseRefusalIsConflict(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/c/x/finance/journals/y/approve", nil)
+	rec := httptest.NewRecorder()
+	Internal(rec, req, &pgconn.PgError{Message: "journal 1 is dated in a closed financial year"})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status %d", rec.Code)
+	}
+	var body map[string]Error
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["error"].Code != "period_closed" {
+		t.Fatalf("code %q", body["error"].Code)
+	}
+}

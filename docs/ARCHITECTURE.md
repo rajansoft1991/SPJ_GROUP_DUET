@@ -237,7 +237,7 @@ address with its own record. No edit, status, setting or access passes between t
 | 4 Type of Business | `business_types` | `sub_category_id` | [00002_organisation.sql:30](../backend/internal/db/migrations/00002_organisation.sql#L30) |
 | 5 Company | `companies` | `group_id` | [00002_organisation.sql:39](../backend/internal/db/migrations/00002_organisation.sql#L39) |
 | Company to Type (many-to-many) | `company_business_types` (`is_primary`) | `company_id`, `business_type_id` | [00002_organisation.sql:54-62](../backend/internal/db/migrations/00002_organisation.sql#L54-L62) |
-| 6 Branch / Location: physical Location (current implementation: owned by the Group) | `locations` | `group_id` | [00035_shared_locations.sql:6-16](../backend/internal/db/migrations/00035_shared_locations.sql#L6-L16) |
+| 6 Branch / Location: physical Location (company-owned since G7-01) | `locations` | `group_id`, `company_id` | [00071_g7_locations.sql](../backend/internal/db/migrations/00071_g7_locations.sql), [00076_location_rls.sql](../backend/internal/db/migrations/00076_location_rls.sql) |
 | 6 Branch / Location: Company Branch | `branches` | `company_id`, `location_id` | [00002_organisation.sql:88-98](../backend/internal/db/migrations/00002_organisation.sql#L88-L98), [00035_shared_locations.sql:18-37](../backend/internal/db/migrations/00035_shared_locations.sql#L18-L37) |
 | Branch to Type | `branch_business_types` | `branch_id`, `company_id`, `business_type_id` | [00036_branch_business_types.sql](../backend/internal/db/migrations/00036_branch_business_types.sql) |
 
@@ -333,7 +333,7 @@ erDiagram
     COMPANY ||--|{ COMPANY_BUSINESS_TYPE : "has one or more, one Primary"
     BUSINESS_TYPE ||--o{ COMPANY_BUSINESS_TYPE : "used by zero or more"
     COMPANY ||--o{ BRANCH : "has zero or more"
-    LOCATION ||--o{ BRANCH : "current implementation: group location hosts company branches"
+    LOCATION ||--o{ BRANCH : "one company-owned location hosts that company's branch"
     BRANCH ||--o{ BRANCH_BUSINESS_TYPE : "carries zero or more"
     COMPANY_BUSINESS_TYPE ||--o{ BRANCH_BUSINESS_TYPE : "carried by zero or more branches"
 ```
@@ -408,7 +408,7 @@ branch.
 ### C7. Finance: bank accounts, payments, expenses and branch reporting
 
 Checked in the code on 14 December 2026, for decisions G6a and G6b. G6a and G6b rows below
-were updated on 25 December 2026 for this branch.
+were updated on 25 December 2026 to match main.
 
 | Capability | Behaviour today | Code reference |
 |---|---|---|
@@ -620,15 +620,15 @@ an owner decision, the decision is named.
 | E5 | **Modules are per Company, not per branch or per Type.** A Company with a manufacturing Type and a trading Type shows Manufacturing to every user of the Company whose role allows it, at every branch. | D5 |
 | E6 | **Many records carry no Business Type** (journals, payments, stock, POS, payroll, production, masters). This is not in itself a gap: G6a rules out a universal mandatory Type field. Which records need a business attribution is an open design detail (G6a). | C6 |
 | E7 | **Resolved by Step ORG-01:** one active head office per Company is now a database constraint (partial unique index). Head offices set before ORG-01 have no recorded origin, because kind changes were not audited before. | C2 |
-| E8 | **Location codes are unique in the Group by application check**; the database rule is only "no repeat of the same code and name" in the Group. Under G7 codes belong to each Company, so **no Group-wide code constraint is planned**. | [00035_shared_locations.sql:13-15](../backend/internal/db/migrations/00035_shared_locations.sql#L13-L15), [locations.go:111-120](../backend/internal/admin/locations.go#L111-L120) |
+| E8 | **Resolved by G7-01:** a company location code is unique in that Company. An unassigned location still uses the group rule. | [00071_g7_locations.sql](../backend/internal/db/migrations/00071_g7_locations.sql), [locations.go](../backend/internal/admin/locations.go) |
 | E9 | **Only general modules exist**: finance, sales, purchase, inventory, manufacturing, POS, HR, payroll, reports and admin. There are no industry-specific modules for Petroleum, Fertilizer, Cement, Transport, Warehousing, Agriculture, Construction, Hospitality, Export or Import. | `modules` catalogue, [00004_catalogue.sql](../backend/internal/db/migrations/00004_catalogue.sql) |
 | E10 | **Not verified one by one**: every report and dashboard under a Type-level grant. The conclusion in D3 comes from the shared authorisation code and one end-to-end test on sales invoices. | D3 |
 | E11 | **Resolved:** Locations are company-owned (`00071`). View 08 stays future. | C2, G7 |
 | E12 | **One role assignment names exactly one level**, so a Type, Sub-Category or Category role cannot be limited to a chosen Company and Branches. Conflicts with G1. | D3, [00003_access.sql:127-128](../backend/internal/db/migrations/00003_access.sql#L127-L128) |
 | E13 | B05 closed the company-wide Allow exception path. Grant through a scoped role. | [F24](F24_ACCESS_ENFORCEMENT.md#deny-only-exceptions-in-both-modes) |
 | E14 | **Documents silently take the Primary Type** when none is chosen (sales invoices, purchase bills). Conflicts with G6a for Company Common expenses and with G3. Step 00-B: only while the rule is off, and never for linked documents or draft edits. | C6 |
-| E15 | **Resolved on this branch for Company Common journals:** allocation to Branches is built. Branch profitability before and after allocation is still partial. | C7 |
-| E16 | **Resolved on this branch:** bank accounts have an owner Branch or Company Common, plus an optional operator list. | C7 |
+| E15 | **Resolved for Company Common journals:** allocation to Branches is built (`00075`). Branch profitability before and after allocation is still partial. | C7 |
+| E16 | **Resolved:** bank accounts have an owner Branch or Company Common, plus an optional operator list (`00074`). | C7 |
 | E17 | **A Company cannot have two branch rows on one `location_id`.** Two businesses of one Company at one address need two Location rows today (two codes). | [00035_shared_locations.sql:36](../backend/internal/db/migrations/00035_shared_locations.sql#L36) |
 
 ---
@@ -1031,9 +1031,8 @@ used by more than one Company is split into one Location per Company, each keepi
 branch row already holds. **Branch ids do not change**, so documents, stock, numbering series,
 grants and audit history stay attached as they are.
 
-**Unresolved migration decision (for the owner).** Keep the `locations` table and give each row a
-Company, or retire it and keep the Location identity on the `branches` row, which already has a
-Company, code, name and address.
+**Built.** G7-01 kept the `locations` table and gave each company-owned row a Company
+(`00071`). Location row-level security followed in `00076`.
 
 **Current code.**
 
@@ -1044,10 +1043,10 @@ Company, code, name and address.
 | No merge by address or name | **Missing** in history: migration 00035 merged by code and name | [00035_shared_locations.sql:20-33](../backend/internal/db/migrations/00035_shared_locations.sql#L20-L33) |
 | Location Wise view | **Future** view 08; not built in Step 00-B and needs separate approval | [OPERATIONAL_VIEWS.md](OPERATIONAL_VIEWS.md) |
 
-**Acceptance example (proposed test).** *Two Companies at the same address:* Company A and Company
+**Acceptance example.** *Two Companies at the same address:* Company A and Company
 B each record a Location at one street address. Renaming Company A's Location, closing it, or
 changing its settings or access leaves Company B's Location exactly as it was. Saving a third
-Location with the same address does not merge it with either.
+Location with the same address does not merge it with either. Proof: `TestF47CompanyLocations`.
 
 ### Rollout considerations (for any future build of G1 to G7)
 
