@@ -115,6 +115,10 @@ const SPECS: Spec[] = [
     serve: (s, c, r) => s.on("GET", /\/finance\/journals\/options$/, journalOptions(c, r)),
   },
   {
+    name: "contra", options: /\/finance\/journals\/options$/, resource: "finance.journal", page: () => <JournalFormView />, text: "Narration", create: /\/finance\/journals$/, press: addLine, search: "type=contra",
+    serve: (s, c, r) => s.on("GET", /\/finance\/journals\/options$/, journalOptions(c, r)),
+  },
+  {
     name: "payment", options: /\/finance\/payments\/options$/, resource: "finance.payment", page: () => <PaymentFormView />, text: "Narration", create: /\/finance\/payments$/,
     serve: (s, c, r) => s.on("GET", /\/finance\/payments\/options$/, paymentOptions(c, r)),
   },
@@ -830,5 +834,24 @@ describe("round 4: a new entry still moves deliberately (no saved source)", () =
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
     expect(server.mutations()[0].method).toBe("POST");
     expect((server.mutations()[0].body as Body).branchId).toBe("b-pc");
+  });
+});
+
+describe("CONTRA-01: the journal form with ?type=contra makes a contra voucher", () => {
+  it("lists only cash and bank accounts and saves voucher type CT", async () => {
+    const spec = SPECS.find((x) => x.name === "contra")!;
+    const { server } = setup(spec, { "b-pl": ALL });
+    saveContext("u1", { view: "company", companyId: "c-sdfa", branchId: "b-pl", typeId: T.mfms.typeId });
+    const u = userEvent.setup();
+    renderPage(spec);
+    await u.type(await findField("Narration"), "Cash deposited");
+    expect(screen.getByRole("heading", { name: "New contra voucher" })).toBeTruthy();
+    const accounts = screen.getByRole("combobox", { name: "Line 1 account" }) as HTMLSelectElement;
+    const names = Array.from(accounts.options).map((o) => o.textContent ?? "");
+    expect(names.some((n) => n.includes("Synthetic Bank"))).toBe(true);
+    expect(names.some((n) => n.includes("Freight"))).toBe(false);
+    await u.click(screen.getByRole("button", { name: /save draft/i }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect((server.mutations()[0].body as { voucherType: string }).voucherType).toBe("CT");
   });
 });

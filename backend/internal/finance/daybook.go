@@ -130,7 +130,7 @@ func loadDayBook(q *req, tx pgx.Tx, d dayBookQuery) (dayBook, error) {
 	out := dayBook{From: d.from.Format(tax.DateLayout), To: d.to.Format(tax.DateLayout), Days: []dayBookDay{}, Limit: dayBookLimit,
 		HideCancelled: d.hideCancelled, NonAccounting: d.nonAccounting}
 	rows, err := tx.Query(q.ctx, `
-		SELECT x.id, COALESCE(x.entry_no, ''), x.source, x.source_id, x.status, x.reversal_of IS NOT NULL, to_char(x.entry_date, 'YYYY-MM-DD'),
+		SELECT x.id, COALESCE(x.entry_no, ''), CASE WHEN x.voucher_type = 'CT' THEN 'contra' ELSE x.source END, x.source_id, x.status, x.reversal_of IS NOT NULL, to_char(x.entry_date, 'YYYY-MM-DD'),
 		       b.id, b.code, b.name, x.narration,
 		       COALESCE((SELECT string_agg(DISTINCT COALESCE(c.name, s.name), ', ')
 		                   FROM journal_lines l LEFT JOIN customers c ON l.party_type = 'customer' AND c.id = l.party_id

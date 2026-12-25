@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, BookOpen, Download, Plus, Search, Undo2, X } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpDown, BookOpen, Download, Plus, Search, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { downloadFile, rupees, SOURCE_LABEL, useFinance, type DocumentStatus, type JournalsResponse } from "@/lib/finance";
@@ -80,6 +80,12 @@ export function JournalsView() {
             </Button>
           )}
           {list.data?.can.import && <JournalImportButton />}
+          {list.data?.can.create && (
+            <Link href={href("finance/journals/new?type=contra")} className={buttonClass("outline")}>
+              <ArrowLeftRight />
+              New contra
+            </Link>
+          )}
           {list.data?.can.create && (
             <Link href={href("finance/journals/new")} className={buttonClass("primary")}>
               <Plus />

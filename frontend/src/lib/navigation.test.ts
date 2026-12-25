@@ -65,6 +65,8 @@ describe("one table of pages", () => {
     // Payment and receipt use the payments page's own two buttons.
     expect(ACTIONS_NEW.find((a) => a.key === "new.receipt")!.path).toBe("finance/payments/new?kind=receipt");
     expect(ACTIONS_NEW.find((a) => a.key === "new.payment")!.path).toBe("finance/payments/new?kind=payment");
+    // Contra uses the journal page's New contra button.
+    expect(ACTIONS_NEW.find((a) => a.key === "new.contra")!.path).toBe("finance/journals/new?type=contra");
   });
 
   it("with every right, both menus hold exactly the same pages, each once, and no empty group", () => {
@@ -82,7 +84,7 @@ describe("one table of pages", () => {
     expect(b.map((g) => g.title)).toEqual([
       "Vouchers & transactions", "Orders & workflows", "Registers", "HR & payroll", "Compliance & closing", "Reports", "Masters", "Group Business", "Administration",
     ]);
-    expect(b[0].items.slice(0, 6).map((i) => i.title)).toEqual(["Sales invoice", "Purchase bill", "Receipt", "Payment", "Journal", "Stock transfer"]);
+    expect(b[0].items.slice(0, 6).map((i) => i.title)).toEqual(["Sales invoice", "Purchase bill", "Receipt", "Payment", "Journal", "Contra"]);
     expect(b.find((g) => g.title === "Registers")!.items.map((i) => i.path)).toContain("sales/invoices");
     // Masters say honestly that they are this company's own.
     const masters = b.find((g) => g.title === "Masters")!;
@@ -235,7 +237,7 @@ describe("where each new entry is made (point 1)", () => {
   it("the fourteen shortcuts split 5 / 5 / 3 / 1, and only the five typed entries promise a line of business", () => {
     const by = (e: EntryScope) => ACTIONS_NEW.filter((a) => a.entry === e).map((a) => a.key);
     expect(by("branch-type")).toEqual(["new.sales-invoice", "new.purchase-bill", "new.quotation", "new.sales-order", "new.purchase-order"]);
-    expect(by("branch")).toEqual(["new.receipt", "new.payment", "new.journal", "new.stock-transfer", "new.stock-adjustment"]);
+    expect(by("branch")).toEqual(["new.receipt", "new.payment", "new.journal", "new.contra", "new.stock-transfer", "new.stock-adjustment"]);
     expect(by("source")).toEqual(["new.credit-note", "new.debit-note", "new.goods-receipt"]);
     expect(by("cash-session")).toEqual(["new.pos-sale"]);
     for (const e of ["branch", "cash-session"] as EntryScope[]) expect(ENTRY_HINT[e]).toMatch(/No business type is recorded/);
@@ -253,7 +255,7 @@ describe("where each new entry is made (point 1)", () => {
       const q = p({ permissions: branchAll.permissions, scopedPermissions: branchAll.scopedPermissions }, off);
       for (const branchId of [null, "b-pl", "b-gw"]) {
         const creates = businessMenu(q, { branchId }).flatMap((g) => g.items.filter((i) => i.create));
-        expect(creates.length, `${off} ${branchId}`).toBe(14);
+        expect(creates.length, `${off} ${branchId}`).toBe(15);
         for (const i of creates) expect(i.entry).toBe(ACTIONS_NEW.find((a) => a.key === i.key)!.entry);
         const hints = searchEntries(q, { branchId }).filter((e) => e.item.create).map((e) => [e.item.key, e.hint]);
         expect(Object.fromEntries(hints)).toEqual(Object.fromEntries(ACTIONS_NEW.map((a) => [a.key, ENTRY_LABEL[a.entry]])));

@@ -424,9 +424,9 @@ func ReverseEntry(ctx context.Context, tx pgx.Tx, orig, userID uuid.UUID) error 
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO journal_entries (id, company_id, branch_id, to_branch_id, source, source_id, entry_no, entry_date, narration,
-		                             reference, total, status, reversal_of, created_by, posted_by, posted_at, company_common)
+		                             reference, total, status, reversal_of, created_by, posted_by, posted_at, company_common, voucher_type)
 		SELECT $1, company_id, branch_id, to_branch_id, source, source_id, entry_no, entry_date,
-		       'Reversal: ' || narration, reference, total, 'posted', id, $3, $3, now(), company_common
+		       'Reversal: ' || narration, reference, total, 'posted', id, $3, $3, now(), company_common, voucher_type
 		  FROM journal_entries WHERE id = $2`, id, orig, userID); err != nil {
 		return err
 	}
