@@ -26,9 +26,10 @@ function YearPickerForCompany({ companyId }: { companyId: string }) {
   const fy = chosen && rows?.some((y) => y.fiscalYear === chosen) ? chosen : (fallback?.fiscalYear ?? "");
 
   useEffect(() => {
+    if (!rows) return; // keep the year already chosen while the list is still loading
     setWorkingFiscalYear(fy || null);
     if (fy) saveFiscalYear(companyId, fy);
-  }, [companyId, fy]);
+  }, [companyId, fy, rows]);
 
   if (!rows) return null;
   if (rows.length === 0) {
