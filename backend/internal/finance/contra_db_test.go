@@ -92,7 +92,7 @@ func newVoucherWorld(t *testing.T) *voucherWorld {
 	role := uuid.New()
 	exec(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $2, 'CONACC', 'CONACC')`, role, group)
 	for _, a := range []string{"VIEW", "READ", "CREATE", "EDIT", "APPROVE", "DELETE"} {
-		exec(`INSERT INTO role_permissions (role_id, resource_id, action_id) SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'finance.journal' AND a.code = $2`, role, a)
+		exec(`INSERT INTO role_permissions (role_id, resource_id, action_id) SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code IN ('finance.journal', 'finance.payment') AND a.code = $2`, role, a)
 	}
 	exec(`INSERT INTO role_permissions (role_id, resource_id, action_id) SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'finance.account' AND a.code IN ('VIEW', 'READ')`, role)
 	user := uuid.New()
@@ -284,4 +284,69 @@ func TestRefundVoucher(t *testing.T) {
 		}
 	}
 	t.Logf("refunds numbered %v in their own series, listed under the Refund filter and in the Day Book", numbers)
+}
+
+// BOUNCE-01 (OD6, Rajan 22 Dec 2026, "Bounce ki tareekh"): an approved receipt whose cheque
+// bounced is reversed on the bounce date, so the day book and reports for earlier days keep it.
+func TestPaymentBounceDate(t *testing.T) {
+	w := newVoucherWorld(t)
+	pool := gstPool(t)
+	ctx := context.Background()
+	paid := w.today.AddDate(0, 0, -5)
+	if tax.FiscalYear(paid, 4) != w.fy {
+		t.Skip("the receipt would fall in another financial year")
+	}
+	st, out := w.call("POST", "/finance/payments", map[string]any{"kind": "receipt", "branchId": w.branch, "partyId": w.customer, "accountId": w.bank,
+		"date": paid.Format(tax.DateLayout), "amount": "2500", "mode": "cheque", "instrumentNo": "004512", "instrumentDate": paid.Format(tax.DateLayout),
+		"narration": "Synthetic cheque received"})
+	if st != 201 {
+		t.Fatalf("receipt: %d %v", st, out)
+	}
+	id := out["id"].(string)
+	if st, out := w.call("POST", "/finance/payments/"+id+"/approve", nil); st != 200 {
+		t.Fatalf("approve: %d %v", st, out)
+	}
+	field := func(out map[string]any) string {
+		e, _ := out["error"].(map[string]any)
+		f, _ := e["fields"].(map[string]any)
+		s, _ := f["date"].(string)
+		return s
+	}
+	cancel := func(date string) (int, map[string]any) {
+		return w.call("POST", "/finance/payments/"+id+"/cancel", map[string]any{"reason": "Synthetic cheque returned unpaid", "date": date, "bounced": true})
+	}
+	if st, out := cancel(paid.AddDate(0, 0, -1).Format(tax.DateLayout)); st != 422 || !strings.Contains(field(out), "before the receipt's own date") {
+		t.Fatalf("bounce before the receipt: %d %v", st, out)
+	}
+	if st, out := cancel(w.today.AddDate(0, 0, 1).Format(tax.DateLayout)); st != 422 || !strings.Contains(field(out), "after today") {
+		t.Fatalf("bounce in the future: %d %v", st, out)
+	}
+	bounce := w.today.AddDate(0, 0, -2)
+	if st, out := cancel(bounce.Format(tax.DateLayout)); st != 204 {
+		t.Fatalf("bounce: %d %v", st, out)
+	}
+	var origDate, revDate string
+	if err := pool.QueryRow(ctx, `SELECT to_char(o.entry_date, 'YYYY-MM-DD'), to_char(r.entry_date, 'YYYY-MM-DD')
+		FROM journal_entries o JOIN journal_entries r ON r.reversal_of = o.id WHERE o.source = 'finance.payment' AND o.source_id = $1`, id).Scan(&origDate, &revDate); err != nil {
+		t.Fatal(err)
+	}
+	if origDate != paid.Format(tax.DateLayout) || revDate != bounce.Format(tax.DateLayout) {
+		t.Fatalf("receipt posted %s, reversal %s; want %s and %s", origDate, revDate, paid.Format(tax.DateLayout), bounce.Format(tax.DateLayout))
+	}
+	if _, out := w.call("GET", "/finance/payments/"+id, nil); out["cancelDate"] != bounce.Format(tax.DateLayout) || out["bounced"] != true || out["status"] != "cancelled" {
+		t.Fatalf("receipt detail: %v", out)
+	}
+	balance := func(on time.Time) string {
+		t.Helper()
+		_, out := w.call("GET", "/finance/accounts/"+w.bank.String()+"/ledger?to="+on.Format(tax.DateLayout), nil)
+		c, _ := out["ledger"].(map[string]any)["closing"].(string)
+		return c
+	}
+	if got := balance(bounce.AddDate(0, 0, -1)); got != "2500.00" {
+		t.Fatalf("bank balance the day before the bounce: %s, want 2500.00", got)
+	}
+	if got := balance(bounce); got != "0.00" {
+		t.Fatalf("bank balance on the bounce date: %s, want 0.00", got)
+	}
+	t.Logf("receipt posted %s and reversed on the bounce date %s; the bank balance before the bounce is unchanged", origDate, revDate)
 }

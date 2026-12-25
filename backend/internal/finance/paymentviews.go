@@ -72,7 +72,11 @@ type paymentView struct {
 	CancelledBy    *string          `json:"cancelledBy"`
 	CancelledAt    *time.Time       `json:"cancelledAt"`
 	CancelReason   *string          `json:"cancelReason"`
-	Can            map[string]bool  `json:"can"`
+	// CancelDate is the day a cancellation took effect, when its reversal posts (BOUNCE-01);
+	// empty for one cancelled before that change, reversed on the original date.
+	CancelDate string          `json:"cancelDate"`
+	Bounced    bool            `json:"bounced"`
+	Can        map[string]bool `json:"can"`
 }
 
 func (h *Handler) loadPayment(q *req, tx pgx.Tx, id uuid.UUID) (*paymentView, error) {
@@ -83,7 +87,7 @@ func (h *Handler) loadPayment(q *req, tx pgx.Tx, id uuid.UUID) (*paymentView, er
 		       a.id, a.code, a.name, to_char(p.payment_date, 'YYYY-MM-DD'), p.amount::text, (p.amount * 100)::bigint, p.mode,
 		       COALESCE(p.instrument_no, ''), COALESCE(to_char(p.instrument_date, 'YYYY-MM-DD'), ''), COALESCE(p.reference, ''), p.narration,
 		       p.print_count, p.version, cu.full_name, p.created_at, uu.full_name, p.updated_at, pu.full_name, p.posted_at,
-		       xu.full_name, p.cancelled_at, p.cancel_reason,
+		       xu.full_name, p.cancelled_at, p.cancel_reason, COALESCE(to_char(p.cancel_effective_on, 'YYYY-MM-DD'), ''), p.bounced,
 		       COALESCE(p.tds_section, ''), p.tds_rate::text, p.tds_base::text, p.tds_amount::text, (p.amount - p.tds_amount)::text,
 		       COALESCE(p.party_pan, s.pan, '')
 		  FROM payments p
@@ -99,7 +103,7 @@ func (h *Handler) loadPayment(q *req, tx pgx.Tx, id uuid.UUID) (*paymentView, er
 			&v.Account.ID, &v.Account.Code, &v.Account.Name, &v.Date, &v.Amount, &amount, &v.Mode,
 			&v.InstrumentNo, &v.InstrumentDate, &v.Reference, &v.Narration,
 			&v.PrintCount, &v.Version, &v.CreatedBy, &v.CreatedAt, &v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt,
-			&v.CancelledBy, &v.CancelledAt, &v.CancelReason,
+			&v.CancelledBy, &v.CancelledAt, &v.CancelReason, &v.CancelDate, &v.Bounced,
 			&v.TDSSection, &v.TDSRate, &v.TDSBase, &v.TDSAmount, &v.NetPaid, &v.PartyPAN)
 	if err != nil {
 		return nil, err

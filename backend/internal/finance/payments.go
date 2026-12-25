@@ -720,16 +720,37 @@ func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Date is the day the cancellation takes effect: the reversal posts on it, so reports for
+	// earlier days do not change (OD6, Rajan 22 Dec 2026: a bounced cheque is reversed on the
+	// bounce date). Blank means today. Bounced records that the cheque came back unpaid.
 	var in struct {
-		Reason string `json:"reason"`
+		Reason  string `json:"reason"`
+		Date    string `json:"date"`
+		Bounced bool   `json:"bounced"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
+	bad := map[string]string{}
 	if httpx.CharCount(in.Reason) < 3 || httpx.CharCount(in.Reason) > 200 {
-		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
-			map[string]string{"reason": "Give a reason of 3 to 200 characters."})
+		bad["reason"] = "Give a reason of 3 to 200 characters."
+	}
+	today := tax.Today()
+	effective := today
+	if d := strings.TrimSpace(in.Date); d != "" {
+		t, err := time.Parse(tax.DateLayout, d)
+		switch {
+		case err != nil:
+			bad["date"] = "Give the date as YYYY-MM-DD."
+		case t.After(today):
+			bad["date"] = "The cancellation cannot take effect after today."
+		default:
+			effective = t
+		}
+	}
+	if len(bad) > 0 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", bad)
 		return
 	}
 	q := begin(r)
@@ -744,6 +765,10 @@ func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
 		if s.status != "posted" {
 			return conflict("not_posted", "Only approved receipts and payments can be cancelled. A draft can be deleted.")
 		}
+		if effective.Before(s.date) {
+			return invalid(map[string]string{"date": fmt.Sprintf("The cancellation cannot take effect before the %s's own date, %s.",
+				strings.ToLower(s.label), s.date.Format("2 Jan 2006"))})
+		}
 		allocs, err := readAllocations(q, tx, id)
 		if err != nil {
 			return err
@@ -756,17 +781,19 @@ func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE payments SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(),
-			cancel_reason = $3, version = version + 1 WHERE id = $1`, id, q.p.UserID, in.Reason); err != nil {
+			cancel_reason = $3, cancel_effective_on = $4, bounced = $5, version = version + 1 WHERE id = $1`,
+			id, q.p.UserID, in.Reason, effective, in.Bounced); err != nil {
 			return err
 		}
 		if err := settle(q, tx, s.docType, allocs, -1); err != nil {
 			return err
 		}
-		if err := ledger.Reverse(q.ctx, tx, ledger.SourcePayment, id, q.p.UserID, in.Reason); err != nil {
+		if err := ledger.ReverseOn(q.ctx, tx, ledger.SourcePayment, id, q.p.UserID, in.Reason, &effective); err != nil {
 			return err
 		}
 		q.audit(tx, "finance.payment_cancelled", "payment", id.String(), map[string]any{"kind": s.kind, "number": s.num(),
-			"branch": s.branchNm, "party": s.partyName, "amount": tax.Money(s.amount), "reason": in.Reason})
+			"branch": s.branchNm, "party": s.partyName, "amount": tax.Money(s.amount), "reason": in.Reason,
+			"effectiveDate": effective.Format(tax.DateLayout), "bounced": in.Bounced})
 		return nil
 	})
 	if err != nil {

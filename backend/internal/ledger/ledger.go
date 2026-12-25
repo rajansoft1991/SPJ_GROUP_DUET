@@ -393,6 +393,14 @@ func post(ctx context.Context, tx pgx.Tx, e entry, userID uuid.UUID) error {
 // its lines on the opposite sides is added, dated like it. It reverses exactly what was posted, even
 // if prices have changed since. A document that posted nothing reverses nothing.
 func Reverse(ctx context.Context, tx pgx.Tx, source string, sourceID, userID uuid.UUID, reason string) error {
+	return ReverseOn(ctx, tx, source, sourceID, userID, reason, nil)
+}
+
+// ReverseOn is Reverse with the reversal dated on, the day the cancellation takes effect (a cheque
+// bounce, OD6), instead of the original date; nil keeps the original date. The period lock and
+// working year are checked on that day, so a reversal dated in an open year is accepted even when
+// the original year is closed.
+func ReverseOn(ctx context.Context, tx pgx.Tx, source string, sourceID, userID uuid.UUID, reason string, on *time.Time) error {
 	var orig uuid.UUID
 	err := tx.QueryRow(ctx, `
 		UPDATE journal_entries SET status = 'cancelled', cancelled_by = $3, cancelled_at = now(), cancel_reason = $4,
@@ -405,15 +413,23 @@ func Reverse(ctx context.Context, tx pgx.Tx, source string, sourceID, userID uui
 	if err != nil {
 		return err
 	}
-	return ReverseEntry(ctx, tx, orig, userID)
+	return ReverseEntryOn(ctx, tx, orig, userID, on)
 }
 
 // ReverseEntry adds the entry that undoes orig: same date, number and branches, sides swapped.
 func ReverseEntry(ctx context.Context, tx pgx.Tx, orig, userID uuid.UUID) error {
+	return ReverseEntryOn(ctx, tx, orig, userID, nil)
+}
+
+// ReverseEntryOn is ReverseEntry dated on; nil keeps the original date.
+func ReverseEntryOn(ctx context.Context, tx pgx.Tx, orig, userID uuid.UUID, on *time.Time) error {
 	var company uuid.UUID
 	var date time.Time
 	if err := tx.QueryRow(ctx, `SELECT company_id, entry_date FROM journal_entries WHERE id = $1`, orig).Scan(&company, &date); err != nil {
 		return err
+	}
+	if on != nil {
+		date = *on
 	}
 	if err := CheckOpen(ctx, tx, company, date); err != nil {
 		return err
@@ -425,9 +441,9 @@ func ReverseEntry(ctx context.Context, tx pgx.Tx, orig, userID uuid.UUID) error 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO journal_entries (id, company_id, branch_id, to_branch_id, source, source_id, entry_no, entry_date, narration,
 		                             reference, total, status, reversal_of, created_by, posted_by, posted_at, company_common, voucher_type)
-		SELECT $1, company_id, branch_id, to_branch_id, source, source_id, entry_no, entry_date,
+		SELECT $1, company_id, branch_id, to_branch_id, source, source_id, entry_no, $4::date,
 		       'Reversal: ' || narration, reference, total, 'posted', id, $3, $3, now(), company_common, voucher_type
-		  FROM journal_entries WHERE id = $2`, id, orig, userID); err != nil {
+		  FROM journal_entries WHERE id = $2`, id, orig, userID, date); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `
