@@ -644,11 +644,11 @@ These are **not built**. Each needs its own approved scope before work starts.
 | F3 | Delegated access as decided in G1: role templates plus explicit Company and Branch scope, business matching only inside that scope, each grant evaluated as an action-and-scope pair, server-side checks and row-level security to match. | E1, E12, E13, G1 |
 | F4 | Operational Branch Business Type mapping as decided in G2 to G4: mapping required before business-specific entry and approval, empty means none, explicit All only over eligible choices, reporting kept separate. | E4, E14, G2, G3, G4 |
 | F5 | Business attribution on the records that need it, chosen record by record (G6a). No universal mandatory Type field. | E6, G6a |
-| F6 | ~~Database guarantee of one active head office per Company~~ (built in Step ORG-01). Location codes unique **per Company** (not per Group), once G7 is built. | E7, E8, G7 |
+| F6 | ~~Database guarantee of one active head office per Company~~ (built in Step ORG-01). Location codes are unique per Company after G7-01. | E7, E8, G7 |
 | F7 | Industry-specific modules, each added inside this architecture as a module switched on through the module lists, never as a separate hierarchy. | E9 |
-| F8 | Company-owned Locations as decided in G7, with the migration plan in G7 (branch ids, documents, stock, numbering, grants and audit history kept). | E11, E17, G7 |
-| F9 | Head Office common expense and optional allocation to Branches as decided in G6a. | E15, G6a |
-| F10 | Bank account ownership (Company Common or Branch-specific) and a separate per-user right to operate an account, as decided in G6b. | E16, G6b |
+| F8 | ~~Company-owned Locations as decided in G7~~ (built in G7-01, migrations `00071` and `00076`). E17 remains: one Company cannot keep two branch rows on one location. | E11, E17, G7 |
+| F9 | ~~Head Office common expense and optional allocation to Branches as decided in G6a~~ (built for Company Common journals, `00075`). Branch profitability after allocation stays partial. F5 remains. | E15, G6a |
+| F10 | ~~Bank account ownership and a separate per-user right to operate an account, as decided in G6b~~ (built, `00074`). | E16, G6b |
 | F11 | Manual business configuration by an authorised administrator (modules, dashboard content, reports, entry options, specialised forms), as decided in G6. | E5, G6 |
 
 Step 00-B (operational views 04, 05 and 07) is described in [OPERATIONAL_VIEWS.md](OPERATIONAL_VIEWS.md); see also Section G, "Step 00-B".
@@ -923,7 +923,7 @@ unallocated common balance. Business Type stays only on directly business docume
 | Branch profitability | Partial: per-Branch statements exist; no before-and-after view | [statements.go:46-53](../backend/internal/finance/statements.go#L46-L53) |
 | Payment settlement against invoices or bills | Implemented, and it is a different thing from expense allocation | C7 |
 
-**Gap.** F9 and F5.
+**Gap.** F5, and branch profitability after allocation.
 
 **Acceptance example (proposed test).** Worked example 1 below: the allocated amounts plus the
 Head Office residual equal the original expense, the Company total and the single bank outflow do
@@ -957,7 +957,7 @@ account owner stay separate. No cross-company use.
 | Branch account cannot pay for another Branch | Implemented | [payments.go](../backend/internal/finance/payments.go) |
 | Payment's Branch kept apart from the account | Implemented | [00009_finance_settlement.sql:13-18](../backend/internal/db/migrations/00009_finance_settlement.sql#L13-L18) |
 
-**Gap.** F10.
+**Gap.** None for the decided G6b detail. An empty operator list keeps the earlier payment right.
 
 **Acceptance example (proposed test).** Worked example 2 below: a Palamu expense paid from the
 Company Common account or from Palamu's own account stays attributed to Palamu; another Branch's own

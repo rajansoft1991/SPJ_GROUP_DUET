@@ -1,5 +1,7 @@
 # G7 company-owned locations: rehearsal (F15)
 
+Later G7-01 built company-owned locations (`00071`). This file stays the B03 rehearsal record and is not the current location rule.
+
 SPJ_GROUP_DUET, batch B03. This rehearses the design Rajan approved on 2026-12-17
 ([G7_LOCATIONS_DESIGN.md](G7_LOCATIONS_DESIGN.md): Option A, codes unique per company with closed
 codes reserved, historical exceptions listed for review). **It is a rehearsal only. No live

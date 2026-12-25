@@ -119,9 +119,9 @@ The test checks that the report lists these and changes no row.
 
 - G5 detail still undecided: whether Retail and Wholesale of the same business may share one
   branch. Today a branch mapped to two types takes both once a type is chosen.
-- G6a optional allocation of a common HO expense to branches is not built yet; the expense is
-  entered once at HO today.
-- G6b: bank accounts are company records; a branch bank account is a naming choice, not a
-  branch restriction. Restricting it to a branch is later work.
+- G6a allocation of a Company Common journal to branches is built (`00075`). A supplier bill
+  still takes the Primary Type while `OPERATIONAL_SCOPE` is off.
+- G6b bank owner (Company or one Branch) and the operator list are built (`00074`). An empty
+  operator list keeps the earlier payment right.
 - Type-only grants are refused for entries when enforced but still open reads (G1 gap, F22,
   enforcement in B05).

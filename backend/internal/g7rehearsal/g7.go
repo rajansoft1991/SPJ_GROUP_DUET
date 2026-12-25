@@ -10,8 +10,8 @@
 // not called by start-up, by -release or by any migration, and no API route reaches them. The schema
 // they need (three columns on locations, the per-company code index and four bookkeeping tables) is
 // added inside the conversion's own transaction and removed again by Reverse, so an unconverted
-// database is exactly as it was. The application screens still follow today's group-shared rules;
-// changing them is part of the later build, after review.
+// database is exactly as it was. At rehearsal time the application screens still followed the
+// group-shared rules; G7-01 later made locations company-owned.
 package g7rehearsal
 
 import (
