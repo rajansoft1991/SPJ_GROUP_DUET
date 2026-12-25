@@ -6,6 +6,8 @@ Proposals only. Measured on main `20e7faafa35d9c5c7198d0f63e4061a7f825512f` with
 
 HOLD-RAJAN. CUR-001 and DUET-008 stay on hold. This group does not add a stock check, a permission, a ban, or a Product setting.
 
+On 25 December 2026 Rajan recorded D2: negative stock is blocked by default; an admin may allow it by branch and Type of Business; where the block applies, an override still works; goods below zero use the last known cost; a purchase-bill cancel that would take already sold goods below zero is refused and corrected by debit note. That decision is not built in this file.
+
 ## 07.2 Consumed receipt cancellation and residual value
 
 HIGH RISK, held for stock policy. DUET-004 and DUET-040 stay separate from any sales setting.

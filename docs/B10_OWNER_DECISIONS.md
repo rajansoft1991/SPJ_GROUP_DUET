@@ -16,6 +16,7 @@ Recorded from this chat. Building follows these answers. F56 is deferred. MASTER
 | B12 | Cloud synthetic rehearsal is enough. Real staging and HTTPS later. |
 | F95 | HOLD. Revision `28e64e9434b853dd97df15a2717172f3f0f139a0`. Production stays blocked. |
 | Scope flags | Enforce both. On 25 December 2026 Rajan chose `ACCESS_SCOPE=enforce` and `OPERATIONAL_SCOPE=enforce`. Code defaults stay off. Live activation waits for the read-only review, grant and mapping fixes, and a later server restart. Production stays on HOLD. |
+| Negative stock (D2) | On 25 December 2026 Rajan chose: negative stock is blocked by default. An admin may allow it by branch and Type of Business. Where the block applies, an override still works. Goods that go below zero are costed at the last known cost. Cancelling a purchase bill whose goods have already been sold, when that cancel would take stock below zero, is refused; the correction is a debit note. Runtime is not changed until the override detail is decided. |
 
 ## G6b operating rule used in this build
 
