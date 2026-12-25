@@ -14,8 +14,9 @@ payments, contra and refund vouchers. Builds on BOUNCE-01, REFUND-01 and CONTRA-
 - Like the rest of the operational rule, it applies only while `OPERATIONAL_SCOPE=enforce` is set
   (F23: with the rule off, nothing is restricted until an administrator has reviewed mappings).
   Before, an enforced unmapped Head Office was already refused with the general `branch_not_ready`;
-  now the reason is specific. Whether the Head Office limit should apply even with the rule off (the
-  live server today) is an owner question, not built here.
+  now the reason is specific. Owner decision (Rajan, 25 Dec 2026, his words "1 Rule chalu hone par"):
+  the Head Office limit applies only while the operational rule is on, so nothing changes on the live
+  server until the rule is turned on.
 - Journal vouchers (JV, CT, RF) and receipts and payments (RC, PY) are common entries and never ask
   opscope, so they stay open at the Head Office.
 - A Head Office with at least one line of business mapped is an ordinary branch for this rule. Other
