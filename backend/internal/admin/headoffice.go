@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"spjerp/internal/audit"
 	"spjerp/internal/authz"
@@ -379,7 +378,12 @@ func (h *Handler) groupHeadOffices(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	list, err := headOfficeRows(q.ctx, h.pool, q.nodes.group.ID)
+	var list []headOfficeRow
+	err := h.inGroup(q, func(tx pgx.Tx) error {
+		var err error
+		list, err = headOfficeRows(q.ctx, tx, q.nodes.group.ID)
+		return err
+	})
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -388,8 +392,8 @@ func (h *Handler) groupHeadOffices(w http.ResponseWriter, r *http.Request) {
 }
 
 // headOfficeRows reads the group's head offices with how each one got the designation.
-func headOfficeRows(ctx context.Context, pool *pgxpool.Pool, group uuid.UUID) ([]headOfficeRow, error) {
-	rows, err := pool.Query(ctx, `
+func headOfficeRows(ctx context.Context, db rowQuerier, group uuid.UUID) ([]headOfficeRow, error) {
+	rows, err := db.Query(ctx, `
 		SELECT g.name, c.id, c.short_name, c.status = 'active', b.id, b.code, b.name, b.kind, b.is_active,
 		       COALESCE(b.address, '{}'), l.code || ' ' || l.name,
 		       a.at, COALESCE(u.full_name, ''), COALESCE(a.details->>'how', ''), COALESCE(a.details->>'reason', ''),

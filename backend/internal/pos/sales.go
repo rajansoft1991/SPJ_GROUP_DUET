@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
+	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -485,6 +486,9 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 		if !q.allowedAt(resSale, authz.Create, branch) {
 			return forbidden("You may not make counter sales at this store.")
 		}
+		if err := opscope.CheckReady(q.ctx, tx, q.company, branch, "This store"); err != nil {
+			return err
+		}
 		store := tax.BranchState(state, gstin)
 		if store == "" {
 			return conflict("no_state", "The store has no state in its address, so GST cannot be worked out. Set the branch address first.")
@@ -698,6 +702,9 @@ func (h *Handler) cancelSale(w http.ResponseWriter, r *http.Request) {
 		}
 		if !q.allowedAt(resSale, authz.Delete, branch) {
 			return forbidden("You may not cancel counter sales at this store.")
+		}
+		if err := opscope.CheckReady(q.ctx, tx, q.company, branch, "This store"); err != nil {
+			return err
 		}
 		var returns int
 		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pos_returns WHERE sale_id = $1 AND status = 'posted'`, id).Scan(&returns); err != nil {

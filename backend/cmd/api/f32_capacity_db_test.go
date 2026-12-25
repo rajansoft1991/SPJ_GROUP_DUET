@@ -65,7 +65,7 @@ func capacitySeed(t *testing.T, pool *pgxpool.Pool, svc *auth.Service) []capacit
 			loc, bid, uid := uuid.New(), uuid.New(), uuid.New()
 			b := fmt.Sprintf("B%03d", i*5+j)
 			email := fmt.Sprintf("user%d@example.invalid", i*5+j)
-			exec("INSERT INTO locations(id,group_id,code,name) VALUES ($1,$2,$3,$3)", loc, group, b)
+			exec("INSERT INTO locations(id,group_id,company_id,code,name) VALUES ($1,$2,$3,$4,$4)", loc, group, cid, b)
 			exec("INSERT INTO branches(id,company_id,location_id,code,name,kind,address) VALUES ($1,$2,$3,$4,$4,'branch','{}')", bid, cid, loc, b)
 			exec("INSERT INTO users(id,email,full_name,password_hash,must_change_password,mfa_required) VALUES ($1,$2,'Synthetic user',$3,false,false)", uid, email, hash)
 			exec("INSERT INTO role_assignments(id,user_id,role_id,branch_id) VALUES ($1,$2,$3,$4)", uuid.New(), uid, role, bid)

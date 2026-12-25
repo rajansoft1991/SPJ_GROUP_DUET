@@ -112,7 +112,7 @@ func TestR21JChildMoves(t *testing.T) {
 	if err := e.pool.QueryRow(ctx, `SELECT group_id FROM companies WHERE id = $1`, e.company).Scan(&group); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.pool.Exec(ctx, `INSERT INTO locations (id, group_id, code, name) VALUES ($1,$2,'HOMB','B')`, loc, group); err != nil {
+	if _, err := e.pool.Exec(ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1,$2,'HOMB','B','{"state":"27"}')`, loc, group); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.pool.Exec(ctx, `INSERT INTO branches (id, company_id, code, name, location_id, gstin, address)

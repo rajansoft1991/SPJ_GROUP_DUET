@@ -206,14 +206,12 @@ func (h *Handler) listParties(w http.ResponseWriter, r *http.Request) {
 	if size < 1 || size > MaxPageSize {
 		size = 25
 	}
-	from, to, ok := createdRange(w, v)
-	if !ok {
-		return
-	}
+	from, to := httpx.ListDates(r)
 	where := ` WHERE p.group_id = $1 AND ($2 = 'all' OR p.is_active = ($2 = 'active')) AND ($4 = '' OR p.approval_status = $4)
 	   AND ($3 = '' OR p.code ILIKE $3 || '%' OR p.legal_name ILIKE '%' || $3 || '%' OR p.trade_name ILIKE '%' || $3 || '%'
-	        OR p.pan = upper($3) OR EXISTS (SELECT 1 FROM party_gstins g WHERE g.party_id = p.id AND g.gstin = upper($3)))` +
-		createdSQL("p", "$5", "$6")
+	        OR p.pan = upper($3) OR EXISTS (SELECT 1 FROM party_gstins g WHERE g.party_id = p.id AND g.gstin = upper($3)))
+	   AND ($5 = '' OR (p.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $5::date)
+	   AND ($6 = '' OR (p.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $6::date)`
 	var list []Party
 	var total int
 	var can rights

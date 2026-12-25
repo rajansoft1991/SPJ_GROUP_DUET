@@ -115,6 +115,21 @@ describe("Day Book", () => {
     await waitFor(() => expect(server.calls.some((c) => c.path.includes("nonAccounting=1"))).toBe(true));
   });
 
+  it("opens on today and offers the voucher lists' presets, without All Dates", async () => {
+    server.on("GET", /\/finance\/day-book/, book());
+    show();
+    await screen.findByText("HOMBSI2627000001");
+    const today = server.calls.find((c) => c.path.includes("day-book"))!.path;
+    const [, from, to] = /from=([\d-]+)&to=([\d-]+)/.exec(today)!;
+    expect(from).toBe(to);
+    const period = screen.getByLabelText("Period") as HTMLSelectElement;
+    expect([...period.options].map((o) => o.value)).not.toContain("all");
+    await userEvent.selectOptions(period, "fy");
+    await waitFor(() => expect(server.calls.some((c) => /day-book\?from=\d{4}-04-01&to=/.test(c.path))).toBe(true));
+    await userEvent.click(screen.getByRole("button", { name: "Today" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Today" })).toBeNull());
+  });
+
   it("says when the period has too many vouchers", async () => {
     server.on("GET", /\/finance\/day-book/, book({ limited: true }));
     show();

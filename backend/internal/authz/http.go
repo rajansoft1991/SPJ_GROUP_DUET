@@ -25,6 +25,12 @@ type Scope struct {
 	pool   *pgxpool.Pool
 	Perms  *PermissionSet
 	Branch *uuid.UUID // from X-Branch-ID, already checked
+	// FiscalYear is the working year from X-Fiscal-Year, when the client sent one.
+	FiscalYear string
+	// Companies is set by GroupScope: the companies of that group the user may open.
+	// Empty on a company request.
+	Companies []uuid.UUID
+	Group     uuid.UUID
 }
 
 func ScopeFrom(ctx context.Context) *Scope {
@@ -79,6 +85,7 @@ func (e *Engine) CompanyScope(next http.Handler) http.Handler {
 			return
 		}
 		scope := &Scope{Perms: ps, pool: e.pool}
+		ctx := r.Context()
 		if h := r.Header.Get("X-Branch-ID"); h != "" {
 			bid, err := uuid.Parse(h)
 			if err != nil || !ps.Company.hasBranch(bid) {
@@ -87,8 +94,74 @@ func (e *Engine) CompanyScope(next http.Handler) http.Handler {
 			}
 			scope.Branch = &bid
 		}
+		if h := r.Header.Get("X-Fiscal-Year"); h != "" {
+			if len(h) != 4 || h[0] < '0' || h[0] > '9' || h[1] < '0' || h[1] > '9' || h[2] < '0' || h[2] > '9' || h[3] < '0' || h[3] > '9' {
+				httpx.Fail(w, http.StatusBadRequest, "bad_fiscal_year", "Choose a financial year.")
+				return
+			}
+			scope.FiscalYear = h
+			ctx = db.WithWorkingYear(ctx, h)
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, scopeKey{}, scope)))
+	})
+}
+
+// GroupScope resolves /g/{groupID}: the user must be able to open at least one company of that
+// group. No company, branch or financial year is chosen. Master View is the union of the user's
+// View rights in those companies; create and edit still need the right held at the group itself.
+func (e *Engine) GroupScope(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gid, err := uuid.Parse(chi.URLParam(r, "groupID"))
+		if err != nil {
+			httpx.Fail(w, http.StatusNotFound, "not_found", "Group not found.")
+			return
+		}
+		p := auth.FromContext(r.Context())
+		companies, err := e.Companies(r.Context(), p)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		var ids []uuid.UUID
+		for _, c := range companies {
+			if c.GroupID == gid {
+				ids = append(ids, c.ID)
+			}
+		}
+		if len(ids) == 0 {
+			httpx.Fail(w, http.StatusForbidden, "no_access", "You do not have access to this group.")
+			return
+		}
+		ps, err := e.Load(r.Context(), p, ids[0])
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		merged := copyPerms(ps)
+		for _, id := range ids[1:] {
+			other, err := e.Load(r.Context(), p, id)
+			if err != nil {
+				httpx.Internal(w, r, err)
+				return
+			}
+			for res, act := range other.Grants {
+				if strings.HasPrefix(res, "master.") {
+					merged.Grants[res] |= act
+				}
+			}
+		}
+		scope := &Scope{Perms: merged, pool: e.pool, Companies: ids, Group: gid}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), scopeKey{}, scope)))
 	})
+}
+
+func copyPerms(ps *PermissionSet) *PermissionSet {
+	out := *ps
+	out.Grants = make(map[string]Action, len(ps.Grants))
+	for k, v := range ps.Grants {
+		out.Grants[k] = v
+	}
+	return &out
 }
 
 // Require allows the request when the action is granted company-wide or at the working branch.

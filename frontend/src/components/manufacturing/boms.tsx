@@ -25,12 +25,18 @@ import { Field, Input } from "@/components/ui/form";
 import { CODE_LOCKED } from "@/lib/codes";
 import { fieldErrors, formatDate, formError, Loaded, Lookup, MfgPage, Segmented, useDebounced } from "./shared";
 import { LinesEditor, linesCost, newKey, type EditLine } from "./lines-editor";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 
 export function BomsView() {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<"active" | "inactive" | "all">("active");
+  const [range, setRange] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const q = useDebounced(search.trim(), 250);
-  const list = useMfg<BomsResponse>(`boms?${new URLSearchParams({ q, status })}`, { keepPrevious: true });
+  const dates = resolveListDates({ range, from, to });
+  const list = useMfg<BomsResponse>(`boms?${new URLSearchParams({ q, status, from: dates.from, to: dates.to })}`, { keepPrevious: true });
   const [editing, setEditing] = useState<string | "new" | null>(null);
   const [deleting, setDeleting] = useState<Bom | null>(null);
   const { call, refresh } = useMfgCall();
@@ -72,6 +78,16 @@ export function BomsView() {
               { value: "inactive", label: "Inactive" },
               { value: "all", label: "All" },
             ]}
+          />
+          <ListDateFilter
+            range={range}
+            from={from}
+            to={to}
+            onChange={(next) => {
+              setRange(next.range);
+              setFrom(next.from);
+              setTo(next.to);
+            }}
           />
         </div>
         <Loaded query={list} rows={5}>

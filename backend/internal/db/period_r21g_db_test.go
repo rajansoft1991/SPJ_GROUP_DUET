@@ -52,7 +52,7 @@ func seedR21G(t *testing.T) r21gEnv {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	must(`INSERT INTO locations (id, group_id, code, name) VALUES ($1, $2, 'HOMA', 'A')`, loc, group)
+	must(`INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, 'HOMA', 'A', '{"state":"10"}')`, loc, group)
 	must(`INSERT INTO branches (id, company_id, code, name, location_id, gstin, address)
 	      VALUES ($1, $2, 'HOMA', 'A', $3, $4, '{"state":"10"}')`, e.branch, e.company, loc, e.gst)
 	must(`INSERT INTO customers (id, company_id, code, name, state_code) VALUES ($1, $2, 'C1', 'Buyer', '10')`, e.cust, e.company)
@@ -492,7 +492,7 @@ func TestR21GUpgradeFrom58(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	must(`INSERT INTO locations (id, group_id, code, name) VALUES ($1,$2,'HOMA','A')`, loc, group)
+	must(`INSERT INTO locations (id, group_id, code, name, address) VALUES ($1,$2,'HOMA','A','{"state":"10"}')`, loc, group)
 	must(`INSERT INTO branches (id, company_id, code, name, location_id, gstin, address) VALUES ($1,$2,'HOMA','A',$3,$4,'{"state":"10"}')`, branch, company, loc, gst)
 	must(`INSERT INTO customers (id, company_id, code, name, state_code) VALUES ($1,$2,'C1','Buyer','10')`, cust, company)
 	inv := uuid.New()

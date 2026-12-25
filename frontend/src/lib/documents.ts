@@ -3,6 +3,7 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { api, ApiError } from "./api";
+import { workingFiscalYear } from "./fiscal-year";
 import { useCompany } from "@/components/shell/context";
 
 // What the document modules (sales, purchase) share: GST states, money maths done exactly as the
@@ -200,6 +201,8 @@ export function amountInWords(amount: string) {
 export async function downloadFile(path: string, branchId: string | null, retried = false) {
   const headers: Record<string, string> = { "X-Requested-With": "XMLHttpRequest" };
   if (branchId) headers["X-Branch-ID"] = branchId;
+  const fy = workingFiscalYear();
+  if (fy) headers["X-Fiscal-Year"] = fy;
   const res = await fetch(`/api/v1${path}`, { headers, credentials: "same-origin", cache: "no-store" });
   if (res.status === 401 && !retried) {
     const { refreshSession } = await import("@/lib/api");

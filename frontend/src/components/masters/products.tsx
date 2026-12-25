@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { GROUP_FY_START, PeriodFilter, useListPeriod } from "@/components/ui/period-filter";
 import { useMutation } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, History, Link2, Package, Pencil, Plus, Ruler, ScanBarcode, Tags } from "lucide-react";
 import { toast } from "sonner";
@@ -14,9 +13,12 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
-import { useCompany } from "@/components/shell/context";
-import { AdminPage, Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
+import { Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
 import { rightsLabel } from "./dashboard";
+import { MasterPage } from "./frame";
+import { useMasterScope } from "./scope";
 
 /**
  * PM-01 Product Master: one product list for every company of the group. A product's name, kind,
@@ -24,24 +26,25 @@ import { rightsLabel } from "./dashboard";
  * from the review list, one at a time. Nothing is linked by a name match.
  */
 export function ProductsView() {
-  const { href } = useCompany();
+  const { href } = useMasterScope();
   return (
-    <AdminPage
+    <MasterPage
       resource="master.product"
-      section="Masters"
       title="Products"
       description="One product list for the group. Name, HSN, GST and unit are set here once; each company links its own items."
       crumbs={[{ label: "Master Dashboard", href: href("masters") }, { label: "Products" }]}
     >
       <ProductsBody />
-    </AdminPage>
+    </MasterPage>
   );
 }
 
 type Tab = "products" | "attributes" | "link";
 
 function ProductsBody() {
+  const { inCompany } = useMasterScope();
   const [tab, setTab] = useState<Tab>("products");
+  if (!inCompany) return <ProductList />;
   return (
     <div className="space-y-4">
       <Segmented
@@ -64,10 +67,11 @@ function ProductList() {
   const [approval, setApproval] = useState<"" | "pending">("");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
-  const { period, setParams } = useListPeriod(GROUP_FY_START, () => setPage(1));
-  const params = new URLSearchParams({ status, approval, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE) });
-  if (period.from) params.set("from", period.from);
-  if (period.to) params.set("to", period.to);
+  const [range, setRange] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const dates = resolveListDates({ range, from, to });
+  const params = new URLSearchParams({ status, approval, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE), from: dates.from, to: dates.to });
   const query = useMasters<ProductsResponse>(`products?${params}`);
   const [editing, setEditing] = useState<Product | "new" | null>(null);
   const [switching, setSwitching] = useState<Product | null>(null);
@@ -118,7 +122,17 @@ function ProductList() {
               setPage(1);
             }}
           />
-          <PeriodFilter period={period} fyStart={GROUP_FY_START} setParams={setParams} />
+          <ListDateFilter
+            range={range}
+            from={from}
+            to={to}
+            onChange={(next) => {
+              setRange(next.range);
+              setFrom(next.from);
+              setTo(next.to);
+              setPage(1);
+            }}
+          />
         </div>
         {query.data?.can.create && (
           <Button onClick={() => setEditing("new")}>

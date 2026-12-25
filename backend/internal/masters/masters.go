@@ -54,17 +54,25 @@ func NewHandler(pool *pgxpool.Pool) *Handler {
 }
 
 // Routes mounts /masters inside /c/{companyID}.
-func (h *Handler) Routes(r chi.Router) {
+func (h *Handler) Routes(r chi.Router) { h.mount(r, false) }
+
+// GroupRoutes mounts /masters inside /g/{groupID}. Item linking stays on the company routes.
+func (h *Handler) GroupRoutes(r chi.Router) { h.mount(r, true) }
+
+func (h *Handler) mount(r chi.Router, groupOnly bool) {
 	r.Route("/masters", func(r chi.Router) {
 		r.Use(needView)
 		r.Get("/", h.dashboard)
+		r.Get("/session", h.session)
 		r.With(need(ResUnit)).Get("/units", h.listUnits)
 		r.With(need(ResUnit)).Post("/units", h.createUnit)
 		r.With(need(ResUnit)).Put("/units/{unitID}", h.updateUnit)
 		r.With(need(ResUnit)).Get("/units/{unitID}/history", h.unitHistory)
 		h.catalogueRoutes(r)
-		h.productRoutes(r)
-		h.partyRoutes(r)
+		h.productRoutes(r, groupOnly)
+		if !groupOnly {
+			h.partyRoutes(r)
+		}
 	})
 }
 
@@ -89,18 +97,27 @@ func needView(next http.Handler) http.Handler {
 }
 
 type req struct {
-	ctx     context.Context
-	r       *http.Request
-	p       *auth.Principal
-	perms   *authz.PermissionSet
-	company uuid.UUID
-	group   uuid.UUID
+	ctx       context.Context
+	r         *http.Request
+	p         *auth.Principal
+	perms     *authz.PermissionSet
+	company   uuid.UUID
+	group     uuid.UUID
+	companies []uuid.UUID
 }
 
 func begin(r *http.Request) *req {
 	s := authz.ScopeFrom(r.Context())
+	group := s.Perms.Company.GroupID
+	if s.Group != uuid.Nil {
+		group = s.Group
+	}
+	companies := s.Companies
+	if len(companies) == 0 {
+		companies = []uuid.UUID{s.Perms.Company.ID}
+	}
 	return &req{ctx: r.Context(), r: r, p: auth.FromContext(r.Context()), perms: s.Perms,
-		company: s.Perms.Company.ID, group: s.Perms.Company.GroupID}
+		company: s.Perms.Company.ID, group: group, companies: companies}
 }
 
 // atGroup returns the actions on a screen that the user holds through roles granted at the
@@ -129,9 +146,9 @@ type rights struct {
 
 func (q *req) rights(tx pgx.Tx) (rights, error) { return q.rightsOn(tx, ResUnit) }
 
-// tx runs fn under the row policies of this company, which limit units to its group.
+// tx runs fn under the row policies of the companies in this request, which limit units to the group.
 func (h *Handler) tx(q *req, fn func(pgx.Tx) error) error {
-	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, nil, fn)
+	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, q.companies, nil, fn)
 }
 
 func (q *req) audit(tx pgx.Tx, action, id string, details map[string]any) {
@@ -150,6 +167,29 @@ type masterCard struct {
 	// Blocked: active entries not available for new use because their parent or unit is inactive.
 	Blocked int    `json:"blocked"`
 	Can     rights `json:"can"`
+}
+
+// session is the group master's own permission list, so the screens can open with no company chosen.
+func (h *Handler) session(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	var name string
+	err := h.tx(q, func(tx pgx.Tx) error {
+		return tx.QueryRow(q.ctx, `SELECT name FROM company_groups WHERE id = $1`, q.group).Scan(&name)
+	})
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	perms := map[string][]string{}
+	for _, res := range masterResources() {
+		if names := q.perms.Grants[res].Names(); len(names) > 0 {
+			perms[res] = names
+		}
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"group":       map[string]any{"id": q.group, "name": name},
+		"permissions": perms,
+	})
 }
 
 func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -255,10 +295,7 @@ func (h *Handler) listUnits(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusBadRequest, "bad_search", fmt.Sprintf("Search with up to %d characters of text.", MaxSearch))
 		return
 	}
-	from, to, ok := createdRange(w, r.URL.Query())
-	if !ok {
-		return
-	}
+	from, to := httpx.ListDates(r)
 	var list []Unit
 	var can rights
 	err := h.tx(q, func(tx pgx.Tx) error {
@@ -268,7 +305,9 @@ func (h *Handler) listUnits(w http.ResponseWriter, r *http.Request) {
 			  FROM units_of_measure u`+unitUsesJoin+`
 			 WHERE u.group_id = $1
 			   AND ($2 = 'all' OR u.is_active = ($2 = 'active'))
-			   AND ($3 = '' OR u.code ILIKE $3 || '%' OR u.name ILIKE '%' || $3 || '%')`+createdSQL("u", "$4", "$5")+`
+			   AND ($3 = '' OR u.code ILIKE $3 || '%' OR u.name ILIKE '%' || $3 || '%')
+			   AND ($4 = '' OR (u.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $4::date)
+			   AND ($5 = '' OR (u.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $5::date)
 			 ORDER BY u.sort_order, u.code`, q.group, status, search, from, to)
 		if err != nil {
 			return err

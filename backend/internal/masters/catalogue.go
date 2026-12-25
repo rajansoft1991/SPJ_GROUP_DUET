@@ -292,10 +292,6 @@ func (h *Handler) listEntries(c catalogue) http.HandlerFunc {
 			}
 			parent = &id
 		}
-		from, to, ok := createdRange(w, v)
-		if !ok {
-			return
-		}
 		avail := availableSQL(c)
 		where := ` WHERE e.group_id = $1
 		   AND ($2 = 'all' OR ($2 = 'active' AND ` + avail + `) OR ($2 = 'inactive' AND NOT e.is_active)
@@ -310,7 +306,9 @@ func (h *Handler) listEntries(c catalogue) http.HandlerFunc {
 		} else {
 			where += ` AND $4::uuid IS NULL`
 		}
-		where += createdSQL("e", "$5", "$6")
+		from, to := httpx.ListDates(r)
+		where += ` AND ($5 = '' OR (e.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $5::date)
+		   AND ($6 = '' OR (e.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $6::date)`
 		var list []Entry
 		var total int
 		var can rights

@@ -112,7 +112,7 @@ export function BranchesView() {
 
 /** The types of business run at a branch, as small badges. */
 export function BranchTypes({ names }: { names: string[] }) {
-  if (names.length === 0) return <span className="text-[0.8125rem] text-muted-foreground">Not marked</span>;
+  if (names.length === 0) return <span className="text-[0.8125rem] text-muted-foreground">Not ready for business entries</span>;
   return (
     <div className="flex flex-wrap gap-1">
       {names.map((n) => (
@@ -127,7 +127,7 @@ export function BranchTypes({ names }: { names: string[] }) {
 const emptyAddress: Address = { line1: "", line2: "", city: "", state: "", postalCode: "" };
 
 /** The editable fields of a location, as sent and as saved. */
-type BranchForm = { code: string; name: string; kind: BranchKind; address: Address; gstin: string; isActive: boolean; typeIds: string[] };
+type BranchForm = { code: string; name: string; kind: BranchKind; address: Address; gstin: string; isActive: boolean; typeIds: string[]; allTypes: boolean };
 const sameForm = (a: BranchForm, b: BranchForm) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Adds or edits a location. base is the admin path of the list: this company's, or another company's in the group setup. */
@@ -159,6 +159,7 @@ export function BranchDialog({
   const [gstin, setGstin] = useState(branch?.gstin ?? "");
   const [isActive, setIsActive] = useState(branch?.isActive ?? true);
   const [typeIds, setTypeIds] = useState<string[]>(branch?.types.map((t) => t.id) ?? []);
+  const [allTypes, setAllTypes] = useState(false);
   const [designate, setDesignate] = useState<"make" | "convert" | null>(null);
   // The branch as the server last accepted it (ORG-01 round 2): headings, prompts and the head office
   // actions use it, so a rename, a close or a removed designation saved in place shows at once,
@@ -172,7 +173,7 @@ export function BranchDialog({
   const isHead = accepted.kind === "head_office";
   // What is saved now, to tell unsaved edits apart (ORG-01 round 1): the head office actions save
   // only the classification, so they wait until the other edits are saved or discarded.
-  const current: BranchForm = { code, name, kind, address: { ...emptyAddress, ...address }, gstin, isActive, typeIds: [...typeIds].sort() };
+  const current: BranchForm = { code, name, kind, address: { ...emptyAddress, ...address }, gstin, isActive, typeIds: [...typeIds].sort(), allTypes };
   // The latest form, read when a save answers: the answer must never stand for edits made after it was sent.
   const latest = useRef(current);
   useEffect(() => {
@@ -186,6 +187,7 @@ export function BranchDialog({
     gstin: branch?.gstin ?? "",
     isActive: branch?.isActive ?? true,
     typeIds: (branch?.types.map((t) => t.id) ?? []).sort(),
+    allTypes: false,
   }));
   const dirty = !sameForm(current, saved);
   const discard = () => {
@@ -196,6 +198,7 @@ export function BranchDialog({
     setGstin(saved.gstin);
     setIsActive(saved.isActive);
     setTypeIds(saved.typeIds);
+    setAllTypes(saved.allTypes);
     save.reset();
   };
   const save = useMutation({
@@ -205,8 +208,8 @@ export function BranchDialog({
     // confirm: the head office designations the person confirmed taking away, exactly as the server named them.
     mutationFn: ({ sent, confirm }: { sent: BranchForm; confirm: HeadRemoval[]; stay: boolean }) =>
       branch
-        ? call(`${base}/${branch.id}`, "PUT", { ...sent, confirmHeadOfficeRemoval: confirm })
-        : call(base, "POST", { code: sent.code, name: sent.name, kind: sent.kind, address: sent.address, gstin: sent.gstin, typeIds: sent.typeIds }),
+        ? call(`${base}/${branch.id}`, "PUT", { ...sent, typeIds: sent.allTypes ? [] : sent.typeIds, confirmHeadOfficeRemoval: confirm })
+        : call(base, "POST", { code: sent.code, name: sent.name, kind: sent.kind, address: sent.address, gstin: sent.gstin, typeIds: sent.allTypes ? [] : sent.typeIds, allTypes: sent.allTypes }),
     onSuccess: (_, { sent, confirm, stay }) => {
       toast.success(branch ? `${sent.name} saved.` : `${sent.name} added.`);
       refresh(true); // the branch picker in the top bar lists branches too
@@ -224,14 +227,14 @@ export function BranchDialog({
   });
   const submit = (stay: boolean, confirm: HeadRemoval[] = []) => {
     if (save.isPending) return; // one write at a time, from the button or the keyboard
-    save.mutate({ sent: { ...current, address: { ...current.address }, typeIds: [...current.typeIds] }, confirm, stay });
+    save.mutate({ sent: { ...current, address: { ...current.address }, typeIds: [...current.typeIds], allTypes: current.allTypes }, confirm, stay });
   };
   const errors = fieldErrors(save.error);
   // A new branch code is checked as it is typed (CODE-LOCK-01); an existing one is locked.
   const codeCheck = useCodeCheck("branch", code, branch ? null : `${base}/code-available`);
   const general = needsHeadConfirm(save.error)
     ? null
-    : formError(save.error, ["code", "name", "kind", "isActive", "address.line1", "address.line2", "address.city", "address.state", "address.postalCode", "gstin", "typeIds"]);
+    : formError(save.error, ["code", "name", "kind", "isActive", "address.line1", "address.line2", "address.city", "address.state", "address.postalCode", "gstin", "typeIds", "allTypes"]);
   const addr = (k: keyof Address) => (e: React.ChangeEvent<HTMLInputElement>) => setAddress((a) => ({ ...a, [k]: e.target.value }));
   // A new location is a branch unless head office is chosen on purpose. An existing location gets or
   // loses the head office designation only through Make head office or Convert to branch (ORG-01).
@@ -266,12 +269,6 @@ export function BranchDialog({
         {/* Editing waits while a save is on its way, so what is sent is what gets marked as saved. */}
         <fieldset disabled={save.isPending} className="m-0 min-w-0 space-y-4 border-0 p-0">
         {general && <Alert tone="error">{general}</Alert>}
-        {branch && branch.sharedWith.length > 0 && (
-          <Alert tone="info">
-            {branch.sharedWith.join(", ")} also work at this location. A new code, name or address changes it for them too; the kind, GSTIN and
-            whether it is open stay this company&apos;s own.
-          </Alert>
-        )}
         <div className="grid gap-4 sm:grid-cols-[8rem_minmax(0,1fr)]">
           <Field label="Code" htmlFor="br-code" error={branch ? errors.code : codeCheck.error(errors.code)} hint={branch ? CODE_LOCKED : codeHint("branch")}>
             <Input
@@ -366,13 +363,31 @@ export function BranchDialog({
           {types.length === 0 ? (
             <p className="text-[0.8125rem] text-muted-foreground">This company has no types of business yet. Add them in Group Business, Company.</p>
           ) : (
+            <>
+            {canDesignate && (
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox
+                  id="br-all-types"
+                  checked={allTypes}
+                  onCheckedChange={(v) => {
+                    const on = v === true;
+                    setAllTypes(on);
+                    if (on) setTypeIds(types.map((t) => t.id));
+                  }}
+                />
+                All types of this company now
+              </label>
+            )}
             <ul className="grid gap-2 rounded-lg border p-3 sm:grid-cols-2">
               {types.map((t) => (
                 <li key={t.id} className="flex items-center gap-2">
                   <Checkbox
                     id={`br-type-${t.id}`}
                     checked={typeIds.includes(t.id)}
-                    onCheckedChange={(v) => setTypeIds((ids) => (v === true ? [...ids, t.id] : ids.filter((x) => x !== t.id)))}
+                    onCheckedChange={(v) => {
+                      setAllTypes(false);
+                      setTypeIds((ids) => (v === true ? [...ids, t.id] : ids.filter((x) => x !== t.id)));
+                    }}
                   />
                   <label htmlFor={`br-type-${t.id}`} className="text-sm">
                     {t.name}
@@ -380,6 +395,7 @@ export function BranchDialog({
                 </li>
               ))}
             </ul>
+            </>
           )}
         </fieldset>
         <Field label="Address" htmlFor="br-line1" error={errors["address.line1"]}>

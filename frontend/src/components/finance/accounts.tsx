@@ -26,6 +26,8 @@ import { Field, Input } from "@/components/ui/form";
 import { CODE_LOCKED } from "@/lib/codes";
 import { useCompany } from "@/components/shell/context";
 import { Balance, fieldErrors, FinancePage, formatDate, formError, Loaded, Segmented, useDebounced } from "./shared";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 
 type StatusFilter = "active" | "inactive" | "all";
 
@@ -38,8 +40,12 @@ export function AccountsView() {
   const [status, setStatus] = useState<StatusFilter>("active");
   const [asOf, setAsOf] = useState("");
   const [branch, setBranch] = useState("");
+  const [range, setRange] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const q = useDebounced(search.trim());
-  const params = new URLSearchParams({ q, status: status === "all" ? "" : status });
+  const dates = resolveListDates({ range, from, to });
+  const params = new URLSearchParams({ q, status: status === "all" ? "" : status, from: dates.from, to: dates.to });
   if (asOf) params.set("asOf", asOf);
   if (!branchId && branch) params.set("branch", branch);
   const list = useFinance<AccountsResponse>(`accounts?${params}`, { keepPrevious: true });
@@ -101,6 +107,16 @@ export function AccountsView() {
                 { value: "inactive", label: "Closed" },
                 { value: "all", label: "All" },
               ]}
+            />
+            <ListDateFilter
+              range={range}
+              from={from}
+              to={to}
+              onChange={(next) => {
+                setRange(next.range);
+                setFrom(next.from);
+                setTo(next.to);
+              }}
             />
             <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
               Balances as of
@@ -188,7 +204,7 @@ export function AccountsView() {
         {branch || branchId ? " at the chosen branch" : " at every branch you can see"}. A balance underlined in amber sits on the unusual side for its
         kind of account, such as a bank account in credit.
       </p>
-      {editing && list.data && <AccountDialog account={editing === "new" ? null : editing} groups={list.data.groups} onClose={() => setEditing(null)} />}
+      {editing && list.data && <AccountDialog account={editing === "new" ? null : editing} groups={list.data.groups} branches={list.data.branches} onClose={() => setEditing(null)} />}
     </FinancePage>
   );
 }
@@ -260,19 +276,34 @@ function GroupRows({
   );
 }
 
-export function AccountDialog({ account, groups, onClose }: { account: Account | null; groups: AccountGroup[]; onClose: () => void }) {
+export function AccountDialog({ account, groups, branches = [], onClose }: { account: Account | null; groups: AccountGroup[]; branches?: { id: string; code: string; name: string }[]; onClose: () => void }) {
   const { call, refresh } = useFinanceCall();
   const [code, setCode] = useState(account?.code ?? "");
   const [name, setName] = useState(account?.name ?? "");
   const [group, setGroup] = useState(account?.group ?? "indirect_expenses");
   const [description, setDescription] = useState(account?.description ?? "");
   const [active, setActive] = useState(account?.active ?? true);
+  const [bankDraft, setBankDraft] = useState<{ ownerBranchId: string; operators: string[] } | null>(null);
   const system = !!account?.systemKey;
+  const cashBank = group === "cash_bank";
+
+  const bank = useFinance<{ ownerBranchId: string | null; operators: string[]; users: { id: string; name: string }[] }>(
+    `accounts/${account?.id}/bank`,
+    { enabled: !!account && account.group === "cash_bank" },
+  );
+  const bankUsers = bank.data?.users ?? [];
+  const ownerBranchId = bankDraft?.ownerBranchId ?? bank.data?.ownerBranchId ?? account?.ownerBranchId ?? "";
+  const operators = bankDraft?.operators ?? bank.data?.operators ?? [];
 
   const save = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const body = { code, name, group, description, active };
-      return account ? call<void>(`accounts/${account.id}`, "PUT", body) : call<{ id: string }>("accounts", "POST", body).then(() => undefined);
+      if (account) {
+        await call<void>(`accounts/${account.id}`, "PUT", body);
+        if (cashBank) await call<void>(`accounts/${account.id}/bank`, "PUT", { ownerBranchId: ownerBranchId || null, operators });
+        return;
+      }
+      await call<{ id: string }>("accounts", "POST", body);
     },
     onSuccess: () => {
       toast.success(account ? `${name} saved.` : `${code} ${name} added.`);
@@ -352,6 +383,40 @@ export function AccountDialog({ account, groups, onClose }: { account: Account |
         <Field label="Description" htmlFor="ac-desc" error={errors.description} hint="Optional: what goes in this account.">
           <Textarea id="ac-desc" rows={2} maxLength={200} value={description} onChange={(e) => setDescription(e.target.value)} />
         </Field>
+        {account && cashBank && (
+          <>
+            <Field label="Owner" htmlFor="ac-owner" hint="Company common, or one branch. A branch account cannot pay for another branch.">
+              <Select id="ac-owner" value={ownerBranchId} onChange={(e) => setBankDraft({ ownerBranchId: e.target.value, operators })}>
+                <option value="">Company common</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Operators" htmlFor="ac-operators" hint="Leave empty to keep the current payment right. Once anyone is chosen, only those users operate this account.">
+              <div id="ac-operators" className="max-h-40 space-y-1 overflow-auto rounded-lg border p-2 text-sm">
+                {bankUsers.map((u) => (
+                  <label key={u.id} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={operators.includes(u.id)}
+                      onChange={(e) =>
+                        setBankDraft({
+                          ownerBranchId,
+                          operators: e.target.checked ? [...operators, u.id] : operators.filter((id) => id !== u.id),
+                        })
+                      }
+                    />
+                    {u.name}
+                  </label>
+                ))}
+                {bankUsers.length === 0 && <p className="text-muted-foreground">No users to list yet.</p>}
+              </div>
+            </Field>
+          </>
+        )}
         {account && (
           <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
             <div>

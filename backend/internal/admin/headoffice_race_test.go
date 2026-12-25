@@ -82,8 +82,8 @@ func (o *raceOrg) state(company uuid.UUID, loc string) string {
 	o.t.Helper()
 	var kind string
 	var active bool
-	if err := o.pool.QueryRow(context.Background(), `SELECT kind, is_active FROM branches WHERE company_id = $1 AND location_id = $2`,
-		company, o.loc[loc]).Scan(&kind, &active); err != nil {
+	if err := o.pool.QueryRow(context.Background(), `SELECT kind, is_active FROM branches WHERE company_id = $1 AND code = $2`,
+		company, loc).Scan(&kind, &active); err != nil {
 		return "none"
 	}
 	if !active {

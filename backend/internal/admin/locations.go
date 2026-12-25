@@ -14,7 +14,6 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/codes"
-	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 )
 
@@ -48,8 +47,18 @@ type groupLocation struct {
 }
 
 // groupLocations lists the group's locations with the companies that have a branch there.
-func (h *Handler) groupLocations(ctx context.Context, group uuid.UUID) ([]*groupLocation, error) {
-	rows, err := h.pool.Query(ctx, `SELECT id, company_id, code, name, address FROM locations
+func (h *Handler) groupLocations(q *req) ([]*groupLocation, error) {
+	var list []*groupLocation
+	err := h.inGroup(q, func(tx pgx.Tx) error {
+		var err error
+		list, err = readGroupLocations(q.ctx, tx, q.nodes.group.ID)
+		return err
+	})
+	return list, err
+}
+
+func readGroupLocations(ctx context.Context, db rowQuerier, group uuid.UUID) ([]*groupLocation, error) {
+	rows, err := db.Query(ctx, `SELECT id, company_id, code, name, address FROM locations
 		WHERE group_id = $1 AND deleted_at IS NULL AND retired_at IS NULL ORDER BY name, code`, group)
 	if err != nil {
 		return nil, err
@@ -71,7 +80,7 @@ func (h *Handler) groupLocations(ctx context.Context, group uuid.UUID) ([]*group
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err = h.pool.Query(ctx, `
+	rows, err = db.Query(ctx, `
 		SELECT b.location_id, c.id, c.short_name, b.id, b.kind, b.is_active,
 		       COALESCE((SELECT array_agg(t.name ORDER BY t.name) FROM branch_business_types bt JOIN business_types t ON t.id = bt.business_type_id
 		                  WHERE bt.branch_id = b.id), '{}')
@@ -342,7 +351,7 @@ func (h *Handler) createLocation(w http.ResponseWriter, r *http.Request) {
 		owners = slices.Compact(owners)
 	}
 	ids := make([]uuid.UUID, 0, len(owners))
-	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+	err := h.inGroup(q, func(tx pgx.Tx) error {
 		if err := lockCompanies(q.ctx, tx, in.CompanyIDs); err != nil {
 			return err
 		}
@@ -389,8 +398,10 @@ func (h *Handler) locationInGroup(w http.ResponseWriter, r *http.Request, q *req
 		return uuid.Nil, "", "", false
 	}
 	var code, name string
-	err := h.pool.QueryRow(q.ctx, `SELECT code, name FROM locations WHERE id = $1 AND group_id = $2 AND deleted_at IS NULL AND retired_at IS NULL`,
-		id, q.nodes.group.ID).Scan(&code, &name)
+	err := h.inGroup(q, func(tx pgx.Tx) error {
+		return tx.QueryRow(q.ctx, `SELECT code, name FROM locations WHERE id = $1 AND group_id = $2 AND deleted_at IS NULL AND retired_at IS NULL`,
+			id, q.nodes.group.ID).Scan(&code, &name)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		httpx.Fail(w, http.StatusNotFound, "not_found", "Location not found.")
 		return uuid.Nil, "", "", false
@@ -458,7 +469,7 @@ func (h *Handler) updateLocation(w http.ResponseWriter, r *http.Request) {
 		invalid(w, f)
 		return
 	}
-	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error { return changeLocation(q, tx, id, in.Code, oldName, in.Name, in.Address) })
+	err := h.inGroup(q, func(tx pgx.Tx) error { return changeLocation(q, tx, id, in.Code, oldName, in.Name, in.Address) })
 	if err != nil {
 		writeLocationErr(w, r, err)
 		return
@@ -486,7 +497,7 @@ func (h *Handler) deleteLocation(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusConflict, "in_use", "A company has used this location, so it stays. Take it away from the companies to close it there.")
 		return
 	}
-	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+	err := h.inGroup(q, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(q.ctx, `UPDATE locations SET deleted_at = now(), deleted_by = $2 WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
@@ -535,7 +546,7 @@ func (h *Handler) mapLocationCompanies(w http.ResponseWriter, r *http.Request, q
 		}
 		return
 	}
-	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+	err := h.inGroup(q, func(tx pgx.Tx) error {
 		// Every company of the group, locked in id order before anything is read.
 		rows, err := tx.Query(q.ctx, `SELECT id FROM companies WHERE group_id = $1 ORDER BY id FOR UPDATE`, q.nodes.group.ID)
 		if err != nil {
@@ -617,7 +628,7 @@ func (h *Handler) mapCompanyLocations(w http.ResponseWriter, r *http.Request, q 
 	if !ok {
 		return
 	}
-	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+	err := h.inGroup(q, func(tx pgx.Tx) error {
 		if err := lockCompany(q.ctx, tx, company); err != nil {
 			return err
 		}

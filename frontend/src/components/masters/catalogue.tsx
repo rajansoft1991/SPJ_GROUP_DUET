@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { GROUP_FY_START, PeriodFilter, useListPeriod } from "@/components/ui/period-filter";
 import { confirmLeave, useUnsavedChanges } from "@/lib/unsaved";
 import { useMutation } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, History, Pencil, Plus, Tags } from "lucide-react";
@@ -15,9 +14,12 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
-import { useCompany } from "@/components/shell/context";
-import { AdminPage, Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
+import { Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
 import { rightsLabel } from "./dashboard";
+import { MasterPage } from "./frame";
+import { useMasterScope } from "./scope";
 
 /**
  * One UM-01 master (Product Group, Product Sub-Group, Product Category, Manufacturer or Packing
@@ -26,17 +28,16 @@ import { rightsLabel } from "./dashboard";
  */
 export function CatalogueView({ catalogueKey }: { catalogueKey: string }) {
   const spec = catalogue(catalogueKey);
-  const { href } = useCompany();
+  const { href } = useMasterScope();
   return (
-    <AdminPage
+    <MasterPage
       resource={spec.resource}
-      section="Masters"
       title={spec.title}
       description={spec.description}
       crumbs={[{ label: "Master Dashboard", href: href("masters") }, { label: spec.title }]}
     >
       <CatalogueBody spec={spec} />
-    </AdminPage>
+    </MasterPage>
   );
 }
 
@@ -47,10 +48,11 @@ function CatalogueBody({ spec }: { spec: CatalogueSpec }) {
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [parent, setParent] = useState("");
-  const { period, setParams } = useListPeriod(GROUP_FY_START, () => setPage(1));
-  const params = new URLSearchParams({ status, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE) });
-  if (period.from) params.set("from", period.from);
-  if (period.to) params.set("to", period.to);
+  const [range, setRange] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const dates = resolveListDates({ range, from, to });
+  const params = new URLSearchParams({ status, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE), from: dates.from, to: dates.to });
   if (spec.kind === "sub" && parent) params.set("parent", parent);
   const query = useMasters<CatalogueResponse>(`${spec.key}?${params}`);
   const parents = useMasters<{ productGroups: MasterRef[] }>(`${spec.key}/parents`, spec.kind === "sub");
@@ -88,7 +90,17 @@ function CatalogueBody({ spec }: { spec: CatalogueSpec }) {
               setPage(1);
             }}
           />
-          <PeriodFilter period={period} fyStart={GROUP_FY_START} setParams={setParams} />
+          <ListDateFilter
+            range={range}
+            from={from}
+            to={to}
+            onChange={(next) => {
+              setRange(next.range);
+              setFrom(next.from);
+              setTo(next.to);
+              setPage(1);
+            }}
+          />
           {spec.kind === "sub" && (
             <Select
               aria-label="Filter by product group"

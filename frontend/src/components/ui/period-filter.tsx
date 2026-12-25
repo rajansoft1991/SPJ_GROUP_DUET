@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/controls";
@@ -10,23 +9,6 @@ import { fyChoices, indiaToday, nextReset, PERIOD_PRESETS, presetLabel, resolveP
 /** Reads a list's period from its address. */
 export function usePeriod(get: (k: string) => string, fyStart: number): ResolvedPeriod {
   return resolvePeriod({ period: get("period"), fy: get("fy"), from: get("from"), to: get("to") }, fyStart);
-}
-
-/**
- * The group's own April to March calendar, in India's time: Universal Master View Lists use it
- * whatever companies are chosen (Rajan's decision 2-A, 22 Dec 2026).
- */
-export const GROUP_FY_START = 4;
-
-/** A list's period kept in the screen's own state, for lists whose filters are not in the address. */
-export function useListPeriod(fyStart: number, onChange?: () => void) {
-  const [params, setPeriodParams] = useState<Record<string, string>>({});
-  const period = usePeriod((k) => params[k] ?? "", fyStart);
-  const setParams = (next: Record<string, string>) => {
-    setPeriodParams((p) => ({ ...p, ...next }));
-    onChange?.();
-  };
-  return { period, setParams };
 }
 
 const formatDay = (s: string) => (s ? s.split("-").reverse().join("-") : "");
@@ -40,10 +22,13 @@ export function PeriodFilter({
   period,
   fyStart,
   setParams,
+  exclude = [],
 }: {
   period: ResolvedPeriod;
   fyStart: number;
   setParams: (next: Record<string, string>) => void;
+  /** Presets this list does not offer (the Day Book has no All Dates: it reads at most a year). */
+  exclude?: PeriodPreset[];
 }) {
   const today = indiaToday();
   const choose = (preset: PeriodPreset) => {
@@ -54,7 +39,7 @@ export function PeriodFilter({
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Select aria-label="Period" className="w-52 [&_select]:h-9" value={period.preset} onChange={(e) => choose(e.target.value as PeriodPreset)}>
-        {PERIOD_PRESETS.map((p) => (
+        {PERIOD_PRESETS.filter((p) => !exclude.includes(p.value)).map((p) => (
           <option
             key={p.value}
             value={p.value}

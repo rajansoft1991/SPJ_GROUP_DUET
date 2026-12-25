@@ -104,7 +104,9 @@ const employeeFrom = `
 	WHERE ($1 = '' OR e.name ILIKE '%' || $1 || '%' OR e.code ILIKE $1 || '%' OR e.designation ILIKE '%' || $1 || '%'
 	       OR e.department ILIKE '%' || $1 || '%' OR e.phone LIKE '%' || $1 || '%')
 	  AND ($2 = 'all' OR (e.leaving_date IS NULL OR e.leaving_date >= current_date) = ($2 = 'active'))
-	  AND ($3::uuid IS NULL OR e.branch_id = $3)`
+	  AND ($3::uuid IS NULL OR e.branch_id = $3)
+	  AND ($4 = '' OR (e.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $4::date)
+	  AND ($5 = '' OR (e.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $5::date)`
 
 func (h *Handler) listEmployees(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
@@ -120,7 +122,8 @@ func (h *Handler) listEmployees(w http.ResponseWriter, r *http.Request) {
 	page, _ := strconv.Atoi(v.Get("page"))
 	page = max(page, 1)
 	const size = 50
-	args := []any{search, status, q.pickBranch(v.Get("branch"))}
+	from, to := httpx.ListDates(r)
+	args := []any{search, status, q.pickBranch(v.Get("branch")), from, to}
 	var list []employee
 	var total int
 	var departments []string
@@ -128,7 +131,7 @@ func (h *Handler) listEmployees(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(q.ctx, `SELECT count(*) `+employeeFrom, args...).Scan(&total); err != nil {
 			return err
 		}
-		rows, err := tx.Query(q.ctx, `SELECT `+employeeCols+employeeFrom+` ORDER BY e.name LIMIT $4 OFFSET $5`,
+		rows, err := tx.Query(q.ctx, `SELECT `+employeeCols+employeeFrom+` ORDER BY e.name LIMIT $6 OFFSET $7`,
 			append(args, size, (page-1)*size)...)
 		if err != nil {
 			return err
@@ -574,7 +577,8 @@ func (h *Handler) exportEmployees(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	var list []employee
 	err := h.tx(q, resEmployee, authz.Download, func(tx pgx.Tx) error {
-		rows, err := tx.Query(q.ctx, `SELECT `+employeeCols+employeeFrom+` ORDER BY e.name`, "", "all", q.pickBranch(r.URL.Query().Get("branch")))
+		from, to := httpx.ListDates(r)
+		rows, err := tx.Query(q.ctx, `SELECT `+employeeCols+employeeFrom+` ORDER BY e.name`, "", "all", q.pickBranch(r.URL.Query().Get("branch")), from, to)
 		if err != nil {
 			return err
 		}

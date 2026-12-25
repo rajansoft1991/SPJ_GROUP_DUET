@@ -58,8 +58,9 @@ type Endpoint struct {
 	// Access is public, session, password-current (session and no pending password change) or
 	// mfa-ready (also two-step sign-in set up when required). It must match the router.
 	Access string `json:"access"`
-	// Scope is none or company (/c/{companyID}: the user must hold a grant on the company; an
-	// X-Branch-ID header must name a branch they may work in). It must match the router.
+	// Scope is none, company (/c/{companyID}: the user must hold a grant on the company; an
+	// X-Branch-ID header must name a branch they may work in) or group (/g/{groupID}: the user
+	// must be able to open at least one company of that group). It must match the router.
 	Scope      string     `json:"scope"`
 	Permission string     `json:"permission"`
 	Request    string     `json:"request,omitempty"` // schema of the JSON body

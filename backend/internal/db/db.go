@@ -20,6 +20,28 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
+type workingYearKey struct{}
+
+// WithWorkingYear records the financial year the user is working in.
+func WithWorkingYear(ctx context.Context, fy string) context.Context {
+	if fy == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, workingYearKey{}, fy)
+}
+
+// ClearWorkingYear drops the working year for a books action that names its own year,
+// such as closing or reopening that year.
+func ClearWorkingYear(ctx context.Context) context.Context {
+	return context.WithValue(ctx, workingYearKey{}, "")
+}
+
+// WorkingYear is the financial year set by WithWorkingYear, or empty.
+func WorkingYear(ctx context.Context) string {
+	s, _ := ctx.Value(workingYearKey{}).(string)
+	return s
+}
+
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
@@ -106,6 +128,48 @@ func Migrate(url string) error {
 	return recordMigrationChecksums(ctx, conn)
 }
 
+// MigrateTo moves the schema to version, up or down. Tests use it to rehearse a change against
+// the schema that existed before a later migration. The same checksum guard as Migrate applies.
+func MigrateTo(url string, version int64) error {
+	sqlDB, err := sql.Open("pgx", url)
+	if err != nil {
+		return err
+	}
+	defer sqlDB.Close()
+	goose.SetBaseFS(migrations)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, migrateLockKey); err != nil {
+		return err
+	}
+	defer conn.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, migrateLockKey)
+	if err := refuseEditedMigrations(ctx, conn); err != nil {
+		return err
+	}
+	current, err := goose.GetDBVersion(sqlDB)
+	if err != nil {
+		return err
+	}
+	switch {
+	case version > current:
+		err = goose.UpTo(sqlDB, "migrations", version)
+	case version < current:
+		err = goose.DownTo(sqlDB, "migrations", version)
+	}
+	if err != nil {
+		return err
+	}
+	return recordMigrationChecksums(ctx, conn)
+}
+
 // txGuards holds, per connection pool, a check that runs first in every transaction WithTx opens
 // on that pool (B05 F26). main registers auth.RecheckInTx for the serving pool, so a signed-in
 // user's rights and session are read again inside the transaction and a change made meanwhile on
@@ -170,6 +234,13 @@ func InCompanyTx(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID, comp
 		}
 		return fn(tx)
 	})
+}
+
+// SetCompanyIDs replaces the transaction company scope. A group transaction that creates a
+// company uses this before writing that company's location rows.
+func SetCompanyIDs(ctx context.Context, tx pgx.Tx, companyIDs []uuid.UUID) error {
+	_, err := tx.Exec(ctx, `SELECT set_config('app.company_ids', $1, true)`, uuidArray(companyIDs))
+	return err
 }
 
 func uuidArray(ids []uuid.UUID) string {

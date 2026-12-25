@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { GROUP_FY_START, PeriodFilter, useListPeriod } from "@/components/ui/period-filter";
 import { useMutation } from "@tanstack/react-query";
 import { BookOpen, ChevronLeft, ChevronRight, Download, Handshake, History, Link2, Pencil, Plus, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
@@ -20,6 +19,8 @@ import { useCompany } from "@/components/shell/context";
 import { can } from "@/lib/permissions";
 import { AdminPage, Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
 import { rightsLabel } from "./dashboard";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 
 /**
  * PARTY-01: one party list for every company of the group. One party per PAN; each GST registration
@@ -70,10 +71,11 @@ function PartyList() {
   const [approval, setApproval] = useState<"" | "pending">("");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
-  const { period, setParams } = useListPeriod(GROUP_FY_START, () => setPage(1));
-  const params = new URLSearchParams({ status, approval, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE) });
-  if (period.from) params.set("from", period.from);
-  if (period.to) params.set("to", period.to);
+  const [range, setRange] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const dates = resolveListDates({ range, from, to });
+  const params = new URLSearchParams({ status, approval, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE), from: dates.from, to: dates.to });
   const query = useMasters<PartiesResponse>(`parties?${params}`);
   const [editing, setEditing] = useState<Party | "new" | null>(null);
   const [history, setHistory] = useState<Party | null>(null);
@@ -130,7 +132,17 @@ function PartyList() {
               setPage(1);
             }}
           />
-          <PeriodFilter period={period} fyStart={GROUP_FY_START} setParams={setParams} />
+          <ListDateFilter
+            range={range}
+            from={from}
+            to={to}
+            onChange={(next) => {
+              setRange(next.range);
+              setFrom(next.from);
+              setTo(next.to);
+              setPage(1);
+            }}
+          />
         </div>
         {query.data?.can.create && (
           <Button onClick={() => setEditing("new")}>

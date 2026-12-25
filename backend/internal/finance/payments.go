@@ -300,7 +300,7 @@ func checkAllocations(p *parsedPayment, docs map[uuid.UUID]openDoc, already map[
 
 // resolvePayment checks the parsed payment against the database.
 func (h *Handler) resolvePayment(q *req, tx pgx.Tx, p *parsedPayment, action authz.Action) error {
-	branches, err := h.companyBranches(q)
+	branches, err := h.companyBranchesOn(q, tx)
 	if err != nil {
 		return err
 	}
@@ -343,6 +343,11 @@ func (h *Handler) resolvePayment(q *req, tx pgx.Tx, p *parsedPayment, action aut
 		bad["accountId"] = p.accountName + " is not a cash or bank account."
 	case !active:
 		bad["accountId"] = p.accountName + " is closed."
+	}
+	if len(bad) == 0 {
+		if err := h.checkBankUse(q, tx, p.in.AccountID, p.branch.ID); err != nil {
+			return err
+		}
 	}
 	if len(bad) == 0 {
 		ids := make([]uuid.UUID, len(p.allocs))
@@ -430,6 +435,9 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err := h.resolvePayment(q, tx, p, authz.Create); err != nil {
+			return err
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `
@@ -545,6 +553,9 @@ func (h *Handler) updatePayment(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolvePayment(q, tx, p, authz.Edit); err != nil {
 			return err
 		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `
 			UPDATE payments SET branch_id = $2, party_id = $3, party_name = $4, account_id = $5, payment_date = $6, amount = $7::numeric,
 			       mode = $8, instrument_no = NULLIF($9, ''), instrument_date = $10, reference = NULLIF($11, ''), narration = $12,
@@ -635,6 +646,9 @@ func (h *Handler) approvePayment(w http.ResponseWriter, r *http.Request) {
 		}
 		if !accActive {
 			return conflict("account_closed", accName+" can no longer take payments. Edit the draft and choose another account.")
+		}
+		if err := h.checkBankUse(q, tx, s.accountID, s.branch); err != nil {
+			return err
 		}
 		if !branchActive {
 			return conflict("branch_closed", s.branchNm+" is closed.")

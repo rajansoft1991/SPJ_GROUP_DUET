@@ -3,13 +3,22 @@
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useCompany } from "./context";
+import { useContext } from "react";
+import { CompanyContext } from "./context";
+import { GroupMastersContext } from "@/components/masters/scope";
 
 export type Crumb = { label: string; href?: string };
 
 export function Breadcrumbs({ items }: { items: Crumb[] }) {
-  const { company, href } = useCompany();
-  const all: Crumb[] = [{ label: company.name, href: href("dashboard") }, ...items];
+  const company = useContext(CompanyContext);
+  const group = useContext(GroupMastersContext);
+  const root: Crumb | null = company
+    ? { label: company.company.name, href: company.href("dashboard") }
+    : group
+      ? { label: group.name, href: `/g/${group.groupId}/masters` }
+      : null;
+  if (!root) throw new Error("Breadcrumbs must be used inside a company or a group master");
+  const all: Crumb[] = [root, ...items];
   return (
     <nav aria-label="Breadcrumb" className="crumb-bar flex min-w-0 items-center gap-1 text-[0.8125rem] text-muted-foreground">
       {all.map((c, i) => (

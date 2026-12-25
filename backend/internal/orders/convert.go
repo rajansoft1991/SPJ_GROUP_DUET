@@ -14,6 +14,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/ledger"
 	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
@@ -109,6 +110,9 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 				return conflict("party_inactive", p.Name+" is marked inactive. Make it active again before converting.")
 			}
 			target.ID, target.Status = newID, "draft"
+			if err := ledger.CheckOpen(q.ctx, tx, q.company, today); err != nil {
+				return err
+			}
 			switch k {
 			case quotation:
 				target.Type = "sales_order"

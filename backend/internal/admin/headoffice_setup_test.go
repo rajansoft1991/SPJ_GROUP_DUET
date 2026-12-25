@@ -169,10 +169,14 @@ func TestSetupHeadOfficeOnlyWhenChosen(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT group_id FROM companies WHERE id = $1`, res.CompanyID).Scan(&setupGroup); err != nil {
 		t.Fatal(err)
 	}
-	insertCompany(t, pool, uuid.New(), setupGroup, "OLDC", "Older company", uuid.Nil)
+	oldCo := uuid.New()
+	insertCompany(t, pool, oldCo, setupGroup, "OLDC", "Older company", uuid.Nil)
+	oldLoc := uuid.New()
+	poolExec(t, pool, `INSERT INTO locations (id, group_id, company_id, code, name, address) VALUES ($1, $2, $3, 'OHOF', 'Older head office', '{}')`,
+		oldLoc, setupGroup, oldCo)
 	poolExec(t, pool, `INSERT INTO branches (id, company_id, location_id, code, name, kind, address)
-		SELECT $1, c.id, b.location_id, 'OHOF', 'Older head office', 'head_office', '{}' FROM companies c, branches b WHERE c.code = 'OLDC' AND b.id = $2`,
-		uuid.New(), branchID)
+		VALUES ($1, $2, $3, 'OHOF', 'Older head office', 'head_office', '{}')`,
+		uuid.New(), oldCo, oldLoc)
 	var group uuid.UUID
 	if err := pool.QueryRow(ctx, `SELECT group_id FROM companies WHERE id = $1`, res.CompanyID).Scan(&group); err != nil {
 		t.Fatal(err)

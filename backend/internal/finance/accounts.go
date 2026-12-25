@@ -22,24 +22,65 @@ import (
 
 // account is a row of the chart with its totals over a period. Balance is debits less credits.
 type account struct {
-	ID          uuid.UUID `json:"id"`
-	Code        string    `json:"code"`
-	Name        string    `json:"name"`
-	Group       string    `json:"group"`
-	GroupName   string    `json:"groupName"`
-	Nature      string    `json:"nature"`
-	SystemKey   *string   `json:"systemKey"`
-	PartyType   string    `json:"partyType,omitempty"`
-	Active      bool      `json:"active"`
-	Description string    `json:"description"`
-	Debit       string    `json:"debit"`
-	Credit      string    `json:"credit"`
-	Balance     string    `json:"balance"`
-	Moved       bool      `json:"moved"`
-	dr, cr      int64
+	ID            uuid.UUID  `json:"id"`
+	Code          string     `json:"code"`
+	Name          string     `json:"name"`
+	Group         string     `json:"group"`
+	GroupName     string     `json:"groupName"`
+	Nature        string     `json:"nature"`
+	SystemKey     *string    `json:"systemKey"`
+	PartyType     string     `json:"partyType,omitempty"`
+	Active        bool       `json:"active"`
+	Description   string     `json:"description"`
+	Debit         string     `json:"debit"`
+	Credit        string     `json:"credit"`
+	Balance       string     `json:"balance"`
+	Moved         bool       `json:"moved"`
+	OwnerBranchID *uuid.UUID `json:"ownerBranchId,omitempty"`
+	dr, cr        int64
+	created       time.Time
 }
 
 func (a *account) net() int64 { return a.dr - a.cr }
+
+func (h *Handler) fillBankOwners(q *req, tx pgx.Tx, list []account) error {
+	rows, err := tx.Query(q.ctx, `SELECT id, owner_branch_id FROM accounts WHERE group_code = 'cash_bank' AND owner_branch_id IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	owners := map[uuid.UUID]uuid.UUID{}
+	for rows.Next() {
+		var id, br uuid.UUID
+		if err := rows.Scan(&id, &br); err != nil {
+			return err
+		}
+		owners[id] = br
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range list {
+		if br, ok := owners[list[i].ID]; ok {
+			id := br
+			list[i].OwnerBranchID = &id
+		}
+	}
+	return nil
+}
+
+func ist() *time.Location {
+	loc, err := time.LoadLocation("Asia/Kolkata")
+	if err != nil {
+		return time.FixedZone("IST", 5*3600+30*60)
+	}
+	return loc
+}
+
+func accountInListDates(a account, from, to string) bool {
+	day := a.created.In(ist()).Format("2006-01-02")
+	return (from == "" || day >= from) && (to == "" || day <= to)
+}
 
 // loadAccounts reads the chart with each account's debits and credits from `from` (nil: the
 // beginning) to `to`, at one branch or at every branch the transaction may see. A period (from
@@ -55,7 +96,7 @@ func loadAccounts(q *req, tx pgx.Tx, from *time.Time, to time.Time, branch *uuid
 		     AND ($3::uuid IS NULL OR l.branch_id = $3)
 		   GROUP BY l.account_id)
 		SELECT a.id, a.code, a.name, a.group_code, a.nature, a.system_key, a.is_active, COALESCE(a.description, ''),
-		       (COALESCE(bal.dr, 0) * 100)::bigint, (COALESCE(bal.cr, 0) * 100)::bigint, bal.account_id IS NOT NULL
+		       (COALESCE(bal.dr, 0) * 100)::bigint, (COALESCE(bal.cr, 0) * 100)::bigint, bal.account_id IS NOT NULL, a.created_at
 		  FROM accounts a LEFT JOIN bal ON bal.account_id = a.id
 		 ORDER BY a.code`, from, to, branch)
 	if err != nil {
@@ -63,7 +104,7 @@ func loadAccounts(q *req, tx pgx.Tx, from *time.Time, to time.Time, branch *uuid
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (account, error) {
 		var a account
-		err := r.Scan(&a.ID, &a.Code, &a.Name, &a.Group, &a.Nature, &a.SystemKey, &a.Active, &a.Description, &a.dr, &a.cr, &a.Moved)
+		err := r.Scan(&a.ID, &a.Code, &a.Name, &a.Group, &a.Nature, &a.SystemKey, &a.Active, &a.Description, &a.dr, &a.cr, &a.Moved, &a.created)
 		g, _ := ledger.GroupOf(a.Group)
 		a.GroupName = g.Name
 		if a.SystemKey != nil {
@@ -93,6 +134,7 @@ func (h *Handler) listAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	status := r.URL.Query().Get("status")
+	from, to := httpx.ListDates(r)
 	branch, err := h.branchFilter(q)
 	if err = noteBadBranch(bad, err); err != nil {
 		httpx.Internal(w, r, err)
@@ -120,9 +162,12 @@ func (h *Handler) listAccounts(w http.ResponseWriter, r *http.Request) {
 			if (status == "active" && !a.Active) || (status == "inactive" && a.Active) {
 				continue
 			}
+			if !accountInListDates(a, from, to) {
+				continue
+			}
 			list = append(list, a)
 		}
-		return nil
+		return h.fillBankOwners(q, tx, list)
 	})
 	if err != nil {
 		fail(w, r, err)
@@ -305,6 +350,7 @@ func (h *Handler) exportAccounts(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	bad := map[string]string{}
 	asOf := dateParam(r, "asOf", tax.Today(), bad)
+	from, to := httpx.ListDates(r)
 	if len(bad) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the filters.", bad)
 		return
@@ -328,6 +374,13 @@ func (h *Handler) exportAccounts(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		kept := list[:0]
+		for _, a := range list {
+			if accountInListDates(a, from, to) {
+				kept = append(kept, a)
+			}
+		}
+		list = kept
 		for _, a := range list {
 			drB, crB := split(a.net())
 			status := "Active"
@@ -365,6 +418,7 @@ var sourceLabels = map[string]string{
 	ledger.SourceCreditNote: "Credit note", ledger.SourceDebitNote: "Debit note", ledger.SourceReceipt: "Goods receipt",
 	ledger.SourcePayroll: "Payroll run", ledger.SourceProduction: "Production order",
 	ledger.SourcePOSSale: "Counter sale", ledger.SourcePOSSession: "Cash session",
+	ledger.SourceAllocation: "Expense allocation",
 }
 
 // ---- Account ledger ----
@@ -434,11 +488,11 @@ func (h *Handler) readLedger(q *req, tx pgx.Tx, id uuid.UUID, from, to time.Time
 	}
 	rows, err := tx.Query(q.ctx, `
 		SELECT to_char(e.entry_date, 'YYYY-MM-DD'), e.id, e.entry_no, e.source, e.source_id, e.narration, COALESCE(l.narration, ''),
-		       l.party_id, COALESCE(c.name, s.name, ''), b.id, b.code, b.name,
+		       l.party_id, COALESCE(c.name, s.name, ''), COALESCE(b.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(b.code, 'CO'), COALESCE(b.name, 'Company common'),
 		       (l.debit * 100)::bigint, (l.credit * 100)::bigint, e.reversal_of IS NOT NULL, e.status
 		  FROM journal_lines l
 		  JOIN journal_entries e ON e.id = l.entry_id
-		  JOIN branches b ON b.id = l.branch_id
+		  LEFT JOIN branches b ON b.id = l.branch_id
 		  LEFT JOIN customers c ON l.party_type = 'customer' AND c.id = l.party_id
 		  LEFT JOIN suppliers s ON l.party_type = 'supplier' AND s.id = l.party_id
 		 WHERE `+where+` AND e.entry_date BETWEEN $4 AND $5

@@ -337,7 +337,7 @@ func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	locs, err := h.groupLocations(q.ctx, gid)
+	locs, err := h.groupLocations(q)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -990,11 +990,19 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		taxID = &in.TaxID
 	}
 	id, branchID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+	scope, err := h.groupCompanyIDs(q)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	err = db.InCompanyTx(q.ctx, h.pool, q.p.UserID, scope, nil, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO companies (id, group_id, code, legal_name, short_name, tax_id, base_currency, fiscal_year_start)
 			VALUES ($1, $2, $3, $4, $5, $6, 'INR', $7)`,
 			id, q.nodes.group.ID, in.Code, in.LegalName, in.ShortName, taxID, in.FiscalYearStart); err != nil {
+			return err
+		}
+		if err := db.SetCompanyIDs(q.ctx, tx, append(scope, id)); err != nil {
 			return err
 		}
 		if err := writeTypes(q, tx, id, in.companyTypesInput); err != nil {

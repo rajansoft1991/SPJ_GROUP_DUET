@@ -15,6 +15,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
+	"spjerp/internal/ledger"
 	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
@@ -410,6 +411,9 @@ func (h *Handler) create(k *kind) http.HandlerFunc {
 }
 
 func insertOrder(q *req, tx pgx.Tx, k *kind, id uuid.UUID, p *parsedOrder, key *uuid.UUID, source *uuid.UUID) error {
+	if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
+		return err
+	}
 	t := p.totals
 	if _, err := tx.Exec(q.ctx, `
 		INSERT INTO orders (id, company_id, branch_id, business_type_id, kind, order_date, until_date, `+partyColumn(k)+`, party,
@@ -497,6 +501,9 @@ func (h *Handler) update(k *kind) http.HandlerFunc {
 			if err := h.resolve(q, tx, k, p, authz.Edit); err != nil {
 				return err
 			}
+			if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
+				return err
+			}
 			t := p.totals
 			if _, err := tx.Exec(q.ctx, `
 				UPDATE orders SET branch_id = $2, business_type_id = $3, order_date = $4, until_date = $5, `+partyColumn(k)+` = $6,
@@ -551,6 +558,9 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 				return err
 			}
 			if err := opscope.CheckLimit(q.perms, k.resource, s.branch, s.typeID, s.total); err != nil {
+				return err
+			}
+			if err := ledger.CheckOpen(q.ctx, tx, q.company, s.date); err != nil {
 				return err
 			}
 			var startMonth int
