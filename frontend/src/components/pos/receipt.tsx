@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { QRCodeSVG } from "qrcode.react";
 import { formatAmount, formatFixed, parseFixed, stateName, trimZeros, usePOS, usePOSCall, type SaleResponse } from "@/lib/pos";
+import { taxLabel, usesGST } from "@/lib/documents";
 import { formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Alert } from "@/components/ui/display";
@@ -189,15 +190,17 @@ export function ReceiptPaper({ d, copy }: { d: SaleResponse; copy: number }) {
       <table className="w-full">
         <thead>
           <tr>
-            <th className="text-left font-semibold">GST</th>
+            <th className="text-left font-semibold">{usesGST(s.date) ? "GST" : "Tax"}</th>
             <th className="text-right font-semibold">Taxable</th>
             {inter ? (
-              <th className="text-right font-semibold">IGST</th>
-            ) : (
+              <th className="text-right font-semibold">{taxLabel(s.date, false)}</th>
+            ) : usesGST(s.date) ? (
               <>
                 <th className="text-right font-semibold">CGST</th>
                 <th className="text-right font-semibold">SGST</th>
               </>
+            ) : (
+              <th className="text-right font-semibold">VAT</th>
             )}
           </tr>
         </thead>
@@ -208,17 +211,19 @@ export function ReceiptPaper({ d, copy }: { d: SaleResponse; copy: number }) {
               <td className="text-right">{m(r.taxable)}</td>
               {inter ? (
                 <td className="text-right">{m(r.igst)}</td>
-              ) : (
+              ) : usesGST(s.date) ? (
                 <>
                   <td className="text-right">{m(r.cgst)}</td>
                   <td className="text-right">{m(r.sgst)}</td>
                 </>
+              ) : (
+                <td className="text-right">{m(r.cgst)}</td>
               )}
             </tr>
           ))}
         </tbody>
       </table>
-      <p className="mt-1">Prices include GST. Place of supply: {stateName(s.placeOfSupply) || d.company.state || s.branch}.</p>
+      <p className="mt-1">Prices include tax. Place of supply: {stateName(s.placeOfSupply) || d.company.state || s.branch}.</p>
       {d.einvoice && (
         <>
           <div className={dash} />

@@ -12,7 +12,9 @@ import {
   amountInWords,
   computeLineOn,
   taxLabel,
+  taxRateHeading,
   usesGST,
+  withTaxHeading,
   computeTotals,
   formatAmount,
   formatFixed,
@@ -491,7 +493,7 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
       <Card className="overflow-visible">
         <CardHeader
           title="Lines"
-          description="Pick an item or type a description. Amounts are before GST; the totals below add it."
+          description="Pick an item or type a description. Amounts are before tax; the totals below add it."
           action={
             <Button type="button" variant="outline" size="sm" onClick={() => setLines((ls) => [...ls, blankLine()])} disabled={lines.length >= 200}>
               <Plus />
@@ -511,9 +513,9 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
                 <th className="w-20 px-2 py-2 font-medium">Unit</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
                 <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
-                <th className="w-24 px-2 py-2 font-medium">GST</th>
+                <th className="w-24 px-2 py-2 font-medium">{taxRateHeading(orderDate)}</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
-                <th className="w-28 px-2 py-2 text-right font-medium">With GST</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">{withTaxHeading(orderDate)}</th>
                 <th className="w-10 px-1 py-2">
                   <span className="sr-only">Remove</span>
                 </th>
@@ -614,7 +616,7 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
                     </td>
                     <td className="px-2 py-1.5">
                       <Select
-                        aria-label={`Line ${i + 1} GST rate`}
+                        aria-label={`Line ${i + 1} ${taxRateHeading(orderDate)} rate`}
                         className="[&_select]:h-9 [&_select]:text-[0.8125rem]"
                         value={l.gstRate}
                         aria-invalid={!!lineError(i, "gstRate")}

@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { can } from "@/lib/permissions";
 import { formatAmount, formatFixed, RETURN_STATUS_LABEL, SALE_STATUS_LABEL, SALE_TONE, stateName, sumMoney, trimZeros, usePOS, usePOSCall, type ReturnsResponse, type SaleResponse } from "@/lib/pos";
+import { taxLabel, taxRateHeading, usesGST } from "@/lib/documents";
 import { formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { FormDialog, Textarea } from "@/components/ui/controls";
@@ -102,7 +103,7 @@ function Detail({ data }: { data: SaleResponse }) {
             <Info label="Customer" value={s.customerName || "Walk-in"} />
             <Info label="Mobile" value={s.customerPhone || "—"} />
             {s.customerGstin && <Info label="Buyer's GSTIN" value={s.customerGstin} />}
-            <Info label="Place of supply" value={`${stateName(s.placeOfSupply) || s.placeOfSupply}${inter ? " (IGST)" : ""}`} />
+            <Info label="Place of supply" value={`${stateName(s.placeOfSupply) || s.placeOfSupply}${inter ? ` (${taxLabel(s.date, false)})` : ""}`} />
             <Info label="Date" value={formatDate(s.date)} />
             <Info
               label="Session"
@@ -123,7 +124,7 @@ function Detail({ data }: { data: SaleResponse }) {
                   <th className="px-2 py-2.5 text-right font-medium">Price</th>
                   <th className="px-2 py-2.5 text-right font-medium">Disc</th>
                   <th className="px-2 py-2.5 text-right font-medium">Taxable</th>
-                  <th className="px-2 py-2.5 text-right font-medium">GST</th>
+                  <th className="px-2 py-2.5 text-right font-medium">{taxRateHeading(s.date)}</th>
                   <th className="px-4 py-2.5 text-right font-medium">Amount</th>
                 </tr>
               </thead>
@@ -164,12 +165,14 @@ function Detail({ data }: { data: SaleResponse }) {
               <dl className="space-y-1.5 text-sm">
                 <Line label="Taxable value" value={s.subtotal} />
                 {inter ? (
-                  <Line label="IGST" value={s.igst} />
-                ) : (
+                  <Line label={taxLabel(s.date, false)} value={s.igst} />
+                ) : usesGST(s.date) ? (
                   <>
                     <Line label="CGST" value={s.cgst} />
                     <Line label="SGST" value={s.sgst} />
                   </>
+                ) : (
+                  <Line label="VAT" value={s.cgst} />
                 )}
                 {Number(s.roundOff) !== 0 && <Line label="Round off" value={s.roundOff} />}
                 <div className="flex justify-between border-t pt-2 text-base font-semibold">

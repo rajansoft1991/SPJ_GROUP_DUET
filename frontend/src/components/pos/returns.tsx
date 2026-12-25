@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
 import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
 import { can } from "@/lib/permissions";
+import { taxLabel, taxRateHeading, usesGST } from "@/lib/documents";
 import {
   formatAmount, formatFixed, RETURN_STATUS_LABEL, stateName, sumMoney, trimZeros, usePOS, usePOSCall,
   type ReturnResponse, type ReturnsResponse, type ReturnStatus,
@@ -249,7 +250,7 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
                   <th className="px-2 py-2.5 text-right font-medium">Qty</th>
                   <th className="px-2 py-2.5 text-right font-medium">Price</th>
                   <th className="px-2 py-2.5 text-right font-medium">Taxable</th>
-                  <th className="px-2 py-2.5 text-right font-medium">GST</th>
+                  <th className="px-2 py-2.5 text-right font-medium">{taxRateHeading(r.date)}</th>
                   <th className="px-4 py-2.5 text-right font-medium">Amount</th>
                 </tr>
               </thead>
@@ -286,11 +287,13 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
           <CardBody>
             <dl className="space-y-1.5 text-sm text-muted-foreground">
               <Row label="Taxable value" value={r.subtotal} />
-              {inter ? <Row label="IGST" value={r.igst} /> : (
+              {inter ? <Row label={taxLabel(r.date, false)} value={r.igst} /> : usesGST(r.date) ? (
                 <>
                   <Row label="CGST" value={r.cgst} />
                   <Row label="SGST" value={r.sgst} />
                 </>
+              ) : (
+                <Row label="VAT" value={r.cgst} />
               )}
               {Number(r.roundOff) !== 0 && <Row label="Round off" value={r.roundOff} />}
               <div className="flex justify-between border-t pt-2 text-base font-semibold text-foreground">
@@ -409,10 +412,10 @@ function CreditNotePaper({ d }: { d: ReturnResponse }) {
       </div>
       {inter ? (
         <div className="flex justify-between">
-          <span>IGST</span>
+          <span>{taxLabel(r.date, false)}</span>
           <span>{formatAmount(r.igst)}</span>
         </div>
-      ) : (
+      ) : usesGST(r.date) ? (
         <>
           <div className="flex justify-between">
             <span>CGST</span>
@@ -423,6 +426,11 @@ function CreditNotePaper({ d }: { d: ReturnResponse }) {
             <span>{formatAmount(r.sgst)}</span>
           </div>
         </>
+      ) : (
+        <div className="flex justify-between">
+          <span>VAT</span>
+          <span>{formatAmount(r.cgst)}</span>
+        </div>
       )}
       <div className="flex justify-between text-[10pt] font-bold">
         <span>REFUND</span>

@@ -13,7 +13,9 @@ import {
   computeLineOn,
   computeTotals,
   taxLabel,
+  taxRateHeading,
   usesGST,
+  withTaxHeading,
   formatAmount,
   formatFixed,
   parseFixed,
@@ -509,7 +511,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
       <Card className="overflow-visible">
         <CardHeader
           title="Lines"
-          description="Pick an item or type a description. Rates are before GST, as on the supplier's invoice."
+          description="Pick an item or type a description. Rates are before tax, as on the supplier's invoice."
           action={
             <Button type="button" variant="outline" size="sm" onClick={() => setLines((ls) => [...ls, blankLine()])} disabled={lines.length >= 200}>
               <Plus />
@@ -529,9 +531,9 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                 <th className="w-20 px-2 py-2 font-medium">Unit</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
                 <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
-                <th className="w-24 px-2 py-2 font-medium">GST</th>
+                <th className="w-24 px-2 py-2 font-medium">{taxRateHeading(invoiceDate || billDate)}</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
-                <th className="w-28 px-2 py-2 text-right font-medium">With GST</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">{withTaxHeading(invoiceDate || billDate)}</th>
                 <th className="w-10 px-1 py-2">
                   <span className="sr-only">Remove</span>
                 </th>
@@ -638,7 +640,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                     </td>
                     <td className="px-2 py-1.5">
                       <Select
-                        aria-label={`Line ${i + 1} GST rate`}
+                        aria-label={`Line ${i + 1} ${taxRateHeading(invoiceDate || billDate)} rate`}
                         className="[&_select]:h-9 [&_select]:text-[0.8125rem]"
                         value={rateOf(l)}
                         disabled={noGst}

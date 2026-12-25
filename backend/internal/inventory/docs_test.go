@@ -69,21 +69,26 @@ func TestTransferRoute(t *testing.T) {
 	ran := branchInfo{Name: "Ranchi", StateCode: "20", GSTIN: "20AAACS7788K1Z3", Active: true}
 	jam := branchInfo{Name: "Jamshedpur", StateCode: "20", GSTIN: "20AAACS7788K1Z3", Active: true}
 	pat := branchInfo{Name: "Patna", StateCode: "10", GSTIN: "10AAACS7788K1Z9", Active: true}
-	if inter, err := transferRoute(ran, jam); err != nil || inter {
+	gst := tax.GSTStart
+	vat := tax.GSTStart.AddDate(0, 0, -1)
+	if inter, err := transferRoute(ran, jam, gst); err != nil || inter {
 		t.Errorf("same state: %v %v", inter, err)
 	}
-	if inter, err := transferRoute(ran, pat); err != nil || !inter {
+	if inter, err := transferRoute(ran, pat, gst); err != nil || !inter {
 		t.Errorf("another state with GSTINs is a tax invoice: %v %v", inter, err)
 	}
 	noGSTIN := pat
 	noGSTIN.GSTIN = ""
-	if _, err := transferRoute(ran, noGSTIN); err == nil {
+	if _, err := transferRoute(ran, noGSTIN, gst); err == nil {
 		t.Error("another state without a GSTIN must be refused")
 	}
-	if _, err := transferRoute(ran, branchInfo{Name: "New", Active: true}); err == nil {
+	if inter, err := transferRoute(ran, noGSTIN, vat); err != nil || inter {
+		t.Errorf("before GST an interstate transfer needs no GSTIN and is not a tax invoice: %v %v", inter, err)
+	}
+	if _, err := transferRoute(ran, branchInfo{Name: "New", Active: true}, gst); err == nil {
 		t.Error("a branch without a state must be refused")
 	}
-	if _, err := transferRoute(ran, branchInfo{Name: "Closed", StateCode: "20"}); err == nil {
+	if _, err := transferRoute(ran, branchInfo{Name: "Closed", StateCode: "20"}, gst); err == nil {
 		t.Error("a closed branch must be refused")
 	}
 }

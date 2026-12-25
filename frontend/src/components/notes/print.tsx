@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Printer } from "lucide-react";
-import { amountInWords, formatAmount, NOTE_KINDS, noteHref, parseFixed, taxLabel, trimZeros, usesGST, useNotes, type NoteKind, type NoteKindKey, type NotePrint } from "@/lib/notes";
+import { amountInWords, formatAmount, NOTE_KINDS, noteHref, parseFixed, taxLabel, taxRateHeading, trimZeros, usesGST, useNotes, type NoteKind, type NoteKindKey, type NotePrint } from "@/lib/notes";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Alert } from "@/components/ui/display";
@@ -141,14 +141,18 @@ function Paper({ k, d }: { k: NoteKind; d: NotePrint }) {
               <th className={cn(th, "text-right")}>Qty</th>
               <th className={cn(th, "text-right")}>Rate</th>
               <th className={cn(th, "text-right")}>Taxable</th>
-              <th className={cn(th, "text-right")}>GST %</th>
+              <th className={cn(th, "text-right")}>{taxRateHeading(n.document.date)} %</th>
               {intra ? (
-                <>
-                  <th className={cn(th, "text-right")}>CGST</th>
-                  <th className={cn(th, "text-right")}>SGST</th>
-                </>
+                usesGST(n.document.date) ? (
+                  <>
+                    <th className={cn(th, "text-right")}>CGST</th>
+                    <th className={cn(th, "text-right")}>SGST</th>
+                  </>
+                ) : (
+                  <th className={cn(th, "text-right")}>VAT</th>
+                )
               ) : (
-                <th className={cn(th, "text-right")}>IGST</th>
+                <th className={cn(th, "text-right")}>{taxLabel(n.document.date, false)}</th>
               )}
               <th className={cn(th, "text-right")}>Amount</th>
             </tr>
@@ -166,10 +170,14 @@ function Paper({ k, d }: { k: NoteKind; d: NotePrint }) {
                 <td className={cn(td, "text-right")}>{formatAmount(l.taxable)}</td>
                 <td className={cn(td, "text-right")}>{trimZeros(l.gstRate)}</td>
                 {intra ? (
-                  <>
+                  usesGST(n.document.date) ? (
+                    <>
+                      <td className={cn(td, "text-right")}>{formatAmount(l.cgst)}</td>
+                      <td className={cn(td, "text-right")}>{formatAmount(l.sgst)}</td>
+                    </>
+                  ) : (
                     <td className={cn(td, "text-right")}>{formatAmount(l.cgst)}</td>
-                    <td className={cn(td, "text-right")}>{formatAmount(l.sgst)}</td>
-                  </>
+                  )
                 ) : (
                   <td className={cn(td, "text-right")}>{formatAmount(l.igst)}</td>
                 )}

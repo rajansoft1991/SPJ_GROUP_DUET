@@ -8,7 +8,7 @@ import { Ban, CheckCircle2, Pencil, Printer, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
 import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
-import { amountInWords, formatAmount, parseFixed, taxLabel, trimZeros, usesGST, useSales, useSalesCall, type Invoice } from "@/lib/sales";
+import { amountInWords, formatAmount, parseFixed, taxLabel, taxRateHeading, trimZeros, usesGST, useSales, useSalesCall, type Invoice } from "@/lib/sales";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmDialog, FormDialog, Textarea } from "@/components/ui/controls";
@@ -191,7 +191,7 @@ function Detail({ inv }: { inv: Invoice }) {
                   <th className="px-2 py-2.5 text-right font-medium">Qty</th>
                   <th className="px-2 py-2.5 text-right font-medium">Rate</th>
                   <th className="px-2 py-2.5 text-right font-medium">Taxable</th>
-                  <th className="px-2 py-2.5 text-right font-medium">GST</th>
+                  <th className="px-2 py-2.5 text-right font-medium">{taxRateHeading(inv.invoiceDate)}</th>
                   <th className="px-4 py-2.5 text-right font-medium">Total</th>
                 </tr>
               </thead>

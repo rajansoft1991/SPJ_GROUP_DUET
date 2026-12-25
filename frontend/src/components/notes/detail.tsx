@@ -16,6 +16,7 @@ import {
   noteHref,
   parseFixed,
   taxLabel,
+  taxRateHeading,
   trimZeros,
   usesGST,
   useNotes,
@@ -222,7 +223,7 @@ function Detail({ k, n }: { k: NoteKind; n: Note }) {
                   <th className="px-2 py-2.5 text-right font-medium">Qty</th>
                   <th className="px-2 py-2.5 text-right font-medium">{isReturn ? "Rate" : "Less per unit"}</th>
                   <th className="px-2 py-2.5 text-right font-medium">Taxable</th>
-                  <th className="px-2 py-2.5 text-right font-medium">GST</th>
+                  <th className="px-2 py-2.5 text-right font-medium">{taxRateHeading(n.document.date)}</th>
                   <th className="px-4 py-2.5 text-right font-medium">Total</th>
                 </tr>
               </thead>

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Printer } from "lucide-react";
-import { amountInWords, formatAmount, ORDER_KINDS, orderHref, parseFixed, taxLabel, trimZeros, usesGST, useOrders, type OrderKind, type OrderKindKey, type OrderPrint } from "@/lib/orders";
+import { amountInWords, formatAmount, ORDER_KINDS, orderHref, parseFixed, taxLabel, taxRateHeading, trimZeros, usesGST, useOrders, type OrderKind, type OrderKindKey, type OrderPrint } from "@/lib/orders";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Alert } from "@/components/ui/display";
@@ -141,14 +141,18 @@ function PaperOrder({ k, d }: { k: OrderKind; d: OrderPrint }) {
               <th className={cn(th, "text-right")}>Rate</th>
               <th className={cn(th, "text-right")}>Disc %</th>
               <th className={cn(th, "text-right")}>Taxable</th>
-              <th className={cn(th, "text-right")}>GST %</th>
+              <th className={cn(th, "text-right")}>{taxRateHeading(inv.orderDate)} %</th>
               {intra ? (
-                <>
-                  <th className={cn(th, "text-right")}>CGST</th>
-                  <th className={cn(th, "text-right")}>SGST</th>
-                </>
+                usesGST(inv.orderDate) ? (
+                  <>
+                    <th className={cn(th, "text-right")}>CGST</th>
+                    <th className={cn(th, "text-right")}>SGST</th>
+                  </>
+                ) : (
+                  <th className={cn(th, "text-right")}>VAT</th>
+                )
               ) : (
-                <th className={cn(th, "text-right")}>IGST</th>
+                <th className={cn(th, "text-right")}>{taxLabel(inv.orderDate, false)}</th>
               )}
               <th className={cn(th, "text-right")}>Amount</th>
             </tr>
@@ -167,10 +171,14 @@ function PaperOrder({ k, d }: { k: OrderKind; d: OrderPrint }) {
                 <td className={cn(td, "text-right")}>{formatAmount(l.taxable)}</td>
                 <td className={cn(td, "text-right")}>{trimZeros(l.gstRate)}</td>
                 {intra ? (
-                  <>
+                  usesGST(inv.orderDate) ? (
+                    <>
+                      <td className={cn(td, "text-right")}>{formatAmount(l.cgst)}</td>
+                      <td className={cn(td, "text-right")}>{formatAmount(l.sgst)}</td>
+                    </>
+                  ) : (
                     <td className={cn(td, "text-right")}>{formatAmount(l.cgst)}</td>
-                    <td className={cn(td, "text-right")}>{formatAmount(l.sgst)}</td>
-                  </>
+                  )
                 ) : (
                   <td className={cn(td, "text-right")}>{formatAmount(l.igst)}</td>
                 )}

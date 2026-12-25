@@ -29,11 +29,12 @@ import (
 //
 // An adjustment changes the stock of one branch: lines add (+) or remove (-) quantities, for a
 // physical count, damage, expiry, loss or opening stock. A transfer moves goods from one branch to
-// another of the same company. In the same state that needs only a delivery challan. A transfer to
-// another state is a taxable supply between two GST registrations of the business: it is numbered
-// in its own invoice series and charges integrated tax on the cost the goods leave at, which the
-// sending branch owes and the receiving one takes credit for when the goods arrive. Both branches
-// need a GSTIN for it. Approval refuses to take a branch's stock below zero.
+// another of the same company. In the same state that needs only a delivery challan. From 1 July
+// 2017 a transfer to another state is a taxable supply between two GST registrations of the
+// business: it is numbered in its own invoice series and charges integrated tax on the cost the
+// goods leave at, which the sending branch owes and the receiving one takes credit for when the
+// goods arrive. Both branches need a GSTIN for it. Before that day an interstate transfer is a
+// stock movement with no tax invoice. Approval refuses to take a branch's stock below zero.
 
 type docs struct {
 	h *Handler
@@ -203,7 +204,7 @@ func (d *docs) resolve(q *req, tx pgx.Tx, p *parsedDoc, action authz.Action) err
 		if p.to, ok = find(*p.in.ToBranchID); !ok {
 			return invalid(map[string]string{"toBranchId": "Choose a branch of this company."})
 		}
-		if _, err := transferRoute(p.branch, p.to); err != nil {
+		if _, err := transferRoute(p.branch, p.to, p.date); err != nil {
 			return err
 		}
 		if err := opscope.CheckReady(q.ctx, tx, q.company, p.to.ID, p.to.Name); err != nil {
@@ -263,9 +264,10 @@ func (d *docs) resolve(q *req, tx pgx.Tx, p *parsedDoc, action authz.Action) err
 	return nil
 }
 
-// transferRoute checks the two ends of a transfer and says whether it crosses a state border, which
-// makes it a supply on a tax invoice and needs the GSTIN of both branches.
-func transferRoute(from, to branchInfo) (inter bool, err error) {
+// transferRoute checks the two ends of a transfer and says whether it crosses a state border.
+// From 1 July 2017 that crossing is a GST supply on a tax invoice and needs the GSTIN of both
+// branches. Before that day it is a stock transfer: no GSTIN and no tax invoice.
+func transferRoute(from, to branchInfo, date time.Time) (inter bool, err error) {
 	if !to.Active {
 		return false, invalid(map[string]string{"toBranchId": to.Name + " is closed."})
 	}
@@ -277,6 +279,9 @@ func transferRoute(from, to branchInfo) (inter bool, err error) {
 		return false, invalid(map[string]string{"toBranchId": "Set the state of " + b.Name + " in Administration › Branches first."})
 	}
 	if from.StateCode == to.StateCode {
+		return false, nil
+	}
+	if !tax.UsesGST(date) {
 		return false, nil
 	}
 	for _, b := range []branchInfo{from, to} {
@@ -546,7 +551,7 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 		}
 		inter := false
 		if s.to != nil { // the branches may have changed since the draft was saved
-			if inter, err = transferRoute(from, to); err != nil {
+			if inter, err = transferRoute(from, to, s.date); err != nil {
 				var ce *clientError
 				if errors.As(err, &ce) {
 					return conflict("branch_changed", ce.fields["toBranchId"])

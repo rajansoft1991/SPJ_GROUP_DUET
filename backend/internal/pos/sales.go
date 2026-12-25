@@ -325,11 +325,12 @@ type saleLine struct {
 	total                int64
 }
 
-// Compute works a line's tax back out of its GST-inclusive amount: the line total is quantity x
-// price less the discount; the taxable value is total x 100 / (100 + rate); the tax is the rest,
-// all IGST on an inter-state sale, otherwise split evenly between CGST and SGST (CGST takes the odd
-// paisa).
-func (l *saleLine) compute(inter bool) {
+// Compute works a line's tax back out of its tax-inclusive amount: the line total is quantity x
+// price less the discount; the taxable value is total x 100 / (100 + rate); the tax is the rest.
+// From 1 July 2017 the tax is IGST on an inter-state sale, otherwise split evenly between CGST and
+// SGST (CGST takes the odd paisa). Before that day it is CST across states, stored in IGST, or VAT
+// within the state, stored in CGST, with SGST zero.
+func (l *saleLine) compute(inter bool, date time.Time) {
 	gross := tax.MulDiv(l.qty, l.price, 1, 1000)
 	l.total = gross - tax.MulDiv(gross, l.discount, 1, 10000)
 	l.taxable = tax.MulDiv(l.total, 10000, 1, 10000+l.rate)
@@ -339,6 +340,10 @@ func (l *saleLine) compute(inter bool) {
 		return
 	}
 	l.igst = 0
+	if !tax.UsesGST(date) {
+		l.cgst, l.sgst = gst, 0
+		return
+	}
 	l.cgst = (gst + 1) / 2
 	l.sgst = gst - l.cgst
 }
@@ -520,7 +525,7 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 			if l.rate, err = tax.ParseFixed(rate, 2); err != nil {
 				return err
 			}
-			l.compute(inter)
+			l.compute(inter, today)
 			subtotal += l.taxable
 			cgst += l.cgst
 			sgst += l.sgst

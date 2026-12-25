@@ -7,7 +7,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Ban, CheckCircle2, Pencil, Printer, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { amountInWords, formatAmount, gstTotal, taxLabel, trimZeros, usesGST, usePurchase, usePurchaseCall, type Bill } from "@/lib/purchase";
+import { amountInWords, formatAmount, gstTotal, taxLabel, taxRateHeading, trimZeros, usesGST, usePurchase, usePurchaseCall, type Bill } from "@/lib/purchase";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmDialog, FormDialog, Textarea } from "@/components/ui/controls";
@@ -195,7 +195,7 @@ function Detail({ bill: b }: { bill: Bill }) {
                   <th className="px-2 py-2.5 text-right font-medium">Qty</th>
                   <th className="px-2 py-2.5 text-right font-medium">Rate</th>
                   <th className="px-2 py-2.5 text-right font-medium">Taxable</th>
-                  <th className="px-2 py-2.5 text-right font-medium">GST</th>
+                  <th className="px-2 py-2.5 text-right font-medium">{taxRateHeading(b.supplierInvoiceDate)}</th>
                   <th className="px-4 py-2.5 text-right font-medium">Total</th>
                 </tr>
               </thead>

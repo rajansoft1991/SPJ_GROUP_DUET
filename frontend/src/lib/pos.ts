@@ -3,7 +3,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { api } from "./api";
-import { mulDiv, parseFixed, useModuleQuery } from "./documents";
+import { GST_START, mulDiv, parseFixed, useModuleQuery, usesGST } from "./documents";
 import { useCompany } from "@/components/shell/context";
 import type { EInvoicePrint } from "./einvoice";
 
@@ -255,12 +255,13 @@ const N = (n: number) => BigInt(n);
 export type LineMath = { total: bigint; taxable: bigint; cgst: bigint; sgst: bigint; igst: bigint };
 
 /**
- * The same arithmetic as the server: the line total is quantity × the GST-inclusive price less the
- * discount; the taxable value is total × 100 ÷ (100 + rate); the GST is the rest, all IGST for goods
- * sent to another state, otherwise split in two with CGST taking the odd paisa. All in paise. Null
- * when an input is not a valid number.
+ * The same arithmetic as the server: the line total is quantity × the tax-inclusive price less the
+ * discount; the taxable value is total × 100 ÷ (100 + rate); the tax is the rest. From 1 July 2017
+ * that tax is IGST for goods sent to another state, otherwise split in two with CGST taking the odd
+ * paisa. Before that day intra-state tax is VAT, stored in CGST, and inter-state tax is CST, stored
+ * in IGST. All in paise. Null when an input is not a valid number.
  */
-export function lineMath(qty: string, price: string, discountPct: string, gstRate: string, inter = false): LineMath | null {
+export function lineMath(qty: string, price: string, discountPct: string, gstRate: string, inter = false, date = GST_START): LineMath | null {
   const q = parseFixed(qty, 3), p = parseFixed(price, 2), d = discountPct.trim() === "" ? N(0) : parseFixed(discountPct, 2), r = parseFixed(gstRate, 2);
   if (q === null || p === null || d === null || r === null || q <= N(0) || p < N(0) || d < N(0) || d > N(10000)) return null;
   const gross = mulDiv(q, p, N(1), N(1000));
@@ -268,6 +269,7 @@ export function lineMath(qty: string, price: string, discountPct: string, gstRat
   const taxable = mulDiv(total, N(10000), N(1), N(10000) + r);
   const gst = total - taxable;
   if (inter) return { total, taxable, cgst: N(0), sgst: N(0), igst: gst };
+  if (!usesGST(date)) return { total, taxable, cgst: gst, sgst: N(0), igst: N(0) };
   const cgst = (gst + N(1)) / N(2);
   return { total, taxable, cgst, sgst: gst - cgst, igst: N(0) };
 }

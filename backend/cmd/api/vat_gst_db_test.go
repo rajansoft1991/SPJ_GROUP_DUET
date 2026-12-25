@@ -186,4 +186,31 @@ func TestVATBeforeGSTAndGSTFromJuly2017(t *testing.T) {
 	if vatKey != "output_vat" {
 		t.Fatalf("VAT invoice posted to %s", vatKey)
 	}
+
+	loc2, br2 := uuid.New(), uuid.New()
+	run(`INSERT INTO locations (id, group_id, code, name) VALUES ($1, $2, 'BR04', 'BR04')`, loc2, g)
+	run(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'BR04', 'BR04', 'branch', '{"line1":"2 Synthetic Road","city":"Patna","state":"Bihar","postalCode":"800001"}'::jsonb)`,
+		br2, co, loc2)
+	run(`INSERT INTO branch_business_types (branch_id, company_id, business_type_id) VALUES ($1, $2, $3)`, br2, co, typ)
+
+	pre := field(must(http.StatusCreated, "POST", base+"/inventory/transfers", map[string]any{
+		"branchId": br.String(), "toBranchId": br2.String(), "date": "2017-06-30",
+		"lines": []map[string]any{{"itemId": item, "quantity": "1", "rate": "60"}},
+	}), "id")
+	must(http.StatusOK, "POST", base+"/inventory/transfers/"+pre+"/approve", map[string]any{"version": 1, "overrideNegativeStock": true})
+	var supply string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(supply_type, '') FROM stock_docs WHERE id = $1`, pre).Scan(&supply); err != nil {
+		t.Fatal(err)
+	}
+	if supply == "inter" {
+		t.Fatal("a transfer before 1 July 2017 must not become a tax invoice")
+	}
+
+	st, body := call(t, cl, ts.URL, "POST", base+"/inventory/transfers", map[string]any{
+		"branchId": br.String(), "toBranchId": br2.String(), "date": "2017-07-01",
+		"lines": []map[string]any{{"itemId": item, "quantity": "1", "rate": "60"}},
+	}, nil)
+	if st != http.StatusUnprocessableEntity {
+		t.Fatalf("GST interstate transfer without GSTIN: %d %s", st, body)
+	}
 }

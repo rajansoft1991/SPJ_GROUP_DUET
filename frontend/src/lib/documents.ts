@@ -155,6 +155,14 @@ export function taxLabel(date: string | null | undefined, intra: boolean) {
   return intra ? "VAT" : "CST";
 }
 
+export function taxRateHeading(date: string | null | undefined) {
+  return usesGST(date) ? "GST" : "Tax";
+}
+
+export function withTaxHeading(date: string | null | undefined) {
+  return usesGST(date) ? "With GST" : "With tax";
+}
+
 /**
  * Adds up the lines and rounds the total to the rupee. Under reverse charge the buyer pays the GST
  * to the government, so it is recorded but left out of what is owed to the supplier.

@@ -12,7 +12,9 @@ import {
   amountInWords,
   computeLineOn,
   taxLabel,
+  taxRateHeading,
   usesGST,
+  withTaxHeading,
   computeTotals,
   formatAmount,
   formatFixed,
@@ -373,7 +375,7 @@ function NoteForm({
       <Card className="overflow-visible">
         <CardHeader
           title="Lines"
-          description={`Tick the lines of the ${k.doc.noun} this note covers. Discount and GST rate come from the ${k.doc.noun}.`}
+          description={`Tick the lines of the ${k.doc.noun} this note covers. Discount and tax rate come from the ${k.doc.noun}.`}
         />
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
@@ -387,9 +389,9 @@ function NoteForm({
                 <th className="w-32 px-2 py-2 text-right font-medium">{isReturn ? "Left to return" : "On the " + k.doc.noun}</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Qty</th>
                 <th className="w-32 px-2 py-2 text-right font-medium">{isReturn ? "Rate" : "Less per unit"}</th>
-                <th className="w-20 px-2 py-2 text-right font-medium">GST</th>
+                <th className="w-20 px-2 py-2 text-right font-medium">{taxRateHeading(source.date)}</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
-                <th className="w-28 px-2 py-2 text-right font-medium">With GST</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">{withTaxHeading(source.date)}</th>
               </tr>
             </thead>
             <tbody>

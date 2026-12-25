@@ -17,6 +17,7 @@ import {
   orderHref,
   parseFixed,
   taxLabel,
+  taxRateHeading,
   trimZeros,
   usesGST,
   useOrders,
@@ -265,7 +266,7 @@ function Detail({ k, o }: { k: OrderKind; o: Order }) {
                   <th className="px-2 py-2.5 text-right font-medium">Qty</th>
                   <th className="px-2 py-2.5 text-right font-medium">Rate</th>
                   <th className="px-2 py-2.5 text-right font-medium">Taxable</th>
-                  <th className="px-2 py-2.5 text-right font-medium">GST</th>
+                  <th className="px-2 py-2.5 text-right font-medium">{taxRateHeading(o.orderDate)}</th>
                   <th className="px-4 py-2.5 text-right font-medium">Total</th>
                 </tr>
               </thead>

@@ -11,6 +11,7 @@ import { ApiError, errorMessage } from "@/lib/api";
 import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
 import { can } from "@/lib/permissions";
 import { DOC_KIND, formatAmount, formatQty, isNegative, rupees, useInventory, useInventoryCall, type StockDoc, type StockDocKind } from "@/lib/inventory";
+import { usesGST } from "@/lib/documents";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmDialog, FormDialog, Textarea } from "@/components/ui/controls";
@@ -115,7 +116,7 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
           <span className="flex flex-wrap items-center gap-2">
             <StatusBadge status={d.status} />
             {d.inTransit && <Badge tone="warning">In transit</Badge>}
-            {d.supplyType === "inter" && <Badge tone="primary">{d.date < "2017-07-01" ? "Tax invoice · CST" : "Tax invoice · IGST"}</Badge>}
+            {d.supplyType === "inter" && <Badge tone="primary">{usesGST(d.date) ? "Tax invoice · IGST" : "Tax invoice · CST"}</Badge>}
             {d.reasonLabel && <Badge tone="neutral">{d.reasonLabel}</Badge>}
             <span className="inline-flex flex-wrap items-center gap-1.5">
               {d.branch.name}
@@ -232,7 +233,7 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
                         )}
                         <div className="text-[0.75rem] text-muted-foreground">
                           <code>{l.code}</code> · HSN {l.hsn}
-                          {l.gstRate && cost && ` · IGST ${l.gstRate.replace(/\.?0+$/, "")}% ₹${formatAmount(l.igst)}`}
+                          {l.gstRate && cost && ` · ${usesGST(d.date) ? "IGST" : "CST"} ${l.gstRate.replace(/\.?0+$/, "")}% ₹${formatAmount(l.igst)}`}
                           {l.note && ` · ${l.note}`}
                         </div>
                       </td>
@@ -272,7 +273,7 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
                     <>
                       <tr>
                         <td colSpan={d.status === "draft" ? 5 : 4} className="px-4 py-2 text-right text-muted-foreground">
-                          IGST ({d.fromGstin} to {d.toGstin})
+                          {usesGST(d.date) ? "IGST" : "CST"} ({d.fromGstin} to {d.toGstin})
                         </td>
                         <td className="px-4 py-2 text-right tabular-nums">{rupees(d.igst)}</td>
                       </tr>
