@@ -1,7 +1,13 @@
 # F55 · Scope activation rehearsal
 
-`ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off. Enforce paths are built. Activation stays an owner decision.
+On 25 December 2026 Rajan chose both flags enforce: `ACCESS_SCOPE=enforce` and `OPERATIONAL_SCOPE=enforce`. Code defaults stay off. Live servers are not switched by this record. Activation on a running server stays a later restart after the read-only review. Production stays on HOLD.
 
 ## Proof
 
 `TestF55ScopeRehearsal`: empty environment leaves both flags off; the process can turn enforce on and a return drill turns it off again. Four-mode evidence is `TestF49G1Access`.
+
+## Live switch, not done here
+
+1. Run `scripts/operational-scope-review.sql` and the F22 dry run on a copy of live data. Read only.
+2. Map each operating branch. Give Company or Branch grants where a person now relies only on a Category, Sub-Category or Type grant. Nothing is converted automatically.
+3. Restart with both settings `enforce`. Rollback is a restart with both `off`. The rules store nothing.

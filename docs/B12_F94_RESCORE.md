@@ -113,7 +113,7 @@ No new regression was found in this documentation pass. This pass did not re-run
 |---|---|---|---|
 | 11-category baseline missing, so F94 cannot rescore | Rajan | 25 December 2026 | Supply the original categories, scores and weights, or accept F94 without numeric scores. |
 | T01–T64 register missing | Rajan | 25 December 2026 | Keep F56 deferred. Do not invent rows. |
-| Scope flags default off | Rajan | 25 December 2026 | Separate activation decision after F22 dry run. |
+| Scope flags | Rajan | 25 December 2026 | Owner chose both enforce. Code defaults stay off. Live restart waits for the F22 dry run and mapping review. |
 | F28 PENDING | Rajan | 25 December 2026 | Owner-approved HTTPS staging with synthetic data. |
 | Production HOLD | Rajan | 25 December 2026 | No launch. Deploy 51779353182 failed. |
 | MASTER-07 keep | Rajan | 25 December 2026 | F63–F65 stay unbuilt. |

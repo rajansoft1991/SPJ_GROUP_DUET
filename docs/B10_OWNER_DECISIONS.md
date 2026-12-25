@@ -15,6 +15,7 @@ Recorded from this chat. Building follows these answers. F56 is deferred. MASTER
 | F77–F85 | Owner asked the developer to choose best targets and record them. Existing approved targets stay: 100 companies, 500 branches, 500 users, 100 concurrent users; RTO at most 2 hours; RPO at most 15 minutes. Audit retention stays 8 years. Import ceiling stays 3000 rows / 500 documents. Stock valuation stays the company setting: weighted average or FIFO. Response times stay unmeasured until a load test. |
 | B12 | Cloud synthetic rehearsal is enough. Real staging and HTTPS later. |
 | F95 | HOLD. Revision `28e64e9434b853dd97df15a2717172f3f0f139a0`. Production stays blocked. |
+| Scope flags | Enforce both. On 25 December 2026 Rajan chose `ACCESS_SCOPE=enforce` and `OPERATIONAL_SCOPE=enforce`. Code defaults stay off. Live activation waits for the read-only review, grant and mapping fixes, and a later server restart. Production stays on HOLD. |
 
 ## G6b operating rule used in this build
 
