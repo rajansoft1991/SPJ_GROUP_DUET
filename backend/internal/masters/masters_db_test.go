@@ -137,6 +137,10 @@ func newWorld(t *testing.T) *world {
 		masters.NewHandler(pool).Routes(r)
 		inventory.NewHandler(pool).Routes(r)
 	})
+	r.Route("/g/{groupID}", func(r chi.Router) {
+		r.Use(engine.GroupScope)
+		masters.NewHandler(pool).GroupRoutes(r)
+	})
 	w.router = r
 	return w
 }
@@ -149,6 +153,24 @@ func (w *world) call(user string, method string, company uuid.UUID, path string,
 		raw, _ = json.Marshal(body)
 	}
 	r := httptest.NewRequest(method, "/c/"+company.String()+path, bytes.NewReader(raw))
+	if body != nil {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	r = r.WithContext(auth.WithPrincipal(r.Context(), &auth.Principal{UserID: w.users[user]}))
+	rec := httptest.NewRecorder()
+	w.router.ServeHTTP(rec, r)
+	out := map[string]any{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+func (w *world) callGroup(user, method string, group uuid.UUID, path string, body any) (int, map[string]any) {
+	w.t.Helper()
+	var raw []byte
+	if body != nil {
+		raw, _ = json.Marshal(body)
+	}
+	r := httptest.NewRequest(method, "/g/"+group.String()+path, bytes.NewReader(raw))
 	if body != nil {
 		r.Header.Set("Content-Type", "application/json")
 	}

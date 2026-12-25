@@ -14,13 +14,19 @@ import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { BranchFilter, fieldErrors, formatDate, formError, Loaded, Pager, POSPage, Segmented, useDefaultBranch } from "./shared";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 
 export function SessionsView() {
   const { href } = useCompany();
   const [status, setStatus] = useState<"" | SessionStatus>("");
   const [branch, setBranch] = useState("");
+  const [range, setRange] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
-  const list = usePOS<SessionsResponse>(`sessions?${new URLSearchParams({ status, branch, page: String(page) })}`, { keepPrevious: true });
+  const dates = resolveListDates({ range, from, to });
+  const list = usePOS<SessionsResponse>(`sessions?${new URLSearchParams({ status, branch, from: dates.from, to: dates.to, page: String(page) })}`, { keepPrevious: true });
   const [opening, setOpening] = useState(false);
   const counts = list.data?.counts ?? {};
 
@@ -45,6 +51,17 @@ export function SessionsView() {
             value={branch}
             onChange={(v) => {
               setBranch(v);
+              setPage(1);
+            }}
+          />
+          <ListDateFilter
+            range={range}
+            from={from}
+            to={to}
+            onChange={(next) => {
+              setRange(next.range);
+              setFrom(next.from);
+              setTo(next.to);
               setPage(1);
             }}
           />

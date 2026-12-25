@@ -50,6 +50,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resAccount, authz.Download)).Get("/accounts/export", h.exportAccounts)
 		r.With(authz.Require(resAccount, authz.Create)).Post("/accounts", h.createAccount)
 		r.With(authz.Require(resAccount, authz.Edit)).Put("/accounts/{accountID}", h.updateAccount)
+		r.With(authz.Require(resAccount, authz.View)).Get("/accounts/{accountID}/bank", h.getBankAccess)
+		r.With(authz.Require(resAccount, authz.Edit)).Put("/accounts/{accountID}/bank", h.saveBankAccess)
 		r.With(authz.Require(resAccount, authz.Read)).Get("/accounts/{accountID}/ledger", h.accountLedger)
 		r.With(authz.Require(resAccount, authz.Download)).Get("/accounts/{accountID}/ledger/export", h.exportLedger)
 		r.With(authz.Require(resAccount, authz.Read)).Get("/parties", h.lookupParties)
@@ -70,6 +72,9 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resJournal, authz.Delete)).Post("/journals/{entryID}/cancel", h.cancelJournal)
 		r.With(authz.Require(resJournal, authz.Print)).Get("/journals/{entryID}/print", h.printJournal)
 		r.With(authz.Require(resJournal, authz.Print)).Post("/journals/{entryID}/print", h.recordJournalPrint)
+		r.With(authz.Require(resJournal, authz.Read)).Get("/journals/{entryID}/allocations", h.listAllocations)
+		r.With(authz.Require(resJournal, authz.Approve)).Post("/journals/{entryID}/allocations", h.createAllocation)
+		r.With(authz.Require(resJournal, authz.Delete)).Post("/allocations/{allocationID}/reverse", h.reverseAllocation)
 
 		r.With(authz.Require(resPayment, authz.View)).Get("/payments", h.listPayments)
 		r.With(authz.Require(resPayment, authz.Download)).Get("/payments/export", h.exportPayments)
@@ -95,6 +100,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resBank, authz.Import)).Post("/bank/statement/import", h.importBankStatement)
 		r.With(authz.Require(resBank, authz.Create)).Post("/bank/reconciliations", h.saveReconciliation)
 
+		r.Get("/years", h.listYears)
+		r.With(authz.Require(resPeriod, authz.Approve)).Post("/years/start", h.startYear)
 		r.With(authz.Require(resPeriod, authz.View)).Get("/closing", h.closingStatus)
 		r.With(authz.Require(resPeriod, authz.Approve)).Post("/closing", h.closeYear)
 		r.With(authz.Require(resPeriod, authz.Delete)).Post("/closing/{closingID}/reopen", h.reopenYear)
@@ -196,9 +203,19 @@ type branchInfo struct {
 	Active bool      `json:"-"`
 }
 
+type branchQuerier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
 // companyBranches lists every branch of the company, head office first.
 func (h *Handler) companyBranches(q *req) ([]branchInfo, error) {
-	rows, err := h.pool.Query(q.ctx, `
+	return h.companyBranchesOn(q, h.pool)
+}
+
+// companyBranchesOn reads branches on the given pool or transaction. A write that already
+// holds a pool connection must use its transaction, or concurrent writes can exhaust the pool.
+func (h *Handler) companyBranchesOn(q *req, db branchQuerier) ([]branchInfo, error) {
+	rows, err := db.Query(q.ctx, `
 		SELECT id, code, name, is_active FROM branches WHERE company_id = $1
 		 ORDER BY (kind = 'head_office') DESC, name`, q.company)
 	if err != nil {
@@ -298,6 +315,7 @@ func (q *req) audit(db audit.Execer, action, entity, entityID string, details ma
 func fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ce *clientError
 	var locked *ledger.LockedError
+	var yearErr *ledger.YearError
 	switch {
 	case errors.As(err, &ce):
 		if len(ce.fields) > 0 {
@@ -307,6 +325,8 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		}
 	case errors.As(err, &locked):
 		httpx.Fail(w, http.StatusConflict, "period_closed", locked.Error())
+	case errors.As(err, &yearErr):
+		httpx.Fail(w, http.StatusConflict, yearErr.Code, yearErr.Error())
 	case errors.Is(err, errNoAccess):
 		httpx.Fail(w, http.StatusForbidden, "forbidden", "You do not have permission for this action.")
 	case errors.Is(err, pgx.ErrNoRows):

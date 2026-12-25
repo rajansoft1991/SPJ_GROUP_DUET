@@ -10,8 +10,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Harness, me, perms, world } from "@/test/world";
+import { GroupMastersContext } from "./scope";
 import { installServer } from "@/test/server";
 import type { MasterRights, UnitOfMeasure } from "@/lib/masters";
+import { resolveListDates } from "@/lib/list-dates";
 import type { Action } from "@/lib/types";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -74,6 +76,24 @@ describe("Master Dashboard", () => {
     expect(server.calls).toHaveLength(0);
   });
 
+  it("opens with no company chosen and links inside the group", async () => {
+    server.on("GET", /\/g\/g1\/masters\/$/, {
+      group: { id: "g1", name: "Synthetic Group", companies: 3 },
+      masters: [{ key: "uom", title: "Units of measure", path: "masters/units", active: 24, inactive: 1, can: VIEW }],
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <GroupMastersContext.Provider value={{ groupId: "g1", name: "Synthetic Group", permissions: { "master.uom": ["VIEW"] } }}>
+          <MasterDashboardView />
+        </GroupMastersContext.Provider>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Group: Synthetic Group")).toBeTruthy();
+    const card = document.querySelector("[data-master='uom']") as HTMLElement;
+    expect(within(card).getByRole("link", { name: /Open Units of measure/ }).getAttribute("href")).toBe("/g/g1/masters/units");
+  });
+
   it("names the rights in plain words", () => {
     expect(rightsLabel(VIEW)).toBe("View only");
     expect(rightsLabel(EDIT)).toBe("You may add and change entries");
@@ -102,11 +122,13 @@ describe("Units of measure", () => {
     server.on("GET", /\/masters\/units\?/, list(VIEW));
     show(<UnitsView />);
     await screen.findByText("Numbers");
-    expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/units?status=active&q=");
+    const dates = resolveListDates({});
+    const dated = (status: string, q: string) => `/c/c-sdfa/masters/units?status=${status}&q=${q}&from=${dates.from}&to=${dates.to}`;
+    expect(server.calls.at(-1)!.path).toBe(dated("active", ""));
     await userEvent.click(screen.getByRole("radio", { name: "Inactive" }));
-    await waitFor(() => expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/units?status=inactive&q="));
+    await waitFor(() => expect(server.calls.at(-1)!.path).toBe(dated("inactive", "")));
     await userEvent.type(screen.getByLabelText("Search units"), "kg");
-    await waitFor(() => expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/units?status=inactive&q=kg"));
+    await waitFor(() => expect(server.calls.at(-1)!.path).toBe(dated("inactive", "kg")));
   });
 
   it("adds a unit with an upper-case code, and shows the server's field message", async () => {

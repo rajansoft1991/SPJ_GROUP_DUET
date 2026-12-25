@@ -31,15 +31,21 @@ import { useCompany } from "@/components/shell/context";
 import { BranchFilter, fieldErrors, formatDate, formError, Loaded, MfgPage, Pager, Segmented, useDebounced, useDefaultBranch } from "./shared";
 import { LinesEditor, linesCost, newKey, type EditLine } from "./lines-editor";
 import { OutputsEditor, outputsValue, type EditOutput } from "./outputs-editor";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 
 export function OrdersView() {
   const { href } = useCompany();
   const [status, setStatus] = useState<"" | OrderStatus>("");
   const [branch, setBranch] = useState("");
   const [search, setSearch] = useState("");
+  const [range, setRange] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
   const q = useDebounced(search.trim(), 250);
-  const list = useMfg<OrdersResponse>(`production?${new URLSearchParams({ status, branch, q, page: String(page) })}`, { keepPrevious: true });
+  const dates = resolveListDates({ range, from, to });
+  const list = useMfg<OrdersResponse>(`production?${new URLSearchParams({ status, branch, q, from: dates.from, to: dates.to, page: String(page) })}`, { keepPrevious: true });
   const [creating, setCreating] = useState(false);
   const counts = list.data?.counts ?? {};
   const all = (counts.draft ?? 0) + (counts.completed ?? 0) + (counts.cancelled ?? 0);
@@ -73,6 +79,17 @@ export function OrdersView() {
               }}
             />
           </div>
+          <ListDateFilter
+            range={range}
+            from={from}
+            to={to}
+            onChange={(next) => {
+              setRange(next.range);
+              setFrom(next.from);
+              setTo(next.to);
+              setPage(1);
+            }}
+          />
           <BranchFilter
             branches={list.data?.branches}
             value={branch}

@@ -396,6 +396,9 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolve(q, tx, p, authz.Create, uuid.Nil); err != nil {
 			return err
 		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.billDate); err != nil {
+			return err
+		}
 		t := p.totals
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO purchase_bills (id, company_id, branch_id, business_type_id, bill_date, supplier_id, supplier,
@@ -506,6 +509,9 @@ func (h *Handler) updateBill(w http.ResponseWriter, r *http.Request) {
 		}
 		p.keepType, p.linked = &s.typeID, s.linked
 		if err := h.resolve(q, tx, p, authz.Edit, id); err != nil {
+			return err
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.billDate); err != nil {
 			return err
 		}
 		t := p.totals

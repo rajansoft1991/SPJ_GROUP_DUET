@@ -35,12 +35,13 @@ type journalLineInput struct {
 }
 
 type journalInput struct {
-	BranchID  uuid.UUID          `json:"branchId"`
-	Date      string             `json:"date"`
-	Narration string             `json:"narration"`
-	Reference string             `json:"reference"`
-	Lines     []journalLineInput `json:"lines"`
-	Version   int                `json:"version"`
+	BranchID      uuid.UUID          `json:"branchId"`
+	CompanyCommon bool               `json:"companyCommon"`
+	Date          string             `json:"date"`
+	Narration     string             `json:"narration"`
+	Reference     string             `json:"reference"`
+	Lines         []journalLineInput `json:"lines"`
+	Version       int                `json:"version"`
 }
 
 type journalLine struct {
@@ -76,7 +77,7 @@ func parseJournal(in *journalInput) (*parsedJournal, map[string]string) {
 	p := &parsedJournal{in: *in}
 	f := map[string]string{}
 	today := tax.Today()
-	if in.BranchID == uuid.Nil {
+	if in.BranchID == uuid.Nil && !in.CompanyCommon {
 		f["branchId"] = "Choose the branch whose books this entry is for."
 	}
 	var err error
@@ -151,24 +152,30 @@ func abs(v int64) int64 {
 
 // resolve checks the parsed voucher against the database.
 func (h *Handler) resolveJournal(q *req, tx pgx.Tx, p *parsedJournal, action authz.Action) error {
-	branches, err := h.companyBranches(q)
-	if err != nil {
-		return err
-	}
-	found := false
-	for _, b := range branches {
-		if b.ID == p.in.BranchID {
-			p.branch, found = b, true
+	if p.in.CompanyCommon {
+		if err := h.resolveCommonJournal(q, tx, p, action); err != nil {
+			return err
 		}
-	}
-	if !found {
-		return invalid(map[string]string{"branchId": "Choose a branch of this company."})
-	}
-	if !p.branch.Active {
-		return invalid(map[string]string{"branchId": p.branch.Name + " is closed."})
-	}
-	if !q.perms.CanAt(resJournal, action, p.branch.ID) {
-		return forbidden(fmt.Sprintf("You cannot %s journal entries at %s.", verb(action), p.branch.Name))
+	} else {
+		branches, err := h.companyBranchesOn(q, tx)
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, b := range branches {
+			if b.ID == p.in.BranchID {
+				p.branch, found = b, true
+			}
+		}
+		if !found {
+			return invalid(map[string]string{"branchId": "Choose a branch of this company."})
+		}
+		if !p.branch.Active {
+			return invalid(map[string]string{"branchId": p.branch.Name + " is closed."})
+		}
+		if !q.perms.CanAt(resJournal, action, p.branch.ID) {
+			return forbidden(fmt.Sprintf("You cannot %s journal entries at %s.", verb(action), p.branch.Name))
+		}
 	}
 	ids := make([]uuid.UUID, len(p.lines))
 	for i, l := range p.lines {
@@ -274,7 +281,7 @@ func (h *Handler) writeJournalLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedJo
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO journal_lines (entry_id, line_no, company_id, branch_id, account_id, party_type, party_id, debit, credit, narration)
 			VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, $8::numeric, $9::numeric, NULLIF($10, ''))`,
-			id, i+1, q.company, p.branch.ID, l.accountID, l.partyType, l.partyID, tax.Money(l.debit), tax.Money(l.credit), l.note); err != nil {
+			id, i+1, q.company, nilBranch(p.branch.ID), l.accountID, l.partyType, l.partyID, tax.Money(l.debit), tax.Money(l.credit), l.note); err != nil {
 			return err
 		}
 	}
@@ -335,10 +342,13 @@ func (h *Handler) createJournal(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolveJournal(q, tx, p, authz.Create); err != nil {
 			return err
 		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `
-			INSERT INTO journal_entries (id, company_id, branch_id, source, entry_date, narration, reference, total, idempotency_key, created_by)
-			VALUES ($1, $2, $3, 'manual', $4, $5, NULLIF($6, ''), $7::numeric, $8, $9)`,
-			id, q.company, p.branch.ID, p.date, p.narration, p.ref, tax.Money(p.total), key, q.p.UserID); err != nil {
+			INSERT INTO journal_entries (id, company_id, branch_id, source, entry_date, narration, reference, total, idempotency_key, created_by, company_common)
+			VALUES ($1, $2, $3, 'manual', $4, $5, NULLIF($6, ''), $7::numeric, $8, $9, $10)`,
+			id, q.company, nilBranch(p.branch.ID), p.date, p.narration, p.ref, tax.Money(p.total), key, q.p.UserID, p.in.CompanyCommon); err != nil {
 			return err
 		}
 		if err := h.writeJournalLines(q, tx, id, p); err != nil {
@@ -382,8 +392,8 @@ type entryState struct {
 func (h *Handler) lockEntry(q *req, tx pgx.Tx, id uuid.UUID) (entryState, error) {
 	var s entryState
 	err := tx.QueryRow(q.ctx, `
-		SELECT x.status, x.version, x.branch_id, b.name, b.code, x.to_branch_id, x.entry_no, x.entry_date, x.source, x.reversal_of, x.total::text
-		  FROM journal_entries x JOIN branches b ON b.id = x.branch_id
+		SELECT x.status, x.version, COALESCE(x.branch_id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(b.name, 'Company common'), COALESCE(b.code, 'CO'), x.to_branch_id, x.entry_no, x.entry_date, x.source, x.reversal_of, x.total::text
+		  FROM journal_entries x LEFT JOIN branches b ON b.id = x.branch_id
 		 WHERE x.id = $1 AND x.deleted_at IS NULL FOR UPDATE OF x`, id).
 		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.branchCode, &s.to, &s.number, &s.date, &s.source, &s.reversalOf, &s.total)
 	return s, err
@@ -432,8 +442,8 @@ func (h *Handler) updateJournal(w http.ResponseWriter, r *http.Request) {
 		if err := s.manualOnly(); err != nil {
 			return err
 		}
-		if !q.perms.CanAt(resJournal, authz.Edit, s.branch) {
-			return forbidden(fmt.Sprintf("You cannot edit journal entries at %s.", s.branchNm))
+		if err := canJournalAt(q, authz.Edit, s.branch, s.branchNm); err != nil {
+			return err
 		}
 		if s.status != "draft" {
 			return conflict("not_draft", "Only drafts can be edited. An approved journal can be cancelled and made again.")
@@ -444,10 +454,13 @@ func (h *Handler) updateJournal(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolveJournal(q, tx, p, authz.Edit); err != nil {
 			return err
 		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `
 			UPDATE journal_entries SET branch_id = $2, entry_date = $3, narration = $4, reference = NULLIF($5, ''), total = $6::numeric,
-			       version = version + 1, updated_by = $7, updated_at = now()
-			 WHERE id = $1`, id, p.branch.ID, p.date, p.narration, p.ref, tax.Money(p.total), q.p.UserID); err != nil {
+			       version = version + 1, updated_by = $7, updated_at = now(), company_common = $8
+			 WHERE id = $1`, id, nilBranch(p.branch.ID), p.date, p.narration, p.ref, tax.Money(p.total), q.p.UserID, p.in.CompanyCommon); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `DELETE FROM journal_lines WHERE entry_id = $1`, id); err != nil {
@@ -482,8 +495,8 @@ func (h *Handler) approveJournal(w http.ResponseWriter, r *http.Request) {
 		if err := s.manualOnly(); err != nil {
 			return err
 		}
-		if !q.perms.CanAt(resJournal, authz.Approve, s.branch) {
-			return forbidden(fmt.Sprintf("You cannot approve journal entries at %s.", s.branchNm))
+		if err := canJournalAt(q, authz.Approve, s.branch, s.branchNm); err != nil {
+			return err
 		}
 		if s.status != "draft" {
 			return conflict("not_draft", "This journal is already approved.")
@@ -515,26 +528,42 @@ func (h *Handler) approveJournal(w http.ResponseWriter, r *http.Request) {
 		if len(closed) > 0 {
 			return conflict("account_closed", "This journal uses accounts it can no longer post to: "+strings.Join(closed, ", ")+". Edit the draft first.")
 		}
-		var branchActive bool
 		var startMonth int
-		if err := tx.QueryRow(q.ctx, `SELECT b.is_active, c.fiscal_year_start FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`,
-			s.branch).Scan(&branchActive, &startMonth); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT fiscal_year_start FROM companies WHERE id = $1`, q.company).Scan(&startMonth); err != nil {
 			return err
 		}
-		if !branchActive {
-			return conflict("branch_closed", s.branchNm+" is closed.")
+		if s.branch != uuid.Nil {
+			var branchActive bool
+			if err := tx.QueryRow(q.ctx, `SELECT is_active FROM branches WHERE id = $1`, s.branch).Scan(&branchActive); err != nil {
+				return err
+			}
+			if !branchActive {
+				return conflict("branch_closed", s.branchNm+" is closed.")
+			}
 		}
 		fy := tax.FiscalYear(s.date, startMonth)
-		if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, $3, $4)
-			ON CONFLICT DO NOTHING`, q.company, s.branch, resJournal, fy); err != nil {
-			return err
-		}
 		var n int
-		// The row lock makes concurrent approvals wait, so numbers have no gaps or repeats.
-		if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = next_no + 1
-			WHERE company_id = $1 AND branch_id = $2 AND doc_type = $3 AND fiscal_year = $4 RETURNING next_no - 1`,
-			q.company, s.branch, resJournal, fy).Scan(&n); err != nil {
-			return err
+		if s.branch == uuid.Nil {
+			if _, err := tx.Exec(q.ctx, `INSERT INTO company_number_series (company_id, doc_type, fiscal_year) VALUES ($1, $2, $3)
+				ON CONFLICT DO NOTHING`, q.company, resJournal, fy); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(q.ctx, `UPDATE company_number_series SET next_no = next_no + 1
+				WHERE company_id = $1 AND doc_type = $2 AND fiscal_year = $3 RETURNING next_no - 1`,
+				q.company, resJournal, fy).Scan(&n); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, $3, $4)
+				ON CONFLICT DO NOTHING`, q.company, s.branch, resJournal, fy); err != nil {
+				return err
+			}
+			// The row lock makes concurrent approvals wait, so numbers have no gaps or repeats.
+			if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = next_no + 1
+				WHERE company_id = $1 AND branch_id = $2 AND doc_type = $3 AND fiscal_year = $4 RETURNING next_no - 1`,
+				q.company, s.branch, resJournal, fy).Scan(&n); err != nil {
+				return err
+			}
 		}
 		number = fmt.Sprintf("%s/JV/%s/%04d", s.branchCode, fy, n)
 		if _, err := tx.Exec(q.ctx, `UPDATE journal_entries SET status = 'posted', entry_no = $2, posted_by = $3, posted_at = now(),
@@ -577,8 +606,8 @@ func (h *Handler) cancelJournal(w http.ResponseWriter, r *http.Request) {
 		if err := s.manualOnly(); err != nil {
 			return err
 		}
-		if !q.perms.CanAt(resJournal, authz.Delete, s.branch) {
-			return forbidden(fmt.Sprintf("You cannot cancel journal entries at %s.", s.branchNm))
+		if err := canJournalAt(q, authz.Delete, s.branch, s.branchNm); err != nil {
+			return err
 		}
 		if s.status != "posted" {
 			return conflict("not_posted", "Only approved journals can be cancelled. A draft can be deleted.")
@@ -615,8 +644,8 @@ func (h *Handler) deleteJournal(w http.ResponseWriter, r *http.Request) {
 		if err := s.manualOnly(); err != nil {
 			return err
 		}
-		if !q.perms.CanAt(resJournal, authz.Delete, s.branch) {
-			return forbidden(fmt.Sprintf("You cannot delete journal entries at %s.", s.branchNm))
+		if err := canJournalAt(q, authz.Delete, s.branch, s.branchNm); err != nil {
+			return err
 		}
 		if s.status != "draft" {
 			return conflict("not_draft", "A numbered journal cannot be deleted. Cancel it instead.")
@@ -633,4 +662,54 @@ func (h *Handler) deleteJournal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func nilBranch(id uuid.UUID) any {
+	if id == uuid.Nil {
+		return nil
+	}
+	return id
+}
+
+func canJournalAt(q *req, action authz.Action, branch uuid.UUID, name string) error {
+	if branch == uuid.Nil {
+		if all, _ := q.perms.Branches(resJournal, action); !all {
+			return forbidden("A company common journal needs the journal right for the whole company.")
+		}
+		return nil
+	}
+	if !q.perms.CanAt(resJournal, action, branch) {
+		return forbidden(fmt.Sprintf("You cannot %s journal entries at %s.", verb(action), name))
+	}
+	return nil
+}
+
+func (h *Handler) resolveCommonJournal(q *req, tx pgx.Tx, p *parsedJournal, action authz.Action) error {
+	if all, _ := q.perms.Branches(resJournal, action); !all {
+		return forbidden("A company common journal needs the journal right for the whole company.")
+	}
+	var ho uuid.UUID
+	var hoName, hoCode string
+	var hoActive bool
+	err := tx.QueryRow(q.ctx, `SELECT id, name, code, is_active FROM branches WHERE company_id = $1 AND kind = 'head_office' AND is_active`, q.company).
+		Scan(&ho, &hoName, &hoCode, &hoActive)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		if p.in.BranchID != uuid.Nil && p.in.BranchID != ho {
+			return invalid(map[string]string{"branchId": "A company common expense is booked at Head Office."})
+		}
+		if !hoActive {
+			return invalid(map[string]string{"branchId": hoName + " is closed."})
+		}
+		p.branch = branchInfo{ID: ho, Code: hoCode, Name: hoName, Active: true}
+		p.in.BranchID = ho
+		return nil
+	}
+	if p.in.BranchID != uuid.Nil {
+		return invalid(map[string]string{"branchId": "This company has no Head Office. Enter the common expense at company level, without choosing a branch."})
+	}
+	p.branch = branchInfo{Code: "CO", Name: "Company common", Active: true}
+	return nil
 }

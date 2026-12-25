@@ -131,6 +131,9 @@ type branchInput struct {
 	IsActive *bool      `json:"isActive"`
 	// TypeIDs are the company's types of business run at the branch; left out, they stay as they are.
 	TypeIDs *[]uuid.UUID `json:"typeIds"`
+	// AllTypes, when true, maps every type the company has at this moment. Only a company or
+	// group administrator may choose it. A type added later is not included.
+	AllTypes bool `json:"allTypes"`
 	// ConfirmHeadOfficeRemoval confirms closing the head office, which removes its designation. It
 	// names the company, the branch and the change exactly as the last refusal did.
 	ConfirmHeadOfficeRemoval []headRemoval `json:"confirmHeadOfficeRemoval"`
@@ -164,6 +167,31 @@ func (in *branchInput) check(creating bool) map[string]string {
 		}
 	}
 	return f
+}
+
+// resolveBranchTypes turns an explicit All into the company's current types. All is stored as
+// that list, so a type added later is not included. Only a company or group administrator may
+// choose All.
+func (h *Handler) resolveBranchTypes(q *req, in *branchInput) (map[string]string, error) {
+	if !in.AllTypes {
+		return nil, nil
+	}
+	if !q.canDesignate() {
+		return map[string]string{"allTypes": "Only a company or group administrator can map every type of business."}, nil
+	}
+	if in.TypeIDs != nil && len(*in.TypeIDs) > 0 {
+		return map[string]string{"typeIds": "Choose All types, or tick the types, not both."}, nil
+	}
+	rows, err := h.pool.Query(q.ctx, `SELECT business_type_id FROM company_business_types WHERE company_id = $1`, q.company)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, err
+	}
+	in.TypeIDs = &ids
+	return nil, nil
 }
 
 // checkBranchTypes reports types of business the company does not have.
@@ -227,6 +255,13 @@ func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		invalid(w, f)
 		return
 	}
+	if f, err := h.resolveBranchTypes(q, &in); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	} else if len(f) > 0 {
+		invalid(w, f)
+		return
+	}
 	if ok, err := h.checkBranchTypes(q, in.TypeIDs); err != nil || !ok {
 		if err != nil {
 			httpx.Internal(w, r, err)
@@ -247,7 +282,7 @@ func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		return
 	}
 	addr, _ := json.Marshal(in.Address)
-	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+	err = h.inCompany(q, func(tx pgx.Tx) error {
 		if err := lockCompany(q.ctx, tx, q.company); err != nil {
 			return err
 		}
@@ -282,7 +317,14 @@ func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		if err := writeBranchTypes(q, tx, id, in.TypeIDs); err != nil {
 			return err
 		}
-		q.audit(tx, "settings.branch_created", "branch", id.String(), map[string]any{"branch": in.Name, "code": in.code, "kind": in.Kind})
+		created := map[string]any{"branch": in.Name, "code": in.code, "kind": in.Kind}
+		if in.AllTypes {
+			created["allTypes"] = true
+			if in.TypeIDs != nil {
+				created["types"] = len(*in.TypeIDs)
+			}
+		}
+		q.audit(tx, "settings.branch_created", "branch", id.String(), created)
 		if in.Kind == headOffice {
 			var short string
 			if err := tx.QueryRow(q.ctx, `SELECT short_name FROM companies WHERE id = $1`, q.company).Scan(&short); err != nil {
@@ -329,6 +371,13 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		invalid(w, f)
 		return
 	}
+	if f, err := h.resolveBranchTypes(q, &in); err != nil {
+		httpx.Internal(w, r, err)
+		return
+	} else if len(f) > 0 {
+		invalid(w, f)
+		return
+	}
 	if ok, err := h.checkBranchTypes(q, in.TypeIDs); err != nil || !ok {
 		if err != nil {
 			httpx.Internal(w, r, err)
@@ -337,7 +386,7 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		}
 		return
 	}
-	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+	err := h.inCompany(q, func(tx pgx.Tx) error {
 		var loc uuid.UUID
 		err := tx.QueryRow(q.ctx, `SELECT location_id FROM branches WHERE id = $1 AND company_id = $2`, bid, q.company).Scan(&loc)
 		if errors.Is(err, pgx.ErrNoRows) {

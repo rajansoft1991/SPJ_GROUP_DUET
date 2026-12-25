@@ -306,15 +306,18 @@ func (h *Handler) listEntries(c catalogue) http.HandlerFunc {
 		} else {
 			where += ` AND $4::uuid IS NULL`
 		}
+		from, to := httpx.ListDates(r)
+		where += ` AND ($5 = '' OR (e.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $5::date)
+		   AND ($6 = '' OR (e.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $6::date)`
 		var list []Entry
 		var total int
 		var can rights
 		err := h.tx(q, func(tx pgx.Tx) error {
-			if err := tx.QueryRow(q.ctx, `SELECT count(*)`+fromClause(c)+where, q.group, status, search, parent).Scan(&total); err != nil {
+			if err := tx.QueryRow(q.ctx, `SELECT count(*)`+fromClause(c)+where, q.group, status, search, parent, from, to).Scan(&total); err != nil {
 				return err
 			}
-			rows, err := tx.Query(q.ctx, `SELECT `+selectFrom(c)+where+` ORDER BY e.code LIMIT $5 OFFSET $6`,
-				q.group, status, search, parent, size, (page-1)*size)
+			rows, err := tx.Query(q.ctx, `SELECT `+selectFrom(c)+where+` ORDER BY e.code LIMIT $7 OFFSET $8`,
+				q.group, status, search, parent, from, to, size, (page-1)*size)
 			if err != nil {
 				return err
 			}

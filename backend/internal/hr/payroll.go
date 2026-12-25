@@ -15,6 +15,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
 
@@ -183,6 +184,12 @@ func (h *Handler) createRun(w http.ResponseWriter, r *http.Request) {
 	var count int
 	err = h.tx(q, resRun, authz.Create, func(tx pgx.Tx) error {
 		if err := checkBranch(q, tx, branch); err != nil {
+			return err
+		}
+		if err := opscope.CheckReady(q.ctx, tx, q.company, branch, "This branch"); err != nil {
+			return err
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, pay); err != nil {
 			return err
 		}
 		_, err := tx.Exec(q.ctx, `INSERT INTO payroll_runs (id, company_id, branch_id, period, pay_date, notes, created_by)
@@ -527,6 +534,9 @@ func (h *Handler) updateRun(w http.ResponseWriter, r *http.Request) {
 		if len(negative) > 0 {
 			return invalid(map[string]string{"adjustments": "Net pay would be below zero for " + strings.Join(negative, ", ") + ". Lower their other deductions."})
 		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, pay); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE payroll_runs SET pay_date = $2, notes = $3, version = version + 1, updated_by = $4, updated_at = now()
 			WHERE id = $1`, id, pay, in.Notes, q.p.UserID); err != nil {
 			return err
@@ -630,6 +640,9 @@ func (h *Handler) approveRun(w http.ResponseWriter, r *http.Request) {
 		if !q.allowedAt(resRun, authz.Approve, x.branch) {
 			return forbidden("You may not approve payroll at this branch.")
 		}
+		if err := opscope.CheckReady(q.ctx, tx, q.company, x.branch, "This branch"); err != nil {
+			return err
+		}
 		// The payslips must still be what attendance and salaries give today.
 		stored, err := storedAdjustments(q, tx, id)
 		if err != nil {
@@ -718,6 +731,9 @@ func (h *Handler) cancelRun(w http.ResponseWriter, r *http.Request) {
 		}
 		if !q.allowedAt(resRun, authz.Delete, x.branch) {
 			return forbidden("You may not cancel payroll at this branch.")
+		}
+		if err := opscope.CheckReady(q.ctx, tx, q.company, x.branch, "This branch"); err != nil {
+			return err
 		}
 		if err := ledger.Reverse(q.ctx, tx, ledger.SourcePayroll, id, q.p.UserID, in.Reason); err != nil {
 			return err

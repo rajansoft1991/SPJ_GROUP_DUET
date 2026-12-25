@@ -248,6 +248,24 @@ type bucket struct {
 	reset time.Time
 }
 
+// ListDates reads optional from/to query dates (YYYY-MM-DD). A missing or invalid
+// value is empty, so lookups that send no dates stay unfiltered.
+func ListDates(r *http.Request) (from, to string) {
+	from = strings.TrimSpace(r.URL.Query().Get("from"))
+	to = strings.TrimSpace(r.URL.Query().Get("to"))
+	if from != "" {
+		if _, err := time.Parse("2006-01-02", from); err != nil {
+			from = ""
+		}
+	}
+	if to != "" {
+		if _, err := time.Parse("2006-01-02", to); err != nil {
+			to = ""
+		}
+	}
+	return from, to
+}
+
 func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
 	return &RateLimiter{limit: limit, window: window, hits: map[string]*bucket{}}
 }

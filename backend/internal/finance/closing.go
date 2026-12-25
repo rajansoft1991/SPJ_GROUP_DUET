@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
@@ -71,32 +72,32 @@ func yearBounds(startYear, startMonth int) (time.Time, time.Time) {
 	return s, s.AddDate(1, 0, -1)
 }
 
-// closingYears lists the financial years from the first entry to the current one, latest first.
+// closingYears lists the financial years this company has started, latest first.
+// A year that was never started is not closed. startMonth is kept for the caller.
 func closingYears(q *req, tx pgx.Tx, startMonth int) ([]fiscalYear, error) {
-	var first *time.Time
-	if err := tx.QueryRow(q.ctx, `SELECT min(entry_date) FROM journal_entries WHERE status <> 'draft' AND deleted_at IS NULL`).Scan(&first); err != nil {
+	_ = startMonth
+	rows, err := tx.Query(q.ctx, `SELECT fiscal_year, start_date, end_date FROM company_financial_years ORDER BY start_date DESC`)
+	if err != nil {
 		return nil, err
 	}
-	today := tax.Today()
-	from := today
-	if first != nil && first.Before(today) {
-		from = *first
-	}
-	y0 := from.Year()
-	if int(from.Month()) < startMonth {
-		y0--
-	}
-	y1 := today.Year()
-	if int(today.Month()) < startMonth {
-		y1--
-	}
+	defer rows.Close()
 	var out []fiscalYear
-	for y := y1; y >= y0; y-- {
-		s, e := yearBounds(y, startMonth)
-		out = append(out, fiscalYear{FY: tax.FiscalYear(s, startMonth), Label: ledger.FYLabel(s), Start: s.Format(tax.DateLayout),
-			End: e.Format(tax.DateLayout), Status: "open", start: s, end: e})
+	for rows.Next() {
+		var y fiscalYear
+		if err := rows.Scan(&y.FY, &y.start, &y.end); err != nil {
+			return nil, err
+		}
+		y.Label = ledger.FYLabel(y.start)
+		y.Start = y.start.Format(tax.DateLayout)
+		y.End = y.end.Format(tax.DateLayout)
+		y.Status = "open"
+		out = append(out, y)
 	}
-	rows, err := tx.Query(q.ctx, `
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	rows, err = tx.Query(q.ctx, `
 		SELECT f.id, f.fiscal_year, f.profit::text, u.full_name, f.closed_at FROM fiscal_closings f JOIN users u ON u.id = f.closed_by
 		 WHERE f.reopened_at IS NULL`)
 	if err != nil {
@@ -222,7 +223,7 @@ func (h *Handler) closingStatus(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			branches, err := h.companyBranches(q)
+			branches, err := h.companyBranchesOn(q, tx)
 			if err != nil {
 				return err
 			}
@@ -302,6 +303,7 @@ func (h *Handler) closeYear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
+	q.ctx = db.ClearWorkingYear(q.ctx)
 	if all, _ := q.perms.Branches(resPeriod, authz.Approve); !all {
 		fail(w, r, forbidden("Closing a year covers every branch, so it needs the right for the whole company."))
 		return
@@ -403,6 +405,7 @@ func (h *Handler) reopenYear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
+	q.ctx = db.ClearWorkingYear(q.ctx)
 	if all, _ := q.perms.Branches(resPeriod, authz.Delete); !all {
 		fail(w, r, forbidden("Reopening a year covers every branch, so it needs the right for the whole company."))
 		return

@@ -194,6 +194,10 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 							recycleH.Routes(r)
 							mastersH.Routes(r)
 						})
+						r.Route("/g/{groupID}", func(r chi.Router) {
+							r.Use(engine.GroupScope)
+							mastersH.GroupRoutes(r)
+						})
 					})
 				})
 			})

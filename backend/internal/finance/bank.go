@@ -112,7 +112,21 @@ func (h *Handler) bankAccounts(q *req, tx pgx.Tx) ([]bankAccount, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[bankAccount])
+	all, err := pgx.CollectRows(rows, pgx.RowToStructByPos[bankAccount])
+	if err != nil {
+		return nil, err
+	}
+	out := []bankAccount{}
+	for _, a := range all {
+		ok, err := h.operableAccount(q, tx, a.ID, uuid.Nil)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, a)
+		}
+	}
+	return out, nil
 }
 
 // bankSummaryAt works out the reconciliation of an account as of a date.
@@ -168,6 +182,11 @@ func (h *Handler) bank(w http.ResponseWriter, r *http.Request) {
 				chosen = &accounts[i]
 			}
 		}
+		if chosen != nil {
+			if err := h.checkBankUse(q, tx, chosen.ID, uuid.Nil); err != nil {
+				return err
+			}
+		}
 		if chosen == nil {
 			if want != uuid.Nil {
 				return invalid(map[string]string{"account": "Choose a bank account of this company."})
@@ -183,9 +202,9 @@ func (h *Handler) bank(w http.ResponseWriter, r *http.Request) {
 		}
 		rows, err := tx.Query(q.ctx, bankLinesCTE+`
 			SELECT shown.entry_id, shown.line_no, to_char(entry_date, 'YYYY-MM-DD'), entry_no, shown.source, shown.source_id, shown.narration, COALESCE(NULLIF(party, ''), p.party_name, ''),
-			       COALESCE(p.instrument_no, ''), b.name, debit::text, credit::text, to_char(cleared_on, 'YYYY-MM-DD'), reversal, cancelled
+			       COALESCE(p.instrument_no, ''), COALESCE(b.name, 'Company common'), debit::text, credit::text, to_char(cleared_on, 'YYYY-MM-DD'), reversal, cancelled
 			  FROM shown
-			  JOIN branches b ON b.id = shown.branch_id
+			  LEFT JOIN branches b ON b.id = shown.branch_id
 			  LEFT JOIN payments p ON shown.source = $3 AND p.id = shown.source_id
 			 WHERE `+where+`
 			 ORDER BY entry_date, entry_no NULLS LAST, shown.line_no LIMIT `+strconv.Itoa(maxBankLines+1), args...)
@@ -252,6 +271,9 @@ func (h *Handler) clearBankLines(w http.ResponseWriter, r *http.Request) {
 	today := tax.Today()
 	cleared, uncleared := 0, 0
 	err := h.tx(q, resBank, authz.Edit, func(tx pgx.Tx) error {
+		if err := h.checkBankUse(q, tx, in.AccountID, uuid.Nil); err != nil {
+			return err
+		}
 		bad := map[string]string{}
 		for i, l := range in.Lines {
 			key := fmt.Sprintf("lines.%d.clearedOn", i)
@@ -349,6 +371,9 @@ func (h *Handler) saveReconciliation(w http.ResponseWriter, r *http.Request) {
 		} else if err != nil {
 			return err
 		}
+		if err := h.checkBankUse(q, tx, in.AccountID, uuid.Nil); err != nil {
+			return err
+		}
 		s, err := bankSummaryAt(q, tx, in.AccountID, d)
 		if err != nil {
 			return err
@@ -421,9 +446,10 @@ func (h *Handler) exportBank(w http.ResponseWriter, r *http.Request) {
 		_ = cw.Write(nil)
 		_ = cw.Write([]string{"Date", "Number", "Type", "Party", "Cheque or UTR", "Branch", "Narration", "Receipt", "Payment", "Cleared on"})
 		rows, err := tx.Query(q.ctx, bankLinesCTE+`
-			SELECT to_char(entry_date, 'YYYY-MM-DD'), COALESCE(entry_no, ''), shown.source, COALESCE(NULLIF(party, ''), p.party_name, ''), COALESCE(p.instrument_no, ''), b.name, shown.narration,
+			SELECT to_char(entry_date, 'YYYY-MM-DD'), COALESCE(entry_no, ''), shown.source, COALESCE(NULLIF(party, ''), p.party_name, ''),
+			       COALESCE(p.instrument_no, ''), COALESCE(b.name, 'Company common'), shown.narration,
 			       debit::text, credit::text, COALESCE(to_char(cleared_on, 'YYYY-MM-DD'), '')
-			  FROM shown JOIN branches b ON b.id = shown.branch_id
+			  FROM shown LEFT JOIN branches b ON b.id = shown.branch_id
 			  LEFT JOIN payments p ON shown.source = $3 AND p.id = shown.source_id
 			 WHERE entry_date <= $2 AND (cleared_on IS NULL OR cleared_on > $2)
 			 ORDER BY entry_date, entry_no LIMIT `+strconv.Itoa(exportLimit+1), account, asOf, ledger.SourcePayment)

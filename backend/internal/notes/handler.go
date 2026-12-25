@@ -167,6 +167,7 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	var ce *clientError
 	var locked *ledger.LockedError
+	var yearErr *ledger.YearError
 	switch {
 	case errors.As(err, &ce):
 		if len(ce.fields) > 0 {
@@ -176,6 +177,8 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		}
 	case errors.As(err, &locked):
 		httpx.Fail(w, http.StatusConflict, "period_closed", locked.Error())
+	case errors.As(err, &yearErr):
+		httpx.Fail(w, http.StatusConflict, yearErr.Code, yearErr.Error())
 	case errors.Is(err, errNoAccess):
 		httpx.Fail(w, http.StatusForbidden, "forbidden", "You do not have permission for this action.")
 	case errors.Is(err, pgx.ErrNoRows):

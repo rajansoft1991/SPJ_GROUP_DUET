@@ -302,6 +302,9 @@ func (h *Handler) create(k *kind) http.HandlerFunc {
 			if err := h.check(q, tx, k, p, authz.Create, id); err != nil {
 				return err
 			}
+			if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
+				return err
+			}
 			d, t := p.doc, p.totals
 			if _, err := tx.Exec(q.ctx, `
 				INSERT INTO notes (id, company_id, branch_id, business_type_id, kind, note_date, `+k.noteFK+`, `+k.partyCol+`, party,
@@ -397,6 +400,9 @@ func (h *Handler) update(k *kind) http.HandlerFunc {
 				return invalid(map[string]string{"docId": "The " + k.docLabel + " of a note cannot be changed. Delete this draft and make a new one."})
 			}
 			if err := h.check(q, tx, k, p, authz.Edit, id); err != nil {
+				return err
+			}
+			if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 				return err
 			}
 			t := p.totals

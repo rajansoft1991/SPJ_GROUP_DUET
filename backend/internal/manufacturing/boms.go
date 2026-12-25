@@ -85,12 +85,15 @@ func (h *Handler) listBOMs(w http.ResponseWriter, r *http.Request) {
 	v := r.URL.Query()
 	search := strings.TrimSpace(v.Get("q"))
 	status := v.Get("status") // active (default) | inactive | all
+	from, to := httpx.ListDates(r)
 	var list []bomRow
 	err := h.companyTx(q, resBOM, authz.View, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `SELECT `+bomCols+bomFrom+`
 			WHERE ($1 = '' OR b.code ILIKE '%' || $1 || '%' OR b.name ILIKE '%' || $1 || '%' OR i.name ILIKE '%' || $1 || '%' OR i.code ILIKE '%' || $1 || '%')
 			  AND ($2 = 'all' OR ($2 = 'inactive') = NOT b.is_active)
-			ORDER BY b.code LIMIT 500`, search, status)
+			  AND ($3 = '' OR (b.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $3::date)
+			  AND ($4 = '' OR (b.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $4::date)
+			ORDER BY b.code LIMIT 500`, search, status, from, to)
 		if err != nil {
 			return err
 		}

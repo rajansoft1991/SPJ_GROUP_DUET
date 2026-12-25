@@ -16,6 +16,7 @@ import {
   type CatalogueEntry, type MasterRights,
 } from "@/lib/masters";
 import { MENU } from "@/lib/menu";
+import { resolveListDates } from "@/lib/list-dates";
 import type { Action } from "@/lib/types";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -117,12 +118,15 @@ describe("Product groups", () => {
     server.on("GET", /\/masters\/product-groups\?/, list(VIEW, [entry("CEM", "Cement")], 30));
     show(<CatalogueView catalogueKey={spec.key} />, { "master.product_group": ["VIEW"] });
     await screen.findByText("Cement");
-    expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/product-groups?status=active&q=&page=1&pageSize=25");
+    const dates = resolveListDates({});
+    const dated = (status: string, page: number) =>
+      `/c/c-sdfa/masters/product-groups?status=${status}&q=&page=${page}&pageSize=25&from=${dates.from}&to=${dates.to}`;
+    expect(server.calls.at(-1)!.path).toBe(dated("active", 1));
     expect(screen.getByTestId("catalogue-count").textContent).toBe("30 entries · page 1 of 2");
     await userEvent.click(screen.getByRole("button", { name: "Next page" }));
-    await waitFor(() => expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/product-groups?status=active&q=&page=2&pageSize=25"));
+    await waitFor(() => expect(server.calls.at(-1)!.path).toBe(dated("active", 2)));
     await userEvent.click(screen.getByRole("radio", { name: "Inactive" }));
-    await waitFor(() => expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/product-groups?status=inactive&q=&page=1&pageSize=25"));
+    await waitFor(() => expect(server.calls.at(-1)!.path).toBe(dated("inactive", 1)));
   });
 
   it("adds with an upper-case code and shows the server's duplicate message", async () => {

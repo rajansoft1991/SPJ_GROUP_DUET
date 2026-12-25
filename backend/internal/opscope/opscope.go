@@ -1,6 +1,7 @@
 // Package opscope is the common eligibility rule for business-specific entries made in an
-// operational context (Company, Branch, Type of Business): sales invoices, purchase bills and
-// quotations/orders. It is the server side of operational views 04, 05 and 07; see
+// operational context (Company, Branch, Type of Business): sales invoices, purchase bills,
+// quotations/orders, POS, stock, production and payroll. Journals and payments stay common
+// entries (G6a). It is the server side of operational views 04, 05 and 07; see
 // docs/OPERATIONAL_VIEWS.md.
 //
 // For a combination to be eligible, all of these must hold:
@@ -410,6 +411,33 @@ func Allowed(ps *authz.PermissionSet, resource string, action authz.Action, bran
 		}
 	}
 	return false
+}
+
+// CheckReady refuses a business-specific entry at a branch with no mapping, when enforced.
+// Journals, payments and payroll stay common entries and do not call this (G6a).
+func CheckReady(ctx context.Context, q Querier, company, branch uuid.UUID, branchName string) error {
+	if !Enforced() {
+		return nil
+	}
+	var active bool
+	err := q.QueryRow(ctx, `SELECT is_active FROM branches WHERE id = $1 AND company_id = $2`, branch, company).Scan(&active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &Error{http.StatusUnprocessableEntity, "validation", "branchId", "Choose a branch of this company."}
+	}
+	if err != nil {
+		return err
+	}
+	if !active {
+		return &Error{http.StatusUnprocessableEntity, "validation", "branchId", branchName + " is closed."}
+	}
+	types, err := Mapped(ctx, q, branch)
+	if err != nil {
+		return err
+	}
+	if len(types) == 0 {
+		return notReady(branchName)
+	}
+	return nil
 }
 
 func notReady(branchName string) error {

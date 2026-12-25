@@ -523,7 +523,9 @@ var newestTables = map[int64]string{46: "demo_installations", 47: "role_assignme
 	49: "policy:sales_invoices.type_limit", 50: "column:sessions.rotated_at", 51: "column:audit_log.spool_id", 52: "policy:sales_invoices.own_records_by_type", 53: "audit_invoice_dispatch", 54: "request_keys",
 	55: "trigger:journal_entries.journal_balance_on_entries", 56: "trigger:sales_invoices.reference_integrity",
 	57: "gst_filings", 58: "column:sales_invoices.gstin", 59: "gst_correction_targets", 60: "product_groups", 61: "column:units_of_measure.dimension",
-	62: "migration_checksums", 63: "products", 64: "product_units", 65: "product_codes", 66: "product_attribute_choices", 67: "column:products.approval_status", 68: "party_gstins", 69: "column:customers.party_id", 70: "trigger:customers.party02_0_auto_customer", 71: "column:locations.company_id"}
+	62: "migration_checksums", 63: "products", 64: "product_units", 65: "product_codes", 66: "product_attribute_choices", 67: "column:products.approval_status", 68: "party_gstins", 69: "column:customers.party_id", 70: "trigger:customers.party02_0_auto_customer", 71: "column:locations.company_id",
+	72: "company_financial_years", 73: "function:journal_closing_needs_active", 74: "bank_account_operators", 75: "expense_allocations",
+	76: "policy:locations.company_isolation"}
 
 // newestProbe is the query that answers the newest migration's object, or "absent".
 func newestProbe(t *testing.T) string {
@@ -542,6 +544,10 @@ func newestProbe(t *testing.T) string {
 		tbl, pol, _ := strings.Cut(p, ".")
 		return `SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = '` + tbl +
 			`' AND policyname = '` + pol + `') THEN '` + p + `' END`
+	}
+	if p, ok := strings.CutPrefix(obj, "function:"); ok {
+		return `SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+			WHERE n.nspname = 'public' AND p.proname = '` + p + `') THEN '` + p + `' END`
 	}
 	return `SELECT to_regclass('public.` + obj + `')::text`
 }

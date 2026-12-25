@@ -67,21 +67,24 @@ type Product struct {
 	submitter       *uuid.UUID
 }
 
-func (h *Handler) productRoutes(r chi.Router) {
+func (h *Handler) productRoutes(r chi.Router, groupOnly bool) {
 	r.Route("/products", func(r chi.Router) {
 		r.Use(need(ResProduct))
 		r.Get("/", h.listProducts)
 		r.Post("/", h.createProduct)
 		r.Get("/choices", h.productChoices)
-		r.Get("/link-review", h.linkReview)
 		r.Put("/{productID}", h.updateProduct)
 		r.Get("/{productID}/history", h.productHistory)
-		r.Post("/{productID}/links", h.linkItem)
-		r.Post("/{productID}/links/{itemID}/unlink", h.unlinkItem)
 		h.productUnitRoutes(r)
 		h.productCodeRoutes(r)
 		h.productAttributeRoutes(r)
 		h.productApprovalRoutes(r)
+		if groupOnly {
+			return
+		}
+		r.Get("/link-review", h.linkReview)
+		r.Post("/{productID}/links", h.linkItem)
+		r.Post("/{productID}/links/{itemID}/unlink", h.unlinkItem)
 	})
 }
 
@@ -159,22 +162,25 @@ func (h *Handler) listProducts(w http.ResponseWriter, r *http.Request) {
 	if size < 1 || size > MaxPageSize {
 		size = 25
 	}
+	from, to := httpx.ListDates(r)
 	approval := v.Get("approval")
 	if approval != "pending" && approval != "approved" && approval != "rejected" {
 		approval = ""
 	}
 	where := ` WHERE p.group_id = $1 AND ($2 = 'all' OR p.is_active = ($2 = 'active')) AND ($4 = '' OR p.approval_status = $4)
 	   AND ($3 = '' OR p.code ILIKE $3 || '%' OR p.name ILIKE '%' || $3 || '%' OR p.hsn_code LIKE $3 || '%'
-	        OR EXISTS (SELECT 1 FROM product_codes pc WHERE pc.product_id = p.id AND pc.is_active AND pc.code = upper($3)))`
+	        OR EXISTS (SELECT 1 FROM product_codes pc WHERE pc.product_id = p.id AND pc.is_active AND pc.code = upper($3)))
+	   AND ($5 = '' OR (p.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $5::date)
+	   AND ($6 = '' OR (p.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $6::date)`
 	var list []Product
 	var total int
 	var can rights
 	var canApprove bool
 	err := h.tx(q, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM products p`+where, q.group, status, search, approval).Scan(&total); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM products p`+where, q.group, status, search, approval, from, to).Scan(&total); err != nil {
 			return err
 		}
-		rows, err := tx.Query(q.ctx, productSelect+where+` ORDER BY p.code LIMIT $5 OFFSET $6`, q.group, status, search, approval, size, (page-1)*size)
+		rows, err := tx.Query(q.ctx, productSelect+where+` ORDER BY p.code LIMIT $7 OFFSET $8`, q.group, status, search, approval, from, to, size, (page-1)*size)
 		if err != nil {
 			return err
 		}

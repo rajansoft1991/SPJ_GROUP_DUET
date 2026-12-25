@@ -6,8 +6,9 @@ import { MASTER_RESOURCES, useMasters, type MasterDashboard, type MasterRights }
 import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
-import { useCompany } from "@/components/shell/context";
-import { AdminPage, Loaded } from "@/components/admin/shared";
+import { Loaded } from "@/components/admin/shared";
+import { MasterPage } from "./frame";
+import { useMasterScope } from "./scope";
 
 /** One line on what the user may do with a group master. */
 export function rightsLabel(can: MasterRights) {
@@ -22,24 +23,23 @@ export function rightsLabel(can: MasterRights) {
  * group sees the same lists. Only masters the user may view are shown, and it never grants anything.
  */
 export function MasterDashboardView() {
-  const { perms } = useCompany();
+  const { permissions } = useMasterScope();
   // View on any one master opens the dashboard; the server lists only the masters the user may view.
-  const resource = MASTER_RESOURCES.find((r) => perms.permissions[r]?.includes("VIEW")) ?? "master.uom";
+  const resource = MASTER_RESOURCES.find((r) => permissions[r]?.includes("VIEW")) ?? "master.uom";
   return (
-    <AdminPage
+    <MasterPage
       resource={resource}
-      section="Masters"
       title="Master Dashboard"
       description="Masters kept once for the whole group and shared by every company in it."
     >
       <DashboardBody />
-    </AdminPage>
+    </MasterPage>
   );
 }
 
 function DashboardBody() {
   const query = useMasters<MasterDashboard>("");
-  const { href } = useCompany();
+  const { href } = useMasterScope();
   return (
     <Loaded query={query}>
       {(d) => (

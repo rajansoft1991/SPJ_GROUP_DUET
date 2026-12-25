@@ -67,7 +67,7 @@ function Closing({ data: d }: { data: ClosingResponse }) {
       <Alert title={d.lockedThrough ? `The books are locked up to ${formatDate(d.lockedThrough)}` : "No year is closed yet"}>
         {d.lockedThrough
           ? "Invoices, bills, stock documents, journal vouchers and payments dated on or before that day cannot be approved or cancelled until the year is reopened."
-          : "Every date is open: documents of any past date can still be approved or cancelled."}
+          : "No year is closed. A date can be entered only in a financial year this company has started."}
       </Alert>
 
       {next ? (

@@ -10,7 +10,7 @@ import { errorMessage } from "@/lib/api";
 import { amountOrBlank, rupees, SOURCE_PATH, useFinance, useFinanceCall, type Journal } from "@/lib/finance";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
-import { ConfirmDialog, FormDialog, Textarea } from "@/components/ui/controls";
+import { ConfirmDialog, FormDialog, Select, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
@@ -183,6 +183,8 @@ function Detail({ entry: d }: { entry: Journal }) {
           This entry also books lines at a branch your roles do not cover, so its lines here do not add up to the full amount.
         </Alert>
       )}
+
+      {d.companyCommon && d.status === "posted" && !reversal && <CommonAllocation entryId={d.id} date={d.date} bookedBranchId={d.branch.id} />}
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
         <Card className="overflow-hidden">
@@ -358,6 +360,121 @@ function Info({ label, value }: { label: string; value: React.ReactNode }) {
       <dt className="text-[0.75rem] font-medium uppercase tracking-wide text-muted-foreground">{label}</dt>
       <dd className="mt-0.5 font-medium">{value}</dd>
     </div>
+  );
+}
+
+function CommonAllocation({ entryId, date, bookedBranchId }: { entryId: string; date: string; bookedBranchId: string }) {
+  const { company } = useCompany();
+  const { call, refresh } = useFinanceCall({ anyBranch: true });
+  const alloc = useFinance<{ original: string; allocated: string; residual: string; allocations: { id: string; status: string; allocated: string; residual: string }[] }>(
+    `journals/${entryId}/allocations`,
+  );
+  const branches = (company?.branches ?? []).filter((b) => b.id !== bookedBranchId);
+  const [method, setMethod] = useState<"amount" | "percent" | "equal">("amount");
+  const [lines, setLines] = useState<{ branchId: string; amount: string; percent: string }[]>([
+    { branchId: branches[0]?.id ?? "", amount: "", percent: "" },
+  ]);
+  const save = useMutation({
+    mutationFn: () =>
+      call(`journals/${entryId}/allocations`, "POST", {
+        method,
+        date,
+        lines: lines.map((l) => ({ branchId: l.branchId, amount: l.amount, percent: l.percent })),
+      }),
+    onSuccess: () => {
+      toast.success("Allocation saved. The original expense, payment and bank movement stay one record.");
+      refresh();
+    },
+  });
+  const reverse = useMutation({
+    mutationFn: (id: string) => call(`allocations/${id}/reverse`, "POST", { reason: "Allocation reversed" }),
+    onSuccess: () => {
+      toast.success("Allocation reversed. The common balance is restored.");
+      refresh();
+    },
+  });
+  return (
+    <Card className="mb-6">
+      <CardHeader title="Company common expense" description="Allocate attribution to branches. Leftover paise stay in the unallocated common balance." />
+      <CardBody className="space-y-3 text-sm">
+        {alloc.data && (
+          <p>
+            Original {alloc.data.original} · allocated {alloc.data.allocated} · still common {alloc.data.residual}
+          </p>
+        )}
+        {alloc.data?.allocations
+          .filter((a) => a.status === "posted")
+          .map((a) => (
+            <div key={a.id} className="flex items-center justify-between gap-3">
+              <span>
+                Allocated {a.allocated}; residual {a.residual}
+              </span>
+              <Button type="button" variant="outline" size="sm" loading={reverse.isPending} onClick={() => reverse.mutate(a.id)}>
+                Reverse
+              </Button>
+            </div>
+          ))}
+        {(!alloc.data || alloc.data.allocations.every((a) => a.status !== "posted")) && (
+          <div className="space-y-3">
+            <Select value={method} onChange={(e) => setMethod(e.target.value as "amount" | "percent" | "equal")}>
+              <option value="amount">Amount</option>
+              <option value="percent">Percent</option>
+              <option value="equal">Equal</option>
+            </Select>
+            {lines.map((line, i) => (
+              <div key={i} className="grid gap-3 md:grid-cols-3">
+                <Select
+                  value={line.branchId}
+                  onChange={(e) => setLines((cur) => cur.map((row, n) => (n === i ? { ...row, branchId: e.target.value } : row)))}
+                >
+                  <option value="">Choose a branch</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </Select>
+                {method === "amount" && (
+                  <input
+                    className="rounded-md border px-2 py-1"
+                    value={line.amount}
+                    onChange={(e) => setLines((cur) => cur.map((row, n) => (n === i ? { ...row, amount: e.target.value } : row)))}
+                    placeholder="Amount"
+                  />
+                )}
+                {method === "percent" && (
+                  <input
+                    className="rounded-md border px-2 py-1"
+                    value={line.percent}
+                    onChange={(e) => setLines((cur) => cur.map((row, n) => (n === i ? { ...row, percent: e.target.value } : row)))}
+                    placeholder="Percent"
+                  />
+                )}
+                {lines.length > 1 && (
+                  <Button type="button" variant="outline" onClick={() => setLines((cur) => cur.filter((_, n) => n !== i))}>
+                    Remove
+                  </Button>
+                )}
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={branches.length <= lines.length}
+                onClick={() => setLines((cur) => [...cur, { branchId: "", amount: "", percent: "" }])}
+              >
+                Add branch
+              </Button>
+              <Button type="button" loading={save.isPending} onClick={() => save.mutate()}>
+                Allocate
+              </Button>
+            </div>
+            {save.error && <p className="text-destructive">{errorMessage(save.error)}</p>}
+          </div>
+        )}
+      </CardBody>
+    </Card>
   );
 }
 

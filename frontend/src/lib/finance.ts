@@ -31,6 +31,7 @@ export type Account = {
   /** Debits less credits. */
   balance: string;
   moved: boolean;
+  ownerBranchId?: string | null;
 };
 
 export type AccountsResponse = {
@@ -59,7 +60,8 @@ export type Source =
   | "manufacturing.production_order"
   | "pos.sale"
   | "pos.return"
-  | "pos.session";
+  | "pos.session"
+  | "finance.allocation";
 
 export const SOURCE_LABEL: Record<Source, string> = {
   manual: "Journal voucher",
@@ -78,6 +80,7 @@ export const SOURCE_LABEL: Record<Source, string> = {
   "pos.sale": "Counter sale",
   "pos.return": "Counter return",
   "pos.session": "Cash session",
+  "finance.allocation": "Expense allocation",
 };
 
 /** Where the document that posted an entry opens. */
@@ -97,6 +100,7 @@ export const SOURCE_PATH: Record<Exclude<Source, "manual">, (id: string) => stri
   "pos.sale": (id) => `pos/sales/${id}`,
   "pos.return": (id) => `pos/returns/${id}`,
   "pos.session": (id) => `pos/sessions/${id}`,
+  "finance.allocation": () => "finance/journals",
 };
 
 export type LedgerRow = {
@@ -230,6 +234,7 @@ export type Journal = {
   status: DocumentStatus;
   branch: BranchRef;
   toBranch: BranchRef | null;
+  companyCommon?: boolean;
   date: string;
   narration: string;
   reference: string;
@@ -277,6 +282,8 @@ export type JournalOptions = {
   branches: { id: string; code: string; name: string; canCreate: boolean; canEdit: boolean }[];
   accounts: AccountOption[];
   today: string;
+  headOffice: { id: string; code: string; name: string } | null;
+  companyWide: boolean;
 };
 
 // ---------- Payments and receipts ----------
@@ -377,7 +384,7 @@ export type Payment = {
 
 export type PaymentOptions = {
   branches: { id: string; code: string; name: string; canCreate: boolean; canEdit: boolean }[];
-  accounts: { id: string; code: string; name: string; cash: boolean }[];
+  accounts: { id: string; code: string; name: string; cash: boolean; ownerBranchId?: string | null }[];
   modes: { value: PaymentMode; label: string }[];
   today: string;
   tdsSections: TDSSection[];
