@@ -549,11 +549,13 @@ func startDemoYears(ctx context.Context, pool *pgxpool.Pool, group uuid.UUID) er
 	return err
 }
 
-// ensureLocation returns this company's location with this code and name, adding it when it is new.
-// Two companies may use the same code; each keeps its own row (G7).
+// ensureLocation returns the company's location with this code and name, adding it when it is new.
+// Every company owns its own location rows (G7, 00071), so two companies at one place have two.
+// It reads first and inserts only a new one: the database checks every new location code
+// (CODE-LOCK-01, 00045), so an insert that would only meet an existing row is not tried.
 func ensureLocation(ctx context.Context, tx pgx.Tx, groupID, companyID uuid.UUID, code, name string, address any) (uuid.UUID, error) {
 	var id uuid.UUID
-	err := tx.QueryRow(ctx, `SELECT id FROM locations WHERE company_id = $1 AND code = $2 AND name = $3 AND deleted_at IS NULL AND retired_at IS NULL`,
+	err := tx.QueryRow(ctx, `SELECT id FROM locations WHERE company_id = $1 AND code = $2 AND name = $3 AND deleted_at IS NULL`,
 		companyID, code, name).Scan(&id)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return id, err

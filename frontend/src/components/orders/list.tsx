@@ -14,9 +14,8 @@ import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/co
 import { Badge, Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { ListDateFilter } from "@/components/documents/list-dates";
-import { resolveListDates } from "@/lib/list-dates";
 import { formatDate, Loaded, OrderPage, Pager, Segmented, StatusBadge } from "./shared";
+import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
 
 export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
   const k = ORDER_KINDS[key];
@@ -46,8 +45,8 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
     timer.current = window.setTimeout(() => setParams({ q: v.trim() }), 300);
   };
 
-  const dates = resolveListDates({ range: get("range"), from: get("from"), to: get("to") });
-  const query = new URLSearchParams({ status, q: get("q"), from: dates.from, to: dates.to, sort, page: String(page) });
+  const period = usePeriod(get, company.fiscalYearStart);
+  const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, sort, page: String(page) });
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useOrders<OrdersResponse>(k, `?${query}`, { keepPrevious: true });
 
@@ -61,7 +60,7 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
     onError: (e) => toast.error(errorMessage(e)),
   });
 
-  const filtered = !!(get("q") || get("from") || get("to") || get("branch"));
+  const filtered = !!(get("q") || period.from || period.to || get("branch"));
   const counts = list.data?.counts;
   const sortTH = (field: keyof typeof SORTABLE, className?: string) => (
     <SortTH field={field} label={field === "party" ? k.party : SORTABLE[field]} sort={sort} onSort={(s) => setParams({ sort: s })} className={className} />
@@ -124,7 +123,7 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <ListDateFilter range={get("range")} from={get("from")} to={get("to")} onChange={(next) => setParams(next)} />
+            <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
             {!branchId && company.branches.length > 1 && (
               <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
                 <option value="">All branches</option>
@@ -142,7 +141,7 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
                 onClick={() => {
                   window.clearTimeout(timer.current);
                   setSearch("");
-                  setParams({ q: "", range: "", from: "", to: "", branch: "" });
+                  setParams({ q: "", from: "", to: "", branch: "" });
                 }}
               >
                 <X />

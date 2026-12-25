@@ -10,25 +10,26 @@ import { useCompany } from "./context";
 /** Working financial year. Entry dates must fall in the chosen started year. */
 export function YearPicker() {
   const { companyId } = useCompany();
+  return <YearPickerForCompany key={companyId} companyId={companyId} />;
+}
+
+function YearPickerForCompany({ companyId }: { companyId: string }) {
   const years = useQuery({
     queryKey: ["finance-years", companyId],
     queryFn: () => api<YearsResponse>(`/c/${companyId}/finance/years`),
   });
-  const [fy, setFy] = useState<string>("");
+  const [chosen, setChosen] = useState<string | null>(null);
+  const rows = years.data?.years;
+  const remembered = loadFiscalYear(companyId);
+  const open = rows?.find((y) => y.status === "open");
+  const fallback = rows?.find((y) => y.fiscalYear === remembered) ?? open ?? rows?.[0];
+  const fy = chosen && rows?.some((y) => y.fiscalYear === chosen) ? chosen : (fallback?.fiscalYear ?? "");
 
   useEffect(() => {
-    const rows = years.data?.years ?? [];
-    if (!years.data) return;
-    const remembered = loadFiscalYear(companyId);
-    const open = rows.find((y) => y.status === "open");
-    const pick = rows.find((y) => y.fiscalYear === remembered) ?? open ?? rows[0];
-    const next = pick?.fiscalYear ?? "";
-    setFy(next);
-    setWorkingFiscalYear(next || null);
-    if (next) saveFiscalYear(companyId, next);
-  }, [companyId, years.data]);
+    setWorkingFiscalYear(fy || null);
+    if (fy) saveFiscalYear(companyId, fy);
+  }, [companyId, fy]);
 
-  const rows = years.data?.years;
   if (!rows) return null;
   if (rows.length === 0) {
     return <span className="hidden text-xs text-muted-foreground md:inline">No financial year started</span>;
@@ -40,12 +41,7 @@ export function YearPicker() {
         aria-label="Working financial year"
         className="h-8 w-[7.5rem]"
         value={fy}
-        onChange={(e) => {
-          const next = e.target.value;
-          setFy(next);
-          setWorkingFiscalYear(next);
-          saveFiscalYear(companyId, next);
-        }}
+        onChange={(e) => setChosen(e.target.value)}
       >
         {rows.map((y) => (
           <option key={y.fiscalYear} value={y.fiscalYear}>

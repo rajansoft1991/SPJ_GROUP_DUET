@@ -53,6 +53,8 @@ export type Company = {
   name: string;
   legalName: string;
   currency: string;
+  /** Month (1-12) the company's financial year starts in; list presets count quarters from it. */
+  fiscalYearStart: number;
   groupId: string;
   group: string;
   types: TypePath[];

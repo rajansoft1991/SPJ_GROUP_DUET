@@ -43,7 +43,7 @@ func insertCompany(t *testing.T, db txStarter, id, group uuid.UUID, code, name s
 	}
 	run(`INSERT INTO company_business_types (company_id, business_type_id, is_primary) VALUES ($1, $2, true)`, id, primary)
 	// Existing posting tests expect a started year. The dedicated year test removes these rows.
-	// Upgrade rehearsals still insert companies on a schema from before 00069.
+	// Upgrade rehearsals still insert companies on a schema from before 00072.
 	var years bool
 	if err := tx.QueryRow(ctx, `SELECT to_regclass('public.company_financial_years') IS NOT NULL`).Scan(&years); err != nil {
 		t.Fatal(err)

@@ -244,7 +244,7 @@ export function catalogue(key: string): CatalogueSpec {
 }
 
 /** Every master screen; View on any one of them opens the Master Dashboard. */
-export const MASTER_RESOURCES = ["master.uom", ...CATALOGUES.map((c) => c.resource), "master.product"];
+export const MASTER_RESOURCES = ["master.uom", ...CATALOGUES.map((c) => c.resource), "master.product", "master.party"];
 // The menu keeps the same list (lib/menu.ts GROUP_MASTER_RESOURCES); a test checks they match.
 
 export type MasterRef = { id: string; code: string; name: string; active: boolean };
@@ -517,4 +517,120 @@ export function productChanges(action: string, details: Record<string, unknown>)
     if (details[key]) parts.push(`${label} changed`);
   }
   return parts;
+}
+
+/** PARTY-01: one GST registration of a party. */
+export type PartyGSTIN = { id: string; gstin: string; stateCode: string; validFrom: string; cancelledFrom: string | null; active: boolean };
+
+/** PARTY-01: one party of the group: one verified identity, one per PAN. */
+export type Party = {
+  id: string;
+  code: string;
+  legalName: string;
+  tradeName: string | null;
+  pan: string | null;
+  gstins: PartyGSTIN[];
+  active: boolean;
+  version: number;
+  approval: "pending" | "approved" | "rejected";
+  submittedBy: string | null;
+  submittedByYou: boolean;
+  approvedBy: string | null;
+  approvedAt: string | null;
+  rejectionReason: string | null;
+  createdAt: string;
+  updatedAt: string | null;
+};
+
+/** PARTY-02: a company account offered for a party through its GSTIN. "gstin": the GSTIN is one of the party's registrations; "pan": it only carries the party's PAN. */
+export type AccountCandidate = { id: string; code: string; name: string; match: "gstin" | "pan" };
+export type ReviewAccount = { id: string; code: string; name: string; gstin: string; candidate: AccountCandidate | null };
+export type AccountReviewResponse = { accounts: ReviewAccount[]; total: number; canLink: boolean; canConfirmPAN: boolean };
+
+/** PARTY-02: one customer or supplier account linked to a party, in any company of the group. */
+export type PartyAccount = { companyId: string; companyCode: string; companyName: string; role: "customer" | "supplier"; id: string; code: string; name: string; gstin: string | null; active: boolean };
+export type PartyAccountsResponse = { accounts: PartyAccount[]; customer: boolean; supplier: boolean };
+
+/** PARTY-03: one linked account's posted balance in its company (debit minus credit). Never netted across companies. */
+export type PartyBalance = { companyId: string; companyCode: string; companyName: string; role: "customer" | "supplier"; id: string; code: string; name: string; balance: string };
+export type PartyBalancesResponse = { balances: PartyBalance[]; hiddenCompanies: number };
+
+/** How a party balance reads: a customer's debit is receivable, a supplier's credit is payable. */
+export function balanceWords(role: "customer" | "supplier", balance: string): string {
+  const n = Number(balance);
+  if (n === 0) return "Nothing due";
+  const amount = Math.abs(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (role === "customer") return n > 0 ? `₹${amount} receivable` : `₹${amount} advance from the customer`;
+  return n < 0 ? `₹${amount} payable` : `₹${amount} advance to the supplier`;
+}
+
+/** PARTY-04: one party ledger across the group; each line led by its company code, each company with its own balance. */
+export type PartyLedgerAccount = { companyCode: string; companyName: string; role: "customer" | "supplier"; code: string; name: string; opening: string; debit: string; credit: string; closing: string };
+export type PartyLedgerLine = { date: string; companyCode: string; role: "customer" | "supplier"; account: string; number: string; source: string; narration: string; debit: string; credit: string; balance: string };
+export type PartyLedgerResponse = { from: string; to: string; accounts: PartyLedgerAccount[]; lines: PartyLedgerLine[]; truncated: boolean; hiddenCompanies: number };
+
+export type PartiesResponse = { parties: Party[]; total: number; page: number; pageSize: number; can: MasterRights; canApprove: boolean };
+
+export const PARTY_ACTION: Record<string, string> = {
+  "master.party_created": "Added",
+  "master.party_updated": "Changed",
+  "master.party_gstin_added": "Registration added",
+  "master.party_gstin_changed": "Registration changed",
+  "master.party_approved": "Approved",
+  "master.party_rejected": "Rejected",
+  "master.party_submitted": "Sent for approval again",
+  "master.party_customer_linked": "Customer linked",
+  "master.party_customer_unlinked": "Customer unlinked",
+  "master.party_supplier_linked": "Supplier linked",
+  "master.party_supplier_unlinked": "Supplier unlinked",
+};
+
+/** The words for one history entry of a party. */
+export function partyChanges(action: string, d: Record<string, unknown>): string[] {
+  const pair = (k: string, label: string) => {
+    const v = d[k] as { from?: unknown; to?: unknown } | undefined;
+    return v && typeof v === "object" ? [`${label} ${String(v.from ?? "") || "blank"} to ${String(v.to ?? "") || "blank"}`] : [];
+  };
+  switch (action) {
+    case "master.party_created":
+      return [`added as ${String(d.legalName ?? "")}`, ...(d.pan ? [`PAN ${String(d.pan)}`] : [])];
+    case "master.party_gstin_added":
+      return [`${String(d.gstin ?? "")} from ${String(d.validFrom ?? "")}`];
+    case "master.party_gstin_changed":
+      return [
+        String(d.gstin ?? ""),
+        ...(d.cancelledFrom ? [`cancelled from ${String(d.cancelledFrom)}`] : []),
+        ...(typeof d.active === "boolean" ? [d.active ? "made active" : "made inactive"] : []),
+      ];
+    case "master.party_rejected":
+      return [String(d.reason ?? "")];
+    case "master.party_updated":
+      return [
+        ...pair("legalName", "legal name"),
+        ...pair("tradeName", "trade name"),
+        ...pair("pan", "PAN"),
+        ...(typeof d.active === "boolean" ? [d.active ? "made active" : "made inactive"] : []),
+      ];
+    default:
+      return [];
+  }
+}
+
+const GSTIN_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+/** The GSTIN check character of the first 14 characters (the same method the server uses). */
+export function gstinCheck(first14: string): string {
+  let sum = 0;
+  for (let i = 0; i < 14; i++) {
+    const p = GSTIN_CHARS.indexOf(first14[i]) * (1 + (i % 2));
+    sum += Math.floor(p / 36) + (p % 36);
+  }
+  return GSTIN_CHARS[(36 - (sum % 36)) % 36];
+}
+
+/** A hint while typing a GSTIN, or null when it looks right. The server checks again. */
+export function gstinHint(g: string): string | null {
+  if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(g)) return "15 characters: state code, PAN, entity number, Z and a check character.";
+  if (gstinCheck(g.slice(0, 14)) !== g[14]) return "The last character does not match the rest. Check for a typing mistake.";
+  return null;
 }

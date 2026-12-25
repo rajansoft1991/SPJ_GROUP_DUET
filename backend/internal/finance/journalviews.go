@@ -32,37 +32,37 @@ type journalLineView struct {
 }
 
 type journalView struct {
-	ID           uuid.UUID         `json:"id"`
-	Source       string            `json:"source"`
-	SourceLabel  string            `json:"sourceLabel"`
-	SourceID     *uuid.UUID        `json:"sourceId"`
-	Number       *string           `json:"number"`
-	Status       string            `json:"status"`
-	Branch       ref               `json:"branch"`
-	ToBranch     *ref              `json:"toBranch"`
-	Date         string            `json:"date"`
-	Narration    string            `json:"narration"`
-	Reference    string            `json:"reference"`
-	Total        string            `json:"total"`
-	Lines        []journalLineView `json:"lines"`
-	Debit        string            `json:"debit"`  // of the lines the caller can see
-	Credit       string            `json:"credit"` // of the lines the caller can see
-	Partial       bool             `json:"partial"`
-	CompanyCommon bool             `json:"companyCommon"`
-	ReversalOf   *ref              `json:"reversalOf"`
-	ReversedBy   *ref              `json:"reversedBy"`
-	PrintCount   int               `json:"printCount"`
-	Version      int               `json:"version"`
-	CreatedBy    string            `json:"createdBy"`
-	CreatedAt    time.Time         `json:"createdAt"`
-	UpdatedBy    *string           `json:"updatedBy"`
-	UpdatedAt    *time.Time        `json:"updatedAt"`
-	PostedBy     *string           `json:"postedBy"`
-	PostedAt     *time.Time        `json:"postedAt"`
-	CancelledBy  *string           `json:"cancelledBy"`
-	CancelledAt  *time.Time        `json:"cancelledAt"`
-	CancelReason *string           `json:"cancelReason"`
-	Can          map[string]bool   `json:"can"`
+	ID            uuid.UUID         `json:"id"`
+	Source        string            `json:"source"`
+	SourceLabel   string            `json:"sourceLabel"`
+	SourceID      *uuid.UUID        `json:"sourceId"`
+	Number        *string           `json:"number"`
+	Status        string            `json:"status"`
+	Branch        ref               `json:"branch"`
+	ToBranch      *ref              `json:"toBranch"`
+	Date          string            `json:"date"`
+	Narration     string            `json:"narration"`
+	Reference     string            `json:"reference"`
+	Total         string            `json:"total"`
+	Lines         []journalLineView `json:"lines"`
+	Debit         string            `json:"debit"`  // of the lines the caller can see
+	Credit        string            `json:"credit"` // of the lines the caller can see
+	Partial       bool              `json:"partial"`
+	CompanyCommon bool              `json:"companyCommon"`
+	ReversalOf    *ref              `json:"reversalOf"`
+	ReversedBy    *ref              `json:"reversedBy"`
+	PrintCount    int               `json:"printCount"`
+	Version       int               `json:"version"`
+	CreatedBy     string            `json:"createdBy"`
+	CreatedAt     time.Time         `json:"createdAt"`
+	UpdatedBy     *string           `json:"updatedBy"`
+	UpdatedAt     *time.Time        `json:"updatedAt"`
+	PostedBy      *string           `json:"postedBy"`
+	PostedAt      *time.Time        `json:"postedAt"`
+	CancelledBy   *string           `json:"cancelledBy"`
+	CancelledAt   *time.Time        `json:"cancelledAt"`
+	CancelReason  *string           `json:"cancelReason"`
+	Can           map[string]bool   `json:"can"`
 }
 
 func (h *Handler) loadJournal(q *req, tx pgx.Tx, id uuid.UUID) (*journalView, error) {

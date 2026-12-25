@@ -22,19 +22,19 @@ import (
 
 // account is a row of the chart with its totals over a period. Balance is debits less credits.
 type account struct {
-	ID          uuid.UUID `json:"id"`
-	Code        string    `json:"code"`
-	Name        string    `json:"name"`
-	Group       string    `json:"group"`
-	GroupName   string    `json:"groupName"`
-	Nature      string    `json:"nature"`
-	SystemKey   *string   `json:"systemKey"`
-	PartyType   string    `json:"partyType,omitempty"`
-	Active      bool      `json:"active"`
-	Description string    `json:"description"`
-	Debit       string    `json:"debit"`
-	Credit      string    `json:"credit"`
-	Balance     string    `json:"balance"`
+	ID            uuid.UUID  `json:"id"`
+	Code          string     `json:"code"`
+	Name          string     `json:"name"`
+	Group         string     `json:"group"`
+	GroupName     string     `json:"groupName"`
+	Nature        string     `json:"nature"`
+	SystemKey     *string    `json:"systemKey"`
+	PartyType     string     `json:"partyType,omitempty"`
+	Active        bool       `json:"active"`
+	Description   string     `json:"description"`
+	Debit         string     `json:"debit"`
+	Credit        string     `json:"credit"`
+	Balance       string     `json:"balance"`
 	Moved         bool       `json:"moved"`
 	OwnerBranchID *uuid.UUID `json:"ownerBranchId,omitempty"`
 	dr, cr        int64

@@ -17,28 +17,29 @@ import { Button } from "@/components/ui/button";
 import { EmptyState, FormDialog, Table, TD, TH, THead, TR, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
+import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
 import { buttonClass } from "@/components/ui/button";
 import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
 import { BranchFilter, fieldErrors, formatDate, Info, Loaded, Pager, payments, POSPage, Segmented, useDebounced } from "./shared";
-import { ListDateFilter } from "@/components/documents/list-dates";
-import { resolveListDates } from "@/lib/list-dates";
 
 const TONE: Record<ReturnStatus, "warning" | "outline"> = { posted: "warning", cancelled: "outline" };
 
 /** Counter returns: goods of counter sales taken back, with the money paid back. */
 export function ReturnsView({ saleId, sessionId }: { saleId?: string; sessionId?: string }) {
-  const { href } = useCompany();
+  const { href, company } = useCompany();
   const [status, setStatus] = useState<"" | ReturnStatus>("");
   const [branch, setBranch] = useState("");
   const [search, setSearch] = useState("");
-  const [range, setRange] = useState("");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+  // Returns of one sale or session are shown whatever their date; the full list starts at the
+  // current quarter (COMMON-05).
+  const [periodParams, setPeriodParams] = useState<Record<string, string>>(saleId || sessionId ? { period: "all" } : {});
   const [page, setPage] = useState(1);
+  const period = usePeriod((k) => periodParams[k] ?? "", company.fiscalYearStart);
+  const { from, to } = period;
+  const setParams = (next: Record<string, string>) => (setPeriodParams((p) => ({ ...p, ...next })), setPage(1));
   const q = useDebounced(search.trim(), 250);
-  const dates = resolveListDates({ range, from, to });
-  const params = new URLSearchParams({ status, branch, q, from: dates.from, to: dates.to, page: String(page), sale: saleId ?? "", session: sessionId ?? "" });
+  const params = new URLSearchParams({ status, branch, q, from, to, page: String(page), sale: saleId ?? "", session: sessionId ?? "" });
   const list = usePOS<ReturnsResponse>(`returns?${params}`, { keepPrevious: true });
   const counts = list.data?.counts ?? {};
   const reset = () => setPage(1);
@@ -61,17 +62,7 @@ export function ReturnsView({ saleId, sessionId }: { saleId?: string; sessionId?
               onChange={(e) => (setSearch(e.target.value), reset())}
             />
           </div>
-          <ListDateFilter
-            range={range}
-            from={from}
-            to={to}
-            onChange={(next) => {
-              setRange(next.range);
-              setFrom(next.from);
-              setTo(next.to);
-              reset();
-            }}
-          />
+          <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
           <BranchFilter branches={list.data?.branches} value={branch} onChange={(v) => (setBranch(v), reset())} />
           <Segmented
             label="Status"

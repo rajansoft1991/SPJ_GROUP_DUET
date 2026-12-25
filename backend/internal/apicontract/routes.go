@@ -69,12 +69,38 @@ type Caller struct {
 }
 
 var (
-	apiCallRe   = regexp.MustCompile("\\b(?:api|downloadFile)(?:<[^>()]*>)?\\(\\s*([\"`])([^\"`]*)[\"`]")
-	fetchRe     = regexp.MustCompile("\\bfetch\\(\\s*([\"`])/api/v1([^\"`]*)[\"`]")
-	queryHookRe = regexp.MustCompile(`export function (use\w+)<T>\(path: string[^)]*\)[^{]*\{\s*return useModuleQuery<T>\("(\w+)", path,`)
-	callHookRe  = regexp.MustCompile(`export function (use\w+)\([^)]*\)[^{]*\{\s*return useModuleCall\("(\w+)"`)
-	placeRe     = regexp.MustCompile(`\$\{[^}]*\}`)
+	apiCallRe      = regexp.MustCompile("\\b(?:api|downloadFile)(?:<[^>()]*>)?\\(\\s*([\"`])([^\"`]*)[\"`]")
+	fetchRe        = regexp.MustCompile("\\bfetch\\(\\s*([\"`])/api/v1([^\"`]*)[\"`]")
+	queryHookRe    = regexp.MustCompile(`export function (use\w+)<T>\(path: string[^)]*\)[^{]*\{\s*return useModuleQuery<T>\("(\w+)", path,`)
+	callHookRe     = regexp.MustCompile(`export function (use\w+)\([^)]*\)[^{]*\{\s*return useModuleCall\("(\w+)"`)
+	peopleCallRe   = regexp.MustCompile(`\busePeopleCall\(\s*"(hr|payroll)"\s*\)`)
+	placeRe        = regexp.MustCompile(`\$\{[^}]*\}`)
+	namedCallHooks = map[string]string{
+		"useAdminCall":   "admin",
+		"useMastersCall": "masters",
+		"useMfgCall":     "manufacturing",
+		"usePOSCall":     "pos",
+	}
+	// Shared screens call a wrapper that adds a path prefix. One file can serve more than one module.
+	wrapperCallHooks = map[string][][2]string{
+		"useNotesCall":    {{"sales", "credit-notes"}, {"purchase", "debit-notes"}},
+		"useOrdersCall":   {{"sales", "quotations"}, {"sales", "orders"}, {"purchase", "orders"}},
+		"useReceiptsCall": {{"purchase", "receipts"}},
+	}
 )
+
+func uniqueStrings(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
 
 // ScanCallers reads the frontend sources (frontend/src) for API paths.
 func ScanCallers(src string) ([]Caller, error) {
@@ -136,11 +162,35 @@ func ScanCallers(src string) ([]Caller, error) {
 				mods = append(mods, mod)
 			}
 		}
+		for hook, mod := range namedCallHooks {
+			if regexp.MustCompile("\\b" + hook + "\\(").MatchString(body) {
+				mods = append(mods, mod)
+			}
+		}
+		if m := peopleCallRe.FindStringSubmatch(body); m != nil {
+			mods = append(mods, m[1])
+		}
+		mods = uniqueStrings(mods)
+		var wraps [][2]string
+		for hook, dests := range wrapperCallHooks {
+			if regexp.MustCompile("\\b" + hook + "\\(").MatchString(body) {
+				wraps = append(wraps, dests...)
+			}
+		}
 		callRe := regexp.MustCompile("\\bcall(?:<[^>()]*>)?\\(\\s*([\"`])([^\"`]*)[\"`]\\s*,\\s*\"(POST|PUT|DELETE)\"")
 		for _, m := range callRe.FindAllStringSubmatch(body, -1) {
-			if len(mods) == 1 {
+			switch {
+			case len(wraps) > 0 && len(mods) == 0:
+				for _, d := range wraps {
+					path := d[1]
+					if m[2] != "" {
+						path += "/" + m[2]
+					}
+					out = append(out, Caller{File: f, Path: Normalise("/c/${companyId}/" + d[0] + "/" + path), Exact: true})
+				}
+			case len(mods) == 1 && len(wraps) == 0:
 				out = append(out, Caller{File: f, Path: Normalise("/c/${companyId}/" + mods[0] + "/" + m[2]), Exact: true})
-			} else {
+			default:
 				out = append(out, Caller{File: f, Path: Normalise("${prefix}/" + m[2])})
 			}
 		}

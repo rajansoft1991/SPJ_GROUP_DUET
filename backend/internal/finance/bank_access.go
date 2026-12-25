@@ -20,10 +20,10 @@ type bankUser struct {
 }
 
 type bankAccess struct {
-	AccountID     uuid.UUID   `json:"accountId"`
-	OwnerBranchID *uuid.UUID  `json:"ownerBranchId"`
-	Operators     []uuid.UUID `json:"operators"`
-	Users         []bankUser  `json:"users"`
+	AccountID     uuid.UUID    `json:"accountId"`
+	OwnerBranchID *uuid.UUID   `json:"ownerBranchId"`
+	Operators     []uuid.UUID  `json:"operators"`
+	Users         []bankUser   `json:"users"`
 	Branches      []branchInfo `json:"branches"`
 }
 

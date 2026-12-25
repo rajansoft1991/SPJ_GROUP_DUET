@@ -268,7 +268,7 @@ Integrity the database enforces today:
 ### C2. Current implementation: Location shared by the Group
 
 **Historical current implementation, superseded by decision G7.** The table below is the
-14 December 2026 code. This branch now keeps Locations company-owned (`00068`). View 08 stays
+14 December 2026 code. Locations are now company-owned (`00071`). View 08 stays
 future.
 
 A `locations` row is the physical place, kept once for the Group. Each Company that works there has
@@ -412,17 +412,17 @@ were updated on 25 December 2026 for this branch.
 
 | Capability | Behaviour today | Code reference |
 |---|---|---|
-| Ledger accounts, including bank and cash | Kept per **Company** (`accounts.company_id`). A cash or bank account may also name one owner Branch (`accounts.owner_branch_id`); blank means Company Common. | [00008_finance.sql:11-35](../backend/internal/db/migrations/00008_finance.sql#L11-L35), [00071_bank_ownership.sql](../backend/internal/db/migrations/00071_bank_ownership.sql) |
+| Ledger accounts, including bank and cash | Kept per **Company** (`accounts.company_id`). A cash or bank account may also name one owner Branch (`accounts.owner_branch_id`); blank means Company Common. | [00008_finance.sql:11-35](../backend/internal/db/migrations/00008_finance.sql#L11-L35), [00074_bank_ownership.sql](../backend/internal/db/migrations/00074_bank_ownership.sql) |
 | Who can use a bank account at a branch | A Branch-owned account is usable only at that Branch. A Company Common account is usable at any authorised Branch of the same Company. An empty operator list keeps the payment or bank right. Once operators are set, only those users operate the account. Another Company's account cannot be chosen. | [bank_access.go](../backend/internal/finance/bank_access.go), [payments.go](../backend/internal/finance/payments.go) |
 | Cross-company use of an account | Not possible: accounts are company rows under row-level security, and the payment checks the account is in the Company's chart. | [00008_finance.sql:98-110](../backend/internal/db/migrations/00008_finance.sql#L98-L110), [payments.go:337-338](../backend/internal/finance/payments.go#L337-L338) |
 | Bank reconciliation | A Company Common account still needs a company-wide right. A Branch-owned account is reconciled at its owner Branch. Operators, once set, apply here too. | [bank.go](../backend/internal/finance/bank.go), [bank_access.go](../backend/internal/finance/bank_access.go) |
 | Payments and receipts | Only to a supplier or from a customer. Booked at one branch; the branch is the one that paid or received. | [00009_finance_settlement.sql:10-43](../backend/internal/db/migrations/00009_finance_settlement.sql#L10-L43), [payments.go:20-29](../backend/internal/finance/payments.go#L20-L29) |
 | **Payment settlement** (a payment against invoices or bills) | `payment_allocations` settles invoices or bills **of the payment's own branch** only. This is settlement, not expense allocation. | [00009_finance_settlement.sql:48-57](../backend/internal/db/migrations/00009_finance_settlement.sql#L48-L57), [payments.go:286-289](../backend/internal/finance/payments.go#L286-L289) |
-| An expense paid straight from the bank (salary, rent) | A manual journal voucher (for example Dr expense, Cr bank). A Branch voucher books at that Branch. A Company Common voucher books at the Head Office, or at company level with no branch when the Company has none. A voucher carries no Business Type. | [journals.go](../backend/internal/finance/journals.go), [00072_common_expenses.sql](../backend/internal/db/migrations/00072_common_expenses.sql) |
+| An expense paid straight from the bank (salary, rent) | A manual journal voucher (for example Dr expense, Cr bank). A Branch voucher books at that Branch. A Company Common voucher books at the Head Office, or at company level with no branch when the Company has none. A voucher carries no Business Type. | [journals.go](../backend/internal/finance/journals.go), [00075_common_expenses.sql](../backend/internal/db/migrations/00075_common_expenses.sql) |
 | Payroll expense | A payroll run covers one branch and posts salaries at that branch. | [00015_hr_payroll.sql:10](../backend/internal/db/migrations/00015_hr_payroll.sql#L10), [ledger.go:611-639](../backend/internal/ledger/ledger.go#L611-L639) |
 | Expense on a supplier bill | A purchase bill's service and expense lines post at the bill's branch, with a Business Type (Primary if none chosen). | [ledger.go:704-706](../backend/internal/ledger/ledger.go#L704-L706), [opscope.go](../backend/internal/opscope/opscope.go) (`ResolveType`, rule off) |
 | Moving amounts between branches | Stock transfers and Company Common expense allocation use the inter-branch account. Allocation changes attribution only. | [ledger.go](../backend/internal/ledger/ledger.go), [allocations.go](../backend/internal/finance/allocations.go) |
-| **Expense allocation among branches** | Built for an approved Company Common journal. Amount, percent or equal. Residual paise stay common. Reverse restores the common balance. | [allocations.go](../backend/internal/finance/allocations.go), [00072_common_expenses.sql](../backend/internal/db/migrations/00072_common_expenses.sql) |
+| **Expense allocation among branches** | Built for an approved Company Common journal. Amount, percent or equal. Residual paise stay common. Reverse restores the common balance. | [allocations.go](../backend/internal/finance/allocations.go), [00075_common_expenses.sql](../backend/internal/db/migrations/00075_common_expenses.sql) |
 | Branch profitability | The financial statements can be run for one branch or all branches. | [handler.go:224-232](../backend/internal/finance/handler.go#L224-L232), [statements.go:46-53](../backend/internal/finance/statements.go#L46-L53) |
 
 ---
@@ -623,7 +623,7 @@ an owner decision, the decision is named.
 | E8 | **Location codes are unique in the Group by application check**; the database rule is only "no repeat of the same code and name" in the Group. Under G7 codes belong to each Company, so **no Group-wide code constraint is planned**. | [00035_shared_locations.sql:13-15](../backend/internal/db/migrations/00035_shared_locations.sql#L13-L15), [locations.go:111-120](../backend/internal/admin/locations.go#L111-L120) |
 | E9 | **Only general modules exist**: finance, sales, purchase, inventory, manufacturing, POS, HR, payroll, reports and admin. There are no industry-specific modules for Petroleum, Fertilizer, Cement, Transport, Warehousing, Agriculture, Construction, Hospitality, Export or Import. | `modules` catalogue, [00004_catalogue.sql](../backend/internal/db/migrations/00004_catalogue.sql) |
 | E10 | **Not verified one by one**: every report and dashboard under a Type-level grant. The conclusion in D3 comes from the shared authorisation code and one end-to-end test on sales invoices. | D3 |
-| E11 | **Resolved on this branch:** Locations are company-owned (`00068`). View 08 stays future. | C2, G7 |
+| E11 | **Resolved:** Locations are company-owned (`00071`). View 08 stays future. | C2, G7 |
 | E12 | **One role assignment names exactly one level**, so a Type, Sub-Category or Category role cannot be limited to a chosen Company and Branches. Conflicts with G1. | D3, [00003_access.sql:127-128](../backend/internal/db/migrations/00003_access.sql#L127-L128) |
 | E13 | B05 closed the company-wide Allow exception path. Grant through a scoped role. | [F24](F24_ACCESS_ENFORCEMENT.md#deny-only-exceptions-in-both-modes) |
 | E14 | **Documents silently take the Primary Type** when none is chosen (sales invoices, purchase bills). Conflicts with G6a for Company Common expenses and with G3. Step 00-B: only while the rule is off, and never for linked documents or draft edits. | C6 |
@@ -950,7 +950,7 @@ account owner stay separate. No cross-company use.
 
 | Part | Status | Evidence |
 |---|---|---|
-| Company Common bank account | Implemented (`owner_branch_id` blank) | [00071_bank_ownership.sql](../backend/internal/db/migrations/00071_bank_ownership.sql) |
+| Company Common bank account | Implemented (`owner_branch_id` blank) | [00074_bank_ownership.sql](../backend/internal/db/migrations/00074_bank_ownership.sql) |
 | Branch-specific bank account | Implemented | [bank_access.go](../backend/internal/finance/bank_access.go) |
 | A user's right to operate a particular account | Implemented. Empty list keeps the earlier payment right. | [bank_access.go](../backend/internal/finance/bank_access.go) |
 | No cross-company use | Implemented | C7 |
@@ -1013,8 +1013,10 @@ On this branch: a Palamu-owned account and the refusal of another Branch's accou
 
 **Same street address versus same `location_id`.** A street address is text. Two records with the
 same address are still two records, and nothing joins or merges them. A `location_id` is one row:
-today, every Company branch pointing to the same `location_id` gets the same code, name and address
-through `syncLocation` ([locations.go:122-127](../backend/internal/admin/locations.go#L122-L127)).
+before the G7 build, every Company branch pointing to the same `location_id` got the same code, name
+and address through `syncLocation`. Since the G7 build (G7-01, migration 00071, see
+[handoffs/G7-01.md](handoffs/G7-01.md)) every location row belongs to one Company, so `syncLocation`
+reaches that Company's branches only.
 
 **Options compared.**
 
@@ -1038,7 +1040,7 @@ Company, code, name and address.
 | Part | Status | Evidence |
 |---|---|---|
 | Company's own branch identity, kind, GSTIN, status | Implemented | C2 |
-| Company-owned Location code, name, address | Built on this branch (`00068`) | C2, E11 |
+| Company-owned Location code, name, address | Built (`00071`) | C2, E11 |
 | No merge by address or name | **Missing** in history: migration 00035 merged by code and name | [00035_shared_locations.sql:20-33](../backend/internal/db/migrations/00035_shared_locations.sql#L20-L33) |
 | Location Wise view | **Future** view 08; not built in Step 00-B and needs separate approval | [OPERATIONAL_VIEWS.md](OPERATIONAL_VIEWS.md) |
 

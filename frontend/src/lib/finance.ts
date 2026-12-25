@@ -169,6 +169,50 @@ export type JournalsResponse = {
   can: { create: boolean; download: boolean; import: boolean };
 };
 
+/** DAYBOOK-01: GET /finance/day-book. Every voucher posted over a period, day by day. */
+export type DayBookEntry = {
+  id: string;
+  number: string;
+  source: string;
+  type: string;
+  sourceId: string | null;
+  status: "posted" | "cancelled";
+  reversal: boolean;
+  branch: BranchRef;
+  party: string;
+  narration: string;
+  debit: string;
+  credit: string;
+};
+
+export type DayBookOrder = {
+  id: string;
+  date: string;
+  number: string;
+  kind: "quotation" | "sales_order" | "purchase_order";
+  type: string;
+  party: string;
+  branch: BranchRef;
+  total: string;
+};
+
+export type DayBook = {
+  from: string;
+  to: string;
+  days: { date: string; debit: string; credit: string; entries: DayBookEntry[] }[];
+  entries: number;
+  debit: string;
+  credit: string;
+  limited: boolean;
+  limit: number;
+  hideCancelled: boolean;
+  nonAccounting: boolean;
+  orders?: DayBookOrder[];
+  orderKinds?: DayBookOrder["kind"][];
+};
+
+export type DayBookResponse = { report: DayBook; branches: BranchRef[]; today: string; can: { download: boolean } };
+
 export type JournalLine = {
   lineNo: number;
   account: Ref & { code: string };

@@ -230,7 +230,7 @@ flowchart TD
 
 - Go packages: none
 - Tables: none
-- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/g/[groupId]/layout.tsx`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.test.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/request-identity.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api.ts`, `lib/documents.ts`, `lib/download.test.ts`, `lib/f21-decision-path.test.ts`, `lib/f27-audit-time.test.ts`, `lib/fiscal-year.ts`, `lib/list-dates.test.ts`, `lib/list-dates.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/request-identity.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
+- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/g/[groupId]/layout.tsx`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.test.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/request-identity.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api.ts`, `lib/documents.ts`, `lib/download.test.ts`, `lib/f21-decision-path.test.ts`, `lib/f27-audit-time.test.ts`, `lib/fiscal-year.ts`, `lib/list-dates.test.ts`, `lib/list-dates.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/period.test.ts`, `lib/period.ts`, `lib/request-identity.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
 
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 
@@ -259,7 +259,7 @@ flowchart TD
 **Shared masters** (`masters`, layer 3). Group-wide master definitions, starting with units of measure.
 
 - Go packages: `internal/masters`
-- Tables: `manufacturers`, `packing_sizes`, `product_attribute_choices`, `product_attribute_values`, `product_attributes`, `product_categories`, `product_codes`, `product_groups`, `product_sub_groups`, `product_units`, `products`, `units_of_measure`
+- Tables: `manufacturers`, `packing_sizes`, `parties`, `party_gstins`, `product_attribute_choices`, `product_attribute_values`, `product_attributes`, `product_categories`, `product_codes`, `product_groups`, `product_sub_groups`, `product_units`, `products`, `units_of_measure`
 - Frontend: `app/c/[companyId]/masters`, `app/g/[groupId]/masters/manufacturers/page.tsx`, `app/g/[groupId]/masters/packing-sizes/page.tsx`, `app/g/[groupId]/masters/page.tsx`, `app/g/[groupId]/masters/product-categories/page.tsx`, `app/g/[groupId]/masters/product-groups/page.tsx`, `app/g/[groupId]/masters/product-sub-groups/page.tsx`, `app/g/[groupId]/masters/products/page.tsx`, `app/g/[groupId]/masters/units/page.tsx`, `components/masters`, `lib/masters.ts`
 
 **Stock engine** (`stock-engine`, layer 3). Records stock moves, FIFO layers and costs for every module that moves stock.
@@ -295,7 +295,7 @@ flowchart TD
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
 
 - Go packages: `internal/admin`, `internal/g7rehearsal`, `internal/recyclebin`
-- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `g7_branch_moves`, `g7_location_review`, `g7_splits`, `locations`, `modules`, `number_series`
+- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `g7_branch_moves`, `g7_conversions`, `g7_owned`, `g7_review`, `g7_splits`, `locations`, `modules`, `number_series`
 - Frontend: `app/c/[companyId]/admin`, `components/admin`, `lib/admin.ts`, `lib/codes.test.ts`, `lib/codes.ts`, `lib/recyclebin.ts`
 
 **Purchase** (`purchase`, layer 4). Suppliers, goods receipts and purchase bills.
@@ -431,7 +431,7 @@ flowchart TD
 | accounting | organisation | branches, companies | company, branch and business type context |
 | accounting | purchase | goods_receipts, purchase_bill_lines, purchase_bills, suppliers | party balances, allocations and GST credit from source documents |
 | accounting | sales | customers, pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, sales_invoice_lines, sales_invoices | party balances, allocations and GST credit from source documents |
-| accounting | trade-documents | note_lines, notes | party balances, allocations and GST credit from source documents |
+| accounting | trade-documents | note_lines, notes, orders | party balances, allocations and GST credit from source documents; posted orders in the Day Book |
 | hr | identity | users | user names on documents and audit views |
 | hr | ledger-engine | journal_entries | journal and account balances |
 | hr | organisation | branches, companies | company, branch and business type context |
@@ -451,8 +451,11 @@ flowchart TD
 | platform | identity | users | B05 F27: a security alert names the user an incident is about |
 | masters | identity | actions, resources, role_assignments, role_permissions, users | who may edit shared masters |
 | masters | inventory | items | units in use by items before a unit is closed |
+| masters | ledger-engine | journal_entries, journal_lines | PARTY-03: a party's posted balance per linked account, company by company, for users who may read that company's ledgers |
 | masters | organisation | companies, company_groups | company, branch and business type context |
 | masters | platform | audit_log | audit history |
+| masters | purchase | suppliers | PARTY-02/03: a company's suppliers offered for and linked to a group party, and their balances |
+| masters | sales | customers | PARTY-02/03: a company's customers offered for and linked to a group party, and their balances |
 | operations | identity | actions, resource_actions, resources, roles, users | user names on documents and audit views |
 | operations | inventory | boms, items, stock_docs | release backfill and demo seed checks |
 | operations | ledger-engine | accounts, journal_entries | release backfill and demo seed checks |
@@ -470,6 +473,7 @@ flowchart TD
 | purchase | inventory | items | item details and stock documents |
 | purchase | organisation | branches, business_types, companies | company, branch and business type context |
 | purchase | trade-documents | order_lines, orders | goods receipts and bills created from purchase orders |
+| reports | accounting | payment_allocations, payments | receipts and payments not set against bills, for receivable and payable ageing |
 | reports | inventory | item_branch_levels, items | report data |
 | reports | ledger-engine | accounts, journal_entries | report data |
 | reports | organisation | branches, business_types, companies | company, branch and business type context |
@@ -559,6 +563,8 @@ flowchart TD
 | internal/seed | suppliers | purchase | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/seed | users | identity | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/masters | items | inventory | PM-01: linking a company item to a group product sets items.product_id and the item's name in one audited step; inventory keeps the item rules and refuses identity changes of a linked item (items.go). |
+| internal/masters | customers | sales | PARTY-02/05: linking a company customer to a group party sets customers.party_id, and making one from a party inserts it with the party's name and registration, each in one audited step; sales keeps every customer rule, and a trigger keeps a linked customer's GSTIN carrying the party's PAN. |
+| internal/masters | suppliers | purchase | PARTY-02/05: linking a company supplier to a group party sets suppliers.party_id, and making one from a party inserts it with the party's name, PAN and registration, each in one audited step; purchase keeps every supplier rule, and a trigger keeps a linked supplier's GSTIN carrying the party's PAN. |
 
 ### Writes whose table is chosen at run time
 

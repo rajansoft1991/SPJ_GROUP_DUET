@@ -11,9 +11,8 @@ import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/co
 import { Badge, Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { ListDateFilter } from "@/components/documents/list-dates";
-import { resolveListDates } from "@/lib/list-dates";
 import { formatDate, InventoryPage, Loaded, Pager, Segmented, StatusBadge } from "./shared";
+import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
 
 type Tab = "" | DocumentStatus | "in_transit";
 const SORTABLE = { number: "Number", date: "Date", value: "Value" } as const;
@@ -53,12 +52,12 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
     timer.current = window.setTimeout(() => setParams({ q: v.trim() }), 300);
   };
 
-  const dates = resolveListDates({ range: get("range"), from: get("from"), to: get("to") });
-  const query = new URLSearchParams({ status, q: get("q"), from: dates.from, to: dates.to, reason: get("reason"), sort, page: String(page) });
+  const period = usePeriod(get, company.fiscalYearStart);
+  const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, reason: get("reason"), sort, page: String(page) });
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useInventory<StockDocsResponse>(`${kind}s?${query}`, { keepPrevious: true });
 
-  const filtered = !!(get("q") || get("from") || get("to") || get("branch") || get("reason"));
+  const filtered = !!(get("q") || period.from || period.to || get("branch") || get("reason"));
   const counts = list.data?.counts;
   const Icon = kind === "transfer" ? ArrowLeftRight : SlidersHorizontal;
 
@@ -113,7 +112,7 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
                 ))}
               </Select>
             )}
-            <ListDateFilter range={get("range")} from={get("from")} to={get("to")} onChange={(next) => setParams(next)} />
+            <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
             {!branchId && company.branches.length > 1 && (
               <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
                 <option value="">All branches</option>
@@ -131,7 +130,7 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
                 onClick={() => {
                   window.clearTimeout(timer.current);
                   setSearch("");
-                  setParams({ q: "", range: "", from: "", to: "", branch: "", reason: "" });
+                  setParams({ q: "", from: "", to: "", branch: "", reason: "" });
                 }}
               >
                 <X />

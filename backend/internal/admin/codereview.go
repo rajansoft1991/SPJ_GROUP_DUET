@@ -47,11 +47,11 @@ var codeReviewLevels = []struct {
 		FROM companies c JOIN company_groups g ON g.id = c.group_id`},
 	{codes.Branch, "branch", `SELECT b.id::text, b.code, 'company ' || g.code || '/' || c.code, NOT b.is_active
 		FROM branches b JOIN companies c ON c.id = b.company_id JOIN company_groups g ON g.id = c.group_id`},
-	{codes.Branch, "location", `SELECT l.id::text, l.code,
-		CASE WHEN l.company_id IS NOT NULL THEN 'company ' || g.code || '/' || c.code ELSE 'group ' || g.code END,
-		l.deleted_at IS NOT NULL
-		FROM locations l JOIN company_groups g ON g.id = l.group_id
-		LEFT JOIN companies c ON c.id = l.company_id`},
+	// A company's location is unique in its company, an unassigned one in its group (G7, 00071);
+	// a retired original is history and shares its code with the company copies made from it.
+	{codes.Branch, "location", `SELECT l.id::text, l.code, COALESCE('company ' || g.code || '/' || c.code, 'group ' || g.code), l.deleted_at IS NOT NULL
+		FROM locations l JOIN company_groups g ON g.id = l.group_id LEFT JOIN companies c ON c.id = l.company_id
+		WHERE l.retired_at IS NULL`},
 }
 
 // CodeProblems lists every existing code at the six levels and locations that a new code could not

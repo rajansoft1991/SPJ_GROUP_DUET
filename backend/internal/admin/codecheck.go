@@ -72,8 +72,14 @@ func (h *Handler) groupCodeAvailable(w http.ResponseWriter, r *http.Request) {
 		}[level]
 	case "company":
 		cl, scope, sql = codes.Company, q.nodes.group.ID, `SELECT EXISTS (SELECT 1 FROM companies WHERE group_id = $1 AND upper(btrim(code)) = $2)`
-	case "location", "headOffice":
-		cl, scope, sql = codes.Branch, q.nodes.group.ID, `SELECT EXISTS (SELECT 1 FROM locations WHERE group_id = $1 AND company_id IS NULL AND retired_at IS NULL AND upper(btrim(code)) = $2)`
+	case "location":
+		// A new location is checked against the whole group, the strictest of its possible scopes:
+		// an unassigned one is unique in the group, a company's in that company (G7).
+		cl, scope, sql = codes.Branch, q.nodes.group.ID, `SELECT EXISTS (SELECT 1 FROM locations WHERE group_id = $1 AND upper(btrim(code)) = $2)`
+	case "headOffice":
+		// A new company's head office is its first location, and codes are unique per company (G7),
+		// so only the format can refuse it.
+		cl, scope, sql = codes.Branch, q.nodes.group.ID, `SELECT $1::uuid IS NULL AND $2::text IS NULL`
 	default:
 		invalid(w, map[string]string{"level": "Choose category, subCategory, type, company, location or headOffice."})
 		return
@@ -90,7 +96,7 @@ func (h *Handler) groupCodeAvailable(w http.ResponseWriter, r *http.Request) {
 }
 
 // branchCodeAvailable answers for a new branch of the company: GET /branches/code-available?code=.
-// A new branch makes a new location of this company, so the code must be free in both.
+// A new branch makes a new location of the company (G7), so the code must be free in both.
 func (h *Handler) branchCodeAvailable(w http.ResponseWriter, r *http.Request) {
 	if q, ok := h.load(w, r); ok {
 		h.answerBranchCode(w, r, q)

@@ -15,10 +15,9 @@ import { Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { PaymentStatusBadge } from "@/components/documents/payments-card";
-import { ListDateFilter } from "@/components/documents/list-dates";
-import { resolveListDates } from "@/lib/list-dates";
 import { formatDate, Loaded, Pager, PurchasePage, Segmented, StatusBadge } from "./shared";
 import { ImportButton } from "./bill-import";
+import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
 
 type Tab = "" | BillStatus;
 const SORTABLE = { number: "Bill no.", date: "Booked", supplier: "Supplier", due: "Due", total: "Payable" } as const;
@@ -52,8 +51,8 @@ export function BillsView() {
     timer.current = window.setTimeout(() => setParams({ q: v.trim() }), 300);
   };
 
-  const dates = resolveListDates({ range: get("range"), from: get("from"), to: get("to") });
-  const query = new URLSearchParams({ status, q: get("q"), from: dates.from, to: dates.to, sort, page: String(page) });
+  const period = usePeriod(get, company.fiscalYearStart);
+  const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, sort, page: String(page) });
   if (overdue) query.set("overdue", "1");
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = usePurchase<BillsResponse>(`bills?${query}`, { keepPrevious: true });
@@ -68,7 +67,7 @@ export function BillsView() {
     onError: (e) => toast.error(errorMessage(e)),
   });
 
-  const filtered = !!(get("q") || get("from") || get("to") || get("branch") || overdue);
+  const filtered = !!(get("q") || period.from || period.to || get("branch") || overdue);
   const counts = list.data?.counts;
   const today = list.data?.today ?? "";
 
@@ -138,7 +137,7 @@ export function BillsView() {
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <ListDateFilter range={get("range")} from={get("from")} to={get("to")} onChange={(next) => setParams(next)} />
+            <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
             {!branchId && company.branches.length > 1 && (
               <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
                 <option value="">All branches</option>
@@ -165,7 +164,7 @@ export function BillsView() {
                 onClick={() => {
                   window.clearTimeout(timer.current);
                   setSearch("");
-                  setParams({ q: "", range: "", from: "", to: "", branch: "", overdue: "" });
+                  setParams({ q: "", from: "", to: "", branch: "", overdue: "" });
                 }}
               >
                 <X />

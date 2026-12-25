@@ -193,6 +193,11 @@
   "expense_allocation_lines": "accounting",
   "expense_allocations": "accounting",
   "fiscal_closings": "accounting",
+  "g7_branch_moves": "organisation",
+  "g7_conversions": "organisation",
+  "g7_owned": "organisation",
+  "g7_review": "organisation",
+  "g7_splits": "organisation",
   "goods_receipt_lines": "purchase",
   "goods_receipts": "purchase",
   "gst_correction_applications": "accounting",
@@ -207,9 +212,6 @@
   "journal_lines": "ledger-engine",
   "leave_requests": "hr",
   "leave_types": "hr",
-  "g7_branch_moves": "organisation",
-  "g7_location_review": "organisation",
-  "g7_splits": "organisation",
   "locations": "organisation",
   "mfa_challenges": "identity",
   "mfa_recovery_codes": "identity",
@@ -271,7 +273,9 @@
   "product_codes": "masters",
   "product_attributes": "masters",
   "product_attribute_values": "masters",
-  "product_attribute_choices": "masters"
+  "product_attribute_choices": "masters",
+  "parties": "masters",
+  "party_gstins": "masters"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -376,6 +380,8 @@
   "lib/operational-context.ts": "identity",
   "lib/orders.ts": "trade-documents",
   "lib/password-policy.ts": "identity",
+  "lib/period.test.ts": "client-shell",
+  "lib/period.ts": "client-shell",
   "lib/permissions.ts": "identity",
   "lib/pos-money.test.ts": "sales",
   "lib/pos-receipt-parity.test.tsx": "sales",
@@ -918,10 +924,11 @@
   {
    "from": "accounting",
    "to": "trade-documents",
-   "via": "party balances, allocations and GST credit from source documents",
+   "via": "party balances, allocations and GST credit from source documents; posted orders in the Day Book",
    "tables": [
     "note_lines",
-    "notes"
+    "notes",
+    "orders"
    ]
   },
   {
@@ -1112,6 +1119,15 @@
   },
   {
    "from": "masters",
+   "to": "ledger-engine",
+   "via": "PARTY-03: a party's posted balance per linked account, company by company, for users who may read that company's ledgers",
+   "tables": [
+    "journal_entries",
+    "journal_lines"
+   ]
+  },
+  {
+   "from": "masters",
    "to": "organisation",
    "via": "company, branch and business type context",
    "tables": [
@@ -1125,6 +1141,22 @@
    "via": "audit history",
    "tables": [
     "audit_log"
+   ]
+  },
+  {
+   "from": "masters",
+   "to": "purchase",
+   "via": "PARTY-02/03: a company's suppliers offered for and linked to a group party, and their balances",
+   "tables": [
+    "suppliers"
+   ]
+  },
+  {
+   "from": "masters",
+   "to": "sales",
+   "via": "PARTY-02/03: a company's customers offered for and linked to a group party, and their balances",
+   "tables": [
+    "customers"
    ]
   },
   {
@@ -1292,6 +1324,15 @@
    "tables": [
     "order_lines",
     "orders"
+   ]
+  },
+  {
+   "from": "reports",
+   "to": "accounting",
+   "via": "receipts and payments not set against bills, for receivable and payable ageing",
+   "tables": [
+    "payment_allocations",
+    "payments"
    ]
   },
   {
@@ -1828,6 +1869,16 @@
    "package": "internal/masters",
    "table": "items",
    "reason": "PM-01: linking a company item to a group product sets items.product_id and the item's name in one audited step; inventory keeps the item rules and refuses identity changes of a linked item (items.go)."
+  },
+  {
+   "package": "internal/masters",
+   "table": "customers",
+   "reason": "PARTY-02/05: linking a company customer to a group party sets customers.party_id, and making one from a party inserts it with the party's name and registration, each in one audited step; sales keeps every customer rule, and a trigger keeps a linked customer's GSTIN carrying the party's PAN."
+  },
+  {
+   "package": "internal/masters",
+   "table": "suppliers",
+   "reason": "PARTY-02/05: linking a company supplier to a group party sets suppliers.party_id, and making one from a party inserts it with the party's name, PAN and registration, each in one audited step; purchase keeps every supplier rule, and a trigger keeps a linked supplier's GSTIN carrying the party's PAN."
   }
  ],
  "dynamic_writers": [

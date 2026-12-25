@@ -20,7 +20,6 @@ import (
 
 	"spjerp/internal/auth"
 	"spjerp/internal/config"
-	spjdb "spjerp/internal/db"
 	"spjerp/internal/g7rehearsal"
 	"spjerp/internal/release"
 	"spjerp/internal/testdb"
@@ -71,11 +70,6 @@ func TestG7Rehearsal(t *testing.T) {
 	if _, err := release.Run(ctx, release.Options{DatabaseURL: dbURL, NoBackup: true, WhileServing: true, RuntimeRole: pc.User, Note: "F15 G7 rehearsal"}); err != nil {
 		t.Fatal(err)
 	}
-	// F47 applies G7 in migration 00068. The F15 rehearsal still proves the conversion against the
-	// shared schema that existed before that migration.
-	if err := spjdb.MigrateTo(dbURL, 67); err != nil {
-		t.Fatal(err)
-	}
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)
@@ -90,15 +84,15 @@ func TestG7Rehearsal(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.MFAForAdmins = false // admin two-step sign-in (on by default since B05 F25) is covered by f25_signin_db_test.go
+	srv, err := newServer(cfg, pool, time.Minute, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.router)
+	defer ts.Close()
 
 	w := seedG7World(t, pool)
-	var ts *httptest.Server
-	var super *http.Client
 	login := func(email string) *http.Client {
-		t.Helper()
-		if ts == nil {
-			t.Fatal("API server is not started")
-		}
 		jar, _ := cookiejar.New(nil)
 		cl := &http.Client{Jar: jar}
 		if st, body := call(t, cl, ts.URL, "POST", "/auth/login", map[string]string{"email": email, "password": g7Password}, nil); st != 200 {
@@ -106,26 +100,9 @@ func TestG7Rehearsal(t *testing.T) {
 		}
 		return cl
 	}
-	startAPI := func() {
-		t.Helper()
-		if ts != nil {
-			return
-		}
-		srv, err := newServer(cfg, pool, time.Minute, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		ts = httptest.NewServer(srv.router)
-		super = login(w.superEmail)
-	}
-	defer func() {
-		if ts != nil {
-			ts.Close()
-		}
-	}()
+	super := login(w.superEmail)
 	editBranch := func(company, branch uuid.UUID, body map[string]any) {
 		t.Helper()
-		startAPI()
 		if st, b := call(t, super, ts.URL, "PUT", fmt.Sprintf("/c/%s/admin/branches/%s", company, branch), body, nil); st != 204 {
 			t.Fatalf("edit branch %s: %d %s", branch, st, b)
 		}
@@ -143,13 +120,14 @@ func TestG7Rehearsal(t *testing.T) {
 		return
 	}
 
-	// 1. Shared model before conversion: both companies' Ranchi branches point to one location.
-	_, _, _, _, _, aLoc := branch(w.br["A-RNC"])
-	_, _, _, _, _, bLoc := branch(w.br["B-RNC"])
-	if aLoc != bLoc {
-		t.Fatalf("expected today's shared model: Alpha and Beta Ranchi share a location, got %s and %s", aLoc, bLoc)
+	// 1. Today's shared model: editing Beta's Ranchi address changes Alpha's too.
+	editBranch(w.co["B"], w.br["B-RNC"], map[string]any{"name": "Ranchi", "kind": "head_office",
+		"address": map[string]string{"line1": "1A Main Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}})
+	_, _, aAddr, _, _, _ := branch(w.br["A-RNC"])
+	if !strings.Contains(aAddr, "1A Main Road") {
+		t.Fatalf("expected today's shared model to copy Beta's address to Alpha, got %s", aAddr)
 	}
-	t.Log("before conversion (today's shared model): Alpha and Beta Ranchi share one location row")
+	t.Logf("before conversion (today's shared model): editing Beta Fuels' Ranchi address also changed Alpha Traders' to %s", aAddr)
 
 	start := g7State(t, pool)
 	history := expectHistory(t, pool, w, "before conversion")
@@ -415,28 +393,161 @@ func TestG7Rehearsal(t *testing.T) {
 	expectState(t, pool, start, "after reversing both groups")
 	t.Log("two groups converted, the first reversed alone: it is back to its start while the second stays converted; reversing the second returns the whole database to its start")
 
-	// After the F15 reverse drill, repair the synthetic ambiguous group, then apply 00068.
-	if _, err := pool.Exec(ctx, `UPDATE branches SET name = l.name FROM locations l WHERE branches.location_id = l.id AND branches.id = $1`, w.br["E-BKR"]); err != nil {
+	// F25 throttles activity updates. A slow run crosses the one-second
+	// threshold while a fast run may leave last_used_at unchanged.
+	screenSession := func() (string, time.Time) {
+		t.Helper()
+		var fingerprint string
+		var used time.Time
+		err := pool.QueryRow(ctx, `SELECT
+  md5(string_agg((CASE WHEN u.email=$1 THEN to_jsonb(s)-'last_used_at' ELSE to_jsonb(s) END)::text, ',' ORDER BY s.id)),
+  CASE WHEN count(*) FILTER (WHERE u.email=$1)=1 THEN max(s.last_used_at) FILTER (WHERE u.email=$1) END
+  FROM sessions s JOIN users u ON u.id=s.user_id`, w.superEmail).Scan(&fingerprint, &used)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fingerprint, used
+	}
+	beforeState, beforeUsed := screenSession()
+	var stepStart time.Time
+	if err := pool.QueryRow(ctx, `SELECT now()`).Scan(&stepStart); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE locations SET deleted_at = NULL WHERE id = (SELECT location_id FROM branches WHERE id = $1)`, w.br["E-JSR"]); err != nil {
+	// 7c. The retired original of a split has no branches, so today's location screens let an
+	// administrator edit or delete it. Reversal must then be refused with nothing changed, never
+	// reopen it under a branch; the same for missing or changed rows of the rehearsal's own records.
+	if _, err := g7rehearsal.Convert(ctx, pool, w.group["G1"], g7rehearsal.Options{Actor: "f15-test"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := spjdb.Migrate(dbURL); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT from_location_id, to_location_id FROM g7_branch_moves WHERE branch_id = $1`, w.br["A-RNC"]).Scan(&original, &copyLoc); err != nil {
 		t.Fatal(err)
 	}
-	startAPI()
-	var retiredNow, ownedNow int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE retired_at IS NOT NULL), count(*) FILTER (WHERE company_id IS NOT NULL)
-		FROM locations WHERE group_id = $1`, w.group["G1"]).Scan(&retiredNow, &ownedNow); err != nil {
+	var origRow string
+	if err := pool.QueryRow(ctx, `SELECT l::text FROM locations l WHERE id = $1`, original).Scan(&origRow); err != nil {
 		t.Fatal(err)
 	}
-	if retiredNow != 2 || ownedNow != 7 {
-		t.Fatalf("production conversion: retired %d owned %d", retiredNow, ownedNow)
+	restoreOriginal := func() {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE locations l SET code = o.code, name = o.name, address = o.address, deleted_at = o.deleted_at, deleted_by = o.deleted_by,
+			retired_at = o.retired_at, company_id = o.company_id, group_id = o.group_id FROM (SELECT (($2)::locations).*) o WHERE l.id = $1`, original, origRow); err != nil {
+			t.Fatal(err)
+		}
 	}
-	t.Log("production migration 00068 split the shared locations and kept the retired originals")
+	groupPath := func(path string) string { return fmt.Sprintf("/c/%s/admin/group%s", w.co["A"], path) }
+	refused := func(what, wantKind string, change func(), undo func()) {
+		t.Helper()
+		change()
+		state := g7State(t, pool)
+		err := g7rehearsal.Reverse(ctx, pool, w.group["G1"], "f15-test")
+		var e g7rehearsal.ErrEdited
+		if !errors.As(err, &e) {
+			t.Fatalf("%s: reversal not refused: %v", what, err)
+		}
+		var got []string
+		for _, f := range e.Findings {
+			got = append(got, f.Kind)
+		}
+		if !strings.Contains(","+strings.Join(got, ",")+",", ","+wantKind+",") {
+			t.Fatalf("%s: want finding %s, got %v", what, wantKind, got)
+		}
+		expectState(t, pool, state, "after the refused reversal ("+what+")")
+		var conv int
+		pool.QueryRow(ctx, `SELECT count(*) FROM g7_conversions WHERE group_id = $1`, w.group["G1"]).Scan(&conv)
+		if conv != 1 {
+			t.Fatalf("%s: conversion record lost", what)
+		}
+		undo()
+		t.Logf("%s: reversal refused (%s), nothing changed", what, strings.Join(got, ", "))
+	}
+	// Since the G7 build (00071) the location screens no longer reach a retired original at all:
+	// editing or deleting it is refused as not found, and nothing changes.
+	{
+		state := g7State(t, pool)
+		if st, b := call(t, super, ts.URL, "PUT", groupPath("/locations/"+original.String()), map[string]any{"code": "RNC", "name": "Ranchi Renamed",
+			"address": map[string]string{"line1": "1 Main Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}}, nil); st != 404 {
+			t.Fatalf("edit retired original: want 404, got %d %s", st, b)
+		}
+		if st, b := call(t, super, ts.URL, "DELETE", groupPath("/locations/"+original.String()), nil, nil); st != 404 {
+			t.Fatalf("delete retired original: want 404, got %d %s", st, b)
+		}
+		after := g7State(t, pool)
+		delete(state, "sessions") // the two requests touch the caller's session, nothing else
+		delete(after, "sessions")
+		if diff := changed(state, after); len(diff) > 0 {
+			t.Fatalf("after the refused edit and delete of the retired original: changed %v", diff)
+		}
+		t.Logf("retired Ranchi original: edit and delete through the location screen refused as not found, nothing changed")
+	}
+	refused("retired Ranchi original reopened", "original_changed", func() {
+		if _, err := pool.Exec(ctx, `UPDATE locations SET retired_at = NULL WHERE id = $1`, original); err != nil {
+			t.Fatal(err)
+		}
+	}, restoreOriginal)
+	refused("retired Ranchi original given to a company of the second group", "original_changed", func() {
+		if _, err := pool.Exec(ctx, `UPDATE locations SET company_id = $2 WHERE id = $1`, original, w.co["C"]); err != nil {
+			t.Fatal(err)
+		}
+	}, restoreOriginal)
+	refused("retired Ranchi original moved to the second group", "original_changed", func() {
+		if _, err := pool.Exec(ctx, `UPDATE locations SET group_id = $2 WHERE id = $1`, original, w.group["G2"]); err != nil {
+			t.Fatal(err)
+		}
+	}, restoreOriginal)
+	ghost := uuid.New()
+	refused("split record whose original row is missing", "original_missing", func() {
+		pool.Exec(ctx, `UPDATE g7_splits SET original_location_id = $2 WHERE new_location_id = $1`, copyLoc, ghost)
+	}, func() {
+		pool.Exec(ctx, `UPDATE g7_splits SET original_location_id = $2 WHERE new_location_id = $1`, copyLoc, original)
+	})
+	refused("split record whose company copy is missing", "copy_missing", func() {
+		pool.Exec(ctx, `INSERT INTO g7_splits (new_location_id, original_location_id, group_id, company_id, code, name, address)
+			SELECT $1, original_location_id, group_id, company_id, code, name, address FROM g7_splits WHERE new_location_id = $2`, ghost, copyLoc)
+	}, func() { pool.Exec(ctx, `DELETE FROM g7_splits WHERE new_location_id = $1`, ghost) })
+	refused("moved branch that no longer exists", "branch_missing", func() {
+		pool.Exec(ctx, `INSERT INTO g7_branch_moves (branch_id, group_id, from_location_id, to_location_id) VALUES ($1, $2, $3, $4)`,
+			ghost, w.group["G1"], original, copyLoc)
+	}, func() { pool.Exec(ctx, `DELETE FROM g7_branch_moves WHERE branch_id = $1`, ghost) })
+	if err := g7rehearsal.Reverse(ctx, pool, w.group["G1"], "f15-test"); err != nil {
+		t.Fatal(err)
+	}
+	var badBranches int
+	pool.QueryRow(ctx, `SELECT count(*) FROM branches b JOIN companies c ON c.id = b.company_id LEFT JOIN locations l ON l.id = b.location_id
+		WHERE c.group_id = $1 AND (l.id IS NULL OR l.deleted_at IS NOT NULL OR l.group_id <> c.group_id)`, w.group["G1"]).Scan(&badBranches)
+	if badBranches != 0 {
+		t.Fatalf("%d branch(es) on a missing, deleted or other group's location", badBranches)
+	}
+	// Only the two screen requests can touch the admin's activity clock.
+	// Keep the complete session fingerprint for every conversion/reversal above.
+	screenAfter := g7State(t, pool)
+	nowState, nowUsed := screenSession()
+	if nowState != beforeState || nowUsed.Before(beforeUsed) {
+		t.Fatal("session changed beyond the administrator's activity timestamp")
+	}
+	if nowUsed.After(beforeUsed) {
+		if nowUsed.Before(stepStart) {
+			t.Fatal("session touched before screen requests")
+		}
+		screenAfter["sessions"] = start["sessions"]
+	}
+	// The screens refuse the retired original as not found since the G7 build, so they add no entry.
+	if diff := changed(start, screenAfter); len(diff) != 0 {
+		t.Fatalf("after the clean reversal following the refusals: changed %v", diff)
+	}
+	var screenAudit, otherAudit int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action IN ('group.location_updated', 'group.location_deleted') AND entity_id = $1),
+		count(*) FILTER (WHERE action NOT LIKE 'g7.%' AND action NOT IN ('group.location_updated', 'group.location_deleted', 'auth.login'))
+		FROM audit_log WHERE at >= $2`, original.String(), stepStart).Scan(&screenAudit, &otherAudit); err != nil {
+		t.Fatal(err)
+	}
+	if screenAudit != 0 || otherAudit != 0 {
+		t.Fatalf("audit during the refusals: %d location screen entries (want 0), %d others", screenAudit, otherAudit)
+	}
+	t.Log("after the edits were undone the reversal ran cleanly: every branch on an open location of its own group, every table equal to its start apart from an optional admin activity touch")
 
-	// 8. Edit each company independently through the real API.
+	// 8. Convert again and edit each company independently through the real API.
+	if _, err := g7rehearsal.Convert(ctx, pool, w.group["G1"], g7rehearsal.Options{Actor: "f15-test"}); err != nil {
+		t.Fatal(err)
+	}
 	ac, an, aa, aact, ag, aloc := branch(w.br["A-RNC"])
 	// CODE-LOCK-01 (B04) reconciles B03's F15 step: a code is locked after creation, so Beta's
 	// try to change its Ranchi code (RNC to RNB) is refused at the code field and changes nothing
@@ -584,12 +695,177 @@ func TestG7Rehearsal(t *testing.T) {
 	pool.Exec(ctx, `DELETE FROM locations WHERE name = 'Synthetic code check'`)
 	t.Log("codes: new 3-letter codes (GYA, RNC, PLM) are refused by the CODE-LOCK-01 rule; with 4-character codes Beta cannot reuse its own or its closed PLM1, and Alpha may use PLM1 (unique per company)")
 
-	// 10. Production Down refuses after an independent edit.
-	if downErr := spjdb.MigrateTo(dbURL, 67); downErr == nil {
-		t.Fatal("00068 Down succeeded after an independent edit")
-	} else {
-		t.Logf("00068 Down refused after edits: %v", downErr)
+	// 10. A reversal after edits is refused with nothing changed.
+	edited := g7State(t, pool)
+	err = g7rehearsal.Reverse(ctx, pool, w.group["G1"], "f15-test")
+	var ed g7rehearsal.ErrEdited
+	if !errors.As(err, &ed) {
+		t.Fatalf("reversal after edits: %v", err)
 	}
+	expectState(t, pool, edited, "after the refused reversal")
+	t.Logf("reversal after edits refused, nothing changed: %s", strings.ReplaceAll(err.Error(), "\n", " "))
+
+	// 11. The G7 build (00071): the screens keep every company's locations its own.
+	callOut := func(method, path string, body, out any) (int, []byte) {
+		t.Helper()
+		st, b := call(t, super, ts.URL, method, path, body, nil)
+		if out != nil && st < 300 {
+			if err := json.Unmarshal(b, out); err != nil {
+				t.Fatalf("%s %s: %v %s", method, path, err, b)
+			}
+		}
+		return st, b
+	}
+	addr := map[string]string{"line1": "1 New Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834001"}
+	owner := func(loc uuid.UUID) string {
+		t.Helper()
+		var co *uuid.UUID
+		if err := pool.QueryRow(ctx, `SELECT company_id FROM locations WHERE id = $1`, loc).Scan(&co); err != nil {
+			t.Fatal(err)
+		}
+		if co == nil {
+			return "none"
+		}
+		return co.String()
+	}
+	addBranch := func(company uuid.UUID, code string) (int, uuid.UUID, []byte) {
+		t.Helper()
+		var out struct {
+			ID uuid.UUID `json:"id"`
+		}
+		st, b := callOut("POST", fmt.Sprintf("/c/%s/admin/branches", company),
+			map[string]any{"code": code, "name": "Synthetic " + code, "kind": "branch", "address": addr}, &out)
+		return st, out.ID, b
+	}
+	// The same new code at two companies: each gets its own location.
+	stA, brA, b := addBranch(w.co["A"], "NEW1")
+	if stA != 201 {
+		t.Fatalf("Alpha NEW1: %d %s", stA, b)
+	}
+	stB, brB, b := addBranch(w.co["B"], "NEW1")
+	if stB != 201 {
+		t.Fatalf("Beta NEW1: %d %s", stB, b)
+	}
+	_, _, _, _, _, locA := branch(brA)
+	_, _, _, _, _, locB := branch(brB)
+	if locA == locB || owner(locA) != w.co["A"].String() || owner(locB) != w.co["B"].String() {
+		t.Fatalf("NEW1 locations: Alpha %s (%s), Beta %s (%s)", locA, owner(locA), locB, owner(locB))
+	}
+	if st, _, b := addBranch(w.co["A"], "NEW1"); st != 422 || !strings.Contains(string(b), `"code"`) {
+		t.Fatalf("Alpha NEW1 twice: %d %s", st, b)
+	}
+	editBranch(w.co["B"], brB, map[string]any{"name": "Beta New Depot", "kind": "branch", "address": map[string]string{"line1": "2 Depot Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834002"}})
+	if _, n, a, _, _, _ := branch(brA); n != "Synthetic NEW1" || !strings.Contains(a, "1 New Road") {
+		t.Fatalf("Alpha's NEW1 changed by Beta's edit: %s %s", n, a)
+	}
+	t.Log("build: Alpha and Beta both added NEW1, each on its own location; Alpha cannot add NEW1 twice; Beta's edit left Alpha's NEW1 as it was")
+
+	// A location added for two companies is two independent rows; another company cannot join one.
+	var created struct {
+		IDs []uuid.UUID `json:"ids"`
+	}
+	if st, b := callOut("POST", groupPath("/locations"), map[string]any{"code": "TWO1", "name": "Synthetic Two", "address": addr,
+		"companyIds": []uuid.UUID{w.co["A"], w.co["B"]}}, &created); st != 201 || len(created.IDs) != 2 {
+		t.Fatalf("location for two companies: %d %s", st, b)
+	}
+	owners := map[string]bool{owner(created.IDs[0]): true, owner(created.IDs[1]): true}
+	if !owners[w.co["A"].String()] || !owners[w.co["B"].String()] {
+		t.Fatalf("TWO1 owners: %v", owners)
+	}
+	aTwo := created.IDs[0]
+	if owner(aTwo) != w.co["A"].String() {
+		aTwo = created.IDs[1]
+	}
+	if st, b := callOut("PUT", groupPath("/locations/"+aTwo.String()+"/companies"), map[string]any{"companyIds": []uuid.UUID{w.co["A"], w.co["B"]}}, nil); st != 422 ||
+		!strings.Contains(string(b), "companyIds") {
+		t.Fatalf("Beta added to Alpha's TWO1: %d %s", st, b)
+	}
+	var groupOut struct {
+		Locations []struct {
+			ID        uuid.UUID  `json:"id"`
+			CompanyID *uuid.UUID `json:"companyId"`
+		} `json:"locations"`
+	}
+	if st, b := callOut("GET", groupPath("/"), nil, &groupOut); st != 200 {
+		t.Fatalf("group: %d %s", st, b)
+	}
+	listed := map[uuid.UUID]*uuid.UUID{}
+	for _, l := range groupOut.Locations {
+		listed[l.ID] = l.CompanyID
+	}
+	if _, ok := listed[original]; ok {
+		t.Fatal("the retired Ranchi original is listed")
+	}
+	if c := listed[aTwo]; c == nil || *c != w.co["A"] {
+		t.Fatalf("Alpha's TWO1 listed with company %v", c)
+	}
+	t.Log("build: TWO1 for Alpha and Beta made two independent rows; adding Beta to Alpha's is refused; the group list shows each owner and no retired original")
+
+	// An unassigned location goes to the first company that takes it, and only to that one.
+	var una struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if st, b := callOut("POST", groupPath("/locations"), map[string]any{"code": "UNA1", "name": "Synthetic Unassigned", "address": addr,
+		"companyIds": []uuid.UUID{}}, &una); st != 201 || owner(una.ID) != "none" {
+		t.Fatalf("unassigned location: %d %s", st, b)
+	}
+	openLocs := func(company uuid.UUID) []uuid.UUID {
+		rows, err := pool.Query(ctx, `SELECT location_id FROM branches WHERE company_id = $1 AND is_active`, company)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	if st, b := callOut("PUT", groupPath(fmt.Sprintf("/companies/%s/locations", w.co["A"])), map[string]any{"locationIds": append(openLocs(w.co["A"]), una.ID)}, nil); st != 204 {
+		t.Fatalf("Alpha takes UNA1: %d %s", st, b)
+	}
+	if owner(una.ID) != w.co["A"].String() {
+		t.Fatalf("UNA1 owner after Alpha took it: %s", owner(una.ID))
+	}
+	betaBefore := openLocs(w.co["B"])
+	if st, b := callOut("PUT", groupPath(fmt.Sprintf("/companies/%s/locations", w.co["B"])), map[string]any{"locationIds": append(betaBefore, una.ID)}, nil); st != 422 {
+		t.Fatalf("Beta takes Alpha's UNA1: %d %s", st, b)
+	}
+	if len(openLocs(w.co["B"])) != len(betaBefore) {
+		t.Fatal("Beta's open locations changed by a refused change")
+	}
+	t.Log("build: an unassigned location became Alpha's when Alpha took it; Beta's try to take it was refused and changed nothing")
+
+	// A new company may start at an unassigned location, never at another company's.
+	var typ uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT business_type_id FROM company_business_types WHERE company_id = $1 AND is_primary`, w.co["A"]).Scan(&typ); err != nil {
+		t.Fatal(err)
+	}
+	var una2 struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if st, b := callOut("POST", groupPath("/locations"), map[string]any{"code": "UNA2", "name": "Synthetic Unassigned Two", "address": addr,
+		"companyIds": []uuid.UUID{}}, &una2); st != 201 {
+		t.Fatalf("second unassigned location: %d %s", st, b)
+	}
+	newCompany := func(code string, loc uuid.UUID) (int, []byte) {
+		return callOut("POST", groupPath("/companies"), map[string]any{"code": code, "shortName": "Synthetic " + code,
+			"legalName": "Synthetic " + code + " Private Limited", "taxId": "", "fiscalYearStart": 4, "typeIds": []string{typ.String()},
+			"primaryTypeId": typ.String(), "headOffice": map[string]any{"locationId": loc}}, nil)
+	}
+	if st, b := newCompany("ZETA", locA); st != 422 || !strings.Contains(string(b), "headOffice.locationId") {
+		t.Fatalf("new company at Alpha's location: %d %s", st, b)
+	}
+	if st, b := newCompany("ETAC", una2.ID); st != 201 {
+		t.Fatalf("new company at an unassigned location: %d %s", st, b)
+	}
+	var etac uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT id FROM companies WHERE code = 'ETAC'`).Scan(&etac); err != nil {
+		t.Fatal(err)
+	}
+	if owner(una2.ID) != etac.String() || owner(locA) != w.co["A"].String() {
+		t.Fatalf("owners after the new company: UNA2 %s, Alpha NEW1 %s", owner(una2.ID), owner(locA))
+	}
+	t.Log("build: a new company could not start at Alpha's location; it started at an unassigned one, which became its own")
 }
 
 const g7Password = "Synthetic-G7-Pass-1"

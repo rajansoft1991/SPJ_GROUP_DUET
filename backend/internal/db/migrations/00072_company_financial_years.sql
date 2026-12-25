@@ -3,7 +3,7 @@
 -- "Financial year starts in" month. Existing books are backfilled as started years so
 -- posted companies keep working. A new company has no year until an authorised user starts one.
 --
--- 00068 on this branch is G7 company-owned locations. Open draft PR #75 also claims 00068.
+-- Main holds party migrations 00068 to 00070 and G7 locations 00071. This migration is 00072.
 
 -- +goose Up
 CREATE TABLE company_financial_years (

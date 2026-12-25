@@ -140,7 +140,7 @@ make (G). In short, today:
 - Operational views: only 04 Business Type Wise, 05 Company Wise (default) and 07 Branch Wise are
   built. 01, 02, 03, 06, 08, 09 and 10 are future views, each needing separate owner approval
   (search `TODO(operational-views)`).
-- Locations on this branch are company-owned (`locations.company_id`, migration `00068`). Two
+- Locations are company-owned (`locations.company_id`, migration `00071`). Two
   Companies at one address keep independent records. View 08 is still future.
 - Bank accounts have an owner (the Company or one Branch) and an optional operator list (G6b).
   An empty operator list keeps the earlier payment right. Company Common expenses book at the

@@ -18,11 +18,15 @@ import (
 	"spjerp/internal/httpx"
 )
 
-// ---- Company-owned locations (G7) ----
+// ---- Company-owned locations ----
 //
-// Each company owns its own location identity, code, name and address. Two companies can work at
-// the same street address with independent records. Editing, closing or remapping one company's
-// location never changes another company's. A location row belongs to at most one company.
+// Every company owns its own location rows (Rajan's decision G7; docs/G7_LOCATIONS_DESIGN.md,
+// Option A; migration 00071). Two companies at one address have two independent rows, never synced
+// and never merged by address or name. A location without a company is unassigned: an administrator
+// gives it to one company, which then owns it. A location split by 00071 keeps its old row, retired,
+// as history; it is never listed, edited or opened again. Each company's branch row holds what is
+// the branch's own (kind, GSTIN, open or closed, and through its id stock, numbers and users) and
+// copies its location's code, name and address; syncLocation keeps that one company's copy the same.
 
 type locationCompany struct {
 	CompanyID uuid.UUID `json:"companyId"`
@@ -34,7 +38,9 @@ type locationCompany struct {
 }
 
 type groupLocation struct {
-	ID        uuid.UUID         `json:"id"`
+	ID uuid.UUID `json:"id"`
+	// CompanyID is the company that owns the location; nil while it is unassigned.
+	CompanyID *uuid.UUID        `json:"companyId"`
 	Code      string            `json:"code"`
 	Name      string            `json:"name"`
 	Address   address           `json:"address"`
@@ -43,7 +49,8 @@ type groupLocation struct {
 
 // groupLocations lists the group's locations with the companies that have a branch there.
 func (h *Handler) groupLocations(ctx context.Context, group uuid.UUID) ([]*groupLocation, error) {
-	rows, err := h.pool.Query(ctx, `SELECT id, code, name, address FROM locations WHERE group_id = $1 AND deleted_at IS NULL AND retired_at IS NULL ORDER BY name, code`, group)
+	rows, err := h.pool.Query(ctx, `SELECT id, company_id, code, name, address FROM locations
+		WHERE group_id = $1 AND deleted_at IS NULL AND retired_at IS NULL ORDER BY name, code`, group)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +59,7 @@ func (h *Handler) groupLocations(ctx context.Context, group uuid.UUID) ([]*group
 	for rows.Next() {
 		l := &groupLocation{Companies: []locationCompany{}}
 		var addr []byte
-		if err := rows.Scan(&l.ID, &l.Code, &l.Name, &addr); err != nil {
+		if err := rows.Scan(&l.ID, &l.CompanyID, &l.Code, &l.Name, &addr); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -114,106 +121,33 @@ func (in *locationInput) check(creating bool) map[string]string {
 	return f
 }
 
-// codeTaken reports whether this company already holds code, compared trimmed and
-// case-insensitively, deleted and closed locations included (a closed code stays reserved).
-// company Nil checks unassigned locations of the group. It first takes the same transaction lock
-// as the database's check (00045).
+// codeTaken reports whether code is already held in its scope, compared trimmed and
+// case-insensitively, deleted locations included (a closed code stays reserved). The scope is the
+// company for a company's location (G7: codes are unique per company) and the whole group for an
+// unassigned one, as the database's check does (00045). It first takes the same transaction lock
+// as that check, so two people adding the same code at once wait for each other and the second is
+// refused instead of both passing the check.
 func codeTaken(ctx context.Context, tx pgx.Tx, group, company uuid.UUID, code string, except uuid.UUID) (bool, error) {
-	scope := group
+	scope, where := group, `group_id = $1`
 	if company != uuid.Nil {
-		scope = company
+		scope, where = company, `company_id = $1`
 	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('locations:' || $1::text || ':' || $2, 45))`, scope, code); err != nil {
 		return false, err
 	}
 	var taken bool
-	var err error
-	if company != uuid.Nil {
-		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM locations WHERE company_id = $1 AND upper(btrim(code)) = $2 AND id <> $3)`,
-			company, code, except).Scan(&taken)
-	} else {
-		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM locations WHERE group_id = $1 AND company_id IS NULL AND retired_at IS NULL AND upper(btrim(code)) = $2 AND id <> $3)`,
-			group, code, except).Scan(&taken)
-	}
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM locations WHERE `+where+` AND upper(btrim(code)) = $2 AND id <> $3)`,
+		scope, code, except).Scan(&taken)
 	return taken, err
 }
 
-// syncLocation copies the location's code, name and address to the owning company's branch.
-// Codes are locked (CODE-LOCK-01), so the copy never changes a branch's code.
+// syncLocation copies the location's code, name and address to the branches at it, which belong to
+// the one company that owns it (G7). Codes are locked (CODE-LOCK-01), so the copy never changes a
+// branch's code; it keeps the name and address the same.
 func syncLocation(ctx context.Context, tx pgx.Tx, loc uuid.UUID) error {
 	_, err := tx.Exec(ctx, `UPDATE branches b SET code = l.code, name = l.name, address = l.address
-		FROM locations l WHERE l.id = $1 AND b.location_id = l.id
-		  AND (l.company_id IS NULL OR b.company_id = l.company_id)`, loc)
+		FROM locations l WHERE l.id = $1 AND b.location_id = l.id`, loc)
 	return err
-}
-
-// ownLocation returns a location this company may use: its own row, or a new independent copy
-// when the named row belongs to another company. Copying happens once; later edits stay local.
-func ownLocation(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (uuid.UUID, error) {
-	var owner *uuid.UUID
-	var group uuid.UUID
-	var retired *string
-	err := tx.QueryRow(ctx, `SELECT company_id, group_id, retired_at::text FROM locations WHERE id = $1 AND deleted_at IS NULL`, loc).
-		Scan(&owner, &group, &retired)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	if retired != nil {
-		return uuid.Nil, errLocation{"locationIds", "Choose a location of this company."}
-	}
-	if owner != nil && *owner == company {
-		return loc, nil
-	}
-	if owner != nil && *owner != company {
-		var code, name string
-		var addr []byte
-		if err := tx.QueryRow(ctx, `SELECT code, name, address FROM locations WHERE id = $1`, loc).Scan(&code, &name, &addr); err != nil {
-			return uuid.Nil, err
-		}
-		if taken, err := codeTaken(ctx, tx, group, company, code, uuid.Nil); err != nil {
-			return uuid.Nil, err
-		} else if taken {
-			var existing uuid.UUID
-			err := tx.QueryRow(ctx, `SELECT id FROM locations WHERE company_id = $1 AND upper(btrim(code)) = upper(btrim($2)) AND deleted_at IS NULL AND retired_at IS NULL`,
-				company, code).Scan(&existing)
-			return existing, err
-		}
-		id := uuid.Must(uuid.NewV7())
-		if _, err := tx.Exec(ctx, `INSERT INTO locations (id, group_id, company_id, original_location_id, code, name, address)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)`, id, group, company, loc, code, name, addr); err != nil {
-			return uuid.Nil, err
-		}
-		return id, nil
-	}
-	var others int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM branches WHERE location_id = $1 AND company_id <> $2`, loc, company).Scan(&others); err != nil {
-		return uuid.Nil, err
-	}
-	if others > 0 {
-		var code, name string
-		var addr []byte
-		if err := tx.QueryRow(ctx, `SELECT code, name, address FROM locations WHERE id = $1`, loc).Scan(&code, &name, &addr); err != nil {
-			return uuid.Nil, err
-		}
-		if taken, err := codeTaken(ctx, tx, group, company, code, uuid.Nil); err != nil {
-			return uuid.Nil, err
-		} else if taken {
-			var existing uuid.UUID
-			err := tx.QueryRow(ctx, `SELECT id FROM locations WHERE company_id = $1 AND upper(btrim(code)) = upper(btrim($2)) AND deleted_at IS NULL AND retired_at IS NULL`,
-				company, code).Scan(&existing)
-			return existing, err
-		}
-		id := uuid.Must(uuid.NewV7())
-		if _, err := tx.Exec(ctx, `INSERT INTO locations (id, group_id, company_id, original_location_id, code, name, address)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)`, id, group, company, loc, code, name, addr); err != nil {
-			return uuid.Nil, err
-		}
-		return id, nil
-	}
-	if _, err := tx.Exec(ctx, `UPDATE locations SET company_id = $2 WHERE id = $1 AND company_id IS NULL`, loc, company); err != nil {
-		return uuid.Nil, err
-	}
-	return loc, nil
 }
 
 // errLocation is a problem the person can fix, shown against a field.
@@ -221,40 +155,15 @@ type errLocation struct{ field, msg string }
 
 func (e errLocation) Error() string { return e.msg }
 
-// heldLocation is the location row this company already uses for loc: loc itself, or the
-// company's copy made from loc. Mapping never matches another company's row by code or name.
-func heldLocation(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (uuid.UUID, error) {
-	var id uuid.UUID
-	err := tx.QueryRow(ctx, `SELECT location_id FROM branches WHERE company_id = $1 AND location_id = $2`, company, loc).Scan(&id)
-	if err == nil {
-		return loc, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, err
-	}
-	err = tx.QueryRow(ctx, `SELECT id FROM locations WHERE company_id = $1 AND original_location_id = $2 AND deleted_at IS NULL AND retired_at IS NULL`,
-		company, loc).Scan(&id)
-	if err == nil {
-		return id, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, err
-	}
-	return loc, nil
-}
-
 // attach opens the location for the company: it reopens the company's branch there, or adds one.
+// The location must be the company's own, or unassigned, in which case the company takes it (G7);
+// another company's location is refused, because each company keeps its own record.
 // Opening never makes a head office (ORG-01): a new branch is an ordinary branch, whatever the
 // order of mapping and whether or not the company has a head office. A reopened branch keeps its
 // own kind (plant, warehouse, store, office or branch). A closed former head office reopens as an
 // ordinary branch, returned in taken, so it never takes the designation back without an explicit
 // choice.
 func attach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (opened bool, taken *headChange, err error) {
-	owned, err := ownLocation(ctx, tx, company, loc)
-	if err != nil {
-		return false, nil, err
-	}
-	loc = owned
 	var b branchRef
 	var active bool
 	var kind, short string
@@ -274,10 +183,22 @@ func attach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (opened bool
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return false, nil, err
 	}
-	var code, other string
-	if err := tx.QueryRow(ctx, `SELECT l.code, c.short_name, COALESCE((SELECT b.name FROM branches b WHERE b.company_id = c.id AND b.code = l.code), '')
-		  FROM locations l, companies c WHERE l.id = $1 AND c.id = $2`, loc, company).Scan(&code, &short, &other); err != nil {
+	var code, other, owner string
+	var group uuid.UUID
+	var ownerID *uuid.UUID
+	var othersHere bool
+	if err := tx.QueryRow(ctx, `SELECT l.code, c.short_name, COALESCE((SELECT b.name FROM branches b WHERE b.company_id = c.id AND b.code = l.code), ''),
+		       l.group_id, l.company_id, COALESCE((SELECT o.short_name FROM companies o WHERE o.id = l.company_id), ''),
+		       EXISTS (SELECT 1 FROM branches b WHERE b.location_id = l.id AND b.company_id <> c.id)
+		  FROM locations l, companies c WHERE l.id = $1 AND c.id = $2 FOR NO KEY UPDATE OF l`, loc, company).
+		Scan(&code, &short, &other, &group, &ownerID, &owner, &othersHere); err != nil {
 		return false, nil, err
+	}
+	if ownerID != nil && *ownerID != company {
+		return false, nil, errLocation{"companyIds", fmt.Sprintf("%s (%s) belongs to %s. Each company keeps its own location record: add a location for %s instead.", code, short, owner, short)}
+	}
+	if ownerID == nil && othersHere {
+		return false, nil, errLocation{"companyIds", fmt.Sprintf("Location %s is still used by another company and waits for an administrator's review, so %s cannot be added to it.", code, short)}
 	}
 	if other != "" {
 		return false, nil, errLocation{"companyIds", fmt.Sprintf("%s already has a location with code %s (%s). Codes cannot change, so this location cannot be added to it.", short, code, other)}
@@ -286,6 +207,17 @@ func attach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (opened bool
 	// new branch may not take (CODE-LOCK-01); it is refused and left for the owner to review.
 	if !codes.Conforms(codes.Branch, code) {
 		return false, nil, errLocation{"companyIds", fmt.Sprintf("%s: %s", short, legacyLocationMsg)}
+	}
+	if ownerID == nil {
+		// An unassigned location becomes the company's own; its code must be free in the company.
+		if taken, err := codeTaken(ctx, tx, group, company, code, loc); err != nil {
+			return false, nil, err
+		} else if taken {
+			return false, nil, errLocation{"companyIds", fmt.Sprintf("%s already has a location with code %s. Codes cannot change, so this location cannot be added to it.", short, code)}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE locations SET company_id = $2 WHERE id = $1 AND company_id IS NULL`, loc, company); err != nil {
+			return false, nil, err
+		}
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO branches (id, company_id, location_id, code, name, kind, address)
 		SELECT $1, $2, l.id, l.code, l.name, 'branch', l.address FROM locations l WHERE l.id = $3`,
@@ -299,15 +231,10 @@ func attach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID) (opened bool
 // head office, and no other branch is promoted (ORG-01). Without allowHead a head office is
 // refused and nothing changes. The caller holds the company lock.
 func detach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID, allowHead bool) (bool, *headChange, error) {
-	held, err := heldLocation(ctx, tx, company, loc)
-	if err != nil {
-		return false, nil, err
-	}
-	loc = held
 	var b branchRef
 	var kind, short string
 	var active bool
-	err = tx.QueryRow(ctx, `SELECT b.id, b.code, b.name, b.kind, b.is_active, c.short_name FROM branches b JOIN companies c ON c.id = b.company_id
+	err := tx.QueryRow(ctx, `SELECT b.id, b.code, b.name, b.kind, b.is_active, c.short_name FROM branches b JOIN companies c ON c.id = b.company_id
 		WHERE b.company_id = $1 AND b.location_id = $2 FOR UPDATE OF b`, company, loc).Scan(&b.ID, &b.Code, &b.Name, &kind, &active, &short)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !active) {
 		return false, nil, nil
@@ -330,20 +257,15 @@ func detach(ctx context.Context, tx pgx.Tx, company, loc uuid.UUID, allowHead bo
 // change would close. The caller holds the locks of these companies, so the list stays true until
 // the transaction ends.
 func headsToUnmap(ctx context.Context, tx pgx.Tx, loc uuid.UUID, keep []uuid.UUID) ([]headRemovalInfo, error) {
-	return scanHeads(tx.Query(ctx, `SELECT b.company_id, b.id, c.short_name, b.code, b.name FROM branches b
-		JOIN companies c ON c.id = b.company_id
-		JOIN locations l ON l.id = b.location_id
-		WHERE (l.id = $1 OR l.original_location_id = $1) AND b.is_active AND b.kind = 'head_office' AND NOT (b.company_id = ANY($2))`, loc, keep))
+	return scanHeads(tx.Query(ctx, `SELECT b.company_id, b.id, c.short_name, b.code, b.name FROM branches b JOIN companies c ON c.id = b.company_id
+		WHERE b.location_id = $1 AND b.is_active AND b.kind = 'head_office' AND NOT (b.company_id = ANY($2))`, loc, keep))
 }
 
 // headsOffLocations lists the company's open head office when it is at none of the kept
 // locations, which the change would close. The caller holds the company lock.
 func headsOffLocations(ctx context.Context, tx pgx.Tx, company uuid.UUID, keep []uuid.UUID) ([]headRemovalInfo, error) {
-	return scanHeads(tx.Query(ctx, `SELECT b.company_id, b.id, c.short_name, b.code, b.name FROM branches b
-		JOIN companies c ON c.id = b.company_id
-		JOIN locations l ON l.id = b.location_id
-		WHERE b.company_id = $1 AND b.is_active AND b.kind = 'head_office'
-		  AND NOT (b.location_id = ANY($2) OR (l.original_location_id IS NOT NULL AND l.original_location_id = ANY($2)))`, company, keep))
+	return scanHeads(tx.Query(ctx, `SELECT b.company_id, b.id, c.short_name, b.code, b.name FROM branches b JOIN companies c ON c.id = b.company_id
+		WHERE b.company_id = $1 AND b.is_active AND b.kind = 'head_office' AND NOT (b.location_id = ANY($2))`, company, keep))
 }
 
 func scanHeads(rows pgx.Rows, err error) ([]headRemovalInfo, error) {
@@ -411,43 +333,45 @@ func (h *Handler) createLocation(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	id := uuid.Must(uuid.NewV7())
 	addr, _ := json.Marshal(in.Address)
+	// Each chosen company gets its own location row (G7); with none chosen, one unassigned row.
+	owners := []uuid.UUID{uuid.Nil}
+	if len(in.CompanyIDs) > 0 {
+		owners = slices.Clone(in.CompanyIDs)
+		slices.SortFunc(owners, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+		owners = slices.Compact(owners)
+	}
+	ids := make([]uuid.UUID, 0, len(owners))
 	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
 		if err := lockCompanies(q.ctx, tx, in.CompanyIDs); err != nil {
 			return err
 		}
-		if len(in.CompanyIDs) == 0 {
-			if taken, err := codeTaken(q.ctx, tx, q.nodes.group.ID, uuid.Nil, in.code, uuid.Nil); err != nil {
+		for _, c := range owners {
+			if taken, err := codeTaken(q.ctx, tx, q.nodes.group.ID, c, in.code, uuid.Nil); err != nil {
 				return err
 			} else if taken {
-				return errLocation{"code", codes.MsgDuplicate}
-			}
-			if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)`,
-				id, q.nodes.group.ID, in.code, in.Name, addr); err != nil {
-				return err
-			}
-		} else {
-			for i, c := range in.CompanyIDs {
-				if taken, err := codeTaken(q.ctx, tx, q.nodes.group.ID, c, in.code, uuid.Nil); err != nil {
-					return err
-				} else if taken {
+				if c == uuid.Nil {
 					return errLocation{"code", codes.MsgDuplicate}
 				}
-				row := id
-				if i > 0 {
-					row = uuid.Must(uuid.NewV7())
-				}
-				if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, company_id, code, name, address) VALUES ($1, $2, $3, $4, $5, $6)`,
-					row, q.nodes.group.ID, c, in.code, in.Name, addr); err != nil {
+				var short string
+				if err := tx.QueryRow(q.ctx, `SELECT short_name FROM companies WHERE id = $1`, c).Scan(&short); err != nil {
 					return err
 				}
-				if _, _, err := attach(q.ctx, tx, c, row); err != nil {
+				return errLocation{"code", fmt.Sprintf("%s already has a location with this code.", short)}
+			}
+			id := uuid.Must(uuid.NewV7())
+			if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, company_id, code, name, address) VALUES ($1, $2, $3, $4, $5, $6)`,
+				id, q.nodes.group.ID, nullID(c), in.code, in.Name, addr); err != nil {
+				return err
+			}
+			if c != uuid.Nil {
+				if _, _, err := attach(q.ctx, tx, c, id); err != nil {
 					return err
 				}
 			}
+			q.audit(tx, "group.location_created", "location", id.String(), map[string]any{"location": in.Name, "code": in.code, "companies": len(in.CompanyIDs)})
+			ids = append(ids, id)
 		}
-		q.audit(tx, "group.location_created", "location", id.String(), map[string]any{"location": in.Name, "code": in.code, "companies": len(in.CompanyIDs)})
 		return nil
 	})
 	if err != nil {
@@ -455,7 +379,7 @@ func (h *Handler) createLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.engine.BumpEpoch()
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": ids[0], "ids": ids})
 }
 
 // locationInGroup reads the location in the URL, which must belong to the group.
@@ -465,7 +389,8 @@ func (h *Handler) locationInGroup(w http.ResponseWriter, r *http.Request, q *req
 		return uuid.Nil, "", "", false
 	}
 	var code, name string
-	err := h.pool.QueryRow(q.ctx, `SELECT code, name FROM locations WHERE id = $1 AND group_id = $2 AND deleted_at IS NULL AND retired_at IS NULL`, id, q.nodes.group.ID).Scan(&code, &name)
+	err := h.pool.QueryRow(q.ctx, `SELECT code, name FROM locations WHERE id = $1 AND group_id = $2 AND deleted_at IS NULL AND retired_at IS NULL`,
+		id, q.nodes.group.ID).Scan(&code, &name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		httpx.Fail(w, http.StatusNotFound, "not_found", "Location not found.")
 		return uuid.Nil, "", "", false
@@ -665,7 +590,7 @@ func (h *Handler) mapLocationCompanies(w http.ResponseWriter, r *http.Request, q
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// setCompanyLocations chooses the group locations a company works at. Taking away the location
+// setCompanyLocations chooses the locations a company works at: its own and unassigned ones. Taking away the location
 // of its head office needs a confirmation that names exactly that branch and change.
 func (h *Handler) setCompanyLocations(w http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -696,46 +621,25 @@ func (h *Handler) mapCompanyLocations(w http.ResponseWriter, r *http.Request, q 
 		if err := lockCompany(q.ctx, tx, company); err != nil {
 			return err
 		}
-		rows, err := tx.Query(q.ctx, `SELECT id, original_location_id FROM locations WHERE group_id = $1 AND deleted_at IS NULL AND retired_at IS NULL`, q.nodes.group.ID)
+		// The company's own locations and the unassigned ones; another company's are not offered (G7).
+		rows, err := tx.Query(q.ctx, `SELECT id FROM locations WHERE group_id = $1 AND deleted_at IS NULL AND retired_at IS NULL
+			AND (company_id = $2 OR company_id IS NULL)`, q.nodes.group.ID, company)
 		if err != nil {
 			return err
 		}
-		type locRow struct {
-			id       uuid.UUID
-			original *uuid.UUID
-		}
-		var all []locRow
-		for rows.Next() {
-			var r locRow
-			if err := rows.Scan(&r.id, &r.original); err != nil {
-				rows.Close()
-				return err
-			}
-			all = append(all, r)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
+		all, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
 			return err
 		}
-		ids := make([]uuid.UUID, len(all))
-		for i, r := range all {
-			ids[i] = r.id
-		}
 		for _, l := range in.LocationIDs {
-			if !slices.Contains(ids, l) {
-				return errLocation{"locationIds", "Choose locations of this group."}
+			if !slices.Contains(all, l) {
+				return errLocation{"locationIds", "Choose this company's own locations or unassigned ones. Each company keeps its own location record."}
 			}
 		}
 		// The head office this change would close, read under the company lock.
 		keep := in.LocationIDs
 		if keep == nil {
 			keep = []uuid.UUID{}
-		}
-		kept := func(r locRow) bool {
-			if slices.Contains(keep, r.id) {
-				return true
-			}
-			return r.original != nil && slices.Contains(keep, *r.original)
 		}
 		found, err := headsOffLocations(q.ctx, tx, company, keep)
 		if err != nil {
@@ -748,11 +652,10 @@ func (h *Handler) mapCompanyLocations(w http.ResponseWriter, r *http.Request, q 
 		var taken []headChange
 		// The order of the ticked locations makes no difference: every newly opened one is an
 		// ordinary branch (ORG-01).
-		for _, r := range all {
-			l := r.id
+		for _, l := range all {
 			var changed bool
 			var t *headChange
-			open := kept(r)
+			open := slices.Contains(in.LocationIDs, l)
 			if open {
 				changed, t, err = attach(q.ctx, tx, company, l)
 			} else {
@@ -786,4 +689,12 @@ func (h *Handler) mapCompanyLocations(w http.ResponseWriter, r *http.Request, q 
 	}
 	h.engine.BumpEpoch()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// nullID is id, or SQL NULL for uuid.Nil (an unassigned location has no company).
+func nullID(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
 }

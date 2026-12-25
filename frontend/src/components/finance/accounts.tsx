@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Download, ListChecks, Lock, Pencil, Plus, Search, X } from "lucide-react";
 import { toast } from "sonner";
@@ -283,9 +283,7 @@ export function AccountDialog({ account, groups, branches = [], onClose }: { acc
   const [group, setGroup] = useState(account?.group ?? "indirect_expenses");
   const [description, setDescription] = useState(account?.description ?? "");
   const [active, setActive] = useState(account?.active ?? true);
-  const [ownerBranchId, setOwnerBranchId] = useState(account?.ownerBranchId ?? "");
-  const [operators, setOperators] = useState<string[]>([]);
-  const [bankUsers, setBankUsers] = useState<{ id: string; name: string }[]>([]);
+  const [bankDraft, setBankDraft] = useState<{ ownerBranchId: string; operators: string[] } | null>(null);
   const system = !!account?.systemKey;
   const cashBank = group === "cash_bank";
 
@@ -293,12 +291,9 @@ export function AccountDialog({ account, groups, branches = [], onClose }: { acc
     `accounts/${account?.id}/bank`,
     { enabled: !!account && account.group === "cash_bank" },
   );
-  useEffect(() => {
-    if (!bank.data) return;
-    setBankUsers(bank.data.users);
-    setOperators(bank.data.operators);
-    setOwnerBranchId(bank.data.ownerBranchId ?? "");
-  }, [bank.data]);
+  const bankUsers = bank.data?.users ?? [];
+  const ownerBranchId = bankDraft?.ownerBranchId ?? bank.data?.ownerBranchId ?? account?.ownerBranchId ?? "";
+  const operators = bankDraft?.operators ?? bank.data?.operators ?? [];
 
   const save = useMutation({
     mutationFn: async () => {
@@ -391,7 +386,7 @@ export function AccountDialog({ account, groups, branches = [], onClose }: { acc
         {account && cashBank && (
           <>
             <Field label="Owner" htmlFor="ac-owner" hint="Company common, or one branch. A branch account cannot pay for another branch.">
-              <Select id="ac-owner" value={ownerBranchId} onChange={(e) => setOwnerBranchId(e.target.value)}>
+              <Select id="ac-owner" value={ownerBranchId} onChange={(e) => setBankDraft({ ownerBranchId: e.target.value, operators })}>
                 <option value="">Company common</option>
                 {branches.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -407,7 +402,12 @@ export function AccountDialog({ account, groups, branches = [], onClose }: { acc
                     <input
                       type="checkbox"
                       checked={operators.includes(u.id)}
-                      onChange={(e) => setOperators((cur) => (e.target.checked ? [...cur, u.id] : cur.filter((id) => id !== u.id)))}
+                      onChange={(e) =>
+                        setBankDraft({
+                          ownerBranchId,
+                          operators: e.target.checked ? [...operators, u.id] : operators.filter((id) => id !== u.id),
+                        })
+                      }
                     />
                     {u.name}
                   </label>

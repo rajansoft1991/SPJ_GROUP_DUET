@@ -44,9 +44,14 @@ const ResUnit = "master.uom"
 
 type Handler struct {
 	pool *pgxpool.Pool
+	// engine answers the user's rights in another company of the group (PARTY-03 balances). Its
+	// cache keeps a set at most 30 seconds, within the 60-second revocation rule (B05 F26).
+	engine *authz.Engine
 }
 
-func NewHandler(pool *pgxpool.Pool) *Handler { return &Handler{pool: pool} }
+func NewHandler(pool *pgxpool.Pool) *Handler {
+	return &Handler{pool: pool, engine: authz.NewEngine(pool)}
+}
 
 // Routes mounts /masters inside /c/{companyID}.
 func (h *Handler) Routes(r chi.Router) { h.mount(r, false) }
@@ -65,6 +70,9 @@ func (h *Handler) mount(r chi.Router, groupOnly bool) {
 		r.With(need(ResUnit)).Get("/units/{unitID}/history", h.unitHistory)
 		h.catalogueRoutes(r)
 		h.productRoutes(r, groupOnly)
+		if !groupOnly {
+			h.partyRoutes(r)
+		}
 	})
 }
 
@@ -213,8 +221,15 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		cards = append(cards, more...)
 		pc, err := q.productCard(tx)
+		if err != nil {
+			return err
+		}
 		if pc != nil {
 			cards = append(cards, *pc)
+		}
+		ptc, err := q.partyCard(tx)
+		if ptc != nil {
+			cards = append(cards, *ptc)
 		}
 		return err
 	})
