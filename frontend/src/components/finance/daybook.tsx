@@ -15,9 +15,10 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Card } from "@/components/ui/display";
-import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { FinancePage, formatDate, Loaded } from "./shared";
+import { PeriodFilter } from "@/components/ui/period-filter";
+import { indiaToday, resolvePeriod, type ResolvedPeriod } from "@/lib/period";
 
 const ORDER_PATH: Record<DayBookOrder["kind"], string> = {
   quotation: "sales/quotations",
@@ -26,7 +27,7 @@ const ORDER_PATH: Record<DayBookOrder["kind"], string> = {
 };
 
 export function DayBookView() {
-  const { companyId, branchId, href } = useCompany();
+  const { companyId, branchId, href, company } = useCompany();
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
@@ -41,13 +42,18 @@ export function DayBookView() {
     router.replace(`${pathname}${p.size ? `?${p}` : ""}`, { scroll: false });
   };
 
+  // The Day Book opens on today; the presets of the voucher lists (LIST-01) choose a longer period.
+  const today = indiaToday();
+  const chosen = !!(get("period") || get("from") || get("to"));
+  const period: ResolvedPeriod = chosen
+    ? resolvePeriod({ period: get("period"), fy: get("fy"), from: get("from"), to: get("to") }, company.fiscalYearStart, today)
+    : { preset: "custom", from: today, to: today };
   const query = new URLSearchParams();
-  for (const k of ["from", "to", "hideCancelled", "nonAccounting"]) if (get(k)) query.set(k, get(k));
+  if (period.from) query.set("from", period.from);
+  if (period.to) query.set("to", period.to);
+  for (const k of ["hideCancelled", "nonAccounting"]) if (get(k)) query.set(k, get(k));
   if (!branchId && get("branch")) query.set("branch", get("branch"));
-  const book = useFinance<DayBookResponse>(`day-book?${query}`, { keepPrevious: true });
-  const today = book.data?.today;
-  const from = get("from") || book.data?.report.from || "";
-  const to = get("to") || book.data?.report.to || "";
+  const book = useFinance<DayBookResponse>(`day-book?${query}`, { keepPrevious: true, enabled: !period.problem });
 
   const exportCsv = useMutation({
     mutationFn: () => downloadFile(`/c/${companyId}/finance/day-book/export?${query}`, branchId),
@@ -70,16 +76,7 @@ export function DayBookView() {
     >
       <Card className="overflow-hidden">
         <div className="flex flex-wrap items-center gap-3 border-b p-4">
-          <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
-            From
-            <Input type="date" aria-label="From" className="h-9 w-[9.5rem]" value={from} max={to || today}
-              onChange={(e) => setParams({ from: e.target.value, to: to && e.target.value > to ? e.target.value : to })} />
-          </label>
-          <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
-            to
-            <Input type="date" aria-label="To" className="h-9 w-[9.5rem]" value={to} min={from || undefined} max={today}
-              onChange={(e) => setParams({ from, to: e.target.value })} />
-          </label>
+          <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} exclude={["all"]} />
           {!branchId && (book.data?.branches.length ?? 0) > 1 && (
             <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
               <option value="">All branches</option>
@@ -98,8 +95,8 @@ export function DayBookView() {
             <input type="checkbox" checked={get("nonAccounting") === "1"} onChange={(e) => setParams({ nonAccounting: e.target.checked ? "1" : "" })} />
             Show documents that post nothing
           </label>
-          {(get("from") || get("to")) && (
-            <Button variant="ghost" size="sm" onClick={() => setParams({ from: "", to: "" })}>
+          {chosen && (
+            <Button variant="ghost" size="sm" onClick={() => setParams({ period: "", fy: "", from: "", to: "" })}>
               Today
             </Button>
           )}

@@ -22,10 +22,13 @@ export function PeriodFilter({
   period,
   fyStart,
   setParams,
+  exclude = [],
 }: {
   period: ResolvedPeriod;
   fyStart: number;
   setParams: (next: Record<string, string>) => void;
+  /** Presets this list does not offer (the Day Book has no All Dates: it reads at most a year). */
+  exclude?: PeriodPreset[];
 }) {
   const today = indiaToday();
   const choose = (preset: PeriodPreset) => {
@@ -36,7 +39,7 @@ export function PeriodFilter({
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Select aria-label="Period" className="w-52 [&_select]:h-9" value={period.preset} onChange={(e) => choose(e.target.value as PeriodPreset)}>
-        {PERIOD_PRESETS.map((p) => (
+        {PERIOD_PRESETS.filter((p) => !exclude.includes(p.value)).map((p) => (
           <option
             key={p.value}
             value={p.value}

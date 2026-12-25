@@ -25,5 +25,5 @@
 
 ## Open for later slices
 
-- The period presets of LIST-01 (#82) can replace the two date boxes once #82 is on `main`.
+- The period presets of LIST-01 replaced the two date boxes in LIST-02.
 - Godown transfers (GT), named in decision 2, join the documents section once that document exists.
