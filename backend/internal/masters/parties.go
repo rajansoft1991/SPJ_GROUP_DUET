@@ -206,18 +206,21 @@ func (h *Handler) listParties(w http.ResponseWriter, r *http.Request) {
 	if size < 1 || size > MaxPageSize {
 		size = 25
 	}
+	from, to := httpx.ListDates(r)
 	where := ` WHERE p.group_id = $1 AND ($2 = 'all' OR p.is_active = ($2 = 'active')) AND ($4 = '' OR p.approval_status = $4)
 	   AND ($3 = '' OR p.code ILIKE $3 || '%' OR p.legal_name ILIKE '%' || $3 || '%' OR p.trade_name ILIKE '%' || $3 || '%'
-	        OR p.pan = upper($3) OR EXISTS (SELECT 1 FROM party_gstins g WHERE g.party_id = p.id AND g.gstin = upper($3)))`
+	        OR p.pan = upper($3) OR EXISTS (SELECT 1 FROM party_gstins g WHERE g.party_id = p.id AND g.gstin = upper($3)))
+	   AND ($5 = '' OR (p.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $5::date)
+	   AND ($6 = '' OR (p.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $6::date)`
 	var list []Party
 	var total int
 	var can rights
 	var canApprove bool
 	err := h.tx(q, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM parties p`+where, q.group, status, search, approval).Scan(&total); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM parties p`+where, q.group, status, search, approval, from, to).Scan(&total); err != nil {
 			return err
 		}
-		rows, err := tx.Query(q.ctx, partySelect+where+` ORDER BY p.legal_name, p.code LIMIT $5 OFFSET $6`, q.group, status, search, approval, size, (page-1)*size)
+		rows, err := tx.Query(q.ctx, partySelect+where+` ORDER BY p.legal_name, p.code LIMIT $7 OFFSET $8`, q.group, status, search, approval, from, to, size, (page-1)*size)
 		if err != nil {
 			return err
 		}

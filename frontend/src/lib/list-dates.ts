@@ -26,8 +26,8 @@ export const LIST_DATE_LABELS: Record<ListDatePreset, string> = {
   q2: "2nd Quarter",
   q3: "3rd Quarter",
   q4: "4th Quarter",
-  current_year: "Current Year",
-  previous_year: "Previous Year",
+  current_year: "Current Financial Year",
+  previous_year: "Previous Financial Year",
   custom: "Custom Date Range",
   all: "All Dates",
 };

@@ -19,6 +19,8 @@ import { useCompany } from "@/components/shell/context";
 import { can } from "@/lib/permissions";
 import { AdminPage, Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
 import { rightsLabel } from "./dashboard";
+import { ListDateFilter } from "@/components/documents/list-dates";
+import { resolveListDates } from "@/lib/list-dates";
 
 /**
  * PARTY-01: one party list for every company of the group. One party per PAN; each GST registration
@@ -69,7 +71,11 @@ function PartyList() {
   const [approval, setApproval] = useState<"" | "pending">("");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
-  const params = new URLSearchParams({ status, approval, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE) });
+  const [range, setRange] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const dates = resolveListDates({ range, from, to });
+  const params = new URLSearchParams({ status, approval, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE), from: dates.from, to: dates.to });
   const query = useMasters<PartiesResponse>(`parties?${params}`);
   const [editing, setEditing] = useState<Party | "new" | null>(null);
   const [history, setHistory] = useState<Party | null>(null);
@@ -123,6 +129,17 @@ function PartyList() {
             value={q}
             onChange={(e) => {
               setQ(e.target.value);
+              setPage(1);
+            }}
+          />
+          <ListDateFilter
+            range={range}
+            from={from}
+            to={to}
+            onChange={(next) => {
+              setRange(next.range);
+              setFrom(next.from);
+              setTo(next.to);
               setPage(1);
             }}
           />

@@ -46,3 +46,32 @@ func TestF61ListDates(t *testing.T) {
 		t.Fatal("custom range missed the old unit")
 	}
 }
+
+// TestF61PartyListDates: the Party View List takes the same dates (LIST-03 gap fix): a range hides
+// a party created before it, and a request with no dates still lists it.
+func TestF61PartyListDates(t *testing.T) {
+	w := partyWorld(t)
+	st, out := w.call("ptyEditor", http.MethodPost, w.a1, "/masters/parties", map[string]any{"legalName": "Shiva Steel Private Limited", "pan": panS,
+		"gstins": []map[string]any{{"gstin": gstinS1, "validFrom": "2019-04-01"}}})
+	if st != http.StatusCreated {
+		t.Fatalf("party: %d %v", st, out)
+	}
+	w.sql(`UPDATE parties SET created_at = $1 WHERE id = $2`, time.Date(2025, 4, 2, 4, 0, 0, 0, time.UTC), out["id"])
+	count := func(query string) int {
+		t.Helper()
+		st, out := w.call("ptyEditor", http.MethodGet, w.a1, "/masters/parties?status=all"+query, nil)
+		if st != http.StatusOK {
+			t.Fatalf("list %s: %d %v", query, st, out)
+		}
+		return len(parties(out))
+	}
+	if count("") != 1 {
+		t.Fatal("a list without dates hid the party")
+	}
+	if count("&from=2026-04-01&to=2026-12-24") != 0 {
+		t.Fatal("this year's list showed a party created last year")
+	}
+	if count("&from=2025-04-01&to=2026-03-31") != 1 {
+		t.Fatal("last year's list missed the party")
+	}
+}
