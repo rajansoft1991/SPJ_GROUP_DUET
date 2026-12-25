@@ -1,6 +1,6 @@
 # Scope flags and manufacturing cost
 
-Current developer: CURSOR since 2026-12-25. Local draft. Do not push until Rajan says to push.
+Current developer: CURSOR since 2026-12-25. Rajan asked on 25 December 2026 to push the ready work.
 
 | Field | Record |
 |---|---|
