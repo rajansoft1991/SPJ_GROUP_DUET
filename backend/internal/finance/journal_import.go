@@ -57,7 +57,7 @@ type importedVoucher struct {
 
 var journalField = map[string]string{
 	"branchId": "Branch", "date": "Date", "narration": "Narration", "reference": "Reference", "lines": "Debit",
-	"accountId": "Account", "partyId": "Party", "debit": "Debit", "credit": "Credit",
+	"accountId": "Account", "partyId": "Party", "debit": "Debit", "credit": "Credit", "voucherType": "Voucher type",
 }
 
 func (h *Handler) importJournals(w http.ResponseWriter, r *http.Request) {

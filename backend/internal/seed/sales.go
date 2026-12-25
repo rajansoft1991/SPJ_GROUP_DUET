@@ -34,13 +34,13 @@ type demoCustomer struct {
 	creditDays                                 int
 }
 
-// Fictional businesses; the GSTINs have the right shape but are made up.
+// Fictional businesses; the GSTINs are made up and carry a valid check character.
 var demoCustomers = []demoCustomer{
-	{"C0001", "Sharma Distributors", "27AAKFS4521M1Z2", "27", "12 Lamington Road", "Mumbai", "400007", 30},
-	{"C0002", "Deccan Foods", "27AADCD3344Q1Z7", "27", "88 Market Yard", "Pune", "411037", 15},
-	{"C0003", "Patel Traders", "24AAHFP7834K1Z9", "24", "4 Relief Road", "Ahmedabad", "380001", 45},
-	{"C0004", "Bengaluru Retail Hub", "29AACCB9012L1Z4", "29", "21 Residency Road", "Bengaluru", "560025", 30},
-	{"C0005", "Northline Supplies", "07AAICN5566R1Z1", "07", "Plot 7, Okhla Phase 2", "New Delhi", "110020", 30},
+	{"C0001", "Sharma Distributors", "27AAKFS4521M1ZT", "27", "12 Lamington Road", "Mumbai", "400007", 30},
+	{"C0002", "Deccan Foods", "27AADCD3344Q1ZA", "27", "88 Market Yard", "Pune", "411037", 15},
+	{"C0003", "Patel Traders", "24AAHFP7834K1ZV", "24", "4 Relief Road", "Ahmedabad", "380001", 45},
+	{"C0004", "Bengaluru Retail Hub", "29AACCB9012L1ZI", "29", "21 Residency Road", "Bengaluru", "560025", 30},
+	{"C0005", "Northline Supplies", "07AAICN5566R1ZJ", "07", "Plot 7, Okhla Phase 2", "New Delhi", "110020", 30},
 	{"C0006", "Walk-in customer", "", "27", "", "Mumbai", "", 0},
 	{"C0007", "Gulf Star Trading LLC", "", "96", "Al Qusais Industrial Area 4", "Dubai", "", 60},
 }

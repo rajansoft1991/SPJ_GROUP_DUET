@@ -354,8 +354,8 @@ func (l *saleLine) compute(inter bool, date time.Time) {
 func buyer(name, gstin, state string, bad map[string]string) (string, string) {
 	gstin = strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(gstin), " ", ""))
 	if gstin != "" {
-		if !tax.GSTINPattern.MatchString(gstin) || tax.StateName(gstin[:2]) == "" {
-			bad["customerGstin"] = "Enter a valid 15-character GSTIN, or leave it blank."
+		if p := tax.GSTINProblem(gstin); p != "" {
+			bad["customerGstin"] = p
 		} else if name == "" {
 			bad["customerName"] = "Enter the buyer's name as on their GST registration."
 		}

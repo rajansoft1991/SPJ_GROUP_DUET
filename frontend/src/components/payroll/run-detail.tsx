@@ -27,13 +27,15 @@ import { ConfirmDialog, EmptyState, Table, TD, TH, THead, TR, Textarea } from "@
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { formatDate, formError, Loaded, PayrollPage } from "@/components/hr/shared";
+import { formatDate, formError, Loaded, PayrollPage, today } from "@/components/hr/shared";
+import { formYearDates } from "@/lib/fiscal-year";
 import { RUN_TONE } from "./runs";
 
 type Adj = { otherEarnings: string; otherDeductions: string };
 
 export function RunDetailView({ runId }: { runId: string }) {
-  const { href, companyId, branchId, perms } = useCompany();
+  const { href, companyId, branchId, perms, company } = useCompany();
+  const yearDates = formYearDates(companyId, today(), company.fiscalYearStart);
   const router = useRouter();
   const data = usePayroll<RunResponse>(`runs/${runId}`);
   const { call, refresh } = usePeopleCall("payroll");
@@ -211,7 +213,7 @@ export function RunDetailView({ runId }: { runId: string }) {
               <Card className="p-4">
                 <div className="grid gap-4 sm:grid-cols-[12rem_minmax(0,1fr)_auto]">
                   <Field label="Pay date" htmlFor="run-paydate">
-                    <Input id="run-paydate" type="date" disabled={!editable} value={payDate ?? r.payDate} onChange={(e) => setPayDate(e.target.value)} />
+                    <Input id="run-paydate" type="date" disabled={!editable} min={yearDates.min} max={yearDates.max} value={payDate ?? r.payDate} onChange={(e) => setPayDate(e.target.value)} />
                   </Field>
                   <Field label="Notes" htmlFor="run-notes">
                     <Input id="run-notes" maxLength={500} disabled={!editable} value={notes ?? r.notes} onChange={(e) => setNotes(e.target.value)} />

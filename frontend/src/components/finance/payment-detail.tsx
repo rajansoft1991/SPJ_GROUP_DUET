@@ -17,6 +17,7 @@ import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
 import { AllocationTable } from "./payment-form";
 import { today } from "@/components/admin/shared";
+import { formYearDates } from "@/lib/fiscal-year";
 import { fieldErrors, FinancePage, formatDate, Loaded, StatusBadge } from "./shared";
 
 export function PaymentDetailRoute() {
@@ -38,7 +39,8 @@ function PaymentDetailView({ paymentId }: { paymentId: string }) {
 type Dialog = "approve" | "delete" | "cancel" | "allocate" | null;
 
 function Detail({ payment: d }: { payment: Payment }) {
-  const { href } = useCompany();
+  const { href, company, companyId } = useCompany();
+  const yearDates = formYearDates(companyId, today(), company.fiscalYearStart);
   const router = useRouter();
   const { call, refresh } = useFinanceCall();
   const [dialog, setDialog] = useState<Dialog>(null);
@@ -374,8 +376,8 @@ function Detail({ payment: d }: { payment: Payment }) {
               id="cancel-date"
               type="date"
               required
-              min={d.date}
-              max={today()}
+              min={d.date > yearDates.min ? d.date : yearDates.min}
+              max={today() < yearDates.max ? today() : yearDates.max}
               value={cancelDate}
               aria-invalid={!!cancelErrors.date}
               onChange={(e) => setCancelDate(e.target.value)}

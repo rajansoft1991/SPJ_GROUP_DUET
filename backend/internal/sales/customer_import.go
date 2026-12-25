@@ -102,6 +102,12 @@ func (h *Handler) importCustomers(w http.ResponseWriter, r *http.Request) {
 			add(row.N, customerField[k], msg)
 			bad = true
 		}
+		if s.GSTIN != "" && s.check()["gstin"] == "" {
+			if p := tax.GSTINProblem(s.GSTIN); p != "" {
+				add(row.N, "GSTIN", p)
+				bad = true
+			}
+		}
 		if s.Code != "" {
 			if first, dup := codes[s.Code]; dup {
 				add(row.N, "Code", fmt.Sprintf("Row %d of this file has the same code.", first))

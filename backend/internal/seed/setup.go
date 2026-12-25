@@ -239,6 +239,8 @@ func normaliseSetup(in SetupInput) (SetupInput, error) {
 			problems = append(problems, "-gstin: this is not a valid GSTIN")
 		} else if code != "" && in.GSTIN[:2] != code {
 			problems = append(problems, fmt.Sprintf("-gstin: a GSTIN for %s starts with %s", tax.StateName(code), code))
+		} else if p := tax.GSTINProblem(in.GSTIN); p != "" {
+			problems = append(problems, "-gstin: "+p)
 		}
 	}
 	if len(in.Types) == 0 {

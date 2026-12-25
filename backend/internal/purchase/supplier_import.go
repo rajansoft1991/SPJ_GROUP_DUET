@@ -14,6 +14,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
+	"spjerp/internal/tax"
 )
 
 // Supplier import: a CSV file with one row per supplier, checked exactly as the supplier form
@@ -100,6 +101,12 @@ func (h *Handler) importSuppliers(w http.ResponseWriter, r *http.Request) {
 			}
 			add(row.N, supplierField[k], msg)
 			bad = true
+		}
+		if s.GSTIN != "" && s.check()["gstin"] == "" {
+			if p := tax.GSTINProblem(s.GSTIN); p != "" {
+				add(row.N, "GSTIN", p)
+				bad = true
+			}
 		}
 		if s.Code != "" {
 			if first, dup := codes[s.Code]; dup {

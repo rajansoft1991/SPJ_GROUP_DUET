@@ -126,6 +126,12 @@ func TestGSTIN(t *testing.T) {
 			t.Errorf("%s should be invalid", g)
 		}
 	}
+	if GSTINProblem("27AAKFS4521M1ZT") != "" {
+		t.Errorf("valid check character refused: %s", GSTINProblem("27AAKFS4521M1ZT"))
+	}
+	if GSTINProblem("27AAKFS4521M1Z2") == "" {
+		t.Error("wrong check character accepted")
+	}
 }
 
 func TestBranchState(t *testing.T) {

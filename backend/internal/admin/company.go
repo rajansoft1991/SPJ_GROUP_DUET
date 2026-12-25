@@ -160,8 +160,8 @@ func (in *branchInput) check(creating bool) map[string]string {
 	a := &in.Address
 	in.GSTIN = strings.ToUpper(strings.TrimSpace(in.GSTIN))
 	if in.GSTIN != "" {
-		if !tax.GSTINPattern.MatchString(in.GSTIN) {
-			f["gstin"] = "Enter a valid 15-character GSTIN, or leave it blank to use the company's."
+		if p := tax.GSTINProblem(in.GSTIN); p != "" {
+			f["gstin"] = p
 		} else if st := tax.StateCodeOf(a.State); st != "" && st != in.GSTIN[:2] {
 			f["gstin"] = "This GSTIN is for " + tax.StateName(in.GSTIN[:2]) + ", but the location is in " + a.State + "."
 		}

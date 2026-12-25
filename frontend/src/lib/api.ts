@@ -63,6 +63,10 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
   if (opts.branchId) headers["X-Branch-ID"] = opts.branchId;
   const fy = workingFiscalYear();
   if (fy && path.startsWith("/c/")) headers["X-Fiscal-Year"] = fy;
+  const method = opts.method ?? "GET";
+  if (!fy && path.startsWith("/c/") && method !== "GET" && needsWorkingYear(path)) {
+    throw new ApiError(409, "choose_fiscal_year", "Choose a financial year before saving.");
+  }
 
   const res = await fetch(`/api/v1${path}`, {
     method: opts.method ?? "GET",
@@ -86,6 +90,13 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
     throw new ApiError(res.status, e.code ?? "error", e.message ?? "The request failed. Please try again.", e.fields, e.details);
   }
   return data as T;
+}
+
+/** Voucher writes need the year chosen on screen. Masters and settings do not. */
+function needsWorkingYear(path: string) {
+  return /\/(sales\/invoices|sales\/credit-notes|purchase\/bills|purchase\/debit-notes|finance\/journals|finance\/payments|finance\/receipts|inventory\/|orders\/|receipts\/|notes\/|payroll\/runs|pos\/|manufacturing\/)/.test(
+    path,
+  );
 }
 
 export function errorMessage(err: unknown): string {
