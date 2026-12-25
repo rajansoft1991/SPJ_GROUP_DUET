@@ -555,7 +555,7 @@ func TestG7Rehearsal(t *testing.T) {
 	// B03 record of Rajan's approval of independent per-company edits stands; only the code part
 	// of the edit is now refused.
 	bc0, bn0, ba0, bact0, bg0, bloc0 := branch(w.br["B-RNC"])
-	rnb := map[string]any{"code": "RNB", "name": "Ranchi Fuel Depot", "kind": "head_office", "gstin": "20AAAAA0000A1Z5",
+	rnb := map[string]any{"code": "RNB", "name": "Ranchi Fuel Depot", "kind": "head_office", "gstin": "20AAAAA0000A1ZG",
 		"address": map[string]string{"line1": "7 Depot Road", "city": "Ranchi", "state": "Jharkhand", "postalCode": "834002"}}
 	st, b := call(t, super, ts.URL, "PUT", fmt.Sprintf("/c/%s/admin/branches/%s", w.co["B"], w.br["B-RNC"]), rnb, nil)
 	if st != 422 || !strings.Contains(string(b), `"code":"Code is locked after creation."`) {
@@ -570,7 +570,7 @@ func TestG7Rehearsal(t *testing.T) {
 	rnb["code"] = bc0
 	editBranch(w.co["B"], w.br["B-RNC"], rnb)
 	bc, bn, ba, _, bg, bloc := branch(w.br["B-RNC"])
-	if bc != "RNC" || bn != "Ranchi Fuel Depot" || !strings.Contains(ba, "7 Depot Road") || bg != "20AAAAA0000A1Z5" || bloc == aloc {
+	if bc != "RNC" || bn != "Ranchi Fuel Depot" || !strings.Contains(ba, "7 Depot Road") || bg != "20AAAAA0000A1ZG" || bloc == aloc {
 		t.Fatalf("Beta's edit not saved: %s %s %s %s", bc, bn, ba, bg)
 	}
 	if c2, n2, a2, act2, g2, l2 := branch(w.br["A-RNC"]); c2 != ac || n2 != an || a2 != aa || act2 != aact || g2 != ag || l2 != aloc {

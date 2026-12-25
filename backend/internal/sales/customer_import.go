@@ -38,7 +38,7 @@ const customerMaxRows = 2000
 
 func (h *Handler) customerTemplate(w http.ResponseWriter, r *http.Request) {
 	data := csvimport.Template(customerColumns,
-		[]string{"", "Ranchi Hardware Mart", "20AABCR1234F1Z5", "", "Main Road", "", "Ranchi", "834001",
+		[]string{"", "Ranchi Hardware Mart", "20AABCR1234F1Z6", "", "Main Road", "", "Ranchi", "834001",
 			"accounts@example.com", "9876543210", "30"},
 		[]string{"PATNA-01", "Patliputra Traders", "", "Bihar", "Gandhi Maidan Road", "", "Patna", "800001", "", "", "15"})
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
