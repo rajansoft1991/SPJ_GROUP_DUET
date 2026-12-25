@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"spjerp/internal/codes"
 	"spjerp/internal/tax"
 )
 
@@ -146,14 +147,19 @@ func YearResult(ctx context.Context, tx pgx.Tx, company uuid.UUID, start, end ti
 // branch's books still balance on their own. The caller records the closing, which locks the
 // year, after this returns.
 func CloseYear(ctx context.Context, tx pgx.Tx, company, closingID uuid.UUID, fy string, start, end time.Time, userID uuid.UUID) ([]ClosingBranch, error) {
-	bal, codes, err := YearResult(ctx, tx, company, start, end)
+	bal, branchCodes, err := YearResult(ctx, tx, company, start, end)
 	if err != nil {
 		return nil, err
 	}
 	var out []ClosingBranch
 	for branch, accounts := range bal {
+		legacy := fmt.Sprintf("%s/YE/%s", branchCodes[branch], fy)
+		number, nerr := codes.IssueNumber(branchCodes[branch], "YE", fy, 1, end, legacy)
+		if nerr != nil {
+			return nil, nerr
+		}
 		e := entry{company: company, branch: branch, source: SourceClosing, sourceID: closingID, date: end,
-			number:    fmt.Sprintf("%s/YE/%s", codes[branch], fy),
+			number:    number,
 			narration: fmt.Sprintf("Year-end closing of FY %s: income and expenses moved to Reserves and surplus", FYLabel(start))}
 		ids := make([]uuid.UUID, 0, len(accounts))
 		for id := range accounts {
@@ -169,7 +175,7 @@ func CloseYear(ctx context.Context, tx pgx.Tx, company, closingID uuid.UUID, fy 
 		if err := post(ctx, tx, e, userID); err != nil {
 			return nil, err
 		}
-		out = append(out, ClosingBranch{Branch: branch, Code: codes[branch], Profit: -net})
+		out = append(out, ClosingBranch{Branch: branch, Code: branchCodes[branch], Profit: -net})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Code < out[j].Code })
 	return out, nil

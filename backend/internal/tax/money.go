@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"time"
 )
 
 // Money and quantities are fixed-point integers, never floats:
@@ -108,9 +109,22 @@ type Line struct{ Taxable, CGST, SGST, IGST, Total int64 }
 // ComputeLine works out one line. qty in thousandths, rate in paise, discount and GST in
 // hundredths of a percent. Intra-state supply splits GST into CGST and SGST; inter-state is IGST.
 func ComputeLine(qty, rate, discount, gst int64, intra bool) Line {
+	return ComputeLineOn(GSTStart, qty, rate, discount, gst, intra)
+}
+
+// ComputeLineOn works out one line for the tax in force on the document date.
+// Before 1 July 2017 the same rate is VAT within the state, stored in CGST, or CST to another
+// state, stored in IGST. SGST stays zero on a VAT line. From 1 July 2017 the line is GST.
+func ComputeLineOn(date time.Time, qty, rate, discount, gst int64, intra bool) Line {
 	var l Line
 	l.Taxable = MulDiv(qty, rate, 10000-discount, 1000*10000)
-	if intra {
+	if !UsesGST(date) {
+		if intra {
+			l.CGST = MulDiv(l.Taxable, gst, 1, 10000)
+		} else {
+			l.IGST = MulDiv(l.Taxable, gst, 1, 10000)
+		}
+	} else if intra {
 		l.CGST = MulDiv(l.Taxable, gst, 1, 2*10000)
 		l.SGST = l.CGST
 	} else {

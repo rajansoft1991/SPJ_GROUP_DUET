@@ -7,7 +7,7 @@ import { loadFiscalYear, saveFiscalYear, setWorkingFiscalYear, type YearsRespons
 import { Select } from "@/components/ui/controls";
 import { useCompany } from "./context";
 
-/** Working financial year. Entry dates must fall in the chosen started year. */
+/** Working financial year for lists. Entry dates are not limited to the chosen year. */
 export function YearPicker() {
   const { companyId } = useCompany();
   return <YearPickerForCompany key={companyId} companyId={companyId} />;

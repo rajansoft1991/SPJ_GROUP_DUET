@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
@@ -895,7 +896,11 @@ func (h *Handler) completeOrder(w http.ResponseWriter, r *http.Request) {
 			q.company, x.branch, resOrder, fy).Scan(&n); err != nil {
 			return err
 		}
-		number = fmt.Sprintf("%s/PRD/%s/%04d", branchCode, fy, n)
+		issued, nerr := codes.IssueNumber(branchCode, "PD", fy, n, x.date, fmt.Sprintf("%s/PRD/%s/%04d", branchCode, fy, n))
+		if nerr != nil {
+			return conflict("number_refused", nerr.Error())
+		}
+		number = issued
 		if _, err := tx.Exec(q.ctx, `UPDATE production_orders SET status = 'completed', order_no = $2, completed_by = $3, completed_at = now(),
 			version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
 			return err

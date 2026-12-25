@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"spjerp/internal/auth"
+	"spjerp/internal/codes"
 	"spjerp/internal/config"
 	"spjerp/internal/release"
 	"spjerp/internal/testdb"
@@ -225,6 +226,14 @@ func TestD3TransferNumbers(t *testing.T) {
 
 	t.Run("four-character branch: 17 characters, refused for the known cause, nothing written", func(t *testing.T) {
 		id, number := transfer(mh4)
+		issueDay, _ := time.Parse("2006-01-02", today)
+		if codes.UsesVoucherFormat(issueDay, "MH04") {
+			if len(number) != 16 || !strings.HasPrefix(number, "MH04TI") {
+				t.Fatalf("four-character transfer number %q (%d characters), want the 16-character format", number, len(number))
+			}
+			must(http.StatusOK, "POST", base+"/sales/ewaybills/transfer/"+id+"/generate", ewb)
+			return
+		}
 		if len(number) != 17 || !shape.MatchString(number) || !strings.HasPrefix(number, "MH04/TI/") {
 			t.Fatalf("four-character transfer number %q (%d characters)", number, len(number))
 		}

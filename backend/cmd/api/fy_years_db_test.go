@@ -23,7 +23,7 @@ import (
 )
 
 // TestFinancialYears is the company financial-year master: no entry until a year is started,
-// the next year only after the current year has ended, and a date outside the working year refused.
+// any year from 2008 can be started, and the working year on screen does not bind the date.
 func TestFinancialYears(t *testing.T) {
 	ctx := context.Background()
 	adminURL := testdb.URL(t, "TEST_DATABASE_URL")
@@ -158,8 +158,35 @@ func TestFinancialYears(t *testing.T) {
 	if fy != "0001" {
 		other = "0001"
 	}
-	if st, b := journal(map[string]string{"X-Fiscal-Year": other}); st != 409 || !strings.Contains(string(b), "year_mismatch") {
-		t.Fatalf("entry outside working year: %d %s", st, b)
+	if st, b := journal(map[string]string{"X-Fiscal-Year": other}); st != 201 {
+		t.Fatalf("working year must not bind the date: %d %s", st, b)
+	}
+
+	past := "0809"
+	offered := false
+	st, b = call(t, cl, ts.URL, "GET", base+"/finance/years", nil, nil)
+	if st != 200 {
+		t.Fatalf("list after start: %d %s", st, b)
+	}
+	if err := json.Unmarshal(b, &listed); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range listed.CanStart {
+		if c.FiscalYear == past {
+			offered = true
+		}
+	}
+	if !offered {
+		t.Fatalf("FY 2008-09 not offered: %s", b)
+	}
+	if st, b := call(t, cl, ts.URL, "POST", base+"/finance/years/start", map[string]string{"fiscalYear": past}, nil); st != 201 {
+		t.Fatalf("start 2008-09: %d %s", st, b)
+	}
+	if st, b := call(t, cl, ts.URL, "POST", base+"/finance/journals", map[string]any{
+		"branchId": br.String(), "date": "2008-06-15", "narration": "Synthetic 2008 entry",
+		"lines": []map[string]any{{"accountId": cash.String(), "debit": "10.00"}, {"accountId": sales.String(), "credit": "10.00"}},
+	}, map[string]string{"X-Fiscal-Year": fy}); st != 201 {
+		t.Fatalf("2008 entry while working in %s: %d %s", fy, st, b)
 	}
 
 	nextStart := today
@@ -170,6 +197,6 @@ func TestFinancialYears(t *testing.T) {
 	}
 	nextFY := tax.FiscalYear(nextStart, 4)
 	if st, b := call(t, cl, ts.URL, "POST", base+"/finance/years/start", map[string]string{"fiscalYear": nextFY}, nil); st != 422 {
-		t.Fatalf("next year before current ended: %d %s", st, b)
+		t.Fatalf("year that has not begun: %d %s", st, b)
 	}
 }

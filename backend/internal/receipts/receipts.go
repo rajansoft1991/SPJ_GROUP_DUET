@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
@@ -73,6 +74,8 @@ func (in *receiptInput) parse() (*parsedReceipt, map[string]string) {
 		f["receiptDate"] = "Enter the date the goods arrived."
 	} else if p.date.After(today) {
 		f["receiptDate"] = "It cannot be in the future."
+	} else if tax.BeforeBooksStart(p.date) {
+		f["receiptDate"] = "Use a date on or after 1 January 2008."
 	}
 	p.challan = strings.ToUpper(strings.Join(strings.Fields(in.ChallanNo), ""))
 	if p.challan != "" && !challanPattern.MatchString(p.challan) {
@@ -517,7 +520,11 @@ func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
 			q.company, s.branch, resource, fy).Scan(&n); err != nil {
 			return err
 		}
-		number = fmt.Sprintf("%s/GRN/%s/%04d", branchCode, fy, n)
+		issued, nerr := codes.IssueNumber(branchCode, "GR", fy, n, s.date, fmt.Sprintf("%s/GRN/%s/%04d", branchCode, fy, n))
+		if nerr != nil {
+			return conflict("number_refused", nerr.Error())
+		}
+		number = issued
 		if _, err := tx.Exec(q.ctx, `UPDATE goods_receipts SET status = 'posted', receipt_no = $2, posted_by = $3, posted_at = now(),
 			version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
 			return err
@@ -668,8 +675,8 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 		f["supplierInvoiceDate"] = "Enter the date of the supplier's invoice."
 	case invDate.After(today):
 		f["supplierInvoiceDate"] = "A supplier's invoice cannot be dated in the future."
-	case today.Sub(invDate) > 3*366*24*time.Hour:
-		f["supplierInvoiceDate"] = "Use a date within the last three years."
+	case tax.BeforeBooksStart(invDate):
+		f["supplierInvoiceDate"] = "Use a date on or after 1 January 2008."
 	}
 	if len(f) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
@@ -746,7 +753,7 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 		for _, l := range all {
 			if l.qty > 0 {
 				lines = append(lines, l)
-				amounts = append(amounts, tax.ComputeLine(l.qty, l.rate, l.disc, l.gst, supply == "intra"))
+				amounts = append(amounts, tax.ComputeLineOn(invDate, l.qty, l.rate, l.disc, l.gst, supply == "intra"))
 			}
 		}
 		if len(lines) == 0 {

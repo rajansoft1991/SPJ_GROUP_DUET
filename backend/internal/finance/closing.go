@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
@@ -359,6 +360,10 @@ func (h *Handler) closeYear(w http.ResponseWriter, r *http.Request) {
 		}
 		branches, err := ledger.CloseYear(q.ctx, tx, q.company, id, asked.FY, asked.start, asked.end, q.p.UserID)
 		if err != nil {
+			var num *codes.NumberError
+			if errors.As(err, &num) {
+				return conflict("number_refused", num.Error())
+			}
 			return err
 		}
 		var profit int64

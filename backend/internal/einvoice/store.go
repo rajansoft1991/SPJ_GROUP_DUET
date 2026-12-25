@@ -303,6 +303,8 @@ func applies(s Settings, d *docInfo) (bool, string) {
 		return false, "Approve the document first: only numbered documents are reported."
 	case d.doc.Buyer.GSTIN == "" && d.doc.Buyer.StateCode != Export && d.doc.PlaceOfSup != Export:
 		return false, "The customer has no GSTIN, so this is a B2C sale: e-invoicing does not apply."
+	case !tax.UsesGST(d.date):
+		return false, "E-invoicing applies from 1 July 2017, when GST started. A document dated before that is a VAT document."
 	case s.AppliesFrom != nil && d.date.Format(tax.DateLayout) < *s.AppliesFrom:
 		return false, "The document is dated before e-invoicing started for this company (" + *s.AppliesFrom + ")."
 	}

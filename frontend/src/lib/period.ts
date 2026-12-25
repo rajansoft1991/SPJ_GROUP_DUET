@@ -159,10 +159,13 @@ export function resolvePeriod(p: PeriodParams, fyStart: number, today: string = 
   }
 }
 
-/** The financial years offered for quarters 1 to 4: the current one and the five before it. */
+/** The financial years offered for quarters: every year from the books start through the current year. */
 export function fyChoices(fyStart: number, today: string = indiaToday()): { value: number; label: string }[] {
   const cur = fyStartYear(today, fyStart);
-  return Array.from({ length: 6 }, (_, i) => cur - i).map((y) => ({ value: y, label: `Financial Year ${fyLabel(y, fyStart)}` }));
+  const first = fyStart === 1 ? 2008 : 2007;
+  const out: { value: number; label: string }[] = [];
+  for (let y = cur; y >= first; y--) out.push({ value: y, label: `Financial Year ${fyLabel(y, fyStart)}` });
+  return out;
 }
 
 /** The label of a preset, with the year for the two financial-year presets. */

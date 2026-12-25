@@ -71,12 +71,12 @@ func yearCanStart(start, today time.Time, started []yearRow) bool {
 	if start.After(today) {
 		return false
 	}
+	_, end := yearBounds(start.Year(), int(start.Month()))
+	if end.Before(tax.BooksStart) {
+		return false
+	}
 	for _, y := range started {
 		if y.FY == tax.FiscalYear(start, int(start.Month())) {
-			return false
-		}
-		// A later year starts only after every started year that begins before it has ended.
-		if y.start.Before(start) && !y.end.Before(today) {
 			return false
 		}
 	}
@@ -85,9 +85,10 @@ func yearCanStart(start, today time.Time, started []yearRow) bool {
 
 func startChoices(startMonth int, today time.Time, started []yearRow) []map[string]string {
 	cur := yearStartOf(today, startMonth)
+	first := yearStartOf(tax.BooksStart, startMonth)
 	out := []map[string]string{}
-	for i := 6; i >= 0; i-- {
-		s, e := yearBounds(cur.Year()-i, startMonth)
+	for s := cur; !s.Before(first); s = s.AddDate(-1, 0, 0) {
+		e := s.AddDate(1, 0, -1)
 		if !yearCanStart(s, today, started) {
 			continue
 		}
@@ -176,7 +177,7 @@ func (h *Handler) startYear(w http.ResponseWriter, r *http.Request) {
 					return conflict("already_started", "FY "+y.Label+" is already started.")
 				}
 			}
-			return invalid(map[string]string{"fiscalYear": "That financial year cannot be started yet. A year starts only after its first day, and the next year starts only after the current year has ended."})
+			return invalid(map[string]string{"fiscalYear": "Choose a financial year from 2008 up to the current year. A year that has not begun cannot be started."})
 		}
 		id, err := uuid.NewV7()
 		if err != nil {

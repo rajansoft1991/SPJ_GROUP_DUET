@@ -9,7 +9,7 @@ import { useMutation } from "@tanstack/react-query";
 import { ArrowLeft, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { amountInWords, formatAmount, trimZeros, useSales, useSalesCall, type PrintResponse } from "@/lib/sales";
+import { amountInWords, formatAmount, taxLabel, trimZeros, usesGST, useSales, useSalesCall, type PrintResponse } from "@/lib/sales";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Alert } from "@/components/ui/display";
@@ -220,13 +220,13 @@ function PaperInvoice({ d, copy }: { d: PrintResponse; copy: number }) {
           <table className="w-full border-collapse self-start">
             <tbody>
               <Sum label="Taxable value" value={inv.subtotal} />
-              {intra ? (
+              {usesGST(inv.invoiceDate) && intra ? (
                 <>
                   <Sum label="CGST" value={inv.cgst} />
                   <Sum label="SGST" value={inv.sgst} />
                 </>
               ) : (
-                <Sum label="IGST" value={inv.igst} />
+                <Sum label={taxLabel(inv.invoiceDate, intra)} value={intra ? inv.cgst : inv.igst} />
               )}
               <Sum label="Round off" value={inv.roundOff} />
               <tr className="border-t-2 border-neutral-800 text-[11pt] font-bold">

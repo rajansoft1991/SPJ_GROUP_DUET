@@ -3,12 +3,15 @@ package codes
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 )
 
-// Internal voucher standard approved on 2026-12-21. Live issue stays on the current
-// formats until an owner sets a cut-over date. Nothing in this file changes a stored number.
-// CutoverDate stays empty: no cut-over date is approved, and live approval does not call this file.
+// Internal voucher standard approved on 2026-12-21. On 2026-12-25 Rajan removed the cut-over:
+// every new issue uses the 16-character format from the start, including documents dated from 2008.
+// Issued numbers already stored are rewritten by migration 00081. A branch whose code is not four
+// characters stays on its current series.
 
 const (
 	VoucherSerialMax = 999999
@@ -19,6 +22,11 @@ var (
 	voucherBranch = regexp.MustCompile(`^[A-Z0-9]{4}$`)
 	voucherType   = regexp.MustCompile(`^[A-Z]{2}$`)
 	voucherYear   = regexp.MustCompile(`^[0-9]{4}$`)
+	alreadyNew    = regexp.MustCompile(`^[A-Z0-9]{4}[A-Z]{2}[0-9]{10}$`)
+	legacySale    = regexp.MustCompile(`^([A-Z0-9]{4})/([0-9]{4})/([0-9]+)$`)
+	legacyTagged  = regexp.MustCompile(`^([A-Z0-9]{4})/([A-Z]{2,3})/([0-9]{4})/([0-9]+)$`)
+	legacyPOS     = regexp.MustCompile(`^([A-Z0-9]{4})/([CRS])([0-9]{4})/([0-9]+)$`)
+	legacyYearEnd = regexp.MustCompile(`^([A-Z0-9]{4})/YE/([0-9]{4})$`)
 )
 
 // VoucherTypes is the collision-free registry. PI is the internal purchase bill.
@@ -29,6 +37,7 @@ var VoucherTypes = map[string]string{
 	"CN": "credit note",
 	"DN": "debit note",
 	"ST": "stock transfer",
+	"TI": "inter-state transfer tax invoice",
 	"PS": "POS sale",
 	"PR": "POS return",
 	"RC": "receipt",
@@ -46,6 +55,12 @@ var VoucherTypes = map[string]string{
 	"PD": "production order",
 	"PL": "payroll run",
 	"SE": "POS session",
+}
+
+var legacyType = map[string]string{
+	"PB": "PI", "GRN": "GR", "PRD": "PD", "PAY": "PL", "RV": "RC", "PV": "PY",
+	"CN": "CN", "DN": "DN", "ST": "ST", "TI": "TI", "SA": "SA", "QT": "QT",
+	"SO": "SO", "PO": "PO", "JV": "JV", "CT": "CT", "RF": "RF", "YE": "YE",
 }
 
 // FormatVoucher returns the 16-character internal number. It does not allocate a serial.
@@ -67,12 +82,79 @@ func FormatVoucher(branch, typ, fiscalYear string, serial int) (string, error) {
 	return fmt.Sprintf("%s%s%s%06d", branch, typ, fiscalYear, serial), nil
 }
 
-// CutoverDate is the owner-set first date of the 16-character format. Empty means not activated.
+// CutoverDate stays empty: there is no cut-over date. The 16-character format applies from the start.
 const CutoverDate = ""
 
-// VoucherCutoverActive reports whether new issues may use the 16-character format.
+// VoucherCutoverActive reports that the 16-character format is the live issue format.
 func VoucherCutoverActive() bool {
-	return CutoverDate != ""
+	return true
+}
+
+// NumberError refuses a new issue. The series is left unchanged by the caller rolling back.
+type NumberError struct{ Msg string }
+
+func (e *NumberError) Error() string { return e.Msg }
+
+// UsesVoucherFormat reports whether this branch uses the 16-character format.
+// Document date is ignored: there is no cut-over. A branch whose code is not four characters stays on its current series.
+func UsesVoucherFormat(_ time.Time, branch string) bool {
+	branch = strings.ToUpper(strings.TrimSpace(branch))
+	return voucherBranch.MatchString(branch)
+}
+
+// IssueNumber returns the number to store for a newly issued document.
+// A four-character branch always gets the 16-character format. Otherwise legacy is kept.
+func IssueNumber(branch, typ, fiscalYear string, serial int, docDate time.Time, legacy string) (string, error) {
+	if !UsesVoucherFormat(docDate, branch) {
+		return legacy, nil
+	}
+	if serial > VoucherSerialMax {
+		return "", &NumberError{Msg: "This series has reached 999999. The next number cannot be issued."}
+	}
+	got, err := FormatVoucher(branch, typ, fiscalYear, serial)
+	if err != nil {
+		return "", &NumberError{Msg: err.Error()}
+	}
+	return got, nil
+}
+
+// RewriteLegacy converts a stored current-format number to the 16-character format.
+// ok is false when the number is already new, or the branch code is not four characters.
+func RewriteLegacy(old string) (string, bool) {
+	old = strings.ToUpper(strings.TrimSpace(old))
+	if old == "" || alreadyNew.MatchString(old) {
+		return old, false
+	}
+	if m := legacySale.FindStringSubmatch(old); m != nil {
+		return formatRewrite(m[1], "SI", m[2], m[3])
+	}
+	if m := legacyPOS.FindStringSubmatch(old); m != nil {
+		typ := map[string]string{"C": "PS", "R": "PR", "S": "SE"}[m[2]]
+		return formatRewrite(m[1], typ, m[3], m[4])
+	}
+	if m := legacyYearEnd.FindStringSubmatch(old); m != nil {
+		return formatRewrite(m[1], "YE", m[2], "1")
+	}
+	if m := legacyTagged.FindStringSubmatch(old); m != nil {
+		typ := legacyType[m[2]]
+		if typ == "" {
+			return old, false
+		}
+		return formatRewrite(m[1], typ, m[3], m[4])
+	}
+	return old, false
+}
+
+func formatRewrite(branch, typ, fy, serial string) (string, bool) {
+	n, err := strconv.Atoi(serial)
+	if err != nil {
+		return "", false
+	}
+	got, err := FormatVoucher(branch, typ, fy, n)
+	if err != nil {
+		return "", false
+	}
+	return got, true
 }
 
 // VoucherExhausted reports whether the next serial cannot be issued.

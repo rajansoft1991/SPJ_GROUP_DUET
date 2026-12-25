@@ -7,7 +7,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Ban, CheckCircle2, Pencil, Printer, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { amountInWords, formatAmount, gstTotal, trimZeros, usePurchase, usePurchaseCall, type Bill } from "@/lib/purchase";
+import { amountInWords, formatAmount, gstTotal, taxLabel, trimZeros, usesGST, usePurchase, usePurchaseCall, type Bill } from "@/lib/purchase";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmDialog, FormDialog, Textarea } from "@/components/ui/controls";
@@ -168,7 +168,7 @@ function Detail({ bill: b }: { bill: Bill }) {
               <Row label="Place of supply" value={`${b.placeOfSupplyName} (${b.placeOfSupply})`} />
               <Row
                 label="Tax"
-                value={(s.stateCode === "96" ? "Import · IGST" : intra ? "CGST + SGST" : "IGST") + (b.reverseCharge ? " · reverse charge" : "")}
+                value={(s.stateCode === "96" ? "Import · IGST" : taxLabel(b.supplierInvoiceDate, intra)) + (b.reverseCharge ? " · reverse charge" : "")}
               />
               <Row label="Received at" value={b.branch.name} />
               <Row label="Line of business" value={b.businessType.name} />
@@ -246,13 +246,13 @@ function Detail({ bill: b }: { bill: Bill }) {
             </div>
             <div className="space-y-1.5 text-sm">
               <Total label="Taxable value" value={b.subtotal} />
-              {intra ? (
+              {usesGST(b.supplierInvoiceDate) && intra ? (
                 <>
                   <Total label="CGST" value={b.cgst} />
                   <Total label="SGST" value={b.sgst} />
                 </>
               ) : (
-                <Total label="IGST" value={b.igst} />
+                <Total label={taxLabel(b.supplierInvoiceDate, intra)} value={intra ? b.cgst : b.igst} />
               )}
               {b.reverseCharge && hasGst && <Total label="Less GST under reverse charge" value={`-${gst}`} muted />}
               <Total label="Round off" value={b.roundOff} muted />

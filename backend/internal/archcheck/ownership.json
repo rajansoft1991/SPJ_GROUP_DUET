@@ -206,6 +206,7 @@
   "gst_corrections": "accounting",
   "gst_credit_opening": "accounting",
   "gst_filings": "accounting",
+  "vat_regime": "accounting",
   "item_branch_levels": "inventory",
   "items": "inventory",
   "journal_entries": "ledger-engine",
@@ -258,6 +259,7 @@
   "stock_layers": "stock-engine",
   "stock_moves": "stock-engine",
   "negative_stock_exemptions": "organisation",
+  "voucher_number_rewrites": "organisation",
   "suppliers": "purchase",
   "units_of_measure": "masters",
   "product_groups": "masters",
@@ -1421,7 +1423,8 @@
    "tables": [
     "branches",
     "business_types",
-    "companies"
+    "companies",
+    "voucher_number_rewrites"
    ]
   },
   {

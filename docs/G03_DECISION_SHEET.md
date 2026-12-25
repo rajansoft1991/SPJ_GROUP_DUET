@@ -1,6 +1,6 @@
 # Group 03 · Decision sheet
 
-Status: Rajan's decisions of 2026-12-21 are recorded here. Live numbering stays on the current formats until an owner sets a cut-over date. No cut-over date is approved. `00057` locks a filed GST period per company and GSTIN, keeps the filing snapshot, and refuses a financial-year start change after transactions. A correction needs an approved row with a reason. No filing screen and no portal action were added. No live GST provider was called. Product settings stay on hold.
+Status: Rajan's decisions of 2026-12-21 are recorded here. On 2026-12-25 he removed the cut-over: the 16-character format applies from the start, entries are accepted from 2008, and issued numbers on a four-character branch are rewritten. Documents dated before 1 July 2017 are VAT; GST applies from that day. `00057` locks a filed GST period per company and GSTIN, keeps the filing snapshot, and refuses a financial-year start change after transactions. A correction needs an approved row with a reason. No filing screen and no portal action were added. No live GST provider was called. Product settings stay on hold.
 
 Historical source of this sheet: main `f2dafdc551f8d645a9bc3904adc99505e2e15cde`. That source line is kept as history. The integrated draft now includes main `d90b096cd6a618b9bd9cd28fad1dc67111f6a28c`.
 
@@ -18,7 +18,7 @@ Today each series is per company, branch, document type and fiscal year. Approva
 
 `HOMB/CN/2627/0001` and `HOMB/DN/2627/0001` are 17 characters, not 16. The e-invoice and e-way bill payload accepts 1 to 16 characters.
 
-Final internal voucher standard, not yet activated. A private design target of 1 April 2027, by document date, is not live activation. Live activation stays disabled: `CutoverDate` is empty, and there is no release approval.
+Final internal voucher standard. There is no cut-over date. A four-character branch issues the new format from the start.
 
 - 4-character branch, 2-character type, 4-character fiscal year, 6-digit serial.
 - Exactly 16 characters. No separators.
@@ -88,4 +88,4 @@ Partial delivery against one order, with pending quantity tracking, is approved 
 
 ## Holds
 
-Product Master, negative stock, Stop Billing, B06, F35 and PR #46 stay on hold. No cut-over date is set. Live numbering stays on the current formats. PR #48 is merged, and this branch keeps `00054`. PR #49 is merged in main `f37c273f44a92108554fa56c962c3fc15d318269`, and this branch keeps `00055` and `00056` from that main. PR #53 is merged in main `d90b096cd6a618b9bd9cd28fad1dc67111f6a28c`, and that main is integrated into this draft. Migrations on this branch are `00054`, `00055`, `00056`, `00057`, `00058` and `00059`, in that order. The GST report still groups by state and shows the first GSTIN in that state. The HSN query still reads note line quantity for a price note. Requester, approver and executor are not separated.
+Product Master, Stop Billing, B06, F35 and PR #46 stay on hold. There is no numbering cut-over date. PR #48 is merged, and this branch keeps `00054`. PR #49 is merged in main `f37c273f44a92108554fa56c962c3fc15d318269`, and this branch keeps `00055` and `00056` from that main. PR #53 is merged in main `d90b096cd6a618b9bd9cd28fad1dc67111f6a28c`, and that main is integrated into this draft. Migrations on this branch are `00054`, `00055`, `00056`, `00057`, `00058` and `00059`, in that order. The GST report still groups by state and shows the first GSTIN in that state. The HSN query still reads note line quantity for a price note. Requester, approver and executor are not separated.

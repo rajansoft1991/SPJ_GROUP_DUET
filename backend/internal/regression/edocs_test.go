@@ -7,8 +7,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+
+	"spjerp/internal/codes"
 )
 
 func mkRegisteredCustomer(t *testing.T, c *client, company, stateCode string) string {
@@ -113,15 +116,24 @@ func TestPR12_SandboxEInvoiceAndEWayBill(t *testing.T) {
 	tr4 := transfer(branch)
 	number := a.get(pre + "/inventory/transfers/" + tr4).P("number").S()
 	st, out := a.do("POST", pre+"/sales/ewaybills/transfer/"+tr4+"/generate", ewb)
-	switch {
-	case len(number) != 17:
-		t.Errorf("transfer from a four-letter branch numbered %q (%d characters), want 17", number, len(number))
-	case st == http.StatusUnprocessableEntity && strings.Contains(string(out), `"code":"validation"`) && strings.Contains(string(out), "up to 16"):
-		t.Logf("KNOWN D3: transfer %s (%d characters) from a four-letter branch cannot get an e-way bill (422 validation, 16-character rule)", number, len(number))
-	case st == http.StatusOK:
-		t.Errorf("D3 no longer reproduces: transfer %s (%d characters) got its e-way bill; update the D3 record", number, len(number))
-	default:
-		t.Errorf("UNEXPECTED: transfer %s e-way bill: %d %s", number, st, clip(out))
+	day, _ := time.Parse("2006-01-02", today())
+	if codes.UsesVoucherFormat(day, "MH04") || (len(number) == 16 && !strings.Contains(number, "/")) {
+		if len(number) != 16 {
+			t.Errorf("transfer from a four-letter branch numbered %q (%d characters), want 16", number, len(number))
+		} else if st != http.StatusOK {
+			t.Errorf("transfer %s e-way bill: %d %s", number, st, clip(out))
+		}
+	} else {
+		switch {
+		case len(number) != 17:
+			t.Errorf("transfer from a four-letter branch numbered %q (%d characters), want 17", number, len(number))
+		case st == http.StatusUnprocessableEntity && strings.Contains(string(out), `"code":"validation"`) && strings.Contains(string(out), "up to 16"):
+			t.Logf("KNOWN D3: transfer %s (%d characters) from a four-letter branch cannot get an e-way bill (422 validation, 16-character rule)", number, len(number))
+		case st == http.StatusOK:
+			t.Errorf("D3 no longer reproduces: transfer %s (%d characters) got its e-way bill; update the D3 record", number, len(number))
+		default:
+			t.Errorf("UNEXPECTED: transfer %s e-way bill: %d %s", number, st, clip(out))
+		}
 	}
 	// Cancel the e-invoice.
 	a.call("POST", pre+"/sales/einvoices/invoice/"+inv+"/cancel", map[string]any{"reason": "2", "remark": "Regression cancel"}, http.StatusOK)

@@ -123,13 +123,36 @@ export function mulDiv(a: bigint, b: bigint, c: bigint, d: bigint) {
 
 export type LineAmounts = { taxable: bigint; cgst: bigint; sgst: bigint; igst: bigint; total: bigint };
 
+/** GST began in India on 1 July 2017. Earlier document dates are VAT, or CST to another state. */
+export const GST_START = "2017-07-01";
+
+export function usesGST(date: string | null | undefined) {
+  return !date || date >= GST_START;
+}
+
 /** qty in thousandths, rate in paise, discount and GST rate in hundredths of a percent. */
 export function computeLine(qty: bigint, rate: bigint, discount: bigint, gst: bigint, intra: boolean): LineAmounts {
+  return computeLineOn(GST_START, qty, rate, discount, gst, intra);
+}
+
+/** Same maths as the server: VAT before 1 July 2017, GST from that day. */
+export function computeLineOn(date: string, qty: bigint, rate: bigint, discount: bigint, gst: bigint, intra: boolean): LineAmounts {
   const taxable = mulDiv(qty, rate, N(10000) - discount, N(1000 * 10000));
   const zero = N(0);
+  if (!usesGST(date)) {
+    const tax = mulDiv(taxable, gst, N(1), N(10000));
+    return intra
+      ? { taxable, cgst: tax, sgst: zero, igst: zero, total: taxable + tax }
+      : { taxable, cgst: zero, sgst: zero, igst: tax, total: taxable + tax };
+  }
   const cgst = intra ? mulDiv(taxable, gst, N(1), N(20000)) : zero;
   const igst = intra ? zero : mulDiv(taxable, gst, N(1), N(10000));
   return { taxable, cgst, sgst: cgst, igst, total: taxable + cgst + cgst + igst };
+}
+
+export function taxLabel(date: string | null | undefined, intra: boolean) {
+  if (usesGST(date)) return intra ? "CGST + SGST" : "IGST";
+  return intra ? "VAT" : "CST";
 }
 
 /**

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Printer } from "lucide-react";
-import { amountInWords, formatAmount, ORDER_KINDS, orderHref, parseFixed, trimZeros, useOrders, type OrderKind, type OrderKindKey, type OrderPrint } from "@/lib/orders";
+import { amountInWords, formatAmount, ORDER_KINDS, orderHref, parseFixed, taxLabel, trimZeros, usesGST, useOrders, type OrderKind, type OrderKindKey, type OrderPrint } from "@/lib/orders";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Alert } from "@/components/ui/display";
@@ -201,13 +201,13 @@ function PaperOrder({ k, d }: { k: OrderKind; d: OrderPrint }) {
           <table className="w-full border-collapse self-start">
             <tbody>
               <Sum label="Taxable value" value={inv.subtotal} />
-              {intra ? (
+              {usesGST(inv.orderDate) && intra ? (
                 <>
                   <Sum label="CGST" value={inv.cgst} />
                   <Sum label="SGST" value={inv.sgst} />
                 </>
               ) : (
-                <Sum label="IGST" value={inv.igst} />
+                <Sum label={taxLabel(inv.orderDate, intra)} value={intra ? inv.cgst : inv.igst} />
               )}
               {inv.reverseCharge && <Sum label="GST payable by us (reverse charge)" value={(-((parseFixed(inv.cgst, 2) ?? BigInt(0)) + (parseFixed(inv.sgst, 2) ?? BigInt(0)) + (parseFixed(inv.igst, 2) ?? BigInt(0)))).toString()} raw />}
               <Sum label="Round off" value={inv.roundOff} />

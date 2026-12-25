@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
@@ -114,8 +115,10 @@ func (d *docs) parse(in *docInput, cost bool) (*parsedDoc, map[string]string) {
 	var err error
 	if p.date, err = time.Parse(tax.DateLayout, in.Date); err != nil {
 		f["date"] = "Enter the date."
-	} else if p.date.Sub(today) > 366*24*time.Hour || today.Sub(p.date) > 3*366*24*time.Hour {
-		f["date"] = "Use a date within the last three years."
+	} else if p.date.Sub(today) > 366*24*time.Hour {
+		f["date"] = "Use a date within the next year."
+	} else if tax.BeforeBooksStart(p.date) {
+		f["date"] = "Use a date on or after 1 January 2008."
 	}
 	p.ref, p.notes = strings.TrimSpace(in.Reference), strings.TrimSpace(in.Notes)
 	if httpx.CharCount(p.ref) > 40 {
@@ -579,7 +582,10 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 			q.company, s.branch, series, fy).Scan(&n); err != nil {
 			return err
 		}
-		number = fmt.Sprintf("%s/%s/%s/%04d", from.Code, prefix, fy, n)
+		number, err = codes.IssueNumber(from.Code, prefix, fy, n, s.date, fmt.Sprintf("%s/%s/%s/%04d", from.Code, prefix, fy, n))
+		if err != nil {
+			return conflict("number_refused", err.Error())
+		}
 		// A transfer leaves the sending branch now and reaches the receiving one when it confirms receipt.
 		if _, err := tx.Exec(q.ctx, `UPDATE stock_docs SET status = 'posted', doc_no = $2, posted_by = $3, posted_at = now(),
 			needs_receipt = (kind = 'transfer'), version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {

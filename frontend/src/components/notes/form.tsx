@@ -10,7 +10,9 @@ import { ApiError, errorMessage } from "@/lib/api";
 import { can } from "@/lib/permissions";
 import {
   amountInWords,
-  computeLine,
+  computeLineOn,
+  taxLabel,
+  usesGST,
   computeTotals,
   formatAmount,
   formatFixed,
@@ -195,9 +197,9 @@ function NoteForm({
         if (!d.on || !l) return null;
         const qty = parseFixed(d.quantity, 3), rate = parseFixed(d.rate, 2), disc = parseFixed(l.discountPct, 2), gst = parseFixed(l.gstRate, 2);
         if (qty === null || rate === null || disc === null || gst === null || qty <= BigInt(0) || rate <= BigInt(0)) return null;
-        return computeLine(qty, rate, disc, gst, intra);
+        return computeLineOn(source.date, qty, rate, disc, gst, intra);
       }),
-    [lines, byNo, intra],
+    [lines, byNo, intra, source.date],
   );
   const picked = lines.filter((d) => d.on);
   const totals = computeTotals(amounts.filter((a): a is LineAmounts => a !== null), source.reverseCharge);
@@ -320,7 +322,7 @@ function NoteForm({
             </div>
             <div className="flex flex-wrap items-center gap-2 pt-2 text-[0.8125rem] text-muted-foreground">
               Place of supply {source.placeOfSupplyName} ({source.placeOfSupply})
-              <Badge tone={intra ? "primary" : "neutral"}>{intra ? "CGST + SGST" : "IGST"}</Badge>
+              <Badge tone={intra ? "primary" : "neutral"}>{taxLabel(source.date, intra)}</Badge>
               {source.reverseCharge && <Badge tone="warning">Reverse charge</Badge>}
             </div>
           </CardBody>
@@ -468,13 +470,13 @@ function NoteForm({
         <Card>
           <CardBody className="space-y-2 text-sm">
             <TotalRow label="Taxable value" value={totals.subtotal} />
-            {intra ? (
+            {usesGST(source.date) && intra ? (
               <>
                 <TotalRow label="CGST" value={totals.cgst} />
                 <TotalRow label="SGST" value={totals.sgst} />
               </>
             ) : (
-              <TotalRow label="IGST" value={totals.igst} />
+              <TotalRow label={taxLabel(source.date, intra)} value={intra ? totals.cgst : totals.igst} />
             )}
             {source.reverseCharge && <TotalRow label="Less GST under reverse charge" value={-(totals.cgst + totals.sgst + totals.igst)} muted />}
             <TotalRow label="Round off" value={totals.roundOff} muted />

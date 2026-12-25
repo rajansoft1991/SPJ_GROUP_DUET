@@ -22,6 +22,7 @@ import (
 	"spjerp/internal/audit"
 	"spjerp/internal/auth"
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
@@ -293,5 +294,11 @@ func nextNumber(q *req, tx pgx.Tx, branch uuid.UUID, docType, tag string, digits
 		q.company, branch, docType, fy).Scan(&n); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s/%s%s/%0*d", code, tag, fy, digits, n), nil
+	legacy := fmt.Sprintf("%s/%s%s/%0*d", code, tag, fy, digits, n)
+	typ := map[string]string{"C": "PS", "R": "PR", "S": "SE"}[tag]
+	issued, err := codes.IssueNumber(code, typ, fy, n, d, legacy)
+	if err != nil {
+		return "", conflict("number_refused", err.Error())
+	}
+	return issued, nil
 }

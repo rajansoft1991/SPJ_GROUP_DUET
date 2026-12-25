@@ -115,7 +115,7 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
           <span className="flex flex-wrap items-center gap-2">
             <StatusBadge status={d.status} />
             {d.inTransit && <Badge tone="warning">In transit</Badge>}
-            {d.supplyType === "inter" && <Badge tone="primary">Tax invoice · IGST</Badge>}
+            {d.supplyType === "inter" && <Badge tone="primary">{d.date < "2017-07-01" ? "Tax invoice · CST" : "Tax invoice · IGST"}</Badge>}
             {d.reasonLabel && <Badge tone="neutral">{d.reasonLabel}</Badge>}
             <span className="inline-flex flex-wrap items-center gap-1.5">
               {d.branch.name}

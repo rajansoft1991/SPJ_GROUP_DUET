@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
@@ -210,7 +211,7 @@ func (h *Handler) check(q *req, tx pgx.Tx, k *kind, p *parsedNote, action authz.
 		} else if l.qty > dl.qty {
 			bad[key+"quantity"] = fmt.Sprintf("The %s has %s %s on this line.", k.docLabel, tax.FormatFixed(dl.qty, tax.ScaleQty), dl.unit)
 		}
-		a := tax.ComputeLine(l.qty, l.rate, dl.disc, dl.gst, d.intra)
+		a := tax.ComputeLineOn(d.date, l.qty, l.rate, dl.disc, dl.gst, d.intra)
 		if left := dl.taxable - dl.usedTaxable; a.Taxable > left {
 			bad[key+"rate"] = fmt.Sprintf("This would take off %s, but only %s of the line's value is left to credit.", tax.Money(a.Taxable), tax.Money(left))
 		}
@@ -517,7 +518,10 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 				q.company, s.branch, k.resource, fy).Scan(&n); err != nil {
 				return err
 			}
-			number = fmt.Sprintf("%s/%s/%s/%04d", branchCode, k.prefix, fy, n)
+			number, err = codes.IssueNumber(branchCode, k.prefix, fy, n, s.date, fmt.Sprintf("%s/%s/%s/%04d", branchCode, k.prefix, fy, n))
+			if err != nil {
+				return conflict("number_refused", err.Error())
+			}
 			if _, err := tx.Exec(q.ctx, `UPDATE notes SET status = 'posted', note_no = $2, posted_by = $3, posted_at = now(),
 				version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
 				return err

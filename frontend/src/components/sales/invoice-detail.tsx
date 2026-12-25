@@ -8,7 +8,7 @@ import { Ban, CheckCircle2, Pencil, Printer, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
 import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
-import { amountInWords, formatAmount, parseFixed, trimZeros, useSales, useSalesCall, type Invoice } from "@/lib/sales";
+import { amountInWords, formatAmount, parseFixed, taxLabel, trimZeros, usesGST, useSales, useSalesCall, type Invoice } from "@/lib/sales";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmDialog, FormDialog, Textarea } from "@/components/ui/controls";
@@ -175,7 +175,7 @@ function Detail({ inv }: { inv: Invoice }) {
               <Row label="Invoice date" value={formatDate(inv.invoiceDate)} />
               <Row label="Due date" value={formatDate(inv.dueDate)} />
               <Row label="Place of supply" value={`${inv.placeOfSupplyName} (${inv.placeOfSupply})`} />
-              <Row label="Tax" value={inv.placeOfSupply === "96" ? "Export · IGST" : intra ? "CGST + SGST" : "IGST"} />
+              <Row label="Tax" value={inv.placeOfSupply === "96" ? "Export · IGST" : taxLabel(inv.invoiceDate, intra)} />
               <Row label="Branch" value={inv.branch.name} />
               <Row label="Line of business" value={inv.businessType.name} />
               {inv.reference && <Row label="Reference" value={inv.reference} />}
@@ -234,13 +234,13 @@ function Detail({ inv }: { inv: Invoice }) {
             </div>
             <div className="space-y-1.5 text-sm">
               <Total label="Taxable value" value={inv.subtotal} />
-              {intra ? (
+              {usesGST(inv.invoiceDate) && intra ? (
                 <>
                   <Total label="CGST" value={inv.cgst} />
                   <Total label="SGST" value={inv.sgst} />
                 </>
               ) : (
-                <Total label="IGST" value={inv.igst} />
+                <Total label={taxLabel(inv.invoiceDate, intra)} value={intra ? inv.cgst : inv.igst} />
               )}
               <Total label="Round off" value={inv.roundOff} muted />
               <div className="flex items-baseline justify-between border-t pt-2">

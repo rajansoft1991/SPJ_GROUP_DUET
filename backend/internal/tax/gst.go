@@ -126,6 +126,22 @@ func Today() time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
+// BooksStart is the first date a document may carry. Rajan, 25 December 2026: entries from 2008.
+var BooksStart = time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// GSTStart is the day GST began in India. Documents dated before it are VAT (and CST across states).
+var GSTStart = time.Date(2017, 7, 1, 0, 0, 0, 0, time.UTC)
+
+// BeforeBooksStart reports whether a document date is earlier than 1 January 2008.
+func BeforeBooksStart(d time.Time) bool {
+	return d.Before(BooksStart)
+}
+
+// UsesGST reports whether a document date falls on or after 1 July 2017.
+func UsesGST(d time.Time) bool {
+	return !d.Before(GSTStart)
+}
+
 // FiscalYear labels the financial year a date falls in: "2627" for April 2026 to March 2027
 // when the year starts in April, or "2026" when it starts in January.
 func FiscalYear(d time.Time, startMonth int) string {

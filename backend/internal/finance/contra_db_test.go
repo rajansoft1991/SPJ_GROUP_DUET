@@ -165,14 +165,14 @@ func TestContraVoucher(t *testing.T) {
 	}
 	jv := out["id"].(string)
 	_, out = call("POST", "/finance/journals/"+ct+"/approve", nil)
-	if out["number"] != "KON1/CT/"+fy+"/0001" {
+	if out["number"] != "KON1CT"+fy+"000001" {
 		t.Fatalf("contra number: %v", out)
 	}
 	_, out = call("POST", "/finance/journals/"+jv+"/approve", nil)
-	if out["number"] != "KON1/JV/"+fy+"/0001" {
+	if out["number"] != "KON1JV"+fy+"000001" {
 		t.Fatalf("journal number: %v", out)
 	}
-	t.Logf("contra numbered KON1/CT/%s/0001 and journal KON1/JV/%s/0001: separate series", fy, fy)
+	t.Logf("contra numbered KON1CT%s000001 and journal KON1JV%s000001: separate series", fy, fy)
 
 	if _, out = call("GET", "/finance/journals/"+ct, nil); out["voucherType"] != "CT" || out["sourceLabel"] != "Contra" {
 		t.Fatalf("contra detail: %v", out)
@@ -186,10 +186,10 @@ func TestContraVoucher(t *testing.T) {
 		}
 		return n
 	}
-	if got := numbers("contra"); len(got) != 1 || !strings.Contains(got[0], "/CT/") {
+	if got := numbers("contra"); len(got) != 1 || !strings.Contains(got[0], "CT") {
 		t.Fatalf("contra filter: %v", got)
 	}
-	if got := numbers("manual"); len(got) != 1 || !strings.Contains(got[0], "/JV/") {
+	if got := numbers("manual"); len(got) != 1 || !strings.Contains(got[0], "JV") {
 		t.Fatalf("journal voucher filter: %v", got)
 	}
 	_, out = call("GET", "/finance/day-book", nil)
@@ -272,7 +272,7 @@ func TestRefundVoucher(t *testing.T) {
 		n, _ := out["number"].(string)
 		numbers = append(numbers, n)
 	}
-	if want := []string{"KON1/RF/" + w.fy + "/0001", "KON1/RF/" + w.fy + "/0002"}; strings.Join(numbers, ",") != strings.Join(want, ",") {
+	if want := []string{"KON1RF" + w.fy + "000001", "KON1RF" + w.fy + "000002"}; strings.Join(numbers, ",") != strings.Join(want, ",") {
 		t.Fatalf("refund numbers: %v", numbers)
 	}
 	_, out := w.call("GET", "/finance/journals?source=refund", nil)

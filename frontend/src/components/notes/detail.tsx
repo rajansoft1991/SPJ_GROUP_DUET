@@ -15,7 +15,9 @@ import {
   NOTE_KINDS,
   noteHref,
   parseFixed,
+  taxLabel,
   trimZeros,
+  usesGST,
   useNotes,
   useNotesCall,
   type Note,
@@ -206,7 +208,7 @@ function Detail({ k, n }: { k: NoteKind; n: Note }) {
               <Row label={`${k.doc.title} date`} value={formatDate(n.document.date)} />
               <Row label="Reason" value={n.reasonLabel} />
               <Row label="Place of supply" value={`${n.placeOfSupplyName} (${n.placeOfSupply})`} />
-              <Row label="Tax" value={`${intra ? "CGST + SGST" : "IGST"}${n.reverseCharge ? " · reverse charge" : ""}`} />
+              <Row label="Tax" value={`${taxLabel(n.document.date, intra)}${n.reverseCharge ? " · reverse charge" : ""}`} />
               <Row label="Branch" value={n.branch.name} />
             </dl>
           </div>
@@ -265,13 +267,13 @@ function Detail({ k, n }: { k: NoteKind; n: Note }) {
             </div>
             <div className="space-y-1.5 text-sm">
               <Total label="Taxable value" value={n.subtotal} />
-              {intra ? (
+              {usesGST(n.document.date) && intra ? (
                 <>
                   <Total label="CGST" value={n.cgst} />
                   <Total label="SGST" value={n.sgst} />
                 </>
               ) : (
-                <Total label="IGST" value={n.igst} />
+                <Total label={taxLabel(n.document.date, intra)} value={intra ? n.cgst : n.igst} />
               )}
               {n.reverseCharge && <Total label="Less GST under reverse charge" value={formatFixed(-gst, 2)} muted />}
               <Total label="Round off" value={n.roundOff} muted />

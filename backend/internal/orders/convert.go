@@ -58,8 +58,8 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 				f["supplierInvoiceDate"] = "Enter the date of the supplier's invoice."
 			} else if invDate.After(today) {
 				f["supplierInvoiceDate"] = "A supplier's invoice cannot be dated in the future."
-			} else if today.Sub(invDate) > 3*366*24*time.Hour {
-				f["supplierInvoiceDate"] = "Use a date within the last three years."
+			} else if tax.BeforeBooksStart(invDate) {
+				f["supplierInvoiceDate"] = "Use a date on or after 1 January 2008."
 			}
 			if len(f) > 0 {
 				httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)

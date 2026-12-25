@@ -7,7 +7,7 @@ import { useMutation } from "@tanstack/react-query";
 import { ArrowLeft, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { amountInWords, formatAmount, gstTotal, trimZeros, usePurchase, usePurchaseCall, type BillPrint } from "@/lib/purchase";
+import { amountInWords, formatAmount, gstTotal, taxLabel, trimZeros, usesGST, usePurchase, usePurchaseCall, type BillPrint } from "@/lib/purchase";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Alert } from "@/components/ui/display";
@@ -235,13 +235,13 @@ function PaperVoucher({ d, copy }: { d: BillPrint; copy: number }) {
           <table className="w-full border-collapse self-start">
             <tbody>
               <Sum label="Taxable value" value={b.subtotal} />
-              {intra ? (
+              {usesGST(b.supplierInvoiceDate) && intra ? (
                 <>
                   <Sum label="CGST" value={b.cgst} />
                   <Sum label="SGST" value={b.sgst} />
                 </>
               ) : (
-                <Sum label="IGST" value={b.igst} />
+                <Sum label={taxLabel(b.supplierInvoiceDate, intra)} value={intra ? b.cgst : b.igst} />
               )}
               {b.reverseCharge && gst !== "0.00" && <Sum label="Less GST on reverse charge" value={`-${gst}`} />}
               <Sum label="Round off" value={b.roundOff} />

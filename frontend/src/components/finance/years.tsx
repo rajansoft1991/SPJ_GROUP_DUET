@@ -20,7 +20,7 @@ export function YearsView() {
     <FinancePage
       resource="finance.period"
       title="Financial years"
-      description="Each company starts and closes its own financial years. Entry is allowed only in a started year that is still open. Dates follow this company's financial-year start month."
+      description="Each company starts and closes its own financial years. Start any year from 2008. Entry is not tied to the year selected on screen. A closed year stays locked."
     >
       <Loaded query={res} rows={4}>
         {(d) => <Years data={d} />}
@@ -45,7 +45,7 @@ function Years({ data: d }: { data: YearsResponse }) {
   return (
     <div className="space-y-6">
       <Alert title={d.years.length ? `${d.years.length} started year${d.years.length === 1 ? "" : "s"}` : "No financial year is started"}>
-        Nothing can be entered until a year is started. The next year can be started only after the current year has ended. A closed year stays locked until it is reopened.
+        Start the year you want to enter, including an earlier year. The year selected on screen does not limit the date. A closed year stays locked until it is reopened. Years close in order after they have ended.
       </Alert>
 
       {d.can.start && d.canStart.length > 0 && (
@@ -72,7 +72,7 @@ function Years({ data: d }: { data: YearsResponse }) {
         <CardHeader title="Started years" />
         <CardBody>
           {d.years.length === 0 ? (
-            <p className="text-sm text-muted-foreground">Start the current year before any entry.</p>
+            <p className="text-sm text-muted-foreground">Start the year you want to enter. Any year from 2008 can be started.</p>
           ) : (
             <ul className="divide-y text-sm">
               {d.years.map((y) => (

@@ -98,6 +98,8 @@ const (
 	KeyInputCGST         = "input_cgst"
 	KeyInputSGST         = "input_sgst"
 	KeyInputIGST         = "input_igst"
+	KeyInputVAT          = "input_vat"
+	KeyInputCST          = "input_cst"
 	KeyBranchTransfers   = "branch_transfers"
 	KeyOpening           = "opening"
 	KeyPayables          = "payables"
@@ -105,6 +107,8 @@ const (
 	KeyOutputCGST        = "output_cgst"
 	KeyOutputSGST        = "output_sgst"
 	KeyOutputIGST        = "output_igst"
+	KeyOutputVAT         = "output_vat"
+	KeyOutputCST         = "output_cst"
 	KeyRCMPayable        = "rcm_payable"
 	KeySalesGoods        = "sales_goods"
 	KeySalesServices     = "sales_services"
@@ -152,6 +156,8 @@ var StandardChart = []chartAccount{
 	{"1400", "Input CGST", "tax_assets", KeyInputCGST},
 	{"1401", "Input SGST", "tax_assets", KeyInputSGST},
 	{"1402", "Input IGST", "tax_assets", KeyInputIGST},
+	{"1403", "Input VAT", "tax_assets", KeyInputVAT},
+	{"1404", "Input CST", "tax_assets", KeyInputCST},
 	{"1500", "Advances and deposits", "current_assets", ""},
 	{"1510", "Inter-branch stock transfers", "current_assets", KeyBranchTransfers},
 	{"1520", "Salary advances", "current_assets", KeySalaryAdvances},
@@ -161,6 +167,8 @@ var StandardChart = []chartAccount{
 	{"2200", "Output CGST", "tax_liabilities", KeyOutputCGST},
 	{"2201", "Output SGST", "tax_liabilities", KeyOutputSGST},
 	{"2202", "Output IGST", "tax_liabilities", KeyOutputIGST},
+	{"2203", "Output VAT", "tax_liabilities", KeyOutputVAT},
+	{"2204", "Output CST", "tax_liabilities", KeyOutputCST},
 	{"2210", "GST payable under reverse charge", "tax_liabilities", KeyRCMPayable},
 	{"2300", "Expenses payable", "current_liabilities", ""},
 	{"2310", "Salaries payable", "current_liabilities", KeySalariesPayable},
@@ -316,8 +324,8 @@ func LockDate(ctx context.Context, tx pgx.Tx, company uuid.UUID) (*time.Time, er
 	return d, err
 }
 
-// CheckOpen refuses a date on or before the end of the latest closed year, a date whose
-// financial year has not been started, and a date outside the working year when one is chosen.
+// CheckOpen refuses a date on or before the end of the latest closed year, and a date whose
+// financial year has not been started. The working year chosen on screen does not bind the date.
 func CheckOpen(ctx context.Context, tx pgx.Tx, company uuid.UUID, date time.Time) error {
 	d, err := LockDate(ctx, tx, company)
 	if err != nil {
@@ -484,14 +492,41 @@ func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID) e
 		dr(KeyReceivables, b, total).party("customer", customerID, customer),
 		cr(KeySalesGoods, b, goods),
 		cr(KeySalesServices, b, services),
-		cr(KeyOutputCGST, b, cgst),
+		cr(outCGST(e.date), b, cgst),
 		cr(KeyOutputSGST, b, sgst),
-		cr(KeyOutputIGST, b, igst),
+		cr(outIGST(e.date), b, igst),
 		cr(KeyRoundOff, b, roundOff),
 		dr(KeyCOGS, b, cost),
 		cr(KeyInventory, b, cost),
 	}
 	return post(ctx, tx, e, userID)
+}
+
+// outCGST and the matching helpers post VAT before 1 July 2017 and GST from that day.
+// A VAT line stores the tax in the CGST amount; a CST line stores it in the IGST amount.
+func outCGST(d time.Time) string {
+	if tax.UsesGST(d) {
+		return KeyOutputCGST
+	}
+	return KeyOutputVAT
+}
+func outIGST(d time.Time) string {
+	if tax.UsesGST(d) {
+		return KeyOutputIGST
+	}
+	return KeyOutputCST
+}
+func inCGST(d time.Time) string {
+	if tax.UsesGST(d) {
+		return KeyInputCGST
+	}
+	return KeyInputVAT
+}
+func inIGST(d time.Time) string {
+	if tax.UsesGST(d) {
+		return KeyInputIGST
+	}
+	return KeyInputCST
 }
 
 // Production posts a completed production order: the finished goods and any by-products come
@@ -702,9 +737,10 @@ func PurchaseBill(ctx context.Context, tx pgx.Tx, billID, userID uuid.UUID) erro
 	var supplierID uuid.UUID
 	var supplier, invNo string
 	var rc bool
+	var taxDate time.Time
 	var cgst, sgst, igst, roundOff, total, goods, other, received int64
 	err := tx.QueryRow(ctx, `
-		SELECT d.company_id, d.branch_id, d.bill_no, d.bill_date, d.supplier_id, COALESCE(d.supplier->>'name', ''), d.supplier_invoice_no,
+		SELECT d.company_id, d.branch_id, d.bill_no, d.bill_date, d.supplier_invoice_date, d.supplier_id, COALESCE(d.supplier->>'name', ''), d.supplier_invoice_no,
 		       d.reverse_charge, (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint,
 		       (d.round_off * 100)::bigint, (d.total * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'goods'), 0) * 100)::bigint,
@@ -716,7 +752,7 @@ func PurchaseBill(ctx context.Context, tx pgx.Tx, billID, userID uuid.UUID) erro
 		  LEFT JOIN goods_receipt_lines g ON g.receipt_id = d.receipt_id AND g.line_no = l.receipt_line_no
 		 WHERE d.id = $1
 		 GROUP BY d.id`, billID).
-		Scan(&e.company, &e.branch, &e.number, &e.date, &supplierID, &supplier, &invNo, &rc, &cgst, &sgst, &igst, &roundOff, &total, &goods, &other, &received)
+		Scan(&e.company, &e.branch, &e.number, &e.date, &taxDate, &supplierID, &supplier, &invNo, &rc, &cgst, &sgst, &igst, &roundOff, &total, &goods, &other, &received)
 	if err != nil {
 		return err
 	}
@@ -729,9 +765,9 @@ func PurchaseBill(ctx context.Context, tx pgx.Tx, billID, userID uuid.UUID) erro
 		dr(KeyGoodsNotBilled, b, received),
 		dr(KeyInventory, b, goods-received),
 		dr(KeyPurchaseExpenses, b, other),
-		dr(KeyInputCGST, b, cgst),
+		dr(inCGST(taxDate), b, cgst),
 		dr(KeyInputSGST, b, sgst),
-		dr(KeyInputIGST, b, igst),
+		dr(inIGST(taxDate), b, igst),
 		dr(KeyRoundOff, b, roundOff),
 		cr(KeyPayables, b, total).party("supplier", supplierID, supplier),
 	}
@@ -749,9 +785,10 @@ func CreditNote(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID) error 
 	var e entry
 	var customerID uuid.UUID
 	var customer, invoiceNo string
+	var taxDate time.Time
 	var cgst, sgst, igst, roundOff, total, goods, services, cost int64
 	err := tx.QueryRow(ctx, `
-		SELECT d.company_id, d.branch_id, d.note_no, d.note_date, d.customer_id, COALESCE(d.party->>'name', ''), COALESCE(inv.invoice_no, ''),
+		SELECT d.company_id, d.branch_id, d.note_no, d.note_date, inv.invoice_date, d.customer_id, COALESCE(d.party->>'name', ''), COALESCE(inv.invoice_no, ''),
 		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint, (d.total * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'service'), 0) * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'service'), 0) * 100)::bigint,
@@ -762,8 +799,8 @@ func CreditNote(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID) error 
 		  JOIN note_lines l ON l.note_id = d.id
 		  LEFT JOIN items i ON i.id = l.item_id
 		 WHERE d.id = $1
-		 GROUP BY d.id, inv.invoice_no`, noteID).
-		Scan(&e.company, &e.branch, &e.number, &e.date, &customerID, &customer, &invoiceNo, &cgst, &sgst, &igst, &roundOff, &total, &goods, &services, &cost)
+		 GROUP BY d.id, inv.invoice_no, inv.invoice_date`, noteID).
+		Scan(&e.company, &e.branch, &e.number, &e.date, &taxDate, &customerID, &customer, &invoiceNo, &cgst, &sgst, &igst, &roundOff, &total, &goods, &services, &cost)
 	if err != nil {
 		return err
 	}
@@ -774,9 +811,9 @@ func CreditNote(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID) error 
 		cr(KeyReceivables, b, total).party("customer", customerID, customer),
 		dr(KeySalesGoods, b, goods),
 		dr(KeySalesServices, b, services),
-		dr(KeyOutputCGST, b, cgst),
+		dr(outCGST(taxDate), b, cgst),
 		dr(KeyOutputSGST, b, sgst),
-		dr(KeyOutputIGST, b, igst),
+		dr(outIGST(taxDate), b, igst),
 		dr(KeyRoundOff, b, roundOff),
 		dr(KeyInventory, b, cost),
 		cr(KeyCOGS, b, cost),
@@ -792,9 +829,10 @@ func DebitNote(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID) error {
 	var supplierID uuid.UUID
 	var supplier, billNo string
 	var rc bool
+	var taxDate time.Time
 	var cgst, sgst, igst, roundOff, total, goods, other int64
 	err := tx.QueryRow(ctx, `
-		SELECT d.company_id, d.branch_id, d.note_no, d.note_date, d.supplier_id, COALESCE(d.party->>'name', ''), COALESCE(b.bill_no, ''),
+		SELECT d.company_id, d.branch_id, d.note_no, d.note_date, b.supplier_invoice_date, d.supplier_id, COALESCE(d.party->>'name', ''), COALESCE(b.bill_no, ''),
 		       d.reverse_charge, (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint,
 		       (d.round_off * 100)::bigint, (d.total * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'goods'), 0) * 100)::bigint,
@@ -804,8 +842,8 @@ func DebitNote(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID) error {
 		  JOIN note_lines l ON l.note_id = d.id
 		  LEFT JOIN items i ON i.id = l.item_id
 		 WHERE d.id = $1
-		 GROUP BY d.id, b.bill_no`, noteID).
-		Scan(&e.company, &e.branch, &e.number, &e.date, &supplierID, &supplier, &billNo, &rc, &cgst, &sgst, &igst, &roundOff, &total, &goods, &other)
+		 GROUP BY d.id, b.bill_no, b.supplier_invoice_date`, noteID).
+		Scan(&e.company, &e.branch, &e.number, &e.date, &taxDate, &supplierID, &supplier, &billNo, &rc, &cgst, &sgst, &igst, &roundOff, &total, &goods, &other)
 	if err != nil {
 		return err
 	}
@@ -816,9 +854,9 @@ func DebitNote(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID) error {
 		dr(KeyPayables, b, total).party("supplier", supplierID, supplier),
 		cr(KeyInventory, b, goods),
 		cr(KeyPurchaseExpenses, b, other),
-		cr(KeyInputCGST, b, cgst),
+		cr(inCGST(taxDate), b, cgst),
 		cr(KeyInputSGST, b, sgst),
-		cr(KeyInputIGST, b, igst),
+		cr(inIGST(taxDate), b, igst),
 		cr(KeyRoundOff, b, roundOff),
 	}
 	if rc {
@@ -911,7 +949,7 @@ func Transfer(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID) error {
 		arrives = KeyGoodsInTransit
 	}
 	e.lines = []line{
-		dr(KeyBranchTransfers, e.branch, value+igst), cr(KeyInventory, e.branch, value), cr(KeyOutputIGST, e.branch, igst),
+		dr(KeyBranchTransfers, e.branch, value+igst), cr(KeyInventory, e.branch, value), cr(outIGST(e.date), e.branch, igst),
 		dr(arrives, to, value+igst), cr(KeyBranchTransfers, to, value+igst),
 	}
 	return post(ctx, tx, e, userID)
@@ -923,20 +961,21 @@ func Transfer(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID) error {
 func TransferReceipt(ctx context.Context, tx pgx.Tx, docID, userID uuid.UUID) error {
 	var e entry
 	var fromName string
+	var taxDate time.Time
 	var value, igst int64
 	err := tx.QueryRow(ctx, `
-		SELECT d.company_id, d.to_branch_id, d.doc_no, d.received_date, fb.name, (COALESCE(sum(l.value), 0) * 100)::bigint,
+		SELECT d.company_id, d.to_branch_id, d.doc_no, d.received_date, d.doc_date, fb.name, (COALESCE(sum(l.value), 0) * 100)::bigint,
 		       (COALESCE(sum(l.igst), 0) * 100)::bigint
 		  FROM stock_docs d JOIN stock_doc_lines l ON l.doc_id = d.id
 		  JOIN branches fb ON fb.id = d.branch_id
 		 WHERE d.id = $1 AND d.kind = 'transfer' AND d.needs_receipt AND d.received_date IS NOT NULL
-		 GROUP BY d.id, fb.name`, docID).Scan(&e.company, &e.branch, &e.number, &e.date, &fromName, &value, &igst)
+		 GROUP BY d.id, fb.name`, docID).Scan(&e.company, &e.branch, &e.number, &e.date, &taxDate, &fromName, &value, &igst)
 	if err != nil {
 		return err
 	}
 	e.source, e.sourceID = SourceTransferReceipt, docID
 	e.narration = fmt.Sprintf("Stock transfer %s from %s received", e.number, fromName)
-	e.lines = []line{dr(KeyInventory, e.branch, value), dr(KeyInputIGST, e.branch, igst), cr(KeyGoodsInTransit, e.branch, value+igst)}
+	e.lines = []line{dr(KeyInventory, e.branch, value), dr(inIGST(taxDate), e.branch, igst), cr(KeyGoodsInTransit, e.branch, value+igst)}
 	return post(ctx, tx, e, userID)
 }
 

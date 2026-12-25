@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/opscope"
@@ -686,7 +687,11 @@ func (h *Handler) approveRun(w http.ResponseWriter, r *http.Request) {
 			q.company, x.branch, resRun, fy).Scan(&n); err != nil {
 			return err
 		}
-		number = fmt.Sprintf("%s/PAY/%s/%04d", branchCode, fy, n)
+		issued, nerr := codes.IssueNumber(branchCode, "PL", fy, n, x.pay, fmt.Sprintf("%s/PAY/%s/%04d", branchCode, fy, n))
+		if nerr != nil {
+			return conflict("number_refused", nerr.Error())
+		}
+		number = issued
 		if _, err := tx.Exec(q.ctx, `UPDATE payroll_runs SET status = 'approved', run_no = $2, approved_by = $3, approved_at = now(),
 			version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
 			return err

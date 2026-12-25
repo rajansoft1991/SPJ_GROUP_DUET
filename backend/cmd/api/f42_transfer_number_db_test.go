@@ -24,20 +24,20 @@ import (
 	"spjerp/internal/testdb"
 )
 
-// TestF42TransferNumberDesign proves the approved 4+2+4+6 shape without activating it.
-// Live approval still issues the current BRANCH/TI|ST/FY/NNNN series. History is not renumbered.
+// TestF42TransferNumberDesign proves the approved 4+2+4+6 shape.
+// There is no cut-over date. A four-character branch issues the 16-character format from the start.
 func TestF42TransferNumberDesign(t *testing.T) {
-	if codes.VoucherCutoverActive() || codes.CutoverDate != "" {
-		t.Fatal("D3 cut-over is active without an owner date")
+	if !codes.VoucherCutoverActive() || codes.CutoverDate != "" {
+		t.Fatal("the 16-character format is not the issue format from the start")
 	}
 	fyNow := tax.FiscalYear(time.Now().In(time.FixedZone("IST", 5*3600+1800)), 4)
-	// TI is the approved transfer-tax marker in the design. It is not in the live registry yet.
 	design := "MH04TI" + fyNow + "000001"
 	if len(design) != 16 {
 		t.Fatalf("design TI width %q", design)
 	}
-	if _, err := codes.FormatVoucher("MH04", "TI", fyNow, 1); err == nil {
-		t.Fatal("TI was accepted by the live registry before the owner adds it")
+	got, err := codes.FormatVoucher("MH04", "TI", fyNow, 1)
+	if err != nil || got != design {
+		t.Fatalf("TI design sample: %q %v", got, err)
 	}
 	wide, err := codes.FormatVoucher("MH04", "ST", fyNow, 999999)
 	if err != nil || wide != "MH04ST"+fyNow+"999999" || len(wide) != 16 {
@@ -210,15 +210,25 @@ func TestF42TransferNumberDesign(t *testing.T) {
 	}
 
 	id1, n1 := transfer(from, toSame)
-	if !strings.HasPrefix(n1, "MH04/ST/") || strings.Contains(n1, "MH04ST") {
-		t.Fatalf("live same-state transfer issued %q, want the current series", n1)
-	}
 	id2, n2 := transfer(from, toOther)
-	if !strings.HasPrefix(n2, "MH04/TI/") || n2 == n1 {
-		t.Fatalf("live inter-state transfer issued %q", n2)
-	}
-	if n1 == design || n2 == design || len(n1) == 16 && !strings.Contains(n1, "/") {
-		t.Fatal("live approval issued the future 16-character format")
+	issueDay := time.Now().In(time.FixedZone("IST", 5*3600+1800))
+	if codes.UsesVoucherFormat(issueDay, "MH04") {
+		if n1 != "MH04ST"+fyNow+"000001" && !strings.HasPrefix(n1, "MH04ST"+fyNow) {
+			t.Fatalf("live same-state transfer issued %q, want the 16-character series", n1)
+		}
+		if !strings.HasPrefix(n2, "MH04TI"+fyNow) || n2 == n1 || len(n2) != 16 {
+			t.Fatalf("live inter-state transfer issued %q", n2)
+		}
+	} else {
+		if !strings.HasPrefix(n1, "MH04/ST/") || strings.Contains(n1, "MH04ST") {
+			t.Fatalf("live same-state transfer issued %q, want the current series", n1)
+		}
+		if !strings.HasPrefix(n2, "MH04/TI/") || n2 == n1 {
+			t.Fatalf("live inter-state transfer issued %q", n2)
+		}
+		if n1 == design || n2 == design || len(n1) == 16 && !strings.Contains(n1, "/") {
+			t.Fatal("live approval issued the future 16-character format before the cut-over date")
+		}
 	}
 	st, body := call(t, cl, ts.URL, "POST", base+"/inventory/transfers/"+id1+"/approve", map[string]any{"version": 2}, nil)
 	if st < 400 {

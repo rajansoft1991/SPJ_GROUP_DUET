@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
@@ -92,8 +93,8 @@ func (in *invoiceInput) parse() (*parsedInvoice, map[string]string) {
 		f["invoiceDate"] = "Enter the invoice date."
 	} else if p.date.After(tax.Today()) {
 		f["invoiceDate"] = "An invoice cannot be dated in the future."
-	} else if tax.Today().Sub(p.date) > 3*366*24*time.Hour {
-		f["invoiceDate"] = "Use a date within the last three years."
+	} else if tax.BeforeBooksStart(p.date) {
+		f["invoiceDate"] = "Use a date on or after 1 January 2008."
 	}
 	if p.due, err = time.Parse(dateLayout, in.DueDate); err != nil {
 		f["dueDate"] = "Enter the due date."
@@ -228,7 +229,7 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 				return invalid(map[string]string{fmt.Sprintf("lines.%d.description", i): "This item is not in this company's list."})
 			}
 		}
-		p.amounts[i] = tax.ComputeLine(l.qty, l.rate, l.disc, l.gstBps, p.intra)
+		p.amounts[i] = tax.ComputeLineOn(p.date, l.qty, l.rate, l.disc, l.gstBps, p.intra)
 	}
 	p.totals = tax.ComputeTotals(p.amounts)
 	return nil
@@ -533,7 +534,10 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 			q.company, s.branch, resInvoice, fy).Scan(&n); err != nil {
 			return err
 		}
-		number = fmt.Sprintf("%s/%s/%04d", branchCode, fy, n)
+		number, err = codes.IssueNumber(branchCode, "SI", fy, n, s.date, fmt.Sprintf("%s/%s/%04d", branchCode, fy, n))
+		if err != nil {
+			return conflict("number_refused", err.Error())
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET status = 'posted', invoice_no = $2, posted_by = $3, posted_at = now(),
 			version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
 			return err
@@ -909,7 +913,8 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 // where builds the filter; $1..$5 are search, from, to, branch, status.
 const listWhere = `i.deleted_at IS NULL
 	AND ($1 = '' OR i.invoice_no ILIKE '%' || $1 || '%' OR i.customer->>'name' ILIKE '%' || $1 || '%'
-	     OR i.reference ILIKE '%' || $1 || '%' OR i.customer->>'gstin' ILIKE $1 || '%')
+	     OR i.reference ILIKE '%' || $1 || '%' OR i.customer->>'gstin' ILIKE $1 || '%'
+	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = i.company_id AND r.new_no = i.invoice_no AND r.old_no ILIKE '%' || $1 || '%'))
 	AND ($2 = '' OR i.invoice_date >= $2::date)
 	AND ($3 = '' OR i.invoice_date <= $3::date)
 	AND ($4::uuid IS NULL OR i.branch_id = $4)`
