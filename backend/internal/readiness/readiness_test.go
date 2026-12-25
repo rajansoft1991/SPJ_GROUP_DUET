@@ -93,6 +93,9 @@ func TestEachReason(t *testing.T) {
 		{"backfills unfinished", nil, fmt.Errorf("%w: the historical data updates for this build (version 3) have not finished", release.ErrNotReady), false, BackfillPending, BackfillPending},
 		{"newer schema", nil, fmt.Errorf("%w: it has migration 99", release.ErrNewerDatabase), false, SchemaNewer, SchemaNewer},
 		{"schema read failed", nil, leaky, false, SchemaUnreadable, SchemaUnreadable},
+		// The database lost between the ping and the restore record: an outage, not a known restore.
+		{"restore record unread", nil, fmt.Errorf("%w: %w: %w: could not read whether a restore is unfinished", release.ErrNotReady, release.ErrRestorePending, release.ErrRestoreUnread), false, SchemaUnreadable, SchemaUnreadable},
+		{"restore record pending", nil, fmt.Errorf("%w: %w: the backup x was restored", release.ErrNotReady, release.ErrRestorePending), false, RestoreIncomplete, RestoreIncomplete},
 		{"restore running", nil, nil, true, Restoring, Restoring},
 	} {
 		t.Run(c.name, func(t *testing.T) {
