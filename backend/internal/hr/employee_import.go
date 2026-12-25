@@ -1,6 +1,7 @@
 package hr
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,15 +13,18 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/tax"
 )
 
+var errEmployeeImportReplay = errors.New("employee import replay")
+
 // Employee import: a CSV file with one row per employee, checked exactly as the employee form checks
-// it. The branch is named by its code or name. A code another employee already has is refused, so
-// a file imported twice adds no one twice; a blank code gets the next EMP code. Pay columns need
-// the right to edit salaries; left blank, the employee is added with no pay set, under PF, ESI and
-// professional tax and the new tax regime, as the form does. Nothing is saved unless every row is
-// correct.
+// it. The branch is named by its code or name. A code another employee already has is refused; a
+// blank code gets the next EMP code. A commit needs one Idempotency-Key, so a retry of the same
+// request does not add the rows twice. Pay columns need the right to edit salaries; left blank, the
+// employee is added with no pay set, under PF, ESI and professional tax and the new tax regime, as
+// the form does. Nothing is saved unless every row is correct.
 
 var employeeColumns = []string{"Code", "Name", "Branch", "Designation", "Department", "Phone", "Email", "Joining date",
 	"Leaving date", "Date of birth", "PAN", "UAN", "ESI number", "Bank", "Account number", "IFSC", "Basic", "HRA", "Special allowance", "PF", "ESI",
@@ -87,6 +91,16 @@ func (h *Handler) importEmployees(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
+	var key uuid.UUID
+	if in.Commit {
+		k, msg := idem.CommitKey(r)
+		if msg != "" {
+			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+				map[string]string{"idempotencyKey": msg})
+			return
+		}
+		key = k
+	}
 	rows, errs := csvimport.ReadRows(in.CSV, employeeColumns, employeeMaxRows)
 	if rows == nil {
 		httpx.JSON(w, http.StatusOK, map[string]any{"ok": false, "committed": false, "errors": errs, "employees": []importedEmployee{}})
@@ -106,7 +120,24 @@ func (h *Handler) importEmployees(w http.ResponseWriter, r *http.Request) {
 		bad bool
 	}
 	var out []importedEmployee
+	var replay string
 	err := h.companyTx(q, resEmployee, authz.Import, func(tx pgx.Tx) error {
+		if in.Commit {
+			held, err := idem.HoldOp(q.ctx, tx, q.company, key, r.URL.Path, httpx.Raw(r))
+			if err != nil {
+				return err
+			}
+			if held {
+				replay, err = idem.Load(q.ctx, tx, q.company, key)
+				if err != nil {
+					return err
+				}
+				if replay == "" {
+					return errors.New("the earlier import left no answer")
+				}
+				return errEmployeeImportReplay
+			}
+		}
 		// Branches by code and name, so the file can use either.
 		type branch struct {
 			id     uuid.UUID
@@ -272,8 +303,18 @@ func (h *Handler) importEmployees(w http.ResponseWriter, r *http.Request) {
 			return errDryRun
 		}
 		q.audit(tx, "hr.employees_imported", "employee", "", map[string]any{"employees": len(out)})
-		return nil
+		saved, err := json.Marshal(map[string]any{"ok": true, "committed": true, "errors": []csvimport.Error{}, "employees": out})
+		if err != nil {
+			return err
+		}
+		return idem.Save(q.ctx, tx, q.company, key, string(saved))
 	})
+	if errors.Is(err, errEmployeeImportReplay) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(replay))
+		return
+	}
 	if err != nil && !errors.Is(err, errDryRun) {
 		fail(w, r, err)
 		return

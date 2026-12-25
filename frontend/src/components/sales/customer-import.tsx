@@ -9,7 +9,7 @@ const spec: ImportSpec<ImportedParty> = {
   listKey: "customers",
   title: "Import customers",
   description:
-    "One row per customer, checked as the customer form checks it. A code or GSTIN that a customer already has is refused, so a file imported twice adds nobody twice.",
+    "One row per customer, checked as the customer form checks it. A code or GSTIN that a customer already has is refused. A retry of the same import does not add the rows twice.",
   hint: "A blank code gets the next free C0001-style code. State may be a name or GST code, or blank when the GSTIN is given.",
   noun: ["customer", "customers"],
   savedAs: "Nothing is saved yet. Import them to add them.",

@@ -164,6 +164,25 @@ func (w *world) call(user string, method string, company uuid.UUID, path string,
 	return rec.Code, out
 }
 
+func (w *world) callKey(user string, method string, company uuid.UUID, path, key string, body any) (int, map[string]any) {
+	w.t.Helper()
+	var raw []byte
+	if body != nil {
+		raw, _ = json.Marshal(body)
+	}
+	r := httptest.NewRequest(method, "/c/"+company.String()+path, bytes.NewReader(raw))
+	if body != nil {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	r.Header.Set("Idempotency-Key", key)
+	r = r.WithContext(auth.WithPrincipal(r.Context(), &auth.Principal{UserID: w.users[user]}))
+	rec := httptest.NewRecorder()
+	w.router.ServeHTTP(rec, r)
+	out := map[string]any{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
 func (w *world) callGroup(user, method string, group uuid.UUID, path string, body any) (int, map[string]any) {
 	w.t.Helper()
 	var raw []byte
@@ -357,7 +376,7 @@ func TestItemFormUsesUnits(t *testing.T) {
 	}
 	csv := "Code,Name,Kind,HSN/SAC,Unit,Sale price,Purchase price,GST %,Reorder level\n" +
 		",Synthetic DAP,Goods,3105,BAG,0,,5,0\n,Synthetic potash,Goods,3104,KGS,0,,5,0\n"
-	status, out = w.call("itemsOnly", http.MethodPost, w.a1, "/inventory/items/import", map[string]any{"csv": csv, "commit": true})
+	status, out = w.callKey("itemsOnly", http.MethodPost, w.a1, "/inventory/items/import", uuid.NewString(), map[string]any{"csv": csv, "commit": true})
 	errs, _ := out["errors"].([]any)
 	if status != http.StatusOK || out["committed"] == true || len(errs) != 1 || errs[0].(map[string]any)["column"] != "Unit" {
 		t.Fatalf("import with a deactivated unit: %d %v", status, out)

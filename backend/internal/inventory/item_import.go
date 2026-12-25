@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,13 +13,17 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/masters"
 	"spjerp/internal/tax"
 )
 
+var errItemImportReplay = errors.New("item import replay")
+
 // Item import: a CSV file with one row per item, checked exactly as the item form checks it. A code
-// that an item already has is refused, so a file imported twice adds nothing twice. A blank code
-// gets the next free ITM001 or SRV001 style code. Nothing is saved unless every row is correct.
+// that an item already has is refused. A blank code gets the next free ITM001 or SRV001 style code.
+// A commit needs one Idempotency-Key, so a retry of the same request does not add the rows twice.
+// Nothing is saved unless every row is correct.
 
 var itemColumns = []string{"Code", "Name", "Kind", "HSN/SAC", "Unit", "Sale price", "Purchase price", "GST %", "Reorder level"}
 
@@ -74,6 +79,16 @@ func (h *Handler) importItems(w http.ResponseWriter, r *http.Request) {
 	var in importInput
 	if !httpx.Decode(w, r, &in) {
 		return
+	}
+	var key uuid.UUID
+	if in.Commit {
+		k, msg := idem.CommitKey(r)
+		if msg != "" {
+			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+				map[string]string{"idempotencyKey": msg})
+			return
+		}
+		key = k
 	}
 	rows, errs := csvimport.ReadRows(in.CSV, itemColumns, itemMaxRows)
 	if rows == nil {
@@ -133,7 +148,24 @@ func (h *Handler) importItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out []importedItem
+	var replay string
 	err := h.companyTx(q, resItem, authz.Import, func(tx pgx.Tx) error {
+		if in.Commit {
+			held, err := idem.HoldOp(q.ctx, tx, q.company, key, r.URL.Path, httpx.Raw(r))
+			if err != nil {
+				return err
+			}
+			if held {
+				replay, err = idem.Load(q.ctx, tx, q.company, key)
+				if err != nil {
+					return err
+				}
+				if replay == "" {
+					return errors.New("the earlier import left no answer")
+				}
+				return errItemImportReplay
+			}
+		}
 		next := map[string]int{}
 		for _, prefix := range []string{"ITM", "SRV"} {
 			var n int
@@ -200,8 +232,18 @@ func (h *Handler) importItems(w http.ResponseWriter, r *http.Request) {
 			return errDryRun
 		}
 		q.audit(tx, "inventory.items_imported", "item", "", map[string]any{"items": len(out)})
-		return nil
+		saved, err := json.Marshal(map[string]any{"ok": true, "committed": true, "errors": []csvimport.Error{}, "items": out})
+		if err != nil {
+			return err
+		}
+		return idem.Save(q.ctx, tx, q.company, key, string(saved))
 	})
+	if errors.Is(err, errItemImportReplay) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(replay))
+		return
+	}
 	if err != nil && !errors.Is(err, errDryRun) {
 		fail(w, r, err)
 		return

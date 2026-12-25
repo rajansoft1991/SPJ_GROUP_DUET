@@ -14,7 +14,7 @@ const employees: ImportSpec<ImportedEmployee> = {
   listKey: "employees",
   title: "Import employees",
   description:
-    "One row per employee, checked as the employee form checks it. A code another employee already has is refused, so a file imported twice adds no one twice.",
+    "One row per employee, checked as the employee form checks it. A code another employee already has is refused. A retry of the same import does not add the rows twice.",
   hint: "Name the branch by its code or name. A blank code gets the next EMP code. Dates as DD-MM-YYYY. Leave the pay columns blank to set pay later.",
   noun: ["employee", "employees"],
   savedAs: "Nothing is saved yet. Import them to add them.",

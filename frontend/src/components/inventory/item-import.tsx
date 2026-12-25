@@ -22,7 +22,7 @@ const spec: ImportSpec<ImportedItem> = {
   listKey: "items",
   title: "Import items",
   description:
-    "One row per item, checked as the item form checks it. A code that an item already has is refused, so a file imported twice adds nothing twice.",
+    "One row per item, checked as the item form checks it. A code that an item already has is refused. A retry of the same import does not add the rows twice.",
   hint: "Kind is Goods or Service (blank means goods). A blank code gets the next free ITM001 or SRV001 code. Prices and reorder level may be blank.",
   noun: ["item", "items"],
   savedAs: "Nothing is saved yet. Import them to add them.",

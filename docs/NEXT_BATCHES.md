@@ -194,9 +194,11 @@ assigned scope, preserve authorship and never change the owner of an existing PR
 
 ### F47 · G7 • स्वतंत्र Company Locations
 
-- [ ] Promote the proven rehearsal into a reviewed migration and UI design for separate company-owned locations. Preserve branch IDs, historical addresses, codes and links. Plan reversal.
+Built on main as G7-01 (`00071`) and location row-level security (`00076`). See `docs/B08_F47_LOCATIONS.md` and `TestF47CompanyLocations`.
+
+- [x] Promote the proven rehearsal into a reviewed migration and UI design for separate company-owned locations. Preserve branch IDs, historical addresses, codes and links. Plan reversal.
 - **Proof** — Two companies at one address can independently edit and close locations. Repeat the upgrade and restore on a clone. No cross-company changes or unaccounted links.
-- [ ] **WA-07 · Location row-level security (RLS)** — Verify the effective location policies and privileges of the actual restricted runtime role on synthetic data. Record the current group boundary before G7. Enforce database isolation for company-owned locations with RLS or a proven equivalent before rollout. Keep application checks. The missing policy in migration `00035` alone does not demonstrate a data leak.
+- [x] **WA-07 · Location row-level security (RLS)** — Verify the effective location policies and privileges of the actual restricted runtime role on synthetic data. Record the current group boundary before G7. Enforce database isolation for company-owned locations with RLS or a proven equivalent before rollout. Keep application checks. The missing policy in migration `00035` alone does not demonstrate a data leak.
 - **Additional proof** — Using API and restricted-role database tests, cover two companies at one address and a second group. Authorized reads and edits succeed. Unauthorized reads, inserts, updates, ownership changes and deletes cannot expose or alter another tenant’s rows. Verify missing scope and pooled connection reuse fail closed. Repeat after upgrade and restore.
 
 ### F48 · G2, G3, G5 • Branch readiness

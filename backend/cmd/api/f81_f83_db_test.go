@@ -147,6 +147,42 @@ func TestF81RecoverableWrites(t *testing.T) {
 		t.Fatalf("journal import count %d err %v", n, err)
 	}
 
+	ccsv := "Code,Name,GSTIN,State,Address line 1,Address line 2,City,PIN,Email,Phone,Credit days\n" +
+		",Synthetic F81 blank customer,,Jharkhand,Main Road,,Ranchi,834001,,,15\n"
+	if st, raw := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/sales/customers/import", map[string]any{"csv": ccsv, "commit": true}, nil); st != 422 {
+		t.Fatalf("customer import without key: %d %s", st, raw)
+	}
+	ckey := uuid.NewString()
+	st, raw = call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/sales/customers/import", map[string]any{"csv": ccsv, "commit": true}, map[string]string{"Idempotency-Key": ckey})
+	if st != 200 {
+		t.Fatalf("customer import: %d %s", st, raw)
+	}
+	var customers struct {
+		OK        bool `json:"ok"`
+		Customers []struct {
+			ID   string `json:"id"`
+			Code string `json:"code"`
+		} `json:"customers"`
+	}
+	if err := json.Unmarshal(raw, &customers); err != nil || !customers.OK || len(customers.Customers) != 1 || customers.Customers[0].ID == "" {
+		t.Fatalf("customer import body: %s", raw)
+	}
+	firstCustomer := customers.Customers[0].ID
+	st, raw = call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/sales/customers/import", map[string]any{"csv": ccsv, "commit": true}, map[string]string{"Idempotency-Key": ckey})
+	if st != 200 {
+		t.Fatalf("customer import retry: %d %s", st, raw)
+	}
+	if err := json.Unmarshal(raw, &customers); err != nil || len(customers.Customers) != 1 || customers.Customers[0].ID != firstCustomer {
+		t.Fatalf("customer import retry id: %s want %s", raw, firstCustomer)
+	}
+	changedCustomer := strings.Replace(ccsv, "Synthetic F81 blank customer", "Synthetic F81 changed customer", 1)
+	if st, raw := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/sales/customers/import", map[string]any{"csv": changedCustomer, "commit": true}, map[string]string{"Idempotency-Key": ckey}); st != 409 {
+		t.Fatalf("changed customer import retry: %d %s", st, raw)
+	}
+	if err := w.pool.QueryRow(context.Background(), `SELECT count(*) FROM customers WHERE company_id = $1 AND name LIKE 'Synthetic F81%'`, w.a).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("customer import count %d err %v", n, err)
+	}
+
 	if st, raw := call(t, w.admin, w.ts.URL, "POST", "/auth/logout", map[string]any{}, nil); st != 200 && st != 204 {
 		t.Fatalf("logout: %d %s", st, raw)
 	}

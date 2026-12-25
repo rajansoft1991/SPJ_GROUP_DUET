@@ -853,7 +853,7 @@ func f24Sweep(t *testing.T, mode string) {
 		for _, amount := range []string{"17000", ""} {
 			row := make([]string, 24)
 			row[0], row[1], row[2], row[3], row[4], row[7], row[9], row[16] = "F24IMP", "Synthetic import", "SIDE", "Clerk", "Accounts", "01-04-2026", "15-08-1990", amount
-			status, resp := call(t, ed, f.ts.URL, "POST", ca+"/hr/employees/import", map[string]any{"csv": csvHeader + strings.Join(row, ",") + "\n", "commit": true}, nil)
+			status, resp := call(t, ed, f.ts.URL, "POST", ca+"/hr/employees/import", map[string]any{"csv": csvHeader + strings.Join(row, ",") + "\n", "commit": true}, map[string]string{"Idempotency-Key": uuid.NewString()})
 			var out struct{ Committed bool }
 			if status != 200 || json.Unmarshal(resp, &out) != nil || out.Committed != (amount == "") || (amount != "" && !strings.Contains(string(resp), "cannot set pay")) {
 				t.Fatalf("employee CSV %d %.300s", status, resp)

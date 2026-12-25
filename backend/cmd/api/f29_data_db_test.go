@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"spjerp/internal/audit"
 )
 
@@ -54,7 +56,13 @@ func TestF29DataHandling(t *testing.T) {
 			{admin, header + good, true, 200, true, "1"},
 			{admin, header + good, true, 200, false, "1"},
 		} {
-			st, m := f.call(tc.user, "POST", inv+"/import", map[string]any{"csv": tc.text, "commit": tc.commit})
+			hdr := map[string]string(nil)
+			if tc.commit {
+				hdr = map[string]string{"Idempotency-Key": uuid.NewString()}
+			}
+			st, raw := call(t, tc.user, f.ts.URL, "POST", inv+"/import", map[string]any{"csv": tc.text, "commit": tc.commit}, hdr)
+			m := map[string]any{}
+			_ = json.Unmarshal(raw, &m)
 			if st != tc.status || (m["ok"] == true) != tc.ok || count() != tc.want {
 				t.Fatalf("import status %d code %s success %v persisted %s, expected %d %v %s", st, errCode(m), m["ok"], count(), tc.status, tc.ok, tc.want)
 			}
