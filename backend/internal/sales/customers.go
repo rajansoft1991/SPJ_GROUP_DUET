@@ -175,6 +175,8 @@ func (in *customerInput) check() map[string]string {
 	return f
 }
 
+func importGSTINProblem(g string) string { return tax.GSTINProblem(g) }
+
 func orCode(code string) string {
 	if n := tax.StateName(code); n != "" {
 		return n

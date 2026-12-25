@@ -15,7 +15,6 @@ import (
 	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
-	"spjerp/internal/tax"
 )
 
 var errSupplierImportReplay = errors.New("supplier import replay")
@@ -116,7 +115,7 @@ func (h *Handler) importSuppliers(w http.ResponseWriter, r *http.Request) {
 			bad = true
 		}
 		if s.GSTIN != "" && s.check()["gstin"] == "" {
-			if p := tax.GSTINProblem(s.GSTIN); p != "" {
+			if p := importGSTINProblem(s.GSTIN); p != "" {
 				add(row.N, "GSTIN", p)
 				bad = true
 			}
