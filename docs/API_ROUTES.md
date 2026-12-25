@@ -12,14 +12,14 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-441 routes are registered under /api/v1; 21 are in the contract. 109 frontend call sites name a path whose module could not be worked out and are not checked.
+443 routes are registered under /api/v1; 21 are in the contract. 109 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
 | auth | 8 | 8 | 8 |
 | c/admin | 61 | 0 | 25 |
 | c/dashboard | 1 | 0 | 1 |
-| c/finance | 46 | 0 | 45 |
+| c/finance | 48 | 0 | 47 |
 | c/hr | 21 | 0 | 11 |
 | c/inventory | 36 | 0 | 35 |
 | c/manufacturing | 16 | 0 | 13 |
@@ -121,6 +121,8 @@ is a hint, not proof.
 | GET | `/c/{companyID}/finance/closing` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/closing.tsx |
 | POST | `/c/{companyID}/finance/closing` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/closing.tsx |
 | POST | `/c/{companyID}/finance/closing/{closingID}/reopen` | mfa-ready | company | yes | not yet | components/finance/closing.tsx |
+| GET | `/c/{companyID}/finance/day-book` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/daybook.tsx |
+| GET | `/c/{companyID}/finance/day-book/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/finance/daybook.tsx |
 | GET | `/c/{companyID}/finance/journals` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/journal-form.tsx, components/finance/journals.tsx |
 | POST | `/c/{companyID}/finance/journals` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/journal-form.tsx, components/finance/journals.tsx |
 | GET | `/c/{companyID}/finance/journals/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/finance/journal-detail.tsx, components/finance/journal-form.tsx, components/finance/journals.tsx |

@@ -55,6 +55,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resAccount, authz.Read)).Get("/parties", h.lookupParties)
 
 		r.With(authz.Require(resJournal, authz.View)).Get("/journals", h.listJournals)
+		r.With(authz.Require(resJournal, authz.View)).Get("/day-book", h.dayBook)
+		r.With(authz.Require(resJournal, authz.Download)).Get("/day-book/export", h.exportDayBook)
 		r.With(authz.Require(resJournal, authz.Download)).Get("/journals/export", h.exportJournals)
 		r.With(requireAny(resJournal, authz.Create, authz.Edit)).Get("/journals/options", h.journalOptions)
 		r.With(requireAny(resJournal, authz.Create, authz.Edit)).Get("/journals/parties", h.lookupParties)

@@ -431,7 +431,7 @@ flowchart TD
 | accounting | organisation | branches, companies | company, branch and business type context |
 | accounting | purchase | goods_receipts, purchase_bill_lines, purchase_bills, suppliers | party balances, allocations and GST credit from source documents |
 | accounting | sales | customers, pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, sales_invoice_lines, sales_invoices | party balances, allocations and GST credit from source documents |
-| accounting | trade-documents | note_lines, notes | party balances, allocations and GST credit from source documents |
+| accounting | trade-documents | note_lines, notes, orders | party balances, allocations and GST credit from source documents; posted orders in the Day Book |
 | hr | identity | users | user names on documents and audit views |
 | hr | ledger-engine | journal_entries | journal and account balances |
 | hr | organisation | branches, companies | company, branch and business type context |

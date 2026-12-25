@@ -906,10 +906,11 @@
   {
    "from": "accounting",
    "to": "trade-documents",
-   "via": "party balances, allocations and GST credit from source documents",
+   "via": "party balances, allocations and GST credit from source documents; posted orders in the Day Book",
    "tables": [
     "note_lines",
-    "notes"
+    "notes",
+    "orders"
    ]
   },
   {
