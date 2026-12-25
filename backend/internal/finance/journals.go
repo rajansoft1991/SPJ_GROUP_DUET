@@ -42,16 +42,20 @@ type journalInput struct {
 	Reference     string             `json:"reference"`
 	Lines         []journalLineInput `json:"lines"`
 	Version       int                `json:"version"`
-	// VoucherType is JV (the default) or CT, a contra: money moved between the company's cash and
-	// bank accounts, with its own series (CONTRA-01, Rajan 22 Dec 2026).
+	// VoucherType is JV (the default); CT, a contra: money moved between the company's cash and
+	// bank accounts; or RF, a refund: money paid back to a customer or received back from a
+	// supplier. CT and RF have their own series (CONTRA-01, REFUND-01, Rajan 22 Dec 2026).
 	VoucherType string `json:"voucherType"`
 }
 
 const (
 	voucherJV = "JV"
 	voucherCT = "CT"
-	// seriesContra is the number series of contra vouchers, beside resJournal for journal vouchers.
+	voucherRF = "RF"
+	// seriesContra and seriesRefund are the number series of contra and refund vouchers, beside
+	// resJournal for journal vouchers.
 	seriesContra = "finance.contra"
+	seriesRefund = "finance.refund"
 )
 
 type journalLine struct {
@@ -90,10 +94,10 @@ func parseJournal(in *journalInput) (*parsedJournal, map[string]string) {
 	switch strings.ToUpper(strings.TrimSpace(in.VoucherType)) {
 	case "", voucherJV:
 		p.vtype = voucherJV
-	case voucherCT:
-		p.vtype = voucherCT
+	case voucherCT, voucherRF:
+		p.vtype = strings.ToUpper(strings.TrimSpace(in.VoucherType))
 	default:
-		f["voucherType"] = "Choose a journal voucher or a contra."
+		f["voucherType"] = "Choose a journal voucher, a contra or a refund."
 		p.vtype = voucherJV
 	}
 	today := tax.Today()
@@ -241,6 +245,8 @@ func (h *Handler) resolveJournal(q *req, tx pgx.Tx, p *parsedJournal, action aut
 			bad[key+"accountId"] = "Stock in hand changes only through stock adjustments, transfers, invoices and bills, so the books match the stock ledger."
 		case p.vtype == voucherCT && a.group != "cash_bank":
 			bad[key+"accountId"] = a.name + " is not a cash or bank account. A contra moves money only between cash and bank accounts; use a journal voucher for other accounts."
+		case p.vtype == voucherRF && a.group != "cash_bank" && (a.key == nil || ledger.PartyType(*a.key) == ""):
+			bad[key+"accountId"] = a.name + " is not a cash, bank, customer or supplier account. A refund pays a customer back or takes money back from a supplier; use a journal voucher for other accounts."
 		}
 		l.accountName = a.name
 		sk := ""
@@ -280,9 +286,28 @@ func (h *Handler) resolveJournal(q *req, tx pgx.Tx, p *parsedJournal, action aut
 	if len(bad) > 0 {
 		return invalid(bad)
 	}
-	if p.vtype == voucherCT {
+	if p.vtype == voucherRF {
+		var cash, party bool
+		for _, l := range p.lines {
+			if l.partyType != "" {
+				party = true
+			} else {
+				cash = true
+			}
+		}
+		switch {
+		case !cash:
+			return invalid(map[string]string{"lines": "A refund needs a cash or bank line: the account the money is paid from or received into."})
+		case !party:
+			return invalid(map[string]string{"lines": "A refund needs a customer or supplier line: who is paid back, or who pays back."})
+		}
+	}
+	if p.vtype == voucherCT || p.vtype == voucherRF {
 		// Each cash or bank account must be one this branch may use and the user may operate (G6b).
 		for i, l := range p.lines {
+			if l.partyType != "" {
+				continue
+			}
 			err := h.checkBankUse(q, tx, l.accountID, p.branch.ID)
 			var ce *clientError
 			if errors.As(err, &ce) && ce.fields != nil {
@@ -580,8 +605,11 @@ func (h *Handler) approveJournal(w http.ResponseWriter, r *http.Request) {
 		}
 		fy := tax.FiscalYear(s.date, startMonth)
 		series, prefix := resJournal, voucherJV
-		if s.vtype == voucherCT {
+		switch s.vtype {
+		case voucherCT:
 			series, prefix = seriesContra, voucherCT
+		case voucherRF:
+			series, prefix = seriesRefund, voucherRF
 		}
 		var n int
 		if s.branch == uuid.Nil {

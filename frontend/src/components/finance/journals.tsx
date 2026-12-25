@@ -87,6 +87,12 @@ export function JournalsView() {
             </Link>
           )}
           {list.data?.can.create && (
+            <Link href={href("finance/journals/new?type=refund")} className={buttonClass("outline")}>
+              <Undo2 />
+              New refund
+            </Link>
+          )}
+          {list.data?.can.create && (
             <Link href={href("finance/journals/new")} className={buttonClass("primary")}>
               <Plus />
               New journal

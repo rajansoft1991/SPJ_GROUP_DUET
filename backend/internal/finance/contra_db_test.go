@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -21,7 +22,19 @@ import (
 	"spjerp/internal/tax"
 )
 
-func TestContraVoucher(t *testing.T) {
+// voucherWorld is one synthetic company with two branches, cash, a bank account at each branch, a
+// sales account, receivables and payables with one customer and one supplier, and an accountant
+// with every journal right; call sends a request as that accountant.
+type voucherWorld struct {
+	company, branch, other                              uuid.UUID
+	cash, bank, otherBank, sales, receivables, payables uuid.UUID
+	customer, supplier                                  uuid.UUID
+	fy                                                  string
+	today                                               time.Time
+	call                                                func(method, path string, body any) (int, map[string]any)
+}
+
+func newVoucherWorld(t *testing.T) *voucherWorld {
 	pool := gstPool(t)
 	ctx := context.Background()
 	group, company, loc, loc2, branch, other := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
@@ -71,6 +84,11 @@ func TestContraVoucher(t *testing.T) {
 		($1, $2, '1000', 'Cash', 'cash_bank', 'asset'), ($3, $2, '1100', 'Synthetic Bank', 'cash_bank', 'asset'),
 		($4, $2, '1101', 'Other branch bank', 'cash_bank', 'asset'), ($5, $2, '4000', 'Sales', 'sales', 'income')`, cash, company, bank, otherBank, sales)
 	exec(`UPDATE accounts SET owner_branch_id = $2 WHERE id = $1`, otherBank, other)
+	receivables, payables, customer, supplier := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	exec(`INSERT INTO accounts (id, company_id, code, name, group_code, nature, system_key) VALUES
+		($1, $2, '1200', 'Trade receivables', 'current_assets', 'asset', 'receivables'), ($3, $2, '2100', 'Trade payables', 'current_liabilities', 'liability', 'payables')`, receivables, company, payables)
+	exec(`INSERT INTO customers (id, company_id, code, name, state_code) VALUES ($1, $2, 'C0001', 'Synthetic Mohan Stores', '20')`, customer, company)
+	exec(`INSERT INTO suppliers (id, company_id, code, name, state_code) VALUES ($1, $2, 'S0001', 'Synthetic Gupta Traders', '20')`, supplier, company)
 	role := uuid.New()
 	exec(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $2, 'CONACC', 'CONACC')`, role, group)
 	for _, a := range []string{"VIEW", "READ", "CREATE", "EDIT", "APPROVE", "DELETE"} {
@@ -102,6 +120,16 @@ func TestContraVoucher(t *testing.T) {
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
 	}
+	return &voucherWorld{company: company, branch: branch, other: other, cash: cash, bank: bank, otherBank: otherBank, sales: sales,
+		receivables: receivables, payables: payables, customer: customer, supplier: supplier, fy: fy, today: today, call: call}
+}
+
+func TestContraVoucher(t *testing.T) {
+	w := newVoucherWorld(t)
+	pool := gstPool(t)
+	ctx := context.Background()
+	call, branch, today, fy := w.call, w.branch, w.today, w.fy
+	cash, bank, otherBank, sales := w.cash, w.bank, w.otherBank, w.sales
 	field := func(out map[string]any, key string) string {
 		e, _ := out["error"].(map[string]any)
 		f, _ := e["fields"].(map[string]any)
@@ -183,4 +211,77 @@ func TestContraVoucher(t *testing.T) {
 		t.Fatalf("reversal voucher type: %q %v", revType, err)
 	}
 	t.Log("the contra shows as Contra in the list filter, the detail and the Day Book; its reversal is marked CT too")
+}
+
+// REFUND-01: a refund (RF) pays a customer back or takes money back from a supplier, in its own
+// series beside JV and CT.
+func TestRefundVoucher(t *testing.T) {
+	w := newVoucherWorld(t)
+	field := func(out map[string]any, key string) string {
+		e, _ := out["error"].(map[string]any)
+		f, _ := e["fields"].(map[string]any)
+		s, _ := f[key].(string)
+		return s
+	}
+	type line struct {
+		account, party uuid.UUID
+		dr             bool
+	}
+	refund := func(ls ...line) map[string]any {
+		var lines []map[string]any
+		for _, l := range ls {
+			m := map[string]any{"accountId": l.account}
+			if l.party != uuid.Nil {
+				m["partyId"] = l.party
+			}
+			if l.dr {
+				m["debit"] = "1200"
+			} else {
+				m["credit"] = "1200"
+			}
+			lines = append(lines, m)
+		}
+		return map[string]any{"voucherType": "RF", "branchId": w.branch, "date": w.today.Format(tax.DateLayout), "narration": "Synthetic advance returned", "lines": lines}
+	}
+	if st, out := w.call("POST", "/finance/journals", refund(line{w.sales, uuid.Nil, true}, line{w.bank, uuid.Nil, false})); st != 422 || !strings.Contains(field(out, "lines.0.accountId"), "not a cash, bank, customer or supplier") {
+		t.Fatalf("refund with a sales account: %d %v", st, out)
+	}
+	if st, out := w.call("POST", "/finance/journals", refund(line{w.cash, uuid.Nil, true}, line{w.bank, uuid.Nil, false})); st != 422 || !strings.Contains(field(out, "lines"), "customer or supplier line") {
+		t.Fatalf("refund with no party: %d %v", st, out)
+	}
+	if st, out := w.call("POST", "/finance/journals", refund(line{w.receivables, w.customer, true}, line{w.payables, w.supplier, false})); st != 422 || !strings.Contains(field(out, "lines"), "cash or bank line") {
+		t.Fatalf("refund with no cash or bank: %d %v", st, out)
+	}
+	if st, out := w.call("POST", "/finance/journals", refund(line{w.receivables, w.customer, true}, line{w.otherBank, uuid.Nil, false})); st != 422 || !strings.Contains(field(out, "lines.1.accountId"), "another branch") {
+		t.Fatalf("refund from another branch's bank: %d %v", st, out)
+	}
+	t.Log("a refund refuses other accounts, needs one cash or bank line and one party line, and checks the bank account's branch")
+
+	numbers := []string{}
+	for _, body := range []map[string]any{
+		refund(line{w.receivables, w.customer, true}, line{w.bank, uuid.Nil, false}), // paid back to a customer
+		refund(line{w.cash, uuid.Nil, true}, line{w.payables, w.supplier, false}),    // received back from a supplier
+	} {
+		st, out := w.call("POST", "/finance/journals", body)
+		if st != 201 {
+			t.Fatalf("refund: %d %v", st, out)
+		}
+		_, out = w.call("POST", "/finance/journals/"+out["id"].(string)+"/approve", nil)
+		n, _ := out["number"].(string)
+		numbers = append(numbers, n)
+	}
+	if want := []string{"KON1/RF/" + w.fy + "/0001", "KON1/RF/" + w.fy + "/0002"}; strings.Join(numbers, ",") != strings.Join(want, ",") {
+		t.Fatalf("refund numbers: %v", numbers)
+	}
+	_, out := w.call("GET", "/finance/journals?source=refund", nil)
+	if items := out["items"].([]any); len(items) != 2 {
+		t.Fatalf("refund filter: %v", out)
+	}
+	_, out = w.call("GET", "/finance/day-book", nil)
+	for _, e := range out["report"].(map[string]any)["days"].([]any)[0].(map[string]any)["entries"].([]any) {
+		if typ := e.(map[string]any)["type"]; typ != "Refund" {
+			t.Fatalf("day book type: %v", typ)
+		}
+	}
+	t.Logf("refunds numbered %v in their own series, listed under the Refund filter and in the Day Book", numbers)
 }

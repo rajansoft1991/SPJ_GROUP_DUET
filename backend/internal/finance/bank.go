@@ -87,7 +87,7 @@ type reconciliation struct {
 // its reversal are hidden while neither is cleared.
 const bankLinesCTE = `
 	WITH ln AS (
-		SELECT l.entry_id, l.line_no, e.entry_date, e.entry_no, CASE WHEN e.voucher_type = 'CT' THEN 'contra' ELSE e.source END AS source, e.source_id, e.narration, l.branch_id,
+		SELECT l.entry_id, l.line_no, e.entry_date, e.entry_no, CASE e.voucher_type WHEN 'CT' THEN 'contra' WHEN 'RF' THEN 'refund' ELSE e.source END AS source, e.source_id, e.narration, l.branch_id,
 		       COALESCE(c.name, s.name, '') AS party, l.debit, l.credit, k.cleared_on,
 		       e.reversal_of IS NOT NULL AS reversal, e.status = 'cancelled' AS cancelled,
 		       CASE WHEN e.status = 'cancelled' OR e.reversal_of IS NOT NULL THEN COALESCE(e.reversal_of, e.id) END AS pair

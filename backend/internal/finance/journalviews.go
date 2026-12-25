@@ -91,8 +91,11 @@ func (h *Handler) loadJournal(q *req, tx pgx.Tx, id uuid.UUID) (*journalView, er
 		return nil, err
 	}
 	v.SourceLabel = sourceLabels[v.Source]
-	if v.VoucherType == voucherCT {
+	switch v.VoucherType {
+	case voucherCT:
 		v.SourceLabel = sourceLabels[sourceContra]
+	case voucherRF:
+		v.SourceLabel = sourceLabels[sourceRefund]
 	}
 	if toID != nil {
 		v.ToBranch = &ref{ID: *toID, Code: *toCode, Name: *toName}
@@ -297,7 +300,7 @@ func (h *Handler) readJournalFilter(r *http.Request, q *req) (journalFilter, map
 
 // journalWhere: $1 source, $2 search, $3 from, $4 to, $5 branch (either end).
 const journalWhere = `x.deleted_at IS NULL
-	AND ($1 = '' OR (x.source = $1 AND ($1 <> 'manual' OR x.voucher_type = 'JV')) OR ($1 = 'contra' AND x.source = 'manual' AND x.voucher_type = 'CT'))
+	AND ($1 = '' OR (x.source = $1 AND ($1 <> 'manual' OR x.voucher_type = 'JV')) OR ($1 = 'contra' AND x.source = 'manual' AND x.voucher_type = 'CT') OR ($1 = 'refund' AND x.source = 'manual' AND x.voucher_type = 'RF'))
 	AND ($2 = '' OR x.entry_no ILIKE '%' || $2 || '%' OR x.narration ILIKE '%' || $2 || '%' OR x.reference ILIKE '%' || $2 || '%')
 	AND ($3 = '' OR x.entry_date >= $3::date)
 	AND ($4 = '' OR x.entry_date <= $4::date)
@@ -332,7 +335,7 @@ var journalSorts = map[string]string{
 func sourceList() []map[string]string {
 	out := []map[string]string{}
 	for _, s := range []string{ledger.SourceManual, ledger.SourceSales, ledger.SourcePurchase, ledger.SourceAdjustment, ledger.SourceTransfer,
-		sourceContra, ledger.SourcePayment, ledger.SourceCreditNote, ledger.SourceDebitNote, ledger.SourceReceipt, ledger.SourcePayroll, ledger.SourceProduction, ledger.SourcePOSSale, ledger.SourcePOSSession, ledger.SourceClosing, ledger.SourceAllocation} {
+		sourceContra, sourceRefund, ledger.SourcePayment, ledger.SourceCreditNote, ledger.SourceDebitNote, ledger.SourceReceipt, ledger.SourcePayroll, ledger.SourceProduction, ledger.SourcePOSSale, ledger.SourcePOSSession, ledger.SourceClosing, ledger.SourceAllocation} {
 		out = append(out, map[string]string{"value": s, "label": sourceLabels[s]})
 	}
 	return out
@@ -433,7 +436,7 @@ func (h *Handler) exportJournals(w http.ResponseWriter, r *http.Request) {
 	n := 0
 	err := h.tx(q, resJournal, authz.Download, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
-			SELECT to_char(x.entry_date, 'YYYY-MM-DD'), COALESCE(x.entry_no, ''), CASE WHEN x.voucher_type = 'CT' THEN 'contra' ELSE x.source END, x.status, x.reversal_of IS NOT NULL, COALESCE(lb.name, 'Company common'),
+			SELECT to_char(x.entry_date, 'YYYY-MM-DD'), COALESCE(x.entry_no, ''), CASE x.voucher_type WHEN 'CT' THEN 'contra' WHEN 'RF' THEN 'refund' ELSE x.source END, x.status, x.reversal_of IS NOT NULL, COALESCE(lb.name, 'Company common'),
 			       x.narration, a.code, a.name, COALESCE(c.name, s.name, ''), l.debit::text, l.credit::text, COALESCE(l.narration, '')
 			  FROM journal_entries x
 			  JOIN journal_lines l ON l.entry_id = x.id

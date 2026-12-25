@@ -40,15 +40,15 @@ import { fieldErrors, FinancePage, formError, Loaded, Lookup } from "./shared";
 /** New journal voucher, or a draft to edit. */
 export function JournalFormView({ entryId }: { entryId?: string }) {
   const params = useSearchParams();
-  const voucherType: VoucherType = !entryId && params.get("type") === "contra" ? "CT" : "JV";
+  const voucherType: VoucherType = entryId ? "JV" : (TYPE_PARAM[params.get("type") ?? ""] ?? "JV");
   const { perms, href } = useCompany();
   // The form keeps its own branch, so nothing here follows the working branch: changing it in the
   // top bar never reloads, unmounts or replaces an open entry (docs/OPERATIONAL_VIEWS.md).
   const entry = useFinance<Journal>(`journals/${entryId}`, { enabled: !!entryId, anyBranch: true });
   const canStart = useKeepOpen(entryId ? true : can(perms, "finance.journal", "CREATE"));
   const options = useFinance<JournalOptions>("journals/options", { enabled: canStart, anyBranch: true });
-  const contra = (entry.data?.voucherType ?? voucherType) === "CT";
-  const title = entryId ? (contra ? "Edit draft contra" : "Edit draft journal") : contra ? "New contra voucher" : "New journal voucher";
+  const kind = VOUCHER_NAME[entry.data?.voucherType ?? voucherType];
+  const title = entryId ? `Edit draft ${kind}` : `New ${kind} voucher`;
 
   return (
     <FinancePage resource="finance.journal" title={title} bare entry>
@@ -61,7 +61,7 @@ export function JournalFormView({ entryId }: { entryId?: string }) {
         ]}
       />
       {!canStart ? (
-        <Alert tone="error" title={contra ? "You cannot make contra vouchers here" : "You cannot make journal vouchers here"}>
+        <Alert tone="error" title={`You cannot make ${kind} vouchers here`}>
           Your roles do not include creating journal entries at any branch of this company.
         </Alert>
       ) : entryId ? (
@@ -106,6 +106,11 @@ type LineDraft = {
   narration: string;
 };
 
+/** The journal form's ?type= values. */
+const TYPE_PARAM: Record<string, VoucherType> = { contra: "CT", refund: "RF" };
+const VOUCHER_NAME: Record<VoucherType, string> = { JV: "journal", CT: "contra", RF: "refund" };
+const VOUCHER_LABEL: Record<VoucherType, string> = { JV: "Journal", CT: "Contra", RF: "Refund" };
+
 let lineSeq = 0;
 const newKey = () => `j${++lineSeq}`;
 const blank = (): LineDraft => ({ key: newKey(), accountId: "", party: null, debit: "", credit: "", narration: "" });
@@ -127,8 +132,14 @@ function JournalForm({
 }) {
   const vtype = entry?.voucherType ?? voucherType;
   const contra = vtype === "CT";
-  // A contra moves money only between cash and bank accounts.
-  const choices = contra ? options.accounts.filter((a) => a.group === "cash_bank") : options.accounts;
+  const refund = vtype === "RF";
+  // A contra moves money only between cash and bank accounts; a refund between cash or bank and a
+  // customer or supplier.
+  const choices = contra
+    ? options.accounts.filter((a) => a.group === "cash_bank")
+    : refund
+      ? options.accounts.filter((a) => a.group === "cash_bank" || !!a.partyType)
+      : options.accounts;
   const { perms, branchId: workingBranch, pending, company, href } = useCompany();
   const router = useRouter();
   const { call, refresh } = useFinanceCall({ anyBranch: true });
@@ -212,7 +223,7 @@ function JournalForm({
     onSuccess: ({ id, number, approveError }) => {
       refresh();
       if (approveError) toast.error(`Saved as a draft, but not approved: ${errorMessage(approveError)}`);
-      else toast.success(number ? `${contra ? "Contra" : "Journal"} ${number} approved and posted.` : "Draft saved.");
+      else toast.success(number ? `${VOUCHER_LABEL[vtype]} ${number} approved and posted.` : "Draft saved.");
       router.push(href(`finance/journals/${id}`));
     },
   });
@@ -266,11 +277,13 @@ function JournalForm({
           description={
             contra
               ? "Money moved between this branch's cash and bank accounts. Approval gives it the branch's next CT number."
-              : "Every line is booked in the books of this branch. Approval gives it the branch's next JV number."
+              : refund
+                ? "Money paid back to a customer, or received back from a supplier. Approval gives it the branch's next RF number."
+                : "Every line is booked in the books of this branch. Approval gives it the branch's next JV number."
           }
         />
         <CardBody className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          {options.companyWide && !contra && (
+          {options.companyWide && !contra && !refund && (
             <label className="flex items-start gap-2 text-sm md:col-span-2 xl:col-span-4">
               <input
                 type="checkbox"
@@ -345,7 +358,9 @@ function JournalForm({
           description={
             contra
               ? "Debit the cash or bank account the money goes to, and credit the one it comes from. Only cash and bank accounts are listed."
-              : "Each line debits or credits one account. Debits must equal credits. Trade receivables and payables lines name the customer or supplier."
+              : refund
+                ? "A refund to a customer debits the customer and credits cash or bank; a refund from a supplier debits cash or bank and credits the supplier. Only cash, bank, customer and supplier accounts are listed."
+                : "Each line debits or credits one account. Debits must equal credits. Trade receivables and payables lines name the customer or supplier."
           }
         />
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}

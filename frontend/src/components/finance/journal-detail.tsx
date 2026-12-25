@@ -43,7 +43,7 @@ function Detail({ entry: d }: { entry: Journal }) {
   const [reason, setReason] = useState("");
   const manual = d.source === "manual";
   const reversal = !!d.reversalOf;
-  const sourcePath = d.sourceId && d.source !== "manual" && d.source !== "contra" ? href(SOURCE_PATH[d.source](d.sourceId)) : null;
+  const sourcePath = d.sourceId && d.source !== "manual" && d.source !== "contra" && d.source !== "refund" ? href(SOURCE_PATH[d.source](d.sourceId)) : null;
   const title = d.number ? (reversal ? `Reversal of ${d.number}` : d.number) : "Draft journal";
 
   const approve = useMutation({
