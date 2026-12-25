@@ -390,6 +390,9 @@ export type Payment = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
+  /** The day the cancellation took effect, when its reversal posts; empty for one reversed on its own date. */
+  cancelDate: string;
+  bounced: boolean;
   can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; allocate: boolean; print: boolean; journal: boolean };
 };
 

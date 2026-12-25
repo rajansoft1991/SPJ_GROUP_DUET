@@ -12,7 +12,7 @@ import { cn, formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmDialog, FormDialog, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader, Skeleton } from "@/components/ui/display";
-import { Field } from "@/components/ui/form";
+import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
 import { AllocationTable } from "./payment-form";
@@ -43,6 +43,9 @@ function Detail({ payment: d }: { payment: Payment }) {
   const { call, refresh } = useFinanceCall();
   const [dialog, setDialog] = useState<Dialog>(null);
   const [reason, setReason] = useState("");
+  // The day the cancellation takes effect: its reversal posts then (a bounced cheque on the bounce date).
+  const [cancelDate, setCancelDate] = useState(today);
+  const [bounced, setBounced] = useState(false);
   const label = KIND_LABEL[d.kind];
   const docNoun = d.kind === "receipt" ? "invoice" : "bill";
   const docPath = (id: string) => href(d.kind === "receipt" ? `sales/invoices/${id}` : `purchase/bills/${id}`);
@@ -74,7 +77,7 @@ function Detail({ payment: d }: { payment: Payment }) {
     },
   });
   const cancel = useMutation({
-    mutationFn: () => call<void>(`payments/${d.id}/cancel`, "POST", { reason }),
+    mutationFn: () => call<void>(`payments/${d.id}/cancel`, "POST", { reason, date: cancelDate, bounced }),
     onSuccess: () => {
       toast.success(`${label} ${d.number} cancelled. Its entry has been reversed and its ${docNoun}s are owed again.`);
       setDialog(null);
@@ -146,7 +149,17 @@ function Detail({ payment: d }: { payment: Payment }) {
       />
 
       {d.status === "cancelled" && (
-        <Alert tone="error" title={`Cancelled on ${formatDate(d.cancelledAt)} by ${d.cancelledBy ?? "someone"}`} className="mb-6">
+        <Alert
+          tone="error"
+          title={
+            d.bounced
+              ? `Cheque bounced on ${formatDate(d.cancelDate)}, recorded by ${d.cancelledBy ?? "someone"}`
+              : d.cancelDate
+                ? `Cancelled with effect from ${formatDate(d.cancelDate)} by ${d.cancelledBy ?? "someone"}`
+                : `Cancelled on ${formatDate(d.cancelledAt)} by ${d.cancelledBy ?? "someone"}`
+          }
+          className="mb-6"
+        >
           {d.cancelReason}
           {d.cancelReason && !/[.!?]$/.test(d.cancelReason) ? "." : ""}{" "}
           {d.reversalId && (
@@ -325,7 +338,7 @@ function Detail({ payment: d }: { payment: Payment }) {
           }
         }}
         title={`Cancel ${d.number}?`}
-        description={`A reversing entry dated ${formatDate(d.date)} is posted, and the ${docNoun}s it settles are owed again. The number stays used and it stays on record, marked cancelled.`}
+        description={`A reversing entry is posted on the date below, so the books before that day do not change, and the ${docNoun}s it settles are owed again. The number stays used and it stays on record, marked cancelled.`}
         className="max-w-md"
         footer={
           <>
@@ -346,7 +359,28 @@ function Detail({ payment: d }: { payment: Payment }) {
           }}
           className="space-y-3"
         >
-          {cancel.error && !cancelErrors.reason && <Alert tone="error">{errorMessage(cancel.error)}</Alert>}
+          {cancel.error && !cancelErrors.reason && !cancelErrors.date && <Alert tone="error">{errorMessage(cancel.error)}</Alert>}
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={bounced} onChange={(e) => setBounced(e.target.checked)} />
+            <span>The cheque bounced (came back unpaid)</span>
+          </label>
+          <Field
+            label={bounced ? "Bounce date" : "Cancel with effect from"}
+            htmlFor="cancel-date"
+            error={cancelErrors.date}
+            hint={`The reversing entry is dated this day: from ${formatDate(d.date)} to today.`}
+          >
+            <Input
+              id="cancel-date"
+              type="date"
+              required
+              min={d.date}
+              max={today()}
+              value={cancelDate}
+              aria-invalid={!!cancelErrors.date}
+              onChange={(e) => setCancelDate(e.target.value)}
+            />
+          </Field>
           <Field label="Reason" htmlFor="cancel-reason" error={cancelErrors.reason} hint="For example, the cheque bounced. Kept in the audit log.">
             <Textarea
               id="cancel-reason"
