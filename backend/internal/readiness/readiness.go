@@ -160,6 +160,8 @@ func (m *Monitor) Check(ctx context.Context) State {
 func schemaCode(err error) string {
 	msg := err.Error()
 	switch {
+	case errors.Is(err, release.ErrRestoreUnread):
+		return SchemaUnreadable
 	case errors.Is(err, release.ErrRestorePending):
 		return RestoreIncomplete
 	case errors.Is(err, release.ErrNewerDatabase):

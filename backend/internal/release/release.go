@@ -169,7 +169,7 @@ func Check(ctx context.Context, q db.Querier) error {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:
-		return fmt.Errorf("%w: %w: could not read whether a restore is unfinished (%v). Run %q", ErrNotReady, ErrRestorePending, err, Command)
+		return fmt.Errorf("%w: %w: %w: could not read whether a restore is unfinished (%v). Run %q", ErrNotReady, ErrRestorePending, ErrRestoreUnread, err, Command)
 	}
 	return fmt.Errorf("%w: %w: the backup %s was restored but the release after it has not finished. Run %q (docs/RECOVERY.md)",
 		ErrNotReady, ErrRestorePending, backup, Command)
@@ -177,6 +177,10 @@ func Check(ctx context.Context, q db.Querier) error {
 
 // ErrRestorePending marks a database restored from a backup whose release has not finished.
 var ErrRestorePending = errors.New("unfinished restore")
+
+// ErrRestoreUnread comes with ErrRestorePending when the restore record could not be read at all,
+// for example because the connection was lost mid-check: still not ready, but no restore is known.
+var ErrRestoreUnread = errors.New("restore record unread")
 
 // pendingRestores lists the restore_pending rows present now (none before migration 00043).
 func pendingRestores(ctx context.Context, conn *pgx.Conn) ([]string, error) {
