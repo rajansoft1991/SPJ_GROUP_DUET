@@ -1,6 +1,6 @@
 # B10–B12 owner decisions · 25 December 2026
 
-Recorded from this chat. Building follows these answers. F56 is deferred. MASTER-07 stays keep. F94 is recorded without scores. F95 pack is prepared. Owner HOLD or accept is still needed. F28 stays PENDING. Production stays on hold.
+Recorded from this chat. Building follows these answers. F56 is deferred. MASTER-07 stays keep. F94 is recorded without scores. F95 is HOLD. F28 stays PENDING. Production stays blocked.
 
 | Topic | Decision |
 |---|---|
@@ -14,6 +14,7 @@ Recorded from this chat. Building follows these answers. F56 is deferred. MASTER
 | F70–F75 | Owner asked the developer to choose the best safe option, record it, then prove it on synthetic data. Choices are in `docs/B10_SAFE_POLICIES.md`. |
 | F77–F85 | Owner asked the developer to choose best targets and record them. Existing approved targets stay: 100 companies, 500 branches, 500 users, 100 concurrent users; RTO at most 2 hours; RPO at most 15 minutes. Audit retention stays 8 years. Import ceiling stays 3000 rows / 500 documents. Stock valuation stays the company setting: weighted average or FIFO. Response times stay unmeasured until a load test. |
 | B12 | Cloud synthetic rehearsal is enough. Real staging and HTTPS later. |
+| F95 | HOLD. Revision `28e64e9434b853dd97df15a2717172f3f0f139a0`. Production stays blocked. |
 
 ## G6b operating rule used in this build
 

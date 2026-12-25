@@ -1,6 +1,6 @@
 # B12 · cloud synthetic rehearsal
 
-Owner, 25 December 2026: cloud synthetic rehearsal is enough. Real staging and HTTPS later. F28 stays PENDING. Production stays on hold. F94 is recorded in `docs/B12_F94_RESCORE.md`. F95 pack is in `docs/B12_F95_DECISION_PACK.md`. Owner HOLD or accept is not recorded.
+Owner, 25 December 2026: cloud synthetic rehearsal is enough. Real staging and HTTPS later. F28 stays PENDING. F94 is recorded in `docs/B12_F94_RESCORE.md`. F95 HOLD is in `docs/B12_F95_DECISION_PACK.md`. Production stays blocked.
 
 | ID | This build |
 |---|---|
@@ -13,4 +13,4 @@ Owner, 25 December 2026: cloud synthetic rehearsal is enough. Real staging and H
 | F92 | Existing denial tests remain: foreign company 403, clerk export 403, revoked session 401. |
 | F93 | Combined candidate after merging main `adf31b9`: `internal/db` migrations, readiness upgrade and schema checks on `/tmp/b08-ready-api`, `TestG7Rehearsal`, `TestF47CompanyLocations`, `TestF19Rehearsal`, `TestFoundationContract`, `./cmd/api` tests, frontend 581 tests, typecheck and `eslint src`. |
 | F94 | Not scored. 11-category baseline missing. Remaining risks in `docs/B12_F94_RESCORE.md`. |
-| F95 | Pack prepared. Owner decision not recorded. |
+| F95 | HOLD. Revision `28e64e9`. Release stays blocked. |

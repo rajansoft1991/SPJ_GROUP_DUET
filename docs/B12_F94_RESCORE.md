@@ -21,8 +21,8 @@ Result: **the original 11 category names, baseline scores and weights are not av
 |---|---|
 | Revision | `28e64e9434b853dd97df15a2717172f3f0f139a0` |
 | CI | [CI run 51771858348](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/51771858348) success. Required Backend and Frontend success. |
-| INFRA-01 | [run 51771858417](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/51771858417) still in progress at this record. Lint succeeded. Scenarios job still running. Not claimed green. |
-| Deploy | `SPJ_DEPLOY_ENABLED` off. Deploy jobs skipped. Production stays on hold. |
+| INFRA-01 | [run 51771858417](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/51771858417) success. |
+| Deploy | [run 51779353182](https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/51779353182) failed: SSH to the server timed out. Production stays on HOLD. |
 | Scope flags | `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` default `off` (`backend/internal/config/config.go`). |
 | Routes | `docs/API_ROUTES.md` still lists 499 `/api/v1` rows. F76 recount was on the #85 candidate. LIST-02 and LIST-03 did not add a new recount. |
 | Migrations on main | `00071` G7 locations, `00072` financial years, `00073` reopen closing, `00074` bank ownership, `00075` common expenses, `00076` location RLS. |
@@ -43,7 +43,7 @@ Result: **the original 11 category names, baseline scores and weights are not av
 | G7 | Locations company-owned. RLS on locations. | `00071`, `00076`, F47, ARCHITECTURE E11 | F65 conversion reversal still unbuilt. E17 remains. |
 | F02 | VERIFIED record on main. Not DONE until Rajan's merge decision on that record. | `docs/CONTINUITY.md` F02 section | One GitHub identity. |
 | F28 | PENDING. No PASS. No FAIL. | `docs/F28_BROWSER_INGRESS.md` | Holds production. |
-| F30–F35 and INFRA-01 | F30–F35 closed earlier. INFRA-01 on this tip not yet green. | CI above | Do not treat a running INFRA job as proof. |
+| F30–F35 and INFRA-01 | F30–F35 closed earlier. INFRA-01 on this tip succeeded. | CI above | Deploy on this tip failed. |
 | Historical PR audit | Missing or cancelled runs stay missing. | #85 post-merge CI cancelled | Not rewritten as success. |
 | T01–T64 | Register missing. F56 deferred. | `docs/B09_F56_REGISTER.md` | Rows not invented. |
 
@@ -103,7 +103,7 @@ Open limitations that stay visible:
 - F28 PENDING
 - F83 measured on this cloud host only; TLS, backup overlap and branch-switch writes were not in that run
 - RTO 2 hours and RPO 15 minutes remain targets
-- INFRA-01 on `28e64e9` not yet complete at this record
+- Deploy 51779353182 on `28e64e9` failed with SSH timeout
 
 No new regression was found in this documentation pass. This pass did not re-run the full test matrix.
 
@@ -115,8 +115,7 @@ No new regression was found in this documentation pass. This pass did not re-run
 | T01–T64 register missing | Rajan | 25 December 2026 | Keep F56 deferred. Do not invent rows. |
 | Scope flags default off | Rajan | 25 December 2026 | Separate activation decision after F22 dry run. |
 | F28 PENDING | Rajan | 25 December 2026 | Owner-approved HTTPS staging with synthetic data. |
-| Production on hold | Rajan | 25 December 2026 | No launch from this record. |
-| INFRA-01 on current main still running | CURSOR | 25 December 2026 | Recheck run 51771858417. Failed or pending main checks block further merges. |
+| Production HOLD | Rajan | 25 December 2026 | No launch. Deploy 51779353182 failed. |
 | MASTER-07 keep | Rajan | 25 December 2026 | F63–F65 stay unbuilt. |
 
-F94 is **not scored**. Remaining risks are recorded. F95 pack is in `docs/B12_F95_DECISION_PACK.md`. Owner HOLD or accept is not recorded here.
+F94 is **not scored**. Remaining risks are recorded. F95 HOLD is in `docs/B12_F95_DECISION_PACK.md`.
