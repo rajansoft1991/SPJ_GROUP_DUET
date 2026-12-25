@@ -4,6 +4,10 @@
 Option A storage, codes unique per company with closed codes reserved, and historical exceptions
 kept and listed for review (section 9). F15 rehearses exactly this design.
 
+**Built in G7-01 (Rajan's go-ahead on 2026-12-24 in the COMMON-00 thread):** migration 00071 converts
+every group on release, as this design describes, and the screens keep each company's locations its
+own. See [handoffs/G7-01.md](handoffs/G7-01.md) for what was built and its evidence.
+
 Design only. Nothing in this document changes storage, data or behaviour. F15 (an isolated
 rehearsal on a disposable database with synthetic data) starts only after Rajan approves the
 three choices in section 9. No live conversion is authorised.

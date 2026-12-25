@@ -217,16 +217,17 @@ func TestStaleConfirmationCompanyToLocations(t *testing.T) {
 	want(t, "audit of the removal", how, "unmapped")
 }
 
-// The location-to-companies dialog: A's head office is at LA and B has an ordinary branch there.
-// Both are unticked and C is ticked; the warning names A. Before confirmation B's branch at LA
-// becomes B's head office. Confirming A alone is refused with A and B named, C is not added, and
-// nothing else changes; confirming both goes ahead.
+// The location-to-companies dialog: A's head office is at LA and B has an ordinary branch there (a
+// shared location from before G7, which 00071 leaves for review). Both are unticked; the warning
+// names A. C is never added: another company cannot join a location under review. Before confirmation B's branch at LA
+// becomes B's head office. Confirming A alone is refused with A and B named, and nothing else
+// changes; confirming both goes ahead.
 func TestStaleConfirmationLocationToCompanies(t *testing.T) {
 	o := newRaceOrg(t)
 	ha := o.branch(o.a, "LOCA", "head_office")
 	hb := o.branch(o.b, "LOCA", "branch")
 
-	code, out := o.locationCompanies("LOCA", []uuid.UUID{o.c}, nil)
+	code, out := o.locationCompanies("LOCA", []uuid.UUID{}, nil)
 	want(t, "first save", code, http.StatusConflict)
 	first, _ := removals(t, out)
 	want(t, "first list", first, []headRemoval{{o.a, ha, removeByUnmap}})
@@ -234,7 +235,7 @@ func TestStaleConfirmationLocationToCompanies(t *testing.T) {
 	code, _ = o.classify(o.b, hb, map[string]any{"kind": "head_office"})
 	want(t, "B designates", code, http.StatusOK)
 
-	code, out = o.locationCompanies("LOCA", []uuid.UUID{o.c}, first)
+	code, out = o.locationCompanies("LOCA", []uuid.UUID{}, first)
 	want(t, "stale save", code, http.StatusConflict)
 	revised, stale := removals(t, out)
 	want(t, "revised has both", len(revised), 2)
@@ -245,15 +246,15 @@ func TestStaleConfirmationLocationToCompanies(t *testing.T) {
 
 	// A confirmation naming the right branch with another change is not the same confirmation.
 	wrong := []headRemoval{{o.a, ha, removeByClose}, {o.b, hb, removeByUnmap}}
-	code, _ = o.locationCompanies("LOCA", []uuid.UUID{o.c}, wrong)
+	code, _ = o.locationCompanies("LOCA", []uuid.UUID{}, wrong)
 	want(t, "wrong change", code, http.StatusConflict)
 	want(t, "C still not added", o.state(o.c, "LOCA"), "none")
 
-	code, _ = o.locationCompanies("LOCA", []uuid.UUID{o.c}, revised)
+	code, _ = o.locationCompanies("LOCA", []uuid.UUID{}, revised)
 	want(t, "confirmed save", code, http.StatusNoContent)
 	want(t, "A", o.state(o.a, "LOCA"), "branch closed")
 	want(t, "B", o.state(o.b, "LOCA"), "branch closed")
-	want(t, "C", o.state(o.c, "LOCA"), "branch")
+	want(t, "C", o.state(o.c, "LOCA"), "none")
 }
 
 // A confirmation that no longer applies is refused too: here the head office was already taken

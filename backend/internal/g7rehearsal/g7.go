@@ -662,14 +662,20 @@ func Reverse(ctx context.Context, pool *pgxpool.Pool, group uuid.UUID, actor str
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM g7_conversions`).Scan(&left); err != nil {
 		return err
 	}
-	if left == 0 {
+	// Since migration 00071 the schema belongs to the database (the G7 build), so the rehearsal
+	// leaves it in place; it removes only what it added itself on an older database.
+	var migrated bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('public.locations_company_id_idx') IS NOT NULL`).Scan(&migrated); err != nil {
+		return err
+	}
+	if left == 0 && !migrated {
 		for _, s := range schemaDown {
 			if _, err := tx.Exec(ctx, s); err != nil {
 				return fmt.Errorf("g7 reversal schema: %w", err)
 			}
 		}
 	}
-	if err := record(ctx, tx, actor, "g7.reversal", "group", group, map[string]any{"schemaRemoved": left == 0, "rehearsal": true}); err != nil {
+	if err := record(ctx, tx, actor, "g7.reversal", "group", group, map[string]any{"schemaRemoved": left == 0 && !migrated, "rehearsal": true}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

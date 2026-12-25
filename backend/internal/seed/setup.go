@@ -133,7 +133,7 @@ func Setup(ctx context.Context, pool *pgxpool.Pool, in SetupInput) (SetupResult,
 		}
 		if in.HeadOffice {
 			addr := map[string]string{"line1": "", "line2": "", "city": in.City, "state": in.State, "postalCode": ""}
-			loc, err := ensureLocation(ctx, tx, groupID, in.HeadOfficeCode, headOfficeName(in.City), addr)
+			loc, err := ensureLocation(ctx, tx, groupID, companyID, in.HeadOfficeCode, headOfficeName(in.City), addr)
 			if err != nil {
 				return err
 			}

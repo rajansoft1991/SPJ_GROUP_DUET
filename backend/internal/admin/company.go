@@ -258,19 +258,20 @@ func (h *Handler) addBranch(w http.ResponseWriter, r *http.Request, q *req) {
 				return errLocation{"kind", fmt.Sprintf("%s (%s) is already the head office. Add this location as a branch; to move the head office, use Make head office on it afterwards.", cur.Name, cur.Code)}
 			}
 		}
-		// A new location is kept for the whole group, so other companies can be added to it later.
+		// A new location is the company's own (G7): its code is unique in the company, and another
+		// company at the same address keeps its own, independent location.
 		var group uuid.UUID
 		if err := tx.QueryRow(q.ctx, `SELECT group_id FROM companies WHERE id = $1`, q.company).Scan(&group); err != nil {
 			return err
 		}
-		if taken, err := codeTaken(q.ctx, tx, group, in.code, uuid.Nil); err != nil {
+		if taken, err := codeTaken(q.ctx, tx, group, q.company, in.code, uuid.Nil); err != nil {
 			return err
 		} else if taken {
 			return errLocation{"code", codes.MsgDuplicate}
 		}
 		loc := uuid.Must(uuid.NewV7())
-		if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, $4, $5)`,
-			loc, group, in.code, in.Name, addr); err != nil {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO locations (id, group_id, company_id, code, name, address) VALUES ($1, $2, $3, $4, $5, $6)`,
+			loc, group, q.company, in.code, in.Name, addr); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx,
@@ -345,8 +346,9 @@ func (h *Handler) editBranch(w http.ResponseWriter, r *http.Request, q *req) {
 		if err != nil {
 			return err
 		}
-		// The location's code, name and address are copied to every company there, so all of
-		// them are locked, in id order, with this one.
+		// The location's code, name and address are copied to its branches. Since G7 they are this
+		// company's only; a location 00071 left for review may still have others, so every company
+		// there is locked, in id order, with this one.
 		rows, err := tx.Query(q.ctx, `SELECT DISTINCT company_id FROM branches WHERE location_id = $1`, loc)
 		if err != nil {
 			return err

@@ -188,6 +188,11 @@
   "ewaybill_settings": "tax-compliance",
   "ewaybills": "tax-compliance",
   "fiscal_closings": "accounting",
+  "g7_branch_moves": "organisation",
+  "g7_conversions": "organisation",
+  "g7_owned": "organisation",
+  "g7_review": "organisation",
+  "g7_splits": "organisation",
   "goods_receipt_lines": "purchase",
   "goods_receipts": "purchase",
   "gst_correction_applications": "accounting",
@@ -358,6 +363,8 @@
   "lib/operational-context.ts": "identity",
   "lib/orders.ts": "trade-documents",
   "lib/password-policy.ts": "identity",
+  "lib/period.test.ts": "client-shell",
+  "lib/period.ts": "client-shell",
   "lib/permissions.ts": "identity",
   "lib/pos-money.test.ts": "sales",
   "lib/pos-receipt-parity.test.tsx": "sales",
@@ -1298,6 +1305,15 @@
    "tables": [
     "order_lines",
     "orders"
+   ]
+  },
+  {
+   "from": "reports",
+   "to": "accounting",
+   "via": "receipts and payments not set against bills, for receivable and payable ageing",
+   "tables": [
+    "payment_allocations",
+    "payments"
    ]
   },
   {

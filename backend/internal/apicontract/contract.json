@@ -89,6 +89,7 @@
     "name": {"type": "string"},
     "legalName": {"type": "string"},
     "currency": {"type": "string"},
+    "fiscalYearStart": {"type": "integer", "doc": "Month (1-12) the company's financial year starts in; voucher list presets count quarters from it."},
     "groupId": {"type": "uuid"},
     "group": {"type": "string"},
     "types": {"type": "array", "items": {"type": "ref", "ref": "TypePath"}},

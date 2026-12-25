@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-439 routes are registered under /api/v1; 21 are in the contract. 109 frontend call sites name a path whose module could not be worked out and are not checked.
+443 routes are registered under /api/v1; 21 are in the contract. 109 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -29,7 +29,7 @@ is a hint, not proof.
 | c/pos | 15 | 0 | 10 |
 | c/purchase | 55 | 0 | 35 |
 | c/recycle-bin | 2 | 0 | 2 |
-| c/reports | 13 | 0 | 10 |
+| c/reports | 17 | 0 | 14 |
 | c/sales | 68 | 0 | 47 |
 | health | 3 | 3 | 1 |
 | me | 9 | 9 | 9 |
@@ -386,15 +386,19 @@ is a hint, not proof.
 | GET | `/c/{companyID}/reports/finance/profit-loss` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/reports/finance/trial-balance` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/reports/finance/{statement}/export` | mfa-ready | company | yes | not yet | components/finance/statements.tsx |
-| GET | `/c/{companyID}/reports/gst` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/summary.tsx |
-| GET | `/c/{companyID}/reports/gst/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/finance/gst.tsx |
+| GET | `/c/{companyID}/reports/gst` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
+| GET | `/c/{companyID}/reports/gst/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx, components/finance/gst.tsx |
 | PUT | `/c/{companyID}/reports/gst/opening-credit` | mfa-ready | company | yes | not yet | components/finance/gst.tsx |
-| GET | `/c/{companyID}/reports/inventory` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/summary.tsx |
-| GET | `/c/{companyID}/reports/inventory/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx |
-| GET | `/c/{companyID}/reports/purchase` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/summary.tsx |
-| GET | `/c/{companyID}/reports/purchase/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx |
-| GET | `/c/{companyID}/reports/sales` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/summary.tsx |
-| GET | `/c/{companyID}/reports/sales/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx |
+| GET | `/c/{companyID}/reports/inventory` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
+| GET | `/c/{companyID}/reports/inventory/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
+| GET | `/c/{companyID}/reports/payable-ageing` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
+| GET | `/c/{companyID}/reports/payable-ageing/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
+| GET | `/c/{companyID}/reports/purchase` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
+| GET | `/c/{companyID}/reports/purchase/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
+| GET | `/c/{companyID}/reports/receivable-ageing` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
+| GET | `/c/{companyID}/reports/receivable-ageing/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
+| GET | `/c/{companyID}/reports/sales` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
+| GET | `/c/{companyID}/reports/sales/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
 | GET | `/c/{companyID}/sales/credit-notes` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
 | POST | `/c/{companyID}/sales/credit-notes` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
 | GET | `/c/{companyID}/sales/credit-notes/documents` | mfa-ready | company | yes | not yet | none found |

@@ -86,3 +86,56 @@ export type InventoryResponse<T> = {
 export function useReport<T>(path: string) {
   return useModuleQuery<T>("reports", path, { keepPrevious: true });
 }
+
+/** Receivable or payable ageing (COMMON-05): open bills by overdue days, counted from the due date. */
+export type DueSide = "receivable" | "payable";
+
+export type DueBucket = { label: string; from: number; to: number | null };
+
+export type DueRow = {
+  partyId: string;
+  code: string;
+  name: string;
+  bills: number;
+  notDue: string;
+  /** One amount per bucket. */
+  amounts: string[];
+  /** Open on bills: not due plus every bucket. */
+  total: string;
+  /** Received or paid but not set against a bill. */
+  advance: string;
+};
+
+export type DueBill = {
+  id: string;
+  number: string;
+  date: string;
+  dueDate: string;
+  amount: string;
+  settled: string;
+  balance: string;
+  /** Overdue days; zero or fewer is not due. */
+  days: number;
+  /** Index into buckets, or -1 when not due. */
+  bucket: number;
+};
+
+export type DueReport = {
+  side: DueSide;
+  asOf: string;
+  partyLabel: string;
+  buckets: DueBucket[];
+  defaultBuckets: boolean;
+  rows: DueRow[];
+  totals: DueRow;
+  bills?: DueBill[];
+  billsLimit?: number;
+};
+
+export type DueResponse = {
+  report: DueReport;
+  branches: BranchRef[];
+  branch: string | null;
+  today: string;
+  can: { download: boolean; print: boolean; documents: boolean };
+};

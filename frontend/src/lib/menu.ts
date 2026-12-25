@@ -196,6 +196,8 @@ export const DESTINATIONS: Destination[] = [
   // Reports
   d("reports", "reports", "branch", { key: "reports.sales", title: "Sales reports", path: "reports/sales", resource: "reports.sales", icon: ChartColumn, description: "Sales by customer, item, branch and type of business." }),
   d("reports", "reports", "branch", { key: "reports.purchase", title: "Purchase reports", path: "reports/purchase", resource: "reports.purchase", icon: ChartColumn, description: "Purchases by supplier and item." }),
+  d("reports", "reports", "branch", { key: "reports.receivable-ageing", title: "Receivable ageing", path: "reports/receivable-ageing", resource: "reports.sales", icon: ChartColumn, description: "What customers owe, by days overdue from the due date." }),
+  d("reports", "reports", "branch", { key: "reports.payable-ageing", title: "Payable ageing", path: "reports/payable-ageing", resource: "reports.purchase", icon: ChartColumn, description: "What is owed to suppliers, by days overdue from the due date." }),
   d("reports", "reports", "branch", { key: "reports.inventory", title: "Inventory reports", path: "reports/inventory", resource: "reports.inventory", icon: Warehouse, description: "Stock levels, ageing and valuation." }),
   d("reports", "reports", "branch", { key: "reports.finance", title: "Financial statements", path: "reports/finance", resource: "reports.finance", icon: ScrollText, description: "Trial balance, profit and loss, balance sheet." }),
   d("reports", "reports", "branch", { key: "reports.gst", title: "GST returns", path: "reports/gst", resource: "reports.gst", icon: Receipt, description: "GSTR-1 and GSTR-3B for a month." }),
@@ -216,7 +218,7 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "group", "group", { key: "group.sub-categories", title: "Business Sub-Category", path: "admin/sub-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Second level inside a business category." }),
   d("admin", "group", "group", { key: "group.types", title: "Type of Business", path: "admin/business-types", resource: "admin.company", icon: Tags, groupOnly: true, description: "Third level, such as Fixed Pump or Wholesale." }),
   d("admin", "group", "group", { key: "group.companies", title: "Company", path: "admin/group-companies", resource: "admin.company", icon: Building2, groupOnly: true, description: "Companies of the group, their types of business and locations." }),
-  d("admin", "group", "group", { key: "group.branches", title: "Branch Location", path: "admin/group-branches", resource: "admin.company", icon: MapPin, groupOnly: true, description: "Branches made once for the group and shared by companies." }),
+  d("admin", "group", "group", { key: "group.branches", title: "Branch Location", path: "admin/group-branches", resource: "admin.company", icon: MapPin, groupOnly: true, description: "Branch locations of the companies, each kept by its own company." }),
   // Administration (company-wide rights only)
   d("admin", "admin", "company", { key: "admin.company", title: "Company settings", path: "admin/company", resource: "admin.company", icon: Building2, description: "Legal details, numbering and defaults." }),
   d("admin", "admin", "company", { key: "admin.branches", title: "This company's branches", path: "admin/branches", resource: "admin.branch", icon: MapPin, description: "Branches, plants, warehouses and stores." }),
