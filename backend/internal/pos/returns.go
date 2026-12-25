@@ -664,6 +664,21 @@ func (h *Handler) cancelReturn(w http.ResponseWriter, r *http.Request) {
 		if err := opscope.CheckReady(q.ctx, tx, q.company, branch, "This store"); err != nil {
 			return err
 		}
+		need, err := stock.POSReturnNeed(q.ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		var branchName string
+		if err := tx.QueryRow(q.ctx, `SELECT name FROM branches WHERE id = $1`, branch).Scan(&branchName); err != nil {
+			return err
+		}
+		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: branch, BranchName: branchName,
+			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, branch),
+		}, need)
+		if err != nil {
+			return issueErr(err)
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pos_returns SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(), cancel_reason = $3 WHERE id = $1`,
 			id, q.p.UserID, reason); err != nil {
 			return err
@@ -674,7 +689,11 @@ func (h *Handler) cancelReturn(w http.ResponseWriter, r *http.Request) {
 		if err := stock.POSReturn(q.ctx, tx, id, q.p.UserID, true); err != nil {
 			return err
 		}
-		q.audit(tx, "pos.return_cancelled", "pos_return", id.String(), map[string]any{"number": no, "reason": reason})
+		details := map[string]any{"number": no, "reason": reason}
+		if overrode {
+			details["negativeStockOverride"] = true
+		}
+		q.audit(tx, "pos.return_cancelled", "pos_return", id.String(), details)
 		return nil
 	})
 	if err != nil {

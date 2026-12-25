@@ -7,7 +7,7 @@ import { useMutation } from "@tanstack/react-query";
 import { ArrowLeft, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { amountInWords, formatAmount, gstTotal, trimZeros, usePurchase, usePurchaseCall, type BillPrint } from "@/lib/purchase";
+import { amountInWords, formatAmount, gstTotal, taxLabel, taxRateHeading, trimZeros, usesGST, usePurchase, usePurchaseCall, type BillPrint } from "@/lib/purchase";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Alert } from "@/components/ui/display";
@@ -170,14 +170,18 @@ function PaperVoucher({ d, copy }: { d: BillPrint; copy: number }) {
               <th className={cn(th, "text-right")}>Rate</th>
               <th className={cn(th, "text-right")}>Disc %</th>
               <th className={cn(th, "text-right")}>Taxable</th>
-              <th className={cn(th, "text-right")}>GST %</th>
+              <th className={cn(th, "text-right")}>{taxRateHeading(b.supplierInvoiceDate)} %</th>
               {intra ? (
-                <>
-                  <th className={cn(th, "text-right")}>CGST</th>
-                  <th className={cn(th, "text-right")}>SGST</th>
-                </>
+                usesGST(b.supplierInvoiceDate) ? (
+                  <>
+                    <th className={cn(th, "text-right")}>CGST</th>
+                    <th className={cn(th, "text-right")}>SGST</th>
+                  </>
+                ) : (
+                  <th className={cn(th, "text-right")}>VAT</th>
+                )
               ) : (
-                <th className={cn(th, "text-right")}>IGST</th>
+                <th className={cn(th, "text-right")}>{taxLabel(b.supplierInvoiceDate, false)}</th>
               )}
               <th className={cn(th, "text-right")}>Amount</th>
             </tr>
@@ -196,10 +200,14 @@ function PaperVoucher({ d, copy }: { d: BillPrint; copy: number }) {
                 <td className={cn(td, "text-right")}>{formatAmount(l.taxable)}</td>
                 <td className={cn(td, "text-right")}>{trimZeros(l.gstRate)}</td>
                 {intra ? (
-                  <>
+                  usesGST(b.supplierInvoiceDate) ? (
+                    <>
+                      <td className={cn(td, "text-right")}>{formatAmount(l.cgst)}</td>
+                      <td className={cn(td, "text-right")}>{formatAmount(l.sgst)}</td>
+                    </>
+                  ) : (
                     <td className={cn(td, "text-right")}>{formatAmount(l.cgst)}</td>
-                    <td className={cn(td, "text-right")}>{formatAmount(l.sgst)}</td>
-                  </>
+                  )
                 ) : (
                   <td className={cn(td, "text-right")}>{formatAmount(l.igst)}</td>
                 )}
@@ -235,13 +243,13 @@ function PaperVoucher({ d, copy }: { d: BillPrint; copy: number }) {
           <table className="w-full border-collapse self-start">
             <tbody>
               <Sum label="Taxable value" value={b.subtotal} />
-              {intra ? (
+              {usesGST(b.supplierInvoiceDate) && intra ? (
                 <>
                   <Sum label="CGST" value={b.cgst} />
                   <Sum label="SGST" value={b.sgst} />
                 </>
               ) : (
-                <Sum label="IGST" value={b.igst} />
+                <Sum label={taxLabel(b.supplierInvoiceDate, intra)} value={intra ? b.cgst : b.igst} />
               )}
               {b.reverseCharge && gst !== "0.00" && <Sum label="Less GST on reverse charge" value={`-${gst}`} />}
               <Sum label="Round off" value={b.roundOff} />

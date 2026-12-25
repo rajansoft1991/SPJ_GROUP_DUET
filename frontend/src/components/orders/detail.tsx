@@ -16,7 +16,10 @@ import {
   ORDER_KINDS,
   orderHref,
   parseFixed,
+  taxLabel,
+  taxRateHeading,
   trimZeros,
+  usesGST,
   useOrders,
   useOrdersCall,
   type DocLink,
@@ -236,7 +239,7 @@ function Detail({ k, o }: { k: OrderKind; o: Order }) {
               <Row label="Place of supply" value={`${o.placeOfSupplyName} (${o.placeOfSupply})`} />
               <Row
                 label="Tax"
-                value={`${o.placeOfSupply === "96" ? "Export · IGST" : intra ? "CGST + SGST" : "IGST"}${o.reverseCharge ? " · reverse charge" : ""}`}
+                value={`${o.placeOfSupply === "96" ? "Export · IGST" : taxLabel(o.orderDate, intra)}${o.reverseCharge ? " · reverse charge" : ""}`}
               />
               <Row label={purchase ? "Receiving branch" : "Branch"} value={o.branch.name} />
               <Row label="Line of business" value={o.businessType.name} />
@@ -263,7 +266,7 @@ function Detail({ k, o }: { k: OrderKind; o: Order }) {
                   <th className="px-2 py-2.5 text-right font-medium">Qty</th>
                   <th className="px-2 py-2.5 text-right font-medium">Rate</th>
                   <th className="px-2 py-2.5 text-right font-medium">Taxable</th>
-                  <th className="px-2 py-2.5 text-right font-medium">GST</th>
+                  <th className="px-2 py-2.5 text-right font-medium">{taxRateHeading(o.orderDate)}</th>
                   <th className="px-4 py-2.5 text-right font-medium">Total</th>
                 </tr>
               </thead>
@@ -306,13 +309,13 @@ function Detail({ k, o }: { k: OrderKind; o: Order }) {
             </div>
             <div className="space-y-1.5 text-sm">
               <Total label="Taxable value" value={o.subtotal} />
-              {intra ? (
+              {usesGST(o.orderDate) && intra ? (
                 <>
                   <Total label="CGST" value={o.cgst} />
                   <Total label="SGST" value={o.sgst} />
                 </>
               ) : (
-                <Total label="IGST" value={o.igst} />
+                <Total label={taxLabel(o.orderDate, intra)} value={intra ? o.cgst : o.igst} />
               )}
               {o.reverseCharge && <Total label="Less GST under reverse charge" value={formatFixed(-gst, 2)} muted />}
               <Total label="Round off" value={o.roundOff} muted />

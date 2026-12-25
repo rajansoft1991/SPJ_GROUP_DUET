@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
@@ -115,15 +116,15 @@ func (in *billInput) parse() (*parsedBill, map[string]string) {
 		f["supplierInvoiceDate"] = "Enter the date of the supplier's invoice."
 	} else if p.invDate.After(today) {
 		f["supplierInvoiceDate"] = "A supplier's invoice cannot be dated in the future."
-	} else if today.Sub(p.invDate) > 3*366*24*time.Hour {
-		f["supplierInvoiceDate"] = "Use a date within the last three years."
+	} else if tax.BeforeBooksStart(p.invDate) {
+		f["supplierInvoiceDate"] = "Use a date on or after 1 January 2008."
 	}
 	if p.billDate, err = time.Parse(tax.DateLayout, in.BillDate); err != nil {
 		f["billDate"] = "Enter the date to book the bill on."
 	} else if p.billDate.After(today) {
 		f["billDate"] = "A bill cannot be booked on a future date."
-	} else if today.Sub(p.billDate) > 3*366*24*time.Hour {
-		f["billDate"] = "Use a date within the last three years."
+	} else if tax.BeforeBooksStart(p.billDate) {
+		f["billDate"] = "Use a date on or after 1 January 2008."
 	} else if f["supplierInvoiceDate"] == "" && p.billDate.Before(p.invDate) {
 		f["billDate"] = "A bill cannot be booked before the date of the supplier's invoice."
 	}
@@ -292,7 +293,7 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedBill, action authz.Action,
 				return invalid(map[string]string{fmt.Sprintf("lines.%d.description", i): "This item is not in this company's list."})
 			}
 		}
-		p.amounts[i] = tax.ComputeLine(l.qty, l.rate, l.disc, l.gstBps, p.intra)
+		p.amounts[i] = tax.ComputeLineOn(p.invDate, l.qty, l.rate, l.disc, l.gstBps, p.intra)
 	}
 	p.totals = tax.ComputeTotalsRC(p.amounts, p.in.ReverseCharge)
 	return checkReceipt(q, tx, p, self)
@@ -599,7 +600,10 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 			q.company, s.branch, resBill, fy).Scan(&n); err != nil {
 			return err
 		}
-		number = fmt.Sprintf("%s/PB/%s/%04d", branchCode, fy, n)
+		number, err = codes.IssueNumber(branchCode, "PI", fy, n, s.date, fmt.Sprintf("%s/PB/%s/%04d", branchCode, fy, n))
+		if err != nil {
+			return conflict("number_refused", err.Error())
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE purchase_bills SET status = 'posted', bill_no = $2, posted_by = $3, posted_at = now(),
 			version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
 			return err
@@ -662,6 +666,19 @@ func (h *Handler) cancelBill(w http.ResponseWriter, r *http.Request) {
 			return err
 		} else if len(notes) > 0 {
 			return conflict("has_notes", "Approved notes reduce this bill ("+strings.Join(notes, ", ")+"). Cancel them before cancelling the bill.")
+		}
+		need, err := stock.BillCancelNeed(q.ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID, Hard: true,
+		}, need); err != nil {
+			var short *stock.ShortError
+			if errors.As(err, &short) {
+				return conflict("short_stock", "This bill cannot be cancelled because the goods are no longer all at "+s.branchNm+". Correct it with a debit note.")
+			}
+			return err
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE purchase_bills SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(),
 			cancel_reason = $3, version = version + 1 WHERE id = $1`, id, q.p.UserID, in.Reason); err != nil {

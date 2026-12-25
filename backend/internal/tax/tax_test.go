@@ -56,6 +56,24 @@ func TestComputeLine(t *testing.T) {
 	}
 }
 
+func TestComputeLineVATBeforeGST(t *testing.T) {
+	vatDay := time.Date(2017, 6, 30, 0, 0, 0, 0, time.UTC)
+	gstDay := time.Date(2017, 7, 1, 0, 0, 0, 0, time.UTC)
+	// 2 x 1,450.00 at 18% within the state: VAT 522.00, no SGST split
+	l := ComputeLineOn(vatDay, 2000, 145000, 0, 1800, true)
+	if l.Taxable != 290000 || l.CGST != 52200 || l.SGST != 0 || l.IGST != 0 || l.Total != 342200 {
+		t.Errorf("vat intra: %+v", l)
+	}
+	l = ComputeLineOn(vatDay, 2000, 145000, 0, 1800, false)
+	if l.IGST != 52200 || l.CGST != 0 || l.SGST != 0 || l.Total != 342200 {
+		t.Errorf("cst inter: %+v", l)
+	}
+	l = ComputeLineOn(gstDay, 2000, 145000, 0, 1800, true)
+	if l.CGST != 26100 || l.SGST != 26100 || l.IGST != 0 {
+		t.Errorf("gst from 1 July 2017: %+v", l)
+	}
+}
+
 func TestTotalsRoundToRupee(t *testing.T) {
 	// 9.99 + 0.25 + 0.25 = 10.49, so 10.00 with -0.49 round off
 	tot := ComputeTotals([]Line{ComputeLine(3000, 333, 0, 500, true)})

@@ -227,13 +227,14 @@ func TestUnitSharedAcrossCompaniesYearsAndBranch(t *testing.T) {
 		var unit uuid.UUID
 		var fy string
 		if err := w.pool.QueryRow(ctx, `
-			SELECT u.id, split_part(d.doc_no, '/', 3) FROM stock_docs d
+			SELECT u.id, d.doc_no FROM stock_docs d
 			  JOIN stock_doc_lines l ON l.doc_id = d.id JOIN items i ON i.id = l.item_id
 			  JOIN companies c ON c.id = d.company_id
 			  JOIN units_of_measure u ON u.group_id = c.group_id AND u.code = i.unit
 			 WHERE d.id = $1 AND d.status = 'posted'`, id).Scan(&unit, &fy); err != nil {
 			t.Fatalf("document %s: %v", number, err)
 		}
+		fy = stockDocYear(fy)
 		if unit != brl.ID {
 			t.Fatalf("document %s resolves to unit %s, want the one definition %s", number, unit, brl.ID)
 		}
@@ -402,4 +403,16 @@ func TestUnitSharedAcrossCompaniesYearsAndBranch(t *testing.T) {
 	if u := unitIn(t, out, "BRL"); u == nil || u["name"] != "Barrels of group B" {
 		t.Fatalf("group A's rename reached group B: %v", u)
 	}
+}
+
+// stockDocYear reads the financial year from a stock document number in either series:
+// BRX1/SA/2526/0001 or BRX1SA2526000001.
+func stockDocYear(number string) string {
+	if parts := strings.Split(number, "/"); len(parts) == 4 {
+		return parts[2]
+	}
+	if len(number) == 16 {
+		return number[6:10]
+	}
+	return ""
 }

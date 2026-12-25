@@ -25,13 +25,19 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/opscope"
+	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
 
 const (
 	resBOM   = "manufacturing.bom"
 	resOrder = "manufacturing.production_order"
+	// resCost is the same field-level right inventory uses: purchase prices, cost rates and stock values.
+	resCost = "inventory.cost"
 )
+
+// seesCost: the caller may see BOM rates, overhead and production costs.
+func (q *req) seesCost() bool { return anywhere(q.scope, resCost, authz.View) }
 
 type Handler struct {
 	pool *pgxpool.Pool
@@ -229,6 +235,18 @@ func forbidden(msg string) error {
 
 func conflict(code, msg string) error {
 	return &clientError{status: http.StatusConflict, code: code, message: msg}
+}
+
+func issueErr(err error) error {
+	var short *stock.ShortError
+	if errors.As(err, &short) {
+		return conflict("short_stock", short.Msg)
+	}
+	var ov stock.OverrideError
+	if errors.As(err, &ov) {
+		return forbidden(ov.Error())
+	}
+	return err
 }
 
 func urlID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, bool) {

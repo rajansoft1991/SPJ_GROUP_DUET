@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
@@ -148,6 +149,9 @@ func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []row{}
 	for _, x := range list {
+		if !q.seesCost() {
+			hideOrder(&x)
+		}
 		out = append(out, row{x, q.orderCan(x)})
 	}
 	view, err := h.branches(q, resOrder, authz.View)
@@ -194,6 +198,9 @@ func (h *Handler) orderOptions(w http.ResponseWriter, r *http.Request) {
 			if b.Lines, err = loadBOMLines(q, tx, b.ID); err != nil {
 				return err
 			}
+			if !q.seesCost() {
+				hideBOMOption(&b)
+			}
 			boms = append(boms, b)
 		}
 		return nil
@@ -221,6 +228,9 @@ func (h *Handler) lookupOrderItems(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, r, err)
 		return
+	}
+	if !q.seesCost() {
+		hideItems(items)
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -318,6 +328,15 @@ func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, r, err)
 		return
+	}
+	if !q.seesCost() {
+		hideOrder(&x)
+		for i := range lines {
+			hideOrderLine(&lines[i])
+		}
+		for i := range outputs {
+			hideOutput(&outputs[i])
+		}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"order": x, "lines": lines, "outputs": outputs, "can": q.orderCan(x), "company": company})
 }
@@ -612,7 +631,13 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 				return errReplay
 			}
 		}
+		if !q.seesCost() {
+			p.overheadGiven = false
+		}
 		if err := h.resolve(q, tx, &p); err != nil {
+			return err
+		}
+		if err := keepOrderCosts(q, tx, nil, &p); err != nil {
 			return err
 		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
@@ -698,6 +723,9 @@ func (h *Handler) updateOrder(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolve(q, tx, &p); err != nil {
 			return err
 		}
+		if err := keepOrderCosts(q, tx, &id, &p); err != nil {
+			return err
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
@@ -753,8 +781,9 @@ func (h *Handler) deleteOrder(w http.ResponseWriter, r *http.Request) {
 }
 
 type actionInput struct {
-	Version int    `json:"version"`
-	Reason  string `json:"reason"`
+	Version               int    `json:"version"`
+	Reason                string `json:"reason"`
+	OverrideNegativeStock bool   `json:"overrideNegativeStock"`
 }
 
 // shortage lists what the branch lacks: each item with what it has and what is needed.
@@ -849,12 +878,12 @@ func (h *Handler) completeOrder(w http.ResponseWriter, r *http.Request) {
 			x.branch).Scan(&branchName, &branchCode, &startMonth); err != nil {
 			return err
 		}
-		short, err := shortage(q, tx, x.branch, need)
+		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: x.branch, BranchName: branchName,
+			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, x.branch),
+		}, need)
 		if err != nil {
-			return err
-		}
-		if len(short) > 0 {
-			return conflict("short_stock", fmt.Sprintf("Not enough stock at %s: %s.", branchName, strings.Join(short, "; ")))
+			return issueErr(err)
 		}
 		fy := tax.FiscalYear(x.date, startMonth)
 		if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, $3, $4)
@@ -867,7 +896,11 @@ func (h *Handler) completeOrder(w http.ResponseWriter, r *http.Request) {
 			q.company, x.branch, resOrder, fy).Scan(&n); err != nil {
 			return err
 		}
-		number = fmt.Sprintf("%s/PRD/%s/%04d", branchCode, fy, n)
+		issued, nerr := codes.IssueNumber(branchCode, "PD", fy, n, x.date, fmt.Sprintf("%s/PRD/%s/%04d", branchCode, fy, n))
+		if nerr != nil {
+			return conflict("number_refused", nerr.Error())
+		}
+		number = issued
 		if _, err := tx.Exec(q.ctx, `UPDATE production_orders SET status = 'completed', order_no = $2, completed_by = $3, completed_at = now(),
 			version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
 			return err
@@ -887,14 +920,22 @@ func (h *Handler) completeOrder(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.Production(q.ctx, tx, id, q.p.UserID); err != nil {
 			return err
 		}
-		q.audit(tx, "manufacturing.production_order_completed", "production_order", id.String(), map[string]any{"number": number, "cost": total})
+		details := map[string]any{"number": number, "cost": total}
+		if overrode {
+			details["negativeStockOverride"] = true
+		}
+		q.audit(tx, "manufacturing.production_order_completed", "production_order", id.String(), details)
 		return nil
 	})
 	if err != nil {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"id": id, "number": number, "totalCost": total})
+	out := map[string]any{"id": id, "number": number}
+	if q.seesCost() {
+		out["totalCost"] = total
+	}
+	httpx.JSON(w, http.StatusOK, out)
 }
 
 func (h *Handler) cancelOrder(w http.ResponseWriter, r *http.Request) {

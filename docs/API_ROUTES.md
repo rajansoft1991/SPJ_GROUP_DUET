@@ -12,12 +12,12 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-499 routes are registered under /api/v1; 21 are in the contract. 0 frontend call sites name a path whose module could not be worked out and are not checked.
+500 routes are registered under /api/v1; 21 are in the contract. 0 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
 | auth | 8 | 8 | 8 |
-| c/admin | 61 | 0 | 56 |
+| c/admin | 62 | 0 | 57 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
 | c/hr | 21 | 0 | 18 |
@@ -64,6 +64,7 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/admin/company/einvoice` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
 | PUT | `/c/{companyID}/admin/company/ewaybill` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
 | PUT | `/c/{companyID}/admin/company/modules` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
+| PUT | `/c/{companyID}/admin/company/negative-stock` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
 | GET | `/c/{companyID}/admin/grant-options` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
 | POST | `/c/{companyID}/admin/grants` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts, components/admin/user-detail.tsx |
 | DELETE | `/c/{companyID}/admin/grants/{grantID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/admin/organisation.tsx, components/admin/user-detail.tsx |

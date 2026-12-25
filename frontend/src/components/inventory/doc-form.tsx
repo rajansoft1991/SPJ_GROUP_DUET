@@ -34,6 +34,7 @@ import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { useTrackedChanges } from "@/lib/unsaved";
 import { refusedText, startBranch, useBranchGuard, useKeepOpen, withOwnBranch } from "@/lib/form-context";
+import { usesGST } from "@/lib/documents";
 import { KeepOpen } from "@/components/documents/shared";
 import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
 import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
@@ -160,8 +161,9 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
   const from = options.branches.find((b) => b.id === branchId);
   const to = options.toBranches?.find((b) => b.id === toBranchId);
   const otherState = transfer && !!from && !!to && from.stateCode !== to.stateCode;
-  /** A branch in the transfer has no GSTIN for its state, which a tax invoice to another state needs. */
-  const missingGstin = otherState ? [from, to].find((b) => !b.hasGstin) : undefined;
+  const gstSupply = otherState && usesGST(date);
+  /** A branch in the transfer has no GSTIN for its state, which a GST tax invoice to another state needs. */
+  const missingGstin = gstSupply ? [from, to].find((b) => !b.hasGstin) : undefined;
   const canApprove = !!branchId && can(perms, k.resource, "APPROVE", branchId);
   const opening = reason === "opening";
 
@@ -282,7 +284,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
           title={transfer ? "Where the goods go" : "What changes"}
           description={
             transfer
-              ? "Within a state the goods go on a delivery challan. To a branch in another state they go on a tax invoice with integrated tax at each item's GST rate, which needs the GSTIN of both branches."
+              ? "Within a state the goods go on a delivery challan. From 1 July 2017, goods to a branch in another state go on a tax invoice with integrated tax at each item's GST rate, which needs the GSTIN of both branches. Before that day an interstate transfer is a stock movement with no tax invoice."
               : "Lines that add stock raise the branch's stock; lines that remove it lower it, on approval."
           }
         />
@@ -319,9 +321,11 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
                   : undefined)
               }
               hint={
-                otherState && !missingGstin
+                gstSupply && !missingGstin
                   ? `${to?.name} is in ${stateName(to?.stateCode ?? "")}: on approval this becomes a tax invoice with IGST, which ${to?.name} takes as input credit when it receives the goods.`
-                  : undefined
+                  : otherState && !usesGST(date)
+                    ? `${to?.name} is in ${stateName(to?.stateCode ?? "")}: before 1 July 2017 this is a stock transfer with no tax invoice.`
+                    : undefined
               }
             >
               <Select id="sd-to" required value={toBranchId} aria-invalid={!!errors.toBranchId || !!missingGstin} onChange={(e) => setToBranchId(e.target.value)}>
@@ -564,7 +568,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
             )}
             {transfer && from && to && (
               <p className="text-[0.75rem] text-muted-foreground">
-                {otherState ? "IGST at each item's rate is added on approval." : "Delivery challan, no tax."}
+                {gstSupply ? "IGST at each item's rate is added on approval." : "Delivery challan, no tax."}
               </p>
             )}
             {transfer && from && to && (

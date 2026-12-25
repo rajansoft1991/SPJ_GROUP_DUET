@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
@@ -210,7 +211,7 @@ func (h *Handler) check(q *req, tx pgx.Tx, k *kind, p *parsedNote, action authz.
 		} else if l.qty > dl.qty {
 			bad[key+"quantity"] = fmt.Sprintf("The %s has %s %s on this line.", k.docLabel, tax.FormatFixed(dl.qty, tax.ScaleQty), dl.unit)
 		}
-		a := tax.ComputeLine(l.qty, l.rate, dl.disc, dl.gst, d.intra)
+		a := tax.ComputeLineOn(d.date, l.qty, l.rate, dl.disc, dl.gst, d.intra)
 		if left := dl.taxable - dl.usedTaxable; a.Taxable > left {
 			bad[key+"rate"] = fmt.Sprintf("This would take off %s, but only %s of the line's value is left to credit.", tax.Money(a.Taxable), tax.Money(left))
 		}
@@ -455,6 +456,13 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		var in struct {
+			Version               int  `json:"version"`
+			OverrideNegativeStock bool `json:"overrideNegativeStock"`
+		}
+		if !httpx.Decode(w, r, &in) {
+			return
+		}
 		q := begin(r)
 		var number string
 		err := h.tx(q, k.resource, authz.Approve, func(tx pgx.Tx) error {
@@ -510,10 +518,27 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 				q.company, s.branch, k.resource, fy).Scan(&n); err != nil {
 				return err
 			}
-			number = fmt.Sprintf("%s/%s/%s/%04d", branchCode, k.prefix, fy, n)
+			number, err = codes.IssueNumber(branchCode, k.prefix, fy, n, s.date, fmt.Sprintf("%s/%s/%s/%04d", branchCode, k.prefix, fy, n))
+			if err != nil {
+				return conflict("number_refused", err.Error())
+			}
 			if _, err := tx.Exec(q.ctx, `UPDATE notes SET status = 'posted', note_no = $2, posted_by = $3, posted_at = now(),
 				version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
 				return err
+			}
+			overrode := false
+			if k.resource == "purchase.debit_note" && s.reason == "return" {
+				need, err := stock.DebitReturnNeed(q.ctx, tx, id)
+				if err != nil {
+					return err
+				}
+				overrode, err = stock.CheckIssue(q.ctx, tx, stock.Issue{
+					Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID,
+					Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+				}, need)
+				if err != nil {
+					return issueErr(err)
+				}
 			}
 			if err := stock.Note(q.ctx, tx, id, q.p.UserID, false); err != nil {
 				return err
@@ -525,8 +550,11 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 				s.docID, s.total); err != nil {
 				return err
 			}
-			q.audit(tx, k.resource+"_approved", id.String(), map[string]any{"number": number, k.docLabel: p.doc.number,
-				"party": s.party, "total": s.total})
+			details := map[string]any{"number": number, k.docLabel: p.doc.number, "party": s.party, "total": s.total}
+			if overrode {
+				details["negativeStockOverride"] = true
+			}
+			q.audit(tx, k.resource+"_approved", id.String(), details)
 			return nil
 		})
 		if err != nil {
@@ -544,7 +572,8 @@ func (h *Handler) cancel(k *kind) http.HandlerFunc {
 			return
 		}
 		var in struct {
-			Reason string `json:"reason"`
+			Reason                string `json:"reason"`
+			OverrideNegativeStock bool   `json:"overrideNegativeStock"`
 		}
 		if !httpx.Decode(w, r, &in) {
 			return
@@ -582,6 +611,20 @@ func (h *Handler) cancel(k *kind) http.HandlerFunc {
 				cancel_reason = $3, version = version + 1 WHERE id = $1`, id, q.p.UserID, in.Reason); err != nil {
 				return err
 			}
+			overrode := false
+			if k.resource == "sales.credit_note" && s.reason == "return" {
+				need, err := stock.CreditCancelNeed(q.ctx, tx, id)
+				if err != nil {
+					return err
+				}
+				overrode, err = stock.CheckIssue(q.ctx, tx, stock.Issue{
+					Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID,
+					Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+				}, need)
+				if err != nil {
+					return issueErr(err)
+				}
+			}
 			if err := stock.Note(q.ctx, tx, id, q.p.UserID, true); err != nil {
 				return err
 			}
@@ -592,7 +635,11 @@ func (h *Handler) cancel(k *kind) http.HandlerFunc {
 				s.docID, s.total); err != nil {
 				return err
 			}
-			q.audit(tx, k.resource+"_cancelled", id.String(), map[string]any{"number": *s.number, "party": s.party, "reason": in.Reason})
+			details := map[string]any{"number": *s.number, "party": s.party, "reason": in.Reason}
+			if overrode {
+				details["negativeStockOverride"] = true
+			}
+			q.audit(tx, k.resource+"_cancelled", id.String(), details)
 			return nil
 		})
 		if err != nil {

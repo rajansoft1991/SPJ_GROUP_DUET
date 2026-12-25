@@ -311,7 +311,7 @@ func (f *f24Fixture) seed() {
 			"invoiceDate": today, "dueDate": today, "reference": mark, "notes": mark,
 			"lines": []map[string]any{{"itemId": item, "description": mark, "hsn": "7306", "unit": "NOS", "quantity": "1", "rate": rate, "gstRate": "0"}}}, nil)
 		id := must(st, b, "invoice "+mark)
-		st, b = call(t, admin, f.ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{}, nil)
+		st, b = call(t, admin, f.ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{"overrideNegativeStock": true}, nil)
 		must(st, b, "approve "+mark)
 		return id
 	}

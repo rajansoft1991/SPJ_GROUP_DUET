@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Alert } from "@/components/ui/display";
 import { useCompany } from "@/components/shell/context";
-import { formatDate, Loaded, MfgPage } from "./shared";
+import { formatDate, Loaded, MfgPage, useSeesCost } from "./shared";
 
 const subscribe = () => () => {};
 const N = (n: number) => BigInt(n);
@@ -22,6 +22,7 @@ export function OrderPrintView({ orderId }: { orderId: string }) {
   const { href } = useCompany();
   const q = useMfg<OrderResponse>(`production/${orderId}`);
   const { call, refresh } = useMfgCall();
+  const seesCost = useSeesCost();
   const [copy, setCopy] = useState<number | null>(null);
   const inBrowser = useSyncExternalStore(subscribe, () => true, () => false);
 
@@ -54,7 +55,7 @@ export function OrderPrintView({ orderId }: { orderId: string }) {
           <>
             {d.order.status !== "completed" && (
               <Alert className="mx-auto mb-4 max-w-[210mm]" title={d.order.status === "draft" ? "This is a draft" : "This order is cancelled"}>
-                It prints marked as such{d.order.status === "draft" ? ", with estimated costs and no number" : ""}, and the copy is not counted.
+                It prints marked as such{d.order.status === "draft" ? (seesCost ? ", with estimated costs and no number" : " and no number") : ""}, and the copy is not counted.
               </Alert>
             )}
             <div className="mx-auto max-w-[210mm] overflow-x-auto rounded-sm shadow-lg ring-1 ring-black/5">
@@ -76,12 +77,13 @@ export function OrderPrintView({ orderId }: { orderId: string }) {
 
 function Paper({ d, copy }: { d: OrderResponse; copy: number }) {
   const o = d.order;
+  const seesCost = useSeesCost();
   const done = o.status === "completed";
   const draft = o.status === "draft";
   const th = "border border-neutral-400 px-1.5 py-1 font-semibold";
   const td = "border border-neutral-300 px-1.5 py-1 align-top";
-  const cost = (l: OrderResponse["lines"][number]) => (draft ? costOf(parseQty(l.qty) ?? N(0), l.item.rate) : (parseFixed(l.value, 2) ?? N(0)));
-  const material = d.lines.reduce((s, l) => s + cost(l), N(0));
+  const lineCost = (l: OrderResponse["lines"][number]) => (draft ? costOf(parseQty(l.qty) ?? N(0), l.item.rate) : (parseFixed(l.value, 2) ?? N(0)));
+  const material = d.lines.reduce((s, l) => s + lineCost(l), N(0));
   const overhead = parseFixed(o.overhead, 2) ?? N(0);
   const outputs = d.outputs ?? [];
   const byproducts = outputs.reduce((s, x) => s + (parseFixed(x.value, 2) ?? N(0)), N(0));
@@ -144,7 +146,7 @@ function Paper({ d, copy }: { d: OrderResponse; copy: number }) {
               <th className={cn(th, "w-6")}>#</th>
               <th className={cn(th, "text-left")}>Component</th>
               <th className={cn(th, "text-right")}>Quantity</th>
-              <th className={cn(th, "text-right")}>{draft ? "Estimated cost" : "Cost"}</th>
+              {seesCost && <th className={cn(th, "text-right")}>{draft ? "Estimated cost" : "Cost"}</th>}
               <th className={cn(th, "w-24")}>Issued by</th>
             </tr>
           </thead>
@@ -159,11 +161,12 @@ function Paper({ d, copy }: { d: OrderResponse; copy: number }) {
                 <td className={cn(td, "whitespace-nowrap text-right")}>
                   {trimZeros(l.qty)} {l.item.unit}
                 </td>
-                <td className={cn(td, "text-right")}>{formatAmount(cost(l))}</td>
+                {seesCost && <td className={cn(td, "text-right")}>{formatAmount(lineCost(l))}</td>}
                 <td className={td} />
               </tr>
             ))}
           </tbody>
+          {seesCost && (
           <tfoot>
             <tr>
               <td className={cn(td, "text-right")} colSpan={3}>
@@ -196,6 +199,7 @@ function Paper({ d, copy }: { d: OrderResponse; copy: number }) {
               <td className={td} />
             </tr>
           </tfoot>
+          )}
         </table>
 
         <section className="mt-3 space-y-2 break-inside-avoid">

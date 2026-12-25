@@ -6,7 +6,8 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Ban, BookOpen, CheckCircle2, Pencil, Printer, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
+import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
 import { can } from "@/lib/permissions";
 import {
   costOf,
@@ -28,7 +29,7 @@ import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/displa
 import { Field } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
-import { fieldErrors, formatDate, Loaded, MfgPage } from "./shared";
+import { fieldErrors, formatDate, Loaded, MfgPage, useSeesCost } from "./shared";
 import { OrderDialog } from "./orders";
 
 const N = (n: number) => BigInt(n);
@@ -49,23 +50,32 @@ type Dialog = "complete" | "delete" | "cancel" | "edit" | null;
 function Detail({ data }: { data: OrderResponse }) {
   const { order: o, lines, outputs, can: allowed } = data;
   const { href, perms } = useCompany();
+  const cost = useSeesCost();
   const router = useRouter();
   const { call, refresh } = useMfgCall();
   const [dialog, setDialog] = useState<Dialog>(null);
   const [reason, setReason] = useState("");
+  const [override, setOverride] = useState(false);
+  const mayOverride = canOverrideNegative(perms, o.branchId);
   const draft = o.status === "draft";
   const canJournal = can(perms, "finance.journal", "VIEW", null);
 
   const complete = useMutation({
-    mutationFn: () => call<{ number: string }>(`production/${o.id}/complete`, "POST", { version: o.version }),
+    mutationFn: () => call<{ number: string }>(`production/${o.id}/complete`, "POST", { version: o.version, overrideNegativeStock: override }),
     onSuccess: ({ number }) => {
       toast.success(`Production order ${number} completed.`);
       setDialog(null);
+      setOverride(false);
       refresh();
     },
     onError: (e) => {
+      if (isShortStock(e) && mayOverride && !override) {
+        setOverride(true);
+        return;
+      }
       toast.error(errorMessage(e), { duration: 10000 });
       setDialog(null);
+      setOverride(false);
     },
   });
   const remove = useMutation({
@@ -170,9 +180,9 @@ function Detail({ data }: { data: OrderResponse }) {
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label="Quantity made" value={`${trimZeros(o.qty)} ${o.item.unit}`} />
-        <Stat label={draft ? "Materials (estimate)" : "Materials at cost"} value={`₹${formatAmount(material)}`} />
-        <Stat label="Overhead" value={`₹${formatAmount(overhead)}`} />
-        <Stat label={draft ? "Total (estimate)" : "Total cost"} value={`₹${formatAmount(total)}`} hint={`₹${formatAmount(unit)} per ${o.item.unit}`} />
+        {cost && <Stat label={draft ? "Materials (estimate)" : "Materials at cost"} value={`₹${formatAmount(material)}`} />}
+        {cost && <Stat label="Overhead" value={`₹${formatAmount(overhead)}`} />}
+        {cost && <Stat label={draft ? "Total (estimate)" : "Total cost"} value={`₹${formatAmount(total)}`} hint={`₹${formatAmount(unit)} per ${o.item.unit}`} />}
       </div>
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
@@ -191,7 +201,7 @@ function Detail({ data }: { data: OrderResponse }) {
                   <th className="px-2 py-2.5 font-medium">Component</th>
                   <th className="px-2 py-2.5 text-right font-medium">Quantity used</th>
                   {draft && <th className="px-2 py-2.5 text-right font-medium">In stock now</th>}
-                  <th className="px-4 py-2.5 text-right font-medium">{draft ? "Estimated cost" : "Cost"}</th>
+                  {cost && <th className="px-4 py-2.5 text-right font-medium">{draft ? "Estimated cost" : "Cost"}</th>}
                 </tr>
               </thead>
               <tbody>
@@ -214,12 +224,15 @@ function Detail({ data }: { data: OrderResponse }) {
                         {shortOf(l) && <div className="text-[0.75rem]">Short</div>}
                       </td>
                     )}
-                    <td className="px-4 py-3 text-right tabular-nums">
-                      {formatAmount(draft ? costOf(parseQty(l.qty) ?? N(0), l.item.rate) : l.value)}
-                    </td>
+                    {cost && (
+                      <td className="px-4 py-3 text-right tabular-nums">
+                        {formatAmount(draft ? costOf(parseQty(l.qty) ?? N(0), l.item.rate) : l.value)}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
+              {cost && (
               <tfoot>
                 <tr className="border-t bg-muted/30">
                   <td colSpan={draft ? 4 : 3} className="px-4 py-2 text-right text-muted-foreground">
@@ -248,6 +261,7 @@ function Detail({ data }: { data: OrderResponse }) {
                   <td className="px-4 py-3 text-right text-base font-semibold tabular-nums">₹{formatAmount(total)}</td>
                 </tr>
               </tfoot>
+              )}
             </table>
           </div>
           {outputs.length > 0 && (
@@ -258,8 +272,8 @@ function Detail({ data }: { data: OrderResponse }) {
                     <th className="w-8 px-4 py-2.5 font-medium">#</th>
                     <th className="px-2 py-2.5 font-medium">By-product or scrap</th>
                     <th className="px-2 py-2.5 text-right font-medium">Quantity</th>
-                    <th className="px-2 py-2.5 text-right font-medium">Rate</th>
-                    <th className="px-4 py-2.5 text-right font-medium">Value</th>
+                    {cost && <th className="px-2 py-2.5 text-right font-medium">Rate</th>}
+                    {cost && <th className="px-4 py-2.5 text-right font-medium">Value</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -276,8 +290,8 @@ function Detail({ data }: { data: OrderResponse }) {
                       <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums">
                         {trimZeros(x.qty)} <span className="text-muted-foreground">{x.item.unit}</span>
                       </td>
-                      <td className="px-2 py-3 text-right tabular-nums">{x.rate}</td>
-                      <td className="px-4 py-3 text-right tabular-nums">{formatAmount(x.value)}</td>
+                      {cost && <td className="px-2 py-3 text-right tabular-nums">{x.rate}</td>}
+                      {cost && <td className="px-4 py-3 text-right tabular-nums">{formatAmount(x.value)}</td>}
                     </tr>
                   ))}
                 </tbody>
@@ -313,7 +327,9 @@ function Detail({ data }: { data: OrderResponse }) {
               <CardBody className="space-y-2 text-[0.8125rem] text-muted-foreground">
                 <p>
                   {o.status === "completed"
-                    ? `On completion the components left ${o.branch} at their average cost and the finished goods came in at ₹${formatAmount(unit)} each${byproducts > N(0) ? `, after taking off ₹${formatAmount(byproducts)} for the by-products and scrap brought into stock` : ""}. The overhead is credited to Production overheads absorbed.`
+                    ? cost
+                      ? `On completion the components left ${o.branch} at their average cost and the finished goods came in at ₹${formatAmount(unit)} each${byproducts > N(0) ? `, after taking off ₹${formatAmount(byproducts)} for the by-products and scrap brought into stock` : ""}. The overhead is credited to Production overheads absorbed.`
+                      : `On completion the components left ${o.branch} and the finished goods came in.`
                     : "Cancelling wrote the opposite stock movements and reversed the accounting entry, dated like the original."}
                 </p>
                 <div className="flex flex-wrap gap-2">
@@ -341,14 +357,14 @@ function Detail({ data }: { data: OrderResponse }) {
       <ConfirmDialog
         open={dialog === "complete"}
         onOpenChange={(v) => !v && setDialog(null)}
-        title="Complete this production order?"
-        confirmLabel="Complete"
+        title={override ? "Complete below zero?" : "Complete this production order?"}
+        confirmLabel={override ? "Override and complete" : "Complete"}
         loading={complete.isPending}
         onConfirm={() => complete.mutate()}
       >
+        {override && <p className="mb-2">{complete.error instanceof ApiError ? complete.error.message : "There is not enough stock."} You can complete anyway. The override is recorded.</p>}
         <p>
-          The components leave the stock of {o.branch} at their average cost and {trimZeros(o.qty)} {o.item.unit} of {o.item.name} come in on {formatDate(o.date)}, at the cost
-          of the components plus ₹{formatAmount(overhead)} overhead. The order gets the next production number of {o.branch} and is posted to the books.
+          The components leave the stock of {o.branch}{cost ? " at their average cost" : ""} and {trimZeros(o.qty)} {o.item.unit} of {o.item.name} come in on {formatDate(o.date)}{cost ? `, at the cost of the components plus ₹${formatAmount(overhead)} overhead` : ""}. The order gets the next production number of {o.branch} and is posted to the books.
         </p>
         <p>After that it cannot be edited, only cancelled.</p>
       </ConfirmDialog>

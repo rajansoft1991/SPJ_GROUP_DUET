@@ -206,6 +206,7 @@
   "gst_corrections": "accounting",
   "gst_credit_opening": "accounting",
   "gst_filings": "accounting",
+  "vat_regime": "accounting",
   "item_branch_levels": "inventory",
   "items": "inventory",
   "journal_entries": "ledger-engine",
@@ -257,6 +258,8 @@
   "stock_docs": "inventory",
   "stock_layers": "stock-engine",
   "stock_moves": "stock-engine",
+  "negative_stock_exemptions": "organisation",
+  "voucher_number_rewrites": "organisation",
   "suppliers": "purchase",
   "units_of_measure": "masters",
   "product_groups": "masters",
@@ -369,6 +372,7 @@
   "lib/form-context.ts": "identity",
   "lib/hr.ts": "hr",
   "lib/inventory.ts": "inventory",
+  "lib/negative-stock.ts": "inventory",
   "lib/list-dates.test.ts": "client-shell",
   "lib/list-dates.ts": "client-shell",
   "lib/manufacturing.ts": "inventory",
@@ -1419,7 +1423,8 @@
    "tables": [
     "branches",
     "business_types",
-    "companies"
+    "companies",
+    "voucher_number_rewrites"
    ]
   },
   {
@@ -1441,8 +1446,10 @@
    "to": "organisation",
    "via": "company, branch and business type context",
    "tables": [
+    "branch_business_types",
     "branches",
-    "companies"
+    "companies",
+    "negative_stock_exemptions"
    ]
   },
   {

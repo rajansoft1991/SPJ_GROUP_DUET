@@ -300,18 +300,19 @@ type saleLineInput struct {
 }
 
 type saleInput struct {
-	IdempotencyKey string          `json:"idempotencyKey"`
-	SessionID      string          `json:"sessionId"`
-	CustomerName   string          `json:"customerName"`
-	CustomerPhone  string          `json:"customerPhone"`
-	CustomerGSTIN  string          `json:"customerGstin"`
-	PlaceOfSupply  string          `json:"placeOfSupply"`
-	Lines          []saleLineInput `json:"lines"`
-	Cash           tax.Dec         `json:"cash"`
-	UPI            tax.Dec         `json:"upi"`
-	Card           tax.Dec         `json:"card"`
-	Tendered       tax.Dec         `json:"tendered"`
-	PaymentRef     string          `json:"paymentRef"`
+	IdempotencyKey        string          `json:"idempotencyKey"`
+	SessionID             string          `json:"sessionId"`
+	CustomerName          string          `json:"customerName"`
+	CustomerPhone         string          `json:"customerPhone"`
+	CustomerGSTIN         string          `json:"customerGstin"`
+	PlaceOfSupply         string          `json:"placeOfSupply"`
+	Lines                 []saleLineInput `json:"lines"`
+	Cash                  tax.Dec         `json:"cash"`
+	UPI                   tax.Dec         `json:"upi"`
+	Card                  tax.Dec         `json:"card"`
+	Tendered              tax.Dec         `json:"tendered"`
+	PaymentRef            string          `json:"paymentRef"`
+	OverrideNegativeStock bool            `json:"overrideNegativeStock"`
 }
 
 type saleLine struct {
@@ -324,11 +325,12 @@ type saleLine struct {
 	total                int64
 }
 
-// Compute works a line's tax back out of its GST-inclusive amount: the line total is quantity x
-// price less the discount; the taxable value is total x 100 / (100 + rate); the tax is the rest,
-// all IGST on an inter-state sale, otherwise split evenly between CGST and SGST (CGST takes the odd
-// paisa).
-func (l *saleLine) compute(inter bool) {
+// Compute works a line's tax back out of its tax-inclusive amount: the line total is quantity x
+// price less the discount; the taxable value is total x 100 / (100 + rate); the tax is the rest.
+// From 1 July 2017 the tax is IGST on an inter-state sale, otherwise split evenly between CGST and
+// SGST (CGST takes the odd paisa). Before that day it is CST across states, stored in IGST, or VAT
+// within the state, stored in CGST, with SGST zero.
+func (l *saleLine) compute(inter bool, date time.Time) {
 	gross := tax.MulDiv(l.qty, l.price, 1, 1000)
 	l.total = gross - tax.MulDiv(gross, l.discount, 1, 10000)
 	l.taxable = tax.MulDiv(l.total, 10000, 1, 10000+l.rate)
@@ -338,6 +340,10 @@ func (l *saleLine) compute(inter bool) {
 		return
 	}
 	l.igst = 0
+	if !tax.UsesGST(date) {
+		l.cgst, l.sgst = gst, 0
+		return
+	}
 	l.cgst = (gst + 1) / 2
 	l.sgst = gst - l.cgst
 }
@@ -519,7 +525,7 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 			if l.rate, err = tax.ParseFixed(rate, 2); err != nil {
 				return err
 			}
-			l.compute(inter)
+			l.compute(inter, today)
 			subtotal += l.taxable
 			cgst += l.cgst
 			sgst += l.sgst
@@ -565,6 +571,21 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		need, err := stock.POSNeed(q.ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		var branchName string
+		if err := tx.QueryRow(q.ctx, `SELECT name FROM branches WHERE id = $1`, branch).Scan(&branchName); err != nil {
+			return err
+		}
+		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: branch, BranchName: branchName,
+			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, branch),
+		}, need)
+		if err != nil {
+			return issueErr(err)
+		}
 		if err := stock.POSSale(q.ctx, tx, id, q.p.UserID, false); err != nil {
 			return err
 		}
@@ -572,8 +593,12 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		totalText = tax.Money(rounded)
-		q.audit(tx, "pos.sale_created", "pos_sale", id.String(), map[string]any{"number": no, "total": totalText, "lines": len(lines),
-			"cash": tax.Money(cash), "upi": tax.Money(upi), "card": tax.Money(card)})
+		details := map[string]any{"number": no, "total": totalText, "lines": len(lines),
+			"cash": tax.Money(cash), "upi": tax.Money(upi), "card": tax.Money(card)}
+		if overrode {
+			details["negativeStockOverride"] = true
+		}
+		q.audit(tx, "pos.sale_created", "pos_sale", id.String(), details)
 		return nil
 	})
 	var pgErr *pgconn.PgError
@@ -667,7 +692,8 @@ func (h *Handler) getSale(w http.ResponseWriter, r *http.Request) {
 }
 
 type cancelInput struct {
-	Reason string `json:"reason"`
+	Reason                string `json:"reason"`
+	OverrideNegativeStock bool   `json:"overrideNegativeStock"`
 }
 
 func (h *Handler) cancelSale(w http.ResponseWriter, r *http.Request) {

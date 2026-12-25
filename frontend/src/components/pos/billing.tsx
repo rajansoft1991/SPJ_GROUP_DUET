@@ -5,7 +5,9 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { CheckCircle2, Printer, ShoppingCart, Trash2, Wallet } from "lucide-react";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
+import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
+import { taxLabel, usesGST } from "@/lib/documents";
 import {
   formatAmount, formatFixed, lineMath, parseFixed, roundRupee, STATES, stateName, trimZeros, usePOS, usePOSCall,
   type CounterItem, type CounterResponse, type Session,
@@ -36,7 +38,7 @@ export function BillingView() {
     <POSPage
       resource="pos.sale"
       title="Bill at the counter"
-      description="Prices include GST. Scan or type an item code, or search by name."
+      description="Prices include tax. Scan or type an item code, or search by name."
       crumbs={[{ label: "POS sales", href: href("pos/sales") }, { label: "Bill at the counter" }]}
       actions={<SessionsLink />}
     >
@@ -69,8 +71,9 @@ function NoSession({ data }: { data: CounterResponse }) {
 }
 
 function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: Record<string, string> }) {
-  const { href } = useCompany();
+  const { href, perms } = useCompany();
   const { call, refresh } = usePOSCall();
+  const [override, setOverride] = useState(false);
   const [sessionId, setSessionId] = useState(sessions[0].id);
   const session = sessions.find((s) => s.id === sessionId) ?? sessions[0];
   const [lines, setLines] = useState<CartLine[]>([]);
@@ -88,7 +91,7 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
 
   const store = storeStates[session.branchId] ?? "";
   const inter = sendTo !== "" && sendTo !== store;
-  const maths = lines.map((l) => lineMath(l.qty, l.price, l.discount, l.item.gstRate, inter));
+  const maths = lines.map((l) => lineMath(l.qty, l.price, l.discount, l.item.gstRate, inter, session.date));
   const sum = maths.reduce((s, m) => s + (m?.total ?? ZERO), ZERO);
   const taxable = maths.reduce((s, m) => s + (m?.taxable ?? ZERO), ZERO);
   const gst = sum - taxable;
@@ -135,9 +138,11 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
         card: rupees(pay.card ?? ZERO),
         tendered: mode === "cash" || mode === "split" ? tendered : "",
         paymentRef: mode === "cash" ? "" : ref,
+        overrideNegativeStock: override,
       }),
     onSuccess: (r) => {
       setDone(r);
+      setOverride(false);
       toast.success(`Bill ${r.number} saved.`);
       setLines([]);
       setName("");
@@ -151,7 +156,15 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
       setKey(newKey());
       refresh();
     },
-    onError: (e) => toast.error(errorMessage(e)),
+    onError: (e) => {
+      if (isShortStock(e) && canOverrideNegative(perms, session.branchId) && !override) {
+        setOverride(true);
+        setKey(newKey());
+        return;
+      }
+      toast.error(errorMessage(e));
+      setOverride(false);
+    },
   });
   const errors = fieldErrors(save.error);
   const general = formError(save.error, [
@@ -308,14 +321,14 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
             <Field label="Mobile" htmlFor="pos-phone" error={errors.customerPhone} hint="Optional.">
               <Input id="pos-phone" inputMode="tel" maxLength={15} value={phone} onChange={(e) => setPhone(e.target.value)} />
             </Field>
-            <Field label="Buyer's GSTIN" htmlFor="pos-gstin" error={errors.customerGstin} hint="Optional. For a business buyer who claims input credit: the bill goes into GSTR-1 as B2B.">
+            <Field label="Buyer's GSTIN" htmlFor="pos-gstin" error={errors.customerGstin} hint={usesGST(session.date) ? "Optional. For a business buyer who claims input credit: the bill goes into GSTR-1 as B2B." : "Optional. GSTIN applies from 1 July 2017."}>
               <Input id="pos-gstin" maxLength={15} className="uppercase" value={gstin} onChange={(e) => setGstin(e.target.value.toUpperCase())} />
             </Field>
             <Field
               label="Goods delivered to"
               htmlFor="pos-send-to"
               error={errors.placeOfSupply}
-              hint={inter ? `Another state: the bill charges IGST.` : "A buyer who takes the goods at the counter pays CGST and SGST, whatever their state."}
+              hint={inter ? `Another state: the bill charges ${taxLabel(session.date, false)}.` : `A buyer who takes the goods at the counter pays ${taxLabel(session.date, true)}, whatever their state.`}
             >
               <Select id="pos-send-to" value={sendTo} onChange={(e) => setSendTo(e.target.value)}>
                 <option value="">Taken at the counter{store ? ` (${stateName(store)})` : ""}</option>
@@ -336,7 +349,7 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
           <dl className="space-y-1.5 text-sm">
             <Row label={`Items (${lines.length})`} value={formatAmount(sum)} />
             <Row label="Taxable value" value={formatAmount(taxable)} muted />
-            <Row label={inter ? "IGST" : "CGST + SGST"} value={formatAmount(gst)} muted />
+            <Row label={taxLabel(session.date, !inter)} value={formatAmount(gst)} muted />
             {roundOff !== ZERO && <Row label="Round off" value={formatAmount(roundOff)} muted />}
             <div className="flex items-baseline justify-between border-t pt-2">
               <dt className="font-semibold">Total</dt>
@@ -344,6 +357,11 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
             </div>
           </dl>
           {general && <Alert tone="error">{general}</Alert>}
+          {override && (
+            <Alert tone="error" title="Not enough stock">
+              {save.error instanceof ApiError ? save.error.message : "This bill would take stock below zero."} Save again to post anyway. The override is recorded.
+            </Alert>
+          )}
           <div role="radiogroup" aria-label="Paid by" className="grid grid-cols-4 gap-1 rounded-lg bg-muted p-1">
             {(["cash", "upi", "card", "split"] as const).map((m) => (
               <button

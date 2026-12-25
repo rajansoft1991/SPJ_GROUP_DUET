@@ -6,8 +6,10 @@ import { createPortal } from "react-dom";
 import { useMutation } from "@tanstack/react-query";
 import { Ban, BookOpen, Printer, Search, Undo2 } from "lucide-react";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
+import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
 import { can } from "@/lib/permissions";
+import { taxLabel, taxRateHeading, usesGST } from "@/lib/documents";
 import {
   formatAmount, formatFixed, RETURN_STATUS_LABEL, stateName, sumMoney, trimZeros, usePOS, usePOSCall,
   type ReturnResponse, type ReturnsResponse, type ReturnStatus,
@@ -160,14 +162,20 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
   const { call, refresh } = usePOSCall();
   const [cancelling, setCancelling] = useState(false);
   const [reason, setReason] = useState("");
+  const [override, setOverride] = useState(false);
+  const mayOverride = canOverrideNegative(perms, r.branchId);
   const inBrowser = useSyncExternalStore(subscribe, () => true, () => false);
   const inter = Number(r.igst) !== 0;
   const cancel = useMutation({
-    mutationFn: () => call<void>(`returns/${r.id}/cancel`, "POST", { reason }),
+    mutationFn: () => call<void>(`returns/${r.id}/cancel`, "POST", { reason, overrideNegativeStock: override }),
     onSuccess: () => {
       toast.success(`Return ${r.number} cancelled.`);
       setCancelling(false);
+      setOverride(false);
       refresh();
+    },
+    onError: (e) => {
+      if (isShortStock(e) && mayOverride && !override) setOverride(true);
     },
   });
   const cancelErrors = fieldErrors(cancel.error);
@@ -242,7 +250,7 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
                   <th className="px-2 py-2.5 text-right font-medium">Qty</th>
                   <th className="px-2 py-2.5 text-right font-medium">Price</th>
                   <th className="px-2 py-2.5 text-right font-medium">Taxable</th>
-                  <th className="px-2 py-2.5 text-right font-medium">GST</th>
+                  <th className="px-2 py-2.5 text-right font-medium">{taxRateHeading(r.date)}</th>
                   <th className="px-4 py-2.5 text-right font-medium">Amount</th>
                 </tr>
               </thead>
@@ -279,11 +287,13 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
           <CardBody>
             <dl className="space-y-1.5 text-sm text-muted-foreground">
               <Row label="Taxable value" value={r.subtotal} />
-              {inter ? <Row label="IGST" value={r.igst} /> : (
+              {inter ? <Row label={taxLabel(r.date, false)} value={r.igst} /> : usesGST(r.date) ? (
                 <>
                   <Row label="CGST" value={r.cgst} />
                   <Row label="SGST" value={r.sgst} />
                 </>
+              ) : (
+                <Row label="VAT" value={r.cgst} />
               )}
               {Number(r.roundOff) !== 0 && <Row label="Round off" value={r.roundOff} />}
               <div className="flex justify-between border-t pt-2 text-base font-semibold text-foreground">
@@ -315,10 +325,11 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
         onOpenChange={(v) => {
           if (!v) {
             setCancelling(false);
+            setOverride(false);
             cancel.reset();
           }
         }}
-        title={`Cancel ${r.number}?`}
+        title={override ? `Cancel ${r.number} below zero?` : `Cancel ${r.number}?`}
         description="The goods go out of stock again and the accounting entry is reversed. Take the money back from the customer first. The return number stays used."
         className="max-w-md"
         footer={
@@ -327,7 +338,7 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
               Keep it
             </Button>
             <Button variant="destructive" form="pos-return-cancel" type="submit" loading={cancel.isPending}>
-              Cancel return
+              {override ? "Override and cancel" : "Cancel return"}
             </Button>
           </>
         }
@@ -340,7 +351,8 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
             cancel.mutate();
           }}
         >
-          {cancel.error && !cancelErrors.reason && <Alert tone="error">{errorMessage(cancel.error)}</Alert>}
+          {override && <Alert tone="error">{cancel.error instanceof ApiError ? cancel.error.message : "There is not enough stock."} You can cancel anyway. The override is recorded.</Alert>}
+          {cancel.error && !cancelErrors.reason && !override && <Alert tone="error">{errorMessage(cancel.error)}</Alert>}
           <Field label="Reason" htmlFor="pos-return-cancel-reason" error={cancelErrors.reason} hint="Kept in the audit log.">
             <Textarea id="pos-return-cancel-reason" autoFocus required minLength={3} maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} />
           </Field>
@@ -400,10 +412,10 @@ function CreditNotePaper({ d }: { d: ReturnResponse }) {
       </div>
       {inter ? (
         <div className="flex justify-between">
-          <span>IGST</span>
+          <span>{taxLabel(r.date, false)}</span>
           <span>{formatAmount(r.igst)}</span>
         </div>
-      ) : (
+      ) : usesGST(r.date) ? (
         <>
           <div className="flex justify-between">
             <span>CGST</span>
@@ -414,6 +426,11 @@ function CreditNotePaper({ d }: { d: ReturnResponse }) {
             <span>{formatAmount(r.sgst)}</span>
           </div>
         </>
+      ) : (
+        <div className="flex justify-between">
+          <span>VAT</span>
+          <span>{formatAmount(r.cgst)}</span>
+        </div>
       )}
       <div className="flex justify-between text-[10pt] font-bold">
         <span>REFUND</span>

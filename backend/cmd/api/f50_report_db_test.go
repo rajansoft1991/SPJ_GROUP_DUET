@@ -159,6 +159,8 @@ func TestF50EntryVsReport(t *testing.T) {
 	}
 	cust := idOf(b)
 	today := time.Now().Format("2006-01-02")
+	openStock(t, admin, ts.URL, base, one, item, "10")
+	openStock(t, admin, ts.URL, base, two, item, "10")
 	invoice := func(br string) string {
 		t.Helper()
 		st, b := call(t, admin, ts.URL, "POST", base+"/sales/invoices", map[string]any{

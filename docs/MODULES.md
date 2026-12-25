@@ -277,7 +277,7 @@ flowchart TD
 **Accounting** (`accounting`, layer 4). Payments and allocations, bank reconciliation, manual journals, account maintenance, fiscal closing and GST credit opening.
 
 - Go packages: `internal/finance`
-- Tables: `bank_account_operators`, `bank_clearances`, `bank_reconciliations`, `company_financial_years`, `company_number_series`, `expense_allocation_lines`, `expense_allocations`, `fiscal_closings`, `gst_correction_applications`, `gst_correction_operations`, `gst_correction_targets`, `gst_corrections`, `gst_credit_opening`, `gst_filings`, `payment_allocations`, `payments`
+- Tables: `bank_account_operators`, `bank_clearances`, `bank_reconciliations`, `company_financial_years`, `company_number_series`, `expense_allocation_lines`, `expense_allocations`, `fiscal_closings`, `gst_correction_applications`, `gst_correction_operations`, `gst_correction_targets`, `gst_corrections`, `gst_credit_opening`, `gst_filings`, `payment_allocations`, `payments`, `vat_regime`
 - Frontend: `app/c/[companyId]/finance`, `components/finance`, `lib/finance.ts`
 
 **HR and payroll** (`hr`, layer 4). Employees, attendance, leave and payroll.
@@ -290,12 +290,12 @@ flowchart TD
 
 - Go packages: `internal/inventory`, `internal/manufacturing`
 - Tables: `bom_lines`, `boms`, `item_branch_levels`, `items`, `production_order_lines`, `production_order_outputs`, `production_orders`, `stock_doc_lines`, `stock_docs`
-- Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `components/inventory`, `components/manufacturing`, `lib/inventory.ts`, `lib/manufacturing.ts`
+- Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `components/inventory`, `components/manufacturing`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/negative-stock.ts`
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
 
 - Go packages: `internal/admin`, `internal/g7rehearsal`, `internal/recyclebin`
-- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `g7_branch_moves`, `g7_conversions`, `g7_owned`, `g7_review`, `g7_splits`, `locations`, `modules`, `number_series`
+- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `g7_branch_moves`, `g7_conversions`, `g7_owned`, `g7_review`, `g7_splits`, `locations`, `modules`, `negative_stock_exemptions`, `number_series`, `voucher_number_rewrites`
 - Frontend: `app/c/[companyId]/admin`, `components/admin`, `lib/admin.ts`, `lib/codes.test.ts`, `lib/codes.ts`, `lib/recyclebin.ts`
 
 **Purchase** (`purchase`, layer 4). Suppliers, goods receipts and purchase bills.
@@ -483,9 +483,9 @@ flowchart TD
 | sales | identity | users | user names on documents and audit views |
 | sales | inventory | items | item details and stock documents |
 | sales | ledger-engine | journal_entries | journal and account balances |
-| sales | organisation | branches, business_types, companies | company, branch and business type context |
+| sales | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
 | stock-engine | inventory | item_branch_levels, items, production_order_lines, production_order_outputs, production_orders, stock_doc_lines, stock_docs | stock sources: reads the documents it turns into stock moves |
-| stock-engine | organisation | branches, companies | company, branch and business type context |
+| stock-engine | organisation | branch_business_types, branches, companies, negative_stock_exemptions | company, branch and business type context |
 | stock-engine | purchase | goods_receipt_lines, goods_receipts, purchase_bill_lines, purchase_bills | stock sources: reads the documents it turns into stock moves |
 | stock-engine | sales | pos_return_lines, pos_returns, pos_sale_lines, pos_sales, sales_invoice_lines, sales_invoices | stock sources: reads the documents it turns into stock moves |
 | stock-engine | trade-documents | note_lines, notes | stock sources: reads the documents it turns into stock moves |

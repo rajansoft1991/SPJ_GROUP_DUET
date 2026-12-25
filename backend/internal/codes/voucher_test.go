@@ -55,63 +55,54 @@ func TestVoucherFiscalYearBoundary(t *testing.T) {
 	}
 }
 
-func TestVoucherCutoverStaysOff(t *testing.T) {
-	if VoucherCutoverActive() || CutoverDate != "" {
-		t.Fatal("cut-over is active without an owner date")
+func TestIssueNumberFromTheStart(t *testing.T) {
+	day := time.Date(2008, 4, 1, 0, 0, 0, 0, time.UTC)
+	got, err := IssueNumber("HOMB", "SI", "0809", 1, day, "HOMB/0809/0001")
+	if err != nil || got != "HOMBSI0809000001" {
+		t.Fatalf("2008 issue: %q %v", got, err)
 	}
-	got, err := FormatVoucher("HOMB", "SI", "2627", 9999)
-	if err != nil || got != "HOMBSI2627009999" {
-		t.Fatalf("9999: %q %v", got, err)
+	got, err = IssueNumber("MH3", "TI", "2627", 1, day, "MH3/TI/2627/0001")
+	if err != nil || got != "MH3/TI/2627/0001" {
+		t.Fatalf("legacy branch: %q %v", got, err)
 	}
-	got, err = FormatVoucher("HOMB", "SI", "2627", 10000)
-	if err != nil || got != "HOMBSI2627010000" {
-		t.Fatalf("10000: %q %v", got, err)
+	got, err = IssueNumber("CO", "JV", "2627", 1, day, "CO/JV/2627/0001")
+	if err != nil || got != "CO/JV/2627/0001" {
+		t.Fatalf("company common: %q %v", got, err)
 	}
-	got, err = FormatVoucher("HOMB", "SI", "2627", 99999)
-	if err != nil || got != "HOMBSI2627099999" {
-		t.Fatalf("99999: %q %v", got, err)
-	}
-	got, err = FormatVoucher("HOMB", "SI", "2627", 100000)
-	if err != nil || got != "HOMBSI2627100000" {
-		t.Fatalf("100000: %q %v", got, err)
+	if _, err := IssueNumber("HOMB", "SI", "2627", 1000000, day, "HOMB/2627/1000000"); err == nil {
+		t.Fatal("overflow was issued")
 	}
 }
 
-func TestVoucherOfflineProof(t *testing.T) {
-	if VoucherCutoverActive() || CutoverDate != "" {
-		t.Fatal("cut-over is active without an owner date")
+func TestRewriteLegacy(t *testing.T) {
+	cases := map[string]string{
+		"HOMB/2627/0001":     "HOMBSI2627000001",
+		"HOMB/CN/2627/0001":  "HOMBCN2627000001",
+		"HOMB/DN/2627/0001":  "HOMBDN2627000001",
+		"HOMB/TI/2627/0001":  "HOMBTI2627000001",
+		"HOMB/ST/2627/0001":  "HOMBST2627000001",
+		"HOMB/PB/2627/0001":  "HOMBPI2627000001",
+		"HOMB/GRN/2627/0001": "HOMBGR2627000001",
+		"HOMB/RV/2627/0001":  "HOMBRC2627000001",
+		"HOMB/PV/2627/0001":  "HOMBPY2627000001",
+		"HOMB/JV/2627/0001":  "HOMBJV2627000001",
+		"HOMB/C2627/00001":   "HOMBPS2627000001",
+		"HOMB/R2627/00001":   "HOMBPR2627000001",
+		"HOMB/S2627/0001":    "HOMBSE2627000001",
+		"HOMB/YE/2627":       "HOMBYE2627000001",
+		"HOMB/2627/10000":    "HOMBSI2627010000",
 	}
-	seen := map[string]string{}
-	for _, typ := range []string{"SI", "PI", "CN", "DN", "JV"} {
-		for _, serial := range []int{1, 9999, 10000, 99999, 100000, 999999} {
-			got, err := FormatVoucher("HOMB", typ, "2627", serial)
-			if err != nil || len(got) != 16 || got[:4] != "HOMB" || got[4:6] != typ || got[6:10] != "2627" {
-				t.Fatalf("%s %d: %q %v", typ, serial, got, err)
-			}
-			again, err := FormatVoucher("HOMB", typ, "2627", serial)
-			if err != nil || again != got {
-				t.Fatalf("retry %s", got)
-			}
-			if prev, ok := seen[got]; ok {
-				t.Fatalf("collision %s and %s", prev, got)
-			}
-			seen[got] = typ
+	for old, want := range cases {
+		got, ok := RewriteLegacy(old)
+		if !ok || got != want {
+			t.Fatalf("%s: %q %v", old, got, ok)
 		}
 	}
-	next, _ := FormatVoucher("HOMB", "SI", "2627", 9999)
-	wide, _ := FormatVoucher("HOMB", "SI", "2627", 10000)
-	if next != "HOMBSI2627009999" || wide != "HOMBSI2627010000" {
-		t.Fatalf("continuity %s %s", next, wide)
+	if _, ok := RewriteLegacy("MH3/TI/2627/0001"); ok {
+		t.Fatal("legacy three-character branch was rewritten")
 	}
-	year, _ := FormatVoucher("HOMB", "SI", "2728", 1)
-	if year != "HOMBSI2728000001" || year == wide {
-		t.Fatalf("fy %s", year)
-	}
-	if _, err := FormatVoucher("HOMB", "SI", "2627", 1000000); err == nil || !VoucherExhausted(1000000) {
-		t.Fatal("overflow")
-	}
-	if len("HOMB/CN/2627/0001") != 17 || len("HOMBSI2627000001") != 16 {
-		t.Fatal("live note stays 17 until cut-over; approved sample is 16")
+	if got, ok := RewriteLegacy("HOMBSI2627000001"); ok || got != "HOMBSI2627000001" {
+		t.Fatalf("already new: %q %v", got, ok)
 	}
 }
 

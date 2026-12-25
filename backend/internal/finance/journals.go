@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
@@ -107,8 +108,10 @@ func parseJournal(in *journalInput) (*parsedJournal, map[string]string) {
 	var err error
 	if p.date, err = time.Parse(tax.DateLayout, in.Date); err != nil {
 		f["date"] = "Enter the date."
-	} else if p.date.Sub(today) > 366*24*time.Hour || today.Sub(p.date) > 3*366*24*time.Hour {
-		f["date"] = "Use a date within the last three years."
+	} else if p.date.Sub(today) > 366*24*time.Hour {
+		f["date"] = "Use a date within the next year."
+	} else if tax.BeforeBooksStart(p.date) {
+		f["date"] = "Use a date on or after 1 January 2008."
 	}
 	p.narration, p.ref = strings.TrimSpace(in.Narration), strings.TrimSpace(in.Reference)
 	switch {
@@ -634,7 +637,11 @@ func (h *Handler) approveJournal(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		number = fmt.Sprintf("%s/%s/%s/%04d", s.branchCode, prefix, fy, n)
+		issued, nerr := codes.IssueNumber(s.branchCode, prefix, fy, n, s.date, fmt.Sprintf("%s/%s/%s/%04d", s.branchCode, prefix, fy, n))
+		if nerr != nil {
+			return conflict("number_refused", nerr.Error())
+		}
+		number = issued
 		if _, err := tx.Exec(q.ctx, `UPDATE journal_entries SET status = 'posted', entry_no = $2, posted_by = $3, posted_at = now(),
 			version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
 			return err

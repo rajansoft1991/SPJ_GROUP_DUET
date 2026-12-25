@@ -9,6 +9,7 @@ import { ArrowLeft, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { amountInWords, DOC_KIND, formatAmount, formatQty, rupees, useInventory, useInventoryCall, type StockDocKind, type StockDocPrint } from "@/lib/inventory";
+import { usesGST } from "@/lib/documents";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Alert } from "@/components/ui/display";
@@ -206,8 +207,8 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
               <th className={cn(th, "text-right")}>{transfer ? "Quantity" : "Change"}</th>
               {cost && <th className={cn(th, "text-right")}>Rate</th>}
               {cost && <th className={cn(th, "text-right")}>{inter ? "Taxable value" : "Value"}</th>}
-              {inter && <th className={cn(th, "text-right")}>IGST %</th>}
-              {inter && <th className={cn(th, "text-right")}>IGST</th>}
+              {inter && <th className={cn(th, "text-right")}>{usesGST(doc.date) ? "IGST" : "CST"} %</th>}
+              {inter && <th className={cn(th, "text-right")}>{usesGST(doc.date) ? "IGST" : "CST"}</th>}
             </tr>
           </thead>
           <tbody>
@@ -266,7 +267,13 @@ function Paper({ kind, d, copy }: { kind: StockDocKind; d: StockDocPrint; copy: 
               the value at purchase price, and the receiving branch takes it as input tax credit.
             </p>
           )}
-          {transfer && !inter && (
+          {transfer && !inter && d.branch.state !== d.toBranch?.state && (
+            <p className="text-neutral-700">
+              Goods moved from {d.branch.state} to {d.toBranch?.state} between two places of business of {d.company.legalName}. No tax is charged: this is
+              a stock transfer.{cost && " Values are at purchase price, for transport and insurance."}
+            </p>
+          )}
+          {transfer && !inter && d.branch.state === d.toBranch?.state && (
             <p className="text-neutral-700">
               Goods moved between two places of business of {d.company.legalName} in {d.branch.state}, under the same GSTIN. No GST is charged: this is
               not a supply.{cost && " Values are at purchase price, for transport and insurance."}

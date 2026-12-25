@@ -26,7 +26,7 @@ Migration-impact checklist before any owner-controlled switch:
 
 On main `d90b096`, `GET` transfer options still returns source branches the caller may create or edit, and `toBranches` as every active branch of the company (`backend/internal/inventory/docviews.go`). The later change in that file parses list dates and the branch filter. It does not hide a destination. Receiving still requires create or approve at the destination (`canReceive` in `backend/internal/inventory/docs.go`). No receive call was made in this review.
 
-Item screens hide purchase price and stock value unless the caller has the cost right (`seesCost` in `backend/internal/inventory`). BOM list and detail on main `d90b096` still return each item's `rate`, the company average cost or purchase price (`backend/internal/manufacturing/boms.go`). Production orders still return `materialCost` and `totalCost` (`backend/internal/manufacturing/orders.go`). A draft `0.00` does not show whether a completed cost is hidden. No code was changed. A later correction needs its own approval.
+Item screens hide purchase price and stock value unless the caller has the cost right (`seesCost` in `backend/internal/inventory`). On 25 December 2026 Rajan chose the same rule for manufacturing: without `inventory.cost`, BOM rates, overhead and production `materialCost` / `totalCost` stay blank. A save without that right keeps the stored overhead and by-product rates.
 
 ## 04.3 Runtime grants and row policies
 

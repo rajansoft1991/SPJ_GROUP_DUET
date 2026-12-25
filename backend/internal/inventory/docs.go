@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/codes"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
@@ -28,11 +29,12 @@ import (
 //
 // An adjustment changes the stock of one branch: lines add (+) or remove (-) quantities, for a
 // physical count, damage, expiry, loss or opening stock. A transfer moves goods from one branch to
-// another of the same company. In the same state that needs only a delivery challan. A transfer to
-// another state is a taxable supply between two GST registrations of the business: it is numbered
-// in its own invoice series and charges integrated tax on the cost the goods leave at, which the
-// sending branch owes and the receiving one takes credit for when the goods arrive. Both branches
-// need a GSTIN for it. Approval refuses to take a branch's stock below zero.
+// another of the same company. In the same state that needs only a delivery challan. From 1 July
+// 2017 a transfer to another state is a taxable supply between two GST registrations of the
+// business: it is numbered in its own invoice series and charges integrated tax on the cost the
+// goods leave at, which the sending branch owes and the receiving one takes credit for when the
+// goods arrive. Both branches need a GSTIN for it. Before that day an interstate transfer is a
+// stock movement with no tax invoice. Approval refuses to take a branch's stock below zero.
 
 type docs struct {
 	h *Handler
@@ -114,8 +116,10 @@ func (d *docs) parse(in *docInput, cost bool) (*parsedDoc, map[string]string) {
 	var err error
 	if p.date, err = time.Parse(tax.DateLayout, in.Date); err != nil {
 		f["date"] = "Enter the date."
-	} else if p.date.Sub(today) > 366*24*time.Hour || today.Sub(p.date) > 3*366*24*time.Hour {
-		f["date"] = "Use a date within the last three years."
+	} else if p.date.Sub(today) > 366*24*time.Hour {
+		f["date"] = "Use a date within the next year."
+	} else if tax.BeforeBooksStart(p.date) {
+		f["date"] = "Use a date on or after 1 January 2008."
 	}
 	p.ref, p.notes = strings.TrimSpace(in.Reference), strings.TrimSpace(in.Notes)
 	if httpx.CharCount(p.ref) > 40 {
@@ -200,7 +204,7 @@ func (d *docs) resolve(q *req, tx pgx.Tx, p *parsedDoc, action authz.Action) err
 		if p.to, ok = find(*p.in.ToBranchID); !ok {
 			return invalid(map[string]string{"toBranchId": "Choose a branch of this company."})
 		}
-		if _, err := transferRoute(p.branch, p.to); err != nil {
+		if _, err := transferRoute(p.branch, p.to, p.date); err != nil {
 			return err
 		}
 		if err := opscope.CheckReady(q.ctx, tx, q.company, p.to.ID, p.to.Name); err != nil {
@@ -260,9 +264,10 @@ func (d *docs) resolve(q *req, tx pgx.Tx, p *parsedDoc, action authz.Action) err
 	return nil
 }
 
-// transferRoute checks the two ends of a transfer and says whether it crosses a state border, which
-// makes it a supply on a tax invoice and needs the GSTIN of both branches.
-func transferRoute(from, to branchInfo) (inter bool, err error) {
+// transferRoute checks the two ends of a transfer and says whether it crosses a state border.
+// From 1 July 2017 that crossing is a GST supply on a tax invoice and needs the GSTIN of both
+// branches. Before that day it is a stock transfer: no GSTIN and no tax invoice.
+func transferRoute(from, to branchInfo, date time.Time) (inter bool, err error) {
 	if !to.Active {
 		return false, invalid(map[string]string{"toBranchId": to.Name + " is closed."})
 	}
@@ -274,6 +279,9 @@ func transferRoute(from, to branchInfo) (inter bool, err error) {
 		return false, invalid(map[string]string{"toBranchId": "Set the state of " + b.Name + " in Administration › Branches first."})
 	}
 	if from.StateCode == to.StateCode {
+		return false, nil
+	}
+	if !tax.UsesGST(date) {
 		return false, nil
 	}
 	for _, b := range []branchInfo{from, to} {
@@ -499,6 +507,13 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var in struct {
+		Version               int  `json:"version"`
+		OverrideNegativeStock bool `json:"overrideNegativeStock"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
 	q := begin(r)
 	var number string
 	err := d.h.tx(q, d.k.resource, authz.Approve, func(tx pgx.Tx) error {
@@ -536,7 +551,7 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 		}
 		inter := false
 		if s.to != nil { // the branches may have changed since the draft was saved
-			if inter, err = transferRoute(from, to); err != nil {
+			if inter, err = transferRoute(from, to, s.date); err != nil {
 				var ce *clientError
 				if errors.As(err, &ce) {
 					return conflict("branch_changed", ce.fields["toBranchId"])
@@ -547,7 +562,8 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if err := d.checkStock(q, tx, id, from, false); err != nil {
+		overrode, err := d.checkStock(q, tx, id, from, in.OverrideNegativeStock)
+		if err != nil {
 			return err
 		}
 
@@ -571,7 +587,10 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 			q.company, s.branch, series, fy).Scan(&n); err != nil {
 			return err
 		}
-		number = fmt.Sprintf("%s/%s/%s/%04d", from.Code, prefix, fy, n)
+		number, err = codes.IssueNumber(from.Code, prefix, fy, n, s.date, fmt.Sprintf("%s/%s/%s/%04d", from.Code, prefix, fy, n))
+		if err != nil {
+			return conflict("number_refused", err.Error())
+		}
 		// A transfer leaves the sending branch now and reaches the receiving one when it confirms receipt.
 		if _, err := tx.Exec(q.ctx, `UPDATE stock_docs SET status = 'posted', doc_no = $2, posted_by = $3, posted_at = now(),
 			needs_receipt = (kind = 'transfer'), version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
@@ -595,6 +614,9 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 		if inter {
 			details["supply"] = "inter-state, tax invoice"
 		}
+		if overrode {
+			details["negativeStockOverride"] = true
+		}
 		q.audit(tx, "inventory."+d.k.entity+"_approved", d.k.entity, id.String(), details)
 		return nil
 	})
@@ -605,62 +627,117 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"number": number})
 }
 
-// checkStock refuses to take the sending branch below zero. The items are locked first, so two
-// approvals that draw on the same stock run one after the other.
-func (d *docs) checkStock(q *req, tx pgx.Tx, id uuid.UUID, at branchInfo, _ bool) error {
+// checkStock refuses to take the sending branch below zero unless the branch is exempt or the
+// caller overrides with the right. The items are locked first, so two approvals that draw on the
+// same stock run one after the other.
+func (d *docs) checkStock(q *req, tx pgx.Tx, id uuid.UUID, at branchInfo, override bool) (bool, error) {
 	rows, err := tx.Query(q.ctx, `
-		SELECT l.item_id, (l.qty * 1000)::bigint, i.name, i.unit FROM stock_doc_lines l JOIN items i ON i.id = l.item_id
+		SELECT l.item_id, (l.qty * 1000)::bigint FROM stock_doc_lines l
 		 WHERE l.doc_id = $1 ORDER BY l.line_no`, id)
 	if err != nil {
-		return err
+		return false, err
 	}
-	type need struct {
-		id         uuid.UUID
-		qty        int64
-		name, unit string
-	}
-	var out []need
+	need := map[uuid.UUID]int64{}
 	for rows.Next() {
-		var n need
-		if err := rows.Scan(&n.id, &n.qty, &n.name, &n.unit); err != nil {
+		var item uuid.UUID
+		var qty int64
+		if err := rows.Scan(&item, &qty); err != nil {
 			rows.Close()
-			return err
+			return false, err
 		}
-		if d.k.name == "transfer" || n.qty < 0 {
-			if n.qty < 0 {
-				n.qty = -n.qty
+		if d.k.name == "transfer" || qty < 0 {
+			if qty < 0 {
+				qty = -qty
 			}
-			out = append(out, n)
+			need[item] += qty
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return false, err
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	ids := make([]uuid.UUID, len(out))
-	for i, n := range out {
-		ids[i] = n.id
-	}
-	if _, err := tx.Exec(q.ctx, `SELECT 1 FROM items WHERE id = ANY($1) ORDER BY id FOR UPDATE`, ids); err != nil {
-		return err
-	}
-	have, err := stock.OnHand(q.ctx, tx, at.ID, ids)
+	overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+		Company: q.company, Branch: at.ID, BranchName: at.Name,
+		Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, at.ID),
+	}, need)
 	if err != nil {
-		return err
+		return false, issueErr(err)
 	}
-	var short []string
-	for _, n := range out {
-		if h := have[n.id]; h < n.qty {
-			short = append(short, fmt.Sprintf("%s has %s %s, %s needed", n.name, qtyText(h), n.unit, qtyText(n.qty)))
+	return overrode, nil
+}
+
+// checkCancelStock refuses a cancel that would take a branch below zero: a positive adjustment
+// coming back out, or a received transfer leaving the receiving branch.
+func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, override bool) (bool, error) {
+	if d.k.name == "adjustment" {
+		rows, err := tx.Query(q.ctx, `SELECT item_id, (qty * 1000)::bigint FROM stock_doc_lines WHERE doc_id = $1`, id)
+		if err != nil {
+			return false, err
 		}
+		need := map[uuid.UUID]int64{}
+		for rows.Next() {
+			var item uuid.UUID
+			var qty int64
+			if err := rows.Scan(&item, &qty); err != nil {
+				rows.Close()
+				return false, err
+			}
+			if qty > 0 {
+				need[item] += qty
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return false, err
+		}
+		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: s.branch, BranchName: s.branchNm,
+			Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+		}, need)
+		if err != nil {
+			return false, issueErr(err)
+		}
+		return overrode, nil
 	}
-	if len(short) > 0 {
-		return conflict("short_stock", fmt.Sprintf("Not enough stock at %s: %s.", at.Name, strings.Join(short, "; ")))
+	if s.to == nil {
+		return false, nil
 	}
-	return nil
+	var received bool
+	var toName string
+	if err := tx.QueryRow(q.ctx, `
+		SELECT (NOT needs_receipt OR received_at IS NOT NULL), b.name
+		  FROM stock_docs d JOIN branches b ON b.id = d.to_branch_id WHERE d.id = $1`, id).Scan(&received, &toName); err != nil {
+		return false, err
+	}
+	if !received {
+		return false, nil
+	}
+	rows, err := tx.Query(q.ctx, `SELECT item_id, (qty * 1000)::bigint FROM stock_doc_lines WHERE doc_id = $1`, id)
+	if err != nil {
+		return false, err
+	}
+	need := map[uuid.UUID]int64{}
+	for rows.Next() {
+		var item uuid.UUID
+		var qty int64
+		if err := rows.Scan(&item, &qty); err != nil {
+			rows.Close()
+			return false, err
+		}
+		need[item] += qty
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+		Company: q.company, Branch: *s.to, BranchName: toName,
+		Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, *s.to),
+	}, need)
+	if err != nil {
+		return false, issueErr(err)
+	}
+	return overrode, nil
 }
 
 // qtyText writes thousandths without trailing zeros: 12500 → "12.5".
@@ -676,7 +753,8 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Reason string `json:"reason"`
+		Reason                string `json:"reason"`
+		OverrideNegativeStock bool   `json:"overrideNegativeStock"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -707,6 +785,10 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 		if s.status != "posted" {
 			return conflict("not_posted", fmt.Sprintf("Only approved %s can be cancelled. A draft can be deleted.", d.plural()))
 		}
+		overrode, err := d.checkCancelStock(q, tx, id, s, in.OverrideNegativeStock)
+		if err != nil {
+			return err
+		}
 		if d.k.resource == einvoice.DocTransfer {
 			if ewb, err := einvoice.ActiveEWB(q.ctx, tx, einvoice.DocTransfer, id); err != nil {
 				return err
@@ -729,8 +811,11 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		q.audit(tx, "inventory."+d.k.entity+"_cancelled", d.k.entity, id.String(), map[string]any{
-			"number": *s.number, "branch": s.branchNm, "reason": in.Reason})
+		details := map[string]any{"number": *s.number, "branch": s.branchNm, "reason": in.Reason}
+		if overrode {
+			details["negativeStockOverride"] = true
+		}
+		q.audit(tx, "inventory."+d.k.entity+"_cancelled", d.k.entity, id.String(), details)
 		return nil
 	})
 	if err != nil {

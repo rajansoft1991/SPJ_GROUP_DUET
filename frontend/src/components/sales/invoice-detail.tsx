@@ -6,8 +6,9 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Ban, CheckCircle2, Pencil, Printer, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
-import { amountInWords, formatAmount, parseFixed, trimZeros, useSales, useSalesCall, type Invoice } from "@/lib/sales";
+import { ApiError, errorMessage } from "@/lib/api";
+import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
+import { amountInWords, formatAmount, parseFixed, taxLabel, taxRateHeading, trimZeros, usesGST, useSales, useSalesCall, type Invoice } from "@/lib/sales";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmDialog, FormDialog, Textarea } from "@/components/ui/controls";
@@ -36,22 +37,30 @@ export function InvoiceDetailView({ invoiceId }: { invoiceId: string }) {
 type Dialog = "approve" | "delete" | "cancel" | null;
 
 function Detail({ inv }: { inv: Invoice }) {
-  const { href } = useCompany();
+  const { href, perms } = useCompany();
   const router = useRouter();
   const { call, refresh } = useSalesCall();
   const [dialog, setDialog] = useState<Dialog>(null);
   const [reason, setReason] = useState("");
+  const [override, setOverride] = useState(false);
+  const mayOverride = canOverrideNegative(perms, inv.branch.id);
 
   const approve = useMutation({
-    mutationFn: () => call<{ number: string }>(`invoices/${inv.id}/approve`, "POST"),
+    mutationFn: () => call<{ number: string }>(`invoices/${inv.id}/approve`, "POST", override ? { overrideNegativeStock: true } : undefined),
     onSuccess: ({ number }) => {
       toast.success(`Invoice ${number} approved.`);
       setDialog(null);
+      setOverride(false);
       refresh();
     },
     onError: (e) => {
+      if (isShortStock(e) && mayOverride && !override) {
+        setOverride(true);
+        return;
+      }
       toast.error(errorMessage(e));
       setDialog(null);
+      setOverride(false);
     },
   });
   const remove = useMutation({
@@ -166,7 +175,7 @@ function Detail({ inv }: { inv: Invoice }) {
               <Row label="Invoice date" value={formatDate(inv.invoiceDate)} />
               <Row label="Due date" value={formatDate(inv.dueDate)} />
               <Row label="Place of supply" value={`${inv.placeOfSupplyName} (${inv.placeOfSupply})`} />
-              <Row label="Tax" value={inv.placeOfSupply === "96" ? "Export · IGST" : intra ? "CGST + SGST" : "IGST"} />
+              <Row label="Tax" value={inv.placeOfSupply === "96" ? "Export · IGST" : taxLabel(inv.invoiceDate, intra)} />
               <Row label="Branch" value={inv.branch.name} />
               <Row label="Line of business" value={inv.businessType.name} />
               {inv.reference && <Row label="Reference" value={inv.reference} />}
@@ -182,7 +191,7 @@ function Detail({ inv }: { inv: Invoice }) {
                   <th className="px-2 py-2.5 text-right font-medium">Qty</th>
                   <th className="px-2 py-2.5 text-right font-medium">Rate</th>
                   <th className="px-2 py-2.5 text-right font-medium">Taxable</th>
-                  <th className="px-2 py-2.5 text-right font-medium">GST</th>
+                  <th className="px-2 py-2.5 text-right font-medium">{taxRateHeading(inv.invoiceDate)}</th>
                   <th className="px-4 py-2.5 text-right font-medium">Total</th>
                 </tr>
               </thead>
@@ -225,13 +234,13 @@ function Detail({ inv }: { inv: Invoice }) {
             </div>
             <div className="space-y-1.5 text-sm">
               <Total label="Taxable value" value={inv.subtotal} />
-              {intra ? (
+              {usesGST(inv.invoiceDate) && intra ? (
                 <>
                   <Total label="CGST" value={inv.cgst} />
                   <Total label="SGST" value={inv.sgst} />
                 </>
               ) : (
-                <Total label="IGST" value={inv.igst} />
+                <Total label={taxLabel(inv.invoiceDate, intra)} value={intra ? inv.cgst : inv.igst} />
               )}
               <Total label="Round off" value={inv.roundOff} muted />
               <div className="flex items-baseline justify-between border-t pt-2">
@@ -293,16 +302,27 @@ function Detail({ inv }: { inv: Invoice }) {
 
       <ConfirmDialog
         open={dialog === "approve"}
-        onOpenChange={(o) => !o && setDialog(null)}
-        title="Approve this invoice?"
-        confirmLabel="Approve"
+        onOpenChange={(o) => {
+          if (!o) {
+            setDialog(null);
+            setOverride(false);
+          }
+        }}
+        title={override ? "Post this invoice below zero?" : "Approve this invoice?"}
+        confirmLabel={override ? "Override and approve" : "Approve"}
         loading={approve.isPending}
         onConfirm={() => approve.mutate()}
       >
-        <p>
-          It gets the next number in the series of {inv.branch.name} for its financial year, and ₹{formatAmount(inv.total)} is billed to {c.name}.
-        </p>
-        <p>After that it cannot be edited or deleted, only cancelled.</p>
+        {override ? (
+          <p>{approve.error instanceof ApiError ? approve.error.message : "There is not enough stock."} You can post anyway. The override is recorded.</p>
+        ) : (
+          <>
+            <p>
+              It gets the next number in the series of {inv.branch.name} for its financial year, and ₹{formatAmount(inv.total)} is billed to {c.name}.
+            </p>
+            <p>After that it cannot be edited or deleted, only cancelled.</p>
+          </>
+        )}
       </ConfirmDialog>
 
       <ConfirmDialog

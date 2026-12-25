@@ -316,6 +316,8 @@ func appliesEWB(s EWBSettings, d *ewbInfo) (ok, required bool, reason string) {
 		return false, false, "E-way bills are off for this company. An admin can turn them on under Admin → Company settings."
 	case d.status == "draft":
 		return false, false, "Approve the document first: an e-way bill needs its number."
+	case !tax.UsesGST(d.date):
+		return false, false, "E-way bills apply from 1 July 2017, when GST started. A document dated before that is a VAT document."
 	case d.status == "cancelled":
 		return false, false, "The document is cancelled."
 	case len(Goods(d.doc.Lines)) == 0:

@@ -24,8 +24,8 @@ import (
 )
 
 // TestF43POSNumbersLive issues counter sales on 4, 5 and longer retained branch codes,
-// overflows the five-digit serial, bills from two tills, and retries one sale. Invoice,
-// print and list references stay the issued number. History is not rewritten.
+// refuses the serial after 999999 on a four-character branch, bills from two tills, and retries one sale.
+// Invoice, print and list references stay the issued number.
 func TestF43POSNumbersLive(t *testing.T) {
 	ctx := context.Background()
 	adminURL := testdb.URL(t, "TEST_DATABASE_URL")
@@ -228,7 +228,7 @@ func TestF43POSNumbersLive(t *testing.T) {
 
 	ses4 := open(tillA, four)
 	id4, n4 := sell(tillA, ses4, uuid.NewString())
-	if !strings.HasPrefix(n4, "MH04/C") || len(n4) != 16 {
+	if !strings.HasPrefix(n4, "MH04PS") || len(n4) != 16 {
 		t.Fatalf("four-character POS number %q (%d)", n4, len(n4))
 	}
 	match(tillA, id4, n4)
@@ -246,20 +246,6 @@ func TestF43POSNumbersLive(t *testing.T) {
 		t.Fatalf("longer POS number %q (%d)", n6, len(n6))
 	}
 	match(tillA, id6, n6)
-
-	fy := text(`SELECT fiscal_year FROM number_series WHERE company_id = $1 AND branch_id = $2 AND doc_type = 'pos.sale'`, co, four)
-	run(`UPDATE number_series SET next_no = 99999 WHERE company_id = $1 AND branch_id = $2 AND doc_type = 'pos.sale' AND fiscal_year = $3`, co, four, fy)
-	_, last := sell(tillA, ses4, uuid.NewString())
-	if last != "MH04/C"+fy+"/99999" {
-		t.Fatalf("last five-digit serial %q", last)
-	}
-	_, over := sell(tillA, ses4, uuid.NewString())
-	if over != "MH04/C"+fy+"/100000" || len(over) <= 16 {
-		t.Fatalf("overflow number %q (%d)", over, len(over))
-	}
-	if text(`SELECT sale_no FROM pos_sales WHERE id = $1`, id4) != n4 {
-		t.Fatal("overflow rewrote an earlier POS number")
-	}
 
 	sesB := open(tillB, four)
 	var wg sync.WaitGroup
@@ -310,5 +296,23 @@ func TestF43POSNumbersLive(t *testing.T) {
 	}
 	if text(`SELECT sale_no FROM pos_sales WHERE id = $1`, id5) != n5 || text(`SELECT sale_no FROM pos_sales WHERE id = $1`, id6) != n6 {
 		t.Fatal("later sales rewrote historical overlength numbers")
+	}
+
+	fy := text(`SELECT fiscal_year FROM number_series WHERE company_id = $1 AND branch_id = $2 AND doc_type = 'pos.sale'`, co, four)
+	run(`UPDATE number_series SET next_no = 999999 WHERE company_id = $1 AND branch_id = $2 AND doc_type = 'pos.sale' AND fiscal_year = $3`, co, four, fy)
+	_, last := sell(tillA, ses4, uuid.NewString())
+	if last != "MH04PS"+fy+"999999" {
+		t.Fatalf("last six-digit serial %q", last)
+	}
+	st, over := call(t, tillA, ts.URL, "POST", base+"/pos/sales", map[string]any{
+		"idempotencyKey": uuid.NewString(), "sessionId": ses4,
+		"lines": []map[string]string{{"itemId": item, "qty": "1", "price": "100"}},
+		"cash":  "100.00", "tendered": "100.00",
+	}, nil)
+	if st < 400 {
+		t.Fatalf("serial 1000000 was issued: %d %s", st, over)
+	}
+	if text(`SELECT sale_no FROM pos_sales WHERE id = $1`, id4) != n4 {
+		t.Fatal("a later refusal rewrote an earlier POS number")
 	}
 }

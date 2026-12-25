@@ -10,8 +10,12 @@ import { ApiError, errorMessage } from "@/lib/api";
 import { can } from "@/lib/permissions";
 import {
   amountInWords,
-  computeLine,
+  computeLineOn,
   computeTotals,
+  taxLabel,
+  taxRateHeading,
+  usesGST,
+  withTaxHeading,
   formatAmount,
   formatFixed,
   parseFixed,
@@ -158,9 +162,9 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
         const qty = parseFixed(l.quantity, 3), rate = parseFixed(l.rate, 2), disc = parseFixed(l.discountPct || "0", 2);
         const gst = parseFixed(noGst ? ZERO : l.gstRate, 2);
         if (qty === null || rate === null || disc === null || gst === null || disc > BigInt(10000)) return null;
-        return computeLine(qty, rate, disc, gst, intra);
+        return computeLineOn(invoiceDate || billDate, qty, rate, disc, gst, intra);
       }),
-    [lines, intra, noGst],
+    [lines, intra, noGst, invoiceDate, billDate],
   );
   const totals = computeTotals(amounts.filter((a): a is LineAmounts => a !== null), reverseCharge);
   const gst = totals.cgst + totals.sgst + totals.igst;
@@ -493,7 +497,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                   Received in {options.states.find((s) => s.code === place)?.name ?? "—"}
                   {supplier && (
                     <Badge tone={intra ? "primary" : "neutral"}>
-                      {abroad ? "Import · IGST" : intra ? "Within the state · CGST + SGST" : "From another state · IGST"}
+                      {abroad ? "Import · IGST" : intra ? `Within the state · ${taxLabel(invoiceDate || billDate, true)}` : `From another state · ${taxLabel(invoiceDate || billDate, false)}`}
                     </Badge>
                   )}
                   {reverseCharge && <Badge tone="warning">Reverse charge</Badge>}
@@ -507,7 +511,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
       <Card className="overflow-visible">
         <CardHeader
           title="Lines"
-          description="Pick an item or type a description. Rates are before GST, as on the supplier's invoice."
+          description="Pick an item or type a description. Rates are before tax, as on the supplier's invoice."
           action={
             <Button type="button" variant="outline" size="sm" onClick={() => setLines((ls) => [...ls, blankLine()])} disabled={lines.length >= 200}>
               <Plus />
@@ -527,9 +531,9 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                 <th className="w-20 px-2 py-2 font-medium">Unit</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
                 <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
-                <th className="w-24 px-2 py-2 font-medium">GST</th>
+                <th className="w-24 px-2 py-2 font-medium">{taxRateHeading(invoiceDate || billDate)}</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
-                <th className="w-28 px-2 py-2 text-right font-medium">With GST</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">{withTaxHeading(invoiceDate || billDate)}</th>
                 <th className="w-10 px-1 py-2">
                   <span className="sr-only">Remove</span>
                 </th>
@@ -636,7 +640,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                     </td>
                     <td className="px-2 py-1.5">
                       <Select
-                        aria-label={`Line ${i + 1} GST rate`}
+                        aria-label={`Line ${i + 1} ${taxRateHeading(invoiceDate || billDate)} rate`}
                         className="[&_select]:h-9 [&_select]:text-[0.8125rem]"
                         value={rateOf(l)}
                         disabled={noGst}
@@ -684,13 +688,13 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
         <Card>
           <CardBody className="space-y-2 text-sm">
             <TotalRow label="Taxable value" value={totals.subtotal} />
-            {intra ? (
+            {usesGST(invoiceDate || billDate) && intra ? (
               <>
                 <TotalRow label="CGST" value={totals.cgst} />
                 <TotalRow label="SGST" value={totals.sgst} />
               </>
             ) : (
-              <TotalRow label="IGST" value={totals.igst} />
+              <TotalRow label={taxLabel(invoiceDate || billDate, intra)} value={intra ? totals.cgst : totals.igst} />
             )}
             {reverseCharge && gst > BigInt(0) && (
               <TotalRow label="Less GST under reverse charge" value={-gst} muted />
