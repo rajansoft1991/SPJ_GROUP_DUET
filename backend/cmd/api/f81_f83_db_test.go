@@ -111,9 +111,9 @@ func TestF81RecoverableWrites(t *testing.T) {
 		t.Fatalf("invoice count %d err %v", n, err)
 	}
 
-	jcsv := "Voucher,Date,Branch,Narration,Reference,Account,Party,Debit,Credit,Line note\n" +
-		"1," + today + ",F811,Synthetic F81 journal import,,5100,,25.00,,\n" +
-		"1,,,,,1110,,,25.00,\n"
+	jcsv := "Voucher,Date,Branch,Voucher type,Narration,Reference,Account,Party,Debit,Credit,Line note\n" +
+		"1," + today + ",F811,,Synthetic F81 journal import,,5100,,25.00,,\n" +
+		"1,,,,,,1110,,,25.00,\n"
 	if st, raw := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/finance/journals/import", map[string]any{"csv": jcsv, "commit": true}, map[string]string{"X-Fiscal-Year": fy}); st != 422 {
 		t.Fatalf("journal import without key: %d %s", st, raw)
 	}

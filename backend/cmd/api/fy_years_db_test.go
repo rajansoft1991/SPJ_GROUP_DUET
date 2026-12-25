@@ -23,7 +23,7 @@ import (
 )
 
 // TestFinancialYears is the company financial-year master: no entry until a year is started,
-// any year from 2008 can be started, and the working year on screen does not bind the date.
+// any year from 2008 can be started, and a date outside the working year is refused.
 func TestFinancialYears(t *testing.T) {
 	ctx := context.Background()
 	adminURL := testdb.URL(t, "TEST_DATABASE_URL")
@@ -158,8 +158,8 @@ func TestFinancialYears(t *testing.T) {
 	if fy != "0001" {
 		other = "0001"
 	}
-	if st, b := journal(map[string]string{"X-Fiscal-Year": other}); st != 201 {
-		t.Fatalf("working year must not bind the date: %d %s", st, b)
+	if st, b := journal(map[string]string{"X-Fiscal-Year": other}); st != 409 || !strings.Contains(string(b), "date_outside_working_year") {
+		t.Fatalf("date outside the working year: %d %s", st, b)
 	}
 
 	past := "0809"
@@ -185,8 +185,14 @@ func TestFinancialYears(t *testing.T) {
 	if st, b := call(t, cl, ts.URL, "POST", base+"/finance/journals", map[string]any{
 		"branchId": br.String(), "date": "2008-06-15", "narration": "Synthetic 2008 entry",
 		"lines": []map[string]any{{"accountId": cash.String(), "debit": "10.00"}, {"accountId": sales.String(), "credit": "10.00"}},
-	}, map[string]string{"X-Fiscal-Year": fy}); st != 201 {
+	}, map[string]string{"X-Fiscal-Year": fy}); st != 409 || !strings.Contains(string(b), "date_outside_working_year") {
 		t.Fatalf("2008 entry while working in %s: %d %s", fy, st, b)
+	}
+	if st, b := call(t, cl, ts.URL, "POST", base+"/finance/journals", map[string]any{
+		"branchId": br.String(), "date": "2008-06-15", "narration": "Synthetic 2008 entry",
+		"lines": []map[string]any{{"accountId": cash.String(), "debit": "10.00"}, {"accountId": sales.String(), "credit": "10.00"}},
+	}, map[string]string{"X-Fiscal-Year": past}); st != 201 {
+		t.Fatalf("2008 entry in its own working year: %d %s", st, b)
 	}
 
 	nextStart := today

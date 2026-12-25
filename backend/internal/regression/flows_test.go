@@ -227,8 +227,8 @@ func TestPR19_FinanceJournalsBankTDSAndGST(t *testing.T) {
 	}
 	d := strings.Split(today(), "-")
 	dmy := d[2] + "-" + d[1] + "-" + d[0]
-	importCommit(t, a, pre+"/finance/journals/import", "Voucher,Date,Branch,Narration,Reference,Account,Party,Debit,Credit,Line note\n"+
-		"1,"+dmy+","+demoCode("SPJT", "HO")+",Imported rent,REGR,5200,,100.00,,\n1,,,,,2300,,,100.00,\n")
+	importCommit(t, a, pre+"/finance/journals/import", "Voucher,Date,Branch,Voucher type,Narration,Reference,Account,Party,Debit,Credit,Line note\n"+
+		"1,"+dmy+","+demoCode("SPJT", "HO")+",JV,Imported rent,REGR,5200,,100.00,,\n1,,,,,,2300,,,100.00,\n")
 
 	// A receipt from a customer settles an invoice.
 	item := mkItem(t, a, "SPJT", unique("R19"), "7306", "NOS", "1000", "600", "18")

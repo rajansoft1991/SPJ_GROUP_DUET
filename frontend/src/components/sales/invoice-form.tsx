@@ -35,6 +35,7 @@ import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/displa
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { ENTRY_TEXT, useEntryContext, useKeepOpen } from "@/lib/form-context";
+import { formYearDates } from "@/lib/fiscal-year";
 import { useTrackedChanges } from "@/lib/unsaved";
 import { PageHeader } from "@/components/shell/page-header";
 import { CustomerDialog, type PickedCustomer } from "./customers";
@@ -117,7 +118,7 @@ const blankLine = (): LineDraft => ({
 const FORM_FIELDS = ["branchId", "businessTypeId", "customerId", "invoiceDate", "dueDate", "placeOfSupply", "reference", "notes", "lines"];
 
 function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; invoice?: Invoice; onReload?: () => void }) {
-  const { perms, href } = useCompany();
+  const { perms, href, company, companyId } = useCompany();
   const router = useRouter();
   const { call, refresh } = useSalesCall({ anyBranch: true });
   const entry = useEntryContext(options, invoice ? { ...invoice, linked: invoice.linked } : undefined, "sales.invoice");
@@ -125,7 +126,8 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
   const [customer, setCustomer] = useState<PickedCustomer | null>(
     invoice ? { ...invoice.customer, id: invoice.customerId, creditDays: 0 } : null,
   );
-  const [invoiceDate, setInvoiceDate] = useState(invoice?.invoiceDate ?? options.today);
+  const yearDates = formYearDates(companyId, options.today, company.fiscalYearStart);
+  const [invoiceDate, setInvoiceDate] = useState(invoice?.invoiceDate ?? yearDates.max);
   const [dueDate, setDueDate] = useState(invoice?.dueDate ?? options.today);
   const [dueTouched, setDueTouched] = useState(!!invoice);
   const [pos, setPos] = useState(invoice?.placeOfSupply ?? "");
@@ -386,7 +388,8 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
                 id="inv-date"
                 type="date"
                 required
-                max={options.today}
+                min={yearDates.min}
+                max={yearDates.max}
                 value={invoiceDate}
                 aria-invalid={!!errors.invoiceDate}
                 onChange={(e) => {

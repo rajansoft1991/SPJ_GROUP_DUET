@@ -31,6 +31,7 @@ import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { useTrackedChanges } from "@/lib/unsaved";
 import { refusedText, startBranch, useBranchGuard, useKeepOpen, withOwnBranch } from "@/lib/form-context";
+import { formYearDates, workingYearBounds, workingFiscalYear, loadFiscalYear } from "@/lib/fiscal-year";
 import { KeepOpen } from "@/components/documents/shared";
 import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
 import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
@@ -140,7 +141,7 @@ function JournalForm({
     : refund
       ? options.accounts.filter((a) => a.group === "cash_bank" || !!a.partyType)
       : options.accounts;
-  const { perms, branchId: workingBranch, pending, company, href } = useCompany();
+  const { perms, branchId: workingBranch, pending, company, companyId, href } = useCompany();
   const router = useRouter();
   const { call, refresh } = useFinanceCall({ anyBranch: true });
   const allowed = options.branches.filter((b) => (entry ? b.canEdit : b.canCreate));
@@ -151,7 +152,9 @@ function JournalForm({
   // The entry's own branch stays listed when the user may no longer use it, with the reason.
   const branches = withOwnBranch(allowed, options.branches, branchId, company);
   const branchGuard = useBranchGuard("finance.journal", branchId, !!entry, options.branches, true);
-  const [date, setDate] = useState(entry?.date ?? options.today);
+  const yearDates = formYearDates(companyId, options.today, company.fiscalYearStart);
+  const yearEnd = workingYearBounds(workingFiscalYear() ?? loadFiscalYear(companyId) ?? "", company.fiscalYearStart)?.max ?? yearDates.max;
+  const [date, setDate] = useState(entry?.date ?? yearDates.max);
   const [narration, setNarration] = useState(entry?.narration ?? "");
   const [reference, setReference] = useState(entry?.reference ?? "");
   const [lines, setLines] = useState<LineDraft[]>(() =>
@@ -331,7 +334,7 @@ function JournalForm({
             error={errors.date}
             hint={future ? "In the future: it can be saved, but approved only on that day." : "The day the books record it."}
           >
-            <Input id="jv-date" type="date" required value={date} aria-invalid={!!errors.date} onChange={(e) => setDate(e.target.value)} />
+            <Input id="jv-date" type="date" required min={yearDates.min} max={yearEnd} value={date} aria-invalid={!!errors.date} onChange={(e) => setDate(e.target.value)} />
           </Field>
           <Field label="Reference" htmlFor="jv-ref" error={errors.reference} hint="Bill, receipt or agreement number.">
             <Input id="jv-ref" maxLength={40} value={reference} aria-invalid={!!errors.reference} onChange={(e) => setReference(e.target.value)} />

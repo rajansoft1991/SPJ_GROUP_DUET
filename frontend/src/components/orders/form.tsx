@@ -39,6 +39,7 @@ import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/displa
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { ENTRY_TEXT, useEntryContext, useKeepOpen } from "@/lib/form-context";
+import { formYearDates } from "@/lib/fiscal-year";
 import { useTrackedChanges } from "@/lib/unsaved";
 import { PageHeader } from "@/components/shell/page-header";
 import { CustomerDialog } from "@/components/sales/customers";
@@ -128,14 +129,15 @@ const FORM_FIELDS = ["branchId", "businessTypeId", "partyId", "orderDate", "unti
 type PickedParty = Omit<Party, "creditDays"> & { creditDays?: number };
 
 function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: OrderOptions; order?: Order; onReload?: () => void }) {
-  const { perms, href } = useCompany();
+  const { perms, href, company, companyId } = useCompany();
   const router = useRouter();
   const { call, refresh } = useOrdersCall(k, { anyBranch: true });
   const purchase = k.module === "purchase";
   const entry = useEntryContext(options, order ? { ...order, linked: !!order.source } : undefined, k.resource);
   const { branches, branchId, setBranchId, typeId, setTypeId } = entry;
   const [party, setParty] = useState<PickedParty | null>(order ? { ...order.party, id: order.partyId } : null);
-  const [orderDate, setOrderDate] = useState(order?.orderDate ?? options.today);
+  const yearDates = formYearDates(companyId, options.today, company.fiscalYearStart);
+  const [orderDate, setOrderDate] = useState(order?.orderDate ?? yearDates.max);
   const [untilDate, setUntilDate] = useState(order?.untilDate ?? addDays(options.today, DEFAULT_DAYS[k.key]));
   const [pos, setPos] = useState(order?.placeOfSupply ?? "");
   const [reverseCharge, setReverseCharge] = useState(order?.reverseCharge ?? false);
@@ -443,6 +445,8 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
                 id="ord-date"
                 type="date"
                 required
+                min={yearDates.min}
+                max={yearDates.max}
                 value={orderDate}
                 aria-invalid={!!errors.orderDate}
                 onChange={(e) => {

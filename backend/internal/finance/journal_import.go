@@ -28,16 +28,16 @@ var errJournalImportReplay = errors.New("journal import replay")
 // checked exactly as the voucher form checks it and saved as a draft, to be approved as usual;
 // nothing is saved unless every voucher is correct.
 
-var journalColumns = []string{"Voucher", "Date", "Branch", "Narration", "Reference", "Account", "Party", "Debit", "Credit", "Line note"}
+var journalColumns = []string{"Voucher", "Date", "Branch", "Voucher type", "Narration", "Reference", "Account", "Party", "Debit", "Credit", "Line note"}
 
 const journalMaxRows = 3000
 
 func (h *Handler) journalTemplate(w http.ResponseWriter, r *http.Request) {
 	data := csvimport.Template(journalColumns,
-		[]string{"1", "30-11-2026", "HO", "Office rent for November 2026, due to the landlord", "RENT-NOV", "5200", "", "25000.00", "", ""},
-		[]string{"1", "", "", "", "", "2300", "", "", "25000.00", "Rent payable"},
-		[]string{"2", "30-11-2026", "HO", "Refund of an advance paid to a supplier", "", "1110", "", "1200.00", "", "Received in the bank"},
-		[]string{"2", "", "", "", "", "2100", "S0001", "", "1200.00", ""})
+		[]string{"1", "30-11-2026", "HO", "JV", "Office rent for November 2026, due to the landlord", "RENT-NOV", "5200", "", "25000.00", "", ""},
+		[]string{"1", "", "", "", "", "", "2300", "", "", "25000.00", "Rent payable"},
+		[]string{"2", "30-11-2026", "HO", "RF", "Refund of an advance paid to a supplier", "", "1110", "", "1200.00", "", "Received in the bank"},
+		[]string{"2", "", "", "", "", "", "2100", "S0001", "", "1200.00", ""})
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="journal-import-template.csv"`)
 	w.Header().Set("Cache-Control", "no-store")
@@ -186,7 +186,7 @@ func (h *Handler) importJournals(w http.ResponseWriter, r *http.Request) {
 			before := len(errs)
 			first := g.rows[0].Fields
 			g.out = importedVoucher{Row: g.rows[0].N, Voucher: g.key, Narration: first["Narration"], Lines: len(g.rows)}
-			g.input = journalInput{Narration: first["Narration"], Reference: first["Reference"]}
+			g.input = journalInput{Narration: first["Narration"], Reference: first["Reference"], VoucherType: first["Voucher type"]}
 			if d, ok := csvimport.Date(first["Date"]); ok {
 				g.input.Date, g.out.Date = d, d
 			} else {
@@ -199,7 +199,7 @@ func (h *Handler) importJournals(w http.ResponseWriter, r *http.Request) {
 				add(g.rows[0].N, "Branch", "Use the code of a branch of this company, like HO.")
 			}
 			for _, row := range g.rows[1:] {
-				for _, c := range []string{"Date", "Branch", "Narration", "Reference"} {
+				for _, c := range []string{"Date", "Branch", "Voucher type", "Narration", "Reference"} {
 					if v := strings.TrimSpace(row.Fields[c]); v != "" && !sameHeader(c, v, first[c]) {
 						add(row.N, c, fmt.Sprintf("A voucher has one %s; leave it blank or repeat the first row's.", strings.ToLower(c)))
 					}
@@ -284,9 +284,9 @@ func (h *Handler) importJournals(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if _, err := tx.Exec(q.ctx, `
-				INSERT INTO journal_entries (id, company_id, branch_id, source, entry_date, narration, reference, total, created_by)
-				VALUES ($1, $2, $3, 'manual', $4, $5, NULLIF($6, ''), $7::numeric, $8)`,
-				id, q.company, p.branch.ID, p.date, p.narration, p.ref, tax.Money(p.total), q.p.UserID); err != nil {
+				INSERT INTO journal_entries (id, company_id, branch_id, source, entry_date, narration, reference, total, created_by, voucher_type)
+				VALUES ($1, $2, $3, 'manual', $4, $5, NULLIF($6, ''), $7::numeric, $8, $9)`,
+				id, q.company, p.branch.ID, p.date, p.narration, p.ref, tax.Money(p.total), q.p.UserID, p.vtype); err != nil {
 				return err
 			}
 			if err := h.writeJournalLines(q, tx, id, p); err != nil {

@@ -431,6 +431,8 @@ func parseOrder(in orderInput) (parsedOrder, map[string]string) {
 		bad["date"] = "Enter the production date."
 	} else if p.date.After(tax.Today()) {
 		bad["date"] = "The production date cannot be in the future."
+	} else if tax.BeforeBooksStart(p.date) {
+		bad["date"] = "Use a date on or after 1 January 2008."
 	}
 	p.reference, p.notes = strings.TrimSpace(in.Reference), strings.TrimSpace(in.Notes)
 	if httpx.CharCount(p.reference) > 60 {

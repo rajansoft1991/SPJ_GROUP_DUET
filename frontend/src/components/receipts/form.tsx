@@ -30,6 +30,7 @@ import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { useTrackedChanges } from "@/lib/unsaved";
 import { useBranchGuard, useKeepOpen } from "@/lib/form-context";
+import { formYearDates } from "@/lib/fiscal-year";
 import { PageHeader } from "@/components/shell/page-header";
 import { KeepOpen } from "@/components/documents/shared";
 import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
@@ -156,13 +157,14 @@ function ReceiptForm({
   onReload?: () => void;
   onChangeOrder?: () => void;
 }) {
-  const { perms, href } = useCompany();
+  const { perms, href, company, companyId } = useCompany();
   const router = useRouter();
   const { call, refresh } = useReceiptsCall({ anyBranch: true });
   // The receipt's branch is its order's (a draft keeps its own): rights are checked there.
   const branchId = receipt?.branch.id ?? source.branchId ?? "";
   const branchGuard = useBranchGuard(RECEIPT_RESOURCE, branchId, !!receipt, [{ id: branchId, name: receipt?.branch.name ?? source.branch }]);
-  const [receiptDate, setReceiptDate] = useState(receipt?.receiptDate ?? source.today);
+  const yearDates = formYearDates(companyId, source.today, company.fiscalYearStart);
+  const [receiptDate, setReceiptDate] = useState(receipt?.receiptDate ?? yearDates.max);
   const [challanNo, setChallanNo] = useState(receipt?.challanNo ?? "");
   const [challanDate, setChallanDate] = useState(receipt?.challanDate ?? "");
   const [vehicleNo, setVehicleNo] = useState(receipt?.vehicleNo ?? "");
@@ -312,8 +314,8 @@ function ReceiptForm({
                 id="grn-date"
                 type="date"
                 required
-                min={source.date}
-                max={source.today}
+                min={source.date > yearDates.min ? source.date : yearDates.min}
+                max={yearDates.max}
                 value={receiptDate}
                 aria-invalid={!!errors.receiptDate}
                 onChange={(e) => setReceiptDate(e.target.value)}

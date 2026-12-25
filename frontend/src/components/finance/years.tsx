@@ -20,7 +20,7 @@ export function YearsView() {
     <FinancePage
       resource="finance.period"
       title="Financial years"
-      description="Each company starts and closes its own financial years. Start any year from 2008. Entry is not tied to the year selected on screen. A closed year stays locked."
+      description="Each company starts and closes its own financial years. Start any year from 2008. A voucher date must fall in the year selected on screen. A closed year stays locked."
     >
       <Loaded query={res} rows={4}>
         {(d) => <Years data={d} />}
@@ -45,7 +45,7 @@ function Years({ data: d }: { data: YearsResponse }) {
   return (
     <div className="space-y-6">
       <Alert title={d.years.length ? `${d.years.length} started year${d.years.length === 1 ? "" : "s"}` : "No financial year is started"}>
-        Start the year you want to enter, including an earlier year. The year selected on screen does not limit the date. A closed year stays locked until it is reopened. Years close in order after they have ended.
+        Start the year you want to enter, including an earlier year. Choose that year on screen before entering a voucher in it. A closed year stays locked until it is reopened. Years close in order after they have ended.
       </Alert>
 
       {d.can.start && d.canStart.length > 0 && (

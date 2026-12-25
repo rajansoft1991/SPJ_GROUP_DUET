@@ -33,6 +33,7 @@ import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { useTrackedChanges } from "@/lib/unsaved";
 import { refusedText, startBranch, useBranchGuard, useKeepOpen, withOwnBranch } from "@/lib/form-context";
+import { formYearDates, loadFiscalYear, workingFiscalYear, workingYearBounds } from "@/lib/fiscal-year";
 import { KeepOpen } from "@/components/documents/shared";
 import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
 import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
@@ -146,7 +147,7 @@ function PaymentForm({
   start?: Start;
   onReload?: () => void;
 }) {
-  const { perms, branchId: workingBranch, pending, company, href } = useCompany();
+  const { perms, branchId: workingBranch, pending, company, companyId, href } = useCompany();
   const router = useRouter();
   const { call, refresh } = useFinanceCall({ anyBranch: true });
   const allowed = options.branches.filter((b) => (payment ? b.canEdit : b.canCreate));
@@ -168,7 +169,9 @@ function PaymentForm({
   );
   const bank = options.accounts.find((a) => !a.cash) ?? options.accounts[0];
   const [accountId, setAccountId] = useState(payment?.account.id ?? bank?.id ?? "");
-  const [date, setDate] = useState(payment?.date ?? options.today);
+  const yearDates = formYearDates(companyId, options.today, company.fiscalYearStart);
+  const yearEnd = workingYearBounds(workingFiscalYear() ?? loadFiscalYear(companyId) ?? "", company.fiscalYearStart)?.max ?? yearDates.max;
+  const [date, setDate] = useState(payment?.date ?? yearDates.max);
   const [total, setTotal] = useState(payment?.amount ?? start?.amount ?? "");
   const [mode, setMode] = useState<PaymentMode>(payment?.mode ?? "transfer");
   const [instrumentNo, setInstrumentNo] = useState(payment?.instrumentNo ?? "");
@@ -383,7 +386,7 @@ function PaymentForm({
                   : "The day the money went out."
             }
           >
-            <Input id="pv-date" type="date" required value={date} aria-invalid={!!errors.date} onChange={(e) => setDate(e.target.value)} />
+            <Input id="pv-date" type="date" required min={yearDates.min} max={yearEnd} value={date} aria-invalid={!!errors.date} onChange={(e) => setDate(e.target.value)} />
           </Field>
           <Field
             label="Amount (₹)"

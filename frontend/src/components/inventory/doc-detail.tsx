@@ -12,6 +12,7 @@ import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
 import { can } from "@/lib/permissions";
 import { DOC_KIND, formatAmount, formatQty, isNegative, rupees, useInventory, useInventoryCall, type StockDoc, type StockDocKind } from "@/lib/inventory";
 import { usesGST } from "@/lib/documents";
+import { formYearDates } from "@/lib/fiscal-year";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmDialog, FormDialog, Textarea } from "@/components/ui/controls";
@@ -42,14 +43,15 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
   const k = DOC_KIND[kind];
   const transfer = kind === "transfer";
   const Noun = transfer ? "Transfer" : "Adjustment";
-  const { href, perms, branchId } = useCompany();
+  const { href, perms, branchId, company, companyId } = useCompany();
+  const yearDates = formYearDates(companyId, localToday(), company.fiscalYearStart);
   const router = useRouter();
   const { call, refresh } = useInventoryCall();
   const [dialog, setDialog] = useState<Dialog>(null);
   const [reason, setReason] = useState("");
   const [override, setOverride] = useState(false);
   const mayOverride = canOverrideNegative(perms, d.branch.id);
-  const [received, setReceived] = useState(localToday);
+  const [received, setReceived] = useState(yearDates.max);
   const [receiptNote, setReceiptNote] = useState("");
   const canLedger = can(perms, "inventory.stock_ledger", "VIEW", branchId);
   const cost = d.can.cost !== false; // without the right to see costs the API leaves rates and values out
@@ -418,8 +420,8 @@ function Detail({ kind, doc: d }: { kind: StockDocKind; doc: StockDoc }) {
               id="receive-date"
               type="date"
               required
-              min={d.date}
-              max={localToday()}
+              min={d.date > yearDates.min ? d.date : yearDates.min}
+              max={yearDates.max}
               value={received}
               aria-invalid={!!receiveErrors.date}
               onChange={(e) => setReceived(e.target.value)}
