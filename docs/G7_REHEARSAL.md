@@ -1,5 +1,7 @@
 # G7 company-owned locations: rehearsal (F15)
 
+Later G7-01 built company-owned locations (`00071`). This file stays the B03 rehearsal record and is not the current location rule.
+
 SPJ_GROUP_DUET, batch B03. This rehearses the design Rajan approved on 2026-12-17
 ([G7_LOCATIONS_DESIGN.md](G7_LOCATIONS_DESIGN.md): Option A, codes unique per company with closed
 codes reserved, historical exceptions listed for review). **It is a rehearsal only. No live
@@ -12,7 +14,7 @@ conversion is authorised and none is possible from this code.**
 | Conversion and reversal | `backend/internal/g7rehearsal` (`Preflight`, `Convert`, `Reverse`, `Review`) | `Convert` and `Reverse` refuse any database that fails the test-database rules (`internal/testdb`: name contains "test" as a word, server on this machine). No API route, no start-up step, no `-release` step and no migration calls them. |
 | Schema | added inside the conversion's own transaction, removed by the reversal | No migration was added and none was edited. An unconverted database has exactly today's schema. |
 | Synthetic data | `backend/cmd/api/g7_rehearsal_db_test.go` (`TestG7Rehearsal`) | The test creates a fresh database `g7_rehearsal_test_<random>` on the disposable test server, fills it with the design's synthetic example, and drops it at the end. |
-| Application screens | unchanged | Location screens still follow today's group-shared rules (for example a new location code is still refused if any company of the group uses it). Changing them, and a real migration, is a later build after review. |
+| Application screens | unchanged at rehearsal time | At B03 the screens still followed the group-shared rules. G7-01 later made each company's locations its own. |
 
 ## What the conversion does (one transaction per group)
 

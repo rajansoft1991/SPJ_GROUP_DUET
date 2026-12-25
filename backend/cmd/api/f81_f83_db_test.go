@@ -111,6 +111,42 @@ func TestF81RecoverableWrites(t *testing.T) {
 		t.Fatalf("invoice count %d err %v", n, err)
 	}
 
+	jcsv := "Voucher,Date,Branch,Narration,Reference,Account,Party,Debit,Credit,Line note\n" +
+		"1," + today + ",F811,Synthetic F81 journal import,,5100,,25.00,,\n" +
+		"1,,,,,1110,,,25.00,\n"
+	if st, raw := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/finance/journals/import", map[string]any{"csv": jcsv, "commit": true}, map[string]string{"X-Fiscal-Year": fy}); st != 422 {
+		t.Fatalf("journal import without key: %d %s", st, raw)
+	}
+	jkey := uuid.NewString()
+	st, raw = call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/finance/journals/import", map[string]any{"csv": jcsv, "commit": true}, map[string]string{"X-Fiscal-Year": fy, "Idempotency-Key": jkey})
+	if st != 200 {
+		t.Fatalf("journal import: %d %s", st, raw)
+	}
+	var journals struct {
+		OK       bool `json:"ok"`
+		Vouchers []struct {
+			ID string `json:"id"`
+		} `json:"vouchers"`
+	}
+	if err := json.Unmarshal(raw, &journals); err != nil || !journals.OK || len(journals.Vouchers) != 1 || journals.Vouchers[0].ID == "" {
+		t.Fatalf("journal import body: %s", raw)
+	}
+	firstJournal := journals.Vouchers[0].ID
+	st, raw = call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/finance/journals/import", map[string]any{"csv": jcsv, "commit": true}, map[string]string{"X-Fiscal-Year": fy, "Idempotency-Key": jkey})
+	if st != 200 {
+		t.Fatalf("journal import retry: %d %s", st, raw)
+	}
+	if err := json.Unmarshal(raw, &journals); err != nil || len(journals.Vouchers) != 1 || journals.Vouchers[0].ID != firstJournal {
+		t.Fatalf("journal import retry id: %s want %s", raw, firstJournal)
+	}
+	changedJournal := strings.Replace(jcsv, "25.00", "26.00", 2)
+	if st, raw := call(t, w.admin, w.ts.URL, "POST", "/c/"+w.a.String()+"/finance/journals/import", map[string]any{"csv": changedJournal, "commit": true}, map[string]string{"X-Fiscal-Year": fy, "Idempotency-Key": jkey}); st != 409 {
+		t.Fatalf("changed journal import retry: %d %s", st, raw)
+	}
+	if err := w.pool.QueryRow(context.Background(), `SELECT count(*) FROM journal_entries WHERE company_id = $1 AND narration = 'Synthetic F81 journal import'`, w.a).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("journal import count %d err %v", n, err)
+	}
+
 	if st, raw := call(t, w.admin, w.ts.URL, "POST", "/auth/logout", map[string]any{}, nil); st != 200 && st != 204 {
 		t.Fatalf("logout: %d %s", st, raw)
 	}
