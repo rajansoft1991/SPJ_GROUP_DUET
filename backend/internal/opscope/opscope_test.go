@@ -3,6 +3,7 @@ package opscope
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -13,10 +14,12 @@ import (
 	"spjerp/internal/authz"
 )
 
-// fakeDB answers the two queries check makes: the branch's active flag and its mapped types.
+// fakeDB answers the queries check makes: whether the branch is an unmapped Head Office, the
+// branch's active flag and its mapped types.
 type fakeDB struct {
 	branches map[uuid.UUID]bool        // branch -> active (missing: not in the company)
 	mapping  map[uuid.UUID][]uuid.UUID // branch -> mapped types
+	heads    map[uuid.UUID]bool        // branch -> is an active Head Office with no mapping
 }
 
 type row struct {
@@ -32,7 +35,13 @@ func (r row) Scan(dest ...any) error {
 	return nil
 }
 
-func (f fakeDB) QueryRow(_ context.Context, _ string, args ...any) pgx.Row {
+func (f fakeDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "head_office") {
+		if _, ok := f.branches[args[0].(uuid.UUID)]; !ok {
+			return row{err: pgx.ErrNoRows}
+		}
+		return row{v: f.heads[args[0].(uuid.UUID)]}
+	}
 	active, ok := f.branches[args[0].(uuid.UUID)]
 	if !ok {
 		return row{err: pgx.ErrNoRows}
@@ -66,11 +75,13 @@ var (
 	fert, cement, other     = uuid.New(), uuid.New(), uuid.New()
 	palamu, palamuC, closed = uuid.New(), uuid.New(), uuid.New()
 	unmapped, elsewhere     = uuid.New(), uuid.New()
+	head                    = uuid.New()
 )
 
 func db() fakeDB {
 	return fakeDB{
-		branches: map[uuid.UUID]bool{palamu: true, palamuC: true, closed: false, unmapped: true},
+		branches: map[uuid.UUID]bool{palamu: true, palamuC: true, closed: false, unmapped: true, head: true},
+		heads:    map[uuid.UUID]bool{head: true},
 		mapping: map[uuid.UUID][]uuid.UUID{
 			palamu:  {fert},
 			palamuC: {cement},
@@ -123,6 +134,7 @@ func TestCheck(t *testing.T) {
 		{"type grant alone does not give scope", typeOnly, authz.Create, palamu, fert, "access_review"},
 		{"company grant covers every branch", company, authz.Approve, palamuC, cement, ""},
 		{"branch with no mapping", company, authz.Create, unmapped, fert, "branch_not_ready"},
+		{"Head Office with no mapping", company, authz.Create, head, fert, "head_office_common_only"},
 		{"closed branch", company, authz.Create, closed, fert, "validation"},
 		{"branch of another company", company, authz.Create, elsewhere, fert, "validation"},
 		{"type of another company", company, authz.Create, palamu, other, "type_not_at_branch"},
@@ -155,5 +167,32 @@ func TestAllowed(t *testing.T) {
 	}
 	if Allowed(ps, res, authz.Create, palamu, nil, fert) {
 		t.Error("empty mapping means none (G3)")
+	}
+}
+
+// HO-POST-01: with the rule enforced, an admin-only Head Office with no line of business refuses
+// every business entry with a reason that names what it may still post: journal vouchers,
+// receipts, payments, contra and refund vouchers (common entries, which never ask this package).
+// With the rule off nothing changes (F23).
+func TestHeadOfficeCommonOnly(t *testing.T) {
+	ctx := context.Background()
+	company := &authz.PermissionSet{ScopedGrants: map[string]authz.Action{res: authz.View | authz.Create | authz.Approve}}
+	SetEnforce(true)
+	defer SetEnforce(false)
+	if got := code(Check(ctx, db(), company, res, authz.Create, head, "Head Office", fert)); got != "head_office_common_only" {
+		t.Errorf("business entry at the unmapped Head Office: %q", got)
+	}
+	if got := code(CheckReady(ctx, db(), uuid.New(), head, "Head Office")); got != "head_office_common_only" {
+		t.Errorf("ready check at the unmapped Head Office: %q", got)
+	}
+	if got := code(Check(ctx, db(), company, res, authz.Create, palamu, "Palamu", fert)); got != "" {
+		t.Errorf("a mapped branch is refused: %q", got)
+	}
+	SetEnforce(false)
+	if got := code(Check(ctx, db(), company, res, authz.Create, head, "Head Office", fert)); got != "" {
+		t.Errorf("rule off: the Head Office is refused: %q", got)
+	}
+	if got := code(CheckReady(ctx, db(), uuid.New(), head, "Head Office")); got != "" {
+		t.Errorf("rule off: ready check at the Head Office: %q", got)
 	}
 }
