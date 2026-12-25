@@ -251,7 +251,7 @@ func TestF23ScopeModes(t *testing.T) {
 	cells := []cell{
 		{label: "unmapped branch, no type", br: unm, off: "201 RETAIL_GOODS", enf: "422 branch_not_ready"},
 		{label: "unmapped branch, type BULK_GOODS", br: unm, typ: &bulk, off: "201 BULK_GOODS", enf: "422 branch_not_ready"},
-		{label: "admin-only head office, no type", br: ho, off: "201 RETAIL_GOODS", enf: "422 branch_not_ready"},
+		{label: "admin-only head office, no type", br: ho, off: "201 RETAIL_GOODS", enf: "422 head_office_common_only"},
 		{label: "branch mapped to BULK_GOODS only, no type", br: one, off: "201 RETAIL_GOODS", enf: "201 BULK_GOODS"},
 		{label: "branch mapped to BULK_GOODS only, type RETAIL_GOODS", br: one, typ: &retail, off: "201 RETAIL_GOODS", enf: "422 type_not_at_branch"},
 		{label: "branch mapped to both, no type", br: two, off: "201 RETAIL_GOODS", enf: "422 validation"},

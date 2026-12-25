@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"spjerp/internal/auth"
 	"spjerp/internal/authz"
 	"spjerp/internal/finance"
+	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
 
@@ -349,4 +351,56 @@ func TestPaymentBounceDate(t *testing.T) {
 		t.Fatalf("bank balance on the bounce date: %s, want 0.00", got)
 	}
 	t.Logf("receipt posted %s and reversed on the bounce date %s; the bank balance before the bounce is unchanged", origDate, revDate)
+}
+
+// HO-POST-01: an admin-only Head Office with no line of business takes journal vouchers,
+// receipts, payments, contra and refund vouchers, and refuses business entries.
+func TestHeadOfficeCommonOnly(t *testing.T) {
+	w := newVoucherWorld(t)
+	pool := gstPool(t)
+	ctx := context.Background()
+	head := uuid.New()
+	var group uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT group_id FROM companies WHERE id = $1`, w.company).Scan(&group); err != nil {
+		t.Fatal(err)
+	}
+	hoLoc := uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO locations (id, group_id, code, name) VALUES ($1, $2, 'KHO1', 'Synthetic head office')`, hoLoc, group); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO branches (id, company_id, location_id, code, name, kind) VALUES ($1, $2, $3, 'KHO1', 'Synthetic HO', 'head_office')`, head, w.company, hoLoc); err != nil {
+		t.Fatal(err)
+	}
+	var oe *opscope.Error
+	if err := opscope.CommonOnlyAtHeadOffice(ctx, pool, head, "Synthetic HO"); !errors.As(err, &oe) || oe.Code != "head_office_common_only" {
+		t.Fatalf("business entry at the unmapped Head Office: %v", err)
+	}
+	if err := opscope.CommonOnlyAtHeadOffice(ctx, pool, w.branch, "KON1"); err != nil {
+		t.Fatalf("an ordinary branch: %v", err)
+	}
+	for _, v := range []struct {
+		vtype string
+		lines []map[string]any
+	}{
+		{"JV", []map[string]any{{"accountId": w.sales, "debit": "100"}, {"accountId": w.cash, "credit": "100"}}},
+		{"CT", []map[string]any{{"accountId": w.bank, "debit": "100"}, {"accountId": w.cash, "credit": "100"}}},
+		{"RF", []map[string]any{{"accountId": w.receivables, "partyId": w.customer, "debit": "100"}, {"accountId": w.cash, "credit": "100"}}},
+	} {
+		st, out := w.call("POST", "/finance/journals", map[string]any{"voucherType": v.vtype, "branchId": head, "date": w.today.Format(tax.DateLayout), "narration": "Synthetic HO entry", "lines": v.lines})
+		if st != 201 {
+			t.Fatalf("%s at the Head Office: %d %v", v.vtype, st, out)
+		}
+	}
+	for _, kind := range []string{"receipt", "payment"} {
+		party := w.customer
+		if kind == "payment" {
+			party = w.supplier
+		}
+		st, out := w.call("POST", "/finance/payments", map[string]any{"kind": kind, "branchId": head, "partyId": party, "accountId": w.cash,
+			"date": w.today.Format(tax.DateLayout), "amount": "100", "mode": "cash", "narration": "Synthetic HO " + kind})
+		if st != 201 {
+			t.Fatalf("%s at the Head Office: %d %v", kind, st, out)
+		}
+	}
+	t.Log("the unmapped Head Office refuses business entries and takes JV, CT, RF, receipts and payments")
 }

@@ -122,6 +122,9 @@ func ResolveType(ctx context.Context, tx pgx.Tx, ps *authz.PermissionSet, resour
 	case keep != nil:
 		typeID = *keep
 	case Enforced():
+		if err := CommonOnlyAtHeadOffice(ctx, tx, branch, branchName); err != nil {
+			return uuid.Nil, err
+		}
 		types, err := Mapped(ctx, tx, branch)
 		if err != nil {
 			return uuid.Nil, err
@@ -162,6 +165,9 @@ func Check(ctx context.Context, q Querier, ps *authz.PermissionSet, resource str
 	}
 	if !Enforced() {
 		return nil
+	}
+	if err := CommonOnlyAtHeadOffice(ctx, q, branch, branchName); err != nil {
+		return err
 	}
 	return check(ctx, q, ps, resource, action, branch, branchName, typeID)
 }
@@ -419,6 +425,9 @@ func CheckReady(ctx context.Context, q Querier, company, branch uuid.UUID, branc
 	if !Enforced() {
 		return nil
 	}
+	if err := CommonOnlyAtHeadOffice(ctx, q, branch, branchName); err != nil {
+		return err
+	}
 	var active bool
 	err := q.QueryRow(ctx, `SELECT is_active FROM branches WHERE id = $1 AND company_id = $2`, branch, company).Scan(&active)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -438,6 +447,35 @@ func CheckReady(ctx context.Context, q Querier, company, branch uuid.UUID, branc
 		return notReady(branchName)
 	}
 	return nil
+}
+
+// CommonOnlyAtHeadOffice refuses a business entry at a company's active Head Office that has no
+// line of business mapped. Such an admin-only Head Office may stay unmapped (G2) and may post only
+// journal vouchers, receipts, payments, contra and refund vouchers (COMMON-05 decision 5, Rajan
+// 22 Dec 2026, "Sirf JV, RC, PY, CT, RF"); those are common entries that never come here. Check and
+// CheckReady ask it only while OPERATIONAL_SCOPE is enforced, like the rest of the rule (F23: off
+// restricts nothing until an administrator has reviewed mappings); it names what the Head Office
+// may still post. A Head Office with a mapped line of business is an ordinary branch here.
+func CommonOnlyAtHeadOffice(ctx context.Context, q Querier, branch uuid.UUID, branchName string) error {
+	var unmapped bool
+	err := q.QueryRow(ctx, `
+		SELECT b.kind = 'head_office' AND b.is_active AND NOT EXISTS (
+		         SELECT 1 FROM branch_business_types bbt
+		           JOIN business_types t ON t.id = bbt.business_type_id AND t.deleted_at IS NULL
+		          WHERE bbt.branch_id = b.id)
+		  FROM branches b WHERE b.id = $1`, branch).Scan(&unmapped)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !unmapped) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	where := branchName
+	if where == "" {
+		where = "This branch"
+	}
+	return &Error{http.StatusUnprocessableEntity, "head_office_common_only", "branchId",
+		where + " is the Head Office and has no line of business, so only journal vouchers, receipts, payments, contra and refund vouchers can be made there. An administrator maps a line of business to it in Group Business before other entries can be made there."}
 }
 
 func notReady(branchName string) error {
