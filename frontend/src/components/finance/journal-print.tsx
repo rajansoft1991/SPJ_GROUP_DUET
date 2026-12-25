@@ -86,7 +86,7 @@ function Paper({ d, copy }: { d: JournalPrint; copy: number }) {
   const e = d.entry;
   const posted = e.status === "posted";
   const manual = e.source === "manual" && !e.reversalOf;
-  const kind = manual ? (e.voucherType === "CT" ? "Contra voucher" : "Journal voucher") : e.reversalOf ? "Reversing entry" : `Ledger posting · ${e.sourceLabel}`;
+  const kind = manual ? (e.voucherType === "CT" ? "Contra voucher" : e.voucherType === "RF" ? "Refund voucher" : "Journal voucher") : e.reversalOf ? "Reversing entry" : `Ledger posting · ${e.sourceLabel}`;
   const title = `${e.status === "draft" ? "Draft " : ""}${kind}${e.status === "cancelled" ? " — cancelled" : ""}`;
   const th = "border border-neutral-400 px-1.5 py-1 font-semibold";
   const td = "border border-neutral-300 px-1.5 py-1 align-top";

@@ -35,6 +35,7 @@ var VoucherTypes = map[string]string{
 	"PY": "payment",
 	"JV": "journal voucher",
 	"CT": "contra voucher",
+	"RF": "refund voucher",
 	"QT": "quotation",
 	"SO": "sales order",
 	"PO": "purchase order",

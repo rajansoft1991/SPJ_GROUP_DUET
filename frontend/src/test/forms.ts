@@ -46,6 +46,7 @@ export function journalOptions(c: Company, rights: Rights) {
       { id: "a-cash", code: "1001", name: "Cash", group: "g", groupName: "Cash", nature: "asset", postable: true },
       { id: "a-freight", code: "5001", name: "Freight", group: "g", groupName: "Expenses", nature: "expense", postable: true },
       { id: "a-bank", code: "1101", name: "Synthetic Bank", group: "cash_bank", groupName: "Cash and bank", nature: "asset", postable: true },
+      { id: "a-recv", code: "1200", name: "Trade receivables", group: "current_assets", groupName: "Current assets", nature: "asset", partyType: "customer", postable: true },
     ],
     today,
   };

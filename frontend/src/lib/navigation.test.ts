@@ -67,6 +67,7 @@ describe("one table of pages", () => {
     expect(ACTIONS_NEW.find((a) => a.key === "new.payment")!.path).toBe("finance/payments/new?kind=payment");
     // Contra uses the journal page's New contra button.
     expect(ACTIONS_NEW.find((a) => a.key === "new.contra")!.path).toBe("finance/journals/new?type=contra");
+    expect(ACTIONS_NEW.find((a) => a.key === "new.refund")!.path).toBe("finance/journals/new?type=refund");
   });
 
   it("with every right, both menus hold exactly the same pages, each once, and no empty group", () => {
@@ -237,7 +238,7 @@ describe("where each new entry is made (point 1)", () => {
   it("the fourteen shortcuts split 5 / 5 / 3 / 1, and only the five typed entries promise a line of business", () => {
     const by = (e: EntryScope) => ACTIONS_NEW.filter((a) => a.entry === e).map((a) => a.key);
     expect(by("branch-type")).toEqual(["new.sales-invoice", "new.purchase-bill", "new.quotation", "new.sales-order", "new.purchase-order"]);
-    expect(by("branch")).toEqual(["new.receipt", "new.payment", "new.journal", "new.contra", "new.stock-transfer", "new.stock-adjustment"]);
+    expect(by("branch")).toEqual(["new.receipt", "new.payment", "new.journal", "new.contra", "new.refund", "new.stock-transfer", "new.stock-adjustment"]);
     expect(by("source")).toEqual(["new.credit-note", "new.debit-note", "new.goods-receipt"]);
     expect(by("cash-session")).toEqual(["new.pos-sale"]);
     for (const e of ["branch", "cash-session"] as EntryScope[]) expect(ENTRY_HINT[e]).toMatch(/No business type is recorded/);
@@ -255,7 +256,7 @@ describe("where each new entry is made (point 1)", () => {
       const q = p({ permissions: branchAll.permissions, scopedPermissions: branchAll.scopedPermissions }, off);
       for (const branchId of [null, "b-pl", "b-gw"]) {
         const creates = businessMenu(q, { branchId }).flatMap((g) => g.items.filter((i) => i.create));
-        expect(creates.length, `${off} ${branchId}`).toBe(15);
+        expect(creates.length, `${off} ${branchId}`).toBe(16);
         for (const i of creates) expect(i.entry).toBe(ACTIONS_NEW.find((a) => a.key === i.key)!.entry);
         const hints = searchEntries(q, { branchId }).filter((e) => e.item.create).map((e) => [e.item.key, e.hint]);
         expect(Object.fromEntries(hints)).toEqual(Object.fromEntries(ACTIONS_NEW.map((a) => [a.key, ENTRY_LABEL[a.entry]])));

@@ -115,6 +115,10 @@ const SPECS: Spec[] = [
     serve: (s, c, r) => s.on("GET", /\/finance\/journals\/options$/, journalOptions(c, r)),
   },
   {
+    name: "refund", options: /\/finance\/journals\/options$/, resource: "finance.journal", page: () => <JournalFormView />, text: "Narration", create: /\/finance\/journals$/, press: addLine, search: "type=refund",
+    serve: (s, c, r) => s.on("GET", /\/finance\/journals\/options$/, journalOptions(c, r)),
+  },
+  {
     name: "contra", options: /\/finance\/journals\/options$/, resource: "finance.journal", page: () => <JournalFormView />, text: "Narration", create: /\/finance\/journals$/, press: addLine, search: "type=contra",
     serve: (s, c, r) => s.on("GET", /\/finance\/journals\/options$/, journalOptions(c, r)),
   },
@@ -837,6 +841,25 @@ describe("round 4: a new entry still moves deliberately (no saved source)", () =
   });
 });
 
+describe("REFUND-01: the journal form with ?type=refund makes a refund voucher", () => {
+  it("lists cash, bank, customer and supplier accounts only and saves voucher type RF", async () => {
+    const spec = SPECS.find((x) => x.name === "refund")!;
+    const { server } = setup(spec, { "b-pl": ALL });
+    saveContext("u1", { view: "company", companyId: "c-sdfa", branchId: "b-pl", typeId: T.mfms.typeId });
+    const u = userEvent.setup();
+    renderPage(spec);
+    await u.type(await findField("Narration"), "Advance returned");
+    expect(screen.getByRole("heading", { name: "New refund voucher" })).toBeTruthy();
+    const names = Array.from((screen.getByRole("combobox", { name: "Line 1 account" }) as HTMLSelectElement).options).map((o) => o.textContent ?? "");
+    expect(names.some((n) => n.includes("Synthetic Bank"))).toBe(true);
+    expect(names.some((n) => n.includes("Trade receivables"))).toBe(true);
+    expect(names.some((n) => n.includes("Freight"))).toBe(false);
+    await u.click(screen.getByRole("button", { name: /save draft/i }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect((server.mutations()[0].body as { voucherType: string }).voucherType).toBe("RF");
+  });
+});
+
 describe("CONTRA-01: the journal form with ?type=contra makes a contra voucher", () => {
   it("lists only cash and bank accounts and saves voucher type CT", async () => {
     const spec = SPECS.find((x) => x.name === "contra")!;
@@ -850,6 +873,7 @@ describe("CONTRA-01: the journal form with ?type=contra makes a contra voucher",
     const names = Array.from(accounts.options).map((o) => o.textContent ?? "");
     expect(names.some((n) => n.includes("Synthetic Bank"))).toBe(true);
     expect(names.some((n) => n.includes("Freight"))).toBe(false);
+    expect(names.some((n) => n.includes("Trade receivables"))).toBe(false);
     await u.click(screen.getByRole("button", { name: /save draft/i }));
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
     expect((server.mutations()[0].body as { voucherType: string }).voucherType).toBe("CT");
