@@ -119,7 +119,9 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 		Ping: pool.Ping,
 		Schema: func(ctx context.Context) error {
 			err := release.Check(ctx, pool)
-			if errors.Is(err, release.ErrRestorePending) {
+			// Only a restore record actually read holds requests back until a release; a read
+			// that failed (the database lost mid-check) is the outage itself, reported as such.
+			if errors.Is(err, release.ErrRestorePending) && !errors.Is(err, release.ErrRestoreUnread) {
 				backupH.MarkIncomplete()
 			}
 			return err
