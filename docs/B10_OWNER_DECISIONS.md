@@ -1,6 +1,6 @@
 # B10–B12 owner decisions · 25 December 2026
 
-Recorded from this chat. Building follows these answers. F56 is deferred. MASTER-07 stays keep. F94–F95 stay after merge. F28 stays PENDING. Production stays on hold.
+Recorded from this chat. Building follows these answers. F56 is deferred. MASTER-07 stays keep. F94 is recorded without scores. F95 pack is prepared. Owner HOLD or accept is still needed. F28 stays PENDING. Production stays on hold.
 
 | Topic | Decision |
 |---|---|

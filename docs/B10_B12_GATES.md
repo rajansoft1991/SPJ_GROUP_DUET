@@ -14,4 +14,5 @@ These IDs stay open until the named owner decision. No live data, production lau
 | F86 | Existing F30 CI policy remains. |
 | F87 | F28 stays PENDING. Production stays on hold. |
 | F88–F93 | Cloud synthetic notes in `docs/B12_CLOUD_REHEARSAL.md`. Real staging, HTTPS and F28 later. |
-| F94–F95 | Owner decision after merge. F95 is not recorded before merge. |
+| F94 | Not scored. Baseline missing. `docs/B12_F94_RESCORE.md`. |
+| F95 | Pack in `docs/B12_F95_DECISION_PACK.md`. HOLD or accept waits for Rajan. |
