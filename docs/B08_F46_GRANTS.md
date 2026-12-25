@@ -18,4 +18,4 @@ Status: VERIFIED on the B08 branch, awaiting Rajan's merge. Nothing was written.
 | Approval limit | STORE_APPROVER keeps 50000.00 on the proposed grant. |
 | Writes | Grant fingerprint unchanged. Widened count 0. |
 
-`ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off. F47 waits for B07 migration `00062` on main.
+`ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off. F47 was later built as G7-01 (`00071`) and location row-level security (`00076`).

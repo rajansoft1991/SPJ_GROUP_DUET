@@ -345,8 +345,8 @@ decision.
 | G4 Entry vs reporting | **Partial** | Mapping limits entry and approval only; reports untouched, labelled with what they cover. |
 | G5 Branches by business | **Pending** (data) | The views support separate Branches per business at one address; splitting existing Branches is an admin task. |
 | G6 Manual configuration | **Partial**; business-specific parts **deferred** | Mappings and grants stay admin-configured and nothing is auto-filled. Manually configured business-specific dashboards, forms and reports are deferred, not built or enforced. |
-| G6a, G6b | **Pending** | Not in Step 00-B (common expense allocation, bank accounts). |
-| G7 Company-owned Locations | **Pending** | Code still has group-shared Locations; Location Wise is future view 08. |
+| G6a, G6b | **Built after Step 00-B** | Company Common expense allocation and bank owner plus operator list are on main (`00074`, `00075`). Branch profitability after allocation is still partial. |
+| G7 Company-owned Locations | **Built** | Locations are company-owned (`00071`, `00076`). Location Wise view 08 is still future. |
 
 ## 11. Limitations
 

@@ -1,6 +1,7 @@
 package finance
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,9 +15,12 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
 )
+
+var errJournalImportReplay = errors.New("journal import replay")
 
 // Journal voucher import: a CSV file with one row per line. Rows with the same Voucher value make
 // one voucher; its date, branch, narration and reference come from its first row and may be left
@@ -64,6 +68,16 @@ func (h *Handler) importJournals(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
+	var key uuid.UUID
+	if in.Commit {
+		k, msg := idem.CommitKey(r)
+		if msg != "" {
+			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+				map[string]string{"idempotencyKey": msg})
+			return
+		}
+		key = k
+	}
 	rows, errs := csvimport.ReadRows(in.CSV, journalColumns, journalMaxRows)
 	if rows == nil {
 		httpx.JSON(w, http.StatusOK, map[string]any{"ok": false, "committed": false, "errors": errs, "vouchers": []importedVoucher{}})
@@ -73,6 +87,7 @@ func (h *Handler) importJournals(w http.ResponseWriter, r *http.Request) {
 		errs = append(errs, csvimport.Error{Row: row, Column: col, Message: msg})
 	}
 	q := begin(r)
+	var replay string
 
 	type group struct {
 		key   string
@@ -103,6 +118,22 @@ func (h *Handler) importJournals(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err := h.tx(q, resJournal, authz.Import, func(tx pgx.Tx) error {
+		if in.Commit {
+			held, err := idem.HoldOp(q.ctx, tx, q.company, key, r.URL.Path, httpx.Raw(r))
+			if err != nil {
+				return err
+			}
+			if held {
+				replay, err = idem.Load(q.ctx, tx, q.company, key)
+				if err != nil {
+					return err
+				}
+				if replay == "" {
+					return errors.New("the earlier import left no answer")
+				}
+				return errJournalImportReplay
+			}
+		}
 		branches, err := h.companyBranchesOn(q, tx)
 		if err != nil {
 			return err
@@ -268,8 +299,22 @@ func (h *Handler) importJournals(w http.ResponseWriter, r *http.Request) {
 			return errDryRunFinance
 		}
 		q.audit(tx, "finance.journals_imported", "journal_entry", "", map[string]any{"vouchers": len(groups), "rows": len(rows)})
-		return nil
+		savedOut := make([]importedVoucher, 0, len(groups))
+		for _, g := range groups {
+			savedOut = append(savedOut, g.out)
+		}
+		saved, err := json.Marshal(map[string]any{"ok": true, "committed": true, "errors": []csvimport.Error{}, "vouchers": savedOut})
+		if err != nil {
+			return err
+		}
+		return idem.Save(q.ctx, tx, q.company, key, string(saved))
 	})
+	if errors.Is(err, errJournalImportReplay) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(replay))
+		return
+	}
 	if err != nil && !errors.Is(err, errDryRunFinance) {
 		fail(w, r, err)
 		return

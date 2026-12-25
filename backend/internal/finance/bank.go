@@ -23,7 +23,8 @@ import (
 // less the receipts the bank has not shown yet, plus the payments it has not shown yet, is what
 // the statement should say; the difference is what is still to be found.
 //
-// A bank account is shared by every branch, so this needs the right across the whole company.
+// Reconciliation needs the bank right across the whole company: a statement covers the account,
+// not one branch. Account owner and the operator list are checked separately.
 // An entry cancelled before the bank saw it, and its reversal, are left out together: they cancel
 // out in the books and never reach the statement.
 

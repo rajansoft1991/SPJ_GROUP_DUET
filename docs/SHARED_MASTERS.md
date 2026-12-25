@@ -48,5 +48,5 @@ No behaviour changed. The test adds expectations that were true but unproven: de
 
 - Units of Measure is the only shared master proven. Other masters (MASTER-03 onwards) are not built in B03.
 - Sales, purchase and other document lines store the unit as text copied from the item; F17 proves stock documents through the item. Those modules' own unit checks belong to their batches.
-- Locations are still group-shared in the code (the F14 design is approved, the build is later). The test opens each branch at a location of its own.
+- B03 recorded locations as group-shared. G7-01 later made each location company-owned (`00071`). The B03 test still opens each branch at a location of its own.
 - Desktop and mobile screens were not checked in a real browser for F17; no screen changed.
