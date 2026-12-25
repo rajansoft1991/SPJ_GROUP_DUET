@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { GROUP_FY_START, PeriodFilter, useListPeriod } from "@/components/ui/period-filter";
 import { useMutation } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, History, Link2, Package, Pencil, Plus, Ruler, ScanBarcode, Tags } from "lucide-react";
 import { toast } from "sonner";
@@ -63,7 +64,10 @@ function ProductList() {
   const [approval, setApproval] = useState<"" | "pending">("");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
+  const { period, setParams } = useListPeriod(GROUP_FY_START, () => setPage(1));
   const params = new URLSearchParams({ status, approval, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE) });
+  if (period.from) params.set("from", period.from);
+  if (period.to) params.set("to", period.to);
   const query = useMasters<ProductsResponse>(`products?${params}`);
   const [editing, setEditing] = useState<Product | "new" | null>(null);
   const [switching, setSwitching] = useState<Product | null>(null);
@@ -114,6 +118,7 @@ function ProductList() {
               setPage(1);
             }}
           />
+          <PeriodFilter period={period} fyStart={GROUP_FY_START} setParams={setParams} />
         </div>
         {query.data?.can.create && (
           <Button onClick={() => setEditing("new")}>

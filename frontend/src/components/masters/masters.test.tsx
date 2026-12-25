@@ -102,11 +102,11 @@ describe("Units of measure", () => {
     server.on("GET", /\/masters\/units\?/, list(VIEW));
     show(<UnitsView />);
     await screen.findByText("Numbers");
-    expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/units?status=active&q=");
+    expect(server.calls.at(-1)!.path.replace(/&from=[\d-]+&to=[\d-]+$/, "")).toBe("/c/c-sdfa/masters/units?status=active&q=");
     await userEvent.click(screen.getByRole("radio", { name: "Inactive" }));
-    await waitFor(() => expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/units?status=inactive&q="));
+    await waitFor(() => expect(server.calls.at(-1)!.path.replace(/&from=[\d-]+&to=[\d-]+$/, "")).toBe("/c/c-sdfa/masters/units?status=inactive&q="));
     await userEvent.type(screen.getByLabelText("Search units"), "kg");
-    await waitFor(() => expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/units?status=inactive&q=kg"));
+    await waitFor(() => expect(server.calls.at(-1)!.path.replace(/&from=[\d-]+&to=[\d-]+$/, "")).toBe("/c/c-sdfa/masters/units?status=inactive&q=kg"));
   });
 
   it("adds a unit with an upper-case code, and shows the server's field message", async () => {

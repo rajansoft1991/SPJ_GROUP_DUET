@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { GROUP_FY_START, PeriodFilter, useListPeriod } from "@/components/ui/period-filter";
 import { useMutation } from "@tanstack/react-query";
 import { History, Pencil, Plus, Ruler } from "lucide-react";
 import { toast } from "sonner";
@@ -40,7 +41,11 @@ export function UnitsView() {
 function UnitsBody() {
   const [status, setStatus] = useState<UnitStatus>("active");
   const [q, setQ] = useState("");
-  const query = useMasters<UnitsResponse>(`units?status=${status}&q=${encodeURIComponent(q.trim())}`);
+  const { period, setParams } = useListPeriod(GROUP_FY_START);
+  const dates = new URLSearchParams();
+  if (period.from) dates.set("from", period.from);
+  if (period.to) dates.set("to", period.to);
+  const query = useMasters<UnitsResponse>(`units?status=${status}&q=${encodeURIComponent(q.trim())}&${dates}`);
   const [editing, setEditing] = useState<UnitOfMeasure | "new" | null>(null);
   const [switching, setSwitching] = useState<UnitOfMeasure | null>(null);
   const [history, setHistory] = useState<UnitOfMeasure | null>(null);
@@ -69,6 +74,7 @@ function UnitsBody() {
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
+          <PeriodFilter period={period} fyStart={GROUP_FY_START} setParams={setParams} />
         </div>
         {query.data?.can.create && (
           <Button onClick={() => setEditing("new")}>

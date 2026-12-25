@@ -292,6 +292,10 @@ func (h *Handler) listEntries(c catalogue) http.HandlerFunc {
 			}
 			parent = &id
 		}
+		from, to, ok := createdRange(w, v)
+		if !ok {
+			return
+		}
 		avail := availableSQL(c)
 		where := ` WHERE e.group_id = $1
 		   AND ($2 = 'all' OR ($2 = 'active' AND ` + avail + `) OR ($2 = 'inactive' AND NOT e.is_active)
@@ -306,15 +310,16 @@ func (h *Handler) listEntries(c catalogue) http.HandlerFunc {
 		} else {
 			where += ` AND $4::uuid IS NULL`
 		}
+		where += createdSQL("e", "$5", "$6")
 		var list []Entry
 		var total int
 		var can rights
 		err := h.tx(q, func(tx pgx.Tx) error {
-			if err := tx.QueryRow(q.ctx, `SELECT count(*)`+fromClause(c)+where, q.group, status, search, parent).Scan(&total); err != nil {
+			if err := tx.QueryRow(q.ctx, `SELECT count(*)`+fromClause(c)+where, q.group, status, search, parent, from, to).Scan(&total); err != nil {
 				return err
 			}
-			rows, err := tx.Query(q.ctx, `SELECT `+selectFrom(c)+where+` ORDER BY e.code LIMIT $5 OFFSET $6`,
-				q.group, status, search, parent, size, (page-1)*size)
+			rows, err := tx.Query(q.ctx, `SELECT `+selectFrom(c)+where+` ORDER BY e.code LIMIT $7 OFFSET $8`,
+				q.group, status, search, parent, from, to, size, (page-1)*size)
 			if err != nil {
 				return err
 			}

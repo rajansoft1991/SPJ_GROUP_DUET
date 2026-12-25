@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { GROUP_FY_START, PeriodFilter, useListPeriod } from "@/components/ui/period-filter";
 import { confirmLeave, useUnsavedChanges } from "@/lib/unsaved";
 import { useMutation } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, History, Pencil, Plus, Tags } from "lucide-react";
@@ -46,7 +47,10 @@ function CatalogueBody({ spec }: { spec: CatalogueSpec }) {
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [parent, setParent] = useState("");
+  const { period, setParams } = useListPeriod(GROUP_FY_START, () => setPage(1));
   const params = new URLSearchParams({ status, q: q.trim(), page: String(page), pageSize: String(CATALOGUE_PAGE_SIZE) });
+  if (period.from) params.set("from", period.from);
+  if (period.to) params.set("to", period.to);
   if (spec.kind === "sub" && parent) params.set("parent", parent);
   const query = useMasters<CatalogueResponse>(`${spec.key}?${params}`);
   const parents = useMasters<{ productGroups: MasterRef[] }>(`${spec.key}/parents`, spec.kind === "sub");
@@ -84,6 +88,7 @@ function CatalogueBody({ spec }: { spec: CatalogueSpec }) {
               setPage(1);
             }}
           />
+          <PeriodFilter period={period} fyStart={GROUP_FY_START} setParams={setParams} />
           {spec.kind === "sub" && (
             <Select
               aria-label="Filter by product group"

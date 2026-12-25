@@ -117,11 +117,15 @@ describe("Product groups", () => {
     server.on("GET", /\/masters\/product-groups\?/, list(VIEW, [entry("CEM", "Cement")], 30));
     show(<CatalogueView catalogueKey={spec.key} />, { "master.product_group": ["VIEW"] });
     await screen.findByText("Cement");
-    expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/product-groups?status=active&q=&page=1&pageSize=25");
+    expect(server.calls.at(-1)!.path.replace(/&from=[\d-]+&to=[\d-]+$/, "")).toBe("/c/c-sdfa/masters/product-groups?status=active&q=&page=1&pageSize=25");
+    // LIST-03: the list opens on the current quarter of the group's April-March calendar.
+    expect(server.calls.at(-1)!.path).toMatch(/&from=\d{4}-(01|04|07|10)-01&to=\d{4}-\d{2}-\d{2}$/);
     expect(screen.getByTestId("catalogue-count").textContent).toBe("30 entries · page 1 of 2");
     await userEvent.click(screen.getByRole("button", { name: "Next page" }));
-    await waitFor(() => expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/product-groups?status=active&q=&page=2&pageSize=25"));
+    await waitFor(() => expect(server.calls.at(-1)!.path.replace(/&from=[\d-]+&to=[\d-]+$/, "")).toBe("/c/c-sdfa/masters/product-groups?status=active&q=&page=2&pageSize=25"));
     await userEvent.click(screen.getByRole("radio", { name: "Inactive" }));
+    await waitFor(() => expect(server.calls.at(-1)!.path.replace(/&from=[\d-]+&to=[\d-]+$/, "")).toBe("/c/c-sdfa/masters/product-groups?status=inactive&q=&page=1&pageSize=25"));
+    await userEvent.selectOptions(screen.getByLabelText("Period"), "all");
     await waitFor(() => expect(server.calls.at(-1)!.path).toBe("/c/c-sdfa/masters/product-groups?status=inactive&q=&page=1&pageSize=25"));
   });
 

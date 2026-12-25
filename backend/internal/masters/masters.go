@@ -255,6 +255,10 @@ func (h *Handler) listUnits(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusBadRequest, "bad_search", fmt.Sprintf("Search with up to %d characters of text.", MaxSearch))
 		return
 	}
+	from, to, ok := createdRange(w, r.URL.Query())
+	if !ok {
+		return
+	}
 	var list []Unit
 	var can rights
 	err := h.tx(q, func(tx pgx.Tx) error {
@@ -264,8 +268,8 @@ func (h *Handler) listUnits(w http.ResponseWriter, r *http.Request) {
 			  FROM units_of_measure u`+unitUsesJoin+`
 			 WHERE u.group_id = $1
 			   AND ($2 = 'all' OR u.is_active = ($2 = 'active'))
-			   AND ($3 = '' OR u.code ILIKE $3 || '%' OR u.name ILIKE '%' || $3 || '%')
-			 ORDER BY u.sort_order, u.code`, q.group, status, search)
+			   AND ($3 = '' OR u.code ILIKE $3 || '%' OR u.name ILIKE '%' || $3 || '%')`+createdSQL("u", "$4", "$5")+`
+			 ORDER BY u.sort_order, u.code`, q.group, status, search, from, to)
 		if err != nil {
 			return err
 		}

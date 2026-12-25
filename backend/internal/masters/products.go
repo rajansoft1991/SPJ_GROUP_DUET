@@ -163,18 +163,23 @@ func (h *Handler) listProducts(w http.ResponseWriter, r *http.Request) {
 	if approval != "pending" && approval != "approved" && approval != "rejected" {
 		approval = ""
 	}
+	from, to, ok := createdRange(w, v)
+	if !ok {
+		return
+	}
 	where := ` WHERE p.group_id = $1 AND ($2 = 'all' OR p.is_active = ($2 = 'active')) AND ($4 = '' OR p.approval_status = $4)
 	   AND ($3 = '' OR p.code ILIKE $3 || '%' OR p.name ILIKE '%' || $3 || '%' OR p.hsn_code LIKE $3 || '%'
-	        OR EXISTS (SELECT 1 FROM product_codes pc WHERE pc.product_id = p.id AND pc.is_active AND pc.code = upper($3)))`
+	        OR EXISTS (SELECT 1 FROM product_codes pc WHERE pc.product_id = p.id AND pc.is_active AND pc.code = upper($3)))` +
+		createdSQL("p", "$5", "$6")
 	var list []Product
 	var total int
 	var can rights
 	var canApprove bool
 	err := h.tx(q, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM products p`+where, q.group, status, search, approval).Scan(&total); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM products p`+where, q.group, status, search, approval, from, to).Scan(&total); err != nil {
 			return err
 		}
-		rows, err := tx.Query(q.ctx, productSelect+where+` ORDER BY p.code LIMIT $5 OFFSET $6`, q.group, status, search, approval, size, (page-1)*size)
+		rows, err := tx.Query(q.ctx, productSelect+where+` ORDER BY p.code LIMIT $7 OFFSET $8`, q.group, status, search, approval, from, to, size, (page-1)*size)
 		if err != nil {
 			return err
 		}
