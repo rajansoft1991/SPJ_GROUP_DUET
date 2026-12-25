@@ -21,5 +21,6 @@ Owner, 25 December 2026: choose best targets and record them. Cloud synthetic re
 | Rehearsal | Cloud synthetic rehearsal is enough for this build. | Real staging and HTTPS later. |
 | F28 | Stays PENDING. | Unverified F28 holds production. |
 | Production | Stays on hold. | No launch. |
-| F94–F95 | After merge only. | F95 is not recorded before merge. |
+| F94 | Not scored. Baseline missing. | `docs/B12_F94_RESCORE.md`. |
+| F95 | HOLD. | Release stays blocked. |
 | RTO / RPO | At most 2 hours / at most 15 minutes. | Targets only. Not claimed as met. |
