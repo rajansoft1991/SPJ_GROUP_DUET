@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { JournalFormView } from "@/components/finance/journal-form";
 
 export const metadata: Metadata = { title: "New journal voucher" };
@@ -7,5 +8,10 @@ export const metadata: Metadata = { title: "New journal voucher" };
 export const instant = false;
 
 export default function Page() {
-  return <JournalFormView />;
+  return (
+    // ?type=contra makes a contra voucher; read in the browser.
+    <Suspense>
+      <JournalFormView />
+    </Suspense>
+  );
 }

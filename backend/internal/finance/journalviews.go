@@ -35,6 +35,7 @@ type journalView struct {
 	ID            uuid.UUID         `json:"id"`
 	Source        string            `json:"source"`
 	SourceLabel   string            `json:"sourceLabel"`
+	VoucherType   string            `json:"voucherType"`
 	SourceID      *uuid.UUID        `json:"sourceId"`
 	Number        *string           `json:"number"`
 	Status        string            `json:"status"`
@@ -73,7 +74,7 @@ func (h *Handler) loadJournal(q *req, tx pgx.Tx, id uuid.UUID) (*journalView, er
 		SELECT x.id, x.source, x.source_id, x.entry_no, x.status, COALESCE(b.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(b.code, 'CO'), COALESCE(b.name, 'Company common'), tb.id, tb.code, tb.name,
 		       to_char(x.entry_date, 'YYYY-MM-DD'), x.narration, COALESCE(x.reference, ''), x.total::text,
 		       x.reversal_of, o.entry_no, x.print_count, x.version, cu.full_name, x.created_at, uu.full_name, x.updated_at,
-		       pu.full_name, x.posted_at, xu.full_name, x.cancelled_at, x.cancel_reason, x.company_common
+		       pu.full_name, x.posted_at, xu.full_name, x.cancelled_at, x.cancel_reason, x.company_common, x.voucher_type
 		  FROM journal_entries x
 		  LEFT JOIN branches b     ON b.id = x.branch_id
 		  LEFT JOIN branches tb    ON tb.id = x.to_branch_id
@@ -85,11 +86,14 @@ func (h *Handler) loadJournal(q *req, tx pgx.Tx, id uuid.UUID) (*journalView, er
 		 WHERE x.id = $1 AND x.deleted_at IS NULL`, id).
 		Scan(&v.ID, &v.Source, &v.SourceID, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &toID, &toCode, &toName,
 			&v.Date, &v.Narration, &v.Reference, &v.Total, &revOf, &revOfNo, &v.PrintCount, &v.Version, &v.CreatedBy, &v.CreatedAt,
-			&v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason, &v.CompanyCommon)
+			&v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason, &v.CompanyCommon, &v.VoucherType)
 	if err != nil {
 		return nil, err
 	}
 	v.SourceLabel = sourceLabels[v.Source]
+	if v.VoucherType == voucherCT {
+		v.SourceLabel = sourceLabels[sourceContra]
+	}
 	if toID != nil {
 		v.ToBranch = &ref{ID: *toID, Code: *toCode, Name: *toName}
 	}
@@ -293,7 +297,7 @@ func (h *Handler) readJournalFilter(r *http.Request, q *req) (journalFilter, map
 
 // journalWhere: $1 source, $2 search, $3 from, $4 to, $5 branch (either end).
 const journalWhere = `x.deleted_at IS NULL
-	AND ($1 = '' OR x.source = $1)
+	AND ($1 = '' OR (x.source = $1 AND ($1 <> 'manual' OR x.voucher_type = 'JV')) OR ($1 = 'contra' AND x.source = 'manual' AND x.voucher_type = 'CT'))
 	AND ($2 = '' OR x.entry_no ILIKE '%' || $2 || '%' OR x.narration ILIKE '%' || $2 || '%' OR x.reference ILIKE '%' || $2 || '%')
 	AND ($3 = '' OR x.entry_date >= $3::date)
 	AND ($4 = '' OR x.entry_date <= $4::date)
@@ -315,6 +319,8 @@ type journalRow struct {
 	Total     string     `json:"total"`
 	Reversal  bool       `json:"reversal"`
 	CreatedBy string     `json:"createdBy"`
+	// VoucherType is JV or CT for a manual entry (CONTRA-01); JV for every posting.
+	VoucherType string `json:"voucherType"`
 }
 
 var journalSorts = map[string]string{
@@ -326,7 +332,7 @@ var journalSorts = map[string]string{
 func sourceList() []map[string]string {
 	out := []map[string]string{}
 	for _, s := range []string{ledger.SourceManual, ledger.SourceSales, ledger.SourcePurchase, ledger.SourceAdjustment, ledger.SourceTransfer,
-		ledger.SourcePayment, ledger.SourceCreditNote, ledger.SourceDebitNote, ledger.SourceReceipt, ledger.SourcePayroll, ledger.SourceProduction, ledger.SourcePOSSale, ledger.SourcePOSSession, ledger.SourceClosing, ledger.SourceAllocation} {
+		sourceContra, ledger.SourcePayment, ledger.SourceCreditNote, ledger.SourceDebitNote, ledger.SourceReceipt, ledger.SourcePayroll, ledger.SourceProduction, ledger.SourcePOSSale, ledger.SourcePOSSession, ledger.SourceClosing, ledger.SourceAllocation} {
 		out = append(out, map[string]string{"value": s, "label": sourceLabels[s]})
 	}
 	return out
@@ -372,7 +378,7 @@ func (h *Handler) listJournals(w http.ResponseWriter, r *http.Request) {
 		rows, err = tx.Query(q.ctx, `
 			SELECT x.id, x.entry_no, x.status, to_char(x.entry_date, 'YYYY-MM-DD'), x.source, x.source_id,
 			       COALESCE(b.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(b.code, 'CO'), COALESCE(b.name, 'Company common'), tb.id, tb.code, tb.name, x.narration, COALESCE(x.reference, ''), x.total::text,
-			       x.reversal_of IS NOT NULL, u.full_name
+			       x.reversal_of IS NOT NULL, u.full_name, x.voucher_type
 			  FROM journal_entries x
 			  LEFT JOIN branches b ON b.id = x.branch_id
 			  LEFT JOIN branches tb ON tb.id = x.to_branch_id
@@ -387,7 +393,7 @@ func (h *Handler) listJournals(w http.ResponseWriter, r *http.Request) {
 			var toID *uuid.UUID
 			var toCode, toName *string
 			err := row.Scan(&x.ID, &x.Number, &x.Status, &x.Date, &x.Source, &x.SourceID, &x.Branch.ID, &x.Branch.Code, &x.Branch.Name,
-				&toID, &toCode, &toName, &x.Narration, &x.Reference, &x.Total, &x.Reversal, &x.CreatedBy)
+				&toID, &toCode, &toName, &x.Narration, &x.Reference, &x.Total, &x.Reversal, &x.CreatedBy, &x.VoucherType)
 			if toID != nil {
 				x.ToBranch = &ref{ID: *toID, Code: *toCode, Name: *toName}
 			}
@@ -427,7 +433,7 @@ func (h *Handler) exportJournals(w http.ResponseWriter, r *http.Request) {
 	n := 0
 	err := h.tx(q, resJournal, authz.Download, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
-			SELECT to_char(x.entry_date, 'YYYY-MM-DD'), COALESCE(x.entry_no, ''), x.source, x.status, x.reversal_of IS NOT NULL, COALESCE(lb.name, 'Company common'),
+			SELECT to_char(x.entry_date, 'YYYY-MM-DD'), COALESCE(x.entry_no, ''), CASE WHEN x.voucher_type = 'CT' THEN 'contra' ELSE x.source END, x.status, x.reversal_of IS NOT NULL, COALESCE(lb.name, 'Company common'),
 			       x.narration, a.code, a.name, COALESCE(c.name, s.name, ''), l.debit::text, l.credit::text, COALESCE(l.narration, '')
 			  FROM journal_entries x
 			  JOIN journal_lines l ON l.entry_id = x.id

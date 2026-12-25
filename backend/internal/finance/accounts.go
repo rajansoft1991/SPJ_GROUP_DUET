@@ -419,7 +419,12 @@ var sourceLabels = map[string]string{
 	ledger.SourcePayroll: "Payroll run", ledger.SourceProduction: "Production order",
 	ledger.SourcePOSSale: "Counter sale", ledger.SourcePOSSession: "Cash session",
 	ledger.SourceAllocation: "Expense allocation",
+	sourceContra:            "Contra",
 }
+
+// sourceContra is not a posting source: it names a manual entry marked CT (a contra) in labels and
+// in the journal list's type filter, where "manual" then means journal vouchers only.
+const sourceContra = "contra"
 
 // ---- Account ledger ----
 
@@ -487,7 +492,7 @@ func (h *Handler) readLedger(q *req, tx pgx.Tx, id uuid.UUID, from, to time.Time
 		return nil, err
 	}
 	rows, err := tx.Query(q.ctx, `
-		SELECT to_char(e.entry_date, 'YYYY-MM-DD'), e.id, e.entry_no, e.source, e.source_id, e.narration, COALESCE(l.narration, ''),
+		SELECT to_char(e.entry_date, 'YYYY-MM-DD'), e.id, e.entry_no, CASE WHEN e.voucher_type = 'CT' THEN 'contra' ELSE e.source END, e.source_id, e.narration, COALESCE(l.narration, ''),
 		       l.party_id, COALESCE(c.name, s.name, ''), COALESCE(b.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(b.code, 'CO'), COALESCE(b.name, 'Company common'),
 		       (l.debit * 100)::bigint, (l.credit * 100)::bigint, e.reversal_of IS NOT NULL, e.status
 		  FROM journal_lines l

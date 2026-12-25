@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Plus, RotateCw, Trash2, X } from "lucide-react";
@@ -21,6 +21,7 @@ import {
   type JournalOptions,
   type Nature,
   type Party,
+  type VoucherType,
 } from "@/lib/finance";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
@@ -38,13 +39,16 @@ import { fieldErrors, FinancePage, formError, Loaded, Lookup } from "./shared";
 
 /** New journal voucher, or a draft to edit. */
 export function JournalFormView({ entryId }: { entryId?: string }) {
+  const params = useSearchParams();
+  const voucherType: VoucherType = !entryId && params.get("type") === "contra" ? "CT" : "JV";
   const { perms, href } = useCompany();
   // The form keeps its own branch, so nothing here follows the working branch: changing it in the
   // top bar never reloads, unmounts or replaces an open entry (docs/OPERATIONAL_VIEWS.md).
   const entry = useFinance<Journal>(`journals/${entryId}`, { enabled: !!entryId, anyBranch: true });
   const canStart = useKeepOpen(entryId ? true : can(perms, "finance.journal", "CREATE"));
   const options = useFinance<JournalOptions>("journals/options", { enabled: canStart, anyBranch: true });
-  const title = entryId ? "Edit draft journal" : "New journal voucher";
+  const contra = (entry.data?.voucherType ?? voucherType) === "CT";
+  const title = entryId ? (contra ? "Edit draft contra" : "Edit draft journal") : contra ? "New contra voucher" : "New journal voucher";
 
   return (
     <FinancePage resource="finance.journal" title={title} bare entry>
@@ -57,7 +61,7 @@ export function JournalFormView({ entryId }: { entryId?: string }) {
         ]}
       />
       {!canStart ? (
-        <Alert tone="error" title="You cannot make journal vouchers here">
+        <Alert tone="error" title={contra ? "You cannot make contra vouchers here" : "You cannot make journal vouchers here"}>
           Your roles do not include creating journal entries at any branch of this company.
         </Alert>
       ) : entryId ? (
@@ -86,7 +90,7 @@ export function JournalFormView({ entryId }: { entryId?: string }) {
         </Loaded>
       ) : (
         <Loaded query={options} rows={8}>
-          {(o) => <JournalForm options={o} />}
+          {(o) => <JournalForm key={voucherType} options={o} voucherType={voucherType} />}
         </Loaded>
       )}
     </FinancePage>
@@ -110,7 +114,21 @@ const FORM_FIELDS = ["branchId", "date", "narration", "reference", "lines"];
 const NATURES: Nature[] = ["asset", "liability", "equity", "income", "expense"];
 const ZERO = BigInt(0);
 
-function JournalForm({ options, entry, onReload }: { options: JournalOptions; entry?: Journal; onReload?: () => void }) {
+function JournalForm({
+  options,
+  entry,
+  onReload,
+  voucherType = "JV",
+}: {
+  options: JournalOptions;
+  entry?: Journal;
+  onReload?: () => void;
+  voucherType?: VoucherType;
+}) {
+  const vtype = entry?.voucherType ?? voucherType;
+  const contra = vtype === "CT";
+  // A contra moves money only between cash and bank accounts.
+  const choices = contra ? options.accounts.filter((a) => a.group === "cash_bank") : options.accounts;
   const { perms, branchId: workingBranch, pending, company, href } = useCompany();
   const router = useRouter();
   const { call, refresh } = useFinanceCall({ anyBranch: true });
@@ -161,6 +179,7 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
 
   // What would be saved: sent on save, and compared to find unsaved work.
   const body = {
+    voucherType: vtype,
     branchId: companyCommon && !options.headOffice ? null : branchId || null,
     companyCommon,
     date,
@@ -193,7 +212,7 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
     onSuccess: ({ id, number, approveError }) => {
       refresh();
       if (approveError) toast.error(`Saved as a draft, but not approved: ${errorMessage(approveError)}`);
-      else toast.success(number ? `Journal ${number} approved and posted.` : "Draft saved.");
+      else toast.success(number ? `${contra ? "Contra" : "Journal"} ${number} approved and posted.` : "Draft saved.");
       router.push(href(`finance/journals/${id}`));
     },
   });
@@ -242,9 +261,16 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
       )}
 
       <Card>
-        <CardHeader title="Voucher" description="Every line is booked in the books of this branch. Approval gives it the branch's next JV number." />
+        <CardHeader
+          title="Voucher"
+          description={
+            contra
+              ? "Money moved between this branch's cash and bank accounts. Approval gives it the branch's next CT number."
+              : "Every line is booked in the books of this branch. Approval gives it the branch's next JV number."
+          }
+        />
         <CardBody className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          {options.companyWide && (
+          {options.companyWide && !contra && (
             <label className="flex items-start gap-2 text-sm md:col-span-2 xl:col-span-4">
               <input
                 type="checkbox"
@@ -316,7 +342,11 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
       <Card className="overflow-visible">
         <CardHeader
           title="Lines"
-          description="Each line debits or credits one account. Debits must equal credits. Trade receivables and payables lines name the customer or supplier."
+          description={
+            contra
+              ? "Debit the cash or bank account the money goes to, and credit the one it comes from. Only cash and bank accounts are listed."
+              : "Each line debits or credits one account. Debits must equal credits. Trade receivables and payables lines name the customer or supplier."
+          }
         />
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
@@ -343,7 +373,7 @@ function JournalForm({ options, entry, onReload }: { options: JournalOptions; en
                       <AccountSelect
                         id={`jv-acc-${l.key}`}
                         label={`Line ${i + 1} account`}
-                        accounts={options.accounts}
+                        accounts={choices}
                         value={l.accountId}
                         invalid={!!lineError(i, "accountId")}
                         onChange={(id) => setLine(l.key, { accountId: id, party: accounts.get(id)?.partyType === acc?.partyType ? l.party : null })}

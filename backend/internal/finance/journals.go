@@ -42,7 +42,17 @@ type journalInput struct {
 	Reference     string             `json:"reference"`
 	Lines         []journalLineInput `json:"lines"`
 	Version       int                `json:"version"`
+	// VoucherType is JV (the default) or CT, a contra: money moved between the company's cash and
+	// bank accounts, with its own series (CONTRA-01, Rajan 22 Dec 2026).
+	VoucherType string `json:"voucherType"`
 }
+
+const (
+	voucherJV = "JV"
+	voucherCT = "CT"
+	// seriesContra is the number series of contra vouchers, beside resJournal for journal vouchers.
+	seriesContra = "finance.contra"
+)
 
 type journalLine struct {
 	accountID     uuid.UUID
@@ -60,6 +70,7 @@ type parsedJournal struct {
 	lines          []journalLine
 	total          int64
 	branch         branchInfo
+	vtype          string
 }
 
 const maxJournalLines = 100
@@ -76,6 +87,15 @@ func parseAmount(s tax.Dec) (int64, error) {
 func parseJournal(in *journalInput) (*parsedJournal, map[string]string) {
 	p := &parsedJournal{in: *in}
 	f := map[string]string{}
+	switch strings.ToUpper(strings.TrimSpace(in.VoucherType)) {
+	case "", voucherJV:
+		p.vtype = voucherJV
+	case voucherCT:
+		p.vtype = voucherCT
+	default:
+		f["voucherType"] = "Choose a journal voucher or a contra."
+		p.vtype = voucherJV
+	}
 	today := tax.Today()
 	if in.BranchID == uuid.Nil && !in.CompanyCommon {
 		f["branchId"] = "Choose the branch whose books this entry is for."
@@ -185,16 +205,17 @@ func (h *Handler) resolveJournal(q *req, tx pgx.Tx, p *parsedJournal, action aut
 		name   string
 		key    *string
 		active bool
+		group  string
 	}
 	accounts := map[uuid.UUID]acc{}
-	rows, err := tx.Query(q.ctx, `SELECT id, code || ' ' || name, system_key, is_active FROM accounts WHERE id = ANY($1)`, ids)
+	rows, err := tx.Query(q.ctx, `SELECT id, code || ' ' || name, system_key, is_active, group_code FROM accounts WHERE id = ANY($1)`, ids)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var id uuid.UUID
 		var a acc
-		if err := rows.Scan(&id, &a.name, &a.key, &a.active); err != nil {
+		if err := rows.Scan(&id, &a.name, &a.key, &a.active, &a.group); err != nil {
 			rows.Close()
 			return err
 		}
@@ -218,6 +239,8 @@ func (h *Handler) resolveJournal(q *req, tx pgx.Tx, p *parsedJournal, action aut
 			bad[key+"accountId"] = a.name + " is closed."
 		case a.key != nil && *a.key == ledger.KeyInventory:
 			bad[key+"accountId"] = "Stock in hand changes only through stock adjustments, transfers, invoices and bills, so the books match the stock ledger."
+		case p.vtype == voucherCT && a.group != "cash_bank":
+			bad[key+"accountId"] = a.name + " is not a cash or bank account. A contra moves money only between cash and bank accounts; use a journal voucher for other accounts."
 		}
 		l.accountName = a.name
 		sk := ""
@@ -257,6 +280,19 @@ func (h *Handler) resolveJournal(q *req, tx pgx.Tx, p *parsedJournal, action aut
 	if len(bad) > 0 {
 		return invalid(bad)
 	}
+	if p.vtype == voucherCT {
+		// Each cash or bank account must be one this branch may use and the user may operate (G6b).
+		for i, l := range p.lines {
+			err := h.checkBankUse(q, tx, l.accountID, p.branch.ID)
+			var ce *clientError
+			if errors.As(err, &ce) && ce.fields != nil {
+				return invalid(map[string]string{fmt.Sprintf("lines.%d.accountId", i): ce.fields["accountId"]})
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -289,7 +325,7 @@ func (h *Handler) writeJournalLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedJo
 }
 
 func (p *parsedJournal) details() map[string]any {
-	return map[string]any{"branch": p.branch.Name, "lines": len(p.lines), "total": tax.Money(p.total), "narration": p.narration}
+	return map[string]any{"branch": p.branch.Name, "lines": len(p.lines), "total": tax.Money(p.total), "narration": p.narration, "voucherType": p.vtype}
 }
 
 func (h *Handler) createJournal(w http.ResponseWriter, r *http.Request) {
@@ -346,9 +382,9 @@ func (h *Handler) createJournal(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `
-			INSERT INTO journal_entries (id, company_id, branch_id, source, entry_date, narration, reference, total, idempotency_key, created_by, company_common)
-			VALUES ($1, $2, $3, 'manual', $4, $5, NULLIF($6, ''), $7::numeric, $8, $9, $10)`,
-			id, q.company, nilBranch(p.branch.ID), p.date, p.narration, p.ref, tax.Money(p.total), key, q.p.UserID, p.in.CompanyCommon); err != nil {
+			INSERT INTO journal_entries (id, company_id, branch_id, source, entry_date, narration, reference, total, idempotency_key, created_by, company_common, voucher_type)
+			VALUES ($1, $2, $3, 'manual', $4, $5, NULLIF($6, ''), $7::numeric, $8, $9, $10, $11)`,
+			id, q.company, nilBranch(p.branch.ID), p.date, p.narration, p.ref, tax.Money(p.total), key, q.p.UserID, p.in.CompanyCommon, p.vtype); err != nil {
 			return err
 		}
 		if err := h.writeJournalLines(q, tx, id, p); err != nil {
@@ -387,15 +423,16 @@ type entryState struct {
 	source     string
 	reversalOf *uuid.UUID
 	total      string
+	vtype      string
 }
 
 func (h *Handler) lockEntry(q *req, tx pgx.Tx, id uuid.UUID) (entryState, error) {
 	var s entryState
 	err := tx.QueryRow(q.ctx, `
-		SELECT x.status, x.version, COALESCE(x.branch_id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(b.name, 'Company common'), COALESCE(b.code, 'CO'), x.to_branch_id, x.entry_no, x.entry_date, x.source, x.reversal_of, x.total::text
+		SELECT x.status, x.version, COALESCE(x.branch_id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(b.name, 'Company common'), COALESCE(b.code, 'CO'), x.to_branch_id, x.entry_no, x.entry_date, x.source, x.reversal_of, x.total::text, x.voucher_type
 		  FROM journal_entries x LEFT JOIN branches b ON b.id = x.branch_id
 		 WHERE x.id = $1 AND x.deleted_at IS NULL FOR UPDATE OF x`, id).
-		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.branchCode, &s.to, &s.number, &s.date, &s.source, &s.reversalOf, &s.total)
+		Scan(&s.status, &s.version, &s.branch, &s.branchNm, &s.branchCode, &s.to, &s.number, &s.date, &s.source, &s.reversalOf, &s.total, &s.vtype)
 	return s, err
 }
 
@@ -459,8 +496,8 @@ func (h *Handler) updateJournal(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := tx.Exec(q.ctx, `
 			UPDATE journal_entries SET branch_id = $2, entry_date = $3, narration = $4, reference = NULLIF($5, ''), total = $6::numeric,
-			       version = version + 1, updated_by = $7, updated_at = now(), company_common = $8
-			 WHERE id = $1`, id, nilBranch(p.branch.ID), p.date, p.narration, p.ref, tax.Money(p.total), q.p.UserID, p.in.CompanyCommon); err != nil {
+			       version = version + 1, updated_by = $7, updated_at = now(), company_common = $8, voucher_type = $9
+			 WHERE id = $1`, id, nilBranch(p.branch.ID), p.date, p.narration, p.ref, tax.Money(p.total), q.p.UserID, p.in.CompanyCommon, p.vtype); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `DELETE FROM journal_lines WHERE entry_id = $1`, id); err != nil {
@@ -542,35 +579,39 @@ func (h *Handler) approveJournal(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		fy := tax.FiscalYear(s.date, startMonth)
+		series, prefix := resJournal, voucherJV
+		if s.vtype == voucherCT {
+			series, prefix = seriesContra, voucherCT
+		}
 		var n int
 		if s.branch == uuid.Nil {
 			if _, err := tx.Exec(q.ctx, `INSERT INTO company_number_series (company_id, doc_type, fiscal_year) VALUES ($1, $2, $3)
-				ON CONFLICT DO NOTHING`, q.company, resJournal, fy); err != nil {
+				ON CONFLICT DO NOTHING`, q.company, series, fy); err != nil {
 				return err
 			}
 			if err := tx.QueryRow(q.ctx, `UPDATE company_number_series SET next_no = next_no + 1
 				WHERE company_id = $1 AND doc_type = $2 AND fiscal_year = $3 RETURNING next_no - 1`,
-				q.company, resJournal, fy).Scan(&n); err != nil {
+				q.company, series, fy).Scan(&n); err != nil {
 				return err
 			}
 		} else {
 			if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, $3, $4)
-				ON CONFLICT DO NOTHING`, q.company, s.branch, resJournal, fy); err != nil {
+				ON CONFLICT DO NOTHING`, q.company, s.branch, series, fy); err != nil {
 				return err
 			}
 			// The row lock makes concurrent approvals wait, so numbers have no gaps or repeats.
 			if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = next_no + 1
 				WHERE company_id = $1 AND branch_id = $2 AND doc_type = $3 AND fiscal_year = $4 RETURNING next_no - 1`,
-				q.company, s.branch, resJournal, fy).Scan(&n); err != nil {
+				q.company, s.branch, series, fy).Scan(&n); err != nil {
 				return err
 			}
 		}
-		number = fmt.Sprintf("%s/JV/%s/%04d", s.branchCode, fy, n)
+		number = fmt.Sprintf("%s/%s/%s/%04d", s.branchCode, prefix, fy, n)
 		if _, err := tx.Exec(q.ctx, `UPDATE journal_entries SET status = 'posted', entry_no = $2, posted_by = $3, posted_at = now(),
 			version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
 			return err
 		}
-		q.audit(tx, "finance.journal_approved", "journal_entry", id.String(), map[string]any{"number": number, "branch": s.branchNm, "total": s.total})
+		q.audit(tx, "finance.journal_approved", "journal_entry", id.String(), map[string]any{"number": number, "branch": s.branchNm, "total": s.total, "voucherType": s.vtype})
 		return nil
 	})
 	if err != nil {

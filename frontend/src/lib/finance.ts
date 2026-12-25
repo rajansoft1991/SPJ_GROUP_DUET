@@ -46,6 +46,7 @@ export type AccountsResponse = {
 
 export type Source =
   | "manual"
+  | "contra"
   | "sales.invoice"
   | "purchase.bill"
   | "inventory.stock_adjustment"
@@ -65,6 +66,7 @@ export type Source =
 
 export const SOURCE_LABEL: Record<Source, string> = {
   manual: "Journal voucher",
+  contra: "Contra",
   "sales.invoice": "Sales invoice",
   "purchase.bill": "Purchase bill",
   "inventory.stock_adjustment": "Stock adjustment",
@@ -84,7 +86,7 @@ export const SOURCE_LABEL: Record<Source, string> = {
 };
 
 /** Where the document that posted an entry opens. */
-export const SOURCE_PATH: Record<Exclude<Source, "manual">, (id: string) => string> = {
+export const SOURCE_PATH: Record<Exclude<Source, "manual" | "contra">, (id: string) => string> = {
   "sales.invoice": (id) => `sales/invoices/${id}`,
   "purchase.bill": (id) => `purchase/bills/${id}`,
   "inventory.stock_adjustment": (id) => `inventory/adjustments/${id}`,
@@ -225,9 +227,13 @@ export type JournalLine = {
   narration: string;
 };
 
+/** JV is a journal voucher; CT a contra, which moves money only between cash and bank accounts. */
+export type VoucherType = "JV" | "CT";
+
 export type Journal = {
   id: string;
   source: Source;
+  voucherType: VoucherType;
   sourceLabel: string;
   sourceId: string | null;
   number: string | null;

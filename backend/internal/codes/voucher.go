@@ -34,6 +34,7 @@ var VoucherTypes = map[string]string{
 	"RC": "receipt",
 	"PY": "payment",
 	"JV": "journal voucher",
+	"CT": "contra voucher",
 	"QT": "quotation",
 	"SO": "sales order",
 	"PO": "purchase order",
