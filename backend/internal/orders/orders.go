@@ -299,12 +299,16 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, k *kind, p *parsedOrder, action aut
 	p.amounts = make([]tax.Line, len(p.lines))
 	for i, l := range p.lines {
 		if l.itemID != nil {
-			var n int
-			if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM items WHERE id = $1`, *l.itemID).Scan(&n); err != nil {
+			var kind string
+			err := tx.QueryRow(q.ctx, `SELECT kind FROM items WHERE id = $1`, *l.itemID).Scan(&kind)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return invalid(map[string]string{fmt.Sprintf("lines.%d.description", i): "This item is not in this company's list."})
+			}
+			if err != nil {
 				return err
 			}
-			if n == 0 {
-				return invalid(map[string]string{fmt.Sprintf("lines.%d.description", i): "This item is not in this company's list."})
+			if p := tax.HSNKindProblem(kind, l.hsn); p != "" {
+				return invalid(map[string]string{fmt.Sprintf("lines.%d.hsn", i): p})
 			}
 		}
 		p.amounts[i] = tax.ComputeLineOn(p.date, l.qty, l.rate, l.disc, l.gstBps, p.intra)

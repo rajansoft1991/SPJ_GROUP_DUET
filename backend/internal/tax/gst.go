@@ -98,6 +98,17 @@ func GSTINCheck(first14 string) byte {
 	return gstinChars[(36-sum%36)%36]
 }
 
+// HSNKindProblem explains why an HSN or SAC does not match goods or a service, or "" when it does.
+func HSNKindProblem(kind, hsn string) string {
+	switch {
+	case kind == "service" && !strings.HasPrefix(hsn, "99"):
+		return "A service uses a SAC code, which starts with 99."
+	case kind == "goods" && strings.HasPrefix(hsn, "99"):
+		return "Codes starting with 99 are SAC codes for services. Use the HSN code of the goods."
+	}
+	return ""
+}
+
 // GSTINProblem explains why a GSTIN is not valid, or "" when it is.
 func GSTINProblem(g string) string {
 	if !GSTINPattern.MatchString(g) {

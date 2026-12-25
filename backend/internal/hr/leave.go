@@ -15,6 +15,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
+	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
 )
 
@@ -348,6 +349,12 @@ func (h *Handler) createLeave(w http.ResponseWriter, r *http.Request) {
 	}
 	var days int64 // tenths
 	err = h.tx(q, resLeave, authz.Create, func(tx pgx.Tx) error {
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, from); err != nil {
+			return err
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, to); err != nil {
+			return err
+		}
 		if err := ensureLeaveTypes(q, tx); err != nil {
 			return err
 		}
@@ -480,6 +487,12 @@ func (h *Handler) decideLeave(decision string) http.HandlerFunc {
 			}
 			if l.status != "pending" {
 				return conflict("not_pending", "This request is already "+l.status+".")
+			}
+			if err := ledger.CheckOpen(q.ctx, tx, q.company, l.from); err != nil {
+				return err
+			}
+			if err := ledger.CheckOpen(q.ctx, tx, q.company, l.to); err != nil {
+				return err
 			}
 			if decision == "approved" {
 				if locked, err := payrollApproved(q, tx, l.branch, l.from, l.to); err != nil || locked {

@@ -60,9 +60,9 @@ export function BranchFilter({
   );
 }
 
-/** The branch a new record goes to: the working branch, or the only one allowed, or the user's pick. */
+/** The branch a new record goes to: the working branch, or the only one allowed. Otherwise the user chooses. */
 export function useDefaultBranch(allowed: BranchRef[]) {
   const { branchId } = useCompany();
   if (branchId && allowed.some((b) => b.id === branchId)) return branchId;
-  return allowed.length === 1 ? allowed[0].id : (allowed[0]?.id ?? "");
+  return allowed.length === 1 ? allowed[0].id : "";
 }

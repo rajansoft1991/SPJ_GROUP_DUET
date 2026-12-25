@@ -230,7 +230,7 @@ export function EmployeeDialog({
   const { branchId } = useCompany();
   const { call, refresh } = usePeopleCall("hr");
   const e = employee;
-  const startBranch = e?.branchId ?? (branches.some((b) => b.id === branchId) ? branchId! : (branches[0]?.id ?? ""));
+  const startBranch = e?.branchId ?? (branches.some((b) => b.id === branchId) ? branchId! : branches.length === 1 ? branches[0].id : "");
   const [f, setF] = useState({
     code: e?.code ?? "",
     name: e?.name ?? "",
@@ -328,7 +328,7 @@ export function EmployeeDialog({
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button form="emp-form" type="submit" loading={save.isPending}>
+          <Button form="emp-form" type="submit" loading={save.isPending} disabled={!f.branchId}>
             {e ? "Save" : "Add employee"}
           </Button>
         </>

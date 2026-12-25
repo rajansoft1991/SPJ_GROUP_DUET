@@ -10,6 +10,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
 )
 
@@ -132,6 +133,9 @@ func (h *Handler) markAttendance(w http.ResponseWriter, r *http.Request) {
 	}
 	changed := 0
 	err := h.tx(q, resAttendance, action, func(tx pgx.Tx) error {
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, date); err != nil {
+			return err
+		}
 		for i, m := range in.Marks {
 			var branch uuid.UUID
 			var name string

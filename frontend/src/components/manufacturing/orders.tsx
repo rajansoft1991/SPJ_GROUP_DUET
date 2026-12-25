@@ -271,7 +271,7 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button form="po-form" type="submit" loading={save.isPending} disabled={options.boms.length === 0 && !o}>
+          <Button form="po-form" type="submit" loading={save.isPending} disabled={(options.boms.length === 0 && !o) || !branchId}>
             {o ? "Save" : "Make draft"}
           </Button>
         </>
@@ -317,6 +317,7 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
             </Field>
             <Field label="Branch" htmlFor="po-branch" error={errors.branchId}>
               <Select id="po-branch" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+                {!branchId && <option value="">Choose a branch</option>}
                 {options.branches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}

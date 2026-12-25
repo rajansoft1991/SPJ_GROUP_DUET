@@ -22,6 +22,8 @@ import { Checkbox, EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead,
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { CODE_LOCKED } from "@/lib/codes";
+import { useCompany } from "@/components/shell/context";
+import { loadFiscalYear, workingFiscalYear, workingYearBounds } from "@/lib/fiscal-year";
 import { BranchFilter, fieldErrors, formatDate, formError, HrPage, Loaded, Segmented, today, useDebounced } from "./shared";
 
 type Tab = "requests" | "balances" | "types";
@@ -261,14 +263,27 @@ function Balances({ year, branch }: { year: number; branch: string }) {
 }
 
 function LeaveDialog({ types, onClose }: { types: LeaveType[]; onClose: () => void }) {
+  const { company, companyId } = useCompany();
+  const fy = workingFiscalYear() ?? loadFiscalYear(companyId);
+  const yearDates = (fy && workingYearBounds(fy, company.fiscalYearStart)) || { min: "", max: "" };
   const { call, refresh } = usePeopleCall("hr");
   const [search, setSearch] = useState("");
   const q = useDebounced(search.trim());
   const people = useHr<EmployeesResponse>(`employees?${new URLSearchParams({ q, status: "active" })}`, { keepPrevious: true });
   const [employeeId, setEmployeeId] = useState("");
   const [typeId, setTypeId] = useState(types[0]?.id ?? "");
-  const [fromDate, setFrom] = useState(today());
-  const [toDate, setTo] = useState(today());
+  const [fromDate, setFrom] = useState(() => {
+    const now = today();
+    if (yearDates.min && now < yearDates.min) return yearDates.min;
+    if (yearDates.max && now > yearDates.max) return yearDates.max;
+    return now;
+  });
+  const [toDate, setTo] = useState(() => {
+    const now = today();
+    if (yearDates.min && now < yearDates.min) return yearDates.min;
+    if (yearDates.max && now > yearDates.max) return yearDates.max;
+    return now;
+  });
   const [halfDay, setHalfDay] = useState(false);
   const [reason, setReason] = useState("");
   const save = useMutation({
@@ -338,6 +353,8 @@ function LeaveDialog({ types, onClose }: { types: LeaveType[]; onClose: () => vo
               id="lv-from"
               type="date"
               required
+              min={yearDates.min || undefined}
+              max={yearDates.max || undefined}
               value={fromDate}
               aria-invalid={!!errors.fromDate}
               onChange={(e) => {
@@ -348,7 +365,7 @@ function LeaveDialog({ types, onClose }: { types: LeaveType[]; onClose: () => vo
           </Field>
           {!halfDay && (
             <Field label="To" htmlFor="lv-to" error={errors.toDate} hint="Holidays and weekly offs marked in attendance are not counted.">
-              <Input id="lv-to" type="date" required min={fromDate} value={toDate} aria-invalid={!!errors.toDate} onChange={(e) => setTo(e.target.value)} />
+              <Input id="lv-to" type="date" required min={yearDates.min && fromDate < yearDates.min ? yearDates.min : fromDate} max={yearDates.max || undefined} value={toDate} aria-invalid={!!errors.toDate} onChange={(e) => setTo(e.target.value)} />
             </Field>
           )}
         </div>

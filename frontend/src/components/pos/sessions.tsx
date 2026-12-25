@@ -170,7 +170,7 @@ export function OpenSessionDialog({ branches, onClose, stay }: { branches: Branc
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button form="pos-open" type="submit" loading={open.isPending} disabled={branches.length === 0}>
+          <Button form="pos-open" type="submit" loading={open.isPending} disabled={branches.length === 0 || !branchId}>
             Open session
           </Button>
         </>
@@ -190,6 +190,7 @@ export function OpenSessionDialog({ branches, onClose, stay }: { branches: Branc
           {general && <Alert tone="error">{general}</Alert>}
           <Field label="Store" htmlFor="pos-open-branch" error={errors.branchId}>
             <Select id="pos-open-branch" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+              {!branchId && <option value="">Choose a branch</option>}
               {branches.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name}

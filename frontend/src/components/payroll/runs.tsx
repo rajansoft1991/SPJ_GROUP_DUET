@@ -176,7 +176,7 @@ function NewRunDialog({ branches, onClose }: { branches: BranchRef[]; onClose: (
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button form="run-form" type="submit" loading={save.isPending}>
+          <Button form="run-form" type="submit" loading={save.isPending} disabled={!branchId}>
             Make draft
           </Button>
         </>
@@ -193,6 +193,7 @@ function NewRunDialog({ branches, onClose }: { branches: BranchRef[]; onClose: (
         {general && <Alert tone="error">{general}</Alert>}
         <Field label="Branch" htmlFor="run-branch" error={errors.branchId}>
           <Select id="run-branch" value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+            {!branchId && <option value="">Choose a branch</option>}
             {branches.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name}
