@@ -348,7 +348,7 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 		}
 		regs[i].Branches = append(regs[i].Branches, b.name)
 	}
-	// What the period's documents recorded, at every branch of the company (gst_attribution, 00087):
+	// What the period's documents recorded, at every branch of the company (gst_attribution, 00089):
 	// a GSTIN that documents of the month carry and no branch uses today is still a registration.
 	att, err := h.attribution(q, a, g.from, g.to)
 	if err != nil {
@@ -443,7 +443,7 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 	return g, regs, nil
 }
 
-// gstAttribution is what gst_attribution (00087) answers for the company and period, across every
+// gstAttribution is what gst_attribution (00089) answers for the company and period, across every
 // branch: the GSTINs the documents recorded, the branches whose documents carry each one, and how
 // many documents have no proper GSTIN. It names no document.
 type gstAttribution struct {

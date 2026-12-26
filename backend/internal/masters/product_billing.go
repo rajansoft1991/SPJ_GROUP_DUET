@@ -13,7 +13,7 @@ import (
 
 // DUET-FIX 14: Product Stop Billing. A person with the right to edit products at the group turns
 // it on, with a reason, or off. It holds new bills and changes to unposted bills of the product in
-// every company (billing_hold, migration 00085); approved bills, stock and the product's other
+// every company (billing_hold, migration 00087); approved bills, stock and the product's other
 // fields are untouched, and it needs no new approval because it is a temporary hold.
 
 type billingInput struct {

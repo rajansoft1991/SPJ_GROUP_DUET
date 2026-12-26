@@ -15,7 +15,7 @@ import (
 
 // DUET-FIX 14: Company All Billing and Branch All Billing (Enable/Disable). A disabled company holds
 // billing in all its branches; a disabled branch holds it only there (billing_hold, migration
-// 00085). Turning billing off needs a reason; every change is audited. Approved bills stay as they
+// 00087). Turning billing off needs a reason; every change is audited. Approved bills stay as they
 // are. The company's other voucher categories and per-branch category switches wait for the
 // owner's decision, so they are not offered here.
 

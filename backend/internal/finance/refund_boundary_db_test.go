@@ -12,7 +12,7 @@ import (
 	"spjerp/internal/tax"
 )
 
-// DUET-FIX 03 and 07 correction: payment_refunds and gst_attribution (00086, 00087) lift only the
+// DUET-FIX 03 and 07 correction: payment_refunds and gst_attribution (00088, 00089) lift only the
 // branch limit, for an advance or company the caller may see. Checked under both kinds of owner:
 // the test database's superuser, which bypasses row-level security, and erp_app, a role without
 // superuser or BYPASSRLS standing in for production's schema owner, which the policies hold; the

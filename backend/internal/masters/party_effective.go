@@ -16,5 +16,5 @@ func (g PartyGSTIN) effectiveOn(day time.Time) bool {
 	return g.Active && g.ValidFrom != "" && g.ValidFrom <= d && (g.CancelledFrom == nil || *g.CancelledFrom > d)
 }
 
-// gstinEffectiveSQL is the same rule in SQL for the party_gstins row g (migration 00084).
+// gstinEffectiveSQL is the same rule in SQL for the party_gstins row g (migration 00086).
 const gstinEffectiveSQL = `party_gstin_in_effect(g.is_active, g.valid_from, g.cancelled_from)`
