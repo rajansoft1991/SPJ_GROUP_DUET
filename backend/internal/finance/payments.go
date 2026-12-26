@@ -455,6 +455,9 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolvePayment(q, tx, p, authz.Create); err != nil {
 			return err
 		}
+		if err := holdAccounting(q, tx, p.branch.ID); err != nil {
+			return err
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
@@ -572,6 +575,9 @@ func (h *Handler) updatePayment(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolvePayment(q, tx, p, authz.Edit); err != nil {
 			return err
 		}
+		if err := holdAccounting(q, tx, p.branch.ID); err != nil {
+			return err
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
@@ -644,6 +650,9 @@ func (h *Handler) approvePayment(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "draft" {
 			return conflict("not_draft", "This "+strings.ToLower(s.label)+" is already approved.")
+		}
+		if err := holdAccounting(q, tx, s.branch); err != nil {
+			return err
 		}
 		partyTable, who := "customers", "customer"
 		if s.kind != "receipt" {

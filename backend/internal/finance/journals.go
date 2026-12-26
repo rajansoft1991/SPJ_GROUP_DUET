@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/category"
 	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
@@ -444,6 +445,9 @@ func (h *Handler) createJournal(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolveJournal(q, tx, p, authz.Create); err != nil {
 			return err
 		}
+		if err := holdAccounting(q, tx, p.branch.ID); err != nil {
+			return err
+		}
 		if err := checkRefund(q, tx, p.vtype, p.date, parsedRefundLines(p), p.in.RefundOf); err != nil {
 			return err
 		}
@@ -560,6 +564,9 @@ func (h *Handler) updateJournal(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolveJournal(q, tx, p, authz.Edit); err != nil {
 			return err
 		}
+		if err := holdAccounting(q, tx, p.branch.ID); err != nil {
+			return err
+		}
 		if err := checkRefund(q, tx, p.vtype, p.date, parsedRefundLines(p), p.in.RefundOf); err != nil {
 			return err
 		}
@@ -609,6 +616,9 @@ func (h *Handler) approveJournal(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "draft" {
 			return conflict("not_draft", "This journal is already approved.")
+		}
+		if err := holdAccounting(q, tx, s.branch); err != nil {
+			return err
 		}
 		var debits int64
 		if err := tx.QueryRow(q.ctx, `SELECT (COALESCE(sum(debit), 0) * 100)::bigint FROM journal_lines WHERE entry_id = $1`, id).Scan(&debits); err != nil {
@@ -873,5 +883,20 @@ func (h *Handler) resolveCommonJournal(q *req, tx pgx.Tx, p *parsedJournal, acti
 		return invalid(map[string]string{"branchId": "This company has no Head Office. Enter the common expense at company level, without choosing a branch."})
 	}
 	p.branch = branchInfo{Code: "CO", Name: "Company common", Active: true}
+	return nil
+}
+
+func holdAccounting(q *req, tx pgx.Tx, branch uuid.UUID) error {
+	var at *uuid.UUID
+	if branch != uuid.Nil {
+		at = &branch
+	}
+	msg, err := category.Hold(q.ctx, tx, q.company, at, category.Accounting)
+	if err != nil {
+		return err
+	}
+	if msg != "" {
+		return conflict("category_held", msg)
+	}
 	return nil
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/category"
 	"spjerp/internal/codes"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
@@ -401,6 +402,9 @@ func (d *docs) create(w http.ResponseWriter, r *http.Request) {
 		if err := d.resolve(q, tx, p, authz.Create); err != nil {
 			return err
 		}
+		if err := d.holdCategory(q, tx, p.branch.ID); err != nil {
+			return err
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
@@ -487,6 +491,9 @@ func (d *docs) update(w http.ResponseWriter, r *http.Request) {
 		if err := d.resolve(q, tx, p, authz.Edit); err != nil {
 			return err
 		}
+		if err := d.holdCategory(q, tx, p.branch.ID); err != nil {
+			return err
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
@@ -540,6 +547,9 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "draft" {
 			return conflict("not_draft", fmt.Sprintf("This %s is already approved.", d.k.noun))
+		}
+		if err := d.holdCategory(q, tx, s.branch); err != nil {
+			return err
 		}
 		var inactive []string
 		rows, err := tx.Query(q.ctx, `
@@ -1006,4 +1016,19 @@ func chargeIGST(q *req, tx pgx.Tx, id uuid.UUID, from, to branchInfo) error {
 		       igst = (SELECT COALESCE(sum(igst), 0) FROM stock_doc_lines WHERE doc_id = $1)
 		 WHERE id = $1`, id, from.GSTIN, to.GSTIN)
 	return err
+}
+
+func (d *docs) holdCategory(q *req, tx pgx.Tx, branch uuid.UUID) error {
+	cat := category.Adjustment
+	if d.k.name == "transfer" {
+		cat = category.Inventory
+	}
+	msg, err := category.Hold(q.ctx, tx, q.company, &branch, cat)
+	if err != nil {
+		return err
+	}
+	if msg != "" {
+		return conflict("category_held", msg)
+	}
+	return nil
 }

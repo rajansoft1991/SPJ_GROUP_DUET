@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/category"
 	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
@@ -848,6 +849,13 @@ func (h *Handler) completeOrder(w http.ResponseWriter, r *http.Request) {
 		}
 		if x.status != "draft" {
 			return conflict("not_draft", "This production order is already "+x.status+".")
+		}
+		msg, err := category.Hold(q.ctx, tx, q.company, &x.branch, category.Inventory)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return conflict("category_held", msg)
 		}
 		if !q.allowedAt(resOrder, authz.Approve, x.branch) {
 			return forbidden("You may not complete production orders at this branch.")

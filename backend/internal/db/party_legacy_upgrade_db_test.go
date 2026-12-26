@@ -41,8 +41,12 @@ func TestUpgradeFromMerged118(t *testing.T) {
 	}
 	defer pool.Close()
 	var after int64
-	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&after); err != nil || after != 91 {
+	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&after); err != nil || after != 92 {
 		t.Fatalf("schema after upgrade %d %v", after, err)
+	}
+	var catsOn bool
+	if err := pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM companies WHERE NOT accounting_vouchers_enabled OR NOT inventory_vouchers_enabled OR NOT adjustment_entries_enabled)`).Scan(&catsOn); err != nil || !catsOn {
+		t.Fatalf("voucher categories must stay enabled on upgrade: %v %v", catsOn, err)
 	}
 	var flagsOff bool
 	if err := pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM companies WHERE allow_negative_stock) AND NOT EXISTS (SELECT 1 FROM branches WHERE allow_negative_stock)`).Scan(&flagsOff); err != nil || !flagsOff {
