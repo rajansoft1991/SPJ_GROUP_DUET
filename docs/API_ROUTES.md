@@ -12,12 +12,12 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-500 routes are registered under /api/v1; 21 are in the contract. 0 frontend call sites name a path whose module could not be worked out and are not checked.
+501 routes are registered under /api/v1; 21 are in the contract. 0 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
 | auth | 8 | 8 | 8 |
-| c/admin | 62 | 0 | 57 |
+| c/admin | 63 | 0 | 58 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
 | c/hr | 21 | 0 | 18 |
@@ -81,6 +81,7 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/admin/group/companies/{targetID}/status` | mfa-ready | company | yes | not yet | components/admin/group.tsx |
 | PUT | `/c/{companyID}/admin/group/companies/{targetID}/types` | mfa-ready | company | yes | not yet | components/admin/group.tsx |
 | GET | `/c/{companyID}/admin/group/head-offices` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
+| GET | `/c/{companyID}/admin/group/location-review` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
 | POST | `/c/{companyID}/admin/group/locations` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx, components/admin/group.tsx |
 | DELETE | `/c/{companyID}/admin/group/locations/{locationID}` | mfa-ready | company | yes | not yet | components/admin/head-office.tsx, components/admin/group.tsx |
 | PUT | `/c/{companyID}/admin/group/locations/{locationID}` | mfa-ready | company | yes | not yet | components/admin/head-office.tsx, components/admin/group.tsx |
@@ -145,8 +146,8 @@ is a hint, not proof.
 | GET | `/c/{companyID}/finance/journals/{entryID}/print` | mfa-ready | company | yes | not yet | components/finance/journal-print.tsx |
 | POST | `/c/{companyID}/finance/journals/{entryID}/print` | mfa-ready | company | yes | not yet | components/finance/journal-print.tsx |
 | GET | `/c/{companyID}/finance/parties` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
-| GET | `/c/{companyID}/finance/payments` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/payment-form.tsx, components/finance/payments.tsx |
-| POST | `/c/{companyID}/finance/payments` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/payment-form.tsx, components/finance/payments.tsx |
+| GET | `/c/{companyID}/finance/payments` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/journal-form.tsx, components/finance/payment-form.tsx, components/finance/payments.tsx |
+| POST | `/c/{companyID}/finance/payments` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/journal-form.tsx, components/finance/payment-form.tsx, components/finance/payments.tsx |
 | GET | `/c/{companyID}/finance/payments/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/finance/payment-detail.tsx, components/finance/payment-form.tsx, components/finance/payments.tsx |
 | GET | `/c/{companyID}/finance/payments/open-documents` | mfa-ready | company | yes | not yet | components/finance/payment-detail.tsx, components/finance/payment-form.tsx |
 | GET | `/c/{companyID}/finance/payments/options` | mfa-ready | company | yes | not yet | components/finance/payment-detail.tsx, components/finance/payment-form.tsx |
