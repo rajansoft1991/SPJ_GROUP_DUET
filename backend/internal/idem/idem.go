@@ -225,6 +225,44 @@ func SameTarget(ctx context.Context, tx pgx.Tx, company uuid.UUID, key *uuid.UUI
 	return ErrMismatch
 }
 
+// HoldGroup records a group-owned create. The same key is one request for the whole group,
+// whichever company of that group the caller used.
+func HoldGroup(ctx context.Context, tx pgx.Tx, group, key uuid.UUID, op string, raw []byte) (bool, error) {
+	hash := HashOp(op, raw)
+	tag, err := tx.Exec(ctx, `INSERT INTO group_request_keys (group_id, key, payload_hash) VALUES ($1, $2, $3)
+		ON CONFLICT (group_id, key) DO NOTHING`, group, key, hash)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 1 {
+		return false, nil
+	}
+	var stored string
+	if err := tx.QueryRow(ctx, `SELECT payload_hash FROM group_request_keys WHERE group_id = $1 AND key = $2`, group, key).Scan(&stored); err != nil {
+		return false, err
+	}
+	if stored != hash && stored != Hash(raw) {
+		return false, ErrMismatch
+	}
+	return true, nil
+}
+
+// SaveGroup keeps the answer of the first group create.
+func SaveGroup(ctx context.Context, tx pgx.Tx, group, key uuid.UUID, result string) error {
+	_, err := tx.Exec(ctx, `UPDATE group_request_keys SET result = $3 WHERE group_id = $1 AND key = $2`, group, key, result)
+	return err
+}
+
+// LoadGroup reads the answer saved for a group key.
+func LoadGroup(ctx context.Context, tx pgx.Tx, group, key uuid.UUID) (string, error) {
+	var result string
+	err := tx.QueryRow(ctx, `SELECT COALESCE(result, '') FROM group_request_keys WHERE group_id = $1 AND key = $2`, group, key).Scan(&result)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return result, err
+}
+
 // Load reads the answer saved for a key.
 func Load(ctx context.Context, tx pgx.Tx, company, key uuid.UUID) (string, error) {
 	var result string
