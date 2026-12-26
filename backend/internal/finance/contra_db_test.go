@@ -115,6 +115,9 @@ func newVoucherWorld(t *testing.T) *voucherWorld {
 		}
 		r := httptest.NewRequest(method, "/c/"+company.String()+path, bytes.NewReader(raw))
 		r.Header.Set("Content-Type", "application/json")
+		if method == "POST" && (path == "/finance/journals" || path == "/finance/payments") {
+			r.Header.Set("Idempotency-Key", uuid.NewString())
+		}
 		r = r.WithContext(auth.WithPrincipal(r.Context(), &auth.Principal{UserID: user}))
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, r)

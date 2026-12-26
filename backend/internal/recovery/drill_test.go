@@ -21,6 +21,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Synthetic demo password and a CI-only signing key: nothing here is a real credential.
@@ -474,6 +476,12 @@ func (a *api) do(t *testing.T, method, path string, body any, raw []byte) (int, 
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("X-Requested-With", "recovery-drill")
+	if method == "POST" {
+		p := strings.Split(path, "?")[0]
+		if strings.HasSuffix(p, "/finance/journals") || strings.HasSuffix(p, "/finance/payments") {
+			req.Header.Set("Idempotency-Key", uuid.NewString())
+		}
+	}
 	resp, err := a.hc.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
