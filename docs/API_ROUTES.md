@@ -12,18 +12,18 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-506 routes are registered under /api/v1; 21 are in the contract. 0 frontend call sites name a path whose module could not be worked out and are not checked.
+850 routes are registered under /api/v1; 21 are in the contract. 0 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
 | auth | 8 | 8 | 8 |
-| c/admin | 65 | 0 | 59 |
+| c/admin | 65 | 0 | 60 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
 | c/hr | 21 | 0 | 18 |
 | c/inventory | 36 | 0 | 35 |
 | c/manufacturing | 16 | 0 | 16 |
-| c/masters | 69 | 0 | 55 |
+| c/masters | 241 | 0 | 209 |
 | c/me | 1 | 1 | 1 |
 | c/payroll | 15 | 0 | 15 |
 | c/pos | 15 | 0 | 15 |
@@ -31,7 +31,7 @@ is a hint, not proof.
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 17 | 0 | 14 |
 | c/sales | 68 | 0 | 56 |
-| g | 49 | 0 | 1 |
+| g | 221 | 0 | 61 |
 | health | 3 | 3 | 1 |
 | me | 10 | 9 | 10 |
 
@@ -77,7 +77,7 @@ is a hint, not proof.
 | GET | `/c/{companyID}/admin/group/companies/{targetID}/branches` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/admin/group/companies/{targetID}/branches` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/admin/group/companies/{targetID}/branches/code-available` | mfa-ready | company | yes | not yet | none found |
-| PUT | `/c/{companyID}/admin/group/companies/{targetID}/branches/{branchID}` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/admin/group/companies/{targetID}/branches/{branchID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
 | PUT | `/c/{companyID}/admin/group/companies/{targetID}/branches/{branchID}/classification` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/admin/group/companies/{targetID}/locations` | mfa-ready | company | yes | not yet | components/admin/group.tsx |
 | PUT | `/c/{companyID}/admin/group/companies/{targetID}/status` | mfa-ready | company | yes | not yet | components/admin/group.tsx |
@@ -118,7 +118,7 @@ is a hint, not proof.
 | GET | `/c/{companyID}/finance/accounts/{accountID}/bank` | mfa-ready | company | yes | not yet | components/finance/accounts.tsx |
 | PUT | `/c/{companyID}/finance/accounts/{accountID}/bank` | mfa-ready | company | yes | not yet | components/finance/accounts.tsx |
 | GET | `/c/{companyID}/finance/accounts/{accountID}/ledger` | mfa-ready | company | yes | not yet | components/finance/ledger.tsx |
-| GET | `/c/{companyID}/finance/accounts/{accountID}/ledger/export` | mfa-ready | company | yes | not yet | components/finance/ledger.tsx |
+| GET | `/c/{companyID}/finance/accounts/{accountID}/ledger/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, components/finance/ledger.tsx |
 | POST | `/c/{companyID}/finance/allocations/{allocationID}/reverse` | mfa-ready | company | yes | not yet | components/finance/journal-detail.tsx |
 | GET | `/c/{companyID}/finance/bank` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/bank.tsx |
 | PUT | `/c/{companyID}/finance/bank/clearances` | mfa-ready | company | yes | not yet | components/finance/bank.tsx |
@@ -260,10 +260,10 @@ is a hint, not proof.
 | POST | `/c/{companyID}/masters/parties/{partyID}/approve` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/masters/parties/{partyID}/balances` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/masters/parties/{partyID}/gstins` | mfa-ready | company | yes | not yet | components/masters/parties.tsx |
-| PUT | `/c/{companyID}/masters/parties/{partyID}/gstins/{gstinID}` | mfa-ready | company | yes | not yet | components/masters/parties.tsx |
+| PUT | `/c/{companyID}/masters/parties/{partyID}/gstins/{gstinID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, components/masters/parties.tsx |
 | GET | `/c/{companyID}/masters/parties/{partyID}/history` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/masters/parties/{partyID}/ledger` | mfa-ready | company | yes | not yet | none found |
-| GET | `/c/{companyID}/masters/parties/{partyID}/ledger/export` | mfa-ready | company | yes | not yet | components/masters/parties.tsx |
+| GET | `/c/{companyID}/masters/parties/{partyID}/ledger/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, components/masters/parties.tsx |
 | POST | `/c/{companyID}/masters/parties/{partyID}/reject` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/masters/parties/{partyID}/submit` | mfa-ready | company | yes | not yet | components/masters/parties.tsx |
 | GET | `/c/{companyID}/masters/product-categories` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
@@ -284,7 +284,7 @@ is a hint, not proof.
 | GET | `/c/{companyID}/masters/products/attributes` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/products.tsx |
 | POST | `/c/{companyID}/masters/products/attributes` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/products.tsx |
 | PUT | `/c/{companyID}/masters/products/attributes/{attributeID}` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
-| PUT | `/c/{companyID}/masters/products/attributes/{attributeID}/values/{valueID}` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/masters/products/attributes/{attributeID}/values/{valueID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
 | GET | `/c/{companyID}/masters/products/choices` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/products.tsx |
 | GET | `/c/{companyID}/masters/products/link-review` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/products.tsx |
 | PUT | `/c/{companyID}/masters/products/{productID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/masters/catalogue.tsx, components/masters/products.tsx |
@@ -294,7 +294,7 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/masters/products/{productID}/billing` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
 | GET | `/c/{companyID}/masters/products/{productID}/codes` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
 | POST | `/c/{companyID}/masters/products/{productID}/codes` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
-| PUT | `/c/{companyID}/masters/products/{productID}/codes/{codeID}` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
+| PUT | `/c/{companyID}/masters/products/{productID}/codes/{codeID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, components/masters/products.tsx |
 | GET | `/c/{companyID}/masters/products/{productID}/history` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
 | POST | `/c/{companyID}/masters/products/{productID}/links` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
 | POST | `/c/{companyID}/masters/products/{productID}/links/{itemID}/unlink` | mfa-ready | company | yes | not yet | none found |
@@ -302,7 +302,179 @@ is a hint, not proof.
 | POST | `/c/{companyID}/masters/products/{productID}/submit` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
 | GET | `/c/{companyID}/masters/products/{productID}/units` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
 | POST | `/c/{companyID}/masters/products/{productID}/units` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
-| PUT | `/c/{companyID}/masters/products/{productID}/units/{unitID}` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
+| PUT | `/c/{companyID}/masters/products/{productID}/units/{unitID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, components/masters/products.tsx |
+| GET | `/c/{companyID}/masters/ref` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
+| GET | `/c/{companyID}/masters/ref/adjustment-reasons` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/adjustment-reasons` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/adjustment-reasons/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/adjustment-reasons/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/adjustment-reasons/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/adjustment-reasons/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/adjustment-reasons/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/adjustment-reasons/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/adjustment-reasons/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/bank-branches` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/bank-branches` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/bank-branches/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/bank-branches/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/bank-branches/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/bank-branches/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/bank-branches/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/bank-branches/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/bank-branches/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/banks` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/banks` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/banks/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/banks/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/banks/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/banks/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/banks/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/banks/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/banks/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/blocks` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/blocks` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/blocks/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/blocks/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/blocks/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/blocks/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/blocks/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/blocks/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/blocks/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/brands` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/brands` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/brands/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/brands/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/brands/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/brands/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/brands/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/brands/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/brands/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/countries` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/countries` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/countries/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/countries/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/countries/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/countries/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/countries/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/countries/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/countries/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/departments` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/departments` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/departments/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/departments/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/departments/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/departments/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/departments/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/departments/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/departments/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/designations` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/designations` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/designations/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/designations/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/designations/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/designations/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/designations/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/designations/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/designations/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/districts` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/districts` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/districts/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/districts/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/districts/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/districts/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/districts/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/districts/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/districts/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/hsn-sac` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/hsn-sac` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/hsn-sac/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/hsn-sac/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/hsn-sac/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/hsn-sac/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/hsn-sac/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/hsn-sac/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/hsn-sac/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/payment-modes` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/payment-modes` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/payment-modes/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/payment-modes/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/payment-modes/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/payment-modes/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/payment-modes/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/payment-modes/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/payment-modes/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/police-stations` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/police-stations` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/police-stations/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/police-stations/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/police-stations/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/police-stations/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/police-stations/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/police-stations/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/police-stations/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/post-offices` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/post-offices` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/post-offices/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/post-offices/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/post-offices/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/post-offices/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/post-offices/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/post-offices/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/post-offices/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/states` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/states` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/states/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/states/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/states/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/states/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/states/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/states/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/states/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/sub-districts` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/sub-districts` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/sub-districts/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/sub-districts/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/sub-districts/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/sub-districts/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/sub-districts/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/sub-districts/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/sub-districts/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/tcs-sections` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/tcs-sections` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/tcs-sections/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/tcs-sections/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/tcs-sections/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/tcs-sections/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/tcs-sections/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/tcs-sections/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/tcs-sections/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/tds-sections` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/tds-sections` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/tds-sections/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/tds-sections/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/tds-sections/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/tds-sections/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/tds-sections/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/tds-sections/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/tds-sections/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/towns` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/towns` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/towns/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/towns/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/towns/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/towns/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/towns/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/towns/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/towns/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/villages` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| POST | `/c/{companyID}/masters/ref/villages` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/villages/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/villages/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/villages/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/villages/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/villages/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/ref/villages/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/ref/villages/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
 | GET | `/c/{companyID}/masters/session` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
 | GET | `/c/{companyID}/masters/units` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/masters/units.tsx |
 | POST | `/c/{companyID}/masters/units` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/masters/units.tsx |
@@ -509,7 +681,7 @@ is a hint, not proof.
 | GET | `/g/{groupID}/masters/products/attributes` | mfa-ready | group | yes | not yet | none found |
 | POST | `/g/{groupID}/masters/products/attributes` | mfa-ready | group | yes | not yet | none found |
 | PUT | `/g/{groupID}/masters/products/attributes/{attributeID}` | mfa-ready | group | yes | not yet | none found |
-| PUT | `/g/{groupID}/masters/products/attributes/{attributeID}/values/{valueID}` | mfa-ready | group | yes | not yet | none found |
+| PUT | `/g/{groupID}/masters/products/attributes/{attributeID}/values/{valueID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
 | GET | `/g/{groupID}/masters/products/choices` | mfa-ready | group | yes | not yet | none found |
 | PUT | `/g/{groupID}/masters/products/{productID}` | mfa-ready | group | yes | not yet | none found |
 | POST | `/g/{groupID}/masters/products/{productID}/approve` | mfa-ready | group | yes | not yet | none found |
@@ -518,13 +690,185 @@ is a hint, not proof.
 | PUT | `/g/{groupID}/masters/products/{productID}/billing` | mfa-ready | group | yes | not yet | none found |
 | GET | `/g/{groupID}/masters/products/{productID}/codes` | mfa-ready | group | yes | not yet | none found |
 | POST | `/g/{groupID}/masters/products/{productID}/codes` | mfa-ready | group | yes | not yet | none found |
-| PUT | `/g/{groupID}/masters/products/{productID}/codes/{codeID}` | mfa-ready | group | yes | not yet | none found |
+| PUT | `/g/{groupID}/masters/products/{productID}/codes/{codeID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
 | GET | `/g/{groupID}/masters/products/{productID}/history` | mfa-ready | group | yes | not yet | none found |
 | POST | `/g/{groupID}/masters/products/{productID}/reject` | mfa-ready | group | yes | not yet | none found |
 | POST | `/g/{groupID}/masters/products/{productID}/submit` | mfa-ready | group | yes | not yet | none found |
 | GET | `/g/{groupID}/masters/products/{productID}/units` | mfa-ready | group | yes | not yet | none found |
 | POST | `/g/{groupID}/masters/products/{productID}/units` | mfa-ready | group | yes | not yet | none found |
-| PUT | `/g/{groupID}/masters/products/{productID}/units/{unitID}` | mfa-ready | group | yes | not yet | none found |
+| PUT | `/g/{groupID}/masters/products/{productID}/units/{unitID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/adjustment-reasons` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/adjustment-reasons` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/adjustment-reasons/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/adjustment-reasons/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/adjustment-reasons/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/adjustment-reasons/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/adjustment-reasons/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/adjustment-reasons/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/adjustment-reasons/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/bank-branches` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/bank-branches` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/bank-branches/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/bank-branches/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/bank-branches/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/bank-branches/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/bank-branches/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/bank-branches/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/bank-branches/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/banks` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/banks` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/banks/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/banks/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/banks/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/banks/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/banks/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/banks/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/banks/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/blocks` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/blocks` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/blocks/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/blocks/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/blocks/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/blocks/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/blocks/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/blocks/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/blocks/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/brands` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/brands` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/brands/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/brands/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/brands/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/brands/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/brands/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/brands/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/brands/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/countries` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/countries` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/countries/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/countries/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/countries/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/countries/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/countries/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/countries/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/countries/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/departments` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/departments` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/departments/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/departments/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/departments/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/departments/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/departments/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/departments/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/departments/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/designations` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/designations` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/designations/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/designations/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/designations/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/designations/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/designations/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/designations/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/designations/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/districts` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/districts` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/districts/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/districts/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/districts/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/districts/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/districts/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/districts/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/districts/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/hsn-sac` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/hsn-sac` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/hsn-sac/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/hsn-sac/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/hsn-sac/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/hsn-sac/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/hsn-sac/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/hsn-sac/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/hsn-sac/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/payment-modes` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/payment-modes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/payment-modes/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/payment-modes/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/payment-modes/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/payment-modes/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/payment-modes/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/payment-modes/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/payment-modes/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/police-stations` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/police-stations` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/police-stations/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/police-stations/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/police-stations/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/police-stations/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/police-stations/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/police-stations/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/police-stations/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/post-offices` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/post-offices` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/post-offices/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/post-offices/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/post-offices/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/post-offices/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/post-offices/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/post-offices/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/post-offices/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/states` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/states` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/states/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/states/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/states/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/states/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/states/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/states/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/states/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/sub-districts` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/sub-districts` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/sub-districts/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/sub-districts/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/sub-districts/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/sub-districts/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/sub-districts/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/sub-districts/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/sub-districts/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/tcs-sections` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/tcs-sections` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/tcs-sections/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/tcs-sections/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/tcs-sections/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/tcs-sections/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/tcs-sections/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/tcs-sections/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/tcs-sections/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/tds-sections` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/tds-sections` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/tds-sections/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/tds-sections/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/tds-sections/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/tds-sections/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/tds-sections/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/tds-sections/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/tds-sections/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/towns` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/towns` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/towns/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/towns/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/towns/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/towns/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/towns/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/towns/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/towns/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/villages` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/villages` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/villages/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/villages/lookalikes` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ref/villages/parents` | mfa-ready | group | yes | not yet | none found |
+| DELETE | `/g/{groupID}/masters/ref/villages/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/villages/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| GET | `/g/{groupID}/masters/ref/villages/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ref/villages/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
 | GET | `/g/{groupID}/masters/session` | mfa-ready | group | yes | not yet | app/g/[groupId]/layout.tsx |
 | GET | `/g/{groupID}/masters/units` | mfa-ready | group | yes | not yet | none found |
 | POST | `/g/{groupID}/masters/units` | mfa-ready | group | yes | not yet | none found |

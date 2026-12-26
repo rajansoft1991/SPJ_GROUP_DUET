@@ -75,6 +75,7 @@ func masterResources() []string {
 	for _, c := range catalogues {
 		out = append(out, c.Res)
 	}
+	out = append(out, refResources()...)
 	return append(out, ResProduct, ResParty)
 }
 

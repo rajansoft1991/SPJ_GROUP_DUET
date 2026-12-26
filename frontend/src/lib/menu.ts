@@ -147,6 +147,7 @@ const d = (module: string, business: BusinessSection, scope: DataScope, x: Omit<
  */
 export const GROUP_MASTER_RESOURCES = [
   "master.uom", "master.product_group", "master.product_sub_group", "master.product_category", "master.manufacturer", "master.packing_size", "master.product", "master.party",
+  "master.geography", "master.reference", "master.brand", "master.tax_reference", "master.people",
 ] as const;
 
 /** Every page, once. Order inside a module is the Modules menu order. */

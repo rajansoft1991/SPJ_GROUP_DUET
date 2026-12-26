@@ -69,6 +69,7 @@ func (h *Handler) mount(r chi.Router, groupOnly bool) {
 		r.With(need(ResUnit)).Put("/units/{unitID}", h.updateUnit)
 		r.With(need(ResUnit)).Get("/units/{unitID}/history", h.unitHistory)
 		h.catalogueRoutes(r)
+		h.refRoutes(r)
 		h.productRoutes(r, groupOnly)
 		if !groupOnly {
 			h.partyRoutes(r)

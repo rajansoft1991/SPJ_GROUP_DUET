@@ -1,5 +1,6 @@
 "use client";
 
+import { REF_RESOURCES } from "./refcat";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { api } from "./api";
@@ -244,7 +245,7 @@ export function catalogue(key: string): CatalogueSpec {
 }
 
 /** Every master screen; View on any one of them opens the Master Dashboard. */
-export const MASTER_RESOURCES = ["master.uom", ...CATALOGUES.map((c) => c.resource), "master.product", "master.party"];
+export const MASTER_RESOURCES = ["master.uom", ...CATALOGUES.map((c) => c.resource), "master.product", "master.party", ...REF_RESOURCES];
 // The menu keeps the same list (lib/menu.ts GROUP_MASTER_RESOURCES); a test checks they match.
 
 export type MasterRef = { id: string; code: string; name: string; active: boolean };
