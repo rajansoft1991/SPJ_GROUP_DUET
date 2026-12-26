@@ -532,7 +532,8 @@ var newestTables = map[int64]string{46: "demo_installations", 47: "role_assignme
 	87: "function:billing_hold", 88: "function:payment_refunds", 89: "function:gst_attribution",
 	90: "function:party_legacy_request_keys",
 	91: "column:products.allow_negative_stock",
-	92: "function:category_hold"}
+	92: "function:category_hold",
+	93: "payment_allocation_events"}
 
 // newestProbe is the query that answers the newest migration's object, or "absent".
 func newestProbe(t *testing.T) string {
