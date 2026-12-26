@@ -14,6 +14,8 @@ import { ConfirmDialog, FormDialog, Textarea } from "@/components/ui/controls";
 import { Alert, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { formYearDates } from "@/lib/fiscal-year";
+import { todayIST } from "@/lib/list-dates";
 import { PageHeader } from "@/components/shell/page-header";
 import { addressText, BillingBadge, fieldErrors, formatDate, Loaded, ReceiptPage, StatusBadge } from "./shared";
 
@@ -31,13 +33,16 @@ export function ReceiptDetailView({ receiptId }: { receiptId: string }) {
 type Dialog = "approve" | "delete" | "cancel" | "bill" | null;
 
 function Detail({ g }: { g: Receipt }) {
-  const { href } = useCompany();
+  const { href, companyId, company } = useCompany();
   const router = useRouter();
   const { call, refresh } = useReceiptsCall();
   const [dialog, setDialog] = useState<Dialog>(null);
   const [reason, setReason] = useState("");
   const [invoiceNo, setInvoiceNo] = useState("");
   const [invoiceDate, setInvoiceDate] = useState("");
+  const today = todayIST();
+  const yearDates = formYearDates(companyId, today, company.fiscalYearStart);
+  const [documentDate, setDocumentDate] = useState(today >= yearDates.min && today <= yearDates.max ? today : "");
 
   const approve = useMutation({
     mutationFn: () => call<{ number: string }>(`${g.id}/approve`, "POST"),
@@ -72,7 +77,7 @@ function Detail({ g }: { g: Receipt }) {
     },
   });
   const bill = useMutation({
-    mutationFn: () => call<{ id: string }>(`${g.id}/bill`, "POST", { supplierInvoiceNo: invoiceNo, supplierInvoiceDate: invoiceDate }),
+    mutationFn: () => call<{ id: string }>(`${g.id}/bill`, "POST", { supplierInvoiceNo: invoiceNo, supplierInvoiceDate: invoiceDate, documentDate }),
     onSuccess: ({ id }) => {
       toast.success("Draft bill made. Check the prices on the supplier's invoice, then approve it.");
       refresh();
@@ -371,7 +376,19 @@ function Detail({ g }: { g: Receipt }) {
           }}
           className="space-y-3"
         >
-          {bill.error && !billErrors.supplierInvoiceNo && !billErrors.supplierInvoiceDate && <Alert tone="error">{errorMessage(bill.error)}</Alert>}
+          {bill.error && !billErrors.supplierInvoiceNo && !billErrors.supplierInvoiceDate && !billErrors.documentDate && <Alert tone="error">{errorMessage(bill.error)}</Alert>}
+          <Field label="Bill date" htmlFor="bill-doc-date" error={billErrors.documentDate} hint="Separate from the supplier's invoice date. Must fall in the financial year selected on screen.">
+            <Input
+              id="bill-doc-date"
+              type="date"
+              required
+              min={yearDates.min}
+              max={yearDates.max}
+              value={documentDate}
+              aria-invalid={!!billErrors.documentDate}
+              onChange={(e) => setDocumentDate(e.target.value)}
+            />
+          </Field>
           <Field label="Supplier's invoice number" htmlFor="bill-inv-no" error={billErrors.supplierInvoiceNo}>
             <Input
               id="bill-inv-no"

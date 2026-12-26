@@ -119,7 +119,8 @@ func (h *Handler) listSales(w http.ResponseWriter, r *http.Request) {
 	var amount string
 	counts := map[string]int{}
 	err := h.tx(q, resSale, authz.View, func(tx pgx.Tx) error {
-		where := ` WHERE ($1 = '' OR d.sale_no ILIKE '%' || $1 || '%' OR d.customer_name ILIKE '%' || $1 || '%' OR d.customer_phone LIKE '%' || $1 || '%')
+		where := ` WHERE ($1 = '' OR d.sale_no ILIKE '%' || $1 || '%' OR d.customer_name ILIKE '%' || $1 || '%' OR d.customer_phone LIKE '%' || $1 || '%'
+			OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = d.company_id AND r.new_no = d.sale_no AND r.old_no ILIKE '%' || $1 || '%'))
 			AND ($2 = '' OR d.sale_date >= $2::date) AND ($3 = '' OR d.sale_date <= $3::date) AND ($4::uuid IS NULL OR d.branch_id = $4)
 			AND ($5::uuid IS NULL OR d.session_id = $5)`
 		args := []any{search, from, to, q.pickBranch(v.Get("branch")), sessionID}
@@ -465,12 +466,12 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 					return false, err
 				}
 				id = existing
-				return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
+				return true, idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 			}
 			if found, err := replay(); err != nil || found {
 				return err
 			}
-			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+			if _, err := idem.HoldReq(q.ctx, tx, q.company, key, r, httpx.Raw(r)); err != nil {
 				return err
 			}
 			if found, err := replay(); err != nil || found {
@@ -609,7 +610,7 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 	if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 		// The same sale was sent twice at once; answer with the one that was saved.
 		err = h.tx(q, resSale, authz.Create, func(tx pgx.Tx) error {
-			if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+			if err := idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r)); err != nil {
 				return err
 			}
 			return tx.QueryRow(q.ctx, `SELECT id, sale_no, total::text, (change_due * 100)::bigint FROM pos_sales WHERE idempotency_key = $1`, *key).

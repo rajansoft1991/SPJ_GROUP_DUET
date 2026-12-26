@@ -390,8 +390,8 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
-	if err != nil {
+	k, keyMsg := idem.CreateKey(r)
+	if keyMsg != "" {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
 			"idempotencyKey": "This item needs a safe request identity. Reload the page and try again.",
 		})
@@ -407,7 +407,7 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 	var code string
 	status := http.StatusCreated
 	err = h.tx(q, resItem, authz.Create, func(tx pgx.Tx) error {
-		held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+		held, err := idem.HoldReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 		if err != nil {
 			return err
 		}

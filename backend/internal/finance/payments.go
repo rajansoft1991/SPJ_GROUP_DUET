@@ -401,8 +401,8 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
 		return
 	}
-	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
-	if err != nil {
+	k, keyMsg := idem.CreateKey(r)
+	if keyMsg != "" {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
 			"idempotencyKey": "This receipt or payment needs a safe request identity. Reload the page and try again.",
 		})
@@ -417,7 +417,17 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 	}
 	status := http.StatusCreated
 	find := func(tx pgx.Tx) error {
-		return tx.QueryRow(q.ctx, `SELECT id FROM payments WHERE idempotency_key = $1`, *key).Scan(&id)
+		if err := tx.QueryRow(q.ctx, `SELECT id FROM payments WHERE idempotency_key = $1`, *key).Scan(&id); err != nil {
+			return err
+		}
+		var branch uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM payments WHERE id = $1`, id).Scan(&branch); err != nil {
+			return err
+		}
+		if !q.perms.CanSeeSaved(resPayment, branch, nil) {
+			return forbidden("You cannot read this payment.")
+		}
+		return nil
 	}
 	err = h.tx(q, resPayment, authz.Create, func(tx pgx.Tx) error {
 		if key != nil { // a repeated submit returns what the first one made
@@ -430,12 +440,12 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 					return false, err
 				}
 				status = http.StatusOK
-				return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
+				return true, idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 			}
 			if found, err := replay(); err != nil || found {
 				return err
 			}
-			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+			if _, err := idem.HoldReq(q.ctx, tx, q.company, key, r, httpx.Raw(r)); err != nil {
 				return err
 			}
 			if found, err := replay(); err != nil || found {
@@ -469,7 +479,7 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 	if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 		status = http.StatusOK
 		err = h.tx(q, resPayment, authz.Create, func(tx pgx.Tx) error {
-			if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+			if err := idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r)); err != nil {
 				return err
 			}
 			return find(tx)

@@ -368,8 +368,8 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
 		return
 	}
-	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
-	if err != nil {
+	k, keyMsg := idem.CreateKey(r)
+	if keyMsg != "" {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
 			"idempotencyKey": "This bill needs a safe request identity. Reload the page and try again.",
 		})
@@ -393,13 +393,20 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 				if err != nil {
 					return false, err
 				}
+				var branch, typ uuid.UUID
+				if err := tx.QueryRow(q.ctx, `SELECT branch_id, business_type_id FROM purchase_bills WHERE id = $1`, id).Scan(&branch, &typ); err != nil {
+					return false, err
+				}
+				if !q.perms.CanSeeSaved(resBill, branch, &typ) {
+					return false, forbidden("You cannot read this bill.")
+				}
 				status = http.StatusOK
-				return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
+				return true, idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 			}
 			if found, err := replay(); err != nil || found {
 				return err
 			}
-			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+			if _, err := idem.HoldReq(q.ctx, tx, q.company, key, r, httpx.Raw(r)); err != nil {
 				return err
 			}
 			if found, err := replay(); err != nil || found {
@@ -437,7 +444,7 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		// A simultaneous submit with the same key got there first: answer with its bill.
 		status = http.StatusOK
 		err = h.tx(q, resBill, authz.Create, func(tx pgx.Tx) error {
-			if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+			if err := idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r)); err != nil {
 				return err
 			}
 			return tx.QueryRow(q.ctx, `SELECT id FROM purchase_bills WHERE idempotency_key = $1`, *key).Scan(&id)

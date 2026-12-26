@@ -167,3 +167,35 @@ jobs:
       - name: Remove the key
         if: always()
         run: rm -f ~/.ssh/spj_deploy
+
+  summary:
+    name: Deploy result
+    needs: [gate, deploy]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Say whether this run deployed
+        env:
+          GATE: ${{ needs.gate.result }}
+          DECISION: ${{ needs.gate.outputs.decision }}
+          DEPLOY: ${{ needs.deploy.result }}
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          {
+            echo "## Deploy result"
+            echo
+            echo "Commit: ${SHA:-none}"
+            echo "Gate: $GATE"
+            echo "Decision: ${DECISION:-none}"
+            echo "Deploy job: $DEPLOY"
+            echo
+            case "$DECISION:$DEPLOY" in
+              deploy:success) echo "Deployment succeeded for this commit. The host receipt is the server status printed by the deploy job." ;;
+              deploy:failure|deploy:cancelled) echo "Deployment failed. This run is not a successful release." ;;
+              wait:*) echo "Waiting: the other required workflow has not finished. Nothing was deployed." ;;
+              skip:*) echo "Skipped: this commit was not deployed. A green workflow is not a deployment." ;;
+              *) echo "No deployment ran. A skipped deploy job is not a successful release." ;;
+            esac
+            echo
+            echo "F95 stays HOLD and F28 stays pending until their own evidence exists. Job colour does not close them."
+          } >> "$GITHUB_STEP_SUMMARY"

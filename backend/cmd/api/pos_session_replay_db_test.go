@@ -102,13 +102,52 @@ func TestPOSSessionReplay(t *testing.T) {
 	}
 	base := "/c/" + co.String()
 	body := map[string]any{"branchId": br.String(), "openingCash": "100"}
-	st, b := call(t, cl, ts.URL, "POST", base+"/pos/sessions", body, nil)
-	if st != http.StatusCreated {
-		t.Fatalf("open session: %d %s", st, b)
+	type outcome struct {
+		status int
+		body   []byte
 	}
+	start := make(chan struct{})
+	results := make(chan outcome, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			jar2, _ := cookiejar.New(nil)
+			cl2 := &http.Client{Jar: jar2}
+			if st, b := call(t, cl2, ts.URL, "POST", "/auth/login", map[string]string{"email": "admin.possession@example.invalid", "password": "Synthetic-POS-Session-1"}, nil); st != 200 {
+				results <- outcome{st, b}
+				return
+			}
+			<-start
+			st, b := call(t, cl2, ts.URL, "POST", base+"/pos/sessions", body, nil)
+			results <- outcome{st, b}
+		}()
+	}
+	close(start)
 	var first map[string]any
-	if err := json.Unmarshal(b, &first); err != nil {
-		t.Fatal(err)
+	created := 0
+	for i := 0; i < 2; i++ {
+		got := <-results
+		if got.status != http.StatusOK && got.status != http.StatusCreated {
+			t.Fatalf("concurrent open: %d %s", got.status, got.body)
+		}
+		if got.status == http.StatusCreated {
+			created++
+		}
+		var row map[string]any
+		if err := json.Unmarshal(got.body, &row); err != nil {
+			t.Fatal(err)
+		}
+		if first == nil {
+			first = row
+		} else if row["id"] != first["id"] || row["number"] != first["number"] {
+			t.Fatalf("concurrent open: %v want %v", row, first)
+		}
+	}
+	if created != 1 {
+		t.Fatalf("concurrent open created %d sessions", created)
+	}
+	st, b := call(t, cl, ts.URL, "POST", base+"/pos/sessions", body, nil)
+	if st != http.StatusOK {
+		t.Fatalf("session retry: %d %s", st, b)
 	}
 	st, b = call(t, cl, ts.URL, "POST", base+"/pos/sessions", body, nil)
 	if st != http.StatusOK {
@@ -127,5 +166,22 @@ func TestPOSSessionReplay(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("session retry wrote %d sessions", n)
+	}
+	st, b = call(t, cl, ts.URL, "POST", base+"/pos/sessions", map[string]any{"branchId": br.String(), "openingCash": "250"}, nil)
+	if st != http.StatusConflict {
+		t.Fatalf("different opening cash: %d %s", st, b)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pos_sessions WHERE company_id = $1`, co).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("different opening cash wrote %d sessions", n)
+	}
+	var audits int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE company_id = $1 AND action = 'pos.session_opened'`, co).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if audits != 1 {
+		t.Fatalf("concurrent open wrote %d session audits", audits)
 	}
 }

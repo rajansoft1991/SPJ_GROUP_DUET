@@ -309,7 +309,8 @@ func (h *Handler) readPaymentFilter(r *http.Request, q *req) (paymentFilter, map
 const paymentWhere = `p.deleted_at IS NULL
 	AND ($1 = '' OR p.kind = $1)
 	AND ($2 = '' OR p.payment_no ILIKE '%' || $2 || '%' OR p.party_name ILIKE '%' || $2 || '%'
-	     OR p.instrument_no ILIKE '%' || $2 || '%' OR p.reference ILIKE '%' || $2 || '%')
+	     OR p.instrument_no ILIKE '%' || $2 || '%' OR p.reference ILIKE '%' || $2 || '%'
+	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = p.company_id AND r.new_no = p.payment_no AND r.old_no ILIKE '%' || $2 || '%'))
 	AND ($3 = '' OR p.payment_date >= $3::date)
 	AND ($4 = '' OR p.payment_date <= $4::date)
 	AND ($5::uuid IS NULL OR p.branch_id = $5)
