@@ -723,6 +723,7 @@ export type GSTResponse = {
   gstin: string;
   chooseGstin?: boolean;
   creditReview?: boolean;
+  reviewReason?: string;
   registrations?: string[];
   branches: string[];
   states: { code: string; name: string; gstin: string; registrations?: string[]; branches: string[] }[];

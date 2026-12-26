@@ -180,12 +180,12 @@ func TestGSTHandlerMonth(t *testing.T) {
 		t.Fatalf("unattributed January export: %d %s, want 409", rec.Code, rec.Body.String())
 	}
 	status, body = get("?month=2026-02&state=20&gstin=20AAAAA0000A1Z5")
-	if status != http.StatusOK {
+	if status != http.StatusOK || body["reviewReason"] == "" {
 		t.Fatalf("unrelated February period: %d %v", status, body)
 	}
 	exec(`UPDATE branches SET gstin = '20AAAAA0000A1Z5' WHERE id = $1`, branch2)
 	status, body = get("?month=2026-01&state=20")
-	if status != http.StatusOK {
-		t.Fatalf("one registration after the review edit: %d %v", status, body)
+	if status != http.StatusOK || body["creditReview"] != true || body["reviewReason"] == "" {
+		t.Fatalf("one registration still does not assign a blank GSTIN: %d %v", status, body)
 	}
 }

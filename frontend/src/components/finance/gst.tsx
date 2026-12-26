@@ -129,7 +129,7 @@ export function GSTView() {
         {(d) => (
           <div className={cn("space-y-6", res.isPlaceholderData && "opacity-60 transition-opacity")}>
             {d.chooseGstin && <Alert tone="info">This state has more than one GST registration. Choose the GSTIN to preview that return. Nothing is filed from a guessed GSTIN.</Alert>}
-            {d.creditReview && <Alert tone="info">A historical credit or document in this state has no saved GSTIN. Preview stays available. Export waits until that record is reviewed. Nothing is guessed, and the saved credit is unchanged.</Alert>}
+            {d.creditReview && <Alert tone="info">{d.reviewReason || "Some posted documents or opening credit in this company and period have no saved issuing GSTIN. A single registration is not used to assign them. The final CSV and JSON wait until that record is reviewed."}</Alert>}
             <Heading data={d} ret={ret} />
             {!d.chooseGstin && (ret === "gstr1" ? <GSTR1 data={d} /> : <GSTR3B data={d} />)}
           </div>

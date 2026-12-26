@@ -63,22 +63,25 @@ func loadOpeningCredit(q *req, tx pgx.Tx, g gstQuery) (*openingCredit, time.Time
 }
 
 func pastBlankGSTIN(q *req, tx pgx.Tx, g gstQuery, before time.Time) (bool, error) {
-	if len(g.regs) <= 1 || g.gstin == "" || before.IsZero() {
+	if before.IsZero() {
 		return false, nil
 	}
 	var n int
 	err := tx.QueryRow(q.ctx, `
 		SELECT count(*) FROM (
-		  SELECT 1 FROM sales_invoices WHERE status = 'posted' AND deleted_at IS NULL AND invoice_date < $1 AND branch_id = ANY($2) AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM sales_invoices WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND invoice_date < $1 AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM purchase_bills WHERE status = 'posted' AND deleted_at IS NULL AND bill_date < $1 AND branch_id = ANY($2) AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM purchase_bills WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND bill_date < $1 AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM notes WHERE status = 'posted' AND deleted_at IS NULL AND note_date < $1 AND branch_id = ANY($2) AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM notes WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND note_date < $1 AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM pos_sales WHERE status = 'posted' AND sale_date < $1 AND branch_id = ANY($2) AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM pos_sales WHERE company_id = $2 AND status = 'posted' AND sale_date < $1 AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM pos_returns WHERE status = 'posted' AND return_date < $1 AND branch_id = ANY($2) AND COALESCE(gstin, '') = ''
-		) x`, before, g.branches).Scan(&n)
+		  SELECT 1 FROM pos_returns WHERE company_id = $2 AND status = 'posted' AND return_date < $1 AND COALESCE(gstin, '') = ''
+		  UNION ALL
+		  SELECT 1 FROM stock_docs WHERE company_id = $2 AND kind = 'transfer' AND supply_type = 'inter' AND status = 'posted' AND deleted_at IS NULL
+		    AND ((doc_date < $1 AND COALESCE(from_gstin, '') = '') OR (received_date < $1 AND COALESCE(to_gstin, '') = ''))
+		) x`, before, q.company).Scan(&n)
 	return n > 0, err
 }
 

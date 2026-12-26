@@ -6,7 +6,14 @@ ALTER TABLE gst_credit_opening DROP CONSTRAINT gst_credit_opening_pkey;
 ALTER TABLE gst_credit_opening ADD PRIMARY KEY (company_id, state_code, gstin);
 
 -- +goose Down
-DELETE FROM gst_credit_opening WHERE gstin <> '';
+-- +goose StatementBegin
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM gst_credit_opening WHERE gstin <> '') THEN
+    RAISE EXCEPTION 'preserve GSTIN opening credit and use a forward repair';
+  END IF;
+END $$;
+-- +goose StatementEnd
 ALTER TABLE gst_credit_opening DROP CONSTRAINT gst_credit_opening_pkey;
 ALTER TABLE gst_credit_opening DROP COLUMN gstin;
 ALTER TABLE gst_credit_opening ADD PRIMARY KEY (company_id, state_code);

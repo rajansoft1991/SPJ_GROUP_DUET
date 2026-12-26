@@ -327,6 +327,43 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 		}
 		states[i].Branches = append(states[i].Branches, b.name)
 	}
+	saved, err := h.pool.Query(q.ctx, `
+		SELECT DISTINCT gstin FROM (
+		  SELECT gstin FROM sales_invoices WHERE company_id = $1 AND COALESCE(gstin, '') <> ''
+		  UNION ALL SELECT gstin FROM purchase_bills WHERE company_id = $1 AND COALESCE(gstin, '') <> ''
+		  UNION ALL SELECT gstin FROM notes WHERE company_id = $1 AND COALESCE(gstin, '') <> ''
+		  UNION ALL SELECT gstin FROM pos_sales WHERE company_id = $1 AND COALESCE(gstin, '') <> ''
+		  UNION ALL SELECT gstin FROM pos_returns WHERE company_id = $1 AND COALESCE(gstin, '') <> ''
+		  UNION ALL SELECT from_gstin FROM stock_docs WHERE company_id = $1 AND COALESCE(from_gstin, '') <> ''
+		  UNION ALL SELECT to_gstin FROM stock_docs WHERE company_id = $1 AND COALESCE(to_gstin, '') <> ''
+		) s`, q.company)
+	if err != nil {
+		return g, nil, err
+	}
+	savedGSTINs, err := pgx.CollectRows(saved, func(row pgx.CollectableRow) (string, error) {
+		var gstin string
+		err := row.Scan(&gstin)
+		return gstin, err
+	})
+	if err != nil {
+		return g, nil, err
+	}
+	for _, gstin := range savedGSTINs {
+		if len(gstin) < 2 {
+			continue
+		}
+		i, ok := idx[gstin[:2]]
+		if !ok || containsGSTIN(states[i].Registrations, gstin) {
+			continue
+		}
+		states[i].Registrations = append(states[i].Registrations, gstin)
+		if len(states[i].Registrations) > 1 {
+			states[i].GSTIN = ""
+			states[i].Ambiguous = true
+		} else {
+			states[i].GSTIN = gstin
+		}
+	}
 	if len(states) == 0 {
 		return g, states, conflict("no_state", "No branch has a state in its address, so the returns cannot be worked out. Set the branches' addresses first.")
 	}
@@ -823,26 +860,26 @@ func documentsIssued(q *req, tx pgx.Tx, g gstQuery) ([]docRow, error) {
 		SELECT 'Invoices for outward supply', invoice_no, status FROM sales_invoices
 		 WHERE status IN ('posted','cancelled') AND invoice_no IS NOT NULL AND deleted_at IS NULL
 		   AND invoice_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
-		   AND ($4 = '' OR COALESCE(gstin, '') = $4 OR (COALESCE(gstin, '') = '' AND $5))
+		   AND ($4 = '' OR COALESCE(gstin, '') = $4)
 		UNION ALL
 		SELECT 'Invoices for outward supply', sale_no, status FROM pos_sales
 		 WHERE sale_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
-		   AND ($4 = '' OR COALESCE(gstin, '') = $4 OR (COALESCE(gstin, '') = '' AND $5))
+		   AND ($4 = '' OR COALESCE(gstin, '') = $4)
 		UNION ALL
 		SELECT 'Credit note', return_no, status FROM pos_returns
 		 WHERE return_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
-		   AND ($4 = '' OR COALESCE(gstin, '') = $4 OR (COALESCE(gstin, '') = '' AND $5))
+		   AND ($4 = '' OR COALESCE(gstin, '') = $4)
 		UNION ALL
 		SELECT 'Credit note', note_no, status FROM notes
 		 WHERE kind = 'credit_note' AND status IN ('posted','cancelled') AND note_no IS NOT NULL AND deleted_at IS NULL
 		   AND note_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
-		   AND ($4 = '' OR COALESCE(gstin, '') = $4 OR (COALESCE(gstin, '') = '' AND $5))
+		   AND ($4 = '' OR COALESCE(gstin, '') = $4)
 		UNION ALL
 		SELECT 'Invoices for outward supply', doc_no, status FROM stock_docs
 		 WHERE kind = 'transfer' AND supply_type = 'inter' AND status IN ('posted','cancelled') AND doc_no IS NOT NULL
 		   AND deleted_at IS NULL AND doc_date BETWEEN $1 AND $2 AND branch_id = ANY($3)
-		   AND ($4 = '' OR COALESCE(from_gstin, '') = $4 OR (COALESCE(from_gstin, '') = '' AND $5))
-		ORDER BY 1 DESC, 2`, g.from, g.to, g.branches, g.gstin, len(g.regs) <= 1)
+		   AND ($4 = '' OR COALESCE(from_gstin, '') = $4)
+		ORDER BY 1 DESC, 2`, g.from, g.to, g.branches, g.gstin)
 	if err != nil {
 		return nil, err
 	}
@@ -986,7 +1023,7 @@ func (h *Handler) gst(w http.ResponseWriter, r *http.Request) {
 		"today": tax.Today().Format(tax.DateLayout),
 		"can": map[string]bool{"download": anywhere(q.scope, resGST, authz.Download),
 			"editOpening": anywhere(q.scope, resGST, authz.Edit)},
-		"openingCredit": opening, "creditReview": review,
+		"openingCredit": opening, "creditReview": review, "reviewReason": reviewReason(review),
 	})
 }
 
@@ -1171,31 +1208,39 @@ func containsGSTIN(list []string, want string) bool {
 	return false
 }
 
-// gstAttribution blocks final output only for this GSTIN and period when a posted
-// document in the state has no saved registration. A single registration keeps
-// the older blank snapshot, because there is nothing to guess between.
-func gstAttribution(q *req, tx pgx.Tx, g gstQuery) error {
-	if len(g.regs) <= 1 {
-		return nil
+func reviewReason(review bool) string {
+	if !review {
+		return ""
 	}
+	return "Some posted documents or opening credit in this company and period have no saved issuing GSTIN. A single registration is not used to assign them. The final CSV and JSON wait until that record is reviewed."
+}
+
+// gstAttribution blocks the final CSV and JSON for this company and period when a
+// posted GST source has no saved issuing GSTIN. One current registration is not
+// evidence of the GSTIN that was missing at posting.
+func gstAttribution(q *req, tx pgx.Tx, g gstQuery) error {
 	var n int
 	err := tx.QueryRow(q.ctx, `
 		SELECT count(*) FROM (
-		  SELECT 1 FROM sales_invoices WHERE status = 'posted' AND deleted_at IS NULL AND invoice_date BETWEEN $1 AND $2 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM sales_invoices WHERE company_id = $3 AND status = 'posted' AND deleted_at IS NULL AND invoice_date BETWEEN $1 AND $2 AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM purchase_bills WHERE status = 'posted' AND deleted_at IS NULL AND bill_date BETWEEN $1 AND $2 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM purchase_bills WHERE company_id = $3 AND status = 'posted' AND deleted_at IS NULL AND bill_date BETWEEN $1 AND $2 AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM notes WHERE status = 'posted' AND deleted_at IS NULL AND note_date BETWEEN $1 AND $2 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM notes WHERE company_id = $3 AND status = 'posted' AND deleted_at IS NULL AND note_date BETWEEN $1 AND $2 AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM pos_sales WHERE status = 'posted' AND sale_date BETWEEN $1 AND $2 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM pos_sales WHERE company_id = $3 AND status = 'posted' AND sale_date BETWEEN $1 AND $2 AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM pos_returns WHERE status = 'posted' AND return_date BETWEEN $1 AND $2 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
-		) x`, g.from, g.to, g.branches).Scan(&n)
+		  SELECT 1 FROM pos_returns WHERE company_id = $3 AND status = 'posted' AND return_date BETWEEN $1 AND $2 AND COALESCE(gstin, '') = ''
+		  UNION ALL
+		  SELECT 1 FROM stock_docs WHERE company_id = $3 AND kind = 'transfer' AND supply_type = 'inter' AND status = 'posted' AND deleted_at IS NULL
+		    AND ((doc_date BETWEEN $1 AND $2 AND COALESCE(from_gstin, '') = '')
+		      OR (received_date BETWEEN $1 AND $2 AND COALESCE(to_gstin, '') = ''))
+		) x`, g.from, g.to, q.company).Scan(&n)
 	if err != nil {
 		return err
 	}
 	if n > 0 {
-		return conflict("gstin_unattributed", "Some posted documents in this period have no saved GST registration. This GSTIN's return is not final until those documents are attributed.")
+		return conflict("gstin_unattributed", reviewReason(true))
 	}
 	return nil
 }
@@ -1244,7 +1289,7 @@ func keepGSTIN(q *req, tx pgx.Tx, g gstQuery, lines []gstLine, sales bool) ([]gs
 	out := lines[:0]
 	for _, l := range lines {
 		got := saved[l.docID]
-		if got == g.gstin || (got == "" && len(g.regs) <= 1) {
+		if got == g.gstin {
 			out = append(out, l)
 		}
 	}
