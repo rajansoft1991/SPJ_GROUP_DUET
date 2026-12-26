@@ -94,7 +94,9 @@ func TestCommonSampleJourney(t *testing.T) {
 	}
 	ageing := func(side string) (string, string) {
 		var a struct {
-			Report struct{ Totals struct{ Total, Advance string } }
+			Report struct {
+				Totals struct{ Total, Advance string }
+			}
 		}
 		get("/reports/"+side+"-ageing", &a)
 		return a.Report.Totals.Total, a.Report.Totals.Advance
