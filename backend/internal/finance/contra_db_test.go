@@ -35,6 +35,7 @@ type voucherWorld struct {
 	fy                                                  string
 	today                                               time.Time
 	call                                                func(method, path string, body any) (int, map[string]any)
+	raw                                                 func(path string) (int, string) // a GET whose body is not JSON, such as a CSV
 }
 
 func newVoucherWorld(t *testing.T) *voucherWorld {
@@ -126,8 +127,16 @@ func newVoucherWorld(t *testing.T) *voucherWorld {
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
 	}
+	raw := func(path string) (int, string) {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/c/"+company.String()+path, nil)
+		r = r.WithContext(auth.WithPrincipal(r.Context(), &auth.Principal{UserID: user}))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, r)
+		return rec.Code, rec.Body.String()
+	}
 	return &voucherWorld{company: company, branch: branch, other: other, cash: cash, bank: bank, otherBank: otherBank, sales: sales,
-		receivables: receivables, payables: payables, customer: customer, supplier: supplier, fy: fy, today: today, call: call}
+		receivables: receivables, payables: payables, customer: customer, supplier: supplier, fy: fy, today: today, call: call, raw: raw}
 }
 
 func TestContraVoucher(t *testing.T) {
@@ -514,4 +523,107 @@ func TestBounceOnlyCheque(t *testing.T) {
 	if s, b := status(locked); s != "posted" || b || reversals(locked) != 0 {
 		t.Fatalf("receipt after the refused closed-period bounce: %s bounced=%v reversals=%d", s, b, reversals(locked))
 	}
+}
+
+// DUET-FIX 02: a bounced cheque reverses on the bounce date, so the bank reconciliation for any
+// day before the bounce still shows the receipt as uncleared, on screen, in the CSV and in the
+// summary a saved reconciliation takes. On and after the bounce an uncleared pair drops out
+// together; a cheque the bank had already cleared shows its reversal as an uncleared payment
+// until the bank shows the return.
+func TestBankReconciliationBeforeBounce(t *testing.T) {
+	w := newVoucherWorld(t)
+	pool := gstPool(t)
+	ctx := context.Background()
+	paid := w.today.AddDate(0, 0, -5)
+	if tax.FiscalYear(paid, 4) != w.fy {
+		t.Skip("the receipts would fall in another financial year")
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO role_permissions (role_id, resource_id, action_id)
+		SELECT ro.id, r.id, a.id FROM roles ro, resources r, actions a
+		 WHERE ro.group_id = (SELECT group_id FROM companies WHERE id = $1) AND ro.code = 'CONACC'
+		   AND r.code = 'finance.bank' AND a.code IN ('VIEW', 'DOWNLOAD', 'CREATE', 'EDIT') ON CONFLICT DO NOTHING`, w.company); err != nil {
+		t.Fatal(err)
+	}
+	day := func(d time.Time) string { return d.Format(tax.DateLayout) }
+	receive := func(no string) string {
+		t.Helper()
+		st, out := w.call("POST", "/finance/payments", map[string]any{"kind": "receipt", "branchId": w.branch, "partyId": w.customer, "accountId": w.bank,
+			"date": day(paid), "amount": "2500", "mode": "cheque", "instrumentNo": no, "instrumentDate": day(paid), "narration": "Synthetic cheque " + no})
+		if st != 201 {
+			t.Fatalf("receipt: %d %v", st, out)
+		}
+		id := out["id"].(string)
+		if st, out := w.call("POST", "/finance/payments/"+id+"/approve", nil); st != 200 {
+			t.Fatalf("approve: %d %v", st, out)
+		}
+		return id
+	}
+	bounceOn := w.today.AddDate(0, 0, -2)
+	bounce := func(id string) {
+		t.Helper()
+		if st, out := w.call("POST", "/finance/payments/"+id+"/cancel", map[string]any{"reason": "Synthetic cheque returned", "date": day(bounceOn), "bounced": true}); st != 204 {
+			t.Fatalf("bounce: %d %v", st, out)
+		}
+	}
+	screen := func(asOf time.Time) map[string]any {
+		t.Helper()
+		st, out := w.call("GET", "/finance/bank?account="+w.bank.String()+"&asOf="+day(asOf), nil)
+		if st != 200 {
+			t.Fatalf("bank screen: %d %v", st, out)
+		}
+		return out
+	}
+	sum := func(out map[string]any, k string) any { return out["summary"].(map[string]any)[k] }
+	lines := func(out map[string]any) int { l, _ := out["lines"].([]any); return len(l) }
+
+	// An uncleared cheque that bounces.
+	first := receive("100001")
+	bounce(first)
+	before := screen(bounceOn.AddDate(0, 0, -1))
+	if lines(before) != 1 || sum(before, "unclearedReceipts") != "2500.00" || sum(before, "bookBalance") != "2500.00" || sum(before, "bankBalance") != "0.00" {
+		t.Fatalf("the day before the bounce: %v", before["summary"])
+	}
+	if l := before["lines"].([]any)[0].(map[string]any); l["cancelled"] != false {
+		t.Fatalf("the receipt reads cancelled before its bounce: %v", l)
+	}
+	on := screen(bounceOn)
+	if lines(on) != 0 || sum(on, "unclearedReceipts") != "0.00" || sum(on, "bookBalance") != "0.00" || sum(on, "bankBalance") != "0.00" {
+		t.Fatalf("on the bounce date: %v", on["summary"])
+	}
+	// The CSV for the day before the bounce lists the receipt too.
+	r := httptestCSV(t, w, "/finance/bank/export?account="+w.bank.String()+"&asOf="+day(bounceOn.AddDate(0, 0, -1)))
+	if !strings.Contains(r, "100001") || !strings.Contains(r, "2500.00") {
+		t.Fatalf("CSV before the bounce misses the receipt:\n%s", r)
+	}
+
+	// A cheque the bank had cleared, then bounced.
+	second := receive("100002")
+	var entry uuid.UUID
+	var line int
+	if err := pool.QueryRow(ctx, `SELECT l.entry_id, l.line_no FROM journal_entries e JOIN journal_lines l ON l.entry_id = e.id
+		WHERE e.source = 'finance.payment' AND e.source_id = $1 AND e.reversal_of IS NULL AND l.account_id = $2`, second, w.bank).Scan(&entry, &line); err != nil {
+		t.Fatal(err)
+	}
+	if st, out := w.call("PUT", "/finance/bank/clearances", map[string]any{"accountId": w.bank, "lines": []map[string]any{
+		{"entryId": entry, "lineNo": line, "clearedOn": day(paid.AddDate(0, 0, 1))}}}); st >= 300 {
+		t.Fatalf("clear: %d %v", st, out)
+	}
+	bounce(second)
+	b2 := screen(bounceOn.AddDate(0, 0, -1))
+	if sum(b2, "unclearedReceipts") != "2500.00" || sum(b2, "bookBalance") != "5000.00" || sum(b2, "bankBalance") != "2500.00" {
+		t.Fatalf("cleared cheque, the day before the bounce: %v", b2["summary"])
+	}
+	a2 := screen(bounceOn)
+	if sum(a2, "unclearedPayments") != "2500.00" || sum(a2, "bookBalance") != "0.00" || sum(a2, "bankBalance") != "2500.00" || lines(a2) != 1 {
+		t.Fatalf("cleared cheque on the bounce date: %v", a2["summary"])
+	}
+}
+
+func httptestCSV(t *testing.T, w *voucherWorld, path string) string {
+	t.Helper()
+	st, body := w.raw(path)
+	if st != 200 {
+		t.Fatalf("export %s: %d %s", path, st, body)
+	}
+	return body
 }

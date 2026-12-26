@@ -84,9 +84,15 @@ type reconciliation struct {
 	CreatedAt         time.Time `json:"createdAt"`
 }
 
-// bankLinesCTE lists the account's lines with their clearance; $1 account. A cancelled entry and
-// its reversal are hidden while neither is cleared.
-const bankLinesCTE = `
+// bankLinesAt lists the account's lines with their clearance as they stood on a date; $1 is the
+// account and asOf the SQL for that date. A cancelled entry and its reversal are hidden together
+// once the reversal is dated on or before that day and neither was cleared by then: they cancel
+// out in the books and never reach the statement. Before the reversal's own date (a bounced
+// cheque reverses on the bounce date) the original is an ordinary uncleared line, so a statement
+// date before the bounce reads the same as it did before the bounce was recorded. A clearance
+// dated after the statement date changes nothing for that date.
+func bankLinesAt(asOf string) string {
+	return `
 	WITH ln AS (
 		SELECT l.entry_id, l.line_no, e.entry_date, e.entry_no, CASE e.voucher_type WHEN 'CT' THEN 'contra' WHEN 'RF' THEN 'refund' ELSE e.source END AS source, e.source_id, e.narration, l.branch_id,
 		       COALESCE(c.name, s.name, '') AS party, l.debit, l.credit, k.cleared_on,
@@ -99,9 +105,16 @@ const bankLinesCTE = `
 		  LEFT JOIN suppliers s ON l.party_type = 'supplier' AND s.id = l.party_id
 		 WHERE l.account_id = $1 AND e.status <> 'draft' AND e.deleted_at IS NULL
 	), shown AS (
-		SELECT ln.* FROM ln
-		 WHERE ln.pair IS NULL OR EXISTS (SELECT 1 FROM ln x WHERE x.pair = ln.pair AND x.cleared_on IS NOT NULL)
+		SELECT ln.entry_id, ln.line_no, ln.entry_date, ln.entry_no, ln.source, ln.source_id, ln.narration, ln.branch_id, ln.party,
+		       ln.debit, ln.credit, ln.cleared_on, ln.reversal,
+		       ln.cancelled AND EXISTS (SELECT 1 FROM ln x WHERE x.pair = ln.pair AND x.reversal AND x.entry_date <= ` + asOf + `) AS cancelled,
+		       ln.pair
+		  FROM ln
+		 WHERE ln.pair IS NULL
+		    OR NOT EXISTS (SELECT 1 FROM ln x WHERE x.pair = ln.pair AND x.reversal AND x.entry_date <= ` + asOf + `)
+		    OR EXISTS (SELECT 1 FROM ln x WHERE x.pair = ln.pair AND x.cleared_on <= ` + asOf + `)
 	)`
+}
 
 func (h *Handler) bankAccounts(q *req, tx pgx.Tx) ([]bankAccount, error) {
 	if err := ensureChart(q, tx); err != nil {
@@ -133,7 +146,7 @@ func (h *Handler) bankAccounts(q *req, tx pgx.Tx) ([]bankAccount, error) {
 // bankSummaryAt works out the reconciliation of an account as of a date.
 func bankSummaryAt(q *req, tx pgx.Tx, account uuid.UUID, asOf time.Time) (bankSummary, error) {
 	var s bankSummary
-	err := tx.QueryRow(q.ctx, bankLinesCTE+`
+	err := tx.QueryRow(q.ctx, bankLinesAt("$2::date")+`
 		SELECT COALESCE((SELECT (sum(debit - credit) * 100)::bigint FROM ln WHERE entry_date <= $2), 0),
 		       COALESCE((sum(debit) FILTER (WHERE debit > 0) * 100)::bigint, 0), count(*) FILTER (WHERE debit > 0),
 		       COALESCE((sum(credit) FILTER (WHERE credit > 0) * 100)::bigint, 0), count(*) FILTER (WHERE credit > 0)
@@ -201,7 +214,7 @@ func (h *Handler) bank(w http.ResponseWriter, r *http.Request) {
 		if show == "cleared" {
 			where, args = `cleared_on BETWEEN $4 AND $2`, append(args, from)
 		}
-		rows, err := tx.Query(q.ctx, bankLinesCTE+`
+		rows, err := tx.Query(q.ctx, bankLinesAt("$2::date")+`
 			SELECT shown.entry_id, shown.line_no, to_char(entry_date, 'YYYY-MM-DD'), entry_no, shown.source, shown.source_id, shown.narration, COALESCE(NULLIF(party, ''), p.party_name, ''),
 			       COALESCE(p.instrument_no, ''), COALESCE(b.name, 'Company common'), debit::text, credit::text, to_char(cleared_on, 'YYYY-MM-DD'), reversal, cancelled
 			  FROM shown
@@ -446,7 +459,7 @@ func (h *Handler) exportBank(w http.ResponseWriter, r *http.Request) {
 		_ = cw.Write([]string{"Balance the statement should show", s.BankBalance})
 		_ = cw.Write(nil)
 		_ = cw.Write([]string{"Date", "Number", "Type", "Party", "Cheque or UTR", "Branch", "Narration", "Receipt", "Payment", "Cleared on"})
-		rows, err := tx.Query(q.ctx, bankLinesCTE+`
+		rows, err := tx.Query(q.ctx, bankLinesAt("$2::date")+`
 			SELECT to_char(entry_date, 'YYYY-MM-DD'), COALESCE(entry_no, ''), shown.source, COALESCE(NULLIF(party, ''), p.party_name, ''),
 			       COALESCE(p.instrument_no, ''), COALESCE(b.name, 'Company common'), shown.narration,
 			       debit::text, credit::text, COALESCE(to_char(cleared_on, 'YYYY-MM-DD'), '')
