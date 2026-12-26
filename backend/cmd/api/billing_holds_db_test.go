@@ -21,23 +21,35 @@ import (
 	"spjerp/internal/testdb"
 )
 
-// TestBillingHolds is the DUET-FIX 14 proof for the explicit billing switches: Company All Billing,
-// Branch All Billing and Product Stop Billing hold new bills and changes to unposted bills on the
-// server, before anything is written; approved bills stay readable; turning a switch off needs a
-// reason and the right, and is audited. Synthetic data only.
-func TestBillingHolds(t *testing.T) {
+// billingWorld is one synthetic company with one branch, one item, a customer and a supplier,
+// served by the real router and signed in as a synthetic super admin.
+type billingWorld struct {
+	pool                                                    *pgxpool.Pool
+	co, g, br                                               uuid.UUID
+	base, item, cust, sup, day                              string
+	line, billLine                                          []map[string]any
+	invoice, bill, quote, salesOrder, purchaseOrder, adjust map[string]any
+	run                                                     func(q string, args ...any)
+	count                                                   func(q string) int
+	must                                                    func(want int, method, path string, body any) []byte
+	field                                                   func(b []byte, key string) string
+	call                                                    func(method, path string, body any) (int, []byte)
+	callH                                                   func(method, path string, body any, hdr map[string]string) (int, []byte)
+}
+
+func newBillingWorld(t *testing.T) *billingWorld {
 	ctx := context.Background()
 	adminURL := testdb.URL(t, "TEST_DATABASE_URL")
 	adm, err := pgx.Connect(ctx, adminURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer adm.Close(ctx)
+	t.Cleanup(func() { adm.Close(context.Background()) })
 	name := "billing_hold_test_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
 	if _, err := adm.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatal(err)
 	}
-	defer adm.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
+	t.Cleanup(func() { adm.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)") })
 	u, err := url.Parse(adminURL)
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +67,7 @@ func TestBillingHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	run := func(q string, args ...any) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, q, args...); err != nil {
@@ -153,6 +165,26 @@ func TestBillingHolds(t *testing.T) {
 	purchaseOrder := map[string]any{"branchId": br.String(), "partyId": sup, "orderDate": day, "untilDate": "2026-06-30", "lines": billLine}
 	adjust := map[string]any{"branchId": br.String(), "date": day, "reason": "opening", "lines": []map[string]any{{"itemId": item, "quantity": "2", "rate": "60"}}}
 
+	return &billingWorld{pool: pool, co: co, g: g, br: br, base: base, item: item, cust: cust, sup: sup, day: day,
+		line: line, billLine: billLine, invoice: invoice, bill: bill, quote: quote, salesOrder: salesOrder, purchaseOrder: purchaseOrder, adjust: adjust,
+		run: run, count: count, must: must, field: field,
+		call: func(method, path string, body any) (int, []byte) { return call(t, cl, ts.URL, method, path, body, nil) },
+		callH: func(method, path string, body any, hdr map[string]string) (int, []byte) {
+			return call(t, cl, ts.URL, method, path, body, hdr)
+		}}
+}
+
+// TestBillingHolds is the DUET-FIX 14 proof for the explicit billing switches: Company All Billing,
+// Branch All Billing and Product Stop Billing hold new bills and changes to unposted bills on the
+// server, before anything is written; approved bills stay readable; turning a switch off needs a
+// reason and the right, and is audited. Synthetic data only.
+func TestBillingHolds(t *testing.T) {
+	w := newBillingWorld(t)
+	ctx := context.Background()
+	pool, co, g, br, base, item, cust, sup, day := w.pool, w.co, w.g, w.br, w.base, w.item, w.cust, w.sup, w.day
+	line, invoice, bill, quote, salesOrder, purchaseOrder, adjust := w.line, w.invoice, w.bill, w.quote, w.salesOrder, w.purchaseOrder, w.adjust
+	run, count, must, field := w.run, w.count, w.must, w.field
+	_ = co
 	_ = sup
 	_ = bill
 	_ = quote
@@ -182,12 +214,12 @@ func TestBillingHolds(t *testing.T) {
 	must(http.StatusOK, "POST", base+"/sales/invoices/"+posted+"/approve", map[string]any{"version": doc["version"]})
 
 	// Turning billing off needs a reason.
-	if st, b := call(t, cl, ts.URL, "PUT", base+"/admin/company/billing", map[string]any{"enabled": false}, nil); st != http.StatusUnprocessableEntity || !strings.Contains(string(b), "reason") {
+	if st, b := w.call("PUT", base+"/admin/company/billing", map[string]any{"enabled": false}); st != http.StatusUnprocessableEntity || !strings.Contains(string(b), "reason") {
 		t.Fatalf("company switch without reason: %d %s", st, b)
 	}
 	must(http.StatusNoContent, "PUT", base+"/admin/company/billing", map[string]any{"enabled": false, "reason": "Audit week"})
 	before := countInvoices()
-	st, b := call(t, cl, ts.URL, "POST", base+"/sales/invoices", invoice, nil)
+	st, b := w.call("POST", base+"/sales/invoices", invoice)
 	held(st, b, "Billing is turned off for")
 	if countInvoices() != before {
 		t.Fatal("a held invoice was written")
@@ -195,10 +227,10 @@ func TestBillingHolds(t *testing.T) {
 	if err := json.Unmarshal(must(http.StatusOK, "GET", base+"/sales/invoices/"+draft, nil), &doc); err != nil {
 		t.Fatal(err)
 	}
-	st, b = call(t, cl, ts.URL, "POST", base+"/sales/invoices/"+draft+"/approve", map[string]any{"version": doc["version"]}, nil)
+	st, b = w.call("POST", base+"/sales/invoices/"+draft+"/approve", map[string]any{"version": doc["version"]})
 	held(st, b, "Billing is turned off for")
 	edit := map[string]any{"branchId": br.String(), "customerId": cust, "invoiceDate": day, "dueDate": day, "lines": line, "version": doc["version"]}
-	st, b = call(t, cl, ts.URL, "PUT", base+"/sales/invoices/"+draft, edit, nil)
+	st, b = w.call("PUT", base+"/sales/invoices/"+draft, edit)
 	held(st, b, "Billing is turned off for")
 	// Approved bills stay readable and unchanged.
 	must(http.StatusOK, "GET", base+"/sales/invoices/"+posted, nil)
@@ -206,7 +238,7 @@ func TestBillingHolds(t *testing.T) {
 
 	// Branch All Billing holds only that branch.
 	must(http.StatusNoContent, "PUT", base+"/admin/branches/"+br.String()+"/billing", map[string]any{"enabled": false, "reason": "Stock count"})
-	st, b = call(t, cl, ts.URL, "POST", base+"/sales/invoices", invoice, nil)
+	st, b = w.call("POST", base+"/sales/invoices", invoice)
 	held(st, b, "Billing is turned off at Identity branch")
 	must(http.StatusNoContent, "PUT", base+"/admin/branches/"+br.String()+"/billing", map[string]any{"enabled": true})
 	must(http.StatusCreated, "POST", base+"/sales/invoices", invoice)
@@ -235,7 +267,7 @@ func TestBillingHolds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}()
-	if st, b := call(t, cl, ts.URL, "PUT", base+"/masters/products/"+prod.String()+"/billing", map[string]any{"stopBilling": true}, nil); st != http.StatusUnprocessableEntity {
+	if st, b := w.call("PUT", base+"/masters/products/"+prod.String()+"/billing", map[string]any{"stopBilling": true}); st != http.StatusUnprocessableEntity {
 		t.Fatalf("stop billing without reason: %d %s", st, b)
 	}
 	var p map[string]any
@@ -245,7 +277,7 @@ func TestBillingHolds(t *testing.T) {
 	if p["stopBilling"] != true || p["stopBillingReason"] != "Recall" {
 		t.Fatalf("product after stop: %v", p)
 	}
-	st, b = call(t, cl, ts.URL, "POST", base+"/sales/invoices", invoice, nil)
+	st, b = w.call("POST", base+"/sales/invoices", invoice)
 	held(st, b, "Synthetic product: billing of this product is stopped")
 	// A bill without that product goes through.
 	free := map[string]any{"branchId": br.String(), "customerId": cust, "invoiceDate": day, "dueDate": day,
@@ -254,7 +286,7 @@ func TestBillingHolds(t *testing.T) {
 	// A counter sale with the product is held before anything is written.
 	ses := field(must(http.StatusCreated, "POST", base+"/pos/sessions", map[string]any{"branchId": br.String(), "openingCash": "0"}), "id")
 	sales := count(`SELECT count(*) FROM pos_sales`)
-	st, b = call(t, cl, ts.URL, "POST", base+"/pos/sales", map[string]any{"idempotencyKey": uuid.NewString(), "sessionId": ses, "lines": []map[string]any{{"itemId": item, "qty": "1", "price": "118"}}, "cash": "118"}, nil)
+	st, b = w.call("POST", base+"/pos/sales", map[string]any{"idempotencyKey": uuid.NewString(), "sessionId": ses, "lines": []map[string]any{{"itemId": item, "qty": "1", "price": "118"}}, "cash": "118"})
 	held(st, b, "billing of this product is stopped")
 	if count(`SELECT count(*) FROM pos_sales`) != sales {
 		t.Fatal("a held counter sale was written")

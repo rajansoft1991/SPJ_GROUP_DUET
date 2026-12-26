@@ -444,7 +444,7 @@ func (h *Handler) createJournal(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolveJournal(q, tx, p, authz.Create); err != nil {
 			return err
 		}
-		if err := checkRefund(q, tx, p.vtype, parsedRefundLines(p), p.in.RefundOf); err != nil {
+		if err := checkRefund(q, tx, p.vtype, p.date, parsedRefundLines(p), p.in.RefundOf); err != nil {
 			return err
 		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
@@ -560,7 +560,7 @@ func (h *Handler) updateJournal(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolveJournal(q, tx, p, authz.Edit); err != nil {
 			return err
 		}
-		if err := checkRefund(q, tx, p.vtype, parsedRefundLines(p), p.in.RefundOf); err != nil {
+		if err := checkRefund(q, tx, p.vtype, p.date, parsedRefundLines(p), p.in.RefundOf); err != nil {
 			return err
 		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
@@ -666,7 +666,7 @@ func (h *Handler) approveJournal(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			if err := checkRefund(q, tx, s.vtype, lines, refundOf); err != nil {
+			if err := checkRefund(q, tx, s.vtype, s.date, lines, refundOf); err != nil {
 				var ce *clientError
 				if errors.As(err, &ce) && ce.code == "validation" {
 					msg := "This refund no longer passes the refund rules. Edit the draft and try again."
