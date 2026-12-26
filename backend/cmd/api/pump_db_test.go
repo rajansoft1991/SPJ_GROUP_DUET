@@ -55,8 +55,8 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := map[string]any{
-		"readings": []map[string]any{{"nozzleId": n1, "closing": "10600", "testing": "5", "operator": "Synthetic operator A"}, {"nozzleId": n2, "closing": "20400"}},
-		"bills":    []map[string]any{{"itemId": hsd, "docRef": "DIBRSI2627000101", "litres": "700"}},
+		"readings":    []map[string]any{{"nozzleId": n1, "closing": "10600", "testing": "5", "operator": "Synthetic operator A"}, {"nozzleId": n2, "closing": "20400"}},
+		"bills":       []map[string]any{{"itemId": hsd, "docRef": "DIBRSI2627000101", "litres": "700"}},
 		"allocations": []map[string]any{{"tankId": t1, "litres": "600"}, {"tankId": t2, "litres": "395"}},
 		"countedCash": "21000",
 	}
@@ -88,7 +88,9 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	// The next shift starts where the meters stopped.
 	shift2 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{}), "id")
-	var v2 struct{ Readings []struct{ Nozzle, Opening string } }
+	var v2 struct {
+		Readings []struct{ Nozzle, Opening string }
+	}
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+shift2, nil), &v2); err != nil {
 		t.Fatal(err)
 	}
