@@ -115,3 +115,9 @@ export const BRANCH_KIND_LABEL: Record<BranchKind, string> = {
   store: "Store",
   office: "Office",
 };
+
+/** GET /me/navigation: enabled modules and branch locations of the companies /me returns (views 08, 09). */
+export type NavModule = { code: string; name: string };
+export type NavBranchPlace = { id: string; locationId: string; locationCode: string; location: string };
+export type NavCompany = { id: string; modules: NavModule[]; branches: NavBranchPlace[] };
+export type NavigationResponse = { companies: NavCompany[] };

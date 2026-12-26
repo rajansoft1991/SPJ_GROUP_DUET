@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-505 routes are registered under /api/v1; 21 are in the contract. 0 frontend call sites name a path whose module could not be worked out and are not checked.
+506 routes are registered under /api/v1; 21 are in the contract. 0 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -33,7 +33,7 @@ is a hint, not proof.
 | c/sales | 68 | 0 | 56 |
 | g | 49 | 0 | 1 |
 | health | 3 | 3 | 1 |
-| me | 9 | 9 | 9 |
+| me | 10 | 9 | 10 |
 
 | Method | Path | Access | Scope | Permission middleware | Contract | Frontend callers |
 |---|---|---|---|---|---|---|
@@ -405,13 +405,13 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/reports/gst/opening-credit` | mfa-ready | company | yes | not yet | components/finance/gst.tsx |
 | GET | `/c/{companyID}/reports/inventory` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
 | GET | `/c/{companyID}/reports/inventory/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
-| GET | `/c/{companyID}/reports/payable-ageing` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
+| GET | `/c/{companyID}/reports/payable-ageing` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx, components/reports/consolidated.tsx |
 | GET | `/c/{companyID}/reports/payable-ageing/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
-| GET | `/c/{companyID}/reports/purchase` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
+| GET | `/c/{companyID}/reports/purchase` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx, components/reports/consolidated.tsx |
 | GET | `/c/{companyID}/reports/purchase/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
-| GET | `/c/{companyID}/reports/receivable-ageing` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
+| GET | `/c/{companyID}/reports/receivable-ageing` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx, components/reports/consolidated.tsx |
 | GET | `/c/{companyID}/reports/receivable-ageing/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
-| GET | `/c/{companyID}/reports/sales` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
+| GET | `/c/{companyID}/reports/sales` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx, components/reports/consolidated.tsx |
 | GET | `/c/{companyID}/reports/sales/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
 | GET | `/c/{companyID}/sales/credit-notes` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/notes/form.tsx |
 | POST | `/c/{companyID}/sales/credit-notes` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/notes/form.tsx |
@@ -539,6 +539,7 @@ is a hint, not proof.
 | POST | `/me/mfa/enable` | password-current | none | in handler or none | me.mfa.enable | components/account/two-step.tsx |
 | POST | `/me/mfa/recovery-codes` | password-current | none | in handler or none | me.mfa.recovery-codes | components/account/two-step.tsx |
 | POST | `/me/mfa/setup` | password-current | none | in handler or none | me.mfa.setup | components/account/two-step.tsx |
+| GET | `/me/navigation` | session | none | in handler or none | not yet | components/shell/context-selector.tsx |
 | PUT | `/me/preferences` | session | none | in handler or none | me.preferences.put | lib/session.tsx |
 | GET | `/me/sessions` | mfa-ready | none | in handler or none | me.sessions | components/views/account.tsx |
 | DELETE | `/me/sessions/{sessionID}` | mfa-ready | none | in handler or none | me.sessions.delete | components/views/account.tsx |

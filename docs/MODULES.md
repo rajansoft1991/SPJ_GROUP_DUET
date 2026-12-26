@@ -247,9 +247,9 @@ flowchart TD
 
 **Identity and access** (`identity`, layer 2). Sign-in, sessions, passwords, MFA, roles, permissions and the operational scope check (company, branch and business type selection).
 
-- Go packages: `internal/auth`, `internal/authz`, `internal/f20matrix`, `internal/f22access`, `internal/listbranch`, `internal/opscope`
+- Go packages: `internal/auth`, `internal/authz`, `internal/f20matrix`, `internal/f22access`, `internal/listbranch`, `internal/navigation`, `internal/opscope`
 - Tables: `actions`, `mfa_challenges`, `mfa_recovery_codes`, `password_history`, `password_reset_tokens`, `resource_actions`, `resources`, `role_approval_limits`, `role_assignment_types`, `role_assignments`, `role_permissions`, `roles`, `sessions`, `user_permission_overrides`, `users`
-- Frontend: `app/(auth)/change-password`, `app/(auth)/forgot-password`, `app/(auth)/layout.tsx`, `app/(auth)/login`, `app/(auth)/reset-password`, `app/(auth)/setup-two-step`, `app/c/[companyId]/account`, `app/c/[companyId]/admin/roles`, `app/c/[companyId]/admin/users`, `app/select-company`, `components/account`, `components/auth`, `lib/context-steps.ts`, `lib/entry-context.test.tsx`, `lib/form-context.ts`, `lib/operational-context.ts`, `lib/password-policy.ts`, `lib/permissions.ts`, `lib/preference-defaults.ts`, `lib/preferences.tsx`, `lib/session-change.test.ts`, `lib/session-change.ts`, `lib/session.tsx`, `proxy.ts`
+- Frontend: `app/(auth)/change-password`, `app/(auth)/forgot-password`, `app/(auth)/layout.tsx`, `app/(auth)/login`, `app/(auth)/reset-password`, `app/(auth)/setup-two-step`, `app/c/[companyId]/account`, `app/c/[companyId]/admin/roles`, `app/c/[companyId]/admin/users`, `app/select-company`, `components/account`, `components/auth`, `lib/context-steps.ts`, `lib/context-views.test.ts`, `lib/entry-context.test.tsx`, `lib/form-context.ts`, `lib/operational-context.ts`, `lib/password-policy.ts`, `lib/permissions.ts`, `lib/preference-defaults.ts`, `lib/preferences.tsx`, `lib/session-change.test.ts`, `lib/session-change.ts`, `lib/session.tsx`, `proxy.ts`
 
 **Ledger engine** (`ledger-engine`, layer 3). Posts balanced journals for every module and keeps the chart of accounts and journal tables.
 
@@ -437,7 +437,7 @@ flowchart TD
 | hr | identity | users | user names on documents and audit views |
 | hr | ledger-engine | journal_entries | journal and account balances |
 | hr | organisation | branches, companies | company, branch and business type context |
-| identity | organisation | branch_business_types, branches, business_categories, business_sub_categories, business_types, companies, company_business_types, company_groups, modules | scope resolution: grants by group, category, sub-category, type, company and branch |
+| identity | organisation | branch_business_types, branches, business_categories, business_sub_categories, business_types, companies, company_business_types, company_groups, locations, modules | scope resolution: grants by group, category, sub-category, type, company and branch; branch locations for operational view 08 |
 | inventory | identity | users | user names on documents and audit views |
 | inventory | ledger-engine | journal_entries | journal and account balances |
 | inventory | organisation | branches, companies, voucher_number_rewrites | company, branch and business type context |

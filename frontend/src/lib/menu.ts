@@ -202,6 +202,7 @@ export const DESTINATIONS: Destination[] = [
   d("reports", "reports", "branch", { key: "reports.inventory", title: "Inventory reports", path: "reports/inventory", resource: "reports.inventory", icon: Warehouse, description: "Stock levels, ageing and valuation." }),
   d("reports", "reports", "branch", { key: "reports.finance", title: "Financial statements", path: "reports/finance", resource: "reports.finance", icon: ScrollText, description: "Trial balance, profit and loss, balance sheet." }),
   d("reports", "reports", "branch", { key: "reports.gst", title: "GST returns", path: "reports/gst", resource: "reports.gst", icon: Receipt, description: "GSTR-1 and GSTR-3B for a month." }),
+  d("reports", "reports", "group", { key: "reports.consolidated", title: "Consolidated report", path: "reports/consolidated", resource: "reports.sales", icon: ChartColumn, description: "Several companies, branches and lines of business at once (view 10, reports only)." }),
   // Group masters (MASTER-02): one list for every company of the group. No one holds these rights
   // until they are given; changing a list needs the right given at the group itself.
   d("admin", "masters", "group-master", { key: "masters.dashboard", title: "Master Dashboard", path: "masters", resource: "master.uom", anyMaster: GROUP_MASTER_RESOURCES, icon: Database, description: "The group's shared masters, with what each holds and what you may change." }),

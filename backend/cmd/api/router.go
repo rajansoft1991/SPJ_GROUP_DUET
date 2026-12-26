@@ -26,6 +26,7 @@ import (
 	"spjerp/internal/mail"
 	"spjerp/internal/manufacturing"
 	"spjerp/internal/masters"
+	"spjerp/internal/navigation"
 	"spjerp/internal/notes"
 	"spjerp/internal/opscope"
 	"spjerp/internal/orders"
@@ -55,6 +56,7 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 	authH := auth.NewHandler(authSvc, cfg)
 	engine := authz.NewEngine(pool)
 	authzH := authz.NewHandler(engine, authSvc)
+	navH := navigation.New(pool, engine)
 	adminH := admin.NewHandler(pool, engine, authSvc)
 	salesH := sales.NewHandler(pool, mail.New(cfg))
 	purchaseH := purchase.NewHandler(pool)
@@ -160,6 +162,7 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 			r.Group(func(r chi.Router) {
 				r.Use(authSvc.Authenticate)
 				r.Get("/me", authzH.Me)
+				r.Get("/me/navigation", navH.Get) // views 08 and 09 (Duet D2)
 				r.Put("/me/preferences", authH.SavePreferences)
 
 				r.Group(func(r chi.Router) {

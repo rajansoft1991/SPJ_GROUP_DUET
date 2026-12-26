@@ -140,6 +140,7 @@
   "internal/manufacturing": "inventory",
   "internal/masters": "masters",
   "internal/notes": "trade-documents",
+  "internal/navigation": "identity",
   "internal/opscope": "identity",
   "internal/orders": "trade-documents",
   "internal/pdfdoc": "shared-libraries",
@@ -364,6 +365,7 @@
   "lib/codes.test.ts": "organisation",
   "lib/codes.ts": "organisation",
   "lib/context-steps.ts": "identity",
+  "lib/context-views.test.ts": "identity",
   "lib/documents.ts": "client-shell",
   "lib/download.test.ts": "client-shell",
   "lib/einvoice.ts": "tax-compliance",
@@ -972,7 +974,7 @@
   {
    "from": "identity",
    "to": "organisation",
-   "via": "scope resolution: grants by group, category, sub-category, type, company and branch",
+   "via": "scope resolution: grants by group, category, sub-category, type, company and branch; branch locations for operational view 08",
    "tables": [
     "branch_business_types",
     "branches",
@@ -982,6 +984,7 @@
     "companies",
     "company_business_types",
     "company_groups",
+    "locations",
     "modules"
    ]
   },

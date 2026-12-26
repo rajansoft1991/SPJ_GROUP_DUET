@@ -1,0 +1,39 @@
+# DUET-D2: Universal Masters, Product and common business
+
+| Field | Value |
+|---|---|
+| Current developer | Claude Duet (COMMON-00 thread). |
+| Assignment | Rajan, 26 December 2026 23:40 IST, COMMON-00 thread: final UAT assignment, part D2. Its defaults are the design decisions. |
+| Base | `d1a7dc8` (main with #118 and #120). |
+| Branch | `duet-d2` |
+| Migration reservation | `00091` onward. Cursor's #119 holds `00090`. |
+| Cursor ownership kept | Backend posting, transaction-time stock, authorisation, tax and numbering, shared migrations and engine contracts, CI and deploy. No code here depends on Cursor's unmerged #119. |
+| Shared files changed | `backend/cmd/api/router.go` (one route), `docs/API_ROUTES.md` (generated), `frontend/src/lib/menu.ts` (one report entry), `frontend/src/lib/navigation.test.ts` (that entry). |
+
+## Slices
+
+| Slice | Scope | Status |
+|---|---|---|
+| D2.1 | Operational views 01, 02, 03, 06, 08, 09 and 10 Consolidated | Built |
+| D2.2 | Catalogue completeness and common ledger narrowing | Next |
+| D2.3 | Party addresses, geography, contacts, identity validation, attachments | Planned |
+| D2.4 | Product settings, manufacturers and packs, negative stock, Stop Billing and loose sale screens | Planned; the stock guard follows Cursor's merged contract |
+| D2.5 | Godown and bin, cost centre, DC and GT, bank reconciliation, registers and reports, common sample journey | Planned |
+| D2.6 | Form and View List standards (T09–T11, T24–T38) | Planned |
+| D2.7 | Evidence, CI, handoff | Planned |
+
+## D2.1 Operational views
+
+- The selector offers nine ways of choosing (01 to 09). Group, category, sub-category, location and module steps only narrow the companies, branches and types `/me` returned; every way ends in the same Company, Branch and Type ids as 05. A branch reached only through a category or type grant still needs an access review in every view.
+- 06 Company Business Wise: Company, then a Type with at least one eligible branch, then only branches mapping that Type.
+- 08 Location Wise: each company-owned location (G7) names its own company; two companies at one address stay two rows; no company-level row.
+- 09 Module Wise: the company's enabled modules (`company_enabled_modules`); a disabled module is not offered.
+- `GET /me/navigation` returns, for the companies `/me` returns, their enabled modules and each visible branch's location. A branch-limited user sees only that branch.
+- 10 Consolidated (Reports › Consolidated report): several companies, chosen branches and lines of business. Each company is read through its own report API with the user's rights there; a refused report shows as not included and is not counted. Receivable and payable are not split by line of business, so they are left out when a line-of-business filter is on. CSV cells are inert text. No entry or approval from here.
+
+| Check | Result |
+|---|---|
+| `frontend/src/lib/context-views.test.ts` (7) | Pass: all views reach the 05 ids; category only narrows; 06 branches map the type; 08 names each company and has no company level; 08 and 09 never offer what `/me` did not; access-review branch blocked in every view; going back clears later steps. |
+| `frontend/src/components/reports/consolidated.test.tsx` (3) | Pass: own-company APIs only; refusal left out of the total; a chosen branch is asked through that branch; inert CSV cells. |
+| Existing selector and navigation tests | Pass (621 frontend tests). |
+| `TestNavigationFacts` | Pass: admin sees both companies and both branch locations; disabled module not offered; branch-limited user sees one company and one branch; signed out 401. |
