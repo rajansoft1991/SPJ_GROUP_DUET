@@ -262,10 +262,24 @@ func TestPR19_FinanceJournalsBankTDSAndGST(t *testing.T) {
 		t.Errorf("TDS report has no rows field: %s", clip([]byte(tds.S())))
 	}
 
-	// GSTR-1 for this month as JSON, and the opening GST credit.
-	st, body, ctype := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&month="+monthOf(today()), nil)
-	if st != http.StatusOK || !strings.Contains(ctype, "json") || !strings.Contains(string(body), "b2b") {
+	// GSTR-1 for this month as JSON, for a registration every document of which carries its GSTIN:
+	// a new Gujarat branch with its own GSTIN and one B2B invoice (DUET-FIX 07).
+	gjGSTIN := gstin("24")
+	gjCode := code4("G")
+	gj := a.call("POST", pre+"/admin/branches", map[string]any{"code": gjCode, "name": "Regression Surat " + gjCode, "kind": "branch",
+		"address": map[string]string{"line1": "1 Test Road", "city": "Surat", "state": "Gujarat", "postalCode": "395003"}, "gstin": gjGSTIN}, http.StatusCreated).P("id").S()
+	gjInv := mkInvoice(t, a, "SPJT", gj, mkCustomer(t, a, "SPJT", "24"), line{item, "7306", "NOS", "1", "1000", "18"})
+	approve(t, a, pre+"/sales/invoices/"+gjInv)
+	st, body, ctype := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&gstin="+gjGSTIN+"&month="+monthOf(today()), nil)
+	if st != http.StatusOK || !strings.Contains(ctype, "json") || !strings.Contains(string(body), "b2b") || !strings.Contains(string(body), gjGSTIN) {
 		t.Errorf("GSTR-1 JSON: %d %s %s", st, ctype, clip(body))
+	}
+	// The demo Maharashtra branches have no GSTIN, so their invoices (this test's receipt invoice
+	// among them) carry none: Maharashtra's final file is not made, whether the state has no
+	// registration (run alone) or the two that other tests add (missing or ambiguous attribution).
+	if st, body, _ := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&state=27&month="+monthOf(today()), nil); st != http.StatusConflict ||
+		!(strings.Contains(string(body), "no_gstin") || strings.Contains(string(body), "attribution_exceptions")) {
+		t.Errorf("GSTR-1 JSON without a known registration: %d %s", st, clip(body))
 	}
 	ok(t, a, "PUT", pre+"/reports/gst/opening-credit", map[string]string{"state": "27", "month": monthOf(today()), "igst": "100.00", "cgst": "50.00", "sgst": "50.00"})
 }

@@ -35,6 +35,7 @@ func TestGSTOneRegistration(t *testing.T) {
 	}
 	gstin := func(first14 string) string { return first14 + string(tax.GSTINCheck(first14)) }
 	gA, gB := gstin("20AAAAA0000A1Z"), gstin("20AAAAA0000A2Z") // two registrations in Jharkhand, one PAN
+	gW := gstin("19AAAAA0000A1Z")                              // one registration in West Bengal
 	exec(`INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'Synthetic GST registrations')`, group, "R"+tag[:3])
 	cat, sub, typ := uuid.New(), uuid.New(), uuid.New()
 	exec(`INSERT INTO business_categories (id, group_id, code, name) VALUES ($1, $2, $3, 'Synthetic category')`, cat, group, "KAT_R"+tag)
@@ -55,11 +56,12 @@ func TestGSTOneRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code = 'reports'`, company)
-	brA, brB, brC := uuid.New(), uuid.New(), uuid.New()
+	brA, brB, brC, brD, brE := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	for _, b := range []struct {
 		id                 uuid.UUID
 		code, state, gstin string
-	}{{brA, "RNA1", "Jharkhand", gA}, {brB, "RNB1", "Jharkhand", gB}, {brC, "PAT1", "Bihar", ""}} {
+	}{{brA, "RNA1", "Jharkhand", gA}, {brB, "RNB1", "Jharkhand", gB}, {brC, "PAT1", "Bihar", ""},
+		{brD, "KOL1", "West Bengal", gW}, {brE, "KOL2", "West Bengal", ""}} {
 		loc := uuid.New()
 		exec(`INSERT INTO locations (id, group_id, company_id, code, name) VALUES ($1, $2, $3, $4, $4)`, loc, group, company, b.code)
 		exec(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address, gstin)
@@ -117,6 +119,14 @@ func TestGSTOneRegistration(t *testing.T) {
 		r.Use(engine.CompanyScope)
 		finance.NewHandler(pool).Routes(r)
 	})
+	getAs := func(who uuid.UUID, path string) (int, []byte) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/c/"+company.String()+"/reports/gst"+path, nil)
+		req = req.WithContext(auth.WithPrincipal(req.Context(), &auth.Principal{UserID: who}))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.Bytes()
+	}
 	get := func(path string) (int, []byte) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/c/"+company.String()+"/reports/gst"+path, nil)
@@ -180,6 +190,23 @@ func TestGSTOneRegistration(t *testing.T) {
 		t.Fatalf("state address: %s", x.GSTIN)
 	}
 
+	// A state with one registration: a branch there with no GSTIN of its own uses it, as before, so
+	// its invoice counts in that return and holds nothing; no second, empty registration is listed.
+	invoice(brD, "KOL1/1", 300, gW)
+	invoice(brE, "KOL2/1", 400, nil)
+	w := read("&gstin=" + gW)
+	for _, s := range w.States {
+		if s.Code == "19" && s.GSTIN == "" {
+			t.Fatalf("an empty West Bengal registration is listed beside %s", gW)
+		}
+	}
+	if outward(w) != "700.00" || !w.Final || len(w.Exceptions) != 0 {
+		t.Fatalf("one registration: %s final %v %+v", outward(w), w.Final, w.Exceptions)
+	}
+	if st, body := get("/export?month=2026-11&return=gstr1&format=json&gstin=" + gW); st != 200 || !strings.Contains(string(body), "KOL2/1") {
+		t.Fatalf("one registration JSON: %d %s", st, body)
+	}
+
 	// A legacy invoice with no recorded GSTIN and a Bihar invoice under the Jharkhand GSTIN: listed,
 	// counted nowhere, and the final output waits.
 	invoice(brA, "RNA1/2", 500, nil)
@@ -203,5 +230,36 @@ func TestGSTOneRegistration(t *testing.T) {
 	// Other months are not held by this one.
 	if st, _ := get("/export?month=2026-10&return=gstr3b&gstin=" + gA); st != 200 {
 		t.Fatalf("another month held: %d", st)
+	}
+
+	// The branch on gB changes its GSTIN: its November invoice stays with gB, the GSTIN recorded
+	// when it was posted, which is listed as a historical registration; the new GSTIN gets none.
+	gB2 := gstin("20AAAAA0000A3Z")
+	exec(`UPDATE branches SET gstin = $1 WHERE id = $2`, gB2, brB)
+	old, now := read("&gstin="+gB), read("&gstin="+gB2)
+	hist := false
+	for _, s := range old.States {
+		if s.GSTIN == gB && s.Historical {
+			hist = true
+		}
+	}
+	if !hist || old.GSTIN != gB || outward(old) != "2000.00" || now.GSTIN != gB2 || outward(now) == "2000.00" {
+		t.Fatalf("branch GSTIN change: historical %v, %s %s, new %s %s", hist, old.GSTIN, outward(old), now.GSTIN, outward(now))
+	}
+
+	// A user whose right covers only the Ranchi branch on gA: that return is whole and opens; a
+	// return covering a branch outside the right (the new gB2, the historical gB) is neither shown
+	// nor exported, so a part of a return is never taken for the final one.
+	user2 := uuid.New()
+	exec(`INSERT INTO users (id, email, full_name, password_hash) VALUES ($1, $2, 'Synthetic GST branch', 'x')`, user2, "gstbr"+tag+"@example.invalid")
+	exec(`INSERT INTO role_assignments (id, user_id, role_id, branch_id) VALUES ($1, $2, $3, $4)`, uuid.New(), user2, role, brA)
+	if st, body := getAs(user2, "/?month=2026-11&gstin="+gA); st != 200 {
+		t.Fatalf("whole return within the right: %d %s", st, body)
+	}
+	for _, q := range []string{"/?month=2026-11&gstin=" + gB2, "/?month=2026-11&gstin=" + gB,
+		"/export?month=2026-10&return=gstr3b&gstin=" + gB2, "/export?month=2026-11&return=gstr1&format=json&gstin=" + gB} {
+		if st, body := getAs(user2, q); st != http.StatusForbidden {
+			t.Fatalf("part of a return (%s): %d %s", q, st, body)
+		}
 	}
 }
