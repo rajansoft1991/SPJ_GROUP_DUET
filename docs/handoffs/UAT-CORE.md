@@ -6,8 +6,8 @@ Current developer: Cursor, 27 December 2026.
 |---|---|
 | Assignment | Rajan, 27 December 2026: C2 core accounting, inventory, security and shared contracts. |
 | Branch | `cursor-uat-core-9bfb`, from #119 after main `d1a7dc8`. |
-| Previous pushed full SHA | `84847ee6ce53e1f34f2c1e5a722d23fd0052a0a0` |
-| Migrations | Adds `00091` to `00095`. `00090` stays on #119. Applied migrations unchanged. |
+| Previous pushed full SHA | `d52d06dc5581eaaef1b654a571d8f44815c48dea` |
+| Migrations | Adds `00091` to `00096`. `00090` stays on #119. Applied migrations unchanged. |
 | Not changed | Six levels, Head Office, live ACCESS_SCOPE and OPERATIONAL_SCOPE settings. No merge, deploy, or live data. |
 
 ## Done in this checkpoint
@@ -19,11 +19,12 @@ Current developer: Cursor, 27 December 2026.
 5. Receivable and payable ageing accept an earlier as-on date from 1 January 2008. A later receipt does not change the earlier open balance. Allocation events are written on approve, later allocation and cancellation.
 6. Party and employee photos or papers: JPEG, PNG or PDF, at most 100 KB, refused when the file is raw Aadhaar, download needs the current right and expires after 30 days.
 7. Confirmed pack conversion classifies loose stock into packs or opens packs. Total quantity stays the same. The same request identity returns the saved conversion. Allow Loose Sale starts Yes. Turning it off needs zero loose stock in every company and branch. While it is off, a sales invoice or counter sale must be whole packs.
+8. An intercompany pair stores one matching reference for two companies of the same group. Each company confirms its own document reference. The pair posts no stock, ledger, payment or bank movement. A retry returns the same pair.
 
 ## Checks
 
-Synthetic PostgreSQL: `TestPurchaseBillingHold`, `TestBillingHolds`, `TestSalesOrderConvertBillingHold`, `TestNegativeStockD2`, `TestNegativeStockFlags`, `TestStockIntegrityDates`, `TestF24AccessSweep`, `TestVATBeforeGSTAndGSTFromJuly2017`, `TestVoucherCategories`, `TestProductStockContract`, `TestPackConversion`, `TestReceivableAndPayableAgeing`, `TestAgeingAsOfIgnoresLaterReceipt`, `TestRefundDateNotBeforeSource`, `TestPartyAttachmentLimit`, `TestUpgradeFromMerged118` (ends at 95, negative flags stay No, voucher categories stay enabled). Frontend `ageing.test.tsx` passed. `go test ./internal/attach` passed.
+Synthetic PostgreSQL: `TestPurchaseBillingHold`, `TestBillingHolds`, `TestSalesOrderConvertBillingHold`, `TestNegativeStockD2`, `TestNegativeStockFlags`, `TestStockIntegrityDates`, `TestF24AccessSweep`, `TestVATBeforeGSTAndGSTFromJuly2017`, `TestVoucherCategories`, `TestProductStockContract`, `TestPackConversion`, `TestIntercompanyPair`, `TestReceivableAndPayableAgeing`, `TestAgeingAsOfIgnoresLaterReceipt`, `TestRefundDateNotBeforeSource`, `TestPartyAttachmentLimit`, `TestUpgradeFromMerged118` (ends at 96, negative flags stay No, voucher categories stay enabled). Frontend `ageing.test.tsx` passed. `go test ./internal/attach` passed.
 
 ## Next
 
-Numbering gaps if a document still needs DC or GT, ACCESS_SCOPE and OPERATIONAL_SCOPE enforce evidence without changing live settings, then C3 evidence. Do not merge.
+ACCESS_SCOPE and OPERATIONAL_SCOPE enforce evidence without changing live settings, then C3 evidence. DC and GT stay unused because no delivery-challan or goods-transfer document issues those codes. Do not merge.
