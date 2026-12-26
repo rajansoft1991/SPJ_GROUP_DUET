@@ -7,7 +7,7 @@ and D2 are on main.
 | Slice | What | State |
 |---|---|---|
 | D3.1 | Petroleum Fixed Pump: module `pump` (off unless enabled), tanks, nozzles, nozzle-to-tank history, pump rates by moment, Day Manager day, Shift Manager shift, meter readings with testing returned, billed litres, summary sale at the pump rate or documented variance, tank split, tenders, cash count, close only when all agree; tank dips with second-person check (migration 00096) | Server and tests built |
-| D3.2 | Fixed Pump screens, registers and reports | Next |
+| D3.2 | Fixed Pump screens: setup (tanks, nozzles, rates), days and shifts, shift readings with the close check; menu group Fuel station | Screens built; registers and product/tank/shift/salesman reports next |
 | D3.3 | Moving Pump, Fertilizer, Cement, Transport, Warehousing, Agriculture, Retail, Services, Rice Mill, Building Material, International Trade, Construction, Hospitality fixtures | Planned |
 | D3.4 | Advanced Reporting/MIS, UAT pack and acceptance checklist for Cursor C3 | Planned |
 

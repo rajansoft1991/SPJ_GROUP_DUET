@@ -12,7 +12,7 @@ import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
   CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, Handshake, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, PackageOpen, Percent, Receipt, Ruler,
   ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Tags, Trash2, Truck, Undo2, UserRound, Users,
-  Target, Wallet, Warehouse, type LucideIcon,
+  Fuel, Target, Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
 import { can, moduleEnabled } from "./permissions";
 import type { PermissionsResponse } from "./types";
@@ -179,6 +179,9 @@ export const DESTINATIONS: Destination[] = [
   d("pos", "registers", "branch", { key: "pos.sales", title: "POS sales", path: "pos/sales", resource: "pos.sale", icon: CreditCard, description: "Counter sales at stores." }),
   d("pos", "registers", "branch", { key: "pos.returns", title: "Counter returns", path: "pos/returns", resource: "pos.sale", icon: Undo2, description: "Goods taken back at the counter, with the money paid back." }),
   d("pos", "orders", "branch", { key: "pos.sessions", title: "Cash sessions", path: "pos/sessions", resource: "pos.session", icon: Wallet, description: "Open and close cash drawers." }),
+  // Fuel station (Duet D3, specialist module, off unless enabled)
+  d("pump", "registers", "branch", { key: "pump.days", title: "Pump days and shifts", path: "pump/days", resource: "pump.day", icon: Fuel, description: "Open and close pump days and shifts, with meter readings and the close check." }),
+  d("pump", "masters", "branch", { key: "pump.setup", title: "Pump setup", path: "pump/setup", resource: "pump.setup", icon: Fuel, description: "Tanks, nozzles and pump rates of a branch." }),
   // Finance
   d("finance", "registers", "branch", { key: "finance.journals", title: "Journal entries", path: "finance/journals", resource: "finance.journal", icon: BookOpen, description: "Manual and system postings to the ledger." }),
   d("finance", "registers", "branch", { key: "finance.daybook", title: "Day Book", path: "finance/day-book", resource: "finance.journal", icon: BookOpen, description: "Every voucher posted on a day or over a period, day by day." }),
@@ -277,6 +280,7 @@ const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })
   { key: "inventory", title: "Inventory", module: "inventory", icon: Package, sectionId: "modules" },
   { key: "manufacturing", title: "Manufacturing", module: "manufacturing", icon: Factory, sectionId: "modules" },
   { key: "pos", title: "Point of sale", module: "pos", icon: Store, sectionId: "modules" },
+  { key: "pump", title: "Fuel station", module: "pump", icon: Fuel, sectionId: "modules" },
   { key: "finance", title: "Finance", module: "finance", icon: Landmark, sectionId: "modules" },
   { key: "hr", title: "HR", module: "hr", icon: UserRound, sectionId: "modules" },
   { key: "payroll", title: "Payroll", module: "payroll", icon: Wallet, sectionId: "modules" },

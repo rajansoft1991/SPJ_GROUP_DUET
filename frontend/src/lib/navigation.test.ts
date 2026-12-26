@@ -11,7 +11,7 @@ import {
 import type { Action, PermissionsResponse } from "./types";
 import { perms, T, world } from "@/test/world";
 
-const ALL_MODULES = ["sales", "purchase", "inventory", "manufacturing", "pos", "finance", "hr", "payroll", "reports", "admin"];
+const ALL_MODULES = ["sales", "purchase", "inventory", "manufacturing", "pos", "pump", "finance", "hr", "payroll", "reports", "admin"];
 const RESOURCES = [...new Set(DESTINATIONS.map((x) => x.resource))];
 const every = (acts: Action[]) => Object.fromEntries(RESOURCES.map((r) => [r, acts]));
 
@@ -34,6 +34,7 @@ const LEGACY = [
   "Inventory:inventory/items,inventory/godowns,inventory/transfers,inventory/adjustments,inventory/ledger",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
+  "Fuel station:pump/days,pump/setup",
   "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
   "HR:hr/employees,hr/attendance,hr/leave",
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
@@ -330,7 +331,7 @@ describe("sections by stable id (point 3)", () => {
     const s = navSections(reordered);
     expect(s.map((x) => x.id)).toEqual(["modules", "insights", "setup", "organisation", "system"]);
     expect(new Set(s.map((x) => x.id)).size).toBe(s.length);
-    expect(s[0].groups.map((g) => g.key)).toEqual(["sales", "purchase", "inventory", "manufacturing", "pos", "finance", "hr", "payroll"]);
+    expect(s[0].groups.map((g) => g.key)).toEqual(["sales", "purchase", "inventory", "manufacturing", "pos", "pump", "finance", "hr", "payroll"]);
     expect(orderedGroups(reordered).map((g) => g.key)).toEqual(orderedGroups(m).map((g) => g.key));
   });
 

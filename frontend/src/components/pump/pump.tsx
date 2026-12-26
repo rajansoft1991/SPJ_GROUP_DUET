@@ -1,0 +1,382 @@
+"use client";
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Fuel, Lock } from "lucide-react";
+import { toast } from "sonner";
+import { api, errorMessage } from "@/lib/api";
+import { Button } from "@/components/ui/button";
+import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
+import { Alert, Badge, Card } from "@/components/ui/display";
+import { Field, Input } from "@/components/ui/form";
+import { PageHeader } from "@/components/shell/page-header";
+import { useCompany } from "@/components/shell/context";
+import { Loaded, fieldErrors } from "@/components/admin/shared";
+
+/*
+ * Duet D3: the Petroleum Fixed Pump. Setup (tanks, nozzles, rates), the Day Manager's days and the
+ * Shift Manager's shift with its readings and close check. A shift closes only when its stock,
+ * tenders and cash agree; this screen shows the server's check and never decides it.
+ */
+
+type Setup = {
+  tanks: { id: string; code: string; name: string; itemId: string; item: string; capacity: string; active: boolean }[];
+  nozzles: { id: string; code: string; name: string; tankId: string | null; tank: string | null; since: string | null; active: boolean }[];
+  rates: { itemId: string; item: string; rate: string; from: string }[];
+};
+type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string }[] };
+type Shift = {
+  id: string; dayId: string; branchId: string; no: number; status: string; openingCash: string; countedCash: string | null; version: number;
+  readings: { nozzleId: string; nozzle: string; tankId: string; itemId: string; item: string; opening: string; closing: string | null; testing: string; operator: string | null }[];
+  bills: { itemId: string; docRef: string; litres: string }[];
+  resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string }[];
+  allocations: { tankId: string; litres: string }[];
+  tenders: { mode: string; amount: string; reference: string | null }[];
+  cashLines: { kind: string; amount: string; note: string }[];
+  check: { products: { itemId: string; meter: string; testing: string; sold: string; billed: string; left: string; resolved: string; open: string; tanks: string }[];
+    summarySales: string; tendered: string; expectedCash: string; countedCash: string | null; problems: string[] };
+};
+
+function usePump<T>(path: string, enabled = true) {
+  const { companyId } = useCompany();
+  return useQuery({ queryKey: ["pump", companyId, path], queryFn: ({ signal }) => api<T>(`/c/${companyId}/pump/${path}`, { signal }), enabled });
+}
+function usePumpCall() {
+  const { companyId } = useCompany();
+  const qc = useQueryClient();
+  return {
+    call: <T,>(path: string, method: "POST" | "PUT", body?: unknown) => api<T>(`/c/${companyId}/pump/${path}`, { method, body }),
+    refresh: () => qc.invalidateQueries({ queryKey: ["pump", companyId] }),
+  };
+}
+
+function useAllowed(res: string) {
+  const { perms } = useCompany();
+  return perms.modules.includes("pump") && !!perms.permissions[res]?.includes("VIEW");
+}
+
+function NoAccess() {
+  return <Card className="mx-auto mt-10 max-w-lg"><EmptyState icon={<Lock />} title="No access">The fuel station module is off here, or you have no right to view it.</EmptyState></Card>;
+}
+
+function BranchPick({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { company } = useCompany();
+  return (
+    <div className="max-w-xs">
+      <Field label="Branch" htmlFor="pump-branch">
+        <Select id="pump-branch" value={value} onChange={(e) => onChange(e.target.value)}>
+          {company.branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+        </Select>
+      </Field>
+    </div>
+  );
+}
+
+// ---------- Setup ----------
+
+export function PumpSetupView() {
+  const { company, branchId } = useCompany();
+  const allowed = useAllowed("pump.setup");
+  const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
+  const q = usePump<Setup>(`setup?branch=${branch}`, allowed && !!branch);
+  if (!allowed) return <NoAccess />;
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Pump setup" description="Tanks, the nozzles that draw from them, and pump rates by the moment they take effect." />
+      <BranchPick value={branch} onChange={setBranch} />
+      <Loaded query={q}>
+        {(d) => (
+          <div className="grid gap-4 lg:grid-cols-3">
+            <Card className="p-3">
+              <h2 className="mb-2 font-medium">Tanks</h2>
+              {d.tanks.length === 0 ? <p className="text-sm text-muted-foreground">No tank yet.</p> : d.tanks.map((t) => (
+                <div key={t.id} className="text-sm"><code>{t.code}</code> · {t.item} · {t.capacity} L {!t.active && <Badge tone="outline">Inactive</Badge>}</div>
+              ))}
+              <AddTank branch={branch} />
+            </Card>
+            <Card className="p-3">
+              <h2 className="mb-2 font-medium">Nozzles</h2>
+              {d.nozzles.length === 0 ? <p className="text-sm text-muted-foreground">No nozzle yet.</p> : d.nozzles.map((n) => (
+                <div key={n.id} className="text-sm"><code>{n.code}</code> → {n.tank ?? "no tank"}</div>
+              ))}
+              <AddNozzle branch={branch} tanks={d.tanks} />
+            </Card>
+            <Card className="p-3">
+              <h2 className="mb-2 font-medium">Rates</h2>
+              {d.rates.length === 0 ? <p className="text-sm text-muted-foreground">No rate yet.</p> : d.rates.map((r) => (
+                <div key={r.itemId + r.from} className="text-sm">{r.item}: ₹{r.rate} from {new Date(r.from).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })}</div>
+              ))}
+              <AddRate branch={branch} tanks={d.tanks} />
+            </Card>
+          </div>
+        )}
+      </Loaded>
+    </div>
+  );
+}
+
+function AddTank({ branch }: { branch: string }) {
+  const { call, refresh } = usePumpCall();
+  const companyId = useCompanyId();
+  const items = useQuery({ queryKey: ["pump-items", companyId], queryFn: () => api<{ items: { id: string; code: string; name: string; kind: string }[] }>(`/c/${companyId}/inventory/items`) });
+  const [f, setF] = useState({ code: "", name: "", itemId: "", capacity: "" });
+  const add = useMutation({
+    mutationFn: () => call("tanks", "POST", { ...f, branchId: branch }),
+    onSuccess: () => { setF({ code: "", name: "", itemId: "", capacity: "" }); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(add.error);
+  return (
+    <div className="mt-3 space-y-2 border-t pt-3">
+      <Field label="Tank code" htmlFor="tk-code" error={fe.code}><Input id="tk-code" value={f.code} onChange={(e) => setF({ ...f, code: e.target.value.toUpperCase() })} /></Field>
+      <Field label="Tank name" htmlFor="tk-name" error={fe.name}><Input id="tk-name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+      <Field label="Product" htmlFor="tk-item" error={fe.itemId}>
+        <Select id="tk-item" value={f.itemId} onChange={(e) => setF({ ...f, itemId: e.target.value })}>
+          <option value="">Choose</option>
+          {(items.data?.items ?? []).filter((i) => i.kind === "goods").map((i) => <option key={i.id} value={i.id}>{i.code} · {i.name}</option>)}
+        </Select>
+      </Field>
+      <Field label="Capacity (L)" htmlFor="tk-cap" error={fe.capacity}><Input id="tk-cap" inputMode="decimal" value={f.capacity} onChange={(e) => setF({ ...f, capacity: e.target.value })} /></Field>
+      <Button size="sm" loading={add.isPending} onClick={() => add.mutate()}>Add tank</Button>
+    </div>
+  );
+}
+
+function useCompanyId() {
+  return useCompany().companyId;
+}
+
+function AddNozzle({ branch, tanks }: { branch: string; tanks: Setup["tanks"] }) {
+  const { call, refresh } = usePumpCall();
+  const [f, setF] = useState({ code: "", tankId: "" });
+  const add = useMutation({
+    mutationFn: () => call("nozzles", "POST", { ...f, branchId: branch }),
+    onSuccess: () => { setF({ code: "", tankId: "" }); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(add.error);
+  return (
+    <div className="mt-3 space-y-2 border-t pt-3">
+      <Field label="Nozzle code" htmlFor="nz-code" error={fe.code}><Input id="nz-code" value={f.code} onChange={(e) => setF({ ...f, code: e.target.value.toUpperCase() })} /></Field>
+      <Field label="Draws from tank" htmlFor="nz-tank" error={fe.tankId}>
+        <Select id="nz-tank" value={f.tankId} onChange={(e) => setF({ ...f, tankId: e.target.value })}>
+          <option value="">Choose</option>
+          {tanks.filter((t) => t.active).map((t) => <option key={t.id} value={t.id}>{t.code} · {t.item}</option>)}
+        </Select>
+      </Field>
+      <Button size="sm" loading={add.isPending} onClick={() => add.mutate()}>Add nozzle</Button>
+    </div>
+  );
+}
+
+function AddRate({ branch, tanks }: { branch: string; tanks: Setup["tanks"] }) {
+  const { call, refresh } = usePumpCall();
+  const products = [...new Map(tanks.map((t) => [t.itemId, t.item])).entries()];
+  const [f, setF] = useState({ itemId: "", rate: "", from: "" });
+  const add = useMutation({
+    mutationFn: () => call("rates", "POST", { branchId: branch, itemId: f.itemId, rate: f.rate, from: new Date(f.from).toISOString() }),
+    onSuccess: () => { setF({ itemId: "", rate: "", from: "" }); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(add.error);
+  return (
+    <div className="mt-3 space-y-2 border-t pt-3">
+      <Field label="Product" htmlFor="rt-item" error={fe.itemId}>
+        <Select id="rt-item" value={f.itemId} onChange={(e) => setF({ ...f, itemId: e.target.value })}>
+          <option value="">Choose</option>
+          {products.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </Select>
+      </Field>
+      <Field label="Rate per litre (₹)" htmlFor="rt-rate" error={fe.rate}><Input id="rt-rate" inputMode="decimal" value={f.rate} onChange={(e) => setF({ ...f, rate: e.target.value })} /></Field>
+      <Field label="Takes effect" htmlFor="rt-from" error={fe.from}><Input id="rt-from" type="datetime-local" value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} /></Field>
+      <Button size="sm" loading={add.isPending} disabled={!f.from} onClick={() => add.mutate()}>Set rate</Button>
+    </div>
+  );
+}
+
+// ---------- Days ----------
+
+export function PumpDaysView() {
+  const { company, branchId, href } = useCompany();
+  const allowed = useAllowed("pump.day");
+  const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
+  const q = usePump<{ days: Day[] }>(`days?branch=${branch}`, allowed && !!branch);
+  const { call, refresh } = usePumpCall();
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+  const act = useMutation({
+    mutationFn: ({ path, body }: { path: string; body?: unknown }) => call(path, "POST", body ?? {}),
+    onSuccess: () => refresh(),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  if (!allowed) return <NoAccess />;
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Pump days" description="The Day Manager opens and closes each day. A day closes only after all its shifts close."
+        actions={<Button loading={act.isPending} onClick={() => act.mutate({ path: "days", body: { branchId: branch, day: today } })}>Open today</Button>} />
+      <BranchPick value={branch} onChange={setBranch} />
+      <Loaded query={q}>
+        {(d) => d.days.length === 0 ? (
+          <Card><EmptyState icon={<Fuel />} title="No pump day yet">Open today to start the first shift.</EmptyState></Card>
+        ) : (
+          <Card className="overflow-x-auto">
+            <Table>
+              <THead><tr><TH>Day</TH><TH>Status</TH><TH>Shifts</TH><TH>Opened by</TH><TH>Closed by</TH><TH>Actions</TH></tr></THead>
+              <tbody>
+                {d.days.map((day) => (
+                  <TR key={day.id} data-day={day.day}>
+                    <TD>{day.day.split("-").reverse().join("/")}</TD>
+                    <TD><Badge tone={day.status === "open" ? "warning" : "success"}>{day.status === "open" ? "Open" : "Closed"}</Badge></TD>
+                    <TD>
+                      <div className="flex flex-wrap gap-2">
+                        {day.shifts.map((s) => <Link key={s.id} className="underline" href={href(`pump/shifts/${s.id}`)}>Shift {s.no} ({s.status})</Link>)}
+                      </div>
+                    </TD>
+                    <TD>{day.openedBy}</TD>
+                    <TD>{day.closedBy}</TD>
+                    <TD>
+                      {day.status === "open" && (
+                        <div className="flex gap-1">
+                          <Button variant="ghost" size="sm" onClick={() => act.mutate({ path: `days/${day.id}/shifts` })}>Open shift</Button>
+                          <Button variant="ghost" size="sm" onClick={() => act.mutate({ path: `days/${day.id}/close` })}>Close day</Button>
+                        </div>
+                      )}
+                    </TD>
+                  </TR>
+                ))}
+              </tbody>
+            </Table>
+          </Card>
+        )}
+      </Loaded>
+    </div>
+  );
+}
+
+// ---------- Shift ----------
+
+export function PumpShiftRoute() {
+  const { shiftId } = useParams<{ shiftId: string }>();
+  return <PumpShiftView shiftId={shiftId} />;
+}
+
+export function PumpShiftView({ shiftId }: { shiftId: string }) {
+  const allowed = useAllowed("pump.shift");
+  const q = usePump<Shift>(`shifts/${shiftId}`, allowed);
+  if (!allowed) return <NoAccess />;
+  return (
+    <Loaded query={q}>
+      {(s) => <ShiftEditor key={s.version} shift={s} />}
+    </Loaded>
+  );
+}
+
+function ShiftEditor({ shift }: { shift: Shift }) {
+  const { call, refresh } = usePumpCall();
+  const open = shift.status === "open";
+  const [readings, setReadings] = useState(shift.readings.map((r) => ({ nozzleId: r.nozzleId, closing: r.closing ?? "", testing: r.testing === "0" ? "" : r.testing, operator: r.operator ?? "" })));
+  const [bills, setBills] = useState(shift.bills);
+  const [resolutions, setResolutions] = useState(shift.resolutions.map((r) => ({ ...r, rate: r.rate ?? "" })));
+  const [allocations, setAllocations] = useState(shift.allocations);
+  const [tenders, setTenders] = useState(shift.tenders.map((t) => ({ ...t, reference: t.reference ?? "" })));
+  const [counted, setCounted] = useState(shift.countedCash ?? "");
+  const items = [...new Map(shift.readings.map((r) => [r.itemId, r.item])).entries()];
+  const tanks = [...new Set(shift.readings.map((r) => r.tankId))];
+  const save = useMutation({
+    mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", { version: shift.version, readings, bills, resolutions, allocations, tenders, cashLines: shift.cashLines, countedCash: counted }),
+    onSuccess: () => { toast.success("Shift saved."); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const close = useMutation({
+    mutationFn: () => call(`shifts/${shift.id}/close`, "POST"),
+    onSuccess: () => { toast.success(`Shift ${shift.no} closed.`); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(save.error);
+  const name = (id: string) => items.find(([i]) => i === id)?.[1] ?? "";
+  const c = shift.check;
+  return (
+    <div className="space-y-4">
+      <PageHeader title={`Shift ${shift.no}`} description={`Opening cash ₹${shift.openingCash}. ${open ? "Open" : "Closed"}.`}
+        actions={open && <><Button variant="ghost" loading={save.isPending} onClick={() => save.mutate()}>Save</Button><Button loading={close.isPending} disabled={c.problems.length > 0} onClick={() => close.mutate()}>Close shift</Button></>} />
+      {c.problems.length > 0 && <Alert tone="error" title="Not ready to close">{c.problems.map((p) => <div key={p}>{p}</div>)}</Alert>}
+      <Card className="overflow-x-auto p-3">
+        <h2 className="mb-2 font-medium">Meter readings</h2>
+        <Table>
+          <THead><tr><TH>Nozzle</TH><TH>Product</TH><TH>Opening</TH><TH>Closing</TH><TH>Testing returned</TH><TH>Operator</TH></tr></THead>
+          <tbody>
+            {shift.readings.map((r, i) => (
+              <TR key={r.nozzleId} data-nozzle={r.nozzle}>
+                <TD className="font-mono">{r.nozzle}</TD><TD>{r.item}</TD><TD className="tabular-nums">{r.opening}</TD>
+                <TD><Input aria-label={`Closing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].closing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, closing: e.target.value } : x))} /></TD>
+                <TD><Input aria-label={`Testing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].testing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testing: e.target.value } : x))} /></TD>
+                <TD><Input aria-label={`Operator ${r.nozzle}`} disabled={!open} value={readings[i].operator} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, operator: e.target.value } : x))} /></TD>
+              </TR>
+            ))}
+          </tbody>
+        </Table>
+        {Object.entries(fe).filter(([k]) => k.startsWith("readings")).map(([k, v]) => <p key={k} className="text-sm text-destructive">{v}</p>)}
+      </Card>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <ListCard title="Litres already on bills" open={open} rows={bills} onChange={setBills} blank={{ itemId: items[0]?.[0] ?? "", docRef: "", litres: "" }}
+          render={(b, set) => (<>
+            <Select aria-label="Bill product" value={b.itemId} onChange={(e) => set({ ...b, itemId: e.target.value })}>{items.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</Select>
+            <Input aria-label="Bill number" value={b.docRef} onChange={(e) => set({ ...b, docRef: e.target.value })} />
+            <Input aria-label="Bill litres" inputMode="decimal" value={b.litres} onChange={(e) => set({ ...b, litres: e.target.value })} />
+          </>)} />
+        <ListCard title="Resolve the rest" open={open} rows={resolutions} onChange={setResolutions} blank={{ itemId: items[0]?.[0] ?? "", kind: "summary_sale", litres: "", rate: "", amount: null, reason: "" }}
+          render={(x, set) => (<>
+            <Select aria-label="Resolution kind" value={x.kind} onChange={(e) => set({ ...x, kind: e.target.value })}><option value="summary_sale">Summary sale</option><option value="variance">Variance</option></Select>
+            <Input aria-label="Resolution litres" inputMode="decimal" value={x.litres} onChange={(e) => set({ ...x, litres: e.target.value })} />
+            {x.kind === "summary_sale" && <Input aria-label="Pump rate" inputMode="decimal" value={x.rate} onChange={(e) => set({ ...x, rate: e.target.value })} />}
+            <Input aria-label="Reason" value={x.reason} onChange={(e) => set({ ...x, reason: e.target.value })} />
+          </>)} />
+        <ListCard title="Litres by tank" open={open} rows={allocations} onChange={setAllocations} blank={{ tankId: tanks[0] ?? "", litres: "" }}
+          render={(a, set) => (<>
+            <Select aria-label="Tank" value={a.tankId} onChange={(e) => set({ ...a, tankId: e.target.value })}>{tanks.map((t) => <option key={t} value={t}>{shift.readings.find((r) => r.tankId === t)?.nozzle} tank</option>)}</Select>
+            <Input aria-label="Tank litres" inputMode="decimal" value={a.litres} onChange={(e) => set({ ...a, litres: e.target.value })} />
+          </>)} />
+        <ListCard title="Tenders for summary sales" open={open} rows={tenders} onChange={setTenders} blank={{ mode: "cash", amount: "", reference: "" }}
+          render={(x, set) => (<>
+            <Select aria-label="Tender" value={x.mode} onChange={(e) => set({ ...x, mode: e.target.value })}><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="credit">Credit</option></Select>
+            <Input aria-label="Tender amount" inputMode="decimal" value={x.amount} onChange={(e) => set({ ...x, amount: e.target.value })} />
+            <Input aria-label="Tender reference" value={x.reference} onChange={(e) => set({ ...x, reference: e.target.value })} />
+          </>)} />
+      </div>
+      <Card className="p-3">
+        <h2 className="mb-2 font-medium">Stock and cash check</h2>
+        <Table>
+          <THead><tr><TH>Product</TH><TH>Sold</TH><TH>On bills</TH><TH>Left</TH><TH>Resolved</TH><TH>Open</TH><TH>Tanks</TH></tr></THead>
+          <tbody>
+            {c.products.map((p) => (
+              <TR key={p.itemId}><TD>{name(p.itemId)}</TD><TD>{p.sold}</TD><TD>{p.billed}</TD><TD>{p.left}</TD><TD>{p.resolved}</TD>
+                <TD><Badge tone={p.open === "0.000" ? "success" : "danger"}>{p.open}</Badge></TD><TD>{p.tanks}</TD></TR>
+            ))}
+          </tbody>
+        </Table>
+        <div className="mt-3 grid gap-3 sm:grid-cols-3 text-sm">
+          <div>Summary sales ₹{c.summarySales} · tendered ₹{c.tendered}</div>
+          <div>Expected cash ₹{c.expectedCash}</div>
+          <Field label="Counted cash (₹)" htmlFor="sh-counted" error={fe.countedCash}><Input id="sh-counted" disabled={!open} inputMode="decimal" value={counted} onChange={(e) => setCounted(e.target.value)} /></Field>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+function ListCard<T>({ title, open, rows, onChange, blank, render }: { title: string; open: boolean; rows: T[]; onChange: (r: T[]) => void; blank: T; render: (row: T, set: (r: T) => void) => React.ReactNode }) {
+  return (
+    <Card className="space-y-2 p-3">
+      <h2 className="font-medium">{title}</h2>
+      {rows.length === 0 && <p className="text-sm text-muted-foreground">None.</p>}
+      {rows.map((row, i) => (
+        <fieldset key={i} disabled={!open} className="flex flex-wrap items-center gap-2">
+          {render(row, (r) => onChange(rows.map((x, j) => (j === i ? r : x))))}
+          {open && <Button variant="ghost" size="sm" onClick={() => onChange(rows.filter((_, j) => j !== i))}>Remove</Button>}
+        </fieldset>
+      ))}
+      {open && <Button variant="ghost" size="sm" onClick={() => onChange([...rows, blank])}>Add line</Button>}
+    </Card>
+  );
+}
