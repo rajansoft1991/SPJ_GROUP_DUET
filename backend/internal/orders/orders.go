@@ -560,6 +560,18 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 			if s.status != "draft" {
 				return conflict("not_draft", "This "+k.label+" is already approved.")
 			}
+			partyTable, who := "customers", "customer"
+			if k.purchase {
+				partyTable, who = "suppliers", "supplier"
+			}
+			var partyActive bool
+			var partyName string
+			if err := tx.QueryRow(q.ctx, `SELECT p.is_active, p.name FROM orders o JOIN `+partyTable+` p ON p.id = o.`+partyColumn(k)+` WHERE o.id = $1`, id).Scan(&partyActive, &partyName); err != nil {
+				return err
+			}
+			if !partyActive {
+				return conflict("party_inactive", partyName+" is marked inactive. Make the "+who+" active again before approving.")
+			}
 			// The mapping or the user's access may have changed since the draft was saved.
 			if err := opscope.Check(q.ctx, tx, q.perms, k.resource, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
 				return err

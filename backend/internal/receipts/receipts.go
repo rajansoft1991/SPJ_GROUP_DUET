@@ -228,6 +228,13 @@ func (h *Handler) check(q *req, tx pgx.Tx, p *parsedReceipt, action authz.Action
 	if msg := o.receivable(); msg != "" {
 		return invalid(map[string]string{"orderId": msg})
 	}
+	var partyActive bool
+	if err := tx.QueryRow(q.ctx, `SELECT is_active FROM suppliers WHERE id = $1`, o.supplierID).Scan(&partyActive); err != nil {
+		return err
+	}
+	if !partyActive {
+		return conflict("party_inactive", o.supName+" is marked inactive. Make the supplier active again before receiving its goods.")
+	}
 	if !q.perms.CanAt(resource, action, o.branch) {
 		return forbidden(fmt.Sprintf("You cannot %s goods receipts at %s.", verb(action), o.branchNm))
 	}
