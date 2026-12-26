@@ -17,6 +17,7 @@ import {
   type LeaveType,
 } from "@/lib/hr";
 import { cn } from "@/lib/utils";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { Button } from "@/components/ui/button";
 import { Checkbox, EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
@@ -477,6 +478,7 @@ function LeaveTypes({ types }: { types: LeaveType[] }) {
 
 export function LeaveTypeDialog({ type, onClose }: { type: LeaveType | null; onClose: () => void }) {
   const { call, refresh } = usePeopleCall("hr");
+  const identity = useRequestIdentity();
   const [code, setCode] = useState(type?.code ?? "");
   const [name, setName] = useState(type?.name ?? "");
   const [quota, setQuota] = useState(type ? formatDays(type.annualQuota) : "0");
@@ -485,7 +487,8 @@ export function LeaveTypeDialog({ type, onClose }: { type: LeaveType | null; onC
   const save = useMutation({
     mutationFn: () => {
       const body = { code, name, annualQuota: quota || "0", paid, isActive };
-      return type ? call(`leave/types/${type.id}`, "PUT", body) : call("leave/types", "POST", body);
+      if (!type) assertRequestIdentity(true, identity.key);
+      return type ? call(`leave/types/${type.id}`, "PUT", body) : call("leave/types", "POST", body, { "Idempotency-Key": identity.key });
     },
     onSuccess: () => {
       toast.success(`${name} saved.`);
