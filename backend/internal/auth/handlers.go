@@ -136,7 +136,7 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
-	h.svc.Logout(r.Context(), refreshFrom(r), meta(r))
+	h.svc.Logout(r.Context(), refreshFrom(r), bearerOrCookie(r), meta(r))
 	h.clearCookies(w)
 	w.WriteHeader(http.StatusNoContent)
 }
