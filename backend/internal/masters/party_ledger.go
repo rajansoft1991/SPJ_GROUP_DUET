@@ -10,6 +10,7 @@ package masters
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -46,6 +47,7 @@ type ledgerLine struct {
 	Account     string `json:"account"`
 	Number      string `json:"number"`
 	Source      string `json:"source"`
+	Type        string `json:"type"` // the voucher's kind in words: Contra, Refund, Sales invoice…
 	Narration   string `json:"narration"`
 	Debit       string `json:"debit"`
 	Credit      string `json:"credit"`
@@ -103,8 +105,10 @@ func (h *Handler) partyLedger(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
+	byCompany, group := ledgerTotals(accounts)
 	httpx.JSON(w, http.StatusOK, map[string]any{"from": from.Format(tax.DateLayout), "to": to.Format(tax.DateLayout),
-		"accounts": accounts, "lines": lines, "truncated": truncated, "hiddenCompanies": hidden})
+		"accounts": accounts, "lines": lines, "truncated": truncated, "hiddenCompanies": hidden,
+		"companyTotals": byCompany, "groupTotals": group})
 }
 
 // readPartyLedger reads the party's accounts and posted lines in the companies given, up to limit lines.
@@ -120,7 +124,9 @@ func (h *Handler) readPartyLedger(q *req, allowed []uuid.UUID, pid uuid.UUID, fr
 			  SELECT company_id, 'supplier'::text, id, code, name FROM suppliers WHERE party_id = $1),
 			posted AS (
 			  SELECT l.company_id, l.party_type, l.party_id, e.entry_date, e.posted_at, e.created_at, e.id AS entry_id, l.line_no,
-			         COALESCE(e.entry_no, '') AS entry_no, e.source, e.narration, (l.debit * 100)::bigint AS dr, (l.credit * 100)::bigint AS cr
+			         COALESCE(e.entry_no, '') AS entry_no,
+			         CASE e.voucher_type WHEN 'CT' THEN 'contra' WHEN 'RF' THEN 'refund' ELSE e.source END AS source,
+			         e.narration, (l.debit * 100)::bigint AS dr, (l.credit * 100)::bigint AS cr
 			    FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
 			   WHERE e.status <> 'draft' AND e.deleted_at IS NULL AND l.party_id IS NOT NULL)`
 		rows, err := tx.Query(q.ctx, accts+`
@@ -176,9 +182,91 @@ func (h *Handler) readPartyLedger(q *req, allowed []uuid.UUID, pid uuid.UUID, fr
 			key := x.CompanyCode + "/" + x.Role + "/" + x.Account
 			running[key] += dr - cr
 			x.Debit, x.Credit, x.Balance = tax.Money(dr), tax.Money(cr), tax.Money(running[key])
+			x.Type = voucherKind(x.Source)
 			lines = append(lines, x)
 		}
 		return rows.Err()
 	})
 	return accounts, lines, truncated, err
+}
+
+// ledgerTotal adds up one role's accounts: for one company, or across every company shown.
+type ledgerTotal struct {
+	CompanyCode string `json:"companyCode,omitempty"` // empty for a group total
+	CompanyName string `json:"companyName,omitempty"`
+	Role        string `json:"role"`
+	Accounts    int    `json:"accounts"`
+	Opening     string `json:"opening"`
+	Debit       string `json:"debit"`
+	Credit      string `json:"credit"`
+	Closing     string `json:"closing"`
+}
+
+// ledgerTotals adds up the accounts (DUET-FIX 05): each company's customer accounts and supplier
+// accounts apart, and across the companies shown one total for the customer side and one for the
+// supplier side. They come from every account's full summary, never from the lines, which may be
+// cut short. Customer and supplier sides are never set off against each other, and a company the
+// user may not read is not in the accounts, so not in the totals.
+func ledgerTotals(accounts []ledgerAccount) (byCompany, group []ledgerTotal) {
+	type sums struct{ op, dr, cr int64 }
+	add := func(m map[string]*sums, order *[]string, key string, a ledgerAccount) {
+		if m[key] == nil {
+			m[key] = &sums{}
+			*order = append(*order, key)
+		}
+		op, _ := tax.ParseFixed(a.Opening, tax.ScaleMoney)
+		dr, _ := tax.ParseFixed(a.Debit, tax.ScaleMoney)
+		cr, _ := tax.ParseFixed(a.Credit, tax.ScaleMoney)
+		m[key].op += op
+		m[key].dr += dr
+		m[key].cr += cr
+	}
+	cm, gm := map[string]*sums{}, map[string]*sums{}
+	var corder, gorder []string
+	names, counts, gcounts := map[string]string{}, map[string]int{}, map[string]int{}
+	for _, a := range accounts {
+		ck := a.CompanyCode + "/" + a.Role
+		add(cm, &corder, ck, a)
+		names[a.CompanyCode] = a.CompanyName
+		counts[ck]++
+		add(gm, &gorder, a.Role, a)
+		gcounts[a.Role]++
+	}
+	byCompany, group = []ledgerTotal{}, []ledgerTotal{}
+	for _, k := range corder {
+		code, role, _ := strings.Cut(k, "/")
+		x := cm[k]
+		byCompany = append(byCompany, ledgerTotal{CompanyCode: code, CompanyName: names[code], Role: role, Accounts: counts[k],
+			Opening: tax.Money(x.op), Debit: tax.Money(x.dr), Credit: tax.Money(x.cr), Closing: tax.Money(x.op + x.dr - x.cr)})
+	}
+	for _, role := range []string{"customer", "supplier"} {
+		if x := gm[role]; x != nil {
+			group = append(group, ledgerTotal{Role: role, Accounts: gcounts[role],
+				Opening: tax.Money(x.op), Debit: tax.Money(x.dr), Credit: tax.Money(x.cr), Closing: tax.Money(x.op + x.dr - x.cr)})
+		}
+	}
+	return byCompany, group
+}
+
+// voucherKinds names each kind of voucher a party line can come from.
+var voucherKinds = map[string]string{
+	"manual": "Journal voucher", "contra": "Contra", "refund": "Refund",
+	"sales.invoice": "Sales invoice", "purchase.bill": "Purchase bill",
+	"inventory.stock_adjustment": "Stock adjustment", "inventory.stock_transfer": "Stock transfer",
+	"inventory.stock_transfer_receipt": "Stock transfer received", "finance.payment": "Payment or receipt",
+	"finance.closing": "Year-end closing", "sales.credit_note": "Credit note", "purchase.debit_note": "Debit note",
+	"purchase.goods_receipt": "Goods receipt", "payroll.run": "Payroll run", "manufacturing.production_order": "Production order",
+	"pos.sale": "Counter sale", "pos.session": "Cash session", "pos.return": "Counter return", "finance.allocation": "Expense allocation",
+}
+
+// voucherKind is the words for a source, or a readable form of a source not in the list, never blank.
+func voucherKind(source string) string {
+	if k, ok := voucherKinds[source]; ok {
+		return k
+	}
+	if source == "" {
+		return "Voucher"
+	}
+	words := strings.NewReplacer(".", " ", "_", " ").Replace(source)
+	return strings.ToUpper(words[:1]) + words[1:]
 }

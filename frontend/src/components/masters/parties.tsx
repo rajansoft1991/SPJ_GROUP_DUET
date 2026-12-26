@@ -874,6 +874,41 @@ function PartyLedgerDialog({ party, onClose }: { party: Party; onClose: () => vo
                   ))}
                 </tbody>
               </Table>
+              {(d.groupTotals ?? []).length > 0 && (
+                <Table aria-label="Totals">
+                  <THead>
+                    <tr>
+                      <TH>Totals</TH>
+                      <TH className="text-right">Opening</TH>
+                      <TH className="text-right">Debit</TH>
+                      <TH className="text-right">Credit</TH>
+                      <TH className="text-right">Closing</TH>
+                    </tr>
+                  </THead>
+                  <tbody>
+                    {(d.companyTotals ?? []).map((t) => (
+                      <TR key={`${t.companyCode}/${t.role}`} data-ledger-total={`${t.companyCode}/${t.role}`}>
+                        <TD>
+                          <span className="font-mono">{t.companyCode}</span> {t.role === "customer" ? "Customer" : "Supplier"} accounts ({t.accounts})
+                        </TD>
+                        <TD className="text-right tabular-nums">{balanceWords(t.role, t.opening)}</TD>
+                        <TD className="text-right tabular-nums">{t.debit}</TD>
+                        <TD className="text-right tabular-nums">{t.credit}</TD>
+                        <TD className="text-right tabular-nums">{balanceWords(t.role, t.closing)}</TD>
+                      </TR>
+                    ))}
+                    {(d.groupTotals ?? []).map((t) => (
+                      <TR key={`all/${t.role}`} data-ledger-total={`all/${t.role}`} className="font-medium">
+                        <TD>All companies shown, {t.role === "customer" ? "customer" : "supplier"} side</TD>
+                        <TD className="text-right tabular-nums">{balanceWords(t.role, t.opening)}</TD>
+                        <TD className="text-right tabular-nums">{t.debit}</TD>
+                        <TD className="text-right tabular-nums">{t.credit}</TD>
+                        <TD className="text-right tabular-nums">{balanceWords(t.role, t.closing)}</TD>
+                      </TR>
+                    ))}
+                  </tbody>
+                </Table>
+              )}
               {d.lines.length === 0 ? (
                 <p className="text-[0.8125rem] text-muted-foreground">No posted entries in this period.</p>
               ) : (
@@ -883,6 +918,7 @@ function PartyLedgerDialog({ party, onClose }: { party: Party; onClose: () => vo
                       <TH>Date</TH>
                       <TH>Company</TH>
                       <TH>Voucher</TH>
+                      <TH>Type</TH>
                       <TH>Narration</TH>
                       <TH className="text-right">Debit</TH>
                       <TH className="text-right">Credit</TH>
@@ -894,7 +930,8 @@ function PartyLedgerDialog({ party, onClose }: { party: Party; onClose: () => vo
                       <TR key={i} data-ledger-line={l.companyCode}>
                         <TD className="tabular-nums">{l.date}</TD>
                         <TD className="font-mono">{l.companyCode}</TD>
-                        <TD className="font-mono">{l.number || l.source}</TD>
+                        <TD className="font-mono">{l.number || "-"}</TD>
+                        <TD>{l.type ?? l.source}</TD>
                         <TD>{l.narration}</TD>
                         <TD className="text-right tabular-nums">{Number(l.debit) ? l.debit : ""}</TD>
                         <TD className="text-right tabular-nums">{Number(l.credit) ? l.credit : ""}</TD>

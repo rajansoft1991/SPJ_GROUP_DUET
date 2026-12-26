@@ -6,6 +6,7 @@ package masters_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -173,6 +174,33 @@ func TestPartyLedger(t *testing.T) {
 	if closing["COA1"] != "0.00|1250.00" || closing["COA2"] != "0.00|-400.00" {
 		t.Fatalf("accounts: %v", closing)
 	}
+	// DUET-FIX 05: totals per company and role, and one group total per side, from the full
+	// account summaries; customer and supplier sides are never set off; every line names its kind.
+	totals := func(out map[string]any, key string) map[string]string {
+		m := map[string]string{}
+		for _, x := range out[key].([]any) {
+			tt := x.(map[string]any)
+			code, _ := tt["companyCode"].(string)
+			m[code+"/"+tt["role"].(string)] = fmt.Sprint(tt["opening"], "|", tt["debit"], "|", tt["credit"], "|", tt["closing"])
+		}
+		return m
+	}
+	if g := totals(out, "groupTotals"); g["/customer"] != "0.00|1250.00|0.00|1250.00" || g["/supplier"] != "0.00|0.00|400.00|-400.00" || len(g) != 2 {
+		t.Fatalf("group totals: %v", g)
+	}
+	if c := totals(out, "companyTotals"); c["COA1/customer"] != "0.00|1250.00|0.00|1250.00" || c["COA2/supplier"] != "0.00|0.00|400.00|-400.00" {
+		t.Fatalf("company totals: %v", c)
+	}
+	w.sql(`UPDATE journal_entries e SET voucher_type = 'RF' FROM journal_lines l
+		WHERE l.entry_id = e.id AND l.party_id = $1 AND l.debit = 250`, c1)
+	_, out = w.call("ptyLedger", http.MethodGet, w.a1, "/masters/parties/"+s+"/ledger?from=2026-04-01&to=2027-03-31", nil)
+	kinds := map[string]int{}
+	for _, x := range out["lines"].([]any) {
+		kinds[x.(map[string]any)["type"].(string)]++
+	}
+	if kinds["Refund"] != 1 || kinds["Journal voucher"] != 2 {
+		t.Fatalf("line kinds: %v", kinds)
+	}
 	// A later period opens with the earlier balance and has no lines.
 	_, out = w.call("ptyLedger", http.MethodGet, w.a1, "/masters/parties/"+s+"/ledger?from=2026-07-01&to=2026-07-31", nil)
 	if len(out["lines"].([]any)) != 0 {
@@ -274,7 +302,8 @@ func TestPartyLedgerExport(t *testing.T) {
 	if st != http.StatusOK || !strings.HasPrefix(ctype, "text/csv") {
 		t.Fatalf("export: %d %s %s", st, ctype, body)
 	}
-	for _, want := range []string{"PTY00001 Shiva Steel Private Limited", "COA1,customer,N1", "COA2,supplier,NS1", "2026-06-01,COA1,customer,N1", ",1000.00", "-400.00"} {
+	for _, want := range []string{"PTY00001 Shiva Steel Private Limited", "COA1,customer,N1", "COA2,supplier,NS1", "2026-06-01,COA1,customer,N1", ",1000.00", "-400.00",
+		"All companies shown,customer,1,,0.00,1000.00,0.00,1000.00", "All companies shown,supplier,1,,0.00,0.00,400.00,-400.00", ",Journal voucher,"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("export lacks %q:\n%s", want, body)
 		}
