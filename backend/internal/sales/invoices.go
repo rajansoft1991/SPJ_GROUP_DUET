@@ -506,7 +506,7 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Version               int  `json:"version"`
+		Version               int    `json:"version"`
 		OverrideNegativeStock bool   `json:"overrideNegativeStock"`
 		NegativeStockReason   string `json:"negativeStockReason"`
 	}
