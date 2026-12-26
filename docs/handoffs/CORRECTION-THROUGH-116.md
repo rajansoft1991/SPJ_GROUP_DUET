@@ -6,8 +6,8 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 |---|---|
 | Assignment | Rajan, 26 December 2026: remaining Cursor gaps through PR #116, in exactly one draft PR. |
 | Branch | `cursor-correction-through-116-9bfb`. The remote already has branch `cursor`, so a `cursor/...` name cannot be pushed. Started from main `7aa50cd4010734eada822760cc4e4c6dfdf88cb5` (PR #108). Main then moved to `eff6085af07244ca2ace3db44eb4f376ed4fc8d1` when #109 merged; that merge was brought in normally. |
-| Integrated drafts | #109–#112 are on main, including Master Identity and Employee Identity. #113–#116 stay open as references and are superseded by this consolidation. Do not close, merge or rewrite them. |
-| Main integrated | `1c9fc9475a90c3c0ac36ec73d5718f0dab7c1970` after #112. Nine conflicts were resolved by keeping this branch's request-key checks and main's identity requirement on customers, suppliers, items and employees. Voucher preflight still needs a company id, or group code plus company code. Historical FY document dates stay. |
+| Integrated drafts | #109–#113 are on main, including Master Identity, Employee Identity and Party Identity. #114–#116 stay open as references and are superseded by this consolidation. Do not close, merge or rewrite them. |
+| Main integrated | `563a50c3d08be3b5c5e1325f73e08386311b240f` after #113. Conflicts kept this branch's request-key checks and group party key, and kept main's identity requirement on customers, suppliers, items, employees and parties. Voucher preflight still needs a company id, or group code plus company code. Historical FY document dates stay. |
 | Not included | Local post-#116 identity batch `cursor-identity-batch-9bfb` stays a separate unpushed draft. |
 | Main at start | Application checks on `7aa50cd` succeeded. Infra was still running. Deploy jobs were skipped. |
 | Duet | No open Duet PR at start. Duet keeps Cheque Bounce, Refund, Ageing, Party Ledger, Product and Packing UX, list/report screens, company Location review, product settings, report UI and app logout. |
