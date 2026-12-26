@@ -495,6 +495,7 @@ type paymentState struct {
 	number         *string
 	date           time.Time
 	amount         int64
+	mode           string
 	label          string // Receipt | Payment
 	docType        string
 	numberPrefix   string
@@ -506,11 +507,11 @@ func (h *Handler) lockPayment(q *req, tx pgx.Tx, id uuid.UUID) (paymentState, er
 	var s paymentState
 	err := tx.QueryRow(q.ctx, `
 		SELECT p.kind, p.status, p.version, p.branch_id, b.name, b.code, p.party_id, p.party_name, p.account_id, p.payment_no,
-		       p.payment_date, (p.amount * 100)::bigint
+		       p.payment_date, (p.amount * 100)::bigint, p.mode
 		  FROM payments p JOIN branches b ON b.id = p.branch_id
 		 WHERE p.id = $1 AND p.deleted_at IS NULL FOR UPDATE OF p`, id).
 		Scan(&s.kind, &s.status, &s.version, &s.branch, &s.branchNm, &s.branchCode, &s.partyID, &s.partyName, &s.accountID, &s.number,
-			&s.date, &s.amount)
+			&s.date, &s.amount, &s.mode)
 	pp := parsedPayment{kind: s.kind}
 	kindInfo(&pp)
 	s.docType, s.numberPrefix, s.seriesDocType, s.documentPlural = pp.docType, pp.numberPrefix, pp.seriesDocType, pp.documentPlural
@@ -795,6 +796,11 @@ func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
 		if effective.Before(s.date) {
 			return invalid(map[string]string{"date": fmt.Sprintf("The cancellation cannot take effect before the %s's own date, %s.",
 				strings.ToLower(s.label), s.date.Format("2 Jan 2006"))})
+		}
+		// Only a cheque can bounce. Other modes are cancelled without the mark.
+		if in.Bounced && s.mode != "cheque" {
+			return invalid(map[string]string{"bounced": fmt.Sprintf("Only a cheque can bounce. This %s was paid by %s; cancel it without the bounce mark.",
+				strings.ToLower(s.label), paymentModes[s.mode])})
 		}
 		allocs, err := readAllocations(q, tx, id)
 		if err != nil {

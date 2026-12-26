@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -406,4 +407,111 @@ func TestHeadOfficeCommonOnly(t *testing.T) {
 		}
 	}
 	t.Log("the unmapped Head Office refuses business entries and takes JV, CT, RF, receipts and payments")
+}
+
+// DUET-FIX 01: only a cheque can bounce. A receipt or payment made any other way is refused the
+// bounce mark with nothing written, and is still cancelled normally with its effective date. A
+// bounce dated in a closed period is refused too.
+func TestBounceOnlyCheque(t *testing.T) {
+	w := newVoucherWorld(t)
+	pool := gstPool(t)
+	ctx := context.Background()
+	paid := w.today.AddDate(0, 0, -5)
+	if tax.FiscalYear(paid, 4) != w.fy {
+		t.Skip("the documents would fall in another financial year")
+	}
+	day := paid.Format(tax.DateLayout)
+	mk := func(kind, mode string) string {
+		t.Helper()
+		party := w.customer
+		if kind == "payment" {
+			party = w.supplier
+		}
+		body := map[string]any{"kind": kind, "branchId": w.branch, "partyId": party, "accountId": w.bank, "date": day, "amount": "1000",
+			"mode": mode, "narration": "Synthetic " + mode}
+		switch mode {
+		case "cheque":
+			body["instrumentNo"], body["instrumentDate"] = "004513", day
+		case "cash":
+			body["accountId"] = w.cash
+		default:
+			body["instrumentNo"] = "UTR" + strings.ToUpper(mode)
+		}
+		st, out := w.call("POST", "/finance/payments", body)
+		if st != 201 {
+			t.Fatalf("%s by %s: %d %v", kind, mode, st, out)
+		}
+		id := out["id"].(string)
+		if st, out := w.call("POST", "/finance/payments/"+id+"/approve", nil); st != 200 {
+			t.Fatalf("approve %s by %s: %d %v", kind, mode, st, out)
+		}
+		return id
+	}
+	reversals := func(id string) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM journal_entries o JOIN journal_entries r ON r.reversal_of = o.id
+			WHERE o.source = 'finance.payment' AND o.source_id = $1`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	status := func(id string) (string, bool) {
+		t.Helper()
+		var s string
+		var b bool
+		if err := pool.QueryRow(ctx, `SELECT status, bounced FROM payments WHERE id = $1`, id).Scan(&s, &b); err != nil {
+			t.Fatal(err)
+		}
+		return s, b
+	}
+	when := w.today.AddDate(0, 0, -2).Format(tax.DateLayout)
+	for _, c := range []struct{ kind, mode string }{{"receipt", "cash"}, {"receipt", "upi"}, {"receipt", "card"}, {"payment", "transfer"}} {
+		id := mk(c.kind, c.mode)
+		st, out := w.call("POST", "/finance/payments/"+id+"/cancel", map[string]any{"reason": "Synthetic bounce", "date": when, "bounced": true})
+		e, _ := out["error"].(map[string]any)
+		f, _ := e["fields"].(map[string]any)
+		if msg, _ := f["bounced"].(string); st != 422 || !strings.Contains(msg, "Only a cheque can bounce") {
+			t.Fatalf("%s by %s marked bounced: %d %v", c.kind, c.mode, st, out)
+		}
+		if s, b := status(id); s != "posted" || b || reversals(id) != 0 {
+			t.Fatalf("%s by %s after the refused bounce: %s bounced=%v reversals=%d", c.kind, c.mode, s, b, reversals(id))
+		}
+		if st, out := w.call("POST", "/finance/payments/"+id+"/cancel", map[string]any{"reason": "Synthetic entered twice", "date": when}); st != 204 {
+			t.Fatalf("plain cancel of %s by %s: %d %v", c.kind, c.mode, st, out)
+		}
+		var on string
+		if err := pool.QueryRow(ctx, `SELECT to_char(cancel_effective_on, 'YYYY-MM-DD') FROM payments WHERE id = $1`, id).Scan(&on); err != nil {
+			t.Fatal(err)
+		}
+		if s, b := status(id); s != "cancelled" || b || on != when || reversals(id) != 1 {
+			t.Fatalf("%s by %s cancelled: %s bounced=%v on=%s reversals=%d", c.kind, c.mode, s, b, on, reversals(id))
+		}
+	}
+	// A cheque payment to a supplier bounces like a receipt.
+	pay := mk("payment", "cheque")
+	if st, out := w.call("POST", "/finance/payments/"+pay+"/cancel", map[string]any{"reason": "Synthetic stopped cheque", "date": when, "bounced": true}); st != 204 {
+		t.Fatalf("cheque payment bounce: %d %v", st, out)
+	}
+	if s, b := status(pay); s != "cancelled" || !b {
+		t.Fatalf("cheque payment after bounce: %s bounced=%v", s, b)
+	}
+	// A bounce dated in a closed period is refused and writes nothing.
+	locked := mk("receipt", "cheque")
+	var user uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT id FROM users WHERE full_name = 'Synthetic accountant' ORDER BY created_at DESC LIMIT 1`).Scan(&user); err != nil {
+		t.Fatal(err)
+	}
+	closing := uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
+		VALUES ($1, $2, 'XXXX', $3::date - 400, $3::date, 0, $4)`, closing, w.company, day, user); err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Exec(ctx, `DELETE FROM fiscal_closings WHERE id = $1`, closing)
+	if st, out := w.call("POST", "/finance/payments/"+locked+"/cancel", map[string]any{"reason": "Synthetic bounce", "date": day, "bounced": true}); st < 400 || st == 422 && strings.Contains(fmt.Sprint(out), "Only a cheque") {
+		t.Fatalf("bounce in a closed period: %d %v", st, out)
+	}
+	if s, b := status(locked); s != "posted" || b || reversals(locked) != 0 {
+		t.Fatalf("receipt after the refused closed-period bounce: %s bounced=%v reversals=%d", s, b, reversals(locked))
+	}
 }
