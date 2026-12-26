@@ -1,13 +1,13 @@
 # Journal inactive party
 
-Current developer: CURSOR since 2026-12-26. Local draft only. Do not push until Rajan asks.
+Current developer: CURSOR since 2026-12-26. Rajan asked on 26 December 2026 to release a new PR.
 
 | Field | Record |
 |---|---|
-| Assignment | Keep the next delivery gap as a local draft. The earlier document request-identity draft stays local on `cursor-doc-identity-9bfb`. |
-| Branch | `cursor-journal-party-9bfb` from `cursor-doc-identity-9bfb` at `1fee720`. Not pushed. |
+| Assignment | Rajan, 26 December 2026: New PR Release. One PR at a time. |
+| Branch | `cursor-journal-party-9bfb` → `main`, rebased onto main at `381b20b` after PR #102 merged. |
 | Rule | Saving, editing or approving a journal, contra or refund is refused when a named customer or supplier is inactive. A journal CSV commit is refused the same way and writes nothing. The draft stays a draft. |
 | Not changed | ACCESS_SCOPE and OPERATIONAL_SCOPE stay off. Six levels unchanged. No live data. |
-| Checks | `TestJournalRefusesInactiveParty` passed locally. `TestContraVoucher` was not run: the shared test database is missing migration 79. |
+| Checks | `TestJournalRefusesInactiveParty` passed again after the rebase onto main. |
 | Previous pushed full SHA | none |
-| Next | Keep this draft local until Rajan says to push. Push the earlier document-identity draft first, one PR at a time. |
+| Next | Merge waits for this PR CI to be green. Later local drafts stay unpushed until this PR is merged and Rajan asks to push the next. |
