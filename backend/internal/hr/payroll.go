@@ -183,6 +183,7 @@ func (h *Handler) createRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var count int
+	replay := false
 	err = h.tx(q, resRun, authz.Create, func(tx pgx.Tx) error {
 		if err := checkBranch(q, tx, branch); err != nil {
 			return err
@@ -193,10 +194,34 @@ func (h *Handler) createRun(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, pay); err != nil {
 			return err
 		}
+		takeExisting := func() (bool, error) {
+			var existing uuid.UUID
+			err := tx.QueryRow(q.ctx, `SELECT id FROM payroll_runs
+				WHERE company_id = $1 AND branch_id = $2 AND period = $3 AND status <> 'cancelled'`,
+				q.company, branch, period).Scan(&existing)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			id, replay = existing, true
+			return true, tx.QueryRow(q.ctx, `SELECT count(*) FROM payslips WHERE run_id = $1`, id).Scan(&count)
+		}
+		if found, err := takeExisting(); err != nil {
+			return err
+		} else if found {
+			return nil
+		}
 		_, err := tx.Exec(q.ctx, `INSERT INTO payroll_runs (id, company_id, branch_id, period, pay_date, notes, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)`, id, q.company, branch, period, pay, in.Notes, q.p.UserID)
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) && pg.Code == "23505" {
+			if found, lookErr := takeExisting(); lookErr != nil {
+				return lookErr
+			} else if found {
+				return nil
+			}
 			return conflict("run_exists", "This branch already has a payroll run for "+period.Format("January 2006")+". Open it, or cancel it first.")
 		}
 		if err != nil {
@@ -212,7 +237,11 @@ func (h *Handler) createRun(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "employees": count})
+	status := http.StatusCreated
+	if replay {
+		status = http.StatusOK
+	}
+	httpx.JSON(w, status, map[string]any{"id": id, "employees": count})
 }
 
 type adjustment struct{ other, deduction int64 }
