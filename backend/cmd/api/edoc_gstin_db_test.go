@@ -223,4 +223,38 @@ func TestEDocumentSavedGSTIN(t *testing.T) {
 	if payloadFrom != fromSaved || payloadTo != toSaved {
 		t.Fatalf("transfer e-way %s -> %s, want saved %s -> %s", payloadFrom, payloadTo, fromSaved, toSaved)
 	}
+
+	blankTo := field(must(http.StatusCreated, "POST", base+"/inventory/transfers", map[string]any{
+		"branchId": branch, "toBranchId": toBranch, "date": today,
+		"lines": []map[string]any{{"itemId": item, "quantity": "1", "rate": "20000"}},
+	}), "id")
+	approve(base + "/inventory/transfers/" + blankTo)
+	run(`SET session_replication_role = replica`)
+	run(`UPDATE stock_docs SET to_gstin = '' WHERE id = $1`, blankTo)
+	run(`SET session_replication_role = origin`)
+	st, b = call(t, cl, ts.URL, "POST", base+"/sales/ewaybills/transfer/"+blankTo+"/generate", ewb, nil)
+	if st < 400 {
+		t.Fatalf("interstate transfer with no saved destination GSTIN was generated: %d %s", st, b)
+	}
+	if !strings.Contains(string(b), "saved destination GSTIN") {
+		t.Fatalf("missing destination GSTIN refusal: %d %s", st, b)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM ewaybills WHERE doc_id = $1 AND status = 'generated'`, blankTo).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("blank destination GSTIN wrote an e-way bill: %d %v", n, err)
+	}
+
+	plain := field(must(http.StatusCreated, "POST", base+"/sales/customers", map[string]any{
+		"code": "EDOCUNR", "name": "Synthetic unregistered", "stateCode": "20",
+		"address": map[string]string{"line1": "2 Synthetic Road", "city": "Ranchi", "postalCode": "834001"}, "creditDays": 30,
+	}), "id")
+	plainInv := field(must(http.StatusCreated, "POST", base+"/sales/invoices", map[string]any{
+		"branchId": branch, "customerId": plain, "invoiceDate": today, "dueDate": today, "businessTypeId": typ.String(),
+		"lines": []map[string]any{{"itemId": item, "description": "Synthetic freezer", "hsn": "8418", "unit": "NOS", "quantity": "1", "rate": "30000", "gstRate": "18"}},
+	}), "id")
+	approve(base + "/sales/invoices/" + plainInv)
+	must(http.StatusOK, "POST", base+"/sales/ewaybills/invoice/"+plainInv+"/generate", ewb)
+	var plainTo string
+	if err := pool.QueryRow(ctx, `SELECT payload->>'toGstin' FROM ewaybills WHERE doc_id = $1 AND status = 'generated'`, plainInv).Scan(&plainTo); err != nil || plainTo != "URP" {
+		t.Fatalf("unregistered invoice e-way to GSTIN %q %v", plainTo, err)
+	}
 }

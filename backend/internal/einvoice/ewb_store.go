@@ -265,7 +265,7 @@ func loadEWBDoc(ctx context.Context, tx pgx.Tx, docType string, id uuid.UUID) (*
 		}
 		// Within a state goods move on a delivery challan for own use; to another state they are a
 		// supply on a tax invoice with integrated tax.
-		d.doc.DocType, d.doc.SubSupply, d.doc.Intra = EWBTypeChallan, SubOwnUse, true
+		d.doc.DocType, d.doc.SubSupply, d.doc.Intra, d.doc.Transfer = EWBTypeChallan, SubOwnUse, true, true
 		if inter {
 			d.doc.DocType, d.doc.SubSupply, d.doc.Intra = EWBTypeInvoice, SubSupply, false
 		}

@@ -58,11 +58,14 @@ func mkInvoice(t *testing.T, c *client, company, branch, customer string, ls ...
 	return r.P("id").S()
 }
 
-// ensureStockAt adds opening stock when the branch does not already hold qty of the item.
-func ensureStockAt(t *testing.T, c *client, prefix, branch, item, qty string) {
+// ensureStockAt adds opening stock on the invoice date when that date does not already hold qty.
+func ensureStockAt(t *testing.T, c *client, prefix, branch, item, qty, on string) {
 	t.Helper()
 	if item == "" || branch == "" {
 		return
+	}
+	if on == "" {
+		on = today()
 	}
 	c = login(t, "admin@spj.local")
 	need := 0.0
@@ -75,7 +78,7 @@ func ensureStockAt(t *testing.T, c *client, prefix, branch, item, qty string) {
 		}
 	}
 	have := 0.0
-	row := c.get(prefix+"/inventory/stock").P("items").Find("id", item)
+	row := c.get(prefix+"/inventory/stock?asOf="+on).P("items").Find("id", item)
 	if row.Exists() {
 		have = row.P("byBranch." + branch).F()
 	}
@@ -83,7 +86,7 @@ func ensureStockAt(t *testing.T, c *client, prefix, branch, item, qty string) {
 		return
 	}
 	id := c.call("POST", prefix+"/inventory/adjustments", map[string]any{
-		"branchId": branch, "date": today(), "reason": "opening",
+		"branchId": branch, "date": on, "reason": "opening",
 		"lines": []map[string]any{{"itemId": item, "quantity": qty, "rate": "1"}},
 	}, http.StatusCreated).P("id").S()
 	approve(t, c, prefix+"/inventory/adjustments/"+id)
@@ -107,12 +110,13 @@ func approve(t *testing.T, c *client, path string) J {
 		inv := c.get(path)
 		branch := inv.P("branch.id").S()
 		prefix := path[:i]
+		on := inv.P("invoiceDate").S()
 		for _, line := range inv.P("lines").Arr() {
 			item := line.P("itemId").S()
 			if item == "" {
 				item = line.P("item.id").S()
 			}
-			ensureStockAt(t, c, prefix, branch, item, line.P("quantity").S())
+			ensureStockAt(t, c, prefix, branch, item, line.P("quantity").S(), on)
 		}
 	}
 	v := c.get(path).P("version").S()

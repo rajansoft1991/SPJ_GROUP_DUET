@@ -517,8 +517,7 @@ func replayLegacyParty(q *req, tx pgx.Tx, key uuid.UUID, raw []byte) (uuid.UUID,
 	if err := tx.QueryRow(q.ctx, `SELECT group_id FROM parties WHERE id = $1`, party).Scan(&group); err != nil || group != q.group {
 		return uuid.Nil, false, errPartyReview
 	}
-	if _, err := tx.Exec(q.ctx, `INSERT INTO group_request_keys (group_id, key, payload_hash, result)
-		VALUES ($1, $2, $3, $4) ON CONFLICT (group_id, key) DO NOTHING`, q.group, key, wantOp, party.String()); err != nil {
+	if err := idem.RememberGroup(q.ctx, tx, q.group, key, "masters.party.create", raw, party.String()); err != nil {
 		return uuid.Nil, false, err
 	}
 	return party, true, nil

@@ -49,6 +49,7 @@ type EWBDoc struct {
 	To        EWBParty // bill to; for a transfer, the receiving branch
 	Lines     []Line   // services are left out of an e-way bill
 	Intra     bool
+	Transfer  bool // a stock transfer: both saved GSTINs are required
 	Taxable   string
 	CGST      string
 	SGST      string
@@ -286,10 +287,9 @@ func BuildEWB(d *EWBDoc, t *Trans) (*EWBPayload, []Problem) {
 	if d.To.Abroad {
 		toGSTIN, toState = "URP", strconv.Itoa(ewbAbroad)
 	} else {
-		if toGSTIN == "" && d.SubSupply == SubOwnUse {
+		if toGSTIN == "" && d.Transfer {
 			add("to.gstin", "This transfer has no saved destination GSTIN. Generation waits for evidence and approval.")
-		}
-		if toGSTIN == "" {
+		} else if toGSTIN == "" {
 			toGSTIN = "URP"
 		} else if !tax.GSTINPattern.MatchString(toGSTIN) {
 			add("to.gstin", "The GSTIN %s is not a valid GSTIN.", toGSTIN)

@@ -736,9 +736,10 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 	}
 	var received bool
 	var toName string
+	var on time.Time
 	if err := tx.QueryRow(q.ctx, `
-		SELECT (NOT needs_receipt OR received_at IS NOT NULL), b.name
-		  FROM stock_docs d JOIN branches b ON b.id = d.to_branch_id WHERE d.id = $1`, id).Scan(&received, &toName); err != nil {
+		SELECT (NOT needs_receipt OR received_at IS NOT NULL), COALESCE(d.received_date, d.doc_date), b.name
+		  FROM stock_docs d JOIN branches b ON b.id = d.to_branch_id WHERE d.id = $1`, id).Scan(&received, &on, &toName); err != nil {
 		return false, err
 	}
 	if !received {
@@ -763,7 +764,7 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 		return false, err
 	}
 	overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
-		Company: q.company, Branch: *s.to, BranchName: toName, On: s.date,
+		Company: q.company, Branch: *s.to, BranchName: toName, On: on,
 		Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, *s.to),
 	}, need)
 	if err != nil {

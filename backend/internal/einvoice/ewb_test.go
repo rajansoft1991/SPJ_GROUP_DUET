@@ -2,6 +2,7 @@ package einvoice
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -102,6 +103,27 @@ func TestBuildEWBTransferAndProblems(t *testing.T) {
 	p, probs := BuildEWB(d, road())
 	if len(probs) > 0 || p.DocType != "CHL" || p.SubSupplyType != "5" {
 		t.Fatalf("transfer: %v %+v", probs, p)
+	}
+
+	d = ewbSample()
+	d.Transfer, d.Intra, d.To.GSTIN, d.To.StateCode = true, false, "", "10"
+	d.DocType, d.SubSupply = EWBTypeInvoice, SubSupply
+	_, probs = BuildEWB(d, road())
+	found := false
+	for _, pr := range probs {
+		if pr.Field == "to.gstin" && strings.Contains(pr.Message, "saved destination GSTIN") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("interstate transfer without a saved destination GSTIN: %v", probs)
+	}
+
+	d = ewbSample()
+	d.To.GSTIN = ""
+	p, probs = BuildEWB(d, road())
+	if len(probs) > 0 || p.ToGstin != "URP" {
+		t.Fatalf("unregistered invoice: %v to %s", probs, p.ToGstin)
 	}
 
 	d = ewbSample()

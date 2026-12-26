@@ -68,4 +68,30 @@ func TestPartyRetryAfterUpgrade(t *testing.T) {
 	if st != http.StatusConflict || errorOf(out)["code"] != "review_required" {
 		t.Fatalf("two companies: %d %v", st, out)
 	}
+
+	held := uuid.New()
+	heldID := uuid.New()
+	w.sql(`INSERT INTO parties (id, group_id, code, legal_name, created_by, submitted_by, submitted_at)
+		VALUES ($1, $2, 'PTY90004', 'Held party', $3, $3, now())`, heldID, w.gA, w.users["ptyEditor"])
+	w.sql(`INSERT INTO request_keys (company_id, key, payload_hash, result) VALUES ($1, $2, $3, $4)`,
+		w.a1, held, idem.HashOp("masters.party.create", raw), heldID.String())
+	w.sql(`INSERT INTO group_request_keys (group_id, key, payload_hash, result) VALUES ($1, $2, $3, $4)`,
+		w.gA, held, "different-payload", heldID.String())
+	st, out = w.callKey("ptyEditor", http.MethodPost, w.a1, "/masters/parties", held.String(), body)
+	if st != http.StatusConflict || errorOf(out)["code"] != "idempotency_mismatch" {
+		t.Fatalf("existing key payload conflict: %d %v", st, out)
+	}
+
+	otherResult := uuid.New()
+	resultKey := uuid.New()
+	w.sql(`INSERT INTO parties (id, group_id, code, legal_name, created_by, submitted_by, submitted_at)
+		VALUES ($1, $2, 'PTY90005', 'Result party', $3, $3, now())`, otherResult, w.gA, w.users["ptyEditor"])
+	w.sql(`INSERT INTO request_keys (company_id, key, payload_hash, result) VALUES ($1, $2, $3, $4)`,
+		w.a1, resultKey, idem.HashOp("masters.party.create", raw), id.String())
+	w.sql(`INSERT INTO group_request_keys (group_id, key, payload_hash, result) VALUES ($1, $2, $3, $4)`,
+		w.gA, resultKey, idem.HashOp("masters.party.create", raw), otherResult.String())
+	st, out = w.callKey("ptyEditor", http.MethodPost, w.a1, "/masters/parties", resultKey.String(), body)
+	if st != http.StatusConflict || errorOf(out)["code"] != "idempotency_mismatch" {
+		t.Fatalf("existing key result conflict: %d %v", st, out)
+	}
 }
