@@ -19,7 +19,7 @@ Each line below names the automated test that proves it. A manual step is marked
 
 | # | Check | Proof |
 |---|---|---|
-| A1 | 4 categories, 9 sub-categories, 14 types build on the six levels without a new level | TestUATGroupMap |
+| A1 | 4 categories, 10 sub-categories, 14 types build on the six levels without a new level | TestUATGroupMap |
 | A2 | Fuel station module is on only for Fixed Pump and Moving Pump types | TestUATGroupMap |
 | A3 | A company with a pump type sees the Fuel station menu; another company does not | navigation.test.ts (M: log in as each) |
 

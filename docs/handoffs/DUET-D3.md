@@ -8,7 +8,7 @@ and D2 are on main.
 |---|---|---|
 | D3.1 | Petroleum Fixed Pump: module `pump` (off unless enabled), tanks, nozzles, nozzle-to-tank history, pump rates by moment, Day Manager day, Shift Manager shift, meter readings with testing returned, billed litres, summary sale at the pump rate or documented variance, tank split, tenders, cash count, close only when all agree; tank dips with second-person check (migration 00096) | Server and tests built |
 | D3.2 | Fixed Pump screens: setup (tanks, nozzles, rates), days and shifts, shift readings with the close check; menu group Fuel station | Screens and register (product, tank, tender) built |
-| D3.3 | Group map fixture: 4 categories, 9 sub-categories, 14 types on the six levels; Fuel station module only on pump types. Other industries' workflows follow on their own decisions | Fixture built (TestUATGroupMap) |
+| D3.3 | Group map fixture: 4 categories, 10 sub-categories, 14 types on the six levels; Fuel station module only on pump types. Other industries' workflows follow on their own decisions | Fixture built (TestUATGroupMap) |
 | D3.4 | UAT pack and acceptance checklist for Cursor C3 (docs/uat/DUET-UAT-PACK.md); Advanced Reporting/MIS next | Pack written |
 
 ## Contracts with Cursor (named handoff)
