@@ -76,7 +76,7 @@ func masterResources() []string {
 		out = append(out, c.Res)
 	}
 	out = append(out, refResources()...)
-	return append(out, ResProduct, ResParty)
+	return append(out, ResProduct, ResParty, ResLedger)
 }
 
 // need lets a request in only with View on the given master screen in this company.

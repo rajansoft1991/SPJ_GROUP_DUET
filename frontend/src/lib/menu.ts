@@ -147,7 +147,7 @@ const d = (module: string, business: BusinessSection, scope: DataScope, x: Omit<
  */
 export const GROUP_MASTER_RESOURCES = [
   "master.uom", "master.product_group", "master.product_sub_group", "master.product_category", "master.manufacturer", "master.packing_size", "master.product", "master.party",
-  "master.geography", "master.reference", "master.brand", "master.tax_reference", "master.people",
+  "master.geography", "master.reference", "master.brand", "master.tax_reference", "master.people", "master.ledger",
 ] as const;
 
 /** Every page, once. Order inside a module is the Modules menu order. */
@@ -217,6 +217,7 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "masters", "group-master", { key: "masters.packing-sizes", title: "Packing sizes", path: "masters/packing-sizes", resource: "master.packing_size", icon: PackageOpen, description: "Named packs such as a 50 KGS bag, in the group's units." }),
   d("admin", "masters", "group-master", { key: "masters.products", title: "Products", path: "masters/products", resource: "master.product", icon: Package, description: "One product list for the group: name, HSN, GST and unit set once, linked to each company's items." }),
   d("admin", "masters", "group-master", { key: "masters.parties", title: "Parties", path: "masters/parties", resource: "master.party", icon: Handshake, description: "One record per business for the group: legal name, PAN and GST registrations, approved by a master approver." }),
+  d("admin", "masters", "group-master", { key: "masters.ledgers", title: "Group ledgers", path: "masters/ledgers", resource: "master.ledger", icon: BookOpen, description: "Common and optional income and expense ledgers for the group, narrowed by each company." }),
   // Group Business (group administrators)
   d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, description: "The group's name and the whole tree from categories down to branches." }),
   d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Top level such as Trading or Services, with default modules." }),

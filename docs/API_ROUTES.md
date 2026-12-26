@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-552 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
+562 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -23,7 +23,7 @@ is a hint, not proof.
 | c/hr | 21 | 0 | 18 |
 | c/inventory | 36 | 0 | 35 |
 | c/manufacturing | 16 | 0 | 16 |
-| c/masters | 91 | 0 | 76 |
+| c/masters | 96 | 0 | 81 |
 | c/me | 1 | 1 | 1 |
 | c/payroll | 15 | 0 | 15 |
 | c/places | 9 | 0 | 7 |
@@ -32,7 +32,7 @@ is a hint, not proof.
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 17 | 0 | 14 |
 | c/sales | 68 | 0 | 56 |
-| g | 62 | 0 | 7 |
+| g | 67 | 0 | 7 |
 | health | 3 | 3 | 1 |
 | me | 10 | 9 | 10 |
 
@@ -243,6 +243,11 @@ is a hint, not proof.
 | POST | `/c/{companyID}/manufacturing/production/{orderID}/complete` | mfa-ready | company | yes | not yet | components/manufacturing/order-detail.tsx |
 | POST | `/c/{companyID}/manufacturing/production/{orderID}/print` | mfa-ready | company | yes | not yet | components/manufacturing/order-print.tsx |
 | GET | `/c/{companyID}/masters` | mfa-ready | company | yes | not yet | components/reports/shared.tsx |
+| GET | `/c/{companyID}/masters/ledgers` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/masters/ledgers.tsx |
+| POST | `/c/{companyID}/masters/ledgers` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/masters/ledgers.tsx |
+| GET | `/c/{companyID}/masters/ledgers/scope` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/ledgers.tsx |
+| PUT | `/c/{companyID}/masters/ledgers/{ledgerID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/masters/catalogue.tsx, components/masters/ledgers.tsx |
+| PUT | `/c/{companyID}/masters/ledgers/{ledgerID}/scope` | mfa-ready | company | yes | not yet | components/masters/ledgers.tsx |
 | GET | `/c/{companyID}/masters/manufacturers` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
 | POST | `/c/{companyID}/masters/manufacturers` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
 | PUT | `/c/{companyID}/masters/manufacturers/{entryID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/masters/catalogue.tsx |
@@ -516,6 +521,11 @@ is a hint, not proof.
 | POST | `/c/{companyID}/sales/quotations/{orderID}/convert` | mfa-ready | company | yes | not yet | components/orders/detail.tsx |
 | GET | `/c/{companyID}/sales/quotations/{orderID}/print` | mfa-ready | company | yes | not yet | none found |
 | GET | `/g/{groupID}/masters` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ledgers` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/ledgers` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/ledgers/scope` | mfa-ready | group | yes | not yet | none found |
+| PUT | `/g/{groupID}/masters/ledgers/{ledgerID}` | mfa-ready | group | yes | not yet | none found |
+| PUT | `/g/{groupID}/masters/ledgers/{ledgerID}/scope` | mfa-ready | group | yes | not yet | none found |
 | GET | `/g/{groupID}/masters/manufacturers` | mfa-ready | group | yes | not yet | none found |
 | POST | `/g/{groupID}/masters/manufacturers` | mfa-ready | group | yes | not yet | none found |
 | PUT | `/g/{groupID}/masters/manufacturers/{entryID}` | mfa-ready | group | yes | not yet | none found |

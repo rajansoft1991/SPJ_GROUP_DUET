@@ -38,7 +38,7 @@ const LEGACY = [
   "HR:hr/employees,hr/attendance,hr/leave",
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
   "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated",
-  "Masters:masters,masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,masters/parties",
+  "Masters:masters,masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,masters/parties,masters/ledgers",
   "Group Business:admin/group,admin/business-categories,admin/sub-categories,admin/business-types,admin/group-companies,admin/group-branches",
   "Administration:admin/company,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups",
 ];
@@ -93,7 +93,7 @@ describe("one table of pages", () => {
     expect(masters.note).toMatch(/Group masters/);
     expect(masters.items.filter((i) => i.scope === "group-master").map((i) => i.key)).toEqual([
       "masters.dashboard", "masters.units", "masters.product-groups", "masters.product-sub-groups", "masters.product-categories",
-      "masters.manufacturers", "masters.packing-sizes", "masters.products", "masters.parties",
+      "masters.manufacturers", "masters.packing-sizes", "masters.products", "masters.parties", "masters.ledgers",
     ]);
     expect(masters.items.filter((i) => i.scope === "company-master").map((i) => i.key)).toEqual(
       ["sales.customers", "purchase.suppliers", "inventory.items", "inventory.godowns", "manufacturing.boms", "finance.accounts", "finance.cost-centres"],

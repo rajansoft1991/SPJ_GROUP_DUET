@@ -260,8 +260,8 @@ flowchart TD
 **Shared masters** (`masters`, layer 3). Group-wide master definitions, starting with units of measure.
 
 - Go packages: `internal/masters`, `internal/places`
-- Tables: `cost_centres`, `godown_bins`, `godowns`, `manufacturers`, `packing_sizes`, `parties`, `party_addresses`, `party_attachments`, `party_contacts`, `party_gstins`, `product_attribute_choices`, `product_attribute_values`, `product_attributes`, `product_categories`, `product_codes`, `product_groups`, `product_manufacturer_packs`, `product_manufacturers`, `product_sub_groups`, `product_units`, `products`, `reference_entries`, `units_of_measure`
-- Frontend: `app/c/[companyId]/masters`, `app/g/[groupId]/masters/manufacturers/page.tsx`, `app/g/[groupId]/masters/packing-sizes/page.tsx`, `app/g/[groupId]/masters/page.tsx`, `app/g/[groupId]/masters/product-categories/page.tsx`, `app/g/[groupId]/masters/product-groups/page.tsx`, `app/g/[groupId]/masters/product-sub-groups/page.tsx`, `app/g/[groupId]/masters/products/page.tsx`, `app/g/[groupId]/masters/ref/[key]/page.tsx`, `app/g/[groupId]/masters/units/page.tsx`, `components/masters`, `components/places`, `lib/masters.ts`, `lib/refcat.ts`
+- Tables: `company_ledger_scopes`, `cost_centres`, `godown_bins`, `godowns`, `group_ledgers`, `manufacturers`, `packing_sizes`, `parties`, `party_addresses`, `party_attachments`, `party_contacts`, `party_gstins`, `product_attribute_choices`, `product_attribute_values`, `product_attributes`, `product_categories`, `product_codes`, `product_groups`, `product_manufacturer_packs`, `product_manufacturers`, `product_sub_groups`, `product_units`, `products`, `reference_entries`, `units_of_measure`
+- Frontend: `app/c/[companyId]/masters`, `app/g/[groupId]/masters/ledgers/page.tsx`, `app/g/[groupId]/masters/manufacturers/page.tsx`, `app/g/[groupId]/masters/packing-sizes/page.tsx`, `app/g/[groupId]/masters/page.tsx`, `app/g/[groupId]/masters/product-categories/page.tsx`, `app/g/[groupId]/masters/product-groups/page.tsx`, `app/g/[groupId]/masters/product-sub-groups/page.tsx`, `app/g/[groupId]/masters/products/page.tsx`, `app/g/[groupId]/masters/ref/[key]/page.tsx`, `app/g/[groupId]/masters/units/page.tsx`, `components/masters`, `components/places`, `lib/masters.ts`, `lib/refcat.ts`
 
 **Stock engine** (`stock-engine`, layer 3). Records stock moves, FIFO layers and costs for every module that moves stock.
 
@@ -417,6 +417,7 @@ flowchart TD
 
 | From | To | Tables | For |
 |---|---|---|---|
+| masters | ledger-engine | accounts | Duet D2.6: the company account linked to a group ledger |
 | platform | organisation | companies, number_series | F36 read-only baseline: company, branch and numbering counters |
 | platform | ledger-engine | journal_entries, journal_lines | F36 read-only baseline: posted balances and journal sources |
 | platform | stock-engine | stock_moves | F36 read-only baseline: stock quantity and move sources |
@@ -510,6 +511,7 @@ flowchart TD
 
 | Package | Table | Owner | Reason |
 |---|---|---|---|
+| internal/masters | accounts | ledger-engine | Duet D2.6: opening a group ledger in a company links, or once makes, the company account that carries its postings (accounts.group_ledger_id), in the same transaction as the company's choice; the ledger engine keeps every posting rule. |
 | internal/seed | company_financial_years | accounting | Demo seed starts the demo companies' financial years before it posts demo documents. A real first setup starts no year. |
 | internal/admin | role_approval_limits | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
 | internal/admin | role_assignment_types | identity | B05 F24: the grant screen stores the types that narrow a company or branch grant, in the same transaction as the grant; identity keeps the rules that read them (authz). |

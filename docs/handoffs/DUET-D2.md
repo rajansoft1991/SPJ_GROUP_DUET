@@ -15,7 +15,7 @@
 | Slice | Scope | Status |
 |---|---|---|
 | D2.1 | Operational views 01, 02, 03, 06, 08, 09 and 10 Consolidated | Built |
-| D2.2 | Catalogue completeness and common ledger narrowing | Catalogues built (migration 00091, local until 00090 is on main); ledger narrowing open |
+| D2.2 | Catalogue completeness and common ledger narrowing | Catalogues (migration 00091) and group ledgers with company and branch narrowing (migration 00095), local until 00090 is on main; the posting check reads group_ledger_open through the ledger contract |
 | D2.3 | Party addresses, geography, contacts, identity validation, attachments | Built (migration 00092, local until 00090 is on main) |
 | D2.4 | Product settings, manufacturers and packs, negative stock, Stop Billing and loose sale screens | Settings built (migration 00093, local until 00090 is on main); outward picker and loose-pack opening wait for Cursor's stock contract |
 | D2.5 | Godown and bin, cost centre, DC and GT, bank reconciliation, registers and reports, common sample journey | Sample journey test and godown/bin and cost centre masters built (migration 00094, local until 00090 is on main); DC/GT documents and stock by godown wait for Cursor's stock and numbering contract |

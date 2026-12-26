@@ -290,7 +290,9 @@
   "product_manufacturer_packs": "masters",
   "godowns": "masters",
   "godown_bins": "masters",
-  "cost_centres": "masters"
+  "cost_centres": "masters",
+  "group_ledgers": "masters",
+  "company_ledger_scopes": "masters"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -334,6 +336,7 @@
   "app/g/[groupId]/masters/product-sub-groups/page.tsx": "masters",
   "app/g/[groupId]/masters/products/page.tsx": "masters",
   "app/g/[groupId]/masters/ref/[key]/page.tsx": "masters",
+  "app/g/[groupId]/masters/ledgers/page.tsx": "masters",
   "app/g/[groupId]/masters/units/page.tsx": "masters",
   "app/favicon.ico": "client-shell",
   "app/globals.css": "client-shell",
@@ -795,6 +798,14 @@
   }
  ],
  "reads": [
+  {
+   "from": "masters",
+   "to": "ledger-engine",
+   "via": "Duet D2.6: the company account linked to a group ledger",
+   "tables": [
+    "accounts"
+   ]
+  },
   {
    "from": "platform",
    "to": "organisation",
@@ -1644,6 +1655,11 @@
   }
  ],
  "write_exceptions": [
+  {
+   "package": "internal/masters",
+   "table": "accounts",
+   "reason": "Duet D2.6: opening a group ledger in a company links, or once makes, the company account that carries its postings (accounts.group_ledger_id), in the same transaction as the company's choice; the ledger engine keeps every posting rule."
+  },
   {
    "package": "internal/seed",
    "table": "company_financial_years",
