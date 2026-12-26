@@ -185,6 +185,15 @@ func TestConvertAndBillReplay(t *testing.T) {
 	if count(`SELECT count(*) FROM purchase_bills WHERE order_id = '`+po+`'`) != 1 {
 		t.Fatal("changed supplier invoice wrote a second bill")
 	}
+	st, b = call(t, cl, ts.URL, "POST", base+"/purchase/orders/"+po+"/convert", map[string]any{
+		"supplierInvoiceNo": "CRSI1", "supplierInvoiceDate": day, "documentDate": "2026-06-16",
+	}, nil)
+	if st != http.StatusConflict {
+		t.Fatalf("changed document date: %d %s", st, b)
+	}
+	if count(`SELECT count(*) FROM purchase_bills WHERE order_id = '`+po+`'`) != 1 {
+		t.Fatal("changed document date wrote a second bill")
+	}
 
 	po2 := field(must(http.StatusCreated, "POST", base+"/purchase/orders", map[string]any{
 		"branchId": br.String(), "partyId": sup, "orderDate": day, "untilDate": "2026-06-30", "lines": billLine,
