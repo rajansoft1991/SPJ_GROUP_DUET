@@ -65,6 +65,9 @@ type Product struct {
 	ApprovedAt      *time.Time `json:"approvedAt"`
 	RejectionReason *string    `json:"rejectionReason"`
 	submitter       *uuid.UUID
+	// DUET-FIX 14: Stop Billing holds new bills of this product in every company of the group.
+	StopBilling       bool    `json:"stopBilling"`
+	StopBillingReason *string `json:"stopBillingReason"`
 }
 
 func (h *Handler) productRoutes(r chi.Router, groupOnly bool) {
@@ -75,6 +78,7 @@ func (h *Handler) productRoutes(r chi.Router, groupOnly bool) {
 		r.Get("/choices", h.productChoices)
 		r.Put("/{productID}", h.updateProduct)
 		r.Get("/{productID}/history", h.productHistory)
+		r.Put("/{productID}/billing", h.setProductBilling)
 		h.productUnitRoutes(r)
 		h.productCodeRoutes(r)
 		h.productAttributeRoutes(r)
@@ -93,7 +97,7 @@ const productSelect = `SELECT p.id, p.code, p.name, p.kind, p.hsn_code, trim_sca
 	pc.id, pc.code, pc.name, pc.is_active, mf.id, mf.code, mf.name, mf.is_active,
 	ps.id, ps.code, ps.name, ps.is_active,
 	p.is_active, p.version, p.created_at, p.updated_at, pm01_product_items(p.group_id, p.id),
-	p.approval_status, p.submitted_by, su.full_name, ua.full_name, p.approved_at, p.rejection_reason
+	p.approval_status, p.submitted_by, su.full_name, ua.full_name, p.approved_at, p.rejection_reason, p.stop_billing, p.stop_billing_reason
   FROM products p
   LEFT JOIN users su              ON su.id = p.submitted_by
   LEFT JOIN users ua              ON ua.id = p.approved_by
@@ -125,7 +129,7 @@ func scanProduct(row pgx.Row) (Product, error) {
 		t = append(t, refs[i].targets()...)
 	}
 	t = append(t, &p.Active, &p.Version, &p.CreatedAt, &p.UpdatedAt, &p.LinkedItems,
-		&p.Approval, &p.submitter, &p.SubmittedBy, &p.ApprovedBy, &p.ApprovedAt, &p.RejectionReason)
+		&p.Approval, &p.submitter, &p.SubmittedBy, &p.ApprovedBy, &p.ApprovedAt, &p.RejectionReason, &p.StopBilling, &p.StopBillingReason)
 	if err := row.Scan(t...); err != nil {
 		return p, err
 	}

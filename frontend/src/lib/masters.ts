@@ -486,6 +486,9 @@ export type Product = {
   approvedBy: string | null;
   approvedAt: string | null;
   rejectionReason: string | null;
+  /** DUET-FIX 14: Stop Billing holds new bills of this product in every company of the group. */
+  stopBilling?: boolean;
+  stopBillingReason?: string | null;
 };
 
 export type ProductsResponse = {

@@ -543,6 +543,18 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 		if len(fields) > 0 {
 			return invalid(fields)
 		}
+		// DUET-FIX 14: the company's or the store's All Billing switch, or a product's Stop Billing.
+		items := make([]uuid.UUID, 0, len(lines))
+		for _, l := range lines {
+			items = append(items, l.item)
+		}
+		var hold *string
+		if err := tx.QueryRow(q.ctx, `SELECT billing_hold($1, $2, $3)`, q.company, branch, items).Scan(&hold); err != nil {
+			return err
+		}
+		if hold != nil {
+			return conflict("billing_held", *hold)
+		}
 		rounded := (sum + 50) / 100 * 100
 		roundOff := rounded - sum
 		if cash+upi+card != rounded {

@@ -238,6 +238,9 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 		p.amounts[i] = tax.ComputeLineOn(p.date, l.qty, l.rate, l.disc, l.gstBps, p.intra)
 	}
 	p.totals = tax.ComputeTotals(p.amounts)
+	if err := billingHold(q, tx, p.branch.ID, p.itemIDs()); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -527,6 +530,14 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 			if len(inactive) > 0 {
 				return conflict("item_inactive", strings.Join(inactive, ", ")+" is marked inactive. Make the item active again before approving.")
 			}
+		}
+		// DUET-FIX 14: a billing switch turned off since the draft was saved holds the approval.
+		var items []uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(array_agg(item_id) FILTER (WHERE item_id IS NOT NULL), '{}') FROM sales_invoice_lines WHERE invoice_id = $1`, id).Scan(&items); err != nil {
+			return err
+		}
+		if err := billingHold(q, tx, s.branch, items); err != nil {
+			return err
 		}
 		// The mapping or the user's access may have changed since the draft was saved.
 		if err := opscope.Check(q.ctx, tx, q.perms, resInvoice, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
@@ -1154,4 +1165,28 @@ func (h *Handler) lookupItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": list})
+}
+
+// billingHold refuses a bill while billing is held (DUET-FIX 14): the company or the branch has All
+// Billing turned off, or a product on the bill has Stop Billing on. Approved bills are untouched.
+func billingHold(q *req, tx pgx.Tx, branch uuid.UUID, items []uuid.UUID) error {
+	var hold *string
+	if err := tx.QueryRow(q.ctx, `SELECT billing_hold($1, $2, $3)`, q.company, branch, items).Scan(&hold); err != nil {
+		return err
+	}
+	if hold != nil {
+		return conflict("billing_held", *hold)
+	}
+	return nil
+}
+
+// itemIDs are the company items on the parsed invoice's lines.
+func (p *parsedInvoice) itemIDs() []uuid.UUID {
+	out := []uuid.UUID{}
+	for _, l := range p.lines {
+		if l.itemID != nil {
+			out = append(out, *l.itemID)
+		}
+	}
+	return out
 }

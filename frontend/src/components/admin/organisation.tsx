@@ -1,5 +1,6 @@
 "use client";
 
+import { BillingOffDialog } from "@/components/documents/billing-switch";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
@@ -81,6 +82,34 @@ export const EDOC_ZERO_NOTE =
 export function BranchesView() {
   const branches = useAdmin<BranchesResponse>("branches");
   const [editing, setEditing] = useState<BranchRow | "new" | null>(null);
+  // DUET-FIX 14: Branch All Billing, with a reason when it is turned off.
+  const [billingOff, setBillingOff] = useState<BranchRow | null>(null);
+  const { call: billingCall, refresh: billingRefresh } = useAdminCall();
+  const branchBilling = useMutation({
+    mutationFn: ({
+      b,
+      enabled,
+      reason,
+    }: {
+      b: BranchRow;
+      enabled: boolean;
+      reason?: string;
+    }) =>
+      billingCall(`branches/${b.id}/billing`, "PUT", {
+        enabled,
+        reason: reason ?? "",
+      }),
+    onSuccess: (_, v) => {
+      toast.success(
+        v.enabled
+          ? `Billing is on again at ${v.b.name}.`
+          : `Billing is off at ${v.b.name}.`,
+      );
+      setBillingOff(null);
+      billingRefresh();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
   return (
     <AdminPage
       resource="admin.branch"
@@ -159,17 +188,44 @@ export function BranchesView() {
                         <Badge tone={b.isActive ? "success" : "outline"}>
                           {b.isActive ? "Open" : "Closed"}
                         </Badge>
+                        {b.billingEnabled === false && (
+                          <div className="mt-1">
+                            <Badge tone="danger">Billing off</Badge>
+                          </div>
+                        )}
                       </TD>
                       <TD>
                         {data.canEdit && (
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={`Edit ${b.name}`}
-                            onClick={() => setEditing(b)}
-                          >
-                            <Pencil className="text-muted-foreground" />
-                          </Button>
+                          <div className="flex items-center justify-end gap-1">
+                            {b.billingEnabled === false ? (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                loading={branchBilling.isPending}
+                                onClick={() =>
+                                  branchBilling.mutate({ b, enabled: true })
+                                }
+                              >
+                                Turn billing on at {b.name}
+                              </Button>
+                            ) : (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setBillingOff(b)}
+                              >
+                                Turn billing off at {b.name}
+                              </Button>
+                            )}
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`Edit ${b.name}`}
+                              onClick={() => setEditing(b)}
+                            >
+                              <Pencil className="text-muted-foreground" />
+                            </Button>
+                          </div>
                         )}
                       </TD>
                     </TR>
@@ -180,6 +236,17 @@ export function BranchesView() {
           )
         }
       </Loaded>
+      <BillingOffDialog
+        open={!!billingOff}
+        title={billingOff ? `Turn billing off at ${billingOff.name}?` : ""}
+        effect="No bill can be made, or an unapproved bill changed, at this branch until billing is turned on again."
+        pending={branchBilling.isPending}
+        onCancel={() => setBillingOff(null)}
+        onConfirm={(reason) =>
+          billingOff &&
+          branchBilling.mutate({ b: billingOff, enabled: false, reason })
+        }
+      />
       {editing && (
         <BranchDialog
           branch={editing === "new" ? null : editing}
@@ -824,6 +891,7 @@ export function CompanyView() {
             <div className="space-y-6">
               <DetailsCard key={JSON.stringify(s.company)} s={s} />
               <CostingCard key={s.company.costingMethod} s={s} />
+              <CompanyBillingCard s={s} />
               <NegativeStockCard key={JSON.stringify(s.negativeStock)} s={s} />
               <EInvoiceSettingsCard
                 key={JSON.stringify(s.einvoice.settings)}
@@ -1734,6 +1802,61 @@ function ModulesCard({ s }: { s: CompanySettings }) {
           })}
         </ul>
       </CardBody>
+    </Card>
+  );
+}
+
+/** DUET-FIX 14: Company All Billing. Off holds billing in every branch of the company. */
+function CompanyBillingCard({ s }: { s: CompanySettings }) {
+  const on = s.company.billingEnabled !== false;
+  const [asking, setAsking] = useState(false);
+  const { call, refresh } = useAdminCall();
+  const save = useMutation({
+    mutationFn: ({ enabled, reason }: { enabled: boolean; reason?: string }) =>
+      call("company/billing", "PUT", { enabled, reason: reason ?? "" }),
+    onSuccess: (_, v) => {
+      toast.success(
+        v.enabled
+          ? "Billing is on again for this company."
+          : "Billing is off in every branch of this company.",
+      );
+      setAsking(false);
+      refresh(true);
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  return (
+    <Card>
+      <CardHeader
+        title="Billing"
+        description="When billing is off, no branch of this company can make a bill or change an unapproved one. Approved bills stay as they are."
+      />
+      <CardBody className="flex flex-wrap items-center justify-between gap-3">
+        <Badge tone={on ? "success" : "danger"}>
+          {on ? "Billing on" : "Billing off"}
+        </Badge>
+        {s.canEdit &&
+          (on ? (
+            <Button variant="outline" onClick={() => setAsking(true)}>
+              Turn billing off
+            </Button>
+          ) : (
+            <Button
+              loading={save.isPending}
+              onClick={() => save.mutate({ enabled: true })}
+            >
+              Turn billing on
+            </Button>
+          ))}
+      </CardBody>
+      <BillingOffDialog
+        open={asking}
+        title="Turn billing off for this company?"
+        effect="No branch of this company can make a bill, or change an unapproved bill, until billing is turned on again."
+        pending={save.isPending}
+        onCancel={() => setAsking(false)}
+        onConfirm={(reason) => save.mutate({ enabled: false, reason })}
+      />
     </Card>
   );
 }
