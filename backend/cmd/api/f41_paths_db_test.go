@@ -522,6 +522,13 @@ func TestF41OtherPostingPathsAtomic(t *testing.T) {
 		if count(`SELECT count(*) FROM pos_sales`) != before {
 			t.Fatal("a bad sale identity saved a sale")
 		}
+		st, body = call(t, cl, ts.URL, "POST", base+"/pos/sales", saleBody(""), nil)
+		if st != http.StatusUnprocessableEntity || !strings.Contains(string(body), "idempotencyKey") {
+			t.Fatalf("missing sale identity: %d %s", st, body)
+		}
+		if count(`SELECT count(*) FROM pos_sales`) != before {
+			t.Fatal("a missing sale identity saved a sale")
+		}
 		unchanged := func(key, label string) {
 			t.Helper()
 			if count(`SELECT count(*) FROM pos_sales WHERE idempotency_key = $1`, key) != 0 {

@@ -572,6 +572,14 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 		if s.status != "draft" {
 			return conflict("not_draft", "This bill is already approved.")
 		}
+		var partyActive bool
+		var partyName string
+		if err := tx.QueryRow(q.ctx, `SELECT s.is_active, s.name FROM purchase_bills p JOIN suppliers s ON s.id = p.supplier_id WHERE p.id = $1`, id).Scan(&partyActive, &partyName); err != nil {
+			return err
+		}
+		if !partyActive {
+			return conflict("party_inactive", partyName+" is marked inactive. Make the supplier active again before approving.")
+		}
 		// The mapping or the user's access may have changed since the draft was saved.
 		if err := opscope.Check(q.ctx, tx, q.perms, resBill, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
 			return err

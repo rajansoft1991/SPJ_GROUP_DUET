@@ -496,6 +496,14 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		if s.status != "draft" {
 			return conflict("not_draft", "This invoice is already approved.")
 		}
+		var partyActive bool
+		var partyName string
+		if err := tx.QueryRow(q.ctx, `SELECT c.is_active, c.name FROM sales_invoices i JOIN customers c ON c.id = i.customer_id WHERE i.id = $1`, id).Scan(&partyActive, &partyName); err != nil {
+			return err
+		}
+		if !partyActive {
+			return conflict("party_inactive", partyName+" is marked inactive. Make the customer active again before approving.")
+		}
 		// The mapping or the user's access may have changed since the draft was saved.
 		if err := opscope.Check(q.ctx, tx, q.perms, resInvoice, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
 			return err

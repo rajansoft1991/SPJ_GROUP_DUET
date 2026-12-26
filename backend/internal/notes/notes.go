@@ -184,6 +184,17 @@ func (h *Handler) check(q *req, tx pgx.Tx, k *kind, p *parsedNote, action authz.
 	if d.status != "posted" {
 		return invalid(map[string]string{"docId": "A " + k.label + " can only be made against an approved " + k.docLabel + "."})
 	}
+	partyTable, who := "customers", "customer"
+	if k.purchase {
+		partyTable, who = "suppliers", "supplier"
+	}
+	var partyActive bool
+	if err := tx.QueryRow(q.ctx, `SELECT is_active FROM `+partyTable+` WHERE id = $1`, d.partyID).Scan(&partyActive); err != nil {
+		return err
+	}
+	if !partyActive {
+		return conflict("party_inactive", d.partyName+" is marked inactive. Make the "+who+" active again before saving this "+k.label+".")
+	}
 	if !q.perms.CanAt(k.resource, action, d.branch) {
 		return forbidden(fmt.Sprintf("You cannot %s %ss at %s.", verb(action), k.label, d.branchNm))
 	}
@@ -477,6 +488,18 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 			}
 			if s.status != "draft" {
 				return conflict("not_draft", "This "+k.label+" is already approved.")
+			}
+			partyTable, who := "customers", "customer"
+			if k.purchase {
+				partyTable, who = "suppliers", "supplier"
+			}
+			var partyActive bool
+			var partyName string
+			if err := tx.QueryRow(q.ctx, `SELECT p.is_active, p.name FROM notes n JOIN `+partyTable+` p ON p.id = n.`+k.partyCol+` WHERE n.id = $1`, id).Scan(&partyActive, &partyName); err != nil {
+				return err
+			}
+			if !partyActive {
+				return conflict("party_inactive", partyName+" is marked inactive. Make the "+who+" active again before approving.")
 			}
 			if s.date.After(tax.Today()) {
 				return conflict("future", "This "+k.label+" is dated in the future. Edit its date first.")

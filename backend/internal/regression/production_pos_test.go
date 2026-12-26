@@ -28,7 +28,11 @@ func TestPR09_BOMProductionAndByProducts(t *testing.T) {
 		if outputs != nil {
 			body["outputs"] = outputs
 		}
-		return a.call("POST", pre+"/manufacturing/production", body, http.StatusCreated).P("id").S()
+		st, out := a.callKey("POST", pre+"/manufacturing/production", uuid.NewString(), body)
+		if st != http.StatusCreated {
+			t.Fatalf("production order: %d %s", st, clip(out))
+		}
+		return decode(t, out).P("id").S()
 	}
 	// More than the branch holds: completion is refused and nothing moves.
 	big := order("100", nil)
