@@ -43,14 +43,16 @@ function Detail({ inv }: { inv: Invoice }) {
   const [dialog, setDialog] = useState<Dialog>(null);
   const [reason, setReason] = useState("");
   const [override, setOverride] = useState(false);
+  const [overrideReason, setOverrideReason] = useState("");
   const mayOverride = canOverrideNegative(perms, inv.branch.id);
 
   const approve = useMutation({
-    mutationFn: () => call<{ number: string }>(`invoices/${inv.id}/approve`, "POST", override ? { overrideNegativeStock: true } : undefined),
+    mutationFn: () => call<{ number: string }>(`invoices/${inv.id}/approve`, "POST", override ? { overrideNegativeStock: true, negativeStockReason: overrideReason.trim() } : undefined),
     onSuccess: ({ number }) => {
       toast.success(`Invoice ${number} approved.`);
       setDialog(null);
       setOverride(false);
+      setOverrideReason("");
       refresh();
     },
     onError: (e) => {
@@ -61,6 +63,7 @@ function Detail({ inv }: { inv: Invoice }) {
       toast.error(errorMessage(e));
       setDialog(null);
       setOverride(false);
+      setOverrideReason("");
     },
   });
   const remove = useMutation({
@@ -306,15 +309,25 @@ function Detail({ inv }: { inv: Invoice }) {
           if (!o) {
             setDialog(null);
             setOverride(false);
+            setOverrideReason("");
           }
         }}
         title={override ? "Post this invoice below zero?" : "Approve this invoice?"}
         confirmLabel={override ? "Override and approve" : "Approve"}
         loading={approve.isPending}
-        onConfirm={() => approve.mutate()}
+        onConfirm={() => {
+          if (override && overrideReason.trim() === "") return;
+          approve.mutate();
+        }}
       >
         {override ? (
-          <p>{approve.error instanceof ApiError ? approve.error.message : "There is not enough stock."} You can post anyway. The override is recorded.</p>
+          <>
+            <p>{approve.error instanceof ApiError ? approve.error.message : "There is not enough stock."} You can post anyway. The override is recorded.</p>
+            <label className="mt-3 block text-sm">
+              Reason
+              <input className="mt-1 w-full rounded border px-2 py-1" value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />
+            </label>
+          </>
         ) : (
           <>
             <p>

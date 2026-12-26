@@ -507,7 +507,8 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Version               int  `json:"version"`
-		OverrideNegativeStock bool `json:"overrideNegativeStock"`
+		OverrideNegativeStock bool   `json:"overrideNegativeStock"`
+		NegativeStockReason   string `json:"negativeStockReason"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -573,6 +574,7 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
 			Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID, On: s.date,
 			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+			Reason: in.NegativeStockReason,
 		}, need)
 		if err != nil {
 			return issueErr(err)
@@ -614,6 +616,7 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		details := map[string]any{"number": number, "customer": s.customer, "total": s.total}
 		if overrode {
 			details["negativeStockOverride"] = true
+			details["negativeStockReason"] = strings.TrimSpace(in.NegativeStockReason)
 		}
 		q.audit(tx, "sales.invoice_approved", "sales_invoice", id.String(), details)
 		return nil

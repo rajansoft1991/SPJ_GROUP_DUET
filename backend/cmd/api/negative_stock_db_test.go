@@ -190,18 +190,47 @@ func TestNegativeStockD2(t *testing.T) {
 	}
 
 	id, ver = invoice(clerkCl, "1")
-	st, b = call(t, clerkCl, ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{"version": ver, "overrideNegativeStock": true}, nil)
+	st, b = call(t, clerkCl, ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{"version": ver, "overrideNegativeStock": true, "negativeStockReason": "Count later"}, nil)
+	if st != 409 || errCode(b) != "short_stock" {
+		t.Fatalf("override while flags are No: %d %s", st, b)
+	}
+
+	prod := uuid.New()
+	exec(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, approval_status, allow_negative_stock)
+		VALUES ($1, $2, 'NEGPROD', 'Synthetic product', 'goods', '7306', 18, 'NOS', 'approved', true)`, prod, g)
+	exec(`UPDATE items SET product_id = $2 WHERE id = $1`, item, prod)
+	st, b = call(t, admin, ts.URL, "PUT", base+"/admin/company/negative-stock-allowed", map[string]any{"enabled": true}, nil)
+	if st != 204 {
+		t.Fatalf("company flag: %d %s", st, b)
+	}
+	st, b = call(t, admin, ts.URL, "PUT", base+"/admin/branches/"+branch+"/negative-stock-allowed", map[string]any{"enabled": true}, nil)
+	if st != 204 {
+		t.Fatalf("branch flag: %d %s", st, b)
+	}
+	// The branch flag seeds the mapped Type. Clear it so the override right is what is tested.
+	st, b = call(t, admin, ts.URL, "PUT", base+"/admin/company/negative-stock", map[string]any{"exemptions": []any{}}, nil)
+	if st != 204 {
+		t.Fatalf("clear seeded exemption: %d %s", st, b)
+	}
+
+	id, ver = invoice(clerkCl, "1")
+	st, b = call(t, clerkCl, ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{"version": ver, "overrideNegativeStock": true, "negativeStockReason": "Count later"}, nil)
 	if st != 403 {
 		t.Fatalf("clerk override: %d %s", st, b)
 	}
 
 	id, ver = invoice(admin, "1")
 	st, b = call(t, admin, ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{"version": ver, "overrideNegativeStock": true}, nil)
+	if st != 422 {
+		t.Fatalf("override without reason: %d %s", st, b)
+	}
+	id, ver = invoice(admin, "1")
+	st, b = call(t, admin, ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{"version": ver, "overrideNegativeStock": true, "negativeStockReason": "Physical count pending"}, nil)
 	if st != 200 {
 		t.Fatalf("admin override: %d %s", st, b)
 	}
 	var audited bool
-	if err := pool.QueryRow(ctx, `SELECT details->>'negativeStockOverride' = 'true' FROM audit_log WHERE action = 'sales.invoice_approved' AND entity_id = $1`, id).Scan(&audited); err != nil || !audited {
+	if err := pool.QueryRow(ctx, `SELECT details->>'negativeStockOverride' = 'true' AND details->>'negativeStockReason' = 'Physical count pending' FROM audit_log WHERE action = 'sales.invoice_approved' AND entity_id = $1`, id).Scan(&audited); err != nil || !audited {
 		t.Fatalf("override audit: %v %v", audited, err)
 	}
 
@@ -243,7 +272,7 @@ func TestNegativeStockD2(t *testing.T) {
 		t.Fatalf("bill approve: %d %s", st, b)
 	}
 	id, ver = invoice(admin, "1")
-	st, b = call(t, admin, ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{"version": ver, "overrideNegativeStock": true}, nil)
+	st, b = call(t, admin, ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{"version": ver, "overrideNegativeStock": true, "negativeStockReason": "Sold before the cancel"}, nil)
 	if st != 200 {
 		t.Fatalf("sale after bill: %d %s", st, b)
 	}

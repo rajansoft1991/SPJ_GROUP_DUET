@@ -690,7 +690,7 @@ func (d *docs) checkStock(q *req, tx pgx.Tx, id uuid.UUID, at branchInfo, on tim
 	}
 	overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
 		Company: q.company, Branch: at.ID, BranchName: at.Name, On: on,
-		Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, at.ID),
+		Hard: true, Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, at.ID),
 	}, need)
 	if err != nil {
 		return false, issueErr(err)
@@ -724,7 +724,7 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 		}
 		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
 			Company: q.company, Branch: s.branch, BranchName: s.branchNm, On: s.date,
-			Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+			Hard: true, Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
 		}, need)
 		if err != nil {
 			return false, issueErr(err)
@@ -765,7 +765,7 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 	}
 	overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
 		Company: q.company, Branch: *s.to, BranchName: toName, On: on,
-		Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, *s.to),
+		Hard: true, Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, *s.to),
 	}, need)
 	if err != nil {
 		return false, issueErr(err)

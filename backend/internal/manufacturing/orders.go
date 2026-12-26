@@ -908,7 +908,7 @@ func (h *Handler) completeOrder(w http.ResponseWriter, r *http.Request) {
 		}
 		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
 			Company: q.company, Branch: x.branch, BranchName: branchName, On: x.date,
-			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, x.branch),
+			Hard: true, Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, x.branch),
 		}, need)
 		if err != nil {
 			return issueErr(err)

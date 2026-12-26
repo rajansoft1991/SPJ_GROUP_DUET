@@ -319,6 +319,7 @@ type saleInput struct {
 	Tendered              tax.Dec         `json:"tendered"`
 	PaymentRef            string          `json:"paymentRef"`
 	OverrideNegativeStock bool            `json:"overrideNegativeStock"`
+	NegativeStockReason   string          `json:"negativeStockReason"`
 }
 
 type saleLine struct {
@@ -603,6 +604,7 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
 			Company: q.company, Branch: branch, BranchName: branchName, On: today,
 			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, branch),
+			Reason: in.NegativeStockReason,
 		}, need)
 		if err != nil {
 			return issueErr(err)
@@ -618,6 +620,7 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 			"cash": tax.Money(cash), "upi": tax.Money(upi), "card": tax.Money(card)}
 		if overrode {
 			details["negativeStockOverride"] = true
+			details["negativeStockReason"] = strings.TrimSpace(in.NegativeStockReason)
 		}
 		q.audit(tx, "pos.sale_created", "pos_sale", id.String(), details)
 		return nil
