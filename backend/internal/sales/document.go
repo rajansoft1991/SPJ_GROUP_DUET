@@ -56,17 +56,21 @@ func (h *Handler) loadPrint(q *req, tx pgx.Tx, id uuid.UUID) (*printData, error)
 	if !d.Invoice.Can["print"] {
 		return nil, forbidden("You cannot print invoices at " + d.Invoice.Branch.Name + ".")
 	}
-	var state string
+	var state, branchGSTIN, companyGSTIN string
 	if err := tx.QueryRow(q.ctx, `
-		SELECT c.legal_name, COALESCE(NULLIF(b.gstin, ''), c.tax_id, ''), c.base_currency,
+		SELECT c.legal_name, COALESCE(b.gstin, ''), COALESCE(c.tax_id, ''), c.base_currency,
 		       COALESCE((SELECT h.address FROM branches h WHERE h.company_id = c.id AND h.kind = 'head_office' AND h.is_active LIMIT 1), '{}'),
 		       b.name, COALESCE(b.address, '{}'), COALESCE(b.address->>'state', '')
 		  FROM companies c JOIN branches b ON b.company_id = c.id WHERE c.id = $1 AND b.id = $2`, q.company, d.Invoice.Branch.ID).
-		Scan(&d.Company.LegalName, &d.Company.GSTIN, &d.Company.Currency, &d.Company.Address, &d.Branch.Name, &d.Branch.Address, &state); err != nil {
+		Scan(&d.Company.LegalName, &branchGSTIN, &companyGSTIN, &d.Company.Currency, &d.Company.Address, &d.Branch.Name, &d.Branch.Address, &state); err != nil {
 		return nil, err
 	}
-	d.Branch.StateCode = tax.StateCodeOf(state)
+	d.Branch.StateCode = tax.BranchTaxState(state, branchGSTIN, companyGSTIN)
 	d.Branch.State = tax.StateName(d.Branch.StateCode)
+	d.Company.GSTIN = tax.BranchGSTIN(d.Branch.StateCode, branchGSTIN, companyGSTIN)
+	if d.Company.GSTIN == "" {
+		d.Company.GSTIN = companyGSTIN
+	}
 	if d.EInv, err = einvoice.ForPrint(q.ctx, tx, einvoice.DocInvoice, id); err != nil {
 		return nil, err
 	}

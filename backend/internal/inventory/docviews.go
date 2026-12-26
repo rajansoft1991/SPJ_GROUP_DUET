@@ -232,9 +232,10 @@ func (d *docs) print(w http.ResponseWriter, r *http.Request) {
 		branch := func(id uuid.UUID) (printBranch, error) {
 			var b printBranch
 			var state string
-			err := tx.QueryRow(q.ctx, `SELECT name, COALESCE(address, '{}'), COALESCE(address->>'state', '') FROM branches WHERE id = $1`, id).
-				Scan(&b.Name, &b.Address, &state)
-			b.StateCode = tax.BranchState(state, company.GSTIN)
+			var own string
+			err := tx.QueryRow(q.ctx, `SELECT name, COALESCE(address, '{}'), COALESCE(address->>'state', ''), COALESCE(gstin, '') FROM branches WHERE id = $1`, id).
+				Scan(&b.Name, &b.Address, &state, &own)
+			b.StateCode = tax.BranchTaxState(state, own, company.GSTIN)
 			b.State = tax.StateName(b.StateCode)
 			return b, err
 		}

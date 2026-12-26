@@ -279,7 +279,7 @@ func loadDoc(ctx context.Context, tx pgx.Tx, company uuid.UUID, docType string, 
 	if g := strings.ToUpper(strings.TrimSpace(branchGSTIN)); g != "" {
 		d.doc.SellerGSTIN = g
 	}
-	d.doc.SellerState = tax.BranchState(d.doc.Seller.State, d.doc.SellerGSTIN)
+	d.doc.SellerState = tax.BranchTaxState(d.doc.Seller.State, branchGSTIN, companyGSTIN)
 
 	rows, err := tx.Query(ctx, lines, id)
 	if err != nil {

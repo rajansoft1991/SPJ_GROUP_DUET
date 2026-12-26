@@ -620,7 +620,7 @@ func storeHeader(q *req, tx pgx.Tx, branch uuid.UUID) (map[string]string, error)
 		Scan(&name, &address, &companyGSTIN, &branchGSTIN, &state); err != nil {
 		return nil, err
 	}
-	code := tax.BranchState(state, companyGSTIN)
+	code := tax.BranchTaxState(state, branchGSTIN, companyGSTIN)
 	gstin := tax.BranchGSTIN(code, branchGSTIN, companyGSTIN)
 	if gstin == "" {
 		gstin = companyGSTIN

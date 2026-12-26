@@ -195,14 +195,14 @@ type branchRow struct {
 // duplicate rule, and works out the tax. It runs inside the caller's transaction; self is the
 // bill being edited, uuid.Nil for a new one.
 func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedBill, action authz.Action, self uuid.UUID) error {
-	var state, gstin string
+	var state, branchGSTIN, companyGSTIN string
 	var active bool
 	var startMonth int
 	err := tx.QueryRow(q.ctx, `
-		SELECT b.id, b.code, b.name, COALESCE(b.address->>'state', ''), b.is_active, COALESCE(c.tax_id, ''), c.fiscal_year_start
+		SELECT b.id, b.code, b.name, COALESCE(b.address->>'state', ''), b.is_active, COALESCE(b.gstin, ''), COALESCE(c.tax_id, ''), c.fiscal_year_start
 		  FROM branches b JOIN companies c ON c.id = b.company_id
 		 WHERE b.id = $1 AND b.company_id = $2`, p.in.BranchID, q.company).
-		Scan(&p.branch.ID, &p.branch.Code, &p.branch.Name, &state, &active, &gstin, &startMonth)
+		Scan(&p.branch.ID, &p.branch.Code, &p.branch.Name, &state, &active, &branchGSTIN, &companyGSTIN, &startMonth)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return invalid(map[string]string{"branchId": "Choose a branch of this company."})
 	}
@@ -215,7 +215,7 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedBill, action authz.Action,
 	if !q.perms.CanAt(resBill, action, p.branch.ID) {
 		return forbidden(fmt.Sprintf("You cannot %s bills at %s.", verb(action), p.branch.Name))
 	}
-	p.branch.StateCode = tax.BranchState(state, gstin)
+	p.branch.StateCode = tax.BranchTaxState(state, branchGSTIN, companyGSTIN)
 	if p.branch.StateCode == "" {
 		return invalid(map[string]string{"branchId": "Set the state of " + p.branch.Name + " in Administration › Branches first; GST depends on it."})
 	}
