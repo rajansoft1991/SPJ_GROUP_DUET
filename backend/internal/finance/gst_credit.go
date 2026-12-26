@@ -82,27 +82,18 @@ func pastBlankGSTIN(q *req, tx pgx.Tx, g gstQuery, since, before time.Time) (boo
 	if before.IsZero() {
 		return false, nil
 	}
-	var sinceArg any
+	from := time.Date(2017, 7, 1, 0, 0, 0, 0, time.UTC)
 	if !since.IsZero() {
-		sinceArg = since
+		from = since
 	}
+	to := before.AddDate(0, 0, -1)
+	if to.Before(from) {
+		return false, nil
+	}
+	// Same unresolved rule as the filing period: blank or malformed saved GSTIN, inward transfer
+	// by receipt date, every branch of the company. gst_attribution lifts only the branch limit.
 	var n int
-	err := tx.QueryRow(q.ctx, `
-		SELECT count(*) FROM (
-		  SELECT 1 FROM sales_invoices WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND invoice_date < $1 AND ($4::date IS NULL OR invoice_date >= $4) AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
-		  UNION ALL
-		  SELECT 1 FROM purchase_bills WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND bill_date < $1 AND ($4::date IS NULL OR bill_date >= $4) AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
-		  UNION ALL
-		  SELECT 1 FROM notes WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND note_date < $1 AND ($4::date IS NULL OR note_date >= $4) AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
-		  UNION ALL
-		  SELECT 1 FROM pos_sales WHERE company_id = $2 AND status = 'posted' AND sale_date < $1 AND ($4::date IS NULL OR sale_date >= $4) AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
-		  UNION ALL
-		  SELECT 1 FROM pos_returns WHERE company_id = $2 AND status = 'posted' AND return_date < $1 AND ($4::date IS NULL OR return_date >= $4) AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
-		  UNION ALL
-		  SELECT 1 FROM stock_docs WHERE company_id = $2 AND kind = 'transfer' AND supply_type = 'inter' AND status = 'posted' AND deleted_at IS NULL
-		    AND ((doc_date < $1 AND ($4::date IS NULL OR doc_date >= $4) AND branch_id = ANY($3) AND COALESCE(from_gstin, '') = '')
-		      OR (received_date < $1 AND ($4::date IS NULL OR received_date >= $4) AND to_branch_id = ANY($3) AND COALESCE(to_gstin, '') = ''))
-		) x`, before, q.company, g.branches, sinceArg).Scan(&n)
+	err := tx.QueryRow(q.ctx, `SELECT COALESCE(sum(docs), 0)::integer FROM gst_attribution($1, $2, $3) WHERE unresolved`, q.company, from, to).Scan(&n)
 	return n > 0, err
 }
 

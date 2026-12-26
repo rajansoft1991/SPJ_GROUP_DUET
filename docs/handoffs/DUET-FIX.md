@@ -2,10 +2,11 @@
 
 | Field | Entry |
 |---|---|
-| Current developer | Claude Duet (COMMON-00 thread), 26 December 2026. |
-| Assignment | Rajan, 26 December 2026 14:36 IST, in the COMMON-00 thread: all 14 gaps in one PR, kept locally and pushed only when he says ("sare ka Gap Sirf 1 Single Pr Me Ready Krein ... Jab Bolun Tab Push Kijiyega"). |
+| Current developer | Cursor, 26 December 2026. Duet's session is stopped. Previous developer: Claude Duet. |
+| Assignment | Rajan, 26 December 2026: close the remaining GST integration on draft PR #118 from Duet head `19e839071933ca9dc229673e46ad43f3e4a8a5cc`. Earlier assignment: all 14 gaps in one PR. |
+| Previous pushed full SHA | `19e839071933ca9dc229673e46ad43f3e4a8a5cc` |
 | Branch → main | `duet-fix-01` → `main`, from main `7d787b3` (#107). main has since moved to `eff6085` (#108, #109); see Merge notes. |
-| Migrations | `00083_refund_source.sql`, `00084_party_link_ist_day.sql`, `00085_billing_holds.sql`. All additive; no applied migration changed. |
+| Migrations | Main keeps `00083_group_request_keys.sql` and `00084_gst_credit_gstin.sql`. This PR adds `00085_refund_source.sql`, `00086_party_link_ist_day.sql`, `00087_billing_holds.sql`, `00088_payment_refunds.sql`, `00089_gst_attribution.sql`. |
 | Not changed | Six levels and G1–G7, navigation, views 04/05/07, FY and closed-period rules, CT/RF series, maker/checker, scope flags (both modes), request identity and replay, live flags, deploy, repository settings, VPS. F28 stays PENDING; F95 stays HOLD. |
 
 ## Correction checklist
@@ -91,10 +92,24 @@ The combined GST flow starts from #117's code on main and adds #118's parts:
 
 Changed in #117's tests to the combined behaviour: `TestGSTCompanyPeriodHoldIgnoresBranchLimit` now expects the company-wide user to see the held voucher's number and the branch-limited user a count without it (Rajan, round 4: details by permission). `TestGSTOneRegistration` follows #117's API (registrations per state, GSTIN chosen when there are two, state-wide branch rights).
 
+## Round 6: GST scope window and carry-forward (Rajan, 26 Dec 2026, from Duet head `19e8390`)
+
+On `19e8390`, `gstScope` collected every saved GSTIN and historical branch from all dates, including malformed identifiers. A January malformed GSTIN and a former Ranchi branch, both before the February opening credit, made the March Maharashtra return ask for a GSTIN and list Ranchi.
+
+The scope now keeps a valid saved GSTIN and a former branch only for the filing period and, for carry-forward, from that GSTIN's opening credit through the day before the filing month. A malformed identifier is not a registration. A former branch inside the carry-forward window still requires the branch right. The carry-forward hold uses `gst_attribution` for the same window, so a malformed saved GSTIN and an inward transfer by receipt date hold GSTR-3B. An unresolved entry before the opening credit does not hold the later return.
+
+| Check | Result |
+|---|---|
+| `TestGSTScopeWindowAndCarryForward` on `19e8390` | Failed: March `chooseGstin` with registrations `27AAAAA0000A1Z5` and `27NOT-A-GSTIN`, branches Mumbai, Pune, Ranchi. |
+| Same test after the fix | Pass. March selection stays on the one GSTIN; a branch-limited user can open March; January still refuses that user; a February former-branch document refuses March; a February malformed GSTIN and a February inward receipt hold March GSTR-3B; March GSTR-1 still exports. |
+| GST and refund suite, including `TestGSTCreditGSTINRollbackKeepsRows` and `TestF37MigrationGuard` | Pass. |
+| F07 `TestDUETFIX07_SingleGSTINMissingVoucher`, `TestDUETFIX07_BranchGSTINChange`, `TestPR19_FinanceJournalsBankTDSAndGST` | Pass. |
+| Clean install and upgrade from merged #117 schema 84 | Clean install 89. Main API schema 84, then this build 89. |
+
 ## Merge notes
 
 - **Migrations.** Main (with #117) ends at `00084`. This PR adds `00085` to `00089`, none applied anywhere. A later PR that adds migrations renumbers after whichever merges first.
-- Shared GST files with #117 are merged in this PR; there is nothing more to reconcile.
+- #117 is on main as `51de0f2`. Shared GST files are merged in this PR. Round 6 limits historical scope and carry-forward to the filing window.
 - Regenerated: `docs/API_ROUTES.md`, `docs/MODULES.md`. New package `internal/listcols` (shared libraries).
 
 ## Tests run locally (synthetic PostgreSQL 16)

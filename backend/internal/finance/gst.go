@@ -327,31 +327,80 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 		}
 		states[i].Branches = append(states[i].Branches, b.name)
 	}
-	// The GSTINs the company's documents recorded, at every branch. Read with the company scope and
-	// no branch limit (companyTx): the pool alone holds no company scope, and under production's
-	// database roles row-level security would show it nothing (DUET-FIX round 5).
-	var savedGSTINs []string
+	// Valid GSTINs the company's documents recorded, at every branch, only when the document falls
+	// in the filing period or in that registration's carry-forward window. A malformed identifier
+	// is not a registration. Read with the company scope and no branch limit (companyTx).
+	type savedDoc struct {
+		gstin  string
+		branch uuid.UUID
+		on     time.Time
+	}
+	var savedDocs []savedDoc
+	openingFrom := map[string]time.Time{}
 	if err := h.companyTx(q, func(tx pgx.Tx) error {
 		saved, err := tx.Query(q.ctx, `
-		SELECT DISTINCT gstin FROM (
-		  SELECT gstin FROM sales_invoices WHERE company_id = $1 AND COALESCE(gstin, '') <> ''
-		  UNION ALL SELECT gstin FROM purchase_bills WHERE company_id = $1 AND COALESCE(gstin, '') <> ''
-		  UNION ALL SELECT gstin FROM notes WHERE company_id = $1 AND COALESCE(gstin, '') <> ''
-		  UNION ALL SELECT gstin FROM pos_sales WHERE company_id = $1 AND COALESCE(gstin, '') <> ''
-		  UNION ALL SELECT gstin FROM pos_returns WHERE company_id = $1 AND COALESCE(gstin, '') <> ''
-		  UNION ALL SELECT from_gstin FROM stock_docs WHERE company_id = $1 AND COALESCE(from_gstin, '') <> ''
-		  UNION ALL SELECT to_gstin FROM stock_docs WHERE company_id = $1 AND COALESCE(to_gstin, '') <> ''
+		SELECT gstin, branch, on_date FROM (
+		  SELECT gstin, branch_id AS branch, invoice_date AS on_date FROM sales_invoices
+		   WHERE company_id = $1 AND status IN ('posted','cancelled') AND deleted_at IS NULL AND COALESCE(gstin, '') <> ''
+		  UNION ALL SELECT gstin, branch_id, bill_date FROM purchase_bills
+		   WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL AND COALESCE(gstin, '') <> ''
+		  UNION ALL SELECT gstin, branch_id, note_date FROM notes
+		   WHERE company_id = $1 AND status IN ('posted','cancelled') AND deleted_at IS NULL AND COALESCE(gstin, '') <> ''
+		  UNION ALL SELECT gstin, branch_id, sale_date FROM pos_sales
+		   WHERE company_id = $1 AND COALESCE(gstin, '') <> ''
+		  UNION ALL SELECT gstin, branch_id, return_date FROM pos_returns
+		   WHERE company_id = $1 AND COALESCE(gstin, '') <> ''
+		  UNION ALL SELECT from_gstin, branch_id, doc_date FROM stock_docs
+		   WHERE company_id = $1 AND kind = 'transfer' AND supply_type = 'inter' AND status IN ('posted','cancelled')
+		     AND deleted_at IS NULL AND COALESCE(from_gstin, '') <> ''
+		  UNION ALL SELECT to_gstin, to_branch_id, received_date FROM stock_docs
+		   WHERE company_id = $1 AND kind = 'transfer' AND supply_type = 'inter' AND status = 'posted'
+		     AND deleted_at IS NULL AND to_branch_id IS NOT NULL AND received_date IS NOT NULL AND COALESCE(to_gstin, '') <> ''
 		) s`, q.company)
 		if err != nil {
 			return err
 		}
-		savedGSTINs, err = pgx.CollectRows(saved, pgx.RowTo[string])
-		return err
+		savedDocs, err = pgx.CollectRows(saved, func(row pgx.CollectableRow) (savedDoc, error) {
+			var d savedDoc
+			err := row.Scan(&d.gstin, &d.branch, &d.on)
+			return d, err
+		})
+		if err != nil {
+			return err
+		}
+		credits, err := tx.Query(q.ctx, `SELECT state_code, gstin, from_month FROM gst_credit_opening WHERE company_id = $1`, q.company)
+		if err != nil {
+			return err
+		}
+		defer credits.Close()
+		for credits.Next() {
+			var state, gstin string
+			var from time.Time
+			if err := credits.Scan(&state, &gstin, &from); err != nil {
+				return err
+			}
+			openingFrom[state+"|"+gstin] = from
+		}
+		return credits.Err()
 	}); err != nil {
 		return g, nil, err
 	}
-	for _, gstin := range savedGSTINs {
-		if len(gstin) < 2 {
+	inWindow := func(gstin string, on time.Time) bool {
+		if !on.Before(g.from) && !on.After(g.to) {
+			return true
+		}
+		if !on.Before(g.from) {
+			return false
+		}
+		from, ok := openingFrom[gstin[:2]+"|"+gstin]
+		if ok && !from.After(g.from) {
+			return !on.Before(from)
+		}
+		return true
+	}
+	for _, doc := range savedDocs {
+		gstin := doc.gstin
+		if !tax.GSTINPattern.MatchString(gstin) || !inWindow(gstin, doc.on) {
 			continue
 		}
 		i, ok := idx[gstin[:2]]
@@ -359,7 +408,6 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 			states = append(states, gstState{Code: gstin[:2], Name: tax.StateName(gstin[:2])})
 			i = len(states) - 1
 			idx[gstin[:2]] = i
-			ok = true
 		}
 		if containsGSTIN(states[i].Registrations, gstin) {
 			continue
@@ -419,29 +467,17 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 		name string
 	}
 	var histBranches []histBranch
-	if err := h.companyTx(q, func(tx pgx.Tx) error {
-		hist, err := tx.Query(q.ctx, `
-		SELECT DISTINCT b.id, b.name FROM branches b
-		 WHERE b.company_id = $1 AND b.id IN (
-		   SELECT branch_id FROM sales_invoices WHERE company_id = $1 AND left(COALESCE(gstin, ''), 2) = $2
-		   UNION SELECT branch_id FROM purchase_bills WHERE company_id = $1 AND left(COALESCE(gstin, ''), 2) = $2
-		   UNION SELECT branch_id FROM notes WHERE company_id = $1 AND left(COALESCE(gstin, ''), 2) = $2
-		   UNION SELECT branch_id FROM pos_sales WHERE company_id = $1 AND left(COALESCE(gstin, ''), 2) = $2
-		   UNION SELECT branch_id FROM pos_returns WHERE company_id = $1 AND left(COALESCE(gstin, ''), 2) = $2
-		   UNION SELECT branch_id FROM stock_docs WHERE company_id = $1 AND left(COALESCE(from_gstin, ''), 2) = $2
-		   UNION SELECT to_branch_id FROM stock_docs WHERE company_id = $1 AND to_branch_id IS NOT NULL AND left(COALESCE(to_gstin, ''), 2) = $2
-		 )`, q.company, g.state)
-		if err != nil {
-			return err
+	branchName := map[uuid.UUID]string{}
+	for _, b := range list {
+		branchName[b.id] = b.name
+	}
+	seenHist := map[uuid.UUID]bool{}
+	for _, doc := range savedDocs {
+		if !tax.GSTINPattern.MatchString(doc.gstin) || doc.gstin[:2] != g.state || !inWindow(doc.gstin, doc.on) || seenHist[doc.branch] {
+			continue
 		}
-		histBranches, err = pgx.CollectRows(hist, func(row pgx.CollectableRow) (histBranch, error) {
-			var b histBranch
-			err := row.Scan(&b.id, &b.name)
-			return b, err
-		})
-		return err
-	}); err != nil {
-		return g, states, err
+		seenHist[doc.branch] = true
+		histBranches = append(histBranches, histBranch{id: doc.branch, name: branchName[doc.branch]})
 	}
 	seen := map[uuid.UUID]bool{}
 	for _, id := range g.branches {
