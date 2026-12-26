@@ -218,13 +218,17 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 	p.amounts = make([]tax.Line, len(p.lines))
 	for i, l := range p.lines {
 		if l.itemID != nil {
-			var kind string
-			err := tx.QueryRow(q.ctx, `SELECT kind FROM items WHERE id = $1`, *l.itemID).Scan(&kind)
+			var kind, name string
+			var itemActive bool
+			err := tx.QueryRow(q.ctx, `SELECT kind, name, is_active FROM items WHERE id = $1`, *l.itemID).Scan(&kind, &name, &itemActive)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return invalid(map[string]string{fmt.Sprintf("lines.%d.description", i): "This item is not in this company's list."})
 			}
 			if err != nil {
 				return err
+			}
+			if !itemActive && !p.linked {
+				return invalid(map[string]string{fmt.Sprintf("lines.%d.description", i): name + " is marked inactive."})
 			}
 			if p := tax.HSNKindProblem(kind, l.hsn); p != "" {
 				return invalid(map[string]string{fmt.Sprintf("lines.%d.hsn", i): p})
@@ -507,6 +511,21 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		}
 		if !partyActive {
 			return conflict("party_inactive", partyName+" is marked inactive. Make the customer active again before approving.")
+		}
+		if !s.linked {
+			var inactive []string
+			rows, err := tx.Query(q.ctx, `
+				SELECT DISTINCT i.name FROM sales_invoice_lines l JOIN items i ON i.id = l.item_id
+				 WHERE l.invoice_id = $1 AND NOT i.is_active ORDER BY 1`, id)
+			if err != nil {
+				return err
+			}
+			if inactive, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+				return err
+			}
+			if len(inactive) > 0 {
+				return conflict("item_inactive", strings.Join(inactive, ", ")+" is marked inactive. Make the item active again before approving.")
+			}
 		}
 		// The mapping or the user's access may have changed since the draft was saved.
 		if err := opscope.Check(q.ctx, tx, q.perms, resInvoice, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
