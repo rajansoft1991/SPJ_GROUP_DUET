@@ -27,6 +27,7 @@ import { Field, Input } from "@/components/ui/form";
 import { CODE_LOCKED } from "@/lib/codes";
 import { useCompany } from "@/components/shell/context";
 import { BranchFilter, fieldErrors, formatDate, formError, HrPage, Loaded, Pager, Segmented, today, useDebounced } from "./shared";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
 
@@ -229,6 +230,7 @@ export function EmployeeDialog({
 }) {
   const { branchId } = useCompany();
   const { call, refresh } = usePeopleCall("hr");
+  const identity = useRequestIdentity();
   const e = employee;
   const startBranch = e?.branchId ?? (branches.some((b) => b.id === branchId) ? branchId! : branches.length === 1 ? branches[0].id : "");
   const [f, setF] = useState({
@@ -286,9 +288,10 @@ export function EmployeeDialog({
             }
           : undefined,
       };
+      if (!e) assertRequestIdentity(true, identity.key);
       return e
         ? call<{ id: string }>(`employees/${e.id}`, "PUT", body).then(() => ({ code: e.code }))
-        : call<{ id: string; code: string }>("employees", "POST", body);
+        : call<{ id: string; code: string }>("employees", "POST", body, { "Idempotency-Key": identity.key });
     },
     onSuccess: ({ code }) => {
       toast.success(e ? `${f.name} saved.` : `${f.name} added as ${code}.`);
