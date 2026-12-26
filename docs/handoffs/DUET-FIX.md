@@ -39,10 +39,25 @@
 8. **Refund (03):** a refund against a specific bill, and refunds before 00083, keep no source link; nothing is subtracted from an arbitrary invoice.
 9. **Universal master lists (11):** not changed in this PR.
 
+## Round 2 corrections (Rajan, 26 Dec 2026, on reviewed head `28b0324d2ed72e11471966205bf1dfd394f7e21b`)
+
+| # | Correction | Change | Test result |
+|---|---|---|---|
+| R1 | GST export and F07 regression | Cause: the regression fixture gives the demo company two Maharashtra GSTINs (edocs and PR18 branches) beside demo branches with none, so the hold was right and the fixture incomplete. A state with one registration now counts its branches that have no GSTIN in that registration (as before DUET-FIX 07, and as #117 does); with two or more their documents hold every return of the state. PR19 now exports a Gujarat branch's own GSTIN, and checks apart that Maharashtra's invoices with no GSTIN hold the final file (`no_gstin` alone, `attribution_exceptions` in the full suite). | `TestGSTOneRegistration`: two GSTINs in one state, the one-registration case (fails on the old code), a branch's GSTIN change keeps its invoice on the recorded GSTIN (historical registration), a user whose right misses a branch gets 403 on view and export, another month unaffected: pass. Regression suite run alone and in full (clean mode): pass. |
+| R2 | Refund and advance balance | The refund check locks the advance, then reads allocations and approved refunds in a statement of its own; allocation uses the same rule (`advanceLeft`: allocations plus approved refunds never pass the amount). | `TestRefundAdvanceRace` (4 rounds each): two ₹700 refunds of a ₹1,000 advance approved together, one passes, the other stays a draft with no number; a refund and an allocation together, one passes. On the old code both refunds passed (`[200 200]`). `TestRefundAdvance`, `TestRefundVoucher`: pass. |
+| R3 | Migration coordination with #117 | Main merged in (#108 to #111); neither PR is merged. See the plan below. #117's branch is untouched. | Readiness (fresh install and migration drift) with a built API: pass. Clean install and upgrade run in CI (Regression F07 candidate-clean / candidate-upgrade / candidate-upgrade-older, Readiness F11, Release F09/F34). |
+| — | Billing switches | No change this round. | `TestBillingHolds` after the main merge: pass. |
+
+Not started this round, as asked: negative stock, loose sale, manufacturer required, separate voucher-category switches.
+
 ## Merge notes
 
-- **Migration clash:** Cursor's draft #117 also adds `00083` (`group_request_keys`). The PR merged second renumbers its migrations; none is applied anywhere yet. `TestF37MigrationGuard` needs consecutive numbers.
-- **Shared files with #117:** `finance/gst.go` (Cursor added a same-state "ambiguous" refusal; this PR replaces it with one return per GSTIN, and #117 leaves the report UI to Duet), `codes/voucher.go` (both append; no overlap), `masters/parties.go`, `parties.tsx`, `sales/invoices.go`, `pos/sales.go`, `inventory/docviews.go`, `notes/views.go`, `orders/views.go`, `receipts/views.go`, `finance/journals.go`, `journalviews.go`, `payments.go`, `paymentviews.go`, `readiness_db_test.go`. Conflicts are textual; keep both changes.
+- **Migrations, whichever merges second renumbers.** Main ends at `00082`. #118 adds `00083_refund_source`, `00084_party_link_ist_day`, `00085_billing_holds`; #117 (head `c7b93b3`) adds `00083_group_request_keys`, `00084_gst_credit_gstin`. Nothing is applied anywhere yet.
+  - If #117 merges first: on #118, merge the new main, rename to `00085_refund_source`, `00086_party_link_ist_day`, `00087_billing_holds`, and point `readiness_db_test.go` 85, 86, 87 at them (87 stays `function:billing_hold`). `TestF37MigrationGuard` needs consecutive numbers.
+  - If #118 merges first: #117 renumbers its two to `00086` and `00087` on the new main.
+- **GST, both sides.** Both PRs now use the same rule for a branch with no GSTIN: one registration in the state takes it; two or more hold. #117 keys the opening GST credit by GSTIN (`00084_gst_credit_gstin`), refuses an export with no GSTIN chosen in a two-GSTIN state, and adds `creditReview`; #118 lists every registration (historical ones too), returns per GSTIN with the documents' recorded GSTIN, and lists the holds. Resolving `gst.go` and `gst_credit.go`: keep #118's per-GSTIN scope and holds, and take #117's per-GSTIN opening credit in place of #118's "state opening credit held when the state has two registrations". `gst.tsx` and `lib/finance.ts` follow the same split. Then run `TestGSTOneRegistration` and #117's `gst_credit_gstin` test together.
+- **#117 against main.** #117 also conflicts with main itself (#111 master identity: `master_identity_db_test.go`, `customers.go`, `suppliers.go`, `items.go`, `contract_db_test.go`, `harness_test.go`, `drill_test.go`, `masters_db_test.go`). That is #117's own merge.
+- Other shared files with #117 (textual, keep both): `codes/voucher.go`, `masters/parties.go`, `parties.tsx`, `sales/invoices.go`, `pos/sales.go`, list views, `finance/journals.go`, `payments.go`, `regression/flows_test.go`, `readiness_db_test.go`.
 - Regenerated: `docs/API_ROUTES.md`, `docs/MODULES.md`. New package `internal/listcols` (shared libraries).
 
 ## Tests run locally (synthetic PostgreSQL 16)
