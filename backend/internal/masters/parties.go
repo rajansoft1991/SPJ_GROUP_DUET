@@ -26,6 +26,7 @@ import (
 	"spjerp/internal/audit"
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/tax"
 )
 
@@ -356,12 +357,21 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
 		return
 	}
+	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
+	if err != nil {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+			"idempotencyKey": "This party needs a safe request identity. Reload the page and try again.",
+		})
+		return
+	}
+	key := &k
 	q := begin(r)
 	id, err := uuid.NewV7()
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
+	status := http.StatusCreated
 	err = h.tx(q, func(tx pgx.Tx) error {
 		can, err := q.rightsOn(tx, ResParty)
 		if err != nil {
@@ -369,6 +379,25 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 		}
 		if !can.Create {
 			return forbidden("A party is one record for every company of the group, so adding one needs the right to add parties given at the group.")
+		}
+		held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+		if err != nil {
+			return err
+		}
+		if held {
+			replay, err := idem.Load(q.ctx, tx, q.company, *key)
+			if err != nil {
+				return err
+			}
+			if replay == "" {
+				return errors.New("the earlier party left no answer")
+			}
+			parsed, err := uuid.Parse(replay)
+			if err != nil {
+				return err
+			}
+			id, status = parsed, http.StatusOK
+			return tx.QueryRow(q.ctx, `SELECT code FROM parties WHERE id = $1`, id).Scan(&code)
 		}
 		if pan != "" {
 			if owner, err := panOwner(q, tx, pan, nil); err != nil {
@@ -419,13 +448,13 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 			details["gstins"] = gl
 		}
 		q.auditParty(tx, "created", id.String(), details)
-		return nil
+		return idem.Save(q.ctx, tx, q.company, *key, id.String())
 	})
 	if err != nil {
 		replyParty(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "code": code})
+	httpx.JSON(w, status, map[string]any{"id": id, "code": code})
 }
 
 // resubmit sends a party back for approval, by the person making the change.

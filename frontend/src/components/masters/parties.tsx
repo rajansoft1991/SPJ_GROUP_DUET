@@ -21,6 +21,7 @@ import { AdminPage, Loaded, Segmented, fieldErrors, formError } from "@/componen
 import { rightsLabel } from "./dashboard";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 
 /**
  * PARTY-01: one party list for every company of the group. One party per PAN; each GST registration
@@ -280,13 +281,17 @@ type Reg = { gstin: string; validFrom: string };
 
 function NewPartyDialog({ onClose }: { onClose: () => void }) {
   const { call, refresh } = useMastersCall();
+  const identity = useRequestIdentity();
   const [code, setCode] = useState("");
   const [legalName, setLegalName] = useState("");
   const [tradeName, setTradeName] = useState("");
   const [pan, setPan] = useState("");
   const [regs, setRegs] = useState<Reg[]>([]);
   const save = useMutation({
-    mutationFn: () => call<{ id: string; code: string }>("parties", "POST", { code, legalName, tradeName, pan, gstins: regs }),
+    mutationFn: () => {
+      assertRequestIdentity(true, identity.key);
+      return call<{ id: string; code: string }>("parties", "POST", { code, legalName, tradeName, pan, gstins: regs }, { "Idempotency-Key": identity.key });
+    },
     onSuccess: (r) => {
       toast.success(`${legalName} added as ${r.code}. A master approver approves it next.`);
       refresh();
