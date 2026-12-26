@@ -179,10 +179,13 @@ func TestF51PostingPaths(t *testing.T) {
 	}
 
 	beforeOrd := count(`SELECT count(*) FROM production_orders`)
-	refuse("production unmapped", "POST", base+"/manufacturing/production", map[string]any{
+	st, b = call(t, cl, ts.URL, "POST", base+"/manufacturing/production", map[string]any{
 		"branchId": unm, "itemId": item, "qty": "1", "date": today,
 		"lines": []map[string]any{{"itemId": comp, "qty": "1"}},
-	})
+	}, map[string]string{"Idempotency-Key": uuid.NewString()})
+	if st != 422 || !strings.Contains(string(b), "branch_not_ready") {
+		t.Fatalf("production unmapped: %d %s, want 422 branch_not_ready", st, b)
+	}
 	if count(`SELECT count(*) FROM production_orders`) != beforeOrd {
 		t.Fatal("refused production order left a row")
 	}

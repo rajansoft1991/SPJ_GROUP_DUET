@@ -609,10 +609,14 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, http.StatusForbidden, "forbidden", "You may not make production orders at this branch.")
 		return
 	}
-	var key *uuid.UUID
-	if k, err := uuid.Parse(r.Header.Get("Idempotency-Key")); err == nil {
-		key = &k
+	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
+	if err != nil {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+			"idempotencyKey": "This production order needs a safe request identity. Reload the page and try again.",
+		})
+		return
 	}
+	key := &k
 	id, err := uuid.NewV7()
 	if err != nil {
 		httpx.Internal(w, r, err)

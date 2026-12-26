@@ -242,13 +242,11 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 		bad["sessionId"] = "Open a cash session first: the money goes back from its drawer."
 	}
 	var key *uuid.UUID
-	if strings.TrimSpace(in.IdempotencyKey) != "" {
-		k, err := uuid.Parse(in.IdempotencyKey)
-		if err != nil {
-			bad["idempotencyKey"] = "This return needs a safe request identity. Close this window and try again."
-		} else {
-			key = &k
-		}
+	k, err := uuid.Parse(strings.TrimSpace(in.IdempotencyKey))
+	if err != nil {
+		bad["idempotencyKey"] = "This return needs a safe request identity. Close this window and try again."
+	} else {
+		key = &k
 	}
 	reason := strings.TrimSpace(in.Reason)
 	if httpx.CharCount(reason) < 3 || httpx.CharCount(reason) > 200 {
