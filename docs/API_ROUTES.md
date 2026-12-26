@@ -460,7 +460,7 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/reports/gst/opening-credit` | mfa-ready | company | yes | not yet | components/finance/gst.tsx |
 | GET | `/c/{companyID}/reports/inventory` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
 | GET | `/c/{companyID}/reports/inventory/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
-| GET | `/c/{companyID}/reports/mis` | mfa-ready | company | in handler or none | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
+| GET | `/c/{companyID}/reports/mis` | mfa-ready | company | in handler or none | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx, components/reports/mis.tsx |
 | GET | `/c/{companyID}/reports/payable-ageing` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx, components/reports/consolidated.tsx |
 | GET | `/c/{companyID}/reports/payable-ageing/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
 | GET | `/c/{companyID}/reports/purchase` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx, components/reports/consolidated.tsx |

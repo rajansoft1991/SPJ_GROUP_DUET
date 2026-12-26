@@ -31,7 +31,7 @@ export function MisReportView() {
   if (get("from")) query.set("from", get("from"));
   if (get("to")) query.set("to", get("to"));
   if (!branchId && get("branch")) query.set("branch", get("branch"));
-  const res = useReport<MisResponse>(`mis${query.size ? `?${query}` : ""}`);
+  const res = useReport<MisResponse>(`mis?${query}`);
   const d = res.data;
   return (
     <ReportsPage resource="reports.sales" title="MIS by month" description="Sales and purchases by month, less notes, and the spread between them." crumbs={[{ label: "MIS by month" }]}>
