@@ -63,32 +63,46 @@ func loadOpeningCredit(q *req, tx pgx.Tx, g gstQuery) (*openingCredit, time.Time
 }
 
 // pastCreditHold is true when an earlier unresolved entry can change this month's
-// carried-forward credit. GSTR-1 of a later clean month does not use that hold.
+// carried-forward credit. The scan starts at the selected registration's opening
+// credit when that credit is the start of this return. Vouchers before that date
+// are not part of the calculation. GSTR-1 of a later clean month does not use that hold.
 func pastCreditHold(q *req, tx pgx.Tx, g gstQuery) (bool, error) {
-	return pastBlankGSTIN(q, tx, g, g.from)
+	opening, from, _, _, err := loadOpeningCredit(q, tx, g)
+	if err != nil {
+		return false, err
+	}
+	since := time.Time{}
+	if opening != nil && !from.IsZero() && !from.After(g.from) {
+		since = from
+	}
+	return pastBlankGSTIN(q, tx, g, since, g.from)
 }
 
-func pastBlankGSTIN(q *req, tx pgx.Tx, g gstQuery, before time.Time) (bool, error) {
+func pastBlankGSTIN(q *req, tx pgx.Tx, g gstQuery, since, before time.Time) (bool, error) {
 	if before.IsZero() {
 		return false, nil
+	}
+	var sinceArg any
+	if !since.IsZero() {
+		sinceArg = since
 	}
 	var n int
 	err := tx.QueryRow(q.ctx, `
 		SELECT count(*) FROM (
-		  SELECT 1 FROM sales_invoices WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND invoice_date < $1 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM sales_invoices WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND invoice_date < $1 AND ($4::date IS NULL OR invoice_date >= $4) AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM purchase_bills WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND bill_date < $1 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM purchase_bills WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND bill_date < $1 AND ($4::date IS NULL OR bill_date >= $4) AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM notes WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND note_date < $1 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM notes WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND note_date < $1 AND ($4::date IS NULL OR note_date >= $4) AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM pos_sales WHERE company_id = $2 AND status = 'posted' AND sale_date < $1 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM pos_sales WHERE company_id = $2 AND status = 'posted' AND sale_date < $1 AND ($4::date IS NULL OR sale_date >= $4) AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM pos_returns WHERE company_id = $2 AND status = 'posted' AND return_date < $1 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM pos_returns WHERE company_id = $2 AND status = 'posted' AND return_date < $1 AND ($4::date IS NULL OR return_date >= $4) AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
 		  UNION ALL
 		  SELECT 1 FROM stock_docs WHERE company_id = $2 AND kind = 'transfer' AND supply_type = 'inter' AND status = 'posted' AND deleted_at IS NULL
-		    AND ((doc_date < $1 AND branch_id = ANY($3) AND COALESCE(from_gstin, '') = '')
-		      OR (received_date < $1 AND to_branch_id = ANY($3) AND COALESCE(to_gstin, '') = ''))
-		) x`, before, q.company, g.branches).Scan(&n)
+		    AND ((doc_date < $1 AND ($4::date IS NULL OR doc_date >= $4) AND branch_id = ANY($3) AND COALESCE(from_gstin, '') = '')
+		      OR (received_date < $1 AND ($4::date IS NULL OR received_date >= $4) AND to_branch_id = ANY($3) AND COALESCE(to_gstin, '') = ''))
+		) x`, before, q.company, g.branches, sinceArg).Scan(&n)
 	return n > 0, err
 }
 
