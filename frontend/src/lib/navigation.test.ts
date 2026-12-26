@@ -31,10 +31,10 @@ const keys = (groups: { items: { key: string; create?: boolean }[] }[], creates 
 const LEGACY = [
   "Sales:sales/quotations,sales/orders,sales/invoices,sales/credit-notes,sales/einvoices,sales/ewaybills,sales/customers",
   "Purchase:purchase/orders,purchase/receipts,purchase/bills,purchase/debit-notes,purchase/suppliers",
-  "Inventory:inventory/items,inventory/transfers,inventory/adjustments,inventory/ledger",
+  "Inventory:inventory/items,inventory/godowns,inventory/transfers,inventory/adjustments,inventory/ledger",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
-  "Finance:finance/journals,finance/day-book,finance/accounts,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
+  "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
   "HR:hr/employees,hr/attendance,hr/leave",
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
   "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated",
@@ -96,7 +96,7 @@ describe("one table of pages", () => {
       "masters.manufacturers", "masters.packing-sizes", "masters.products", "masters.parties",
     ]);
     expect(masters.items.filter((i) => i.scope === "company-master").map((i) => i.key)).toEqual(
-      ["sales.customers", "purchase.suppliers", "inventory.items", "manufacturing.boms", "finance.accounts"],
+      ["sales.customers", "purchase.suppliers", "inventory.items", "inventory.godowns", "manufacturing.boms", "finance.accounts", "finance.cost-centres"],
     );
   });
 });

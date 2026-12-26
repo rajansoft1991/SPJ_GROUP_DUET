@@ -12,7 +12,7 @@ import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
   CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, Handshake, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, PackageOpen, Percent, Receipt, Ruler,
   ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Tags, Trash2, Truck, Undo2, UserRound, Users,
-  Wallet, Warehouse, type LucideIcon,
+  Target, Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
 import { can, moduleEnabled } from "./permissions";
 import type { PermissionsResponse } from "./types";
@@ -168,6 +168,7 @@ export const DESTINATIONS: Destination[] = [
   d("purchase", "masters", "company-master", { key: "purchase.suppliers", title: "Suppliers", path: "purchase/suppliers", resource: "purchase.supplier", icon: Truck, description: "Supplier master with payment terms." }),
   // Inventory
   d("inventory", "masters", "company-master", { key: "inventory.items", title: "Items", path: "inventory/items", resource: "inventory.item", icon: Boxes, description: "Products, materials and services." }),
+  d("inventory", "masters", "company-master", { key: "inventory.godowns", title: "Godowns", path: "inventory/godowns", resource: "inventory.godown", icon: Warehouse, description: "Storage places and bins inside a branch." }),
   d("inventory", "registers", "branch", { key: "inventory.transfers", title: "Stock transfers", path: "inventory/transfers", resource: "inventory.stock_transfer", icon: ArrowLeftRight, description: "Move stock between branches and warehouses." }),
   d("inventory", "registers", "branch", { key: "inventory.adjustments", title: "Stock adjustments", path: "inventory/adjustments", resource: "inventory.stock_adjustment", icon: SlidersHorizontal, description: "Correct stock after counts or damage." }),
   d("inventory", "registers", "branch", { key: "inventory.ledger", title: "Stock ledger", path: "inventory/ledger", resource: "inventory.stock_ledger", icon: BookOpen, description: "Every stock movement by item and location." }),
@@ -182,6 +183,7 @@ export const DESTINATIONS: Destination[] = [
   d("finance", "registers", "branch", { key: "finance.journals", title: "Journal entries", path: "finance/journals", resource: "finance.journal", icon: BookOpen, description: "Manual and system postings to the ledger." }),
   d("finance", "registers", "branch", { key: "finance.daybook", title: "Day Book", path: "finance/day-book", resource: "finance.journal", icon: BookOpen, description: "Every voucher posted on a day or over a period, day by day." }),
   d("finance", "masters", "company-master", { key: "finance.accounts", title: "Chart of accounts", path: "finance/accounts", resource: "finance.account", icon: ListChecks, description: "Ledger accounts and groups." }),
+  d("finance", "masters", "company-master", { key: "finance.cost-centres", title: "Cost centres", path: "finance/cost-centres", resource: "finance.cost_centre", icon: Target, description: "Where income and costs are tracked inside the company." }),
   d("finance", "masters", "company", { key: "finance.years", title: "Financial years", path: "finance/years", resource: "finance.period", icon: CalendarDays, description: "Start any financial year from 2008 for this company. Close a year when it has ended." }),
   d("finance", "registers", "branch", { key: "finance.payments", title: "Payments and receipts", path: "finance/payments", resource: "finance.payment", icon: Banknote, description: "Money paid out and received." }),
   d("finance", "registers", "branch", { key: "finance.tds", title: "TDS register", path: "finance/tds", resource: "finance.payment", icon: Percent, description: "Tax deducted on payments to suppliers, by section." }),

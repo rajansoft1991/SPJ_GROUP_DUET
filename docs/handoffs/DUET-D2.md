@@ -18,7 +18,7 @@
 | D2.2 | Catalogue completeness and common ledger narrowing | Catalogues built (migration 00091, local until 00090 is on main); ledger narrowing open |
 | D2.3 | Party addresses, geography, contacts, identity validation, attachments | Built (migration 00092, local until 00090 is on main) |
 | D2.4 | Product settings, manufacturers and packs, negative stock, Stop Billing and loose sale screens | Settings built (migration 00093, local until 00090 is on main); outward picker and loose-pack opening wait for Cursor's stock contract |
-| D2.5 | Godown and bin, cost centre, DC and GT, bank reconciliation, registers and reports, common sample journey | Planned |
+| D2.5 | Godown and bin, cost centre, DC and GT, bank reconciliation, registers and reports, common sample journey | Sample journey test and godown/bin and cost centre masters built (migration 00094, local until 00090 is on main); DC/GT documents and stock by godown wait for Cursor's stock and numbering contract |
 | D2.6 | Form and View List standards (T09–T11, T24–T38) | Planned |
 | D2.7 | Evidence, CI, handoff | Planned |
 

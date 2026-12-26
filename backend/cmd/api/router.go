@@ -30,6 +30,7 @@ import (
 	"spjerp/internal/notes"
 	"spjerp/internal/opscope"
 	"spjerp/internal/orders"
+	"spjerp/internal/places"
 	"spjerp/internal/pos"
 	"spjerp/internal/purchase"
 	"spjerp/internal/readiness"
@@ -57,6 +58,7 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 	engine := authz.NewEngine(pool)
 	authzH := authz.NewHandler(engine, authSvc)
 	navH := navigation.New(pool, engine)
+	placesH := places.New(pool) // Duet D2.5: godowns, bins, cost centres
 	adminH := admin.NewHandler(pool, engine, authSvc)
 	salesH := sales.NewHandler(pool, mail.New(cfg))
 	purchaseH := purchase.NewHandler(pool)
@@ -198,6 +200,7 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 							backupH.Routes(r)
 							recycleH.Routes(r)
 							mastersH.Routes(r)
+							placesH.Routes(r)
 						})
 						r.Route("/g/{groupID}", func(r chi.Router) {
 							r.Use(engine.GroupScope)

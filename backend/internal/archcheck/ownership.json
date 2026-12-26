@@ -141,6 +141,7 @@
   "internal/masters": "masters",
   "internal/notes": "trade-documents",
   "internal/navigation": "identity",
+  "internal/places": "masters",
   "internal/opscope": "identity",
   "internal/orders": "trade-documents",
   "internal/pdfdoc": "shared-libraries",
@@ -286,7 +287,10 @@
   "party_contacts": "masters",
   "party_attachments": "masters",
   "product_manufacturers": "masters",
-  "product_manufacturer_packs": "masters"
+  "product_manufacturer_packs": "masters",
+  "godowns": "masters",
+  "godown_bins": "masters",
+  "cost_centres": "masters"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -350,6 +354,7 @@
   "components/inventory": "inventory",
   "components/manufacturing": "inventory",
   "components/masters": "masters",
+  "components/places": "masters",
   "components/notes": "trade-documents",
   "components/orders": "trade-documents",
   "components/payroll": "hr",
@@ -1156,6 +1161,7 @@
    "to": "organisation",
    "via": "company, branch and business type context",
    "tables": [
+    "branches",
     "companies",
     "company_groups"
    ]
