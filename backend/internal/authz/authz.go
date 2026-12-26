@@ -343,6 +343,19 @@ func (p *PermissionSet) Can(resource string, a Action) bool {
 	return p.Grants[resource]&a == a
 }
 
+// CanSeeSaved reports whether the caller may still read a document already saved at branch.
+// A create replay returns that saved result only while present read or create scope covers it.
+// A nil type means the document has no type of business. A zero branch is company-common.
+func (p *PermissionSet) CanSeeSaved(resource string, branch uuid.UUID, typ *uuid.UUID) bool {
+	if branch == uuid.Nil {
+		return p.Can(resource, Read) || p.Can(resource, Create)
+	}
+	if typ != nil && *typ != uuid.Nil {
+		return p.CanAtType(resource, Read, branch, *typ) || p.CanAtType(resource, Create, branch, *typ)
+	}
+	return p.CanAt(resource, Read, branch) || p.CanAt(resource, Create, branch)
+}
+
 // untypedAt reports whether a grant that covers every type allows the action at a branch.
 func (p *PermissionSet) untypedAt(resource string, a Action, branch uuid.UUID) bool {
 	return p.Can(resource, a) || p.BranchGrants[branch][resource]&a == a

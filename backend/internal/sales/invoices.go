@@ -310,6 +310,13 @@ func (h *Handler) createInvoice(w http.ResponseWriter, r *http.Request) {
 				if err != nil {
 					return false, err
 				}
+				var branch, typ uuid.UUID
+				if err := tx.QueryRow(q.ctx, `SELECT branch_id, business_type_id FROM sales_invoices WHERE id = $1`, id).Scan(&branch, &typ); err != nil {
+					return false, err
+				}
+				if !q.perms.CanSeeSaved(resInvoice, branch, &typ) {
+					return false, forbidden("You cannot read this invoice.")
+				}
 				status = http.StatusOK
 				return true, idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 			}
@@ -355,7 +362,17 @@ func (h *Handler) createInvoice(w http.ResponseWriter, r *http.Request) {
 			if err := idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r)); err != nil {
 				return err
 			}
-			return tx.QueryRow(q.ctx, `SELECT id FROM sales_invoices WHERE idempotency_key = $1`, *key).Scan(&id)
+			if err := tx.QueryRow(q.ctx, `SELECT id FROM sales_invoices WHERE idempotency_key = $1`, *key).Scan(&id); err != nil {
+				return err
+			}
+			var branch, typ uuid.UUID
+			if err := tx.QueryRow(q.ctx, `SELECT branch_id, business_type_id FROM sales_invoices WHERE id = $1`, id).Scan(&branch, &typ); err != nil {
+				return err
+			}
+			if !q.perms.CanSeeSaved(resInvoice, branch, &typ) {
+				return forbidden("You cannot read this invoice.")
+			}
+			return nil
 		})
 	}
 	if err != nil {

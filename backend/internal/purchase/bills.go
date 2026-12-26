@@ -393,6 +393,13 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 				if err != nil {
 					return false, err
 				}
+				var branch, typ uuid.UUID
+				if err := tx.QueryRow(q.ctx, `SELECT branch_id, business_type_id FROM purchase_bills WHERE id = $1`, id).Scan(&branch, &typ); err != nil {
+					return false, err
+				}
+				if !q.perms.CanSeeSaved(resBill, branch, &typ) {
+					return false, forbidden("You cannot read this bill.")
+				}
 				status = http.StatusOK
 				return true, idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 			}

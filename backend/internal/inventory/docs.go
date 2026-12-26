@@ -378,6 +378,13 @@ func (d *docs) create(w http.ResponseWriter, r *http.Request) {
 				if err != nil {
 					return false, err
 				}
+				var branch uuid.UUID
+				if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM stock_docs WHERE id = $1`, id).Scan(&branch); err != nil {
+					return false, err
+				}
+				if !q.perms.CanSeeSaved(d.k.resource, branch, nil) {
+					return false, forbidden("You cannot read this stock document.")
+				}
 				status = http.StatusOK
 				return true, idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 			}

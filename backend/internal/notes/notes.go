@@ -304,6 +304,13 @@ func (h *Handler) create(k *kind) http.HandlerFunc {
 					if kind != k.key {
 						return false, idem.ErrOtherTarget
 					}
+					var branch uuid.UUID
+					if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM notes WHERE id = $1`, id).Scan(&branch); err != nil {
+						return false, err
+					}
+					if !q.perms.CanSeeSaved(k.resource, branch, nil) {
+						return false, forbidden("You cannot read this note.")
+					}
 					status = http.StatusOK
 					return true, idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 				}

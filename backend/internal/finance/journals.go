@@ -399,7 +399,21 @@ func (h *Handler) createJournal(w http.ResponseWriter, r *http.Request) {
 	}
 	status := http.StatusCreated
 	find := func(tx pgx.Tx) error {
-		return tx.QueryRow(q.ctx, `SELECT id FROM journal_entries WHERE idempotency_key = $1`, *key).Scan(&id)
+		if err := tx.QueryRow(q.ctx, `SELECT id FROM journal_entries WHERE idempotency_key = $1`, *key).Scan(&id); err != nil {
+			return err
+		}
+		var branch *uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM journal_entries WHERE id = $1`, id).Scan(&branch); err != nil {
+			return err
+		}
+		at := uuid.Nil
+		if branch != nil {
+			at = *branch
+		}
+		if !q.perms.CanSeeSaved(resJournal, at, nil) {
+			return forbidden("You cannot read this journal entry.")
+		}
+		return nil
 	}
 	err = h.tx(q, resJournal, authz.Create, func(tx pgx.Tx) error {
 		if key != nil { // a repeated submit returns the voucher the first one made

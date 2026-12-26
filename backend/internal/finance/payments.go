@@ -417,7 +417,17 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 	}
 	status := http.StatusCreated
 	find := func(tx pgx.Tx) error {
-		return tx.QueryRow(q.ctx, `SELECT id FROM payments WHERE idempotency_key = $1`, *key).Scan(&id)
+		if err := tx.QueryRow(q.ctx, `SELECT id FROM payments WHERE idempotency_key = $1`, *key).Scan(&id); err != nil {
+			return err
+		}
+		var branch uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM payments WHERE id = $1`, id).Scan(&branch); err != nil {
+			return err
+		}
+		if !q.perms.CanSeeSaved(resPayment, branch, nil) {
+			return forbidden("You cannot read this payment.")
+		}
+		return nil
 	}
 	err = h.tx(q, resPayment, authz.Create, func(tx pgx.Tx) error {
 		if key != nil { // a repeated submit returns what the first one made

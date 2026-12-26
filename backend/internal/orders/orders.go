@@ -389,6 +389,14 @@ func (h *Handler) create(k *kind) http.HandlerFunc {
 					if kind != k.key {
 						return false, idem.ErrOtherTarget
 					}
+					var branch uuid.UUID
+					var typ *uuid.UUID
+					if err := tx.QueryRow(q.ctx, `SELECT branch_id, business_type_id FROM orders WHERE id = $1`, id).Scan(&branch, &typ); err != nil {
+						return false, err
+					}
+					if !q.perms.CanSeeSaved(k.resource, branch, typ) {
+						return false, forbidden("You cannot read this order.")
+					}
 					status = http.StatusOK
 					return true, idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 				}
