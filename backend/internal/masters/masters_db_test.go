@@ -145,6 +145,16 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
+func needsRequestIdentity(path string) bool {
+	p := strings.Split(path, "?")[0]
+	for _, suffix := range []string{"/inventory/adjustments", "/inventory/transfers"} {
+		if strings.HasSuffix(p, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // call sends one request as a user and decodes the JSON answer.
 func (w *world) call(user string, method string, company uuid.UUID, path string, body any) (int, map[string]any) {
 	w.t.Helper()
@@ -155,6 +165,9 @@ func (w *world) call(user string, method string, company uuid.UUID, path string,
 	r := httptest.NewRequest(method, "/c/"+company.String()+path, bytes.NewReader(raw))
 	if body != nil {
 		r.Header.Set("Content-Type", "application/json")
+	}
+	if method == http.MethodPost && needsRequestIdentity(path) {
+		r.Header.Set("Idempotency-Key", uuid.NewString())
 	}
 	r = r.WithContext(auth.WithPrincipal(r.Context(), &auth.Principal{UserID: w.users[user]}))
 	rec := httptest.NewRecorder()

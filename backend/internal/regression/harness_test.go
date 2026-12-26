@@ -486,11 +486,8 @@ func (c *client) do(method, path string, body any) (int, []byte) {
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)
 	}
-	if method == "POST" {
-		p := strings.Split(path, "?")[0]
-		if strings.HasSuffix(p, "/finance/journals") || strings.HasSuffix(p, "/finance/payments") {
-			req.Header.Set("Idempotency-Key", uuid.NewString())
-		}
+	if method == "POST" && needsRequestIdentity(path) {
+		req.Header.Set("Idempotency-Key", uuid.NewString())
 	}
 	if c.branch != "" {
 		req.Header.Set("X-Branch-ID", c.branch)
@@ -524,6 +521,23 @@ func (c *client) raw(method, path string, body any) (int, []byte, string) {
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, out, resp.Header.Get("Content-Type")
+}
+
+func needsRequestIdentity(path string) bool {
+	p := strings.Split(path, "?")[0]
+	for _, suffix := range []string{
+		"/finance/journals", "/finance/payments",
+		"/sales/invoices", "/purchase/bills",
+		"/sales/quotations", "/sales/orders", "/purchase/orders",
+		"/sales/credit-notes", "/purchase/debit-notes",
+		"/purchase/receipts",
+		"/inventory/adjustments", "/inventory/transfers",
+	} {
+		if strings.HasSuffix(p, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // callKey sends a request with an Idempotency-Key and returns the status and body.
