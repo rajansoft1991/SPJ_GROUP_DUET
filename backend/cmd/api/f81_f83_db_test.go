@@ -365,6 +365,9 @@ func TestF83MixedLoad(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+u.access)
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 		req.Header.Set("X-Fiscal-Year", fy)
+		if method == "POST" && (strings.HasSuffix(path, "/finance/journals") || strings.HasSuffix(path, "/finance/payments")) {
+			req.Header.Set("Idempotency-Key", uuid.NewString())
+		}
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}

@@ -486,6 +486,12 @@ func (c *client) do(method, path string, body any) (int, []byte) {
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)
 	}
+	if method == "POST" {
+		p := strings.Split(path, "?")[0]
+		if strings.HasSuffix(p, "/finance/journals") || strings.HasSuffix(p, "/finance/payments") {
+			req.Header.Set("Idempotency-Key", uuid.NewString())
+		}
+	}
 	if c.branch != "" {
 		req.Header.Set("X-Branch-ID", c.branch)
 	}
