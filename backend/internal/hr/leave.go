@@ -383,13 +383,41 @@ func (h *Handler) createLeave(w http.ResponseWriter, r *http.Request) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", bad)
 		return
 	}
+	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
+	if err != nil {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+			"idempotencyKey": "This leave request needs a safe request identity. Reload the page and try again.",
+		})
+		return
+	}
+	key := &k
 	id, err := uuid.NewV7()
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
+	status := http.StatusCreated
 	var days int64 // tenths
 	err = h.tx(q, resLeave, authz.Create, func(tx pgx.Tx) error {
+		held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+		if err != nil {
+			return err
+		}
+		if held {
+			replay, err := idem.Load(q.ctx, tx, q.company, *key)
+			if err != nil {
+				return err
+			}
+			if replay == "" {
+				return errors.New("the earlier leave request left no answer")
+			}
+			parsed, err := uuid.Parse(replay)
+			if err != nil {
+				return err
+			}
+			id, status = parsed, http.StatusOK
+			return tx.QueryRow(q.ctx, `SELECT (days * 10)::bigint FROM leave_requests WHERE id = $1`, id).Scan(&days)
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, from); err != nil {
 			return err
 		}
@@ -402,7 +430,7 @@ func (h *Handler) createLeave(w http.ResponseWriter, r *http.Request) {
 		var branch uuid.UUID
 		var name string
 		var employed bool
-		err := tx.QueryRow(q.ctx, `SELECT branch_id, name, joining_date <= $2 AND (leaving_date IS NULL OR leaving_date >= $3)
+		err = tx.QueryRow(q.ctx, `SELECT branch_id, name, joining_date <= $2 AND (leaving_date IS NULL OR leaving_date >= $3)
 			FROM employees WHERE id = $1`, employeeID, from, to).Scan(&branch, &name, &employed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return invalid(map[string]string{"employeeId": "Choose the employee."})
@@ -465,13 +493,13 @@ func (h *Handler) createLeave(w http.ResponseWriter, r *http.Request) {
 		}
 		q.audit(tx, "hr.leave_requested", "leave_request", id.String(), map[string]any{
 			"employee": name, "type": typeName, "from": from.Format(tax.DateLayout), "to": to.Format(tax.DateLayout), "days": tenths(days)})
-		return nil
+		return idem.Save(q.ctx, tx, q.company, *key, id.String())
 	})
 	if err != nil {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "days": tenths(days)})
+	httpx.JSON(w, status, map[string]any{"id": id, "days": tenths(days)})
 }
 
 type leaveRow struct {
