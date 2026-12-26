@@ -160,6 +160,9 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 				err = h.toSalesOrder(q, tx, id, newID, docDate)
 			case salesOrder:
 				target.Type = "sales_invoice"
+				if err := salesBillingHold(q, tx, id, s.branch); err != nil {
+					return err
+				}
 				err = h.toInvoice(q, tx, id, newID, docDate, docDate.AddDate(0, 0, p.CreditDays))
 			default:
 				target.Type = "purchase_bill"
@@ -190,6 +193,23 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 		}
 		httpx.JSON(w, status, target)
 	}
+}
+
+// salesBillingHold refuses a new sales invoice from an order while billing is held (DUET-FIX-02):
+// the company or the order's branch has All Billing turned off, or a product on the order's lines
+// has Stop Billing on. It runs before the draft is written, so a hold leaves no invoice row. A
+// retry of a conversion already made returns that invoice without coming here.
+func salesBillingHold(q *req, tx pgx.Tx, order, branch uuid.UUID) error {
+	var hold *string
+	if err := tx.QueryRow(q.ctx, `SELECT billing_hold($1, $2,
+		COALESCE((SELECT array_agg(item_id) FROM order_lines WHERE order_id = $3 AND item_id IS NOT NULL), '{}'))`,
+		q.company, branch, order).Scan(&hold); err != nil {
+		return err
+	}
+	if hold != nil {
+		return conflict("billing_held", *hold)
+	}
+	return nil
 }
 
 // sameConversion refuses a retry whose date or supplier invoice is not the one already saved.
