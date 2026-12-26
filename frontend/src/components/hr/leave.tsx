@@ -287,8 +287,12 @@ function LeaveDialog({ types, onClose }: { types: LeaveType[]; onClose: () => vo
   });
   const [halfDay, setHalfDay] = useState(false);
   const [reason, setReason] = useState("");
+  const identity = useRequestIdentity();
   const save = useMutation({
-    mutationFn: () => call<{ id: string; days: string }>("leave", "POST", { employeeId, typeId, fromDate, toDate: halfDay ? fromDate : toDate, halfDay, reason }),
+    mutationFn: () => {
+      assertRequestIdentity(true, identity.key);
+      return call<{ id: string; days: string }>("leave", "POST", { employeeId, typeId, fromDate, toDate: halfDay ? fromDate : toDate, halfDay, reason }, { "Idempotency-Key": identity.key });
+    },
     onSuccess: ({ days }) => {
       toast.success(`Leave request for ${formatDays(days)} ${days === "1.0" ? "day" : "days"} added.`);
       refresh();
