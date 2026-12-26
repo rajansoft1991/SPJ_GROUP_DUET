@@ -106,6 +106,20 @@ func TestRewriteLegacy(t *testing.T) {
 	}
 }
 
+func TestPreflightRewrite(t *testing.T) {
+	if issues := PreflightRewrite([]string{"HOMB/2627/0001", "HOMBSI2627000002"}); len(issues) != 0 {
+		t.Fatalf("clean set: %+v", issues)
+	}
+	issues := PreflightRewrite([]string{"HOMB/2627/0001", "HOMBSI2627000001"})
+	if len(issues) == 0 {
+		t.Fatal("a rewrite onto a stored number was not reported")
+	}
+	issues = PreflightRewrite([]string{"HOMB/2627/0000"})
+	if len(issues) == 0 || issues[0].Problem == "" {
+		t.Fatal("serial zero was not reported")
+	}
+}
+
 func TestCurrentNoteNumbersAreSeventeen(t *testing.T) {
 	if len("HOMB/CN/2627/0001") != 17 || len("HOMB/DN/2627/0001") != 17 {
 		t.Fatal("current note numbers")

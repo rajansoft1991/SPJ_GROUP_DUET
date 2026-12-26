@@ -157,6 +157,58 @@ func formatRewrite(branch, typ, fy, serial string) (string, bool) {
 	return got, true
 }
 
+// RewriteIssue is one stored number and the number a rewrite would give it.
+type RewriteIssue struct {
+	Old, New, Problem string
+}
+
+// PreflightRewrite compares every candidate with the numbers already stored.
+// It writes nothing. A collision, a zero serial, or a number the e-document check rejects is reported.
+func PreflightRewrite(stored []string) []RewriteIssue {
+	seenNew := map[string]string{}
+	have := map[string]bool{}
+	for _, n := range stored {
+		have[strings.ToUpper(strings.TrimSpace(n))] = true
+	}
+	var out []RewriteIssue
+	for _, raw := range stored {
+		old := strings.ToUpper(strings.TrimSpace(raw))
+		neu, changed := RewriteLegacy(old)
+		if !changed {
+			if serialZero(old) {
+				out = append(out, RewriteIssue{Old: old, New: old, Problem: "serial zero is not issued and is not rewritten"})
+			}
+			continue
+		}
+		issue := RewriteIssue{Old: old, New: neu}
+		if neu == "" || neu[0] == '0' || len(neu) > 16 {
+			issue.Problem = "the rewritten number cannot be reported on an e-document"
+		} else if prev, ok := seenNew[neu]; ok && prev != old {
+			issue.Problem = "two stored numbers rewrite to " + neu
+		} else if have[neu] && neu != old {
+			issue.Problem = "the rewritten number is already stored"
+		}
+		seenNew[neu] = old
+		if issue.Problem != "" {
+			out = append(out, issue)
+		}
+	}
+	return out
+}
+
+func serialZero(old string) bool {
+	for _, re := range []*regexp.Regexp{legacySale, legacyTagged, legacyPOS} {
+		m := re.FindStringSubmatch(old)
+		if m == nil {
+			continue
+		}
+		serial := m[len(m)-1]
+		n, err := strconv.Atoi(serial)
+		return err == nil && n == 0
+	}
+	return false
+}
+
 // VoucherExhausted reports whether the next serial cannot be issued.
 func VoucherExhausted(next int) bool {
 	return next > VoucherSerialMax

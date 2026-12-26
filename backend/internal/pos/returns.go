@@ -123,6 +123,7 @@ func (h *Handler) listReturns(w http.ResponseWriter, r *http.Request) {
 	counts := map[string]int{}
 	err := h.tx(q, resSale, authz.View, func(tx pgx.Tx) error {
 		where := ` WHERE ($1 = '' OR d.return_no ILIKE '%' || $1 || '%' OR x.sale_no ILIKE '%' || $1 || '%' OR d.customer_name ILIKE '%' || $1 || '%'
+			OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = d.company_id AND r.new_no = d.return_no AND r.old_no ILIKE '%' || $1 || '%')
 			  OR d.customer_phone LIKE '%' || $1 || '%')
 			AND ($2 = '' OR d.return_date >= $2::date) AND ($3 = '' OR d.return_date <= $3::date) AND ($4::uuid IS NULL OR d.branch_id = $4)
 			AND ($5::uuid IS NULL OR d.session_id = $5) AND ($6::uuid IS NULL OR d.sale_id = $6)`
