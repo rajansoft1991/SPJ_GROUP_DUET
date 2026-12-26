@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
 )
@@ -230,6 +231,14 @@ func (h *Handler) createAccount(w http.ResponseWriter, r *http.Request) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
 		return
 	}
+	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
+	if err != nil {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+			"idempotencyKey": "This account needs a safe request identity. Reload the page and try again.",
+		})
+		return
+	}
+	key := &k
 	q := begin(r)
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -237,7 +246,27 @@ func (h *Handler) createAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g, _ := ledger.GroupOf(in.Group)
+	status := http.StatusCreated
 	err = h.companyTx(q, func(tx pgx.Tx) error {
+		held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+		if err != nil {
+			return err
+		}
+		if held {
+			replay, err := idem.Load(q.ctx, tx, q.company, *key)
+			if err != nil {
+				return err
+			}
+			if replay == "" {
+				return errors.New("the earlier account left no answer")
+			}
+			parsed, err := uuid.Parse(replay)
+			if err != nil {
+				return err
+			}
+			id, status = parsed, http.StatusOK
+			return nil
+		}
 		if err := ensureChart(q, tx); err != nil {
 			return err
 		}
@@ -248,7 +277,7 @@ func (h *Handler) createAccount(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		q.audit(tx, "finance.account_created", "account", id.String(), map[string]any{"code": in.Code, "name": in.Name, "group": g.Name})
-		return nil
+		return idem.Save(q.ctx, tx, q.company, *key, id.String())
 	})
 	if duplicateCode(err) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
@@ -259,7 +288,7 @@ func (h *Handler) createAccount(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+	httpx.JSON(w, status, map[string]any{"id": id})
 }
 
 func (h *Handler) updateAccount(w http.ResponseWriter, r *http.Request) {

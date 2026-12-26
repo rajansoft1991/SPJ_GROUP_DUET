@@ -28,6 +28,7 @@ import { useCompany } from "@/components/shell/context";
 import { Balance, fieldErrors, FinancePage, formatDate, formError, Loaded, Segmented, useDebounced } from "./shared";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 
 type StatusFilter = "active" | "inactive" | "all";
 
@@ -278,6 +279,7 @@ function GroupRows({
 
 export function AccountDialog({ account, groups, branches = [], onClose }: { account: Account | null; groups: AccountGroup[]; branches?: { id: string; code: string; name: string }[]; onClose: () => void }) {
   const { call, refresh } = useFinanceCall();
+  const identity = useRequestIdentity();
   const [code, setCode] = useState(account?.code ?? "");
   const [name, setName] = useState(account?.name ?? "");
   const [group, setGroup] = useState(account?.group ?? "indirect_expenses");
@@ -303,7 +305,8 @@ export function AccountDialog({ account, groups, branches = [], onClose }: { acc
         if (cashBank) await call<void>(`accounts/${account.id}/bank`, "PUT", { ownerBranchId: ownerBranchId || null, operators });
         return;
       }
-      await call<{ id: string }>("accounts", "POST", body);
+      assertRequestIdentity(true, identity.key);
+      await call<{ id: string }>("accounts", "POST", body, { "Idempotency-Key": identity.key });
     },
     onSuccess: () => {
       toast.success(account ? `${name} saved.` : `${code} ${name} added.`);
