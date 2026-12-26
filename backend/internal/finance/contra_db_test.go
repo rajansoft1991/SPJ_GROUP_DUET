@@ -781,3 +781,36 @@ func TestRefundAdvance(t *testing.T) {
 		t.Fatalf("ageing advance after the refund was cancelled: %s", got)
 	}
 }
+
+// DUET-FIX 06: finance reports and their exports run to today at the latest (Indian time).
+func TestFinanceReportDatesNotFuture(t *testing.T) {
+	w := newVoucherWorld(t)
+	pool := gstPool(t)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `INSERT INTO role_permissions (role_id, resource_id, action_id)
+		SELECT ro.id, r.id, a.id FROM roles ro, resources r, actions a
+		 WHERE ro.group_id = (SELECT group_id FROM companies WHERE id = $1) AND ro.code = 'CONACC'
+		   AND r.code IN ('finance.bank', 'reports.finance', 'finance.account', 'finance.journal') AND a.code IN ('VIEW', 'READ', 'DOWNLOAD') ON CONFLICT DO NOTHING`, w.company); err != nil {
+		t.Fatal(err)
+	}
+	today := w.today.Format(tax.DateLayout)
+	tomorrow := w.today.AddDate(0, 0, 1).Format(tax.DateLayout)
+	paths := map[string]string{
+		"trial balance":       "/reports/finance/trial-balance?asOf=%s",
+		"trial balance CSV":   "/reports/finance/trial-balance/export?asOf=%s",
+		"profit and loss":     "/reports/finance/profit-loss?to=%s",
+		"account ledger":      "/finance/accounts/" + w.bank.String() + "/ledger?to=%s",
+		"account ledger CSV":  "/finance/accounts/" + w.bank.String() + "/ledger/export?to=%s",
+		"bank reconciliation": "/finance/bank?account=" + w.bank.String() + "&asOf=%s",
+		"bank CSV":            "/finance/bank/export?account=" + w.bank.String() + "&asOf=%s",
+		"day book":            "/finance/day-book?from=%s",
+	}
+	for name, p := range paths {
+		if st, body := w.raw(fmt.Sprintf(p, tomorrow)); st != 422 || !strings.Contains(body, "cannot be in the future") {
+			t.Fatalf("%s for tomorrow: %d %s", name, st, body)
+		}
+		if st, body := w.raw(fmt.Sprintf(p, today)); st != 200 {
+			t.Fatalf("%s for today: %d %s", name, st, body)
+		}
+	}
+}

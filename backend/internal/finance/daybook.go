@@ -99,9 +99,9 @@ func (h *Handler) readDayBook(q *req) (dayBookQuery, map[string]string) {
 	d := dayBookQuery{from: today, to: today, hideCancelled: v.Get("hideCancelled") == "1", nonAccounting: v.Get("nonAccounting") == "1"}
 	for k, p := range map[string]*time.Time{"from": &d.from, "to": &d.to} {
 		if s := v.Get(k); s != "" {
-			t, err := time.Parse(tax.DateLayout, s)
-			if err != nil {
-				bad[k] = "Use a date like 2026-04-01."
+			t, msg := tax.ParseReportDate(s, today)
+			if msg != "" {
+				bad[k] = msg
 				continue
 			}
 			*p = t

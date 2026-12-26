@@ -169,9 +169,26 @@ const DateLayout = "2006-01-02"
 var ist = time.FixedZone("IST", 5*3600+1800)
 
 // Today is the current date in India, at midnight UTC so it compares with dates read from the API.
-func Today() time.Time {
-	y, m, d := time.Now().In(ist).Date()
+func Today() time.Time { return TodayAt(time.Now()) }
+
+// TodayAt is the Indian calendar day of an instant, at midnight UTC like every business date.
+func TodayAt(t time.Time) time.Time {
+	y, m, d := t.In(ist).Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}
+
+// ParseReportDate reads the date a report or statement is as of, or runs to: a YYYY-MM-DD date
+// no later than today (Indian time). msg is what to tell the user when it is not; it is empty
+// when the date is good. Due dates, delivery dates and plans may lie ahead and do not use this.
+func ParseReportDate(s string, today time.Time) (d time.Time, msg string) {
+	d, err := time.Parse(DateLayout, s)
+	switch {
+	case err != nil:
+		return time.Time{}, "Use a date like 2026-04-01."
+	case d.After(today):
+		return time.Time{}, "The date cannot be in the future."
+	}
+	return d, ""
 }
 
 // BooksStart is the first date a document may carry. Rajan, 25 December 2026: entries from 2008.
