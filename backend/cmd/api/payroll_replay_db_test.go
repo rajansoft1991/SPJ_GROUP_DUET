@@ -102,13 +102,52 @@ func TestPayrollRunReplay(t *testing.T) {
 	}
 	base := "/c/" + co.String()
 	body := map[string]any{"branchId": br.String(), "month": "2026-11", "payDate": "2026-11-30"}
-	st, b := call(t, cl, ts.URL, "POST", base+"/payroll/runs", body, nil)
-	if st != http.StatusCreated {
-		t.Fatalf("create payroll: %d %s", st, b)
+	type outcome struct {
+		status int
+		body   []byte
 	}
+	start := make(chan struct{})
+	results := make(chan outcome, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			jar2, _ := cookiejar.New(nil)
+			cl2 := &http.Client{Jar: jar2}
+			if st, b := call(t, cl2, ts.URL, "POST", "/auth/login", map[string]string{"email": "admin.payrollreplay@example.invalid", "password": "Synthetic-Payroll-Replay-1"}, nil); st != 200 {
+				results <- outcome{st, b}
+				return
+			}
+			<-start
+			st, b := call(t, cl2, ts.URL, "POST", base+"/payroll/runs", body, nil)
+			results <- outcome{st, b}
+		}()
+	}
+	close(start)
 	var first map[string]any
-	if err := json.Unmarshal(b, &first); err != nil {
-		t.Fatal(err)
+	created := 0
+	for i := 0; i < 2; i++ {
+		got := <-results
+		if got.status != http.StatusOK && got.status != http.StatusCreated {
+			t.Fatalf("concurrent payroll: %d %s", got.status, got.body)
+		}
+		if got.status == http.StatusCreated {
+			created++
+		}
+		var row map[string]any
+		if err := json.Unmarshal(got.body, &row); err != nil {
+			t.Fatal(err)
+		}
+		if first == nil {
+			first = row
+		} else if row["id"] != first["id"] {
+			t.Fatalf("concurrent payroll: %v want %v", row, first)
+		}
+	}
+	if created != 1 {
+		t.Fatalf("concurrent payroll created %d runs", created)
+	}
+	st, b := call(t, cl, ts.URL, "POST", base+"/payroll/runs", body, nil)
+	if st != http.StatusOK {
+		t.Fatalf("payroll retry: %d %s", st, b)
 	}
 	st, b = call(t, cl, ts.URL, "POST", base+"/payroll/runs", body, nil)
 	if st != http.StatusOK {
@@ -127,5 +166,27 @@ func TestPayrollRunReplay(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("payroll retry wrote %d runs", n)
+	}
+	st, b = call(t, cl, ts.URL, "POST", base+"/payroll/runs", map[string]any{"branchId": br.String(), "month": "2026-11", "payDate": "2026-11-28"}, nil)
+	if st != http.StatusConflict {
+		t.Fatalf("different pay date: %d %s", st, b)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM payroll_runs WHERE company_id = $1 AND status <> 'cancelled'`, co).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("different pay date wrote %d runs", n)
+	}
+	run(`UPDATE payroll_runs SET status = 'cancelled', cancelled_at = now(), cancel_reason = 'synthetic predecessor' WHERE id = $1`, first["id"])
+	st, b = call(t, cl, ts.URL, "POST", base+"/payroll/runs", body, nil)
+	if st != http.StatusCreated {
+		t.Fatalf("payroll after cancel: %d %s", st, b)
+	}
+	var againID map[string]any
+	if err := json.Unmarshal(b, &againID); err != nil {
+		t.Fatal(err)
+	}
+	if againID["id"] == first["id"] {
+		t.Fatal("cancelled payroll was returned as the live run")
 	}
 }

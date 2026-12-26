@@ -1,6 +1,6 @@
 # F28 · Browser, API and network boundaries · PENDING
 
-**Status:** PENDING. F28 has no PASS and no FAIL. The production observation of 24 December 2026 below is not F28 proof and does not close F28. Closing F28 still needs an owner-approved HTTPS staging run with synthetic data only, the checklist below, an independent review, and Rajan's written decision. The [deferral](CONTINUITY.md#f28-staging-deferral) wording stays as it is.
+**Status:** PENDING. F28 has no PASS and no FAIL. Correction through PR #116 adds no staging claim. CSP, proxy request-IP evidence and cached sign-in responses stay open until an approved HTTPS staging run. App logout stays with Duet. The production observation of 24 December 2026 below is not F28 proof and does not close F28. Closing F28 still needs an owner-approved HTTPS staging run with synthetic data only, the checklist below, an independent review, and Rajan's written decision. The [deferral](CONTINUITY.md#f28-staging-deferral) wording stays as it is.
 
 ## Why
 

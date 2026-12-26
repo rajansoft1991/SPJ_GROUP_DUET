@@ -356,7 +356,8 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 // listWhere: $1..$5 are kind, search, from, to, branch.
 const listWhere = `o.kind = $1 AND o.deleted_at IS NULL
 	AND ($2 = '' OR o.order_no ILIKE '%' || $2 || '%' OR o.party->>'name' ILIKE '%' || $2 || '%'
-	     OR o.reference ILIKE '%' || $2 || '%' OR o.party->>'gstin' ILIKE $2 || '%')
+	     OR o.reference ILIKE '%' || $2 || '%' OR o.party->>'gstin' ILIKE $2 || '%'
+	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = o.company_id AND r.new_no = o.order_no AND r.old_no ILIKE '%' || $2 || '%'))
 	AND ($3 = '' OR o.order_date >= $3::date)
 	AND ($4 = '' OR o.order_date <= $4::date)
 	AND ($5::uuid IS NULL OR o.branch_id = $5)`

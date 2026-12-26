@@ -87,7 +87,7 @@ func TestGSTHandlerMonth(t *testing.T) {
 		VALUES ($1, $2, $3, 'HO01', 'Synthetic HO', 'branch', '{"state":"Jharkhand"}', '20AAAAA0000A1Z5')`, branch, company, loc)
 	exec(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $2, $3, $3)`, role, group, "GSTVIEW"+tag)
 	exec(`INSERT INTO role_permissions (role_id, resource_id, action_id)
-		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'reports.gst' AND a.code = 'VIEW'`, role)
+		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'reports.gst' AND a.code IN ('VIEW', 'DOWNLOAD')`, role)
 	exec(`INSERT INTO users (id, email, full_name, password_hash) VALUES ($1, $2, 'Synthetic GST', 'x')`, user, "gst"+tag+"@example.invalid")
 	exec(`INSERT INTO role_assignments (id, user_id, role_id, company_id) VALUES ($1, $2, $3, $4)`, uuid.New(), user, role, company)
 
@@ -140,5 +140,66 @@ func TestGSTHandlerMonth(t *testing.T) {
 	status, body = get("?month=March")
 	if status != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid month: %d %v, want 422", status, body)
+	}
+
+	loc2, branch2 := uuid.New(), uuid.New()
+	exec(`INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, 'BR02', 'Synthetic second', '{"state":"Jharkhand"}')`, loc2, group)
+	exec(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address, gstin)
+		VALUES ($1, $2, $3, 'BR02', 'Synthetic second', 'branch', '{"state":"Jharkhand"}', '20BBBBB0000B1Z5')`, branch2, company, loc2)
+	status, body = get("?month=2026-01&state=20")
+	if status != http.StatusOK || body["chooseGstin"] != true {
+		t.Fatalf("two registrations in one state: %d %v, want a GSTIN choice", status, body)
+	}
+	status, body = get("?month=2026-01&state=20&gstin=20AAAAA0000A1Z5")
+	if status != http.StatusOK || body["gstin"] != "20AAAAA0000A1Z5" || body["chooseGstin"] == true {
+		t.Fatalf("selected registration: %d %v", status, body)
+	}
+	status, body = get("?month=2026-01&state=20&gstin=20CCCCC0000C1Z5")
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("unknown registration: %d %v, want 422", status, body)
+	}
+	cust := uuid.New()
+	exec(`INSERT INTO customers (id, company_id, code, name, state_code) VALUES ($1, $2, 'GSTCU', 'Synthetic customer', '20')`, cust, company)
+	exec(`INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_no, invoice_date, due_date, customer_id, customer,
+		place_of_supply, supply_type, subtotal, cgst, sgst, igst, round_off, total, status, created_by, gstin)
+		SELECT $1, $2, $3, business_type_id, 'GST/2627/0001', '2026-01-15', '2026-01-15', $4, '{"name":"Synthetic customer"}',
+		       '20', 'intra', 1, 0, 0, 0, 0, 1, 'posted', $5, ''
+		  FROM company_business_types WHERE company_id = $2 AND is_primary`, uuid.New(), company, branch, cust, user)
+	exec(`SET session_replication_role = replica`)
+	exec(`UPDATE sales_invoices SET gstin = '' WHERE company_id = $1 AND invoice_no = 'GST/2627/0001'`, company)
+	exec(`SET session_replication_role = origin`)
+	status, body = get("?month=2026-01&state=20&gstin=20AAAAA0000A1Z5")
+	if status != http.StatusOK || body["creditReview"] != true {
+		t.Fatalf("unattributed January preview: %d %v, want 200 for review", status, body)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/c/"+company.String()+"/reports/gst/export?return=gstr1&month=2026-01&state=20&gstin=20AAAAA0000A1Z5", nil)
+	req = req.WithContext(auth.WithPrincipal(req.Context(), &auth.Principal{UserID: user}))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("unattributed January export: %d %s, want 409", rec.Code, rec.Body.String())
+	}
+	status, body = get("?month=2026-02&state=20&gstin=20AAAAA0000A1Z5")
+	if status != http.StatusOK {
+		t.Fatalf("unrelated February period: %d %v", status, body)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/c/"+company.String()+"/reports/gst/export?return=gstr1&month=2026-02&state=20&gstin=20AAAAA0000A1Z5", nil)
+	req = req.WithContext(auth.WithPrincipal(req.Context(), &auth.Principal{UserID: user}))
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("February GSTR-1 export kept the January hold: %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, "/c/"+company.String()+"/reports/gst/export?return=gstr3b&month=2026-02&state=20&gstin=20AAAAA0000A1Z5", nil)
+	req = req.WithContext(auth.WithPrincipal(req.Context(), &auth.Principal{UserID: user}))
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("February GSTR-3B export: %d %s, want 409 while January credit is unresolved", rec.Code, rec.Body.String())
+	}
+	exec(`UPDATE branches SET gstin = '20AAAAA0000A1Z5' WHERE id = $1`, branch2)
+	status, body = get("?month=2026-01&state=20")
+	if status != http.StatusOK || body["creditReview"] != true || body["reviewReason"] == "" {
+		t.Fatalf("one registration still does not assign a blank GSTIN: %d %v", status, body)
 	}
 }

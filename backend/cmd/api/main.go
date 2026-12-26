@@ -45,6 +45,9 @@ func run() error {
 	whileServing := flag.Bool("while-serving", false, "release: run even though the API is connected (only when it serves no business requests)")
 	codeCheck := flag.Bool("code-check", false, "list identity codes made under older rules and codes used twice in one scope (read-only, CODE-LOCK-01), then exit; exit status 1 when a code is used twice")
 	orgCheck := flag.Bool("org-check", false, "list companies without exactly one valid primary type of business (read-only, F16), then exit; exit status 1 when any is listed")
+	voucherPreflight := flag.Bool("voucher-preflight", false, "list stored voucher numbers whose rewrite would collide inside one company (read-only), then exit; exit status 1 when any is listed")
+	voucherCompany := flag.String("company", "", "voucher-preflight: the company id, or the company code when -group is also given")
+	voucherGroup := flag.String("group", "", "voucher-preflight: the group code, required with a company code")
 	mfaReset := flag.String("mfa-reset", "", "emergency recovery: remove two-step sign-in from the account with this email, sign it out everywhere and record it (needs -operator and -reason), then exit")
 	operator := flag.String("operator", "", "mfa-reset: the name of the person running it, recorded in the audit log")
 	auditReconcile := flag.Bool("audit-reconcile", false, "write the audit entries spooled while the audit trail could not be written into the audit log, then exit")
@@ -112,6 +115,9 @@ func run() error {
 	}
 	if *orgCheck {
 		return runOrgCheck(ctx, cfg.DatabaseURL)
+	}
+	if *voucherPreflight {
+		return runVoucherPreflight(ctx, cfg.DatabaseURL, *voucherGroup, *voucherCompany)
 	}
 	if *auditReconcile {
 		return runAuditReconcile(ctx, cfg)

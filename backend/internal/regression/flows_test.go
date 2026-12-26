@@ -280,7 +280,37 @@ func TestPR19_FinanceJournalsBankTDSAndGST(t *testing.T) {
 	gstSale(t, a, gc, gstBranch(t, a, gc, "Surat", "Gujarat", "395003", g1), "24")
 	st, body, ctype := a.raw("GET", co(gc)+"/reports/gst/export?return=gstr1&format=json&gstin="+g1+"&month="+monthOf(today()), nil)
 	if st != http.StatusOK || !strings.Contains(ctype, "json") || !strings.Contains(string(body), "b2b") || !strings.Contains(string(body), g1) {
+		t.Errorf("GSTR-1 JSON of a registration with its GSTIN on every voucher: %d %s %s", st, ctype, clip(body))
+	}
+
+	// Maharashtra of the demo company, as #117 checks it: a GSTIN is chosen where the state has two,
+	// the file waits while a record needs review, and the opening credit is set per registration.
+	gst := a.get(pre + "/reports/gst?month=" + monthOf(today()) + "&state=27")
+	gstinNo := gst.P("gstin").S()
+	if gst.P("chooseGstin").S() == "true" {
+		regs := gst.P("registrations").Arr()
+		if len(regs) == 0 {
+			t.Fatal("Maharashtra has more than one GSTIN and no registration to choose")
+		}
+		gstinNo = regs[0].S()
+		gst = a.get(pre + "/reports/gst?month=" + monthOf(today()) + "&state=27&gstin=" + gstinNo)
+	}
+	q := "return=gstr1&format=json&month=" + monthOf(today()) + "&state=27"
+	if gstinNo != "" {
+		q += "&gstin=" + gstinNo
+	}
+	st, body, ctype = a.raw("GET", pre+"/reports/gst/export?"+q, nil)
+	review := gst.P("creditReview").S() == "true"
+	if review {
+		if st != http.StatusConflict {
+			t.Errorf("GSTR-1 JSON with a record for review: %d %s", st, clip(body))
+		}
+	} else if st != http.StatusOK || !strings.Contains(ctype, "json") || !strings.Contains(string(body), "b2b") {
 		t.Errorf("GSTR-1 JSON: %d %s %s", st, ctype, clip(body))
 	}
-	ok(t, a, "PUT", pre+"/reports/gst/opening-credit", map[string]string{"state": "27", "month": monthOf(today()), "igst": "100.00", "cgst": "50.00", "sgst": "50.00"})
+	credit := map[string]string{"state": "27", "month": monthOf(today()), "igst": "100.00", "cgst": "50.00", "sgst": "50.00"}
+	if gstinNo != "" && gst.P("chooseGstin").S() != "true" && len(gst.P("registrations").Arr()) > 1 {
+		credit["gstin"] = gstinNo
+	}
+	ok(t, a, "PUT", pre+"/reports/gst/opening-credit", credit)
 }

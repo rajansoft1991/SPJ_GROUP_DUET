@@ -359,8 +359,8 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
 		return
 	}
-	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
-	if err != nil {
+	k, keyMsg := idem.CreateKey(r)
+	if keyMsg != "" {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
 			"idempotencyKey": "This party needs a safe request identity. Reload the page and try again.",
 		})
@@ -382,12 +382,12 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 		if !can.Create {
 			return forbidden("A party is one record for every company of the group, so adding one needs the right to add parties given at the group.")
 		}
-		held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+		held, err := idem.HoldGroup(q.ctx, tx, q.group, *key, "masters.party.create", httpx.Raw(r))
 		if err != nil {
 			return err
 		}
 		if held {
-			replay, err := idem.Load(q.ctx, tx, q.company, *key)
+			replay, err := idem.LoadGroup(q.ctx, tx, q.group, *key)
 			if err != nil {
 				return err
 			}
@@ -450,7 +450,7 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 			details["gstins"] = gl
 		}
 		q.auditParty(tx, "created", id.String(), details)
-		return idem.Save(q.ctx, tx, q.company, *key, id.String())
+		return idem.SaveGroup(q.ctx, tx, q.group, *key, id.String())
 	})
 	if err != nil {
 		replyParty(w, r, err)

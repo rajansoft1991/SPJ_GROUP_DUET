@@ -8,7 +8,8 @@
 --
 -- gst_attribution answers that for one company of the session and one period: per recorded GSTIN
 -- and branch, how many documents, and whether the GSTIN is unresolved (blank or not shaped like a
--- GSTIN). It names no document. An outward document counts at its branch on its date; an inward
+-- GSTIN). It names no document. An outward document counts at its branch on its date (a transfer
+-- by the GSTIN saved as its sender, from_gstin); an inward
 -- transfer at the receiving branch on its receipt date, under the destination GSTIN. Only the
 -- branch limit is lifted; the company is checked and written into every query.
 -- +goose StatementBegin
@@ -36,12 +37,12 @@ BEGIN
          WHERE r.company_id = p_company AND r.return_date BETWEEN p_from AND p_to
         UNION ALL SELECT COALESCE(n.gstin, ''), n.branch_id FROM notes n
          WHERE n.company_id = p_company AND n.status IN ('posted','cancelled') AND n.deleted_at IS NULL AND n.note_date BETWEEN p_from AND p_to
-        UNION ALL SELECT COALESCE(NULLIF(t.from_gstin, ''), t.gstin, ''), t.branch_id FROM stock_docs t
+        UNION ALL SELECT COALESCE(t.from_gstin, ''), t.branch_id FROM stock_docs t
          WHERE t.company_id = p_company AND t.kind = 'transfer' AND t.supply_type = 'inter' AND t.status IN ('posted','cancelled')
            AND t.deleted_at IS NULL AND t.doc_date BETWEEN p_from AND p_to
         UNION ALL SELECT COALESCE(t.to_gstin, ''), t.to_branch_id FROM stock_docs t
          WHERE t.company_id = p_company AND t.kind = 'transfer' AND t.supply_type = 'inter' AND t.status = 'posted'
-           AND t.deleted_at IS NULL AND t.received_at IS NOT NULL AND t.received_date BETWEEN p_from AND p_to
+           AND t.deleted_at IS NULL AND t.received_date BETWEEN p_from AND p_to
       ) x
      GROUP BY x.g, x.b;
   PERFORM set_config('app.branch_ids', COALESCE(session_branches, ''), true);

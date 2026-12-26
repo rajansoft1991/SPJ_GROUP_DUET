@@ -71,6 +71,13 @@ func (h *Handler) loadPrint(q *req, tx pgx.Tx, id uuid.UUID) (*printData, error)
 	if d.Company.GSTIN == "" {
 		d.Company.GSTIN = companyGSTIN
 	}
+	var saved string
+	if err := tx.QueryRow(q.ctx, `SELECT COALESCE(gstin, '') FROM sales_invoices WHERE id = $1`, id).Scan(&saved); err != nil {
+		return nil, err
+	}
+	if saved = strings.ToUpper(strings.TrimSpace(saved)); saved != "" {
+		d.Company.GSTIN = saved
+	}
 	if d.EInv, err = einvoice.ForPrint(q.ctx, tx, einvoice.DocInvoice, id); err != nil {
 		return nil, err
 	}

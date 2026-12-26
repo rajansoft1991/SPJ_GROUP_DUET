@@ -311,7 +311,8 @@ func (h *Handler) readJournalFilter(r *http.Request, q *req) (journalFilter, map
 // journalWhere: $1 source, $2 search, $3 from, $4 to, $5 branch (either end).
 const journalWhere = `x.deleted_at IS NULL
 	AND ($1 = '' OR (x.source = $1 AND ($1 <> 'manual' OR x.voucher_type = 'JV')) OR ($1 = 'contra' AND x.source = 'manual' AND x.voucher_type = 'CT') OR ($1 = 'refund' AND x.source = 'manual' AND x.voucher_type = 'RF'))
-	AND ($2 = '' OR x.entry_no ILIKE '%' || $2 || '%' OR x.narration ILIKE '%' || $2 || '%' OR x.reference ILIKE '%' || $2 || '%')
+	AND ($2 = '' OR x.entry_no ILIKE '%' || $2 || '%' OR x.narration ILIKE '%' || $2 || '%' OR x.reference ILIKE '%' || $2 || '%'
+	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = x.company_id AND r.new_no = x.entry_no AND r.old_no ILIKE '%' || $2 || '%'))
 	AND ($3 = '' OR x.entry_date >= $3::date)
 	AND ($4 = '' OR x.entry_date <= $4::date)
 	AND ($5::uuid IS NULL OR x.branch_id = $5 OR x.to_branch_id = $5)`

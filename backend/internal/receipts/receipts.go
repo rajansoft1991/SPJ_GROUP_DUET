@@ -15,6 +15,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/codes"
+	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
@@ -294,8 +295,8 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
 		return
 	}
-	v, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
-	if err != nil {
+	v, keyMsg := idem.CreateKey(r)
+	if keyMsg != "" {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
 			"idempotencyKey": "This goods receipt needs a safe request identity. Reload the page and try again.",
 		})
@@ -322,13 +323,20 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 				if err != nil {
 					return false, err
 				}
+				var branch uuid.UUID
+				if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM goods_receipts WHERE id = $1`, id).Scan(&branch); err != nil {
+					return false, err
+				}
+				if !q.perms.CanSeeSaved(resource, branch, nil) {
+					return false, forbidden("You cannot read this goods receipt.")
+				}
 				status = http.StatusOK
-				return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
+				return true, idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 			}
 			if found, err := replay(); err != nil || found {
 				return err
 			}
-			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+			if _, err := idem.HoldReq(q.ctx, tx, q.company, key, r, httpx.Raw(r)); err != nil {
 				return err
 			}
 			if found, err := replay(); err != nil || found {
@@ -360,7 +368,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 		status = http.StatusOK
 		err = h.tx(q, authz.Create, func(tx pgx.Tx) error {
-			if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+			if err := idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r)); err != nil {
 				return err
 			}
 			return findKey(tx)
@@ -668,6 +676,7 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		SupplierInvoiceNo   string `json:"supplierInvoiceNo"`
 		SupplierInvoiceDate string `json:"supplierInvoiceDate"`
+		DocumentDate        string `json:"documentDate"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -688,6 +697,21 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 		f["supplierInvoiceDate"] = "A supplier's invoice cannot be dated in the future."
 	case tax.BeforeBooksStart(invDate):
 		f["supplierInvoiceDate"] = "Use a date on or after 1 January 2008."
+	}
+	docDate := today
+	dateSent := strings.TrimSpace(in.DocumentDate) != ""
+	if dateSent {
+		parsed, err := time.Parse(tax.DateLayout, strings.TrimSpace(in.DocumentDate))
+		switch {
+		case err != nil:
+			f["documentDate"] = "Enter the bill date."
+		case parsed.After(today):
+			f["documentDate"] = "A bill cannot be dated in the future."
+		case tax.BeforeBooksStart(parsed):
+			f["documentDate"] = "Use a date on or after 1 January 2008."
+		default:
+			docDate = parsed
+		}
 	}
 	if len(f) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
@@ -774,6 +798,16 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 				WHERE receipt_id = $1 AND upper(supplier_invoice_no) = $2 AND deleted_at IS NULL AND status <> 'cancelled'
 				ORDER BY created_at DESC LIMIT 1`, id, invNo).Scan(&existing)
 			if err == nil {
+				var savedDate, savedBill time.Time
+				if err := tx.QueryRow(q.ctx, `SELECT supplier_invoice_date, bill_date FROM purchase_bills WHERE id = $1`, existing).Scan(&savedDate, &savedBill); err != nil {
+					return err
+				}
+				if !savedDate.Equal(invDate) {
+					return conflict("bill_differs", "This goods receipt was already billed with a different supplier invoice date. Open the bill that was made.")
+				}
+				if dateSent && !savedBill.Equal(docDate) {
+					return conflict("bill_differs", "This goods receipt was already billed on a different bill date. Open the bill that was made.")
+				}
 				billID, replay = existing, true
 				return nil
 			}
@@ -788,7 +822,12 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 			return conflict("billed", "Everything on this goods receipt is already billed.")
 		}
 		t := tax.ComputeTotalsRC(amounts, reverse)
-		billDate := today // the receipt and the supplier's invoice are both dated on or before today
+		billDate := docDate
+		if !dateSent {
+			if working := db.WorkingYear(q.ctx); working != "" && tax.FiscalYear(billDate, startMonth) != working {
+				return invalid(map[string]string{"documentDate": "Enter a bill date in the financial year selected on screen."})
+			}
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, billDate); err != nil {
 			return err
 		}

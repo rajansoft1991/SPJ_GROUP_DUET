@@ -40,8 +40,8 @@ export function GSTView() {
     router.replace(`${pathname}${p.size ? `?${p}` : ""}`, { scroll: false });
   };
   const query = new URLSearchParams({ month: get("month") || lastMonth() });
+  if (get("state")) query.set("state", get("state"));
   if (get("gstin")) query.set("gstin", get("gstin"));
-  else if (get("state")) query.set("state", get("state"));
   const res = useGST(query.toString());
   const exportCsv = useMutation({
     mutationFn: () => downloadFile(`/c/${companyId}/reports/gst/export?${query}&return=${ret}`, null),
@@ -65,12 +65,12 @@ export function GSTView() {
               <Button
                 variant="outline"
                 loading={exportJson.isPending}
-                disabled={!res.data.gstin || res.data.final === false}
+                disabled={!res.data.gstin || !!res.data.chooseGstin || !!res.data.creditReview || res.data.final === false}
                 title={
                   !res.data.gstin
                     ? "Set the state's GSTIN on a branch first"
                     : res.data.final === false
-                      ? "Held until every listed document has one registration"
+                      ? "Held until every listed document has a registration"
                       : "The file the GST portal's GSTR-1 offline upload takes"
                 }
                 onClick={() => exportJson.mutate()}
@@ -82,8 +82,8 @@ export function GSTView() {
             <Button
               variant="outline"
               loading={exportCsv.isPending}
-              disabled={res.data.final === false}
-              title={res.data.final === false ? "Held until every listed document has one registration" : undefined}
+              disabled={!res.data.gstin || !!res.data.chooseGstin || !!res.data.creditReview || res.data.final === false}
+              title={res.data.final === false ? "Held until every listed document has a registration" : undefined}
               onClick={() => exportCsv.mutate()}
             >
               <Download />
@@ -105,20 +105,23 @@ export function GSTView() {
           />
         </Field>
         {res.data && res.data.states.length > 1 && (
-          <Field label="GST registration" htmlFor="gst-state">
-            <Select
-              id="gst-state"
-              className="w-72"
-              value={`${res.data.state}|${res.data.gstin}`}
-              onChange={(e) => {
-                const [state, gstin] = e.target.value.split("|");
-                setParams(gstin ? { gstin, state: "" } : { state, gstin: "" });
-              }}
-            >
+          <Field label="State of registration" htmlFor="gst-state">
+            <Select id="gst-state" className="w-56" value={res.data.state} onChange={(e) => setParams({ state: e.target.value, gstin: "" })}>
               {res.data.states.map((s) => (
-                <option key={`${s.code}|${s.gstin}`} value={`${s.code}|${s.gstin}`}>
-                  {s.gstin || "No GSTIN"} · {s.code} {s.name}
-                  {s.historical ? " (old registration)" : ""}
+                <option key={s.code} value={s.code}>
+                  {s.code} {s.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
+        {res.data && (res.data.registrations?.length ?? 0) > 1 && (
+          <Field label="GST registration" htmlFor="gst-gstin">
+            <Select id="gst-gstin" className="w-64" value={get("gstin")} onChange={(e) => setParams({ gstin: e.target.value })}>
+              <option value="">Choose a GSTIN</option>
+              {res.data.registrations?.map((g) => (
+                <option key={g} value={g}>
+                  {g}
                 </option>
               ))}
             </Select>
@@ -137,9 +140,11 @@ export function GSTView() {
       <Loaded query={res} rows={8}>
         {(d) => (
           <div className={cn("space-y-6", res.isPlaceholderData && "opacity-60 transition-opacity")}>
+            {d.chooseGstin && <Alert tone="info">This state has more than one GST registration. Choose the GSTIN to preview that return. Nothing is filed from a guessed GSTIN.</Alert>}
+            {d.creditReview && <Alert tone="info">{d.reviewReason || "Some posted documents or opening credit in this company and period have no saved issuing GSTIN. A single registration is not used to assign them. The final CSV and JSON wait until that record is reviewed."}</Alert>}
             <Heading data={d} ret={ret} />
-            <Holds data={d} />
-            {ret === "gstr1" ? <GSTR1 data={d} /> : <GSTR3B data={d} />}
+            {!d.chooseGstin && <Holds data={d} />}
+            {!d.chooseGstin && (ret === "gstr1" ? <GSTR1 data={d} /> : <GSTR3B data={d} />)}
           </div>
         )}
       </Loaded>
@@ -579,7 +584,7 @@ function BroughtForward({ data: d }: { data: GSTResponse }) {
   const [form, setForm] = useState({ month: "", igst: "", cgst: "", sgst: "" });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const save = useMutation({
-    mutationFn: (body: typeof form) => api(`/c/${companyId}/reports/gst/opening-credit`, { method: "PUT", body: { state: d.state, ...body } }),
+    mutationFn: (body: typeof form) => api(`/c/${companyId}/reports/gst/opening-credit`, { method: "PUT", body: { state: d.state, gstin: d.gstin, ...body } }),
     onSuccess: () => {
       setOpen(false);
       toast.success("Opening credit saved");

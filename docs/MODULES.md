@@ -236,7 +236,7 @@ flowchart TD
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 
 - Go packages: `internal/audit`, `internal/config`, `internal/db`, `internal/exportcap`, `internal/httpx`, `internal/idem`, `internal/mail`, `internal/testdb`
-- Tables: `audit_log`, `migration_checksums`, `request_keys`, `security_incidents`
+- Tables: `audit_log`, `group_request_keys`, `migration_checksums`, `request_keys`, `security_incidents`
 - Frontend: `app/c/[companyId]/admin/audit`
 
 **Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
@@ -430,7 +430,7 @@ flowchart TD
 | accounting | identity | role_assignments, users | user names on documents and audit views, and the users who may operate a bank account |
 | accounting | inventory | items, production_orders, stock_doc_lines, stock_docs | party balances, allocations and GST credit from source documents |
 | accounting | ledger-engine | accounts, journal_entries, journal_lines | journal and account balances |
-| accounting | organisation | branches, companies | company, branch and business type context |
+| accounting | organisation | branches, companies, voucher_number_rewrites | company, branch and business type context |
 | accounting | purchase | goods_receipts, purchase_bill_lines, purchase_bills, suppliers | party balances, allocations and GST credit from source documents |
 | accounting | sales | customers, pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, sales_invoice_lines, sales_invoices | party balances, allocations and GST credit from source documents |
 | accounting | trade-documents | note_lines, notes, orders | party balances, allocations and GST credit from source documents; posted orders in the Day Book |
@@ -440,7 +440,7 @@ flowchart TD
 | identity | organisation | branch_business_types, branches, business_categories, business_sub_categories, business_types, companies, company_business_types, company_groups, modules | scope resolution: grants by group, category, sub-category, type, company and branch |
 | inventory | identity | users | user names on documents and audit views |
 | inventory | ledger-engine | journal_entries | journal and account balances |
-| inventory | organisation | branches, companies | company, branch and business type context |
+| inventory | organisation | branches, companies, voucher_number_rewrites | company, branch and business type context |
 | inventory | stock-engine | stock_costs, stock_layers, stock_moves | stock quantities and costs |
 | ledger-engine | accounting | company_financial_years, fiscal_closings, payment_allocations, payments | posting sources: reads the documents it turns into journals |
 | ledger-engine | hr | payroll_runs, payslips | posting sources: reads the documents it turns into journals |
@@ -465,15 +465,18 @@ flowchart TD
 | operations | purchase | suppliers | release backfill and demo seed checks |
 | operations | sales | customers | release backfill and demo seed checks |
 | operations | stock-engine | stock_moves | release backfill and demo seed checks |
+| organisation | accounting | payments | read-only voucher rewrite preflight |
+| organisation | hr | payroll_runs | read-only voucher rewrite preflight |
 | organisation | identity | actions, password_reset_tokens, resource_actions, resources, role_approval_limits, role_assignment_types, role_assignments, role_permissions, roles, user_permission_overrides, users | user and role administration screens |
-| organisation | inventory | boms, items, production_orders | recycle bin lists deleted documents and masters |
+| organisation | inventory | boms, items, production_orders, stock_docs | recycle bin lists deleted documents and masters |
+| organisation | ledger-engine | journal_entries | read-only voucher rewrite preflight |
 | organisation | platform | audit_log | audit history |
 | organisation | purchase | goods_receipts, purchase_bills | recycle bin lists deleted documents and masters |
-| organisation | sales | sales_invoices | recycle bin lists deleted documents and masters |
+| organisation | sales | pos_returns, pos_sales, pos_sessions, sales_invoices | recycle bin lists deleted documents and masters |
 | organisation | trade-documents | notes, orders | recycle bin lists deleted documents and masters |
 | purchase | identity | users | user names on documents and audit views |
 | purchase | inventory | items | item details and stock documents |
-| purchase | organisation | branches, business_types, companies | company, branch and business type context |
+| purchase | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
 | purchase | trade-documents | order_lines, orders | goods receipts and bills created from purchase orders |
 | reports | accounting | payment_allocations, payments | receipts and payments not set against bills, for receivable and payable ageing |
 | reports | inventory | item_branch_levels, items | report data |
@@ -498,7 +501,7 @@ flowchart TD
 | tax-compliance | trade-documents | note_lines, notes | source documents for e-invoices and e-way bills |
 | trade-documents | identity | users | user names on documents and audit views |
 | trade-documents | inventory | items | item details and stock documents |
-| trade-documents | organisation | branches, business_types, companies | company, branch and business type context |
+| trade-documents | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
 | trade-documents | purchase | goods_receipt_lines, goods_receipts, purchase_bills | order conversion and notes against invoices and bills |
 | trade-documents | sales | sales_invoices | order conversion and notes against invoices and bills |
 | inventory | masters | products | PM-01: the group product an item is linked to |

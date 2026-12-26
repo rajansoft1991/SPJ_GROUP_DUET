@@ -270,7 +270,8 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 func listWhere(k *kind) string {
 	return `n.kind = $1 AND n.deleted_at IS NULL
 	AND ($2 = '' OR n.note_no ILIKE '%' || $2 || '%' OR n.party->>'name' ILIKE '%' || $2 || '%'
-	     OR d.` + k.docNo + ` ILIKE '%' || $2 || '%' OR n.party->>'gstin' ILIKE $2 || '%')
+	     OR d.` + k.docNo + ` ILIKE '%' || $2 || '%' OR n.party->>'gstin' ILIKE $2 || '%'
+	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = n.company_id AND r.new_no = n.note_no AND r.old_no ILIKE '%' || $2 || '%'))
 	AND ($3 = '' OR n.note_date >= $3::date)
 	AND ($4 = '' OR n.note_date <= $4::date)
 	AND ($5::uuid IS NULL OR n.branch_id = $5)

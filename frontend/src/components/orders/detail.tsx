@@ -33,6 +33,8 @@ import { ConfirmDialog, FormDialog, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
+import { formYearDates } from "@/lib/fiscal-year";
+import { todayIST } from "@/lib/list-dates";
 import { PageHeader } from "@/components/shell/page-header";
 import { fieldErrors, formatDate, formError, Loaded, moduleLabel, OrderPage, StatusBadge } from "./shared";
 
@@ -51,13 +53,16 @@ export function OrderDetailView({ kind: key, orderId }: { kind: OrderKindKey; or
 type Dialog = "approve" | "delete" | "cancel" | "convert" | null;
 
 function Detail({ k, o }: { k: OrderKind; o: Order }) {
-  const { href } = useCompany();
+  const { href, companyId, company } = useCompany();
   const router = useRouter();
   const { call, refresh } = useOrdersCall(k);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [reason, setReason] = useState("");
   const [supplierNo, setSupplierNo] = useState("");
   const [supplierDate, setSupplierDate] = useState(o.orderDate);
+  const today = todayIST();
+  const yearDates = formYearDates(companyId, today, company.fiscalYearStart);
+  const [documentDate, setDocumentDate] = useState(today >= yearDates.min && today <= yearDates.max ? today : "");
   const purchase = k.module === "purchase";
 
   const approve = useMutation({
@@ -94,7 +99,13 @@ function Detail({ k, o }: { k: OrderKind; o: Order }) {
   });
   const convert = useMutation({
     mutationFn: () =>
-      call<DocLink>(`${o.id}/convert`, "POST", purchase ? { supplierInvoiceNo: supplierNo, supplierInvoiceDate: supplierDate } : {}),
+      call<DocLink>(
+        `${o.id}/convert`,
+        "POST",
+        purchase
+          ? { supplierInvoiceNo: supplierNo, supplierInvoiceDate: supplierDate, documentDate }
+          : { documentDate },
+      ),
     onSuccess: (doc) => {
       toast.success(`Draft ${k.next.noun} made from ${o.number}. Check it and approve it.`);
       refresh();
@@ -109,7 +120,7 @@ function Detail({ k, o }: { k: OrderKind; o: Order }) {
   });
   const cancelErrors = fieldErrors(cancel.error);
   const convertErrors = fieldErrors(convert.error);
-  const convertGeneral = formError(convert.error, ["supplierInvoiceNo", "supplierInvoiceDate"]);
+  const convertGeneral = formError(convert.error, ["supplierInvoiceNo", "supplierInvoiceDate", "documentDate"]);
 
   const c = o.party;
   const intra = o.supplyType === "intra";
@@ -172,7 +183,7 @@ function Detail({ k, o }: { k: OrderKind; o: Order }) {
               </Link>
             )}
             {o.can.convert && (
-              <Button onClick={() => (purchase ? setDialog("convert") : convert.mutate())} loading={!purchase && convert.isPending}>
+              <Button onClick={() => setDialog("convert")}>
                 <ArrowRight />
                 {k.next.button}
               </Button>
@@ -373,8 +384,12 @@ function Detail({ k, o }: { k: OrderKind; o: Order }) {
             convert.reset();
           }
         }}
-        title={`Make a purchase bill from ${o.number}?`}
-        description="The bill is made as a draft with the same supplier and lines. Enter the supplier's invoice details from their bill."
+        title={purchase ? `Make a purchase bill from ${o.number}?` : `${k.next.button} from ${o.number}?`}
+        description={
+          purchase
+            ? "The bill is made as a draft with the same supplier and lines. Enter the bill date and the supplier's invoice details separately."
+            : "The next document is made as a draft. Choose its date in the financial year selected on screen."
+        }
         className="max-w-md"
         footer={
           <>
@@ -396,27 +411,43 @@ function Detail({ k, o }: { k: OrderKind; o: Order }) {
           className="space-y-3"
         >
           {convertGeneral && <Alert tone="error">{convertGeneral}</Alert>}
-          <Field label="Supplier's invoice number" htmlFor="conv-no" error={convertErrors.supplierInvoiceNo} hint="As printed on their invoice.">
+          <Field label="Document date" htmlFor="conv-doc-date" error={convertErrors.documentDate} hint="Must fall in the financial year selected on screen.">
             <Input
-              id="conv-no"
-              autoFocus
-              required
-              maxLength={16}
-              value={supplierNo}
-              aria-invalid={!!convertErrors.supplierInvoiceNo}
-              onChange={(e) => setSupplierNo(e.target.value.toUpperCase())}
-            />
-          </Field>
-          <Field label="Supplier's invoice date" htmlFor="conv-date" error={convertErrors.supplierInvoiceDate}>
-            <Input
-              id="conv-date"
+              id="conv-doc-date"
               type="date"
               required
-              value={supplierDate}
-              aria-invalid={!!convertErrors.supplierInvoiceDate}
-              onChange={(e) => setSupplierDate(e.target.value)}
+              min={yearDates.min}
+              max={yearDates.max}
+              value={documentDate}
+              aria-invalid={!!convertErrors.documentDate}
+              onChange={(e) => setDocumentDate(e.target.value)}
             />
           </Field>
+          {purchase && (
+            <>
+              <Field label="Supplier's invoice number" htmlFor="conv-no" error={convertErrors.supplierInvoiceNo} hint="As printed on their invoice.">
+                <Input
+                  id="conv-no"
+                  autoFocus
+                  required
+                  maxLength={16}
+                  value={supplierNo}
+                  aria-invalid={!!convertErrors.supplierInvoiceNo}
+                  onChange={(e) => setSupplierNo(e.target.value.toUpperCase())}
+                />
+              </Field>
+              <Field label="Supplier's invoice date" htmlFor="conv-date" error={convertErrors.supplierInvoiceDate}>
+                <Input
+                  id="conv-date"
+                  type="date"
+                  required
+                  value={supplierDate}
+                  aria-invalid={!!convertErrors.supplierInvoiceDate}
+                  onChange={(e) => setSupplierDate(e.target.value)}
+                />
+              </Field>
+            </>
+          )}
         </form>
       </FormDialog>
 

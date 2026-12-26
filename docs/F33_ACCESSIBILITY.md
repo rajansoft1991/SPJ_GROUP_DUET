@@ -1,6 +1,6 @@
 # F33 · Accessibility and platform coverage
 
-Status on 22 December 2026 remains open. The [target matrix](TECHNICAL_BASELINE.md#owner-targets) requires real devices.
+Status on 22 December 2026 remains open. The [target matrix](TECHNICAL_BASELINE.md#owner-targets) requires real devices. Correction through PR #116 does not add real-device or native zoom proof.
 
 ## Linux Chrome recheck after main c9b2e51, 22 December 2026
 

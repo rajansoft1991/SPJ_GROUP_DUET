@@ -76,7 +76,7 @@ func TestDUETFIX07_SingleGSTINMissingVoucher(t *testing.T) {
 	if rep.P("final").S() != "false" || !strings.Contains(rep.P("exceptions").S(), blank) {
 		t.Fatalf("preview with a voucher of no GSTIN: %s", clip([]byte(rep.S())))
 	}
-	if st, body := gstJSON(a, c, g); st != http.StatusConflict || !strings.Contains(body, "attribution_exceptions") {
+	if st, body := gstJSON(a, c, g); st != http.StatusConflict || !strings.Contains(body, "gstin_unattributed") {
 		t.Fatalf("GSTR-1 JSON with a voucher of no GSTIN: %d %s", st, clip([]byte(body)))
 	}
 }

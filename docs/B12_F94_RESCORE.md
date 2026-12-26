@@ -13,7 +13,23 @@ Searched and not found:
 - `docs/SPJ ERP remaining work.pdf` and `docs/SPJ Group ERP — Multi-Company RBAC Architecture.pdf`
 - GitHub issues, pull requests and code search for `11 categories`, `same weights`, `rescore` and `T01`
 
-Result: **the original 11 category names, baseline scores and weights are not available.** F94 does not invent them. A later numeric rescore needs that source from Rajan. Until then each category result is **not scored**.
+Result on 25 December 2026: the category names and weights were not in the repository.
+
+Correction through PR #116, 26 December 2026: Rajan supplied the 13 December DUET category scores for this baseline. Exact category weights were not published. An exact weighted total is therefore unavailable. The published overall 8.8 was engineering judgement, not a calculated weight vector. No new headline score is written here. F95 stays HOLD. The owner's workbook is not attached.
+
+| Category | 13 December baseline | Current evidence limit |
+|---|---:|---|
+| Technology stack | 9.3 | Runtime stack is unchanged by this correction. |
+| Software architecture | 9.0 | Six levels, G1–G7 and approved views stay locked. |
+| Multi-business | 9.5 | Type mapping and module applicability stay separate from permission. |
+| Multi-company | 9.5 | Company books stay separate. Party replay identity is group-scoped; MASTER-07 is not built. |
+| Database design | 8.7 | Migration 00083 adds group request keys. 00081 is unchanged. |
+| Roles and permissions | 9.3 | Defaults stay off. A create replay now checks present read or create scope. |
+| Transaction architecture | 9.0 | POS open, payroll create and convert replay were tightened. Posted history is not rewritten. |
+| Scalability potential | 8.8 | No new load measurement on this correction. |
+| Maintainability | 8.3 | One request-key contract is reused. Historical keys without evidence stay a review case. |
+| Automated testing | 6.0 | Targeted synthetic tests cover the corrected races. Full device and staging proof is not claimed. |
+| Deployment and recovery readiness | 5.5 | Deploy summary distinguishes a skipped deploy. Real RTO/RPO is not proven. F09 green on a later head does not prove production recovery. |
 
 ## Main evidence used
 
@@ -118,4 +134,4 @@ No new regression was found in this documentation pass. This pass did not re-run
 | Production HOLD | Rajan | 25 December 2026 | No launch. Deploy 51779353182 failed. |
 | MASTER-07 keep | Rajan | 25 December 2026 | F63–F65 stay unbuilt. |
 
-F94 is **not scored**. Remaining risks are recorded. F95 HOLD is in `docs/B12_F95_DECISION_PACK.md`.
+F94 records the 13 December category baseline above. Weights were not published, so no weighted total is calculated. F95 HOLD is in `docs/B12_F95_DECISION_PACK.md`.

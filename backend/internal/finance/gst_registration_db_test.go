@@ -143,12 +143,13 @@ func TestGSTOneRegistration(t *testing.T) {
 	type report struct {
 		GSTIN  string
 		States []struct {
-			Code, GSTIN string
-			Historical  bool
+			Code, GSTIN   string
+			Registrations []string
 		}
-		Exceptions []struct{ Kind, Number, Reason string }
-		Final      bool
-		GSTR3B     struct {
+		Exceptions  []struct{ Kind, Number, Reason string }
+		Final       bool
+		ChooseGstin bool
+		GSTR3B      struct {
 			Outward []struct{ Key, Taxable string }
 		}
 	}
@@ -177,8 +178,8 @@ func TestGSTOneRegistration(t *testing.T) {
 	a, b := read("&gstin="+gA), read("&gstin="+gB)
 	regs := 0
 	for _, s := range a.States {
-		if s.Code == "20" && s.GSTIN != "" {
-			regs++
+		if s.Code == "20" {
+			regs = len(s.Registrations)
 		}
 	}
 	if regs != 2 || a.GSTIN != gA || b.GSTIN != gB || outward(a) != "1000.00" || outward(b) != "2000.00" {
@@ -190,9 +191,13 @@ func TestGSTOneRegistration(t *testing.T) {
 	if st, body := get("/export?month=2026-11&return=gstr3b&gstin=" + gB); st != 200 || !strings.Contains(string(body), gB) || strings.Contains(string(body), gA) {
 		t.Fatalf("export B: %d %s", st, body)
 	}
-	// An old address that names only the state still opens its first registration.
-	if x := read("&state=20"); x.GSTIN != gA {
-		t.Fatalf("state address: %s", x.GSTIN)
+	// Naming only the state, with two GSTINs there, asks for the GSTIN first (#117): no figures,
+	// no file, and no final mark.
+	if x := read("&state=20"); x.GSTIN != "" || !x.ChooseGstin || x.Final {
+		t.Fatalf("state with two GSTINs and none chosen: %s choose %v final %v", x.GSTIN, x.ChooseGstin, x.Final)
+	}
+	if st, body := get("/export?month=2026-11&return=gstr1&format=json&state=20"); st != http.StatusConflict || !strings.Contains(string(body), "gstin_required") {
+		t.Fatalf("export with no GSTIN chosen: %d %s", st, body)
 	}
 
 	// One registration in a state, and a voucher of that state with no GSTIN recorded (October): it
@@ -214,8 +219,8 @@ func TestGSTOneRegistration(t *testing.T) {
 	}
 	w := readM("2026-10", "&gstin="+gW)
 	for _, s := range w.States {
-		if s.Code == "19" && s.GSTIN == "" {
-			t.Fatalf("an empty West Bengal registration is listed beside %s", gW)
+		if s.Code == "19" && (len(s.Registrations) != 1 || s.GSTIN != gW) {
+			t.Fatalf("West Bengal registrations: %v (%s), want only %s", s.Registrations, s.GSTIN, gW)
 		}
 	}
 	if outward(w) != "300.00" || w.Final || len(w.Exceptions) != 1 || w.Exceptions[0].Number != "KOL2/1" ||
@@ -223,7 +228,7 @@ func TestGSTOneRegistration(t *testing.T) {
 		t.Fatalf("one registration with a voucher of no GSTIN: %s final %v %+v", outward(w), w.Final, w.Exceptions)
 	}
 	for _, q := range []string{"gstin=" + gW + "&return=gstr1&format=json", "gstin=" + gW + "&return=gstr1", "gstin=" + gA + "&return=gstr3b"} {
-		if st, body := get("/export?month=2026-10&" + q); st != http.StatusConflict || !strings.Contains(string(body), "attribution_exceptions") {
+		if st, body := get("/export?month=2026-10&" + q); st != http.StatusConflict || !strings.Contains(string(body), "gstin_unattributed") {
 			t.Fatalf("October final output while held (%s): %d %s", q, st, body)
 		}
 	}
@@ -273,7 +278,7 @@ func TestGSTOneRegistration(t *testing.T) {
 		t.Fatalf("holds: A %v %+v, B %v %+v", a.Final, a.Exceptions, b.Final, b.Exceptions)
 	}
 	for _, q := range []string{"return=gstr1", "return=gstr3b", "return=gstr1&format=json"} {
-		if st, body := get("/export?month=2026-11&gstin=" + gA + "&" + q); st != http.StatusConflict || !strings.Contains(string(body), "attribution_exceptions") {
+		if st, body := get("/export?month=2026-11&gstin=" + gA + "&" + q); st != http.StatusConflict || !strings.Contains(string(body), "gstin_unattributed") {
 			t.Fatalf("final output while held (%s): %d %s", q, st, body)
 		}
 	}
@@ -296,17 +301,20 @@ func TestGSTOneRegistration(t *testing.T) {
 		t.Fatalf("branch GSTIN change: %s %s, new %s %s", old.GSTIN, outward(old), now.GSTIN, outward(now))
 	}
 
-	// Branch coverage: the return of a GSTIN covers every branch whose documents carry it. A user
-	// with the right at Ranchi F only gets no part of November's gB return (Ranchi B's invoice is
-	// in it), but October's, which has none of Ranchi B's documents, opens; a user at Ranchi A only
-	// opens October's gA return and not November's (the Bihar invoice under gA is in it).
-	clerk := func(email string, branch uuid.UUID) uuid.UUID {
+	// Branch coverage (#117 with #118): a return covers every branch of its state, and every branch
+	// whose documents carry a GSTIN of that state, also one in another state today (Patna holds the
+	// November invoice under gA). A right that misses one of them gets no part of the return.
+	clerk := func(email string, branches ...uuid.UUID) uuid.UUID {
 		id := uuid.New()
 		exec(`INSERT INTO users (id, email, full_name, password_hash) VALUES ($1, $2, 'Synthetic GST branch', 'x')`, id, email+tag+"@example.invalid")
-		exec(`INSERT INTO role_assignments (id, user_id, role_id, branch_id) VALUES ($1, $2, $3, $4)`, uuid.New(), id, role, branch)
+		for _, b := range branches {
+			exec(`INSERT INTO role_assignments (id, user_id, role_id, branch_id) VALUES ($1, $2, $3, $4)`, uuid.New(), id, role, b)
+		}
 		return id
 	}
 	atF, atA := clerk("gstf", brF), clerk("gsta", brA)
+	atJH := clerk("gstjh", brA, brB, brC, brF) // every branch of Jharkhand's returns, not West Bengal
+	atJHnoC := clerk("gstjn", brA, brB, brF)   // Jharkhand's branches today, without Patna
 	for _, c := range []struct {
 		who  uuid.UUID
 		path string
@@ -315,19 +323,20 @@ func TestGSTOneRegistration(t *testing.T) {
 		{atF, "/?month=2026-11&gstin=" + gB, http.StatusForbidden},
 		{atF, "/export?month=2026-11&return=gstr3b&gstin=" + gB, http.StatusForbidden},
 		{atF, "/export?month=2026-11&return=gstr1&format=json&gstin=" + gB, http.StatusForbidden},
-		{atF, "/?month=2026-10&gstin=" + gB, 200},
-		{atA, "/?month=2026-10&gstin=" + gA, 200},
-		{atA, "/export?month=2026-10&return=gstr1&format=json&gstin=" + gA, http.StatusConflict},
+		{atA, "/?month=2026-10&gstin=" + gA, http.StatusForbidden},
 		{atA, "/?month=2026-11&gstin=" + gA, http.StatusForbidden},
-		{atA, "/?month=2026-11&gstin=" + gB2, http.StatusForbidden},
+		{atJHnoC, "/?month=2026-11&gstin=" + gA, http.StatusForbidden},
+		{atJH, "/?month=2026-11&gstin=" + gA, 200},
+		{atJH, "/?month=2026-10&gstin=" + gA, 200},
+		{atJH, "/export?month=2026-10&return=gstr1&format=json&gstin=" + gA, http.StatusConflict},
 	} {
 		if st, body := getAs(c.who, c.path); st != c.want {
 			t.Fatalf("coverage %s: %d, want %d: %s", c.path, st, c.want, body)
 		}
 	}
-	// The clerk at Ranchi A cannot open West Bengal's KOL2/1, which has no GSTIN, yet October is
-	// held for them too: the preview counts it without naming it, and the file waits.
-	st, body := getAs(atA, "/?month=2026-10&gstin="+gA)
+	// The Jharkhand clerk cannot open West Bengal's KOL2/1, which has no GSTIN, yet October is held
+	// for them too: the preview counts it without naming it, and the file waits.
+	st, body := getAs(atJH, "/?month=2026-10&gstin="+gA)
 	var oct report
 	if err := json.Unmarshal(body, &oct); err != nil || st != 200 {
 		t.Fatalf("clerk's October: %d %s", st, body)
@@ -336,7 +345,7 @@ func TestGSTOneRegistration(t *testing.T) {
 		!strings.Contains(oct.Exceptions[0].Reason, "1 more document") || strings.Contains(string(body), "KOL2/1") {
 		t.Fatalf("clerk's October holds: final %v %+v", oct.Final, oct.Exceptions)
 	}
-	if st, body := getAs(atA, "/export?month=2026-10&return=gstr3b&gstin="+gA); st != http.StatusConflict || strings.Contains(string(body), "KOL2/1") {
+	if st, body := getAs(atJH, "/export?month=2026-10&return=gstr3b&gstin="+gA); st != http.StatusConflict || strings.Contains(string(body), "KOL2/1") {
 		t.Fatalf("clerk's October export: %d %s", st, body)
 	}
 
@@ -353,8 +362,10 @@ func TestGSTOneRegistration(t *testing.T) {
 	m, mb := readM("2026-08", "&gstin="+gM), readM("2026-08", "&gstin="+gMB)
 	histM := false
 	for _, s := range m.States {
-		if s.GSTIN == gM && s.Historical && s.Code == "20" {
-			histM = true
+		for _, g := range s.Registrations {
+			if g == gM && s.Code == "20" {
+				histM = true // still listed in Jharkhand, though no branch there uses it now
+			}
 		}
 	}
 	if !histM || m.GSTIN != gM || outward(m) != "600.00" || !m.Final || mb.GSTIN != gMB || outward(mb) == "600.00" {
