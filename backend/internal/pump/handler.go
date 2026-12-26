@@ -50,6 +50,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}", h.getShift)
 		r.With(authz.Require(ResShift, authz.Edit)).Put("/shifts/{shiftID}", h.saveShift)
 		r.With(authz.Require(ResShift, authz.Approve)).Post("/shifts/{shiftID}/close", h.closeShift)
+		r.With(authz.Require(ResShift, authz.View)).Get("/report", h.report)
 		r.With(authz.Require(ResDip, authz.Create)).Post("/dips", h.recordDip)
 		r.With(authz.Require(ResDip, authz.Approve)).Post("/dips/{dipID}/check", h.checkDip)
 	})

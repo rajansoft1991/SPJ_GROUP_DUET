@@ -181,6 +181,7 @@ export const DESTINATIONS: Destination[] = [
   d("pos", "orders", "branch", { key: "pos.sessions", title: "Cash sessions", path: "pos/sessions", resource: "pos.session", icon: Wallet, description: "Open and close cash drawers." }),
   // Fuel station (Duet D3, specialist module, off unless enabled)
   d("pump", "registers", "branch", { key: "pump.days", title: "Pump days and shifts", path: "pump/days", resource: "pump.day", icon: Fuel, description: "Open and close pump days and shifts, with meter readings and the close check." }),
+  d("pump", "reports", "branch", { key: "pump.report", title: "Pump register", path: "pump/report", resource: "pump.shift", icon: Fuel, description: "Closed shifts by product, tank and tender." }),
   d("pump", "masters", "branch", { key: "pump.setup", title: "Pump setup", path: "pump/setup", resource: "pump.setup", icon: Fuel, description: "Tanks, nozzles and pump rates of a branch." }),
   // Finance
   d("finance", "registers", "branch", { key: "finance.journals", title: "Journal entries", path: "finance/journals", resource: "finance.journal", icon: BookOpen, description: "Manual and system postings to the ledger." }),

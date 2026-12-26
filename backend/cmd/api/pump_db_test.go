@@ -86,6 +86,19 @@ func TestFixedPumpShift(t *testing.T) {
 	if st, _ := w.call("PUT", base+"/shifts/"+shift, body); st != 409 {
 		t.Fatalf("closed shift changed: %d", st)
 	}
+	// The register shows the closed shift by product, tank and tender.
+	var rep struct {
+		Rows    []struct{ Product, Sold, Billed, Summary, Variance, SummaryAmount string }
+		Tanks   []struct{ Tank, Litres string }
+		Tenders []struct{ Mode, Amount string }
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/report?branch="+br+"&from="+today+"&to="+today, nil), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Rows) != 1 || rep.Rows[0].Sold != "995" || rep.Rows[0].Billed != "700" || rep.Rows[0].Summary != "290" || rep.Rows[0].Variance != "5" ||
+		rep.Rows[0].SummaryAmount != "26100.00" || len(rep.Tanks) != 2 || len(rep.Tenders) != 2 {
+		t.Fatalf("register: %+v", rep)
+	}
 	// The next shift starts where the meters stopped.
 	shift2 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{}), "id")
 	var v2 struct {

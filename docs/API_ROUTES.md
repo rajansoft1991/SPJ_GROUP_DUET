@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-576 routes are registered under /api/v1; 21 are in the contract. 11 frontend call sites name a path whose module could not be worked out and are not checked.
+577 routes are registered under /api/v1; 21 are in the contract. 11 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -28,7 +28,7 @@ is a hint, not proof.
 | c/payroll | 15 | 0 | 15 |
 | c/places | 9 | 0 | 7 |
 | c/pos | 15 | 0 | 15 |
-| c/pump | 14 | 0 | 9 |
+| c/pump | 15 | 0 | 10 |
 | c/purchase | 55 | 0 | 45 |
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 17 | 0 | 14 |
@@ -388,6 +388,7 @@ is a hint, not proof.
 | POST | `/c/{companyID}/pump/nozzles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | POST | `/c/{companyID}/pump/nozzles/{nozzleID}/tank` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/pump/rates` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
+| GET | `/c/{companyID}/pump/report` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | GET | `/c/{companyID}/pump/setup` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | GET | `/c/{companyID}/pump/shifts/{shiftID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | PUT | `/c/{companyID}/pump/shifts/{shiftID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |

@@ -34,7 +34,7 @@ const LEGACY = [
   "Inventory:inventory/items,inventory/godowns,inventory/transfers,inventory/adjustments,inventory/ledger",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
-  "Fuel station:pump/days,pump/setup",
+  "Fuel station:pump/days,pump/report,pump/setup",
   "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
   "HR:hr/employees,hr/attendance,hr/leave",
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",

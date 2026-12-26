@@ -380,3 +380,56 @@ function ListCard<T>({ title, open, rows, onChange, blank, render }: { title: st
     </Card>
   );
 }
+
+// ---------- Register ----------
+
+type Report = {
+  rows: { day: string; shift: number; product: string; sold: string; billed: string; summary: string; variance: string; summaryAmount: string; closedBy: string | null }[];
+  tanks: { tank: string; product: string; litres: string }[];
+  tenders: { mode: string; amount: string }[];
+};
+
+export function PumpReportView() {
+  const { company, branchId } = useCompany();
+  const allowed = useAllowed("pump.shift");
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+  const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
+  const [from, setFrom] = useState(today.slice(0, 8) + "01");
+  const [to, setTo] = useState(today);
+  const q = usePump<Report>(`report?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
+  if (!allowed) return <NoAccess />;
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Pump register" description="Closed shifts by product, tank and tender. Litres in, out and resolved, with who closed each shift." />
+      <div className="flex flex-wrap items-end gap-3">
+        <BranchPick value={branch} onChange={setBranch} />
+        <Field label="From" htmlFor="pr-from"><Input id="pr-from" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></Field>
+        <Field label="To" htmlFor="pr-to"><Input id="pr-to" type="date" value={to} min={from} max={today} onChange={(e) => setTo(e.target.value)} /></Field>
+      </div>
+      <Loaded query={q}>
+        {(d) => (
+          <div className="space-y-4">
+            <Card className="overflow-x-auto">
+              <Table>
+                <THead><tr><TH>Day</TH><TH>Shift</TH><TH>Product</TH><TH>Sold (L)</TH><TH>On bills</TH><TH>Summary sale</TH><TH>Variance</TH><TH>Summary ₹</TH><TH>Closed by</TH></tr></THead>
+                <tbody>
+                  {d.rows.length === 0 ? <TR><TD colSpan={9} className="text-muted-foreground">No closed shift in these dates.</TD></TR> : d.rows.map((r) => (
+                    <TR key={`${r.day}-${r.shift}-${r.product}`}>
+                      <TD>{r.day.split("-").reverse().join("/")}</TD><TD>{r.shift}</TD><TD>{r.product}</TD><TD className="tabular-nums">{r.sold}</TD>
+                      <TD className="tabular-nums">{r.billed}</TD><TD className="tabular-nums">{r.summary}</TD><TD className="tabular-nums">{r.variance}</TD>
+                      <TD className="tabular-nums">{r.summaryAmount}</TD><TD>{r.closedBy}</TD>
+                    </TR>
+                  ))}
+                </tbody>
+              </Table>
+            </Card>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Card className="p-3"><h2 className="mb-2 font-medium">By tank</h2>{d.tanks.map((t) => <div key={t.tank} className="text-sm"><code>{t.tank}</code> · {t.product}: {t.litres} L</div>)}</Card>
+              <Card className="p-3"><h2 className="mb-2 font-medium">Tenders</h2>{d.tenders.map((t) => <div key={t.mode} className="text-sm">{t.mode.toUpperCase()}: ₹{t.amount}</div>)}</Card>
+            </div>
+          </div>
+        )}
+      </Loaded>
+    </div>
+  );
+}
