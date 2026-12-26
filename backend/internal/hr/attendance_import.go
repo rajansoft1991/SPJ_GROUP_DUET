@@ -13,6 +13,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/csvimport"
 	"spjerp/internal/httpx"
+	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
 )
 
@@ -144,6 +145,8 @@ func (h *Handler) importAttendance(w http.ResponseWriter, r *http.Request) {
 				if date.After(limit) {
 					add(row.N, "Date", "Mark attendance at most three months ahead.")
 					bad = true
+				} else if err := ledger.CheckOpen(q.ctx, tx, q.company, date); err != nil {
+					return err
 				}
 			}
 			st := strings.ToLower(strings.TrimSpace(f["Status"]))

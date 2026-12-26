@@ -213,6 +213,9 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		today := tax.Today()
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, today); err != nil {
+			return err
+		}
 		if no, err = nextNumber(q, tx, branch, resSession, "S", 4, today); err != nil {
 			return err
 		}

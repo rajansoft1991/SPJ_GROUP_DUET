@@ -134,6 +134,15 @@ func TestGSTIN(t *testing.T) {
 	}
 }
 
+func TestHSNKindProblem(t *testing.T) {
+	if HSNKindProblem("service", "9983") != "" || HSNKindProblem("goods", "1001") != "" {
+		t.Fatal("matching HSN or SAC refused")
+	}
+	if HSNKindProblem("service", "1001") == "" || HSNKindProblem("goods", "9983") == "" {
+		t.Fatal("HSN and SAC mismatch accepted")
+	}
+}
+
 func TestBranchState(t *testing.T) {
 	if got := BranchState("Maharashtra", ""); got != "27" {
 		t.Errorf("by name: %s", got)

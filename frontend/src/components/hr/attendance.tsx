@@ -20,6 +20,8 @@ import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/co
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { AttendanceImportButton } from "./hr-import";
+import { useCompany } from "@/components/shell/context";
+import { formYearDates } from "@/lib/fiscal-year";
 import { BranchFilter, formatDate, formError, HrPage, Loaded, Segmented, today } from "./shared";
 
 type View = "day" | "month";
@@ -75,7 +77,14 @@ export function AttendanceView() {
 }
 
 function DayView({ branch, setBranch }: { branch: string; setBranch: (v: string) => void }) {
-  const [date, setDate] = useState(today());
+  const { company, companyId } = useCompany();
+  const yearDates = formYearDates(companyId, today(), company.fiscalYearStart);
+  const [date, setDate] = useState(() => {
+    const now = today();
+    if (now < yearDates.min) return yearDates.min;
+    if (now > yearDates.max) return yearDates.max;
+    return now;
+  });
   const day = useHr<DayResponse>(`attendance?${new URLSearchParams({ date, branch })}`, { keepPrevious: true });
   // Changes not saved yet, by employee: a status, or "" to clear the mark.
   const [edits, setEdits] = useState<Record<string, string>>({});
@@ -103,11 +112,11 @@ function DayView({ branch, setBranch }: { branch: string; setBranch: (v: string)
     <Card className="overflow-hidden">
       <div className="flex flex-col gap-3 border-b p-4 lg:flex-row lg:items-center">
         <div className="flex items-center gap-1">
-          <Button variant="outline" size="icon" aria-label="Day before" onClick={() => setDate(shiftDate(date, -1))}>
+          <Button variant="outline" size="icon" aria-label="Day before" disabled={date <= yearDates.min} onClick={() => setDate(shiftDate(date, -1))}>
             <ChevronLeft />
           </Button>
-          <Input type="date" aria-label="Date" className="h-9 w-44" value={date} max={today()} onChange={(e) => e.target.value && setDate(e.target.value)} />
-          <Button variant="outline" size="icon" aria-label="Next day" disabled={date >= today()} onClick={() => setDate(shiftDate(date, 1))}>
+          <Input type="date" aria-label="Date" className="h-9 w-44" value={date} min={yearDates.min} max={yearDates.max < today() ? yearDates.max : today()} onChange={(e) => e.target.value && setDate(e.target.value)} />
+          <Button variant="outline" size="icon" aria-label="Next day" disabled={date >= today() || date >= yearDates.max} onClick={() => setDate(shiftDate(date, 1))}>
             <ChevronRight />
           </Button>
         </div>
