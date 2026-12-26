@@ -73,14 +73,28 @@ Round 3 replaces round 2's one-registration rule: a voucher with no recorded GST
 | G3 | Hold also when hidden | `gst_attribution` (`00087`) counts, at every branch of a company of the session, the period's documents per recorded GSTIN and branch, and those with no proper GSTIN, naming none. A branch-limited user's preview shows their own branches' held documents in full, and the rest as one line ("1 more document(s) ... at branches you cannot open"); the final CSV/JSON is refused with the general hold message. Branch coverage and historical registrations now come from it too, so they hold under production's database roles. | The clerk at Ranchi A sees October held by West Bengal's KOL2/1 without its number; the export is refused without naming it. Another company's October and the company's September still export. `gst_attribution` refuses a company outside the session (both owners). |
 | M1 | Main and #117 | Main merged in (#116). #117 is still a draft, and its branch is untouched. | Readiness (fresh install, drift) with `00087` newest: pass. |
 
+## Round 5: merged with #117 on main (Rajan, 26 Dec 2026, on reviewed head `4f72f5576edaf317512b83869798c4ff2e76e249`)
+
+#117 merged into main as `51de0f2`. Main keeps its applied `00083_group_request_keys` and `00084_gst_credit_gstin`. This PR's five unused migrations are now `00085_refund_source`, `00086_party_link_ist_day`, `00087_billing_holds`, `00088_payment_refunds`, `00089_gst_attribution`, with readiness 85 to 89.
+
+The combined GST flow starts from #117's code on main and adds #118's parts:
+
+| Behaviour | From | Where |
+|---|---|---|
+| A state with two or more GSTINs asks for the GSTIN before figures or export (`chooseGstin`, `gstin_required`); a GSTIN alone names its state | #117 (+ #118 for the GSTIN-only address) | `gstScope` |
+| Opening credit per GSTIN; the state-level row is kept and not guessed onto one of two GSTINs (`creditReview`); carry-forward starts at the selected GSTIN's opening credit; `00084` down refuses while GSTIN rows exist | #117 | `gst_credit.go`, `00084` |
+| A document counts under the GSTIN saved when it was posted, also after its branch moved to another state or GSTIN; an inward transfer by its receipt date and destination GSTIN | #117 and #118 | `keepGSTIN`, `loadGSTLines`, branch scope |
+| Company-and-period hold on the final CSV/JSON (`gstin_unattributed`), counted at every branch, also for a branch-limited user: blank or malformed saved GSTIN, outward transfer by `from_gstin`, inward by `to_gstin` on its receipt date | #117 rule, #118 count (`gst_attribution`, `00089`, adds malformed GSTINs) | `gstAttribution` |
+| The preview lists the held documents as branch rights allow: in full at the user's branches, one counted line for the rest (`exceptions`, `final`) | #118 | `gst()`, `Holds` on the GST page |
+| A return covers every branch of its state and every branch whose documents carry a GSTIN of that state; a right missing one gets 403 | #117 (state-wide) and #118 (moved branches) | `gstScope` |
+| The saved-GSTIN and branch-history reads run with the company scope (`companyTx`), not on the bare pool, so they also answer under production's database roles | #118 fix to #117's queries | `gstScope` |
+
+Changed in #117's tests to the combined behaviour: `TestGSTCompanyPeriodHoldIgnoresBranchLimit` now expects the company-wide user to see the held voucher's number and the branch-limited user a count without it (Rajan, round 4: details by permission). `TestGSTOneRegistration` follows #117's API (registrations per state, GSTIN chosen when there are two, state-wide branch rights).
+
 ## Merge notes
 
-- **Migrations: the PR merged second renumbers its unused migrations.** Main ends at `00082`. #118 adds `00083_refund_source`, `00084_party_link_ist_day`, `00085_billing_holds`, `00086_payment_refunds`, `00087_gst_attribution`. #117 (draft, head `c7b93b3`) adds `00083_group_request_keys`, `00084_gst_credit_gstin`. Nothing is applied anywhere yet.
-  - If #118 merges first: #117 renumbers to `00088` and `00089`, with `readiness_db_test.go` 88 and 89 pointed at them.
-  - If #117 merges first: #118 merges the new main and renumbers its five to `00085` to `00089`, with readiness 85 to 89 (`column:journal_entries.refund_payment_id`, `function:party_gstin_in_effect`, `function:billing_hold`, `function:payment_refunds`, `function:gst_attribution`). `TestF37MigrationGuard` needs consecutive numbers.
-- **GST, both sides.** The rules now differ. #117 keeps a voucher with no saved GSTIN in a state's one registration ("A single registration keeps the older blank snapshot") and holds only where the state has two or more. #118, on Rajan's round 3 word, never gives it a registration and holds the company's period. Whoever merges second keeps #118's rule and per-GSTIN scope, and takes #117's opening credit per GSTIN (`00084_gst_credit_gstin`) in place of #118's "state opening credit held when the state has two registrations". `gst.go`, `gst_credit.go`, `gst.tsx` and `lib/finance.ts` follow that split. Then run `TestGSTOneRegistration`, #117's `gst_credit_gstin` test and the F07 GST tests together.
-- **#117 against main.** #117 also conflicts with main itself (#111 and #112: master and employee identity). That is #117's own merge.
-- Other shared files with #117 (textual, keep both): `codes/voucher.go`, `masters/parties.go`, `parties.tsx`, `sales/invoices.go`, `pos/sales.go`, list views, `finance/journals.go`, `payments.go`, `regression/flows_test.go`, `readiness_db_test.go`.
+- **Migrations.** Main (with #117) ends at `00084`. This PR adds `00085` to `00089`, none applied anywhere. A later PR that adds migrations renumbers after whichever merges first.
+- Shared GST files with #117 are merged in this PR; there is nothing more to reconcile.
 - Regenerated: `docs/API_ROUTES.md`, `docs/MODULES.md`. New package `internal/listcols` (shared libraries).
 
 ## Tests run locally (synthetic PostgreSQL 16)
