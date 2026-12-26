@@ -920,11 +920,13 @@ func (h *Handler) allocatePayment(w http.ResponseWriter, r *http.Request) {
 		for k, v := range p.allocErrors(in.Allocations) {
 			bad[k] = v
 		}
-		var refunded int64
-		if err := tx.QueryRow(q.ctx, `SELECT (`+ledger.RefundedOf("$1::uuid")+` * 100)::bigint`, id).Scan(&refunded); err != nil {
+		// The payment's row is locked (lockPayment), so approved refunds read here stay true; the new
+		// allocations replace the old ones, so only the refunds are added to them.
+		_, refunded, err := advanceUse(q, tx, id)
+		if err != nil {
 			return err
 		}
-		if p.allocated > s.amount-refunded {
+		if advanceLeft(s.amount, p.allocated, refunded) < 0 {
 			bad["allocations"] = fmt.Sprintf("You have allocated %s, more than the %s %s", tax.Rupees(p.allocated), tax.Rupees(s.amount), p.kindLabel)
 			if refunded > 0 {
 				bad["allocations"] += fmt.Sprintf(" less the %s refunded", tax.Rupees(refunded))
