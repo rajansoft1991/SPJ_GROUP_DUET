@@ -280,6 +280,20 @@ func loadDoc(ctx context.Context, tx pgx.Tx, company uuid.UUID, docType string, 
 		d.doc.SellerGSTIN = g
 	}
 	d.doc.SellerState = tax.BranchTaxState(d.doc.Seller.State, branchGSTIN, companyGSTIN)
+	var saved string
+	table := map[string]string{DocInvoice: "sales_invoices", DocPOSSale: "pos_sales"}[docType]
+	if table == "" {
+		table = "notes"
+	}
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(gstin, '') FROM `+table+` WHERE id = $1`, id).Scan(&saved); err != nil {
+		return nil, err
+	}
+	if saved = strings.ToUpper(strings.TrimSpace(saved)); saved != "" {
+		d.doc.SellerGSTIN = saved
+		if len(saved) >= 2 {
+			d.doc.SellerState = saved[:2]
+		}
+	}
 
 	rows, err := tx.Query(ctx, lines, id)
 	if err != nil {

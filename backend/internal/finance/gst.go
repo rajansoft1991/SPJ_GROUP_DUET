@@ -239,10 +239,11 @@ type gstQuery struct {
 }
 
 type gstState struct {
-	Code     string   `json:"code"`
-	Name     string   `json:"name"`
-	GSTIN    string   `json:"gstin"`
-	Branches []string `json:"branches"`
+	Code      string   `json:"code"`
+	Name      string   `json:"name"`
+	GSTIN     string   `json:"gstin"`
+	Ambiguous bool     `json:"ambiguous,omitempty"`
+	Branches  []string `json:"branches"`
 }
 
 // gstReturnMonth is the month of a GST return. An omitted month is the Indian month before today.
@@ -312,7 +313,10 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 			i = len(states) - 1
 			idx[b.state] = i
 		}
-		if states[i].GSTIN == "" { // the registration in the state: the first branch there that has one
+		if b.gstin != "" && states[i].GSTIN != "" && states[i].GSTIN != b.gstin {
+			states[i].GSTIN = ""
+			states[i].Ambiguous = true
+		} else if states[i].GSTIN == "" && !states[i].Ambiguous {
 			states[i].GSTIN = b.gstin
 		}
 		states[i].Branches = append(states[i].Branches, b.name)
@@ -323,6 +327,9 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 	g.state = v.Get("state")
 	if _, ok := idx[g.state]; !ok {
 		g.state = states[0].Code
+	}
+	if states[idx[g.state]].Ambiguous {
+		return g, states, conflict("gstin_ambiguous", "This state has more than one GST registration. The return is not filed from one guessed GSTIN. Review each registration separately.")
 	}
 	g.gstin = states[idx[g.state]].GSTIN
 	all, allowed := q.perms.Branches(resGST, a)

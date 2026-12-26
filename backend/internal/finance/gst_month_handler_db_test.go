@@ -141,4 +141,18 @@ func TestGSTHandlerMonth(t *testing.T) {
 	if status != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid month: %d %v, want 422", status, body)
 	}
+
+	loc2, branch2 := uuid.New(), uuid.New()
+	exec(`INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, 'BR02', 'Synthetic second', '{"state":"Jharkhand"}')`, loc2, group)
+	exec(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address, gstin)
+		VALUES ($1, $2, $3, 'BR02', 'Synthetic second', 'branch', '{"state":"Jharkhand"}', '20BBBBB0000B1Z5')`, branch2, company, loc2)
+	status, body = get("?month=2026-01&state=20")
+	if status != http.StatusConflict {
+		t.Fatalf("two registrations in one state: %d %v, want 409", status, body)
+	}
+	exec(`UPDATE branches SET gstin = '20AAAAA0000A1Z5' WHERE id = $1`, branch2)
+	status, body = get("?month=2026-01&state=20")
+	if status != http.StatusOK {
+		t.Fatalf("one registration after the review edit: %d %v", status, body)
+	}
 }
