@@ -284,7 +284,9 @@
   "party_gstins": "masters",
   "party_addresses": "masters",
   "party_contacts": "masters",
-  "party_attachments": "masters"
+  "party_attachments": "masters",
+  "product_manufacturers": "masters",
+  "product_manufacturer_packs": "masters"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",

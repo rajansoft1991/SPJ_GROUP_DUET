@@ -372,6 +372,11 @@ export type Product = {
   /** DUET-FIX 14: Stop Billing holds new bills of this product in every company of the group. */
   stopBilling?: boolean;
   stopBillingReason?: string | null;
+  /** Duet D2.4: stock settings, all off by default, and how many manufacturers it names. */
+  allowNegativeStock?: boolean;
+  allowLooseSale?: boolean;
+  manufacturerRequired?: boolean;
+  manufacturers?: number;
 };
 
 export type ProductsResponse = {

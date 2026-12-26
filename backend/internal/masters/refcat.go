@@ -215,21 +215,31 @@ func (q *req) auditRef(tx pgx.Tx, c RefCatalogue, action, id string, details map
 
 func (h *Handler) refRoutes(r chi.Router) {
 	r.Get("/ref", h.refCatalogueList)
-	for _, c := range RefCatalogues {
-		c := c
-		r.Route("/ref/"+c.Key, func(r chi.Router) {
-			r.Use(need(c.Res))
-			r.Get("/", h.refList(c))
-			r.Get("/export", h.refExport(c))
-			r.Get("/lookalikes", h.refLookalikes(c))
-			r.Get("/parents", h.refParents(c))
-			r.Post("/", h.refCreate(c))
-			r.Put("/{entryID}", h.refUpdate(c))
-			r.Delete("/{entryID}", h.refDelete(c))
-			r.Post("/{entryID}/restore", h.refRestore(c))
-			r.Get("/{entryID}/history", h.refHistory(c))
-		})
+	// One parameter route for every catalogue, so the route list (and the export budget a sweep of
+	// plain routes spends) does not grow with the number of catalogues.
+	on := func(f func(RefCatalogue) http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			key := chi.URLParam(r, "catalogue")
+			for _, c := range RefCatalogues {
+				if c.Key == key {
+					need(c.Res)(f(c)).ServeHTTP(w, r)
+					return
+				}
+			}
+			httpx.Fail(w, http.StatusNotFound, "not_found", "This list was not found.")
+		}
 	}
+	r.Route("/ref/{catalogue}", func(r chi.Router) {
+		r.Get("/", on(h.refList))
+		r.Get("/export", on(h.refExport))
+		r.Get("/lookalikes", on(h.refLookalikes))
+		r.Get("/parents", on(h.refParents))
+		r.Post("/", on(h.refCreate))
+		r.Put("/{entryID}", on(h.refUpdate))
+		r.Delete("/{entryID}", on(h.refDelete))
+		r.Post("/{entryID}/restore", on(h.refRestore))
+		r.Get("/{entryID}/history", on(h.refHistory))
+	})
 }
 
 // refCatalogueList answers the catalogues this user may view, with their rules and rights.

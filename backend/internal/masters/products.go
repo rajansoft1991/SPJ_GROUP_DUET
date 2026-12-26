@@ -68,6 +68,12 @@ type Product struct {
 	// DUET-FIX 14: Stop Billing holds new bills of this product in every company of the group.
 	StopBilling       bool    `json:"stopBilling"`
 	StopBillingReason *string `json:"stopBillingReason"`
+	// Duet D2.4: stock settings (all off by default) and how many manufacturers the product names.
+	// An empty Unit means the base unit is not confirmed yet.
+	AllowNegativeStock   bool `json:"allowNegativeStock"`
+	AllowLooseSale       bool `json:"allowLooseSale"`
+	ManufacturerRequired bool `json:"manufacturerRequired"`
+	Manufacturers        int  `json:"manufacturers"`
 }
 
 func (h *Handler) productRoutes(r chi.Router, groupOnly bool) {
@@ -79,6 +85,7 @@ func (h *Handler) productRoutes(r chi.Router, groupOnly bool) {
 		r.Put("/{productID}", h.updateProduct)
 		r.Get("/{productID}/history", h.productHistory)
 		r.Put("/{productID}/billing", h.setProductBilling)
+		h.productStockRoutes(r)
 		h.productUnitRoutes(r)
 		h.productCodeRoutes(r)
 		h.productAttributeRoutes(r)
@@ -92,12 +99,14 @@ func (h *Handler) productRoutes(r chi.Router, groupOnly bool) {
 	})
 }
 
-const productSelect = `SELECT p.id, p.code, p.name, p.kind, p.hsn_code, trim_scale(p.gst_rate)::text, p.unit_code,
+const productSelect = `SELECT p.id, p.code, p.name, p.kind, p.hsn_code, trim_scale(p.gst_rate)::text, COALESCE(p.unit_code, ''),
 	pg.id, pg.code, pg.name, pg.is_active, sg.id, sg.code, sg.name, sg.is_active,
 	pc.id, pc.code, pc.name, pc.is_active, mf.id, mf.code, mf.name, mf.is_active,
 	ps.id, ps.code, ps.name, ps.is_active,
 	p.is_active, p.version, p.created_at, p.updated_at, pm01_product_items(p.group_id, p.id),
-	p.approval_status, p.submitted_by, su.full_name, ua.full_name, p.approved_at, p.rejection_reason, p.stop_billing, p.stop_billing_reason
+	p.approval_status, p.submitted_by, su.full_name, ua.full_name, p.approved_at, p.rejection_reason, p.stop_billing, p.stop_billing_reason,
+	p.allow_negative_stock, p.allow_loose_sale, p.manufacturer_required,
+	(SELECT count(*) FROM product_manufacturers m WHERE m.product_id = p.id AND m.is_active)
   FROM products p
   LEFT JOIN users su              ON su.id = p.submitted_by
   LEFT JOIN users ua              ON ua.id = p.approved_by
@@ -129,7 +138,8 @@ func scanProduct(row pgx.Row) (Product, error) {
 		t = append(t, refs[i].targets()...)
 	}
 	t = append(t, &p.Active, &p.Version, &p.CreatedAt, &p.UpdatedAt, &p.LinkedItems,
-		&p.Approval, &p.submitter, &p.SubmittedBy, &p.ApprovedBy, &p.ApprovedAt, &p.RejectionReason, &p.StopBilling, &p.StopBillingReason)
+		&p.Approval, &p.submitter, &p.SubmittedBy, &p.ApprovedBy, &p.ApprovedAt, &p.RejectionReason, &p.StopBilling, &p.StopBillingReason,
+		&p.AllowNegativeStock, &p.AllowLooseSale, &p.ManufacturerRequired, &p.Manufacturers)
 	if err := row.Scan(t...); err != nil {
 		return p, err
 	}
@@ -285,11 +295,13 @@ func (in *productInput) apply(d *draft, creating bool) map[string]string {
 		}
 		d.GST = g
 	}
-	if v, ok := need(in.Unit, "unit", "Choose a unit of measure."); ok {
-		d.Unit = strings.ToUpper(v)
-		if d.Unit == "" {
-			f["unit"] = "Choose a unit of measure."
+	// Duet D2.4: the base unit may stay unset until someone confirms it; once set it stays set.
+	if in.Unit != nil {
+		u := strings.ToUpper(strings.TrimSpace(*in.Unit))
+		if u == "" && d.Unit != "" {
+			f["unit"] = "The base unit is set, so it cannot be removed. Choose another unit if nothing uses it yet."
 		}
+		d.Unit = u
 	}
 	if _, ok := f["hsn"]; !ok && d.HSN != "" || creating {
 		switch {
@@ -325,7 +337,7 @@ func (in *productInput) apply(d *draft, creating bool) map[string]string {
 // checkRefs checks the references that are new compared with old (nil for a new product): each is an
 // active entry of this group, the sub-group belongs to the product group, and the packing size is in
 // the product's unit or in a unit of the same known dimension (UM-02).
-func checkRefs(ctx context.Context, tx pgx.Tx, group uuid.UUID, d draft, old *draft) (map[string]string, error) {
+func checkRefs(ctx context.Context, tx pgx.Tx, group uuid.UUID, d *draft, old *draft) (map[string]string, error) {
 	f := map[string]string{}
 	tables := [5]string{"product_groups", "product_sub_groups", "product_categories", "manufacturers", "packing_sizes"}
 	for i, id := range d.Refs {
@@ -346,16 +358,17 @@ func checkRefs(ctx context.Context, tx pgx.Tx, group uuid.UUID, d draft, old *dr
 		}
 	}
 	if d.Refs[1] != nil {
-		if d.Refs[0] == nil {
-			f["productSubGroupId"] = "Choose the product group first."
-		} else {
-			var parent uuid.UUID
-			err := tx.QueryRow(ctx, `SELECT product_group_id FROM product_sub_groups WHERE id = $1 AND group_id = $2`, *d.Refs[1], group).Scan(&parent)
-			if err == nil && parent != *d.Refs[0] {
-				f["productSubGroupId"] = "This sub-group belongs to another product group."
-			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return nil, err
-			}
+		var parent uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT product_group_id FROM product_sub_groups WHERE id = $1 AND group_id = $2`, *d.Refs[1], group).Scan(&parent)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return nil, err
+		case d.Refs[0] == nil:
+			// Duet D2.4: choosing a sub-group first selects its product group.
+			d.Refs[0] = &parent
+		case parent != *d.Refs[0]:
+			f["productSubGroupId"] = "This sub-group belongs to another product group."
 		}
 	}
 	if d.Refs[4] != nil && d.Unit != "" {
@@ -374,6 +387,22 @@ func checkRefs(ctx context.Context, tx pgx.Tx, group uuid.UUID, d draft, old *dr
 		}
 	}
 	return f, nil
+}
+
+// fillParent selects the product group of a chosen sub-group when no group was chosen (Duet D2.4).
+func fillParent(ctx context.Context, tx pgx.Tx, group uuid.UUID, d *draft) error {
+	if d.Refs[1] == nil || d.Refs[0] != nil {
+		return nil
+	}
+	var parent uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT product_group_id FROM product_sub_groups WHERE id = $1 AND group_id = $2`, *d.Refs[1], group).Scan(&parent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err == nil {
+		d.Refs[0] = &parent
+	}
+	return err
 }
 
 func refID(r *Ref) *uuid.UUID {
@@ -434,19 +463,21 @@ func (h *Handler) createProduct(w http.ResponseWriter, r *http.Request) {
 		if !can.Create {
 			return forbidden("Adding a product changes the list of every company of the group, so it needs the right to add products given at the group.")
 		}
-		if _, f, err := activeUnit(q.ctx, tx, q.group, d.Unit); err != nil {
-			return err
-		} else if f != nil {
-			return fieldErrors(f)
+		if d.Unit != "" {
+			if _, f, err := activeUnit(q.ctx, tx, q.group, d.Unit); err != nil {
+				return err
+			} else if f != nil {
+				return fieldErrors(f)
+			}
 		}
-		if f, err := checkRefs(q.ctx, tx, q.group, d, nil); err != nil {
+		if f, err := checkRefs(q.ctx, tx, q.group, &d, nil); err != nil {
 			return err
 		} else if len(f) > 0 {
 			return fieldErrors(f)
 		}
 		if _, err := tx.Exec(q.ctx, `INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code,
 			product_group_id, product_sub_group_id, category_id, manufacturer_id, packing_size_id, created_by, submitted_by, submitted_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9, $10, $11, $12, $13, $14, $14, now())`,
+			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, NULLIF($8, ''), $9, $10, $11, $12, $13, $14, $14, now())`,
 			id, q.group, d.Code, d.Name, d.Kind, d.HSN, tax.FormatFixed(d.GST, tax.ScalePct), d.Unit,
 			d.Refs[0], d.Refs[1], d.Refs[2], d.Refs[3], d.Refs[4], q.p.UserID); err != nil {
 			return productDuplicate(err, d)
@@ -510,6 +541,9 @@ func (h *Handler) updateProduct(w http.ResponseWriter, r *http.Request) {
 		if f := in.apply(&d, false); len(f) > 0 {
 			return fieldErrors(f)
 		}
+		if err := fillParent(q.ctx, tx, q.group, &d); err != nil {
+			return err
+		}
 		details := map[string]any{"code": old.Code}
 		pair := func(key string, from, to any) { details[key] = map[string]any{"from": from, "to": to} }
 		identity := false
@@ -529,11 +563,13 @@ func (h *Handler) updateProduct(w http.ResponseWriter, r *http.Request) {
 			pair("gstRate", tax.FormatFixed(od.GST, tax.ScalePct), tax.FormatFixed(d.GST, tax.ScalePct))
 			identity = true
 		}
+		refsChanged := false
 		if d.Unit != od.Unit {
 			pair("unit", od.Unit, d.Unit)
-			identity = true
+			// Confirming a base unit that was never set is not a change of identity.
+			identity = identity || od.Unit != ""
+			refsChanged = refsChanged || od.Unit == ""
 		}
-		refsChanged := false
 		for i := range d.Refs {
 			a, b := od.Refs[i], d.Refs[i]
 			if (a == nil) != (b == nil) || (a != nil && *a != *b) {
@@ -577,12 +613,12 @@ func (h *Handler) updateProduct(w http.ResponseWriter, r *http.Request) {
 		if d.Unit != od.Unit {
 			old2 := od
 			old2.Refs[4] = nil // the pack must fit the new unit
-			if f, err := checkRefs(q.ctx, tx, q.group, check, &old2); err != nil {
+			if f, err := checkRefs(q.ctx, tx, q.group, &check, &old2); err != nil {
 				return err
 			} else if len(f) > 0 {
 				return fieldErrors(f)
 			}
-		} else if f, err := checkRefs(q.ctx, tx, q.group, check, &od); err != nil {
+		} else if f, err := checkRefs(q.ctx, tx, q.group, &check, &od); err != nil {
 			return err
 		} else if len(f) > 0 {
 			return fieldErrors(f)
@@ -593,7 +629,7 @@ func (h *Handler) updateProduct(w http.ResponseWriter, r *http.Request) {
 		if resubmit {
 			details["approval"] = map[string]any{"from": old.Approval, "to": "pending"}
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE products SET name = $2, kind = $3, hsn_code = $4, gst_rate = $5::numeric, unit_code = $6,
+		if _, err := tx.Exec(q.ctx, `UPDATE products SET name = $2, kind = $3, hsn_code = $4, gst_rate = $5::numeric, unit_code = NULLIF($6, ''),
 			product_group_id = $7, product_sub_group_id = $8, category_id = $9, manufacturer_id = $10, packing_size_id = $11,
 			is_active = $12, updated_by = $13, updated_at = now(), version = version + 1,
 			approval_status = CASE WHEN $14 THEN 'pending' ELSE approval_status END,

@@ -76,7 +76,7 @@ describe("Products", () => {
     await userEvent.type(within(dialog).getByLabelText(/HSN/), "1701");
     await waitFor(() => expect(within(dialog).getByRole("option", { name: "5%" })).toBeTruthy());
     await userEvent.selectOptions(within(dialog).getByLabelText("GST rate"), "5");
-    await userEvent.selectOptions(within(dialog).getByLabelText("Unit of measure"), "KGS");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Base unit"), "KGS");
     await userEvent.click(within(dialog).getByRole("button", { name: "Add product" }));
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
     expect(server.mutations()[0].body).toMatchObject({ code: "SUGAR", name: "Sugar", kind: "goods", hsn: "1701", gstRate: "5", unit: "KGS" });
@@ -89,7 +89,7 @@ describe("Products", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Edit CEM-PPC" }));
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(/2 company items are linked/)).toBeTruthy();
-    for (const label of ["Name", "Kind", "GST rate", "Unit of measure"]) {
+    for (const label of ["Name", "Kind", "GST rate", "Base unit"]) {
       expect((within(dialog).getByLabelText(label) as HTMLInputElement).disabled).toBe(true);
     }
     await waitFor(() => expect(within(dialog).getByRole("option", { name: "CEM · Cement" })).toBeTruthy());
@@ -279,5 +279,40 @@ describe("Products", () => {
     await userEvent.click(within(row).getByRole("button", { name: "Send again" }));
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
     expect(server.mutations()[0].body).toEqual({ version: 2 });
+  });
+
+  it("D2.4: a sub-group chosen first selects its group, and the base unit may wait", async () => {
+    server.replace("GET", /\/masters\/products\/choices$/, { ...choices, productGroups: [...choices.productGroups, { id: "g2", code: "FERT", name: "Fertilizer", active: true }],
+      subGroups: [{ id: "s1", code: "UREA", name: "Urea", active: true, parentId: "g2" }] });
+    server.on("GET", /\/masters\/products\?/, list(EDIT, []));
+    server.on("POST", /\/masters\/products$/, { id: "p1", code: "UREA45" }, 201);
+    show({ "master.product": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("button", { name: /Add product/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Code"), "urea45");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Urea 45");
+    await userEvent.type(within(dialog).getByLabelText(/HSN/), "3102");
+    await waitFor(() => expect(within(dialog).getByRole("option", { name: "UREA · Urea" })).toBeTruthy());
+    await userEvent.selectOptions(within(dialog).getByLabelText("GST rate"), "5");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Product sub-group"), "s1");
+    expect((within(dialog).getByLabelText("Product group") as HTMLSelectElement).value).toBe("g2");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add product" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toMatchObject({ productGroupId: "g2", productSubGroupId: "s1", unit: "" });
+  });
+
+  it("D2.4: stock settings need a reason and send only the switches", async () => {
+    server.on("GET", /\/masters\/products\?/, list(EDIT, [product({ allowNegativeStock: false, allowLooseSale: false, manufacturerRequired: false })]));
+    server.on("GET", /\/products\/p-CEM\/manufacturers$/, { manufacturers: [], manufacturerRequired: false, unit: "KGS", canEdit: true });
+    server.on("PUT", /\/products\/p-CEM\/stock-rules$/, product({ allowLooseSale: true }));
+    show({ "master.product": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Stock settings of CEM-PPC" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getAllByText("No")).toHaveLength(3);
+    await userEvent.click(within(dialog).getByLabelText("Allow Loose Sale"));
+    await userEvent.type(within(dialog).getByLabelText("Reason"), "Counter sale");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toEqual({ allowNegativeStock: false, allowLooseSale: true, manufacturerRequired: false, reason: "Counter sale" });
   });
 });

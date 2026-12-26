@@ -76,7 +76,7 @@ func TestProductMasterRightsAndValidation(t *testing.T) {
 		{with(map[string]any{"gstRate": "17"}), "gstRate"},
 		{with(map[string]any{"unit": "XYZ"}), "unit"},
 		{with(map[string]any{"productGroupId": pg, "productSubGroupId": sub}), "productSubGroupId"},
-		{with(map[string]any{"productSubGroupId": sub}), "productSubGroupId"},
+		// Duet D2.4: a sub-group chosen alone now selects its own product group (TestProductStockSettings).
 		{with(map[string]any{"packingSizeId": tin}), "packingSizeId"},
 		{with(map[string]any{"categoryId": uuid.NewString()}), "categoryId"},
 	} {
