@@ -8,32 +8,31 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 | Branch | `cursor/correction-through-116-9bfb` from main `7aa50cd4010734eada822760cc4e4c6dfdf88cb5` (PR #108). |
 | Integrated drafts | #109–#116 brought in by fast-forward to `d776ab316e54eafc222b28c83792d9b29b631c6f`. Original PRs stay open as references and are superseded by this consolidation. Do not close, merge or rewrite them. |
 | Not included | Local post-#116 identity batch `cursor-identity-batch-9bfb` stays a separate unpushed draft. |
-| Main CI at start | Application checks on `7aa50cd` succeeded. Infra shell/compose was still running. Deploy jobs were skipped. |
-| Duet | No open Duet PR at start. Duet keeps Cheque Bounce, Refund, Ageing, Party Ledger, Product and Packing UX, list/report screens, company Location review, product settings, report UI and app logout. Cursor writes shared replay, POS/HR concurrency, stock engine, numbering, issuer attribution, contracts and infrastructure. |
-| Reserved migration | `00083` if a group request-key table is required. No remote branch held `00083` or higher at start. Existing migrations stay unchanged, including `00081`. |
+| Main at start | Application checks on `7aa50cd` succeeded. Infra was still running. Deploy jobs were skipped. |
+| Duet | No open Duet PR at start. Duet keeps Cheque Bounce, Refund, Ageing, Party Ledger, Product and Packing UX, list/report screens, company Location review, product settings, report UI and app logout. |
+| Reserved migration | `00083` `group_request_keys`. Existing migrations stay unchanged, including `00081`. |
 | Not changed | Six levels, G1–G7, ACCESS_SCOPE and OPERATIONAL_SCOPE defaults, Head Office rule, approved views, numbering series, live flags, deployment. |
-| Previous pushed full SHA | none |
 
 ## Checklist
 
 | Item | Status | Notes |
 |---|---|---|
-| 01 POS open-session race | in progress | Atomic open, same opening cash is a retry, different cash is refused. |
-| 02 Payroll replay | pending | Savepoint after unique violation; same pay date and notes only. |
-| 03 Request-key contract | pending | |
-| 04 Group Party replay | pending | Group scope, not the selected company. |
-| 05 Converted draft replay and FY date | pending | |
-| 06 Authorised replay | pending | |
-| 07 Voucher cutover preflight | pending | No edit to 00081. |
-| 08 GST issuer identity | pending | Cursor owns posting attribution. Duet owns report UI. |
-| 09 Stock and billing engine | pending | Keep D2 until precedence is settled. |
-| 10 Enforce rollout evidence | pending | Docs and synthetic proof only. No live flag change. |
-| 11 Allocation reporting | pending | |
-| 12 Route contracts and load | pending | |
-| 13 F09 rollback proof | pending | Old #112 F09 failure is not an open confirmed defect. |
-| 14 Deploy summary | pending | No live deploy. |
-| 15 F28 and F33 | pending | F28 stays pending without approved HTTPS staging. |
-| 16 F56/F94 | pending | Category evidence only. No invented weights. F95 stays HOLD. |
+| 01 POS open-session race | fixed | Advisory lock, same cash is a retry, different cash is `opening_cash_differs`. `TestPOSSessionReplay`. |
+| 02 Payroll replay | fixed | Savepoint, same pay date and notes, cancelled predecessor can be recreated. `TestPayrollRunReplay`. |
+| 03 Request-key contract | fixed | `CreateKey`, `HoldReq`, `SameReq`. Malformed, zero and cross-operation keys refused. |
+| 04 Group Party replay | fixed | Group key, stable operation `masters.party.create`. Retry through another company returns the same party. |
+| 05 Converted draft replay and FY date | fixed | Changed supplier invoice or document date is refused. `documentDate` is checked by the working-year guard. `TestConvertAndBillReplay`. |
+| 06 Authorised replay | fixed | `CanSeeSaved` on journal, invoice, bill, payment, note, order, receipt and stock-document replay. |
+| 07 Voucher cutover preflight | fixed | Read-only `PreflightRewrite`. Old-number search on the affected registers. 00081 unchanged. Leading-zero identifiers stay an owner decision. |
+| 08 GST issuer identity | fixed | Two GSTINs in one state refuse the return. E-invoice and invoice print use the posted GSTIN snapshot. Report UI stays with Duet. |
+| 09 Stock and billing engine | recorded | D2 branch/type exemption and audited override stay. Product eligibility precedence is an owner decision before any activation change. |
+| 10 Enforce rollout evidence | recorded | Docs refreshed. Flags not switched. Four-mode proof remains `TestF49G1Access`. |
+| 11 Allocation reporting | recorded | Party replay identity is separate from MASTER-07. Branch profitability after allocation stays partial. |
+| 12 Route contracts and load | recorded | Historical F78/F83 counts are marked historical. No new production latency claim. |
+| 13 F09 rollback proof | recorded | Old #112 F09 failure is not an open confirmed defect. Real RTO/RPO is not proven. |
+| 14 Deploy summary | fixed | Workflow summary distinguishes wait, skip, success and failure. No live deploy. |
+| 15 F28 and F33 | pending | F28 stays pending without approved HTTPS staging. F33 real devices stay open. |
+| 16 F56/F94 | recorded | Category baseline recorded. No invented weights. F95 stays HOLD. T01–T64 exact rows wait for the approved redacted extract. |
 
 ## Owner decisions
 
@@ -41,3 +40,4 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 - Stock override and product-eligibility precedence before any activation change.
 - F95 remains HOLD.
 - T01–T64 exact rows wait for Rajan's approved redacted extract.
+- F28 needs approved HTTPS staging.

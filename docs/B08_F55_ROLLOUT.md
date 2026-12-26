@@ -6,6 +6,8 @@ On 25 December 2026 Rajan chose both flags enforce: `ACCESS_SCOPE=enforce` and `
 
 `TestF55ScopeRehearsal`: empty environment leaves both flags off; the process can turn enforce on and a return drill turns it off again. Four-mode evidence is `TestF49G1Access`.
 
+Correction through PR #116, 26 December 2026: the owner choice remains both flags enforce. Code defaults stay off. This record does not switch a live server. Explicit All is `AllTypes` (F48); an older line that called explicit All incomplete is not the current rule. Entry, approval and report scope stay separate. An unmapped Head Office and allowed common vouchers stay as decided. F02 rules are the current access rules; this correction does not change repository rules.
+
 ## Live switch, not done here
 
 1. Run `scripts/operational-scope-review.sql` and the F22 dry run on a copy of live data. Read only.
