@@ -95,6 +95,7 @@ describe("Items and group products", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Add item" }));
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
     expect(server.mutations()[0].body).toMatchObject({ productId: "p-SUG", name: "Sugar", hsn: "1701", gstRate: "5.00", unit: "KGS", salePrice: "45" });
+    expect(server.mutations()[0].key).toMatch(/^[0-9a-f-]{36}$/i);
   });
 
   it("offers no group product picker when the group has none left for this company", async () => {

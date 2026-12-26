@@ -11,6 +11,7 @@ import { EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { fieldErrors, formError, Loaded, Pager, PurchasePage, Segmented, supplierStateLabel, useDebounced } from "./shared";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { SupplierImportButton } from "./supplier-import";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
@@ -182,6 +183,7 @@ export function SupplierDialog({
   onSaved?: (s: PickedSupplier) => void;
 }) {
   const { call, refresh } = usePurchaseCall();
+  const identity = useRequestIdentity();
   const [code, setCode] = useState(supplier?.code ?? "");
   const [name, setName] = useState(supplier?.name ?? "");
   const [gstin, setGstin] = useState(supplier?.gstin ?? "");
@@ -196,9 +198,10 @@ export function SupplierDialog({
   const save = useMutation({
     mutationFn: () => {
       const body = { name, gstin, pan: GSTIN.test(gstin) ? "" : pan, stateCode, address, email, phone, creditDays: Number(creditDays) || 0 };
+      if (!supplier) assertRequestIdentity(true, identity.key);
       return supplier
         ? call<void>(`suppliers/${supplier.id}`, "PUT", { ...body, isActive }).then(() => ({ id: supplier.id, code: supplier.code }))
-        : call<{ id: string; code: string }>("suppliers", "POST", { ...body, code });
+        : call<{ id: string; code: string }>("suppliers", "POST", { ...body, code }, { "Idempotency-Key": identity.key });
     },
     onSuccess: ({ id, code: savedCode }) => {
       toast.success(supplier ? `${name} saved.` : `${name} added as ${savedCode}.`);
