@@ -35,6 +35,7 @@ type billingWorld struct {
 	field                                                   func(b []byte, key string) string
 	call                                                    func(method, path string, body any) (int, []byte)
 	callH                                                   func(method, path string, body any, hdr map[string]string) (int, []byte)
+	baseURL                                                 string
 }
 
 func newBillingWorld(t *testing.T) *billingWorld {
@@ -171,7 +172,8 @@ func newBillingWorld(t *testing.T) *billingWorld {
 		call: func(method, path string, body any) (int, []byte) { return call(t, cl, ts.URL, method, path, body, nil) },
 		callH: func(method, path string, body any, hdr map[string]string) (int, []byte) {
 			return call(t, cl, ts.URL, method, path, body, hdr)
-		}}
+		},
+		baseURL: ts.URL}
 }
 
 // TestBillingHolds is the DUET-FIX 14 proof for the explicit billing switches: Company All Billing,

@@ -1,19 +1,30 @@
 /**
  * The operational context: the Company, Branch and Type of Business a user works in, and the
- * three ways of choosing it that are built (views 04, 05 and 07 of docs/OPERATIONAL_VIEWS.md).
+ * ways of choosing it (views 01 to 09 of docs/OPERATIONAL_VIEWS.md; 10 Consolidated is reporting only).
  * Every view resolves to the same context for the same selection; this file holds the shared
  * rules so the selector, the shell and the forms agree. Everything is keyed by id: equal names,
  * codes or addresses are never merged.
  */
 import type { Branch, Company, MeResponse, PermissionsResponse, TypePath, Action } from "./types";
 
-/** The views built now. 05 Company Wise is the default. */
-export type OperationalView = "company" | "type" | "branch";
+/**
+ * The ways of choosing the working context (docs/OPERATIONAL_VIEWS.md). 05 Company Wise is the
+ * default. Views 01, 02, 03, 08 and 09 only narrow the lists by a group, classification, location
+ * or module before the same Company, Branch and Type steps; they never widen rights. View 10
+ * Consolidated is reporting only and is not an entry context, so it is not listed here.
+ */
+export type OperationalView = "group" | "category" | "subCategory" | "type" | "company" | "companyType" | "branch" | "location" | "module";
 
-export const OPERATIONAL_VIEWS: { id: OperationalView; code: string; label: string; path: string }[] = [
-  { id: "company", code: "05", label: "Company wise", path: "Company › Branch › Type" },
-  { id: "type", code: "04", label: "Business type wise", path: "Type › Company › Branch" },
-  { id: "branch", code: "07", label: "Branch wise", path: "Branch › Type" },
+export const OPERATIONAL_VIEWS: { id: OperationalView; code: string; label: string; short: string; path: string }[] = [
+  { id: "company", code: "05", label: "Company wise", short: "Company", path: "Company › Branch › Type" },
+  { id: "type", code: "04", label: "Business type wise", short: "Type", path: "Type › Company › Branch" },
+  { id: "branch", code: "07", label: "Branch wise", short: "Branch", path: "Branch › Type" },
+  { id: "group", code: "01", label: "Group wise", short: "Group", path: "Group › Category › Sub-category › Type › Company › Branch" },
+  { id: "category", code: "02", label: "Business category wise", short: "Category", path: "Category › Sub-category › Type › Company › Branch" },
+  { id: "subCategory", code: "03", label: "Business sub-category wise", short: "Sub-category", path: "Sub-category › Type › Company › Branch" },
+  { id: "companyType", code: "06", label: "Company business wise", short: "Company business", path: "Company › Type › Branch" },
+  { id: "location", code: "08", label: "Location wise", short: "Location", path: "Location › Company › Branch › Type" },
+  { id: "module", code: "09", label: "Module wise", short: "Module", path: "Module › Company › Branch › Type" },
 ];
 
 export const DEFAULT_VIEW: OperationalView = "company";
