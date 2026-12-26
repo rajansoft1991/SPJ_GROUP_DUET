@@ -41,7 +41,7 @@ func TestUpgradeFromMerged118(t *testing.T) {
 	}
 	defer pool.Close()
 	var after int64
-	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&after); err != nil || after != 90 {
+	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&after); err != nil || after < 90 { // later migrations may follow 00090
 		t.Fatalf("schema after upgrade %d %v", after, err)
 	}
 	var lookup, stillGST bool

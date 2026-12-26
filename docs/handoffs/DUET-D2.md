@@ -4,10 +4,10 @@
 |---|---|
 | Current developer | Claude Duet (COMMON-00 thread). |
 | Assignment | Rajan, 26 December 2026 23:40 IST, COMMON-00 thread: final UAT assignment, part D2. Its defaults are the design decisions. |
-| Base | `d1a7dc8` (main with #118 and #120). |
+| Base | `d1a7dc8` (main with #118 and #120), main `5763128` (with Cursor's #119) merged in. |
 | Branch | `duet-d2` |
-| Migration reservation | `00091` onward. Cursor's #119 holds `00090`. |
-| Cursor ownership kept | Backend posting, transaction-time stock, authorisation, tax and numbering, shared migrations and engine contracts, CI and deploy. No code here depends on Cursor's unmerged #119. |
+| Migration reservation | `00091` to `00095`. Cursor's `00090` is on main. |
+| Cursor ownership kept | Backend posting, transaction-time stock, authorisation, tax and numbering, shared migrations and engine contracts, CI and deploy. #119 is merged, so 00091 onward now follow it on main. One #119 test (`TestUpgradeFromMerged118`) now accepts a schema of at least 90, since later migrations follow. |
 | Shared files changed | `backend/cmd/api/router.go` (one route), `docs/API_ROUTES.md` (generated), `frontend/src/lib/menu.ts` (one report entry), `frontend/src/lib/navigation.test.ts` (that entry). |
 
 ## Slices
@@ -15,12 +15,12 @@
 | Slice | Scope | Status |
 |---|---|---|
 | D2.1 | Operational views 01, 02, 03, 06, 08, 09 and 10 Consolidated | Built |
-| D2.2 | Catalogue completeness and common ledger narrowing | Catalogues (migration 00091) and group ledgers with company and branch narrowing (migration 00095), local until 00090 is on main; the posting check reads group_ledger_open through the ledger contract |
-| D2.3 | Party addresses, geography, contacts, identity validation, attachments | Built (migration 00092, local until 00090 is on main) |
-| D2.4 | Product settings, manufacturers and packs, negative stock, Stop Billing and loose sale screens | Settings built (migration 00093, local until 00090 is on main); outward picker and loose-pack opening wait for Cursor's stock contract |
-| D2.5 | Godown and bin, cost centre, DC and GT, bank reconciliation, registers and reports, common sample journey | Sample journey test and godown/bin and cost centre masters built (migration 00094, local until 00090 is on main); DC/GT documents and stock by godown wait for Cursor's stock and numbering contract |
+| D2.2 | Catalogue completeness and common ledger narrowing | Catalogues (migration 00091) and group ledgers with company and branch narrowing (migration 00095); the posting check reads group_ledger_open through the ledger contract |
+| D2.3 | Party addresses, geography, contacts, identity validation, attachments | Built (migration 00092) |
+| D2.4 | Product settings, manufacturers and packs, negative stock, Stop Billing and loose sale screens | Settings built (migration 00093); outward picker and loose-pack opening wait for Cursor's stock contract |
+| D2.5 | Godown and bin, cost centre, DC and GT, bank reconciliation, registers and reports, common sample journey | Sample journey test and godown/bin and cost centre masters built (migration 00094); DC/GT documents and stock by godown wait for Cursor's stock and numbering contract |
 | D2.6 | Form and View List standards (T09–T11, T24–T38) | Master lists: Date Reset (financial year, then quarter), no future custom end date; shared pager row sizes 5-500, All (pages of 500), Custom on orders, journals and payments; masters lists take up to 500. Other registers, XLSX/print and the field catalogue remain |
-| D2.7 | Evidence, CI, handoff | Planned |
+| D2.7 | Evidence, CI, handoff | On a fresh synthetic database after merging main 5763128: full API suite (308 s), internal/db, readiness, archcheck, go vet pass; frontend 55 files, 636 tests, tsc and eslint clean. CI on the PR |
 
 ## D2.1 Operational views
 
