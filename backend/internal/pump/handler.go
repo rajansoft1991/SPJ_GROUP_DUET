@@ -1,0 +1,570 @@
+package pump
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"spjerp/internal/audit"
+	"spjerp/internal/auth"
+	"spjerp/internal/authz"
+	"spjerp/internal/db"
+	"spjerp/internal/httpx"
+	"spjerp/internal/tax"
+)
+
+const (
+	ResSetup = "pump.setup"
+	ResShift = "pump.shift"
+	ResDay   = "pump.day"
+	ResDip   = "pump.dip"
+)
+
+var codePattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{0,19}$`)
+
+type Handler struct{ pool *pgxpool.Pool }
+
+func New(pool *pgxpool.Pool) *Handler { return &Handler{pool: pool} }
+
+func (h *Handler) Routes(r chi.Router) {
+	r.Route("/pump", func(r chi.Router) {
+		r.With(authz.Require(ResSetup, authz.View)).Get("/setup", h.setup)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/tanks", h.createTank)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/nozzles", h.createNozzle)
+		r.With(authz.Require(ResSetup, authz.Edit)).Post("/nozzles/{nozzleID}/tank", h.mapNozzle)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/rates", h.createRate)
+		r.With(authz.Require(ResDay, authz.View)).Get("/days", h.listDays)
+		r.With(authz.Require(ResDay, authz.Create)).Post("/days", h.openDay)
+		r.With(authz.Require(ResDay, authz.Approve)).Post("/days/{dayID}/close", h.closeDay)
+		r.With(authz.Require(ResShift, authz.Create)).Post("/days/{dayID}/shifts", h.openShift)
+		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}", h.getShift)
+		r.With(authz.Require(ResShift, authz.Edit)).Put("/shifts/{shiftID}", h.saveShift)
+		r.With(authz.Require(ResShift, authz.Approve)).Post("/shifts/{shiftID}/close", h.closeShift)
+		r.With(authz.Require(ResDip, authz.Create)).Post("/dips", h.recordDip)
+		r.With(authz.Require(ResDip, authz.Approve)).Post("/dips/{dipID}/check", h.checkDip)
+	})
+}
+
+type req struct {
+	ctx     context.Context
+	r       *http.Request
+	p       *auth.Principal
+	perms   *authz.PermissionSet
+	company uuid.UUID
+}
+
+func begin(r *http.Request) *req {
+	s := authz.ScopeFrom(r.Context())
+	return &req{ctx: r.Context(), r: r, p: auth.FromContext(r.Context()), perms: s.Perms, company: s.Perms.Company.ID}
+}
+
+type fieldErrors map[string]string
+
+func (fieldErrors) Error() string { return "validation" }
+
+func problem(status int, code, msg string) error {
+	return &httpx.Problem{Status: status, Code: code, Message: msg}
+}
+
+var errNoAccess = errors.New("no access")
+
+func (h *Handler) tx(q *req, res string, a authz.Action, fn func(pgx.Tx) error) error {
+	all, ids := q.perms.Branches(res, a)
+	if !all && len(ids) == 0 {
+		return errNoAccess
+	}
+	if all {
+		ids = nil
+	}
+	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, ids, fn)
+}
+
+func reply(w http.ResponseWriter, r *http.Request, err error) {
+	var fe fieldErrors
+	var pg *pgconn.PgError
+	switch {
+	case errors.As(err, &fe):
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fe)
+	case errors.Is(err, errNoAccess):
+		httpx.Fail(w, http.StatusForbidden, "forbidden", "You do not have permission for this action.")
+	case errors.Is(err, pgx.ErrNoRows):
+		httpx.Fail(w, http.StatusNotFound, "not_found", "This entry was not found.")
+	case errors.As(err, &pg) && pg.Code == "23505":
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fieldErrors{"code": "This code or entry already exists here."})
+	default:
+		httpx.Internal(w, r, err)
+	}
+}
+
+func (q *req) audit(tx pgx.Tx, action, entity, id string, details map[string]any) {
+	audit.Write(q.ctx, tx, audit.Entry{UserID: &q.p.UserID, CompanyID: &q.company, Action: "pump." + action, Entity: entity, EntityID: id,
+		IP: httpx.ClientIP(q.r), UserAgent: q.r.UserAgent(), Details: details})
+}
+
+func qty(d tax.Dec, f fieldErrors, field string) int64 {
+	v, err := tax.ParseFixed(string(d), tax.ScaleQty)
+	if err != nil {
+		f[field] = "Give litres with up to 3 decimals."
+	}
+	return v
+}
+
+func money(d tax.Dec, f fieldErrors, field string) int64 {
+	v, err := tax.ParseFixed(string(d), tax.ScaleMoney)
+	if err != nil {
+		f[field] = "Give an amount with up to 2 decimals."
+	}
+	return v
+}
+
+// branchAllowed is true when the person holds the action at that branch of the company.
+func (q *req) branchAllowed(res string, a authz.Action, branch uuid.UUID) bool {
+	all, ids := q.perms.Branches(res, a)
+	if all {
+		return true
+	}
+	for _, id := range ids {
+		if id == branch {
+			return true
+		}
+	}
+	return false
+}
+
+// ---------- Setup ----------
+
+func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	branch, err := uuid.Parse(r.URL.Query().Get("branch"))
+	if err != nil {
+		reply(w, r, fieldErrors{"branch": "Choose a branch."})
+		return
+	}
+	out := map[string]any{}
+	err = h.tx(q, ResSetup, authz.View, func(tx pgx.Tx) error {
+		type tank struct {
+			ID       uuid.UUID `json:"id"`
+			Code     string    `json:"code"`
+			Name     string    `json:"name"`
+			ItemID   uuid.UUID `json:"itemId"`
+			Item     string    `json:"item"`
+			Capacity string    `json:"capacity"`
+			Active   bool      `json:"active"`
+		}
+		rows, err := tx.Query(q.ctx, `SELECT t.id, t.code, t.name, t.item_id, i.name, trim_scale(t.capacity)::text, t.is_active
+			FROM pump_tanks t JOIN items i ON i.id = t.item_id WHERE t.branch_id = $1 ORDER BY t.code`, branch)
+		if err != nil {
+			return err
+		}
+		tanks, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (tank, error) {
+			var x tank
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.ItemID, &x.Item, &x.Capacity, &x.Active)
+		})
+		if err != nil {
+			return err
+		}
+		type nozzle struct {
+			ID     uuid.UUID  `json:"id"`
+			Code   string     `json:"code"`
+			Name   string     `json:"name"`
+			TankID *uuid.UUID `json:"tankId"`
+			Tank   *string    `json:"tank"`
+			Since  *time.Time `json:"since"`
+			Active bool       `json:"active"`
+		}
+		rows, err = tx.Query(q.ctx, `SELECT n.id, n.code, n.name, m.tank_id, t.code, m.valid_from, n.is_active
+			FROM pump_nozzles n LEFT JOIN pump_nozzle_tanks m ON m.nozzle_id = n.id AND m.valid_to IS NULL LEFT JOIN pump_tanks t ON t.id = m.tank_id
+			WHERE n.branch_id = $1 ORDER BY n.code`, branch)
+		if err != nil {
+			return err
+		}
+		nozzles, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (nozzle, error) {
+			var x nozzle
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.TankID, &x.Tank, &x.Since, &x.Active)
+		})
+		if err != nil {
+			return err
+		}
+		type rate struct {
+			ItemID uuid.UUID `json:"itemId"`
+			Item   string    `json:"item"`
+			Rate   string    `json:"rate"`
+			From   time.Time `json:"from"`
+		}
+		rows, err = tx.Query(q.ctx, `SELECT r.item_id, i.name, r.rate::text, r.effective_from FROM pump_rates r JOIN items i ON i.id = r.item_id
+			WHERE r.branch_id = $1 ORDER BY i.name, r.effective_from DESC`, branch)
+		if err != nil {
+			return err
+		}
+		rates, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (rate, error) {
+			var x rate
+			return x, r.Scan(&x.ItemID, &x.Item, &x.Rate, &x.From)
+		})
+		out["tanks"], out["nozzles"], out["rates"] = tanks, nozzles, rates
+		return err
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}
+
+type tankInput struct {
+	BranchID string  `json:"branchId"`
+	Code     string  `json:"code"`
+	Name     string  `json:"name"`
+	ItemID   string  `json:"itemId"`
+	Capacity tax.Dec `json:"capacity"`
+}
+
+func (h *Handler) createTank(w http.ResponseWriter, r *http.Request) {
+	var in tankInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q := begin(r)
+	f := fieldErrors{}
+	branch, err1 := uuid.Parse(in.BranchID)
+	item, err2 := uuid.Parse(in.ItemID)
+	if err1 != nil || !q.branchAllowed(ResSetup, authz.Create, branch) {
+		f["branchId"] = "Choose a branch where you may set up the pump."
+	}
+	if err2 != nil {
+		f["itemId"] = "Choose the product this tank holds."
+	}
+	code := strings.ToUpper(strings.TrimSpace(in.Code))
+	if !codePattern.MatchString(code) {
+		f["code"] = "Use 1 to 20 capital letters, digits, - or _."
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" || len([]rune(name)) > 80 {
+		f["name"] = "Use 1 to 80 characters."
+	}
+	capacity := qty(in.Capacity, f, "capacity")
+	if capacity <= 0 {
+		f["capacity"] = "Give the tank's capacity in litres."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	var id uuid.UUID
+	err := h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
+		var kind string
+		if err := tx.QueryRow(q.ctx, `SELECT kind FROM items WHERE id = $1 AND company_id = $2 AND is_active`, item, q.company).Scan(&kind); err != nil || kind != "goods" {
+			return fieldErrors{"itemId": "Choose an active goods item of this company."}
+		}
+		id = uuid.New()
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_tanks (id, company_id, branch_id, code, name, item_id, capacity, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7::numeric / 1000, $8)`,
+			id, q.company, branch, code, name, item, capacity, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "tank_created", "pump_tank", id.String(), map[string]any{"code": code, "item": item, "capacity": tax.FormatFixed(capacity, tax.ScaleQty)})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (h *Handler) createNozzle(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		BranchID string `json:"branchId"`
+		Code     string `json:"code"`
+		Name     string `json:"name"`
+		TankID   string `json:"tankId"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q := begin(r)
+	f := fieldErrors{}
+	branch, err := uuid.Parse(in.BranchID)
+	if err != nil || !q.branchAllowed(ResSetup, authz.Create, branch) {
+		f["branchId"] = "Choose a branch where you may set up the pump."
+	}
+	code := strings.ToUpper(strings.TrimSpace(in.Code))
+	if !codePattern.MatchString(code) {
+		f["code"] = "Use 1 to 20 capital letters, digits, - or _."
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = code
+	}
+	tank, err := uuid.Parse(in.TankID)
+	if err != nil {
+		f["tankId"] = "Choose the tank this nozzle draws from."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	var id uuid.UUID
+	err = h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
+		var tb uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM pump_tanks WHERE id = $1 AND is_active`, tank).Scan(&tb); err != nil || tb != branch {
+			return fieldErrors{"tankId": "Choose an active tank of the same branch."}
+		}
+		id = uuid.New()
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_nozzles (id, company_id, branch_id, code, name, created_by) VALUES ($1, $2, $3, $4, $5, $6)`,
+			id, q.company, branch, code, name, q.p.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_nozzle_tanks (company_id, nozzle_id, tank_id, valid_from, created_by) VALUES ($1, $2, $3, now(), $4)`,
+			q.company, id, tank, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "nozzle_created", "pump_nozzle", id.String(), map[string]any{"code": code, "tank": tank})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+// mapNozzle moves a nozzle to another tank from a moment on; the earlier mapping keeps its history.
+func (h *Handler) mapNozzle(w http.ResponseWriter, r *http.Request) {
+	nozzle, err := uuid.Parse(chi.URLParam(r, "nozzleID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct {
+		TankID string    `json:"tankId"`
+		From   time.Time `json:"from"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	tank, err := uuid.Parse(in.TankID)
+	if err != nil || in.From.IsZero() {
+		reply(w, r, fieldErrors{"tankId": "Choose a tank and the moment it takes over."})
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResSetup, authz.Edit, func(tx pgx.Tx) error {
+		var nb, tb uuid.UUID
+		var item uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM pump_nozzles WHERE id = $1`, nozzle).Scan(&nb); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, item_id FROM pump_tanks WHERE id = $1 AND is_active`, tank).Scan(&tb, &item); err != nil || tb != nb {
+			return fieldErrors{"tankId": "Choose an active tank of the same branch."}
+		}
+		var since time.Time
+		err := tx.QueryRow(q.ctx, `SELECT valid_from FROM pump_nozzle_tanks WHERE nozzle_id = $1 AND valid_to IS NULL FOR UPDATE`, nozzle).Scan(&since)
+		if err == nil && !in.From.After(since) {
+			return fieldErrors{"from": "The new tank must take over after the current one started."}
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_nozzle_tanks SET valid_to = $2 WHERE nozzle_id = $1 AND valid_to IS NULL`, nozzle, in.From); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_nozzle_tanks (company_id, nozzle_id, tank_id, valid_from, created_by) VALUES ($1, $2, $3, $4, $5)`,
+			q.company, nozzle, tank, in.From, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "nozzle_mapped", "pump_nozzle", nozzle.String(), map[string]any{"tank": tank, "from": in.From})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) createRate(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		BranchID string    `json:"branchId"`
+		ItemID   string    `json:"itemId"`
+		Rate     tax.Dec   `json:"rate"`
+		From     time.Time `json:"from"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q := begin(r)
+	f := fieldErrors{}
+	branch, err1 := uuid.Parse(in.BranchID)
+	item, err2 := uuid.Parse(in.ItemID)
+	if err1 != nil || !q.branchAllowed(ResSetup, authz.Create, branch) {
+		f["branchId"] = "Choose a branch where you may set up the pump."
+	}
+	if err2 != nil {
+		f["itemId"] = "Choose a product."
+	}
+	rate := money(in.Rate, f, "rate")
+	if rate <= 0 {
+		f["rate"] = "Give the rate per litre."
+	}
+	if in.From.IsZero() {
+		f["from"] = "Give the moment the rate takes effect."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	err := h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_rates (company_id, branch_id, item_id, rate, effective_from, created_by) VALUES ($1, $2, $3, $4::numeric / 100, $5, $6)`,
+			q.company, branch, item, rate, in.From, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "rate_set", "pump_rate", item.String(), map[string]any{"branch": branch, "rate": tax.Money(rate), "from": in.From})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+}
+
+// ---------- Days ----------
+
+func (h *Handler) listDays(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	branch, err := uuid.Parse(r.URL.Query().Get("branch"))
+	if err != nil {
+		reply(w, r, fieldErrors{"branch": "Choose a branch."})
+		return
+	}
+	type shiftRow struct {
+		ID     uuid.UUID `json:"id"`
+		No     int       `json:"no"`
+		Status string    `json:"status"`
+	}
+	type dayRow struct {
+		ID       uuid.UUID  `json:"id"`
+		Day      string     `json:"day"`
+		Status   string     `json:"status"`
+		OpenedBy *string    `json:"openedBy"`
+		ClosedBy *string    `json:"closedBy"`
+		ClosedAt *time.Time `json:"closedAt"`
+		Shifts   []shiftRow `json:"shifts"`
+	}
+	var out []dayRow
+	err = h.tx(q, ResDay, authz.View, func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `SELECT d.id, d.day::text, d.status, ou.full_name, cu.full_name, d.closed_at,
+			COALESCE((SELECT json_agg(json_build_object('id', s.id, 'no', s.shift_no, 'status', s.status) ORDER BY s.shift_no) FROM pump_shifts s WHERE s.day_id = d.id), '[]')
+			FROM pump_days d LEFT JOIN users ou ON ou.id = d.opened_by LEFT JOIN users cu ON cu.id = d.closed_by
+			WHERE d.branch_id = $1 ORDER BY d.day DESC LIMIT 62`, branch)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (dayRow, error) {
+			var x dayRow
+			return x, r.Scan(&x.ID, &x.Day, &x.Status, &x.OpenedBy, &x.ClosedBy, &x.ClosedAt, &x.Shifts)
+		})
+		return err
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	if out == nil {
+		out = []dayRow{}
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"days": out})
+}
+
+func (h *Handler) openDay(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		BranchID string `json:"branchId"`
+		Day      string `json:"day"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q := begin(r)
+	branch, err := uuid.Parse(in.BranchID)
+	if err != nil || !q.branchAllowed(ResDay, authz.Create, branch) {
+		reply(w, r, fieldErrors{"branchId": "Choose a branch where you manage the pump day."})
+		return
+	}
+	day, err := time.Parse("2006-01-02", in.Day)
+	if err != nil || day.After(tax.Today()) {
+		reply(w, r, fieldErrors{"day": "Choose a day up to today."})
+		return
+	}
+	var id uuid.UUID
+	err = h.tx(q, ResDay, authz.Create, func(tx pgx.Tx) error {
+		var open int
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_days WHERE branch_id = $1 AND status = 'open' AND day < $2`, branch, day).Scan(&open); err != nil {
+			return err
+		}
+		if open > 0 {
+			return fieldErrors{"day": "Close the earlier open day first."}
+		}
+		id = uuid.New()
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_days (id, company_id, branch_id, day, opened_by) VALUES ($1, $2, $3, $4, $5)`, id, q.company, branch, day, q.p.UserID); err != nil {
+			var pg *pgconn.PgError
+			if errors.As(err, &pg) && pg.Code == "23505" {
+				return fieldErrors{"day": "This day is already open or closed here."}
+			}
+			return err
+		}
+		q.audit(tx, "day_opened", "pump_day", id.String(), map[string]any{"branch": branch, "day": in.Day})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "dayID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResDay, authz.Approve, func(tx pgx.Tx) error {
+		var status string
+		if err := tx.QueryRow(q.ctx, `SELECT status FROM pump_days WHERE id = $1 FOR UPDATE`, id).Scan(&status); err != nil {
+			return err
+		}
+		if status != "open" {
+			return problem(http.StatusConflict, "already_closed", "This day is already closed.")
+		}
+		var shifts, open int
+		if err := tx.QueryRow(q.ctx, `SELECT count(*), count(*) FILTER (WHERE status = 'open') FROM pump_shifts WHERE day_id = $1`, id).Scan(&shifts, &open); err != nil {
+			return err
+		}
+		if shifts == 0 {
+			return problem(http.StatusConflict, "no_shift", "A day closes after at least one shift.")
+		}
+		if open > 0 {
+			return problem(http.StatusConflict, "shift_open", fmt.Sprintf("%d shift(s) of this day are still open.", open))
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_days SET status = 'closed', closed_by = $2, closed_at = now() WHERE id = $1`, id, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "day_closed", "pump_day", id.String(), map[string]any{"shifts": shifts})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

@@ -1,0 +1,19 @@
+# Duet D3: industry workflows, Advanced Reporting and UAT pack
+
+Third and last Duet PR of the final UAT assignment (Rajan, 2026-12-26 23:40 IST). Branch `duet-d3`,
+stacked on `duet-d2`; migrations from 00096. It ships only after Cursor's #119 (migration 00090)
+and D2 are on main.
+
+| Slice | What | State |
+|---|---|---|
+| D3.1 | Petroleum Fixed Pump: module `pump` (off unless enabled), tanks, nozzles, nozzle-to-tank history, pump rates by moment, Day Manager day, Shift Manager shift, meter readings with testing returned, billed litres, summary sale at the pump rate or documented variance, tank split, tenders, cash count, close only when all agree; tank dips with second-person check (migration 00096) | Server and tests built |
+| D3.2 | Fixed Pump screens, registers and reports | Next |
+| D3.3 | Moving Pump, Fertilizer, Cement, Transport, Warehousing, Agriculture, Retail, Services, Rice Mill, Building Material, International Trade, Construction, Hospitality fixtures | Planned |
+| D3.4 | Advanced Reporting/MIS, UAT pack and acceptance checklist for Cursor C3 | Planned |
+
+## Contracts with Cursor (named handoff)
+
+- Posting a closed shift's summary sale, the dip stock adjustment journal and an employee shortage
+  receivable go through Cursor's posting and stock contract. The pump keeps the evidence (shift,
+  resolution, dip and checker) for that posting; it posts nothing itself.
+- Pump stock stays outside the item stock engine until that contract lands (Rajan, 2026-12-25).

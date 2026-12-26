@@ -1,0 +1,245 @@
+-- Duet D3: Petroleum Fixed Pump, the first industry workflow of the final UAT assignment.
+-- A specialist module ('pump'), off unless a business type and company enable it. Everything is
+-- per company and branch; the six organisation levels are untouched.
+--   * Setup: tanks (one product each), nozzles, the tank a nozzle draws from over time, and pump
+--     rates by product with the moment each takes effect.
+--   * Day and shift: a Day Manager opens and closes the day, a Shift Manager each shift; they are
+--     separate rights. A shift keeps nozzle meter readings (testing returned is not a sale), the
+--     litres already billed on ordinary bills, how the rest is resolved (an authorised summary sale
+--     with its price and settlement, or a documented variance), the split to tanks, the tenders and
+--     the cash count. A shift closes only when stock, tenders and cash all agree; nothing is assumed.
+--   * Dips: a measured tank level against its book level; any difference waits for a second person.
+--     Postings (summary sale, stock adjustment, employee receivable) follow the posting contract.
+-- +goose Up
+INSERT INTO modules (code, name, sort_order) VALUES ('pump', 'Fuel station', 20) ON CONFLICT (code) DO NOTHING;
+INSERT INTO resources (module_id, code, name, sort_order)
+SELECT m.id, r.code, r.name, r.ord FROM modules m,
+  (VALUES ('pump.setup', 'Tanks, nozzles and rates', 1), ('pump.shift', 'Shifts and meter readings', 2),
+          ('pump.day', 'Pump day open and close', 3), ('pump.dip', 'Tank dips', 4)) AS r(code, name, ord)
+ WHERE m.code = 'pump';
+INSERT INTO resource_actions (resource_id, action_id)
+SELECT r.id, a.id FROM resources r CROSS JOIN actions a
+ WHERE r.code IN ('pump.setup', 'pump.shift', 'pump.day', 'pump.dip') AND a.code IN ('VIEW', 'CREATE', 'EDIT', 'APPROVE');
+
+CREATE TABLE pump_tanks (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id  uuid NOT NULL REFERENCES companies(id),
+  branch_id   uuid NOT NULL,
+  code        text NOT NULL CHECK (code ~ '^[A-Z0-9][A-Z0-9_-]{0,19}$'),
+  name        text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80),
+  item_id     uuid NOT NULL REFERENCES items(id),
+  capacity    numeric(14,3) NOT NULL CHECK (capacity > 0),
+  is_active   boolean NOT NULL DEFAULT true,
+  version     int NOT NULL DEFAULT 1,
+  created_by  uuid REFERENCES users(id),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_by  uuid REFERENCES users(id),
+  updated_at  timestamptz,
+  UNIQUE (company_id, id),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
+);
+CREATE UNIQUE INDEX pump_tanks_code_key ON pump_tanks (branch_id, upper(code));
+
+CREATE TABLE pump_nozzles (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id  uuid NOT NULL REFERENCES companies(id),
+  branch_id   uuid NOT NULL,
+  code        text NOT NULL CHECK (code ~ '^[A-Z0-9][A-Z0-9_-]{0,19}$'),
+  name        text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80),
+  is_active   boolean NOT NULL DEFAULT true,
+  version     int NOT NULL DEFAULT 1,
+  created_by  uuid REFERENCES users(id),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (company_id, id),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
+);
+CREATE UNIQUE INDEX pump_nozzles_code_key ON pump_nozzles (branch_id, upper(code));
+
+-- The tank a nozzle draws from, from one moment to the next (valid_to exclusive, open = current).
+CREATE TABLE pump_nozzle_tanks (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id  uuid NOT NULL,
+  nozzle_id   uuid NOT NULL,
+  tank_id     uuid NOT NULL,
+  valid_from  timestamptz NOT NULL,
+  valid_to    timestamptz,
+  created_by  uuid REFERENCES users(id),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (company_id, nozzle_id) REFERENCES pump_nozzles (company_id, id),
+  FOREIGN KEY (company_id, tank_id) REFERENCES pump_tanks (company_id, id),
+  CHECK (valid_to IS NULL OR valid_to > valid_from)
+);
+CREATE UNIQUE INDEX pump_nozzle_tanks_open_key ON pump_nozzle_tanks (nozzle_id) WHERE valid_to IS NULL;
+
+CREATE TABLE pump_rates (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id     uuid NOT NULL REFERENCES companies(id),
+  branch_id      uuid NOT NULL,
+  item_id        uuid NOT NULL REFERENCES items(id),
+  rate           numeric(12,2) NOT NULL CHECK (rate > 0),
+  effective_from timestamptz NOT NULL,
+  created_by     uuid REFERENCES users(id),
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id),
+  UNIQUE (branch_id, item_id, effective_from)
+);
+
+CREATE TABLE pump_days (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id  uuid NOT NULL REFERENCES companies(id),
+  branch_id   uuid NOT NULL,
+  day         date NOT NULL,
+  status      text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+  opened_by   uuid REFERENCES users(id),
+  opened_at   timestamptz NOT NULL DEFAULT now(),
+  closed_by   uuid REFERENCES users(id),
+  closed_at   timestamptz,
+  UNIQUE (company_id, id),
+  UNIQUE (branch_id, day),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
+);
+
+CREATE TABLE pump_shifts (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id    uuid NOT NULL,
+  day_id        uuid NOT NULL,
+  branch_id     uuid NOT NULL,
+  shift_no      int NOT NULL CHECK (shift_no BETWEEN 1 AND 9),
+  status        text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+  opening_cash  numeric(14,2) NOT NULL DEFAULT 0 CHECK (opening_cash >= 0),
+  counted_cash  numeric(14,2),
+  opened_by     uuid REFERENCES users(id),
+  opened_at     timestamptz NOT NULL DEFAULT now(),
+  closed_by     uuid REFERENCES users(id),
+  closed_at     timestamptz,
+  version       int NOT NULL DEFAULT 1,
+  UNIQUE (company_id, id),
+  UNIQUE (day_id, shift_no),
+  FOREIGN KEY (company_id, day_id) REFERENCES pump_days (company_id, id)
+);
+
+CREATE TABLE pump_readings (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id  uuid NOT NULL,
+  shift_id    uuid NOT NULL,
+  nozzle_id   uuid NOT NULL,
+  tank_id     uuid NOT NULL,
+  item_id     uuid NOT NULL,
+  opening     numeric(14,3) NOT NULL CHECK (opening >= 0),
+  closing     numeric(14,3) CHECK (closing IS NULL OR closing >= opening),
+  testing     numeric(12,3) NOT NULL DEFAULT 0 CHECK (testing >= 0),
+  operator    text CHECK (operator IS NULL OR char_length(operator) <= 80),
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
+  UNIQUE (shift_id, nozzle_id),
+  CHECK (closing IS NULL OR testing <= closing - opening)
+);
+
+-- Litres of a shift already billed on ordinary bills, by product, with the bill they came from.
+CREATE TABLE pump_shift_bills (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id  uuid NOT NULL,
+  shift_id    uuid NOT NULL,
+  item_id     uuid NOT NULL,
+  doc_ref     text NOT NULL CHECK (char_length(doc_ref) BETWEEN 1 AND 40),
+  litres      numeric(14,3) NOT NULL CHECK (litres > 0),
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE
+);
+
+-- How the litres left after bills are resolved: a summary sale at a real price, or a documented variance.
+CREATE TABLE pump_resolutions (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id  uuid NOT NULL,
+  shift_id    uuid NOT NULL,
+  item_id     uuid NOT NULL,
+  kind        text NOT NULL CHECK (kind IN ('summary_sale', 'variance')),
+  litres      numeric(14,3) NOT NULL CHECK (litres <> 0),
+  rate        numeric(12,2),
+  amount      numeric(14,2),
+  reason      text NOT NULL CHECK (char_length(btrim(reason)) BETWEEN 1 AND 200),
+  approved_by uuid REFERENCES users(id),
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
+  CHECK ((kind = 'summary_sale') = (rate IS NOT NULL AND amount IS NOT NULL))
+);
+
+-- The litres sold out of each tank; their sum per product equals the litres sold by meter.
+CREATE TABLE pump_tank_allocations (
+  company_id  uuid NOT NULL,
+  shift_id    uuid NOT NULL,
+  tank_id     uuid NOT NULL,
+  litres      numeric(14,3) NOT NULL CHECK (litres >= 0),
+  PRIMARY KEY (shift_id, tank_id),
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (company_id, tank_id) REFERENCES pump_tanks (company_id, id)
+);
+
+CREATE TABLE pump_tenders (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id  uuid NOT NULL,
+  shift_id    uuid NOT NULL,
+  mode        text NOT NULL CHECK (mode IN ('cash', 'upi', 'card', 'credit')),
+  amount      numeric(14,2) NOT NULL CHECK (amount > 0),
+  reference   text CHECK (reference IS NULL OR char_length(reference) <= 60),
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE
+);
+
+-- Cash in and out of the drawer besides sales: previous collections in; expenses, employee
+-- payments, returns and transfers out.
+CREATE TABLE pump_cash_lines (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id  uuid NOT NULL,
+  shift_id    uuid NOT NULL,
+  kind        text NOT NULL CHECK (kind IN ('collection', 'expense', 'employee_payment', 'return', 'transfer_out')),
+  amount      numeric(14,2) NOT NULL CHECK (amount > 0),
+  note        text NOT NULL CHECK (char_length(btrim(note)) BETWEEN 1 AND 120),
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE
+);
+
+CREATE TABLE pump_dips (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id   uuid NOT NULL,
+  tank_id      uuid NOT NULL,
+  measured_at  timestamptz NOT NULL,
+  measured     numeric(14,3) NOT NULL CHECK (measured >= 0),
+  book         numeric(14,3) NOT NULL,
+  status       text NOT NULL CHECK (status IN ('matched', 'pending', 'approved', 'rejected')),
+  reason       text CHECK (reason IS NULL OR char_length(reason) <= 200),
+  measured_by  uuid REFERENCES users(id),
+  checked_by   uuid REFERENCES users(id),
+  checked_at   timestamptz,
+  FOREIGN KEY (company_id, tank_id) REFERENCES pump_tanks (company_id, id),
+  CHECK (checked_by IS NULL OR checked_by <> measured_by)
+);
+
+-- +goose StatementBegin
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings',
+                           'pump_shift_bills', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips'] LOOP
+    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
+    EXECUTE format($p$CREATE POLICY company_isolation ON %I
+      USING      (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]))
+      WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]))$p$, t);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO erp_app', t);
+  END LOOP;
+END $$;
+-- +goose StatementEnd
+-- Branch-limited people see only their branches' days and setup.
+CREATE POLICY branch_limit ON pump_days AS RESTRICTIVE
+  USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
+CREATE POLICY branch_limit ON pump_tanks AS RESTRICTIVE
+  USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
+CREATE POLICY branch_limit ON pump_nozzles AS RESTRICTIVE
+  USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
+
+-- +goose Down
+DROP TABLE pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_shift_bills,
+  pump_readings, pump_shifts, pump_days, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tanks;
+DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
+DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
+DELETE FROM resource_actions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
+DELETE FROM resources WHERE code LIKE 'pump.%';
+DELETE FROM business_category_modules WHERE module_id = (SELECT id FROM modules WHERE code = 'pump');
+DELETE FROM company_modules WHERE module_id = (SELECT id FROM modules WHERE code = 'pump');
+DELETE FROM modules WHERE code = 'pump';
