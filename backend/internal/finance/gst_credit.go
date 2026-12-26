@@ -227,7 +227,7 @@ func (h *Handler) setOpeningCredit(w http.ResponseWriter, r *http.Request) {
 		qs.Set("gstin", in.GSTIN)
 	}
 	r2.URL.RawQuery = qs.Encode()
-	g, _, err := h.gstScope(q, r2, authz.Edit)
+	g, _, err := h.gstScope(q, r2, authz.Edit, true)
 	if err != nil {
 		fail(w, r, err)
 		return

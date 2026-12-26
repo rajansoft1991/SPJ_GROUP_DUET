@@ -270,8 +270,9 @@ func gstReturnMonth(today time.Time, requested string) (string, time.Time, error
 }
 
 // gstScope reads the month and state of registration and the branches in it. A user whose right
-// does not cover every branch of the state cannot see its return.
-func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, []gstState, error) {
+// does not cover every branch of the state cannot see its return. carryForward adds the opening-credit
+// window that GSTR-3B uses; GSTR-1 stays on the filing month.
+func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action, carryForward bool) (gstQuery, []gstState, error) {
 	var g gstQuery
 	v := r.URL.Query()
 	today := tax.Today()
@@ -389,7 +390,7 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 		if !on.Before(g.from) && !on.After(g.to) {
 			return true
 		}
-		if !on.Before(g.from) {
+		if !carryForward || !on.Before(g.from) {
 			return false
 		}
 		from, ok := openingFrom[gstin[:2]+"|"+gstin]
@@ -474,6 +475,9 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 	seenHist := map[uuid.UUID]bool{}
 	for _, doc := range savedDocs {
 		if !tax.GSTINPattern.MatchString(doc.gstin) || doc.gstin[:2] != g.state || !inWindow(doc.gstin, doc.on) || seenHist[doc.branch] {
+			continue
+		}
+		if g.gstin != "" && doc.gstin != g.gstin {
 			continue
 		}
 		seenHist[doc.branch] = true
@@ -1078,7 +1082,7 @@ func (h *Handler) gstReturnsMode(q *req, g gstQuery, a authz.Action, strict bool
 
 func (h *Handler) gst(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
-	g, states, err := h.gstScope(q, r, authz.View)
+	g, states, err := h.gstScope(q, r, authz.View, r.URL.Query().Get("return") == "gstr3b")
 	if err != nil {
 		fail(w, r, err)
 		return
@@ -1159,7 +1163,7 @@ func (h *Handler) exportGST(w http.ResponseWriter, r *http.Request) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the filters.", map[string]string{"return": "Use gstr1 or gstr3b."})
 		return
 	}
-	g, _, err := h.gstScope(q, r, authz.Download)
+	g, _, err := h.gstScope(q, r, authz.Download, which == "gstr3b")
 	if err != nil {
 		fail(w, r, err)
 		return

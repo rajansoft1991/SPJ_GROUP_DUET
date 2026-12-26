@@ -164,9 +164,13 @@ func TestGSTScopeWindowAndCarryForward(t *testing.T) {
 	}
 
 	invoice(brR, "WRN1/2627/0002", "2026-02-11", "27AAAAA0000A1Z5")
-	status, _, raw = call(limited, "/reports/gst?month=2026-03&state=27&gstin=27AAAAA0000A1Z5")
+	status, _, raw = call(limited, "/reports/gst/export?return=gstr1&month=2026-03&state=27&gstin=27AAAAA0000A1Z5")
+	if status != http.StatusOK {
+		t.Fatalf("March GSTR-1 used a February branch outside its calculation: %d %s", status, raw)
+	}
+	status, _, raw = call(limited, "/reports/gst?month=2026-03&state=27&gstin=27AAAAA0000A1Z5&return=gstr3b")
 	if status != http.StatusForbidden {
-		t.Fatalf("March permission ignored the former branch inside the carry-forward window: %d %s", status, raw)
+		t.Fatalf("March GSTR-3B permission ignored the former branch inside the carry-forward window: %d %s", status, raw)
 	}
 	invoice(brM, "WMB1/2627/0003", "2026-02-18", "27NOT-A-GSTIN")
 	status, _, raw = call(user, "/reports/gst/export?return=gstr1&month=2026-03&state=27&gstin=27AAAAA0000A1Z5")

@@ -3,8 +3,8 @@
 | Field | Entry |
 |---|---|
 | Current developer | Cursor, 26 December 2026. Duet's session is stopped. Previous developer: Claude Duet. |
-| Assignment | Rajan, 26 December 2026: close the remaining GST integration on draft PR #118 from Duet head `19e839071933ca9dc229673e46ad43f3e4a8a5cc`. Earlier assignment: all 14 gaps in one PR. |
-| Previous pushed full SHA | `19e839071933ca9dc229673e46ad43f3e4a8a5cc` |
+| Assignment | Rajan, 26 December 2026: GSTR-1 and GSTR-3B branch coverage follow each return's own calculation, on draft PR #118 from `83bb99101d92493863c6e93975d8e15398116812`. Earlier: GST scope window from Duet head `19e8390`. |
+| Previous pushed full SHA | `83bb99101d92493863c6e93975d8e15398116812` |
 | Branch → main | `duet-fix-01` → `main`, from main `7d787b3` (#107). main has since moved to `eff6085` (#108, #109); see Merge notes. |
 | Migrations | Main keeps `00083_group_request_keys.sql` and `00084_gst_credit_gstin.sql`. This PR adds `00085_refund_source.sql`, `00086_party_link_ist_day.sql`, `00087_billing_holds.sql`, `00088_payment_refunds.sql`, `00089_gst_attribution.sql`. |
 | Not changed | Six levels and G1–G7, navigation, views 04/05/07, FY and closed-period rules, CT/RF series, maker/checker, scope flags (both modes), request identity and replay, live flags, deploy, repository settings, VPS. F28 stays PENDING; F95 stays HOLD. |
@@ -106,10 +106,24 @@ The scope now keeps a valid saved GSTIN and a former branch only for the filing 
 | F07 `TestDUETFIX07_SingleGSTINMissingVoucher`, `TestDUETFIX07_BranchGSTINChange`, `TestPR19_FinanceJournalsBankTDSAndGST` | Pass. |
 | Clean install and upgrade from merged #117 schema 84 | Clean install 89. Main API schema 84, then this build 89. |
 
+## Round 7: branch coverage by return (Rajan, 26 Dec 2026, from `83bb991`)
+
+On `83bb991`, GSTR-1 and GSTR-3B used one branch list. A February Ranchi document inside the March carry-forward window made the March GSTR-1 export 403 for a user who covers Mumbai and Pune.
+
+GSTR-1 CSV and JSON now require the current branches of the state and every branch whose saved GSTIN of the chosen registration falls in the filing month. GSTR-3B also requires branches in that GSTIN's carry-forward window from its opening credit. The company-period hold still stops both exports. The GST page asks for GSTR-3B coverage when that return is open. A later month's GSTR-1 download stays available when only the carried-forward credit needs review.
+
+| Check | Result |
+|---|---|
+| `TestGSTReturnBranchCoverageFollowsEachReturn` on `83bb991` | Failed: March GSTR-1 export 403, "your right does not cover Ranchi". |
+| Same test after the fix | Pass. Limited user March GSTR-1 CSV and JSON 200; March GSTR-3B 403; company user March GSTR-3B 200; a March blank GSTIN then holds both exports with 409. |
+| `TestGSTScopeWindowAndCarryForward` and the GST and refund suite, including rollback and `TestF37MigrationGuard` | Pass. |
+| F07 `TestDUETFIX07_SingleGSTINMissingVoucher`, `TestDUETFIX07_BranchGSTINChange`, `TestPR19_FinanceJournalsBankTDSAndGST` | Pass. |
+| Frontend `gst-holds.test.tsx` | Pass, 2 tests. |
+
 ## Merge notes
 
 - **Migrations.** Main (with #117) ends at `00084`. This PR adds `00085` to `00089`, none applied anywhere. A later PR that adds migrations renumbers after whichever merges first.
-- #117 is on main as `51de0f2`. Shared GST files are merged in this PR. Round 6 limits historical scope and carry-forward to the filing window.
+- #117 is on main as `51de0f2`. Shared GST files are merged in this PR. Round 6 limits historical scope and carry-forward to the filing window. Round 7 applies that window to GSTR-3B and keeps GSTR-1 on the filing month.
 - Regenerated: `docs/API_ROUTES.md`, `docs/MODULES.md`. New package `internal/listcols` (shared libraries).
 
 ## Tests run locally (synthetic PostgreSQL 16)

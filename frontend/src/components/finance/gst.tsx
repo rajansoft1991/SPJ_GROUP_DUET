@@ -42,6 +42,7 @@ export function GSTView() {
   const query = new URLSearchParams({ month: get("month") || lastMonth() });
   if (get("state")) query.set("state", get("state"));
   if (get("gstin")) query.set("gstin", get("gstin"));
+  if (ret === "gstr3b") query.set("return", "gstr3b");
   const res = useGST(query.toString());
   const exportCsv = useMutation({
     mutationFn: () => downloadFile(`/c/${companyId}/reports/gst/export?${query}&return=${ret}`, null),
@@ -65,7 +66,7 @@ export function GSTView() {
               <Button
                 variant="outline"
                 loading={exportJson.isPending}
-                disabled={!res.data.gstin || !!res.data.chooseGstin || !!res.data.creditReview || res.data.final === false}
+                disabled={!res.data.gstin || !!res.data.chooseGstin || res.data.final === false}
                 title={
                   !res.data.gstin
                     ? "Set the state's GSTIN on a branch first"
@@ -82,7 +83,7 @@ export function GSTView() {
             <Button
               variant="outline"
               loading={exportCsv.isPending}
-              disabled={!res.data.gstin || !!res.data.chooseGstin || !!res.data.creditReview || res.data.final === false}
+              disabled={!res.data.gstin || !!res.data.chooseGstin || (ret === "gstr3b" && !!res.data.creditReview) || res.data.final === false}
               title={res.data.final === false ? "Held until every listed document has a registration" : undefined}
               onClick={() => exportCsv.mutate()}
             >
