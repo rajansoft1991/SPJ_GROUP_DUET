@@ -12,7 +12,7 @@ import (
 	"spjerp/internal/tax"
 )
 
-// openingCredit is the credit in a state's electronic credit ledger when its returns start here.
+// openingCredit is the credit in a registration's electronic credit ledger when its returns start here.
 type openingCredit struct {
 	Month     string    `json:"month"` // YYYY-MM
 	IGST      string    `json:"igst"`
@@ -22,14 +22,14 @@ type openingCredit struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-func loadOpeningCredit(q *req, tx pgx.Tx, state string) (*openingCredit, time.Time, [3]int64, error) {
+func scanOpening(q *req, tx pgx.Tx, state, gstin string) (*openingCredit, time.Time, [3]int64, error) {
 	var o openingCredit
 	var from time.Time
 	var v [3]int64
 	err := tx.QueryRow(q.ctx, `
 		SELECT o.from_month, (o.igst * 100)::bigint, (o.cgst * 100)::bigint, (o.sgst * 100)::bigint, u.full_name, o.updated_at
 		  FROM gst_credit_opening o JOIN users u ON u.id = o.updated_by
-		 WHERE o.company_id = $1 AND o.state_code = $2`, q.company, state).
+		 WHERE o.company_id = $1 AND o.state_code = $2 AND o.gstin = $3`, q.company, state, gstin).
 		Scan(&from, &v[0], &v[1], &v[2], &o.UpdatedBy, &o.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, time.Time{}, v, nil
@@ -42,35 +42,88 @@ func loadOpeningCredit(q *req, tx pgx.Tx, state string) (*openingCredit, time.Ti
 	return &o, from, v, nil
 }
 
-// creditBroughtForward is the credit the month's GSTR-3B starts with: the state's opening credit, if
-// one is set for a month before this one, carried through each month since, each month's return
-// using what it can and leaving the rest. Without an opening credit it starts from the first month
-// with any document in the state. It assumes the earlier returns were filed as worked out here.
-func creditBroughtForward(q *req, tx pgx.Tx, g gstQuery) ([3]int64, error) {
-	_, from, bf, err := loadOpeningCredit(q, tx, g.state)
+// loadOpeningCredit reads the opening credit of the selected registration. A state-level row
+// (gstin ”) stays in place. When the state has more than one GSTIN, that row is not applied to
+// either registration; the caller routes it for review.
+func loadOpeningCredit(q *req, tx pgx.Tx, g gstQuery) (*openingCredit, time.Time, [3]int64, bool, error) {
+	if g.gstin != "" {
+		o, from, v, err := scanOpening(q, tx, g.state, g.gstin)
+		if err != nil || o != nil {
+			return o, from, v, false, err
+		}
+	}
+	o, from, v, err := scanOpening(q, tx, g.state, "")
+	if err != nil || o == nil {
+		return o, from, v, false, err
+	}
+	if len(g.regs) > 1 && g.gstin != "" {
+		return nil, time.Time{}, [3]int64{}, true, nil
+	}
+	return o, from, v, false, nil
+}
+
+func pastBlankGSTIN(q *req, tx pgx.Tx, g gstQuery, before time.Time) (bool, error) {
+	if len(g.regs) <= 1 || g.gstin == "" || before.IsZero() {
+		return false, nil
+	}
+	var n int
+	err := tx.QueryRow(q.ctx, `
+		SELECT count(*) FROM (
+		  SELECT 1 FROM sales_invoices WHERE status = 'posted' AND deleted_at IS NULL AND invoice_date < $1 AND branch_id = ANY($2) AND COALESCE(gstin, '') = ''
+		  UNION ALL
+		  SELECT 1 FROM purchase_bills WHERE status = 'posted' AND deleted_at IS NULL AND bill_date < $1 AND branch_id = ANY($2) AND COALESCE(gstin, '') = ''
+		  UNION ALL
+		  SELECT 1 FROM notes WHERE status = 'posted' AND deleted_at IS NULL AND note_date < $1 AND branch_id = ANY($2) AND COALESCE(gstin, '') = ''
+		  UNION ALL
+		  SELECT 1 FROM pos_sales WHERE status = 'posted' AND sale_date < $1 AND branch_id = ANY($2) AND COALESCE(gstin, '') = ''
+		  UNION ALL
+		  SELECT 1 FROM pos_returns WHERE status = 'posted' AND return_date < $1 AND branch_id = ANY($2) AND COALESCE(gstin, '') = ''
+		) x`, before, g.branches).Scan(&n)
+	return n > 0, err
+}
+
+// creditBroughtForward is the credit the month's GSTR-3B starts with: the selected registration's
+// opening credit, if one is set for a month before this one, carried through each month since.
+// A state-level historical credit is not guessed onto one of two GSTINs.
+func creditBroughtForward(q *req, tx pgx.Tx, g gstQuery) ([3]int64, bool, error) {
+	_, from, bf, review, err := loadOpeningCredit(q, tx, g)
 	if err != nil {
-		return bf, err
+		return bf, false, err
+	}
+	blank, err := pastBlankGSTIN(q, tx, g, g.from)
+	if err != nil {
+		return bf, false, err
+	}
+	review = review || blank
+	if review {
+		return [3]int64{}, true, nil
 	}
 	switch {
 	case !from.IsZero() && from.Equal(g.from):
-		return bf, nil // the opening credit is the balance at the start of this very month
+		return bf, false, nil
 	case !from.IsZero() && from.Before(g.from):
-		// carry the opening credit forward from its month
 	default:
 		bf = [3]int64{}
 		var first *time.Time
 		if err := tx.QueryRow(q.ctx, `
 			SELECT min(d) FROM (
 			  SELECT min(invoice_date) d FROM sales_invoices WHERE status = 'posted' AND branch_id = ANY($1)
+			    AND ($2 = '' OR COALESCE(gstin, '') = $2)
 			  UNION ALL SELECT min(bill_date) FROM purchase_bills WHERE status = 'posted' AND branch_id = ANY($1)
+			    AND ($2 = '' OR COALESCE(gstin, '') = $2)
 			  UNION ALL SELECT min(sale_date) FROM pos_sales WHERE status = 'posted' AND branch_id = ANY($1)
+			    AND ($2 = '' OR COALESCE(gstin, '') = $2)
+			  UNION ALL SELECT min(return_date) FROM pos_returns WHERE status = 'posted' AND branch_id = ANY($1)
+			    AND ($2 = '' OR COALESCE(gstin, '') = $2)
 			  UNION ALL SELECT min(note_date) FROM notes WHERE status = 'posted' AND branch_id = ANY($1)
+			    AND ($2 = '' OR COALESCE(gstin, '') = $2)
 			  UNION ALL SELECT min(doc_date) FROM stock_docs WHERE kind = 'transfer' AND supply_type = 'inter' AND status = 'posted'
-			                AND (branch_id = ANY($1) OR to_branch_id = ANY($1))) x`, g.branches).Scan(&first); err != nil {
-			return bf, err
+			                AND (branch_id = ANY($1) OR to_branch_id = ANY($1))
+			                AND ($2 = '' OR COALESCE(from_gstin, '') = $2 OR COALESCE(to_gstin, '') = $2)) x`, g.branches, g.gstin).Scan(&first); err != nil {
+			return bf, false, err
 		}
 		if first == nil || !first.Before(g.from) {
-			return bf, nil
+			return bf, false, nil
 		}
 		from = time.Date(first.Year(), first.Month(), 1, 0, 0, 0, 0, time.UTC)
 	}
@@ -78,11 +131,19 @@ func creditBroughtForward(q *req, tx pgx.Tx, g gstQuery) ([3]int64, error) {
 	past.from, past.to = from, g.from.AddDate(0, 0, -1)
 	sales, err := loadGSTLines(q, tx, past, true)
 	if err != nil {
-		return bf, err
+		return bf, false, err
+	}
+	sales, err = keepGSTIN(q, tx, past, sales, true)
+	if err != nil {
+		return bf, false, err
 	}
 	purchases, err := loadGSTLines(q, tx, past, false)
 	if err != nil {
-		return bf, err
+		return bf, false, err
+	}
+	purchases, err = keepGSTIN(q, tx, past, purchases, false)
+	if err != nil {
+		return bf, false, err
 	}
 	month := func(t time.Time) string { return t.Format("2006-01") }
 	bySale, byBuy := map[string][]gstLine{}, map[string][]gstLine{}
@@ -97,23 +158,25 @@ func creditBroughtForward(q *req, tx pgx.Tx, g gstQuery) ([3]int64, error) {
 		for i, s := range []string{r.CreditLeft.IGST, r.CreditLeft.CGST, r.CreditLeft.SGST} {
 			v, err := tax.ParseFixed(s, tax.ScaleMoney)
 			if err != nil {
-				return bf, err
+				return bf, false, err
 			}
 			bf[i] = v
 		}
 	}
-	return bf, nil
+	return bf, false, nil
 }
 
 type openingInput struct {
 	State string `json:"state"`
+	GSTIN string `json:"gstin"`
 	Month string `json:"month"`
 	IGST  string `json:"igst"`
 	CGST  string `json:"cgst"`
 	SGST  string `json:"sgst"`
 }
 
-// setOpeningCredit records (or, with all three amounts zero, clears) a state's opening credit.
+// setOpeningCredit records (or, with all three amounts zero, clears) one registration's opening credit.
+// The historical state-level row is left in place.
 func (h *Handler) setOpeningCredit(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	var in openingInput
@@ -141,11 +204,13 @@ func (h *Handler) setOpeningCredit(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, invalid(bad))
 		return
 	}
-	// The state, and the right to see every branch in it, come from the same check as the returns.
 	r2 := r.Clone(r.Context())
 	qs := r2.URL.Query()
 	qs.Set("state", in.State)
 	qs.Set("month", in.Month)
+	if in.GSTIN != "" {
+		qs.Set("gstin", in.GSTIN)
+	}
 	r2.URL.RawQuery = qs.Encode()
 	g, _, err := h.gstScope(q, r2, authz.Edit)
 	if err != nil {
@@ -156,21 +221,29 @@ func (h *Handler) setOpeningCredit(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, invalid(map[string]string{"state": "No branch of this company is in that state."}))
 		return
 	}
+	if g.choose {
+		fail(w, r, invalid(map[string]string{"gstin": "This state has more than one GST registration. Choose the GSTIN before setting opening credit."}))
+		return
+	}
+	key := ""
+	if len(g.regs) > 1 {
+		key = g.gstin
+	}
 	err = h.tx(q, resGST, authz.Edit, func(tx pgx.Tx) error {
 		if v == [3]int64{} {
-			if _, err := tx.Exec(q.ctx, `DELETE FROM gst_credit_opening WHERE company_id = $1 AND state_code = $2`, q.company, g.state); err != nil {
+			if _, err := tx.Exec(q.ctx, `DELETE FROM gst_credit_opening WHERE company_id = $1 AND state_code = $2 AND gstin = $3`, q.company, g.state, key); err != nil {
 				return err
 			}
 		} else if _, err := tx.Exec(q.ctx, `
-			INSERT INTO gst_credit_opening (company_id, state_code, from_month, igst, cgst, sgst, updated_by)
-			VALUES ($1, $2, $3, $4::numeric / 100, $5::numeric / 100, $6::numeric / 100, $7)
-			ON CONFLICT (company_id, state_code) DO UPDATE SET from_month = EXCLUDED.from_month, igst = EXCLUDED.igst,
+			INSERT INTO gst_credit_opening (company_id, state_code, gstin, from_month, igst, cgst, sgst, updated_by)
+			VALUES ($1, $2, $3, $4, $5::numeric / 100, $6::numeric / 100, $7::numeric / 100, $8)
+			ON CONFLICT (company_id, state_code, gstin) DO UPDATE SET from_month = EXCLUDED.from_month, igst = EXCLUDED.igst,
 			  cgst = EXCLUDED.cgst, sgst = EXCLUDED.sgst, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-			q.company, g.state, month, v[0], v[1], v[2], q.p.UserID); err != nil {
+			q.company, g.state, key, month, v[0], v[1], v[2], q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "reports.gst_opening_credit_set", "gst_credit_opening", g.state, map[string]any{
-			"state": tax.StateName(g.state), "month": in.Month, "igst": tax.Money(v[0]), "cgst": tax.Money(v[1]), "sgst": tax.Money(v[2])})
+			"state": tax.StateName(g.state), "gstin": key, "month": in.Month, "igst": tax.Money(v[0]), "cgst": tax.Money(v[1]), "sgst": tax.Money(v[2])})
 		return nil
 	})
 	if err != nil {

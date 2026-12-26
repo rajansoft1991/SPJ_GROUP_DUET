@@ -263,9 +263,32 @@ func TestPR19_FinanceJournalsBankTDSAndGST(t *testing.T) {
 	}
 
 	// GSTR-1 for this month as JSON, and the opening GST credit.
-	st, body, ctype := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&month="+monthOf(today()), nil)
-	if st != http.StatusOK || !strings.Contains(ctype, "json") || !strings.Contains(string(body), "b2b") {
+	gst := a.get(pre + "/reports/gst?month=" + monthOf(today()) + "&state=27")
+	gstinNo := gst.P("gstin").S()
+	if gst.P("chooseGstin").S() == "true" {
+		regs := gst.P("registrations").Arr()
+		if len(regs) == 0 {
+			t.Fatal("Maharashtra has more than one GSTIN and no registration to choose")
+		}
+		gstinNo = regs[0].S()
+		gst = a.get(pre + "/reports/gst?month=" + monthOf(today()) + "&state=27&gstin=" + gstinNo)
+	}
+	q := "return=gstr1&format=json&month=" + monthOf(today()) + "&state=27"
+	if gstinNo != "" {
+		q += "&gstin=" + gstinNo
+	}
+	st, body, ctype := a.raw("GET", pre+"/reports/gst/export?"+q, nil)
+	review := gst.P("creditReview").S() == "true"
+	if review {
+		if st != http.StatusConflict {
+			t.Errorf("GSTR-1 JSON with a record for review: %d %s", st, clip(body))
+		}
+	} else if st != http.StatusOK || !strings.Contains(ctype, "json") || !strings.Contains(string(body), "b2b") {
 		t.Errorf("GSTR-1 JSON: %d %s %s", st, ctype, clip(body))
 	}
-	ok(t, a, "PUT", pre+"/reports/gst/opening-credit", map[string]string{"state": "27", "month": monthOf(today()), "igst": "100.00", "cgst": "50.00", "sgst": "50.00"})
+	credit := map[string]string{"state": "27", "month": monthOf(today()), "igst": "100.00", "cgst": "50.00", "sgst": "50.00"}
+	if gstinNo != "" && gst.P("chooseGstin").S() != "true" && len(gst.P("registrations").Arr()) > 1 {
+		credit["gstin"] = gstinNo
+	}
+	ok(t, a, "PUT", pre+"/reports/gst/opening-credit", credit)
 }

@@ -65,7 +65,7 @@ export function GSTView() {
               <Button
                 variant="outline"
                 loading={exportJson.isPending}
-                disabled={!res.data.gstin || !!res.data.chooseGstin}
+                disabled={!res.data.gstin || !!res.data.chooseGstin || !!res.data.creditReview}
                 title={res.data.gstin ? "The file the GST portal's GSTR-1 offline upload takes" : "Set the state's GSTIN on a branch first"}
                 onClick={() => exportJson.mutate()}
               >
@@ -73,7 +73,7 @@ export function GSTView() {
                 JSON for portal
               </Button>
             )}
-            <Button variant="outline" loading={exportCsv.isPending} disabled={!res.data.gstin || !!res.data.chooseGstin} onClick={() => exportCsv.mutate()}>
+            <Button variant="outline" loading={exportCsv.isPending} disabled={!res.data.gstin || !!res.data.chooseGstin || !!res.data.creditReview} onClick={() => exportCsv.mutate()}>
               <Download />
               Export {ret === "gstr1" ? "GSTR-1" : "GSTR-3B"}
             </Button>
@@ -129,6 +129,7 @@ export function GSTView() {
         {(d) => (
           <div className={cn("space-y-6", res.isPlaceholderData && "opacity-60 transition-opacity")}>
             {d.chooseGstin && <Alert tone="info">This state has more than one GST registration. Choose the GSTIN to preview that return. Nothing is filed from a guessed GSTIN.</Alert>}
+            {d.creditReview && <Alert tone="info">A historical credit or document in this state has no saved GSTIN. Preview stays available. Export waits until that record is reviewed. Nothing is guessed, and the saved credit is unchanged.</Alert>}
             <Heading data={d} ret={ret} />
             {!d.chooseGstin && (ret === "gstr1" ? <GSTR1 data={d} /> : <GSTR3B data={d} />)}
           </div>
@@ -570,7 +571,7 @@ function BroughtForward({ data: d }: { data: GSTResponse }) {
   const [form, setForm] = useState({ month: "", igst: "", cgst: "", sgst: "" });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const save = useMutation({
-    mutationFn: (body: typeof form) => api(`/c/${companyId}/reports/gst/opening-credit`, { method: "PUT", body: { state: d.state, ...body } }),
+    mutationFn: (body: typeof form) => api(`/c/${companyId}/reports/gst/opening-credit`, { method: "PUT", body: { state: d.state, gstin: d.gstin, ...body } }),
     onSuccess: () => {
       setOpen(false);
       toast.success("Opening credit saved");

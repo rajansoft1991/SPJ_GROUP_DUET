@@ -241,12 +241,12 @@ type gstQuery struct {
 }
 
 type gstState struct {
-	Code      string   `json:"code"`
-	Name      string   `json:"name"`
-	GSTIN          string   `json:"gstin"`
-	Ambiguous      bool     `json:"ambiguous,omitempty"`
-	Registrations  []string `json:"registrations,omitempty"`
-	Branches       []string `json:"branches"`
+	Code          string   `json:"code"`
+	Name          string   `json:"name"`
+	GSTIN         string   `json:"gstin"`
+	Ambiguous     bool     `json:"ambiguous,omitempty"`
+	Registrations []string `json:"registrations,omitempty"`
+	Branches      []string `json:"branches"`
 }
 
 // gstReturnMonth is the month of a GST return. An omitted month is the Indian month before today.
@@ -894,11 +894,17 @@ func documentsIssued(q *req, tx pgx.Tx, g gstQuery) ([]docRow, error) {
 }
 
 func (h *Handler) gstReturns(q *req, g gstQuery, a authz.Action) (gstr1, gstr3b, error) {
+	return h.gstReturnsMode(q, g, a, true)
+}
+
+func (h *Handler) gstReturnsMode(q *req, g gstQuery, a authz.Action, strict bool) (gstr1, gstr3b, error) {
 	var r1 gstr1
 	var r3 gstr3b
 	err := h.tx(q, resGST, a, func(tx pgx.Tx) error {
-		if err := gstAttribution(q, tx, g); err != nil {
-			return err
+		if strict {
+			if err := gstAttribution(q, tx, g); err != nil {
+				return err
+			}
 		}
 		sales, err := loadGSTLines(q, tx, g, true)
 		if err != nil {
@@ -920,7 +926,7 @@ func (h *Handler) gstReturns(q *req, g gstQuery, a authz.Action) (gstr1, gstr3b,
 		if err != nil {
 			return err
 		}
-		bf, err := creditBroughtForward(q, tx, g)
+		bf, _, err := creditBroughtForward(q, tx, g)
 		if err != nil {
 			return err
 		}
@@ -940,17 +946,33 @@ func (h *Handler) gst(w http.ResponseWriter, r *http.Request) {
 	var r1 gstr1
 	var r3 gstr3b
 	if !g.choose {
-		r1, r3, err = h.gstReturns(q, g, authz.View)
+		r1, r3, err = h.gstReturnsMode(q, g, authz.View, false)
 		if err != nil {
 			fail(w, r, err)
 			return
 		}
 	}
 	var opening *openingCredit
+	review := false
 	if err := h.tx(q, resGST, authz.View, func(tx pgx.Tx) error {
 		var err error
-		opening, _, _, err = loadOpeningCredit(q, tx, g.state)
-		return err
+		opening, _, _, review, err = loadOpeningCredit(q, tx, g)
+		if err != nil || g.choose {
+			return err
+		}
+		blank, err := pastBlankGSTIN(q, tx, g, g.from)
+		if err != nil {
+			return err
+		}
+		review = review || blank
+		if err := gstAttribution(q, tx, g); err != nil {
+			if e, ok := err.(*clientError); ok && e.code == "gstin_unattributed" {
+				review = true
+				return nil
+			}
+			return err
+		}
+		return nil
 	}); err != nil {
 		fail(w, r, err)
 		return
@@ -964,7 +986,7 @@ func (h *Handler) gst(w http.ResponseWriter, r *http.Request) {
 		"today": tax.Today().Format(tax.DateLayout),
 		"can": map[string]bool{"download": anywhere(q.scope, resGST, authz.Download),
 			"editOpening": anywhere(q.scope, resGST, authz.Edit)},
-		"openingCredit": opening,
+		"openingCredit": opening, "creditReview": review,
 	})
 }
 
@@ -988,6 +1010,23 @@ func (h *Handler) exportGST(w http.ResponseWriter, r *http.Request) {
 	r1, r3, err := h.gstReturns(q, g, authz.Download)
 	if err != nil {
 		fail(w, r, err)
+		return
+	}
+	var review bool
+	if err := h.tx(q, resGST, authz.Download, func(tx pgx.Tx) error {
+		_, _, _, review, err = loadOpeningCredit(q, tx, g)
+		if err != nil {
+			return err
+		}
+		blank, err := pastBlankGSTIN(q, tx, g, g.from)
+		review = review || blank
+		return err
+	}); err != nil {
+		fail(w, r, err)
+		return
+	}
+	if review {
+		fail(w, r, conflict("gstin_credit_review", "A historical GST credit or document in this state has no saved GSTIN. Review it before exporting this registration's return."))
 		return
 	}
 	if r.URL.Query().Get("format") == "json" {
@@ -1147,6 +1186,10 @@ func gstAttribution(q *req, tx pgx.Tx, g gstQuery) error {
 		  SELECT 1 FROM purchase_bills WHERE status = 'posted' AND deleted_at IS NULL AND bill_date BETWEEN $1 AND $2 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
 		  UNION ALL
 		  SELECT 1 FROM notes WHERE status = 'posted' AND deleted_at IS NULL AND note_date BETWEEN $1 AND $2 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
+		  UNION ALL
+		  SELECT 1 FROM pos_sales WHERE status = 'posted' AND sale_date BETWEEN $1 AND $2 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
+		  UNION ALL
+		  SELECT 1 FROM pos_returns WHERE status = 'posted' AND return_date BETWEEN $1 AND $2 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
 		) x`, g.from, g.to, g.branches).Scan(&n)
 	if err != nil {
 		return err
@@ -1179,6 +1222,8 @@ func keepGSTIN(q *req, tx pgx.Tx, g gstQuery, lines []gstLine, sales bool) ([]gs
 	}
 	rows, err := tx.Query(q.ctx, `SELECT id, COALESCE(gstin, '') FROM `+table+` WHERE id = ANY($1)
 		UNION ALL SELECT id, COALESCE(gstin, '') FROM notes WHERE id = ANY($1)
+		UNION ALL SELECT id, COALESCE(gstin, '') FROM pos_sales WHERE id = ANY($1)
+		UNION ALL SELECT id, COALESCE(gstin, '') FROM pos_returns WHERE id = ANY($1)
 		UNION ALL SELECT id, COALESCE(`+stockGSTIN+`, '') FROM stock_docs WHERE id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err

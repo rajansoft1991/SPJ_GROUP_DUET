@@ -87,7 +87,7 @@ func TestGSTHandlerMonth(t *testing.T) {
 		VALUES ($1, $2, $3, 'HO01', 'Synthetic HO', 'branch', '{"state":"Jharkhand"}', '20AAAAA0000A1Z5')`, branch, company, loc)
 	exec(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $2, $3, $3)`, role, group, "GSTVIEW"+tag)
 	exec(`INSERT INTO role_permissions (role_id, resource_id, action_id)
-		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'reports.gst' AND a.code = 'VIEW'`, role)
+		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'reports.gst' AND a.code IN ('VIEW', 'DOWNLOAD')`, role)
 	exec(`INSERT INTO users (id, email, full_name, password_hash) VALUES ($1, $2, 'Synthetic GST', 'x')`, user, "gst"+tag+"@example.invalid")
 	exec(`INSERT INTO role_assignments (id, user_id, role_id, company_id) VALUES ($1, $2, $3, $4)`, uuid.New(), user, role, company)
 
@@ -169,8 +169,15 @@ func TestGSTHandlerMonth(t *testing.T) {
 	exec(`UPDATE sales_invoices SET gstin = '' WHERE company_id = $1 AND invoice_no = 'GST/2627/0001'`, company)
 	exec(`SET session_replication_role = origin`)
 	status, body = get("?month=2026-01&state=20&gstin=20AAAAA0000A1Z5")
-	if status != http.StatusConflict {
-		t.Fatalf("unattributed January document: %d %v, want 409", status, body)
+	if status != http.StatusOK || body["creditReview"] != true {
+		t.Fatalf("unattributed January preview: %d %v, want 200 for review", status, body)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/c/"+company.String()+"/reports/gst/export?return=gstr1&month=2026-01&state=20&gstin=20AAAAA0000A1Z5", nil)
+	req = req.WithContext(auth.WithPrincipal(req.Context(), &auth.Principal{UserID: user}))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("unattributed January export: %d %s, want 409", rec.Code, rec.Body.String())
 	}
 	status, body = get("?month=2026-02&state=20&gstin=20AAAAA0000A1Z5")
 	if status != http.StatusOK {

@@ -10,7 +10,7 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 | Not included | Local post-#116 identity batch `cursor-identity-batch-9bfb` stays a separate unpushed draft. |
 | Main at start | Application checks on `7aa50cd` succeeded. Infra was still running. Deploy jobs were skipped. |
 | Duet | No open Duet PR at start. Duet keeps Cheque Bounce, Refund, Ageing, Party Ledger, Product and Packing UX, list/report screens, company Location review, product settings, report UI and app logout. |
-| Reserved migration | `00083` `group_request_keys`. Existing migrations stay unchanged, including `00081`. |
+| Reserved migration | `00083` `group_request_keys`. `00084` adds `gst_credit_opening.gstin` and keeps existing state rows. Existing migrations stay unchanged, including `00081`. |
 | Not changed | Six levels, G1–G7, ACCESS_SCOPE and OPERATIONAL_SCOPE defaults, Head Office rule, approved views, numbering series, live flags, deployment. |
 
 ## Checklist
@@ -23,8 +23,8 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 | 04 Group Party replay | fixed | Group key, stable operation `masters.party.create`. Retry through another company returns the same party. |
 | 05 Converted draft replay and FY date | fixed | Convert and receipt bill take a document date separate from the supplier invoice date. Today is the default only when it falls in the selected open year. Past year, closed year, outside year, and unchanged versus changed retries are in `TestConvertAndBillReplay`. |
 | 06 Authorised replay | fixed | `CanSeeSaved` on journal, invoice, bill, payment, note, order, receipt and stock-document replay. |
-| 07 Voucher cutover preflight | fixed | `api -voucher-preflight -company CODE` reads stored numbers of one company and reports rewrite collisions. `TestVoucherPreflightCompanyScope`. 00081, issued numbers and branch codes unchanged. Leading-zero serials stay an owner decision: rewrite treats `0001` and `1` as the same serial. |
-| 08 GST issuer identity | fixed | A state with two GSTINs asks for a choice and does not guess. Preview and export use the chosen GSTIN. A blank historical snapshot blocks only that period. `TestGSTHandlerMonth`. No open Duet PR was writing the GST screen. |
+| 07 Voucher cutover preflight | fixed | `api -voucher-preflight` takes a company id, or `-group` plus company code. A company code used in two groups is refused. `TestVoucherPreflightCompanyScope` checks two groups with the same code and that only the intended company is read. The command stays read-only. 00081, issued numbers and branch codes unchanged. Leading-zero serials stay an owner decision: rewrite treats `0001` and `1` as the same serial. |
+| 08 GST issuer identity | fixed | A state with two GSTINs asks for a choice and does not guess. POS sales and returns use their saved GSTIN in GSTR-1 and GSTR-3B. Opening and carried-forward credit are per GSTIN. A historical state credit stays stored and is sent for review instead of being guessed. Preview and other states stay usable. `TestGSTHandlerMonth`, `TestGSTTwoRegistrationsPOSAndCredit`. |
 | 09 Stock and billing engine | recorded | D2 branch/type exemption and audited override stay. Product eligibility precedence is an owner decision before any activation change. |
 | 10 Enforce rollout evidence | recorded | Docs refreshed. Flags not switched. Four-mode proof remains `TestF49G1Access`. |
 | 11 Allocation reporting | recorded | Party replay identity is separate from MASTER-07. Branch profitability after allocation stays partial. |

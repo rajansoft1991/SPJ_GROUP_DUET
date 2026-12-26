@@ -89,14 +89,14 @@ func TestVoucherPreflightCompanyScope(t *testing.T) {
 	seed(coA, "VPRA", "VPRA/2627/0001", "VPRASI2627000001")
 	seed(coB, "VPRB", "VPRB/2627/0001", "VPRB/PB/2627/0002")
 
-	found, err := admin.VoucherPreflight(ctx, pool, "VPRA")
+	found, err := admin.VoucherPreflight(ctx, pool, "VPRG", "VPRA")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(found) == 0 {
 		t.Fatal("company A collision across a sales invoice and the rewritten number was not reported")
 	}
-	other, err := admin.VoucherPreflight(ctx, pool, "VPRB")
+	other, err := admin.VoucherPreflight(ctx, pool, "VPRG", "VPRB")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,10 +107,42 @@ func TestVoucherPreflightCompanyScope(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT invoice_no FROM sales_invoices WHERE company_id = $1`, coA).Scan(&before); err != nil || before != "VPRA/2627/0001" {
 		t.Fatalf("issued number changed: %s %v", before, err)
 	}
-	if err := runVoucherPreflight(ctx, dbURL, "VPRA"); !errors.Is(err, errVoucherPreflight) {
+	if err := runVoucherPreflight(ctx, dbURL, "VPRG", "VPRA"); !errors.Is(err, errVoucherPreflight) {
 		t.Fatalf("command with a collision: %v", err)
 	}
-	if err := runVoucherPreflight(ctx, dbURL, "VPRB"); err != nil {
+	if err := runVoucherPreflight(ctx, dbURL, "VPRG", "VPRB"); err != nil {
 		t.Fatalf("command with no collision: %v", err)
+	}
+	if err := runVoucherPreflight(ctx, dbURL, "", coB.String()); err != nil {
+		t.Fatalf("company id: %v", err)
+	}
+
+	g2, cat2, sub2, typ2, coC := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	run(`INSERT INTO company_groups (id, code, name) VALUES ($1, 'VPRH', 'Second voucher group')`, g2)
+	run(`INSERT INTO business_categories (id, group_id, code, name) VALUES ($1, $2, 'TRADE', 'Trade')`, cat2, g2)
+	run(`INSERT INTO business_sub_categories (id, category_id, code, name) VALUES ($1, $2, 'WHOLE', 'Wholesale')`, sub2, cat2)
+	run(`INSERT INTO business_types (id, sub_category_id, code, name) VALUES ($1, $2, 'GENER', 'General')`, typ2, sub2)
+	insertCompany(t, pool, coC, g2, "VPRA", "Voucher company C", typ2)
+	loc, br, cust := uuid.New(), uuid.New(), uuid.New()
+	run(`INSERT INTO locations (id, group_id, company_id, code, name) VALUES ($1, $2, $3, 'VPRC', 'Second group branch')`, loc, g2, coC)
+	run(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'VPRC', 'Second group branch', 'branch', '{"state":"Maharashtra"}'::jsonb)`, br, coC, loc)
+	run(`INSERT INTO customers (id, company_id, code, name, state_code) VALUES ($1, $2, 'VPRCC', 'Synthetic customer', '27')`, cust, coC)
+	run(`INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_no, invoice_date, due_date, customer_id, customer,
+		place_of_supply, supply_type, subtotal, cgst, sgst, igst, round_off, total, status, created_by)
+		VALUES ($1, $2, $3, $4, 'VPRC/2627/0009', '2026-06-15', '2026-06-15', $5, '{"name":"Synthetic customer"}', '27', 'intra', 1, 0, 0, 0, 0, 1, 'posted', $6)`,
+		uuid.New(), coC, br, typ2, cust, user)
+	if _, err := admin.VoucherPreflight(ctx, pool, "", "VPRA"); err == nil || !strings.Contains(err.Error(), "more than one group") {
+		t.Fatalf("ambiguous company code: %v", err)
+	}
+	same, err := admin.VoucherPreflight(ctx, pool, "VPRH", "VPRA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(same) != 0 {
+		t.Fatalf("second group company VPRA was judged with the first group: %+v", same)
+	}
+	first, err := admin.VoucherPreflight(ctx, pool, "VPRG", "VPRA")
+	if err != nil || len(first) == 0 {
+		t.Fatalf("first group company VPRA: %v %+v", err, first)
 	}
 }

@@ -15,9 +15,9 @@ var errVoucherPreflight = errors.New("voucher rewrite collisions are listed abov
 
 // runVoucherPreflight is the read-only numbering check. It prints one JSON line per stored
 // number whose rewrite would collide inside the named company, and changes nothing.
-func runVoucherPreflight(ctx context.Context, url, company string) error {
+func runVoucherPreflight(ctx context.Context, url, group, company string) error {
 	if company == "" {
-		return errors.New("voucher-preflight needs -company with the company code")
+		return errors.New("voucher-preflight needs -company with the company id, or the company code together with -group")
 	}
 	if err := db.Preflight(ctx, url); err != nil {
 		return err
@@ -27,7 +27,7 @@ func runVoucherPreflight(ctx context.Context, url, company string) error {
 		return err
 	}
 	defer pool.Close()
-	found, err := admin.VoucherPreflight(ctx, pool, company)
+	found, err := admin.VoucherPreflight(ctx, pool, group, company)
 	if err != nil {
 		return err
 	}

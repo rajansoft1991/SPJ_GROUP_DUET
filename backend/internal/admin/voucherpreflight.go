@@ -20,15 +20,35 @@ type VoucherFinding struct {
 	Problem string `json:"problem"`
 }
 
+// ErrAmbiguousCompany means the company code is used in more than one group.
+var ErrAmbiguousCompany = fmt.Errorf("company code is used in more than one group; pass the group code or the company id")
+
 // VoucherPreflight reads every stored voucher number of one company and reports rewrite
 // collisions across the voucher types that migration 00081 rewrites. It writes nothing.
-func VoucherPreflight(ctx context.Context, pool *pgxpool.Pool, companyCode string) ([]VoucherFinding, error) {
+// Identify the company by its id, or by group code plus company code. A company code alone
+// is refused when more than one group uses it.
+func VoucherPreflight(ctx context.Context, pool *pgxpool.Pool, groupCode, company string) ([]VoucherFinding, error) {
 	var id uuid.UUID
 	var code string
 	var stored []string
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `SELECT id, code FROM companies WHERE code = $1`, companyCode).Scan(&id, &code); err != nil {
-			return fmt.Errorf("company %s: %w", companyCode, err)
+		if parsed, err := uuid.Parse(company); err == nil {
+			if err := tx.QueryRow(ctx, `SELECT id, code FROM companies WHERE id = $1`, parsed).Scan(&id, &code); err != nil {
+				return fmt.Errorf("company %s: %w", company, err)
+			}
+		} else if groupCode == "" {
+			var n int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM companies WHERE code = $1`, company).Scan(&n); err != nil {
+				return err
+			}
+			if n > 1 {
+				return fmt.Errorf("%w: %s", ErrAmbiguousCompany, company)
+			}
+			return fmt.Errorf("pass the group code with company code %s, or the company id", company)
+		} else if err := tx.QueryRow(ctx, `
+			SELECT c.id, c.code FROM companies c JOIN company_groups g ON g.id = c.group_id
+			 WHERE g.code = $1 AND c.code = $2`, groupCode, company).Scan(&id, &code); err != nil {
+			return fmt.Errorf("company %s in group %s: %w", company, groupCode, err)
 		}
 		rows, err := tx.Query(ctx, `
 			SELECT invoice_no FROM sales_invoices WHERE company_id = $1 AND invoice_no IS NOT NULL
