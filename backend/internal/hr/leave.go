@@ -15,6 +15,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
 )
@@ -150,14 +151,54 @@ func (h *Handler) saveLeaveType(w http.ResponseWriter, r *http.Request, id uuid.
 		return
 	}
 	active := in.IsActive == nil || *in.IsActive
+	var key *uuid.UUID
+	if id == uuid.Nil {
+		k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
+		if err != nil {
+			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+				"idempotencyKey": "This leave type needs a safe request identity. Reload the page and try again.",
+			})
+			return
+		}
+		key = &k
+	}
 	err := h.companyTx(q, resLeave, authz.Edit, func(tx pgx.Tx) error {
 		var err error
 		if id == uuid.Nil {
+			held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+			if err != nil {
+				return err
+			}
+			if held {
+				replay, err := idem.Load(q.ctx, tx, q.company, *key)
+				if err != nil {
+					return err
+				}
+				if replay == "" {
+					return errors.New("the earlier leave type left no answer")
+				}
+				parsed, err := uuid.Parse(replay)
+				if err != nil {
+					return err
+				}
+				id = parsed
+				return nil
+			}
 			if id, err = uuid.NewV7(); err != nil {
 				return err
 			}
 			_, err = tx.Exec(q.ctx, `INSERT INTO leave_types (id, company_id, code, name, annual_quota, paid, is_active)
 				VALUES ($1, $2, $3, $4, $5::numeric, $6, $7)`, id, q.company, in.Code, in.Name, tax.FormatFixed(quota, 1), in.Paid, active)
+			if err != nil {
+				var pg *pgconn.PgError
+				if errors.As(err, &pg) && pg.Code == "23505" {
+					return invalid(map[string]string{"code": "Another leave type has this code."})
+				}
+				return err
+			}
+			q.audit(tx, "hr.leave_type_saved", "leave_type", id.String(), map[string]any{
+				"code": in.Code, "name": in.Name, "annualQuota": tax.FormatFixed(quota, 1), "paid": in.Paid, "active": active})
+			return idem.Save(q.ctx, tx, q.company, *key, id.String())
 		} else {
 			// A code is locked once created (CODE-LOCK-01): the edit may only repeat it.
 			var stored string
