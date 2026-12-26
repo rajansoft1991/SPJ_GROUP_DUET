@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Factory, Plus, Search } from "lucide-react";
 import { toast } from "sonner";
@@ -34,6 +34,8 @@ import { LinesEditor, linesCost, newKey, type EditLine } from "./lines-editor";
 import { OutputsEditor, outputsValue, type EditOutput } from "./outputs-editor";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
+import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
 
 export function OrdersView() {
   const { href } = useCompany();
@@ -224,7 +226,7 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
   );
   const [touched, setTouched] = useState(!!data);
   const [ohTouched, setOhTouched] = useState(!!data);
-  const idempotencyKey = useRef(crypto.randomUUID());
+  const identity = useRequestIdentity();
   const setLines = (f: (ls: EditLine[]) => EditLine[]) => {
     setTouched(true);
     setLinesRaw(f);
@@ -241,7 +243,8 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
         lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note })),
         outputs: outputs.map((x) => ({ itemId: x.item.id, qty: x.qty, rate: cost ? x.rate || "0" : "0", note: x.note })),
       };
-      return o ? call(`production/${o.id}`, "PUT", body) : call<{ id: string }>("production", "POST", body, { "Idempotency-Key": idempotencyKey.current });
+      if (!o) assertRequestIdentity(true, identity.key);
+      return o ? call(`production/${o.id}`, "PUT", body) : call<{ id: string }>("production", "POST", body, { "Idempotency-Key": identity.key });
     },
     onSuccess: (res) => {
       toast.success(o ? "Production order saved." : "Draft production order made.");
@@ -271,7 +274,7 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button form="po-form" type="submit" loading={save.isPending} disabled={(options.boms.length === 0 && !o) || !branchId}>
+          <Button form="po-form" type="submit" loading={save.isPending} disabled={(options.boms.length === 0 && !o) || !branchId || (!o && !identity.ready)}>
             {o ? "Save" : "Make draft"}
           </Button>
         </>
@@ -290,6 +293,7 @@ function OrderForm({ options, data, onClose, onCreated }: { options: OrderOption
             save.mutate();
           }}
         >
+          {!o && <RequestIdentityAlert error={identity.error} onRetry={identity.retry} />}
           {general && <Alert tone="error">{general}</Alert>}
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Bill of materials" htmlFor="po-bom" error={errors.bomId}>

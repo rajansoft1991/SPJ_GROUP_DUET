@@ -372,7 +372,7 @@ function CommonAllocation({ entryId, date, bookedBranchId }: { entryId: string; 
   const branches = (company?.branches ?? []).filter((b) => b.id !== bookedBranchId);
   const [method, setMethod] = useState<"amount" | "percent" | "equal">("amount");
   const [lines, setLines] = useState<{ branchId: string; amount: string; percent: string }[]>([
-    { branchId: branches[0]?.id ?? "", amount: "", percent: "" },
+    { branchId: "", amount: "", percent: "" },
   ]);
   const save = useMutation({
     mutationFn: () =>

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
+import { makeRequestIdentity, REQUEST_IDENTITY_ERROR } from "@/lib/request-identity";
 import {
   formatAmount, formatFixed, parseFixed, refundDue, returnShare, trimZeros, usePOS, usePOSCall,
   type CounterResponse, type SaleResponse,
@@ -19,8 +20,15 @@ import { fieldErrors, formError } from "./shared";
 
 const N = (n: number) => BigInt(n);
 const ZERO = N(0);
-const newKey = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 type Mode = "cash" | "upi" | "card" | "split";
+
+function returnIdentity() {
+  try {
+    return { key: makeRequestIdentity(), error: "" };
+  } catch {
+    return { key: "", error: REQUEST_IDENTITY_ERROR };
+  }
+}
 
 /**
  * Takes goods of a counter sale back: the quantities that came back, why, and how the money goes
@@ -38,7 +46,7 @@ export function ReturnDialog({ data, onClose, onDone }: { data: SaleResponse; on
   const [mode, setMode] = useState<Mode>(Number(s.cash) > 0 ? "cash" : Number(s.upi) > 0 ? "upi" : "card");
   const [split, setSplit] = useState({ cash: "", upi: "", card: "" });
   const [ref, setRef] = useState("");
-  const [key] = useState(newKey);
+  const [identity, setIdentity] = useState(returnIdentity);
   const { call, refresh } = usePOSCall();
 
   // The refund as the server works it out: the sale's own price, discount and rate for the
@@ -82,9 +90,10 @@ export function ReturnDialog({ data, onClose, onDone }: { data: SaleResponse; on
   const paid = (pay.cash ?? ZERO) + (pay.upi ?? ZERO) + (pay.card ?? ZERO);
 
   const save = useMutation({
-    mutationFn: () =>
-      call<{ id: string; number: string; total: string }>(`sales/${s.id}/returns`, "POST", {
-        idempotencyKey: key,
+    mutationFn: () => {
+      if (!identity.key) throw new Error(REQUEST_IDENTITY_ERROR);
+      return call<{ id: string; number: string; total: string }>(`sales/${s.id}/returns`, "POST", {
+        idempotencyKey: identity.key,
         sessionId: session?.id,
         reason,
         lines: lines.map((l) => ({ saleLineNo: l.lineNo, qty: qty[l.lineNo] ?? "" })),
@@ -92,7 +101,8 @@ export function ReturnDialog({ data, onClose, onDone }: { data: SaleResponse; on
         upi: formatFixed(pay.upi ?? ZERO, 2),
         card: formatFixed(pay.card ?? ZERO, 2),
         paymentRef: mode === "cash" ? "" : ref,
-      }),
+      });
+    },
     onSuccess: (r) => {
       toast.success(`Return ${r.number} saved: pay back ₹${formatAmount(r.total)}.`);
       refresh();
@@ -101,7 +111,7 @@ export function ReturnDialog({ data, onClose, onDone }: { data: SaleResponse; on
   });
   const errors = fieldErrors(save.error);
   const general = formError(save.error, ["reason", "cash", "upi", "card", "paymentRef", "lines", ...lines.map((_, i) => `lines.${i}.qty`)]);
-  const ready = !!session && any && !bad && !overRefunded && reason.trim().length >= 3 && pay.cash !== null && pay.upi !== null && pay.card !== null && paid === refund;
+  const ready = identity.key !== "" && !!session && any && !bad && !overRefunded && reason.trim().length >= 3 && pay.cash !== null && pay.upi !== null && pay.card !== null && paid === refund;
 
   return (
     <FormDialog
@@ -139,6 +149,14 @@ export function ReturnDialog({ data, onClose, onDone }: { data: SaleResponse; on
             if (ready) save.mutate();
           }}
         >
+          {identity.error && (
+            <Alert tone="error" title="This return cannot be saved yet">
+              <p>{identity.error}</p>
+              <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => setIdentity(returnIdentity())}>
+                Try again
+              </Button>
+            </Alert>
+          )}
           {general && <Alert tone="error">{general}</Alert>}
           {save.error && !general && Object.keys(errors).length === 0 && <Alert tone="error">{errorMessage(save.error)}</Alert>}
           {overRefunded && (
