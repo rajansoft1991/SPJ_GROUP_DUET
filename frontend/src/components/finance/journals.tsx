@@ -51,6 +51,8 @@ export function JournalsView() {
 
   const period = usePeriod(get, company.fiscalYearStart);
   const query = new URLSearchParams({ status, q: get("q"), source: get("source"), from: period.from, to: period.to, sort, page: String(page) });
+  // Duet D2.6: the row size the person chose (5 to 500, All pages at 500).
+  if (get("pageSize")) query.set("pageSize", get("pageSize"));
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useFinance<JournalsResponse>(`journals?${query}`, { keepPrevious: true });
 
@@ -228,7 +230,7 @@ export function JournalsView() {
                     })}
                   </tbody>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} onPageSize={(n) => setParams({ pageSize: String(n) })} />
               </div>
             )
           }

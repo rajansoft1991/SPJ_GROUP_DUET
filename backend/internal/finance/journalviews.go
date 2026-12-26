@@ -369,7 +369,7 @@ func (h *Handler) listJournals(w http.ResponseWriter, r *http.Request) {
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
-	const size = 25
+	size := httpx.PageSize(r, 25)
 	var list []journalRow
 	counts := map[string]int{"all": 0, "draft": 0, "posted": 0, "cancelled": 0}
 	var total int

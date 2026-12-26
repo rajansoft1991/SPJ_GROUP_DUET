@@ -259,7 +259,7 @@ func getEntry(ctx context.Context, tx pgx.Tx, c catalogue, group, id uuid.UUID, 
 }
 
 // MaxPageSize is the most entries one page of a list returns.
-const MaxPageSize = 100
+const MaxPageSize = httpx.MaxPage // Duet D2.6: row sizes up to 500
 
 func (h *Handler) listEntries(c catalogue) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

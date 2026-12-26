@@ -150,3 +150,11 @@ export function listDateParams(dates: ListDates): { range: string; from: string;
   if (dates.preset === "custom") return { range: "custom", from: dates.from, to: dates.to };
   return { range: dates.preset, from: "", to: "" };
 }
+
+/**
+ * Duet D2.6 (T-standards): Date Reset on a Universal Master View List. The first reset shows the
+ * Current Financial Year through today; the next one returns to the Current Quarter.
+ */
+export function dateReset(preset: ListDatePreset): ListDatePreset {
+  return preset === "current_year" ? "current_quarter" : "current_year";
+}

@@ -125,16 +125,71 @@ export function useDebounced<T>(value: T, ms = 300) {
   return v;
 }
 
-export function Pager({ page, pageSize, total, onPage }: { page: number; pageSize: number; total: number; onPage: (p: number) => void }) {
+/** Duet D2.6 (T-standards): the row sizes a View List offers. All pages at 500, so no row is dropped. */
+export const ROW_SIZES = [5, 10, 15, 20, 25, 50, 100, 500] as const;
+
+export function Pager({
+  page,
+  pageSize,
+  total,
+  onPage,
+  onPageSize,
+}: {
+  page: number;
+  pageSize: number;
+  total: number;
+  onPage: (p: number) => void;
+  /** When set, the pager offers the row sizes, All and a custom size. */
+  onPageSize?: (size: number) => void;
+}) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
+  const [custom, setCustom] = useState(!ROW_SIZES.includes(pageSize as (typeof ROW_SIZES)[number]));
   if (total === 0) return null;
   const from = (page - 1) * pageSize + 1;
   const to = Math.min(total, page * pageSize);
   return (
-    <div className="flex items-center justify-between gap-3 border-t px-4 py-2.5 text-[0.8125rem] text-muted-foreground">
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-2.5 text-[0.8125rem] text-muted-foreground">
       <span className="tabular-nums">
         {from}–{to} of {total}
       </span>
+      {onPageSize && (
+        <span className="flex items-center gap-2">
+          <label htmlFor="pager-rows">Rows</label>
+          <select
+            id="pager-rows"
+            className="h-8 rounded-md border bg-background px-2"
+            value={custom ? "custom" : pageSize === 500 && total > 0 ? "500" : String(pageSize)}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "custom") return setCustom(true);
+              setCustom(false);
+              onPageSize(v === "all" ? 500 : Number(v));
+            }}
+          >
+            {ROW_SIZES.map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+            <option value="all">All (500 a page)</option>
+            <option value="custom">Custom</option>
+          </select>
+          {custom && (
+            <input
+              aria-label="Custom rows"
+              type="number"
+              min={1}
+              max={500}
+              defaultValue={pageSize}
+              className="h-8 w-20 rounded-md border bg-background px-2"
+              onBlur={(e) => {
+                const n = Math.min(500, Math.max(1, Math.floor(Number(e.target.value) || 25)));
+                onPageSize(n);
+              }}
+            />
+          )}
+        </span>
+      )}
       {pages > 1 && (
         <div className="flex items-center gap-1">
           <Button variant="ghost" size="icon-sm" aria-label="Previous page" disabled={page <= 1} onClick={() => onPage(page - 1)}>
