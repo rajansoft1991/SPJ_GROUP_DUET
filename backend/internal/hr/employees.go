@@ -17,6 +17,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/tax"
 )
 
@@ -391,12 +392,40 @@ func (h *Handler) createEmployee(w http.ResponseWriter, r *http.Request) {
 		p.basic, p.hra, p.special, p.tds, p.oldDed, p.prevSal, p.prevTDS = 0, 0, 0, 0, 0, 0, 0
 		p.pf, p.esi, p.pt, p.regime = true, true, true, RegimeNew
 	}
+	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
+	if err != nil {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+			"idempotencyKey": "This employee needs a safe request identity. Reload the page and try again.",
+		})
+		return
+	}
+	key := &k
 	id, err := uuid.NewV7()
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
+	status := http.StatusCreated
 	err = h.tx(q, resEmployee, authz.Create, func(tx pgx.Tx) error {
+		held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+		if err != nil {
+			return err
+		}
+		if held {
+			replay, err := idem.Load(q.ctx, tx, q.company, *key)
+			if err != nil {
+				return err
+			}
+			if replay == "" {
+				return errors.New("the earlier employee left no answer")
+			}
+			parsed, err := uuid.Parse(replay)
+			if err != nil {
+				return err
+			}
+			id, status = parsed, http.StatusOK
+			return tx.QueryRow(q.ctx, `SELECT code FROM employees WHERE id = $1`, id).Scan(&p.in.Code)
+		}
 		if err := checkBranch(q, tx, p.branch); err != nil {
 			return err
 		}
@@ -409,13 +438,13 @@ func (h *Handler) createEmployee(w http.ResponseWriter, r *http.Request) {
 		}
 		q.audit(tx, "hr.employee_created", "employee", id.String(), map[string]any{
 			"code": p.in.Code, "name": p.in.Name, "salarySet": p.setSalary})
-		return nil
+		return idem.Save(q.ctx, tx, q.company, *key, id.String())
 	})
 	if err != nil {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "code": p.in.Code})
+	httpx.JSON(w, status, map[string]any{"id": id, "code": p.in.Code})
 }
 
 func (h *Handler) updateEmployee(w http.ResponseWriter, r *http.Request) {
