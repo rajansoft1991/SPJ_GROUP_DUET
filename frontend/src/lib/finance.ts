@@ -873,7 +873,24 @@ export type GSTResponse = {
   /** The company's GSTIN when it is registered in this state; "" when none is on record. */
   gstin: string;
   branches: string[];
-  states: { code: string; name: string; gstin: string; branches: string[] }[];
+  /** DUET-FIX 07: one entry per GST registration (state and GSTIN); historical when only documents carry it. */
+  states: {
+    code: string;
+    name: string;
+    gstin: string;
+    branches: string[];
+    historical?: boolean;
+  }[];
+  /** Documents of the month with no known registration: listed, counted nowhere, and they hold the final return. */
+  exceptions?: {
+    kind: string;
+    number: string;
+    date: string;
+    branch: string;
+    reason: string;
+  }[];
+  /** True when the CSV and JSON may be downloaded as the final return. */
+  final?: boolean;
   gstr1: {
     b2b: GSTInvoice[];
     b2cl: GSTInvoice[];

@@ -51,6 +51,9 @@ func creditBroughtForward(q *req, tx pgx.Tx, g gstQuery) ([3]int64, error) {
 	if err != nil {
 		return bf, err
 	}
+	if g.stateRegs > 1 { // DUET-FIX 07: a state's opening credit cannot be split between its registrations
+		from, bf = time.Time{}, [3]int64{}
+	}
 	switch {
 	case !from.IsZero() && from.Equal(g.from):
 		return bf, nil // the opening credit is the balance at the start of this very month
@@ -61,12 +64,13 @@ func creditBroughtForward(q *req, tx pgx.Tx, g gstQuery) ([3]int64, error) {
 		var first *time.Time
 		if err := tx.QueryRow(q.ctx, `
 			SELECT min(d) FROM (
-			  SELECT min(invoice_date) d FROM sales_invoices WHERE status = 'posted' AND branch_id = ANY($1)
-			  UNION ALL SELECT min(bill_date) FROM purchase_bills WHERE status = 'posted' AND branch_id = ANY($1)
-			  UNION ALL SELECT min(sale_date) FROM pos_sales WHERE status = 'posted' AND branch_id = ANY($1)
-			  UNION ALL SELECT min(note_date) FROM notes WHERE status = 'posted' AND branch_id = ANY($1)
-			  UNION ALL SELECT min(doc_date) FROM stock_docs WHERE kind = 'transfer' AND supply_type = 'inter' AND status = 'posted'
-			                AND (branch_id = ANY($1) OR to_branch_id = ANY($1))) x`, g.branches).Scan(&first); err != nil {
+			  SELECT min(invoice_date) d FROM sales_invoices WHERE status = 'posted' AND company_id = $2 AND gstin = $1 AND branch_id = ANY($3)
+			  UNION ALL SELECT min(bill_date) FROM purchase_bills WHERE status = 'posted' AND company_id = $2 AND gstin = $1 AND branch_id = ANY($3)
+			  UNION ALL SELECT min(sale_date) FROM pos_sales WHERE status = 'posted' AND company_id = $2 AND gstin = $1 AND branch_id = ANY($3)
+			  UNION ALL SELECT min(note_date) FROM notes WHERE status = 'posted' AND company_id = $2 AND gstin = $1 AND branch_id = ANY($3)
+			  UNION ALL SELECT min(doc_date) FROM stock_docs WHERE kind = 'transfer' AND supply_type = 'inter' AND status = 'posted' AND company_id = $2
+			                AND ((COALESCE(NULLIF(from_gstin, ''), gstin) = $1 AND branch_id = ANY($3)) OR (to_gstin = $1 AND to_branch_id = ANY($3)))) x`,
+			g.gstin, g.company, g.stateBranches).Scan(&first); err != nil {
 			return bf, err
 		}
 		if first == nil || !first.Before(g.from) {
