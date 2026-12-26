@@ -49,9 +49,10 @@ func TestPR03_OrdersReceiptsNotesAndDashboard(t *testing.T) {
 	if inv.P("type").S() != "sales_invoice" {
 		t.Fatalf("a sales order became %q, want a sales invoice", inv.P("type").S())
 	}
-	// Converting twice is refused.
-	if st, code := a.status("POST", pre+"/sales/orders/"+so.P("id").S()+"/convert", map[string]any{}); st != http.StatusConflict {
-		t.Errorf("second conversion: %d %s, want 409", st, code)
+	// A lost reply retries the same convert and gets the invoice the first one made.
+	again := a.call("POST", pre+"/sales/orders/"+so.P("id").S()+"/convert", map[string]any{}, http.StatusOK)
+	if again.P("id").S() != inv.P("id").S() {
+		t.Errorf("second conversion made %s, want the first invoice %s", again.P("id").S(), inv.P("id").S())
 	}
 	invPath := pre + "/sales/invoices/" + inv.P("id").S()
 	approve(t, a, invPath)

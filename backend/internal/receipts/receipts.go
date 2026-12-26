@@ -699,6 +699,7 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
+	replay := false
 	err = h.tx(q, authz.Read, func(tx pgx.Tx) error {
 		s, err := lockReceipt(q, tx, id)
 		if err != nil {
@@ -768,6 +769,17 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(lines) == 0 {
+			var existing uuid.UUID
+			err := tx.QueryRow(q.ctx, `SELECT id FROM purchase_bills
+				WHERE receipt_id = $1 AND upper(supplier_invoice_no) = $2 AND deleted_at IS NULL AND status <> 'cancelled'
+				ORDER BY created_at DESC LIMIT 1`, id, invNo).Scan(&existing)
+			if err == nil {
+				billID, replay = existing, true
+				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
 			if b, err := liveBills(q, tx, id); err != nil {
 				return err
 			} else if len(b) > 0 {
@@ -817,5 +829,9 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": billID, "type": "purchase_bill", "status": "draft"})
+	status := http.StatusCreated
+	if replay {
+		status = http.StatusOK
+	}
+	httpx.JSON(w, status, map[string]any{"id": billID, "type": "purchase_bill", "status": "draft"})
 }
