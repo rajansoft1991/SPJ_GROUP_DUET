@@ -253,6 +253,25 @@ func SaveGroup(ctx context.Context, tx pgx.Tx, group, key uuid.UUID, result stri
 	return err
 }
 
+// RememberGroup records a confirmed group answer. A key already held with a different body or
+// a different answer is a conflict, and the earlier answer stays.
+func RememberGroup(ctx context.Context, tx pgx.Tx, group, key uuid.UUID, op string, raw []byte, result string) error {
+	if _, err := HoldGroup(ctx, tx, group, key, op, raw); err != nil {
+		return err
+	}
+	saved, err := LoadGroup(ctx, tx, group, key)
+	if err != nil {
+		return err
+	}
+	if saved == "" {
+		return SaveGroup(ctx, tx, group, key, result)
+	}
+	if saved != result {
+		return ErrMismatch
+	}
+	return nil
+}
+
 // LoadGroup reads the answer saved for a group key.
 func LoadGroup(ctx context.Context, tx pgx.Tx, group, key uuid.UUID) (string, error) {
 	var result string

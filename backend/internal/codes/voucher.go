@@ -163,50 +163,90 @@ type RewriteIssue struct {
 }
 
 // PreflightRewrite compares every candidate with the numbers already stored.
-// It writes nothing. A collision, a zero serial, or a number the e-document check rejects is reported.
+// It writes nothing. Formatted and legacy numbers are both checked. A leading zero, a zero or
+// overflow serial, or a collision is reported. Issued numbers stay as stored.
 func PreflightRewrite(stored []string) []RewriteIssue {
 	seenNew := map[string]string{}
-	have := map[string]bool{}
+	have := map[string]int{}
 	for _, n := range stored {
-		have[strings.ToUpper(strings.TrimSpace(n))] = true
+		have[strings.ToUpper(strings.TrimSpace(n))]++
 	}
 	var out []RewriteIssue
+	reported := map[string]bool{}
+	add := func(issue RewriteIssue) {
+		key := issue.Old + "\n" + issue.Problem
+		if reported[key] {
+			return
+		}
+		reported[key] = true
+		out = append(out, issue)
+	}
 	for _, raw := range stored {
 		old := strings.ToUpper(strings.TrimSpace(raw))
+		if old == "" {
+			continue
+		}
+		if have[old] > 1 {
+			add(RewriteIssue{Old: old, New: old, Problem: "collision: this stored number is used more than once"})
+		}
+		if old[0] == '0' {
+			add(RewriteIssue{Old: old, New: old, Problem: "leading zero: the stored number starts with 0"})
+		}
 		neu, changed := RewriteLegacy(old)
 		if !changed {
 			if serialZero(old) {
-				out = append(out, RewriteIssue{Old: old, New: old, Problem: "serial zero is not issued and is not rewritten"})
+				add(RewriteIssue{Old: old, New: old, Problem: "serial zero is not issued and is not rewritten"})
+			}
+			if serialOverflow(old) {
+				add(RewriteIssue{Old: old, New: old, Problem: "serial overflow is outside 1 to 999999"})
 			}
 			continue
 		}
 		issue := RewriteIssue{Old: old, New: neu}
-		if neu == "" || neu[0] == '0' || len(neu) > 16 {
+		switch {
+		case serialZero(old):
+			issue.Problem = "serial zero is not issued and is not rewritten"
+		case serialOverflow(old):
+			issue.Problem = "serial overflow is outside 1 to 999999"
+		case neu == "" || neu[0] == '0' || len(neu) > 16:
 			issue.Problem = "the rewritten number cannot be reported on an e-document"
-		} else if prev, ok := seenNew[neu]; ok && prev != old {
+		case seenNew[neu] != "" && seenNew[neu] != old:
 			issue.Problem = "two stored numbers rewrite to " + neu
-		} else if have[neu] && neu != old {
+		case have[neu] > 0 && neu != old:
 			issue.Problem = "the rewritten number is already stored"
 		}
 		seenNew[neu] = old
 		if issue.Problem != "" {
-			out = append(out, issue)
+			add(issue)
 		}
 	}
 	return out
 }
 
 func serialZero(old string) bool {
+	n, ok := storedSerial(old)
+	return ok && n == 0
+}
+
+func serialOverflow(old string) bool {
+	n, ok := storedSerial(old)
+	return ok && n > VoucherSerialMax
+}
+
+func storedSerial(old string) (int, bool) {
+	if alreadyNew.MatchString(old) {
+		n, err := strconv.Atoi(old[10:])
+		return n, err == nil
+	}
 	for _, re := range []*regexp.Regexp{legacySale, legacyTagged, legacyPOS} {
 		m := re.FindStringSubmatch(old)
 		if m == nil {
 			continue
 		}
-		serial := m[len(m)-1]
-		n, err := strconv.Atoi(serial)
-		return err == nil && n == 0
+		n, err := strconv.Atoi(m[len(m)-1])
+		return n, err == nil
 	}
-	return false
+	return 0, false
 }
 
 // VoucherExhausted reports whether the next serial cannot be issued.

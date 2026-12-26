@@ -265,7 +265,7 @@ func loadEWBDoc(ctx context.Context, tx pgx.Tx, docType string, id uuid.UUID) (*
 		}
 		// Within a state goods move on a delivery challan for own use; to another state they are a
 		// supply on a tax invoice with integrated tax.
-		d.doc.DocType, d.doc.SubSupply, d.doc.Intra = EWBTypeChallan, SubOwnUse, true
+		d.doc.DocType, d.doc.SubSupply, d.doc.Intra, d.doc.Transfer = EWBTypeChallan, SubOwnUse, true, true
 		if inter {
 			d.doc.DocType, d.doc.SubSupply, d.doc.Intra = EWBTypeInvoice, SubSupply, false
 		}
@@ -305,7 +305,40 @@ func loadEWBDoc(ctx context.Context, tx pgx.Tx, docType string, id uuid.UUID) (*
 		return nil, err
 	}
 	d.doc.From, d.branchNm = from, name
+	if err := applySavedEWBGSTIN(ctx, tx, docType, id, d); err != nil {
+		return nil, err
+	}
 	return d, nil
+}
+
+// applySavedEWBGSTIN uses the GSTIN saved on the invoice, or the transfer's saved source and
+// destination. A missing saved GSTIN is left blank so generation stops for evidence and approval.
+func applySavedEWBGSTIN(ctx context.Context, tx pgx.Tx, docType string, id uuid.UUID, d *ewbInfo) error {
+	if docType == DocInvoice {
+		var saved string
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(gstin, '') FROM sales_invoices WHERE id = $1`, id).Scan(&saved); err != nil {
+			return err
+		}
+		saved = strings.ToUpper(strings.TrimSpace(saved))
+		d.doc.From.GSTIN = saved
+		if len(saved) >= 2 {
+			d.doc.From.StateCode = saved[:2]
+		}
+		return nil
+	}
+	var from, to string
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(from_gstin, ''), COALESCE(to_gstin, '') FROM stock_docs WHERE id = $1`, id).Scan(&from, &to); err != nil {
+		return err
+	}
+	from, to = strings.ToUpper(strings.TrimSpace(from)), strings.ToUpper(strings.TrimSpace(to))
+	d.doc.From.GSTIN, d.doc.To.GSTIN = from, to
+	if len(from) >= 2 {
+		d.doc.From.StateCode = from[:2]
+	}
+	if len(to) >= 2 {
+		d.doc.To.StateCode = to[:2]
+	}
+	return nil
 }
 
 // appliesEWB says whether an e-way bill can be made for the document, and whether one is needed.

@@ -571,7 +571,7 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
-			Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID,
+			Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID, On: s.date,
 			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
 		}, need)
 		if err != nil {

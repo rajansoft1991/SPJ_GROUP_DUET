@@ -714,7 +714,7 @@ func (h *Handler) cancelBill(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if _, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
-			Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID, Hard: true,
+			Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID, Hard: true, On: s.date,
 		}, need); err != nil {
 			var short *stock.ShortError
 			if errors.As(err, &short) {
