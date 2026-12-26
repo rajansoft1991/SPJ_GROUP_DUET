@@ -601,7 +601,7 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
-			Company: q.company, Branch: branch, BranchName: branchName,
+			Company: q.company, Branch: branch, BranchName: branchName, On: today,
 			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, branch),
 		}, need)
 		if err != nil {

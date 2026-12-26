@@ -29,6 +29,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/opscope"
+	"spjerp/internal/stock"
 )
 
 const (
@@ -142,6 +143,8 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.Fail(w, http.StatusConflict, "period_closed", locked.Error())
 	case errors.As(err, &yearErr):
 		httpx.Fail(w, http.StatusConflict, yearErr.Code, yearErr.Error())
+	case errors.As(err, new(*stock.ShortError)):
+		httpx.Fail(w, http.StatusConflict, "short_stock", err.Error())
 	case errors.Is(err, errNoAccess):
 		httpx.Fail(w, http.StatusForbidden, "forbidden", "You do not have permission for this action.")
 	case errors.Is(err, pgx.ErrNoRows):

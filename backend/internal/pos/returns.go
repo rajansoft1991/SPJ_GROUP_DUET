@@ -655,8 +655,9 @@ func (h *Handler) cancelReturn(w http.ResponseWriter, r *http.Request) {
 	err := h.tx(q, resSale, authz.Delete, func(tx pgx.Tx) error {
 		var branch uuid.UUID
 		var status, sessStatus string
-		err := tx.QueryRow(q.ctx, `SELECT d.branch_id, d.status, d.return_no, s.status FROM pos_returns d JOIN pos_sessions s ON s.id = d.session_id
-			WHERE d.id = $1 FOR UPDATE OF d, s`, id).Scan(&branch, &status, &no, &sessStatus)
+		var on time.Time
+		err := tx.QueryRow(q.ctx, `SELECT d.branch_id, d.status, d.return_no, s.status, d.return_date FROM pos_returns d JOIN pos_sessions s ON s.id = d.session_id
+			WHERE d.id = $1 FOR UPDATE OF d, s`, id).Scan(&branch, &status, &no, &sessStatus, &on)
 		if err != nil {
 			return err
 		}
@@ -681,7 +682,7 @@ func (h *Handler) cancelReturn(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
-			Company: q.company, Branch: branch, BranchName: branchName,
+			Company: q.company, Branch: branch, BranchName: branchName, On: on,
 			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, branch),
 		}, need)
 		if err != nil {

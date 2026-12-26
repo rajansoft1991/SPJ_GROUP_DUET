@@ -586,7 +586,7 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		overrode, err := d.checkStock(q, tx, id, from, in.OverrideNegativeStock)
+		overrode, err := d.checkStock(q, tx, id, from, s.date, in.OverrideNegativeStock)
 		if err != nil {
 			return err
 		}
@@ -628,6 +628,14 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		if s.to != nil {
+			if _, err := tx.Exec(q.ctx, `UPDATE stock_docs SET
+				from_gstin = COALESCE(NULLIF(from_gstin, ''), document_gstin(company_id, branch_id)),
+				to_gstin = COALESCE(NULLIF(to_gstin, ''), document_gstin(company_id, to_branch_id))
+				WHERE id = $1`, id); err != nil {
+				return err
+			}
+		}
 		if err := ledger.Post(q.ctx, tx, d.k.resource, id, q.p.UserID); err != nil {
 			return err
 		}
@@ -654,7 +662,7 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 // checkStock refuses to take the sending branch below zero unless the branch is exempt or the
 // caller overrides with the right. The items are locked first, so two approvals that draw on the
 // same stock run one after the other.
-func (d *docs) checkStock(q *req, tx pgx.Tx, id uuid.UUID, at branchInfo, override bool) (bool, error) {
+func (d *docs) checkStock(q *req, tx pgx.Tx, id uuid.UUID, at branchInfo, on time.Time, override bool) (bool, error) {
 	rows, err := tx.Query(q.ctx, `
 		SELECT l.item_id, (l.qty * 1000)::bigint FROM stock_doc_lines l
 		 WHERE l.doc_id = $1 ORDER BY l.line_no`, id)
@@ -681,7 +689,7 @@ func (d *docs) checkStock(q *req, tx pgx.Tx, id uuid.UUID, at branchInfo, overri
 		return false, err
 	}
 	overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
-		Company: q.company, Branch: at.ID, BranchName: at.Name,
+		Company: q.company, Branch: at.ID, BranchName: at.Name, On: on,
 		Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, at.ID),
 	}, need)
 	if err != nil {
@@ -715,7 +723,7 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 			return false, err
 		}
 		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
-			Company: q.company, Branch: s.branch, BranchName: s.branchNm,
+			Company: q.company, Branch: s.branch, BranchName: s.branchNm, On: s.date,
 			Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
 		}, need)
 		if err != nil {
@@ -728,9 +736,10 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 	}
 	var received bool
 	var toName string
+	var on time.Time
 	if err := tx.QueryRow(q.ctx, `
-		SELECT (NOT needs_receipt OR received_at IS NOT NULL), b.name
-		  FROM stock_docs d JOIN branches b ON b.id = d.to_branch_id WHERE d.id = $1`, id).Scan(&received, &toName); err != nil {
+		SELECT (NOT needs_receipt OR received_at IS NOT NULL), COALESCE(d.received_date, d.doc_date), b.name
+		  FROM stock_docs d JOIN branches b ON b.id = d.to_branch_id WHERE d.id = $1`, id).Scan(&received, &on, &toName); err != nil {
 		return false, err
 	}
 	if !received {
@@ -755,7 +764,7 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 		return false, err
 	}
 	overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
-		Company: q.company, Branch: *s.to, BranchName: toName,
+		Company: q.company, Branch: *s.to, BranchName: toName, On: on,
 		Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, *s.to),
 	}, need)
 	if err != nil {
