@@ -268,21 +268,38 @@ func (h *Handler) resolveJournal(q *req, tx pgx.Tx, p *parsedJournal, action aut
 	}
 	for kind, list := range parties {
 		table := map[string]string{"customer": "customers", "supplier": "suppliers"}[kind]
-		known := map[uuid.UUID]bool{}
-		rows, err := tx.Query(q.ctx, `SELECT id FROM `+table+` WHERE id = ANY($1)`, list)
+		type party struct {
+			name   string
+			active bool
+		}
+		known := map[uuid.UUID]party{}
+		rows, err := tx.Query(q.ctx, `SELECT id, name, is_active FROM `+table+` WHERE id = ANY($1)`, list)
 		if err != nil {
 			return err
 		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-		if err != nil {
-			return err
+		for rows.Next() {
+			var id uuid.UUID
+			var p party
+			if err := rows.Scan(&id, &p.name, &p.active); err != nil {
+				rows.Close()
+				return err
+			}
+			known[id] = p
 		}
-		for _, id := range ids {
-			known[id] = true
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
 		}
 		for i, l := range p.lines {
-			if l.partyType == kind && l.partyID != nil && !known[*l.partyID] {
+			if l.partyType != kind || l.partyID == nil {
+				continue
+			}
+			got, ok := known[*l.partyID]
+			switch {
+			case !ok:
 				bad[fmt.Sprintf("lines.%d.partyId", i)] = "Choose a " + kind + " of this company."
+			case !got.active:
+				bad[fmt.Sprintf("lines.%d.partyId", i)] = got.name + " is marked inactive."
 			}
 		}
 	}
@@ -596,6 +613,24 @@ func (h *Handler) approveJournal(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(closed) > 0 {
 			return conflict("account_closed", "This journal uses accounts it can no longer post to: "+strings.Join(closed, ", ")+". Edit the draft first.")
+		}
+		var inactive []string
+		rows, err = tx.Query(q.ctx, `
+			SELECT DISTINCT COALESCE(c.name, s.name)
+			  FROM journal_lines l
+			  LEFT JOIN customers c ON l.party_type = 'customer' AND c.id = l.party_id
+			  LEFT JOIN suppliers s ON l.party_type = 'supplier' AND s.id = l.party_id
+			 WHERE l.entry_id = $1 AND l.party_id IS NOT NULL
+			   AND ((l.party_type = 'customer' AND NOT c.is_active) OR (l.party_type = 'supplier' AND NOT s.is_active))
+			 ORDER BY 1`, id)
+		if err != nil {
+			return err
+		}
+		if inactive, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		if len(inactive) > 0 {
+			return conflict("party_inactive", strings.Join(inactive, ", ")+" is marked inactive. Make the party active again before approving.")
 		}
 		var startMonth int
 		if err := tx.QueryRow(q.ctx, `SELECT fiscal_year_start FROM companies WHERE id = $1`, q.company).Scan(&startMonth); err != nil {
