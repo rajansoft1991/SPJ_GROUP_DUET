@@ -191,6 +191,7 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request) {
 	}
 	id := uuid.Must(uuid.NewV7())
 	var no string
+	replay := false
 	err = h.tx(q, resSession, authz.Create, func(tx pgx.Tx) error {
 		if !q.allowedAt(resSession, authz.Create, branch) {
 			return forbidden("You may not open cash sessions at this branch.")
@@ -205,10 +206,13 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request) {
 		if err := opscope.CheckReady(q.ctx, tx, q.company, branch, "This store"); err != nil {
 			return err
 		}
+		var openID uuid.UUID
 		var open string
-		err := tx.QueryRow(q.ctx, `SELECT session_no FROM pos_sessions WHERE branch_id = $1 AND opened_by = $2 AND status = 'open'`, branch, q.p.UserID).Scan(&open)
+		err := tx.QueryRow(q.ctx, `SELECT id, session_no FROM pos_sessions WHERE branch_id = $1 AND opened_by = $2 AND status = 'open'`, branch, q.p.UserID).Scan(&openID, &open)
 		if err == nil {
-			return conflict("session_open", "You already have session "+open+" open at this store. Close it before opening another.")
+			// A lost reply retries the same open: return the session the first request made.
+			id, no, replay = openID, open, true
+			return nil
 		} else if err != pgx.ErrNoRows {
 			return err
 		}
@@ -230,7 +234,11 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "number": no})
+	status := http.StatusCreated
+	if replay {
+		status = http.StatusOK
+	}
+	httpx.JSON(w, status, map[string]any{"id": id, "number": no})
 }
 
 func (h *Handler) loadSession(q *req, tx pgx.Tx, id uuid.UUID) (session, error) {
