@@ -5,8 +5,8 @@ Current developer: Cursor, 27 December 2026.
 | Field | Entry |
 |---|---|
 | Assignment | Rajan, 27 December 2026: C3 combined release and UAT evidence. |
-| Branch | `cursor-uat-release-9bfb`, from C2 `353abe8f76b3551aa1f209b98a48ed0684e9d761`. |
-| Previous pushed full SHA | none; this is the first push of this branch. |
+| Branch | `cursor-uat-release-9bfb`, from C2 `5e556e33ebc98a9fc4010c16c7e0deed519976d5`. |
+| Previous pushed full SHA | `031d664c91de4edd352cd1888e46f7004335aa80` |
 | Migrations | None. Schema stays at `00096` from C2. |
 | Not changed | Six levels, Head Office, live settings, secrets, deploy. No merge. |
 
