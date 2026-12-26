@@ -81,12 +81,9 @@ export function dimensionOf(d: Dimension | null | undefined) {
 export function exactProduct(a: string, b: string): string | null {
   const parse = (x: string) => {
     const m = /^([0-9]+)(?:\.([0-9]+))?$/.exec(x.trim());
-    return m
-      ? { n: BigInt(m[1] + (m[2] ?? "")), scale: (m[2] ?? "").length }
-      : null;
+    return m ? { n: BigInt(m[1] + (m[2] ?? "")), scale: (m[2] ?? "").length } : null;
   };
-  const x = parse(a),
-    y = parse(b);
+  const x = parse(a), y = parse(b);
   if (!x || !y) return null;
   const digits = (x.n * y.n).toString().padStart(x.scale + y.scale + 1, "0");
   const cut = digits.length - (x.scale + y.scale);
@@ -98,19 +95,12 @@ export function exactProduct(a: string, b: string): string | null {
 /** Why a base factor cannot be used, or null: above 0, up to 18 whole digits and 12 decimals, never rounded. */
 export function baseFactorProblem(raw: string): string | null {
   const s = raw.trim();
-  if (!/^[0-9]{1,18}(\.[0-9]{1,12})?$/.test(s) || !/[1-9]/.test(s))
-    return "Enter a number above 0 with up to 12 decimals, like 50 or 0.001.";
+  if (!/^[0-9]{1,18}(\.[0-9]{1,12})?$/.test(s) || !/[1-9]/.test(s)) return "Enter a number above 0 with up to 12 decimals, like 50 or 0.001.";
   return null;
 }
 
 /** A unit as it is now: the answer to a change, and the details of a 409 when someone changed it first. */
-export type UnitState = {
-  id: string;
-  code: string;
-  name: string;
-  active: boolean;
-  version: number;
-} & Partial<UnitDefinition>;
+export type UnitState = { id: string; code: string; name: string; active: boolean; version: number } & Partial<UnitDefinition>;
 
 export type UnitsResponse = { units: UnitOfMeasure[]; can: MasterRights };
 
@@ -145,8 +135,7 @@ export function useMastersCall() {
   const { key, base, inCompany } = useMasterScope();
   const qc = useQueryClient();
   const call = useCallback(
-    <T>(path: string, method: "POST" | "PUT", body?: unknown) =>
-      api<T>(`${base}/${path}`, { method, body }),
+    <T,>(path: string, method: "POST" | "PUT", body?: unknown) => api<T>(`${base}/${path}`, { method, body }),
     [base],
   );
   const refresh = useCallback(() => {
@@ -162,18 +151,11 @@ export function useMastersCall() {
  * then the status. An entry that renamed a unit and changed its status in one save (written by this
  * version, or an older entry that only named the status in its action) lists both.
  */
-export function unitChanges(
-  action: string,
-  details: Record<string, unknown>,
-): string[] {
-  if (action === "master.uom_created")
-    return [`added as ${String(details.name ?? "")}`];
+export function unitChanges(action: string, details: Record<string, unknown>): string[] {
+  if (action === "master.uom_created") return [`added as ${String(details.name ?? "")}`];
   const parts: string[] = [];
   const name = details.name as { from?: unknown; to?: unknown } | undefined;
-  if (name && typeof name === "object")
-    parts.push(
-      `renamed from ${String(name.from ?? "")} to ${String(name.to ?? "")}`,
-    );
+  if (name && typeof name === "object") parts.push(`renamed from ${String(name.from ?? "")} to ${String(name.to ?? "")}`);
   const active = details.active as { from?: unknown; to?: unknown } | undefined;
   const nowActive =
     active && typeof active === "object" && active.from !== active.to
@@ -183,27 +165,19 @@ export function unitChanges(
         : action === "master.uom_reactivated"
           ? true
           : null;
-  if (nowActive !== null)
-    parts.push(nowActive ? "made active again" : "made inactive");
+  if (nowActive !== null) parts.push(nowActive ? "made active again" : "made inactive");
   const dim = details.dimension as { from?: unknown; to?: unknown } | undefined;
-  const factor = details.baseFactor as
-    | { from?: unknown; to?: unknown }
-    | undefined;
+  const factor = details.baseFactor as { from?: unknown; to?: unknown } | undefined;
   if (dim && typeof dim === "object") {
     const words = (d: unknown, f: unknown) => {
       const x = dimensionOf(d as Dimension);
-      return x
-        ? `${x.label.toLowerCase()} (1 = ${String(f ?? "")} ${x.base})`
-        : "unknown";
+      return x ? `${x.label.toLowerCase()} (1 = ${String(f ?? "")} ${x.base})` : "unknown";
     };
-    parts.push(
-      `measure changed from ${words(dim.from, factor?.from)} to ${words(dim.to, factor?.to)}`,
-    );
+    parts.push(`measure changed from ${words(dim.from, factor?.from)} to ${words(dim.to, factor?.to)}`);
   }
   const dec = details.decimals as { from?: unknown; to?: unknown } | undefined;
   if (dec && typeof dec === "object") {
-    const words = (v: unknown) =>
-      v === null || v === undefined ? "not set" : String(v);
+    const words = (v: unknown) => (v === null || v === undefined ? "not set" : String(v));
     parts.push(`decimals changed from ${words(dec.from)} to ${words(dec.to)}`);
   }
   return parts;
@@ -213,18 +187,11 @@ export function unitChanges(
  * Why a unit code cannot be used, or null when it can. The code is only put in capitals; nothing
  * is removed or cut, so KG25 is refused rather than turned into KG.
  */
-export function unitCodeProblem(
-  raw: string,
-  submitted: boolean,
-): string | null {
+export function unitCodeProblem(raw: string, submitted: boolean): string | null {
   const code = raw.trim().toUpperCase();
-  if (/[^A-Z]/.test(code))
-    return "Use only the letters A to Z, no digits, spaces or punctuation. The code cannot change later.";
+  if (/[^A-Z]/.test(code)) return "Use only the letters A to Z, no digits, spaces or punctuation. The code cannot change later.";
   if (!submitted) return null;
-  if (code.length < 2 || code.length > 8)
-    return code
-      ? `Use 2 to 8 letters; this has ${code.length}.`
-      : "Enter 2 to 8 capital letters, such as KGS.";
+  if (code.length < 2 || code.length > 8) return code ? `Use 2 to 8 letters; this has ${code.length}.` : "Enter 2 to 8 capital letters, such as KGS.";
   return null;
 }
 
@@ -249,54 +216,24 @@ export type CatalogueSpec = {
 
 export const CATALOGUES: CatalogueSpec[] = [
   {
-    key: "product-groups",
-    resource: "master.product_group",
-    entity: "product_group",
-    title: "Product groups",
-    noun: "product group",
-    kind: "plain",
-    description:
-      "How products are grouped, the same in every company of the group. Not the Group of Companies.",
+    key: "product-groups", resource: "master.product_group", entity: "product_group", title: "Product groups", noun: "product group", kind: "plain",
+    description: "How products are grouped, the same in every company of the group. Not the Group of Companies.",
   },
   {
-    key: "product-sub-groups",
-    resource: "master.product_sub_group",
-    entity: "product_sub_group",
-    title: "Product sub-groups",
-    noun: "product sub-group",
-    kind: "sub",
-    description:
-      "Each sub-group sits under exactly one product group of this group of companies.",
+    key: "product-sub-groups", resource: "master.product_sub_group", entity: "product_sub_group", title: "Product sub-groups", noun: "product sub-group", kind: "sub",
+    description: "Each sub-group sits under exactly one product group of this group of companies.",
   },
   {
-    key: "product-categories",
-    resource: "master.product_category",
-    entity: "product_category",
-    title: "Product categories",
-    noun: "product category",
-    kind: "plain",
-    description:
-      "A product classification of its own, separate from product groups and from Business Category.",
+    key: "product-categories", resource: "master.product_category", entity: "product_category", title: "Product categories", noun: "product category", kind: "plain",
+    description: "A product classification of its own, separate from product groups and from Business Category.",
   },
   {
-    key: "manufacturers",
-    resource: "master.manufacturer",
-    entity: "manufacturer",
-    title: "Manufacturers",
-    noun: "manufacturer",
-    kind: "plain",
-    description:
-      "Who makes the goods. A manufacturer is not a company, customer, supplier or ledger of yours.",
+    key: "manufacturers", resource: "master.manufacturer", entity: "manufacturer", title: "Manufacturers", noun: "manufacturer", kind: "plain",
+    description: "Who makes the goods. A manufacturer is not a company, customer, supplier or ledger of yours.",
   },
   {
-    key: "packing-sizes",
-    resource: "master.packing_size",
-    entity: "packing_size",
-    title: "Packing sizes",
-    noun: "packing size",
-    kind: "pack",
-    description:
-      "Named packs such as a 50 KGS bag or a 500 MLT bottle, in this group's units of measure. Stock is not converted.",
+    key: "packing-sizes", resource: "master.packing_size", entity: "packing_size", title: "Packing sizes", noun: "packing size", kind: "pack",
+    description: "Named packs such as a 50 KGS bag or a 500 MLT bottle, in this group's units of measure. Stock is not converted.",
   },
 ];
 
@@ -307,20 +244,10 @@ export function catalogue(key: string): CatalogueSpec {
 }
 
 /** Every master screen; View on any one of them opens the Master Dashboard. */
-export const MASTER_RESOURCES = [
-  "master.uom",
-  ...CATALOGUES.map((c) => c.resource),
-  "master.product",
-  "master.party",
-];
+export const MASTER_RESOURCES = ["master.uom", ...CATALOGUES.map((c) => c.resource), "master.product", "master.party"];
 // The menu keeps the same list (lib/menu.ts GROUP_MASTER_RESOURCES); a test checks they match.
 
-export type MasterRef = {
-  id: string;
-  code: string;
-  name: string;
-  active: boolean;
-};
+export type MasterRef = { id: string; code: string; name: string; active: boolean };
 
 export type CatalogueEntry = {
   id: string;
@@ -355,59 +282,29 @@ export type CatalogueEntry = {
 /** Which entries a UM-01 list shows: available, active but blocked by their parent or unit, inactive, or all. */
 export type CatalogueStatus = "active" | "blocked" | "inactive" | "all";
 
-export type CatalogueResponse = {
-  entries: CatalogueEntry[];
-  total: number;
-  page: number;
-  pageSize: number;
-  can: MasterRights;
-};
+export type CatalogueResponse = { entries: CatalogueEntry[]; total: number; page: number; pageSize: number; can: MasterRights };
 
 export const CATALOGUE_PAGE_SIZE = 25;
 
 /** The words for one history entry of a UM-01 master, in a fixed order. */
-export function catalogueChanges(
-  spec: CatalogueSpec,
-  action: string,
-  details: Record<string, unknown>,
-): string[] {
+export function catalogueChanges(spec: CatalogueSpec, action: string, details: Record<string, unknown>): string[] {
   const kind = action.slice(`master.${spec.entity}_`.length);
   if (kind === "created") {
     const parts = [`added as ${String(details.name ?? "")}`];
     const pg = details.productGroup as { code?: unknown } | undefined;
-    if (pg && typeof pg === "object" && pg.code)
-      parts.push(`under ${String(pg.code)}`);
-    if (details.quantity)
-      parts.push(
-        `${String(details.packKind ?? "")} of ${String(details.quantity)} ${String(details.unit ?? "")}`,
-      );
+    if (pg && typeof pg === "object" && pg.code) parts.push(`under ${String(pg.code)}`);
+    if (details.quantity) parts.push(`${String(details.packKind ?? "")} of ${String(details.quantity)} ${String(details.unit ?? "")}`);
     return parts;
   }
   const parts: string[] = [];
-  const pair = (key: string) =>
-    details[key] as { from?: unknown; to?: unknown } | undefined;
+  const pair = (key: string) => details[key] as { from?: unknown; to?: unknown } | undefined;
   const name = pair("name");
-  if (name && typeof name === "object")
-    parts.push(
-      `renamed from ${String(name.from ?? "")} to ${String(name.to ?? "")}`,
-    );
-  const pg = details.productGroup as
-    | { from?: { code?: unknown }; to?: { code?: unknown } }
-    | undefined;
-  if (pg && typeof pg === "object" && pg.from && pg.to)
-    parts.push(
-      `moved from ${String(pg.from.code ?? "")} to ${String(pg.to.code ?? "")}`,
-    );
-  for (const [key, label] of [
-    ["packKind", "pack"],
-    ["quantity", "quantity"],
-    ["unit", "unit"],
-  ] as const) {
+  if (name && typeof name === "object") parts.push(`renamed from ${String(name.from ?? "")} to ${String(name.to ?? "")}`);
+  const pg = details.productGroup as { from?: { code?: unknown }; to?: { code?: unknown } } | undefined;
+  if (pg && typeof pg === "object" && pg.from && pg.to) parts.push(`moved from ${String(pg.from.code ?? "")} to ${String(pg.to.code ?? "")}`);
+  for (const [key, label] of [["packKind", "pack"], ["quantity", "quantity"], ["unit", "unit"]] as const) {
     const p = pair(key);
-    if (p && typeof p === "object")
-      parts.push(
-        `${label} changed from ${String(p.from ?? "")} to ${String(p.to ?? "")}`,
-      );
+    if (p && typeof p === "object") parts.push(`${label} changed from ${String(p.from ?? "")} to ${String(p.to ?? "")}`);
   }
   if (kind === "deactivated") parts.push("made inactive");
   if (kind === "reactivated") parts.push("made active again");
@@ -418,40 +315,25 @@ export function catalogueChanges(
  * Why a code cannot be used for a UM-01 master entry, or null when it can. The code is only put in
  * capitals; nothing is removed or cut.
  */
-export function entryCodeProblem(
-  raw: string,
-  submitted: boolean,
-): string | null {
+export function entryCodeProblem(raw: string, submitted: boolean): string | null {
   const code = raw.trim().toUpperCase();
-  if (/[^A-Z0-9_-]/.test(code))
-    return "Use only A to Z, 0 to 9, - and _, with no spaces. The code cannot change later.";
+  if (/[^A-Z0-9_-]/.test(code)) return "Use only A to Z, 0 to 9, - and _, with no spaces. The code cannot change later.";
   if (code && !/^[A-Z0-9]/.test(code)) return "Start with a letter or a digit.";
   // Too long is said at once and nothing is cut: a code cannot change after it is added.
-  if (code.length > 20)
-    return `Use 2 to 20 characters; this has ${code.length}. Nothing was cut, so shorten it yourself.`;
+  if (code.length > 20) return `Use 2 to 20 characters; this has ${code.length}. Nothing was cut, so shorten it yourself.`;
   if (!submitted) return null;
-  if (code.length < 2 || code.length > 20)
-    return code
-      ? `Use 2 to 20 characters; this has ${code.length}.`
-      : "Enter a code of 2 to 20 characters, such as CEMENT.";
+  if (code.length < 2 || code.length > 20) return code ? `Use 2 to 20 characters; this has ${code.length}.` : "Enter a code of 2 to 20 characters, such as CEMENT.";
   return null;
 }
 
 /** Why a pack quantity cannot be used, or null: a number above 0 with up to 3 decimals, never rounded. */
-export function packQuantityProblem(
-  raw: string,
-  decimals?: number | null,
-): string | null {
+export function packQuantityProblem(raw: string, decimals?: number | null): string | null {
   const s = raw.trim();
-  if (!/^[0-9]{1,12}(\.[0-9]{1,3})?$/.test(s) || Number(s) <= 0)
-    return "Enter a quantity above 0 with up to 3 decimals, like 50 or 0.5.";
+  if (!/^[0-9]{1,12}(\.[0-9]{1,3})?$/.test(s) || Number(s) <= 0) return "Enter a quantity above 0 with up to 3 decimals, like 50 or 0.5.";
   // UM-02: the unit's own decimals, counted after trailing zeros are dropped (50.500 has 1).
   if (decimals !== null && decimals !== undefined) {
     const used = (s.split(".")[1] ?? "").replace(/0+$/, "").length;
-    if (used > decimals)
-      return decimals === 0
-        ? "This unit takes whole numbers only, like 500."
-        : `This unit takes up to ${decimals} decimals.`;
+    if (used > decimals) return decimals === 0 ? "This unit takes whole numbers only, like 500." : `This unit takes up to ${decimals} decimals.`;
   }
   return null;
 }
@@ -553,11 +435,7 @@ export type ProductAttributeDef = {
   createdAt: string;
   updatedAt: string | null;
 };
-export type ProductAttributeChoice = {
-  attribute: ProductAttributeDef;
-  valueId: string | null;
-  value: string | null;
-};
+export type ProductAttributeChoice = { attribute: ProductAttributeDef; valueId: string | null; value: string | null };
 
 /** PM-04: kinds of other code of a product, with their words. */
 export const PRODUCT_CODE_TYPE: Record<string, string> = {
@@ -580,12 +458,7 @@ export type ProductCode = {
   createdAt: string;
   updatedAt: string | null;
 };
-export type ProductCodesResponse = {
-  unit: string;
-  units: string[];
-  types: string[];
-  codes: ProductCode[];
-};
+export type ProductCodesResponse = { unit: string; units: string[]; types: string[]; codes: ProductCode[] };
 
 /** PM-03: one other unit of a product: 1 unit = quantity of the product's own unit. */
 export type ProductUnit = {
@@ -598,120 +471,59 @@ export type ProductUnit = {
   createdAt: string;
   updatedAt: string | null;
 };
-export type ProductUnitsResponse = {
-  unit: string;
-  locked: boolean;
-  units: ProductUnit[];
-};
+export type ProductUnitsResponse = { unit: string; locked: boolean; units: ProductUnit[] };
 
 /** The words for one history entry of a product. */
-export function productChanges(
-  action: string,
-  details: Record<string, unknown>,
-): string[] {
+export function productChanges(action: string, details: Record<string, unknown>): string[] {
   const item = details.item as { code?: unknown } | undefined;
-  if (
-    action === "master.product_item_linked" ||
-    action === "master.product_item_unlinked" ||
-    action === "master.product_item_created"
-  ) {
+  if (action === "master.product_item_linked" || action === "master.product_item_unlinked" || action === "master.product_item_created") {
     const parts = [String(item?.code ?? "")];
     const n = details.itemName as { from?: unknown; to?: unknown } | undefined;
-    if (n && typeof n === "object")
-      parts.push(
-        `renamed from ${String(n.from ?? "")} to ${String(n.to ?? "")}`,
-      );
+    if (n && typeof n === "object") parts.push(`renamed from ${String(n.from ?? "")} to ${String(n.to ?? "")}`);
     return parts;
   }
   if (action === "master.product_attributes_changed") {
-    const changes = (details.attributes ?? {}) as Record<
-      string,
-      { from?: unknown; to?: unknown }
-    >;
+    const changes = (details.attributes ?? {}) as Record<string, { from?: unknown; to?: unknown }>;
     return Object.entries(changes)
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([code, c]) =>
-        String(c?.to ?? "") ? `${code} ${String(c.to)}` : `${code} cleared`,
-      );
+      .map(([code, c]) => (String(c?.to ?? "") ? `${code} ${String(c.to)}` : `${code} cleared`));
   }
-  if (
-    action === "master.product_code_added" ||
-    action === "master.product_code_changed"
-  ) {
-    const parts = [
-      `${PRODUCT_CODE_TYPE[String(details.codeType)] ?? String(details.codeType ?? "")} ${String(details.otherCode ?? "")}`,
-    ];
+  if (action === "master.product_code_added" || action === "master.product_code_changed") {
+    const parts = [`${PRODUCT_CODE_TYPE[String(details.codeType)] ?? String(details.codeType ?? "")} ${String(details.otherCode ?? "")}`];
     const u = details.unit;
     if (typeof u === "string") parts.push(`unit ${u}`);
-    else if (u && typeof u === "object")
-      parts.push(
-        `unit ${String((u as { from?: unknown }).from ?? "")} to ${String((u as { to?: unknown }).to ?? "")}`,
-      );
+    else if (u && typeof u === "object") parts.push(`unit ${String((u as { from?: unknown }).from ?? "")} to ${String((u as { to?: unknown }).to ?? "")}`);
     const src = details.source as { from?: unknown; to?: unknown } | undefined;
-    if (src && typeof src === "object")
-      parts.push(`source changed to ${String(src.to ?? "") || "none"}`);
-    if (typeof details.active === "boolean")
-      parts.push(details.active ? "made active" : "made inactive");
+    if (src && typeof src === "object") parts.push(`source changed to ${String(src.to ?? "") || "none"}`);
+    if (typeof details.active === "boolean") parts.push(details.active ? "made active" : "made inactive");
     return parts;
   }
   if (action === "master.product_unit_added") {
-    return [
-      `1 ${String(details.unit ?? "")} = ${String(details.quantity ?? "")} ${String(details.productUnit ?? "")}`,
-    ];
+    return [`1 ${String(details.unit ?? "")} = ${String(details.quantity ?? "")} ${String(details.productUnit ?? "")}`];
   }
   if (action === "master.product_unit_changed") {
     const parts = [String(details.unit ?? "")];
     const q = details.quantity as { from?: unknown; to?: unknown } | undefined;
-    if (q && typeof q === "object")
-      parts.push(`quantity ${String(q.from ?? "")} to ${String(q.to ?? "")}`);
-    if (typeof details.active === "boolean")
-      parts.push(details.active ? "made active" : "made inactive");
+    if (q && typeof q === "object") parts.push(`quantity ${String(q.from ?? "")} to ${String(q.to ?? "")}`);
+    if (typeof details.active === "boolean") parts.push(details.active ? "made active" : "made inactive");
     return parts;
   }
-  if (action === "master.product_created")
-    return [`added as ${String(details.name ?? "")}`];
-  if (action === "master.product_rejected")
-    return [String(details.reason ?? "")];
-  if (
-    action === "master.product_approved" ||
-    action === "master.product_submitted"
-  )
-    return [];
+  if (action === "master.product_created") return [`added as ${String(details.name ?? "")}`];
+  if (action === "master.product_rejected") return [String(details.reason ?? "")];
+  if (action === "master.product_approved" || action === "master.product_submitted") return [];
   const parts: string[] = [];
-  for (const [key, label] of [
-    ["name", "name"],
-    ["kind", "kind"],
-    ["hsn", "HSN"],
-    ["gstRate", "GST"],
-    ["unit", "unit"],
-  ] as const) {
+  for (const [key, label] of [["name", "name"], ["kind", "kind"], ["hsn", "HSN"], ["gstRate", "GST"], ["unit", "unit"]] as const) {
     const p = details[key] as { from?: unknown; to?: unknown } | undefined;
-    if (p && typeof p === "object")
-      parts.push(
-        `${label} changed from ${String(p.from ?? "")} to ${String(p.to ?? "")}`,
-      );
+    if (p && typeof p === "object") parts.push(`${label} changed from ${String(p.from ?? "")} to ${String(p.to ?? "")}`);
   }
-  for (const [key, label] of [
-    ["productGroup", "product group"],
-    ["productSubGroup", "sub-group"],
-    ["category", "category"],
-    ["manufacturer", "manufacturer"],
-    ["packingSize", "packing size"],
-  ] as const) {
+  for (const [key, label] of [["productGroup", "product group"], ["productSubGroup", "sub-group"], ["category", "category"], ["manufacturer", "manufacturer"], ["packingSize", "packing size"]] as const) {
     if (details[key]) parts.push(`${label} changed`);
   }
   return parts;
 }
 
 /** PARTY-01: one GST registration of a party. */
-export type PartyGSTIN = {
-  id: string;
-  gstin: string;
-  stateCode: string;
-  validFrom: string;
-  cancelledFrom: string | null;
-  active: boolean;
-};
+export type PartyGSTIN = { id: string; gstin: string; stateCode: string; validFrom: string; cancelledFrom: string | null; active: boolean };
 
 /** PARTY-01: one party of the group: one verified identity, one per PAN. */
 export type Party = {
@@ -734,114 +546,32 @@ export type Party = {
 };
 
 /** PARTY-02: a company account offered for a party through its GSTIN. "gstin": the GSTIN is one of the party's registrations; "pan": it only carries the party's PAN. */
-export type AccountCandidate = {
-  id: string;
-  code: string;
-  name: string;
-  match: "gstin" | "pan";
-};
-export type ReviewAccount = {
-  id: string;
-  code: string;
-  name: string;
-  gstin: string;
-  candidate: AccountCandidate | null;
-};
-export type AccountReviewResponse = {
-  accounts: ReviewAccount[];
-  total: number;
-  canLink: boolean;
-  canConfirmPAN: boolean;
-};
+export type AccountCandidate = { id: string; code: string; name: string; match: "gstin" | "pan" };
+export type ReviewAccount = { id: string; code: string; name: string; gstin: string; candidate: AccountCandidate | null };
+export type AccountReviewResponse = { accounts: ReviewAccount[]; total: number; canLink: boolean; canConfirmPAN: boolean };
 
 /** PARTY-02: one customer or supplier account linked to a party, in any company of the group. */
-export type PartyAccount = {
-  companyId: string;
-  companyCode: string;
-  companyName: string;
-  role: "customer" | "supplier";
-  id: string;
-  code: string;
-  name: string;
-  gstin: string | null;
-  active: boolean;
-};
-export type PartyAccountsResponse = {
-  accounts: PartyAccount[];
-  customer: boolean;
-  supplier: boolean;
-};
+export type PartyAccount = { companyId: string; companyCode: string; companyName: string; role: "customer" | "supplier"; id: string; code: string; name: string; gstin: string | null; active: boolean };
+export type PartyAccountsResponse = { accounts: PartyAccount[]; customer: boolean; supplier: boolean };
 
 /** PARTY-03: one linked account's posted balance in its company (debit minus credit). Never netted across companies. */
-export type PartyBalance = {
-  companyId: string;
-  companyCode: string;
-  companyName: string;
-  role: "customer" | "supplier";
-  id: string;
-  code: string;
-  name: string;
-  balance: string;
-};
-export type PartyBalancesResponse = {
-  balances: PartyBalance[];
-  hiddenCompanies: number;
-};
+export type PartyBalance = { companyId: string; companyCode: string; companyName: string; role: "customer" | "supplier"; id: string; code: string; name: string; balance: string };
+export type PartyBalancesResponse = { balances: PartyBalance[]; hiddenCompanies: number };
 
 /** How a party balance reads: a customer's debit is receivable, a supplier's credit is payable. */
-export function balanceWords(
-  role: "customer" | "supplier",
-  balance: string,
-): string {
+export function balanceWords(role: "customer" | "supplier", balance: string): string {
   const n = Number(balance);
   if (n === 0) return "Nothing due";
-  const amount = Math.abs(n).toLocaleString("en-IN", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  if (role === "customer")
-    return n > 0
-      ? `₹${amount} receivable`
-      : `₹${amount} advance from the customer`;
+  const amount = Math.abs(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (role === "customer") return n > 0 ? `₹${amount} receivable` : `₹${amount} advance from the customer`;
   return n < 0 ? `₹${amount} payable` : `₹${amount} advance to the supplier`;
 }
 
 /** PARTY-04: one party ledger across the group; each line led by its company code, each company with its own balance. */
-export type PartyLedgerAccount = {
-  companyCode: string;
-  companyName: string;
-  role: "customer" | "supplier";
-  code: string;
-  name: string;
-  opening: string;
-  debit: string;
-  credit: string;
-  closing: string;
-};
-export type PartyLedgerLine = {
-  date: string;
-  companyCode: string;
-  role: "customer" | "supplier";
-  account: string;
-  number: string;
-  source: string;
-  type?: string;
-  narration: string;
-  debit: string;
-  credit: string;
-  balance: string;
-};
+export type PartyLedgerAccount = { companyCode: string; companyName: string; role: "customer" | "supplier"; code: string; name: string; opening: string; debit: string; credit: string; closing: string };
+export type PartyLedgerLine = { date: string; companyCode: string; role: "customer" | "supplier"; account: string; number: string; source: string; type?: string; narration: string; debit: string; credit: string; balance: string };
 /** One side's totals for one company, or across the companies shown when companyCode is absent (DUET-FIX 05). */
-export type PartyLedgerTotal = {
-  companyCode?: string;
-  companyName?: string;
-  role: "customer" | "supplier";
-  accounts: number;
-  opening: string;
-  debit: string;
-  credit: string;
-  closing: string;
-};
+export type PartyLedgerTotal = { companyCode?: string; companyName?: string; role: "customer" | "supplier"; accounts: number; opening: string; debit: string; credit: string; closing: string };
 export type PartyLedgerResponse = {
   from: string;
   to: string;
@@ -853,14 +583,7 @@ export type PartyLedgerResponse = {
   groupTotals?: PartyLedgerTotal[];
 };
 
-export type PartiesResponse = {
-  parties: Party[];
-  total: number;
-  page: number;
-  pageSize: number;
-  can: MasterRights;
-  canApprove: boolean;
-};
+export type PartiesResponse = { parties: Party[]; total: number; page: number; pageSize: number; can: MasterRights; canApprove: boolean };
 
 export const PARTY_ACTION: Record<string, string> = {
   "master.party_created": "Added",
@@ -877,35 +600,21 @@ export const PARTY_ACTION: Record<string, string> = {
 };
 
 /** The words for one history entry of a party. */
-export function partyChanges(
-  action: string,
-  d: Record<string, unknown>,
-): string[] {
+export function partyChanges(action: string, d: Record<string, unknown>): string[] {
   const pair = (k: string, label: string) => {
     const v = d[k] as { from?: unknown; to?: unknown } | undefined;
-    return v && typeof v === "object"
-      ? [
-          `${label} ${String(v.from ?? "") || "blank"} to ${String(v.to ?? "") || "blank"}`,
-        ]
-      : [];
+    return v && typeof v === "object" ? [`${label} ${String(v.from ?? "") || "blank"} to ${String(v.to ?? "") || "blank"}`] : [];
   };
   switch (action) {
     case "master.party_created":
-      return [
-        `added as ${String(d.legalName ?? "")}`,
-        ...(d.pan ? [`PAN ${String(d.pan)}`] : []),
-      ];
+      return [`added as ${String(d.legalName ?? "")}`, ...(d.pan ? [`PAN ${String(d.pan)}`] : [])];
     case "master.party_gstin_added":
       return [`${String(d.gstin ?? "")} from ${String(d.validFrom ?? "")}`];
     case "master.party_gstin_changed":
       return [
         String(d.gstin ?? ""),
-        ...(d.cancelledFrom
-          ? [`cancelled from ${String(d.cancelledFrom)}`]
-          : []),
-        ...(typeof d.active === "boolean"
-          ? [d.active ? "made active" : "made inactive"]
-          : []),
+        ...(d.cancelledFrom ? [`cancelled from ${String(d.cancelledFrom)}`] : []),
+        ...(typeof d.active === "boolean" ? [d.active ? "made active" : "made inactive"] : []),
       ];
     case "master.party_rejected":
       return [String(d.reason ?? "")];
@@ -914,9 +623,7 @@ export function partyChanges(
         ...pair("legalName", "legal name"),
         ...pair("tradeName", "trade name"),
         ...pair("pan", "PAN"),
-        ...(typeof d.active === "boolean"
-          ? [d.active ? "made active" : "made inactive"]
-          : []),
+        ...(typeof d.active === "boolean" ? [d.active ? "made active" : "made inactive"] : []),
       ];
     default:
       return [];
@@ -937,9 +644,7 @@ export function gstinCheck(first14: string): string {
 
 /** A hint while typing a GSTIN, or null when it looks right. The server checks again. */
 export function gstinHint(g: string): string | null {
-  if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(g))
-    return "15 characters: state code, PAN, entity number, Z and a check character.";
-  if (gstinCheck(g.slice(0, 14)) !== g[14])
-    return "The last character does not match the rest. Check for a typing mistake.";
+  if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(g)) return "15 characters: state code, PAN, entity number, Z and a check character.";
+  if (gstinCheck(g.slice(0, 14)) !== g[14]) return "The last character does not match the rest. Check for a typing mistake.";
   return null;
 }

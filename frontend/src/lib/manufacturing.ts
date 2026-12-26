@@ -14,13 +14,7 @@ export * from "./documents";
 export type BranchRef = { id: string; code: string; name: string };
 
 /** A goods item, with what one unit costs now (average cost, else the purchase price). */
-export type ItemRef = {
-  id: string;
-  code: string;
-  name: string;
-  unit: string;
-  rate: string;
-};
+export type ItemRef = { id: string; code: string; name: string; unit: string; rate: string };
 
 export type Bom = {
   id: string;
@@ -39,12 +33,7 @@ export type Bom = {
   updatedAt: string | null;
 };
 
-export type BomLine = {
-  lineNo: number;
-  item: ItemRef;
-  qty: string;
-  note: string;
-};
+export type BomLine = { lineNo: number; item: ItemRef; qty: string; note: string };
 
 export type BomCan = { create: boolean; edit: boolean; delete: boolean };
 export type BomsResponse = { boms: Bom[]; can: BomCan };
@@ -52,23 +41,10 @@ export type BomResponse = { bom: Bom; lines: BomLine[]; can: BomCan };
 
 export type OrderStatus = "draft" | "completed" | "cancelled";
 
-export const ORDER_STATUS_LABEL: Record<OrderStatus, string> = {
-  draft: "Draft",
-  completed: "Completed",
-  cancelled: "Cancelled",
-};
-export const ORDER_TONE: Record<
-  OrderStatus,
-  "warning" | "success" | "outline"
-> = { draft: "warning", completed: "success", cancelled: "outline" };
+export const ORDER_STATUS_LABEL: Record<OrderStatus, string> = { draft: "Draft", completed: "Completed", cancelled: "Cancelled" };
+export const ORDER_TONE: Record<OrderStatus, "warning" | "success" | "outline"> = { draft: "warning", completed: "success", cancelled: "outline" };
 
-export type OrderCan = {
-  edit: boolean;
-  delete: boolean;
-  complete: boolean;
-  cancel: boolean;
-  print: boolean;
-};
+export type OrderCan = { edit: boolean; delete: boolean; complete: boolean; cancel: boolean; print: boolean };
 
 export type Order = {
   id: string;
@@ -100,24 +76,10 @@ export type Order = {
   entryId: string | null;
 };
 
-export type OrderLine = {
-  lineNo: number;
-  item: ItemRef;
-  qty: string;
-  value: string;
-  note: string;
-  onHand: string | null;
-};
+export type OrderLine = { lineNo: number; item: ItemRef; qty: string; value: string; note: string; onHand: string | null };
 
 /** A by-product or scrap of an order, valued at the rate per unit it is given. */
-export type OutputLine = {
-  lineNo: number;
-  item: ItemRef;
-  qty: string;
-  rate: string;
-  value: string;
-  note: string;
-};
+export type OutputLine = { lineNo: number; item: ItemRef; qty: string; rate: string; value: string; note: string };
 
 export type OrdersResponse = {
   orders: (Order & { can: OrderCan })[];
@@ -129,20 +91,8 @@ export type OrdersResponse = {
   can: { create: boolean };
 };
 
-export type BomOption = {
-  id: string;
-  code: string;
-  name: string;
-  item: ItemRef;
-  outputQty: string;
-  overhead: string;
-  lines: BomLine[];
-};
-export type OrderOptions = {
-  branches: BranchRef[];
-  boms: BomOption[];
-  today: string;
-};
+export type BomOption = { id: string; code: string; name: string; item: ItemRef; outputQty: string; overhead: string; lines: BomLine[] };
+export type OrderOptions = { branches: BranchRef[]; boms: BomOption[]; today: string };
 
 export type OrderResponse = {
   order: Order;
@@ -152,10 +102,7 @@ export type OrderResponse = {
   company: { name: string; address: string; gstin: string };
 };
 
-export function useMfg<T>(
-  path: string,
-  opts: { enabled?: boolean; keepPrevious?: boolean } = {},
-) {
+export function useMfg<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
   return useModuleQuery<T>("manufacturing", path, opts);
 }
 
@@ -164,26 +111,14 @@ export function useMfgCall() {
   const { companyId, branchId } = useCompany();
   const qc = useQueryClient();
   const call = useCallback(
-    <T>(
-      path: string,
-      method: "POST" | "PUT" | "DELETE",
-      body?: unknown,
-      headers?: Record<string, string>,
-    ) =>
-      api<T>(`/c/${companyId}/manufacturing/${path}`, {
-        method,
-        body,
-        branchId,
-        headers,
-      }),
+    <T,>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown, headers?: Record<string, string>) =>
+      api<T>(`/c/${companyId}/manufacturing/${path}`, { method, body, branchId, headers }),
     [companyId, branchId],
   );
   const refresh = useCallback(
     () =>
       Promise.all(
-        ["manufacturing", "inventory", "finance"].map((m) =>
-          qc.invalidateQueries({ queryKey: [m, companyId] }),
-        ),
+        ["manufacturing", "inventory", "finance"].map((m) => qc.invalidateQueries({ queryKey: [m, companyId] })),
       ),
     [qc, companyId],
   );
@@ -201,8 +136,7 @@ export function costOf(qty: bigint, rate: string): bigint {
 
 /** Scales a quantity per batch to the quantity made: per × made ÷ batch, rounded to thousandths. */
 export function scaleQty(per: string, made: bigint, batch: string): string {
-  const p = parseQty(per),
-    b = parseQty(batch);
+  const p = parseQty(per), b = parseQty(batch);
   if (p === null || b === null || b === BigInt(0)) return per;
   const v = mulDiv(p, made, BigInt(1), b);
   return trimQty(v > BigInt(0) ? v : BigInt(1));

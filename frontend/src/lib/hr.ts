@@ -68,25 +68,12 @@ export type EmployeesResponse = {
   branches: BranchRef[];
   createBranches: BranchRef[];
   editBranches: BranchRef[];
-  can: {
-    create: boolean;
-    edit: boolean;
-    download: boolean;
-    seeSalary: boolean;
-    editSalary: boolean;
-  };
+  can: { create: boolean; edit: boolean; download: boolean; seeSalary: boolean; editSalary: boolean };
 };
 
 // ---------- Attendance ----------
 
-export type AttendanceStatus =
-  | "present"
-  | "absent"
-  | "half_day"
-  | "leave"
-  | "unpaid_leave"
-  | "holiday"
-  | "weekly_off";
+export type AttendanceStatus = "present" | "absent" | "half_day" | "leave" | "unpaid_leave" | "holiday" | "weekly_off";
 export type StatusOption = { value: AttendanceStatus; label: string };
 
 export const ATT_SHORT: Record<AttendanceStatus, string> = {
@@ -113,13 +100,7 @@ export type DayRow = {
   canMark: boolean;
 };
 
-export type DayResponse = {
-  date: string;
-  rows: DayRow[];
-  statuses: StatusOption[];
-  branches: BranchRef[];
-  can: { mark: boolean };
-};
+export type DayResponse = { date: string; rows: DayRow[]; statuses: StatusOption[]; branches: BranchRef[]; can: { mark: boolean } };
 
 export type MonthRow = {
   employeeId: string;
@@ -132,33 +113,15 @@ export type MonthRow = {
   paidDays: string;
 };
 
-export type MonthResponse = {
-  month: string;
-  daysInMonth: number;
-  rows: MonthRow[];
-  statuses: StatusOption[];
-  branches: BranchRef[];
-};
+export type MonthResponse = { month: string; daysInMonth: number; rows: MonthRow[]; statuses: StatusOption[]; branches: BranchRef[] };
 
 // ---------- Leave ----------
 
-export type LeaveType = {
-  id: string;
-  code: string;
-  name: string;
-  annualQuota: string;
-  paid: boolean;
-  isActive: boolean;
-};
+export type LeaveType = { id: string; code: string; name: string; annualQuota: string; paid: boolean; isActive: boolean };
 
 export type LeaveStatus = "pending" | "approved" | "rejected" | "cancelled";
 
-export const LEAVE_STATUS_LABEL: Record<LeaveStatus, string> = {
-  pending: "Pending",
-  approved: "Approved",
-  rejected: "Rejected",
-  cancelled: "Cancelled",
-};
+export const LEAVE_STATUS_LABEL: Record<LeaveStatus, string> = { pending: "Pending", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
 
 export type LeaveRequest = {
   id: string;
@@ -193,22 +156,11 @@ export type LeaveResponse = {
   can: { create: boolean; approve: boolean; edit: boolean };
 };
 
-export type Balance = {
-  quota: string;
-  taken: string;
-  pending: string;
-  left: string | null;
-};
+export type Balance = { quota: string; taken: string; pending: string; left: string | null };
 export type BalancesResponse = {
   year: number;
   types: LeaveType[];
-  employees: {
-    employeeId: string;
-    code: string;
-    name: string;
-    branch: string;
-    types: Record<string, Balance>;
-  }[];
+  employees: { employeeId: string; code: string; name: string; branch: string; types: Record<string, Balance> }[];
 };
 
 // ---------- Payroll ----------
@@ -220,14 +172,7 @@ export type PTSchedule = "" | "monthly" | "once";
 
 /** Professional tax of one state, by GST state code. Monthly slabs go by the month's earned gross;
  * yearly slabs by the yearly salary, taken in monthly parts or all in one month. */
-export type PTRule = {
-  state: string;
-  stateName?: string;
-  basis: PTBasis;
-  schedule: PTSchedule;
-  month: number;
-  slabs: Slab[];
-};
+export type PTRule = { state: string; stateName?: string; basis: PTBasis; schedule: PTSchedule; month: number; slabs: Slab[] };
 
 export type TaxRegime = "new" | "old" | "fixed";
 
@@ -247,22 +192,11 @@ export type PayrollSettings = {
   ptRules: PTRule[];
 };
 
-export type SettingsResponse = {
-  settings: PayrollSettings;
-  defaults: PayrollSettings;
-  updatedAt: string | null;
-  can: { edit: boolean };
-};
+export type SettingsResponse = { settings: PayrollSettings; defaults: PayrollSettings; updatedAt: string | null; can: { edit: boolean } };
 
 export type RunStatus = "draft" | "approved" | "cancelled";
 
-export type RunCan = {
-  edit: boolean;
-  delete: boolean;
-  approve: boolean;
-  cancel: boolean;
-  download: boolean;
-};
+export type RunCan = { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; download: boolean };
 
 export type Run = {
   id: string;
@@ -343,12 +277,7 @@ export type TaxCalc = {
   monthly?: string;
 };
 
-export type RunResponse = {
-  run: Run;
-  payslips: Payslip[];
-  can: RunCan;
-  settings: PayrollSettings;
-};
+export type RunResponse = { run: Run; payslips: Payslip[]; can: RunCan; settings: PayrollSettings };
 
 export type PayslipRow = {
   runId: string;
@@ -365,10 +294,7 @@ export type PayslipRow = {
   net: string;
 };
 
-export type PayslipsResponse = {
-  payslips: PayslipRow[];
-  branches: BranchRef[];
-};
+export type PayslipsResponse = { payslips: PayslipRow[]; branches: BranchRef[] };
 
 export type PayslipResponse = {
   run: Run;
@@ -377,28 +303,18 @@ export type PayslipResponse = {
   can: { print: boolean };
 };
 
-export const RUN_STATUS_LABEL: Record<RunStatus, string> = {
-  draft: "Draft",
-  approved: "Approved",
-  cancelled: "Cancelled",
-};
+export const RUN_STATUS_LABEL: Record<RunStatus, string> = { draft: "Draft", approved: "Approved", cancelled: "Cancelled" };
 
 /** "2026-11" → "November 2026". */
 export function monthLabel(month: string) {
   const [y, m] = month.split("-").map(Number);
   if (!y || !m) return month;
-  return new Intl.DateTimeFormat("en-IN", {
-    month: "long",
-    year: "numeric",
-  }).format(new Date(y, m - 1, 1));
+  return new Intl.DateTimeFormat("en-IN", { month: "long", year: "numeric" }).format(new Date(y, m - 1, 1));
 }
 
 /** The month before today, as "2026-11": the month usually paid. */
 export function lastMonth() {
-  const [y, m] = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" })
-    .format(new Date())
-    .split("-")
-    .map(Number);
+  const [y, m] = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date()).split("-").map(Number);
   const d = new Date(Date.UTC(y, m - 2, 1));
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 }
@@ -411,17 +327,11 @@ export function formatDays(s: string | null | undefined) {
 
 // ---------- Data hooks ----------
 
-export function useHr<T>(
-  path: string,
-  opts: { enabled?: boolean; keepPrevious?: boolean } = {},
-) {
+export function useHr<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
   return useModuleQuery<T>("hr", path, opts);
 }
 
-export function usePayroll<T>(
-  path: string,
-  opts: { enabled?: boolean; keepPrevious?: boolean } = {},
-) {
+export function usePayroll<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
   return useModuleQuery<T>("payroll", path, opts);
 }
 
@@ -433,7 +343,7 @@ export function usePeopleCall(module: "hr" | "payroll") {
   const { companyId, branchId } = useCompany();
   const qc = useQueryClient();
   const call = useCallback(
-    <T>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown) =>
+    <T,>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown) =>
       api<T>(`/c/${companyId}/${module}/${path}`, { method, body, branchId }),
     [companyId, branchId, module],
   );

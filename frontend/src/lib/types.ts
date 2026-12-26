@@ -1,27 +1,8 @@
 import type { Preferences } from "./preferences";
 
-export type Action =
-  | "VIEW"
-  | "READ"
-  | "CREATE"
-  | "EDIT"
-  | "DELETE"
-  | "DOWNLOAD"
-  | "PRINT"
-  | "APPROVE"
-  | "IMPORT";
+export type Action = "VIEW" | "READ" | "CREATE" | "EDIT" | "DELETE" | "DOWNLOAD" | "PRINT" | "APPROVE" | "IMPORT";
 
-export const ACTIONS: Action[] = [
-  "VIEW",
-  "READ",
-  "CREATE",
-  "EDIT",
-  "DELETE",
-  "DOWNLOAD",
-  "PRINT",
-  "APPROVE",
-  "IMPORT",
-];
+export const ACTIONS: Action[] = ["VIEW", "READ", "CREATE", "EDIT", "DELETE", "DOWNLOAD", "PRINT", "APPROVE", "IMPORT"];
 
 export type Profile = {
   id: string;
@@ -51,13 +32,7 @@ export type Branch = {
    * sub-category or type grant reaches it (needs an access review; see docs/OPERATIONAL_VIEWS.md). */
   scoped: boolean;
 };
-export type BranchKind =
-  | "head_office"
-  | "branch"
-  | "plant"
-  | "warehouse"
-  | "store"
-  | "office";
+export type BranchKind = "head_office" | "branch" | "plant" | "warehouse" | "store" | "office";
 
 export type TypePath = {
   categoryId: string;
@@ -69,14 +44,7 @@ export type TypePath = {
   primary: boolean;
 };
 
-export type GrantLevel =
-  | "platform"
-  | "group"
-  | "category"
-  | "subCategory"
-  | "type"
-  | "company"
-  | "branch";
+export type GrantLevel = "platform" | "group" | "category" | "subCategory" | "type" | "company" | "branch";
 export type Grant = { role: string; level: GrantLevel; at: string };
 
 export type Company = {
@@ -113,10 +81,7 @@ export type PermissionsResponse = {
   scopedBranchPermissions: Record<string, Record<string, Action[]>>;
   // Rights from grants narrowed by type of business: branch id -> type id -> screen -> actions
   // (B05 CR1). Also merged into branchPermissions; the server checks each record's own type.
-  branchTypePermissions?: Record<
-    string,
-    Record<string, Record<string, Action[]>>
-  >;
+  branchTypePermissions?: Record<string, Record<string, Record<string, Action[]>>>;
   /** Screens where the user sees only the records they created. */
   ownOnly?: string[];
   /** The server's operational scope mode (OPERATIONAL_SCOPE): "off" unless an administrator enforces it. */

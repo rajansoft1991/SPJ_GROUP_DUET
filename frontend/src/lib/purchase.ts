@@ -2,19 +2,7 @@
 
 import type { UnitQty } from "@/lib/documents";
 import type { BusinessTypeOption } from "./form-context";
-import {
-  formatFixed,
-  parseFixed,
-  useModuleCall,
-  useModuleQuery,
-  type Address,
-  type DocumentStatus,
-  type PaymentStatus,
-  type Settlement,
-  type State,
-  type CallOpts,
-  type QueryOpts,
-} from "./documents";
+import { formatFixed, parseFixed, useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State, type CallOpts, type QueryOpts } from "./documents";
 
 export * from "./documents";
 
@@ -40,15 +28,7 @@ export type Supplier = {
   purchased: string;
 };
 
-export type SuppliersResponse = {
-  items: Supplier[];
-  total: number;
-  page: number;
-  pageSize: number;
-  canCreate: boolean;
-  canEdit: boolean;
-  canImport?: boolean;
-};
+export type SuppliersResponse = { items: Supplier[]; total: number; page: number; pageSize: number; canCreate: boolean; canEdit: boolean; canImport?: boolean };
 
 export type BillStatus = DocumentStatus;
 
@@ -168,41 +148,16 @@ export type Bill = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
-  can: {
-    edit: boolean;
-    delete: boolean;
-    approve: boolean;
-    cancel: boolean;
-    print: boolean;
-    pay: boolean;
-    note: boolean;
-  };
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; pay: boolean; note: boolean };
 };
 
 export type BillPrint = {
   bill: Bill;
-  company: {
-    legalName: string;
-    gstin: string;
-    address: Record<string, string>;
-  };
-  branch: {
-    name: string;
-    address: Record<string, string>;
-    stateCode: string;
-    state: string;
-  };
+  company: { legalName: string; gstin: string; address: Record<string, string> };
+  branch: { name: string; address: Record<string, string>; stateCode: string; state: string };
 };
 
-export type BranchOption = {
-  id: string;
-  code: string;
-  name: string;
-  stateCode: string;
-  canCreate: boolean;
-  canEdit: boolean;
-  types: string[];
-};
+export type BranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean; types: string[] };
 export type BillOptions = {
   branches: BranchOption[];
   businessTypes: BusinessTypeOption[];
@@ -213,15 +168,7 @@ export type BillOptions = {
   today: string;
 };
 
-export type ItemOption = {
-  id: string;
-  code: string;
-  name: string;
-  hsn: string;
-  unit: string;
-  rate: string;
-  gstRate: string;
-};
+export type ItemOption = { id: string; code: string; name: string; hsn: string; unit: string; rate: string; gstRate: string };
 
 export type ImportedBill = {
   key: string;

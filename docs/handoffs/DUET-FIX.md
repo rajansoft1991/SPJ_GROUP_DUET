@@ -1,0 +1,54 @@
+# DUET-FIX · Duet correction assignment through PR #116 (handoff)
+
+| Field | Entry |
+|---|---|
+| Current developer | Claude Duet (COMMON-00 thread), 26 December 2026. |
+| Assignment | Rajan, 26 December 2026 14:36 IST, in the COMMON-00 thread: all 14 gaps in one PR, kept locally and pushed only when he says ("sare ka Gap Sirf 1 Single Pr Me Ready Krein ... Jab Bolun Tab Push Kijiyega"). |
+| Branch → main | `duet-fix-01` → `main`, from main `7d787b3` (#107). main has since moved to `eff6085` (#108, #109); see Merge notes. |
+| Migrations | `00083_refund_source.sql`, `00084_party_link_ist_day.sql`, `00085_billing_holds.sql`. All additive; no applied migration changed. |
+| Not changed | Six levels and G1–G7, navigation, views 04/05/07, FY and closed-period rules, CT/RF series, maker/checker, scope flags (both modes), request identity and replay, live flags, deploy, repository settings, VPS. F28 stays PENDING; F95 stays HOLD. |
+
+## Correction checklist
+
+| # | Finding | Disposition | Proof |
+|---|---|---|---|
+| 01 | Bounce accepted non-cheque modes | Fixed. Server refuses a bounce for cash, UPI, card and transfer with no writes; the screen shows the option only for cheques. Plain cancel keeps its effective date; a bounce in a closed period is refused. | `finance/contra_db_test.go` TestBounceOnlyCheque; `payment-bounce.test.tsx` |
+| 02 | Earlier bank reconciliation changed after a later bounce | Fixed. `bankLinesAt(asOf)` decides hidden pairs and cancelled flags as of the statement date, in screen, CSV and summary. | TestBankReconciliationBeforeBounce (failed on the old code) |
+| 03 | RF direction and ageing | Fixed. RF checks one party, customer refund = debit, supplier recovery = credit, on create, edit and approval (old drafts too). An RF may name the advance it pays back (`journal_entries.refund_payment_id`, 00083); it cannot exceed what is unallocated; the advance cannot be cancelled while a posted refund names it; ageing and the payment detail subtract posted refunds. | TestRefundAdvance: ₹1,000 − ₹300 = ₹700 in detail, ageing and ledger; over-refund, wrong side, two parties, tampered draft refused; cancel restores ₹1,000 |
+| 04 | Party ledger CSV outside the download gate | Fixed. Route uses `authz.ProtectDownload`; mandatory audit; a pause gives 429 before any data. | TestPartyLedgerExport (failed on the old code for the pause) |
+| 05 | Party ledger totals and voucher labels | Fixed. Totals per company and per side (customer, supplier) on screen and CSV, never netted; CT and RF named, unknown types fall back safely. | TestPartyLedger; `parties.test.tsx` |
+| 06 | Finance report dates past today | Fixed. `tax.ParseReportDate` caps at today in IST for finance reports, exports and the Day Book; due and plan dates untouched. | `tax_test.go` TestReportDateCap (IST midnight); TestFinanceReportDatesNotFuture |
+| 07 | GST export combined same-state registrations | Fixed. One return per company, GSTIN and month. A document counts only under the GSTIN recorded at posting (00058) and from a branch in that state. Documents with no recorded GSTIN, or another state's GSTIN, are listed, counted nowhere, and block the final CSV and JSON (409 `attribution_exceptions`); the preview stays. A state's opening credit is not applied when the state has two registrations. Historical GSTINs found on documents are listed. | `finance/gst_registration_db_test.go` TestGSTOneRegistration (two GSTINs in Jharkhand, one missing GSTIN, one Bihar bill under the Jharkhand GSTIN, no double count, other months free); `gst-holds.test.tsx` |
+| 08 | Day Book silently cut non-accounting rows | Fixed. One limit across kinds, `ordersLimited` marker, CSV refused while limited. Day Book already opens on today (`daybook.go` readDayBook, `daybook.tsx`). | `daybook_db_test.go`; `daybook.test.tsx` |
+| 09 | Party registration eligibility differed by path | Fixed. One rule (active, valid from on or before the IST day, not cancelled by then) in the automatic link (00084 `party_gstin_in_effect`), the review list, manual link and new account. A registration not in effect is only a PAN match, which a master approver confirms. Old links stay. | `masters/party_effective_db_test.go` (failed on the old code) |
+| 10 | G7 exceptions had no review path | Fixed. `GET /group/location-review`, read-only, for group administrators (company-level admins get 403), on the Branch Location page. | `cmd/api/g7_review_db_test.go` (ids, retired history, drift, no head office given, two companies at one address stay two rows); `g7-review.test.tsx` |
+| 11 | COMMON-05 list columns | Fixed for the ten voucher lists: quantity per unit (never converted) and Last changed; payments and journals have no quantity, counter documents no "updated by". Six CSV exports carry Quantity and Created/Updated by and at. | `cmd/api/list_columns_db_test.go`; `list-columns.test.tsx` |
+| 12 | Logout without the refresh cookie | Fixed. A valid access token ends its own session; other sessions continue; audit says which way. CSP, proxy banners, request IP and sign-in caching stay with the platform owner (Cursor's #117 also tracks F28). F28 stays PENDING. | `cmd/api/f26_revocation_db_test.go` 4b (failed on the old code) |
+| 13 | Branch code starting with 0 | Read-only preflight. Branch list and new-branch dialog warn; an e-invoice or e-way bill for such a number is refused before any portal call with the cause named. Code alphabet, numbering, codes and issued numbers unchanged. | `codes/voucher_test.go` TestEDocumentNoteForLeadingZero; `einvoice_test.go` TestNumberStartingWithZero; `branch-edoc.test.tsx` |
+| 14 | Product rules not wired to billing | Partly fixed: Product Stop Billing, Company All Billing and Branch All Billing (00085 `billing_hold`), checked in sales invoice create, edit, approve and counter sale, before any write; reason required to turn off; audited. Everything else in item 14 is listed below as owner decisions or coordination. | `cmd/api/billing_holds_db_test.go`; `billing-switch.test.tsx` |
+
+## Owner decisions and blocked items (not built)
+
+1. **Leading-zero branch codes (13):** keep warning only, or change the code alphabet, or a fallback series. Owner's written choice.
+2. **Negative-stock precedence (14):** Product × Company × Branch eligibility against #95's D2 (branch + business type exemption and audited override). Cursor's #117 also waits on this.
+3. **Loose sale and break-pack (14):** Rajan's D3 is decided, but costing, return treatment and shared stock reservations sit in the stock engine (Cursor's seam). Needs a single writer.
+4. **Manufacturer Required Yes/No (14):** no approved policy found in the repository or decisions.
+5. **Stock-aware, manufacturer-first selection and optional product units (14):** billing screen and Product Master changes beyond this correction.
+6. **Company voucher-category switches (Accounting, Inventory, Adjustment) and branch category switches (14):** linked documents and cancellation while held are not decided. Cancelling a bill while billing is held is allowed for now.
+7. **GST (07):** a held document needs evidence and a separate approval to get one registration; no such screen is built. Opening credit per registration (it is stored per state) is a later change.
+8. **Refund (03):** a refund against a specific bill, and refunds before 00083, keep no source link; nothing is subtracted from an arbitrary invoice.
+9. **Universal master lists (11):** not changed in this PR.
+
+## Merge notes
+
+- **Migration clash:** Cursor's draft #117 also adds `00083` (`group_request_keys`). The PR merged second renumbers its migrations; none is applied anywhere yet. `TestF37MigrationGuard` needs consecutive numbers.
+- **Shared files with #117:** `finance/gst.go` (Cursor added a same-state "ambiguous" refusal; this PR replaces it with one return per GSTIN, and #117 leaves the report UI to Duet), `codes/voucher.go` (both append; no overlap), `masters/parties.go`, `parties.tsx`, `sales/invoices.go`, `pos/sales.go`, `inventory/docviews.go`, `notes/views.go`, `orders/views.go`, `receipts/views.go`, `finance/journals.go`, `journalviews.go`, `payments.go`, `paymentviews.go`, `readiness_db_test.go`. Conflicts are textual; keep both changes.
+- Regenerated: `docs/API_ROUTES.md`, `docs/MODULES.md`. New package `internal/listcols` (shared libraries).
+
+## Tests run locally (synthetic PostgreSQL 16)
+
+- Go, every package with `TEST_DATABASE_URL` set: all pass except tests that need their own CI job settings (backup publication, database roles, demo seed, release, readiness, recovery, regression). `TestFoundationContract` passes run alone; it fails when other packages write to the same database at the same time.
+- Readiness with a built API and a test database: pass. `internal/db` migration tests: pass.
+- New tests listed in the checklist: pass, and the marked ones fail on the old code.
+- Frontend: vitest 49 files, 614 tests pass; typecheck and eslint clean.
+- CI on the pushed head is the record.

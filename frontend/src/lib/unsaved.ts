@@ -1,13 +1,6 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 /**
  * Forms with unsaved work register here, so that changing the working context asks first instead
@@ -43,12 +36,10 @@ export function useUnsavedChanges(isDirty: boolean, stable = false) {
   useEffect(() => {
     if (!isDirty) return;
     dirty.set(id, { stable });
-    if (dirty.size === 1)
-      window.addEventListener("beforeunload", onBeforeUnload);
+    if (dirty.size === 1) window.addEventListener("beforeunload", onBeforeUnload);
     return () => {
       dirty.delete(id);
-      if (dirty.size === 0)
-        window.removeEventListener("beforeunload", onBeforeUnload);
+      if (dirty.size === 0) window.removeEventListener("beforeunload", onBeforeUnload);
     };
   }, [id, isDirty, stable]);
 }
@@ -100,13 +91,9 @@ export function wouldDiscardOnSwitch() {
 }
 
 /** Asks before a change that would leave unsaved work; true when it may go ahead. */
-export function confirmLeave(
-  what = "Changing the company, branch or line of business",
-) {
+export function confirmLeave(what = "Changing the company, branch or line of business") {
   if (!dirty.size) return true;
-  return window.confirm(
-    `${what} will leave the form you are filling in, and its unsaved changes will be lost. Continue?`,
-  );
+  return window.confirm(`${what} will leave the form you are filling in, and its unsaved changes will be lost. Continue?`);
 }
 
 /**

@@ -125,20 +125,10 @@ export interface EWayBillsResponse {
   total: number;
 }
 
-export const TRANS_MODES: Record<string, string> = {
-  "1": "Road",
-  "2": "Rail",
-  "3": "Air",
-  "4": "Ship",
-};
+export const TRANS_MODES: Record<string, string> = { "1": "Road", "2": "Rail", "3": "Air", "4": "Ship" };
 
 /** Why Part B changes on the way. 4, the first vehicle, is set by the server. */
-export const VEHICLE_REASONS: Record<string, string> = {
-  "1": "Breakdown",
-  "2": "Transhipment",
-  "3": "Other",
-  "4": "First vehicle",
-};
+export const VEHICLE_REASONS: Record<string, string> = { "1": "Breakdown", "2": "Transhipment", "3": "Other", "4": "First vehicle" };
 
 /** The portal's cancellation reasons, by its codes. */
 export const EWB_CANCEL_REASONS: Record<string, string> = {
@@ -148,14 +138,9 @@ export const EWB_CANCEL_REASONS: Record<string, string> = {
   "4": "Other",
 };
 
-export const EWB_MODE_LABEL: Record<EWayBillMode, string> = {
-  sandbox: "Sandbox (test)",
-  live: "Live (e-way bill portal)",
-};
+export const EWB_MODE_LABEL: Record<EWayBillMode, string> = { sandbox: "Sandbox (test)", live: "Live (e-way bill portal)" };
 
-export const ewbKindOf = (docType: EWayBillDocType): EWayBillKind =>
-  docType === "sales.invoice" ? "invoice" : "transfer";
+export const ewbKindOf = (docType: EWayBillDocType): EWayBillKind => (docType === "sales.invoice" ? "invoice" : "transfer");
 
 /** Whether a standing e-way bill's validity is over. */
-export const ewbExpired = (validUpto: string | null) =>
-  !!validUpto && new Date(validUpto) < new Date();
+export const ewbExpired = (validUpto: string | null) => !!validUpto && new Date(validUpto) < new Date();

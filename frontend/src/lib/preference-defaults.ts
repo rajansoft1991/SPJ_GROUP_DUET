@@ -1,15 +1,7 @@
 // Shared by the server (theme script in <head>) and the client. Keep free of "use client".
 
 export type ThemeMode = "light" | "dark" | "system";
-export type Accent =
-  | "blue"
-  | "indigo"
-  | "violet"
-  | "emerald"
-  | "teal"
-  | "rose"
-  | "orange"
-  | "slate";
+export type Accent = "blue" | "indigo" | "violet" | "emerald" | "teal" | "rose" | "orange" | "slate";
 export type MenuLayout = "vertical" | "horizontal";
 export type Density = "comfortable" | "compact";
 export type Radius = "none" | "small" | "medium" | "large";

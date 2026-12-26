@@ -3,10 +3,7 @@
 
 export type EInvoiceMode = "sandbox" | "live";
 export type EInvoiceKind = "invoice" | "credit-note" | "pos-sale";
-export type EInvoiceDocType =
-  | "sales.invoice"
-  | "sales.credit_note"
-  | "pos.sale";
+export type EInvoiceDocType = "sales.invoice" | "sales.credit_note" | "pos.sale";
 export type EInvoiceStatus = "generated" | "failed" | "cancelled";
 
 export interface EInvoiceSettings {
@@ -90,11 +87,7 @@ export interface EInvoiceRow {
 }
 
 export interface EInvoicesResponse {
-  settings: {
-    enabled: boolean;
-    mode: EInvoiceMode;
-    appliesFrom: string | null;
-  };
+  settings: { enabled: boolean; mode: EInvoiceMode; appliesFrom: string | null };
   items: EInvoiceRow[];
   counts: Record<string, number>;
   page: number;
@@ -110,21 +103,10 @@ export const CANCEL_REASONS: Record<string, string> = {
   "4": "Other",
 };
 
-export const MODE_LABEL: Record<EInvoiceMode, string> = {
-  sandbox: "Sandbox (test)",
-  live: "Live (GST portal)",
-};
+export const MODE_LABEL: Record<EInvoiceMode, string> = { sandbox: "Sandbox (test)", live: "Live (GST portal)" };
 
 export const kindOf = (docType: EInvoiceDocType): EInvoiceKind =>
-  docType === "sales.invoice"
-    ? "invoice"
-    : docType === "pos.sale"
-      ? "pos-sale"
-      : "credit-note";
+  docType === "sales.invoice" ? "invoice" : docType === "pos.sale" ? "pos-sale" : "credit-note";
 
 /** What each kind of document is called on screen. */
-export const KIND_LABEL: Record<EInvoiceKind, string> = {
-  invoice: "Invoice",
-  "credit-note": "Credit note",
-  "pos-sale": "Counter sale",
-};
+export const KIND_LABEL: Record<EInvoiceKind, string> = { invoice: "Invoice", "credit-note": "Credit note", "pos-sale": "Counter sale" };

@@ -1,68 +1,27 @@
 "use client";
 
-import {
-  ChangedCell,
-  ChangedHead,
-  QtyCell,
-  QtyHead,
-} from "@/components/documents/list-columns";
+import { ChangedCell, ChangedHead, QtyCell, QtyHead } from "@/components/documents/list-columns";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
-  Download,
-  Plus,
-  ReceiptText,
-  Search,
-  X,
-} from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Download, Plus, ReceiptText, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import {
-  downloadFile,
-  formatAmount,
-  usePurchase,
-  type BillsResponse,
-  type BillStatus,
-} from "@/lib/purchase";
+import { downloadFile, formatAmount, usePurchase, type BillsResponse, type BillStatus } from "@/lib/purchase";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
-import {
-  EmptyState,
-  Select,
-  Table,
-  TD,
-  TH,
-  THead,
-  TR,
-} from "@/components/ui/controls";
+import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { PaymentStatusBadge } from "@/components/documents/payments-card";
-import {
-  formatDate,
-  Loaded,
-  Pager,
-  PurchasePage,
-  Segmented,
-  StatusBadge,
-} from "./shared";
+import { formatDate, Loaded, Pager, PurchasePage, Segmented, StatusBadge } from "./shared";
 import { ImportButton } from "./bill-import";
 import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
 
 type Tab = "" | BillStatus;
-const SORTABLE = {
-  number: "Bill no.",
-  date: "Booked",
-  supplier: "Supplier",
-  due: "Due",
-  total: "Payable",
-} as const;
+const SORTABLE = { number: "Bill no.", date: "Booked", supplier: "Supplier", due: "Due", total: "Payable" } as const;
 
 export function BillsView() {
   const { companyId, company, branchId, href } = useCompany();
@@ -94,40 +53,22 @@ export function BillsView() {
   };
 
   const period = usePeriod(get, company.fiscalYearStart);
-  const query = new URLSearchParams({
-    status,
-    q: get("q"),
-    from: period.from,
-    to: period.to,
-    sort,
-    page: String(page),
-  });
+  const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, sort, page: String(page) });
   if (overdue) query.set("overdue", "1");
   if (!branchId && get("branch")) query.set("branch", get("branch"));
-  const list = usePurchase<BillsResponse>(`bills?${query}`, {
-    keepPrevious: true,
-  });
+  const list = usePurchase<BillsResponse>(`bills?${query}`, { keepPrevious: true });
 
   const exportCsv = useMutation({
     mutationFn: () => {
       const p = new URLSearchParams(query);
       p.delete("page");
       p.delete("sort");
-      return downloadFile(
-        `/c/${companyId}/purchase/bills/export?${p}`,
-        branchId,
-      );
+      return downloadFile(`/c/${companyId}/purchase/bills/export?${p}`, branchId);
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
 
-  const filtered = !!(
-    get("q") ||
-    period.from ||
-    period.to ||
-    get("branch") ||
-    overdue
-  );
+  const filtered = !!(get("q") || period.from || period.to || get("branch") || overdue);
   const counts = list.data?.counts;
   const today = list.data?.today ?? "";
 
@@ -139,21 +80,14 @@ export function BillsView() {
       actions={
         <>
           {list.data?.can.download && (
-            <Button
-              variant="outline"
-              loading={exportCsv.isPending}
-              onClick={() => exportCsv.mutate()}
-            >
+            <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
               <Download />
               Export
             </Button>
           )}
           {list.data?.can.import && <ImportButton />}
           {list.data?.can.create && (
-            <Link
-              href={href("purchase/bills/new")}
-              className={buttonClass("primary")}
-            >
+            <Link href={href("purchase/bills/new")} className={buttonClass("primary")}>
               <Plus />
               New bill
             </Link>
@@ -170,32 +104,20 @@ export function BillsView() {
             { value: "", label: "All", count: counts?.all },
             { value: "draft", label: "Drafts", count: counts?.draft },
             { value: "posted", label: "Approved", count: counts?.posted },
-            {
-              value: "cancelled",
-              label: "Cancelled",
-              count: counts?.cancelled,
-            },
+            { value: "cancelled", label: "Cancelled", count: counts?.cancelled },
           ]}
         />
         {list.data && status !== "draft" && status !== "cancelled" && (
           <p className="text-sm text-muted-foreground">
             {overdue ? (
               <>
-                Overdue and still owed:{" "}
-                <span className="font-semibold tabular-nums text-foreground">
-                  ₹{formatAmount(list.data.outstanding)}
-                </span>
+                Overdue and still owed: <span className="font-semibold tabular-nums text-foreground">₹{formatAmount(list.data.outstanding)}</span>
               </>
             ) : (
               <>
                 Approved value{filtered ? " (filtered)" : ""}:{" "}
-                <span className="font-semibold tabular-nums text-foreground">
-                  ₹{formatAmount(list.data.postedValue)}
-                </span>
-                {" · "}still owed:{" "}
-                <span className="font-semibold tabular-nums text-foreground">
-                  ₹{formatAmount(list.data.outstanding)}
-                </span>
+                <span className="font-semibold tabular-nums text-foreground">₹{formatAmount(list.data.postedValue)}</span>
+                {" · "}still owed: <span className="font-semibold tabular-nums text-foreground">₹{formatAmount(list.data.outstanding)}</span>
               </>
             )}
           </p>
@@ -216,18 +138,9 @@ export function BillsView() {
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <PeriodFilter
-              period={period}
-              fyStart={company.fiscalYearStart}
-              setParams={setParams}
-            />
+            <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
             {!branchId && company.branches.length > 1 && (
-              <Select
-                aria-label="Branch"
-                className="w-44 [&_select]:h-9"
-                value={get("branch")}
-                onChange={(e) => setParams({ branch: e.target.value })}
-              >
+              <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
                 <option value="">All branches</option>
                 {company.branches.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -252,13 +165,7 @@ export function BillsView() {
                 onClick={() => {
                   window.clearTimeout(timer.current);
                   setSearch("");
-                  setParams({
-                    q: "",
-                    from: "",
-                    to: "",
-                    branch: "",
-                    overdue: "",
-                  });
+                  setParams({ q: "", from: "", to: "", branch: "", overdue: "" });
                 }}
               >
                 <X />
@@ -270,57 +177,22 @@ export function BillsView() {
         <Loaded query={list} rows={8}>
           {(data) =>
             data.items.length === 0 ? (
-              <EmptyState
-                icon={<ReceiptText />}
-                title={
-                  filtered || status
-                    ? "No bill matches these filters"
-                    : "No bills yet"
-                }
-              >
-                {!filtered &&
-                  !status &&
-                  data.can.create &&
-                  "Book your first supplier invoice with New bill."}
+              <EmptyState icon={<ReceiptText />} title={filtered || status ? "No bill matches these filters" : "No bills yet"}>
+                {!filtered && !status && data.can.create && "Book your first supplier invoice with New bill."}
               </EmptyState>
             ) : (
-              <div
-                className={cn(
-                  list.isPlaceholderData && "opacity-60 transition-opacity",
-                )}
-              >
+              <div className={cn(list.isPlaceholderData && "opacity-60 transition-opacity")}>
                 <Table>
                   <THead>
                     <tr>
-                      <SortTH
-                        field="number"
-                        sort={sort}
-                        onSort={(s) => setParams({ sort: s })}
-                      />
-                      <SortTH
-                        field="date"
-                        sort={sort}
-                        onSort={(s) => setParams({ sort: s })}
-                      />
-                      <SortTH
-                        field="supplier"
-                        sort={sort}
-                        onSort={(s) => setParams({ sort: s })}
-                      />
+                      <SortTH field="number" sort={sort} onSort={(s) => setParams({ sort: s })} />
+                      <SortTH field="date" sort={sort} onSort={(s) => setParams({ sort: s })} />
+                      <SortTH field="supplier" sort={sort} onSort={(s) => setParams({ sort: s })} />
                       <TH>Branch</TH>
                       <TH className="text-right">Taxable</TH>
                       <TH className="text-right">GST</TH>
-                      <SortTH
-                        field="total"
-                        sort={sort}
-                        onSort={(s) => setParams({ sort: s })}
-                        className="text-right"
-                      />
-                      <SortTH
-                        field="due"
-                        sort={sort}
-                        onSort={(s) => setParams({ sort: s })}
-                      />
+                      <SortTH field="total" sort={sort} onSort={(s) => setParams({ sort: s })} className="text-right" />
+                      <SortTH field="due" sort={sort} onSort={(s) => setParams({ sort: s })} />
                       <TH>Status</TH>
                       <QtyHead />
                       <ChangedHead />
@@ -329,78 +201,42 @@ export function BillsView() {
                   <tbody>
                     {data.items.map((b) => {
                       const link = href(`purchase/bills/${b.id}`);
-                      const late =
-                        b.status === "posted" &&
-                        b.paymentStatus !== "paid" &&
-                        !!today &&
-                        b.dueDate < today;
+                      const late = b.status === "posted" && b.paymentStatus !== "paid" && !!today && b.dueDate < today;
                       return (
                         <TR
                           key={b.id}
-                          className={cn(
-                            "cursor-pointer hover:bg-hover/60",
-                            b.status === "cancelled" && "text-muted-foreground",
-                          )}
+                          className={cn("cursor-pointer hover:bg-hover/60", b.status === "cancelled" && "text-muted-foreground")}
                           onClick={(e) => {
-                            if (!(e.target as HTMLElement).closest("a"))
-                              router.push(link);
+                            if (!(e.target as HTMLElement).closest("a")) router.push(link);
                           }}
                         >
                           <TD className="whitespace-nowrap">
-                            <Link
-                              href={link}
-                              className="font-medium hover:underline"
-                            >
-                              {b.number ?? (
-                                <span className="text-muted-foreground">
-                                  Draft
-                                </span>
-                              )}
+                            <Link href={link} className="font-medium hover:underline">
+                              {b.number ?? <span className="text-muted-foreground">Draft</span>}
                             </Link>
                           </TD>
-                          <TD className="whitespace-nowrap tabular-nums">
-                            {formatDate(b.billDate)}
-                          </TD>
+                          <TD className="whitespace-nowrap tabular-nums">{formatDate(b.billDate)}</TD>
                           <TD>
                             <div className="font-medium">{b.supplier}</div>
                             <div className="text-[0.75rem] text-muted-foreground">
-                              Inv.{" "}
-                              <span className="font-mono">
-                                {b.supplierInvoiceNo}
-                              </span>{" "}
-                              of {formatDate(b.supplierInvoiceDate)}
+                              Inv. <span className="font-mono">{b.supplierInvoiceNo}</span> of {formatDate(b.supplierInvoiceDate)}
                             </div>
                           </TD>
                           <TD className="text-[0.8125rem]">{b.branch.name}</TD>
-                          <TD className="text-right tabular-nums">
-                            {formatAmount(b.subtotal)}
-                          </TD>
+                          <TD className="text-right tabular-nums">{formatAmount(b.subtotal)}</TD>
                           <TD className="text-right tabular-nums">
                             {formatAmount(b.tax)}
-                            {b.reverseCharge && (
-                              <div className="text-[0.6875rem] font-medium text-muted-foreground">
-                                Reverse charge
-                              </div>
-                            )}
+                            {b.reverseCharge && <div className="text-[0.6875rem] font-medium text-muted-foreground">Reverse charge</div>}
                           </TD>
                           <TD className="text-right font-medium tabular-nums">
                             ₹{formatAmount(b.total)}
                             {b.paymentStatus === "partly_paid" && (
-                              <div className="text-[0.75rem] font-normal text-muted-foreground">
-                                ₹{formatAmount(b.balance)} owed
-                              </div>
+                              <div className="text-[0.75rem] font-normal text-muted-foreground">₹{formatAmount(b.balance)} owed</div>
                             )}
                           </TD>
-                          <TD
-                            className={cn(
-                              "whitespace-nowrap tabular-nums",
-                              late && "font-medium text-destructive",
-                            )}
-                          >
+                          <TD className={cn("whitespace-nowrap tabular-nums", late && "font-medium text-destructive")}>
                             {formatDate(b.dueDate)}
-                            {late && (
-                              <div className="text-[0.6875rem]">Overdue</div>
-                            )}
+                            {late && <div className="text-[0.6875rem]">Overdue</div>}
                           </TD>
                           <TD>
                             <span className="flex flex-wrap gap-1">
@@ -415,12 +251,7 @@ export function BillsView() {
                     })}
                   </tbody>
                 </Table>
-                <Pager
-                  page={data.page}
-                  pageSize={data.pageSize}
-                  total={data.total}
-                  onPage={(p) => setParams({ page: String(p) }, true)}
-                />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
               </div>
             )
           }
@@ -428,8 +259,7 @@ export function BillsView() {
       </Card>
       {overdue && (
         <p className="mt-3 text-[0.8125rem] text-muted-foreground">
-          Overdue shows approved bills past their due date with money still owed
-          on them. Bills settled in full by payments drop off the list.
+          Overdue shows approved bills past their due date with money still owed on them. Bills settled in full by payments drop off the list.
         </p>
       )}
     </PurchasePage>
@@ -451,16 +281,10 @@ function SortTH({
   const desc = sort.startsWith("-");
   const Icon = !active ? ArrowUpDown : desc ? ArrowDown : ArrowUp;
   return (
-    <TH
-      className={className}
-      aria-sort={active ? (desc ? "descending" : "ascending") : "none"}
-    >
+    <TH className={className} aria-sort={active ? (desc ? "descending" : "ascending") : "none"}>
       <button
         type="button"
-        className={cn(
-          "inline-flex items-center gap-1 uppercase hover:text-foreground",
-          active && "text-foreground",
-        )}
+        className={cn("inline-flex items-center gap-1 uppercase hover:text-foreground", active && "text-foreground")}
         onClick={() => onSort(active && !desc ? `-${field}` : field)}
       >
         {SORTABLE[field]}

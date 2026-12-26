@@ -5,36 +5,14 @@
  * rules so the selector, the shell and the forms agree. Everything is keyed by id: equal names,
  * codes or addresses are never merged.
  */
-import type {
-  Branch,
-  Company,
-  MeResponse,
-  PermissionsResponse,
-  TypePath,
-  Action,
-} from "./types";
+import type { Branch, Company, MeResponse, PermissionsResponse, TypePath, Action } from "./types";
 
 /** The views built now. 05 Company Wise is the default. */
 export type OperationalView = "company" | "type" | "branch";
 
-export const OPERATIONAL_VIEWS: {
-  id: OperationalView;
-  code: string;
-  label: string;
-  path: string;
-}[] = [
-  {
-    id: "company",
-    code: "05",
-    label: "Company wise",
-    path: "Company › Branch › Type",
-  },
-  {
-    id: "type",
-    code: "04",
-    label: "Business type wise",
-    path: "Type › Company › Branch",
-  },
+export const OPERATIONAL_VIEWS: { id: OperationalView; code: string; label: string; path: string }[] = [
+  { id: "company", code: "05", label: "Company wise", path: "Company › Branch › Type" },
+  { id: "type", code: "04", label: "Business type wise", path: "Type › Company › Branch" },
   { id: "branch", code: "07", label: "Branch wise", path: "Branch › Type" },
 ];
 
@@ -49,17 +27,12 @@ export type OperationalContext = {
 };
 
 /** A type of business with its classification, so equal names in two sub-categories stay apart. */
-export function typeLabel(
-  t: Pick<TypePath, "type" | "subCategory" | "category">,
-) {
+export function typeLabel(t: Pick<TypePath, "type" | "subCategory" | "category">) {
   return `${t.type} · ${t.subCategory} › ${t.category}`;
 }
 
 /** A branch with its company, so two companies' branches of the same name stay apart. */
-export function branchLabel(
-  b: Pick<Branch, "name" | "code">,
-  c: Pick<Company, "name">,
-) {
+export function branchLabel(b: Pick<Branch, "name" | "code">, c: Pick<Company, "name">) {
   return `${b.name} (${b.code}) · ${c.name}`;
 }
 
@@ -91,10 +64,7 @@ export type ScopeMode = "off" | "enforce";
  * mode: while the rule is off (compatibility mode) the server still accepts such entries, so the
  * text never claims a block that does not happen.
  */
-export function problemText(
-  problem: Exclude<BranchProblem, null>,
-  mode: ScopeMode,
-): string {
+export function problemText(problem: Exclude<BranchProblem, null>, mode: ScopeMode): string {
   if (problem === "review") {
     return mode === "enforce"
       ? "Your access here comes only from a category, sub-category or type grant, which does not say which company or branch it covers. An administrator needs to review it before you can make business entries here."
@@ -121,24 +91,15 @@ export type TypeResolution =
   | { state: "review" | "not-ready"; typeId: null }
   | { state: "no-branch"; typeId: null };
 
-export function resolveType(
-  c: Company,
-  branchId: string | null,
-  wanted: string | null,
-): TypeResolution {
-  if (!branchId)
-    return c.branches.length
-      ? { state: "company-level", typeId: null }
-      : { state: "no-branch", typeId: null };
+export function resolveType(c: Company, branchId: string | null, wanted: string | null): TypeResolution {
+  if (!branchId) return c.branches.length ? { state: "company-level", typeId: null } : { state: "no-branch", typeId: null };
   const b = c.branches.find((x) => x.id === branchId);
   if (!b) return { state: "company-level", typeId: null };
   const problem = branchProblem(c, b);
   if (problem) return { state: problem, typeId: null };
   const options = branchTypes(c, b);
-  if (wanted && options.some((t) => t.typeId === wanted))
-    return { state: "set", typeId: wanted };
-  if (options.length === 1)
-    return { state: "derived", typeId: options[0].typeId };
+  if (wanted && options.some((t) => t.typeId === wanted)) return { state: "set", typeId: wanted };
+  if (options.length === 1) return { state: "derived", typeId: options[0].typeId };
   return { state: "choose", typeId: null, options };
 }
 
@@ -149,27 +110,19 @@ export function companiesWithType(me: MeResponse, typeId: string) {
 
 /** Branches of a company where the type is mapped and the user's grant states the place. */
 export function eligibleBranches(c: Company, typeId: string) {
-  return c.branches.filter(
-    (b) => branchScoped(c, b) && (b.types ?? []).includes(typeId),
-  );
+  return c.branches.filter((b) => branchScoped(c, b) && (b.types ?? []).includes(typeId));
 }
 
 /** Every type of business across the user's companies, once per type id. */
 export function allTypes(me: MeResponse): TypePath[] {
   const seen = new Map<string, TypePath>();
-  for (const c of me.companies)
-    for (const t of c.types)
-      if (!seen.has(t.typeId)) seen.set(t.typeId, { ...t, primary: false });
-  return [...seen.values()].sort((a, b) =>
-    typeLabel(a).localeCompare(typeLabel(b)),
-  );
+  for (const c of me.companies) for (const t of c.types) if (!seen.has(t.typeId)) seen.set(t.typeId, { ...t, primary: false });
+  return [...seen.values()].sort((a, b) => typeLabel(a).localeCompare(typeLabel(b)));
 }
 
 /** Every branch across the user's companies, with its company. */
 export function allBranches(me: MeResponse) {
-  return me.companies.flatMap((c) =>
-    c.branches.map((b) => ({ company: c, branch: b })),
-  );
+  return me.companies.flatMap((c) => c.branches.map((b) => ({ company: c, branch: b })));
 }
 
 /**
@@ -194,9 +147,7 @@ export function revalidate(
   c: Company,
   saved: Partial<OperationalContext> | null,
 ): { ctx: OperationalContext; notice: string | null; pending: Pending } {
-  const view = OPERATIONAL_VIEWS.some((v) => v.id === saved?.view)
-    ? (saved!.view as OperationalView)
-    : DEFAULT_VIEW;
+  const view = OPERATIONAL_VIEWS.some((v) => v.id === saved?.view) ? (saved!.view as OperationalView) : DEFAULT_VIEW;
   const usable = c.branches.filter((b) => branchScoped(c, b));
   const hadBranch = typeof saved?.branchId === "string";
   let notice: string | null = null;
@@ -204,11 +155,8 @@ export function revalidate(
 
   let branchId: string | null = null;
   if (hadBranch) {
-    if (usable.some((b) => b.id === saved!.branchId))
-      branchId = saved!.branchId!;
-    else
-      notice =
-        "The branch you last worked in is no longer available to you, so it was cleared. Choose where you are working before making entries.";
+    if (usable.some((b) => b.id === saved!.branchId)) branchId = saved!.branchId!;
+    else notice = "The branch you last worked in is no longer available to you, so it was cleared. Choose where you are working before making entries.";
   }
   const dropped = hadBranch && !branchId; // the remembered branch was invalidated
   if (!branchId) {
@@ -230,8 +178,7 @@ export function revalidate(
   const r = resolveType(c, branchId, wanted);
   if (r.state === "set") typeId = r.typeId;
   else if (wanted && branchId && !notice) {
-    notice =
-      "The line of business you last chose is no longer valid at this branch, so it was cleared. Choose it again before making entries.";
+    notice = "The line of business you last chose is no longer valid at this branch, so it was cleared. Choose it again before making entries.";
     pending = "type";
   } else if (r.state === "derived" && !(wanted && branchId)) typeId = r.typeId;
 
@@ -243,17 +190,11 @@ export function revalidate(
 // keeps each tab independent; localStorage only seeds a new tab with the last choice, and every
 // value is revalidated before use.
 
-const key = (userId: string, companyId: string) =>
-  `spj-opctx:${userId}:${companyId}`;
+const key = (userId: string, companyId: string) => `spj-opctx:${userId}:${companyId}`;
 
-export function loadContext(
-  userId: string,
-  companyId: string,
-): Partial<OperationalContext> | null {
+export function loadContext(userId: string, companyId: string): Partial<OperationalContext> | null {
   try {
-    const raw =
-      sessionStorage.getItem(key(userId, companyId)) ??
-      localStorage.getItem(key(userId, companyId));
+    const raw = sessionStorage.getItem(key(userId, companyId)) ?? localStorage.getItem(key(userId, companyId));
     if (!raw) return null;
     const v = JSON.parse(raw) as Partial<OperationalContext>;
     return v && typeof v === "object" && v.companyId === companyId ? v : null;
@@ -276,16 +217,8 @@ export function saveContext(userId: string, ctx: OperationalContext) {
  * True when the action is allowed at the branch through a grant whose place is stated. Rights
  * that come only from a category, sub-category or type grant do not count.
  */
-export function canScoped(
-  p: PermissionsResponse | undefined,
-  resource: string,
-  action: Action,
-  branchId: string | null,
-) {
+export function canScoped(p: PermissionsResponse | undefined, resource: string, action: Action, branchId: string | null) {
   if (!p) return false;
   if (p.scopedPermissions?.[resource]?.includes(action)) return true;
-  return (
-    !!branchId &&
-    !!p.scopedBranchPermissions?.[branchId]?.[resource]?.includes(action)
-  );
+  return !!branchId && !!p.scopedBranchPermissions?.[branchId]?.[resource]?.includes(action);
 }

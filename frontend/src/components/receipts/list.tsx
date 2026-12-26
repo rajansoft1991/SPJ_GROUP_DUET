@@ -1,53 +1,18 @@
 "use client";
 
-import {
-  ChangedCell,
-  ChangedHead,
-  QtyCell,
-  QtyHead,
-} from "@/components/documents/list-columns";
+import { ChangedCell, ChangedHead, QtyCell, QtyHead } from "@/components/documents/list-columns";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
-import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
-  PackageCheck,
-  Plus,
-  Search,
-  X,
-} from "lucide-react";
-import {
-  formatAmount,
-  receiptHref,
-  useReceipts,
-  type ReceiptsResponse,
-  type ReceiptTab,
-} from "@/lib/receipts";
+import { ArrowDown, ArrowUp, ArrowUpDown, PackageCheck, Plus, Search, X } from "lucide-react";
+import { formatAmount, receiptHref, useReceipts, type ReceiptsResponse, type ReceiptTab } from "@/lib/receipts";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
-import {
-  EmptyState,
-  Select,
-  Table,
-  TD,
-  TH,
-  THead,
-  TR,
-} from "@/components/ui/controls";
+import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Badge, Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import {
-  BillingBadge,
-  formatDate,
-  Loaded,
-  Pager,
-  ReceiptPage,
-  Segmented,
-  StatusBadge,
-} from "./shared";
+import { BillingBadge, formatDate, Loaded, Pager, ReceiptPage, Segmented, StatusBadge } from "./shared";
 import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
 
 export function ReceiptsView() {
@@ -78,35 +43,14 @@ export function ReceiptsView() {
   };
 
   const period = usePeriod(get, company.fiscalYearStart);
-  const query = new URLSearchParams({
-    status,
-    q: get("q"),
-    from: period.from,
-    to: period.to,
-    order: get("order"),
-    sort,
-    page: String(page),
-  });
+  const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, order: get("order"), sort, page: String(page) });
   if (!branchId && get("branch")) query.set("branch", get("branch"));
-  const list = useReceipts<ReceiptsResponse>(`?${query}`, {
-    keepPrevious: true,
-  });
+  const list = useReceipts<ReceiptsResponse>(`?${query}`, { keepPrevious: true });
 
-  const filtered = !!(
-    get("q") ||
-    period.from ||
-    period.to ||
-    get("branch") ||
-    get("order")
-  );
+  const filtered = !!(get("q") || period.from || period.to || get("branch") || get("order"));
   const counts = list.data?.counts;
   const sortTH = (field: keyof typeof SORTABLE, className?: string) => (
-    <SortTH
-      field={field}
-      sort={sort}
-      onSort={(s) => setParams({ sort: s })}
-      className={className}
-    />
+    <SortTH field={field} sort={sort} onSort={(s) => setParams({ sort: s })} className={className} />
   );
 
   return (
@@ -115,10 +59,7 @@ export function ReceiptsView() {
       description="Goods that came in against approved purchase orders. Each receipt puts the goods into stock; the supplier's bill is made from it."
       actions={
         list.data?.can.create && (
-          <Link
-            href={href(receiptHref("new"))}
-            className={buttonClass("primary")}
-          >
+          <Link href={href(receiptHref("new"))} className={buttonClass("primary")}>
             <Plus />
             New goods receipt
           </Link>
@@ -134,24 +75,14 @@ export function ReceiptsView() {
             { value: "", label: "All", count: counts?.all },
             { value: "draft", label: "Drafts", count: counts?.draft },
             { value: "posted", label: "Approved", count: counts?.posted },
-            {
-              value: "unbilled",
-              label: "Not fully billed",
-              count: counts?.unbilled,
-            },
-            {
-              value: "cancelled",
-              label: "Cancelled",
-              count: counts?.cancelled,
-            },
+            { value: "unbilled", label: "Not fully billed", count: counts?.unbilled },
+            { value: "cancelled", label: "Cancelled", count: counts?.cancelled },
           ]}
         />
         {list.data && status !== "draft" && status !== "cancelled" && (
           <p className="text-sm text-muted-foreground">
             Received, not fully billed{filtered ? " (filtered)" : ""}:{" "}
-            <span className="font-semibold tabular-nums text-foreground">
-              ₹{formatAmount(list.data.unbilledValue)}
-            </span>
+            <span className="font-semibold tabular-nums text-foreground">₹{formatAmount(list.data.unbilledValue)}</span>
           </p>
         )}
       </div>
@@ -171,18 +102,9 @@ export function ReceiptsView() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {get("order") && <Badge tone="primary">One order only</Badge>}
-            <PeriodFilter
-              period={period}
-              fyStart={company.fiscalYearStart}
-              setParams={setParams}
-            />
+            <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
             {!branchId && company.branches.length > 1 && (
-              <Select
-                aria-label="Branch"
-                className="w-44 [&_select]:h-9"
-                value={get("branch")}
-                onChange={(e) => setParams({ branch: e.target.value })}
-              >
+              <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
                 <option value="">All branches</option>
                 {company.branches.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -210,25 +132,11 @@ export function ReceiptsView() {
         <Loaded query={list} rows={8}>
           {(data) =>
             data.items.length === 0 ? (
-              <EmptyState
-                icon={<PackageCheck />}
-                title={
-                  filtered || status
-                    ? "No goods receipt matches these filters"
-                    : "No goods receipts yet"
-                }
-              >
-                {!filtered &&
-                  !status &&
-                  data.can.create &&
-                  "Make one when goods arrive against an approved purchase order."}
+              <EmptyState icon={<PackageCheck />} title={filtered || status ? "No goods receipt matches these filters" : "No goods receipts yet"}>
+                {!filtered && !status && data.can.create && "Make one when goods arrive against an approved purchase order."}
               </EmptyState>
             ) : (
-              <div
-                className={cn(
-                  list.isPlaceholderData && "opacity-60 transition-opacity",
-                )}
-              >
+              <div className={cn(list.isPlaceholderData && "opacity-60 transition-opacity")}>
                 <Table>
                   <THead>
                     <tr>
@@ -250,52 +158,25 @@ export function ReceiptsView() {
                       return (
                         <TR
                           key={g.id}
-                          className={cn(
-                            "cursor-pointer hover:bg-hover/60",
-                            g.status === "cancelled" && "text-muted-foreground",
-                          )}
+                          className={cn("cursor-pointer hover:bg-hover/60", g.status === "cancelled" && "text-muted-foreground")}
                           onClick={(e) => {
-                            if (!(e.target as HTMLElement).closest("a"))
-                              router.push(link);
+                            if (!(e.target as HTMLElement).closest("a")) router.push(link);
                           }}
                         >
                           <TD className="whitespace-nowrap">
-                            <Link
-                              href={link}
-                              className="font-medium hover:underline"
-                            >
-                              {g.number ?? (
-                                <span className="text-muted-foreground">
-                                  Draft
-                                </span>
-                              )}
+                            <Link href={link} className="font-medium hover:underline">
+                              {g.number ?? <span className="text-muted-foreground">Draft</span>}
                             </Link>
                           </TD>
-                          <TD className="whitespace-nowrap tabular-nums">
-                            {formatDate(g.receiptDate)}
-                          </TD>
+                          <TD className="whitespace-nowrap tabular-nums">{formatDate(g.receiptDate)}</TD>
                           <TD className="font-medium">{g.supplier}</TD>
                           <TD className="whitespace-nowrap text-[0.8125rem]">
                             <div>{g.order.number}</div>
-                            <div className="text-[0.75rem] text-muted-foreground">
-                              {g.branch.name}
-                            </div>
+                            <div className="text-[0.75rem] text-muted-foreground">{g.branch.name}</div>
                           </TD>
-                          <TD className="text-[0.8125rem]">
-                            {g.challanNo || (
-                              <span className="text-muted-foreground">—</span>
-                            )}
-                          </TD>
-                          <TD className="text-right font-medium tabular-nums">
-                            ₹{formatAmount(g.totalValue)}
-                          </TD>
-                          <TD>
-                            {g.status === "posted" ? (
-                              <BillingBadge billing={g.billing} />
-                            ) : (
-                              <span className="text-muted-foreground">—</span>
-                            )}
-                          </TD>
+                          <TD className="text-[0.8125rem]">{g.challanNo || <span className="text-muted-foreground">—</span>}</TD>
+                          <TD className="text-right font-medium tabular-nums">₹{formatAmount(g.totalValue)}</TD>
+                          <TD>{g.status === "posted" ? <BillingBadge billing={g.billing} /> : <span className="text-muted-foreground">—</span>}</TD>
                           <TD>
                             <StatusBadge status={g.status} />
                           </TD>
@@ -306,12 +187,7 @@ export function ReceiptsView() {
                     })}
                   </tbody>
                 </Table>
-                <Pager
-                  page={data.page}
-                  pageSize={data.pageSize}
-                  total={data.total}
-                  onPage={(p) => setParams({ page: String(p) }, true)}
-                />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
               </div>
             )
           }
@@ -321,38 +197,17 @@ export function ReceiptsView() {
   );
 }
 
-const SORTABLE = {
-  number: "Number",
-  date: "Date",
-  supplier: "Supplier",
-  value: "Value",
-} as const;
+const SORTABLE = { number: "Number", date: "Date", supplier: "Supplier", value: "Value" } as const;
 
-function SortTH({
-  field,
-  sort,
-  onSort,
-  className,
-}: {
-  field: keyof typeof SORTABLE;
-  sort: string;
-  onSort: (s: string) => void;
-  className?: string;
-}) {
+function SortTH({ field, sort, onSort, className }: { field: keyof typeof SORTABLE; sort: string; onSort: (s: string) => void; className?: string }) {
   const active = sort.replace("-", "") === field;
   const desc = sort.startsWith("-");
   const Icon = !active ? ArrowUpDown : desc ? ArrowDown : ArrowUp;
   return (
-    <TH
-      className={className}
-      aria-sort={active ? (desc ? "descending" : "ascending") : "none"}
-    >
+    <TH className={className} aria-sort={active ? (desc ? "descending" : "ascending") : "none"}>
       <button
         type="button"
-        className={cn(
-          "inline-flex items-center gap-1 uppercase hover:text-foreground",
-          active && "text-foreground",
-        )}
+        className={cn("inline-flex items-center gap-1 uppercase hover:text-foreground", active && "text-foreground")}
         onClick={() => onSort(active && !desc ? `-${field}` : field)}
       >
         {SORTABLE[field]}

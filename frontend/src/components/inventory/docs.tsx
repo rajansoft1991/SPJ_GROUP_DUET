@@ -1,55 +1,18 @@
 "use client";
 
-import {
-  ChangedCell,
-  ChangedHead,
-  QtyCell,
-  QtyHead,
-} from "@/components/documents/list-columns";
+import { ChangedCell, ChangedHead, QtyCell, QtyHead } from "@/components/documents/list-columns";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
-import {
-  ArrowDown,
-  ArrowRight,
-  ArrowUp,
-  ArrowUpDown,
-  ArrowLeftRight,
-  Plus,
-  Search,
-  SlidersHorizontal,
-  X,
-} from "lucide-react";
-import {
-  DOC_KIND,
-  rupees,
-  useInventory,
-  type DocumentStatus,
-  type StockDocKind,
-  type StockDocsResponse,
-} from "@/lib/inventory";
+import { ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, ArrowLeftRight, Plus, Search, SlidersHorizontal, X } from "lucide-react";
+import { DOC_KIND, rupees, useInventory, type DocumentStatus, type StockDocKind, type StockDocsResponse } from "@/lib/inventory";
 import { cn } from "@/lib/utils";
 import { buttonClass, Button } from "@/components/ui/button";
-import {
-  EmptyState,
-  Select,
-  Table,
-  TD,
-  TH,
-  THead,
-  TR,
-} from "@/components/ui/controls";
+import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Badge, Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import {
-  formatDate,
-  InventoryPage,
-  Loaded,
-  Pager,
-  Segmented,
-  StatusBadge,
-} from "./shared";
+import { formatDate, InventoryPage, Loaded, Pager, Segmented, StatusBadge } from "./shared";
 import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
 
 type Tab = "" | DocumentStatus | "in_transit";
@@ -91,27 +54,11 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
   };
 
   const period = usePeriod(get, company.fiscalYearStart);
-  const query = new URLSearchParams({
-    status,
-    q: get("q"),
-    from: period.from,
-    to: period.to,
-    reason: get("reason"),
-    sort,
-    page: String(page),
-  });
+  const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, reason: get("reason"), sort, page: String(page) });
   if (!branchId && get("branch")) query.set("branch", get("branch"));
-  const list = useInventory<StockDocsResponse>(`${kind}s?${query}`, {
-    keepPrevious: true,
-  });
+  const list = useInventory<StockDocsResponse>(`${kind}s?${query}`, { keepPrevious: true });
 
-  const filtered = !!(
-    get("q") ||
-    period.from ||
-    period.to ||
-    get("branch") ||
-    get("reason")
-  );
+  const filtered = !!(get("q") || period.from || period.to || get("branch") || get("reason"));
   const counts = list.data?.counts;
   const Icon = kind === "transfer" ? ArrowLeftRight : SlidersHorizontal;
 
@@ -139,15 +86,7 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
           { value: "draft", label: "Drafts", count: counts?.draft },
           { value: "posted", label: "Approved", count: counts?.posted },
           { value: "cancelled", label: "Cancelled", count: counts?.cancelled },
-          ...(kind === "transfer"
-            ? [
-                {
-                  value: "in_transit" as Tab,
-                  label: "In transit",
-                  count: counts?.in_transit,
-                },
-              ]
-            : []),
+          ...(kind === "transfer" ? [{ value: "in_transit" as Tab, label: "In transit", count: counts?.in_transit }] : []),
         ]}
       />
       <Card className="overflow-hidden">
@@ -165,12 +104,7 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {kind === "adjustment" && (
-              <Select
-                aria-label="Reason"
-                className="w-48 [&_select]:h-9"
-                value={get("reason")}
-                onChange={(e) => setParams({ reason: e.target.value })}
-              >
+              <Select aria-label="Reason" className="w-48 [&_select]:h-9" value={get("reason")} onChange={(e) => setParams({ reason: e.target.value })}>
                 <option value="">Every reason</option>
                 {list.data?.reasons.map((r) => (
                   <option key={r.value} value={r.value}>
@@ -179,18 +113,9 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
                 ))}
               </Select>
             )}
-            <PeriodFilter
-              period={period}
-              fyStart={company.fiscalYearStart}
-              setParams={setParams}
-            />
+            <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
             {!branchId && company.branches.length > 1 && (
-              <Select
-                aria-label="Branch"
-                className="w-44 [&_select]:h-9"
-                value={get("branch")}
-                onChange={(e) => setParams({ branch: e.target.value })}
-              >
+              <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
                 <option value="">All branches</option>
                 {company.branches.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -206,13 +131,7 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
                 onClick={() => {
                   window.clearTimeout(timer.current);
                   setSearch("");
-                  setParams({
-                    q: "",
-                    from: "",
-                    to: "",
-                    branch: "",
-                    reason: "",
-                  });
+                  setParams({ q: "", from: "", to: "", branch: "", reason: "" });
                 }}
               >
                 <X />
@@ -224,46 +143,20 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
         <Loaded query={list} rows={6}>
           {(data) =>
             data.items.length === 0 ? (
-              <EmptyState
-                icon={<Icon />}
-                title={
-                  filtered || status
-                    ? `No ${k.noun} matches these filters`
-                    : `No ${k.title.toLowerCase()} yet`
-                }
-              >
+              <EmptyState icon={<Icon />} title={filtered || status ? `No ${k.noun} matches these filters` : `No ${k.title.toLowerCase()} yet`}>
                 {!filtered && !status && data.can.create && k.empty}
               </EmptyState>
             ) : (
-              <div
-                className={cn(
-                  list.isPlaceholderData && "opacity-60 transition-opacity",
-                )}
-              >
+              <div className={cn(list.isPlaceholderData && "opacity-60 transition-opacity")}>
                 <Table>
                   <THead>
                     <tr>
-                      <SortTH
-                        field="number"
-                        sort={sort}
-                        onSort={(s) => setParams({ sort: s })}
-                      />
-                      <SortTH
-                        field="date"
-                        sort={sort}
-                        onSort={(s) => setParams({ sort: s })}
-                      />
+                      <SortTH field="number" sort={sort} onSort={(s) => setParams({ sort: s })} />
+                      <SortTH field="date" sort={sort} onSort={(s) => setParams({ sort: s })} />
                       <TH>{kind === "transfer" ? "From → to" : "Branch"}</TH>
                       {kind === "adjustment" && <TH>Reason</TH>}
                       <TH className="text-right">Lines</TH>
-                      {data.can.cost !== false && (
-                        <SortTH
-                          field="value"
-                          sort={sort}
-                          onSort={(s) => setParams({ sort: s })}
-                          className="text-right"
-                        />
-                      )}
+                      {data.can.cost !== false && <SortTH field="value" sort={sort} onSort={(s) => setParams({ sort: s })} className="text-right" />}
                       <TH>Status</TH>
                       <QtyHead />
                       <ChangedHead />
@@ -275,35 +168,18 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
                       return (
                         <TR
                           key={d.id}
-                          className={cn(
-                            "cursor-pointer hover:bg-hover/60",
-                            d.status === "cancelled" && "text-muted-foreground",
-                          )}
+                          className={cn("cursor-pointer hover:bg-hover/60", d.status === "cancelled" && "text-muted-foreground")}
                           onClick={(e) => {
-                            if (!(e.target as HTMLElement).closest("a"))
-                              router.push(link);
+                            if (!(e.target as HTMLElement).closest("a")) router.push(link);
                           }}
                         >
                           <TD className="whitespace-nowrap">
-                            <Link
-                              href={link}
-                              className="font-medium hover:underline"
-                            >
-                              {d.number ?? (
-                                <span className="text-muted-foreground">
-                                  Draft
-                                </span>
-                              )}
+                            <Link href={link} className="font-medium hover:underline">
+                              {d.number ?? <span className="text-muted-foreground">Draft</span>}
                             </Link>
-                            {d.reference && (
-                              <div className="text-[0.75rem] text-muted-foreground">
-                                {d.reference}
-                              </div>
-                            )}
+                            {d.reference && <div className="text-[0.75rem] text-muted-foreground">{d.reference}</div>}
                           </TD>
-                          <TD className="whitespace-nowrap tabular-nums">
-                            {formatDate(d.date)}
-                          </TD>
+                          <TD className="whitespace-nowrap tabular-nums">{formatDate(d.date)}</TD>
                           <TD className="text-[0.8125rem]">
                             {d.toBranch ? (
                               <span className="inline-flex flex-wrap items-center gap-1.5">
@@ -314,32 +190,17 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
                             ) : (
                               d.branch.name
                             )}
-                            <div className="text-[0.75rem] text-muted-foreground">
-                              by {d.createdBy}
-                            </div>
+                            <div className="text-[0.75rem] text-muted-foreground">by {d.createdBy}</div>
                           </TD>
-                          {kind === "adjustment" && (
-                            <TD className="text-[0.8125rem]">
-                              {d.reasonLabel}
-                            </TD>
-                          )}
+                          {kind === "adjustment" && <TD className="text-[0.8125rem]">{d.reasonLabel}</TD>}
                           <TD className="text-right tabular-nums">{d.lines}</TD>
                           {data.can.cost !== false && (
-                            <TD
-                              className={cn(
-                                "text-right font-medium tabular-nums",
-                                d.value.startsWith("-") && "text-destructive",
-                              )}
-                            >
-                              {rupees(d.value)}
-                            </TD>
+                            <TD className={cn("text-right font-medium tabular-nums", d.value.startsWith("-") && "text-destructive")}>{rupees(d.value)}</TD>
                           )}
                           <TD>
                             <span className="inline-flex flex-wrap gap-1.5">
                               <StatusBadge status={d.status} />
-                              {d.inTransit && (
-                                <Badge tone="warning">In transit</Badge>
-                              )}
+                              {d.inTransit && <Badge tone="warning">In transit</Badge>}
                             </span>
                           </TD>
                           <QtyCell quantity={d.quantity} />
@@ -349,12 +210,7 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
                     })}
                   </tbody>
                 </Table>
-                <Pager
-                  page={data.page}
-                  pageSize={data.pageSize}
-                  total={data.total}
-                  onPage={(p) => setParams({ page: String(p) }, true)}
-                />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
               </div>
             )
           }
@@ -384,16 +240,10 @@ function SortTH({
   const desc = sort.startsWith("-");
   const Icon = !active ? ArrowUpDown : desc ? ArrowDown : ArrowUp;
   return (
-    <TH
-      className={className}
-      aria-sort={active ? (desc ? "descending" : "ascending") : "none"}
-    >
+    <TH className={className} aria-sort={active ? (desc ? "descending" : "ascending") : "none"}>
       <button
         type="button"
-        className={cn(
-          "inline-flex items-center gap-1 uppercase hover:text-foreground",
-          active && "text-foreground",
-        )}
+        className={cn("inline-flex items-center gap-1 uppercase hover:text-foreground", active && "text-foreground")}
         onClick={() => onSort(active && !desc ? `-${field}` : field)}
       >
         {SORTABLE[field]}

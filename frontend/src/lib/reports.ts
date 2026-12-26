@@ -56,12 +56,7 @@ export type MovementRow = {
   value: string;
 };
 
-export type MovementReport = {
-  from: string;
-  to: string;
-  rows: MovementRow[];
-  value: string;
-};
+export type MovementReport = { from: string; to: string; rows: MovementRow[]; value: string };
 
 export type AgeingRow = {
   itemId: string;
@@ -74,13 +69,7 @@ export type AgeingRow = {
   bands: { quantity: string; value: string }[];
 };
 
-export type AgeingReport = {
-  asOf: string;
-  labels: string[];
-  rows: AgeingRow[];
-  bands: string[];
-  value: string;
-};
+export type AgeingReport = { asOf: string; labels: string[]; rows: AgeingRow[]; bands: string[]; value: string };
 
 export type InventoryView = "movement" | "ageing";
 

@@ -2,15 +2,7 @@
 
 import type { UnitQty } from "@/lib/documents";
 import type { BusinessTypeOption } from "./form-context";
-import {
-  useModuleCall,
-  useModuleQuery,
-  type Address,
-  type DocumentStatus,
-  type State,
-  type CallOpts,
-  type QueryOpts,
-} from "./documents";
+import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type State, type CallOpts, type QueryOpts } from "./documents";
 
 export * from "./documents";
 
@@ -46,17 +38,12 @@ export const ORDER_KINDS: Record<OrderKindKey, OrderKind> = {
     title: "Quotations",
     singular: "Quotation",
     noun: "quotation",
-    description:
-      "Price offers to customers. Once the customer agrees, turn an approved quotation into a sales order.",
+    description: "Price offers to customers. Once the customer agrees, turn an approved quotation into a sales order.",
     party: "Customer",
     partyHeading: "Quote to",
     untilLabel: "Valid until",
     untilShort: "Valid till",
-    next: {
-      noun: "sales order",
-      button: "Make sales order",
-      href: (id) => `sales/orders/${id}`,
-    },
+    next: { noun: "sales order", button: "Make sales order", href: (id) => `sales/orders/${id}` },
   },
   sales_order: {
     key: "sales_order",
@@ -66,17 +53,12 @@ export const ORDER_KINDS: Record<OrderKindKey, OrderKind> = {
     title: "Sales orders",
     singular: "Sales order",
     noun: "sales order",
-    description:
-      "Orders confirmed by customers. When the goods go out, turn an approved order into a sales invoice.",
+    description: "Orders confirmed by customers. When the goods go out, turn an approved order into a sales invoice.",
     party: "Customer",
     partyHeading: "Order from",
     untilLabel: "Delivery by",
     untilShort: "Deliver by",
-    next: {
-      noun: "sales invoice",
-      button: "Make invoice",
-      href: (id) => `sales/invoices/${id}`,
-    },
+    next: { noun: "sales invoice", button: "Make invoice", href: (id) => `sales/invoices/${id}` },
   },
   purchase_order: {
     key: "purchase_order",
@@ -86,23 +68,17 @@ export const ORDER_KINDS: Record<OrderKindKey, OrderKind> = {
     title: "Purchase orders",
     singular: "Purchase order",
     noun: "purchase order",
-    description:
-      "Orders placed with suppliers. When the supplier's invoice arrives, turn an approved order into a purchase bill.",
+    description: "Orders placed with suppliers. When the supplier's invoice arrives, turn an approved order into a purchase bill.",
     party: "Supplier",
     partyHeading: "Order to",
     untilLabel: "Expected by",
     untilShort: "Expected",
-    next: {
-      noun: "purchase bill",
-      button: "Make bill",
-      href: (id) => `purchase/bills/${id}`,
-    },
+    next: { noun: "purchase bill", button: "Make bill", href: (id) => `purchase/bills/${id}` },
   },
 };
 
 /** Where a page of this kind lives, relative to the company: sales/quotations/123/edit. */
-export const orderHref = (k: OrderKind, rest = "") =>
-  `${k.module}/${k.path}${rest ? `/${rest}` : ""}`;
+export const orderHref = (k: OrderKind, rest = "") => `${k.module}/${k.path}${rest ? `/${rest}` : ""}`;
 
 export type OrderTab = "" | DocumentStatus | "open" | "converted";
 
@@ -167,17 +143,7 @@ export type OrderLine = {
   total: string;
 };
 
-export type DocLink = {
-  type:
-    | "quotation"
-    | "sales_order"
-    | "sales_invoice"
-    | "purchase_bill"
-    | "goods_receipt";
-  id: string;
-  number: string | null;
-  status: string;
-};
+export type DocLink = { type: "quotation" | "sales_order" | "sales_invoice" | "purchase_bill" | "goods_receipt"; id: string; number: string | null; status: string };
 
 export type Order = {
   id: string;
@@ -217,42 +183,17 @@ export type Order = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
-  can: {
-    edit: boolean;
-    delete: boolean;
-    approve: boolean;
-    cancel: boolean;
-    print: boolean;
-    convert: boolean;
-    receive?: boolean;
-  };
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; convert: boolean; receive?: boolean };
 };
 
 export type OrderPrint = {
   order: Order;
-  company: {
-    legalName: string;
-    gstin: string;
-    address: Record<string, string>;
-  };
-  branch: {
-    name: string;
-    address: Record<string, string>;
-    stateCode: string;
-    state: string;
-  };
+  company: { legalName: string; gstin: string; address: Record<string, string> };
+  branch: { name: string; address: Record<string, string>; stateCode: string; state: string };
 };
 
 export type OrderOptions = {
-  branches: {
-    id: string;
-    code: string;
-    name: string;
-    stateCode: string;
-    canCreate: boolean;
-    canEdit: boolean;
-    types: string[];
-  }[];
+  branches: { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean; types: string[] }[];
   businessTypes: BusinessTypeOption[];
   /** The operational scope rule is switched on at the server (OPERATIONAL_SCOPE=enforce). */
   enforced: boolean;
@@ -261,34 +202,18 @@ export type OrderOptions = {
   today: string;
 };
 
-export type ItemOption = {
-  id: string;
-  code: string;
-  name: string;
-  hsn: string;
-  unit: string;
-  rate: string;
-  gstRate: string;
-};
+export type ItemOption = { id: string; code: string; name: string; hsn: string; unit: string; rate: string; gstRate: string };
 
 /** Reads an order endpoint: path is under the kind, like "123" or "options". */
 export function useOrders<T>(k: OrderKind, path: string, opts: QueryOpts = {}) {
-  return useModuleQuery<T>(
-    k.module,
-    !path ? k.path : path.startsWith("?") ? k.path + path : `${k.path}/${path}`,
-    opts,
-  );
+  return useModuleQuery<T>(k.module, !path ? k.path : path.startsWith("?") ? k.path + path : `${k.path}/${path}`, opts);
 }
 
 export function useOrdersCall(k: OrderKind, opts: CallOpts = {}) {
   const { call, refresh } = useModuleCall(k.module, opts);
   return {
-    call: <T>(
-      path: string,
-      method: "POST" | "PUT" | "DELETE",
-      body?: unknown,
-      headers?: Record<string, string>,
-    ) => call<T>(path ? `${k.path}/${path}` : k.path, method, body, headers),
+    call: <T,>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown, headers?: Record<string, string>) =>
+      call<T>(path ? `${k.path}/${path}` : k.path, method, body, headers),
     refresh,
   };
 }

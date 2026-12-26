@@ -22,38 +22,22 @@ const SCOPED_ACTIONS = new Set<Action>(["CREATE", "EDIT", "APPROVE", "IMPORT"]);
  * a right that comes only from a category, sub-category or type grant offers no button there.
  * Viewing, printing and reports are never narrowed by it.
  */
-export function can(
-  p: PermissionsResponse | undefined,
-  resource: string,
-  action: Action,
-  branchId?: string | null,
-) {
+export function can(p: PermissionsResponse | undefined, resource: string, action: Action, branchId?: string | null) {
   if (!p) return false;
-  const scoped =
-    p.operationalScope === "enforce" &&
-    SCOPED_RESOURCES.has(resource) &&
-    SCOPED_ACTIONS.has(action);
+  const scoped = p.operationalScope === "enforce" && SCOPED_RESOURCES.has(resource) && SCOPED_ACTIONS.has(action);
   const wide = scoped ? p.scopedPermissions : p.permissions;
   const byBranch = scoped ? p.scopedBranchPermissions : p.branchPermissions;
   if (wide?.[resource]?.includes(action)) return true;
   if (branchId) return !!byBranch?.[branchId]?.[resource]?.includes(action);
-  return Object.values(byBranch ?? {}).some((m) =>
-    m[resource]?.includes(action),
-  );
+  return Object.values(byBranch ?? {}).some((m) => m[resource]?.includes(action));
 }
 
-export function moduleEnabled(
-  p: PermissionsResponse | undefined,
-  module: string,
-) {
+export function moduleEnabled(p: PermissionsResponse | undefined, module: string) {
   return !!p?.modules.includes(module);
 }
 
 /** Actions allowed on a resource: company-wide, plus any extra ones limited to branches. */
-export function actionsFor(
-  p: PermissionsResponse | undefined,
-  resource: string,
-) {
+export function actionsFor(p: PermissionsResponse | undefined, resource: string) {
   const companyWide = new Set<Action>(p?.permissions[resource] ?? []);
   const byBranch: Record<string, Action[]> = {};
   for (const [branch, map] of Object.entries(p?.branchPermissions ?? {})) {

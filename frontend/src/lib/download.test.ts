@@ -16,11 +16,7 @@ function blobResponse(name = "sales.csv") {
 }
 
 function fail(status: number, code = "error") {
-  return {
-    ok: false,
-    status,
-    json: async () => ({ error: { code, message: "refused" } }),
-  };
+  return { ok: false, status, json: async () => ({ error: { code, message: "refused" } }) };
 }
 
 function trackDownload() {
@@ -33,17 +29,14 @@ function trackDownload() {
     },
     revokeObjectURL: () => {},
   });
-  const click = vi
-    .spyOn(HTMLAnchorElement.prototype, "click")
-    .mockImplementation(function (this: HTMLAnchorElement) {
-      clicks.push(this.download);
-    });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    clicks.push(this.download);
+  });
   return { created, clicks, click };
 }
 
 it("refreshes the session once and retries a file download", async () => {
-  const send = vi
-    .fn()
+  const send = vi.fn()
     .mockResolvedValueOnce(fail(401))
     .mockResolvedValueOnce({ ok: true, status: 200 })
     .mockResolvedValueOnce(blobResponse());
@@ -62,15 +55,12 @@ it("refreshes the session once and retries a file download", async () => {
 });
 
 it("does not download when refresh is refused", async () => {
-  const send = vi
-    .fn()
+  const send = vi.fn()
     .mockResolvedValueOnce(fail(401, "session_ended"))
     .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) });
   vi.stubGlobal("fetch", send);
   const track = trackDownload();
-  await expect(
-    downloadFile("/c/firm/sales/invoices/export", "branch-1"),
-  ).rejects.toThrow(/download failed|session|refused/i);
+  await expect(downloadFile("/c/firm/sales/invoices/export", "branch-1")).rejects.toThrow(/download failed|session|refused/i);
   expect(send.mock.calls.map((c) => c[0])).toEqual([
     "/api/v1/c/firm/sales/invoices/export",
     "/api/v1/auth/refresh",
@@ -80,16 +70,13 @@ it("does not download when refresh is refused", async () => {
 });
 
 it("does not loop when the retried download is still unauthorized", async () => {
-  const send = vi
-    .fn()
+  const send = vi.fn()
     .mockResolvedValueOnce(fail(401))
     .mockResolvedValueOnce({ ok: true, status: 200 })
     .mockResolvedValueOnce(fail(401, "session_ended"));
   vi.stubGlobal("fetch", send);
   const track = trackDownload();
-  await expect(
-    downloadFile("/c/firm/sales/invoices/export", null),
-  ).rejects.toThrow();
+  await expect(downloadFile("/c/firm/sales/invoices/export", null)).rejects.toThrow();
   expect(send.mock.calls.map((c) => c[0])).toEqual([
     "/api/v1/c/firm/sales/invoices/export",
     "/api/v1/auth/refresh",
@@ -102,12 +89,8 @@ it("does not refresh or download a revoked 403", async () => {
   const send = vi.fn().mockResolvedValueOnce(fail(403, "forbidden"));
   vi.stubGlobal("fetch", send);
   const track = trackDownload();
-  await expect(
-    downloadFile("/c/firm/sales/invoices/export", "branch-1"),
-  ).rejects.toThrow();
-  expect(send.mock.calls.map((c) => c[0])).toEqual([
-    "/api/v1/c/firm/sales/invoices/export",
-  ]);
+  await expect(downloadFile("/c/firm/sales/invoices/export", "branch-1")).rejects.toThrow();
+  expect(send.mock.calls.map((c) => c[0])).toEqual(["/api/v1/c/firm/sales/invoices/export"]);
   expect(track.created).toEqual([]);
   expect(track.clicks).toEqual([]);
 });
@@ -120,14 +103,8 @@ it("shares one refresh across simultaneous unauthorized downloads and keeps each
       return { ok: true, status: 200 };
     }
     const headers = (init?.headers ?? {}) as Record<string, string>;
-    if (!(send.mock.calls.filter((c) => c[0] === url).length > 1))
-      return fail(401);
-    return {
-      ...blobResponse(headers["X-Branch-ID"] + ".csv"),
-      headers: {
-        get: () => `attachment; filename="${headers["X-Branch-ID"]}.csv"`,
-      },
-    };
+    if (!(send.mock.calls.filter((c) => c[0] === url).length > 1)) return fail(401);
+    return { ...blobResponse(headers["X-Branch-ID"] + ".csv"), headers: { get: () => `attachment; filename="${headers["X-Branch-ID"]}.csv"` } };
   });
   vi.stubGlobal("fetch", send);
   const track = trackDownload();
@@ -137,25 +114,7 @@ it("shares one refresh across simultaneous unauthorized downloads and keeps each
   ]);
   expect(refreshCalls).toBe(1);
   expect(track.created).toHaveLength(2);
-  const retries = send.mock.calls.filter(
-    (c) =>
-      String(c[0]).includes("/export") &&
-      send.mock.calls.filter((x) => x[0] === c[0]).length > 1,
-  );
-  expect(
-    retries.some(
-      (c) =>
-        ((c[1] as RequestInit).headers as Record<string, string>)[
-          "X-Branch-ID"
-        ] === "branch-a",
-    ),
-  ).toBe(true);
-  expect(
-    retries.some(
-      (c) =>
-        ((c[1] as RequestInit).headers as Record<string, string>)[
-          "X-Branch-ID"
-        ] === "branch-b",
-    ),
-  ).toBe(true);
+  const retries = send.mock.calls.filter((c) => String(c[0]).includes("/export") && send.mock.calls.filter((x) => x[0] === c[0]).length > 1);
+  expect(retries.some((c) => ((c[1] as RequestInit).headers as Record<string, string>)["X-Branch-ID"] === "branch-a")).toBe(true);
+  expect(retries.some((c) => ((c[1] as RequestInit).headers as Record<string, string>)["X-Branch-ID"] === "branch-b")).toBe(true);
 });

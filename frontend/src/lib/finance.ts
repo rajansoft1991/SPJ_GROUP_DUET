@@ -1,13 +1,6 @@
 "use client";
 
-import {
-  formatAmount,
-  useModuleCall,
-  useModuleQuery,
-  type DocumentStatus,
-  type CallOpts,
-  type QueryOpts,
-} from "./documents";
+import { formatAmount, useModuleCall, useModuleQuery, type DocumentStatus, type CallOpts, type QueryOpts } from "./documents";
 
 export * from "./documents";
 
@@ -95,10 +88,7 @@ export const SOURCE_LABEL: Record<Source, string> = {
 };
 
 /** Where the document that posted an entry opens. */
-export const SOURCE_PATH: Record<
-  Exclude<Source, "manual" | "contra" | "refund">,
-  (id: string) => string
-> = {
+export const SOURCE_PATH: Record<Exclude<Source, "manual" | "contra" | "refund">, (id: string) => string> = {
   "sales.invoice": (id) => `sales/invoices/${id}`,
   "purchase.bill": (id) => `purchase/bills/${id}`,
   "inventory.stock_adjustment": (id) => `inventory/adjustments/${id}`,
@@ -153,13 +143,7 @@ export type AccountLedgerResponse = {
   can: { download: boolean; journal: boolean };
 };
 
-export type Party = {
-  id: string;
-  code: string;
-  name: string;
-  gstin: string;
-  active: boolean;
-};
+export type Party = { id: string; code: string; name: string; gstin: string; active: boolean };
 
 export type JournalRow = {
   id: string;
@@ -222,12 +206,7 @@ export type DayBookOrder = {
 export type DayBook = {
   from: string;
   to: string;
-  days: {
-    date: string;
-    debit: string;
-    credit: string;
-    entries: DayBookEntry[];
-  }[];
+  days: { date: string; debit: string; credit: string; entries: DayBookEntry[] }[];
   entries: number;
   debit: string;
   credit: string;
@@ -242,12 +221,7 @@ export type DayBook = {
   ordersLimit?: number;
 };
 
-export type DayBookResponse = {
-  report: DayBook;
-  branches: BranchRef[];
-  today: string;
-  can: { download: boolean };
-};
+export type DayBookResponse = { report: DayBook; branches: BranchRef[]; today: string; can: { download: boolean } };
 
 export type JournalLine = {
   lineNo: number;
@@ -303,24 +277,12 @@ export type Journal = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
-  can: {
-    edit: boolean;
-    delete: boolean;
-    approve: boolean;
-    cancel: boolean;
-    print: boolean;
-    ledger: boolean;
-    source: boolean;
-  };
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; ledger: boolean; source: boolean };
 };
 
 export type JournalPrint = {
   entry: Journal;
-  company: {
-    legalName: string;
-    gstin: string;
-    address: Record<string, string>;
-  };
+  company: { legalName: string; gstin: string; address: Record<string, string> };
 };
 
 export type AccountOption = {
@@ -336,13 +298,7 @@ export type AccountOption = {
 };
 
 export type JournalOptions = {
-  branches: {
-    id: string;
-    code: string;
-    name: string;
-    canCreate: boolean;
-    canEdit: boolean;
-  }[];
+  branches: { id: string; code: string; name: string; canCreate: boolean; canEdit: boolean }[];
   accounts: AccountOption[];
   today: string;
   headOffice: { id: string; code: string; name: string } | null;
@@ -354,10 +310,7 @@ export type JournalOptions = {
 export type PaymentKind = "receipt" | "payment";
 export type PaymentMode = "transfer" | "upi" | "cheque" | "cash" | "card";
 
-export const KIND_LABEL: Record<PaymentKind, string> = {
-  receipt: "Receipt",
-  payment: "Payment",
-};
+export const KIND_LABEL: Record<PaymentKind, string> = { receipt: "Receipt", payment: "Payment" };
 
 export type PaymentRow = {
   id: string;
@@ -437,13 +390,7 @@ export type Payment = {
   unallocated: string;
   /** Paid back by approved refund vouchers (DUET-FIX 03). */
   refunded?: string;
-  refunds?: {
-    id: string;
-    number: string;
-    date: string;
-    status: DocumentStatus;
-    amount: string;
-  }[];
+  refunds?: { id: string; number: string; date: string; status: DocumentStatus; amount: string }[];
   entryId: string | null;
   reversalId: string | null;
   printCount: number;
@@ -460,44 +407,18 @@ export type Payment = {
   /** The day the cancellation took effect, when its reversal posts; empty for one reversed on its own date. */
   cancelDate: string;
   bounced: boolean;
-  can: {
-    edit: boolean;
-    delete: boolean;
-    approve: boolean;
-    cancel: boolean;
-    allocate: boolean;
-    print: boolean;
-    journal: boolean;
-  };
+  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; allocate: boolean; print: boolean; journal: boolean };
 };
 
 export type PaymentOptions = {
-  branches: {
-    id: string;
-    code: string;
-    name: string;
-    canCreate: boolean;
-    canEdit: boolean;
-  }[];
-  accounts: {
-    id: string;
-    code: string;
-    name: string;
-    cash: boolean;
-    ownerBranchId?: string | null;
-  }[];
+  branches: { id: string; code: string; name: string; canCreate: boolean; canEdit: boolean }[];
+  accounts: { id: string; code: string; name: string; cash: boolean; ownerBranchId?: string | null }[];
   modes: { value: PaymentMode; label: string }[];
   today: string;
   tdsSections: TDSSection[];
 };
 
-export type TDSSection = {
-  code: string;
-  label: string;
-  reference: string;
-  rate: string;
-  threshold: string;
-};
+export type TDSSection = { code: string; label: string; reference: string; rate: string; threshold: string };
 
 /** Tax at a rate in hundredths of a percent on a base in paise, rounded to the rupee. */
 export function tdsOn(base: bigint, rate: bigint) {
@@ -524,14 +445,7 @@ export type TDSResponse = {
   from: string;
   to: string;
   rows: TDSRow[];
-  totals: {
-    section: string;
-    label: string;
-    payments: number;
-    base: string;
-    tds: string;
-    noPan: number;
-  }[];
+  totals: { section: string; label: string; payments: number; base: string; tds: string; noPan: number }[];
   total: string;
   sections: TDSSection[];
   can: { download: boolean };
@@ -559,25 +473,14 @@ export type OpenDocuments = {
 
 export type PaymentPrint = {
   payment: Payment;
-  company: {
-    legalName: string;
-    gstin: string;
-    address: Record<string, string>;
-  };
+  company: { legalName: string; gstin: string; address: Record<string, string> };
   party: { gstin: string; address: Record<string, string>; state: string };
   branchAddress: Record<string, string>;
 };
 
 // ---------- Statements ----------
 
-export type StatementAccount = {
-  id: string;
-  code: string;
-  name: string;
-  debit?: string;
-  credit?: string;
-  amount?: string;
-};
+export type StatementAccount = { id: string; code: string; name: string; debit?: string; credit?: string; amount?: string };
 
 export type StatementGroup = {
   code: string;
@@ -589,13 +492,7 @@ export type StatementGroup = {
   accounts: StatementAccount[];
 };
 
-export type TrialBalance = {
-  asOf: string;
-  groups: StatementGroup[];
-  debit: string;
-  credit: string;
-  balanced: boolean;
-};
+export type TrialBalance = { asOf: string; groups: StatementGroup[]; debit: string; credit: string; balanced: boolean };
 
 export type ProfitLoss = {
   from: string;
@@ -645,9 +542,7 @@ export function useFinanceCall(opts: CallOpts = {}) {
 
 /** Reads a financial statement: /reports/finance/{path}. */
 export function useStatement<T>(path: string) {
-  return useModuleQuery<StatementResponse<T>>("reports", `finance/${path}`, {
-    keepPrevious: true,
-  });
+  return useModuleQuery<StatementResponse<T>>("reports", `finance/${path}`, { keepPrevious: true });
 }
 
 // ---------- Money ----------
@@ -657,9 +552,7 @@ const isNeg = (v: string) => v.startsWith("-") && /[1-9]/.test(v);
 /** A signed balance (debits less credits) as "12,500.00 Dr" or "3,000.00 Cr"; "0.00" for nil. */
 export function drCr(balance: string) {
   if (!/[1-9]/.test(balance)) return "0.00";
-  return isNeg(balance)
-    ? `${formatAmount(balance.slice(1))} Cr`
-    : `${formatAmount(balance)} Dr`;
+  return isNeg(balance) ? `${formatAmount(balance.slice(1))} Cr` : `${formatAmount(balance)} Dr`;
 }
 
 /** Whether a balance sits on the side its nature normally has: assets and expenses debit, the rest credit. */
@@ -676,8 +569,7 @@ export function rupees(v: string | bigint) {
 }
 
 /** Blank for a zero amount, so a debit/credit table shows only the side used. */
-export const amountOrBlank = (v: string | undefined) =>
-  v && /[1-9]/.test(v) ? formatAmount(v) : "";
+export const amountOrBlank = (v: string | undefined) => (v && /[1-9]/.test(v) ? formatAmount(v) : "");
 
 export const NATURE_LABEL: Record<Nature, string> = {
   asset: "Assets",
@@ -743,13 +635,7 @@ export type BankResponse = {
   lines: BankLine[];
   truncated: boolean;
   history: Reconciliation[];
-  can: {
-    clear: boolean;
-    save: boolean;
-    download: boolean;
-    journal: boolean;
-    import: boolean;
-  };
+  can: { clear: boolean; save: boolean; download: boolean; journal: boolean; import: boolean };
 };
 
 export type StatementMatch = {
@@ -803,21 +689,9 @@ export type ClosingResponse = {
   /** The last day of the latest closed year: nothing on or before it can be posted. */
   lockedThrough: string | null;
   /** The year that can be closed now, with the profit the closing would move; null when none has ended. */
-  next: {
-    fiscalYear: string;
-    label: string;
-    start: string;
-    end: string;
-    profit: string;
-  } | null;
+  next: { fiscalYear: string; label: string; start: string; end: string; profit: string } | null;
   latestClosed: string | null;
-  drafts: {
-    kind: string;
-    label: string;
-    count: number;
-    path: string;
-    filter: string;
-  }[];
+  drafts: { kind: string; label: string; count: number; path: string; filter: string }[];
   branches: { branch: string; profit: string }[];
   history: {
     id: string;
@@ -836,13 +710,7 @@ export type ClosingResponse = {
 
 // ---------- GST returns ----------
 
-export type GSTAmounts = {
-  taxable: string;
-  igst: string;
-  cgst: string;
-  sgst: string;
-  cess: string;
-};
+export type GSTAmounts = { taxable: string; igst: string; cgst: string; sgst: string; cess: string };
 export type GSTInvoice = {
   gstin?: string;
   name?: string;
@@ -856,12 +724,7 @@ export type GSTInvoice = {
   rows: ({ rate: string } & GSTAmounts)[];
 };
 /** A credit note in GSTR-1 table 9B, with the invoice it reduces. */
-export type GSTNote = GSTInvoice & {
-  noteType: "C" | "D";
-  origNumber: string;
-  origDate: string;
-  urType?: "B2CL" | "EXPWP" | "EXPWOP";
-};
+export type GSTNote = GSTInvoice & { noteType: "C" | "D"; origNumber: string; origDate: string; urType?: "B2CL" | "EXPWP" | "EXPWOP" };
 
 export type GSTR3BRow = { key: string; label: string } & GSTAmounts;
 
@@ -874,87 +737,31 @@ export type GSTResponse = {
   gstin: string;
   branches: string[];
   /** DUET-FIX 07: one entry per GST registration (state and GSTIN); historical when only documents carry it. */
-  states: {
-    code: string;
-    name: string;
-    gstin: string;
-    branches: string[];
-    historical?: boolean;
-  }[];
+  states: { code: string; name: string; gstin: string; branches: string[]; historical?: boolean }[];
   /** Documents of the month with no known registration: listed, counted nowhere, and they hold the final return. */
-  exceptions?: {
-    kind: string;
-    number: string;
-    date: string;
-    branch: string;
-    reason: string;
-  }[];
+  exceptions?: { kind: string; number: string; date: string; branch: string; reason: string }[];
   /** True when the CSV and JSON may be downloaded as the final return. */
   final?: boolean;
   gstr1: {
     b2b: GSTInvoice[];
     b2cl: GSTInvoice[];
-    b2cs: ({
-      pos: string;
-      posName: string;
-      inter: boolean;
-      rate: string;
-    } & GSTAmounts)[];
+    b2cs: ({ pos: string; posName: string; inter: boolean; rate: string } & GSTAmounts)[];
     exports: GSTInvoice[];
     cdnr: GSTNote[];
     cdnur: GSTNote[];
-    nil: {
-      description: string;
-      nilRated: string;
-      exempted: string;
-      nonGst: string;
-    }[];
-    hsn: Record<
-      "b2b" | "b2c",
-      ({
-        hsn: string;
-        unit: string;
-        rate: string;
-        quantity: string;
-        value: string;
-      } & GSTAmounts)[]
-    >;
-    docs: {
-      nature: string;
-      series: string;
-      from: string;
-      to: string;
-      total: number;
-      cancelled: number;
-      net: number;
-    }[];
-    summary: Record<
-      "b2b" | "b2cl" | "b2cs" | "exports" | "nil" | "cdnr" | "cdnur",
-      { count: number } & GSTAmounts
-    >;
+    nil: { description: string; nilRated: string; exempted: string; nonGst: string }[];
+    hsn: Record<"b2b" | "b2c", ({ hsn: string; unit: string; rate: string; quantity: string; value: string } & GSTAmounts)[]>;
+    docs: { nature: string; series: string; from: string; to: string; total: number; cancelled: number; net: number }[];
+    summary: Record<"b2b" | "b2cl" | "b2cs" | "exports" | "nil" | "cdnr" | "cdnur", { count: number } & GSTAmounts>;
   };
   gstr3b: {
     outward: GSTR3BRow[];
-    interStateUnregistered: {
-      pos: string;
-      posName: string;
-      taxable: string;
-      igst: string;
-    }[];
+    interStateUnregistered: { pos: string; posName: string; taxable: string; igst: string }[];
     itc: GSTR3BRow[];
     itcReversed: GSTR3BRow[];
     netItc: GSTAmounts;
     inwardExempt: { label: string; inter: string; intra: string }[];
-    payment: {
-      head: string;
-      payable: string;
-      byIgst: string;
-      byCgst: string;
-      bySgst: string;
-      cash: string;
-      rcm: string;
-      cashTotal: string;
-    }[];
+    payment: { head: string; payable: string; byIgst: string; byCgst: string; bySgst: string; cash: string; rcm: string; cashTotal: string }[];
     /** Credit left in the electronic credit ledger from earlier months, the state's opening credit included. */
     broughtForward: GSTAmounts;
     creditLeft: GSTAmounts;
@@ -963,19 +770,10 @@ export type GSTResponse = {
   due: { gstr1: string; gstr3b: string };
   today: string;
   /** Credit in the state's electronic credit ledger when its returns started here, at the start of month. */
-  openingCredit: {
-    month: string;
-    igst: string;
-    cgst: string;
-    sgst: string;
-    updatedBy: string;
-    updatedAt: string;
-  } | null;
+  openingCredit: { month: string; igst: string; cgst: string; sgst: string; updatedBy: string; updatedAt: string } | null;
   can: { download: boolean; editOpening: boolean };
 };
 
 export function useGST(query: string) {
-  return useModuleQuery<GSTResponse>("reports", `gst?${query}`, {
-    keepPrevious: true,
-  });
+  return useModuleQuery<GSTResponse>("reports", `gst?${query}`, { keepPrevious: true });
 }

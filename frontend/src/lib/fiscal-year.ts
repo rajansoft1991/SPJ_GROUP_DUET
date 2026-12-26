@@ -29,13 +29,9 @@ export function saveFiscalYear(companyId: string, fy: string) {
 }
 
 /** First and last day of a working year label such as 2627, or 2026 when the year starts in January. */
-export function workingYearBounds(
-  fy: string,
-  startMonth: number,
-): { min: string; max: string } | null {
+export function workingYearBounds(fy: string, startMonth: number): { min: string; max: string } | null {
   if (!/^\d{4}$/.test(fy) || startMonth < 1 || startMonth > 12) return null;
-  const startYear =
-    startMonth === 1 ? Number(fy) : 2000 + Number(fy.slice(0, 2));
+  const startYear = startMonth === 1 ? Number(fy) : 2000 + Number(fy.slice(0, 2));
   if (!Number.isInteger(startYear) || startYear < 2008) return null;
   const pad = (n: number) => String(n).padStart(2, "0");
   const min = `${startYear}-${pad(startMonth)}-01`;
@@ -46,24 +42,12 @@ export function workingYearBounds(
 }
 
 /** Date limits for the year chosen for this company. */
-export function formYearDates(
-  companyId: string,
-  today: string,
-  startMonth: number,
-): { min: string; max: string } {
-  return entryDateLimits(
-    today,
-    workingFiscalYear() ?? loadFiscalYear(companyId),
-    startMonth,
-  );
+export function formYearDates(companyId: string, today: string, startMonth: number): { min: string; max: string } {
+  return entryDateLimits(today, workingFiscalYear() ?? loadFiscalYear(companyId), startMonth);
 }
 
 /** Date limits for a voucher: the chosen year, never after today, and never before 2008. */
-export function entryDateLimits(
-  today: string,
-  fy: string | null,
-  startMonth: number,
-): { min: string; max: string } {
+export function entryDateLimits(today: string, fy: string | null, startMonth: number): { min: string; max: string } {
   const books = "2008-01-01";
   const year = fy ? workingYearBounds(fy, startMonth) : null;
   const min = year && year.min > books ? year.min : books;
