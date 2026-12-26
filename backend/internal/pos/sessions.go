@@ -206,10 +206,17 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request) {
 		if err := opscope.CheckReady(q.ctx, tx, q.company, branch, "This store"); err != nil {
 			return err
 		}
+		// One cashier at one store opens one session. The lock makes the check and the insert one step.
+		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2, 0))`, branch.String(), q.p.UserID.String()); err != nil {
+			return err
+		}
 		var openID uuid.UUID
-		var open string
-		err := tx.QueryRow(q.ctx, `SELECT id, session_no FROM pos_sessions WHERE branch_id = $1 AND opened_by = $2 AND status = 'open'`, branch, q.p.UserID).Scan(&openID, &open)
+		var open, openCash string
+		err := tx.QueryRow(q.ctx, `SELECT id, session_no, opening_cash::text FROM pos_sessions WHERE branch_id = $1 AND opened_by = $2 AND status = 'open'`, branch, q.p.UserID).Scan(&openID, &open, &openCash)
 		if err == nil {
+			if openCash != tax.Money(cash) {
+				return conflict("opening_cash_differs", "This store already has your open cash session with a different opening cash. Close it, or open again with the same opening cash.")
+			}
 			// A lost reply retries the same open: return the session the first request made.
 			id, no, replay = openID, open, true
 			return nil
