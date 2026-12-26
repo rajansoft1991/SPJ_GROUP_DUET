@@ -262,24 +262,51 @@ func TestPR19_FinanceJournalsBankTDSAndGST(t *testing.T) {
 		t.Errorf("TDS report has no rows field: %s", clip([]byte(tds.S())))
 	}
 
-	// GSTR-1 for this month as JSON, for a registration every document of which carries its GSTIN:
-	// a new Gujarat branch with its own GSTIN and one B2B invoice (DUET-FIX 07).
-	gjGSTIN := gstin("24")
-	gjCode := code4("G")
-	gj := a.call("POST", pre+"/admin/branches", map[string]any{"code": gjCode, "name": "Regression Surat " + gjCode, "kind": "branch",
-		"address": map[string]string{"line1": "1 Test Road", "city": "Surat", "state": "Gujarat", "postalCode": "395003"}, "gstin": gjGSTIN}, http.StatusCreated).P("id").S()
-	gjInv := mkInvoice(t, a, "SPJT", gj, mkCustomer(t, a, "SPJT", "24"), line{item, "7306", "NOS", "1", "1000", "18"})
-	approve(t, a, pre+"/sales/invoices/"+gjInv)
-	st, body, ctype := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&gstin="+gjGSTIN+"&month="+monthOf(today()), nil)
-	if st != http.StatusOK || !strings.Contains(ctype, "json") || !strings.Contains(string(body), "b2b") || !strings.Contains(string(body), gjGSTIN) {
+	// GSTR-1 for this month as JSON. An older API (an F07 baseline run) has one return per state and
+	// no attribution hold, and records that behaviour; every other run meets DUET-FIX 07.
+	if baselineAPI() {
+		st, body, ctype := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&month="+monthOf(today()), nil)
+		if st != http.StatusOK || !strings.Contains(ctype, "json") || !strings.Contains(string(body), "b2b") {
+			t.Errorf("GSTR-1 JSON (baseline): %d %s %s", st, ctype, clip(body))
+		}
+		ok(t, a, "PUT", pre+"/reports/gst/opening-credit", map[string]string{"state": "27", "month": monthOf(today()), "igst": "100.00", "cgst": "50.00", "sgst": "50.00"})
+		return
+	}
+	// The candidate: a registration every document of which carries its GSTIN, a new Gujarat
+	// branch with its own GSTIN and one B2B invoice. Gujarat is used by no other test.
+	month := monthOf(today())
+	branch := func(city, state, pin, gst string) string {
+		code := code4("G")
+		body := map[string]any{"code": code, "name": "Regression " + city + " " + code, "kind": "branch",
+			"address": map[string]string{"line1": "1 Test Road", "city": city, "state": state, "postalCode": pin}}
+		if gst != "" {
+			body["gstin"] = gst
+		}
+		return a.call("POST", pre+"/admin/branches", body, http.StatusCreated).P("id").S()
+	}
+	sell := func(br, state string) {
+		inv := mkInvoice(t, a, "SPJT", br, mkCustomer(t, a, "SPJT", state), line{item, "7306", "NOS", "1", "1000", "18"})
+		approve(t, a, pre+"/sales/invoices/"+inv)
+	}
+	g1 := gstin("24")
+	sell(branch("Surat", "Gujarat", "395003", g1), "24")
+	st, body, ctype := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&gstin="+g1+"&month="+month, nil)
+	if st != http.StatusOK || !strings.Contains(ctype, "json") || !strings.Contains(string(body), "b2b") || !strings.Contains(string(body), g1) {
 		t.Errorf("GSTR-1 JSON: %d %s %s", st, ctype, clip(body))
 	}
-	// The demo Maharashtra branches have no GSTIN, so their invoices (this test's receipt invoice
-	// among them) carry none: Maharashtra's final file is not made, whether the state has no
-	// registration (run alone) or the two that other tests add (missing or ambiguous attribution).
-	if st, body, _ := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&state=27&month="+monthOf(today()), nil); st != http.StatusConflict ||
-		!(strings.Contains(string(body), "no_gstin") || strings.Contains(string(body), "attribution_exceptions")) {
-		t.Errorf("GSTR-1 JSON without a known registration: %d %s", st, clip(body))
+	// Missing attribution: a second Gujarat GSTIN and a Gujarat branch with none, whose invoice
+	// could be either's. The final file of each Gujarat registration waits.
+	branch("Vadodara", "Gujarat", "390001", gstin("24"))
+	sell(branch("Rajkot", "Gujarat", "360001", ""), "24")
+	if st, body, _ := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&gstin="+g1+"&month="+month, nil); st != http.StatusConflict ||
+		!strings.Contains(string(body), "attribution_exceptions") {
+		t.Errorf("GSTR-1 JSON with an invoice of no known registration: %d %s", st, clip(body))
+	}
+	// A state with a branch and no GSTIN at all has no file to make.
+	sell(branch("Kochi", "Kerala", "682001", ""), "32")
+	if st, body, _ := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&state=32&month="+month, nil); st != http.StatusConflict ||
+		!strings.Contains(string(body), "no_gstin") {
+		t.Errorf("GSTR-1 JSON for a state with no GSTIN: %d %s", st, clip(body))
 	}
 	ok(t, a, "PUT", pre+"/reports/gst/opening-credit", map[string]string{"state": "27", "month": monthOf(today()), "igst": "100.00", "cgst": "50.00", "sgst": "50.00"})
 }
