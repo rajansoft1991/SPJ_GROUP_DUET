@@ -3,6 +3,7 @@ package finance
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,10 @@ import (
 // on it; the payment's row is locked while that is worked out, so two refunds or a refund and an
 // allocation cannot use the same rupees. A refund that names no advance is still allowed, as
 // before; it then leaves the ageing report's advances as they were.
+//
+// DUET-FIX-02: a refund that names its receipt or payment cannot be dated before it, on create,
+// edit or approve. Approved refunds keep their dates; changing posted history needs a separate
+// owner decision.
 
 // refundLine is what the rule needs of a line.
 type refundLine struct {
@@ -28,9 +33,9 @@ type refundLine struct {
 	debit, credit int64
 }
 
-// checkRefund applies the rule to a refund's lines. vtype is the voucher type; refundOf the
-// advance named, if any. Other voucher types may not name one.
-func checkRefund(q *req, tx pgx.Tx, vtype string, lines []refundLine, refundOf *uuid.UUID) error {
+// checkRefund applies the rule to a refund's lines. vtype is the voucher type; date the refund's
+// date; refundOf the advance named, if any. Other voucher types may not name one.
+func checkRefund(q *req, tx pgx.Tx, vtype string, date time.Time, lines []refundLine, refundOf *uuid.UUID) error {
 	if vtype != voucherRF {
 		if refundOf != nil {
 			return invalid(map[string]string{"refundOf": "Only a refund voucher pays back an advance."})
@@ -67,13 +72,14 @@ func checkRefund(q *req, tx pgx.Tx, vtype string, lines []refundLine, refundOf *
 	}
 	var kind, status, payParty, payType, number string
 	var amount int64
+	var payDate time.Time
 	// Lock the advance first, then read what uses it in a statement of its own: a statement that
 	// waited for the lock reads what the other transaction committed, so two refunds, or a refund and
 	// an allocation, approved at the same moment see each other.
 	err := tx.QueryRow(q.ctx, `
-		SELECT p.kind, p.status, p.party_id::text, p.party_type, COALESCE(p.payment_no, ''), (p.amount * 100)::bigint
+		SELECT p.kind, p.status, p.party_id::text, p.party_type, COALESCE(p.payment_no, ''), (p.amount * 100)::bigint, p.payment_date
 		  FROM payments p WHERE p.id = $1 AND p.company_id = $2 AND p.deleted_at IS NULL FOR UPDATE OF p`, *refundOf, q.company).
-		Scan(&kind, &status, &payParty, &payType, &number, &amount)
+		Scan(&kind, &status, &payParty, &payType, &number, &amount, &payDate)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return invalid(map[string]string{"refundOf": "Choose an approved receipt or payment of this company."})
 	} else if err != nil {
@@ -89,6 +95,9 @@ func checkRefund(q *req, tx pgx.Tx, vtype string, lines []refundLine, refundOf *
 		return invalid(map[string]string{"refundOf": number + " is not an approved " + wantKind + "."})
 	case kind != wantKind || payType != partyType || payParty != party.String():
 		return invalid(map[string]string{"refundOf": fmt.Sprintf("Choose a %s of the same %s as this refund.", wantKind, partyType)})
+	case date.Before(payDate):
+		return invalid(map[string]string{"date": fmt.Sprintf("This refund is dated %s, before the receipt or payment it pays back (%s, dated %s). Date it on or after %s.",
+			date.Format("2 Jan 2006"), number, payDate.Format("2 Jan 2006"), payDate.Format("2 Jan 2006"))})
 	}
 	left := advanceLeft(amount, allocated, refunded)
 	if total > left {
