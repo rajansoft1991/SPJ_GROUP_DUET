@@ -153,8 +153,8 @@ func (h *Handler) saveLeaveType(w http.ResponseWriter, r *http.Request, id uuid.
 	active := in.IsActive == nil || *in.IsActive
 	var key *uuid.UUID
 	if id == uuid.Nil {
-		k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
-		if err != nil {
+		k, keyMsg := idem.CreateKey(r)
+		if keyMsg != "" {
 			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
 				"idempotencyKey": "This leave type needs a safe request identity. Reload the page and try again.",
 			})
@@ -165,7 +165,7 @@ func (h *Handler) saveLeaveType(w http.ResponseWriter, r *http.Request, id uuid.
 	err := h.companyTx(q, resLeave, authz.Edit, func(tx pgx.Tx) error {
 		var err error
 		if id == uuid.Nil {
-			held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+			held, err := idem.HoldReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 			if err != nil {
 				return err
 			}
@@ -383,8 +383,8 @@ func (h *Handler) createLeave(w http.ResponseWriter, r *http.Request) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", bad)
 		return
 	}
-	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
-	if err != nil {
+	k, keyMsg := idem.CreateKey(r)
+	if keyMsg != "" {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
 			"idempotencyKey": "This leave request needs a safe request identity. Reload the page and try again.",
 		})
@@ -399,7 +399,7 @@ func (h *Handler) createLeave(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusCreated
 	var days int64 // tenths
 	err = h.tx(q, resLeave, authz.Create, func(tx pgx.Tx) error {
-		held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+		held, err := idem.HoldReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 		if err != nil {
 			return err
 		}

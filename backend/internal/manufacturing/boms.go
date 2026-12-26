@@ -376,8 +376,8 @@ func (h *Handler) createBOM(w http.ResponseWriter, r *http.Request) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", bad)
 		return
 	}
-	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
-	if err != nil {
+	k, keyMsg := idem.CreateKey(r)
+	if keyMsg != "" {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
 			"idempotencyKey": "This bill of materials needs a safe request identity. Reload the page and try again.",
 		})
@@ -391,7 +391,7 @@ func (h *Handler) createBOM(w http.ResponseWriter, r *http.Request) {
 	}
 	status := http.StatusCreated
 	err = h.companyTx(q, resBOM, authz.Create, func(tx pgx.Tx) error {
-		held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+		held, err := idem.HoldReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 		if err != nil {
 			return err
 		}

@@ -357,8 +357,8 @@ func (h *Handler) create(k *kind) http.HandlerFunc {
 			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
 			return
 		}
-		v, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
-		if err != nil {
+		v, keyMsg := idem.CreateKey(r)
+		if keyMsg != "" {
 			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
 				"idempotencyKey": "This document needs a safe request identity. Reload the page and try again.",
 			})
@@ -390,12 +390,12 @@ func (h *Handler) create(k *kind) http.HandlerFunc {
 						return false, idem.ErrOtherTarget
 					}
 					status = http.StatusOK
-					return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
+					return true, idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 				}
 				if found, err := replay(); err != nil || found {
 					return err
 				}
-				if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				if _, err := idem.HoldReq(q.ctx, tx, q.company, key, r, httpx.Raw(r)); err != nil {
 					return err
 				}
 				if found, err := replay(); err != nil || found {
@@ -411,7 +411,7 @@ func (h *Handler) create(k *kind) http.HandlerFunc {
 		if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 			status = http.StatusOK
 			err = h.tx(q, k.resource, authz.Create, func(tx pgx.Tx) error {
-				if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+				if err := idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r)); err != nil {
 					return err
 				}
 				return findKey(tx)

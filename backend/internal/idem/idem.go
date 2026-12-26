@@ -51,11 +51,42 @@ func Hash(raw []byte) string {
 }
 
 // Hold records the key when the caller sent one. A nil key is not a repeated request.
+// The saved identity is the body only. New creates use HoldReq so the same key cannot
+// succeed on a different operation.
 func Hold(ctx context.Context, tx pgx.Tx, company uuid.UUID, key *uuid.UUID, raw []byte) (bool, error) {
 	if key == nil {
 		return false, nil
 	}
 	return Claim(ctx, tx, company, *key, Hash(raw))
+}
+
+// CreateKey reads the one non-zero UUID a create must send. A missing, blank, malformed,
+// zero or repeated header is refused. The server never invents a key.
+func CreateKey(r *http.Request) (uuid.UUID, string) {
+	vals := r.Header.Values("Idempotency-Key")
+	if len(vals) == 0 {
+		return uuid.Nil, "Send one request identity with this create. Nothing was saved."
+	}
+	if len(vals) > 1 {
+		return uuid.Nil, "Send exactly one request identity. Nothing was saved."
+	}
+	raw := strings.TrimSpace(vals[0])
+	if raw == "" {
+		return uuid.Nil, "Send one request identity with this create. Nothing was saved."
+	}
+	k, err := uuid.Parse(raw)
+	if err != nil || k == uuid.Nil {
+		return uuid.Nil, "The request identity is not valid. Nothing was saved."
+	}
+	return k, ""
+}
+
+// HoldReq records a create key together with the request path.
+func HoldReq(ctx context.Context, tx pgx.Tx, company uuid.UUID, key *uuid.UUID, r *http.Request, raw []byte) (bool, error) {
+	if key == nil {
+		return false, nil
+	}
+	return HoldOp(ctx, tx, company, *key, r.URL.Path, raw)
 }
 
 // HashOp is the identity of one operation and its body. The same body sent to another
@@ -136,6 +167,27 @@ func Same(ctx context.Context, tx pgx.Tx, company uuid.UUID, key *uuid.UUID, raw
 		return ErrMismatch
 	}
 	return nil
+}
+
+// SameReq accepts a replay of the same operation. A key saved before the path was part of
+// the identity is accepted only when the body matches and the caller has already found
+// this operation's own saved result.
+func SameReq(ctx context.Context, tx pgx.Tx, company uuid.UUID, key *uuid.UUID, r *http.Request, raw []byte) error {
+	if key == nil {
+		return nil
+	}
+	var stored string
+	err := tx.QueryRow(ctx, `SELECT payload_hash FROM request_keys WHERE company_id = $1 AND key = $2`, company, *key).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUnverified
+	}
+	if err != nil {
+		return err
+	}
+	if stored == HashOp(r.URL.Path, raw) || stored == Hash(raw) {
+		return nil
+	}
+	return ErrMismatch
 }
 
 // HashTarget is the identity of a request aimed at one document. The same body sent to another

@@ -392,8 +392,8 @@ func (h *Handler) createEmployee(w http.ResponseWriter, r *http.Request) {
 		p.basic, p.hra, p.special, p.tds, p.oldDed, p.prevSal, p.prevTDS = 0, 0, 0, 0, 0, 0, 0
 		p.pf, p.esi, p.pt, p.regime = true, true, true, RegimeNew
 	}
-	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
-	if err != nil {
+	k, keyMsg := idem.CreateKey(r)
+	if keyMsg != "" {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
 			"idempotencyKey": "This employee needs a safe request identity. Reload the page and try again.",
 		})
@@ -407,7 +407,7 @@ func (h *Handler) createEmployee(w http.ResponseWriter, r *http.Request) {
 	}
 	status := http.StatusCreated
 	err = h.tx(q, resEmployee, authz.Create, func(tx pgx.Tx) error {
-		held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+		held, err := idem.HoldReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 		if err != nil {
 			return err
 		}

@@ -165,4 +165,29 @@ func TestMasterNeedsRequestIdentity(t *testing.T) {
 	check("/sales/customers", "customers", party, false)
 	check("/purchase/suppliers", "suppliers", party, true)
 	check("/inventory/items", "items", item, true)
+
+	key := uuid.NewString()
+	st, b := call(t, cl, ts.URL, "POST", base+"/sales/customers", party, map[string]string{"Idempotency-Key": key})
+	if st != http.StatusCreated {
+		t.Fatalf("customer for cross-operation key: %d %s", st, b)
+	}
+	st, b = call(t, cl, ts.URL, "POST", base+"/purchase/suppliers", party, map[string]string{"Idempotency-Key": key})
+	if st != http.StatusConflict {
+		t.Fatalf("same key on another create: %d %s", st, b)
+	}
+	if n := count(`SELECT count(*) FROM suppliers WHERE company_id = $1`); n != 1 {
+		t.Fatalf("cross-operation key wrote %d suppliers", n)
+	}
+	changed := map[string]any{
+		"name": "Changed party", "stateCode": "27",
+		"address": map[string]string{"line1": "1 Synthetic Road", "city": "Mumbai", "postalCode": "400001"}, "creditDays": 0,
+	}
+	st, b = call(t, cl, ts.URL, "POST", base+"/sales/customers", changed, map[string]string{"Idempotency-Key": key})
+	if st != http.StatusConflict {
+		t.Fatalf("same key with changed input: %d %s", st, b)
+	}
+	st, b = call(t, cl, ts.URL, "POST", base+"/sales/customers", party, map[string]string{"Idempotency-Key": uuid.Nil.String()})
+	if st != http.StatusUnprocessableEntity {
+		t.Fatalf("zero key: %d %s", st, b)
+	}
 }

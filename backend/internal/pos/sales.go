@@ -465,12 +465,12 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 					return false, err
 				}
 				id = existing
-				return true, idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r))
+				return true, idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
 			}
 			if found, err := replay(); err != nil || found {
 				return err
 			}
-			if _, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+			if _, err := idem.HoldReq(q.ctx, tx, q.company, key, r, httpx.Raw(r)); err != nil {
 				return err
 			}
 			if found, err := replay(); err != nil || found {
@@ -609,7 +609,7 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 	if key != nil && errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "idempotency") {
 		// The same sale was sent twice at once; answer with the one that was saved.
 		err = h.tx(q, resSale, authz.Create, func(tx pgx.Tx) error {
-			if err := idem.Same(q.ctx, tx, q.company, key, httpx.Raw(r)); err != nil {
+			if err := idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r)); err != nil {
 				return err
 			}
 			return tx.QueryRow(q.ctx, `SELECT id, sale_no, total::text, (change_due * 100)::bigint FROM pos_sales WHERE idempotency_key = $1`, *key).
