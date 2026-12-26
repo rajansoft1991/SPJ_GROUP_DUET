@@ -272,41 +272,15 @@ func TestPR19_FinanceJournalsBankTDSAndGST(t *testing.T) {
 		ok(t, a, "PUT", pre+"/reports/gst/opening-credit", map[string]string{"state": "27", "month": monthOf(today()), "igst": "100.00", "cgst": "50.00", "sgst": "50.00"})
 		return
 	}
-	// The candidate: a registration every document of which carries its GSTIN, a new Gujarat
-	// branch with its own GSTIN and one B2B invoice. Gujarat is used by no other test.
-	month := monthOf(today())
-	branch := func(city, state, pin, gst string) string {
-		code := code4("G")
-		body := map[string]any{"code": code, "name": "Regression " + city + " " + code, "kind": "branch",
-			"address": map[string]string{"line1": "1 Test Road", "city": city, "state": state, "postalCode": pin}}
-		if gst != "" {
-			body["gstin"] = gst
-		}
-		return a.call("POST", pre+"/admin/branches", body, http.StatusCreated).P("id").S()
-	}
-	sell := func(br, state string) {
-		inv := mkInvoice(t, a, "SPJT", br, mkCustomer(t, a, "SPJT", state), line{item, "7306", "NOS", "1", "1000", "18"})
-		approve(t, a, pre+"/sales/invoices/"+inv)
-	}
+	// The candidate: GSTR-1 JSON of a registration every voucher of which carries its GSTIN, in a
+	// company of its own (the demo companies' branches have no GSTIN, so their vouchers hold their
+	// files; TestDUETFIX07_SingleGSTINMissingVoucher covers that).
+	gc := gstCompany(t, a)
 	g1 := gstin("24")
-	sell(branch("Surat", "Gujarat", "395003", g1), "24")
-	st, body, ctype := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&gstin="+g1+"&month="+month, nil)
+	gstSale(t, a, gc, gstBranch(t, a, gc, "Surat", "Gujarat", "395003", g1), "24")
+	st, body, ctype := a.raw("GET", co(gc)+"/reports/gst/export?return=gstr1&format=json&gstin="+g1+"&month="+monthOf(today()), nil)
 	if st != http.StatusOK || !strings.Contains(ctype, "json") || !strings.Contains(string(body), "b2b") || !strings.Contains(string(body), g1) {
 		t.Errorf("GSTR-1 JSON: %d %s %s", st, ctype, clip(body))
-	}
-	// Missing attribution: a second Gujarat GSTIN and a Gujarat branch with none, whose invoice
-	// could be either's. The final file of each Gujarat registration waits.
-	branch("Vadodara", "Gujarat", "390001", gstin("24"))
-	sell(branch("Rajkot", "Gujarat", "360001", ""), "24")
-	if st, body, _ := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&gstin="+g1+"&month="+month, nil); st != http.StatusConflict ||
-		!strings.Contains(string(body), "attribution_exceptions") {
-		t.Errorf("GSTR-1 JSON with an invoice of no known registration: %d %s", st, clip(body))
-	}
-	// A state with a branch and no GSTIN at all has no file to make.
-	sell(branch("Kochi", "Kerala", "682001", ""), "32")
-	if st, body, _ := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&state=32&month="+month, nil); st != http.StatusConflict ||
-		!strings.Contains(string(body), "no_gstin") {
-		t.Errorf("GSTR-1 JSON for a state with no GSTIN: %d %s", st, clip(body))
 	}
 	ok(t, a, "PUT", pre+"/reports/gst/opening-credit", map[string]string{"state": "27", "month": monthOf(today()), "igst": "100.00", "cgst": "50.00", "sgst": "50.00"})
 }

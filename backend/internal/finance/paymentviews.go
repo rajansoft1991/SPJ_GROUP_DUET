@@ -143,7 +143,6 @@ func (h *Handler) loadPayment(q *req, tx pgx.Tx, id uuid.UUID) (*paymentView, er
 	if err != nil {
 		return nil, err
 	}
-	var refunded int64
 	for rrows.Next() {
 		var r refundView
 		var amt int64
@@ -152,13 +151,16 @@ func (h *Handler) loadPayment(q *req, tx pgx.Tx, id uuid.UUID) (*paymentView, er
 			return nil, err
 		}
 		r.Amount = tax.Money(amt)
-		if r.Status == "posted" {
-			refunded += amt
-		}
 		v.Refunds = append(v.Refunds, r)
 	}
 	rrows.Close()
 	if err := rrows.Err(); err != nil {
+		return nil, err
+	}
+	// The refunded total counts every approved refund, also one at a branch the user cannot open; the
+	// list above shows only the ones they can (DUET-FIX 03 correction).
+	var refunded int64
+	if err := tx.QueryRow(q.ctx, `SELECT (`+ledger.RefundedOf("$1::uuid")+` * 100)::bigint`, id).Scan(&refunded); err != nil {
 		return nil, err
 	}
 	v.Allocated, v.Refunded, v.Unallocated = tax.Money(allocated), tax.Money(refunded), tax.Money(amount-allocated-refunded)

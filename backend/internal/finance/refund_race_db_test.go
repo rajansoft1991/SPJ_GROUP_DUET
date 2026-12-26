@@ -3,6 +3,7 @@ package finance_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -152,5 +153,94 @@ func TestRefundAdvanceRace(t *testing.T) {
 		default:
 			t.Fatalf("round %d: refund %d, allocation %d: allocated %s, refunded %s of ₹1,000", round, got[0], got[1], alloc, refunded)
 		}
+	}
+}
+
+// DUET-FIX 03 correction: a refund at a branch the user cannot open still uses up the advance, for
+// the refund check, the allocation limit and cancelling the advance; the user is not shown it.
+func TestRefundAdvanceOtherBranch(t *testing.T) {
+	w := newVoucherWorld(t)
+	pool := gstPool(t)
+	ctx := context.Background()
+	today := w.today.Format(tax.DateLayout)
+	field := func(out map[string]any, key string) string {
+		e, _ := out["error"].(map[string]any)
+		f, _ := e["fields"].(map[string]any)
+		s, _ := f[key].(string)
+		return s
+	}
+	st, out := w.call("POST", "/finance/payments", map[string]any{"kind": "receipt", "branchId": w.branch, "partyId": w.customer, "accountId": w.bank,
+		"date": today, "amount": "1000", "mode": "transfer", "instrumentNo": "UTRBR1", "narration": "Synthetic advance"})
+	if st != 201 {
+		t.Fatalf("advance: %d %v", st, out)
+	}
+	adv := out["id"].(string)
+	if st, out := w.call("POST", "/finance/payments/"+adv+"/approve", nil); st != 200 {
+		t.Fatalf("approve advance: %d %v", st, out)
+	}
+	rf := func(branch uuid.UUID, bank uuid.UUID, amount string) map[string]any {
+		return map[string]any{"voucherType": "RF", "branchId": branch, "date": today, "narration": "Synthetic advance returned", "refundOf": adv,
+			"lines": []map[string]any{{"accountId": w.receivables, "partyId": w.customer, "debit": amount}, {"accountId": bank, "credit": amount}}}
+	}
+	// ₹400 paid back at the other branch, by the accountant who has every branch.
+	st, out = w.call("POST", "/finance/journals", rf(w.other, w.otherBank, "400"))
+	if st != 201 {
+		t.Fatalf("refund at the other branch: %d %v", st, out)
+	}
+	far := out["id"].(string)
+	if st, out := w.call("POST", "/finance/journals/"+far+"/approve", nil); st != 200 {
+		t.Fatalf("approve the other branch's refund: %d %v", st, out)
+	}
+	var farNo string
+	if err := pool.QueryRow(ctx, `SELECT entry_no FROM journal_entries WHERE id = $1`, far).Scan(&farNo); err != nil {
+		t.Fatal(err)
+	}
+	// A clerk with the same rights at the advance's branch only.
+	clerk := uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, email, full_name, password_hash) VALUES ($1, $2, 'Synthetic branch clerk', 'x')`,
+		clerk, "clerk-"+clerk.String()[:8]+"@example.invalid"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO role_assignments (id, user_id, role_id, branch_id) VALUES ($1, $2, $3, $4)`, uuid.New(), clerk, w.role, w.branch); err != nil {
+		t.Fatal(err)
+	}
+	as := func(method, path string, body any) (int, map[string]any) { return w.callAs(clerk, method, path, body) }
+	// The clerk cannot open the other branch's refund, and their rights stay as they are.
+	if st, _ := as("GET", "/finance/journals/"+far, nil); st == 200 {
+		t.Fatalf("the clerk opened a refund of a branch outside their rights")
+	}
+	// ₹700 more would pass ₹1,000 with the hidden ₹400: refused, nothing posted.
+	if st, out := as("POST", "/finance/journals", rf(w.branch, w.bank, "700")); st != 422 || !strings.Contains(field(out, "refundOf"), "₹600") {
+		t.Fatalf("clerk's refund above what is left: %d %v", st, out)
+	}
+	// A draft made before the other refund is checked again at approval.
+	st, out = as("POST", "/finance/journals", rf(w.branch, w.bank, "600"))
+	if st != 201 {
+		t.Fatalf("clerk's refund of what is left: %d %v", st, out)
+	}
+	mine := out["id"].(string)
+	if st, out := as("GET", "/finance/payments/"+adv, nil); st != 200 || out["refunded"] != "400.00" || out["unallocated"] != "600.00" {
+		t.Fatalf("clerk's view of the advance: %d refunded %v unallocated %v", st, out["refunded"], out["unallocated"])
+	}
+	if st, out := as("POST", "/finance/journals/"+mine+"/approve", nil); st != 200 {
+		t.Fatalf("approve the clerk's refund: %d %v", st, out)
+	}
+	// Nothing is left to set against bills, and the advance cannot be cancelled; the message does
+	// not name the refund the clerk cannot open.
+	_, d := as("GET", "/finance/payments/"+adv, nil)
+	if st, out := as("PUT", "/finance/payments/"+adv+"/allocations", map[string]any{"version": d["version"],
+		"allocations": []map[string]any{{"docId": uuid.New(), "amount": "1"}}}); st < 400 || st >= 500 {
+		t.Fatalf("allocation with nothing left: %d %v", st, out)
+	}
+	st, out = as("POST", "/finance/payments/"+adv+"/cancel", map[string]any{"reason": "Synthetic mistake"})
+	if st != 409 || !strings.Contains(fmt.Sprint(out), "1 at a branch you cannot open") || strings.Contains(fmt.Sprint(out), farNo) {
+		t.Fatalf("clerk cancelling an advance with a hidden refund: %d %v", st, out)
+	}
+	var posted int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM journal_entries WHERE refund_payment_id = $1 AND status = 'posted'`, adv).Scan(&posted); err != nil {
+		t.Fatal(err)
+	}
+	if posted != 2 {
+		t.Fatalf("posted refunds: %d, want 2", posted)
 	}
 }

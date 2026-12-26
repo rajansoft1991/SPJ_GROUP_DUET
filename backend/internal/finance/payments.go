@@ -798,17 +798,30 @@ func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
 				strings.ToLower(s.label), s.date.Format("2 Jan 2006"))})
 		}
 		// An advance that approved refunds paid back cannot be cancelled until they are (DUET-FIX 03).
-		rrows, err := tx.Query(q.ctx, `SELECT COALESCE(entry_no, '') FROM journal_entries
-			WHERE refund_payment_id = $1 AND status = 'posted' AND deleted_at IS NULL ORDER BY entry_no`, id)
-		if err != nil {
+		// Every refund counts, also one at a branch the user cannot open; only the ones the user can
+		// see are named.
+		var refundCount int
+		if err := tx.QueryRow(q.ctx, `SELECT `+ledger.RefundsOf("$1::uuid"), id).Scan(&refundCount); err != nil {
 			return err
 		}
-		refunds, err := pgx.CollectRows(rrows, pgx.RowTo[string])
-		if err != nil {
-			return err
-		}
-		if len(refunds) > 0 {
-			return conflict("has_refunds", "Refund vouchers pay back part of this "+strings.ToLower(s.label)+" ("+strings.Join(refunds, ", ")+
+		if refundCount > 0 {
+			rrows, err := tx.Query(q.ctx, `SELECT COALESCE(entry_no, '') FROM journal_entries
+				WHERE refund_payment_id = $1 AND status = 'posted' AND deleted_at IS NULL ORDER BY entry_no`, id)
+			if err != nil {
+				return err
+			}
+			seen, err := pgx.CollectRows(rrows, pgx.RowTo[string])
+			if err != nil {
+				return err
+			}
+			names := strings.Join(seen, ", ")
+			if hidden := refundCount - len(seen); hidden > 0 {
+				if names != "" {
+					names += ", and "
+				}
+				names += fmt.Sprintf("%d at a branch you cannot open", hidden)
+			}
+			return conflict("has_refunds", "Refund vouchers pay back part of this "+strings.ToLower(s.label)+" ("+names+
 				"). Cancel them before cancelling it.")
 		}
 		// Only a cheque can bounce. Other modes are cancelled without the mark.

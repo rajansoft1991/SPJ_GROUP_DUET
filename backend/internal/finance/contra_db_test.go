@@ -37,6 +37,8 @@ type voucherWorld struct {
 	today                                               time.Time
 	call                                                func(method, path string, body any) (int, map[string]any)
 	raw                                                 func(path string) (int, string) // a GET whose body is not JSON, such as a CSV
+	role                                                uuid.UUID                       // the accountant's role, to give another user
+	callAs                                              func(user uuid.UUID, method, path string, body any) (int, map[string]any)
 }
 
 func newVoucherWorld(t *testing.T) *voucherWorld {
@@ -112,8 +114,7 @@ func newVoucherWorld(t *testing.T) *voucherWorld {
 		finance.NewHandler(pool).Routes(r)
 		reports.NewHandler(pool).Routes(r)
 	})
-	call := func(method, path string, body any) (int, map[string]any) {
-		t.Helper()
+	callAs := func(user uuid.UUID, method, path string, body any) (int, map[string]any) {
 		var raw []byte
 		if body != nil {
 			raw, _ = json.Marshal(body)
@@ -130,6 +131,7 @@ func newVoucherWorld(t *testing.T) *voucherWorld {
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
 	}
+	call := func(method, path string, body any) (int, map[string]any) { return callAs(user, method, path, body) }
 	raw := func(path string) (int, string) {
 		t.Helper()
 		r := httptest.NewRequest("GET", "/c/"+company.String()+path, nil)
@@ -139,7 +141,7 @@ func newVoucherWorld(t *testing.T) *voucherWorld {
 		return rec.Code, rec.Body.String()
 	}
 	return &voucherWorld{company: company, branch: branch, other: other, cash: cash, bank: bank, otherBank: otherBank, sales: sales,
-		receivables: receivables, payables: payables, customer: customer, supplier: supplier, fy: fy, today: today, call: call, raw: raw}
+		receivables: receivables, payables: payables, customer: customer, supplier: supplier, fy: fy, today: today, call: call, raw: raw, role: role, callAs: callAs}
 }
 
 func TestContraVoucher(t *testing.T) {
