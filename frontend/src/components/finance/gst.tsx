@@ -41,6 +41,7 @@ export function GSTView() {
   };
   const query = new URLSearchParams({ month: get("month") || lastMonth() });
   if (get("state")) query.set("state", get("state"));
+  if (get("gstin")) query.set("gstin", get("gstin"));
   const res = useGST(query.toString());
   const exportCsv = useMutation({
     mutationFn: () => downloadFile(`/c/${companyId}/reports/gst/export?${query}&return=${ret}`, null),
@@ -64,7 +65,7 @@ export function GSTView() {
               <Button
                 variant="outline"
                 loading={exportJson.isPending}
-                disabled={!res.data.gstin}
+                disabled={!res.data.gstin || !!res.data.chooseGstin}
                 title={res.data.gstin ? "The file the GST portal's GSTR-1 offline upload takes" : "Set the state's GSTIN on a branch first"}
                 onClick={() => exportJson.mutate()}
               >
@@ -72,7 +73,7 @@ export function GSTView() {
                 JSON for portal
               </Button>
             )}
-            <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
+            <Button variant="outline" loading={exportCsv.isPending} disabled={!res.data.gstin || !!res.data.chooseGstin} onClick={() => exportCsv.mutate()}>
               <Download />
               Export {ret === "gstr1" ? "GSTR-1" : "GSTR-3B"}
             </Button>
@@ -93,10 +94,22 @@ export function GSTView() {
         </Field>
         {res.data && res.data.states.length > 1 && (
           <Field label="State of registration" htmlFor="gst-state">
-            <Select id="gst-state" className="w-56" value={res.data.state} onChange={(e) => setParams({ state: e.target.value })}>
+            <Select id="gst-state" className="w-56" value={res.data.state} onChange={(e) => setParams({ state: e.target.value, gstin: "" })}>
               {res.data.states.map((s) => (
                 <option key={s.code} value={s.code}>
                   {s.code} {s.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
+        {res.data && (res.data.registrations?.length ?? 0) > 1 && (
+          <Field label="GST registration" htmlFor="gst-gstin">
+            <Select id="gst-gstin" className="w-64" value={get("gstin")} onChange={(e) => setParams({ gstin: e.target.value })}>
+              <option value="">Choose a GSTIN</option>
+              {res.data.registrations?.map((g) => (
+                <option key={g} value={g}>
+                  {g}
                 </option>
               ))}
             </Select>
@@ -115,8 +128,9 @@ export function GSTView() {
       <Loaded query={res} rows={8}>
         {(d) => (
           <div className={cn("space-y-6", res.isPlaceholderData && "opacity-60 transition-opacity")}>
+            {d.chooseGstin && <Alert tone="info">This state has more than one GST registration. Choose the GSTIN to preview that return. Nothing is filed from a guessed GSTIN.</Alert>}
             <Heading data={d} ret={ret} />
-            {ret === "gstr1" ? <GSTR1 data={d} /> : <GSTR3B data={d} />}
+            {!d.chooseGstin && (ret === "gstr1" ? <GSTR1 data={d} /> : <GSTR3B data={d} />)}
           </div>
         )}
       </Loaded>

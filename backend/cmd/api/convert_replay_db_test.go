@@ -225,4 +225,115 @@ func TestConvertAndBillReplay(t *testing.T) {
 	if count(`SELECT count(*) FROM purchase_bills WHERE receipt_id = '`+gr+`'`) != 1 {
 		t.Fatal("changed receipt invoice date wrote a second bill")
 	}
+
+	past := map[string]string{"X-Fiscal-Year": "2526"}
+	quoPast := field(must(http.StatusCreated, "POST", base+"/sales/quotations", map[string]any{
+		"branchId": br.String(), "partyId": cust, "orderDate": "2025-06-15", "untilDate": "2025-06-30", "lines": line,
+	}), "id")
+	var pastDoc map[string]any
+	if err := json.Unmarshal(must(http.StatusOK, "GET", base+"/sales/quotations/"+quoPast, nil), &pastDoc); err != nil {
+		t.Fatal(err)
+	}
+	must(http.StatusOK, "POST", base+"/sales/quotations/"+quoPast+"/approve", map[string]any{"version": pastDoc["version"]})
+	st, b = call(t, cl, ts.URL, "POST", base+"/sales/quotations/"+quoPast+"/convert", map[string]any{}, past)
+	if st != http.StatusUnprocessableEntity {
+		t.Fatalf("today outside the selected past year: %d %s", st, b)
+	}
+	pastBody := map[string]any{"documentDate": "2025-06-20"}
+	pastID := field(func() []byte {
+		st, b := call(t, cl, ts.URL, "POST", base+"/sales/quotations/"+quoPast+"/convert", pastBody, past)
+		if st != http.StatusCreated {
+			t.Fatalf("past year convert: %d %s", st, b)
+		}
+		return b
+	}(), "id")
+	st, b = call(t, cl, ts.URL, "POST", base+"/sales/quotations/"+quoPast+"/convert", pastBody, past)
+	if st != http.StatusOK || field(b, "id") != pastID {
+		t.Fatalf("unchanged past year retry: %d %s", st, b)
+	}
+	st, b = call(t, cl, ts.URL, "POST", base+"/sales/quotations/"+quoPast+"/convert", map[string]any{"documentDate": "2025-06-21"}, past)
+	if st != http.StatusConflict {
+		t.Fatalf("changed past year date: %d %s", st, b)
+	}
+	if count(`SELECT count(*) FROM orders WHERE source_id = '`+quoPast+`'`) != 1 {
+		t.Fatal("past year convert wrote a second sales order")
+	}
+	var saved string
+	if err := pool.QueryRow(ctx, `SELECT order_date::text FROM orders WHERE id = $1`, pastID).Scan(&saved); err != nil || saved != "2025-06-20" {
+		t.Fatalf("past year document date %s %v", saved, err)
+	}
+
+	quoOut := field(must(http.StatusCreated, "POST", base+"/sales/quotations", map[string]any{
+		"branchId": br.String(), "partyId": cust, "orderDate": "2025-06-15", "untilDate": "2025-06-30", "lines": line,
+	}), "id")
+	if err := json.Unmarshal(must(http.StatusOK, "GET", base+"/sales/quotations/"+quoOut, nil), &pastDoc); err != nil {
+		t.Fatal(err)
+	}
+	must(http.StatusOK, "POST", base+"/sales/quotations/"+quoOut+"/approve", map[string]any{"version": pastDoc["version"]})
+	st, b = call(t, cl, ts.URL, "POST", base+"/sales/quotations/"+quoOut+"/convert", map[string]any{"documentDate": "2025-06-20"}, map[string]string{"X-Fiscal-Year": "2627"})
+	if st == http.StatusOK || st == http.StatusCreated {
+		t.Fatalf("date outside the selected year was accepted: %d %s", st, b)
+	}
+	if count(`SELECT count(*) FROM orders WHERE source_id = '`+quoOut+`'`) != 0 {
+		t.Fatal("date outside the selected year wrote a sales order")
+	}
+
+	var adminID uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT id FROM users WHERE email = 'admin.replay@example.invalid'`).Scan(&adminID); err != nil {
+		t.Fatal(err)
+	}
+	quoClosed := field(must(http.StatusCreated, "POST", base+"/sales/quotations", map[string]any{
+		"branchId": br.String(), "partyId": cust, "orderDate": "2025-07-01", "untilDate": "2025-07-15", "lines": line,
+	}), "id")
+	if err := json.Unmarshal(must(http.StatusOK, "GET", base+"/sales/quotations/"+quoClosed, nil), &pastDoc); err != nil {
+		t.Fatal(err)
+	}
+	must(http.StatusOK, "POST", base+"/sales/quotations/"+quoClosed+"/approve", map[string]any{"version": pastDoc["version"]})
+	run(`INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
+		VALUES ($1, $2, '2526', '2025-04-01', '2026-03-31', 0, $3)`, uuid.New(), co, adminID)
+	st, b = call(t, cl, ts.URL, "POST", base+"/sales/quotations/"+quoClosed+"/convert", map[string]any{"documentDate": "2025-07-02"}, past)
+	if st == http.StatusCreated || st == http.StatusOK {
+		t.Fatalf("closed year convert was accepted: %d %s", st, b)
+	}
+	if count(`SELECT count(*) FROM orders WHERE source_id = '`+quoClosed+`'`) != 0 {
+		t.Fatal("closed year convert wrote a sales order")
+	}
+
+	poPast := field(must(http.StatusCreated, "POST", base+"/purchase/orders", map[string]any{
+		"branchId": br.String(), "partyId": sup, "orderDate": day, "untilDate": "2026-06-30", "lines": billLine,
+	}), "id")
+	if err := json.Unmarshal(must(http.StatusOK, "GET", base+"/purchase/orders/"+poPast, nil), &poDoc); err != nil {
+		t.Fatal(err)
+	}
+	must(http.StatusOK, "POST", base+"/purchase/orders/"+poPast+"/approve", map[string]any{"version": poDoc["version"]})
+	grPast := field(must(http.StatusCreated, "POST", base+"/purchase/receipts", map[string]any{
+		"orderId": poPast, "receiptDate": day, "challanNo": "CH-P", "lines": []map[string]any{{"orderLineNo": 1, "quantity": "1"}},
+	}), "id")
+	if err := json.Unmarshal(must(http.StatusOK, "GET", base+"/purchase/receipts/"+grPast, nil), &grDoc); err != nil {
+		t.Fatal(err)
+	}
+	must(http.StatusOK, "POST", base+"/purchase/receipts/"+grPast+"/approve", map[string]any{"version": grDoc["version"]})
+	moves := count(`SELECT count(*) FROM stock_moves`)
+	receiptPast := map[string]any{"supplierInvoiceNo": "CRSI3", "supplierInvoiceDate": "2025-06-10", "documentDate": "2026-06-18"}
+	madePast := field(must(http.StatusCreated, "POST", base+"/purchase/receipts/"+grPast+"/bill", receiptPast), "id")
+	if field(must(http.StatusOK, "POST", base+"/purchase/receipts/"+grPast+"/bill", receiptPast), "id") != madePast {
+		t.Fatal("receipt bill date retry made a different bill")
+	}
+	st, b = call(t, cl, ts.URL, "POST", base+"/purchase/receipts/"+grPast+"/bill", map[string]any{
+		"supplierInvoiceNo": "CRSI3", "supplierInvoiceDate": "2025-06-10", "documentDate": "2026-06-19",
+	}, nil)
+	if st != http.StatusConflict {
+		t.Fatalf("changed receipt bill date: %d %s", st, b)
+	}
+	var billDate, invDate string
+	var receiptID string
+	if err := pool.QueryRow(ctx, `SELECT bill_date::text, supplier_invoice_date::text, receipt_id::text FROM purchase_bills WHERE id = $1`, madePast).Scan(&billDate, &invDate, &receiptID); err != nil {
+		t.Fatal(err)
+	}
+	if billDate != "2026-06-18" || invDate != "2025-06-10" || receiptID != grPast {
+		t.Fatalf("receipt bill dates %s %s link %s", billDate, invDate, receiptID)
+	}
+	if count(`SELECT count(*) FROM stock_moves`) != moves {
+		t.Fatal("convert or receipt bill wrote a stock movement")
+	}
 }

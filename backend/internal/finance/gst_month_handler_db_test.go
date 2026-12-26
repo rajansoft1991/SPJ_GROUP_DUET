@@ -147,8 +147,34 @@ func TestGSTHandlerMonth(t *testing.T) {
 	exec(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address, gstin)
 		VALUES ($1, $2, $3, 'BR02', 'Synthetic second', 'branch', '{"state":"Jharkhand"}', '20BBBBB0000B1Z5')`, branch2, company, loc2)
 	status, body = get("?month=2026-01&state=20")
+	if status != http.StatusOK || body["chooseGstin"] != true {
+		t.Fatalf("two registrations in one state: %d %v, want a GSTIN choice", status, body)
+	}
+	status, body = get("?month=2026-01&state=20&gstin=20AAAAA0000A1Z5")
+	if status != http.StatusOK || body["gstin"] != "20AAAAA0000A1Z5" || body["chooseGstin"] == true {
+		t.Fatalf("selected registration: %d %v", status, body)
+	}
+	status, body = get("?month=2026-01&state=20&gstin=20CCCCC0000C1Z5")
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("unknown registration: %d %v, want 422", status, body)
+	}
+	cust := uuid.New()
+	exec(`INSERT INTO customers (id, company_id, code, name, state_code) VALUES ($1, $2, 'GSTCU', 'Synthetic customer', '20')`, cust, company)
+	exec(`INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_no, invoice_date, due_date, customer_id, customer,
+		place_of_supply, supply_type, subtotal, cgst, sgst, igst, round_off, total, status, created_by, gstin)
+		SELECT $1, $2, $3, business_type_id, 'GST/2627/0001', '2026-01-15', '2026-01-15', $4, '{"name":"Synthetic customer"}',
+		       '20', 'intra', 1, 0, 0, 0, 0, 1, 'posted', $5, ''
+		  FROM company_business_types WHERE company_id = $2 AND is_primary`, uuid.New(), company, branch, cust, user)
+	exec(`SET session_replication_role = replica`)
+	exec(`UPDATE sales_invoices SET gstin = '' WHERE company_id = $1 AND invoice_no = 'GST/2627/0001'`, company)
+	exec(`SET session_replication_role = origin`)
+	status, body = get("?month=2026-01&state=20&gstin=20AAAAA0000A1Z5")
 	if status != http.StatusConflict {
-		t.Fatalf("two registrations in one state: %d %v, want 409", status, body)
+		t.Fatalf("unattributed January document: %d %v, want 409", status, body)
+	}
+	status, body = get("?month=2026-02&state=20&gstin=20AAAAA0000A1Z5")
+	if status != http.StatusOK {
+		t.Fatalf("unrelated February period: %d %v", status, body)
 	}
 	exec(`UPDATE branches SET gstin = '20AAAAA0000A1Z5' WHERE id = $1`, branch2)
 	status, body = get("?month=2026-01&state=20")

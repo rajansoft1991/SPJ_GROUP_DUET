@@ -6,7 +6,7 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 |---|---|
 | Assignment | Rajan, 26 December 2026: remaining Cursor gaps through PR #116, in exactly one draft PR. |
 | Branch | `cursor-correction-through-116-9bfb`. The remote already has branch `cursor`, so a `cursor/...` name cannot be pushed. Started from main `7aa50cd4010734eada822760cc4e4c6dfdf88cb5` (PR #108). Main then moved to `eff6085af07244ca2ace3db44eb4f376ed4fc8d1` when #109 merged; that merge was brought in normally. |
-| Integrated drafts | #109–#116. #109 is now on main. #110–#116 stay open as references and are superseded by this consolidation. Do not close, merge or rewrite them. |
+| Integrated drafts | #109–#116. #109 and #110 are now on main. #111–#116 stay open as references and are superseded by this consolidation. Do not close, merge or rewrite them. |
 | Not included | Local post-#116 identity batch `cursor-identity-batch-9bfb` stays a separate unpushed draft. |
 | Main at start | Application checks on `7aa50cd` succeeded. Infra was still running. Deploy jobs were skipped. |
 | Duet | No open Duet PR at start. Duet keeps Cheque Bounce, Refund, Ageing, Party Ledger, Product and Packing UX, list/report screens, company Location review, product settings, report UI and app logout. |
@@ -21,10 +21,10 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 | 02 Payroll replay | fixed | #109 returned the live run. This branch adds the savepoint, same pay date and notes, and recreation after cancel. `TestPayrollRunReplay`. |
 | 03 Request-key contract | fixed | `CreateKey`, `HoldReq`, `SameReq`. Malformed, zero and cross-operation keys refused. |
 | 04 Group Party replay | fixed | Group key, stable operation `masters.party.create`. Retry through another company returns the same party. |
-| 05 Converted draft replay and FY date | fixed | Changed supplier invoice or document date is refused. `documentDate` is checked by the working-year guard. `TestConvertAndBillReplay`. |
+| 05 Converted draft replay and FY date | fixed | Convert and receipt bill take a document date separate from the supplier invoice date. Today is the default only when it falls in the selected open year. Past year, closed year, outside year, and unchanged versus changed retries are in `TestConvertAndBillReplay`. |
 | 06 Authorised replay | fixed | `CanSeeSaved` on journal, invoice, bill, payment, note, order, receipt and stock-document replay. |
-| 07 Voucher cutover preflight | fixed | Read-only `PreflightRewrite`. Old-number search on the affected registers. 00081 unchanged. Leading-zero identifiers stay an owner decision. |
-| 08 GST issuer identity | fixed | Two GSTINs in one state refuse the return. E-invoice and invoice print use the posted GSTIN snapshot. Report UI stays with Duet. |
+| 07 Voucher cutover preflight | fixed | `api -voucher-preflight -company CODE` reads stored numbers of one company and reports rewrite collisions. `TestVoucherPreflightCompanyScope`. 00081, issued numbers and branch codes unchanged. Leading-zero serials stay an owner decision: rewrite treats `0001` and `1` as the same serial. |
+| 08 GST issuer identity | fixed | A state with two GSTINs asks for a choice and does not guess. Preview and export use the chosen GSTIN. A blank historical snapshot blocks only that period. `TestGSTHandlerMonth`. No open Duet PR was writing the GST screen. |
 | 09 Stock and billing engine | recorded | D2 branch/type exemption and audited override stay. Product eligibility precedence is an owner decision before any activation change. |
 | 10 Enforce rollout evidence | recorded | Docs refreshed. Flags not switched. Four-mode proof remains `TestF49G1Access`. |
 | 11 Allocation reporting | recorded | Party replay identity is separate from MASTER-07. Branch profitability after allocation stays partial. |
@@ -36,7 +36,7 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 
 ## Owner decisions
 
-- Leading-zero voucher identifiers, if a rule would change.
+- Leading-zero voucher identifiers: rewrite maps `0001` and `1` to the same serial. Rajan decides if those legacy forms must stay distinct.
 - Stock override and product-eligibility precedence before any activation change.
 - F95 remains HOLD.
 - T01–T64 exact rows wait for Rajan's approved redacted extract.

@@ -15,6 +15,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/codes"
+	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
@@ -675,6 +676,7 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		SupplierInvoiceNo   string `json:"supplierInvoiceNo"`
 		SupplierInvoiceDate string `json:"supplierInvoiceDate"`
+		DocumentDate        string `json:"documentDate"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -695,6 +697,21 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 		f["supplierInvoiceDate"] = "A supplier's invoice cannot be dated in the future."
 	case tax.BeforeBooksStart(invDate):
 		f["supplierInvoiceDate"] = "Use a date on or after 1 January 2008."
+	}
+	docDate := today
+	dateSent := strings.TrimSpace(in.DocumentDate) != ""
+	if dateSent {
+		parsed, err := time.Parse(tax.DateLayout, strings.TrimSpace(in.DocumentDate))
+		switch {
+		case err != nil:
+			f["documentDate"] = "Enter the bill date."
+		case parsed.After(today):
+			f["documentDate"] = "A bill cannot be dated in the future."
+		case tax.BeforeBooksStart(parsed):
+			f["documentDate"] = "Use a date on or after 1 January 2008."
+		default:
+			docDate = parsed
+		}
 	}
 	if len(f) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
@@ -781,12 +798,15 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 				WHERE receipt_id = $1 AND upper(supplier_invoice_no) = $2 AND deleted_at IS NULL AND status <> 'cancelled'
 				ORDER BY created_at DESC LIMIT 1`, id, invNo).Scan(&existing)
 			if err == nil {
-				var savedDate time.Time
-				if err := tx.QueryRow(q.ctx, `SELECT supplier_invoice_date FROM purchase_bills WHERE id = $1`, existing).Scan(&savedDate); err != nil {
+				var savedDate, savedBill time.Time
+				if err := tx.QueryRow(q.ctx, `SELECT supplier_invoice_date, bill_date FROM purchase_bills WHERE id = $1`, existing).Scan(&savedDate, &savedBill); err != nil {
 					return err
 				}
 				if !savedDate.Equal(invDate) {
 					return conflict("bill_differs", "This goods receipt was already billed with a different supplier invoice date. Open the bill that was made.")
+				}
+				if dateSent && !savedBill.Equal(docDate) {
+					return conflict("bill_differs", "This goods receipt was already billed on a different bill date. Open the bill that was made.")
 				}
 				billID, replay = existing, true
 				return nil
@@ -802,7 +822,12 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 			return conflict("billed", "Everything on this goods receipt is already billed.")
 		}
 		t := tax.ComputeTotalsRC(amounts, reverse)
-		billDate := today // the receipt and the supplier's invoice are both dated on or before today
+		billDate := docDate
+		if !dateSent {
+			if working := db.WorkingYear(q.ctx); working != "" && tax.FiscalYear(billDate, startMonth) != working {
+				return invalid(map[string]string{"documentDate": "Enter a bill date in the financial year selected on screen."})
+			}
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, billDate); err != nil {
 			return err
 		}

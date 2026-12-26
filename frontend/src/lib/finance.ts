@@ -721,8 +721,10 @@ export type GSTResponse = {
   state: string;
   /** The company's GSTIN when it is registered in this state; "" when none is on record. */
   gstin: string;
+  chooseGstin?: boolean;
+  registrations?: string[];
   branches: string[];
-  states: { code: string; name: string; gstin: string; branches: string[] }[];
+  states: { code: string; name: string; gstin: string; registrations?: string[]; branches: string[] }[];
   gstr1: {
     b2b: GSTInvoice[];
     b2cl: GSTInvoice[];

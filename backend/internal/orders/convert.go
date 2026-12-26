@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/opscope"
@@ -141,6 +142,15 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 				return conflict("party_inactive", p.Name+" is marked inactive. Make it active again before converting.")
 			}
 			target.ID, target.Status = newID, "draft"
+			if strings.TrimSpace(in.DocumentDate) == "" {
+				var startMonth int
+				if err := tx.QueryRow(q.ctx, `SELECT fiscal_year_start FROM companies WHERE id = $1`, q.company).Scan(&startMonth); err != nil {
+					return err
+				}
+				if working := db.WorkingYear(q.ctx); working != "" && tax.FiscalYear(docDate, startMonth) != working {
+					return invalid(map[string]string{"documentDate": "Enter a document date in the financial year selected on screen."})
+				}
+			}
 			if err := ledger.CheckOpen(q.ctx, tx, q.company, docDate); err != nil {
 				return err
 			}
