@@ -534,6 +534,19 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 		if s.status != "draft" {
 			return conflict("not_draft", fmt.Sprintf("This %s is already approved.", d.k.noun))
 		}
+		var inactive []string
+		rows, err := tx.Query(q.ctx, `
+			SELECT DISTINCT i.name FROM stock_doc_lines l JOIN items i ON i.id = l.item_id
+			 WHERE l.doc_id = $1 AND NOT i.is_active ORDER BY 1`, id)
+		if err != nil {
+			return err
+		}
+		if inactive, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		if len(inactive) > 0 {
+			return conflict("item_inactive", strings.Join(inactive, ", ")+" is marked inactive. Make the item active again before approving.")
+		}
 		if s.date.After(tax.Today()) {
 			return conflict("future_date", fmt.Sprintf("A %s dated in the future cannot be approved yet. Change its date or approve it on that day.", d.k.noun))
 		}
