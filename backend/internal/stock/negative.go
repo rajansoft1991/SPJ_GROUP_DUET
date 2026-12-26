@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -24,6 +25,7 @@ type Issue struct {
 	Override        bool
 	CanOverride     bool
 	Hard            bool // refuse a shortage even when the branch and type are exempt
+	On              time.Time
 }
 
 // ShortError is a refused stock-out. Handlers turn it into 409 short_stock.
@@ -54,7 +56,7 @@ func CheckIssue(ctx context.Context, tx pgx.Tx, in Issue, need map[uuid.UUID]int
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM items WHERE id = ANY($1) ORDER BY id FOR UPDATE`, ids); err != nil {
 		return false, err
 	}
-	have, err := OnHand(ctx, tx, in.Branch, ids)
+	have, err := availableOn(ctx, tx, in.Branch, ids, in.On)
 	if err != nil {
 		return false, err
 	}
@@ -96,6 +98,63 @@ func CheckIssue(ctx context.Context, tx pgx.Tx, in Issue, need map[uuid.UUID]int
 		return true, nil
 	}
 	return false, &ShortError{Msg: fmt.Sprintf("Not enough stock at %s: %s.", in.BranchName, strings.Join(short, "; "))}
+}
+
+// availableOn is the stock that an outward move dated on may use. A later receipt does not
+// cover an earlier date, and a later outward move must stay at or above zero after this one.
+// A zero date keeps the undated total, for a caller that has no document date.
+func availableOn(ctx context.Context, tx pgx.Tx, branch uuid.UUID, items []uuid.UUID, on time.Time) (map[uuid.UUID]int64, error) {
+	if on.IsZero() {
+		return OnHand(ctx, tx, branch, items)
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT item_id, move_date, (sum(qty) * 1000)::bigint
+		  FROM stock_moves
+		 WHERE branch_id = $1 AND item_id = ANY($2)
+		 GROUP BY item_id, move_date
+		 ORDER BY item_id, move_date`, branch, items)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type day struct {
+		date time.Time
+		qty  int64
+	}
+	byItem := map[uuid.UUID][]day{}
+	for rows.Next() {
+		var id uuid.UUID
+		var d time.Time
+		var q int64
+		if err := rows.Scan(&id, &d, &q); err != nil {
+			return nil, err
+		}
+		byItem[id] = append(byItem[id], day{d, q})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := map[uuid.UUID]int64{}
+	onDay := on.Format("2006-01-02")
+	for _, id := range items {
+		var asOf, bal int64
+		for _, d := range byItem[id] {
+			bal += d.qty
+			if d.date.Format("2006-01-02") <= onDay {
+				asOf = bal
+			}
+		}
+		minLater := asOf
+		bal = 0
+		for _, d := range byItem[id] {
+			bal += d.qty
+			if d.date.Format("2006-01-02") > onDay && bal < minLater {
+				minLater = bal
+			}
+		}
+		out[id] = minLater
+	}
+	return out, nil
 }
 
 func negativeAllowed(ctx context.Context, tx pgx.Tx, in Issue) (bool, error) {
@@ -142,6 +201,14 @@ func POSNeed(ctx context.Context, tx pgx.Tx, saleID uuid.UUID) (map[uuid.UUID]in
 		SELECT l.item_id, (sum(l.quantity) * 1000)::bigint
 		  FROM pos_sale_lines l JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
 		 WHERE l.sale_id = $1 GROUP BY l.item_id`, saleID)
+}
+
+// ReceiptCancelNeed is the goods a goods-receipt cancel will take back out, in thousandths.
+func ReceiptCancelNeed(ctx context.Context, tx pgx.Tx, receiptID uuid.UUID) (map[uuid.UUID]int64, error) {
+	return loadNeed(ctx, tx, `
+		SELECT l.item_id, (sum(l.quantity) * 1000)::bigint
+		  FROM goods_receipt_lines l JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		 WHERE l.receipt_id = $1 GROUP BY l.item_id`, receiptID)
 }
 
 // BillCancelNeed is the goods a purchase-bill cancel will take back out, in thousandths.

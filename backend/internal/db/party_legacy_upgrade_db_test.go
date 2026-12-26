@@ -1,0 +1,54 @@
+package db
+
+import (
+	"context"
+	"testing"
+
+	"spjerp/internal/testdb"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Merged #118 ends at schema 89. This upgrade adds the party legacy key lookup and keeps 00089.
+func TestUpgradeFromMerged118(t *testing.T) {
+	admin := testdb.URL(t, "TEST_DATABASE_URL")
+	ctx := context.Background()
+	db := openBaselineDB(t, ctx, admin, "party118")
+	if err := MigrateTo(db.url, 89); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgxpool.New(ctx, db.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before int64
+	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&before); err != nil || before != 89 {
+		pool.Close()
+		t.Fatalf("schema before upgrade %d %v", before, err)
+	}
+	var gstAttr bool
+	if err := pool.QueryRow(ctx, `SELECT to_regprocedure('gst_attribution(uuid,date,date)') IS NOT NULL`).Scan(&gstAttr); err != nil || !gstAttr {
+		pool.Close()
+		t.Fatalf("00089 gst_attribution missing before upgrade: %v %v", gstAttr, err)
+	}
+	pool.Close()
+	if err := Migrate(db.url); err != nil {
+		t.Fatal(err)
+	}
+	pool, err = pgxpool.New(ctx, db.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var after int64
+	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&after); err != nil || after != 90 {
+		t.Fatalf("schema after upgrade %d %v", after, err)
+	}
+	var lookup, stillGST bool
+	if err := pool.QueryRow(ctx, `SELECT to_regprocedure('party_legacy_request_keys(uuid,uuid)') IS NOT NULL`).Scan(&lookup); err != nil || !lookup {
+		t.Fatalf("party legacy lookup missing: %v %v", lookup, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT to_regprocedure('gst_attribution(uuid,date,date)') IS NOT NULL`).Scan(&stillGST); err != nil || !stillGST {
+		t.Fatalf("gst_attribution lost on upgrade: %v %v", stillGST, err)
+	}
+}

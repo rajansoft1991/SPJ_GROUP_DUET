@@ -218,7 +218,7 @@ func Build(d *Doc) (*Payload, []Problem) {
 	// Seller
 	switch {
 	case d.SellerGSTIN == "":
-		add("seller.gstin", "The company has no GSTIN. Add it under Admin → Company settings, or on the branch if it has its own.")
+		add("seller.gstin", "This document has no saved issuing GSTIN. Generation waits for evidence and approval.")
 	case !tax.GSTINPattern.MatchString(d.SellerGSTIN):
 		add("seller.gstin", "The seller GSTIN %s is not a valid GSTIN.", d.SellerGSTIN)
 	case d.SellerState != "" && d.SellerGSTIN[:2] != d.SellerState:

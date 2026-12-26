@@ -275,10 +275,6 @@ func loadDoc(ctx context.Context, tx pgx.Tx, company uuid.UUID, docType string, 
 		return nil, err
 	}
 	_ = json.Unmarshal(branchAddr, &d.doc.Seller)
-	d.doc.SellerGSTIN = strings.ToUpper(strings.TrimSpace(companyGSTIN))
-	if g := strings.ToUpper(strings.TrimSpace(branchGSTIN)); g != "" {
-		d.doc.SellerGSTIN = g
-	}
 	d.doc.SellerState = tax.BranchTaxState(d.doc.Seller.State, branchGSTIN, companyGSTIN)
 	var saved string
 	table := map[string]string{DocInvoice: "sales_invoices", DocPOSSale: "pos_sales"}[docType]
@@ -288,11 +284,12 @@ func loadDoc(ctx context.Context, tx pgx.Tx, company uuid.UUID, docType string, 
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(gstin, '') FROM `+table+` WHERE id = $1`, id).Scan(&saved); err != nil {
 		return nil, err
 	}
-	if saved = strings.ToUpper(strings.TrimSpace(saved)); saved != "" {
-		d.doc.SellerGSTIN = saved
-		if len(saved) >= 2 {
-			d.doc.SellerState = saved[:2]
-		}
+	// The issuing GSTIN is the one saved on the document. A blank historical GSTIN is not filled
+	// from today's branch or company GSTIN.
+	saved = strings.ToUpper(strings.TrimSpace(saved))
+	d.doc.SellerGSTIN = saved
+	if len(saved) >= 2 {
+		d.doc.SellerState = saved[:2]
 	}
 
 	rows, err := tx.Query(ctx, lines, id)

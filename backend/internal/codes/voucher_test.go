@@ -119,6 +119,25 @@ func TestPreflightRewrite(t *testing.T) {
 	if len(issues) == 0 || issues[0].Problem == "" {
 		t.Fatal("serial zero was not reported")
 	}
+	issues = PreflightRewrite([]string{"0ABCSI2627000001"})
+	if len(issues) == 0 || !strings.Contains(issues[0].Problem, "leading zero") {
+		t.Fatalf("formatted leading zero: %+v", issues)
+	}
+	issues = PreflightRewrite([]string{"HOMBSI2627000000"})
+	if len(issues) == 0 || !strings.Contains(issues[0].Problem, "serial zero") {
+		t.Fatalf("formatted serial zero: %+v", issues)
+	}
+	issues = PreflightRewrite([]string{"HOMB/2627/1000000"})
+	if len(issues) == 0 || !strings.Contains(issues[0].Problem, "overflow") {
+		t.Fatalf("legacy overflow: %+v", issues)
+	}
+	issues = PreflightRewrite([]string{"HOMBSI2627000001", "HOMBSI2627000001"})
+	if len(issues) == 0 || !strings.Contains(issues[0].Problem, "collision") {
+		t.Fatalf("stored collision: %+v", issues)
+	}
+	if issues := PreflightRewrite([]string{"HOMBSI2627000001", "HOMB/2627/0002"}); len(issues) != 0 {
+		t.Fatalf("clean formatted and legacy: %+v", issues)
+	}
 }
 
 func TestCurrentNoteNumbersAreSeventeen(t *testing.T) {
