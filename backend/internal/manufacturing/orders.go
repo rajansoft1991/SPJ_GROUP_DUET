@@ -865,6 +865,23 @@ func (h *Handler) completeOrder(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, x.date); err != nil {
 			return err
 		}
+		var inactive []string
+		inactiveRows, err := tx.Query(q.ctx, `
+			SELECT DISTINCT i.name FROM items i
+			 WHERE NOT i.is_active AND i.id IN (
+				SELECT item_id FROM production_orders WHERE id = $1
+				UNION SELECT item_id FROM production_order_lines WHERE order_id = $1
+				UNION SELECT item_id FROM production_order_outputs WHERE order_id = $1)
+			 ORDER BY 1`, id)
+		if err != nil {
+			return err
+		}
+		if inactive, err = pgx.CollectRows(inactiveRows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		if len(inactive) > 0 {
+			return conflict("item_inactive", strings.Join(inactive, ", ")+" is marked inactive. Make the item active again before completing.")
+		}
 		rows, err := tx.Query(q.ctx, `SELECT item_id, (sum(qty) * 1000)::bigint FROM production_order_lines WHERE order_id = $1 GROUP BY item_id`, id)
 		if err != nil {
 			return err
