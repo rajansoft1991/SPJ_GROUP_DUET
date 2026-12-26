@@ -213,6 +213,9 @@ export type DayBook = {
   nonAccounting: boolean;
   orders?: DayBookOrder[];
   orderKinds?: DayBookOrder["kind"][];
+  /** More documents that post nothing than ordersLimit: only the first are listed (DUET-FIX 08). */
+  ordersLimited?: boolean;
+  ordersLimit?: number;
 };
 
 export type DayBookResponse = { report: DayBook; branches: BranchRef[]; today: string; can: { download: boolean } };

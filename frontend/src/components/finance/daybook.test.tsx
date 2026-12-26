@@ -135,4 +135,18 @@ describe("Day Book", () => {
     show();
     expect(await screen.findByText("Only the first vouchers are shown")).toBeTruthy();
   });
+
+  it("says when the documents that post nothing pass their own limit", async () => {
+    server.on("GET", /\/finance\/day-book\?.*nonAccounting=1/, book({
+      nonAccounting: true, orderKinds: ["sales_order"], ordersLimited: true, ordersLimit: 5000,
+      orders: [{ id: "o1", date: "2026-12-24", number: "HOMBSO2627000001", kind: "sales_order", type: "Sales order", party: "Synthetic Mohan Stores", branch, total: "900.00" }],
+    }));
+    server.on("GET", /\/finance\/day-book/, book());
+    show();
+    await screen.findByText("HOMBSI2627000001");
+    await userEvent.click(screen.getByLabelText("Show documents that post nothing"));
+    const section = await screen.findByRole("region", { name: "Documents that post nothing" });
+    expect(await within(section).findByText("Only the first documents are shown")).toBeTruthy();
+    expect(within(section).getByText(/more than 5000 quotations and orders/)).toBeTruthy();
+  });
 });

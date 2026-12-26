@@ -213,4 +213,28 @@ func TestDayBook(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE company_id = $1 AND action = 'finance.day_book_exported'`, company).Scan(&audited); err != nil || audited != 1 {
 		t.Fatalf("export audit: %d %v", audited, err)
 	}
+
+	// DUET-FIX 08: documents that post nothing have their own limit across kinds. At the limit the
+	// section is whole; past it the screen says so and the CSV is refused, never cut short silently.
+	restore := finance.SetDayBookOrderLimit(1)
+	defer restore()
+	_, out, body = get("accountant", "/finance/day-book?from=2026-12-02&nonAccounting=1")
+	if len(out["orders"].([]any)) != 1 || out["ordersLimited"] == true || out["entries"].(float64) != 2 {
+		t.Fatalf("at the limit: %s", body)
+	}
+	exec(`INSERT INTO orders (id, company_id, branch_id, business_type_id, kind, order_no, order_date, until_date, customer_id, party, place_of_supply, supply_type,
+		subtotal, cgst, sgst, igst, round_off, total, status, created_by)
+		VALUES ($1, $2, $3, $4, 'sales_order', 'SO/2', '2026-12-02', '2026-12-31', $5, '{"name":"Synthetic Mohan Stores"}', '20', 'intra', 100, 0, 0, 0, 0, 100, 'posted', $6)`,
+		uuid.New(), company, branch, typ, cust, maker)
+	_, out, body = get("accountant", "/finance/day-book?from=2026-12-02&nonAccounting=1")
+	if len(out["orders"].([]any)) != 1 || out["ordersLimited"] != true || out["ordersLimit"].(float64) != 1 || out["debit"] != "800.00" {
+		t.Fatalf("past the limit: %s", body)
+	}
+	if st, _, b := get("accountant", "/finance/day-book/export?from=2026-12-02&nonAccounting=1"); st != 422 || !strings.Contains(b, "documents that post nothing") {
+		t.Fatalf("export past the limit: %d %s", st, b)
+	}
+	if st, _, b := get("accountant", "/finance/day-book/export?from=2026-12-02"); st != 200 || strings.Contains(b, "SO/2") {
+		t.Fatalf("export without the section: %d %s", st, b)
+	}
+	t.Log("past the limit on documents that post nothing, the Day Book says so and the CSV is refused; the vouchers and their totals are untouched")
 }
