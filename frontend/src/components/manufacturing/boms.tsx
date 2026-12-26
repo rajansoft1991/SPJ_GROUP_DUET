@@ -23,6 +23,7 @@ import { Checkbox, ConfirmDialog, EmptyState, FormDialog, Table, TD, TH, THead, 
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { CODE_LOCKED } from "@/lib/codes";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { fieldErrors, formatDate, formError, Loaded, Lookup, MfgPage, Segmented, useDebounced, useSeesCost } from "./shared";
 import { LinesEditor, linesCost, newKey, type EditLine } from "./lines-editor";
 import { ListDateFilter } from "@/components/documents/list-dates";
@@ -196,6 +197,7 @@ export function BomDialog({ data, onClose }: { data?: BomResponse; onClose: () =
   const cost = useSeesCost();
   const readOnly = !!data && !data.can.edit;
   const { call, refresh } = useMfgCall();
+  const identity = useRequestIdentity();
   const [code, setCode] = useState(b?.code ?? "");
   const [name, setName] = useState(b?.name ?? "");
   const [item, setItem] = useState<ItemRef | null>(b?.item ?? null);
@@ -210,7 +212,8 @@ export function BomDialog({ data, onClose }: { data?: BomResponse; onClose: () =
         code, name, itemId: item?.id ?? "", outputQty, overhead: cost ? overhead : "", notes, isActive: active,
         lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note })),
       };
-      return b ? call(`boms/${b.id}`, "PUT", body) : call<{ code: string }>("boms", "POST", body);
+      if (!b) assertRequestIdentity(true, identity.key);
+      return b ? call(`boms/${b.id}`, "PUT", body) : call<{ code: string }>("boms", "POST", body, { "Idempotency-Key": identity.key });
     },
     onSuccess: (res) => {
       toast.success(b ? "Bill of materials saved." : `Bill of materials ${(res as { code: string }).code} added.`);
