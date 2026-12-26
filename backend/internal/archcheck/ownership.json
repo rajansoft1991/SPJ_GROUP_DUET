@@ -669,6 +669,11 @@
   },
   {
    "from": "reports",
+   "to": "ledger-engine",
+   "via": "what approved refund vouchers paid back from an advance, for receivable and payable ageing (DUET-FIX 03)"
+  },
+  {
+   "from": "reports",
    "to": "platform",
    "via": "database, HTTP, configuration and audit helpers"
   },
