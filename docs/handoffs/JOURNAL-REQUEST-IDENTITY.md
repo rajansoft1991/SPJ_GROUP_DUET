@@ -1,13 +1,13 @@
 # Journal and payment request identity
 
-Current developer: CURSOR since 2026-12-26. Local draft only. Do not push until PR #100 is merged and Rajan asks.
+Current developer: CURSOR since 2026-12-26. Rajan asked on 26 December 2026 to push the next PR after PR #100 merged.
 
 | Field | Record |
 |---|---|
-| Assignment | Rajan, 26 December 2026: keep the next work as a local draft while PR #100 CI runs. |
-| Branch | `cursor-journal-identity-9bfb` from `cursor-approve-party-9bfb` at `7876b18`. Not pushed. |
+| Assignment | Rajan, 26 December 2026: after PR #100 merges, push the next ready PR. |
+| Branch | `cursor-journal-identity-9bfb` → `main`, rebased onto main at `40e4b0e` after PR #100 merged. |
 | Rule | A new journal, receipt or payment without a UUID `Idempotency-Key` is refused with 422 and writes nothing. The journal and payment forms already send that header. |
 | Not changed | ACCESS_SCOPE and OPERATIONAL_SCOPE stay off. Six levels unchanged. No live data. |
-| Checks | `TestJournalAndPaymentNeedRequestIdentity`, `TestApproveRefusesInactiveParty`, `TestF41OtherPostingPathsAtomic`, `TestF51PostingPaths`, `TestFinancialYears`, `TestF66StartedYears`, `TestF67BankAccess`, `TestF68CommonExpense`, `TestF69AllocationMethods`, `TestF70SafePolicies`, `TestF71toF75SafePolicies`, `TestF77FinanceWrites`, `TestF80JournalExport`, `TestF81RecoverableWrites`, `TestF82TwoInstances`, `TestF83MixedLoad`, `TestF38CompanyBranchLinks`, `TestF23ScopeModes`, `TestF24AccessSweep`, `TestF45LedgerStockReconcile` passed locally. Recovery and regression packages compiled. `TestContraVoucher` was not run: the shared test database is missing migration 79. |
+| Checks | `TestJournalAndPaymentNeedRequestIdentity` passed again after the rebase. Earlier local checks: inactive-party approval, F41 posting, F51 posting, financial years, F66–F83 journal and payment paths, F38, F23, F24, F45. Recovery and regression packages compiled. `TestContraVoucher` was not run: the shared test database is missing migration 79. |
 | Previous pushed full SHA | none |
-| Next | Keep this draft local until PR #100 is merged and Rajan says to push. |
+| Post-merge main CI | PR #100 merged at `40e4b0e`. Merge of this PR waits for this PR CI and post-merge main CI to be green. The previous main deploy of `f70dc7d` failed on a VPS SSH timeout; that is not retried here. |
