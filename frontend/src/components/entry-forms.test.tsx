@@ -854,9 +854,12 @@ describe("REFUND-01: the journal form with ?type=refund makes a refund voucher",
     expect(names.some((n) => n.includes("Synthetic Bank"))).toBe(true);
     expect(names.some((n) => n.includes("Trade receivables"))).toBe(true);
     expect(names.some((n) => n.includes("Freight"))).toBe(false);
+    // DUET-FIX 03: the advance being paid back waits for the party, and none is sent without one.
+    expect((screen.getByLabelText("Advance paid back") as HTMLSelectElement).disabled).toBe(true);
     await u.click(screen.getByRole("button", { name: /save draft/i }));
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
     expect((server.mutations()[0].body as { voucherType: string }).voucherType).toBe("RF");
+    expect((server.mutations()[0].body as { refundOf: string | null }).refundOf).toBeNull();
   });
 });
 

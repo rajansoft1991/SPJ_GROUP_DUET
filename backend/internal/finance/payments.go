@@ -797,6 +797,20 @@ func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
 			return invalid(map[string]string{"date": fmt.Sprintf("The cancellation cannot take effect before the %s's own date, %s.",
 				strings.ToLower(s.label), s.date.Format("2 Jan 2006"))})
 		}
+		// An advance that approved refunds paid back cannot be cancelled until they are (DUET-FIX 03).
+		rrows, err := tx.Query(q.ctx, `SELECT COALESCE(entry_no, '') FROM journal_entries
+			WHERE refund_payment_id = $1 AND status = 'posted' AND deleted_at IS NULL ORDER BY entry_no`, id)
+		if err != nil {
+			return err
+		}
+		refunds, err := pgx.CollectRows(rrows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		if len(refunds) > 0 {
+			return conflict("has_refunds", "Refund vouchers pay back part of this "+strings.ToLower(s.label)+" ("+strings.Join(refunds, ", ")+
+				"). Cancel them before cancelling it.")
+		}
 		// Only a cheque can bounce. Other modes are cancelled without the mark.
 		if in.Bounced && s.mode != "cheque" {
 			return invalid(map[string]string{"bounced": fmt.Sprintf("Only a cheque can bounce. This %s was paid by %s; cancel it without the bounce mark.",
@@ -906,8 +920,16 @@ func (h *Handler) allocatePayment(w http.ResponseWriter, r *http.Request) {
 		for k, v := range p.allocErrors(in.Allocations) {
 			bad[k] = v
 		}
-		if p.allocated > s.amount {
-			bad["allocations"] = fmt.Sprintf("You have allocated %s, more than the %s %s.", tax.Rupees(p.allocated), tax.Rupees(s.amount), p.kindLabel)
+		var refunded int64
+		if err := tx.QueryRow(q.ctx, `SELECT (`+ledger.RefundedOf("$1::uuid")+` * 100)::bigint`, id).Scan(&refunded); err != nil {
+			return err
+		}
+		if p.allocated > s.amount-refunded {
+			bad["allocations"] = fmt.Sprintf("You have allocated %s, more than the %s %s", tax.Rupees(p.allocated), tax.Rupees(s.amount), p.kindLabel)
+			if refunded > 0 {
+				bad["allocations"] += fmt.Sprintf(" less the %s refunded", tax.Rupees(refunded))
+			}
+			bad["allocations"] += "."
 		}
 		if len(bad) > 0 {
 			return invalid(bad)

@@ -47,6 +47,9 @@ type journalInput struct {
 	// bank accounts; or RF, a refund: money paid back to a customer or received back from a
 	// supplier. CT and RF have their own series (CONTRA-01, REFUND-01, Rajan 22 Dec 2026).
 	VoucherType string `json:"voucherType"`
+	// RefundOf names the advance a refund voucher pays back: an approved receipt from the customer
+	// or payment to the supplier (DUET-FIX 03). Optional.
+	RefundOf *uuid.UUID `json:"refundOf"`
 }
 
 const (
@@ -427,13 +430,16 @@ func (h *Handler) createJournal(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolveJournal(q, tx, p, authz.Create); err != nil {
 			return err
 		}
+		if err := checkRefund(q, tx, p.vtype, parsedRefundLines(p), p.in.RefundOf); err != nil {
+			return err
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `
-			INSERT INTO journal_entries (id, company_id, branch_id, source, entry_date, narration, reference, total, idempotency_key, created_by, company_common, voucher_type)
-			VALUES ($1, $2, $3, 'manual', $4, $5, NULLIF($6, ''), $7::numeric, $8, $9, $10, $11)`,
-			id, q.company, nilBranch(p.branch.ID), p.date, p.narration, p.ref, tax.Money(p.total), key, q.p.UserID, p.in.CompanyCommon, p.vtype); err != nil {
+			INSERT INTO journal_entries (id, company_id, branch_id, source, entry_date, narration, reference, total, idempotency_key, created_by, company_common, voucher_type, refund_payment_id)
+			VALUES ($1, $2, $3, 'manual', $4, $5, NULLIF($6, ''), $7::numeric, $8, $9, $10, $11, $12)`,
+			id, q.company, nilBranch(p.branch.ID), p.date, p.narration, p.ref, tax.Money(p.total), key, q.p.UserID, p.in.CompanyCommon, p.vtype, p.in.RefundOf); err != nil {
 			return err
 		}
 		if err := h.writeJournalLines(q, tx, id, p); err != nil {
@@ -540,13 +546,16 @@ func (h *Handler) updateJournal(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolveJournal(q, tx, p, authz.Edit); err != nil {
 			return err
 		}
+		if err := checkRefund(q, tx, p.vtype, parsedRefundLines(p), p.in.RefundOf); err != nil {
+			return err
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `
 			UPDATE journal_entries SET branch_id = $2, entry_date = $3, narration = $4, reference = NULLIF($5, ''), total = $6::numeric,
-			       version = version + 1, updated_by = $7, updated_at = now(), company_common = $8, voucher_type = $9
-			 WHERE id = $1`, id, nilBranch(p.branch.ID), p.date, p.narration, p.ref, tax.Money(p.total), q.p.UserID, p.in.CompanyCommon, p.vtype); err != nil {
+			       version = version + 1, updated_by = $7, updated_at = now(), company_common = $8, voucher_type = $9, refund_payment_id = $10
+			 WHERE id = $1`, id, nilBranch(p.branch.ID), p.date, p.narration, p.ref, tax.Money(p.total), q.p.UserID, p.in.CompanyCommon, p.vtype, p.in.RefundOf); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `DELETE FROM journal_lines WHERE entry_id = $1`, id); err != nil {
@@ -631,6 +640,30 @@ func (h *Handler) approveJournal(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(inactive) > 0 {
 			return conflict("party_inactive", strings.Join(inactive, ", ")+" is marked inactive. Make the party active again before approving.")
+		}
+		// A refund's direction and the advance it pays back are checked again: an older draft may
+		// predate the rule, and the advance may have been allocated or refunded since (DUET-FIX 03).
+		if s.vtype == voucherRF {
+			var refundOf *uuid.UUID
+			if err := tx.QueryRow(q.ctx, `SELECT refund_payment_id FROM journal_entries WHERE id = $1`, id).Scan(&refundOf); err != nil {
+				return err
+			}
+			lines, err := refundLinesOf(q, tx, id)
+			if err != nil {
+				return err
+			}
+			if err := checkRefund(q, tx, s.vtype, lines, refundOf); err != nil {
+				var ce *clientError
+				if errors.As(err, &ce) && ce.code == "validation" {
+					msg := "This refund no longer passes the refund rules. Edit the draft and try again."
+					for _, m := range ce.fields {
+						msg = m + " Edit the draft and try again."
+						break
+					}
+					return conflict("refund_rule", msg)
+				}
+				return err
+			}
 		}
 		var startMonth int
 		if err := tx.QueryRow(q.ctx, `SELECT fiscal_year_start FROM companies WHERE id = $1`, q.company).Scan(&startMonth); err != nil {

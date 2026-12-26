@@ -258,6 +258,8 @@ export type Journal = {
   partial: boolean;
   reversalOf: Ref | null;
   reversedBy: Ref | null;
+  /** The advance a refund pays back: a receipt or payment (DUET-FIX 03). */
+  refundOf?: Ref | null;
   printCount: number;
   version: number;
   createdBy: string;
@@ -377,6 +379,9 @@ export type Payment = {
   allocations: Allocation[];
   allocated: string;
   unallocated: string;
+  /** Paid back by approved refund vouchers (DUET-FIX 03). */
+  refunded?: string;
+  refunds?: { id: string; number: string; date: string; status: DocumentStatus; amount: string }[];
   entryId: string | null;
   reversalId: string | null;
   printCount: number;

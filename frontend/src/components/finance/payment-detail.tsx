@@ -190,6 +190,15 @@ function Detail({ payment: d }: { payment: Payment }) {
           {d.can.allocate && ` Use Allocate to settle a ${docNoun} with it.`}
         </Alert>
       )}
+      {d.refunds && d.refunds.some((r) => r.status === "posted") && (
+        <Alert className="mb-6" title={`${rupees(d.refunded ?? "0")} paid back by refund`}>
+          {d.refunds
+            .filter((r) => r.status === "posted")
+            .map((r) => `${r.number} of ${formatDate(r.date)}, ${rupees(r.amount)}`)
+            .join("; ")}
+          . That much is no longer on account.
+        </Alert>
+      )}
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="space-y-6">

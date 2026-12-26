@@ -27,6 +27,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
 )
 
@@ -279,15 +280,16 @@ func loadDue(q *req, tx pgx.Tx, k dueKind, a dueQuery) (dueReport, error) {
 	if err := rows.Err(); err != nil {
 		return out, err
 	}
-	// Advances: approved receipts (or payments) less what is set against bills.
+	// Advances: approved receipts (or payments) less what is set against bills and what approved
+	// refund vouchers paid back from them (DUET-FIX 03).
 	rows, err = tx.Query(q.ctx, fmt.Sprintf(`
 		SELECT y.party_id, COALESCE(p.code, ''), COALESCE(p.name, max(y.party_name), ''),
-		       sum(y.amount - COALESCE((SELECT sum(a.amount) FROM payment_allocations a WHERE a.payment_id = y.id), 0))::text
+		       sum(y.amount - COALESCE((SELECT sum(a.amount) FROM payment_allocations a WHERE a.payment_id = y.id), 0) - `+ledger.RefundedOf("y.id")+`)::text
 		  FROM payments y LEFT JOIN %[1]s p ON p.id = y.party_id
 		 WHERE y.company_id = $1 AND y.kind = $2 AND y.party_type = $3 AND y.status = 'posted' AND y.deleted_at IS NULL
 		   AND ($4::uuid IS NULL OR y.branch_id = $4)
 		 GROUP BY y.party_id, p.code, p.name
-		HAVING sum(y.amount - COALESCE((SELECT sum(a.amount) FROM payment_allocations a WHERE a.payment_id = y.id), 0)) > 0`,
+		HAVING sum(y.amount - COALESCE((SELECT sum(a.amount) FROM payment_allocations a WHERE a.payment_id = y.id), 0) - `+ledger.RefundedOf("y.id")+`) > 0`,
 		k.partyTable), q.company, k.payKind, k.partyType, a.branch)
 	if err != nil {
 		return out, err

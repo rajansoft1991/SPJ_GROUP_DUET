@@ -52,6 +52,7 @@ type journalView struct {
 	CompanyCommon bool              `json:"companyCommon"`
 	ReversalOf    *ref              `json:"reversalOf"`
 	ReversedBy    *ref              `json:"reversedBy"`
+	RefundOf      *ref              `json:"refundOf"` // the advance a refund pays back (DUET-FIX 03)
 	PrintCount    int               `json:"printCount"`
 	Version       int               `json:"version"`
 	CreatedBy     string            `json:"createdBy"`
@@ -70,12 +71,16 @@ func (h *Handler) loadJournal(q *req, tx pgx.Tx, id uuid.UUID) (*journalView, er
 	v := &journalView{}
 	var toID, revOf *uuid.UUID
 	var toCode, toName, revOfNo *string
+	var refundID *uuid.UUID
+	var refundNo string
 	err := tx.QueryRow(q.ctx, `
 		SELECT x.id, x.source, x.source_id, x.entry_no, x.status, COALESCE(b.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(b.code, 'CO'), COALESCE(b.name, 'Company common'), tb.id, tb.code, tb.name,
 		       to_char(x.entry_date, 'YYYY-MM-DD'), x.narration, COALESCE(x.reference, ''), x.total::text,
 		       x.reversal_of, o.entry_no, x.print_count, x.version, cu.full_name, x.created_at, uu.full_name, x.updated_at,
-		       pu.full_name, x.posted_at, xu.full_name, x.cancelled_at, x.cancel_reason, x.company_common, x.voucher_type
+		       pu.full_name, x.posted_at, xu.full_name, x.cancelled_at, x.cancel_reason, x.company_common, x.voucher_type,
+		       rp.id, COALESCE(rp.payment_no, '')
 		  FROM journal_entries x
+		  LEFT JOIN payments rp    ON rp.id = x.refund_payment_id
 		  LEFT JOIN branches b     ON b.id = x.branch_id
 		  LEFT JOIN branches tb    ON tb.id = x.to_branch_id
 		  LEFT JOIN journal_entries o ON o.id = x.reversal_of
@@ -86,9 +91,13 @@ func (h *Handler) loadJournal(q *req, tx pgx.Tx, id uuid.UUID) (*journalView, er
 		 WHERE x.id = $1 AND x.deleted_at IS NULL`, id).
 		Scan(&v.ID, &v.Source, &v.SourceID, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &toID, &toCode, &toName,
 			&v.Date, &v.Narration, &v.Reference, &v.Total, &revOf, &revOfNo, &v.PrintCount, &v.Version, &v.CreatedBy, &v.CreatedAt,
-			&v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason, &v.CompanyCommon, &v.VoucherType)
+			&v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason, &v.CompanyCommon, &v.VoucherType,
+			&refundID, &refundNo)
 	if err != nil {
 		return nil, err
+	}
+	if refundID != nil {
+		v.RefundOf = &ref{ID: *refundID, Name: refundNo}
 	}
 	v.SourceLabel = sourceLabels[v.Source]
 	switch v.VoucherType {

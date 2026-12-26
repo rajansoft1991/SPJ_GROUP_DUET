@@ -173,6 +173,15 @@ function Detail({ entry: d }: { entry: Journal }) {
           The {d.sourceLabel.toLowerCase()} wrote this entry when it was approved. To change it, cancel the document; that reverses this entry too.
         </Alert>
       )}
+      {d.refundOf && (
+        <Alert className="mb-6" title="Pays back an advance">
+          This refund pays back part of{" "}
+          <Link href={href(`finance/payments/${d.refundOf.id}`)} className="font-medium underline">
+            {d.refundOf.name || "the advance"}
+          </Link>
+          . Once approved, that much of it is no longer on account; cancelling the refund gives it back.
+        </Alert>
+      )}
       {d.status === "draft" && !d.can.approve && (
         <Alert className="mb-6" title="Waiting for approval">
           This draft is not in the books yet. Someone who can approve journal entries at {d.branch.name} needs to approve it.

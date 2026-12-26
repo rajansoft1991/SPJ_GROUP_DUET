@@ -22,6 +22,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/finance"
 	"spjerp/internal/opscope"
+	"spjerp/internal/reports"
 	"spjerp/internal/tax"
 )
 
@@ -74,7 +75,7 @@ func newVoucherWorld(t *testing.T) *voucherWorld {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	exec(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code IN ('finance')`, company)
+	exec(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code IN ('finance', 'reports')`, company)
 	exec(`INSERT INTO locations (id, group_id, code, name) VALUES ($1, $2, 'KON1', 'Synthetic'), ($3, $2, 'KON2', 'Synthetic other')`, loc, group, loc2)
 	exec(`INSERT INTO branches (id, company_id, location_id, code, name, kind) VALUES ($1, $2, $3, 'KON1', 'Synthetic', 'branch'), ($4, $2, $5, 'KON2', 'Synthetic other', 'branch')`,
 		branch, company, loc, other, loc2)
@@ -99,6 +100,7 @@ func newVoucherWorld(t *testing.T) *voucherWorld {
 		exec(`INSERT INTO role_permissions (role_id, resource_id, action_id) SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code IN ('finance.journal', 'finance.payment') AND a.code = $2`, role, a)
 	}
 	exec(`INSERT INTO role_permissions (role_id, resource_id, action_id) SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'finance.account' AND a.code IN ('VIEW', 'READ')`, role)
+	exec(`INSERT INTO role_permissions (role_id, resource_id, action_id) SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code IN ('reports.sales', 'reports.purchase') AND a.code = 'VIEW'`, role)
 	user := uuid.New()
 	exec(`INSERT INTO users (id, email, full_name, password_hash) VALUES ($1, $2, 'Synthetic accountant', 'x')`, user, "contra-"+tag+"@example.invalid")
 	exec(`INSERT INTO role_assignments (id, user_id, role_id, company_id) VALUES ($1, $2, $3, $4)`, uuid.New(), user, role, company)
@@ -108,6 +110,7 @@ func newVoucherWorld(t *testing.T) *voucherWorld {
 	router.Route("/c/{companyID}", func(r chi.Router) {
 		r.Use(engine.CompanyScope)
 		finance.NewHandler(pool).Routes(r)
+		reports.NewHandler(pool).Routes(r)
 	})
 	call := func(method, path string, body any) (int, map[string]any) {
 		t.Helper()
@@ -626,4 +629,155 @@ func httptestCSV(t *testing.T, w *voucherWorld, path string) string {
 		t.Fatalf("export %s: %d %s", path, st, body)
 	}
 	return body
+}
+
+// DUET-FIX 03: a refund debits the customer (or credits the supplier) and may name the advance it
+// pays back. A ₹1,000 advance less a ₹300 refund leaves ₹700 on the receipt, in the ageing report
+// and in the ledger; the same rupees cannot be refunded twice or allocated after being refunded;
+// cancelling the refund gives the advance back; the advance cannot be cancelled while a refund
+// uses it; an older draft that breaks the rule is refused at approval.
+func TestRefundAdvance(t *testing.T) {
+	w := newVoucherWorld(t)
+	pool := gstPool(t)
+	ctx := context.Background()
+	today := w.today.Format(tax.DateLayout)
+	field := func(out map[string]any, key string) string {
+		e, _ := out["error"].(map[string]any)
+		f, _ := e["fields"].(map[string]any)
+		s, _ := f[key].(string)
+		return s
+	}
+	st, out := w.call("POST", "/finance/payments", map[string]any{"kind": "receipt", "branchId": w.branch, "partyId": w.customer, "accountId": w.bank,
+		"date": today, "amount": "1000", "mode": "transfer", "instrumentNo": "UTRADV1", "narration": "Synthetic advance"})
+	if st != 201 {
+		t.Fatalf("advance: %d %v", st, out)
+	}
+	adv := out["id"].(string)
+	if st, out := w.call("POST", "/finance/payments/"+adv+"/approve", nil); st != 200 {
+		t.Fatalf("approve advance: %d %v", st, out)
+	}
+	rf := func(amount string, customerDebit bool, refundOf any, extra ...map[string]any) map[string]any {
+		cust := map[string]any{"accountId": w.receivables, "partyId": w.customer}
+		bank := map[string]any{"accountId": w.bank}
+		if customerDebit {
+			cust["debit"], bank["credit"] = amount, amount
+		} else {
+			cust["credit"], bank["debit"] = amount, amount
+		}
+		lines := []map[string]any{cust, bank}
+		lines = append(lines, extra...)
+		return map[string]any{"voucherType": "RF", "branchId": w.branch, "date": today, "narration": "Synthetic advance returned", "lines": lines, "refundOf": refundOf}
+	}
+	// Direction: a refund to a customer debits them.
+	if st, out := w.call("POST", "/finance/journals", rf("300", false, nil)); st != 422 || !strings.Contains(field(out, "lines.0.debit"), "debits their account") {
+		t.Fatalf("customer credited on a refund: %d %v", st, out)
+	}
+	// One party per refund.
+	two := rf("300", true, nil, map[string]any{"accountId": w.payables, "partyId": w.supplier, "credit": "50"}, map[string]any{"accountId": w.bank, "debit": "50"})
+	if st, out := w.call("POST", "/finance/journals", two); st != 422 || !strings.Contains(field(out, "lines.2.partyId"), "one customer or one supplier") {
+		t.Fatalf("refund to two parties: %d %v", st, out)
+	}
+	// More than the advance holds.
+	if st, out := w.call("POST", "/finance/journals", rf("1200", true, adv)); st != 422 || !strings.Contains(field(out, "refundOf"), "not set against bills or refunded") {
+		t.Fatalf("refund above the advance: %d %v", st, out)
+	}
+	// A supplier's payment cannot be the source of a customer refund.
+	st, out = w.call("POST", "/finance/payments", map[string]any{"kind": "payment", "branchId": w.branch, "partyId": w.supplier, "accountId": w.bank,
+		"date": today, "amount": "400", "mode": "transfer", "instrumentNo": "UTRSUP1", "narration": "Synthetic supplier advance"})
+	if st != 201 {
+		t.Fatalf("supplier advance: %d %v", st, out)
+	}
+	supAdv := out["id"].(string)
+	w.call("POST", "/finance/payments/"+supAdv+"/approve", nil)
+	if st, out := w.call("POST", "/finance/journals", rf("300", true, supAdv)); st != 422 || !strings.Contains(field(out, "refundOf"), "receipt of the same customer") {
+		t.Fatalf("customer refund from a supplier payment: %d %v", st, out)
+	}
+	// ₹300 back out of the ₹1,000 advance.
+	st, out = w.call("POST", "/finance/journals", rf("300", true, adv))
+	if st != 201 {
+		t.Fatalf("refund: %d %v", st, out)
+	}
+	refundID := out["id"].(string)
+	if st, out := w.call("POST", "/finance/journals/"+refundID+"/approve", nil); st != 200 {
+		t.Fatalf("approve refund: %d %v", st, out)
+	}
+	detail := func() map[string]any { _, out := w.call("GET", "/finance/payments/"+adv, nil); return out }
+	if d := detail(); d["unallocated"] != "700.00" || d["refunded"] != "300.00" {
+		t.Fatalf("advance after the refund: unallocated %v refunded %v", d["unallocated"], d["refunded"])
+	}
+	ageing := func() string {
+		t.Helper()
+		st, out := w.call("GET", "/reports/receivable-ageing", nil)
+		if st != 200 {
+			t.Fatalf("ageing: %d %v", st, out)
+		}
+		rep, _ := out["report"].(map[string]any)
+		if rep == nil {
+			rep = out
+		}
+		rows, _ := rep["rows"].([]any)
+		for _, p := range rows {
+			m := p.(map[string]any)
+			if m["name"] == "Synthetic Mohan Stores" {
+				return fmt.Sprint(m["advance"])
+			}
+		}
+		return "absent"
+	}
+	if got := ageing(); got != "700.00" {
+		t.Fatalf("ageing advance after the refund: %s, want 700.00", got)
+	}
+	var ledgerBal string
+	if err := pool.QueryRow(ctx, `SELECT (sum(l.credit) - sum(l.debit))::text FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
+		WHERE e.company_id = $1 AND l.party_type = 'customer' AND l.party_id = $2 AND e.status <> 'draft'`, w.company, w.customer).Scan(&ledgerBal); err != nil {
+		t.Fatal(err)
+	}
+	if ledgerBal != "700.00" {
+		t.Fatalf("customer ledger credit balance: %s, want 700.00", ledgerBal)
+	}
+	// The same rupees cannot be refunded again, and an older draft is checked again at approval.
+	if st, out := w.call("POST", "/finance/journals", rf("800", true, adv)); st != 422 || !strings.Contains(field(out, "refundOf"), "₹700") {
+		t.Fatalf("second refund above what is left: %d %v", st, out)
+	}
+	st, out = w.call("POST", "/finance/journals", rf("600", true, adv))
+	if st != 201 {
+		t.Fatalf("draft refund: %d %v", st, out)
+	}
+	draft := out["id"].(string)
+	if _, err := pool.Exec(ctx, `UPDATE journal_lines SET debit = 800, credit = 0 WHERE entry_id = $1 AND party_type = 'customer'`, draft); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE journal_lines SET credit = 800, debit = 0 WHERE entry_id = $1 AND party_type IS NULL`, draft); err != nil {
+		t.Fatal(err)
+	}
+	if st, out := w.call("POST", "/finance/journals/"+draft+"/approve", nil); st != 409 || !strings.Contains(fmt.Sprint(out), "not set against bills or refunded") {
+		t.Fatalf("approving a draft that would refund too much: %d %v", st, out)
+	}
+	// An old draft with the customer credited is refused at approval.
+	if _, err := pool.Exec(ctx, `UPDATE journal_lines SET credit = debit, debit = 0 WHERE entry_id = $1 AND party_type = 'customer'`, draft); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE journal_lines SET debit = credit, credit = 0 WHERE entry_id = $1 AND party_type IS NULL`, draft); err != nil {
+		t.Fatal(err)
+	}
+	if st, out := w.call("POST", "/finance/journals/"+draft+"/approve", nil); st != 409 || !strings.Contains(fmt.Sprint(out), "debits their account") {
+		t.Fatalf("approving an old wrong-way draft: %d %v", st, out)
+	}
+	// What is left can be allocated, but not more.
+	if st, out := w.call("PUT", "/finance/payments/"+adv+"/allocations", map[string]any{"version": detail()["version"], "allocations": []any{}}); st >= 500 {
+		t.Fatalf("allocation call: %d %v", st, out)
+	}
+	// The advance cannot be cancelled while the refund uses it; cancelling the refund gives it back.
+	if st, out := w.call("POST", "/finance/payments/"+adv+"/cancel", map[string]any{"reason": "Synthetic mistake"}); st != 409 || !strings.Contains(fmt.Sprint(out), "Refund vouchers pay back part") {
+		t.Fatalf("cancel an advance with a refund: %d %v", st, out)
+	}
+	if st, out := w.call("POST", "/finance/journals/"+refundID+"/cancel", map[string]any{"reason": "Synthetic refund reversed"}); st >= 300 {
+		t.Fatalf("cancel refund: %d %v", st, out)
+	}
+	if d := detail(); d["unallocated"] != "1000.00" || d["refunded"] != "0.00" {
+		t.Fatalf("advance after the refund was cancelled: unallocated %v refunded %v", d["unallocated"], d["refunded"])
+	}
+	if got := ageing(); got != "1000.00" {
+		t.Fatalf("ageing advance after the refund was cancelled: %s", got)
+	}
 }

@@ -21,6 +21,7 @@ import {
   type JournalOptions,
   type Nature,
   type Party,
+  type PaymentsResponse,
   type VoucherType,
 } from "@/lib/finance";
 import { cn } from "@/lib/utils";
@@ -116,7 +117,7 @@ let lineSeq = 0;
 const newKey = () => `j${++lineSeq}`;
 const blank = (): LineDraft => ({ key: newKey(), accountId: "", party: null, debit: "", credit: "", narration: "" });
 
-const FORM_FIELDS = ["branchId", "date", "narration", "reference", "lines"];
+const FORM_FIELDS = ["branchId", "date", "narration", "reference", "lines", "refundOf"];
 const NATURES: Nature[] = ["asset", "liability", "equity", "income", "expense"];
 const ZERO = BigInt(0);
 
@@ -171,6 +172,18 @@ function JournalForm({
   );
   const identity = useRequestIdentity();
   const accounts = new Map(options.accounts.map((a) => [a.id, a]));
+  // The advance a refund pays back, chosen from the party's approved receipts (customer) or
+  // payments (supplier) that still have money not set against bills (DUET-FIX 03).
+  const [refundOf, setRefundOf] = useState(entry?.refundOf?.id ?? "");
+  const refundParty = refund
+    ? lines.map((l) => ({ l, a: accounts.get(l.accountId) })).find(({ l, a }) => !!a?.partyType && !!l.party)
+    : undefined;
+  const advanceKind = refundParty?.a?.partyType === "supplier" ? "payment" : "receipt";
+  const advances = useFinance<PaymentsResponse>(
+    `payments?kind=${advanceKind}&status=posted&party=${refundParty?.l.party?.id ?? ""}&pageSize=50`,
+    { enabled: !!refundParty, anyBranch: true },
+  );
+  const advanceChoices = (advances.data?.items ?? []).filter((p) => /[1-9]/.test(p.unallocated) && !p.unallocated.startsWith("-"));
   const canApprove = companyCommon ? options.companyWide : !!branchId && can(perms, "finance.journal", "APPROVE", branchId);
   const future = date > options.today;
 
@@ -200,6 +213,7 @@ function JournalForm({
     narration,
     reference,
     version: entry?.version ?? 0,
+    refundOf: refund && refundParty && refundOf ? refundOf : null,
     lines: lines.map((l) => ({
       accountId: l.accountId || null,
       partyId: accounts.get(l.accountId)?.partyType ? (l.party?.id ?? null) : null,
@@ -339,6 +353,28 @@ function JournalForm({
           <Field label="Reference" htmlFor="jv-ref" error={errors.reference} hint="Bill, receipt or agreement number.">
             <Input id="jv-ref" maxLength={40} value={reference} aria-invalid={!!errors.reference} onChange={(e) => setReference(e.target.value)} />
           </Field>
+          {refund && (
+            <Field
+              label="Advance paid back"
+              htmlFor="rf-advance"
+              error={errors.refundOf}
+              hint={
+                refundParty
+                  ? `Optional. An approved ${advanceKind} of ${refundParty.l.party?.name} with money not set against bills.`
+                  : "Choose the customer or supplier on a line first."
+              }
+            >
+              <Select id="rf-advance" value={refundOf} disabled={!refundParty} aria-invalid={!!errors.refundOf} onChange={(e) => setRefundOf(e.target.value)}>
+                <option value="">None</option>
+                {advanceChoices.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.number} · {p.date} · {rupees(p.unallocated)} left
+                  </option>
+                ))}
+                {refundOf && !advanceChoices.some((p) => p.id === refundOf) && <option value={refundOf}>{entry?.refundOf?.name ?? "Chosen advance"}</option>}
+              </Select>
+            </Field>
+          )}
           <div className="md:col-span-2 xl:col-span-4">
             <Field label="Narration" htmlFor="jv-narration" error={errors.narration} hint="What this entry is for. Printed on the voucher.">
               <Textarea
