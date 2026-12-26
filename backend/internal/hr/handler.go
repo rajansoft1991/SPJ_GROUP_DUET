@@ -55,6 +55,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resEmployee, authz.Import)).Post("/employees/import", h.importEmployees)
 		r.With(authz.Require(resEmployee, authz.Read)).Get("/employees/{employeeID}", h.getEmployee)
 		r.With(authz.Require(resEmployee, authz.Edit)).Put("/employees/{employeeID}", h.updateEmployee)
+		r.With(authz.Require(resEmployee, authz.Edit)).Post("/employees/{employeeID}/attachments", h.uploadEmployeeAttachment)
+		r.With(authz.Require(resEmployee, authz.View), authz.ProtectDownload).Get("/employees/{employeeID}/attachments/{attachmentID}", h.downloadEmployeeAttachment)
 
 		r.With(authz.Require(resAttendance, authz.View)).Get("/attendance", h.dayAttendance)
 		r.With(requireAny(resAttendance, authz.Create, authz.Edit)).Put("/attendance", h.markAttendance)

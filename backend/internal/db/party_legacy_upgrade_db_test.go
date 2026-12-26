@@ -41,8 +41,12 @@ func TestUpgradeFromMerged118(t *testing.T) {
 	}
 	defer pool.Close()
 	var after int64
-	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&after); err != nil || after != 93 {
+	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&after); err != nil || after != 94 {
 		t.Fatalf("schema after upgrade %d %v", after, err)
+	}
+	var files bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('identity_attachments') IS NOT NULL`).Scan(&files); err != nil || !files {
+		t.Fatalf("identity attachments missing after upgrade: %v %v", files, err)
 	}
 	var events bool
 	if err := pool.QueryRow(ctx, `SELECT to_regclass('payment_allocation_events') IS NOT NULL`).Scan(&events); err != nil || !events {
