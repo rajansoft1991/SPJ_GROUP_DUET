@@ -557,6 +557,11 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		if err := billingHold(q, tx, s.branch, items); err != nil {
 			return err
 		}
+		if hold, err := stock.LooseSaleHold(q.ctx, tx, q.company, s.branch, id); err != nil {
+			return err
+		} else if hold != "" {
+			return conflict("loose_sale_off", hold)
+		}
 		// The mapping or the user's access may have changed since the draft was saved.
 		if err := opscope.Check(q.ctx, tx, q.perms, resInvoice, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
 			return err

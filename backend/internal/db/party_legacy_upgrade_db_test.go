@@ -41,8 +41,12 @@ func TestUpgradeFromMerged118(t *testing.T) {
 	}
 	defer pool.Close()
 	var after int64
-	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&after); err != nil || after != 94 {
+	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&after); err != nil || after != 95 {
 		t.Fatalf("schema after upgrade %d %v", after, err)
+	}
+	var packs bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('pack_conversions') IS NOT NULL`).Scan(&packs); err != nil || !packs {
+		t.Fatalf("pack conversions missing after upgrade: %v %v", packs, err)
 	}
 	var files bool
 	if err := pool.QueryRow(ctx, `SELECT to_regclass('identity_attachments') IS NOT NULL`).Scan(&files); err != nil || !files {

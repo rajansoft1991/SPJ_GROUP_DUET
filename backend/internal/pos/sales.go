@@ -593,6 +593,11 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		if hold, err := stock.LooseSaleHoldPOS(q.ctx, tx, q.company, branch, id); err != nil {
+			return err
+		} else if hold != "" {
+			return conflict("loose_sale_off", hold)
+		}
 		need, err := stock.POSNeed(q.ctx, tx, id)
 		if err != nil {
 			return err

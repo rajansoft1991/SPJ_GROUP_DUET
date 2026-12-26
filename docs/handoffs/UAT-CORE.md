@@ -6,8 +6,8 @@ Current developer: Cursor, 27 December 2026.
 |---|---|
 | Assignment | Rajan, 27 December 2026: C2 core accounting, inventory, security and shared contracts. |
 | Branch | `cursor-uat-core-9bfb`, from #119 after main `d1a7dc8`. |
-| Previous pushed full SHA | `0d461a7dc3d8ede297e709b68820df9293e1f72e` |
-| Migrations | Adds `00091` to `00094`. `00090` stays on #119. Applied migrations unchanged. |
+| Previous pushed full SHA | `84847ee6ce53e1f34f2c1e5a722d23fd0052a0a0` |
+| Migrations | Adds `00091` to `00095`. `00090` stays on #119. Applied migrations unchanged. |
 | Not changed | Six levels, Head Office, live ACCESS_SCOPE and OPERATIONAL_SCOPE settings. No merge, deploy, or live data. |
 
 ## Done in this checkpoint
@@ -15,14 +15,15 @@ Current developer: Cursor, 27 December 2026.
 1. Purchase bills, purchase CSV import, purchase-bill approval and purchase-order conversion check Company and Branch All Billing. Product Stop Billing does not hold purchase intake.
 2. Sales and counter sales may go below zero only when the group product, the company and the branch all allow it. Missing flags and unlinked items are No. New rows default to No. When the company and branch are both Yes, the mapped Type gets the D2 exemption row. An override needs the existing right and a reason, and the reason is audited. Transfers, write-offs, production, returns and receipt cancels cannot go below zero.
 3. Company and branch switches for accounting vouchers, inventory vouchers and adjustment entries. New rows stay enabled. A company disable holds every branch. Turning a category off needs a reason and is audited. Independent journal, payment, transfer, receipt, production and adjustment create, edit and approve are held. A sales invoice still posts its own books and stock.
-4. `GET /inventory/product-stock` is the read contract for Duet: inward, sale and transfer, one branch, as-of date, linked product and manufacturer. Contract: `docs/PRODUCT_STOCK_API.md`.
+4. `GET /inventory/product-stock` is the read contract for Duet: inward, sale and transfer, one branch, as-of date, linked product and manufacturer, packed and loose split. Contract: `docs/PRODUCT_STOCK_API.md`.
 5. Receivable and payable ageing accept an earlier as-on date from 1 January 2008. A later receipt does not change the earlier open balance. Allocation events are written on approve, later allocation and cancellation.
 6. Party and employee photos or papers: JPEG, PNG or PDF, at most 100 KB, refused when the file is raw Aadhaar, download needs the current right and expires after 30 days.
+7. Confirmed pack conversion classifies loose stock into packs or opens packs. Total quantity stays the same. The same request identity returns the saved conversion. Allow Loose Sale starts Yes. Turning it off needs zero loose stock in every company and branch. While it is off, a sales invoice or counter sale must be whole packs.
 
 ## Checks
 
-Synthetic PostgreSQL: `TestPurchaseBillingHold`, `TestBillingHolds`, `TestSalesOrderConvertBillingHold`, `TestNegativeStockD2`, `TestNegativeStockFlags`, `TestStockIntegrityDates`, `TestF24AccessSweep`, `TestVATBeforeGSTAndGSTFromJuly2017`, `TestVoucherCategories`, `TestProductStockContract`, `TestReceivableAndPayableAgeing`, `TestAgeingAsOfIgnoresLaterReceipt`, `TestRefundDateNotBeforeSource`, `TestPartyAttachmentLimit`, `TestUpgradeFromMerged118` (ends at 94, negative flags stay No, voucher categories stay enabled). Frontend `ageing.test.tsx` passed. `go test ./internal/attach` passed.
+Synthetic PostgreSQL: `TestPurchaseBillingHold`, `TestBillingHolds`, `TestSalesOrderConvertBillingHold`, `TestNegativeStockD2`, `TestNegativeStockFlags`, `TestStockIntegrityDates`, `TestF24AccessSweep`, `TestVATBeforeGSTAndGSTFromJuly2017`, `TestVoucherCategories`, `TestProductStockContract`, `TestPackConversion`, `TestReceivableAndPayableAgeing`, `TestAgeingAsOfIgnoresLaterReceipt`, `TestRefundDateNotBeforeSource`, `TestPartyAttachmentLimit`, `TestUpgradeFromMerged118` (ends at 95, negative flags stay No, voucher categories stay enabled). Frontend `ageing.test.tsx` passed. `go test ./internal/attach` passed.
 
 ## Next
 
-Pack conversion, loose-sale close, numbering gaps, then C3 evidence. Do not merge.
+Numbering gaps if a document still needs DC or GT, ACCESS_SCOPE and OPERATIONAL_SCOPE enforce evidence without changing live settings, then C3 evidence. Do not merge.

@@ -82,6 +82,7 @@ func (h *Handler) productRoutes(r chi.Router, groupOnly bool) {
 		r.Get("/{productID}/history", h.productHistory)
 		r.Put("/{productID}/billing", h.setProductBilling)
 		r.Put("/{productID}/negative-stock", h.setProductNegativeStock)
+		r.Put("/{productID}/loose-sale", h.setProductLooseSale)
 		h.productUnitRoutes(r)
 		h.productCodeRoutes(r)
 		h.productAttributeRoutes(r)

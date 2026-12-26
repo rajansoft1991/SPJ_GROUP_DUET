@@ -631,7 +631,7 @@ func needsRequestIdentity(path string) bool {
 		"/sales/quotations", "/sales/orders", "/purchase/orders",
 		"/sales/credit-notes", "/purchase/debit-notes",
 		"/purchase/receipts",
-		"/inventory/adjustments", "/inventory/transfers",
+		"/inventory/adjustments", "/inventory/transfers", "/inventory/pack-conversions",
 		"/manufacturing/boms",
 		"/sales/customers", "/purchase/suppliers", "/inventory/items",
 		"/hr/employees",

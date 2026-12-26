@@ -13,7 +13,7 @@ Cursor owns this read. Duet owns catalogues and screens. This file is the reques
 Response:
 
 ```json
-{"branchId":"...","asOf":"2026-06-15","purpose":"sale","rows":[{"itemId":"...","itemCode":"BHITEM","itemName":"Synthetic goods","unit":"NOS","productId":null,"productCode":null,"manufacturerId":null,"linked":false,"quantity":"10","negativeOpen":false}]}
+{"branchId":"...","asOf":"2026-06-15","purpose":"sale","rows":[{"itemId":"...","itemCode":"BHITEM","itemName":"Synthetic goods","unit":"NOS","productId":null,"productCode":null,"manufacturerId":null,"linked":false,"quantity":"10","negativeOpen":false,"packedPacks":"0","looseQty":"10","allowLooseSale":true}]}
 ```
 
 | Purpose | Rows returned |
@@ -26,4 +26,8 @@ A named manufacturer is the linked product's manufacturer. An unlinked item has 
 
 Errors: `validation` (422) for a bad filter, `not_found` (404) for a branch the caller cannot see, and the existing stock-ledger permission for the route.
 
-Pack conversion, loose-sale close and base-unit assignment are not this read. They stay separate audited stock actions.
+`quantity` is the stock on the as-of date. `packedPacks` and `looseQty` are the current confirmed split of that item at the branch. With no conversion yet, packed is 0 and loose equals the current quantity. Allow Loose Sale starts Yes.
+
+`POST /inventory/pack-conversions` confirms `classify` or `break` for a whole pack quantity. It needs the adjustment create right, an open adjustment category, and one request identity. The same identity returns the saved conversion. Total quantity and value do not change. `GET /inventory/pack-conversions` lists the immutable history.
+
+`PUT /masters/products/{id}/loose-sale` turns Allow Loose Sale off only when every company and branch of the group has zero loose stock of that product. While it is off, a sales invoice or counter sale of that product is refused unless every line is a whole number of packs and the branch has those packs.
