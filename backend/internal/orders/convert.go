@@ -73,6 +73,7 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 			return
 		}
 		var target link
+		replay := false
 		err = h.tx(q, k.resource, authz.Read, func(tx pgx.Tx) error {
 			s, err := lockOrder(q, tx, k, id)
 			if err != nil {
@@ -81,17 +82,20 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 			if s.status != "posted" {
 				return conflict("not_posted", "Approve the "+k.label+" first.")
 			}
+			res := targetResource(k)
+			if !q.perms.CanAt(res, authz.Create, s.branch) {
+				return forbidden(fmt.Sprintf("You cannot create %s at %s.", map[string]string{
+					salesOrder.resource: "sales orders", resInvoice: "sales invoices", resBill: "purchase bills"}[res], s.branchNm))
+			}
 			if c, err := converted(q, tx, k, id); err != nil {
 				return err
 			} else if c != nil && c.Type == "goods_receipt" {
 				return conflict("received", fmt.Sprintf("The goods of this %s came in on %s. Make the bill from the goods receipt.", k.label, c.describe()))
 			} else if c != nil {
-				return conflict("converted", fmt.Sprintf("This %s already became %s.", k.label, c.describe()))
-			}
-			res := targetResource(k)
-			if !q.perms.CanAt(res, authz.Create, s.branch) {
-				return forbidden(fmt.Sprintf("You cannot create %s at %s.", map[string]string{
-					salesOrder.resource: "sales orders", resInvoice: "sales invoices", resBill: "purchase bills"}[res], s.branchNm))
+				// A lost reply retries the same convert: return the document the first one made.
+				target = *c
+				replay = true
+				return nil
 			}
 			// The new draft keeps this document's branch and line of business; when enforced, the
 			// pair must still be eligible for creating it.
@@ -143,7 +147,11 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 			fail(w, r, err)
 			return
 		}
-		httpx.JSON(w, http.StatusCreated, target)
+		status := http.StatusCreated
+		if replay {
+			status = http.StatusOK
+		}
+		httpx.JSON(w, status, target)
 	}
 }
 
