@@ -1,0 +1,67 @@
+# Duet UAT pack and acceptance checklist (for Cursor C3 and Rajan)
+
+Scope: the Duet D1, D2 and D3 work of the final UAT assignment (Rajan, 2026-12-26 23:40 IST).
+Synthetic, isolated data only. No real customer record, production setting or live cutover is
+covered by this pack. Rajan accepts UAT; Cursor C3 runs the cross-check on a fresh synthetic
+database built from main once D2 and D3 are merged.
+
+## How to run
+
+1. Fresh database from main: `goose up` to the newest migration (00096 after D3).
+2. Backend: `go test ./...` with `TEST_DATABASE_URL` pointing at an empty synthetic database.
+   Readiness, backup and dbroles suites need their own environment (see docs/OPERATIONS.md).
+3. Frontend: `npm ci && npx vitest run && npx tsc --noEmit && npx eslint .`
+4. Manual walk: one synthetic group with the map in section A, two companies, two branches each.
+
+Each line below names the automated test that proves it. A manual step is marked (M).
+
+## A. Group map (six locked levels, G1 to G7 unchanged)
+
+| # | Check | Proof |
+|---|---|---|
+| A1 | 4 categories, 9 sub-categories, 14 types build on the six levels without a new level | TestUATGroupMap |
+| A2 | Fuel station module is on only for Fixed Pump and Moving Pump types | TestUATGroupMap |
+| A3 | A company with a pump type sees the Fuel station menu; another company does not | navigation.test.ts (M: log in as each) |
+
+## B. Universal Masters and common business (D2)
+
+| # | Check | Proof |
+|---|---|---|
+| B1 | 19 reference catalogues list, add, edit and export through one route | refcat tests, F24 sweep |
+| B2 | Party addresses, contacts (Mobile 1 to 4, email), identity checks, documents with download right | TestPartyContactsAddressesFiles, parties.test.tsx |
+| B3 | Product base unit can be set once and not unset; sub-group picks its group | TestProductStockSettings, products.test.tsx |
+| B4 | Negative stock, loose sale, manufacturer-required switches need a reason and are audited | TestProductStockSettings |
+| B5 | Company and branch allow-negative-stock switches by an admin only | TestProductStockSettings |
+| B6 | Godowns, bins and cost centres per company and branch | places_db_test.go, places.test.tsx |
+| B7 | List rows 5 to 500, All, Custom; Date Reset returns to the default quarter | pager.test.tsx, pagesize test |
+| B8 | Group ledgers common or optional, company scope with all or selected branches | group_ledgers_db_test.go, ledgers.test.tsx |
+| B9 | Sample journey: purchase, sale, receipt, payment give stock 7, GP 150, receivable 50, payable 300, cash 700; a retried bill posts once; the second branch sees nothing | TestCommonSampleJourney |
+
+## C. Fixed Pump (D3)
+
+| # | Check | Proof |
+|---|---|---|
+| C1 | Tanks, nozzles, nozzle-to-tank history and rates by moment of effect | TestFixedPumpShift |
+| C2 | Shift opening reading = last closed reading | TestFixedPumpShift |
+| C3 | Sold = meter minus testing returned; unbilled litres must be a summary sale at the pump rate or a variance with reason | TestFixedPumpShift, reconcile_test.go |
+| C4 | Close refused (409) and the screen lists why while litres, tank split, tenders or cash disagree | TestFixedPumpShift, pump.test.tsx |
+| C5 | Day closes only after at least one shift and all shifts closed | TestFixedPumpShift |
+| C6 | Dip difference stays pending until a different user checks it | TestFixedPumpShift |
+| C7 | Register by product, tank and tender for closed shifts in a date range | TestFixedPumpShift (register) |
+| C8 | (M) Shift Manager walks two shifts on one day with a rate change between them |  |
+
+## D. Not in this pack (named handoff to Cursor)
+
+- Posting a pump shift's summary sale, dip adjustment and employee shortage: Cursor's posting and
+  stock contract. The pump keeps the evidence; it posts nothing.
+- Transaction-time stock, numbering, tax and authorisation engines: Cursor (#119 and later).
+- Outward picker, loose-pack opening, DC and GT documents: wait for Cursor's stock and numbering
+  contract.
+- F28 stays PENDING and F95 stays HOLD.
+
+## E. Sign-off
+
+| Role | Name | Date | Result |
+|---|---|---|---|
+| Cursor C3 cross-check | | | |
+| Rajan (UAT acceptance) | | | |
