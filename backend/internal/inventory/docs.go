@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/category"
 	"spjerp/internal/codes"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
@@ -401,6 +402,9 @@ func (d *docs) create(w http.ResponseWriter, r *http.Request) {
 		if err := d.resolve(q, tx, p, authz.Create); err != nil {
 			return err
 		}
+		if err := d.holdCategory(q, tx, p.branch.ID); err != nil {
+			return err
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
@@ -487,6 +491,9 @@ func (d *docs) update(w http.ResponseWriter, r *http.Request) {
 		if err := d.resolve(q, tx, p, authz.Edit); err != nil {
 			return err
 		}
+		if err := d.holdCategory(q, tx, p.branch.ID); err != nil {
+			return err
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
@@ -540,6 +547,9 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "draft" {
 			return conflict("not_draft", fmt.Sprintf("This %s is already approved.", d.k.noun))
+		}
+		if err := d.holdCategory(q, tx, s.branch); err != nil {
+			return err
 		}
 		var inactive []string
 		rows, err := tx.Query(q.ctx, `
@@ -690,7 +700,7 @@ func (d *docs) checkStock(q *req, tx pgx.Tx, id uuid.UUID, at branchInfo, on tim
 	}
 	overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
 		Company: q.company, Branch: at.ID, BranchName: at.Name, On: on,
-		Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, at.ID),
+		Hard: true, Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, at.ID),
 	}, need)
 	if err != nil {
 		return false, issueErr(err)
@@ -724,7 +734,7 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 		}
 		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
 			Company: q.company, Branch: s.branch, BranchName: s.branchNm, On: s.date,
-			Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+			Hard: true, Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
 		}, need)
 		if err != nil {
 			return false, issueErr(err)
@@ -765,7 +775,7 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 	}
 	overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
 		Company: q.company, Branch: *s.to, BranchName: toName, On: on,
-		Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, *s.to),
+		Hard: true, Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, *s.to),
 	}, need)
 	if err != nil {
 		return false, issueErr(err)
@@ -1006,4 +1016,19 @@ func chargeIGST(q *req, tx pgx.Tx, id uuid.UUID, from, to branchInfo) error {
 		       igst = (SELECT COALESCE(sum(igst), 0) FROM stock_doc_lines WHERE doc_id = $1)
 		 WHERE id = $1`, id, from.GSTIN, to.GSTIN)
 	return err
+}
+
+func (d *docs) holdCategory(q *req, tx pgx.Tx, branch uuid.UUID) error {
+	cat := category.Adjustment
+	if d.k.name == "transfer" {
+		cat = category.Inventory
+	}
+	msg, err := category.Hold(q.ctx, tx, q.company, &branch, cat)
+	if err != nil {
+		return err
+	}
+	if msg != "" {
+		return conflict("category_held", msg)
+	}
+	return nil
 }

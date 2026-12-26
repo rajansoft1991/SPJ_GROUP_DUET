@@ -12,8 +12,8 @@ package reports
 //   Money received or paid but not set against a bill is shown apart as Advance and never taken off
 //   a bill.
 //
-// The report is as on today. Allocations of payments to bills carry no date of their own, so an
-// earlier as-on date cannot be rebuilt exactly yet; that waits for dated allocations.
+// The report defaults to today. An earlier as-on date uses dated allocation events, note dates
+// and refund dates, so a later payment does not change the earlier figure.
 
 import (
 	"fmt"
@@ -49,6 +49,9 @@ type dueKind struct {
 	partyCol   string
 	partyJSON  string // the document's copy of the party
 	partyTable string
+	docType    string // payment_allocation_events.doc_type
+	noteKind   string
+	noteDoc    string // notes column that names the settled document
 	partyType  string // payments.party_type
 	payKind    string // payments.kind that pays these documents
 	partyLabel string
@@ -57,13 +60,15 @@ type dueKind struct {
 
 var receivableAgeing = dueKind{
 	name: "receivable", resource: resSales, header: "sales_invoices", number: "invoice_no", dateCol: "invoice_date",
-	partyCol: "customer_id", partyJSON: "customer", partyTable: "customers", partyType: "customer", payKind: "receipt",
+	partyCol: "customer_id", partyJSON: "customer", partyTable: "customers", docType: "sales.invoice",
+	noteKind: "credit_note", noteDoc: "invoice_id", partyType: "customer", payKind: "receipt",
 	partyLabel: "Customer", title: "Receivable ageing",
 }
 
 var payableAgeing = dueKind{
 	name: "payable", resource: resPurchase, header: "purchase_bills", number: "bill_no", dateCol: "bill_date",
-	partyCol: "supplier_id", partyJSON: "supplier", partyTable: "suppliers", partyType: "supplier", payKind: "payment",
+	partyCol: "supplier_id", partyJSON: "supplier", partyTable: "suppliers", docType: "purchase.bill",
+	noteKind: "debit_note", noteDoc: "bill_id", partyType: "supplier", payKind: "payment",
 	partyLabel: "Supplier", title: "Payable ageing",
 }
 
@@ -194,8 +199,15 @@ func (h *Handler) readDue(q *req) (dueQuery, map[string]string, error) {
 	}
 	if s := q.r.URL.Query().Get("asOf"); s != "" {
 		d, err := time.Parse(tax.DateLayout, s)
-		if err != nil || !d.Equal(a.asOf) {
-			bad["asOf"] = "This report is as on today for now."
+		switch {
+		case err != nil:
+			bad["asOf"] = "Use a date like 2026-03-31."
+		case d.After(tax.Today()):
+			bad["asOf"] = "The date cannot be in the future."
+		case d.Before(time.Date(2008, 1, 1, 0, 0, 0, 0, time.UTC)):
+			bad["asOf"] = "Use a date on or after 1 January 2008."
+		default:
+			a.asOf = d
 		}
 	}
 	return a, bad, nil
@@ -236,7 +248,7 @@ func loadDue(q *req, tx pgx.Tx, k dueKind, a dueQuery) (dueReport, error) {
 		}
 		return p
 	}
-	rows, err := tx.Query(q.ctx, fmt.Sprintf(`
+	billSQL := fmt.Sprintf(`
 		SELECT d.id, d.%[2]s, COALESCE(p.code, ''), COALESCE(p.name, d.%[3]s->>'name', ''), COALESCE(d.%[4]s, ''),
 		       to_char(d.%[5]s, 'YYYY-MM-DD'), to_char(COALESCE(d.due_date, d.%[5]s), 'YYYY-MM-DD'),
 		       ($1::date - COALESCE(d.due_date, d.%[5]s))::int,
@@ -246,7 +258,31 @@ func loadDue(q *req, tx pgx.Tx, k dueKind, a dueQuery) (dueReport, error) {
 		   AND d.total - d.amount_paid - d.amount_credited > 0
 		   AND ($3::uuid IS NULL OR d.branch_id = $3)
 		 ORDER BY COALESCE(d.due_date, d.%[5]s), d.%[5]s, d.id`,
-		k.header, k.partyCol, k.partyJSON, k.number, k.dateCol, k.partyTable), a.asOf, q.company, a.branch)
+		k.header, k.partyCol, k.partyJSON, k.number, k.dateCol, k.partyTable)
+	if !a.asOf.Equal(tax.Today()) {
+		billSQL = fmt.Sprintf(`
+		SELECT d.id, d.%[2]s, COALESCE(p.code, ''), COALESCE(p.name, d.%[3]s->>'name', ''), COALESCE(d.%[4]s, ''),
+		       to_char(d.%[5]s, 'YYYY-MM-DD'), to_char(COALESCE(d.due_date, d.%[5]s), 'YYYY-MM-DD'),
+		       ($1::date - COALESCE(d.due_date, d.%[5]s))::int,
+		       d.total::text, (paid.amount + credited.amount)::text, (d.total - paid.amount - credited.amount)::text
+		  FROM %[1]s d LEFT JOIN %[6]s p ON p.id = d.%[2]s
+		  CROSS JOIN LATERAL (
+		    SELECT COALESCE(sum(e.amount * e.direction), 0) AS amount
+		      FROM payment_allocation_events e
+		     WHERE e.doc_id = d.id AND e.doc_type = '%[7]s' AND e.effective_on <= $1) paid
+		  CROSS JOIN LATERAL (
+		    SELECT COALESCE(sum(n.total), 0) AS amount
+		      FROM notes n
+		     WHERE n.%[8]s = d.id AND n.kind = '%[9]s' AND n.deleted_at IS NULL AND n.note_date <= $1
+		       AND (n.status = 'posted' OR (n.status = 'cancelled' AND (n.cancelled_at AT TIME ZONE 'Asia/Kolkata')::date > $1))) credited
+		 WHERE d.company_id = $2 AND d.deleted_at IS NULL AND d.%[5]s <= $1
+		   AND (d.status = 'posted' OR (d.status = 'cancelled' AND (d.cancelled_at AT TIME ZONE 'Asia/Kolkata')::date > $1))
+		   AND d.total - paid.amount - credited.amount > 0
+		   AND ($3::uuid IS NULL OR d.branch_id = $3)
+		 ORDER BY COALESCE(d.due_date, d.%[5]s), d.%[5]s, d.id`,
+			k.header, k.partyCol, k.partyJSON, k.number, k.dateCol, k.partyTable, k.docType, k.noteDoc, k.noteKind)
+	}
+	rows, err := tx.Query(q.ctx, billSQL, a.asOf, q.company, a.branch)
 	if err != nil {
 		return out, err
 	}
@@ -282,7 +318,7 @@ func loadDue(q *req, tx pgx.Tx, k dueKind, a dueQuery) (dueReport, error) {
 	}
 	// Advances: approved receipts (or payments) less what is set against bills and what approved
 	// refund vouchers paid back from them (DUET-FIX 03).
-	rows, err = tx.Query(q.ctx, fmt.Sprintf(`
+	advSQL := fmt.Sprintf(`
 		SELECT y.party_id, COALESCE(p.code, ''), COALESCE(p.name, max(y.party_name), ''),
 		       sum(y.amount - COALESCE((SELECT sum(a.amount) FROM payment_allocations a WHERE a.payment_id = y.id), 0) - `+ledger.RefundedOf("y.id")+`)::text
 		  FROM payments y LEFT JOIN %[1]s p ON p.id = y.party_id
@@ -290,7 +326,27 @@ func loadDue(q *req, tx pgx.Tx, k dueKind, a dueQuery) (dueReport, error) {
 		   AND ($4::uuid IS NULL OR y.branch_id = $4)
 		 GROUP BY y.party_id, p.code, p.name
 		HAVING sum(y.amount - COALESCE((SELECT sum(a.amount) FROM payment_allocations a WHERE a.payment_id = y.id), 0) - `+ledger.RefundedOf("y.id")+`) > 0`,
-		k.partyTable), q.company, k.payKind, k.partyType, a.branch)
+		k.partyTable)
+	advArgs := []any{q.company, k.payKind, k.partyType, a.branch}
+	if !a.asOf.Equal(tax.Today()) {
+		advSQL = fmt.Sprintf(`
+		SELECT y.party_id, COALESCE(p.code, ''), COALESCE(p.name, max(y.party_name), ''),
+		       sum(y.amount - COALESCE((SELECT sum(e.amount * e.direction) FROM payment_allocation_events e
+		                                 WHERE e.payment_id = y.id AND e.effective_on <= $5), 0)
+		                    - (SELECT refunded FROM payment_refunds_on(y.id, $5)))::text
+		  FROM payments y LEFT JOIN %[1]s p ON p.id = y.party_id
+		 WHERE y.company_id = $1 AND y.kind = $2 AND y.party_type = $3 AND y.deleted_at IS NULL
+		   AND y.payment_date <= $5
+		   AND (y.status = 'posted' OR (y.status = 'cancelled' AND y.cancel_effective_on > $5))
+		   AND ($4::uuid IS NULL OR y.branch_id = $4)
+		 GROUP BY y.party_id, p.code, p.name
+		HAVING sum(y.amount - COALESCE((SELECT sum(e.amount * e.direction) FROM payment_allocation_events e
+		                                 WHERE e.payment_id = y.id AND e.effective_on <= $5), 0)
+		                    - (SELECT refunded FROM payment_refunds_on(y.id, $5))) > 0`,
+			k.partyTable)
+		advArgs = append(advArgs, a.asOf)
+	}
+	rows, err = tx.Query(q.ctx, advSQL, advArgs...)
 	if err != nil {
 		return out, err
 	}

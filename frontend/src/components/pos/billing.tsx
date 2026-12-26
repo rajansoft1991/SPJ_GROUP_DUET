@@ -84,6 +84,7 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
   const { href, perms } = useCompany();
   const { call, refresh } = usePOSCall();
   const [override, setOverride] = useState(false);
+  const [overrideReason, setOverrideReason] = useState("");
   const [sessionId, setSessionId] = useState(sessions[0].id);
   const session = sessions.find((s) => s.id === sessionId) ?? sessions[0];
   const [lines, setLines] = useState<CartLine[]>([]);
@@ -150,11 +151,13 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
         tendered: mode === "cash" || mode === "split" ? tendered : "",
         paymentRef: mode === "cash" ? "" : ref,
         overrideNegativeStock: override,
+        negativeStockReason: override ? overrideReason.trim() : "",
       });
     },
     onSuccess: (r) => {
       setDone(r);
       setOverride(false);
+      setOverrideReason("");
       toast.success(`Bill ${r.number} saved.`);
       setLines([]);
       setName("");
@@ -176,6 +179,7 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
       }
       toast.error(errorMessage(e));
       setOverride(false);
+      setOverrideReason("");
     },
   });
   const errors = fieldErrors(save.error);
@@ -372,6 +376,10 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
           {override && (
             <Alert tone="error" title="Not enough stock">
               {save.error instanceof ApiError ? save.error.message : "This bill would take stock below zero."} Save again to post anyway. The override is recorded.
+              <label className="mt-2 block text-sm">
+                Reason
+                <input className="mt-1 w-full rounded border px-2 py-1" value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />
+              </label>
             </Alert>
           )}
           <div role="radiogroup" aria-label="Paid by" className="grid grid-cols-4 gap-1 rounded-lg bg-muted p-1">
@@ -440,7 +448,7 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
               </Button>
             </Alert>
           )}
-          <Button className="w-full" size="lg" loading={save.isPending} disabled={!ready} onClick={() => save.mutate()}>
+          <Button className="w-full" size="lg" loading={save.isPending} disabled={!ready || (override && overrideReason.trim() === "")} onClick={() => save.mutate()}>
             <CheckCircle2 />
             Save bill · ₹{formatAmount(total)}
           </Button>

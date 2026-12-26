@@ -24,6 +24,7 @@ import (
 // billingWorld is one synthetic company with one branch, one item, a customer and a supplier,
 // served by the real router and signed in as a synthetic super admin.
 type billingWorld struct {
+	t                                                       *testing.T
 	pool                                                    *pgxpool.Pool
 	co, g, br                                               uuid.UUID
 	base, item, cust, sup, day                              string
@@ -165,7 +166,7 @@ func newBillingWorld(t *testing.T) *billingWorld {
 	purchaseOrder := map[string]any{"branchId": br.String(), "partyId": sup, "orderDate": day, "untilDate": "2026-06-30", "lines": billLine}
 	adjust := map[string]any{"branchId": br.String(), "date": day, "reason": "opening", "lines": []map[string]any{{"itemId": item, "quantity": "2", "rate": "60"}}}
 
-	return &billingWorld{pool: pool, co: co, g: g, br: br, base: base, item: item, cust: cust, sup: sup, day: day,
+	return &billingWorld{t: t, pool: pool, co: co, g: g, br: br, base: base, item: item, cust: cust, sup: sup, day: day,
 		line: line, billLine: billLine, invoice: invoice, bill: bill, quote: quote, salesOrder: salesOrder, purchaseOrder: purchaseOrder, adjust: adjust,
 		run: run, count: count, must: must, field: field,
 		call: func(method, path string, body any) (int, []byte) { return call(t, cl, ts.URL, method, path, body, nil) },

@@ -185,6 +185,7 @@ flowchart TD
   masters --> identity
   masters --> platform
   masters --> shared_libraries
+  masters --> shared_libraries
   operations --> identity
   operations --> ledger_engine
   operations --> masters
@@ -235,13 +236,13 @@ flowchart TD
 
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 
-- Go packages: `internal/audit`, `internal/config`, `internal/db`, `internal/exportcap`, `internal/httpx`, `internal/idem`, `internal/mail`, `internal/testdb`
+- Go packages: `internal/audit`, `internal/category`, `internal/config`, `internal/db`, `internal/exportcap`, `internal/httpx`, `internal/idem`, `internal/mail`, `internal/testdb`
 - Tables: `audit_log`, `group_request_keys`, `migration_checksums`, `request_keys`, `security_incidents`
 - Frontend: `app/c/[companyId]/admin/audit`
 
 **Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
 
-- Go packages: `internal/codes`, `internal/csvimport`, `internal/listcols`, `internal/pdfdoc`, `internal/tax`
+- Go packages: `internal/attach`, `internal/codes`, `internal/csvimport`, `internal/listcols`, `internal/pdfdoc`, `internal/tax`
 - Tables: none
 - Frontend: none
 
@@ -260,7 +261,7 @@ flowchart TD
 **Shared masters** (`masters`, layer 3). Group-wide master definitions, starting with units of measure.
 
 - Go packages: `internal/masters`
-- Tables: `manufacturers`, `packing_sizes`, `parties`, `party_gstins`, `product_attribute_choices`, `product_attribute_values`, `product_attributes`, `product_categories`, `product_codes`, `product_groups`, `product_sub_groups`, `product_units`, `products`, `units_of_measure`
+- Tables: `identity_attachments`, `manufacturers`, `packing_sizes`, `parties`, `party_gstins`, `product_attribute_choices`, `product_attribute_values`, `product_attributes`, `product_categories`, `product_codes`, `product_groups`, `product_sub_groups`, `product_units`, `products`, `units_of_measure`
 - Frontend: `app/c/[companyId]/masters`, `app/g/[groupId]/masters/manufacturers/page.tsx`, `app/g/[groupId]/masters/packing-sizes/page.tsx`, `app/g/[groupId]/masters/page.tsx`, `app/g/[groupId]/masters/product-categories/page.tsx`, `app/g/[groupId]/masters/product-groups/page.tsx`, `app/g/[groupId]/masters/product-sub-groups/page.tsx`, `app/g/[groupId]/masters/products/page.tsx`, `app/g/[groupId]/masters/units/page.tsx`, `components/masters`, `lib/masters.ts`
 
 **Stock engine** (`stock-engine`, layer 3). Records stock moves, FIFO layers and costs for every module that moves stock.
@@ -278,7 +279,7 @@ flowchart TD
 **Accounting** (`accounting`, layer 4). Payments and allocations, bank reconciliation, manual journals, account maintenance, fiscal closing and GST credit opening.
 
 - Go packages: `internal/finance`
-- Tables: `bank_account_operators`, `bank_clearances`, `bank_reconciliations`, `company_financial_years`, `company_number_series`, `expense_allocation_lines`, `expense_allocations`, `fiscal_closings`, `gst_correction_applications`, `gst_correction_operations`, `gst_correction_targets`, `gst_corrections`, `gst_credit_opening`, `gst_filings`, `payment_allocations`, `payments`, `vat_regime`
+- Tables: `bank_account_operators`, `bank_clearances`, `bank_reconciliations`, `company_financial_years`, `company_number_series`, `expense_allocation_lines`, `expense_allocations`, `fiscal_closings`, `gst_correction_applications`, `gst_correction_operations`, `gst_correction_targets`, `gst_corrections`, `gst_credit_opening`, `gst_filings`, `payment_allocation_events`, `payment_allocations`, `payments`, `vat_regime`
 - Frontend: `app/c/[companyId]/finance`, `components/finance`, `lib/finance.ts`
 
 **HR and payroll** (`hr`, layer 4). Employees, attendance, leave and payroll.
@@ -289,8 +290,8 @@ flowchart TD
 
 **Inventory and manufacturing** (`inventory`, layer 4). Items, stock levels, stock documents, bills of materials and production orders.
 
-- Go packages: `internal/inventory`, `internal/manufacturing`
-- Tables: `bom_lines`, `boms`, `item_branch_levels`, `items`, `production_order_lines`, `production_order_outputs`, `production_orders`, `stock_doc_lines`, `stock_docs`
+- Go packages: `internal/intercompany`, `internal/inventory`, `internal/manufacturing`
+- Tables: `bom_lines`, `boms`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `stock_doc_lines`, `stock_docs`
 - Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `components/inventory`, `components/manufacturing`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/negative-stock.ts`
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
@@ -373,6 +374,7 @@ flowchart TD
 | ledger-engine | shared-libraries | money and GST maths, PDF and CSV helpers |
 | masters | identity | sign-in, permission and operational scope checks |
 | masters | platform | database, HTTP, configuration and audit helpers |
+| masters | shared-libraries | identity photo and paper checks |
 | operations | identity | backup handlers' permission checks and demo users |
 | operations | ledger-engine | release backfill and demo chart of accounts |
 | operations | masters | demo seed data |
@@ -504,7 +506,11 @@ flowchart TD
 | trade-documents | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
 | trade-documents | purchase | goods_receipt_lines, goods_receipts, purchase_bills | order conversion and notes against invoices and bills |
 | trade-documents | sales | sales_invoices | order conversion and notes against invoices and bills |
-| inventory | masters | products | PM-01: the group product an item is linked to |
+| inventory | masters | packing_sizes, products | PM-01: the group product an item is linked to |
+| stock-engine | masters | packing_sizes, products | loose-sale hold reads the linked product and its packing size |
+| stock-engine | inventory | pack_buckets | loose-sale hold reads the confirmed packed quantity |
+| reports | accounting | payment_allocation_events | earlier ageing reads dated allocation events |
+| hr | masters | identity_attachments | employee papers use the shared identity attachment table |
 
 ### Existing cross-module writes (reviewed exceptions)
 
@@ -567,6 +573,7 @@ flowchart TD
 | internal/seed | stock_docs | inventory | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/seed | suppliers | purchase | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/seed | users | identity | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/hr | identity_attachments | masters | Employee papers use the same identity attachment table as parties. The file check stays in shared attach. |
 | internal/masters | items | inventory | PM-01: linking a company item to a group product sets items.product_id and the item's name in one audited step; inventory keeps the item rules and refuses identity changes of a linked item (items.go). |
 | internal/masters | customers | sales | PARTY-02/05: linking a company customer to a group party sets customers.party_id, and making one from a party inserts it with the party's name and registration, each in one audited step; sales keeps every customer rule, and a trigger keeps a linked customer's GSTIN carrying the party's PAN. |
 | internal/masters | suppliers | purchase | PARTY-02/05: linking a company supplier to a group party sets suppliers.party_id, and making one from a party inserts it with the party's name, PAN and registration, each in one audited step; purchase keeps every supplier rule, and a trigger keeps a linked supplier's GSTIN carrying the party's PAN. |

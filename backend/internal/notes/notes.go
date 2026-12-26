@@ -570,7 +570,7 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 				}
 				overrode, err = stock.CheckIssue(q.ctx, tx, stock.Issue{
 					Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID, On: s.date,
-					Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+					Hard: true, Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
 				}, need)
 				if err != nil {
 					return issueErr(err)
@@ -655,7 +655,7 @@ func (h *Handler) cancel(k *kind) http.HandlerFunc {
 				}
 				overrode, err = stock.CheckIssue(q.ctx, tx, stock.Issue{
 					Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID, On: s.date,
-					Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+					Hard: true, Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
 				}, need)
 				if err != nil {
 					return issueErr(err)

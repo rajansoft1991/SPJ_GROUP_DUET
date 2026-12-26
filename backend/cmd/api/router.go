@@ -22,6 +22,7 @@ import (
 	"spjerp/internal/finance"
 	"spjerp/internal/hr"
 	"spjerp/internal/httpx"
+	"spjerp/internal/intercompany"
 	"spjerp/internal/inventory"
 	"spjerp/internal/mail"
 	"spjerp/internal/manufacturing"
@@ -59,6 +60,7 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 	salesH := sales.NewHandler(pool, mail.New(cfg))
 	purchaseH := purchase.NewHandler(pool)
 	inventoryH := inventory.NewHandler(pool)
+	intercompanyH := intercompany.NewHandler(pool)
 	hrH := hr.NewHandler(pool)
 	manufacturingH := manufacturing.NewHandler(pool)
 	posH := pos.NewHandler(pool)
@@ -182,6 +184,7 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 							salesH.Routes(r)
 							purchaseH.Routes(r)
 							inventoryH.Routes(r)
+							intercompanyH.Routes(r)
 							hrH.Routes(r)
 							manufacturingH.Routes(r)
 							posH.Routes(r)

@@ -39,7 +39,7 @@ const COPY: Record<DueSide, { title: string; resource: string; description: stri
 };
 
 /**
- * Receivable or payable ageing as on today. Buckets set here last only while the page is open: they
+ * Receivable or payable ageing as on a chosen date, today by default. Buckets set here last only while the page is open: they
  * are kept in the page, not the address or any setting, so the next visit shows the default again.
  */
 export function DueReportView({ side }: { side: DueSide }) {
@@ -49,8 +49,10 @@ export function DueReportView({ side }: { side: DueSide }) {
   const [bucketText, setBucketText] = useState(DEFAULT_BUCKETS);
   const [buckets, setBuckets] = useState(DEFAULT_BUCKETS);
   const [party, setParty] = useState<string | null>(null);
+  const [asOf, setAsOf] = useState("");
   const query = new URLSearchParams();
   if (buckets !== DEFAULT_BUCKETS) query.set("buckets", buckets);
+  if (asOf) query.set("asOf", asOf);
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const detail = new URLSearchParams(query);
   if (party) detail.set("party", party);
@@ -68,6 +70,18 @@ export function DueReportView({ side }: { side: DueSide }) {
     <ReportsPage resource={copy.resource} title={copy.title} description={copy.description} crumbs={[{ label: copy.title }]}>
       <Card className="mb-6 flex flex-wrap items-center gap-2 p-4 print:hidden">
         <ReportScope get={get} branches={branches} />
+        <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground" htmlFor="due-as-of">
+          As on
+        </label>
+        <Input
+          id="due-as-of"
+          type="date"
+          className="h-9 w-40"
+          value={asOf}
+          max={d?.today}
+          aria-invalid={!!errors.asOf}
+          onChange={(e) => setAsOf(e.target.value)}
+        />
         <form
           className="flex flex-wrap items-center gap-2"
           onSubmit={(e) => {

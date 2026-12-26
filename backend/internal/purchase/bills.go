@@ -304,7 +304,24 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedBill, action authz.Action,
 		p.amounts[i] = tax.ComputeLineOn(p.invDate, l.qty, l.rate, l.disc, l.gstBps, p.intra)
 	}
 	p.totals = tax.ComputeTotalsRC(p.amounts, p.in.ReverseCharge)
-	return checkReceipt(q, tx, p, self)
+	if err := checkReceipt(q, tx, p, self); err != nil {
+		return err
+	}
+	// Company or branch All Billing off holds a new or changed purchase bill. Product Stop Billing
+	// is sale-side only, so intake stays possible: the hold is asked with no items.
+	return purchaseBillingHold(q, tx, p.branch.ID)
+}
+
+// purchaseBillingHold refuses a purchase bill while the company or the branch has All Billing off.
+func purchaseBillingHold(q *req, tx pgx.Tx, branch uuid.UUID) error {
+	var hold *string
+	if err := tx.QueryRow(q.ctx, `SELECT billing_hold($1, $2, '{}')`, q.company, branch).Scan(&hold); err != nil {
+		return err
+	}
+	if hold != nil {
+		return conflict("billing_held", *hold)
+	}
+	return nil
 }
 
 // duplicateInvoice reports a supplier-invoice clash caught by the unique index: a bill this user
@@ -622,6 +639,9 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 		}
 		// Other bills from the same goods receipt may have been approved since this draft was saved.
 		if err := recheckReceipt(q, tx, id, s.receipt); err != nil {
+			return err
+		}
+		if err := purchaseBillingHold(q, tx, s.branch); err != nil {
 			return err
 		}
 		var startMonth int

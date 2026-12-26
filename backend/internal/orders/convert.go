@@ -166,6 +166,9 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 				err = h.toInvoice(q, tx, id, newID, docDate, docDate.AddDate(0, 0, p.CreditDays))
 			default:
 				target.Type = "purchase_bill"
+				if err := purchaseBillingHold(q, tx, s.branch); err != nil {
+					return err
+				}
 				var startMonth int
 				if err := tx.QueryRow(q.ctx, `SELECT fiscal_year_start FROM companies WHERE id = $1`, q.company).Scan(&startMonth); err != nil {
 					return err
@@ -204,6 +207,19 @@ func salesBillingHold(q *req, tx pgx.Tx, order, branch uuid.UUID) error {
 	if err := tx.QueryRow(q.ctx, `SELECT billing_hold($1, $2,
 		COALESCE((SELECT array_agg(item_id) FROM order_lines WHERE order_id = $3 AND item_id IS NOT NULL), '{}'))`,
 		q.company, branch, order).Scan(&hold); err != nil {
+		return err
+	}
+	if hold != nil {
+		return conflict("billing_held", *hold)
+	}
+	return nil
+}
+
+// purchaseBillingHold refuses a new purchase bill from an order while the company or the branch
+// has All Billing off. Product Stop Billing does not hold purchase intake.
+func purchaseBillingHold(q *req, tx pgx.Tx, branch uuid.UUID) error {
+	var hold *string
+	if err := tx.QueryRow(q.ctx, `SELECT billing_hold($1, $2, '{}')`, q.company, branch).Scan(&hold); err != nil {
 		return err
 	}
 	if hold != nil {
