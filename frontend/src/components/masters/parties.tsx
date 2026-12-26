@@ -20,7 +20,7 @@ import { can } from "@/lib/permissions";
 import { AdminPage, Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
 import { rightsLabel } from "./dashboard";
 import { ListDateFilter } from "@/components/documents/list-dates";
-import { resolveListDates } from "@/lib/list-dates";
+import { resolveListDates, todayIST } from "@/lib/list-dates";
 
 /**
  * PARTY-01: one party list for every company of the group. One party per PAN; each GST registration
@@ -957,7 +957,9 @@ function PartyLedgerDialog({ party, onClose }: { party: Party; onClose: () => vo
 function NewAccountForm({ party }: { party: Party }) {
   const { perms } = useCompany();
   const roles = (["customer", "supplier"] as const).filter((r) => can(perms, r === "customer" ? "sales.customer" : "purchase.supplier", "CREATE"));
-  const regs = party.gstins.filter((g) => g.active && !g.cancelledFrom);
+  // DUET-FIX 09: the server's rule, on the Indian day: active, already valid, not cancelled by today.
+  const today = todayIST();
+  const regs = party.gstins.filter((g) => g.active && g.validFrom <= today && (!g.cancelledFrom || g.cancelledFrom > today));
   const [role, setRole] = useState<"customer" | "supplier">(roles[0]);
   const [gstinId, setGstinId] = useState(regs[0]?.id ?? "");
   const [days, setDays] = useState("30");
@@ -971,7 +973,7 @@ function NewAccountForm({ party }: { party: Party }) {
     onError: (e) => toast.error(errorMessage(e)),
   });
   if (regs.length === 0) {
-    return <p className="text-[0.8125rem] text-muted-foreground">{party.code} has no active GST registration, so no account can be made from it here.</p>;
+    return <p className="text-[0.8125rem] text-muted-foreground">{party.code} has no GST registration in effect today, so no account can be made from it here.</p>;
   }
   return (
     <div className="space-y-2 border-t pt-3">

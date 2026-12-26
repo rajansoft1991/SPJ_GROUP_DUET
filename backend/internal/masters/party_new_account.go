@@ -63,13 +63,14 @@ func (h *Handler) newPartyAccount(w http.ResponseWriter, r *http.Request) {
 			return fieldErrors{"partyId": fmt.Sprintf("%s is not an approved, active party.", p.Code)}
 		}
 		var gstin, state string
+		today := todayIST()
 		for _, g := range p.GSTINs {
-			if g.ID == in.GSTINID && g.Active && g.CancelledFrom == nil {
+			if g.ID == in.GSTINID && g.effectiveOn(today) {
 				gstin, state = g.GSTIN, g.StateCode
 			}
 		}
 		if gstin == "" {
-			return fieldErrors{"gstinId": fmt.Sprintf("Choose an active, not cancelled registration of %s.", p.Code)}
+			return fieldErrors{"gstinId": fmt.Sprintf("Choose a registration of %s that is in effect today: active, already valid and not cancelled.", p.Code)}
 		}
 		var other string
 		err = tx.QueryRow(q.ctx, `SELECT code FROM `+ro.table+` WHERE company_id = $1 AND upper(gstin) = $2 ORDER BY code LIMIT 1`, q.company, gstin).Scan(&other)
