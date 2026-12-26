@@ -382,6 +382,12 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 		if !can.Create {
 			return forbidden("A party is one record for every company of the group, so adding one needs the right to add parties given at the group.")
 		}
+		if replay, ok, err := replayLegacyParty(q, tx, *key, httpx.Raw(r)); err != nil {
+			return err
+		} else if ok {
+			id, status = replay, http.StatusOK
+			return tx.QueryRow(q.ctx, `SELECT code FROM parties WHERE id = $1`, id).Scan(&code)
+		}
 		held, err := idem.HoldGroup(q.ctx, tx, q.group, *key, "masters.party.create", httpx.Raw(r))
 		if err != nil {
 			return err
@@ -457,6 +463,64 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, status, map[string]any{"id": id, "code": code})
+}
+
+var errPartyReview = &httpx.Problem{
+	Status:  http.StatusConflict,
+	Code:    "review_required",
+	Message: "This request key was saved before party keys moved to the group, and the earlier party cannot be confirmed. Review it before trying again. Nothing was changed.",
+}
+
+// replayLegacyParty returns the party an old company-scoped key made, when the operation,
+// payload, party and group can all be confirmed. An unclear key is a review conflict.
+func replayLegacyParty(q *req, tx pgx.Tx, key uuid.UUID, raw []byte) (uuid.UUID, bool, error) {
+	rows, err := tx.Query(q.ctx, `SELECT company_id, payload_hash, result FROM party_legacy_request_keys($1, $2)`, q.group, key)
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+	defer rows.Close()
+	type hit struct {
+		hash, result string
+	}
+	var found []hit
+	for rows.Next() {
+		var company uuid.UUID
+		var h hit
+		if err := rows.Scan(&company, &h.hash, &h.result); err != nil {
+			return uuid.Nil, false, err
+		}
+		found = append(found, h)
+	}
+	if err := rows.Err(); err != nil {
+		return uuid.Nil, false, err
+	}
+	if len(found) == 0 {
+		return uuid.Nil, false, nil
+	}
+	wantOp, wantBody := idem.HashOp("masters.party.create", raw), idem.Hash(raw)
+	var party uuid.UUID
+	for i, h := range found {
+		if h.hash != wantOp && h.hash != wantBody {
+			return uuid.Nil, false, idem.ErrMismatch
+		}
+		id, err := uuid.Parse(h.result)
+		if err != nil || id == uuid.Nil {
+			return uuid.Nil, false, errPartyReview
+		}
+		if i == 0 {
+			party = id
+		} else if id != party {
+			return uuid.Nil, false, errPartyReview
+		}
+	}
+	var group uuid.UUID
+	if err := tx.QueryRow(q.ctx, `SELECT group_id FROM parties WHERE id = $1`, party).Scan(&group); err != nil || group != q.group {
+		return uuid.Nil, false, errPartyReview
+	}
+	if err := idem.RememberGroup(q.ctx, tx, q.group, key, "masters.party.create", raw, party.String()); err != nil {
+		return uuid.Nil, false, err
+	}
+	return party, true, nil
 }
 
 // resubmit sends a party back for approval, by the person making the change.

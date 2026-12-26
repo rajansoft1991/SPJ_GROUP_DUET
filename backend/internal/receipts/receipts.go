@@ -610,6 +610,19 @@ func (h *Handler) cancel(w http.ResponseWriter, r *http.Request) {
 			return conflict("has_bills", "Bills were made from this goods receipt ("+strings.Join(bills, ", ")+
 				"). Delete or cancel them before cancelling the receipt.")
 		}
+		need, err := stock.ReceiptCancelNeed(q.ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: s.branch, BranchName: s.branchNm, Hard: true, On: s.date,
+		}, need); err != nil {
+			var short *stock.ShortError
+			if errors.As(err, &short) {
+				return conflict("short_stock", "This goods receipt cannot be cancelled because the goods are no longer all at "+s.branchNm+".")
+			}
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE goods_receipts SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(),
 			cancel_reason = $3, version = version + 1 WHERE id = $1`, id, q.p.UserID, in.Reason); err != nil {
 			return err
