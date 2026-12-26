@@ -193,11 +193,12 @@ func (h *Handler) counter(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, s := range mine {
 			var state, gstin string
-			if err := tx.QueryRow(q.ctx, `SELECT COALESCE(b.address->>'state', ''), COALESCE(c.tax_id, '') FROM branches b
-				JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, s.BranchID).Scan(&state, &gstin); err != nil {
+			var branchGSTIN string
+			if err := tx.QueryRow(q.ctx, `SELECT COALESCE(b.address->>'state', ''), COALESCE(b.gstin, ''), COALESCE(c.tax_id, '') FROM branches b
+				JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, s.BranchID).Scan(&state, &branchGSTIN, &gstin); err != nil {
 				return err
 			}
-			states[s.BranchID] = tax.BranchState(state, gstin)
+			states[s.BranchID] = tax.BranchTaxState(state, branchGSTIN, gstin)
 		}
 		return nil
 	})
@@ -391,8 +392,13 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 		bad["sessionId"] = "Open a cash session first."
 	}
 	var key *uuid.UUID
-	if k, err := uuid.Parse(in.IdempotencyKey); err == nil {
-		key = &k
+	if strings.TrimSpace(in.IdempotencyKey) != "" {
+		k, err := uuid.Parse(in.IdempotencyKey)
+		if err != nil {
+			bad["idempotencyKey"] = "This bill needs a safe request identity. Reload the counter and try again."
+		} else {
+			key = &k
+		}
 	}
 	name := strings.TrimSpace(in.CustomerName)
 	phone := strings.ReplaceAll(strings.TrimSpace(in.CustomerPhone), " ", "")
@@ -474,10 +480,10 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		var branch, openedBy uuid.UUID
-		var status, sessNo, state, gstin string
-		err := tx.QueryRow(q.ctx, `SELECT s.branch_id, s.opened_by, s.status, s.session_no, COALESCE(b.address->>'state', ''), COALESCE(c.tax_id, '')
+		var status, sessNo, state, branchGSTIN, gstin string
+		err := tx.QueryRow(q.ctx, `SELECT s.branch_id, s.opened_by, s.status, s.session_no, COALESCE(b.address->>'state', ''), COALESCE(b.gstin, ''), COALESCE(c.tax_id, '')
 			FROM pos_sessions s JOIN branches b ON b.id = s.branch_id JOIN companies c ON c.id = s.company_id
-			WHERE s.id = $1 FOR UPDATE OF s`, sessionID).Scan(&branch, &openedBy, &status, &sessNo, &state, &gstin)
+			WHERE s.id = $1 FOR UPDATE OF s`, sessionID).Scan(&branch, &openedBy, &status, &sessNo, &state, &branchGSTIN, &gstin)
 		if err == pgx.ErrNoRows {
 			return invalid(map[string]string{"sessionId": "Open a cash session first."})
 		} else if err != nil {
@@ -495,7 +501,7 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 		if err := opscope.CheckReady(q.ctx, tx, q.company, branch, "This store"); err != nil {
 			return err
 		}
-		store := tax.BranchState(state, gstin)
+		store := tax.BranchTaxState(state, branchGSTIN, gstin)
 		if store == "" {
 			return conflict("no_state", "The store has no state in its address, so GST cannot be worked out. Set the branch address first.")
 		}

@@ -315,12 +315,17 @@ func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 		if outputs, err = loadOutputs(q, tx, id); err != nil {
 			return err
 		}
-		var name, address, gstin string
+		var name, address, branchGSTIN, companyGSTIN, state string
 		if err := tx.QueryRow(q.ctx, `SELECT c.legal_name, COALESCE(concat_ws(', ', NULLIF(b.address->>'line1', ''), NULLIF(b.address->>'city', ''),
-			NULLIF(b.address->>'state', '')), ''), COALESCE(c.tax_id, '')
+			NULLIF(b.address->>'state', '')), ''), COALESCE(b.gstin, ''), COALESCE(c.tax_id, ''), COALESCE(b.address->>'state', '')
 			FROM companies c JOIN branches b ON b.company_id = c.id WHERE c.id = $1 AND b.id = $2`, q.company, x.BranchID).
-			Scan(&name, &address, &gstin); err != nil {
+			Scan(&name, &address, &branchGSTIN, &companyGSTIN, &state); err != nil {
 			return err
+		}
+		code := tax.BranchTaxState(state, branchGSTIN, companyGSTIN)
+		gstin := tax.BranchGSTIN(code, branchGSTIN, companyGSTIN)
+		if gstin == "" {
+			gstin = companyGSTIN
 		}
 		company = map[string]string{"name": name, "address": address, "gstin": gstin}
 		return nil

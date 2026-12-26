@@ -80,6 +80,19 @@ func TestBuildEWBInterAndExport(t *testing.T) {
 	}
 }
 
+func TestBuildEWBUsesBranchRegistrationState(t *testing.T) {
+	d := ewbSample()
+	d.From.GSTIN, d.From.StateCode = "29AAKFS4521M1Z2", "29"
+	d.From.Address.State = "Maharashtra"
+	p, probs := BuildEWB(d, road())
+	if len(probs) > 0 {
+		t.Fatalf("branch GSTIN state should win over the address: %v", probs)
+	}
+	if p.FromStateCode != 29 || p.ActFromState != 29 || p.FromGstin != "29AAKFS4521M1Z2" {
+		t.Errorf("from: %+v", p)
+	}
+}
+
 func TestBuildEWBTransferAndProblems(t *testing.T) {
 	d := ewbSample()
 	d.DocType, d.SubSupply = EWBTypeChallan, SubOwnUse

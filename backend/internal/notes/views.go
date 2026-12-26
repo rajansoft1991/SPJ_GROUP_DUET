@@ -192,16 +192,20 @@ func (h *Handler) print(k *kind) http.HandlerFunc {
 			if !v.Can["print"] {
 				return forbidden(fmt.Sprintf("You cannot print %ss at %s.", k.label, v.Branch.Name))
 			}
-			var state string
+			var state, branchGSTIN, companyGSTIN string
 			if err := tx.QueryRow(q.ctx, `
-				SELECT c.legal_name, COALESCE(NULLIF(b.gstin, ''), c.tax_id, ''),
+				SELECT c.legal_name, COALESCE(b.gstin, ''), COALESCE(c.tax_id, ''),
 				       COALESCE((SELECT h.address FROM branches h WHERE h.company_id = c.id AND h.kind = 'head_office' AND h.is_active LIMIT 1), '{}'),
 				       b.name, COALESCE(b.address, '{}'), COALESCE(b.address->>'state', '')
 				  FROM companies c JOIN branches b ON b.company_id = c.id WHERE c.id = $1 AND b.id = $2`, q.company, v.Branch.ID).
-				Scan(&company.LegalName, &company.GSTIN, &company.Address, &branch.Name, &branch.Address, &state); err != nil {
+				Scan(&company.LegalName, &branchGSTIN, &companyGSTIN, &company.Address, &branch.Name, &branch.Address, &state); err != nil {
 				return err
 			}
-			branch.StateCode = tax.BranchState(state, company.GSTIN)
+			branch.StateCode = tax.BranchTaxState(state, branchGSTIN, companyGSTIN)
+			company.GSTIN = tax.BranchGSTIN(branch.StateCode, branchGSTIN, companyGSTIN)
+			if company.GSTIN == "" {
+				company.GSTIN = companyGSTIN
+			}
 			branch.State = tax.StateName(branch.StateCode)
 			if _, err := tx.Exec(q.ctx, `UPDATE notes SET print_count = print_count + 1 WHERE id = $1 AND status = 'posted'`, id); err != nil {
 				return err

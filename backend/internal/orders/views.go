@@ -292,16 +292,20 @@ func (h *Handler) print(k *kind) http.HandlerFunc {
 			if !v.Can["print"] {
 				return forbidden(fmt.Sprintf("You cannot print %ss at %s.", k.label, v.Branch.Name))
 			}
-			var state string
+			var state, branchGSTIN, companyGSTIN string
 			if err := tx.QueryRow(q.ctx, `
-				SELECT c.legal_name, COALESCE(c.tax_id, ''),
+				SELECT c.legal_name, COALESCE(b.gstin, ''), COALESCE(c.tax_id, ''),
 				       COALESCE((SELECT h.address FROM branches h WHERE h.company_id = c.id AND h.kind = 'head_office' AND h.is_active LIMIT 1), '{}'),
 				       b.name, COALESCE(b.address, '{}'), COALESCE(b.address->>'state', '')
 				  FROM companies c JOIN branches b ON b.company_id = c.id WHERE c.id = $1 AND b.id = $2`, q.company, v.Branch.ID).
-				Scan(&company.LegalName, &company.GSTIN, &company.Address, &branch.Name, &branch.Address, &state); err != nil {
+				Scan(&company.LegalName, &branchGSTIN, &companyGSTIN, &company.Address, &branch.Name, &branch.Address, &state); err != nil {
 				return err
 			}
-			branch.StateCode = tax.BranchState(state, company.GSTIN)
+			branch.StateCode = tax.BranchTaxState(state, branchGSTIN, companyGSTIN)
+			company.GSTIN = tax.BranchGSTIN(branch.StateCode, branchGSTIN, companyGSTIN)
+			if company.GSTIN == "" {
+				company.GSTIN = companyGSTIN
+			}
 			branch.State = tax.StateName(branch.StateCode)
 			q.audit(tx, k.resource+"_printed", id.String(), map[string]any{"number": v.Number})
 			return nil
@@ -591,7 +595,7 @@ func (h *Handler) options(k *kind) http.HandlerFunc {
 			ids = append(ids, b.ID)
 		}
 		rows, err := h.pool.Query(q.ctx, `
-			SELECT b.id, b.code, b.name, COALESCE(b.address->>'state', ''), COALESCE(c.tax_id, '')
+			SELECT b.id, b.code, b.name, COALESCE(b.address->>'state', ''), COALESCE(b.gstin, ''), COALESCE(c.tax_id, '')
 			  FROM branches b JOIN companies c ON c.id = b.company_id
 			 WHERE b.id = ANY($1) AND b.is_active ORDER BY (b.kind = 'head_office') DESC, b.name`, ids)
 		if err != nil {
@@ -601,13 +605,13 @@ func (h *Handler) options(k *kind) http.HandlerFunc {
 		branches := []branchOpt{}
 		for rows.Next() {
 			var b branchOpt
-			var state, gstin string
-			if err := rows.Scan(&b.ID, &b.Code, &b.Name, &state, &gstin); err != nil {
+			var state, branchGSTIN, companyGSTIN string
+			if err := rows.Scan(&b.ID, &b.Code, &b.Name, &state, &branchGSTIN, &companyGSTIN); err != nil {
 				rows.Close()
 				httpx.Internal(w, r, err)
 				return
 			}
-			b.StateCode = tax.BranchState(state, gstin)
+			b.StateCode = tax.BranchTaxState(state, branchGSTIN, companyGSTIN)
 			b.CanCreate = q.perms.CanAt(k.resource, authz.Create, b.ID)
 			b.CanEdit = q.perms.CanAt(k.resource, authz.Edit, b.ID)
 			b.Types = opscope.BranchMapping(q.perms, b.ID)

@@ -163,13 +163,13 @@ type branchRow struct {
 // resolve checks the parsed invoice against the database: branch, customer, line of business,
 // and works out the tax. It runs inside the caller's transaction.
 func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Action) error {
-	var state, gstin string
+	var state, branchGSTIN, companyGSTIN string
 	var active bool
 	err := tx.QueryRow(q.ctx, `
-		SELECT b.id, b.code, b.name, COALESCE(b.address->>'state', ''), b.is_active, COALESCE(c.tax_id, ''), COALESCE(b.address, '{}')
+		SELECT b.id, b.code, b.name, COALESCE(b.address->>'state', ''), b.is_active, COALESCE(b.gstin, ''), COALESCE(c.tax_id, ''), COALESCE(b.address, '{}')
 		  FROM branches b JOIN companies c ON c.id = b.company_id
 		 WHERE b.id = $1 AND b.company_id = $2`, p.in.BranchID, q.company).
-		Scan(&p.branch.ID, &p.branch.Code, &p.branch.Name, &state, &active, &gstin, &p.branch.address)
+		Scan(&p.branch.ID, &p.branch.Code, &p.branch.Name, &state, &active, &branchGSTIN, &companyGSTIN, &p.branch.address)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return invalid(map[string]string{"branchId": "Choose a branch of this company."})
 	}
@@ -182,10 +182,7 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 	if !q.perms.CanAt(resInvoice, action, p.branch.ID) {
 		return forbidden(fmt.Sprintf("You cannot %s invoices at %s.", verb(action), p.branch.Name))
 	}
-	p.branch.StateCode = tax.StateCodeOf(state)
-	if p.branch.StateCode == "" && len(gstin) >= 2 && tax.StateName(gstin[:2]) != "" {
-		p.branch.StateCode = gstin[:2]
-	}
+	p.branch.StateCode = tax.BranchTaxState(state, branchGSTIN, companyGSTIN)
 	if p.branch.StateCode == "" {
 		return invalid(map[string]string{"branchId": "Set the state of " + p.branch.Name + " in Administration › Branches first; GST depends on it."})
 	}
@@ -1052,7 +1049,7 @@ func (h *Handler) invoiceOptions(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, b.ID)
 	}
 	rows, err := h.pool.Query(q.ctx, `
-		SELECT b.id, b.code, b.name, COALESCE(b.address->>'state', ''), COALESCE(c.tax_id, '')
+		SELECT b.id, b.code, b.name, COALESCE(b.address->>'state', ''), COALESCE(b.gstin, ''), COALESCE(c.tax_id, '')
 		  FROM branches b JOIN companies c ON c.id = b.company_id
 		 WHERE b.id = ANY($1) AND b.is_active ORDER BY (b.kind = 'head_office') DESC, b.name`, ids)
 	if err != nil {
@@ -1062,16 +1059,13 @@ func (h *Handler) invoiceOptions(w http.ResponseWriter, r *http.Request) {
 	branches := []branchOpt{}
 	for rows.Next() {
 		var b branchOpt
-		var state, gstin string
-		if err := rows.Scan(&b.ID, &b.Code, &b.Name, &state, &gstin); err != nil {
+		var state, branchGSTIN, companyGSTIN string
+		if err := rows.Scan(&b.ID, &b.Code, &b.Name, &state, &branchGSTIN, &companyGSTIN); err != nil {
 			rows.Close()
 			httpx.Internal(w, r, err)
 			return
 		}
-		b.StateCode = tax.StateCodeOf(state)
-		if b.StateCode == "" && len(gstin) >= 2 {
-			b.StateCode = gstin[:2]
-		}
+		b.StateCode = tax.BranchTaxState(state, branchGSTIN, companyGSTIN)
 		b.CanCreate = q.perms.CanAt(resInvoice, authz.Create, b.ID)
 		b.CanEdit = q.perms.CanAt(resInvoice, authz.Edit, b.ID)
 		b.Types = opscope.BranchMapping(q.perms, b.ID)

@@ -293,7 +293,7 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (br, error) {
 		var b br
 		err := row.Scan(&b.id, &b.name, &b.state, &b.gstin)
-		b.state = tax.BranchState(b.state, companyGSTIN)
+		b.state = tax.BranchTaxState(b.state, b.gstin, companyGSTIN)
 		b.gstin = tax.BranchGSTIN(b.state, b.gstin, companyGSTIN)
 		return b, err
 	})

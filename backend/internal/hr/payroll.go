@@ -227,12 +227,12 @@ func computeSlips(q *req, tx pgx.Tx, branch uuid.UUID, period time.Time, adj map
 	if err != nil {
 		return nil, err
 	}
-	var addrState, gstin string
-	if err := tx.QueryRow(q.ctx, `SELECT COALESCE(b.address->>'state', ''), COALESCE(c.tax_id, '')
-		FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, branch).Scan(&addrState, &gstin); err != nil {
+	var addrState, branchGSTIN, gstin string
+	if err := tx.QueryRow(q.ctx, `SELECT COALESCE(b.address->>'state', ''), COALESCE(b.gstin, ''), COALESCE(c.tax_id, '')
+		FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, branch).Scan(&addrState, &branchGSTIN, &gstin); err != nil {
 		return nil, err
 	}
-	state := tax.BranchState(addrState, gstin)
+	state := tax.BranchTaxState(addrState, branchGSTIN, gstin)
 	ytd, err := yearToDate(q, tx, branch, period)
 	if err != nil {
 		return nil, err
@@ -904,12 +904,17 @@ func (h *Handler) loadPayslip(q *req, tx pgx.Tx, runID, employeeID uuid.UUID) (m
 	if err != nil {
 		return nil, err
 	}
-	var company, address, gstin string
+	var company, address, branchGSTIN, companyGSTIN, state string
 	if err := tx.QueryRow(q.ctx, `SELECT c.legal_name, COALESCE(concat_ws(', ', NULLIF(b.address->>'line1', ''), NULLIF(b.address->>'city', ''),
-		NULLIF(b.address->>'state', '')), ''), COALESCE(c.tax_id, '')
+		NULLIF(b.address->>'state', '')), ''), COALESCE(b.gstin, ''), COALESCE(c.tax_id, ''), COALESCE(b.address->>'state', '')
 		FROM companies c JOIN branches b ON b.company_id = c.id WHERE c.id = $1 AND b.id = $2`, q.company, x.BranchID).
-		Scan(&company, &address, &gstin); err != nil {
+		Scan(&company, &address, &branchGSTIN, &companyGSTIN, &state); err != nil {
 		return nil, err
+	}
+	code := tax.BranchTaxState(state, branchGSTIN, companyGSTIN)
+	gstin := tax.BranchGSTIN(code, branchGSTIN, companyGSTIN)
+	if gstin == "" {
+		gstin = companyGSTIN
 	}
 	return map[string]any{
 		"run": x, "payslip": s, "company": map[string]string{"name": company, "address": address, "gstin": gstin},

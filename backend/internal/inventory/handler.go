@@ -208,7 +208,7 @@ func (h *Handler) companyBranches(q *req) ([]branchInfo, error) {
 		if err := rows.Scan(&b.ID, &b.Code, &b.Name, &state, &gstin, &b.Active, &own); err != nil {
 			return nil, err
 		}
-		b.StateCode = tax.BranchState(state, gstin)
+		b.StateCode = tax.BranchTaxState(state, own, gstin)
 		b.GSTIN = tax.BranchGSTIN(b.StateCode, own, gstin)
 		out = append(out, b)
 	}

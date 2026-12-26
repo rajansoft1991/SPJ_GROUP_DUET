@@ -242,8 +242,13 @@ func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {
 		bad["sessionId"] = "Open a cash session first: the money goes back from its drawer."
 	}
 	var key *uuid.UUID
-	if k, err := uuid.Parse(in.IdempotencyKey); err == nil {
-		key = &k
+	if strings.TrimSpace(in.IdempotencyKey) != "" {
+		k, err := uuid.Parse(in.IdempotencyKey)
+		if err != nil {
+			bad["idempotencyKey"] = "This return needs a safe request identity. Close this window and try again."
+		} else {
+			key = &k
+		}
 	}
 	reason := strings.TrimSpace(in.Reason)
 	if httpx.CharCount(reason) < 3 || httpx.CharCount(reason) > 200 {
@@ -620,7 +625,7 @@ func storeHeader(q *req, tx pgx.Tx, branch uuid.UUID) (map[string]string, error)
 		Scan(&name, &address, &companyGSTIN, &branchGSTIN, &state); err != nil {
 		return nil, err
 	}
-	code := tax.BranchState(state, companyGSTIN)
+	code := tax.BranchTaxState(state, branchGSTIN, companyGSTIN)
 	gstin := tax.BranchGSTIN(code, branchGSTIN, companyGSTIN)
 	if gstin == "" {
 		gstin = companyGSTIN

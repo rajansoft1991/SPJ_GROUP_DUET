@@ -93,8 +93,9 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
 }
 
 /** Voucher writes need the year chosen on screen. Masters and settings do not. */
-function needsWorkingYear(path: string) {
-  return /\/(sales\/invoices|sales\/credit-notes|sales\/quotations|purchase\/bills|purchase\/debit-notes|finance\/journals|finance\/payments|finance\/receipts|finance\/allocations|inventory\/|orders\/|receipts\/|notes\/|payroll\/runs|pos\/|manufacturing\/|hr\/attendance|hr\/leave)/.test(
+export function needsWorkingYear(path: string) {
+  if (/\/(manufacturing\/boms|hr\/leave\/types)(\/|$|\?)/.test(path)) return false;
+  return /\/(sales\/invoices|sales\/credit-notes|sales\/quotations|sales\/orders|purchase\/bills|purchase\/debit-notes|purchase\/orders|purchase\/receipts|finance\/journals|finance\/payments|finance\/receipts|finance\/allocations|inventory\/adjustments|inventory\/transfers|payroll\/runs|pos\/|manufacturing\/|hr\/attendance|hr\/leave)/.test(
     path,
   );
 }

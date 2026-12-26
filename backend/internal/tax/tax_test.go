@@ -153,6 +153,12 @@ func TestBranchState(t *testing.T) {
 	if got := BranchState("Nowhere", "XX"); got != "" {
 		t.Errorf("unknown: %s", got)
 	}
+	if got := BranchTaxState("", "29AAKFS4521M1Z2", "27AAKFS4521M1Z2"); got != "29" {
+		t.Errorf("branch GSTIN: %s", got)
+	}
+	if got := BranchTaxState("Maharashtra", "", "24AAKFS4521M1Z2"); got != "27" {
+		t.Errorf("address before company GSTIN: %s", got)
+	}
 	if !ValidRate(1800) || !ValidRate(4000) || ValidRate(1700) || ValidRate(600) || ValidRate(750) || ValidRate(100) {
 		t.Error("ValidRate")
 	}

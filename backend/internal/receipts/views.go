@@ -216,13 +216,19 @@ func (h *Handler) print(w http.ResponseWriter, r *http.Request) {
 		if !v.Can["print"] {
 			return forbidden("You cannot print goods receipts at " + v.Branch.Name + ".")
 		}
+		var branchGSTIN, companyGSTIN, state string
 		if err := tx.QueryRow(q.ctx, `
-			SELECT c.legal_name, COALESCE(c.tax_id, ''),
+			SELECT c.legal_name, COALESCE(b.gstin, ''), COALESCE(c.tax_id, ''), COALESCE(b.address->>'state', ''),
 			       COALESCE((SELECT h.address FROM branches h WHERE h.company_id = c.id AND h.kind = 'head_office' AND h.is_active LIMIT 1), '{}'),
 			       b.name, COALESCE(b.address, '{}')
 			  FROM companies c JOIN branches b ON b.company_id = c.id WHERE c.id = $1 AND b.id = $2`, q.company, v.Branch.ID).
-			Scan(&company.LegalName, &company.GSTIN, &company.Address, &branch.Name, &branch.Address); err != nil {
+			Scan(&company.LegalName, &branchGSTIN, &companyGSTIN, &state, &company.Address, &branch.Name, &branch.Address); err != nil {
 			return err
+		}
+		code := tax.BranchTaxState(state, branchGSTIN, companyGSTIN)
+		company.GSTIN = tax.BranchGSTIN(code, branchGSTIN, companyGSTIN)
+		if company.GSTIN == "" {
+			company.GSTIN = companyGSTIN
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE goods_receipts SET print_count = print_count + 1 WHERE id = $1 AND status = 'posted'`, id); err != nil {
 			return err

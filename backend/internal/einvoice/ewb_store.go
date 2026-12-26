@@ -204,7 +204,7 @@ func branchParty(ctx context.Context, tx pgx.Tx, branch uuid.UUID) (EWBParty, st
 	if g := strings.ToUpper(strings.TrimSpace(branchGSTIN)); g != "" {
 		p.GSTIN = g
 	}
-	p.StateCode = tax.BranchState(p.Address.State, p.GSTIN)
+	p.StateCode = tax.BranchTaxState(p.Address.State, branchGSTIN, companyGSTIN)
 	return p, name, nil
 }
 

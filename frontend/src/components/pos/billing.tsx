@@ -7,6 +7,7 @@ import { CheckCircle2, Printer, ShoppingCart, Trash2, Wallet } from "lucide-reac
 import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
 import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
+import { makeRequestIdentity, REQUEST_IDENTITY_ERROR } from "@/lib/request-identity";
 import { taxLabel, usesGST } from "@/lib/documents";
 import {
   formatAmount, formatFixed, lineMath, parseFixed, roundRupee, STATES, stateName, trimZeros, usePOS, usePOSCall,
@@ -27,8 +28,17 @@ const ZERO = N(0);
 type CartLine = { key: string; item: CounterItem; qty: string; price: string; discount: string };
 type Mode = "cash" | "upi" | "card" | "split";
 
-const newKey = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
+let lineSeq = 0;
+const newLineKey = () => `l${++lineSeq}`;
 const rupees = (paise: bigint) => formatFixed(paise, 2);
+
+function saleIdentity() {
+  try {
+    return { key: makeRequestIdentity(), error: "" };
+  } catch {
+    return { key: "", error: REQUEST_IDENTITY_ERROR };
+  }
+}
 
 /** The billing screen: pick goods, take payment, save the bill. Works inside the cashier's open session. */
 export function BillingView() {
@@ -86,7 +96,7 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
   const [tendered, setTendered] = useState("");
   const [split, setSplit] = useState({ cash: "", upi: "", card: "" });
   const [ref, setRef] = useState("");
-  const [key, setKey] = useState(newKey);
+  const [identity, setIdentity] = useState(saleIdentity);
   const [done, setDone] = useState<{ id: string; number: string; total: string; change: string } | null>(null);
 
   const store = storeStates[session.branchId] ?? "";
@@ -117,16 +127,17 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
         const q = parseFixed(ls[i].qty, 3);
         if (q !== null) return ls.map((l, j) => (j === i ? { ...l, qty: trimZeros(formatFixed(q + N(1000), 3)) } : l));
       }
-      return [...ls, { key: newKey(), item, qty: "1", price: trimZeros(item.price), discount: "" }];
+      return [...ls, { key: newLineKey(), item, qty: "1", price: trimZeros(item.price), discount: "" }];
     });
     setSearch("");
   };
   const update = (k: string, patch: Partial<CartLine>) => setLines((ls) => ls.map((l) => (l.key === k ? { ...l, ...patch } : l)));
 
   const save = useMutation({
-    mutationFn: () =>
-      call<{ id: string; number: string; total: string; change: string }>("sales", "POST", {
-        idempotencyKey: key,
+    mutationFn: () => {
+      if (!identity.key) throw new Error(REQUEST_IDENTITY_ERROR);
+      return call<{ id: string; number: string; total: string; change: string }>("sales", "POST", {
+        idempotencyKey: identity.key,
         sessionId: session.id,
         customerName: name,
         customerPhone: phone,
@@ -139,7 +150,8 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
         tendered: mode === "cash" || mode === "split" ? tendered : "",
         paymentRef: mode === "cash" ? "" : ref,
         overrideNegativeStock: override,
-      }),
+      });
+    },
     onSuccess: (r) => {
       setDone(r);
       setOverride(false);
@@ -153,13 +165,13 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
       setSplit({ cash: "", upi: "", card: "" });
       setRef("");
       setMode("cash");
-      setKey(newKey());
+      setIdentity(saleIdentity());
       refresh();
     },
     onError: (e) => {
       if (isShortStock(e) && canOverrideNegative(perms, session.branchId) && !override) {
         setOverride(true);
-        setKey(newKey());
+        setIdentity(saleIdentity());
         return;
       }
       toast.error(errorMessage(e));
@@ -171,7 +183,7 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
     "sessionId", "customerName", "customerPhone", "customerGstin", "placeOfSupply", "lines", "cash", "upi", "card", "tendered", "paymentRef",
     ...lines.flatMap((_, i) => [`lines.${i}.itemId`, `lines.${i}.qty`, `lines.${i}.price`, `lines.${i}.discountPct`]),
   ]);
-  const ready = lines.length > 0 && !invalidLine && pay.cash !== null && pay.upi !== null && pay.card !== null && paid === total && (change === null || change >= ZERO);
+  const ready = identity.key !== "" && lines.length > 0 && !invalidLine && pay.cash !== null && pay.upi !== null && pay.card !== null && paid === total && (change === null || change >= ZERO);
 
   return (
     <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_24rem]">
@@ -419,6 +431,14 @@ function Counter({ sessions, storeStates }: { sessions: Session[]; storeStates: 
             <Field label="UPI or card reference" htmlFor="pos-ref" error={errors.paymentRef} hint="Optional: transaction id or last 4 digits.">
               <Input id="pos-ref" maxLength={60} value={ref} onChange={(e) => setRef(e.target.value)} />
             </Field>
+          )}
+          {identity.error && (
+            <Alert tone="error" title="This bill cannot be saved yet">
+              <p>{identity.error}</p>
+              <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => setIdentity(saleIdentity())}>
+                Try again
+              </Button>
+            </Alert>
           )}
           <Button className="w-full" size="lg" loading={save.isPending} disabled={!ready} onClick={() => save.mutate()}>
             <CheckCircle2 />

@@ -262,8 +262,11 @@ func BuildEWB(d *EWBDoc, t *Trans) (*EWBPayload, []Problem) {
 	var probs []Problem
 	add := func(field, msg string, a ...any) { probs = append(probs, Problem{field, fmt.Sprintf(msg, a...)}) }
 
-	// From: the dispatching branch.
-	fromState := tax.BranchState(d.From.Address.State, d.From.GSTIN)
+	// From: the dispatching branch. Its own GSTIN state wins over the address.
+	fromState := d.From.StateCode
+	if tax.StateName(fromState) == "" {
+		fromState = tax.BranchState(d.From.Address.State, d.From.GSTIN)
+	}
 	switch {
 	case d.From.GSTIN == "":
 		add("from.gstin", "The company has no GSTIN. Add it under Admin → Company settings, or on the branch if it has its own.")

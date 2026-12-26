@@ -219,13 +219,13 @@ func partyWord(k *kind) string {
 
 // resolve checks the parsed order against the database and works out the tax.
 func (h *Handler) resolve(q *req, tx pgx.Tx, k *kind, p *parsedOrder, action authz.Action) error {
-	var state, gstin string
+	var state, branchGSTIN, companyGSTIN string
 	var active bool
 	err := tx.QueryRow(q.ctx, `
-		SELECT b.id, b.code, b.name, COALESCE(b.address->>'state', ''), b.is_active, COALESCE(c.tax_id, '')
+		SELECT b.id, b.code, b.name, COALESCE(b.address->>'state', ''), b.is_active, COALESCE(b.gstin, ''), COALESCE(c.tax_id, '')
 		  FROM branches b JOIN companies c ON c.id = b.company_id
 		 WHERE b.id = $1 AND b.company_id = $2`, p.in.BranchID, q.company).
-		Scan(&p.branch.ID, &p.branch.Code, &p.branch.Name, &state, &active, &gstin)
+		Scan(&p.branch.ID, &p.branch.Code, &p.branch.Name, &state, &active, &branchGSTIN, &companyGSTIN)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return invalid(map[string]string{"branchId": "Choose a branch of this company."})
 	}
@@ -238,7 +238,7 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, k *kind, p *parsedOrder, action aut
 	if !q.perms.CanAt(k.resource, action, p.branch.ID) {
 		return forbidden(fmt.Sprintf("You cannot %s %ss at %s.", verb(action), k.label, p.branch.Name))
 	}
-	p.branch.StateCode = tax.BranchState(state, gstin)
+	p.branch.StateCode = tax.BranchTaxState(state, branchGSTIN, companyGSTIN)
 	if p.branch.StateCode == "" {
 		return invalid(map[string]string{"branchId": "Set the state of " + p.branch.Name + " in Administration › Branches first; GST depends on it."})
 	}

@@ -70,6 +70,16 @@ func BranchState(addressState, companyGSTIN string) string {
 	return ""
 }
 
+// BranchTaxState is the GST state a branch charges under: its own GSTIN, else the address,
+// else the company GSTIN. A branch registered in another state must not take the company's state.
+func BranchTaxState(addressState, branchGSTIN, companyGSTIN string) string {
+	g := strings.ToUpper(strings.TrimSpace(branchGSTIN))
+	if len(g) >= 2 && StateName(g[:2]) != "" {
+		return g[:2]
+	}
+	return BranchState(addressState, companyGSTIN)
+}
+
 // BranchGSTIN is the GST registration a branch in the state uses: its own GSTIN, or the company's
 // when that is the registration for the state; "" when the state has none on record.
 func BranchGSTIN(state, branchGSTIN, companyGSTIN string) string {
