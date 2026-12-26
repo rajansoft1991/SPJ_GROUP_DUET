@@ -177,4 +177,28 @@ func TestGSTAttributionUsesSavedGSTIN(t *testing.T) {
 	if status != http.StatusConflict {
 		t.Fatalf("inward transfer export: %d %s", status, raw)
 	}
+
+	exec(`UPDATE branches SET address = '{"state":"Gujarat"}', gstin = '24AAAAA0000A1Z5' WHERE id = $1`, brA)
+	status, body, _ = call("/reports/gst?month=2026-01&state=27&gstin=27AAAAA0000A1Z5")
+	if status != http.StatusOK || taxable(body) != "1000.00" {
+		t.Fatalf("historical GSTIN with no current branch in the state: %d %v", status, body)
+	}
+	status, _, raw = call("/reports/gst/export?return=gstr1&month=2026-01&state=27&gstin=27AAAAA0000A1Z5")
+	if status != http.StatusOK || !strings.Contains(raw, "GSTR-1") {
+		t.Fatalf("historical GSTIN export: %d %s", status, raw)
+	}
+	limited := uuid.New()
+	exec(`INSERT INTO users (id, email, full_name, password_hash) VALUES ($1, $2, 'Synthetic limited', 'x')`, limited, "attrlim"+tag+"@example.invalid")
+	exec(`INSERT INTO role_assignments (id, user_id, role_id, branch_id) VALUES ($1, $2, $3, $4)`, uuid.New(), limited, role, brB)
+	reqState := "/reports/gst?month=2026-01&state=27&gstin=27AAAAA0000A1Z5"
+	req := func() int {
+		rreq := httptest.NewRequest(http.MethodGet, "/c/"+company.String()+reqState, nil)
+		rreq = rreq.WithContext(auth.WithPrincipal(rreq.Context(), &auth.Principal{UserID: limited}))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, rreq)
+		return rec.Code
+	}
+	if code := req(); code != http.StatusForbidden {
+		t.Fatalf("branch permission on historical GSTIN: %d, want 403", code)
+	}
 }

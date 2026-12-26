@@ -131,8 +131,12 @@ func TestGSTTwoRegistrationsPOSAndCredit(t *testing.T) {
 		t.Fatalf("state credit was applied to one GSTIN: %v", body["gstr3b"])
 	}
 	status, _ = call(http.MethodGet, "/reports/gst/export?return=gstr1&month=2026-01&state=27&gstin=27AAAAA0000A1Z5")
+	if status != http.StatusOK {
+		t.Fatalf("GSTR-1 export held for unreviewed state credit: %d, want 200", status)
+	}
+	status, _ = call(http.MethodGet, "/reports/gst/export?return=gstr3b&month=2026-01&state=27&gstin=27AAAAA0000A1Z5")
 	if status != http.StatusConflict {
-		t.Fatalf("export with unreviewed state credit: %d, want 409", status)
+		t.Fatalf("GSTR-3B export with unreviewed state credit: %d, want 409", status)
 	}
 	var kept string
 	if err := pool.QueryRow(ctx, `SELECT igst::text FROM gst_credit_opening WHERE company_id = $1 AND state_code = '27' AND gstin = ''`, company).Scan(&kept); err != nil || kept != "100.00" {

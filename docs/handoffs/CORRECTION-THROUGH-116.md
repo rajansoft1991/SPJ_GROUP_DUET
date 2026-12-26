@@ -6,8 +6,8 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 |---|---|
 | Assignment | Rajan, 26 December 2026: remaining Cursor gaps through PR #116, in exactly one draft PR. |
 | Branch | `cursor-correction-through-116-9bfb`. The remote already has branch `cursor`, so a `cursor/...` name cannot be pushed. Started from main `7aa50cd4010734eada822760cc4e4c6dfdf88cb5` (PR #108). Main then moved to `eff6085af07244ca2ace3db44eb4f376ed4fc8d1` when #109 merged; that merge was brought in normally. |
-| Integrated drafts | #109–#113 are on main, including Master Identity, Employee Identity and Party Identity. #114–#116 stay open as references and are superseded by this consolidation. Do not close, merge or rewrite them. |
-| Main integrated | `563a50c3d08be3b5c5e1325f73e08386311b240f` after #113. Conflicts kept this branch's request-key checks and group party key, and kept main's identity requirement on customers, suppliers, items, employees and parties. Voucher preflight still needs a company id, or group code plus company code. Historical FY document dates stay. |
+| Integrated drafts | #109–#114 are on main, including Master, Employee, Party and Account Identity. #115–#116 stay open as references and are superseded by this consolidation. Do not close, merge or rewrite them. |
+| Main integrated | `51cde4d29934257a725a974fa44af97093a10a9b` after #114. Conflicts kept this branch's request-key checks and kept main's identity requirement on accounts. Voucher preflight still needs a company id, or group code plus company code. Historical FY document dates stay. |
 | Not included | Local post-#116 identity batch `cursor-identity-batch-9bfb` stays a separate unpushed draft. |
 | Main at start | Application checks on `7aa50cd` succeeded. Infra was still running. Deploy jobs were skipped. |
 | Duet | No open Duet PR at start. Duet keeps Cheque Bounce, Refund, Ageing, Party Ledger, Product and Packing UX, list/report screens, company Location review, product settings, report UI and app logout. |
@@ -26,7 +26,7 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 | 05 Converted draft replay and FY date | fixed | Convert and receipt bill take a document date separate from the supplier invoice date. Today is the default only when it falls in the selected open year. Past year, closed year, outside year, and unchanged versus changed retries are in `TestConvertAndBillReplay`. |
 | 06 Authorised replay | fixed | `CanSeeSaved` on journal, invoice, bill, payment, note, order, receipt and stock-document replay. |
 | 07 Voucher cutover preflight | fixed | `api -voucher-preflight` takes a company id, or `-group` plus company code. A company code used in two groups is refused. `TestVoucherPreflightCompanyScope` checks two groups with the same code and that only the intended company is read. The command stays read-only. 00081, issued numbers and branch codes unchanged. Leading-zero serials stay an owner decision: rewrite treats `0001` and `1` as the same serial. |
-| 08 GST issuer identity | fixed | A voucher with no saved issuing GSTIN is not assigned because only one registration is current. Preview shows the reason. Final CSV and JSON for that company and period wait. A later branch GSTIN change does not move a posted voucher. Inward and outward transfers use the saved `from_gstin` and `to_gstin`. POS, historical GSTIN and per-GSTIN credit stay. `TestGSTHandlerMonth`, `TestGSTTwoRegistrationsPOSAndCredit`, `TestGSTAttributionUsesSavedGSTIN`, `TestGSTCreditGSTINRollbackKeepsRows`. |
+| 08 GST issuer identity | fixed | A voucher with no saved issuing GSTIN is not assigned because only one registration is current. Final CSV and JSON for that company and period wait. A later clean month's GSTR-1 is not held for an earlier credit review. GSTR-3B stays held only when an earlier unresolved entry affects that month's carried-forward credit. A posted GSTIN stays available after the branch leaves that state, and branch permissions still apply. `TestGSTHandlerMonth`, `TestGSTTwoRegistrationsPOSAndCredit`, `TestGSTAttributionUsesSavedGSTIN`, `TestGSTCreditGSTINRollbackKeepsRows`. |
 | 09 Stock and billing engine | recorded | D2 branch/type exemption and audited override stay. Product eligibility precedence is an owner decision before any activation change. |
 | 10 Enforce rollout evidence | recorded | Docs refreshed. Flags not switched. Four-mode proof remains `TestF49G1Access`. |
 | 11 Allocation reporting | recorded | Party replay identity is separate from MASTER-07. Branch profitability after allocation stays partial. |
@@ -38,20 +38,16 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 
 ## Local database evidence, 26 December 2026
 
-Fresh synthetic database `spj_test_corr2` on the disposable server. These passed:
+Synthetic database `spj_test_corr2` on the disposable server. These passed on this correction:
 
-- `TestGSTAttributionUsesSavedGSTIN`
-- `TestGSTTwoRegistrationsPOSAndCredit`
-- `TestGSTHandlerMonth`
+- `TestGSTAttributionUsesSavedGSTIN` (historical GSTIN with no current branch in the state, and branch permission 403)
+- `TestGSTTwoRegistrationsPOSAndCredit` (GSTR-1 export 200 with unreviewed state credit; GSTR-3B export 409)
+- `TestGSTHandlerMonth` (January blank GSTIN holds that period; February GSTR-1 export 200; February GSTR-3B export 409)
 - `TestGSTCreditGSTINRollbackKeepsRows` (refused down from 84 to 83; state credit 100.00 and GSTIN credit 10.00 stayed; schema stayed 84)
-- `TestMasterNeedsRequestIdentity`
-- `TestEmployeeNeedsRequestIdentity`
+- `TestAccountNeedsRequestIdentity`
 - `TestVoucherPreflightCompanyScope`
 - `TestConvertAndBillReplay`
-- `TestRepositoryBoundaries`
-- Readiness upgrade from the preceding schema and schema drift
-- F07 `candidate-clean`: 72 tests passed
-- F07 `candidate-upgrade`: passed
+- F07 `candidate-clean`: passed
 
 CI links belong on the pull request after the final push.
 

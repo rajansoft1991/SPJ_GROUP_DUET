@@ -62,6 +62,12 @@ func loadOpeningCredit(q *req, tx pgx.Tx, g gstQuery) (*openingCredit, time.Time
 	return o, from, v, false, nil
 }
 
+// pastCreditHold is true when an earlier unresolved entry can change this month's
+// carried-forward credit. GSTR-1 of a later clean month does not use that hold.
+func pastCreditHold(q *req, tx pgx.Tx, g gstQuery) (bool, error) {
+	return pastBlankGSTIN(q, tx, g, g.from)
+}
+
 func pastBlankGSTIN(q *req, tx pgx.Tx, g gstQuery, before time.Time) (bool, error) {
 	if before.IsZero() {
 		return false, nil
@@ -69,19 +75,20 @@ func pastBlankGSTIN(q *req, tx pgx.Tx, g gstQuery, before time.Time) (bool, erro
 	var n int
 	err := tx.QueryRow(q.ctx, `
 		SELECT count(*) FROM (
-		  SELECT 1 FROM sales_invoices WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND invoice_date < $1 AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM sales_invoices WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND invoice_date < $1 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM purchase_bills WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND bill_date < $1 AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM purchase_bills WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND bill_date < $1 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM notes WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND note_date < $1 AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM notes WHERE company_id = $2 AND status = 'posted' AND deleted_at IS NULL AND note_date < $1 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM pos_sales WHERE company_id = $2 AND status = 'posted' AND sale_date < $1 AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM pos_sales WHERE company_id = $2 AND status = 'posted' AND sale_date < $1 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
 		  UNION ALL
-		  SELECT 1 FROM pos_returns WHERE company_id = $2 AND status = 'posted' AND return_date < $1 AND COALESCE(gstin, '') = ''
+		  SELECT 1 FROM pos_returns WHERE company_id = $2 AND status = 'posted' AND return_date < $1 AND branch_id = ANY($3) AND COALESCE(gstin, '') = ''
 		  UNION ALL
 		  SELECT 1 FROM stock_docs WHERE company_id = $2 AND kind = 'transfer' AND supply_type = 'inter' AND status = 'posted' AND deleted_at IS NULL
-		    AND ((doc_date < $1 AND COALESCE(from_gstin, '') = '') OR (received_date < $1 AND COALESCE(to_gstin, '') = ''))
-		) x`, before, q.company).Scan(&n)
+		    AND ((doc_date < $1 AND branch_id = ANY($3) AND COALESCE(from_gstin, '') = '')
+		      OR (received_date < $1 AND to_branch_id = ANY($3) AND COALESCE(to_gstin, '') = ''))
+		) x`, before, q.company, g.branches).Scan(&n)
 	return n > 0, err
 }
 
@@ -93,7 +100,7 @@ func creditBroughtForward(q *req, tx pgx.Tx, g gstQuery) ([3]int64, bool, error)
 	if err != nil {
 		return bf, false, err
 	}
-	blank, err := pastBlankGSTIN(q, tx, g, g.from)
+	blank, err := pastCreditHold(q, tx, g)
 	if err != nil {
 		return bf, false, err
 	}

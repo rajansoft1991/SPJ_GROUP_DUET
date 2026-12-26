@@ -180,8 +180,22 @@ func TestGSTHandlerMonth(t *testing.T) {
 		t.Fatalf("unattributed January export: %d %s, want 409", rec.Code, rec.Body.String())
 	}
 	status, body = get("?month=2026-02&state=20&gstin=20AAAAA0000A1Z5")
-	if status != http.StatusOK || body["reviewReason"] == "" {
+	if status != http.StatusOK {
 		t.Fatalf("unrelated February period: %d %v", status, body)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/c/"+company.String()+"/reports/gst/export?return=gstr1&month=2026-02&state=20&gstin=20AAAAA0000A1Z5", nil)
+	req = req.WithContext(auth.WithPrincipal(req.Context(), &auth.Principal{UserID: user}))
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("February GSTR-1 export kept the January hold: %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, "/c/"+company.String()+"/reports/gst/export?return=gstr3b&month=2026-02&state=20&gstin=20AAAAA0000A1Z5", nil)
+	req = req.WithContext(auth.WithPrincipal(req.Context(), &auth.Principal{UserID: user}))
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("February GSTR-3B export: %d %s, want 409 while January credit is unresolved", rec.Code, rec.Body.String())
 	}
 	exec(`UPDATE branches SET gstin = '20AAAAA0000A1Z5' WHERE id = $1`, branch2)
 	status, body = get("?month=2026-01&state=20")

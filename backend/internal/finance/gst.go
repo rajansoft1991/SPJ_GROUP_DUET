@@ -353,7 +353,13 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 			continue
 		}
 		i, ok := idx[gstin[:2]]
-		if !ok || containsGSTIN(states[i].Registrations, gstin) {
+		if !ok {
+			states = append(states, gstState{Code: gstin[:2], Name: tax.StateName(gstin[:2])})
+			i = len(states) - 1
+			idx[gstin[:2]] = i
+			ok = true
+		}
+		if containsGSTIN(states[i].Registrations, gstin) {
 			continue
 		}
 		states[i].Registrations = append(states[i].Registrations, gstin)
@@ -399,6 +405,44 @@ func (h *Handler) gstScope(q *req, r *http.Request, a authz.Action) (gstQuery, [
 		}
 		g.branches = append(g.branches, b.id)
 		g.branchName = append(g.branchName, b.name)
+	}
+	hist, err := h.pool.Query(q.ctx, `
+		SELECT DISTINCT b.id, b.name FROM branches b
+		 WHERE b.company_id = $1 AND b.id IN (
+		   SELECT branch_id FROM sales_invoices WHERE company_id = $1 AND left(COALESCE(gstin, ''), 2) = $2
+		   UNION SELECT branch_id FROM purchase_bills WHERE company_id = $1 AND left(COALESCE(gstin, ''), 2) = $2
+		   UNION SELECT branch_id FROM notes WHERE company_id = $1 AND left(COALESCE(gstin, ''), 2) = $2
+		   UNION SELECT branch_id FROM pos_sales WHERE company_id = $1 AND left(COALESCE(gstin, ''), 2) = $2
+		   UNION SELECT branch_id FROM pos_returns WHERE company_id = $1 AND left(COALESCE(gstin, ''), 2) = $2
+		   UNION SELECT branch_id FROM stock_docs WHERE company_id = $1 AND left(COALESCE(from_gstin, ''), 2) = $2
+		   UNION SELECT to_branch_id FROM stock_docs WHERE company_id = $1 AND to_branch_id IS NOT NULL AND left(COALESCE(to_gstin, ''), 2) = $2
+		 )`, q.company, g.state)
+	if err != nil {
+		return g, states, err
+	}
+	defer hist.Close()
+	seen := map[uuid.UUID]bool{}
+	for _, id := range g.branches {
+		seen[id] = true
+	}
+	for hist.Next() {
+		var id uuid.UUID
+		var name string
+		if err := hist.Scan(&id, &name); err != nil {
+			return g, states, err
+		}
+		if seen[id] {
+			continue
+		}
+		if !all && !ok[id] {
+			return g, states, forbidden("The return for " + tax.StateName(g.state) + " covers every branch there, and your right does not cover " + name + ".")
+		}
+		seen[id] = true
+		g.branches = append(g.branches, id)
+		g.branchName = append(g.branchName, name)
+	}
+	if err := hist.Err(); err != nil {
+		return g, states, err
 	}
 	return g, states, nil
 }
@@ -997,7 +1041,7 @@ func (h *Handler) gst(w http.ResponseWriter, r *http.Request) {
 		if err != nil || g.choose {
 			return err
 		}
-		blank, err := pastBlankGSTIN(q, tx, g, g.from)
+		blank, err := pastCreditHold(q, tx, g)
 		if err != nil {
 			return err
 		}
@@ -1049,22 +1093,24 @@ func (h *Handler) exportGST(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	var review bool
-	if err := h.tx(q, resGST, authz.Download, func(tx pgx.Tx) error {
-		_, _, _, review, err = loadOpeningCredit(q, tx, g)
-		if err != nil {
+	if which == "gstr3b" {
+		var review bool
+		if err := h.tx(q, resGST, authz.Download, func(tx pgx.Tx) error {
+			_, _, _, review, err = loadOpeningCredit(q, tx, g)
+			if err != nil {
+				return err
+			}
+			blank, err := pastCreditHold(q, tx, g)
+			review = review || blank
 			return err
+		}); err != nil {
+			fail(w, r, err)
+			return
 		}
-		blank, err := pastBlankGSTIN(q, tx, g, g.from)
-		review = review || blank
-		return err
-	}); err != nil {
-		fail(w, r, err)
-		return
-	}
-	if review {
-		fail(w, r, conflict("gstin_credit_review", "A historical GST credit or document in this state has no saved GSTIN. Review it before exporting this registration's return."))
-		return
+		if review {
+			fail(w, r, conflict("gstin_credit_review", "A previous unresolved GST credit or document affects this month's carried-forward credit. Review it before exporting GSTR-3B."))
+			return
+		}
 	}
 	if r.URL.Query().Get("format") == "json" {
 		h.exportGSTR1File(w, r, q, g, which, r1)
