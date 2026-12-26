@@ -774,6 +774,13 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 				WHERE receipt_id = $1 AND upper(supplier_invoice_no) = $2 AND deleted_at IS NULL AND status <> 'cancelled'
 				ORDER BY created_at DESC LIMIT 1`, id, invNo).Scan(&existing)
 			if err == nil {
+				var savedDate time.Time
+				if err := tx.QueryRow(q.ctx, `SELECT supplier_invoice_date FROM purchase_bills WHERE id = $1`, existing).Scan(&savedDate); err != nil {
+					return err
+				}
+				if !savedDate.Equal(invDate) {
+					return conflict("bill_differs", "This goods receipt was already billed with a different supplier invoice date. Open the bill that was made.")
+				}
 				billID, replay = existing, true
 				return nil
 			}

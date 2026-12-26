@@ -30,6 +30,7 @@ var supplierInvoicePattern = regexp.MustCompile(`^[A-Z0-9/-]{1,16}$`)
 type convertInput struct {
 	SupplierInvoiceNo   string `json:"supplierInvoiceNo"`
 	SupplierInvoiceDate string `json:"supplierInvoiceDate"`
+	DocumentDate        string `json:"documentDate"`
 }
 
 func (h *Handler) convert(k *kind) http.HandlerFunc {
@@ -43,6 +44,29 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 			return
 		}
 		today := tax.Today()
+		docDate := today
+		if strings.TrimSpace(in.DocumentDate) != "" {
+			parsed, err := time.Parse(tax.DateLayout, strings.TrimSpace(in.DocumentDate))
+			if err != nil {
+				httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+					"documentDate": "Enter the document date.",
+				})
+				return
+			}
+			if parsed.After(today) {
+				httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+					"documentDate": "A document cannot be dated in the future.",
+				})
+				return
+			}
+			if tax.BeforeBooksStart(parsed) {
+				httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+					"documentDate": "Use a date on or after 1 January 2008.",
+				})
+				return
+			}
+			docDate = parsed
+		}
 		var invNo string
 		var invDate time.Time
 		if k == purchaseOrder {
@@ -92,6 +116,9 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 			} else if c != nil && c.Type == "goods_receipt" {
 				return conflict("received", fmt.Sprintf("The goods of this %s came in on %s. Make the bill from the goods receipt.", k.label, c.describe()))
 			} else if c != nil {
+				if err := sameConversion(q, tx, k, *c, docDate, strings.TrimSpace(in.DocumentDate) != "", invNo, invDate); err != nil {
+					return err
+				}
 				// A lost reply retries the same convert: return the document the first one made.
 				target = *c
 				replay = true
@@ -114,16 +141,16 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 				return conflict("party_inactive", p.Name+" is marked inactive. Make it active again before converting.")
 			}
 			target.ID, target.Status = newID, "draft"
-			if err := ledger.CheckOpen(q.ctx, tx, q.company, today); err != nil {
+			if err := ledger.CheckOpen(q.ctx, tx, q.company, docDate); err != nil {
 				return err
 			}
 			switch k {
 			case quotation:
 				target.Type = "sales_order"
-				err = h.toSalesOrder(q, tx, id, newID, today)
+				err = h.toSalesOrder(q, tx, id, newID, docDate)
 			case salesOrder:
 				target.Type = "sales_invoice"
-				err = h.toInvoice(q, tx, id, newID, today, today.AddDate(0, 0, p.CreditDays))
+				err = h.toInvoice(q, tx, id, newID, docDate, docDate.AddDate(0, 0, p.CreditDays))
 			default:
 				target.Type = "purchase_bill"
 				var startMonth int
@@ -131,7 +158,7 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 					return err
 				}
 				due := invDate.AddDate(0, 0, p.CreditDays)
-				err = h.toBill(q, tx, id, newID, today, invNo, invDate, tax.FiscalYear(invDate, startMonth), due)
+				err = h.toBill(q, tx, id, newID, docDate, invNo, invDate, tax.FiscalYear(invDate, startMonth), due)
 			}
 			if err != nil {
 				return err
@@ -153,6 +180,36 @@ func (h *Handler) convert(k *kind) http.HandlerFunc {
 		}
 		httpx.JSON(w, status, target)
 	}
+}
+
+// sameConversion refuses a retry whose date or supplier invoice is not the one already saved.
+func sameConversion(q *req, tx pgx.Tx, k *kind, c link, docDate time.Time, dateSent bool, invNo string, invDate time.Time) error {
+	var saved time.Time
+	var savedNo string
+	var savedInv time.Time
+	switch c.Type {
+	case "sales_order":
+		if err := tx.QueryRow(q.ctx, `SELECT order_date FROM orders WHERE id = $1`, c.ID).Scan(&saved); err != nil {
+			return err
+		}
+	case "sales_invoice":
+		if err := tx.QueryRow(q.ctx, `SELECT invoice_date FROM sales_invoices WHERE id = $1`, c.ID).Scan(&saved); err != nil {
+			return err
+		}
+	case "purchase_bill":
+		if err := tx.QueryRow(q.ctx, `SELECT bill_date, supplier_invoice_no, supplier_invoice_date FROM purchase_bills WHERE id = $1`, c.ID).Scan(&saved, &savedNo, &savedInv); err != nil {
+			return err
+		}
+		if k == purchaseOrder && (savedNo != invNo || !savedInv.Equal(invDate)) {
+			return conflict("convert_differs", "This order was already converted with a different supplier invoice number or date. Open the bill that was made.")
+		}
+	default:
+		return nil
+	}
+	if dateSent && !saved.Equal(docDate) {
+		return conflict("convert_differs", "This order was already converted on a different document date. Open the document that was made.")
+	}
+	return nil
 }
 
 const amountCols = `subtotal, cgst, sgst, igst, round_off, total`

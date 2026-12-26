@@ -178,6 +178,13 @@ func TestConvertAndBillReplay(t *testing.T) {
 	if count(`SELECT count(*) FROM purchase_bills WHERE order_id = '`+po+`'`) != 1 {
 		t.Fatal("purchase order convert retry wrote a second bill")
 	}
+	st, b := call(t, cl, ts.URL, "POST", base+"/purchase/orders/"+po+"/convert", map[string]any{"supplierInvoiceNo": "CRSI9", "supplierInvoiceDate": day}, nil)
+	if st != http.StatusConflict {
+		t.Fatalf("changed supplier invoice: %d %s", st, b)
+	}
+	if count(`SELECT count(*) FROM purchase_bills WHERE order_id = '`+po+`'`) != 1 {
+		t.Fatal("changed supplier invoice wrote a second bill")
+	}
 
 	po2 := field(must(http.StatusCreated, "POST", base+"/purchase/orders", map[string]any{
 		"branchId": br.String(), "partyId": sup, "orderDate": day, "untilDate": "2026-06-30", "lines": billLine,
@@ -201,5 +208,12 @@ func TestConvertAndBillReplay(t *testing.T) {
 	}
 	if count(`SELECT count(*) FROM purchase_bills WHERE receipt_id = '`+gr+`'`) != 1 {
 		t.Fatal("receipt bill retry wrote a second bill")
+	}
+	st, b = call(t, cl, ts.URL, "POST", base+"/purchase/receipts/"+gr+"/bill", map[string]any{"supplierInvoiceNo": "CRSI2", "supplierInvoiceDate": "2026-06-16"}, nil)
+	if st != http.StatusConflict {
+		t.Fatalf("changed receipt invoice date: %d %s", st, b)
+	}
+	if count(`SELECT count(*) FROM purchase_bills WHERE receipt_id = '`+gr+`'`) != 1 {
+		t.Fatal("changed receipt invoice date wrote a second bill")
 	}
 }
