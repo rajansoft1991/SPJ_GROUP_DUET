@@ -8,7 +8,7 @@ Recorded 27 December 2026. Synthetic evidence only. No live config, credential, 
 |---|---|
 | Main | `d1a7dc8f67afad19b22baabbb076e65c0c722da7` (#120 merged). Main CI on that SHA was success. |
 | C1 #119 | `c1eaeda5a4d9cfd524b8cac8f4db40bb689c4431` on `cursor-four-delivery-fixes-9bfb`. |
-| C2 #122 | `353abe8f76b3551aa1f209b98a48ed0684e9d761` on `cursor-uat-core-9bfb`, stacked on #119. |
+| C2 #122 | `5e556e33ebc98a9fc4010c16c7e0deed519976d5` on `cursor-uat-core-9bfb`, stacked on #119. |
 | This C3 branch | `cursor-uat-release-9bfb`, from the C2 head above. |
 
 Rajan merges. This record does not merge, deploy or accept UAT.
@@ -17,7 +17,7 @@ Rajan merges. This record does not merge, deploy or accept UAT.
 
 The four corrections stay on #119: later receipt does not cover an earlier outward; a goods-receipt cancel that would go below zero is refused; e-invoice and e-way use the saved GSTIN and do not guess a missing historical GSTIN; an old company request key returns the same group party when confirmed, otherwise `review_required`; voucher preflight catches leading zero, zero, overflow and collision.
 
-On `c1eaeda`, Backend, Frontend, F08, F09, F10, F11, F30 and Shell completed success. F07 and deploy scenarios were still running at the last read of that head.
+On `c1eaeda`, Backend, Frontend, F07, F08, F09, F10, F11, F30 and Shell completed success. Deploy scenarios were still running at the last read of that head.
 
 ## C2 checks run on synthetic PostgreSQL
 
@@ -35,7 +35,7 @@ The 11 categories and 13 December baseline scores are in `docs/B12_F94_RESCORE.m
 
 ## F95 and operations
 
-UAT technical verdict: HOLD until #119 F07 and deploy checks finish and #122 CI finishes on `353abe8`.
+UAT technical verdict: HOLD until #119 deploy checks finish and #122 CI finishes on `5e556e3`. Backend on `353abe8` failed the route inventory and repository boundary checks; that fix is on `5e556e3`.
 Operations verdict: HOLD.
 F95 production: HOLD until an authorised release.
 
