@@ -6,7 +6,7 @@ Current developer: Cursor, 27 December 2026.
 |---|---|
 | Assignment | Rajan, 27 December 2026: C2 core accounting, inventory, security and shared contracts. |
 | Branch | `cursor-uat-core-9bfb`, from #119 after main `d1a7dc8`. |
-| Previous pushed full SHA | `d52d06dc5581eaaef1b654a571d8f44815c48dea` |
+| Previous pushed full SHA | `353abe8f76b3551aa1f209b98a48ed0684e9d761` |
 | Migrations | Adds `00091` to `00096`. `00090` stays on #119. Applied migrations unchanged. |
 | Not changed | Six levels, Head Office, live ACCESS_SCOPE and OPERATIONAL_SCOPE settings. No merge, deploy, or live data. |
 
@@ -23,7 +23,7 @@ Current developer: Cursor, 27 December 2026.
 
 ## Checks
 
-Synthetic PostgreSQL: `TestPurchaseBillingHold`, `TestBillingHolds`, `TestSalesOrderConvertBillingHold`, `TestNegativeStockD2`, `TestNegativeStockFlags`, `TestStockIntegrityDates`, `TestF24AccessSweep`, `TestVATBeforeGSTAndGSTFromJuly2017`, `TestVoucherCategories`, `TestProductStockContract`, `TestPackConversion`, `TestIntercompanyPair`, `TestReceivableAndPayableAgeing`, `TestAgeingAsOfIgnoresLaterReceipt`, `TestRefundDateNotBeforeSource`, `TestPartyAttachmentLimit`, `TestUpgradeFromMerged118` (ends at 96, negative flags stay No, voucher categories stay enabled), `TestF24AccessSweep` and `TestF24CR1Types` (ACCESS_SCOPE and OPERATIONAL_SCOPE off and enforce). Frontend `ageing.test.tsx` passed. `go test ./internal/attach` passed. Live ACCESS_SCOPE and OPERATIONAL_SCOPE settings were not changed.
+Synthetic PostgreSQL: `TestPurchaseBillingHold`, `TestBillingHolds`, `TestSalesOrderConvertBillingHold`, `TestNegativeStockD2`, `TestNegativeStockFlags`, `TestStockIntegrityDates`, `TestF24AccessSweep`, `TestVATBeforeGSTAndGSTFromJuly2017`, `TestVoucherCategories`, `TestProductStockContract`, `TestPackConversion`, `TestIntercompanyPair`, `TestReceivableAndPayableAgeing`, `TestAgeingAsOfIgnoresLaterReceipt`, `TestRefundDateNotBeforeSource`, `TestPartyAttachmentLimit`, `TestUpgradeFromMerged118` (ends at 96, negative flags stay No, voucher categories stay enabled), `TestF24AccessSweep` and `TestF24CR1Types` (ACCESS_SCOPE and OPERATIONAL_SCOPE off and enforce). Frontend `ageing.test.tsx` passed. `go test ./internal/attach` passed. Live ACCESS_SCOPE and OPERATIONAL_SCOPE settings were not changed. Backend on `353abe8` failed `TestRouteInventory` and `TestRepositoryBoundaries`; the route list and ownership file now include the new routes, packages and tables.
 
 ## Next
 

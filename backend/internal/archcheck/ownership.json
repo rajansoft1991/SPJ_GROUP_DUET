@@ -114,10 +114,12 @@
   "internal/admin": "organisation",
   "internal/apicontract": "operations",
   "internal/archcheck": "operations",
+  "internal/attach": "shared-libraries",
   "internal/audit": "platform",
   "internal/auth": "identity",
   "internal/authz": "identity",
   "internal/backup": "operations",
+  "internal/category": "platform",
   "internal/codes": "shared-libraries",
   "internal/config": "platform",
   "internal/csvimport": "shared-libraries",
@@ -133,6 +135,7 @@
   "internal/hr": "hr",
   "internal/httpx": "platform",
   "internal/idem": "platform",
+  "internal/intercompany": "inventory",
   "internal/inventory": "inventory",
   "internal/ledger": "ledger-engine",
   "internal/listbranch": "identity", "internal/listcols": "shared-libraries",
@@ -208,6 +211,8 @@
   "gst_filings": "accounting",
   "vat_regime": "accounting",
   "item_branch_levels": "inventory",
+  "identity_attachments": "masters",
+  "intercompany_pairs": "inventory",
   "items": "inventory",
   "journal_entries": "ledger-engine",
   "journal_lines": "ledger-engine",
@@ -226,6 +231,7 @@
   "password_history": "identity",
   "password_reset_tokens": "identity",
   "payment_allocations": "accounting",
+  "payment_allocation_events": "accounting",
   "payments": "accounting",
   "payroll_runs": "hr",
   "payroll_settings": "hr",
@@ -266,6 +272,8 @@
   "product_sub_groups": "masters",
   "product_categories": "masters",
   "manufacturers": "masters",
+  "pack_buckets": "inventory",
+  "pack_conversions": "inventory",
   "packing_sizes": "masters",
   "demo_installations": "operations",
   "request_keys": "platform",
@@ -582,6 +590,11 @@
    "from": "masters",
    "to": "platform",
    "via": "database, HTTP, configuration and audit helpers"
+  },
+  {
+   "from": "masters",
+   "to": "shared-libraries",
+   "via": "identity photo and paper checks"
   },
   {
    "from": "operations",
@@ -1622,7 +1635,41 @@
    "to": "masters",
    "via": "PM-01: the group product an item is linked to",
    "tables": [
+    "packing_sizes",
     "products"
+   ]
+  },
+  {
+   "from": "stock-engine",
+   "to": "masters",
+   "via": "loose-sale hold reads the linked product and its packing size",
+   "tables": [
+    "packing_sizes",
+    "products"
+   ]
+  },
+  {
+   "from": "stock-engine",
+   "to": "inventory",
+   "via": "loose-sale hold reads the confirmed packed quantity",
+   "tables": [
+    "pack_buckets"
+   ]
+  },
+  {
+   "from": "reports",
+   "to": "accounting",
+   "via": "earlier ageing reads dated allocation events",
+   "tables": [
+    "payment_allocation_events"
+   ]
+  },
+  {
+   "from": "hr",
+   "to": "masters",
+   "via": "employee papers use the shared identity attachment table",
+   "tables": [
+    "identity_attachments"
    ]
   }
  ],
@@ -1911,6 +1958,11 @@
    "package": "internal/seed",
    "table": "users",
    "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/hr",
+   "table": "identity_attachments",
+   "reason": "Employee papers use the same identity attachment table as parties. The file check stays in shared attach."
   },
   {
    "package": "internal/masters",
