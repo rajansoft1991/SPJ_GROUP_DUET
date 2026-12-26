@@ -6,8 +6,8 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 |---|---|
 | Assignment | Rajan, 26 December 2026: remaining Cursor gaps through PR #116, in exactly one draft PR. |
 | Branch | `cursor-correction-through-116-9bfb`. The remote already has branch `cursor`, so a `cursor/...` name cannot be pushed. Started from main `7aa50cd4010734eada822760cc4e4c6dfdf88cb5` (PR #108). Main then moved to `eff6085af07244ca2ace3db44eb4f376ed4fc8d1` when #109 merged; that merge was brought in normally. |
-| Integrated drafts | #109–#114 are on main, including Master, Employee, Party and Account Identity. #115–#116 stay open as references and are superseded by this consolidation. Do not close, merge or rewrite them. |
-| Main integrated | `51cde4d29934257a725a974fa44af97093a10a9b` after #114. Conflicts kept this branch's request-key checks and kept main's identity requirement on accounts. Voucher preflight still needs a company id, or group code plus company code. Historical FY document dates stay. |
+| Integrated drafts | #109–#115 are on main, including Master, Employee, Party, Account and Leave Type Identity. #116 stays open as a reference and is superseded by this consolidation. Do not close, merge or rewrite it. |
+| Main integrated | `a1b921914d68fca024bbf9fe900f777fc92ccc8d` after #115. Conflicts kept this branch's request-key checks and kept main's identity requirement on leave types. Voucher preflight still needs a company id, or group code plus company code. Historical FY document dates stay. |
 | Not included | Local post-#116 identity batch `cursor-identity-batch-9bfb` stays a separate unpushed draft. |
 | Main at start | Application checks on `7aa50cd` succeeded. Infra was still running. Deploy jobs were skipped. |
 | Duet | No open Duet PR at start. Duet keeps Cheque Bounce, Refund, Ageing, Party Ledger, Product and Packing UX, list/report screens, company Location review, product settings, report UI and app logout. |
