@@ -392,8 +392,13 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 		bad["sessionId"] = "Open a cash session first."
 	}
 	var key *uuid.UUID
-	if k, err := uuid.Parse(in.IdempotencyKey); err == nil {
-		key = &k
+	if strings.TrimSpace(in.IdempotencyKey) != "" {
+		k, err := uuid.Parse(in.IdempotencyKey)
+		if err != nil {
+			bad["idempotencyKey"] = "This bill needs a safe request identity. Reload the counter and try again."
+		} else {
+			key = &k
+		}
 	}
 	name := strings.TrimSpace(in.CustomerName)
 	phone := strings.ReplaceAll(strings.TrimSpace(in.CustomerPhone), " ", "")

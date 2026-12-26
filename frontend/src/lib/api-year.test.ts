@@ -14,6 +14,10 @@ describe("working year gate", () => {
   it("lets item masters save without a working year", () => {
     expect(needsWorkingYear("/c/co/inventory/items")).toBe(false);
     expect(needsWorkingYear("/c/co/inventory/items/import")).toBe(false);
+    expect(needsWorkingYear("/c/co/manufacturing/boms")).toBe(false);
+    expect(needsWorkingYear("/c/co/hr/leave/types")).toBe(false);
     expect(needsWorkingYear("/c/co/sales/customers")).toBe(false);
+    expect(needsWorkingYear("/c/co/manufacturing/production")).toBe(true);
+    expect(needsWorkingYear("/c/co/hr/leave")).toBe(true);
   });
 });
