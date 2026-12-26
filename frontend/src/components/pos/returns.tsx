@@ -1,5 +1,6 @@
 "use client";
 
+import { QtyCell, QtyHead } from "@/components/documents/list-columns";
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
@@ -95,6 +96,7 @@ export function ReturnsView({ saleId, sessionId }: { saleId?: string; sessionId?
                       <TH>Paid back by</TH>
                       <TH className="text-right">Refund</TH>
                       <TH>Status</TH>
+                      <QtyHead />
                     </tr>
                   </THead>
                   <tbody>
@@ -120,6 +122,7 @@ export function ReturnsView({ saleId, sessionId }: { saleId?: string; sessionId?
                         <TD>
                           <Badge tone={TONE[x.status]}>{RETURN_STATUS_LABEL[x.status]}</Badge>
                         </TD>
+                        <QtyCell quantity={x.quantity} />
                       </TR>
                     ))}
                   </tbody>

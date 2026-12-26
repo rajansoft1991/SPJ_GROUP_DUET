@@ -42,6 +42,7 @@ export function GSTView() {
   const query = new URLSearchParams({ month: get("month") || lastMonth() });
   if (get("state")) query.set("state", get("state"));
   if (get("gstin")) query.set("gstin", get("gstin"));
+  if (ret === "gstr3b") query.set("return", "gstr3b");
   const res = useGST(query.toString());
   const exportCsv = useMutation({
     mutationFn: () => downloadFile(`/c/${companyId}/reports/gst/export?${query}&return=${ret}`, null),
@@ -65,15 +66,27 @@ export function GSTView() {
               <Button
                 variant="outline"
                 loading={exportJson.isPending}
-                disabled={!res.data.gstin || !!res.data.chooseGstin || !!res.data.creditReview}
-                title={res.data.gstin ? "The file the GST portal's GSTR-1 offline upload takes" : "Set the state's GSTIN on a branch first"}
+                disabled={!res.data.gstin || !!res.data.chooseGstin || res.data.final === false}
+                title={
+                  !res.data.gstin
+                    ? "Set the state's GSTIN on a branch first"
+                    : res.data.final === false
+                      ? "Held until every listed document has a registration"
+                      : "The file the GST portal's GSTR-1 offline upload takes"
+                }
                 onClick={() => exportJson.mutate()}
               >
                 <FileJson />
                 JSON for portal
               </Button>
             )}
-            <Button variant="outline" loading={exportCsv.isPending} disabled={!res.data.gstin || !!res.data.chooseGstin || !!res.data.creditReview} onClick={() => exportCsv.mutate()}>
+            <Button
+              variant="outline"
+              loading={exportCsv.isPending}
+              disabled={!res.data.gstin || !!res.data.chooseGstin || (ret === "gstr3b" && !!res.data.creditReview) || res.data.final === false}
+              title={res.data.final === false ? "Held until every listed document has a registration" : undefined}
+              onClick={() => exportCsv.mutate()}
+            >
               <Download />
               Export {ret === "gstr1" ? "GSTR-1" : "GSTR-3B"}
             </Button>
@@ -131,6 +144,7 @@ export function GSTView() {
             {d.chooseGstin && <Alert tone="info">This state has more than one GST registration. Choose the GSTIN to preview that return. Nothing is filed from a guessed GSTIN.</Alert>}
             {d.creditReview && <Alert tone="info">{d.reviewReason || "Some posted documents or opening credit in this company and period have no saved issuing GSTIN. A single registration is not used to assign them. The final CSV and JSON wait until that record is reviewed."}</Alert>}
             <Heading data={d} ret={ret} />
+            {!d.chooseGstin && <Holds data={d} />}
             {!d.chooseGstin && (ret === "gstr1" ? <GSTR1 data={d} /> : <GSTR3B data={d} />)}
           </div>
         )}
@@ -149,7 +163,7 @@ function Heading({ data: d, ret }: { data: GSTResponse; ret: Return }) {
         </h2>
         <p className="text-[0.8125rem] text-muted-foreground">
           {d.gstin ? <span className="font-medium text-foreground">GSTIN {d.gstin}</span> : <span className="text-warning">No GSTIN on record for this state</span>} ·{" "}
-          {d.states.find((s) => s.code === d.state)?.name} · {d.branches.join(", ")}
+          {d.states.find((s) => s.code === d.state)?.name} · {d.branches.join(", ") || "no branch uses it today"}
         </p>
       </div>
       <p className={cn("text-[0.8125rem]", due < d.today ? "text-muted-foreground" : "font-medium")}>
@@ -630,5 +644,26 @@ function BroughtForward({ data: d }: { data: GSTResponse }) {
         </div>
       </FormDialog>
     </div>
+  );
+}
+
+/** DUET-FIX 07: documents of the month whose registration is not known. Counted in no return; they hold the final CSV and JSON. */
+export function Holds({ data: d }: { data: GSTResponse }) {
+  const list = d.exceptions ?? [];
+  if (list.length === 0) return null;
+  return (
+    <Alert tone="error" title={`${list.length} item(s) hold the final return for ${d.gstin || "this state"}`}>
+      <p>These are not counted in any registration&apos;s return. Each needs evidence and a separate approval to give it one registration; nothing is moved by itself.</p>
+      <ul className="mt-2 space-y-1 text-[0.8125rem]" aria-label="Items that hold the final return">
+        {list.map((e, i) => (
+          <li key={`${e.kind}-${e.number}-${i}`}>
+            <span className="font-medium">
+              {e.kind} {e.number}
+            </span>{" "}
+            {e.date && formatDate(e.date)} {e.branch && `· ${e.branch}`}: {e.reason}
+          </li>
+        ))}
+      </ul>
+    </Alert>
   );
 }

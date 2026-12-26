@@ -1,5 +1,6 @@
 "use client";
 
+import { ChangedCell, ChangedHead } from "@/components/documents/list-columns";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
@@ -184,6 +185,7 @@ export function PaymentsView() {
                       <SortTH field="amount" sort={sort} onSort={(s) => setParams({ sort: s })} className="text-right" />
                       <TH className="text-right">On account</TH>
                       <TH>Status</TH>
+                      <ChangedHead />
                     </tr>
                   </THead>
                   <tbody>
@@ -232,6 +234,7 @@ export function PaymentsView() {
                           <TD>
                             <StatusBadge status={p.status} />
                           </TD>
+                          <ChangedCell by={p.updatedBy} at={p.updatedAt} />
                         </TR>
                       );
                     })}

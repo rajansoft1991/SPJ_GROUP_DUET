@@ -505,6 +505,7 @@ type paymentState struct {
 	number         *string
 	date           time.Time
 	amount         int64
+	mode           string
 	label          string // Receipt | Payment
 	docType        string
 	numberPrefix   string
@@ -516,11 +517,11 @@ func (h *Handler) lockPayment(q *req, tx pgx.Tx, id uuid.UUID) (paymentState, er
 	var s paymentState
 	err := tx.QueryRow(q.ctx, `
 		SELECT p.kind, p.status, p.version, p.branch_id, b.name, b.code, p.party_id, p.party_name, p.account_id, p.payment_no,
-		       p.payment_date, (p.amount * 100)::bigint
+		       p.payment_date, (p.amount * 100)::bigint, p.mode
 		  FROM payments p JOIN branches b ON b.id = p.branch_id
 		 WHERE p.id = $1 AND p.deleted_at IS NULL FOR UPDATE OF p`, id).
 		Scan(&s.kind, &s.status, &s.version, &s.branch, &s.branchNm, &s.branchCode, &s.partyID, &s.partyName, &s.accountID, &s.number,
-			&s.date, &s.amount)
+			&s.date, &s.amount, &s.mode)
 	pp := parsedPayment{kind: s.kind}
 	kindInfo(&pp)
 	s.docType, s.numberPrefix, s.seriesDocType, s.documentPlural = pp.docType, pp.numberPrefix, pp.seriesDocType, pp.documentPlural
@@ -806,6 +807,38 @@ func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
 			return invalid(map[string]string{"date": fmt.Sprintf("The cancellation cannot take effect before the %s's own date, %s.",
 				strings.ToLower(s.label), s.date.Format("2 Jan 2006"))})
 		}
+		// An advance that approved refunds paid back cannot be cancelled until they are (DUET-FIX 03).
+		// Every refund counts, also one at a branch the user cannot open; only the ones the user can
+		// see are named.
+		var refundCount int
+		if err := tx.QueryRow(q.ctx, `SELECT `+ledger.RefundsOf("$1::uuid"), id).Scan(&refundCount); err != nil {
+			return err
+		}
+		if refundCount > 0 {
+			rrows, err := tx.Query(q.ctx, `SELECT COALESCE(entry_no, '') FROM journal_entries
+				WHERE refund_payment_id = $1 AND status = 'posted' AND deleted_at IS NULL ORDER BY entry_no`, id)
+			if err != nil {
+				return err
+			}
+			seen, err := pgx.CollectRows(rrows, pgx.RowTo[string])
+			if err != nil {
+				return err
+			}
+			names := strings.Join(seen, ", ")
+			if hidden := refundCount - len(seen); hidden > 0 {
+				if names != "" {
+					names += ", and "
+				}
+				names += fmt.Sprintf("%d at a branch you cannot open", hidden)
+			}
+			return conflict("has_refunds", "Refund vouchers pay back part of this "+strings.ToLower(s.label)+" ("+names+
+				"). Cancel them before cancelling it.")
+		}
+		// Only a cheque can bounce. Other modes are cancelled without the mark.
+		if in.Bounced && s.mode != "cheque" {
+			return invalid(map[string]string{"bounced": fmt.Sprintf("Only a cheque can bounce. This %s was paid by %s; cancel it without the bounce mark.",
+				strings.ToLower(s.label), paymentModes[s.mode])})
+		}
 		allocs, err := readAllocations(q, tx, id)
 		if err != nil {
 			return err
@@ -910,8 +943,18 @@ func (h *Handler) allocatePayment(w http.ResponseWriter, r *http.Request) {
 		for k, v := range p.allocErrors(in.Allocations) {
 			bad[k] = v
 		}
-		if p.allocated > s.amount {
-			bad["allocations"] = fmt.Sprintf("You have allocated %s, more than the %s %s.", tax.Rupees(p.allocated), tax.Rupees(s.amount), p.kindLabel)
+		// The payment's row is locked (lockPayment), so approved refunds read here stay true; the new
+		// allocations replace the old ones, so only the refunds are added to them.
+		_, refunded, err := advanceUse(q, tx, id)
+		if err != nil {
+			return err
+		}
+		if advanceLeft(s.amount, p.allocated, refunded) < 0 {
+			bad["allocations"] = fmt.Sprintf("You have allocated %s, more than the %s %s", tax.Rupees(p.allocated), tax.Rupees(s.amount), p.kindLabel)
+			if refunded > 0 {
+				bad["allocations"] += fmt.Sprintf(" less the %s refunded", tax.Rupees(refunded))
+			}
+			bad["allocations"] += "."
 		}
 		if len(bad) > 0 {
 			return invalid(bad)

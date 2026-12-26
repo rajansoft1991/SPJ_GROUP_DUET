@@ -6,6 +6,7 @@ package masters_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -173,6 +174,33 @@ func TestPartyLedger(t *testing.T) {
 	if closing["COA1"] != "0.00|1250.00" || closing["COA2"] != "0.00|-400.00" {
 		t.Fatalf("accounts: %v", closing)
 	}
+	// DUET-FIX 05: totals per company and role, and one group total per side, from the full
+	// account summaries; customer and supplier sides are never set off; every line names its kind.
+	totals := func(out map[string]any, key string) map[string]string {
+		m := map[string]string{}
+		for _, x := range out[key].([]any) {
+			tt := x.(map[string]any)
+			code, _ := tt["companyCode"].(string)
+			m[code+"/"+tt["role"].(string)] = fmt.Sprint(tt["opening"], "|", tt["debit"], "|", tt["credit"], "|", tt["closing"])
+		}
+		return m
+	}
+	if g := totals(out, "groupTotals"); g["/customer"] != "0.00|1250.00|0.00|1250.00" || g["/supplier"] != "0.00|0.00|400.00|-400.00" || len(g) != 2 {
+		t.Fatalf("group totals: %v", g)
+	}
+	if c := totals(out, "companyTotals"); c["COA1/customer"] != "0.00|1250.00|0.00|1250.00" || c["COA2/supplier"] != "0.00|0.00|400.00|-400.00" {
+		t.Fatalf("company totals: %v", c)
+	}
+	w.sql(`UPDATE journal_entries e SET voucher_type = 'RF' FROM journal_lines l
+		WHERE l.entry_id = e.id AND l.party_id = $1 AND l.debit = 250`, c1)
+	_, out = w.call("ptyLedger", http.MethodGet, w.a1, "/masters/parties/"+s+"/ledger?from=2026-04-01&to=2027-03-31", nil)
+	kinds := map[string]int{}
+	for _, x := range out["lines"].([]any) {
+		kinds[x.(map[string]any)["type"].(string)]++
+	}
+	if kinds["Refund"] != 1 || kinds["Journal voucher"] != 2 {
+		t.Fatalf("line kinds: %v", kinds)
+	}
 	// A later period opens with the earlier balance and has no lines.
 	_, out = w.call("ptyLedger", http.MethodGet, w.a1, "/masters/parties/"+s+"/ledger?from=2026-07-01&to=2026-07-31", nil)
 	if len(out["lines"].([]any)) != 0 {
@@ -274,7 +302,8 @@ func TestPartyLedgerExport(t *testing.T) {
 	if st != http.StatusOK || !strings.HasPrefix(ctype, "text/csv") {
 		t.Fatalf("export: %d %s %s", st, ctype, body)
 	}
-	for _, want := range []string{"PTY00001 Shiva Steel Private Limited", "COA1,customer,N1", "COA2,supplier,NS1", "2026-06-01,COA1,customer,N1", ",1000.00", "-400.00"} {
+	for _, want := range []string{"PTY00001 Shiva Steel Private Limited", "COA1,customer,N1", "COA2,supplier,NS1", "2026-06-01,COA1,customer,N1", ",1000.00", "-400.00",
+		"All companies shown,customer,1,,0.00,1000.00,0.00,1000.00", "All companies shown,supplier,1,,0.00,0.00,400.00,-400.00", ",Journal voucher,"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("export lacks %q:\n%s", want, body)
 		}
@@ -284,5 +313,26 @@ func TestPartyLedgerExport(t *testing.T) {
 	}
 	if st, _, _ := w.raw("ptyDownloader", w.a1, "/masters/parties/"+s+"/ledger/export?from=2026-08-01&to=2026-07-01"); st != http.StatusUnprocessableEntity {
 		t.Fatalf("reversed period: %d", st)
+	}
+
+	// DUET-FIX 04: the shared download guard. A mandatory audit row that cannot be written
+	// refuses the download before any business data is sent.
+	w.sql(`CREATE OR REPLACE FUNCTION duet_fix04_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN IF NEW.action = 'master.party_ledger_exported' THEN RAISE EXCEPTION 'synthetic audit failure'; END IF; RETURN NEW; END $$`)
+	w.sql(`CREATE TRIGGER duet_fix04_refuse BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION duet_fix04_refuse()`)
+	st, body, _ = w.raw("ptyDownloader", w.a1, path)
+	w.sql(`DROP TRIGGER duet_fix04_refuse ON audit_log`)
+	w.sql(`DROP FUNCTION duet_fix04_refuse()`)
+	if st == http.StatusOK || strings.Contains(body, "Shiva Steel") || strings.Contains(body, "1000.00") {
+		t.Fatalf("export with the audit row refused: %d %s", st, body)
+	}
+	// Paused exports stop at the guard, with nothing recorded as exported.
+	w.sql(`INSERT INTO security_incidents (kind, user_id, restricted_until) VALUES ('export_burst', $1, now() + interval '1 hour')`, w.users["ptyDownloader"])
+	st, body, _ = w.raw("ptyDownloader", w.a1, path)
+	if st != http.StatusTooManyRequests || !strings.Contains(body, "exports_paused") || strings.Contains(body, "Shiva Steel") {
+		t.Fatalf("export while paused: %d %s", st, body)
+	}
+	if n := w.count(`SELECT count(*) FROM audit_log WHERE action = 'master.party_ledger_exported' AND entity_id = $1`, s); n != 1 {
+		t.Fatalf("export audit after the refused downloads: %d, want 1", n)
 	}
 }

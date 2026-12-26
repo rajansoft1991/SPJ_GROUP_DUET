@@ -253,3 +253,6 @@ export async function downloadFile(path: string, branchId: string | null, retrie
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+/** DUET-FIX 11: one unit's total quantity on a document, exact to three decimals. */
+export type UnitQty = { unit: string; qty: string };

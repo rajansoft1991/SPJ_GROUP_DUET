@@ -1,5 +1,6 @@
 "use client";
 
+import { ChangedCell, ChangedHead, QtyCell, QtyHead } from "@/components/documents/list-columns";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
@@ -175,6 +176,8 @@ export function NotesView({ kind: key }: { kind: NoteKindKey }) {
                       <TH className="text-right">GST</TH>
                       {sortTH("total", "text-right")}
                       <TH>Status</TH>
+                      <QtyHead />
+                      <ChangedHead />
                     </tr>
                   </THead>
                   <tbody>
@@ -208,6 +211,8 @@ export function NotesView({ kind: key }: { kind: NoteKindKey }) {
                           <TD>
                             <StatusBadge status={n.status} />
                           </TD>
+                          <QtyCell quantity={n.quantity} />
+                          <ChangedCell by={n.updatedBy} at={n.updatedAt} />
                         </TR>
                       );
                     })}

@@ -1,5 +1,6 @@
 "use client";
 
+import { ChangedCell, ChangedHead, QtyCell, QtyHead } from "@/components/documents/list-columns";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
@@ -147,6 +148,8 @@ export function ReceiptsView() {
                       {sortTH("value", "text-right")}
                       <TH>Billing</TH>
                       <TH>Status</TH>
+                      <QtyHead />
+                      <ChangedHead />
                     </tr>
                   </THead>
                   <tbody>
@@ -177,6 +180,8 @@ export function ReceiptsView() {
                           <TD>
                             <StatusBadge status={g.status} />
                           </TD>
+                          <QtyCell quantity={g.quantity} />
+                          <ChangedCell by={g.updatedBy} at={g.updatedAt} />
                         </TR>
                       );
                     })}

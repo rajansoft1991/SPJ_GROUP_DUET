@@ -80,4 +80,18 @@ describe("cheque bounce", () => {
     show();
     expect(await screen.findByText(/Cheque bounced on 23 Dec 2026/)).toBeTruthy();
   });
+
+  it("offers no bounce mark for a receipt that was not a cheque", async () => {
+    server.on("GET", /\/finance\/payments\/p1$/, receipt({ mode: "upi", modeLabel: "UPI", instrumentNo: "UTR123" }));
+    server.on("POST", /\/finance\/payments\/p1\/cancel$/, {});
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel receipt" }));
+    expect(screen.queryByLabelText(/the cheque bounced/i)).toBeNull();
+    expect(screen.getByLabelText("Cancel with effect from")).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Reason"), "Entered twice");
+    const buttons = screen.getAllByRole("button", { name: "Cancel receipt" });
+    await userEvent.click(buttons[buttons.length - 1]);
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toMatchObject({ reason: "Entered twice", bounced: false });
+  });
 });

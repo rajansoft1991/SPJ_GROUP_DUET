@@ -134,6 +134,10 @@ export type BranchRow = {
   sharedWith: string[];
   /** Types of business this company runs at the branch. */
   types: BranchType[];
+  /** DUET-FIX 13: set when the branch's numbers cannot be reported to the GST portal (its code starts with 0). */
+  eDocumentNote?: string;
+  /** DUET-FIX 14: Branch All Billing. */
+  billingEnabled?: boolean;
 };
 export type BranchType = { id: string; name: string };
 export type BranchesResponse = {
@@ -166,6 +170,8 @@ export type CompanySettings = {
     group: string;
     createdAt: string;
     costingMethod: CostingMethod;
+    /** DUET-FIX 14: Company All Billing. */
+    billingEnabled?: boolean;
   };
   types: TypePath[];
   modules: ModuleRow[];

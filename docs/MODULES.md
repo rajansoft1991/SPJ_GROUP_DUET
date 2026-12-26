@@ -202,6 +202,7 @@ flowchart TD
   purchase --> shared_libraries
   purchase --> stock_engine
   reports --> identity
+  reports --> ledger_engine
   reports --> platform
   reports --> shared_libraries
   reports --> stock_engine
@@ -240,7 +241,7 @@ flowchart TD
 
 **Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
 
-- Go packages: `internal/codes`, `internal/csvimport`, `internal/pdfdoc`, `internal/tax`
+- Go packages: `internal/codes`, `internal/csvimport`, `internal/listcols`, `internal/pdfdoc`, `internal/tax`
 - Tables: none
 - Frontend: none
 
@@ -389,6 +390,7 @@ flowchart TD
 | purchase | shared-libraries | money and GST maths, PDF and CSV helpers |
 | purchase | stock-engine | stock moves and costing |
 | reports | identity | sign-in, permission and operational scope checks |
+| reports | ledger-engine | what approved refund vouchers paid back from an advance, for receivable and payable ageing (DUET-FIX 03) |
 | reports | platform | database, HTTP, configuration and audit helpers |
 | reports | shared-libraries | money and GST maths, PDF and CSV helpers |
 | reports | stock-engine | stock moves and costing |

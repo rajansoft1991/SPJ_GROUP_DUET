@@ -290,15 +290,17 @@ func (h *Handler) fyStart(q *req, d time.Time) (time.Time, error) {
 	return time.Date(y, time.Month(startMonth), 1, 0, 0, 0, 0, time.UTC), nil
 }
 
-// dateParam reads a date from the query, or returns def when it is absent.
+// dateParam reads a report or statement date from the query, or returns def when it is absent.
+// Every finance report runs to today at the latest, in Indian time (DUET-FIX 06), like the
+// reports package.
 func dateParam(r *http.Request, name string, def time.Time, bad map[string]string) time.Time {
 	s := r.URL.Query().Get(name)
 	if s == "" {
 		return def
 	}
-	d, err := time.Parse(tax.DateLayout, s)
-	if err != nil {
-		bad[name] = "Use a date like 2026-04-01."
+	d, msg := tax.ParseReportDate(s, tax.Today())
+	if msg != "" {
+		bad[name] = msg
 		return def
 	}
 	return d

@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/exportcap"
 	"spjerp/internal/httpx"
 	"spjerp/internal/listbranch"
+	"spjerp/internal/listcols"
 	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
@@ -397,6 +398,11 @@ type orderRow struct {
 	Tax       string    `json:"tax"`
 	Total     string    `json:"total"`
 	CreatedBy string    `json:"createdBy"`
+	// DUET-FIX 11: quantity per unit, and who last changed it (nil when never changed).
+	Quantity  []listcols.UnitQty `json:"quantity"`
+	CreatedAt time.Time          `json:"createdAt"`
+	UpdatedBy *string            `json:"updatedBy"`
+	UpdatedAt *time.Time         `json:"updatedAt"`
 }
 
 var sorts = map[string]string{
@@ -465,8 +471,9 @@ func (h *Handler) list(k *kind) http.HandlerFunc {
 			rows, err = tx.Query(q.ctx, `
 				SELECT o.id, o.order_no, o.status, `+conv+`, to_char(o.order_date, 'YYYY-MM-DD'), to_char(o.until_date, 'YYYY-MM-DD'),
 				       o.party->>'name', COALESCE(o.party->>'gstin', ''), b.id, b.code, b.name,
-				       o.subtotal::text, (o.cgst + o.sgst + o.igst)::text, o.total::text, u.full_name
-				  FROM orders o JOIN branches b ON b.id = o.branch_id JOIN users u ON u.id = o.created_by
+				       o.subtotal::text, (o.cgst + o.sgst + o.igst)::text, o.total::text, u.full_name,
+				       o.created_at, uu.full_name, o.updated_at, `+listcols.QtyByUnit("order_lines l", "order_id", "o", "l.quantity", "l.unit")+`
+				  FROM orders o JOIN branches b ON b.id = o.branch_id JOIN users u ON u.id = o.created_by LEFT JOIN users uu ON uu.id = o.updated_by
 				 WHERE `+listWhere+statusWhere(k)+`
 				 ORDER BY `+order+` LIMIT `+strconv.Itoa(size)+` OFFSET `+strconv.Itoa((page-1)*size), args...)
 			if err != nil {
@@ -475,7 +482,8 @@ func (h *Handler) list(k *kind) http.HandlerFunc {
 			list, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (orderRow, error) {
 				var x orderRow
 				err := row.Scan(&x.ID, &x.Number, &x.Status, &x.Converted, &x.OrderDate, &x.UntilDate, &x.Party, &x.GSTIN,
-					&x.Branch.ID, &x.Branch.Code, &x.Branch.Name, &x.Subtotal, &x.Tax, &x.Total, &x.CreatedBy)
+					&x.Branch.ID, &x.Branch.Code, &x.Branch.Name, &x.Subtotal, &x.Tax, &x.Total, &x.CreatedBy,
+					&x.CreatedAt, &x.UpdatedBy, &x.UpdatedAt, &x.Quantity)
 				x.Converted = x.Converted && x.Status == "posted"
 				return x, err
 			})
@@ -513,7 +521,8 @@ func (h *Handler) export(k *kind) http.HandlerFunc {
 			partyHead = "Supplier"
 		}
 		_ = cw.Write([]string{"Number", "Status", "Date", strings.ToUpper(untilLabel(k)[:1]) + untilLabel(k)[1:], partyHead, partyHead + " GSTIN",
-			"Place of supply", "Branch", "Taxable value", "CGST", "SGST", "IGST", "Round off", "Total", "Reference"})
+			"Place of supply", "Branch", "Taxable value", "CGST", "SGST", "IGST", "Round off", "Total", "Reference",
+			"Quantity", "Created by", "Created at", "Updated by", "Updated at"})
 		n := 0
 		conv := convertedExpr(k)
 		err := h.tx(q, k.resource, authz.Download, func(tx pgx.Tx) error {
@@ -523,8 +532,10 @@ func (h *Handler) export(k *kind) http.HandlerFunc {
 			rows, err := tx.Query(q.ctx, `
 				SELECT COALESCE(o.order_no, 'Draft'), o.status, `+conv+`, to_char(o.order_date, 'YYYY-MM-DD'), to_char(o.until_date, 'YYYY-MM-DD'),
 				       o.party->>'name', COALESCE(o.party->>'gstin', ''), o.place_of_supply, b.name,
-				       o.subtotal::text, o.cgst::text, o.sgst::text, o.igst::text, o.round_off::text, o.total::text, COALESCE(o.reference, '')
+				       o.subtotal::text, o.cgst::text, o.sgst::text, o.igst::text, o.round_off::text, o.total::text, COALESCE(o.reference, ''),
+				       `+listcols.QtyText("order_lines l", "order_id", "o", "l.quantity", "l.unit")+`, `+listcols.Audit("o")+`
 				  FROM orders o JOIN branches b ON b.id = o.branch_id
+				  JOIN users cu ON cu.id = o.created_by LEFT JOIN users uu ON uu.id = o.updated_by
 				 WHERE `+listWhere+statusWhere(k)+`
 				 ORDER BY o.order_date, o.order_no NULLS LAST LIMIT `+fmt.Sprint(exportLimit+1), append(f.args(k), f.status)...)
 			if err != nil {
@@ -532,11 +543,11 @@ func (h *Handler) export(k *kind) http.HandlerFunc {
 			}
 			defer rows.Close()
 			for rows.Next() {
-				rec := make([]string, 15)
+				rec := make([]string, 20)
 				var status string
 				var conv bool
 				ptrs := []any{&rec[0], &status, &conv}
-				for i := 2; i < 15; i++ {
+				for i := 2; i < 20; i++ {
 					ptrs = append(ptrs, &rec[i])
 				}
 				if err := rows.Scan(ptrs...); err != nil {
@@ -547,7 +558,7 @@ func (h *Handler) export(k *kind) http.HandlerFunc {
 					rec[1] = "Converted"
 				}
 				rec[6] = rec[6] + " " + tax.StateName(rec[6])
-				for _, i := range []int{4, 7, 14} {
+				for _, i := range []int{4, 7, 14, 16, 18} {
 					rec[i] = tax.SafeCell(rec[i])
 				}
 				_ = cw.Write(rec)

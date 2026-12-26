@@ -79,7 +79,7 @@ function Detail({ payment: d }: { payment: Payment }) {
     },
   });
   const cancel = useMutation({
-    mutationFn: () => call<void>(`payments/${d.id}/cancel`, "POST", { reason, date: cancelDate, bounced }),
+    mutationFn: () => call<void>(`payments/${d.id}/cancel`, "POST", { reason, date: cancelDate, bounced: d.mode === "cheque" && bounced }),
     onSuccess: () => {
       toast.success(`${label} ${d.number} cancelled. Its entry has been reversed and its ${docNoun}s are owed again.`);
       setDialog(null);
@@ -188,6 +188,15 @@ function Detail({ payment: d }: { payment: Payment }) {
         <Alert className="mb-6" title={`${rupees(d.unallocated)} is on account`}>
           It is not allocated to any {docNoun}, so it is an advance {d.kind === "receipt" ? "from" : "to"} {d.party.name}.
           {d.can.allocate && ` Use Allocate to settle a ${docNoun} with it.`}
+        </Alert>
+      )}
+      {d.refunds && d.refunds.some((r) => r.status === "posted") && (
+        <Alert className="mb-6" title={`${rupees(d.refunded ?? "0")} paid back by refund`}>
+          {d.refunds
+            .filter((r) => r.status === "posted")
+            .map((r) => `${r.number} of ${formatDate(r.date)}, ${rupees(r.amount)}`)
+            .join("; ")}
+          . That much is no longer on account.
         </Alert>
       )}
 
@@ -361,13 +370,16 @@ function Detail({ payment: d }: { payment: Payment }) {
           }}
           className="space-y-3"
         >
-          {cancel.error && !cancelErrors.reason && !cancelErrors.date && <Alert tone="error">{errorMessage(cancel.error)}</Alert>}
-          <label className="flex items-start gap-2 text-sm">
-            <input type="checkbox" className="mt-1" checked={bounced} onChange={(e) => setBounced(e.target.checked)} />
-            <span>The cheque bounced (came back unpaid)</span>
-          </label>
+          {cancel.error && !cancelErrors.reason && !cancelErrors.date && !cancelErrors.bounced && <Alert tone="error">{errorMessage(cancel.error)}</Alert>}
+          {d.mode === "cheque" && (
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" className="mt-1" checked={bounced} onChange={(e) => setBounced(e.target.checked)} />
+              <span>The cheque bounced (came back unpaid)</span>
+            </label>
+          )}
+          {cancelErrors.bounced && <Alert tone="error">{cancelErrors.bounced}</Alert>}
           <Field
-            label={bounced ? "Bounce date" : "Cancel with effect from"}
+            label={d.mode === "cheque" && bounced ? "Bounce date" : "Cancel with effect from"}
             htmlFor="cancel-date"
             error={cancelErrors.date}
             hint={`The reversing entry is dated this day: from ${formatDate(d.date)} to today.`}
@@ -383,7 +395,7 @@ function Detail({ payment: d }: { payment: Payment }) {
               onChange={(e) => setCancelDate(e.target.value)}
             />
           </Field>
-          <Field label="Reason" htmlFor="cancel-reason" error={cancelErrors.reason} hint="For example, the cheque bounced. Kept in the audit log.">
+          <Field label="Reason" htmlFor="cancel-reason" error={cancelErrors.reason} hint={d.mode === "cheque" ? "For example, the cheque bounced. Kept in the audit log." : "Kept in the audit log."}>
             <Textarea
               id="cancel-reason"
               autoFocus

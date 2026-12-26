@@ -1,5 +1,6 @@
 "use client";
 
+import { BillingOffDialog } from "@/components/documents/billing-switch";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, History, Link2, Package, Pencil, Plus, Ruler, ScanBarcode, Tags } from "lucide-react";
@@ -81,6 +82,19 @@ function ProductList() {
   const [attrs, setAttrs] = useState<{ product: Product; canEdit: boolean } | null>(null);
   const [deciding, setDeciding] = useState<{ product: Product; approve: boolean } | null>(null);
   const resubmit = useResubmit();
+  // DUET-FIX 14: Product Stop Billing, group-wide, with a reason when it is turned on.
+  const [stopping, setStopping] = useState<Product | null>(null);
+  const { call: billingCall, refresh: billingRefresh } = useMastersCall();
+  const billing = useMutation({
+    mutationFn: ({ p, stop, reason }: { p: Product; stop: boolean; reason?: string }) =>
+      billingCall(`products/${p.id}/billing`, "PUT", { stopBilling: stop, reason: reason ?? "" }),
+    onSuccess: (_, v) => {
+      toast.success(v.stop ? `Billing of ${v.p.code} is stopped in every company.` : `${v.p.code} can be billed again.`);
+      setStopping(null);
+      billingRefresh();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -181,6 +195,12 @@ function ProductList() {
                               {p.submittedBy && <span className="text-muted-foreground"> · sent by {p.submittedByYou ? "you" : p.submittedBy}</span>}
                             </div>
                           )}
+                          {p.stopBilling && (
+                            <div className="mt-1 text-[0.8125rem]">
+                              <Badge tone="danger">Billing stopped</Badge>
+                              {p.stopBillingReason && <span className="text-muted-foreground"> · {p.stopBillingReason}</span>}
+                            </div>
+                          )}
                           {p.approval === "rejected" && (
                             <div className="mt-1 text-[0.8125rem]">
                               <Badge tone="danger">Rejected</Badge>
@@ -228,6 +248,15 @@ function ProductList() {
                                 <Button variant="ghost" size="sm" onClick={() => setSwitching(p)}>
                                   {p.active ? `Make ${p.code} inactive` : `Make ${p.code} active`}
                                 </Button>
+                                {p.stopBilling ? (
+                                  <Button variant="ghost" size="sm" loading={billing.isPending} onClick={() => billing.mutate({ p, stop: false })}>
+                                    Allow billing of {p.code}
+                                  </Button>
+                                ) : (
+                                  <Button variant="ghost" size="sm" onClick={() => setStopping(p)}>
+                                    Stop billing of {p.code}
+                                  </Button>
+                                )}
                               </>
                             )}
                             <Button variant="ghost" size="icon-sm" aria-label={`Other units of ${p.code}`} onClick={() => setUnits({ product: p, canEdit: d.can.edit })}>
@@ -266,6 +295,14 @@ function ProductList() {
       </Loaded>
       {editing && <ProductDialog product={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
       {switching && <SwitchDialog product={switching} onClose={() => setSwitching(null)} />}
+      <BillingOffDialog
+        open={!!stopping}
+        title={stopping ? `Stop billing of ${stopping.code}?` : ""}
+        effect="No company of the group can bill this product, or change an unapproved bill that has it, until billing is allowed again."
+        pending={billing.isPending}
+        onCancel={() => setStopping(null)}
+        onConfirm={(reason) => stopping && billing.mutate({ p: stopping, stop: true, reason })}
+      />
       {history && <HistoryDialog product={history} onClose={() => setHistory(null)} />}
       {units && <UnitsDialog product={units.product} canEdit={units.canEdit} onClose={() => setUnits(null)} />}
       {codes && <CodesDialog product={codes.product} canEdit={codes.canEdit} onClose={() => setCodes(null)} />}

@@ -20,6 +20,7 @@ import (
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/listbranch"
+	"spjerp/internal/listcols"
 	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -237,6 +238,9 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 		p.amounts[i] = tax.ComputeLineOn(p.date, l.qty, l.rate, l.disc, l.gstBps, p.intra)
 	}
 	p.totals = tax.ComputeTotals(p.amounts)
+	if err := billingHold(q, tx, p.branch.ID, p.itemIDs()); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -543,6 +547,14 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 			if len(inactive) > 0 {
 				return conflict("item_inactive", strings.Join(inactive, ", ")+" is marked inactive. Make the item active again before approving.")
 			}
+		}
+		// DUET-FIX 14: a billing switch turned off since the draft was saved holds the approval.
+		var items []uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(array_agg(item_id) FILTER (WHERE item_id IS NOT NULL), '{}') FROM sales_invoice_lines WHERE invoice_id = $1`, id).Scan(&items); err != nil {
+			return err
+		}
+		if err := billingHold(q, tx, s.branch, items); err != nil {
+			return err
 		}
 		// The mapping or the user's access may have changed since the draft was saved.
 		if err := opscope.Check(q.ctx, tx, q.perms, resInvoice, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
@@ -985,6 +997,11 @@ type invoiceRow struct {
 	CreatedBy     string    `json:"createdBy"`
 	Balance       string    `json:"balance"`
 	PaymentStatus string    `json:"paymentStatus"`
+	// DUET-FIX 11: quantity per unit, and who last changed it (nil when never changed).
+	Quantity  []listcols.UnitQty `json:"quantity"`
+	CreatedAt time.Time          `json:"createdAt"`
+	UpdatedBy *string            `json:"updatedBy"`
+	UpdatedAt *time.Time         `json:"updatedAt"`
 }
 
 var sorts = map[string]string{
@@ -1044,8 +1061,9 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 			SELECT i.id, i.invoice_no, i.status, to_char(i.invoice_date, 'YYYY-MM-DD'), to_char(i.due_date, 'YYYY-MM-DD'),
 			       i.customer->>'name', COALESCE(i.customer->>'gstin', ''), b.id, b.code, b.name,
 			       i.subtotal::text, (i.cgst + i.sgst + i.igst)::text, i.total::text, u.full_name,
-			       GREATEST(i.total - i.amount_paid - i.amount_credited, 0)::text, (i.total * 100)::bigint, ((i.amount_paid + i.amount_credited) * 100)::bigint
-			  FROM sales_invoices i JOIN branches b ON b.id = i.branch_id JOIN users u ON u.id = i.created_by
+			       GREATEST(i.total - i.amount_paid - i.amount_credited, 0)::text, (i.total * 100)::bigint, ((i.amount_paid + i.amount_credited) * 100)::bigint,
+			       i.created_at, uu.full_name, i.updated_at, `+listcols.QtyByUnit("sales_invoice_lines l", "invoice_id", "i", "l.quantity", "l.unit")+`
+			  FROM sales_invoices i JOIN branches b ON b.id = i.branch_id JOIN users u ON u.id = i.created_by LEFT JOIN users uu ON uu.id = i.updated_by
 			 WHERE `+listWhere+` AND ($5 = '' OR i.status = $5)
 			 ORDER BY `+order+` LIMIT `+strconv.Itoa(size)+` OFFSET `+strconv.Itoa((page-1)*size), args...)
 		if err != nil {
@@ -1055,7 +1073,8 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 			var x invoiceRow
 			var total, paid int64
 			err := row.Scan(&x.ID, &x.Number, &x.Status, &x.InvoiceDate, &x.DueDate, &x.Customer, &x.GSTIN,
-				&x.Branch.ID, &x.Branch.Code, &x.Branch.Name, &x.Subtotal, &x.Tax, &x.Total, &x.CreatedBy, &x.Balance, &total, &paid)
+				&x.Branch.ID, &x.Branch.Code, &x.Branch.Name, &x.Subtotal, &x.Tax, &x.Total, &x.CreatedBy, &x.Balance, &total, &paid,
+				&x.CreatedAt, &x.UpdatedBy, &x.UpdatedAt, &x.Quantity)
 			x.PaymentStatus = ledger.PaymentStatus(x.Status, total, paid)
 			return x, err
 		})
@@ -1163,4 +1182,28 @@ func (h *Handler) lookupItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": list})
+}
+
+// billingHold refuses a bill while billing is held (DUET-FIX 14): the company or the branch has All
+// Billing turned off, or a product on the bill has Stop Billing on. Approved bills are untouched.
+func billingHold(q *req, tx pgx.Tx, branch uuid.UUID, items []uuid.UUID) error {
+	var hold *string
+	if err := tx.QueryRow(q.ctx, `SELECT billing_hold($1, $2, $3)`, q.company, branch, items).Scan(&hold); err != nil {
+		return err
+	}
+	if hold != nil {
+		return conflict("billing_held", *hold)
+	}
+	return nil
+}
+
+// itemIDs are the company items on the parsed invoice's lines.
+func (p *parsedInvoice) itemIDs() []uuid.UUID {
+	out := []uuid.UUID{}
+	for _, l := range p.lines {
+		if l.itemID != nil {
+			out = append(out, *l.itemID)
+		}
+	}
+	return out
 }

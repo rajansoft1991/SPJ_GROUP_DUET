@@ -1,5 +1,6 @@
 "use client";
 
+import type { UnitQty } from "@/lib/documents";
 import type { BusinessTypeOption } from "./form-context";
 import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type State, type CallOpts, type QueryOpts } from "./documents";
 
@@ -95,6 +96,11 @@ export type OrderRow = {
   tax: string;
   total: string;
   createdBy: string;
+  /** DUET-FIX 11: quantity per unit, from the server. */
+  quantity?: UnitQty[];
+  /** DUET-FIX 11: who last edited it; null when never edited. */
+  updatedBy?: string | null;
+  updatedAt?: string | null;
 };
 
 export type OrdersResponse = {

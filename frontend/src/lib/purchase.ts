@@ -1,5 +1,6 @@
 "use client";
 
+import type { UnitQty } from "@/lib/documents";
 import type { BusinessTypeOption } from "./form-context";
 import { formatFixed, parseFixed, useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State, type CallOpts, type QueryOpts } from "./documents";
 
@@ -50,6 +51,11 @@ export type BillRow = {
   /** Still owed: total less what payments settle. */
   balance: string;
   paymentStatus: PaymentStatus;
+  /** DUET-FIX 11: quantity per unit, from the server. */
+  quantity?: UnitQty[];
+  /** DUET-FIX 11: who last edited it; null when never edited. */
+  updatedBy?: string | null;
+  updatedAt?: string | null;
 };
 
 export type BillsResponse = {

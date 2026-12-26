@@ -30,6 +30,10 @@ const (
 	dayBookMaxDays = 366
 )
 
+// dayBookOrderLimit is how many documents that post nothing the Day Book lists for a period,
+// across every kind (DUET-FIX 08). A variable so a test can reach it with a few documents.
+var dayBookOrderLimit = 5000
+
 type dayBookEntry struct {
 	ID        uuid.UUID  `json:"id"`
 	Number    string     `json:"number"`
@@ -75,6 +79,10 @@ type dayBook struct {
 	HideCancelled bool           `json:"hideCancelled"`
 	NonAccounting bool           `json:"nonAccounting"`
 	Orders        []dayBookOrder `json:"orders,omitempty"`
+	// OrdersLimited says the documents that post nothing passed OrdersLimit in the period: the
+	// list shows the first ones only and the CSV is refused (DUET-FIX 08).
+	OrdersLimited bool `json:"ordersLimited,omitempty"`
+	OrdersLimit   int  `json:"ordersLimit,omitempty"`
 	// OrderKinds are the kinds of non-accounting documents the person may view, shown in Orders.
 	OrderKinds []string `json:"orderKinds,omitempty"`
 }
@@ -99,9 +107,9 @@ func (h *Handler) readDayBook(q *req) (dayBookQuery, map[string]string) {
 	d := dayBookQuery{from: today, to: today, hideCancelled: v.Get("hideCancelled") == "1", nonAccounting: v.Get("nonAccounting") == "1"}
 	for k, p := range map[string]*time.Time{"from": &d.from, "to": &d.to} {
 		if s := v.Get(k); s != "" {
-			t, err := time.Parse(tax.DateLayout, s)
-			if err != nil {
-				bad[k] = "Use a date like 2026-04-01."
+			t, msg := tax.ParseReportDate(s, today)
+			if msg != "" {
+				bad[k] = msg
 				continue
 			}
 			*p = t
@@ -205,6 +213,7 @@ func loadDayBook(q *req, tx pgx.Tx, d dayBookQuery) (dayBook, error) {
 	}
 	out.Orders = []dayBookOrder{}
 	out.OrderKinds = []string{}
+	out.OrdersLimit = dayBookOrderLimit
 	for _, k := range orderKinds {
 		all, ids := q.perms.Branches(k.resource, authz.View)
 		if !all && len(ids) == 0 {
@@ -222,7 +231,7 @@ func loadDayBook(q *req, tx pgx.Tx, d dayBookQuery) (dayBook, error) {
 			   AND o.order_date BETWEEN $3 AND $4 AND ($5::uuid IS NULL OR o.branch_id = $5)
 			   AND ($6::uuid[] IS NULL OR o.branch_id = ANY($6))
 			 ORDER BY o.order_date, o.order_no, o.id
-			 LIMIT $7`, q.company, k.kind, d.from, d.to, d.branch, limit, dayBookLimit)
+			 LIMIT $7`, q.company, k.kind, d.from, d.to, d.branch, limit, dayBookOrderLimit+1)
 		if err != nil {
 			return out, err
 		}
@@ -231,6 +240,11 @@ func loadDayBook(q *req, tx pgx.Tx, d dayBookQuery) (dayBook, error) {
 			if err := rows.Scan(&o.ID, &o.Date, &o.Number, &o.Party, &o.Branch.ID, &o.Branch.Code, &o.Branch.Name, &o.Total); err != nil {
 				rows.Close()
 				return out, err
+			}
+			// One limit for the whole section, across kinds: past it, the section says so.
+			if len(out.Orders) == dayBookOrderLimit {
+				out.OrdersLimited = true
+				break
 			}
 			out.Orders = append(out.Orders, o)
 		}
@@ -286,6 +300,10 @@ func (h *Handler) exportDayBook(w http.ResponseWriter, r *http.Request) {
 		}
 		if out.Limited {
 			return &clientError{http.StatusUnprocessableEntity, "too_many", "More than " + strconv.Itoa(dayBookLimit) + " vouchers: choose a shorter period.", nil}
+		}
+		if out.OrdersLimited {
+			return &clientError{http.StatusUnprocessableEntity, "too_many", "More than " + strconv.Itoa(dayBookOrderLimit) +
+				" documents that post nothing: choose a shorter period, or leave them out.", nil}
 		}
 		_ = cw.Write([]string{"Day Book", period})
 		_ = cw.Write([]string{"Date", "Number", "Type", "Status", "Branch", "Party", "Narration", "Debit", "Credit"})

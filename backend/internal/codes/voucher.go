@@ -218,3 +218,18 @@ func VoucherExhausted(next int) bool {
 func VoucherNearExhaustion(next int) bool {
 	return next >= VoucherWarnAt && next <= VoucherSerialMax
 }
+
+// EDocumentNote is DUET-FIX 13's read-only preflight for a branch code. The code rule takes four
+// letters or digits, a zero first included, but the GST portal refuses an e-invoice or e-way bill
+// number that starts with 0, and every 16-character number of the branch starts with its code. So
+// such a branch can issue its vouchers but none of them can be reported. Nothing is changed here:
+// the code, the numbering and issued numbers stay; another alphabet or a fallback series needs
+// the owner's written choice. Empty when the code has no such problem.
+func EDocumentNote(branch string) string {
+	branch = strings.ToUpper(strings.TrimSpace(branch))
+	if voucherBranch.MatchString(branch) && branch[0] == '0' {
+		return "Numbers from branch " + branch + " start with 0, which the GST portal does not take for e-invoices or e-way bills. " +
+			"Changing the code or its numbering needs the owner's written choice."
+	}
+	return ""
+}

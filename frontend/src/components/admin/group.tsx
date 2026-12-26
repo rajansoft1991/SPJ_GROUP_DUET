@@ -16,6 +16,7 @@ import {
 } from "@/lib/admin";
 import { BRANCH_KIND_LABEL } from "@/lib/types";
 import { BranchDialog, BranchTypes } from "./organisation";
+import { G7LocationReview } from "./g7-review";
 import { HEAD_OFFICE_OPTIONAL, HeadOfficeReview, type HeadRemoval, HeadRemovalConfirm, needsHeadConfirm } from "./head-office";
 import { errorMessage } from "@/lib/api";
 import { STATES } from "@/lib/documents";
@@ -82,7 +83,12 @@ export function GroupCompaniesView() {
 export function GroupBranchesView() {
   return (
     <GroupPage title="Branch Location" description="The branch locations of every company in the group, the company that keeps each, and the business it runs there.">
-      {(d) => <BranchesView d={d} />}
+      {(d) => (
+        <>
+          <BranchesView d={d} />
+          <G7LocationReview />
+        </>
+      )}
     </GroupPage>
   );
 }

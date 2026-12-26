@@ -160,7 +160,16 @@ describe("Parties", () => {
       ],
       lines: [
         { date: "2026-06-01", companyCode: "SDFA", role: "customer", account: "C1", number: "SDFASI2627000001", source: "sales.invoice", narration: "Invoice", debit: "1000.00", credit: "0.00", balance: "1000.00" },
-        { date: "2026-06-02", companyCode: "PLM", role: "supplier", account: "S1", number: "", source: "purchase.bill", narration: "Bill", debit: "0.00", credit: "400.00", balance: "-400.00" },
+        { date: "2026-06-02", companyCode: "PLM", role: "supplier", account: "S1", number: "", source: "purchase.bill", type: "Purchase bill", narration: "Bill", debit: "0.00", credit: "400.00", balance: "-400.00" },
+        { date: "2026-06-03", companyCode: "SDFA", role: "customer", account: "C1", number: "SDFARF2627000001", source: "refund", type: "Refund", narration: "Advance back", debit: "0.00", credit: "0.00", balance: "1000.00" },
+      ],
+      companyTotals: [
+        { companyCode: "SDFA", companyName: "SDFA", role: "customer", accounts: 1, opening: "0.00", debit: "1000.00", credit: "0.00", closing: "1000.00" },
+        { companyCode: "PLM", companyName: "PLM", role: "supplier", accounts: 1, opening: "0.00", debit: "0.00", credit: "400.00", closing: "-400.00" },
+      ],
+      groupTotals: [
+        { role: "customer", accounts: 1, opening: "0.00", debit: "1000.00", credit: "0.00", closing: "1000.00" },
+        { role: "supplier", accounts: 1, opening: "0.00", debit: "0.00", credit: "400.00", closing: "-400.00" },
       ],
     });
     show({ "master.party": ["VIEW"] });
@@ -170,8 +179,14 @@ describe("Parties", () => {
     expect(within(sdfa).getByText("SDFASI2627000001")).toBeTruthy();
     const plm = dialog.querySelector('[data-ledger-line="PLM"]') as HTMLElement;
     expect(within(plm).getByText("-400.00")).toBeTruthy();
-    expect(within(dialog).getByText("₹1,000.00 receivable")).toBeTruthy();
-    expect(within(dialog).getByText("₹400.00 payable")).toBeTruthy();
+    expect(within(dialog).getAllByText("₹1,000.00 receivable").length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText("₹400.00 payable").length).toBeGreaterThan(0);
+    // DUET-FIX 05: each side's group total stands apart, and each line names its kind.
+    const totals = within(dialog).getByRole("table", { name: "Totals" });
+    expect(within(totals.querySelector('[data-ledger-total="all/customer"]') as HTMLElement).getByText("₹1,000.00 receivable")).toBeTruthy();
+    expect(within(totals.querySelector('[data-ledger-total="all/supplier"]') as HTMLElement).getByText("₹400.00 payable")).toBeTruthy();
+    expect(within(dialog).getByText("Refund")).toBeTruthy();
+    expect(within(dialog).getByText("Purchase bill")).toBeTruthy();
     expect(within(dialog).getByText(/nothing is set off across companies/)).toBeTruthy();
     await userEvent.type(within(dialog).getByLabelText("From"), "2026-04-01");
     await userEvent.click(within(dialog).getByRole("button", { name: /Download CSV/ }));

@@ -1,6 +1,7 @@
 package codes
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -126,5 +127,22 @@ func TestCurrentNoteNumbersAreSeventeen(t *testing.T) {
 	}
 	if len("HOMB/2627/9999") != 14 || len("HOMB/2627/10000") != 15 {
 		t.Fatal("current invoice width grows past 9999")
+	}
+}
+
+// DUET-FIX 13: a branch code may start with 0, so its 16-character numbers do too, which the GST
+// portal refuses. The preflight names such a branch; the code rule and the format are unchanged.
+func TestEDocumentNoteForLeadingZero(t *testing.T) {
+	n, err := FormatVoucher("0ABC", "SI", "2627", 1)
+	if err != nil || n != "0ABCSI2627000001" {
+		t.Fatalf("a code starting with 0 still formats as before: %q %v", n, err)
+	}
+	if note := EDocumentNote("0abc"); !strings.Contains(note, "0ABC") || !strings.Contains(note, "owner's written choice") {
+		t.Fatalf("note: %q", note)
+	}
+	for _, ok := range []string{"HOMB", "A0BC", "1ABC", "LONGCODE", ""} {
+		if note := EDocumentNote(ok); note != "" {
+			t.Fatalf("%q got a note: %q", ok, note)
+		}
 	}
 }

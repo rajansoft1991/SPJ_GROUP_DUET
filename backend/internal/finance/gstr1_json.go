@@ -328,7 +328,7 @@ func (h *Handler) exportGSTR1File(w http.ResponseWriter, r *http.Request, q *req
 		return
 	}
 	if err := h.tx(q, resGST, authz.Download, func(tx pgx.Tx) error {
-		q.audit(tx, "reports.gst_exported", "gst_return", "", map[string]any{"return": "gstr1", "format": "json", "month": g.month, "state": g.state})
+		q.audit(tx, "reports.gst_exported", "gst_return", "", map[string]any{"return": "gstr1", "format": "json", "month": g.month, "state": g.state, "gstin": g.gstin})
 		return nil
 	}); err != nil {
 		fail(w, r, err)

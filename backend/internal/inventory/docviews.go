@@ -14,6 +14,7 @@ import (
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/listbranch"
+	"spjerp/internal/listcols"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -370,6 +371,11 @@ type docRow struct {
 	Value       string    `json:"value"`
 	CreatedBy   string    `json:"createdBy"`
 	InTransit   bool      `json:"inTransit"`
+	// DUET-FIX 11: quantity per unit (an adjustment's net change, signed), and who last changed it.
+	Quantity  []listcols.UnitQty `json:"quantity"`
+	CreatedAt time.Time          `json:"createdAt"`
+	UpdatedBy *string            `json:"updatedBy"`
+	UpdatedAt *time.Time         `json:"updatedAt"`
 }
 
 // inTransit is true of an approved transfer whose goods the receiving branch has not received.
@@ -430,11 +436,13 @@ func (d *docs) list(w http.ResponseWriter, r *http.Request) {
 		}
 		rows, err = tx.Query(q.ctx, `
 			SELECT x.id, x.doc_no, x.status, to_char(x.doc_date, 'YYYY-MM-DD'), b.id, b.code, b.name, tb.id, tb.code, tb.name,
-			       x.reason, COALESCE(x.reference, ''), v.lines, v.value::text, u.full_name, `+inTransit+`
+			       x.reason, COALESCE(x.reference, ''), v.lines, v.value::text, u.full_name, `+inTransit+`,
+			       x.created_at, uu.full_name, x.updated_at, `+listcols.QtyByUnit("stock_doc_lines l JOIN items it ON it.id = l.item_id", "doc_id", "x", "l.qty", "it.unit")+`
 			  FROM stock_docs x
 			  JOIN branches b ON b.id = x.branch_id
 			  LEFT JOIN branches tb ON tb.id = x.to_branch_id
 			  JOIN users u ON u.id = x.created_by
+			  LEFT JOIN users uu ON uu.id = x.updated_by
 			  CROSS JOIN LATERAL (SELECT count(*)::int AS lines, COALESCE(sum(l.value), 0) AS value FROM stock_doc_lines l WHERE l.doc_id = x.id) v
 			 WHERE `+docWhere+` AND ($7 = '' OR x.status = $7 OR ($7 = 'in_transit' AND `+inTransit+`))
 			 ORDER BY `+order+` LIMIT `+strconv.Itoa(size)+` OFFSET `+strconv.Itoa((page-1)*size), append(d.args(f), f.status)...)
@@ -446,7 +454,7 @@ func (d *docs) list(w http.ResponseWriter, r *http.Request) {
 			var toID *uuid.UUID
 			var toCode, toName *string
 			err := row.Scan(&x.ID, &x.Number, &x.Status, &x.Date, &x.Branch.ID, &x.Branch.Code, &x.Branch.Name, &toID, &toCode, &toName,
-				&x.Reason, &x.Reference, &x.Lines, &x.Value, &x.CreatedBy, &x.InTransit)
+				&x.Reason, &x.Reference, &x.Lines, &x.Value, &x.CreatedBy, &x.InTransit, &x.CreatedAt, &x.UpdatedBy, &x.UpdatedAt, &x.Quantity)
 			if toID != nil {
 				x.ToBranch = &ref{ID: *toID, Code: *toCode, Name: *toName}
 			}

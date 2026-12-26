@@ -103,7 +103,7 @@ func (h *Handler) accountReview(w http.ResponseWriter, r *http.Request) {
 		}
 		rows, err := tx.Query(q.ctx, `SELECT a.id, a.code, a.name, a.gstin,
 			(SELECT json_build_object('id', p.id, 'code', p.code, 'name', p.legal_name,
-			        'match', CASE WHEN EXISTS (SELECT 1 FROM party_gstins g WHERE g.party_id = p.id AND g.is_active AND g.gstin = upper(a.gstin))
+			        'match', CASE WHEN EXISTS (SELECT 1 FROM party_gstins g WHERE g.party_id = p.id AND `+gstinEffectiveSQL+` AND g.gstin = upper(a.gstin))
 			                      THEN 'gstin' ELSE 'pan' END)
 			   FROM parties p
 			  WHERE p.group_id = $3 AND p.is_active AND p.approval_status = 'approved' AND p.pan = upper(substr(a.gstin, 3, 10)))`+
@@ -187,8 +187,9 @@ func (h *Handler) linkAccount(w http.ResponseWriter, r *http.Request) {
 			return fieldErrors{"accountId": fmt.Sprintf("%s's GSTIN does not carry the PAN of %s, so they are not linked. Nothing is linked by name.", code, p.Code)}
 		}
 		match := "pan"
+		today := todayIST()
 		for _, g := range p.GSTINs {
-			if g.Active && g.GSTIN == gstin {
+			if g.GSTIN == gstin && g.effectiveOn(today) {
 				match = "gstin"
 			}
 		}

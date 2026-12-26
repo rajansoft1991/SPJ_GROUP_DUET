@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"spjerp/internal/audit"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -19,11 +20,6 @@ import (
 
 // partyExportLimit bounds one file; a longer period is exported in parts.
 const partyExportLimit = 20000
-
-var ledgerSources = map[string]string{
-	"manual": "Journal", "sales.invoice": "Sales invoice", "purchase.bill": "Purchase bill",
-	"inventory.stock_adjustment": "Stock adjustment", "inventory.stock_transfer": "Stock transfer",
-}
 
 func (h *Handler) exportPartyLedger(w http.ResponseWriter, r *http.Request) {
 	pid, err := uuid.Parse(chi.URLParam(r, "partyID"))
@@ -58,9 +54,11 @@ func (h *Handler) exportPartyLedger(w http.ResponseWriter, r *http.Request) {
 		if p, err = getParty(q, tx, pid, false); err != nil {
 			return err
 		}
-		q.auditParty(tx, "ledger_exported", pid.String(), map[string]any{"code": p.Code, "from": from.Format(tax.DateLayout),
-			"to": to.Format(tax.DateLayout), "rows": len(lines), "companies": len(allowed), "hiddenCompanies": hidden})
-		return nil
+		// A download must not go ahead unrecorded: a failed audit row refuses it (DUET-FIX 04).
+		return audit.Record(q.ctx, tx, audit.Entry{UserID: &q.p.UserID, CompanyID: &q.company, Action: "master.party_ledger_exported",
+			Entity: "party", EntityID: pid.String(), IP: httpx.ClientIP(q.r), UserAgent: q.r.UserAgent(),
+			Details: map[string]any{"code": p.Code, "from": from.Format(tax.DateLayout), "to": to.Format(tax.DateLayout),
+				"rows": len(lines), "companies": len(allowed), "hiddenCompanies": hidden}})
 	})
 	if err != nil {
 		replyParty(w, r, err)
@@ -77,10 +75,21 @@ func (h *Handler) exportPartyLedger(w http.ResponseWriter, r *http.Request) {
 	for _, a := range accounts {
 		_ = cw.Write([]string{a.CompanyCode, a.Role, a.Code, tax.SafeCell(a.Name), a.Opening, a.Debit, a.Credit, a.Closing})
 	}
+	// Totals from every account's full summary (DUET-FIX 05): each company's customer and supplier
+	// accounts, then the group total of each side; the two sides are never set off.
+	byCompany, group := ledgerTotals(accounts)
+	_ = cw.Write([]string{})
+	_ = cw.Write([]string{"Totals", "Role", "Accounts", "", "Opening", "Debit", "Credit", "Closing"})
+	for _, t := range byCompany {
+		_ = cw.Write([]string{t.CompanyCode, t.Role, fmt.Sprint(t.Accounts), "", t.Opening, t.Debit, t.Credit, t.Closing})
+	}
+	for _, t := range group {
+		_ = cw.Write([]string{"All companies shown", t.Role, fmt.Sprint(t.Accounts), "", t.Opening, t.Debit, t.Credit, t.Closing})
+	}
 	_ = cw.Write([]string{})
 	_ = cw.Write([]string{"Date", "Company", "Role", "Account", "Voucher", "Type", "Narration", "Debit", "Credit", "Balance"})
 	for _, l := range lines {
-		_ = cw.Write([]string{l.Date, l.CompanyCode, l.Role, l.Account, l.Number, ledgerSources[l.Source], tax.SafeCell(l.Narration),
+		_ = cw.Write([]string{l.Date, l.CompanyCode, l.Role, l.Account, l.Number, l.Type, tax.SafeCell(l.Narration),
 			zeroBlank(l.Debit), zeroBlank(l.Credit), l.Balance})
 	}
 	if truncated {

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -180,6 +181,50 @@ func TestF26Revocation(t *testing.T) {
 			if st := status(t, ts, phone, "GET", list, nil); st != 401 {
 				t.Fatalf("after sign-out on a shared device: %d, want 401", st)
 			}
+		}
+	})
+
+	t.Run("4b sign-out without the refresh cookie still ends that session, and only that one", func(t *testing.T) {
+		// DUET-FIX 12: a browser whose refresh cookie is gone signs out with its access token.
+		cl := signIn(t, a, "w1")
+		other := signIn(t, b, "w1") // the same person on another device
+		u, _ := url.Parse(a.URL + "/api/v1/auth/logout")
+		var access *http.Cookie
+		for _, c := range cl.Jar.Cookies(u) {
+			if c.Name == "access_token" {
+				access = c
+			}
+		}
+		if access == nil {
+			t.Fatal("no access cookie after sign-in")
+		}
+		bare := f.client()
+		api, _ := url.Parse(a.URL + "/api/")
+		bare.Jar.SetCookies(api, []*http.Cookie{{Name: "access_token", Value: access.Value, Path: "/api"}})
+		if st := status(t, a, bare, "GET", list, nil); st != 200 {
+			t.Fatalf("access cookie alone before sign-out: %d", st)
+		}
+		if st := status(t, a, bare, "POST", "/auth/logout", nil); st != 204 && st != 200 {
+			t.Fatalf("logout without the refresh cookie: %d", st)
+		}
+		for _, ts := range []*httptest.Server{a, b} {
+			if st := status(t, ts, cl, "GET", list, nil); st != 401 {
+				t.Fatalf("the signed-out session still opens: %d, want 401", st)
+			}
+		}
+		if st := status(t, b, other, "GET", list, nil); st != 200 {
+			t.Fatalf("the other device's session should go on: %d", st)
+		}
+		var n int
+		if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM audit_log WHERE action = 'auth.logout' AND user_id = $1 AND details->>'via' = 'access'`, f.ids["w1"]).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("logout audit via the access token: %d %v", n, err)
+		}
+		// An ordinary sign-out still works with the refresh cookie.
+		if st := status(t, b, other, "POST", "/auth/logout", nil); st != 204 && st != 200 {
+			t.Fatalf("ordinary logout: %d", st)
+		}
+		if st := status(t, b, other, "GET", list, nil); st != 401 {
+			t.Fatalf("after ordinary sign-out: %d", st)
 		}
 	})
 

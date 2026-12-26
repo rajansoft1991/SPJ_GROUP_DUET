@@ -177,6 +177,11 @@ export function DayBookView() {
                   <p className="mb-3 text-[0.8125rem] text-muted-foreground">
                     Approved quotations and orders of the period. They write nothing to the books, so they are not in the totals above.
                   </p>
+                  {report.ordersLimited && (
+                    <Alert tone="info" title="Only the first documents are shown" className="mb-3">
+                      <p>The period has more than {report.ordersLimit} quotations and orders. Choose a shorter period to see them all.</p>
+                    </Alert>
+                  )}
                   {(report.orderKinds ?? []).length === 0 ? (
                     <p className="text-[0.8125rem] text-muted-foreground">You may not view quotations or orders.</p>
                   ) : (report.orders ?? []).length === 0 ? (

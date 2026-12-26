@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/exportcap"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/listcols"
 	"spjerp/internal/tax"
 )
 
@@ -59,6 +60,8 @@ type paymentView struct {
 	Allocations    []allocationView `json:"allocations"`
 	Allocated      string           `json:"allocated"`
 	Unallocated    string           `json:"unallocated"`
+	Refunded       string           `json:"refunded"` // paid back by approved refund vouchers (DUET-FIX 03)
+	Refunds        []refundView     `json:"refunds"`
 	EntryID        *uuid.UUID       `json:"entryId"`
 	ReversalID     *uuid.UUID       `json:"reversalId"`
 	PrintCount     int              `json:"printCount"`
@@ -133,7 +136,34 @@ func (h *Handler) loadPayment(q *req, tx pgx.Tx, id uuid.UUID) (*paymentView, er
 		v.Allocations = append(v.Allocations, allocationView{DocID: a.docID, Number: d.Number, Date: d.Date, DueDate: d.DueDate,
 			PartyRef: d.PartyRef, Total: d.Total, Paid: d.Paid, Outstanding: d.Outstanding, Amount: tax.Money(a.amount), Status: d.status})
 	}
-	v.Allocated, v.Unallocated = tax.Money(allocated), tax.Money(amount-allocated)
+	v.Refunds = []refundView{}
+	rrows, err := tx.Query(q.ctx, `SELECT e.id, COALESCE(e.entry_no, ''), to_char(e.entry_date, 'YYYY-MM-DD'), e.status,
+		(COALESCE((SELECT sum(l.debit + l.credit) FROM journal_lines l WHERE l.entry_id = e.id AND l.party_type IS NOT NULL), 0) * 100)::bigint
+		FROM journal_entries e WHERE e.refund_payment_id = $1 AND e.deleted_at IS NULL AND e.status <> 'draft' ORDER BY e.entry_date, e.entry_no`, id)
+	if err != nil {
+		return nil, err
+	}
+	for rrows.Next() {
+		var r refundView
+		var amt int64
+		if err := rrows.Scan(&r.ID, &r.Number, &r.Date, &r.Status, &amt); err != nil {
+			rrows.Close()
+			return nil, err
+		}
+		r.Amount = tax.Money(amt)
+		v.Refunds = append(v.Refunds, r)
+	}
+	rrows.Close()
+	if err := rrows.Err(); err != nil {
+		return nil, err
+	}
+	// The refunded total counts every approved refund, also one at a branch the user cannot open; the
+	// list above shows only the ones they can (DUET-FIX 03 correction).
+	var refunded int64
+	if err := tx.QueryRow(q.ctx, `SELECT (`+ledger.RefundedOf("$1::uuid")+` * 100)::bigint`, id).Scan(&refunded); err != nil {
+		return nil, err
+	}
+	v.Allocated, v.Refunded, v.Unallocated = tax.Money(allocated), tax.Money(refunded), tax.Money(amount-allocated-refunded)
 	rows, err := tx.Query(q.ctx, `SELECT id, reversal_of IS NOT NULL FROM journal_entries WHERE source = $1 AND source_id = $2`, ledger.SourcePayment, id)
 	if err != nil {
 		return nil, err
@@ -333,6 +363,11 @@ type paymentRow struct {
 	Amount      string    `json:"amount"`
 	Allocated   string    `json:"allocated"`
 	Unallocated string    `json:"unallocated"`
+	// DUET-FIX 11: who made it and who last changed it (nil when never changed). No quantity.
+	CreatedBy string     `json:"createdBy"`
+	CreatedAt time.Time  `json:"createdAt"`
+	UpdatedBy *string    `json:"updatedBy"`
+	UpdatedAt *time.Time `json:"updatedAt"`
 }
 
 var paymentSorts = map[string]string{
@@ -342,19 +377,22 @@ var paymentSorts = map[string]string{
 	"party": "p.party_name, p.payment_date DESC", "-party": "p.party_name DESC, p.payment_date DESC",
 }
 
-const paymentRowSelect = `
+var paymentRowSelect = `
 	SELECT p.id, p.kind, p.payment_no, p.status, to_char(p.payment_date, 'YYYY-MM-DD'), b.id, b.code, b.name, p.party_id, p.party_name,
 	       a.code || ' ' || a.name, p.mode, COALESCE(p.instrument_no, ''), p.amount::text,
 	       COALESCE((SELECT sum(x.amount) FROM payment_allocations x WHERE x.payment_id = p.id), 0)::text,
-	       (p.amount - COALESCE((SELECT sum(x.amount) FROM payment_allocations x WHERE x.payment_id = p.id), 0))::text
+	       (p.amount - COALESCE((SELECT sum(x.amount) FROM payment_allocations x WHERE x.payment_id = p.id), 0) - ` + ledger.RefundedOf("p.id") + `)::text,
+	       cu.full_name, p.created_at, uu.full_name, p.updated_at
 	  FROM payments p
 	  JOIN branches b ON b.id = p.branch_id
-	  JOIN accounts a ON a.id = p.account_id`
+	  JOIN accounts a ON a.id = p.account_id
+	  JOIN users cu ON cu.id = p.created_by
+	  LEFT JOIN users uu ON uu.id = p.updated_by`
 
 func scanPaymentRow(row pgx.CollectableRow) (paymentRow, error) {
 	var x paymentRow
 	err := row.Scan(&x.ID, &x.Kind, &x.Number, &x.Status, &x.Date, &x.Branch.ID, &x.Branch.Code, &x.Branch.Name, &x.Party.ID, &x.Party.Name,
-		&x.Account, &x.Mode, &x.Instrument, &x.Amount, &x.Allocated, &x.Unallocated)
+		&x.Account, &x.Mode, &x.Instrument, &x.Amount, &x.Allocated, &x.Unallocated, &x.CreatedBy, &x.CreatedAt, &x.UpdatedBy, &x.UpdatedAt)
 	x.ModeLabel = paymentModes[x.Mode]
 	return x, err
 }
@@ -440,7 +478,8 @@ func (h *Handler) exportPayments(w http.ResponseWriter, r *http.Request) {
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 	cw := tax.NewCSVWriter(&buf)
-	_ = cw.Write([]string{"Date", "Number", "Type", "Status", "Branch", "Party", "Account", "Mode", "Cheque or UTR", "Amount", "Allocated", "Unallocated"})
+	_ = cw.Write([]string{"Date", "Number", "Type", "Status", "Branch", "Party", "Account", "Mode", "Cheque or UTR", "Amount", "Allocated", "Unallocated",
+		"Created by", "Created at", "Updated by", "Updated at"})
 	n := 0
 	err := h.tx(q, resPayment, authz.Download, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, paymentRowSelect+`
@@ -461,9 +500,10 @@ func (h *Handler) exportPayments(w http.ResponseWriter, r *http.Request) {
 			if x.Number != nil {
 				num = *x.Number
 			}
-			_ = cw.Write([]string{x.Date, num, map[string]string{"receipt": "Receipt", "payment": "Payment"}[x.Kind],
+			_ = cw.Write(append([]string{x.Date, num, map[string]string{"receipt": "Receipt", "payment": "Payment"}[x.Kind],
 				map[string]string{"draft": "Draft", "posted": "Approved", "cancelled": "Cancelled"}[x.Status], x.Branch.Name,
-				tax.SafeCell(x.Party.Name), tax.SafeCell(x.Account), x.ModeLabel, tax.SafeCell(x.Instrument), x.Amount, x.Allocated, x.Unallocated})
+				tax.SafeCell(x.Party.Name), tax.SafeCell(x.Account), x.ModeLabel, tax.SafeCell(x.Instrument), x.Amount, x.Allocated, x.Unallocated},
+				safeCells(listcols.Cells(x.CreatedBy, x.CreatedAt, x.UpdatedBy, x.UpdatedAt))...))
 			n++
 		}
 		q.audit(tx, "finance.payments_exported", "payment", "", map[string]any{"rows": n})
@@ -635,4 +675,21 @@ func (h *Handler) openDocuments(w http.ResponseWriter, r *http.Request) {
 		balance = -balance
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": list, "balance": tax.Money(balance)})
+}
+
+// refundView is a refund voucher that pays back part of this receipt or payment.
+type refundView struct {
+	ID     uuid.UUID `json:"id"`
+	Number string    `json:"number"`
+	Date   string    `json:"date"`
+	Status string    `json:"status"`
+	Amount string    `json:"amount"`
+}
+
+// safeCells makes people's names safe for a spreadsheet (DUET-FIX 11 audit cells).
+func safeCells(c []string) []string {
+	for i := range c {
+		c[i] = tax.SafeCell(c[i])
+	}
+	return c
 }

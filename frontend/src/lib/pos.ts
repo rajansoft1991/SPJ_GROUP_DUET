@@ -1,5 +1,6 @@
 "use client";
 
+import type { UnitQty } from "@/lib/documents";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { api } from "./api";
@@ -101,6 +102,8 @@ export type Sale = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
+  /** DUET-FIX 11: quantity per unit, from the server. */
+  quantity?: UnitQty[];
 };
 
 export type SessionResponse = { session: Session; sales: Sale[]; can: SessionCan };
@@ -190,6 +193,8 @@ export type CounterReturn = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
+  /** DUET-FIX 11: quantity per unit, from the server. */
+  quantity?: UnitQty[];
 };
 
 export type ReturnLine = {

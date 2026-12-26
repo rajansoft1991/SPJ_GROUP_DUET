@@ -258,17 +258,30 @@ func (s *Service) refreshWithPrevious(ctx context.Context, h []byte, meta Client
 	return nil, ErrInvalidToken
 }
 
-func (s *Service) Logout(ctx context.Context, refresh string, meta ClientMeta) {
-	if refresh == "" {
-		return
-	}
+// Logout ends the session the browser holds. The refresh cookie names it; when that cookie is
+// missing or names no live session, a valid access token ends its own session instead, so signing
+// out works even after the refresh cookie was lost (DUET-FIX 12, F28 observation). Other sessions
+// of the same user, on other devices, go on.
+func (s *Service) Logout(ctx context.Context, refresh, access string, meta ClientMeta) {
 	var uid, sid uuid.UUID
-	err := s.pool.QueryRow(ctx,
-		`UPDATE sessions SET revoked_at = now()
-		  WHERE refresh_hash = $1 AND revoked_at IS NULL RETURNING user_id, id`, hashToken(refresh)).Scan(&uid, &sid)
+	err := pgx.ErrNoRows
+	if refresh != "" {
+		err = s.pool.QueryRow(ctx,
+			`UPDATE sessions SET revoked_at = now()
+			  WHERE refresh_hash = $1 AND revoked_at IS NULL RETURNING user_id, id`, hashToken(refresh)).Scan(&uid, &sid)
+	}
+	via := "refresh"
+	if errors.Is(err, pgx.ErrNoRows) && access != "" {
+		if u, sess, perr := s.parseAccess(access); perr == nil {
+			err = s.pool.QueryRow(ctx,
+				`UPDATE sessions SET revoked_at = now()
+				  WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL RETURNING user_id, id`, sess, u).Scan(&uid, &sid)
+			via = "access"
+		}
+	}
 	if err == nil {
 		audit.Write(ctx, s.pool, audit.Entry{UserID: &uid, Action: "auth.logout", IP: meta.IP,
-			UserAgent: meta.UserAgent, Entity: "session", EntityID: sid.String()})
+			UserAgent: meta.UserAgent, Entity: "session", EntityID: sid.String(), Details: map[string]any{"via": via}})
 	}
 }
 

@@ -159,6 +159,9 @@ export type JournalRow = {
   total: string;
   reversal: boolean;
   createdBy: string;
+  /** DUET-FIX 11: who last edited it; null when never edited. */
+  updatedBy?: string | null;
+  updatedAt?: string | null;
 };
 
 export type JournalsResponse = {
@@ -213,6 +216,9 @@ export type DayBook = {
   nonAccounting: boolean;
   orders?: DayBookOrder[];
   orderKinds?: DayBookOrder["kind"][];
+  /** More documents that post nothing than ordersLimit: only the first are listed (DUET-FIX 08). */
+  ordersLimited?: boolean;
+  ordersLimit?: number;
 };
 
 export type DayBookResponse = { report: DayBook; branches: BranchRef[]; today: string; can: { download: boolean } };
@@ -258,6 +264,8 @@ export type Journal = {
   partial: boolean;
   reversalOf: Ref | null;
   reversedBy: Ref | null;
+  /** The advance a refund pays back: a receipt or payment (DUET-FIX 03). */
+  refundOf?: Ref | null;
   printCount: number;
   version: number;
   createdBy: string;
@@ -319,6 +327,9 @@ export type PaymentRow = {
   amount: string;
   allocated: string;
   unallocated: string;
+  /** DUET-FIX 11: who last edited it; null when never edited. */
+  updatedBy?: string | null;
+  updatedAt?: string | null;
 };
 
 export type PaymentsResponse = {
@@ -377,6 +388,9 @@ export type Payment = {
   allocations: Allocation[];
   allocated: string;
   unallocated: string;
+  /** Paid back by approved refund vouchers (DUET-FIX 03). */
+  refunded?: string;
+  refunds?: { id: string; number: string; date: string; status: DocumentStatus; amount: string }[];
   entryId: string | null;
   reversalId: string | null;
   printCount: number;
@@ -727,6 +741,10 @@ export type GSTResponse = {
   registrations?: string[];
   branches: string[];
   states: { code: string; name: string; gstin: string; registrations?: string[]; branches: string[] }[];
+  /** DUET-FIX 07: documents of the period with no known registration, as far as the user's branch rights show them; the rest as one counted line. They hold the final return. */
+  exceptions?: { kind: string; number: string; date: string; branch: string; reason: string }[];
+  /** True when the CSV and JSON may be downloaded as the final return. */
+  final?: boolean;
   gstr1: {
     b2b: GSTInvoice[];
     b2cl: GSTInvoice[];

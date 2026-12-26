@@ -140,8 +140,20 @@ func TestGSTCompanyPeriodHoldIgnoresBranchLimit(t *testing.T) {
 			t.Fatalf("%s March preview: %d %s", who.name, status, raw)
 		}
 		reason, _ := body["reviewReason"].(string)
-		if !strings.Contains(reason, holdMessage) || strings.Contains(raw, "HJH1/2627/0001") || strings.Contains(raw, blank.String()) {
+		if !strings.Contains(reason, holdMessage) || strings.Contains(raw, blank.String()) {
+			t.Fatalf("%s March preview: %s", who.name, raw)
+		}
+		// DUET-FIX round 4 (Rajan): the held document is listed as far as branch rights allow. The
+		// company-wide user sees its number; the branch-limited user sees only that one more
+		// document at another branch holds the period.
+		if who.name == "branch-limited" && strings.Contains(raw, "HJH1/2627/0001") {
 			t.Fatalf("%s March preview leaked voucher details: %s", who.name, raw)
+		}
+		if who.name == "company-wide" && !strings.Contains(raw, "HJH1/2627/0001") {
+			t.Fatalf("%s March preview does not list the held document: %s", who.name, raw)
+		}
+		if who.name == "branch-limited" && !strings.Contains(raw, "1 more document") {
+			t.Fatalf("%s March preview does not count the held document: %s", who.name, raw)
 		}
 		gstr1, _ := body["gstr1"].(map[string]any)
 		summary, _ := gstr1["summary"].(map[string]any)

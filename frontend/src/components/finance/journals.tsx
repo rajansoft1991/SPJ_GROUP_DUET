@@ -1,5 +1,6 @@
 "use client";
 
+import { ChangedCell, ChangedHead } from "@/components/documents/list-columns";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
@@ -179,6 +180,7 @@ export function JournalsView() {
                       <TH>Branch</TH>
                       <SortTH field="amount" sort={sort} onSort={(s) => setParams({ sort: s })} className="text-right" />
                       <TH>Status</TH>
+                      <ChangedHead />
                     </tr>
                   </THead>
                   <tbody>
@@ -220,6 +222,7 @@ export function JournalsView() {
                           </TD>
                           <TD className="whitespace-nowrap text-right font-medium tabular-nums">{rupees(j.total)}</TD>
                           <TD>{j.reversal ? <span className="text-[0.8125rem]">Reversal</span> : <StatusBadge status={j.status} />}</TD>
+                          <ChangedCell by={j.updatedBy} at={j.updatedAt} />
                         </TR>
                       );
                     })}

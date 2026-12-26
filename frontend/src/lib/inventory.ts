@@ -1,5 +1,6 @@
 "use client";
 
+import type { UnitQty } from "@/lib/documents";
 import { formatAmount, useModuleCall, useModuleQuery, type DocumentStatus, type State, type CallOpts, type QueryOpts } from "./documents";
 import type { EWayBillPrint } from "./ewaybill";
 
@@ -204,6 +205,11 @@ export type StockDocRow = {
   createdBy: string;
   /** Transfers: approved, and the receiving branch has not received the goods yet. */
   inTransit: boolean;
+  /** DUET-FIX 11: quantity per unit, from the server. */
+  quantity?: UnitQty[];
+  /** DUET-FIX 11: who last edited it; null when never edited. */
+  updatedBy?: string | null;
+  updatedAt?: string | null;
 };
 
 export type StockDocsResponse = {

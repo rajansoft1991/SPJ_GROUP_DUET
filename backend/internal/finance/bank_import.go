@@ -171,7 +171,7 @@ func (h *Handler) importBankStatement(w http.ResponseWriter, r *http.Request) {
 		if len(errs) > 0 {
 			return errDryRunFinance
 		}
-		dbRows, err := tx.Query(q.ctx, bankLinesCTE+`
+		dbRows, err := tx.Query(q.ctx, bankLinesAt("'infinity'::date")+`
 			SELECT shown.entry_id, shown.line_no, to_char(entry_date, 'YYYY-MM-DD'), COALESCE(entry_no, ''), shown.narration,
 			       COALESCE(NULLIF(party, ''), p.party_name, ''), COALESCE(p.instrument_no, ''), entry_date, ((debit - credit) * 100)::bigint,
 			       cleared_on IS NOT NULL

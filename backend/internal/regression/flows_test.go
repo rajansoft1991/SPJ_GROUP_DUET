@@ -262,7 +262,29 @@ func TestPR19_FinanceJournalsBankTDSAndGST(t *testing.T) {
 		t.Errorf("TDS report has no rows field: %s", clip([]byte(tds.S())))
 	}
 
-	// GSTR-1 for this month as JSON, and the opening GST credit.
+	// GSTR-1 for this month as JSON. An older API (an F07 baseline run) has one return per state and
+	// no attribution hold, and records that behaviour; every other run meets DUET-FIX 07.
+	if baselineAPI() {
+		st, body, ctype := a.raw("GET", pre+"/reports/gst/export?return=gstr1&format=json&month="+monthOf(today()), nil)
+		if st != http.StatusOK || !strings.Contains(ctype, "json") || !strings.Contains(string(body), "b2b") {
+			t.Errorf("GSTR-1 JSON (baseline): %d %s %s", st, ctype, clip(body))
+		}
+		ok(t, a, "PUT", pre+"/reports/gst/opening-credit", map[string]string{"state": "27", "month": monthOf(today()), "igst": "100.00", "cgst": "50.00", "sgst": "50.00"})
+		return
+	}
+	// The candidate: GSTR-1 JSON of a registration every voucher of which carries its GSTIN, in a
+	// company of its own (the demo companies' branches have no GSTIN, so their vouchers hold their
+	// files; TestDUETFIX07_SingleGSTINMissingVoucher covers that).
+	gc := gstCompany(t, a)
+	g1 := gstin("24")
+	gstSale(t, a, gc, gstBranch(t, a, gc, "Surat", "Gujarat", "395003", g1), "24")
+	st, body, ctype := a.raw("GET", co(gc)+"/reports/gst/export?return=gstr1&format=json&gstin="+g1+"&month="+monthOf(today()), nil)
+	if st != http.StatusOK || !strings.Contains(ctype, "json") || !strings.Contains(string(body), "b2b") || !strings.Contains(string(body), g1) {
+		t.Errorf("GSTR-1 JSON of a registration with its GSTIN on every voucher: %d %s %s", st, ctype, clip(body))
+	}
+
+	// Maharashtra of the demo company, as #117 checks it: a GSTIN is chosen where the state has two,
+	// the file waits while a record needs review, and the opening credit is set per registration.
 	gst := a.get(pre + "/reports/gst?month=" + monthOf(today()) + "&state=27")
 	gstinNo := gst.P("gstin").S()
 	if gst.P("chooseGstin").S() == "true" {
@@ -277,7 +299,7 @@ func TestPR19_FinanceJournalsBankTDSAndGST(t *testing.T) {
 	if gstinNo != "" {
 		q += "&gstin=" + gstinNo
 	}
-	st, body, ctype := a.raw("GET", pre+"/reports/gst/export?"+q, nil)
+	st, body, ctype = a.raw("GET", pre+"/reports/gst/export?"+q, nil)
 	review := gst.P("creditReview").S() == "true"
 	if review {
 		if st != http.StatusConflict {

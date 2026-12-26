@@ -1,5 +1,6 @@
 "use client";
 
+import type { UnitQty } from "@/lib/documents";
 import type { EInvoicePrint } from "./einvoice";
 import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type CallOpts, type QueryOpts } from "./documents";
 
@@ -73,6 +74,11 @@ export type NoteRow = {
   subtotal: string;
   tax: string;
   total: string;
+  /** DUET-FIX 11: quantity per unit, from the server. */
+  quantity?: UnitQty[];
+  /** DUET-FIX 11: who last edited it; null when never edited. */
+  updatedBy?: string | null;
+  updatedAt?: string | null;
 };
 
 export type NotesResponse = {

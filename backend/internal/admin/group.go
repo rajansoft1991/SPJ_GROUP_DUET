@@ -40,6 +40,7 @@ func (h *Handler) groupRoutes(r chi.Router) {
 		r.Put("/companies/{targetID}/branches/{branchID}", h.groupEditBranch)
 		r.Put("/companies/{targetID}/branches/{branchID}/classification", h.groupClassifyBranch)
 		r.Get("/head-offices", h.groupHeadOffices)
+		r.Get("/location-review", h.groupLocationReview)
 		r.Put("/companies/{targetID}/locations", h.setCompanyLocations)
 		r.Post("/locations", h.createLocation)
 		r.Put("/locations/{locationID}", h.updateLocation)

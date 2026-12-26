@@ -135,7 +135,7 @@
   "internal/idem": "platform",
   "internal/inventory": "inventory",
   "internal/ledger": "ledger-engine",
-  "internal/listbranch": "identity",
+  "internal/listbranch": "identity", "internal/listcols": "shared-libraries",
   "internal/mail": "platform",
   "internal/manufacturing": "inventory",
   "internal/masters": "masters",
@@ -667,6 +667,11 @@
    "from": "reports",
    "to": "identity",
    "via": "sign-in, permission and operational scope checks"
+  },
+  {
+   "from": "reports",
+   "to": "ledger-engine",
+   "via": "what approved refund vouchers paid back from an advance, for receivable and payable ageing (DUET-FIX 03)"
   },
   {
    "from": "reports",

@@ -1,5 +1,6 @@
 "use client";
 
+import { QtyCell, QtyHead } from "@/components/documents/list-columns";
 import Link from "next/link";
 import { useState } from "react";
 import { CreditCard, Search, ShoppingCart } from "lucide-react";
@@ -93,6 +94,7 @@ export function SalesView() {
                       <TH>Paid by</TH>
                       <TH className="text-right">Total</TH>
                       <TH>Status</TH>
+                      <QtyHead />
                     </tr>
                   </THead>
                   <tbody>
@@ -117,6 +119,7 @@ export function SalesView() {
                         <TD>
                           <Badge tone={SALE_TONE[x.status]}>{SALE_STATUS_LABEL[x.status]}</Badge>
                         </TD>
+                        <QtyCell quantity={x.quantity} />
                       </TR>
                     ))}
                   </tbody>

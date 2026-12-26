@@ -1,5 +1,6 @@
 "use client";
 
+import type { UnitQty } from "@/lib/documents";
 import type { BusinessTypeOption } from "./form-context";
 import type { EInvoicePrint } from "./einvoice";
 import type { EWayBillPrint } from "./ewaybill";
@@ -47,6 +48,11 @@ export type InvoiceRow = {
   /** Still owed: total less what receipts settle. */
   balance: string;
   paymentStatus: PaymentStatus;
+  /** DUET-FIX 11: quantity per unit, from the server. */
+  quantity?: UnitQty[];
+  /** DUET-FIX 11: who last edited it; null when never edited. */
+  updatedBy?: string | null;
+  updatedAt?: string | null;
 };
 
 export type InvoicesResponse = {

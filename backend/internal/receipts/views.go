@@ -14,6 +14,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
 	"spjerp/internal/listbranch"
+	"spjerp/internal/listcols"
 	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
@@ -309,6 +310,12 @@ type receiptRow struct {
 	Branch      ref       `json:"branch"`
 	TotalValue  string    `json:"totalValue"`
 	Billing     string    `json:"billing"`
+	// DUET-FIX 11: quantity per unit, who made it, and who last changed it (nil when never changed).
+	Quantity  []listcols.UnitQty `json:"quantity"`
+	CreatedBy string             `json:"createdBy"`
+	CreatedAt time.Time          `json:"createdAt"`
+	UpdatedBy *string            `json:"updatedBy"`
+	UpdatedAt *time.Time         `json:"updatedAt"`
 }
 
 var sorts = map[string]string{
@@ -371,8 +378,10 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		rows, err = tx.Query(q.ctx, `
 			SELECT g.id, g.receipt_no, g.status, to_char(g.receipt_date, 'YYYY-MM-DD'), o.id, o.order_no,
 			       to_char(o.order_date, 'YYYY-MM-DD'), o.status, g.supplier->>'name', COALESCE(g.challan_no, ''),
-			       b.id, b.code, b.name, g.total_value::text, `+billingExpr+`
+			       b.id, b.code, b.name, g.total_value::text, `+billingExpr+`,
+			       cu.full_name, g.created_at, uu.full_name, g.updated_at, `+listcols.QtyByUnit("goods_receipt_lines l", "receipt_id", "g", "l.quantity", "l.unit")+`
 			  FROM goods_receipts g JOIN orders o ON o.id = g.order_id JOIN branches b ON b.id = g.branch_id
+			  JOIN users cu ON cu.id = g.created_by LEFT JOIN users uu ON uu.id = g.updated_by
 			 WHERE `+listWhere+` AND ($6 = '' OR ($6 = 'unbilled' AND g.status = 'posted' AND `+billingExpr+` <> 'full') OR g.status = $6)
 			 ORDER BY `+order+` LIMIT `+strconv.Itoa(size)+` OFFSET `+strconv.Itoa((page-1)*size), append(f.args(), f.status)...)
 		if err != nil {
@@ -381,7 +390,8 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		list, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (receiptRow, error) {
 			var x receiptRow
 			err := row.Scan(&x.ID, &x.Number, &x.Status, &x.ReceiptDate, &x.Order.ID, &x.Order.Number, &x.Order.Date, &x.Order.Status,
-				&x.Supplier, &x.ChallanNo, &x.Branch.ID, &x.Branch.Code, &x.Branch.Name, &x.TotalValue, &x.Billing)
+				&x.Supplier, &x.ChallanNo, &x.Branch.ID, &x.Branch.Code, &x.Branch.Name, &x.TotalValue, &x.Billing,
+				&x.CreatedBy, &x.CreatedAt, &x.UpdatedBy, &x.UpdatedAt, &x.Quantity)
 			return x, err
 		})
 		return err

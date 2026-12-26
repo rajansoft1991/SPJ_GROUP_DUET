@@ -1,5 +1,6 @@
 "use client";
 
+import { ChangedCell, ChangedHead, QtyCell, QtyHead } from "@/components/documents/list-columns";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
@@ -157,6 +158,8 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
                       <TH className="text-right">Lines</TH>
                       {data.can.cost !== false && <SortTH field="value" sort={sort} onSort={(s) => setParams({ sort: s })} className="text-right" />}
                       <TH>Status</TH>
+                      <QtyHead />
+                      <ChangedHead />
                     </tr>
                   </THead>
                   <tbody>
@@ -200,6 +203,8 @@ export function StockDocsView({ kind }: { kind: StockDocKind }) {
                               {d.inTransit && <Badge tone="warning">In transit</Badge>}
                             </span>
                           </TD>
+                          <QtyCell quantity={d.quantity} />
+                          <ChangedCell by={d.updatedBy} at={d.updatedAt} />
                         </TR>
                       );
                     })}
