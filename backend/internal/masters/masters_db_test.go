@@ -147,7 +147,7 @@ func newWorld(t *testing.T) *world {
 
 func needsRequestIdentity(path string) bool {
 	p := strings.Split(path, "?")[0]
-	for _, suffix := range []string{"/inventory/adjustments", "/inventory/transfers", "/manufacturing/boms", "/inventory/items"} {
+	for _, suffix := range []string{"/inventory/adjustments", "/inventory/transfers", "/manufacturing/boms", "/inventory/items", "/masters/parties"} {
 		if strings.HasSuffix(p, suffix) {
 			return true
 		}
@@ -205,6 +205,9 @@ func (w *world) callGroup(user, method string, group uuid.UUID, path string, bod
 	r := httptest.NewRequest(method, "/g/"+group.String()+path, bytes.NewReader(raw))
 	if body != nil {
 		r.Header.Set("Content-Type", "application/json")
+	}
+	if method == http.MethodPost && needsRequestIdentity(path) {
+		r.Header.Set("Idempotency-Key", uuid.NewString())
 	}
 	r = r.WithContext(auth.WithPrincipal(r.Context(), &auth.Principal{UserID: w.users[user]}))
 	rec := httptest.NewRecorder()

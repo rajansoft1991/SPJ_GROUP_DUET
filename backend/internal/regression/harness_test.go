@@ -535,6 +535,9 @@ func needsRequestIdentity(path string) bool {
 		"/manufacturing/boms",
 		"/sales/customers", "/purchase/suppliers", "/inventory/items",
 		"/hr/employees",
+		"/masters/parties",
+		"/finance/accounts",
+		"/hr/leave/types",
 	} {
 		if strings.HasSuffix(p, suffix) {
 			return true

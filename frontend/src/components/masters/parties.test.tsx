@@ -79,6 +79,7 @@ describe("Parties", () => {
     expect(server.mutations()[0].body).toEqual({
       code: "", legalName: "Ram Traders", tradeName: "", pan: "AAPFR5678K", gstins: [{ gstin: "20AAPFR5678K1ZN", validFrom: "2021-07-01" }],
     });
+    expect(server.mutations()[0].key).toMatch(/^[0-9a-f-]{36}$/i);
   });
 
   it("a master approver approves a party someone else sent, never their own", async () => {

@@ -135,7 +135,7 @@ export function useMastersCall() {
   const { key, base, inCompany } = useMasterScope();
   const qc = useQueryClient();
   const call = useCallback(
-    <T,>(path: string, method: "POST" | "PUT", body?: unknown) => api<T>(`${base}/${path}`, { method, body }),
+    <T,>(path: string, method: "POST" | "PUT", body?: unknown, headers?: Record<string, string>) => api<T>(`${base}/${path}`, { method, body, headers }),
     [base],
   );
   const refresh = useCallback(() => {
