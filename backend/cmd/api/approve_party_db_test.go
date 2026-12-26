@@ -144,6 +144,13 @@ func TestApproveRefusesInactiveParty(t *testing.T) {
 		"address": map[string]string{"line1": "2 Synthetic Road", "city": "Mumbai", "postalCode": "400001"}, "creditDays": 0,
 	}
 	sup := field(must(http.StatusCreated, "POST", base+"/purchase/suppliers", supBody), "id")
+	bankID := uuid.New()
+	run(`INSERT INTO accounts (id, company_id, code, name, group_code, nature) VALUES ($1, $2, '1110', 'Cash', 'cash_bank', 'asset')`, bankID, co)
+	bank := bankID.String()
+	rcpt := field(must(http.StatusCreated, "POST", base+"/finance/payments", map[string]any{
+		"kind": "receipt", "branchId": br.String(), "partyId": cust, "accountId": bank,
+		"date": day, "amount": "10", "mode": "cash",
+	}), "id")
 	bill := field(must(http.StatusCreated, "POST", base+"/purchase/bills", map[string]any{
 		"branchId": br.String(), "supplierId": sup, "supplierInvoiceNo": "APSI1", "supplierInvoiceDate": day,
 		"billDate": day, "dueDate": day,
@@ -192,5 +199,21 @@ func TestApproveRefusesInactiveParty(t *testing.T) {
 	}
 	if billDoc["status"] != "draft" {
 		t.Fatalf("bill left draft: %v", billDoc["status"])
+	}
+
+	var rcptDoc map[string]any
+	if err := json.Unmarshal(must(http.StatusOK, "GET", base+"/finance/payments/"+rcpt, nil), &rcptDoc); err != nil {
+		t.Fatal(err)
+	}
+	st, b = call(t, cl, ts.URL, "POST", base+"/finance/payments/"+rcpt+"/approve", map[string]any{"version": rcptDoc["version"]}, nil)
+	if st != http.StatusConflict || !strings.Contains(string(b), "party_inactive") {
+		t.Fatalf("receipt approve: %d %s", st, b)
+	}
+	st, b = call(t, cl, ts.URL, "POST", base+"/finance/payments", map[string]any{
+		"kind": "receipt", "branchId": br.String(), "partyId": cust, "accountId": bank,
+		"date": day, "amount": "10", "mode": "cash",
+	}, nil)
+	if st != http.StatusUnprocessableEntity || !strings.Contains(string(b), "inactive") {
+		t.Fatalf("receipt create: %d %s", st, b)
 	}
 }

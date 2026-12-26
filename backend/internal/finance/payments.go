@@ -321,15 +321,18 @@ func (h *Handler) resolvePayment(q *req, tx pgx.Tx, p *parsedPayment, action aut
 		return forbidden(fmt.Sprintf("You cannot %s payments and receipts at %s.", verb(action), p.branch.Name))
 	}
 	bad := map[string]string{}
+	var partyActive bool
 	if p.partyType == "supplier" {
-		err = tx.QueryRow(q.ctx, `SELECT name, COALESCE(pan, '') FROM suppliers WHERE id = $1`, p.in.PartyID).Scan(&p.partyName, &p.partyPAN)
+		err = tx.QueryRow(q.ctx, `SELECT name, COALESCE(pan, ''), is_active FROM suppliers WHERE id = $1`, p.in.PartyID).Scan(&p.partyName, &p.partyPAN, &partyActive)
 	} else {
-		err = tx.QueryRow(q.ctx, `SELECT name FROM customers WHERE id = $1`, p.in.PartyID).Scan(&p.partyName)
+		err = tx.QueryRow(q.ctx, `SELECT name, is_active FROM customers WHERE id = $1`, p.in.PartyID).Scan(&p.partyName, &partyActive)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		bad["partyId"] = "Choose a " + p.partyType + " of this company."
 	} else if err != nil {
 		return err
+	} else if !partyActive {
+		bad["partyId"] = p.partyName + " is marked inactive."
 	}
 	var group string
 	var active bool
@@ -626,6 +629,17 @@ func (h *Handler) approvePayment(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "draft" {
 			return conflict("not_draft", "This "+strings.ToLower(s.label)+" is already approved.")
+		}
+		partyTable, who := "customers", "customer"
+		if s.kind != "receipt" {
+			partyTable, who = "suppliers", "supplier"
+		}
+		var partyActive bool
+		if err := tx.QueryRow(q.ctx, `SELECT is_active FROM `+partyTable+` WHERE id = $1`, s.partyID).Scan(&partyActive); err != nil {
+			return err
+		}
+		if !partyActive {
+			return conflict("party_inactive", s.partyName+" is marked inactive. Make the "+who+" active again before approving.")
 		}
 		if err := q.perms.CheckLimit(resPayment, s.branch, s.amount); err != nil {
 			return err
