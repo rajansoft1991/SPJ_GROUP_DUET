@@ -5,7 +5,7 @@ Current developer: Cursor, 26 December 2026.
 | Field | Entry |
 |---|---|
 | Assignment | Rajan, 26 December 2026: from latest main `b29c2dae3f527aef3de1f05c7a58fd07d227845d` (#118 merged), one draft PR with stock integrity, e-document GSTIN, party retry after upgrade, and voucher preflight. |
-| Branch | `cursor/four-delivery-fixes-9bfb` → `main` |
+| Branch | `cursor-four-delivery-fixes-9bfb` → `main`. Remote already has branch `cursor`, so `cursor/...` cannot be pushed. |
 | Previous pushed full SHA | none |
 | Migrations | Main ends at `00089_gst_attribution`. This PR adds `00090_party_legacy_request_keys.sql`. Applied migrations are unchanged. |
 | Not changed | Six levels, G1–G7, Head Office, ACCESS_SCOPE and OPERATIONAL_SCOPE stay off. Issued voucher numbers, 4+2+4+6 format, and migration `00081` stay. No merge, deploy, or live data. |
