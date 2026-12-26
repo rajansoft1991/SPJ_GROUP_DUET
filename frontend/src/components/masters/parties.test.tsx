@@ -235,4 +235,27 @@ describe("Parties", () => {
       "20AABCS1234F1Z5", "cancelled from 2024-03-31",
     ]);
   });
+
+  it("D2.3 details: contact form hides Mobile 2 to 4 and email and sends them only when shown", async () => {
+    server.on("GET", /\/masters\/parties\?/, list(EDIT, [party()]));
+    server.on("GET", /\/parties\/p1\/details$/, {
+      identity: { website: null, tan: null, panCheck: "not_checked", panCheckSource: null, panCheckDate: null },
+      addresses: [], attachments: [], can: { edit: true, download: true },
+      contacts: [{ id: "c1", purpose: "main", name: "Ramesh Kumar", designation: "Owner", mobile1: "9876543210", mobile2: "9123456780", mobile3: null, mobile4: null,
+        whatsapp: "9988776655", landline: null, countryCode: "91", email: "ramesh@example.com", version: 1 }],
+    });
+    server.on("PUT", /\/parties\/p1\/contacts\/c1$/, { id: "c1" });
+    show({ "master.party": ["VIEW", "CREATE", "EDIT"] });
+    await userEvent.click(await screen.findByRole("button", { name: "Details of PTY00001" }));
+    await userEvent.click(await screen.findByRole("radio", { name: "Contacts" }).catch(() => screen.getByRole("button", { name: "Contacts" })));
+    expect(await screen.findByText(/WhatsApp 9988776655/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.queryByLabelText("Mobile 2")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    const body = server.mutations()[0].body as Record<string, unknown>;
+    expect(body.mobile1).toBe("9876543210");
+    expect("mobile2" in body).toBe(false);
+    expect("email" in body).toBe(false);
+  });
 });

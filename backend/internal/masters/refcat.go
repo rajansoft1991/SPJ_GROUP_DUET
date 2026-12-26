@@ -929,18 +929,13 @@ func refInUse(q *req, tx pgx.Tx, e RefEntry) (string, error) {
 	if e.Children > 0 {
 		return fmt.Sprintf("%d entries are filed under it. Disable it instead.", e.Children), nil
 	}
-	var parties int
-	if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM information_schema.columns WHERE table_name = 'party_addresses' AND column_name = 'geo_id'`).Scan(&parties); err != nil {
+	var n int
+	if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM party_addresses WHERE $1 IN (geo_id, state_id, district_id, sub_district_id, block_id,
+		police_station_id, post_office_id)`, e.ID).Scan(&n); err != nil {
 		return "", err
 	}
-	if parties > 0 {
-		var n int
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM party_addresses WHERE geo_id = $1`, e.ID).Scan(&n); err != nil {
-			return "", err
-		}
-		if n > 0 {
-			return fmt.Sprintf("%d party addresses use it. Disable it instead.", n), nil
-		}
+	if n > 0 {
+		return fmt.Sprintf("%d party addresses use it. Disable it instead.", n), nil
 	}
 	return "", nil
 }

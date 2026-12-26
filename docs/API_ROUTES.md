@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-850 routes are registered under /api/v1; 21 are in the contract. 0 frontend call sites name a path whose module could not be worked out and are not checked.
+859 routes are registered under /api/v1; 21 are in the contract. 0 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -23,7 +23,7 @@ is a hint, not proof.
 | c/hr | 21 | 0 | 18 |
 | c/inventory | 36 | 0 | 35 |
 | c/manufacturing | 16 | 0 | 16 |
-| c/masters | 241 | 0 | 209 |
+| c/masters | 250 | 0 | 217 |
 | c/me | 1 | 1 | 1 |
 | c/payroll | 15 | 0 | 15 |
 | c/pos | 15 | 0 | 15 |
@@ -257,11 +257,20 @@ is a hint, not proof.
 | POST | `/c/{companyID}/masters/parties/{partyID}/accounts` | mfa-ready | company | yes | not yet | components/masters/parties.tsx |
 | POST | `/c/{companyID}/masters/parties/{partyID}/accounts/new` | mfa-ready | company | yes | not yet | components/masters/parties.tsx |
 | POST | `/c/{companyID}/masters/parties/{partyID}/accounts/{role}/{accountID}/unlink` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/parties/{partyID}/addresses` | mfa-ready | company | yes | not yet | components/masters/party-details.tsx |
+| PUT | `/c/{companyID}/masters/parties/{partyID}/addresses/{addressID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, components/masters/party-details.tsx |
 | POST | `/c/{companyID}/masters/parties/{partyID}/approve` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/parties/{partyID}/attachments` | mfa-ready | company | yes | not yet | components/masters/party-details.tsx |
+| DELETE | `/c/{companyID}/masters/parties/{partyID}/attachments/{attachmentID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/parties/{partyID}/attachments/{attachmentID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
 | GET | `/c/{companyID}/masters/parties/{partyID}/balances` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/parties/{partyID}/contacts` | mfa-ready | company | yes | not yet | components/masters/party-details.tsx |
+| PUT | `/c/{companyID}/masters/parties/{partyID}/contacts/{contactID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, components/masters/party-details.tsx |
+| GET | `/c/{companyID}/masters/parties/{partyID}/details` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/masters/parties/{partyID}/gstins` | mfa-ready | company | yes | not yet | components/masters/parties.tsx |
 | PUT | `/c/{companyID}/masters/parties/{partyID}/gstins/{gstinID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, components/masters/parties.tsx |
 | GET | `/c/{companyID}/masters/parties/{partyID}/history` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/masters/parties/{partyID}/identity` | mfa-ready | company | yes | not yet | components/masters/party-details.tsx |
 | GET | `/c/{companyID}/masters/parties/{partyID}/ledger` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/masters/parties/{partyID}/ledger/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, components/masters/parties.tsx |
 | POST | `/c/{companyID}/masters/parties/{partyID}/reject` | mfa-ready | company | yes | not yet | none found |
