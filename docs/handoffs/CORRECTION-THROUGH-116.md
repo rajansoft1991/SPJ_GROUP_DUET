@@ -5,8 +5,8 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 | Field | Record |
 |---|---|
 | Assignment | Rajan, 26 December 2026: remaining Cursor gaps through PR #116, in exactly one draft PR. |
-| Branch | `cursor/correction-through-116-9bfb` from main `7aa50cd4010734eada822760cc4e4c6dfdf88cb5` (PR #108). |
-| Integrated drafts | #109–#116 brought in by fast-forward to `d776ab316e54eafc222b28c83792d9b29b631c6f`. Original PRs stay open as references and are superseded by this consolidation. Do not close, merge or rewrite them. |
+| Branch | `cursor/correction-through-116-9bfb`. Started from main `7aa50cd4010734eada822760cc4e4c6dfdf88cb5` (PR #108). Main then moved to `eff6085af07244ca2ace3db44eb4f376ed4fc8d1` when #109 merged; that merge was brought in normally. |
+| Integrated drafts | #109–#116. #109 is now on main. #110–#116 stay open as references and are superseded by this consolidation. Do not close, merge or rewrite them. |
 | Not included | Local post-#116 identity batch `cursor-identity-batch-9bfb` stays a separate unpushed draft. |
 | Main at start | Application checks on `7aa50cd` succeeded. Infra was still running. Deploy jobs were skipped. |
 | Duet | No open Duet PR at start. Duet keeps Cheque Bounce, Refund, Ageing, Party Ledger, Product and Packing UX, list/report screens, company Location review, product settings, report UI and app logout. |
@@ -18,7 +18,7 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 | Item | Status | Notes |
 |---|---|---|
 | 01 POS open-session race | fixed | Advisory lock, same cash is a retry, different cash is `opening_cash_differs`. `TestPOSSessionReplay`. |
-| 02 Payroll replay | fixed | Savepoint, same pay date and notes, cancelled predecessor can be recreated. `TestPayrollRunReplay`. |
+| 02 Payroll replay | fixed | #109 returned the live run. This branch adds the savepoint, same pay date and notes, and recreation after cancel. `TestPayrollRunReplay`. |
 | 03 Request-key contract | fixed | `CreateKey`, `HoldReq`, `SameReq`. Malformed, zero and cross-operation keys refused. |
 | 04 Group Party replay | fixed | Group key, stable operation `masters.party.create`. Retry through another company returns the same party. |
 | 05 Converted draft replay and FY date | fixed | Changed supplier invoice or document date is refused. `documentDate` is checked by the working-year guard. `TestConvertAndBillReplay`. |
