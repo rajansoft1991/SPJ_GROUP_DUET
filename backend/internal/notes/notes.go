@@ -272,10 +272,14 @@ func (h *Handler) create(k *kind) http.HandlerFunc {
 			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
 			return
 		}
-		var key *uuid.UUID
-		if v, err := uuid.Parse(r.Header.Get("Idempotency-Key")); err == nil {
-			key = &v
+		v, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
+		if err != nil {
+			httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+				"idempotencyKey": "This note needs a safe request identity. Reload the page and try again.",
+			})
+			return
 		}
+		key := &v
 		q := begin(r)
 		id, err := uuid.NewV7()
 		if err != nil {

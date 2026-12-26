@@ -622,6 +622,24 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
+// needsRequestIdentity is a create that the API refuses without a UUID Idempotency-Key.
+func needsRequestIdentity(path string) bool {
+	p := strings.Split(path, "?")[0]
+	for _, suffix := range []string{
+		"/finance/journals", "/finance/payments",
+		"/sales/invoices", "/purchase/bills",
+		"/sales/quotations", "/sales/orders", "/purchase/orders",
+		"/sales/credit-notes", "/purchase/debit-notes",
+		"/purchase/receipts",
+		"/inventory/adjustments", "/inventory/transfers",
+	} {
+		if strings.HasSuffix(p, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // call sends one request with the X-Requested-With header the client always sends (hdr can
 // blank it) and returns the status and body.
 func call(t *testing.T, cl *http.Client, base, method, path string, body any, hdr map[string]string) (int, []byte) {
@@ -643,17 +661,14 @@ func callWithRequestID(t *testing.T, cl *http.Client, base, method, path string,
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	if method == http.MethodPost {
-		p := strings.Split(path, "?")[0]
-		if strings.HasSuffix(p, "/finance/journals") || strings.HasSuffix(p, "/finance/payments") {
-			if _, ok := hdr["Idempotency-Key"]; !ok {
-				cp := make(map[string]string, len(hdr)+1)
-				for k, v := range hdr {
-					cp[k] = v
-				}
-				cp["Idempotency-Key"] = uuid.NewString()
-				hdr = cp
+	if method == http.MethodPost && needsRequestIdentity(path) {
+		if _, ok := hdr["Idempotency-Key"]; !ok {
+			cp := make(map[string]string, len(hdr)+1)
+			for k, v := range hdr {
+				cp[k] = v
 			}
+			cp["Idempotency-Key"] = uuid.NewString()
+			hdr = cp
 		}
 	}
 	for k, v := range hdr {

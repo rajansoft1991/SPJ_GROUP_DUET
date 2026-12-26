@@ -53,6 +53,9 @@ func (w *world) callAt(user string, method string, company uuid.UUID, branch *uu
 		raw, _ = json.Marshal(body)
 	}
 	r := httptest.NewRequest(method, "/c/"+company.String()+path, bytes.NewReader(raw))
+	if method == http.MethodPost && needsRequestIdentity(path) {
+		r.Header.Set("Idempotency-Key", uuid.NewString())
+	}
 	if branch != nil {
 		r.Header.Set("X-Branch-ID", branch.String())
 	}

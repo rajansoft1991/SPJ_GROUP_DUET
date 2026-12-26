@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -150,6 +151,9 @@ func (s *setupClient) call(method, path string, body any, want int) (J, error) {
 	req.Header.Set("X-Requested-With", "regression")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if method == "POST" && needsRequestIdentity(path) {
+		req.Header.Set("Idempotency-Key", uuid.NewString())
 	}
 	resp, err := s.hc.Do(req)
 	if err != nil {

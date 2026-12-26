@@ -457,6 +457,23 @@ func (a *api) stop() {
 	}
 }
 
+func needsRequestIdentity(path string) bool {
+	p := strings.Split(path, "?")[0]
+	for _, suffix := range []string{
+		"/finance/journals", "/finance/payments",
+		"/sales/invoices", "/purchase/bills",
+		"/sales/quotations", "/sales/orders", "/purchase/orders",
+		"/sales/credit-notes", "/purchase/debit-notes",
+		"/purchase/receipts",
+		"/inventory/adjustments", "/inventory/transfers",
+	} {
+		if strings.HasSuffix(p, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *api) do(t *testing.T, method, path string, body any, raw []byte) (int, map[string]any) {
 	t.Helper()
 	var rd io.Reader
@@ -476,11 +493,8 @@ func (a *api) do(t *testing.T, method, path string, body any, raw []byte) (int, 
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("X-Requested-With", "recovery-drill")
-	if method == "POST" {
-		p := strings.Split(path, "?")[0]
-		if strings.HasSuffix(p, "/finance/journals") || strings.HasSuffix(p, "/finance/payments") {
-			req.Header.Set("Idempotency-Key", uuid.NewString())
-		}
+	if method == "POST" && needsRequestIdentity(path) {
+		req.Header.Set("Idempotency-Key", uuid.NewString())
 	}
 	resp, err := a.hc.Do(req)
 	if err != nil {

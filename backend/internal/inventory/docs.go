@@ -350,10 +350,14 @@ func (d *docs) create(w http.ResponseWriter, r *http.Request) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
 		return
 	}
-	var key *uuid.UUID
-	if k, err := uuid.Parse(r.Header.Get("Idempotency-Key")); err == nil {
-		key = &k
+	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
+	if err != nil {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+			"idempotencyKey": "This stock document needs a safe request identity. Reload the page and try again.",
+		})
+		return
 	}
+	key := &k
 	q := begin(r)
 	id, err := uuid.NewV7()
 	if err != nil {
