@@ -175,7 +175,7 @@ func TestRupees(t *testing.T) {
 // DUET-FIX 06: report dates run to today in Indian time, and the day turns at IST midnight.
 func TestReportDateCap(t *testing.T) {
 	before := time.Date(2026, 12, 26, 18, 29, 59, 0, time.UTC) // 23:59:59 IST on 26 Dec
-	after := before.Add(time.Second)                         // 00:00:00 IST on 27 Dec
+	after := before.Add(time.Second)                           // 00:00:00 IST on 27 Dec
 	if got := TodayAt(before).Format(DateLayout); got != "2026-12-26" {
 		t.Fatalf("before IST midnight: %s", got)
 	}
