@@ -978,15 +978,24 @@ func (h *Handler) gstReturns(q *req, g gstQuery, a authz.Action) (gstr1, gstr3b,
 	return h.gstReturnsMode(q, g, a, true)
 }
 
+// gstCompanyHold checks every posted GST source of this company and period.
+// Branch rights still limit the rows a caller may read; they do not hide a
+// missing issuing GSTIN on another branch of the same company.
+func (h *Handler) gstCompanyHold(q *req, g gstQuery) error {
+	return h.companyTx(q, func(tx pgx.Tx) error {
+		return gstAttribution(q, tx, g)
+	})
+}
+
 func (h *Handler) gstReturnsMode(q *req, g gstQuery, a authz.Action, strict bool) (gstr1, gstr3b, error) {
 	var r1 gstr1
 	var r3 gstr3b
-	err := h.tx(q, resGST, a, func(tx pgx.Tx) error {
-		if strict {
-			if err := gstAttribution(q, tx, g); err != nil {
-				return err
-			}
+	if strict {
+		if err := h.gstCompanyHold(q, g); err != nil {
+			return r1, r3, err
 		}
+	}
+	err := h.tx(q, resGST, a, func(tx pgx.Tx) error {
 		sales, err := loadGSTLines(q, tx, g, true)
 		if err != nil {
 			return err
@@ -1046,17 +1055,20 @@ func (h *Handler) gst(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		review = review || blank
-		if err := gstAttribution(q, tx, g); err != nil {
-			if e, ok := err.(*clientError); ok && e.code == "gstin_unattributed" {
-				review = true
-				return nil
-			}
-			return err
-		}
 		return nil
 	}); err != nil {
 		fail(w, r, err)
 		return
+	}
+	if !g.choose {
+		if err := h.gstCompanyHold(q, g); err != nil {
+			if e, ok := err.(*clientError); ok && e.code == "gstin_unattributed" {
+				review = true
+			} else {
+				fail(w, r, err)
+				return
+			}
+		}
 	}
 	due1 := g.to.AddDate(0, 0, 11) // GSTR-1 by the 11th of the next month
 	due3 := g.to.AddDate(0, 0, 20) // GSTR-3B by the 20th for monthly filers
@@ -1262,8 +1274,9 @@ func reviewReason(review bool) string {
 }
 
 // gstAttribution blocks the final CSV and JSON for this company and period when a
-// posted GST source has no saved issuing GSTIN. One current registration is not
-// evidence of the GSTIN that was missing at posting.
+// posted GST source has no saved issuing GSTIN. The check covers the whole company,
+// including branches the caller cannot open. One current registration is not
+// evidence of the GSTIN that was missing at posting. The reply names no voucher.
 func gstAttribution(q *req, tx pgx.Tx, g gstQuery) error {
 	var n int
 	err := tx.QueryRow(q.ctx, `

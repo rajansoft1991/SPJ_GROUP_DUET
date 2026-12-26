@@ -26,7 +26,7 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 | 05 Converted draft replay and FY date | fixed | Convert and receipt bill take a document date separate from the supplier invoice date. Today is the default only when it falls in the selected open year. Past year, closed year, outside year, and unchanged versus changed retries are in `TestConvertAndBillReplay`. |
 | 06 Authorised replay | fixed | `CanSeeSaved` on journal, invoice, bill, payment, note, order, receipt and stock-document replay. |
 | 07 Voucher cutover preflight | fixed | `api -voucher-preflight` takes a company id, or `-group` plus company code. A company code used in two groups is refused. `TestVoucherPreflightCompanyScope` checks two groups with the same code and that only the intended company is read. The command stays read-only. 00081, issued numbers and branch codes unchanged. Leading-zero serials stay an owner decision: rewrite treats `0001` and `1` as the same serial. |
-| 08 GST issuer identity | fixed | A voucher with no saved issuing GSTIN is not assigned because only one registration is current. Final CSV and JSON for that company and period wait. A later clean month's GSTR-1 is not held for an earlier credit review. GSTR-3B carry-forward starts at the selected GSTIN's opening credit when that credit is set. Vouchers before that date are not part of the calculation. An unresolved voucher after the opening credit still holds a later GSTR-3B when it affects carried-forward credit. A posted GSTIN stays available after the branch leaves that state, and branch permissions still apply. `TestGSTHandlerMonth`, `TestGSTTwoRegistrationsPOSAndCredit`, `TestGSTAttributionUsesSavedGSTIN`, `TestGSTOpeningCreditCarryForwardHold`, `TestGSTCreditGSTINRollbackKeepsRows`. |
+| 08 GST issuer identity | fixed | A voucher with no saved issuing GSTIN is not assigned because only one registration is current. Final CSV and JSON wait for the whole company and selected period, including a missing GSTIN on a branch the caller cannot open. The hold message names no voucher. Report rows and voucher details stay limited by branch rights. A later clean month's GSTR-1 is not held for an earlier credit review. GSTR-3B carry-forward starts at the selected GSTIN's opening credit when that credit is set. Vouchers before that date are not part of the calculation. An unresolved voucher after the opening credit still holds a later GSTR-3B when it affects carried-forward credit. A posted GSTIN stays available after the branch leaves that state. `TestGSTHandlerMonth`, `TestGSTTwoRegistrationsPOSAndCredit`, `TestGSTAttributionUsesSavedGSTIN`, `TestGSTOpeningCreditCarryForwardHold`, `TestGSTCompanyPeriodHoldIgnoresBranchLimit`, `TestGSTCreditGSTINRollbackKeepsRows`. |
 | 09 Stock and billing engine | recorded | D2 branch/type exemption and audited override stay. Product eligibility precedence is an owner decision before any activation change. |
 | 10 Enforce rollout evidence | recorded | Docs refreshed. Flags not switched. Four-mode proof remains `TestF49G1Access`. |
 | 11 Allocation reporting | recorded | Party replay identity is separate from MASTER-07. Branch profitability after allocation stays partial. |
@@ -38,17 +38,13 @@ Current developer: CURSOR since 2026-12-26. One draft PR to main.
 
 ## Local database evidence, 26 December 2026
 
-Synthetic database `spj_test_corr3` on the disposable server. These passed on this correction:
+Synthetic database `spj_test_corr4` on the disposable server. These passed on this correction:
 
+- `TestGSTCompanyPeriodHoldIgnoresBranchLimit` (March blank GSTIN on the Jharkhand branch holds Maharashtra CSV and JSON for both the company-wide user and the Mumbai-only user; the hold message names no voucher; Mumbai preview does not include the other branch amount; February of the same company exports 200; the other company's March export is 200; the limited user still gets 403 on Jharkhand)
 - `TestGSTAttributionUsesSavedGSTIN` (historical GSTIN with no current branch in the state, and branch permission 403)
 - `TestGSTTwoRegistrationsPOSAndCredit` (GSTR-1 export 200 with unreviewed state credit; GSTR-3B export 409)
 - `TestGSTHandlerMonth` (January blank GSTIN holds that period; February GSTR-1 export 200; February GSTR-3B export 409 while no opening credit starts the later return)
 - `TestGSTOpeningCreditCarryForwardHold` (January unresolved voucher with February opening credit: February GSTR-1 and GSTR-3B export 200, brought-forward IGST 10.00; a February unresolved voucher then holds March GSTR-3B at 409 while March GSTR-1 stays 200)
-- `TestGSTCreditGSTINRollbackKeepsRows` (refused down from 84 to 83; state credit 100.00 and GSTIN credit 10.00 stayed; schema stayed 84)
-- `TestAccountNeedsRequestIdentity`
-- `TestLeaveTypeNeedsRequestIdentity`
-- `TestLeaveRequestNeedsRequestIdentity`
-- `TestVoucherPreflightCompanyScope`
 
 CI links belong on the pull request after the final push.
 
