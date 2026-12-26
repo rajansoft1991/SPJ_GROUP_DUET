@@ -64,13 +64,13 @@ func creditBroughtForward(q *req, tx pgx.Tx, g gstQuery) ([3]int64, error) {
 		var first *time.Time
 		if err := tx.QueryRow(q.ctx, `
 			SELECT min(d) FROM (
-			  SELECT min(invoice_date) d FROM sales_invoices WHERE status = 'posted' AND company_id = $2 AND COALESCE(gstin, '') = ANY($1) AND branch_id = ANY($3)
-			  UNION ALL SELECT min(bill_date) FROM purchase_bills WHERE status = 'posted' AND company_id = $2 AND COALESCE(gstin, '') = ANY($1) AND branch_id = ANY($3)
-			  UNION ALL SELECT min(sale_date) FROM pos_sales WHERE status = 'posted' AND company_id = $2 AND COALESCE(gstin, '') = ANY($1) AND branch_id = ANY($3)
-			  UNION ALL SELECT min(note_date) FROM notes WHERE status = 'posted' AND company_id = $2 AND COALESCE(gstin, '') = ANY($1) AND branch_id = ANY($3)
+			  SELECT min(invoice_date) d FROM sales_invoices WHERE status = 'posted' AND company_id = $2 AND COALESCE(gstin, '') = ANY($1)
+			  UNION ALL SELECT min(bill_date) FROM purchase_bills WHERE status = 'posted' AND company_id = $2 AND COALESCE(gstin, '') = ANY($1)
+			  UNION ALL SELECT min(sale_date) FROM pos_sales WHERE status = 'posted' AND company_id = $2 AND COALESCE(gstin, '') = ANY($1)
+			  UNION ALL SELECT min(note_date) FROM notes WHERE status = 'posted' AND company_id = $2 AND COALESCE(gstin, '') = ANY($1)
 			  UNION ALL SELECT min(doc_date) FROM stock_docs WHERE kind = 'transfer' AND supply_type = 'inter' AND status = 'posted' AND company_id = $2
-			                AND ((COALESCE(NULLIF(from_gstin, ''), gstin, '') = ANY($1) AND branch_id = ANY($3)) OR (COALESCE(to_gstin, '') = ANY($1) AND to_branch_id = ANY($3)))) x`,
-			g.match(), g.company, g.stateBranches).Scan(&first); err != nil {
+			                AND ((COALESCE(NULLIF(from_gstin, ''), gstin, '') = ANY($1)) OR (COALESCE(to_gstin, '') = ANY($1)))) x`,
+			g.match(), g.company).Scan(&first); err != nil {
 			return bf, err
 		}
 		if first == nil || !first.Before(g.from) {

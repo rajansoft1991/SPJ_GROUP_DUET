@@ -259,16 +259,17 @@ func TestGSTOneRegistration(t *testing.T) {
 		t.Fatalf("another company's October: %d %s", st, body)
 	}
 
-	// November: a legacy invoice with no recorded GSTIN and a Bihar invoice under the Jharkhand
-	// GSTIN. Both are listed for every registration of the company, counted nowhere, and the final
-	// output waits.
+	// November: a legacy invoice with no recorded GSTIN, and an invoice recorded under gA by a branch
+	// that is in Bihar today (it moved after posting). The legacy one is listed for every
+	// registration of the company, counted nowhere, and the final output waits; the other keeps the
+	// GSTIN it was posted under and counts in gA's return.
 	invoice(brA, "RNA1/2", 500, nil)
 	invoice(brC, "PAT1/1", 700, gA)
 	a, b = read("&gstin="+gA), read("&gstin="+gB)
-	if outward(a) != "1000.00" || outward(b) != "2000.00" {
-		t.Fatalf("a document without a known registration was counted: A %s B %s", outward(a), outward(b))
+	if outward(a) != "1700.00" || outward(b) != "2000.00" {
+		t.Fatalf("November outward: A %s (want 1700.00) B %s", outward(a), outward(b))
 	}
-	if a.Final || len(a.Exceptions) != 2 || b.Final || len(b.Exceptions) != 2 {
+	if a.Final || len(a.Exceptions) != 1 || a.Exceptions[0].Number != "RNA1/2" || b.Final || len(b.Exceptions) != 1 {
 		t.Fatalf("holds: A %v %+v, B %v %+v", a.Final, a.Exceptions, b.Final, b.Exceptions)
 	}
 	for _, q := range []string{"return=gstr1", "return=gstr3b", "return=gstr1&format=json"} {
@@ -316,11 +317,110 @@ func TestGSTOneRegistration(t *testing.T) {
 		{atF, "/export?month=2026-11&return=gstr1&format=json&gstin=" + gB, http.StatusForbidden},
 		{atF, "/?month=2026-10&gstin=" + gB, 200},
 		{atA, "/?month=2026-10&gstin=" + gA, 200},
+		{atA, "/export?month=2026-10&return=gstr1&format=json&gstin=" + gA, http.StatusConflict},
 		{atA, "/?month=2026-11&gstin=" + gA, http.StatusForbidden},
 		{atA, "/?month=2026-11&gstin=" + gB2, http.StatusForbidden},
 	} {
 		if st, body := getAs(c.who, c.path); st != c.want {
 			t.Fatalf("coverage %s: %d, want %d: %s", c.path, st, c.want, body)
 		}
+	}
+	// The clerk at Ranchi A cannot open West Bengal's KOL2/1, which has no GSTIN, yet October is
+	// held for them too: the preview counts it without naming it, and the file waits.
+	st, body := getAs(atA, "/?month=2026-10&gstin="+gA)
+	var oct report
+	if err := json.Unmarshal(body, &oct); err != nil || st != 200 {
+		t.Fatalf("clerk's October: %d %s", st, body)
+	}
+	if oct.Final || len(oct.Exceptions) != 1 || oct.Exceptions[0].Kind != "Other branches" || oct.Exceptions[0].Number != "" ||
+		!strings.Contains(oct.Exceptions[0].Reason, "1 more document") || strings.Contains(string(body), "KOL2/1") {
+		t.Fatalf("clerk's October holds: final %v %+v", oct.Final, oct.Exceptions)
+	}
+	if st, body := getAs(atA, "/export?month=2026-10&return=gstr3b&gstin="+gA); st != http.StatusConflict || strings.Contains(string(body), "KOL2/1") {
+		t.Fatalf("clerk's October export: %d %s", st, body)
+	}
+
+	// August: a branch moves to another state. Its invoice, posted in Jharkhand under gM, keeps gM
+	// and gM's return, which is listed as a historical registration; the branch's new Bihar GSTIN
+	// gets none of it.
+	gM, gMB := gstin("20AAAAA0000A4Z"), gstin("10AAAAA0000A1Z")
+	brM, locM := uuid.New(), uuid.New()
+	exec(`INSERT INTO locations (id, group_id, company_id, code, name) VALUES ($1, $2, $3, 'RNM1', 'RNM1')`, locM, group, company)
+	exec(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address, gstin)
+		VALUES ($1, $2, $3, 'RNM1', 'RNM1', 'branch', jsonb_build_object('state', 'Jharkhand'), $4)`, brM, company, locM, gM)
+	invoiceOn(company, cust, brM, "2026-08-05", "RNM1/1", 600, gM)
+	exec(`UPDATE branches SET address = jsonb_build_object('state', 'Bihar'), gstin = $1 WHERE id = $2`, gMB, brM)
+	m, mb := readM("2026-08", "&gstin="+gM), readM("2026-08", "&gstin="+gMB)
+	histM := false
+	for _, s := range m.States {
+		if s.GSTIN == gM && s.Historical && s.Code == "20" {
+			histM = true
+		}
+	}
+	if !histM || m.GSTIN != gM || outward(m) != "600.00" || !m.Final || mb.GSTIN != gMB || outward(mb) == "600.00" {
+		t.Fatalf("branch moved state: historical %v, %s %s final %v %+v; new %s %s", histM, m.GSTIN, outward(m), m.Final, m.Exceptions, mb.GSTIN, outward(mb))
+	}
+
+	// An inter-state stock transfer from Ranchi A (gA) to Kolkata 1 (gW), sent on 28 July and
+	// received on 3 August: July's gA return has it outward, August's gW return has it inward, by
+	// its receipt date and destination GSTIN. A second transfer received in August with no
+	// destination GSTIN holds August for the company, and not July.
+	var item uuid.UUID
+	exec(`INSERT INTO items (id, company_id, code, name, hsn_code, unit, gst_rate) VALUES ($1, $2, 'RITEM', 'Synthetic goods', '8418', 'NOS', 18)`, uuid.New(), company)
+	if err := pool.QueryRow(ctx, `SELECT id FROM items WHERE company_id = $1 AND code = 'RITEM'`, company).Scan(&item); err != nil {
+		t.Fatal(err)
+	}
+	transfer := func(no string, from, to uuid.UUID, fromG, toG any) {
+		t.Helper()
+		c, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Release()
+		tx, err := c.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx) //nolint:errcheck
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+			t.Fatal(err)
+		}
+		id := uuid.New()
+		if _, err := tx.Exec(ctx, `INSERT INTO stock_docs (id, company_id, kind, branch_id, to_branch_id, doc_date, status, created_by, supply_type, igst,
+			doc_no, from_gstin, to_gstin, received_at, received_date)
+			VALUES ($1, $2, 'transfer', $3, $4, '2026-07-28', 'posted', $5, 'inter', 180, $6, $7, $8, '2026-08-03 10:00+05:30', '2026-08-03')`,
+			id, company, from, to, user, no, fromG, toG); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO stock_doc_lines (doc_id, line_no, company_id, item_id, qty, value, gst_rate, igst, hsn_code)
+			VALUES ($1, 1, $2, $3, -1, 1000, 18, 180, '8418')`, id, company, item); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	transfer("RNA1/T1", brA, brD, gA, gW)
+	rawReport := func(month, gst string) string {
+		t.Helper()
+		st, body := get("/?month=" + month + "&gstin=" + gst)
+		if st != 200 {
+			t.Fatalf("report %s %s: %d %s", month, gst, st, body)
+		}
+		return string(body)
+	}
+	if jul, aug := rawReport("2026-07", gA), rawReport("2026-08", gW); !strings.Contains(jul, "180.00") || !strings.Contains(aug, "180.00") || !strings.Contains(aug, `"final":true`) {
+		t.Fatalf("transfer by dispatch and receipt: July gA %s; August gW %s", jul, aug)
+	}
+	if aug := rawReport("2026-08", gA); strings.Contains(aug, "180.00") {
+		t.Fatalf("the transfer counted in August's gA return: %s", aug)
+	}
+	transfer("RNA1/T2", brA, brD, gA, nil)
+	w8 := readM("2026-08", "&gstin="+gW)
+	if w8.Final || len(w8.Exceptions) != 1 || w8.Exceptions[0].Kind != "Stock transfer received" || w8.Exceptions[0].Number != "RNA1/T2" {
+		t.Fatalf("August with a receipt of no GSTIN: final %v %+v", w8.Final, w8.Exceptions)
+	}
+	if st, body := get("/export?month=2026-07&return=gstr1&format=json&gstin=" + gA); st != 200 {
+		t.Fatalf("July held by August's receipt: %d %s", st, body)
 	}
 }
