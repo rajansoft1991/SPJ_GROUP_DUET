@@ -14,6 +14,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/codes"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/tax"
 )
 
@@ -375,12 +376,44 @@ func (h *Handler) createBOM(w http.ResponseWriter, r *http.Request) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", bad)
 		return
 	}
+	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
+	if err != nil {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+			"idempotencyKey": "This bill of materials needs a safe request identity. Reload the page and try again.",
+		})
+		return
+	}
+	key := &k
 	id, err := uuid.NewV7()
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
+	status := http.StatusCreated
 	err = h.companyTx(q, resBOM, authz.Create, func(tx pgx.Tx) error {
+		held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+		if err != nil {
+			return err
+		}
+		if held {
+			replay, err := idem.Load(q.ctx, tx, q.company, *key)
+			if err != nil {
+				return err
+			}
+			if replay == "" {
+				return errors.New("the earlier bill of materials left no answer")
+			}
+			parsed, err := uuid.Parse(replay)
+			if err != nil {
+				return err
+			}
+			id = parsed
+			if err := tx.QueryRow(q.ctx, `SELECT code FROM boms WHERE id = $1`, id).Scan(&p.code); err != nil {
+				return err
+			}
+			status = http.StatusOK
+			return errReplay
+		}
 		if !q.seesCost() {
 			p.overhead = 0
 		}
@@ -393,7 +426,7 @@ func (h *Handler) createBOM(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		_, err := tx.Exec(q.ctx, `INSERT INTO boms (id, company_id, code, name, item_id, output_qty, overhead, notes, is_active, created_by)
+		_, err = tx.Exec(q.ctx, `INSERT INTO boms (id, company_id, code, name, item_id, output_qty, overhead, notes, is_active, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6::bigint / 1000.0, $7::bigint / 100.0, $8, $9, $10)`,
 			id, q.company, p.code, p.name, p.item, p.output, p.overhead, p.notes, p.active, q.p.UserID)
 		if err != nil {
@@ -403,13 +436,17 @@ func (h *Handler) createBOM(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		q.audit(tx, "manufacturing.bom_created", "bom", id.String(), p.details())
-		return nil
+		return idem.Save(q.ctx, tx, q.company, *key, id.String())
 	})
+	if errors.Is(err, errReplay) {
+		httpx.JSON(w, status, map[string]any{"id": id, "code": p.code})
+		return
+	}
 	if err != nil {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "code": p.code})
+	httpx.JSON(w, status, map[string]any{"id": id, "code": p.code})
 }
 
 func (h *Handler) updateBOM(w http.ResponseWriter, r *http.Request) {
