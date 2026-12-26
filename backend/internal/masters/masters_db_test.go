@@ -147,7 +147,7 @@ func newWorld(t *testing.T) *world {
 
 func needsRequestIdentity(path string) bool {
 	p := strings.Split(path, "?")[0]
-	for _, suffix := range []string{"/inventory/adjustments", "/inventory/transfers", "/manufacturing/boms"} {
+	for _, suffix := range []string{"/inventory/adjustments", "/inventory/transfers", "/manufacturing/boms", "/inventory/items"} {
 		if strings.HasSuffix(p, suffix) {
 			return true
 		}

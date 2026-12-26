@@ -11,6 +11,7 @@ import { EmptyState, FormDialog, Select, Switch, Table, TD, TH, THead, TR } from
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { fieldErrors, formError, Loaded, Pager, SalesPage, Segmented, useDebounced } from "./shared";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { CustomerImportButton } from "./customer-import";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
@@ -178,6 +179,7 @@ export function CustomerDialog({
   onSaved?: (c: PickedCustomer) => void;
 }) {
   const { call, refresh } = useSalesCall();
+  const identity = useRequestIdentity();
   const [code, setCode] = useState(customer?.code ?? "");
   const [name, setName] = useState(customer?.name ?? "");
   const [gstin, setGstin] = useState(customer?.gstin ?? "");
@@ -191,9 +193,10 @@ export function CustomerDialog({
   const save = useMutation({
     mutationFn: () => {
       const body = { name, gstin, stateCode, address, email, phone, creditDays: Number(creditDays) || 0 };
+      if (!customer) assertRequestIdentity(true, identity.key);
       return customer
         ? call<void>(`customers/${customer.id}`, "PUT", { ...body, isActive }).then(() => ({ id: customer.id }))
-        : call<{ id: string }>("customers", "POST", { ...body, code });
+        : call<{ id: string }>("customers", "POST", { ...body, code }, { "Idempotency-Key": identity.key });
     },
     onSuccess: ({ id }) => {
       toast.success(customer ? `${name} saved.` : `${name} added.`);
