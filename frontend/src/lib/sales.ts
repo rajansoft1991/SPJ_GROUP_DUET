@@ -1,9 +1,20 @@
 "use client";
 
+import type { UnitQty } from "@/lib/documents";
 import type { BusinessTypeOption } from "./form-context";
 import type { EInvoicePrint } from "./einvoice";
 import type { EWayBillPrint } from "./ewaybill";
-import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State, type CallOpts, type QueryOpts } from "./documents";
+import {
+  useModuleCall,
+  useModuleQuery,
+  type Address,
+  type DocumentStatus,
+  type PaymentStatus,
+  type Settlement,
+  type State,
+  type CallOpts,
+  type QueryOpts,
+} from "./documents";
 
 export * from "./documents";
 
@@ -27,7 +38,15 @@ export type Customer = {
   billed: string;
 };
 
-export type CustomersResponse = { items: Customer[]; total: number; page: number; pageSize: number; canCreate: boolean; canEdit: boolean; canImport?: boolean };
+export type CustomersResponse = {
+  items: Customer[];
+  total: number;
+  page: number;
+  pageSize: number;
+  canCreate: boolean;
+  canEdit: boolean;
+  canImport?: boolean;
+};
 
 export type InvoiceStatus = DocumentStatus;
 
@@ -47,6 +66,11 @@ export type InvoiceRow = {
   /** Still owed: total less what receipts settle. */
   balance: string;
   paymentStatus: PaymentStatus;
+  /** DUET-FIX 11: quantity per unit, from the server. */
+  quantity?: UnitQty[];
+  /** DUET-FIX 11: who last edited it; null when never edited. */
+  updatedBy?: string | null;
+  updatedAt?: string | null;
 };
 
 export type InvoicesResponse = {
@@ -61,7 +85,12 @@ export type InvoicesResponse = {
   can: { create: boolean; download: boolean; import: boolean };
 };
 
-export type InvoiceEmail = { to: string[]; cc: string[]; sentBy: string; sentAt: string };
+export type InvoiceEmail = {
+  to: string[];
+  cc: string[];
+  sentBy: string;
+  sentAt: string;
+};
 
 /** One invoice found in an import file. */
 export type ImportedInvoice = {
@@ -157,18 +186,45 @@ export type Invoice = {
   cancelReason: string | null;
   /** Times the approved invoice was sent by email from the server, newest first. */
   emails: InvoiceEmail[];
-  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; email: boolean; receive: boolean; note: boolean };
+  can: {
+    edit: boolean;
+    delete: boolean;
+    approve: boolean;
+    cancel: boolean;
+    print: boolean;
+    email: boolean;
+    receive: boolean;
+    note: boolean;
+  };
 };
 
 export type PrintResponse = {
   invoice: Invoice;
-  company: { legalName: string; gstin: string; address: Record<string, string>; currency: string };
-  branch: { name: string; address: Record<string, string>; stateCode: string; state: string };
+  company: {
+    legalName: string;
+    gstin: string;
+    address: Record<string, string>;
+    currency: string;
+  };
+  branch: {
+    name: string;
+    address: Record<string, string>;
+    stateCode: string;
+    state: string;
+  };
   einvoice?: EInvoicePrint | null;
   ewaybill?: EWayBillPrint | null;
 };
 
-export type BranchOption = { id: string; code: string; name: string; stateCode: string; canCreate: boolean; canEdit: boolean; types: string[] };
+export type BranchOption = {
+  id: string;
+  code: string;
+  name: string;
+  stateCode: string;
+  canCreate: boolean;
+  canEdit: boolean;
+  types: string[];
+};
 export type InvoiceOptions = {
   branches: BranchOption[];
   businessTypes: BusinessTypeOption[];
@@ -179,7 +235,15 @@ export type InvoiceOptions = {
   today: string;
 };
 
-export type ItemOption = { id: string; code: string; name: string; hsn: string; unit: string; rate: string; gstRate: string };
+export type ItemOption = {
+  id: string;
+  code: string;
+  name: string;
+  hsn: string;
+  unit: string;
+  rate: string;
+  gstRate: string;
+};
 
 // ---------- Data hooks ----------
 

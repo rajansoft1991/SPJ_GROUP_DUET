@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/exportcap"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/listcols"
 	"spjerp/internal/tax"
 )
 
@@ -333,6 +334,10 @@ type journalRow struct {
 	CreatedBy string     `json:"createdBy"`
 	// VoucherType is JV or CT for a manual entry (CONTRA-01); JV for every posting.
 	VoucherType string `json:"voucherType"`
+	// DUET-FIX 11: when it was made and who last changed it (nil when never changed). No quantity.
+	CreatedAt time.Time  `json:"createdAt"`
+	UpdatedBy *string    `json:"updatedBy"`
+	UpdatedAt *time.Time `json:"updatedAt"`
 }
 
 var journalSorts = map[string]string{
@@ -390,11 +395,12 @@ func (h *Handler) listJournals(w http.ResponseWriter, r *http.Request) {
 		rows, err = tx.Query(q.ctx, `
 			SELECT x.id, x.entry_no, x.status, to_char(x.entry_date, 'YYYY-MM-DD'), x.source, x.source_id,
 			       COALESCE(b.id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(b.code, 'CO'), COALESCE(b.name, 'Company common'), tb.id, tb.code, tb.name, x.narration, COALESCE(x.reference, ''), x.total::text,
-			       x.reversal_of IS NOT NULL, u.full_name, x.voucher_type
+			       x.reversal_of IS NOT NULL, u.full_name, x.voucher_type, x.created_at, uu.full_name, x.updated_at
 			  FROM journal_entries x
 			  LEFT JOIN branches b ON b.id = x.branch_id
 			  LEFT JOIN branches tb ON tb.id = x.to_branch_id
 			  JOIN users u ON u.id = x.created_by
+			  LEFT JOIN users uu ON uu.id = x.updated_by
 			 WHERE `+journalWhere+` AND ($6 = '' OR x.status = $6)
 			 ORDER BY `+order+` LIMIT `+strconv.Itoa(size)+` OFFSET `+strconv.Itoa((page-1)*size), append(f.args(), f.status)...)
 		if err != nil {
@@ -405,7 +411,7 @@ func (h *Handler) listJournals(w http.ResponseWriter, r *http.Request) {
 			var toID *uuid.UUID
 			var toCode, toName *string
 			err := row.Scan(&x.ID, &x.Number, &x.Status, &x.Date, &x.Source, &x.SourceID, &x.Branch.ID, &x.Branch.Code, &x.Branch.Name,
-				&toID, &toCode, &toName, &x.Narration, &x.Reference, &x.Total, &x.Reversal, &x.CreatedBy, &x.VoucherType)
+				&toID, &toCode, &toName, &x.Narration, &x.Reference, &x.Total, &x.Reversal, &x.CreatedBy, &x.VoucherType, &x.CreatedAt, &x.UpdatedBy, &x.UpdatedAt)
 			if toID != nil {
 				x.ToBranch = &ref{ID: *toID, Code: *toCode, Name: *toName}
 			}
@@ -441,13 +447,16 @@ func (h *Handler) exportJournals(w http.ResponseWriter, r *http.Request) {
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 	cw := tax.NewCSVWriter(&buf)
-	_ = cw.Write([]string{"Date", "Number", "Type", "Status", "Branch", "Narration", "Account code", "Account", "Party", "Debit", "Credit", "Line note"})
+	_ = cw.Write([]string{"Date", "Number", "Type", "Status", "Branch", "Narration", "Account code", "Account", "Party", "Debit", "Credit", "Line note",
+		"Created by", "Created at", "Updated by", "Updated at"})
 	n := 0
 	err := h.tx(q, resJournal, authz.Download, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
 			SELECT to_char(x.entry_date, 'YYYY-MM-DD'), COALESCE(x.entry_no, ''), CASE x.voucher_type WHEN 'CT' THEN 'contra' WHEN 'RF' THEN 'refund' ELSE x.source END, x.status, x.reversal_of IS NOT NULL, COALESCE(lb.name, 'Company common'),
-			       x.narration, a.code, a.name, COALESCE(c.name, s.name, ''), l.debit::text, l.credit::text, COALESCE(l.narration, '')
+			       x.narration, a.code, a.name, COALESCE(c.name, s.name, ''), l.debit::text, l.credit::text, COALESCE(l.narration, ''),
+			       `+listcols.Audit("x")+`
 			  FROM journal_entries x
+			  JOIN users cu ON cu.id = x.created_by LEFT JOIN users uu ON uu.id = x.updated_by
 			  JOIN journal_lines l ON l.entry_id = x.id
 			  JOIN accounts a ON a.id = l.account_id
 			  LEFT JOIN branches lb ON lb.id = l.branch_id
@@ -461,8 +470,10 @@ func (h *Handler) exportJournals(w http.ResponseWriter, r *http.Request) {
 		defer rows.Close()
 		for rows.Next() {
 			var date, num, source, status, branch, narr, code, name, party, dr, cr, note string
+			made := make([]string, 4)
 			var reversal bool
-			if err := rows.Scan(&date, &num, &source, &status, &reversal, &branch, &narr, &code, &name, &party, &dr, &cr, &note); err != nil {
+			if err := rows.Scan(&date, &num, &source, &status, &reversal, &branch, &narr, &code, &name, &party, &dr, &cr, &note,
+				&made[0], &made[1], &made[2], &made[3]); err != nil {
 				return err
 			}
 			label := map[string]string{"draft": "Draft", "posted": "Posted", "cancelled": "Cancelled"}[status]
@@ -472,8 +483,8 @@ func (h *Handler) exportJournals(w http.ResponseWriter, r *http.Request) {
 			if note == party {
 				note = ""
 			}
-			_ = cw.Write([]string{date, num, sourceLabels[source], label, branch, tax.SafeCell(narr), tax.SafeCell(code), tax.SafeCell(name),
-				tax.SafeCell(party), blankZero(dr), blankZero(cr), tax.SafeCell(note)})
+			_ = cw.Write(append([]string{date, num, sourceLabels[source], label, branch, tax.SafeCell(narr), tax.SafeCell(code), tax.SafeCell(name),
+				tax.SafeCell(party), blankZero(dr), blankZero(cr), tax.SafeCell(note)}, safeCells(made)...))
 			n++
 			if n > exportLimit {
 				return exportcap.ErrTooLarge

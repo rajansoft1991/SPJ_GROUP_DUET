@@ -1,20 +1,59 @@
 "use client";
 
+import {
+  ChangedCell,
+  ChangedHead,
+  QtyCell,
+  QtyHead,
+} from "@/components/documents/list-columns";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, ArrowUpDown, ClipboardList, Download, Plus, Search, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  ClipboardList,
+  Download,
+  Plus,
+  Search,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { downloadFile, formatAmount, ORDER_KINDS, orderHref, useOrders, type OrderKindKey, type OrdersResponse, type OrderTab } from "@/lib/orders";
+import {
+  downloadFile,
+  formatAmount,
+  ORDER_KINDS,
+  orderHref,
+  useOrders,
+  type OrderKindKey,
+  type OrdersResponse,
+  type OrderTab,
+} from "@/lib/orders";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
-import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
+import {
+  EmptyState,
+  Select,
+  Table,
+  TD,
+  TH,
+  THead,
+  TR,
+} from "@/components/ui/controls";
 import { Badge, Card } from "@/components/ui/display";
 import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { formatDate, Loaded, OrderPage, Pager, Segmented, StatusBadge } from "./shared";
+import {
+  formatDate,
+  Loaded,
+  OrderPage,
+  Pager,
+  Segmented,
+  StatusBadge,
+} from "./shared";
 import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
 
 export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
@@ -46,16 +85,28 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
   };
 
   const period = usePeriod(get, company.fiscalYearStart);
-  const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, sort, page: String(page) });
+  const query = new URLSearchParams({
+    status,
+    q: get("q"),
+    from: period.from,
+    to: period.to,
+    sort,
+    page: String(page),
+  });
   if (!branchId && get("branch")) query.set("branch", get("branch"));
-  const list = useOrders<OrdersResponse>(k, `?${query}`, { keepPrevious: true });
+  const list = useOrders<OrdersResponse>(k, `?${query}`, {
+    keepPrevious: true,
+  });
 
   const exportCsv = useMutation({
     mutationFn: () => {
       const p = new URLSearchParams(query);
       p.delete("page");
       p.delete("sort");
-      return downloadFile(`/c/${companyId}/${k.module}/${k.path}/export?${p}`, branchId);
+      return downloadFile(
+        `/c/${companyId}/${k.module}/${k.path}/export?${p}`,
+        branchId,
+      );
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -63,7 +114,13 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
   const filtered = !!(get("q") || period.from || period.to || get("branch"));
   const counts = list.data?.counts;
   const sortTH = (field: keyof typeof SORTABLE, className?: string) => (
-    <SortTH field={field} label={field === "party" ? k.party : SORTABLE[field]} sort={sort} onSort={(s) => setParams({ sort: s })} className={className} />
+    <SortTH
+      field={field}
+      label={field === "party" ? k.party : SORTABLE[field]}
+      sort={sort}
+      onSort={(s) => setParams({ sort: s })}
+      className={className}
+    />
   );
 
   return (
@@ -74,13 +131,20 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
       actions={
         <>
           {list.data?.can.download && (
-            <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
+            <Button
+              variant="outline"
+              loading={exportCsv.isPending}
+              onClick={() => exportCsv.mutate()}
+            >
               <Download />
               Export
             </Button>
           )}
           {list.data?.can.create && (
-            <Link href={href(orderHref(k, "new"))} className={buttonClass("primary")}>
+            <Link
+              href={href(orderHref(k, "new"))}
+              className={buttonClass("primary")}
+            >
               <Plus />
               New {k.noun}
             </Link>
@@ -98,13 +162,19 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
             { value: "draft", label: "Drafts", count: counts?.draft },
             { value: "open", label: "Open", count: counts?.open },
             { value: "converted", label: "Done", count: counts?.converted },
-            { value: "cancelled", label: "Cancelled", count: counts?.cancelled },
+            {
+              value: "cancelled",
+              label: "Cancelled",
+              count: counts?.cancelled,
+            },
           ]}
         />
         {list.data && (status === "" || status === "open") && (
           <p className="text-sm text-muted-foreground">
             Open value{filtered ? " (filtered)" : ""}:{" "}
-            <span className="font-semibold tabular-nums text-foreground">₹{formatAmount(list.data.openValue)}</span>
+            <span className="font-semibold tabular-nums text-foreground">
+              ₹{formatAmount(list.data.openValue)}
+            </span>
           </p>
         )}
       </div>
@@ -123,9 +193,18 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
+            <PeriodFilter
+              period={period}
+              fyStart={company.fiscalYearStart}
+              setParams={setParams}
+            />
             {!branchId && company.branches.length > 1 && (
-              <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
+              <Select
+                aria-label="Branch"
+                className="w-44 [&_select]:h-9"
+                value={get("branch")}
+                onChange={(e) => setParams({ branch: e.target.value })}
+              >
                 <option value="">All branches</option>
                 {company.branches.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -153,11 +232,25 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
         <Loaded query={list} rows={8}>
           {(data) =>
             data.items.length === 0 ? (
-              <EmptyState icon={<ClipboardList />} title={filtered || status ? `No ${k.noun} matches these filters` : `No ${k.title.toLowerCase()} yet`}>
-                {!filtered && !status && data.can.create && `Make your first one with New ${k.noun}.`}
+              <EmptyState
+                icon={<ClipboardList />}
+                title={
+                  filtered || status
+                    ? `No ${k.noun} matches these filters`
+                    : `No ${k.title.toLowerCase()} yet`
+                }
+              >
+                {!filtered &&
+                  !status &&
+                  data.can.create &&
+                  `Make your first one with New ${k.noun}.`}
               </EmptyState>
             ) : (
-              <div className={cn(list.isPlaceholderData && "opacity-60 transition-opacity")}>
+              <div
+                className={cn(
+                  list.isPlaceholderData && "opacity-60 transition-opacity",
+                )}
+              >
                 <Table>
                   <THead>
                     <tr>
@@ -169,6 +262,8 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
                       <TH className="text-right">GST</TH>
                       {sortTH("total", "text-right")}
                       <TH>Status</TH>
+                      <QtyHead />
+                      <ChangedHead />
                     </tr>
                   </THead>
                   <tbody>
@@ -177,14 +272,25 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
                       return (
                         <TR
                           key={o.id}
-                          className={cn("cursor-pointer hover:bg-hover/60", o.status === "cancelled" && "text-muted-foreground")}
+                          className={cn(
+                            "cursor-pointer hover:bg-hover/60",
+                            o.status === "cancelled" && "text-muted-foreground",
+                          )}
                           onClick={(e) => {
-                            if (!(e.target as HTMLElement).closest("a")) router.push(link);
+                            if (!(e.target as HTMLElement).closest("a"))
+                              router.push(link);
                           }}
                         >
                           <TD className="whitespace-nowrap">
-                            <Link href={link} className="font-medium hover:underline">
-                              {o.number ?? <span className="text-muted-foreground">Draft</span>}
+                            <Link
+                              href={link}
+                              className="font-medium hover:underline"
+                            >
+                              {o.number ?? (
+                                <span className="text-muted-foreground">
+                                  Draft
+                                </span>
+                              )}
                             </Link>
                           </TD>
                           <TD className="whitespace-nowrap tabular-nums">
@@ -195,24 +301,43 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
                           </TD>
                           <TD>
                             <div className="font-medium">{o.party}</div>
-                            {o.gstin && <code className="text-[0.75rem] text-muted-foreground">{o.gstin}</code>}
+                            {o.gstin && (
+                              <code className="text-[0.75rem] text-muted-foreground">
+                                {o.gstin}
+                              </code>
+                            )}
                           </TD>
                           <TD className="text-[0.8125rem]">{o.branch.name}</TD>
-                          <TD className="text-right tabular-nums">{formatAmount(o.subtotal)}</TD>
-                          <TD className="text-right tabular-nums">{formatAmount(o.tax)}</TD>
-                          <TD className="text-right font-medium tabular-nums">₹{formatAmount(o.total)}</TD>
+                          <TD className="text-right tabular-nums">
+                            {formatAmount(o.subtotal)}
+                          </TD>
+                          <TD className="text-right tabular-nums">
+                            {formatAmount(o.tax)}
+                          </TD>
+                          <TD className="text-right font-medium tabular-nums">
+                            ₹{formatAmount(o.total)}
+                          </TD>
                           <TD>
                             <span className="flex flex-wrap gap-1">
                               <StatusBadge status={o.status} />
-                              {o.converted && <Badge tone="success">{k.next.noun} made</Badge>}
+                              {o.converted && (
+                                <Badge tone="success">{k.next.noun} made</Badge>
+                              )}
                             </span>
                           </TD>
+                          <QtyCell quantity={o.quantity} />
+                          <ChangedCell by={o.updatedBy} at={o.updatedAt} />
                         </TR>
                       );
                     })}
                   </tbody>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
+                <Pager
+                  page={data.page}
+                  pageSize={data.pageSize}
+                  total={data.total}
+                  onPage={(p) => setParams({ page: String(p) }, true)}
+                />
               </div>
             )
           }
@@ -222,7 +347,12 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
   );
 }
 
-const SORTABLE = { number: "Number", date: "Date", party: "Party", total: "Total" } as const;
+const SORTABLE = {
+  number: "Number",
+  date: "Date",
+  party: "Party",
+  total: "Total",
+} as const;
 
 function SortTH({
   field,
@@ -241,10 +371,16 @@ function SortTH({
   const desc = sort.startsWith("-");
   const Icon = !active ? ArrowUpDown : desc ? ArrowDown : ArrowUp;
   return (
-    <TH className={className} aria-sort={active ? (desc ? "descending" : "ascending") : "none"}>
+    <TH
+      className={className}
+      aria-sort={active ? (desc ? "descending" : "ascending") : "none"}
+    >
       <button
         type="button"
-        className={cn("inline-flex items-center gap-1 uppercase hover:text-foreground", active && "text-foreground")}
+        className={cn(
+          "inline-flex items-center gap-1 uppercase hover:text-foreground",
+          active && "text-foreground",
+        )}
         onClick={() => onSort(active && !desc ? `-${field}` : field)}
       >
         {label}

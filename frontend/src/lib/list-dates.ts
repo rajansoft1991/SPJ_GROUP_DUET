@@ -65,7 +65,10 @@ function quarterOf(month: number): 1 | 2 | 3 | 4 {
   return 4;
 }
 
-function quarterRange(fy: number, q: 1 | 2 | 3 | 4): { from: string; to: string } {
+function quarterRange(
+  fy: number,
+  q: 1 | 2 | 3 | 4,
+): { from: string; to: string } {
   if (q === 1) return { from: iso(fy, 4, 1), to: iso(fy, 6, 30) };
   if (q === 2) return { from: iso(fy, 7, 1), to: iso(fy, 9, 30) };
   if (q === 3) return { from: iso(fy, 10, 1), to: iso(fy, 12, 31) };
@@ -81,20 +84,26 @@ function clipToToday(to: string, today: string): string {
 }
 
 /** Resolve a Master or Voucher list date choice. Missing choice is Current Quarter. */
-export function resolveListDates(input: { range?: string; from?: string; to?: string }, now = new Date()): ListDates {
+export function resolveListDates(
+  input: { range?: string; from?: string; to?: string },
+  now = new Date(),
+): ListDates {
   const today = todayIST(now);
   const { y, m } = parts(today);
   const fy = fyStartYear(today);
   const q = quarterOf(m);
   const raw = (input.range || "").trim() as ListDatePreset | "";
-  const preset: ListDatePreset = LIST_DATE_PRESETS.includes(raw as ListDatePreset)
+  const preset: ListDatePreset = LIST_DATE_PRESETS.includes(
+    raw as ListDatePreset,
+  )
     ? (raw as ListDatePreset)
     : input.from || input.to
       ? "custom"
       : "current_quarter";
 
   if (preset === "all") return { preset, from: "", to: "" };
-  if (preset === "custom") return { preset, from: input.from || "", to: input.to || "" };
+  if (preset === "custom")
+    return { preset, from: input.from || "", to: input.to || "" };
 
   let from = "";
   let to = "";
@@ -144,9 +153,15 @@ export function resolveListDates(input: { range?: string; from?: string; to?: st
   return { preset, from, to };
 }
 
-export function listDateParams(dates: ListDates): { range: string; from: string; to: string } {
-  if (dates.preset === "current_quarter") return { range: "", from: "", to: "" };
+export function listDateParams(dates: ListDates): {
+  range: string;
+  from: string;
+  to: string;
+} {
+  if (dates.preset === "current_quarter")
+    return { range: "", from: "", to: "" };
   if (dates.preset === "all") return { range: "all", from: "", to: "" };
-  if (dates.preset === "custom") return { range: "custom", from: dates.from, to: dates.to };
+  if (dates.preset === "custom")
+    return { range: "custom", from: dates.from, to: dates.to };
   return { range: dates.preset, from: "", to: "" };
 }

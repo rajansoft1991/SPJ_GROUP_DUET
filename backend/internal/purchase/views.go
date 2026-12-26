@@ -15,6 +15,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/listbranch"
+	"spjerp/internal/listcols"
 	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
 )
@@ -353,6 +354,11 @@ type billRow struct {
 	Balance           string    `json:"balance"`
 	PaymentStatus     string    `json:"paymentStatus"`
 	CreatedBy         string    `json:"createdBy"`
+	// DUET-FIX 11: quantity per unit, and who last changed it (nil when never changed).
+	Quantity  []listcols.UnitQty `json:"quantity"`
+	CreatedAt time.Time          `json:"createdAt"`
+	UpdatedBy *string            `json:"updatedBy"`
+	UpdatedAt *time.Time         `json:"updatedAt"`
 }
 
 var sorts = map[string]string{
@@ -414,8 +420,9 @@ func (h *Handler) listBills(w http.ResponseWriter, r *http.Request) {
 			       p.supplier->>'name', COALESCE(p.supplier->>'gstin', ''), p.supplier_invoice_no,
 			       to_char(p.supplier_invoice_date, 'YYYY-MM-DD'), b.id, b.code, b.name, p.reverse_charge,
 			       p.subtotal::text, (p.cgst + p.sgst + p.igst)::text, p.total::text, u.full_name,
-			       GREATEST(p.total - p.amount_paid - p.amount_credited, 0)::text, (p.total * 100)::bigint, ((p.amount_paid + p.amount_credited) * 100)::bigint
-			  FROM purchase_bills p JOIN branches b ON b.id = p.branch_id JOIN users u ON u.id = p.created_by
+			       GREATEST(p.total - p.amount_paid - p.amount_credited, 0)::text, (p.total * 100)::bigint, ((p.amount_paid + p.amount_credited) * 100)::bigint,
+			       p.created_at, uu.full_name, p.updated_at, `+listcols.QtyByUnit("purchase_bill_lines l", "bill_id", "p", "l.quantity", "l.unit")+`
+			  FROM purchase_bills p JOIN branches b ON b.id = p.branch_id JOIN users u ON u.id = p.created_by LEFT JOIN users uu ON uu.id = p.updated_by
 			 WHERE `+listWhere+` AND ($7 = '' OR p.status = $7)
 			 ORDER BY `+order+` LIMIT `+strconv.Itoa(size)+` OFFSET `+strconv.Itoa((page-1)*size), args...)
 		if err != nil {
@@ -426,7 +433,7 @@ func (h *Handler) listBills(w http.ResponseWriter, r *http.Request) {
 			var total, paid int64
 			err := row.Scan(&x.ID, &x.Number, &x.Status, &x.BillDate, &x.DueDate, &x.Supplier, &x.GSTIN, &x.SupplierInvoiceNo,
 				&x.SupplierInvDate, &x.Branch.ID, &x.Branch.Code, &x.Branch.Name, &x.ReverseCharge, &x.Subtotal, &x.Tax, &x.Total,
-				&x.CreatedBy, &x.Balance, &total, &paid)
+				&x.CreatedBy, &x.Balance, &total, &paid, &x.CreatedAt, &x.UpdatedBy, &x.UpdatedAt, &x.Quantity)
 			x.PaymentStatus = ledger.PaymentStatus(x.Status, total, paid)
 			return x, err
 		})

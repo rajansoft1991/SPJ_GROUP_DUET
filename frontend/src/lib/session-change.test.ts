@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { announceSessionChange, watchSessionChange } from "./session-change";
 
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 it("forgets an old tab on a user change and does not loop on its own login or unrelated settings", () => {
   vi.stubGlobal("BroadcastChannel", undefined);
@@ -28,7 +30,9 @@ it("checks a frozen tab even if it missed sign-out and the following login", () 
   const stop = watchSessionChange(clear);
   try {
     localStorage.setItem("spj-session-change", "replacement");
-    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
     expect(clear).toHaveBeenCalledTimes(1);
   } finally {
     stop();
@@ -36,8 +40,18 @@ it("checks a frozen tab even if it missed sign-out and the following login", () 
 });
 
 it("invalidates a peer through messaging when storage writes failed", () => {
-  const peer = { close: vi.fn(), onmessage: null as null | ((e: MessageEvent) => void) };
-  vi.stubGlobal("BroadcastChannel", class { constructor() { return peer; } });
+  const peer = {
+    close: vi.fn(),
+    onmessage: null as null | ((e: MessageEvent) => void),
+  };
+  vi.stubGlobal(
+    "BroadcastChannel",
+    class {
+      constructor() {
+        return peer;
+      }
+    },
+  );
   const clear = vi.fn();
   const stop = watchSessionChange(clear);
   try {

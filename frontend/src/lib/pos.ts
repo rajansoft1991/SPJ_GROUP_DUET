@@ -1,9 +1,16 @@
 "use client";
 
+import type { UnitQty } from "@/lib/documents";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { api } from "./api";
-import { GST_START, mulDiv, parseFixed, useModuleQuery, usesGST } from "./documents";
+import {
+  GST_START,
+  mulDiv,
+  parseFixed,
+  useModuleQuery,
+  usesGST,
+} from "./documents";
 import { useCompany } from "@/components/shell/context";
 import type { EInvoicePrint } from "./einvoice";
 
@@ -101,9 +108,15 @@ export type Sale = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
+  /** DUET-FIX 11: quantity per unit, from the server. */
+  quantity?: UnitQty[];
 };
 
-export type SessionResponse = { session: Session; sales: Sale[]; can: SessionCan };
+export type SessionResponse = {
+  session: Session;
+  sales: Sale[];
+  can: SessionCan;
+};
 
 export type SalesResponse = {
   sales: (Sale & { can: SaleCan })[];
@@ -137,7 +150,14 @@ export type SaleLine = {
   returnedTotal: string;
 };
 
-export type StoreHeader = { name: string; address: string; gstin: string; phone: string; state: string; stateCode: string };
+export type StoreHeader = {
+  name: string;
+  address: string;
+  gstin: string;
+  phone: string;
+  state: string;
+  stateCode: string;
+};
 
 export type SaleResponse = {
   sale: Sale;
@@ -150,7 +170,12 @@ export type SaleResponse = {
 };
 
 /** storeStates gives the GST state of each session's store, by branch id. */
-export type CounterResponse = { sessions: Session[]; openBranches: BranchRef[]; today: string; storeStates: Record<string, string> };
+export type CounterResponse = {
+  sessions: Session[];
+  openBranches: BranchRef[];
+  today: string;
+  storeStates: Record<string, string>;
+};
 
 export type ReturnStatus = "posted" | "cancelled";
 export type ReturnCan = { cancel: boolean; print: boolean };
@@ -190,6 +215,8 @@ export type CounterReturn = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
+  /** DUET-FIX 11: quantity per unit, from the server. */
+  quantity?: UnitQty[];
 };
 
 export type ReturnLine = {
@@ -221,17 +248,45 @@ export type ReturnsResponse = {
   branches: BranchRef[];
 };
 
-export type ReturnResponse = { return: CounterReturn; lines: ReturnLine[]; can: ReturnCan; company: StoreHeader; entryId: string | null };
+export type ReturnResponse = {
+  return: CounterReturn;
+  lines: ReturnLine[];
+  can: ReturnCan;
+  company: StoreHeader;
+  entryId: string | null;
+};
 
-export const RETURN_STATUS_LABEL: Record<ReturnStatus, string> = { posted: "Paid back", cancelled: "Cancelled" };
+export const RETURN_STATUS_LABEL: Record<ReturnStatus, string> = {
+  posted: "Paid back",
+  cancelled: "Cancelled",
+};
 
 /** An item at the counter: the price includes GST. onHand is null for services. */
-export type CounterItem = { id: string; code: string; name: string; hsn: string; unit: string; kind: string; gstRate: string; price: string; onHand: string | null };
+export type CounterItem = {
+  id: string;
+  code: string;
+  name: string;
+  hsn: string;
+  unit: string;
+  kind: string;
+  gstRate: string;
+  price: string;
+  onHand: string | null;
+};
 
-export const SALE_STATUS_LABEL: Record<SaleStatus, string> = { posted: "Paid", cancelled: "Cancelled" };
-export const SALE_TONE: Record<SaleStatus, "success" | "outline"> = { posted: "success", cancelled: "outline" };
+export const SALE_STATUS_LABEL: Record<SaleStatus, string> = {
+  posted: "Paid",
+  cancelled: "Cancelled",
+};
+export const SALE_TONE: Record<SaleStatus, "success" | "outline"> = {
+  posted: "success",
+  cancelled: "outline",
+};
 
-export function usePOS<T>(path: string, opts: { enabled?: boolean; keepPrevious?: boolean } = {}) {
+export function usePOS<T>(
+  path: string,
+  opts: { enabled?: boolean; keepPrevious?: boolean } = {},
+) {
   return useModuleQuery<T>("pos", path, opts);
 }
 
@@ -240,11 +295,17 @@ export function usePOSCall() {
   const { companyId, branchId } = useCompany();
   const qc = useQueryClient();
   const call = useCallback(
-    <T,>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown) => api<T>(`/c/${companyId}/pos/${path}`, { method, body, branchId }),
+    <T>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown) =>
+      api<T>(`/c/${companyId}/pos/${path}`, { method, body, branchId }),
     [companyId, branchId],
   );
   const refresh = useCallback(
-    () => Promise.all(["pos", "inventory", "finance"].map((m) => qc.invalidateQueries({ queryKey: [m, companyId] }))),
+    () =>
+      Promise.all(
+        ["pos", "inventory", "finance"].map((m) =>
+          qc.invalidateQueries({ queryKey: [m, companyId] }),
+        ),
+      ),
     [qc, companyId],
   );
   return { call, refresh };
@@ -252,7 +313,13 @@ export function usePOSCall() {
 
 const N = (n: number) => BigInt(n);
 
-export type LineMath = { total: bigint; taxable: bigint; cgst: bigint; sgst: bigint; igst: bigint };
+export type LineMath = {
+  total: bigint;
+  taxable: bigint;
+  cgst: bigint;
+  sgst: bigint;
+  igst: bigint;
+};
 
 /**
  * The same arithmetic as the server: the line total is quantity × the tax-inclusive price less the
@@ -261,15 +328,36 @@ export type LineMath = { total: bigint; taxable: bigint; cgst: bigint; sgst: big
  * paisa. Before that day intra-state tax is VAT, stored in CGST, and inter-state tax is CST, stored
  * in IGST. All in paise. Null when an input is not a valid number.
  */
-export function lineMath(qty: string, price: string, discountPct: string, gstRate: string, inter = false, date = GST_START): LineMath | null {
-  const q = parseFixed(qty, 3), p = parseFixed(price, 2), d = discountPct.trim() === "" ? N(0) : parseFixed(discountPct, 2), r = parseFixed(gstRate, 2);
-  if (q === null || p === null || d === null || r === null || q <= N(0) || p < N(0) || d < N(0) || d > N(10000)) return null;
+export function lineMath(
+  qty: string,
+  price: string,
+  discountPct: string,
+  gstRate: string,
+  inter = false,
+  date = GST_START,
+): LineMath | null {
+  const q = parseFixed(qty, 3),
+    p = parseFixed(price, 2),
+    d = discountPct.trim() === "" ? N(0) : parseFixed(discountPct, 2),
+    r = parseFixed(gstRate, 2);
+  if (
+    q === null ||
+    p === null ||
+    d === null ||
+    r === null ||
+    q <= N(0) ||
+    p < N(0) ||
+    d < N(0) ||
+    d > N(10000)
+  )
+    return null;
   const gross = mulDiv(q, p, N(1), N(1000));
   const total = gross - mulDiv(gross, d, N(1), N(10000));
   const taxable = mulDiv(total, N(10000), N(1), N(10000) + r);
   const gst = total - taxable;
   if (inter) return { total, taxable, cgst: N(0), sgst: N(0), igst: gst };
-  if (!usesGST(date)) return { total, taxable, cgst: gst, sgst: N(0), igst: N(0) };
+  if (!usesGST(date))
+    return { total, taxable, cgst: gst, sgst: N(0), igst: N(0) };
   const cgst = (gst + N(1)) / N(2);
   return { total, taxable, cgst, sgst: gst - cgst, igst: N(0) };
 }
@@ -279,7 +367,16 @@ export function lineMath(qty: string, price: string, discountPct: string, gstRat
  * the same way as the server, so a later part cannot make cumulative GST fall.
  */
 export function returnShare(
-  line: { qty: string; taxable: string; cgst: string; sgst: string; igst: string; total: string; returned?: string; returnedTotal?: string },
+  line: {
+    qty: string;
+    taxable: string;
+    cgst: string;
+    sgst: string;
+    igst: string;
+    total: string;
+    returned?: string;
+    returnedTotal?: string;
+  },
   qty: bigint,
 ): bigint {
   const sold = parseFixed(line.qty, 3) ?? N(0);
@@ -295,7 +392,10 @@ export function returnShare(
   const cgst = part(line.cgst);
   const sgst = part(line.sgst);
   const igst = part(line.igst);
-  const total = cum === sold || sold <= N(0) ? (parseFixed(line.total, 2) ?? N(0)) : taxable + cgst + sgst + igst;
+  const total =
+    cum === sold || sold <= N(0)
+      ? (parseFixed(line.total, 2) ?? N(0))
+      : taxable + cgst + sgst + igst;
   return total - already;
 }
 
@@ -305,7 +405,8 @@ export function sumMoney(values: string[]) {
 }
 
 /** Rounds paise to the nearest rupee, half up, as the bill total is. */
-export const roundRupee = (paise: bigint) => ((paise + N(50)) / N(100)) * N(100);
+export const roundRupee = (paise: bigint) =>
+  ((paise + N(50)) / N(100)) * N(100);
 
 /**
  * Money to pay back for this return, in paise. The same rule as the server: round the cumulative
@@ -313,7 +414,13 @@ export const roundRupee = (paise: bigint) => ((paise + N(50)) / N(100)) * N(100)
  * whole sale is back, pay back whatever of the sale total is still unpaid. A negative result
  * means the sale was already refunded for more than it cost.
  */
-export function refundDue(priorLineTotals: bigint, thisLineTotals: bigint, priorRefunds: bigint, saleTotal: bigint, whole: boolean): bigint {
+export function refundDue(
+  priorLineTotals: bigint,
+  thisLineTotals: bigint,
+  priorRefunds: bigint,
+  saleTotal: bigint,
+  whole: boolean,
+): bigint {
   if (whole) return saleTotal - priorRefunds;
   return roundRupee(priorLineTotals + thisLineTotals) - priorRefunds;
 }

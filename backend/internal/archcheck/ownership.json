@@ -135,7 +135,7 @@
   "internal/idem": "platform",
   "internal/inventory": "inventory",
   "internal/ledger": "ledger-engine",
-  "internal/listbranch": "identity",
+  "internal/listbranch": "identity", "internal/listcols": "shared-libraries",
   "internal/mail": "platform",
   "internal/manufacturing": "inventory",
   "internal/masters": "masters",

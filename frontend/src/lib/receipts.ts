@@ -1,6 +1,14 @@
 "use client";
 
-import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type CallOpts, type QueryOpts } from "./documents";
+import type { UnitQty } from "@/lib/documents";
+import {
+  useModuleCall,
+  useModuleQuery,
+  type Address,
+  type DocumentStatus,
+  type CallOpts,
+  type QueryOpts,
+} from "./documents";
 
 export * from "./documents";
 
@@ -10,16 +18,27 @@ export * from "./documents";
 export const RECEIPTS_PATH = "receipts";
 export const RECEIPT_RESOURCE = "purchase.goods_receipt";
 
-export const receiptHref = (rest = "") => `purchase/receipts${rest ? `/${rest}` : ""}`;
+export const receiptHref = (rest = "") =>
+  `purchase/receipts${rest ? `/${rest}` : ""}`;
 
 /** How much of an approved receipt approved bills have taken. */
 export type Billing = "none" | "part" | "full";
 
-export const BILLING_LABEL: Record<Billing, string> = { none: "Not billed", part: "Part billed", full: "Billed" };
+export const BILLING_LABEL: Record<Billing, string> = {
+  none: "Not billed",
+  part: "Part billed",
+  full: "Billed",
+};
 
 export type ReceiptTab = "" | DocumentStatus | "unbilled";
 
-export type DocRef = { id: string; number: string | null; date: string; status: string; total?: string };
+export type DocRef = {
+  id: string;
+  number: string | null;
+  date: string;
+  status: string;
+  total?: string;
+};
 
 export type ReceiptRow = {
   id: string;
@@ -32,6 +51,11 @@ export type ReceiptRow = {
   branch: { id: string; code: string; name: string };
   totalValue: string;
   billing: Billing;
+  /** DUET-FIX 11: quantity per unit, from the server. */
+  quantity?: UnitQty[];
+  /** DUET-FIX 11: who last edited it; null when never edited. */
+  updatedBy?: string | null;
+  updatedAt?: string | null;
 };
 
 export type ReceiptsResponse = {
@@ -44,7 +68,13 @@ export type ReceiptsResponse = {
   can: { create: boolean };
 };
 
-export type ReceiptSupplier = { name: string; gstin?: string; stateCode?: string; state?: string; address?: Partial<Address> };
+export type ReceiptSupplier = {
+  name: string;
+  gstin?: string;
+  stateCode?: string;
+  state?: string;
+  address?: Partial<Address>;
+};
 
 export type ReceiptLine = {
   lineNo: number;
@@ -107,11 +137,22 @@ export type Receipt = {
 
 export type ReceiptPrint = {
   receipt: Receipt;
-  company: { legalName: string; gstin: string; address: Record<string, string> };
+  company: {
+    legalName: string;
+    gstin: string;
+    address: Record<string, string>;
+  };
   branch: { name: string; address: Record<string, string> };
 };
 
-export type OrderOption = { id: string; number: string; date: string; supplier: string; branch: string; total: string };
+export type OrderOption = {
+  id: string;
+  number: string;
+  date: string;
+  supplier: string;
+  branch: string;
+  total: string;
+};
 
 export type OrderSourceLine = {
   lineNo: number;
@@ -140,14 +181,32 @@ export type OrderSource = {
 
 /** Reads a receipt endpoint: path is under /purchase/receipts, like "123" or "?status=draft". */
 export function useReceipts<T>(path: string, opts: QueryOpts = {}) {
-  return useModuleQuery<T>("purchase", !path ? RECEIPTS_PATH : path.startsWith("?") ? RECEIPTS_PATH + path : `${RECEIPTS_PATH}/${path}`, opts);
+  return useModuleQuery<T>(
+    "purchase",
+    !path
+      ? RECEIPTS_PATH
+      : path.startsWith("?")
+        ? RECEIPTS_PATH + path
+        : `${RECEIPTS_PATH}/${path}`,
+    opts,
+  );
 }
 
 export function useReceiptsCall(opts: CallOpts = {}) {
   const { call, refresh } = useModuleCall("purchase", opts);
   return {
-    call: <T,>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown, headers?: Record<string, string>) =>
-      call<T>(path ? `${RECEIPTS_PATH}/${path}` : RECEIPTS_PATH, method, body, headers),
+    call: <T>(
+      path: string,
+      method: "POST" | "PUT" | "DELETE",
+      body?: unknown,
+      headers?: Record<string, string>,
+    ) =>
+      call<T>(
+        path ? `${RECEIPTS_PATH}/${path}` : RECEIPTS_PATH,
+        method,
+        body,
+        headers,
+      ),
     refresh,
   };
 }

@@ -10,7 +10,13 @@ import { useCompany } from "@/components/shell/context";
 
 // Types of the /c/{companyId}/admin API.
 
-export type Level = "group" | "category" | "subCategory" | "type" | "company" | "branch";
+export type Level =
+  | "group"
+  | "category"
+  | "subCategory"
+  | "type"
+  | "company"
+  | "branch";
 
 export const LEVEL_NAME: Record<Level, string> = {
   group: "Whole group",
@@ -57,7 +63,12 @@ export type AdminUser = {
   grants: AdminGrant[];
 };
 
-export type UsersResponse = { users: AdminUser[]; canInvite: boolean; canEdit: boolean; canManageStatus: boolean };
+export type UsersResponse = {
+  users: AdminUser[];
+  canInvite: boolean;
+  canEdit: boolean;
+  canManageStatus: boolean;
+};
 
 export type Override = {
   resource: string;
@@ -89,9 +100,25 @@ export type UserDetail = {
   canManageStatus: boolean;
 };
 
-export type GrantTarget = { level: Level; id: string; name: string; path: string; allowed: boolean };
-export type RoleOption = { id: string; name: string; description: string; scope: RoleScope; allowedAt: string[] };
-export type GrantOptions = { businessTypes?: Pick<GrantTarget, "id" | "name" | "path">[]; targets: GrantTarget[]; roles: RoleOption[] };
+export type GrantTarget = {
+  level: Level;
+  id: string;
+  name: string;
+  path: string;
+  allowed: boolean;
+};
+export type RoleOption = {
+  id: string;
+  name: string;
+  description: string;
+  scope: RoleScope;
+  allowedAt: string[];
+};
+export type GrantOptions = {
+  businessTypes?: Pick<GrantTarget, "id" | "name" | "path">[];
+  targets: GrantTarget[];
+  roles: RoleOption[];
+};
 
 export type RoleScope = "template" | "group" | "company";
 
@@ -111,16 +138,50 @@ export type RoleRow = {
 
 export type RolesResponse = { roles: RoleRow[]; canCreate: boolean };
 
-export type MatrixResource = { code: string; name: string; supported: Action[]; granted: Action[]; grantable: Action[] };
-export type MatrixModule = { code: string; name: string; enabled: boolean; resources: MatrixResource[] };
-export type RoleDetail = { role: RoleRow; modules: MatrixModule[]; limits: ApprovalLimit[]; own: OwnRecords[] };
+export type MatrixResource = {
+  code: string;
+  name: string;
+  supported: Action[];
+  granted: Action[];
+  grantable: Action[];
+};
+export type MatrixModule = {
+  code: string;
+  name: string;
+  enabled: boolean;
+  resources: MatrixResource[];
+};
+export type RoleDetail = {
+  role: RoleRow;
+  modules: MatrixModule[];
+  limits: ApprovalLimit[];
+  own: OwnRecords[];
+};
 // The most a role lets its holders approve on a screen; maxAmount null means no limit.
-export type ApprovalLimit = { resource: string; label: string; canApprove: boolean; maxAmount: string | null; canSet: boolean; editorMax: string | null };
+export type ApprovalLimit = {
+  resource: string;
+  label: string;
+  canApprove: boolean;
+  maxAmount: string | null;
+  canSet: boolean;
+  editorMax: string | null;
+};
 
 /** A document screen the role can grant for the records its holders created only. */
-export type OwnRecords = { resource: string; label: string; canView: boolean; own: boolean };
+export type OwnRecords = {
+  resource: string;
+  label: string;
+  canView: boolean;
+  own: boolean;
+};
 
-export type Address = { line1: string; line2: string; city: string; state: string; postalCode: string };
+export type Address = {
+  line1: string;
+  line2: string;
+  city: string;
+  state: string;
+  postalCode: string;
+};
 export type BranchRow = {
   id: string;
   code: string;
@@ -148,10 +209,20 @@ export type BranchesResponse = {
   businessRuleEnforced: boolean;
 };
 
-export type ModuleRow = { code: string; name: string; enabled: boolean; inherited: boolean; override: boolean | null; sources: string[] };
+export type ModuleRow = {
+  code: string;
+  name: string;
+  enabled: boolean;
+  inherited: boolean;
+  override: boolean | null;
+  sources: string[];
+};
 export type CostingMethod = "weighted_average" | "fifo";
 
-export const COSTING_LABEL: Record<CostingMethod, string> = { weighted_average: "Weighted average", fifo: "FIFO (first in, first out)" };
+export const COSTING_LABEL: Record<CostingMethod, string> = {
+  weighted_average: "Weighted average",
+  fifo: "FIFO (first in, first out)",
+};
 
 export type CompanySettings = {
   company: {
@@ -169,15 +240,26 @@ export type CompanySettings = {
   };
   types: TypePath[];
   modules: ModuleRow[];
-  einvoice: { settings: EInvoiceSettings; secrets: { clientSecret: EInvoiceSecret; password: EInvoiceSecret } };
-  ewaybill: { settings: EWayBillSettings; secrets: { clientSecret: EInvoiceSecret; password: EInvoiceSecret } };
+  einvoice: {
+    settings: EInvoiceSettings;
+    secrets: { clientSecret: EInvoiceSecret; password: EInvoiceSecret };
+  };
+  ewaybill: {
+    settings: EWayBillSettings;
+    secrets: { clientSecret: EInvoiceSecret; password: EInvoiceSecret };
+  };
   canEdit: boolean;
   canManageModules: boolean;
   negativeStock: NegativeStockSettings;
 };
 
 export type NegativeStockSettings = {
-  branches: { id: string; code: string; name: string; types: { id: string; name: string }[] }[];
+  branches: {
+    id: string;
+    code: string;
+    name: string;
+    types: { id: string; name: string }[];
+  }[];
   exemptions: { branchId: string; typeId: string }[];
 };
 
@@ -192,8 +274,22 @@ export type GroupType = {
   enabled: string[];
   companies: number;
 };
-export type GroupSubCategory = { id: string; code: string; name: string; sortOrder: number; modules: Record<string, boolean>; types: GroupType[] };
-export type GroupCategory = { id: string; code: string; name: string; sortOrder: number; modules: string[]; subCategories: GroupSubCategory[] };
+export type GroupSubCategory = {
+  id: string;
+  code: string;
+  name: string;
+  sortOrder: number;
+  modules: Record<string, boolean>;
+  types: GroupType[];
+};
+export type GroupCategory = {
+  id: string;
+  code: string;
+  name: string;
+  sortOrder: number;
+  modules: string[];
+  subCategories: GroupSubCategory[];
+};
 export type GroupCompany = {
   id: string;
   code: string;
@@ -204,7 +300,13 @@ export type GroupCompany = {
   branches: number;
   types: { id: string; name: string; primary: boolean }[];
   modules: string[];
-  locations: { id: string; name: string; kind: BranchKind; isActive: boolean; types: string[] }[];
+  locations: {
+    id: string;
+    name: string;
+    kind: BranchKind;
+    isActive: boolean;
+    types: string[];
+  }[];
 };
 /**
  * A branch location of the group. Each belongs to one company (G7): companyId names it, or is null
@@ -216,7 +318,14 @@ export type GroupLocation = {
   code: string;
   name: string;
   address: Address;
-  companies: { companyId: string; shortName: string; branchId: string; kind: BranchKind; isActive: boolean; types: string[] }[];
+  companies: {
+    companyId: string;
+    shortName: string;
+    branchId: string;
+    kind: BranchKind;
+    isActive: boolean;
+    types: string[];
+  }[];
 };
 export type GroupSetup = {
   group: { id: string; code: string; name: string };
@@ -243,16 +352,21 @@ export type AuditEntry = {
   result?: "success" | "failed" | "refused" | "unknown";
   requestId?: string | null;
 };
-export type AuditResponse = { entries: AuditEntry[]; nextBefore: number | null };
+export type AuditResponse = {
+  entries: AuditEntry[];
+  nextBefore: number | null;
+};
 
-export const targetKey = (t: { level: Level; id: string }) => `${t.level}:${t.id}`;
+export const targetKey = (t: { level: Level; id: string }) =>
+  `${t.level}:${t.id}`;
 
 /** Reads one admin endpoint of the current company. */
 export function useAdmin<T>(path: string, enabled = true) {
   const { companyId } = useCompany();
   return useQuery({
     queryKey: ["admin", companyId, path],
-    queryFn: ({ signal }) => api<T>(`/c/${companyId}/admin/${path}`, { signal }),
+    queryFn: ({ signal }) =>
+      api<T>(`/c/${companyId}/admin/${path}`, { signal }),
     enabled,
   });
 }
@@ -262,7 +376,7 @@ export function useAdminCall() {
   const { companyId } = useCompany();
   const qc = useQueryClient();
   const call = useCallback(
-    <T,>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown) =>
+    <T>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown) =>
       api<T>(`/c/${companyId}/admin/${path}`, { method, body }),
     [companyId],
   );

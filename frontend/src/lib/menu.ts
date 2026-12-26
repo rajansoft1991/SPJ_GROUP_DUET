@@ -9,10 +9,54 @@
  * The menu only shows what the user may open; the server stays authoritative for every action.
  */
 import {
-  ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
-  CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, Handshake, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, PackageOpen, Percent, Receipt, Ruler,
-  ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Tags, Trash2, Truck, Undo2, UserRound, Users,
-  Wallet, Warehouse, type LucideIcon,
+  ArrowLeftRight,
+  Banknote,
+  BookOpen,
+  Boxes,
+  Building2,
+  CalendarCheck,
+  CalendarDays,
+  ChartColumn,
+  ClipboardList,
+  CreditCard,
+  Database,
+  DatabaseBackup,
+  Factory,
+  FileCheck2,
+  FilePlus2,
+  FileText,
+  FolderTree,
+  Hammer,
+  HandCoins,
+  Handshake,
+  IdCard,
+  Landmark,
+  LayoutDashboard,
+  ListChecks,
+  MapPin,
+  Network,
+  Package,
+  PackageCheck,
+  PackageOpen,
+  Percent,
+  Receipt,
+  Ruler,
+  ScrollText,
+  Settings,
+  ShieldCheck,
+  ShoppingBag,
+  ShoppingCart,
+  SlidersHorizontal,
+  Store,
+  Tags,
+  Trash2,
+  Truck,
+  Undo2,
+  UserRound,
+  Users,
+  Wallet,
+  Warehouse,
+  type LucideIcon,
 } from "lucide-react";
 import { can, moduleEnabled } from "./permissions";
 import type { PermissionsResponse } from "./types";
@@ -29,7 +73,13 @@ import type { PermissionsResponse } from "./types";
  * - group: the whole group of companies (group administrators).
  * - platform: the whole database (super admins).
  */
-export type DataScope = "branch" | "company" | "company-master" | "group-master" | "group" | "platform";
+export type DataScope =
+  | "branch"
+  | "company"
+  | "company-master"
+  | "group-master"
+  | "group"
+  | "platform";
 
 export const SCOPE_LABEL: Record<DataScope, string> = {
   branch: "Follows the working branch",
@@ -71,14 +121,27 @@ export const ENTRY_LABEL: Record<EntryScope, string> = {
 
 /** Where the entry is made, in a line or two: horizontal menu, sidebar and search (screen readers too). */
 export const ENTRY_HINT: Record<EntryScope, string> = {
-  "branch-type": "Check the branch and business type on the form. A type may be preselected.",
-  branch: "Check the branch on the form; it may be preselected. No business type is recorded.",
-  source: "Takes the branch and business type of the invoice, bill or order it is made against.",
-  "cash-session": "Uses your open cash session's store. A selected branch filters available sessions. No business type is recorded.",
+  "branch-type":
+    "Check the branch and business type on the form. A type may be preselected.",
+  branch:
+    "Check the branch on the form; it may be preselected. No business type is recorded.",
+  source:
+    "Takes the branch and business type of the invoice, bill or order it is made against.",
+  "cash-session":
+    "Uses your open cash session's store. A selected branch filters available sessions. No business type is recorded.",
 };
 
 /** Where a page sits in the Business menu (sections are built in lib/navigation.ts). */
-export type BusinessSection = "vouchers" | "orders" | "registers" | "people" | "compliance" | "reports" | "masters" | "admin" | "group";
+export type BusinessSection =
+  | "vouchers"
+  | "orders"
+  | "registers"
+  | "people"
+  | "compliance"
+  | "reports"
+  | "masters"
+  | "admin"
+  | "group";
 
 export type MenuItem = {
   /** Stable key, never reused for another page (menus, search and tests use it). */
@@ -112,7 +175,13 @@ export type MenuItem = {
  * stable and separate from the shown label, so two sections may share a label and a group can be
  * moved without breaking React keys. Shown in this order; a section with no groups is left out.
  */
-export type SectionId = "daily" | "modules" | "insights" | "setup" | "organisation" | "system";
+export type SectionId =
+  | "daily"
+  | "modules"
+  | "insights"
+  | "setup"
+  | "organisation"
+  | "system";
 
 export const NAV_SECTIONS: { id: SectionId; label: string }[] = [
   { id: "daily", label: "Daily work" },
@@ -135,152 +204,839 @@ export type MenuGroup = {
   note?: string;
 };
 
-export const DASHBOARD = { title: "Dashboard", path: "dashboard", icon: LayoutDashboard };
+export const DASHBOARD = {
+  title: "Dashboard",
+  path: "dashboard",
+  icon: LayoutDashboard,
+};
 
-export type Destination = Omit<MenuItem, "create"> & { module: string; business: BusinessSection };
+export type Destination = Omit<MenuItem, "create"> & {
+  module: string;
+  business: BusinessSection;
+};
 
-const d = (module: string, business: BusinessSection, scope: DataScope, x: Omit<MenuItem, "scope" | "create">): Destination => ({ ...x, module, business, scope });
+const d = (
+  module: string,
+  business: BusinessSection,
+  scope: DataScope,
+  x: Omit<MenuItem, "scope" | "create">,
+): Destination => ({ ...x, module, business, scope });
 
 /**
  * Every group-master screen (Units of measure and the UM-01 product masters). VIEW on any one opens
  * the Master Dashboard; it is used for that item only and grants nothing.
  */
 export const GROUP_MASTER_RESOURCES = [
-  "master.uom", "master.product_group", "master.product_sub_group", "master.product_category", "master.manufacturer", "master.packing_size", "master.product", "master.party",
+  "master.uom",
+  "master.product_group",
+  "master.product_sub_group",
+  "master.product_category",
+  "master.manufacturer",
+  "master.packing_size",
+  "master.product",
+  "master.party",
 ] as const;
 
 /** Every page, once. Order inside a module is the Modules menu order. */
 export const DESTINATIONS: Destination[] = [
   // Sales
-  d("sales", "orders", "branch", { key: "sales.quotations", title: "Quotations", path: "sales/quotations", resource: "sales.quotation", icon: FileText, description: "Price offers sent to customers." }),
-  d("sales", "orders", "branch", { key: "sales.orders", title: "Sales orders", path: "sales/orders", resource: "sales.order", icon: ClipboardList, description: "Confirmed customer orders to deliver." }),
-  d("sales", "registers", "branch", { key: "sales.invoices", title: "Sales invoices", path: "sales/invoices", resource: "sales.invoice", icon: Receipt, description: "Tax invoices raised to customers." }),
-  d("sales", "registers", "branch", { key: "sales.credit-notes", title: "Credit notes", path: "sales/credit-notes", resource: "sales.credit_note", icon: Undo2, description: "Sales returns and price cuts after an invoice." }),
-  d("sales", "compliance", "branch", { key: "sales.einvoices", title: "E-invoices", path: "sales/einvoices", resource: "sales.invoice", icon: FileCheck2, description: "IRNs from the GST portal for B2B invoices and credit notes." }),
-  d("sales", "compliance", "branch", { key: "sales.ewaybills", title: "E-way bills", path: "sales/ewaybills", resource: "sales.invoice", icon: Truck, description: "E-way bills for invoices and stock transfers that move goods." }),
-  d("sales", "masters", "company-master", { key: "sales.customers", title: "Customers", path: "sales/customers", resource: "sales.customer", icon: Users, description: "Customer master with credit terms." }),
+  d("sales", "orders", "branch", {
+    key: "sales.quotations",
+    title: "Quotations",
+    path: "sales/quotations",
+    resource: "sales.quotation",
+    icon: FileText,
+    description: "Price offers sent to customers.",
+  }),
+  d("sales", "orders", "branch", {
+    key: "sales.orders",
+    title: "Sales orders",
+    path: "sales/orders",
+    resource: "sales.order",
+    icon: ClipboardList,
+    description: "Confirmed customer orders to deliver.",
+  }),
+  d("sales", "registers", "branch", {
+    key: "sales.invoices",
+    title: "Sales invoices",
+    path: "sales/invoices",
+    resource: "sales.invoice",
+    icon: Receipt,
+    description: "Tax invoices raised to customers.",
+  }),
+  d("sales", "registers", "branch", {
+    key: "sales.credit-notes",
+    title: "Credit notes",
+    path: "sales/credit-notes",
+    resource: "sales.credit_note",
+    icon: Undo2,
+    description: "Sales returns and price cuts after an invoice.",
+  }),
+  d("sales", "compliance", "branch", {
+    key: "sales.einvoices",
+    title: "E-invoices",
+    path: "sales/einvoices",
+    resource: "sales.invoice",
+    icon: FileCheck2,
+    description: "IRNs from the GST portal for B2B invoices and credit notes.",
+  }),
+  d("sales", "compliance", "branch", {
+    key: "sales.ewaybills",
+    title: "E-way bills",
+    path: "sales/ewaybills",
+    resource: "sales.invoice",
+    icon: Truck,
+    description:
+      "E-way bills for invoices and stock transfers that move goods.",
+  }),
+  d("sales", "masters", "company-master", {
+    key: "sales.customers",
+    title: "Customers",
+    path: "sales/customers",
+    resource: "sales.customer",
+    icon: Users,
+    description: "Customer master with credit terms.",
+  }),
   // Purchase
-  d("purchase", "orders", "branch", { key: "purchase.orders", title: "Purchase orders", path: "purchase/orders", resource: "purchase.order", icon: ClipboardList, description: "Orders placed with suppliers." }),
-  d("purchase", "orders", "branch", { key: "purchase.receipts", title: "Goods receipts", path: "purchase/receipts", resource: "purchase.goods_receipt", icon: PackageCheck, description: "Goods received against purchase orders." }),
-  d("purchase", "registers", "branch", { key: "purchase.bills", title: "Purchase bills", path: "purchase/bills", resource: "purchase.bill", icon: Receipt, description: "Supplier bills to book and pay." }),
-  d("purchase", "registers", "branch", { key: "purchase.debit-notes", title: "Debit notes", path: "purchase/debit-notes", resource: "purchase.debit_note", icon: Undo2, description: "Purchase returns and price cuts after a bill." }),
-  d("purchase", "masters", "company-master", { key: "purchase.suppliers", title: "Suppliers", path: "purchase/suppliers", resource: "purchase.supplier", icon: Truck, description: "Supplier master with payment terms." }),
+  d("purchase", "orders", "branch", {
+    key: "purchase.orders",
+    title: "Purchase orders",
+    path: "purchase/orders",
+    resource: "purchase.order",
+    icon: ClipboardList,
+    description: "Orders placed with suppliers.",
+  }),
+  d("purchase", "orders", "branch", {
+    key: "purchase.receipts",
+    title: "Goods receipts",
+    path: "purchase/receipts",
+    resource: "purchase.goods_receipt",
+    icon: PackageCheck,
+    description: "Goods received against purchase orders.",
+  }),
+  d("purchase", "registers", "branch", {
+    key: "purchase.bills",
+    title: "Purchase bills",
+    path: "purchase/bills",
+    resource: "purchase.bill",
+    icon: Receipt,
+    description: "Supplier bills to book and pay.",
+  }),
+  d("purchase", "registers", "branch", {
+    key: "purchase.debit-notes",
+    title: "Debit notes",
+    path: "purchase/debit-notes",
+    resource: "purchase.debit_note",
+    icon: Undo2,
+    description: "Purchase returns and price cuts after a bill.",
+  }),
+  d("purchase", "masters", "company-master", {
+    key: "purchase.suppliers",
+    title: "Suppliers",
+    path: "purchase/suppliers",
+    resource: "purchase.supplier",
+    icon: Truck,
+    description: "Supplier master with payment terms.",
+  }),
   // Inventory
-  d("inventory", "masters", "company-master", { key: "inventory.items", title: "Items", path: "inventory/items", resource: "inventory.item", icon: Boxes, description: "Products, materials and services." }),
-  d("inventory", "registers", "branch", { key: "inventory.transfers", title: "Stock transfers", path: "inventory/transfers", resource: "inventory.stock_transfer", icon: ArrowLeftRight, description: "Move stock between branches and warehouses." }),
-  d("inventory", "registers", "branch", { key: "inventory.adjustments", title: "Stock adjustments", path: "inventory/adjustments", resource: "inventory.stock_adjustment", icon: SlidersHorizontal, description: "Correct stock after counts or damage." }),
-  d("inventory", "registers", "branch", { key: "inventory.ledger", title: "Stock ledger", path: "inventory/ledger", resource: "inventory.stock_ledger", icon: BookOpen, description: "Every stock movement by item and location." }),
+  d("inventory", "masters", "company-master", {
+    key: "inventory.items",
+    title: "Items",
+    path: "inventory/items",
+    resource: "inventory.item",
+    icon: Boxes,
+    description: "Products, materials and services.",
+  }),
+  d("inventory", "registers", "branch", {
+    key: "inventory.transfers",
+    title: "Stock transfers",
+    path: "inventory/transfers",
+    resource: "inventory.stock_transfer",
+    icon: ArrowLeftRight,
+    description: "Move stock between branches and warehouses.",
+  }),
+  d("inventory", "registers", "branch", {
+    key: "inventory.adjustments",
+    title: "Stock adjustments",
+    path: "inventory/adjustments",
+    resource: "inventory.stock_adjustment",
+    icon: SlidersHorizontal,
+    description: "Correct stock after counts or damage.",
+  }),
+  d("inventory", "registers", "branch", {
+    key: "inventory.ledger",
+    title: "Stock ledger",
+    path: "inventory/ledger",
+    resource: "inventory.stock_ledger",
+    icon: BookOpen,
+    description: "Every stock movement by item and location.",
+  }),
   // Manufacturing
-  d("manufacturing", "masters", "company-master", { key: "manufacturing.boms", title: "Bills of materials", path: "manufacturing/boms", resource: "manufacturing.bom", icon: ListChecks, description: "Components and quantities for each product." }),
-  d("manufacturing", "orders", "branch", { key: "manufacturing.production", title: "Production orders", path: "manufacturing/production", resource: "manufacturing.production_order", icon: Hammer, description: "Plan and record production runs." }),
+  d("manufacturing", "masters", "company-master", {
+    key: "manufacturing.boms",
+    title: "Bills of materials",
+    path: "manufacturing/boms",
+    resource: "manufacturing.bom",
+    icon: ListChecks,
+    description: "Components and quantities for each product.",
+  }),
+  d("manufacturing", "orders", "branch", {
+    key: "manufacturing.production",
+    title: "Production orders",
+    path: "manufacturing/production",
+    resource: "manufacturing.production_order",
+    icon: Hammer,
+    description: "Plan and record production runs.",
+  }),
   // Point of sale
-  d("pos", "registers", "branch", { key: "pos.sales", title: "POS sales", path: "pos/sales", resource: "pos.sale", icon: CreditCard, description: "Counter sales at stores." }),
-  d("pos", "registers", "branch", { key: "pos.returns", title: "Counter returns", path: "pos/returns", resource: "pos.sale", icon: Undo2, description: "Goods taken back at the counter, with the money paid back." }),
-  d("pos", "orders", "branch", { key: "pos.sessions", title: "Cash sessions", path: "pos/sessions", resource: "pos.session", icon: Wallet, description: "Open and close cash drawers." }),
+  d("pos", "registers", "branch", {
+    key: "pos.sales",
+    title: "POS sales",
+    path: "pos/sales",
+    resource: "pos.sale",
+    icon: CreditCard,
+    description: "Counter sales at stores.",
+  }),
+  d("pos", "registers", "branch", {
+    key: "pos.returns",
+    title: "Counter returns",
+    path: "pos/returns",
+    resource: "pos.sale",
+    icon: Undo2,
+    description: "Goods taken back at the counter, with the money paid back.",
+  }),
+  d("pos", "orders", "branch", {
+    key: "pos.sessions",
+    title: "Cash sessions",
+    path: "pos/sessions",
+    resource: "pos.session",
+    icon: Wallet,
+    description: "Open and close cash drawers.",
+  }),
   // Finance
-  d("finance", "registers", "branch", { key: "finance.journals", title: "Journal entries", path: "finance/journals", resource: "finance.journal", icon: BookOpen, description: "Manual and system postings to the ledger." }),
-  d("finance", "registers", "branch", { key: "finance.daybook", title: "Day Book", path: "finance/day-book", resource: "finance.journal", icon: BookOpen, description: "Every voucher posted on a day or over a period, day by day." }),
-  d("finance", "masters", "company-master", { key: "finance.accounts", title: "Chart of accounts", path: "finance/accounts", resource: "finance.account", icon: ListChecks, description: "Ledger accounts and groups." }),
-  d("finance", "masters", "company", { key: "finance.years", title: "Financial years", path: "finance/years", resource: "finance.period", icon: CalendarDays, description: "Start any financial year from 2008 for this company. Close a year when it has ended." }),
-  d("finance", "registers", "branch", { key: "finance.payments", title: "Payments and receipts", path: "finance/payments", resource: "finance.payment", icon: Banknote, description: "Money paid out and received." }),
-  d("finance", "registers", "branch", { key: "finance.tds", title: "TDS register", path: "finance/tds", resource: "finance.payment", icon: Percent, description: "Tax deducted on payments to suppliers, by section." }),
-  d("finance", "compliance", "company", { key: "finance.bank", title: "Bank reconciliation", path: "finance/bank", resource: "finance.bank", icon: Landmark, description: "Match bank statements to the books." }),
-  d("finance", "compliance", "company", { key: "finance.closing", title: "Year-end closing", path: "finance/closing", resource: "finance.period", icon: CalendarCheck, description: "Close a financial year and lock its books." }),
+  d("finance", "registers", "branch", {
+    key: "finance.journals",
+    title: "Journal entries",
+    path: "finance/journals",
+    resource: "finance.journal",
+    icon: BookOpen,
+    description: "Manual and system postings to the ledger.",
+  }),
+  d("finance", "registers", "branch", {
+    key: "finance.daybook",
+    title: "Day Book",
+    path: "finance/day-book",
+    resource: "finance.journal",
+    icon: BookOpen,
+    description: "Every voucher posted on a day or over a period, day by day.",
+  }),
+  d("finance", "masters", "company-master", {
+    key: "finance.accounts",
+    title: "Chart of accounts",
+    path: "finance/accounts",
+    resource: "finance.account",
+    icon: ListChecks,
+    description: "Ledger accounts and groups.",
+  }),
+  d("finance", "masters", "company", {
+    key: "finance.years",
+    title: "Financial years",
+    path: "finance/years",
+    resource: "finance.period",
+    icon: CalendarDays,
+    description:
+      "Start any financial year from 2008 for this company. Close a year when it has ended.",
+  }),
+  d("finance", "registers", "branch", {
+    key: "finance.payments",
+    title: "Payments and receipts",
+    path: "finance/payments",
+    resource: "finance.payment",
+    icon: Banknote,
+    description: "Money paid out and received.",
+  }),
+  d("finance", "registers", "branch", {
+    key: "finance.tds",
+    title: "TDS register",
+    path: "finance/tds",
+    resource: "finance.payment",
+    icon: Percent,
+    description: "Tax deducted on payments to suppliers, by section.",
+  }),
+  d("finance", "compliance", "company", {
+    key: "finance.bank",
+    title: "Bank reconciliation",
+    path: "finance/bank",
+    resource: "finance.bank",
+    icon: Landmark,
+    description: "Match bank statements to the books.",
+  }),
+  d("finance", "compliance", "company", {
+    key: "finance.closing",
+    title: "Year-end closing",
+    path: "finance/closing",
+    resource: "finance.period",
+    icon: CalendarCheck,
+    description: "Close a financial year and lock its books.",
+  }),
   // HR
-  d("hr", "masters", "branch", { key: "hr.employees", title: "Employees", path: "hr/employees", resource: "hr.employee", icon: IdCard, description: "Employee records, statutory numbers and pay." }),
-  d("hr", "people", "branch", { key: "hr.attendance", title: "Attendance", path: "hr/attendance", resource: "hr.attendance", icon: CalendarCheck, description: "Daily attendance and the month at a glance." }),
-  d("hr", "people", "branch", { key: "hr.leave", title: "Leave", path: "hr/leave", resource: "hr.leave", icon: CalendarDays, description: "Leave requests and balances." }),
+  d("hr", "masters", "branch", {
+    key: "hr.employees",
+    title: "Employees",
+    path: "hr/employees",
+    resource: "hr.employee",
+    icon: IdCard,
+    description: "Employee records, statutory numbers and pay.",
+  }),
+  d("hr", "people", "branch", {
+    key: "hr.attendance",
+    title: "Attendance",
+    path: "hr/attendance",
+    resource: "hr.attendance",
+    icon: CalendarCheck,
+    description: "Daily attendance and the month at a glance.",
+  }),
+  d("hr", "people", "branch", {
+    key: "hr.leave",
+    title: "Leave",
+    path: "hr/leave",
+    resource: "hr.leave",
+    icon: CalendarDays,
+    description: "Leave requests and balances.",
+  }),
   // Payroll
-  d("payroll", "people", "branch", { key: "payroll.runs", title: "Payroll runs", path: "payroll/runs", resource: "payroll.run", icon: Banknote, description: "Monthly salary processing." }),
-  d("payroll", "people", "branch", { key: "payroll.payslips", title: "Payslips", path: "payroll/payslips", resource: "payroll.payslip", icon: FileText, description: "Payslips for each employee and month." }),
-  d("payroll", "masters", "company", { key: "payroll.settings", title: "Payroll rules", path: "payroll/settings", resource: "payroll.run", icon: SlidersHorizontal, description: "PF, ESI and professional tax rates." }),
+  d("payroll", "people", "branch", {
+    key: "payroll.runs",
+    title: "Payroll runs",
+    path: "payroll/runs",
+    resource: "payroll.run",
+    icon: Banknote,
+    description: "Monthly salary processing.",
+  }),
+  d("payroll", "people", "branch", {
+    key: "payroll.payslips",
+    title: "Payslips",
+    path: "payroll/payslips",
+    resource: "payroll.payslip",
+    icon: FileText,
+    description: "Payslips for each employee and month.",
+  }),
+  d("payroll", "masters", "company", {
+    key: "payroll.settings",
+    title: "Payroll rules",
+    path: "payroll/settings",
+    resource: "payroll.run",
+    icon: SlidersHorizontal,
+    description: "PF, ESI and professional tax rates.",
+  }),
   // Reports
-  d("reports", "reports", "branch", { key: "reports.sales", title: "Sales reports", path: "reports/sales", resource: "reports.sales", icon: ChartColumn, description: "Sales by customer, item, branch and type of business." }),
-  d("reports", "reports", "branch", { key: "reports.purchase", title: "Purchase reports", path: "reports/purchase", resource: "reports.purchase", icon: ChartColumn, description: "Purchases by supplier and item." }),
-  d("reports", "reports", "branch", { key: "reports.receivable-ageing", title: "Receivable ageing", path: "reports/receivable-ageing", resource: "reports.sales", icon: ChartColumn, description: "What customers owe, by days overdue from the due date." }),
-  d("reports", "reports", "branch", { key: "reports.payable-ageing", title: "Payable ageing", path: "reports/payable-ageing", resource: "reports.purchase", icon: ChartColumn, description: "What is owed to suppliers, by days overdue from the due date." }),
-  d("reports", "reports", "branch", { key: "reports.inventory", title: "Inventory reports", path: "reports/inventory", resource: "reports.inventory", icon: Warehouse, description: "Stock levels, ageing and valuation." }),
-  d("reports", "reports", "branch", { key: "reports.finance", title: "Financial statements", path: "reports/finance", resource: "reports.finance", icon: ScrollText, description: "Trial balance, profit and loss, balance sheet." }),
-  d("reports", "reports", "branch", { key: "reports.gst", title: "GST returns", path: "reports/gst", resource: "reports.gst", icon: Receipt, description: "GSTR-1 and GSTR-3B for a month." }),
+  d("reports", "reports", "branch", {
+    key: "reports.sales",
+    title: "Sales reports",
+    path: "reports/sales",
+    resource: "reports.sales",
+    icon: ChartColumn,
+    description: "Sales by customer, item, branch and type of business.",
+  }),
+  d("reports", "reports", "branch", {
+    key: "reports.purchase",
+    title: "Purchase reports",
+    path: "reports/purchase",
+    resource: "reports.purchase",
+    icon: ChartColumn,
+    description: "Purchases by supplier and item.",
+  }),
+  d("reports", "reports", "branch", {
+    key: "reports.receivable-ageing",
+    title: "Receivable ageing",
+    path: "reports/receivable-ageing",
+    resource: "reports.sales",
+    icon: ChartColumn,
+    description: "What customers owe, by days overdue from the due date.",
+  }),
+  d("reports", "reports", "branch", {
+    key: "reports.payable-ageing",
+    title: "Payable ageing",
+    path: "reports/payable-ageing",
+    resource: "reports.purchase",
+    icon: ChartColumn,
+    description:
+      "What is owed to suppliers, by days overdue from the due date.",
+  }),
+  d("reports", "reports", "branch", {
+    key: "reports.inventory",
+    title: "Inventory reports",
+    path: "reports/inventory",
+    resource: "reports.inventory",
+    icon: Warehouse,
+    description: "Stock levels, ageing and valuation.",
+  }),
+  d("reports", "reports", "branch", {
+    key: "reports.finance",
+    title: "Financial statements",
+    path: "reports/finance",
+    resource: "reports.finance",
+    icon: ScrollText,
+    description: "Trial balance, profit and loss, balance sheet.",
+  }),
+  d("reports", "reports", "branch", {
+    key: "reports.gst",
+    title: "GST returns",
+    path: "reports/gst",
+    resource: "reports.gst",
+    icon: Receipt,
+    description: "GSTR-1 and GSTR-3B for a month.",
+  }),
   // Group masters (MASTER-02): one list for every company of the group. No one holds these rights
   // until they are given; changing a list needs the right given at the group itself.
-  d("admin", "masters", "group-master", { key: "masters.dashboard", title: "Master Dashboard", path: "masters", resource: "master.uom", anyMaster: GROUP_MASTER_RESOURCES, icon: Database, description: "The group's shared masters, with what each holds and what you may change." }),
-  d("admin", "masters", "group-master", { key: "masters.units", title: "Units of measure", path: "masters/units", resource: "master.uom", icon: Ruler, description: "Units such as NOS, KGS and LTR, one list for every company of the group." }),
-  d("admin", "masters", "group-master", { key: "masters.product-groups", title: "Product groups", path: "masters/product-groups", resource: "master.product_group", icon: FolderTree, description: "How products are grouped, one list for every company of the group." }),
-  d("admin", "masters", "group-master", { key: "masters.product-sub-groups", title: "Product sub-groups", path: "masters/product-sub-groups", resource: "master.product_sub_group", icon: FolderTree, description: "Sub-groups, each under one product group." }),
-  d("admin", "masters", "group-master", { key: "masters.product-categories", title: "Product categories", path: "masters/product-categories", resource: "master.product_category", icon: Tags, description: "Product categories, separate from product groups." }),
-  d("admin", "masters", "group-master", { key: "masters.manufacturers", title: "Manufacturers", path: "masters/manufacturers", resource: "master.manufacturer", icon: Factory, description: "Who makes the goods: a directory, not a customer or supplier." }),
-  d("admin", "masters", "group-master", { key: "masters.packing-sizes", title: "Packing sizes", path: "masters/packing-sizes", resource: "master.packing_size", icon: PackageOpen, description: "Named packs such as a 50 KGS bag, in the group's units." }),
-  d("admin", "masters", "group-master", { key: "masters.products", title: "Products", path: "masters/products", resource: "master.product", icon: Package, description: "One product list for the group: name, HSN, GST and unit set once, linked to each company's items." }),
-  d("admin", "masters", "group-master", { key: "masters.parties", title: "Parties", path: "masters/parties", resource: "master.party", icon: Handshake, description: "One record per business for the group: legal name, PAN and GST registrations, approved by a master approver." }),
+  d("admin", "masters", "group-master", {
+    key: "masters.dashboard",
+    title: "Master Dashboard",
+    path: "masters",
+    resource: "master.uom",
+    anyMaster: GROUP_MASTER_RESOURCES,
+    icon: Database,
+    description:
+      "The group's shared masters, with what each holds and what you may change.",
+  }),
+  d("admin", "masters", "group-master", {
+    key: "masters.units",
+    title: "Units of measure",
+    path: "masters/units",
+    resource: "master.uom",
+    icon: Ruler,
+    description:
+      "Units such as NOS, KGS and LTR, one list for every company of the group.",
+  }),
+  d("admin", "masters", "group-master", {
+    key: "masters.product-groups",
+    title: "Product groups",
+    path: "masters/product-groups",
+    resource: "master.product_group",
+    icon: FolderTree,
+    description:
+      "How products are grouped, one list for every company of the group.",
+  }),
+  d("admin", "masters", "group-master", {
+    key: "masters.product-sub-groups",
+    title: "Product sub-groups",
+    path: "masters/product-sub-groups",
+    resource: "master.product_sub_group",
+    icon: FolderTree,
+    description: "Sub-groups, each under one product group.",
+  }),
+  d("admin", "masters", "group-master", {
+    key: "masters.product-categories",
+    title: "Product categories",
+    path: "masters/product-categories",
+    resource: "master.product_category",
+    icon: Tags,
+    description: "Product categories, separate from product groups.",
+  }),
+  d("admin", "masters", "group-master", {
+    key: "masters.manufacturers",
+    title: "Manufacturers",
+    path: "masters/manufacturers",
+    resource: "master.manufacturer",
+    icon: Factory,
+    description:
+      "Who makes the goods: a directory, not a customer or supplier.",
+  }),
+  d("admin", "masters", "group-master", {
+    key: "masters.packing-sizes",
+    title: "Packing sizes",
+    path: "masters/packing-sizes",
+    resource: "master.packing_size",
+    icon: PackageOpen,
+    description: "Named packs such as a 50 KGS bag, in the group's units.",
+  }),
+  d("admin", "masters", "group-master", {
+    key: "masters.products",
+    title: "Products",
+    path: "masters/products",
+    resource: "master.product",
+    icon: Package,
+    description:
+      "One product list for the group: name, HSN, GST and unit set once, linked to each company's items.",
+  }),
+  d("admin", "masters", "group-master", {
+    key: "masters.parties",
+    title: "Parties",
+    path: "masters/parties",
+    resource: "master.party",
+    icon: Handshake,
+    description:
+      "One record per business for the group: legal name, PAN and GST registrations, approved by a master approver.",
+  }),
   // Group Business (group administrators)
-  d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, description: "The group's name and the whole tree from categories down to branches." }),
-  d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Top level such as Trading or Services, with default modules." }),
-  d("admin", "group", "group", { key: "group.sub-categories", title: "Business Sub-Category", path: "admin/sub-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Second level inside a business category." }),
-  d("admin", "group", "group", { key: "group.types", title: "Type of Business", path: "admin/business-types", resource: "admin.company", icon: Tags, groupOnly: true, description: "Third level, such as Fixed Pump or Wholesale." }),
-  d("admin", "group", "group", { key: "group.companies", title: "Company", path: "admin/group-companies", resource: "admin.company", icon: Building2, groupOnly: true, description: "Companies of the group, their types of business and locations." }),
-  d("admin", "group", "group", { key: "group.branches", title: "Branch Location", path: "admin/group-branches", resource: "admin.company", icon: MapPin, groupOnly: true, description: "Branch locations of the companies, each kept by its own company." }),
+  d("admin", "group", "group", {
+    key: "group.group",
+    title: "Group Company",
+    path: "admin/group",
+    resource: "admin.company",
+    icon: Network,
+    groupOnly: true,
+    description:
+      "The group's name and the whole tree from categories down to branches.",
+  }),
+  d("admin", "group", "group", {
+    key: "group.categories",
+    title: "Business Category",
+    path: "admin/business-categories",
+    resource: "admin.company",
+    icon: FolderTree,
+    groupOnly: true,
+    description: "Top level such as Trading or Services, with default modules.",
+  }),
+  d("admin", "group", "group", {
+    key: "group.sub-categories",
+    title: "Business Sub-Category",
+    path: "admin/sub-categories",
+    resource: "admin.company",
+    icon: FolderTree,
+    groupOnly: true,
+    description: "Second level inside a business category.",
+  }),
+  d("admin", "group", "group", {
+    key: "group.types",
+    title: "Type of Business",
+    path: "admin/business-types",
+    resource: "admin.company",
+    icon: Tags,
+    groupOnly: true,
+    description: "Third level, such as Fixed Pump or Wholesale.",
+  }),
+  d("admin", "group", "group", {
+    key: "group.companies",
+    title: "Company",
+    path: "admin/group-companies",
+    resource: "admin.company",
+    icon: Building2,
+    groupOnly: true,
+    description:
+      "Companies of the group, their types of business and locations.",
+  }),
+  d("admin", "group", "group", {
+    key: "group.branches",
+    title: "Branch Location",
+    path: "admin/group-branches",
+    resource: "admin.company",
+    icon: MapPin,
+    groupOnly: true,
+    description:
+      "Branch locations of the companies, each kept by its own company.",
+  }),
   // Administration (company-wide rights only)
-  d("admin", "admin", "company", { key: "admin.company", title: "Company settings", path: "admin/company", resource: "admin.company", icon: Building2, description: "Legal details, numbering and defaults." }),
-  d("admin", "admin", "company", { key: "admin.branches", title: "This company's branches", path: "admin/branches", resource: "admin.branch", icon: MapPin, description: "Branches, plants, warehouses and stores." }),
-  d("admin", "admin", "company", { key: "admin.users", title: "Users and access", path: "admin/users", resource: "admin.user", icon: Users, description: "Who can sign in, and their grants here." }),
-  d("admin", "admin", "company", { key: "admin.roles", title: "Roles", path: "admin/roles", resource: "admin.role", icon: ShieldCheck, description: "Bundles of permissions given to users." }),
-  d("admin", "admin", "company", { key: "admin.audit", title: "Audit log", path: "admin/audit", resource: "admin.audit", icon: ScrollText, description: "Who did what, and when." }),
-  d("admin", "admin", "company", { key: "admin.recycle-bin", title: "Recycle Bin", path: "admin/recycle-bin", resource: "admin.recycle_bin", icon: Trash2, description: "Deleted vouchers and closed masters, ready to restore." }),
-  d("admin", "admin", "platform", { key: "admin.backups", title: "Database Backup", path: "admin/backups", resource: "admin.company", icon: DatabaseBackup, superAdminOnly: true, description: "Make, download and restore backups of the whole database." }),
+  d("admin", "admin", "company", {
+    key: "admin.company",
+    title: "Company settings",
+    path: "admin/company",
+    resource: "admin.company",
+    icon: Building2,
+    description: "Legal details, numbering and defaults.",
+  }),
+  d("admin", "admin", "company", {
+    key: "admin.branches",
+    title: "This company's branches",
+    path: "admin/branches",
+    resource: "admin.branch",
+    icon: MapPin,
+    description: "Branches, plants, warehouses and stores.",
+  }),
+  d("admin", "admin", "company", {
+    key: "admin.users",
+    title: "Users and access",
+    path: "admin/users",
+    resource: "admin.user",
+    icon: Users,
+    description: "Who can sign in, and their grants here.",
+  }),
+  d("admin", "admin", "company", {
+    key: "admin.roles",
+    title: "Roles",
+    path: "admin/roles",
+    resource: "admin.role",
+    icon: ShieldCheck,
+    description: "Bundles of permissions given to users.",
+  }),
+  d("admin", "admin", "company", {
+    key: "admin.audit",
+    title: "Audit log",
+    path: "admin/audit",
+    resource: "admin.audit",
+    icon: ScrollText,
+    description: "Who did what, and when.",
+  }),
+  d("admin", "admin", "company", {
+    key: "admin.recycle-bin",
+    title: "Recycle Bin",
+    path: "admin/recycle-bin",
+    resource: "admin.recycle_bin",
+    icon: Trash2,
+    description: "Deleted vouchers and closed masters, ready to restore.",
+  }),
+  d("admin", "admin", "platform", {
+    key: "admin.backups",
+    title: "Database Backup",
+    path: "admin/backups",
+    resource: "admin.company",
+    icon: DatabaseBackup,
+    superAdminOnly: true,
+    description: "Make, download and restore backups of the whole database.",
+  }),
 ];
 
 /**
  * Direct create entry points: each opens exactly the editor route that its page's own Add button
  * opens (same form, validation, numbering and API). Shown when the user may CREATE there.
  */
-export type CreateAction = MenuItem & { create: true; entry: EntryScope; module: string; business: BusinessSection; /** Key of the page it belongs to. */ of: string };
+export type CreateAction = MenuItem & {
+  create: true;
+  entry: EntryScope;
+  module: string;
+  business: BusinessSection;
+  /** Key of the page it belongs to. */ of: string;
+};
 
-const n = (of: string, entry: EntryScope, x: Pick<MenuItem, "key" | "title" | "path" | "description"> & { icon?: LucideIcon; business?: BusinessSection }): CreateAction => {
+const n = (
+  of: string,
+  entry: EntryScope,
+  x: Pick<MenuItem, "key" | "title" | "path" | "description"> & {
+    icon?: LucideIcon;
+    business?: BusinessSection;
+  },
+): CreateAction => {
   const page = DESTINATIONS.find((p) => p.key === of);
   if (!page) throw new Error(`menu: no page ${of}`);
   return {
-    ...x, icon: x.icon ?? FilePlus2, resource: page.resource, scope: page.scope, module: page.module,
-    business: x.business ?? "vouchers", of, create: true, entry,
+    ...x,
+    icon: x.icon ?? FilePlus2,
+    resource: page.resource,
+    scope: page.scope,
+    module: page.module,
+    business: x.business ?? "vouchers",
+    of,
+    create: true,
+    entry,
   };
 };
 
 /** In the Business menu's order: the most frequent first. */
 export const ACTIONS_NEW: CreateAction[] = [
-  n("sales.invoices", "branch-type", { key: "new.sales-invoice", title: "Sales invoice", path: "sales/invoices/new", icon: Receipt, description: "New tax invoice (the same form as Sales invoices › New)." }),
-  n("purchase.bills", "branch-type", { key: "new.purchase-bill", title: "Purchase bill", path: "purchase/bills/new", icon: Receipt, description: "New supplier bill (the same form as Purchase bills › New)." }),
-  n("finance.payments", "branch", { key: "new.receipt", title: "Receipt", path: "finance/payments/new?kind=receipt", icon: HandCoins, description: "Money received (the same form as Payments and receipts › Record a receipt)." }),
-  n("finance.payments", "branch", { key: "new.payment", title: "Payment", path: "finance/payments/new?kind=payment", icon: Banknote, description: "Money paid (the same form as Payments and receipts › Pay a supplier)." }),
-  n("finance.journals", "branch", { key: "new.journal", title: "Journal", path: "finance/journals/new", icon: BookOpen, description: "New journal entry (the same form as Journal entries › New)." }),
-  n("finance.journals", "branch", { key: "new.contra", title: "Contra", path: "finance/journals/new?type=contra", icon: ArrowLeftRight, description: "Cash deposited, cash withdrawn or a transfer between bank accounts (the same form as Journal entries › New contra)." }),
-  n("finance.journals", "branch", { key: "new.refund", title: "Refund", path: "finance/journals/new?type=refund", icon: Undo2, description: "Money paid back to a customer or received back from a supplier (the same form as Journal entries › New refund)." }),
-  n("inventory.transfers", "branch", { key: "new.stock-transfer", title: "Stock transfer", path: "inventory/transfers/new", icon: ArrowLeftRight, description: "Move stock from the working branch to another branch (the same form as Stock transfers › New)." }),
-  n("inventory.adjustments", "branch", { key: "new.stock-adjustment", title: "Stock adjustment", path: "inventory/adjustments/new", icon: SlidersHorizontal, description: "Correct stock (the same form as Stock adjustments › New)." }),
-  n("sales.credit-notes", "source", { key: "new.credit-note", title: "Credit note", path: "sales/credit-notes/new", icon: Undo2, description: "Sales return or price cut (the same form as Credit notes › New)." }),
-  n("purchase.debit-notes", "source", { key: "new.debit-note", title: "Debit note", path: "purchase/debit-notes/new", icon: Undo2, description: "Purchase return or price cut (the same form as Debit notes › New)." }),
-  n("pos.sales", "cash-session", { key: "new.pos-sale", title: "POS sale", path: "pos/sales/new", icon: Store, description: "Counter sale (the same screen as POS sales › New sale)." }),
-  n("sales.quotations", "branch-type", { key: "new.quotation", title: "New quotation", path: "sales/quotations/new", business: "orders", description: "The same form as Quotations › New." }),
-  n("sales.orders", "branch-type", { key: "new.sales-order", title: "New sales order", path: "sales/orders/new", business: "orders", description: "The same form as Sales orders › New." }),
-  n("purchase.orders", "branch-type", { key: "new.purchase-order", title: "New purchase order", path: "purchase/orders/new", business: "orders", description: "The same form as Purchase orders › New." }),
-  n("purchase.receipts", "source", { key: "new.goods-receipt", title: "New goods receipt", path: "purchase/receipts/new", business: "orders", description: "The same form as Goods receipts › New." }),
+  n("sales.invoices", "branch-type", {
+    key: "new.sales-invoice",
+    title: "Sales invoice",
+    path: "sales/invoices/new",
+    icon: Receipt,
+    description: "New tax invoice (the same form as Sales invoices › New).",
+  }),
+  n("purchase.bills", "branch-type", {
+    key: "new.purchase-bill",
+    title: "Purchase bill",
+    path: "purchase/bills/new",
+    icon: Receipt,
+    description: "New supplier bill (the same form as Purchase bills › New).",
+  }),
+  n("finance.payments", "branch", {
+    key: "new.receipt",
+    title: "Receipt",
+    path: "finance/payments/new?kind=receipt",
+    icon: HandCoins,
+    description:
+      "Money received (the same form as Payments and receipts › Record a receipt).",
+  }),
+  n("finance.payments", "branch", {
+    key: "new.payment",
+    title: "Payment",
+    path: "finance/payments/new?kind=payment",
+    icon: Banknote,
+    description:
+      "Money paid (the same form as Payments and receipts › Pay a supplier).",
+  }),
+  n("finance.journals", "branch", {
+    key: "new.journal",
+    title: "Journal",
+    path: "finance/journals/new",
+    icon: BookOpen,
+    description: "New journal entry (the same form as Journal entries › New).",
+  }),
+  n("finance.journals", "branch", {
+    key: "new.contra",
+    title: "Contra",
+    path: "finance/journals/new?type=contra",
+    icon: ArrowLeftRight,
+    description:
+      "Cash deposited, cash withdrawn or a transfer between bank accounts (the same form as Journal entries › New contra).",
+  }),
+  n("finance.journals", "branch", {
+    key: "new.refund",
+    title: "Refund",
+    path: "finance/journals/new?type=refund",
+    icon: Undo2,
+    description:
+      "Money paid back to a customer or received back from a supplier (the same form as Journal entries › New refund).",
+  }),
+  n("inventory.transfers", "branch", {
+    key: "new.stock-transfer",
+    title: "Stock transfer",
+    path: "inventory/transfers/new",
+    icon: ArrowLeftRight,
+    description:
+      "Move stock from the working branch to another branch (the same form as Stock transfers › New).",
+  }),
+  n("inventory.adjustments", "branch", {
+    key: "new.stock-adjustment",
+    title: "Stock adjustment",
+    path: "inventory/adjustments/new",
+    icon: SlidersHorizontal,
+    description: "Correct stock (the same form as Stock adjustments › New).",
+  }),
+  n("sales.credit-notes", "source", {
+    key: "new.credit-note",
+    title: "Credit note",
+    path: "sales/credit-notes/new",
+    icon: Undo2,
+    description:
+      "Sales return or price cut (the same form as Credit notes › New).",
+  }),
+  n("purchase.debit-notes", "source", {
+    key: "new.debit-note",
+    title: "Debit note",
+    path: "purchase/debit-notes/new",
+    icon: Undo2,
+    description:
+      "Purchase return or price cut (the same form as Debit notes › New).",
+  }),
+  n("pos.sales", "cash-session", {
+    key: "new.pos-sale",
+    title: "POS sale",
+    path: "pos/sales/new",
+    icon: Store,
+    description: "Counter sale (the same screen as POS sales › New sale).",
+  }),
+  n("sales.quotations", "branch-type", {
+    key: "new.quotation",
+    title: "New quotation",
+    path: "sales/quotations/new",
+    business: "orders",
+    description: "The same form as Quotations › New.",
+  }),
+  n("sales.orders", "branch-type", {
+    key: "new.sales-order",
+    title: "New sales order",
+    path: "sales/orders/new",
+    business: "orders",
+    description: "The same form as Sales orders › New.",
+  }),
+  n("purchase.orders", "branch-type", {
+    key: "new.purchase-order",
+    title: "New purchase order",
+    path: "purchase/orders/new",
+    business: "orders",
+    description: "The same form as Purchase orders › New.",
+  }),
+  n("purchase.receipts", "source", {
+    key: "new.goods-receipt",
+    title: "New goods receipt",
+    path: "purchase/receipts/new",
+    business: "orders",
+    description: "The same form as Goods receipts › New.",
+  }),
 ];
 
 /** The Modules menu: module groups in their familiar order (routes and bookmarks unchanged). */
-const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })[] = [
-  { key: "sales", title: "Sales", module: "sales", icon: ShoppingCart, sectionId: "modules" },
-  { key: "purchase", title: "Purchase", module: "purchase", icon: ShoppingBag, sectionId: "modules" },
-  { key: "inventory", title: "Inventory", module: "inventory", icon: Package, sectionId: "modules" },
-  { key: "manufacturing", title: "Manufacturing", module: "manufacturing", icon: Factory, sectionId: "modules" },
-  { key: "pos", title: "Point of sale", module: "pos", icon: Store, sectionId: "modules" },
-  { key: "finance", title: "Finance", module: "finance", icon: Landmark, sectionId: "modules" },
-  { key: "hr", title: "HR", module: "hr", icon: UserRound, sectionId: "modules" },
-  { key: "payroll", title: "Payroll", module: "payroll", icon: Wallet, sectionId: "modules" },
-  { key: "reports", title: "Reports", module: "reports", icon: ChartColumn, sectionId: "insights" },
+const MODULE_GROUPS: (Omit<MenuGroup, "items"> & {
+  business?: BusinessSection;
+})[] = [
+  {
+    key: "sales",
+    title: "Sales",
+    module: "sales",
+    icon: ShoppingCart,
+    sectionId: "modules",
+  },
+  {
+    key: "purchase",
+    title: "Purchase",
+    module: "purchase",
+    icon: ShoppingBag,
+    sectionId: "modules",
+  },
+  {
+    key: "inventory",
+    title: "Inventory",
+    module: "inventory",
+    icon: Package,
+    sectionId: "modules",
+  },
+  {
+    key: "manufacturing",
+    title: "Manufacturing",
+    module: "manufacturing",
+    icon: Factory,
+    sectionId: "modules",
+  },
+  {
+    key: "pos",
+    title: "Point of sale",
+    module: "pos",
+    icon: Store,
+    sectionId: "modules",
+  },
+  {
+    key: "finance",
+    title: "Finance",
+    module: "finance",
+    icon: Landmark,
+    sectionId: "modules",
+  },
+  {
+    key: "hr",
+    title: "HR",
+    module: "hr",
+    icon: UserRound,
+    sectionId: "modules",
+  },
+  {
+    key: "payroll",
+    title: "Payroll",
+    module: "payroll",
+    icon: Wallet,
+    sectionId: "modules",
+  },
+  {
+    key: "reports",
+    title: "Reports",
+    module: "reports",
+    icon: ChartColumn,
+    sectionId: "insights",
+  },
   // Group masters sit under Setup, beside the Business menu's Masters (MASTER-02).
-  { key: "masters", title: "Masters", module: "admin", icon: Database, business: "masters", sectionId: "setup" },
+  {
+    key: "masters",
+    title: "Masters",
+    module: "admin",
+    icon: Database,
+    business: "masters",
+    sectionId: "setup",
+  },
   // Group Business sits under the Organisation heading: navigation only, the levels and rights are unchanged.
-  { key: "group", title: "Group Business", module: "admin", icon: Network, business: "group", sectionId: "organisation" },
-  { key: "admin", title: "Administration", module: "admin", icon: Settings, business: "admin", sectionId: "system" },
+  {
+    key: "group",
+    title: "Group Business",
+    module: "admin",
+    icon: Network,
+    business: "group",
+    sectionId: "organisation",
+  },
+  {
+    key: "admin",
+    title: "Administration",
+    module: "admin",
+    icon: Settings,
+    business: "admin",
+    sectionId: "system",
+  },
 ];
 
 function strip(x: Destination): MenuItem {
@@ -292,17 +1048,23 @@ function strip(x: Destination): MenuItem {
 
 export const MENU: MenuGroup[] = MODULE_GROUPS.map(({ business, ...g }) => ({
   ...g,
-  items: DESTINATIONS.filter((x) => x.module === g.module && (!business || x.business === business)).map(strip),
+  items: DESTINATIONS.filter(
+    (x) => x.module === g.module && (!business || x.business === business),
+  ).map(strip),
 }));
 
-
 /** Whether the user may open the page: module on, and VIEW where the rules say. */
-export function mayOpen(p: PermissionsResponse, module: string, i: Pick<MenuItem, "resource" | "groupOnly" | "superAdminOnly" | "anyMaster">) {
+export function mayOpen(
+  p: PermissionsResponse,
+  module: string,
+  i: Pick<MenuItem, "resource" | "groupOnly" | "superAdminOnly" | "anyMaster">,
+) {
   if (!moduleEnabled(p, module)) return false;
   // Administration is company-wide only: a grant limited to one branch never opens it.
   if (i.superAdminOnly) return p.superAdmin;
   if (i.groupOnly) return p.groupAdmin;
-  if (module === "admin" && i.anyMaster) return i.anyMaster.some((r) => !!p.permissions[r]?.includes("VIEW"));
+  if (module === "admin" && i.anyMaster)
+    return i.anyMaster.some((r) => !!p.permissions[r]?.includes("VIEW"));
   if (module === "admin") return !!p.permissions[i.resource]?.includes("VIEW");
   return can(p, i.resource, "VIEW");
 }
@@ -310,10 +1072,15 @@ export function mayOpen(p: PermissionsResponse, module: string, i: Pick<MenuItem
 /** The menu the user may see in this company: enabled modules, items with VIEW. */
 export function visibleMenu(p: PermissionsResponse | undefined): MenuGroup[] {
   if (!p) return [];
-  return MENU.map((g) => ({ ...g, items: g.items.filter((i) => mayOpen(p, g.module, i)) })).filter((g) => g.items.length > 0);
+  return MENU.map((g) => ({
+    ...g,
+    items: g.items.filter((i) => mayOpen(p, g.module, i)),
+  })).filter((g) => g.items.length > 0);
 }
 
-export function findMenuItem(path: string): { group: MenuGroup; item: MenuItem } | null {
+export function findMenuItem(
+  path: string,
+): { group: MenuGroup; item: MenuItem } | null {
   for (const group of MENU) {
     const item = group.items.find((i) => i.path === path);
     if (item) return { group, item };

@@ -31,7 +31,10 @@ export type GroupBinItem = {
   by: string | null;
 };
 
-export const GROUP_LEVEL: Record<GroupBinItem["level"], { label: string; path: string }> = {
+export const GROUP_LEVEL: Record<
+  GroupBinItem["level"],
+  { label: string; path: string }
+> = {
   location: { label: "Branch location", path: "admin/group-branches" },
   category: { label: "Business category", path: "admin/business-categories" },
   subCategory: { label: "Business sub-category", path: "admin/sub-categories" },

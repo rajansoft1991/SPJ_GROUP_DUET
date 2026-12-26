@@ -1,6 +1,15 @@
 "use client";
 
-import { formatAmount, useModuleCall, useModuleQuery, type DocumentStatus, type State, type CallOpts, type QueryOpts } from "./documents";
+import type { UnitQty } from "@/lib/documents";
+import {
+  formatAmount,
+  useModuleCall,
+  useModuleQuery,
+  type DocumentStatus,
+  type State,
+  type CallOpts,
+  type QueryOpts,
+} from "./documents";
 import type { EWayBillPrint } from "./ewaybill";
 
 export * from "./documents";
@@ -57,10 +66,21 @@ export type ItemsResponse = {
   stockAt: string | null;
   units: Unit[];
   gstRates: string[];
-  can: { create: boolean; edit: boolean; download: boolean; import?: boolean; cost?: boolean };
+  can: {
+    create: boolean;
+    edit: boolean;
+    download: boolean;
+    import?: boolean;
+    cost?: boolean;
+  };
 };
 
-export type StockBranch = { id: string; code: string; name: string; stateCode: string };
+export type StockBranch = {
+  id: string;
+  code: string;
+  name: string;
+  stateCode: string;
+};
 
 export type StockRow = {
   id: string;
@@ -100,7 +120,15 @@ export type StockResponse = {
 };
 
 /** One receipt still in stock under FIFO costing; the first is the next to leave. */
-export type CostLayer = { branchId: string; branch: string; seq: number; received: string; qty: string; value: string; rate: string };
+export type CostLayer = {
+  branchId: string;
+  branch: string;
+  seq: number;
+  received: string;
+  qty: string;
+  value: string;
+  rate: string;
+};
 export type CostLayersResponse = { costingMethod: string; layers: CostLayer[] };
 
 export type DocType =
@@ -156,7 +184,13 @@ export type LedgerResponse = {
   can: { download: boolean; cost?: boolean };
 };
 
-export type LedgerItemOption = { id: string; code: string; name: string; unit: string; isActive: boolean };
+export type LedgerItemOption = {
+  id: string;
+  code: string;
+  name: string;
+  unit: string;
+  isActive: boolean;
+};
 
 // ---------- Stock adjustments and transfers ----------
 
@@ -164,7 +198,14 @@ export type StockDocKind = "adjustment" | "transfer";
 
 export const DOC_KIND: Record<
   StockDocKind,
-  { path: string; resource: string; title: string; noun: string; voucher: string; empty: string }
+  {
+    path: string;
+    resource: string;
+    title: string;
+    noun: string;
+    voucher: string;
+    empty: string;
+  }
 > = {
   adjustment: {
     path: "inventory/adjustments",
@@ -184,7 +225,13 @@ export const DOC_KIND: Record<
   },
 };
 
-export type Reason = "opening" | "count" | "damage" | "expiry" | "loss" | "other";
+export type Reason =
+  | "opening"
+  | "count"
+  | "damage"
+  | "expiry"
+  | "loss"
+  | "other";
 export type ReasonOption = { value: Reason; label: string };
 
 type BranchRef = { id: string; code: string; name: string };
@@ -204,6 +251,11 @@ export type StockDocRow = {
   createdBy: string;
   /** Transfers: approved, and the receiving branch has not received the goods yet. */
   inTransit: boolean;
+  /** DUET-FIX 11: quantity per unit, from the server. */
+  quantity?: UnitQty[];
+  /** DUET-FIX 11: who last edited it; null when never edited. */
+  updatedBy?: string | null;
+  updatedAt?: string | null;
 };
 
 export type StockDocsResponse = {
@@ -272,20 +324,45 @@ export type StockDoc = {
   total: string;
   fromGstin: string;
   toGstin: string;
-  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; receive: boolean; cost?: boolean };
+  can: {
+    edit: boolean;
+    delete: boolean;
+    approve: boolean;
+    cancel: boolean;
+    print: boolean;
+    receive: boolean;
+    cost?: boolean;
+  };
 };
 
-type PrintBranch = { name: string; address: Record<string, string>; stateCode: string; state: string };
+type PrintBranch = {
+  name: string;
+  address: Record<string, string>;
+  stateCode: string;
+  state: string;
+};
 
 export type StockDocPrint = {
   doc: StockDoc;
-  company: { legalName: string; gstin: string; address: Record<string, string> };
+  company: {
+    legalName: string;
+    gstin: string;
+    address: Record<string, string>;
+  };
   branch: PrintBranch;
   toBranch: PrintBranch | null;
   ewaybill?: EWayBillPrint | null;
 };
 
-export type DocBranchOption = { id: string; code: string; name: string; stateCode: string; hasGstin: boolean; canCreate: boolean; canEdit: boolean };
+export type DocBranchOption = {
+  id: string;
+  code: string;
+  name: string;
+  stateCode: string;
+  hasGstin: boolean;
+  canCreate: boolean;
+  canEdit: boolean;
+};
 
 export type StockDocOptions = {
   branches: DocBranchOption[];
@@ -295,7 +372,15 @@ export type StockDocOptions = {
   today: string;
 };
 
-export type DocItemOption = { id: string; code: string; name: string; hsn: string; unit: string; rate: string; onHand: string };
+export type DocItemOption = {
+  id: string;
+  code: string;
+  name: string;
+  hsn: string;
+  unit: string;
+  rate: string;
+  onHand: string;
+};
 
 // ---------- Data hooks ----------
 
@@ -328,7 +413,8 @@ export function parseQty(s: string): bigint | null {
   const [whole0, frac = "", extra] = t.split(".");
   if (extra !== undefined || frac.length > 3) return null;
   const whole = whole0 === "" ? "0" : whole0;
-  if (whole.length > 13 || !/^\d+$/.test(whole) || !/^\d*$/.test(frac)) return null;
+  if (whole.length > 13 || !/^\d+$/.test(whole) || !/^\d*$/.test(frac))
+    return null;
   return BigInt(whole + frac.padEnd(3, "0"));
 }
 
@@ -354,7 +440,8 @@ export function qtyText(v: bigint) {
 }
 
 /** Whether a quantity text is below zero. */
-export const isNegative = (q: string | null | undefined) => !!q && q.startsWith("-") && /[1-9]/.test(q);
+export const isNegative = (q: string | null | undefined) =>
+  !!q && q.startsWith("-") && /[1-9]/.test(q);
 
 /** An amount in rupees with its sign in front: "-960.00" → "-₹960.00". */
 export function rupees(v: string | bigint) {

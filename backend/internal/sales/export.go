@@ -11,6 +11,7 @@ import (
 	"spjerp/internal/exportcap"
 	"spjerp/internal/httpx"
 	"spjerp/internal/listbranch"
+	"spjerp/internal/listcols"
 	"spjerp/internal/tax"
 )
 
@@ -28,7 +29,8 @@ func (h *Handler) exportInvoices(w http.ResponseWriter, r *http.Request) {
 	buf.Write([]byte{0xEF, 0xBB, 0xBF}) // byte order mark, so Excel reads the file as UTF-8
 	cw := tax.NewCSVWriter(&buf)
 	_ = cw.Write([]string{"Invoice number", "Status", "Invoice date", "Due date", "Customer", "Customer GSTIN",
-		"Place of supply", "Branch", "Taxable value", "CGST", "SGST", "IGST", "Round off", "Total", "Reference"})
+		"Place of supply", "Branch", "Taxable value", "CGST", "SGST", "IGST", "Round off", "Total", "Reference",
+		"Quantity", "Created by", "Created at", "Updated by", "Updated at"})
 	n := 0
 	err := h.tx(q, resInvoice, authz.Download, func(tx pgx.Tx) error {
 		if err := listbranch.Confirm(q.ctx, tx, q.company, f.branch); err != nil {
@@ -37,8 +39,10 @@ func (h *Handler) exportInvoices(w http.ResponseWriter, r *http.Request) {
 		rows, err := tx.Query(q.ctx, `
 			SELECT COALESCE(i.invoice_no, 'Draft'), i.status, to_char(i.invoice_date, 'YYYY-MM-DD'), to_char(i.due_date, 'YYYY-MM-DD'),
 			       i.customer->>'name', COALESCE(i.customer->>'gstin', ''), i.place_of_supply, b.name,
-			       i.subtotal::text, i.cgst::text, i.sgst::text, i.igst::text, i.round_off::text, i.total::text, COALESCE(i.reference, '')
+			       i.subtotal::text, i.cgst::text, i.sgst::text, i.igst::text, i.round_off::text, i.total::text, COALESCE(i.reference, ''),
+			       `+listcols.QtyText("sales_invoice_lines l", "invoice_id", "i", "l.quantity", "l.unit")+`, `+listcols.Audit("i")+`
 			  FROM sales_invoices i JOIN branches b ON b.id = i.branch_id
+			  JOIN users cu ON cu.id = i.created_by LEFT JOIN users uu ON uu.id = i.updated_by
 			 WHERE `+listWhere+` AND ($5 = '' OR i.status = $5)
 			 ORDER BY i.invoice_date, i.invoice_no NULLS LAST LIMIT `+fmt.Sprint(exportLimit+1), append(f.args(), f.status)...)
 		if err != nil {
@@ -46,8 +50,8 @@ func (h *Handler) exportInvoices(w http.ResponseWriter, r *http.Request) {
 		}
 		defer rows.Close()
 		for rows.Next() {
-			rec := make([]string, 15)
-			ptrs := make([]any, 15)
+			rec := make([]string, 20)
+			ptrs := make([]any, 20)
 			for i := range rec {
 				ptrs[i] = &rec[i]
 			}
@@ -56,7 +60,7 @@ func (h *Handler) exportInvoices(w http.ResponseWriter, r *http.Request) {
 			}
 			rec[1] = map[string]string{"draft": "Draft", "posted": "Approved", "cancelled": "Cancelled"}[rec[1]]
 			rec[6] = rec[6] + " " + tax.StateName(rec[6])
-			for _, i := range []int{4, 7, 14} {
+			for _, i := range []int{4, 7, 14, 16, 18} {
 				rec[i] = tax.SafeCell(rec[i])
 			}
 			_ = cw.Write(rec)

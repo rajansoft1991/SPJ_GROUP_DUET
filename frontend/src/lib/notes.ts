@@ -1,7 +1,15 @@
 "use client";
 
+import type { UnitQty } from "@/lib/documents";
 import type { EInvoicePrint } from "./einvoice";
-import { useModuleCall, useModuleQuery, type Address, type DocumentStatus, type CallOpts, type QueryOpts } from "./documents";
+import {
+  useModuleCall,
+  useModuleQuery,
+  type Address,
+  type DocumentStatus,
+  type CallOpts,
+  type QueryOpts,
+} from "./documents";
 
 export * from "./documents";
 
@@ -34,10 +42,15 @@ export const NOTE_KINDS: Record<NoteKindKey, NoteKind> = {
     title: "Credit notes",
     singular: "Credit note",
     noun: "credit note",
-    description: "Goods returned by customers, or a lower price agreed after the invoice. Each note reduces what the customer owes on one invoice.",
+    description:
+      "Goods returned by customers, or a lower price agreed after the invoice. Each note reduces what the customer owes on one invoice.",
     party: "Customer",
     partyHeading: "Credit to",
-    doc: { noun: "invoice", title: "Sales invoice", href: (id) => `sales/invoices/${id}` },
+    doc: {
+      noun: "invoice",
+      title: "Sales invoice",
+      href: (id) => `sales/invoices/${id}`,
+    },
   },
   debit_note: {
     key: "debit_note",
@@ -47,18 +60,30 @@ export const NOTE_KINDS: Record<NoteKindKey, NoteKind> = {
     title: "Debit notes",
     singular: "Debit note",
     noun: "debit note",
-    description: "Goods sent back to suppliers, or a lower price agreed after the bill. Each note reduces what you owe on one purchase bill.",
+    description:
+      "Goods sent back to suppliers, or a lower price agreed after the bill. Each note reduces what you owe on one purchase bill.",
     party: "Supplier",
     partyHeading: "Debit to",
-    doc: { noun: "bill", title: "Purchase bill", href: (id) => `purchase/bills/${id}` },
+    doc: {
+      noun: "bill",
+      title: "Purchase bill",
+      href: (id) => `purchase/bills/${id}`,
+    },
   },
 };
 
-export const noteHref = (k: NoteKind, rest = "") => `${k.module}/${k.path}${rest ? `/${rest}` : ""}`;
+export const noteHref = (k: NoteKind, rest = "") =>
+  `${k.module}/${k.path}${rest ? `/${rest}` : ""}`;
 
 export type NoteReason = "return" | "price" | "other";
 
-export type DocRef = { id: string; number: string | null; date: string; status: string; total: string };
+export type DocRef = {
+  id: string;
+  number: string | null;
+  date: string;
+  status: string;
+  total: string;
+};
 
 export type NoteRow = {
   id: string;
@@ -73,6 +98,11 @@ export type NoteRow = {
   subtotal: string;
   tax: string;
   total: string;
+  /** DUET-FIX 11: quantity per unit, from the server. */
+  quantity?: UnitQty[];
+  /** DUET-FIX 11: who last edited it; null when never edited. */
+  updatedBy?: string | null;
+  updatedAt?: string | null;
 };
 
 export type NotesResponse = {
@@ -86,7 +116,13 @@ export type NotesResponse = {
   can: { create: boolean; download: boolean };
 };
 
-export type NoteParty = { name: string; gstin?: string; stateCode?: string; state?: string; address?: Partial<Address> };
+export type NoteParty = {
+  name: string;
+  gstin?: string;
+  stateCode?: string;
+  state?: string;
+  address?: Partial<Address>;
+};
 
 export type NoteLine = {
   docLineNo: number;
@@ -140,17 +176,40 @@ export type Note = {
   cancelledBy: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
-  can: { edit: boolean; delete: boolean; approve: boolean; cancel: boolean; print: boolean; openDocument: boolean };
+  can: {
+    edit: boolean;
+    delete: boolean;
+    approve: boolean;
+    cancel: boolean;
+    print: boolean;
+    openDocument: boolean;
+  };
 };
 
 export type NotePrint = {
   note: Note;
-  company: { legalName: string; gstin: string; address: Record<string, string> };
-  branch: { name: string; address: Record<string, string>; stateCode: string; state: string };
+  company: {
+    legalName: string;
+    gstin: string;
+    address: Record<string, string>;
+  };
+  branch: {
+    name: string;
+    address: Record<string, string>;
+    stateCode: string;
+    state: string;
+  };
   einvoice?: EInvoicePrint | null;
 };
 
-export type DocOption = { id: string; number: string; date: string; party: string; branch: string; total: string };
+export type DocOption = {
+  id: string;
+  number: string;
+  date: string;
+  party: string;
+  branch: string;
+  total: string;
+};
 
 export type SourceLine = {
   lineNo: number;
@@ -186,14 +245,22 @@ export type NoteSource = {
 
 /** Reads a note endpoint: path is under the kind, like "123" or "documents/abc". */
 export function useNotes<T>(k: NoteKind, path: string, opts: QueryOpts = {}) {
-  return useModuleQuery<T>(k.module, !path ? k.path : path.startsWith("?") ? k.path + path : `${k.path}/${path}`, opts);
+  return useModuleQuery<T>(
+    k.module,
+    !path ? k.path : path.startsWith("?") ? k.path + path : `${k.path}/${path}`,
+    opts,
+  );
 }
 
 export function useNotesCall(k: NoteKind, opts: CallOpts = {}) {
   const { call, refresh } = useModuleCall(k.module, opts);
   return {
-    call: <T,>(path: string, method: "POST" | "PUT" | "DELETE", body?: unknown, headers?: Record<string, string>) =>
-      call<T>(path ? `${k.path}/${path}` : k.path, method, body, headers),
+    call: <T>(
+      path: string,
+      method: "POST" | "PUT" | "DELETE",
+      body?: unknown,
+      headers?: Record<string, string>,
+    ) => call<T>(path ? `${k.path}/${path}` : k.path, method, body, headers),
     refresh,
   };
 }

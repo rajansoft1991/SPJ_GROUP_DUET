@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/exportcap"
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
+	"spjerp/internal/listcols"
 	"spjerp/internal/tax"
 )
 
@@ -359,6 +360,11 @@ type paymentRow struct {
 	Amount      string    `json:"amount"`
 	Allocated   string    `json:"allocated"`
 	Unallocated string    `json:"unallocated"`
+	// DUET-FIX 11: who made it and who last changed it (nil when never changed). No quantity.
+	CreatedBy string     `json:"createdBy"`
+	CreatedAt time.Time  `json:"createdAt"`
+	UpdatedBy *string    `json:"updatedBy"`
+	UpdatedAt *time.Time `json:"updatedAt"`
 }
 
 var paymentSorts = map[string]string{
@@ -372,15 +378,18 @@ var paymentRowSelect = `
 	SELECT p.id, p.kind, p.payment_no, p.status, to_char(p.payment_date, 'YYYY-MM-DD'), b.id, b.code, b.name, p.party_id, p.party_name,
 	       a.code || ' ' || a.name, p.mode, COALESCE(p.instrument_no, ''), p.amount::text,
 	       COALESCE((SELECT sum(x.amount) FROM payment_allocations x WHERE x.payment_id = p.id), 0)::text,
-	       (p.amount - COALESCE((SELECT sum(x.amount) FROM payment_allocations x WHERE x.payment_id = p.id), 0) - ` + ledger.RefundedOf("p.id") + `)::text
+	       (p.amount - COALESCE((SELECT sum(x.amount) FROM payment_allocations x WHERE x.payment_id = p.id), 0) - ` + ledger.RefundedOf("p.id") + `)::text,
+	       cu.full_name, p.created_at, uu.full_name, p.updated_at
 	  FROM payments p
 	  JOIN branches b ON b.id = p.branch_id
-	  JOIN accounts a ON a.id = p.account_id`
+	  JOIN accounts a ON a.id = p.account_id
+	  JOIN users cu ON cu.id = p.created_by
+	  LEFT JOIN users uu ON uu.id = p.updated_by`
 
 func scanPaymentRow(row pgx.CollectableRow) (paymentRow, error) {
 	var x paymentRow
 	err := row.Scan(&x.ID, &x.Kind, &x.Number, &x.Status, &x.Date, &x.Branch.ID, &x.Branch.Code, &x.Branch.Name, &x.Party.ID, &x.Party.Name,
-		&x.Account, &x.Mode, &x.Instrument, &x.Amount, &x.Allocated, &x.Unallocated)
+		&x.Account, &x.Mode, &x.Instrument, &x.Amount, &x.Allocated, &x.Unallocated, &x.CreatedBy, &x.CreatedAt, &x.UpdatedBy, &x.UpdatedAt)
 	x.ModeLabel = paymentModes[x.Mode]
 	return x, err
 }
@@ -466,7 +475,8 @@ func (h *Handler) exportPayments(w http.ResponseWriter, r *http.Request) {
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 	cw := tax.NewCSVWriter(&buf)
-	_ = cw.Write([]string{"Date", "Number", "Type", "Status", "Branch", "Party", "Account", "Mode", "Cheque or UTR", "Amount", "Allocated", "Unallocated"})
+	_ = cw.Write([]string{"Date", "Number", "Type", "Status", "Branch", "Party", "Account", "Mode", "Cheque or UTR", "Amount", "Allocated", "Unallocated",
+		"Created by", "Created at", "Updated by", "Updated at"})
 	n := 0
 	err := h.tx(q, resPayment, authz.Download, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, paymentRowSelect+`
@@ -487,9 +497,10 @@ func (h *Handler) exportPayments(w http.ResponseWriter, r *http.Request) {
 			if x.Number != nil {
 				num = *x.Number
 			}
-			_ = cw.Write([]string{x.Date, num, map[string]string{"receipt": "Receipt", "payment": "Payment"}[x.Kind],
+			_ = cw.Write(append([]string{x.Date, num, map[string]string{"receipt": "Receipt", "payment": "Payment"}[x.Kind],
 				map[string]string{"draft": "Draft", "posted": "Approved", "cancelled": "Cancelled"}[x.Status], x.Branch.Name,
-				tax.SafeCell(x.Party.Name), tax.SafeCell(x.Account), x.ModeLabel, tax.SafeCell(x.Instrument), x.Amount, x.Allocated, x.Unallocated})
+				tax.SafeCell(x.Party.Name), tax.SafeCell(x.Account), x.ModeLabel, tax.SafeCell(x.Instrument), x.Amount, x.Allocated, x.Unallocated},
+				safeCells(listcols.Cells(x.CreatedBy, x.CreatedAt, x.UpdatedBy, x.UpdatedAt))...))
 			n++
 		}
 		q.audit(tx, "finance.payments_exported", "payment", "", map[string]any{"rows": n})
@@ -670,4 +681,12 @@ type refundView struct {
 	Date   string    `json:"date"`
 	Status string    `json:"status"`
 	Amount string    `json:"amount"`
+}
+
+// safeCells makes people's names safe for a spreadsheet (DUET-FIX 11 audit cells).
+func safeCells(c []string) []string {
+	for i := range c {
+		c[i] = tax.SafeCell(c[i])
+	}
+	return c
 }

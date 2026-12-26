@@ -1,5 +1,6 @@
 "use client";
 
+import { QtyCell, QtyHead } from "@/components/documents/list-columns";
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
@@ -11,38 +12,101 @@ import { canOverrideNegative, isShortStock } from "@/lib/negative-stock";
 import { can } from "@/lib/permissions";
 import { taxLabel, taxRateHeading, usesGST } from "@/lib/documents";
 import {
-  formatAmount, formatFixed, RETURN_STATUS_LABEL, stateName, sumMoney, trimZeros, usePOS, usePOSCall,
-  type ReturnResponse, type ReturnsResponse, type ReturnStatus,
+  formatAmount,
+  formatFixed,
+  RETURN_STATUS_LABEL,
+  stateName,
+  sumMoney,
+  trimZeros,
+  usePOS,
+  usePOSCall,
+  type ReturnResponse,
+  type ReturnsResponse,
+  type ReturnStatus,
 } from "@/lib/pos";
 import { cn, formatDateTime } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { EmptyState, FormDialog, Table, TD, TH, THead, TR, Textarea } from "@/components/ui/controls";
-import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
+import {
+  EmptyState,
+  FormDialog,
+  Table,
+  TD,
+  TH,
+  THead,
+  TR,
+  Textarea,
+} from "@/components/ui/controls";
+import {
+  Alert,
+  Badge,
+  Card,
+  CardBody,
+  CardHeader,
+} from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
 import { buttonClass } from "@/components/ui/button";
 import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
-import { BranchFilter, fieldErrors, formatDate, Info, Loaded, Pager, payments, POSPage, Segmented, useDebounced } from "./shared";
+import {
+  BranchFilter,
+  fieldErrors,
+  formatDate,
+  Info,
+  Loaded,
+  Pager,
+  payments,
+  POSPage,
+  Segmented,
+  useDebounced,
+} from "./shared";
 
-const TONE: Record<ReturnStatus, "warning" | "outline"> = { posted: "warning", cancelled: "outline" };
+const TONE: Record<ReturnStatus, "warning" | "outline"> = {
+  posted: "warning",
+  cancelled: "outline",
+};
 
 /** Counter returns: goods of counter sales taken back, with the money paid back. */
-export function ReturnsView({ saleId, sessionId }: { saleId?: string; sessionId?: string }) {
+export function ReturnsView({
+  saleId,
+  sessionId,
+}: {
+  saleId?: string;
+  sessionId?: string;
+}) {
   const { href, company } = useCompany();
   const [status, setStatus] = useState<"" | ReturnStatus>("");
   const [branch, setBranch] = useState("");
   const [search, setSearch] = useState("");
   // Returns of one sale or session are shown whatever their date; the full list starts at the
   // current quarter (COMMON-05).
-  const [periodParams, setPeriodParams] = useState<Record<string, string>>(saleId || sessionId ? { period: "all" } : {});
+  const [periodParams, setPeriodParams] = useState<Record<string, string>>(
+    saleId || sessionId ? { period: "all" } : {},
+  );
   const [page, setPage] = useState(1);
-  const period = usePeriod((k) => periodParams[k] ?? "", company.fiscalYearStart);
+  const period = usePeriod(
+    (k) => periodParams[k] ?? "",
+    company.fiscalYearStart,
+  );
   const { from, to } = period;
-  const setParams = (next: Record<string, string>) => (setPeriodParams((p) => ({ ...p, ...next })), setPage(1));
+  const setParams = (next: Record<string, string>) => (
+    setPeriodParams((p) => ({ ...p, ...next })),
+    setPage(1)
+  );
   const q = useDebounced(search.trim(), 250);
-  const params = new URLSearchParams({ status, branch, q, from, to, page: String(page), sale: saleId ?? "", session: sessionId ?? "" });
-  const list = usePOS<ReturnsResponse>(`returns?${params}`, { keepPrevious: true });
+  const params = new URLSearchParams({
+    status,
+    branch,
+    q,
+    from,
+    to,
+    page: String(page),
+    sale: saleId ?? "",
+    session: sessionId ?? "",
+  });
+  const list = usePOS<ReturnsResponse>(`returns?${params}`, {
+    keepPrevious: true,
+  });
   const counts = list.data?.counts ?? {};
   const reset = () => setPage(1);
 
@@ -64,16 +128,30 @@ export function ReturnsView({ saleId, sessionId }: { saleId?: string; sessionId?
               onChange={(e) => (setSearch(e.target.value), reset())}
             />
           </div>
-          <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
-          <BranchFilter branches={list.data?.branches} value={branch} onChange={(v) => (setBranch(v), reset())} />
+          <PeriodFilter
+            period={period}
+            fyStart={company.fiscalYearStart}
+            setParams={setParams}
+          />
+          <BranchFilter
+            branches={list.data?.branches}
+            value={branch}
+            onChange={(v) => (setBranch(v), reset())}
+          />
           <Segmented
             label="Status"
             value={status}
             onChange={(v) => (setStatus(v), reset())}
             options={[
-              { value: "", label: `All ${(counts.posted ?? 0) + (counts.cancelled ?? 0)}` },
+              {
+                value: "",
+                label: `All ${(counts.posted ?? 0) + (counts.cancelled ?? 0)}`,
+              },
               { value: "posted", label: `Paid back ${counts.posted ?? 0}` },
-              { value: "cancelled", label: `Cancelled ${counts.cancelled ?? 0}` },
+              {
+                value: "cancelled",
+                label: `Cancelled ${counts.cancelled ?? 0}`,
+              },
             ]}
           />
         </div>
@@ -81,10 +159,15 @@ export function ReturnsView({ saleId, sessionId }: { saleId?: string; sessionId?
           {(data) =>
             data.returns.length === 0 ? (
               <EmptyState icon={<Undo2 />} title="No counter returns here">
-                To take goods back, open the bill they were sold on and choose Take goods back.
+                To take goods back, open the bill they were sold on and choose
+                Take goods back.
               </EmptyState>
             ) : (
-              <div className={cn(list.isPlaceholderData && "opacity-60 transition-opacity")}>
+              <div
+                className={cn(
+                  list.isPlaceholderData && "opacity-60 transition-opacity",
+                )}
+              >
                 <Table>
                   <THead>
                     <tr>
@@ -95,45 +178,84 @@ export function ReturnsView({ saleId, sessionId }: { saleId?: string; sessionId?
                       <TH>Paid back by</TH>
                       <TH className="text-right">Refund</TH>
                       <TH>Status</TH>
+                      <QtyHead />
                     </tr>
                   </THead>
                   <tbody>
                     {data.returns.map((x) => (
                       <TR key={x.id}>
                         <TD>
-                          <Link href={href(`pos/returns/${x.id}`)} className="font-medium text-primary hover:underline">
+                          <Link
+                            href={href(`pos/returns/${x.id}`)}
+                            className="font-medium text-primary hover:underline"
+                          >
                             {x.number}
                           </Link>
                           <div className="text-[0.75rem] text-muted-foreground">
-                            {x.items} item{x.items === 1 ? "" : "s"} · {x.branch}
+                            {x.items} item{x.items === 1 ? "" : "s"} ·{" "}
+                            {x.branch}
                           </div>
                         </TD>
-                        <TD className="whitespace-nowrap">{formatDateTime(x.createdAt)}</TD>
+                        <TD className="whitespace-nowrap">
+                          {formatDateTime(x.createdAt)}
+                        </TD>
                         <TD>
-                          <Link href={href(`pos/sales/${x.saleId}`)} className="text-primary hover:underline">
+                          <Link
+                            href={href(`pos/sales/${x.saleId}`)}
+                            className="text-primary hover:underline"
+                          >
                             {x.saleNo}
                           </Link>
                         </TD>
-                        <TD>{x.customerName || <span className="text-muted-foreground">Walk-in</span>}</TD>
-                        <TD className="text-[0.8125rem]">{payments(x, formatAmount)}</TD>
-                        <TD className={cn("text-right tabular-nums", x.status === "cancelled" && "text-muted-foreground line-through")}>{formatAmount(x.total)}</TD>
                         <TD>
-                          <Badge tone={TONE[x.status]}>{RETURN_STATUS_LABEL[x.status]}</Badge>
+                          {x.customerName || (
+                            <span className="text-muted-foreground">
+                              Walk-in
+                            </span>
+                          )}
                         </TD>
+                        <TD className="text-[0.8125rem]">
+                          {payments(x, formatAmount)}
+                        </TD>
+                        <TD
+                          className={cn(
+                            "text-right tabular-nums",
+                            x.status === "cancelled" &&
+                              "text-muted-foreground line-through",
+                          )}
+                        >
+                          {formatAmount(x.total)}
+                        </TD>
+                        <TD>
+                          <Badge tone={TONE[x.status]}>
+                            {RETURN_STATUS_LABEL[x.status]}
+                          </Badge>
+                        </TD>
+                        <QtyCell quantity={x.quantity} />
                       </TR>
                     ))}
                   </tbody>
                   <tfoot>
                     <tr className="border-t bg-muted/30">
-                      <td colSpan={5} className="px-4 py-2 text-right text-sm text-muted-foreground">
+                      <td
+                        colSpan={5}
+                        className="px-4 py-2 text-right text-sm text-muted-foreground"
+                      >
                         Paid back on the returns matching the filters
                       </td>
-                      <td className="px-4 py-2 text-right text-sm font-semibold tabular-nums">₹{formatAmount(data.amount)}</td>
+                      <td className="px-4 py-2 text-right text-sm font-semibold tabular-nums">
+                        ₹{formatAmount(data.amount)}
+                      </td>
                       <td />
                     </tr>
                   </tfoot>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
+                <Pager
+                  page={data.page}
+                  pageSize={data.pageSize}
+                  total={data.total}
+                  onPage={setPage}
+                />
               </div>
             )
           }
@@ -148,7 +270,11 @@ const subscribe = () => () => {};
 export function ReturnDetailView({ returnId }: { returnId: string }) {
   const q = usePOS<ReturnResponse>(`returns/${returnId}`);
   return (
-    <POSPage resource="pos.sale" title={q.data?.return.number ?? "Counter return"} bare>
+    <POSPage
+      resource="pos.sale"
+      title={q.data?.return.number ?? "Counter return"}
+      bare
+    >
       <Loaded query={q} rows={8}>
         {(d) => <ReturnDetail data={d} />}
       </Loaded>
@@ -164,10 +290,18 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
   const [reason, setReason] = useState("");
   const [override, setOverride] = useState(false);
   const mayOverride = canOverrideNegative(perms, r.branchId);
-  const inBrowser = useSyncExternalStore(subscribe, () => true, () => false);
+  const inBrowser = useSyncExternalStore(
+    subscribe,
+    () => true,
+    () => false,
+  );
   const inter = Number(r.igst) !== 0;
   const cancel = useMutation({
-    mutationFn: () => call<void>(`returns/${r.id}/cancel`, "POST", { reason, overrideNegativeStock: override }),
+    mutationFn: () =>
+      call<void>(`returns/${r.id}/cancel`, "POST", {
+        reason,
+        overrideNegativeStock: override,
+      }),
     onSuccess: () => {
       toast.success(`Return ${r.number} cancelled.`);
       setCancelling(false);
@@ -192,7 +326,11 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
             </span>
           </span>
         }
-        crumbs={[{ label: "Point of sale" }, { label: "Counter returns", href: href("pos/returns") }, { label: r.number }]}
+        crumbs={[
+          { label: "Point of sale" },
+          { label: "Counter returns", href: href("pos/returns") },
+          { label: r.number },
+        ]}
         actions={
           <>
             {allowed.cancel && (
@@ -211,8 +349,13 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
         }
       />
       {r.status === "cancelled" && (
-        <Alert tone="error" title={`Cancelled ${r.cancelledAt ? formatDateTime(r.cancelledAt) : ""}${r.cancelledBy ? ` by ${r.cancelledBy}` : ""}`} className="mb-6">
-          {r.cancelReason} The goods went out of stock again and the accounting entry was reversed.
+        <Alert
+          tone="error"
+          title={`Cancelled ${r.cancelledAt ? formatDateTime(r.cancelledAt) : ""}${r.cancelledBy ? ` by ${r.cancelledBy}` : ""}`}
+          className="mb-6"
+        >
+          {r.cancelReason} The goods went out of stock again and the accounting
+          entry was reversed.
         </Alert>
       )}
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
@@ -221,7 +364,10 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
             <Info
               label="Against bill"
               value={
-                <Link href={href(`pos/sales/${r.saleId}`)} className="text-primary hover:underline">
+                <Link
+                  href={href(`pos/sales/${r.saleId}`)}
+                  className="text-primary hover:underline"
+                >
                   {r.saleNo}
                 </Link>
               }
@@ -232,12 +378,18 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
             <Info
               label="Session"
               value={
-                <Link href={href(`pos/sessions/${r.sessionId}`)} className="text-primary hover:underline">
+                <Link
+                  href={href(`pos/sessions/${r.sessionId}`)}
+                  className="text-primary hover:underline"
+                >
                   {r.sessionNo}
                 </Link>
               }
             />
-            <Info label="Place of supply" value={stateName(r.placeOfSupply) || r.placeOfSupply} />
+            <Info
+              label="Place of supply"
+              value={stateName(r.placeOfSupply) || r.placeOfSupply}
+            />
             <div className="sm:col-span-2">
               <Info label="Reason" value={r.reason} />
             </div>
@@ -249,8 +401,12 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
                   <th className="px-4 py-2.5 font-medium">Item</th>
                   <th className="px-2 py-2.5 text-right font-medium">Qty</th>
                   <th className="px-2 py-2.5 text-right font-medium">Price</th>
-                  <th className="px-2 py-2.5 text-right font-medium">Taxable</th>
-                  <th className="px-2 py-2.5 text-right font-medium">{taxRateHeading(r.date)}</th>
+                  <th className="px-2 py-2.5 text-right font-medium">
+                    Taxable
+                  </th>
+                  <th className="px-2 py-2.5 text-right font-medium">
+                    {taxRateHeading(r.date)}
+                  </th>
                   <th className="px-4 py-2.5 text-right font-medium">Amount</th>
                 </tr>
               </thead>
@@ -264,18 +420,31 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
                       </div>
                     </td>
                     <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums">
-                      {l.qty} <span className="text-muted-foreground">{l.unit}</span>
+                      {l.qty}{" "}
+                      <span className="text-muted-foreground">{l.unit}</span>
                     </td>
                     <td className="px-2 py-3 text-right tabular-nums">
                       {formatAmount(l.price)}
-                      {l.discountPct !== "0" && <div className="text-[0.75rem] text-muted-foreground">less {l.discountPct}%</div>}
+                      {l.discountPct !== "0" && (
+                        <div className="text-[0.75rem] text-muted-foreground">
+                          less {l.discountPct}%
+                        </div>
+                      )}
                     </td>
-                    <td className="px-2 py-3 text-right tabular-nums">{formatAmount(l.taxable)}</td>
+                    <td className="px-2 py-3 text-right tabular-nums">
+                      {formatAmount(l.taxable)}
+                    </td>
                     <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums">
-                      {formatAmount(formatFixed(sumMoney([l.cgst, l.sgst, l.igst]), 2))}
-                      <div className="text-[0.75rem] text-muted-foreground">{trimZeros(l.gstRate)}%</div>
+                      {formatAmount(
+                        formatFixed(sumMoney([l.cgst, l.sgst, l.igst]), 2),
+                      )}
+                      <div className="text-[0.75rem] text-muted-foreground">
+                        {trimZeros(l.gstRate)}%
+                      </div>
                     </td>
-                    <td className="px-4 py-3 text-right tabular-nums">{formatAmount(l.total)}</td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      {formatAmount(l.total)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -287,7 +456,9 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
           <CardBody>
             <dl className="space-y-1.5 text-sm text-muted-foreground">
               <Row label="Taxable value" value={r.subtotal} />
-              {inter ? <Row label={taxLabel(r.date, false)} value={r.igst} /> : usesGST(r.date) ? (
+              {inter ? (
+                <Row label={taxLabel(r.date, false)} value={r.igst} />
+              ) : usesGST(r.date) ? (
                 <>
                   <Row label="CGST" value={r.cgst} />
                   <Row label="SGST" value={r.sgst} />
@@ -295,16 +466,25 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
               ) : (
                 <Row label="VAT" value={r.cgst} />
               )}
-              {Number(r.roundOff) !== 0 && <Row label="Round off" value={r.roundOff} />}
+              {Number(r.roundOff) !== 0 && (
+                <Row label="Round off" value={r.roundOff} />
+              )}
               <div className="flex justify-between border-t pt-2 text-base font-semibold text-foreground">
                 <dt>Paid back</dt>
                 <dd className="tabular-nums">₹{formatAmount(r.total)}</dd>
               </div>
-              <p className="pt-2 text-[0.8125rem]">By {payments(r, formatAmount)}</p>
-              {r.paymentRef && <p className="text-[0.8125rem]">Reference {r.paymentRef}</p>}
+              <p className="pt-2 text-[0.8125rem]">
+                By {payments(r, formatAmount)}
+              </p>
+              {r.paymentRef && (
+                <p className="text-[0.8125rem]">Reference {r.paymentRef}</p>
+              )}
             </dl>
             {data.entryId && can(perms, "finance.journal", "VIEW", null) && (
-              <Link href={href(`finance/journals/${data.entryId}`)} className={buttonClass("outline", "sm", "mt-4")}>
+              <Link
+                href={href(`finance/journals/${data.entryId}`)}
+                className={buttonClass("outline", "sm", "mt-4")}
+              >
                 <BookOpen />
                 Journal entry
               </Link>
@@ -315,7 +495,9 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
       {inBrowser &&
         createPortal(
           <div data-print-root>
-            <style>{"@media print { @page { size: 80mm auto; margin: 2mm; } }"}</style>
+            <style>
+              {"@media print { @page { size: 80mm auto; margin: 2mm; } }"}
+            </style>
             <CreditNotePaper d={data} />
           </div>,
           document.body,
@@ -329,7 +511,9 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
             cancel.reset();
           }
         }}
-        title={override ? `Cancel ${r.number} below zero?` : `Cancel ${r.number}?`}
+        title={
+          override ? `Cancel ${r.number} below zero?` : `Cancel ${r.number}?`
+        }
         description="The goods go out of stock again and the accounting entry is reversed. Take the money back from the customer first. The return number stays used."
         className="max-w-md"
         footer={
@@ -337,7 +521,12 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
             <Button variant="ghost" onClick={() => setCancelling(false)}>
               Keep it
             </Button>
-            <Button variant="destructive" form="pos-return-cancel" type="submit" loading={cancel.isPending}>
+            <Button
+              variant="destructive"
+              form="pos-return-cancel"
+              type="submit"
+              loading={cancel.isPending}
+            >
               {override ? "Override and cancel" : "Cancel return"}
             </Button>
           </>
@@ -351,10 +540,32 @@ function ReturnDetail({ data }: { data: ReturnResponse }) {
             cancel.mutate();
           }}
         >
-          {override && <Alert tone="error">{cancel.error instanceof ApiError ? cancel.error.message : "There is not enough stock."} You can cancel anyway. The override is recorded.</Alert>}
-          {cancel.error && !cancelErrors.reason && !override && <Alert tone="error">{errorMessage(cancel.error)}</Alert>}
-          <Field label="Reason" htmlFor="pos-return-cancel-reason" error={cancelErrors.reason} hint="Kept in the audit log.">
-            <Textarea id="pos-return-cancel-reason" autoFocus required minLength={3} maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} />
+          {override && (
+            <Alert tone="error">
+              {cancel.error instanceof ApiError
+                ? cancel.error.message
+                : "There is not enough stock."}{" "}
+              You can cancel anyway. The override is recorded.
+            </Alert>
+          )}
+          {cancel.error && !cancelErrors.reason && !override && (
+            <Alert tone="error">{errorMessage(cancel.error)}</Alert>
+          )}
+          <Field
+            label="Reason"
+            htmlFor="pos-return-cancel-reason"
+            error={cancelErrors.reason}
+            hint="Kept in the audit log."
+          >
+            <Textarea
+              id="pos-return-cancel-reason"
+              autoFocus
+              required
+              minLength={3}
+              maxLength={200}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
           </Field>
         </form>
       </FormDialog>
@@ -383,7 +594,9 @@ function CreditNotePaper({ d }: { d: ReturnResponse }) {
         <p>{r.branch}</p>
         {d.company.address && <p>{d.company.address}</p>}
         {d.company.gstin && <p>GSTIN {d.company.gstin}</p>}
-        <p className="mt-1 font-bold">{r.status === "cancelled" ? "CANCELLED" : "CREDIT NOTE"}</p>
+        <p className="mt-1 font-bold">
+          {r.status === "cancelled" ? "CANCELLED" : "CREDIT NOTE"}
+        </p>
       </header>
       <div className={dash} />
       <p>No. {r.number}</p>
@@ -399,8 +612,12 @@ function CreditNotePaper({ d }: { d: ReturnResponse }) {
           {d.lines.map((l) => (
             <tr key={l.lineNo} className="align-top">
               <td className="pr-1">{l.name}</td>
-              <td className="whitespace-nowrap text-right">{trimZeros(l.qty)}</td>
-              <td className="whitespace-nowrap pl-1 text-right">{formatAmount(l.total)}</td>
+              <td className="whitespace-nowrap text-right">
+                {trimZeros(l.qty)}
+              </td>
+              <td className="whitespace-nowrap pl-1 text-right">
+                {formatAmount(l.total)}
+              </td>
             </tr>
           ))}
         </tbody>

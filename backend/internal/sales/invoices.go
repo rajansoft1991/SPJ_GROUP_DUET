@@ -20,6 +20,7 @@ import (
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/listbranch"
+	"spjerp/internal/listcols"
 	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -968,6 +969,11 @@ type invoiceRow struct {
 	CreatedBy     string    `json:"createdBy"`
 	Balance       string    `json:"balance"`
 	PaymentStatus string    `json:"paymentStatus"`
+	// DUET-FIX 11: quantity per unit, and who last changed it (nil when never changed).
+	Quantity  []listcols.UnitQty `json:"quantity"`
+	CreatedAt time.Time          `json:"createdAt"`
+	UpdatedBy *string            `json:"updatedBy"`
+	UpdatedAt *time.Time         `json:"updatedAt"`
 }
 
 var sorts = map[string]string{
@@ -1027,8 +1033,9 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 			SELECT i.id, i.invoice_no, i.status, to_char(i.invoice_date, 'YYYY-MM-DD'), to_char(i.due_date, 'YYYY-MM-DD'),
 			       i.customer->>'name', COALESCE(i.customer->>'gstin', ''), b.id, b.code, b.name,
 			       i.subtotal::text, (i.cgst + i.sgst + i.igst)::text, i.total::text, u.full_name,
-			       GREATEST(i.total - i.amount_paid - i.amount_credited, 0)::text, (i.total * 100)::bigint, ((i.amount_paid + i.amount_credited) * 100)::bigint
-			  FROM sales_invoices i JOIN branches b ON b.id = i.branch_id JOIN users u ON u.id = i.created_by
+			       GREATEST(i.total - i.amount_paid - i.amount_credited, 0)::text, (i.total * 100)::bigint, ((i.amount_paid + i.amount_credited) * 100)::bigint,
+			       i.created_at, uu.full_name, i.updated_at, `+listcols.QtyByUnit("sales_invoice_lines l", "invoice_id", "i", "l.quantity", "l.unit")+`
+			  FROM sales_invoices i JOIN branches b ON b.id = i.branch_id JOIN users u ON u.id = i.created_by LEFT JOIN users uu ON uu.id = i.updated_by
 			 WHERE `+listWhere+` AND ($5 = '' OR i.status = $5)
 			 ORDER BY `+order+` LIMIT `+strconv.Itoa(size)+` OFFSET `+strconv.Itoa((page-1)*size), args...)
 		if err != nil {
@@ -1038,7 +1045,8 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 			var x invoiceRow
 			var total, paid int64
 			err := row.Scan(&x.ID, &x.Number, &x.Status, &x.InvoiceDate, &x.DueDate, &x.Customer, &x.GSTIN,
-				&x.Branch.ID, &x.Branch.Code, &x.Branch.Name, &x.Subtotal, &x.Tax, &x.Total, &x.CreatedBy, &x.Balance, &total, &paid)
+				&x.Branch.ID, &x.Branch.Code, &x.Branch.Name, &x.Subtotal, &x.Tax, &x.Total, &x.CreatedBy, &x.Balance, &total, &paid,
+				&x.CreatedAt, &x.UpdatedBy, &x.UpdatedAt, &x.Quantity)
 			x.PaymentStatus = ledger.PaymentStatus(x.Status, total, paid)
 			return x, err
 		})

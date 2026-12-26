@@ -3,8 +3,32 @@
  * of pages and create entry points in lib/menu.ts. A menu style changes navigation only: it never
  * grants access, changes the working context, the address or an open page.
  */
-import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, FilePlus2, Gavel, Network, ScrollText, Settings, Users, type LucideIcon } from "lucide-react";
-import { ACTIONS_NEW, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, mayOpen, visibleMenu, type BusinessSection, type MenuGroup, type MenuItem, type SectionId } from "./menu";
+import {
+  BriefcaseBusiness,
+  ChartColumn,
+  ClipboardList,
+  Database,
+  FilePlus2,
+  Gavel,
+  Network,
+  ScrollText,
+  Settings,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  ACTIONS_NEW,
+  DESTINATIONS,
+  ENTRY_LABEL,
+  MENU,
+  NAV_SECTIONS,
+  mayOpen,
+  visibleMenu,
+  type BusinessSection,
+  type MenuGroup,
+  type MenuItem,
+  type SectionId,
+} from "./menu";
 import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
 import type { Company, PermissionsResponse } from "./types";
@@ -15,31 +39,108 @@ export type MenuStyle = "business" | "modules";
 export const DEFAULT_MENU_STYLE: MenuStyle = "modules";
 
 export const MENU_STYLES: { id: MenuStyle; label: string; hint: string }[] = [
-  { id: "business", label: "Business", hint: "Daily work for where you are working: vouchers, registers and reports. Recommended for daily entry work." },
-  { id: "modules", label: "Modules", hint: "The familiar Sales, Purchase, Inventory, Finance and other module lists." },
+  {
+    id: "business",
+    label: "Business",
+    hint: "Daily work for where you are working: vouchers, registers and reports. Recommended for daily entry work.",
+  },
+  {
+    id: "modules",
+    label: "Modules",
+    hint: "The familiar Sales, Purchase, Inventory, Finance and other module lists.",
+  },
 ];
 
-type SectionDef = { key: BusinessSection; title: string; icon: LucideIcon; section: SectionId; note: string };
+type SectionDef = {
+  key: BusinessSection;
+  title: string;
+  icon: LucideIcon;
+  section: SectionId;
+  note: string;
+};
 
 /** Business menu groups, in order, each under a sidebar section (NAV_SECTIONS). */
 export const BUSINESS_SECTIONS: SectionDef[] = [
-  { key: "vouchers", title: "Vouchers & transactions", icon: FilePlus2, section: "daily", note: "Each opens the module's own form. The label says where the entry is made: branch and line of business, branch only, from its source document, or your cash session's store." },
-  { key: "orders", title: "Orders & workflows", icon: ClipboardList, section: "daily", note: "Quotations and orders take a branch and line of business; a goods receipt takes its order's. Lists follow the working branch." },
-  { key: "registers", title: "Registers", icon: ScrollText, section: "daily", note: "Rows follow the working branch, not the line of business." },
-  { key: "people", title: "HR & payroll", icon: Users, section: "daily", note: "Rows follow the working branch." },
-  { key: "compliance", title: "Compliance & closing", icon: Gavel, section: "daily", note: "E-invoices and e-way bills follow the working branch; bank and closing cover the whole company." },
-  { key: "reports", title: "Reports", icon: ChartColumn, section: "insights", note: "Rows follow the working branch, not the line of business." },
-  { key: "masters", title: "Masters", icon: Database, section: "setup", note: "Company masters are shared by this company's branches and lines of business only, not yet by other companies. Group masters, such as Units of measure, are one list for every company of the group." },
-  { key: "group", title: "Group Business", icon: Network, section: "organisation", note: "The whole group of companies." },
-  { key: "admin", title: "Administration", icon: Settings, section: "system", note: "Company-wide settings." },
+  {
+    key: "vouchers",
+    title: "Vouchers & transactions",
+    icon: FilePlus2,
+    section: "daily",
+    note: "Each opens the module's own form. The label says where the entry is made: branch and line of business, branch only, from its source document, or your cash session's store.",
+  },
+  {
+    key: "orders",
+    title: "Orders & workflows",
+    icon: ClipboardList,
+    section: "daily",
+    note: "Quotations and orders take a branch and line of business; a goods receipt takes its order's. Lists follow the working branch.",
+  },
+  {
+    key: "registers",
+    title: "Registers",
+    icon: ScrollText,
+    section: "daily",
+    note: "Rows follow the working branch, not the line of business.",
+  },
+  {
+    key: "people",
+    title: "HR & payroll",
+    icon: Users,
+    section: "daily",
+    note: "Rows follow the working branch.",
+  },
+  {
+    key: "compliance",
+    title: "Compliance & closing",
+    icon: Gavel,
+    section: "daily",
+    note: "E-invoices and e-way bills follow the working branch; bank and closing cover the whole company.",
+  },
+  {
+    key: "reports",
+    title: "Reports",
+    icon: ChartColumn,
+    section: "insights",
+    note: "Rows follow the working branch, not the line of business.",
+  },
+  {
+    key: "masters",
+    title: "Masters",
+    icon: Database,
+    section: "setup",
+    note: "Company masters are shared by this company's branches and lines of business only, not yet by other companies. Group masters, such as Units of measure, are one list for every company of the group.",
+  },
+  {
+    key: "group",
+    title: "Group Business",
+    icon: Network,
+    section: "organisation",
+    note: "The whole group of companies.",
+  },
+  {
+    key: "admin",
+    title: "Administration",
+    icon: Settings,
+    section: "system",
+    note: "Company-wide settings.",
+  },
 ];
 
 /** Whether the user may start a new entry of this kind in the working context. */
-export function mayCreate(p: PermissionsResponse, a: (typeof ACTIONS_NEW)[number], branchId: string | null) {
+export function mayCreate(
+  p: PermissionsResponse,
+  a: (typeof ACTIONS_NEW)[number],
+  branchId: string | null,
+) {
   // Same path as Modules > list > Add: the list page must be open to the user, and CREATE must hold
   // at the working branch. A create right without VIEW offers no shortcut the Modules menu lacks.
   const page = DESTINATIONS.find((x) => x.key === a.of);
-  return !!page && mayOpen(p, page.module, page) && moduleEnabled(p, a.module) && can(p, a.resource, "CREATE", branchId);
+  return (
+    !!page &&
+    mayOpen(p, page.module, page) &&
+    moduleEnabled(p, a.module) &&
+    can(p, a.resource, "CREATE", branchId)
+  );
 }
 
 /**
@@ -48,32 +149,57 @@ export function mayCreate(p: PermissionsResponse, a: (typeof ACTIONS_NEW)[number
  * No group is empty; nothing appears that the Modules menu (or the page's own Add button) would not
  * also open.
  */
-export function businessMenu(p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null): MenuGroup[] {
+export function businessMenu(
+  p: PermissionsResponse | undefined,
+  ctx: Pick<OperationalContext, "branchId"> | null,
+): MenuGroup[] {
   if (!p) return [];
   const branchId = ctx?.branchId ?? null;
   return BUSINESS_SECTIONS.map((s) => {
-    const creates: MenuItem[] = ACTIONS_NEW.filter((a) => a.business === s.key && mayCreate(p, a, branchId));
-    const pages: MenuItem[] = DESTINATIONS.filter((x) => x.business === s.key && mayOpen(p, x.module, x)).map((x) => {
+    const creates: MenuItem[] = ACTIONS_NEW.filter(
+      (a) => a.business === s.key && mayCreate(p, a, branchId),
+    );
+    const pages: MenuItem[] = DESTINATIONS.filter(
+      (x) => x.business === s.key && mayOpen(p, x.module, x),
+    ).map((x) => {
       const { module: _m, business: _b, ...item } = x;
       void _m;
       void _b;
       return item;
     });
-    return { key: `business.${s.key}`, title: s.title, module: "business", icon: s.icon, sectionId: s.section, note: s.note, items: [...creates, ...pages] };
+    return {
+      key: `business.${s.key}`,
+      title: s.title,
+      module: "business",
+      icon: s.icon,
+      sectionId: s.section,
+      note: s.note,
+      items: [...creates, ...pages],
+    };
   }).filter((g) => g.items.length > 0);
 }
 
 /** The menu shown for a style. Both come from the same table; only the grouping differs. */
-export function menuFor(style: MenuStyle, p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null): MenuGroup[] {
+export function menuFor(
+  style: MenuStyle,
+  p: PermissionsResponse | undefined,
+  ctx: Pick<OperationalContext, "branchId"> | null,
+): MenuGroup[] {
   return style === "business" ? businessMenu(p, ctx) : visibleMenu(p);
 }
 
 /** Search entries: every page and create entry point the user may use, once each, whatever the menu style. */
-export function searchEntries(p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null): { item: MenuItem; hint: string }[] {
+export function searchEntries(
+  p: PermissionsResponse | undefined,
+  ctx: Pick<OperationalContext, "branchId"> | null,
+): { item: MenuItem; hint: string }[] {
   if (!p) return [];
   const out: { item: MenuItem; hint: string }[] = [];
-  for (const g of visibleMenu(p)) for (const i of g.items) out.push({ item: i, hint: g.title });
-  for (const a of ACTIONS_NEW) if (mayCreate(p, a, ctx?.branchId ?? null)) out.push({ item: a, hint: ENTRY_LABEL[a.entry] });
+  for (const g of visibleMenu(p))
+    for (const i of g.items) out.push({ item: i, hint: g.title });
+  for (const a of ACTIONS_NEW)
+    if (mayCreate(p, a, ctx?.branchId ?? null))
+      out.push({ item: a, hint: ENTRY_LABEL[a.entry] });
   return out;
 }
 
@@ -83,7 +209,11 @@ export function searchEntries(p: PermissionsResponse | undefined, ctx: Pick<Oper
  * sections with no groups are left out. A group whose section id is unknown is not hidden: it goes
  * under a final "Other" heading and is listed by unclassifiedGroups, which the tests keep empty.
  */
-export type NavSection = { id: SectionId | "other"; label: string; groups: MenuGroup[] };
+export type NavSection = {
+  id: SectionId | "other";
+  label: string;
+  groups: MenuGroup[];
+};
 
 export function navSections(menu: MenuGroup[]): NavSection[] {
   const known = new Set<string>(NAV_SECTIONS.map((s) => s.id));
@@ -91,7 +221,10 @@ export function navSections(menu: MenuGroup[]): NavSection[] {
   const other: NavSection = { id: "other", label: "Other", groups: [] };
   for (const g of menu) {
     if (g.items.length === 0) continue;
-    (known.has(g.sectionId) ? out.find((s) => s.id === g.sectionId)! : other).groups.push(g);
+    (known.has(g.sectionId)
+      ? out.find((s) => s.id === g.sectionId)!
+      : other
+    ).groups.push(g);
   }
   return [...out, other].filter((s) => s.groups.length > 0);
 }
@@ -103,7 +236,8 @@ export function unclassifiedGroups(menu: MenuGroup[]): string[] {
 }
 
 /** The groups in the order the sidebar shows them; the horizontal menu uses the same order. */
-export const orderedGroups = (menu: MenuGroup[]) => navSections(menu).flatMap((s) => s.groups);
+export const orderedGroups = (menu: MenuGroup[]) =>
+  navSections(menu).flatMap((s) => s.groups);
 
 // ---------- Which item is current ----------
 
@@ -111,8 +245,13 @@ export const orderedGroups = (menu: MenuGroup[]) => navSections(menu).flatMap((s
  * Query values a form reads with a default, normalised as the form reads them: the payments form
  * treats anything but kind=payment as a receipt (components/finance/payment-form.tsx).
  */
-const QUERY_DEFAULTS: Record<string, Record<string, (v: string | null) => string>> = {
-  "finance/payments/new": { kind: (v) => (v === "payment" ? "payment" : "receipt") },
+const QUERY_DEFAULTS: Record<
+  string,
+  Record<string, (v: string | null) => string>
+> = {
+  "finance/payments/new": {
+    kind: (v) => (v === "payment" ? "payment" : "receipt"),
+  },
 };
 
 /**
@@ -127,8 +266,13 @@ const QUERY_DEFAULTS: Record<string, Record<string, (v: string | null) => string
  *
  * @param path the address below the company, without a leading slash, e.g. "sales/invoices/new"
  */
-export function resolveActive(menu: MenuGroup[], path: string, search: URLSearchParams | string = ""): { groupKey: string; itemKey: string } | null {
-  const params = typeof search === "string" ? new URLSearchParams(search) : search;
+export function resolveActive(
+  menu: MenuGroup[],
+  path: string,
+  search: URLSearchParams | string = "",
+): { groupKey: string; itemKey: string } | null {
+  const params =
+    typeof search === "string" ? new URLSearchParams(search) : search;
   const here = path.replace(/^\/+|\/+$/g, "");
   let best: { groupKey: string; itemKey: string; score: number } | null = null;
   for (const g of menu) {
@@ -147,7 +291,8 @@ export function resolveActive(menu: MenuGroup[], path: string, search: URLSearch
       } else if (!i.create && here.startsWith(`${itemPath}/`)) {
         score = itemPath.length;
       }
-      if (score >= 0 && (!best || score > best.score)) best = { groupKey: g.key, itemKey: i.key, score };
+      if (score >= 0 && (!best || score > best.score))
+        best = { groupKey: g.key, itemKey: i.key, score };
     }
   }
   return best && { groupKey: best.groupKey, itemKey: best.itemKey };
@@ -155,7 +300,9 @@ export function resolveActive(menu: MenuGroup[], path: string, search: URLSearch
 
 /** Every page key in both menus, for coverage checks. */
 export const ALL_PAGE_KEYS = DESTINATIONS.map((x) => x.key);
-export const MODULE_GROUP_OF: Record<string, string> = Object.fromEntries(MENU.flatMap((g) => g.items.map((i) => [i.key, g.title])));
+export const MODULE_GROUP_OF: Record<string, string> = Object.fromEntries(
+  MENU.flatMap((g) => g.items.map((i) => [i.key, g.title])),
+);
 
 /**
  * What the Business menu says about the working context. Honest about company-level work: with no
@@ -170,16 +317,32 @@ export type ContextSummary = {
   typed: boolean;
 };
 
-export function contextSummary(c: Company, ctx: Pick<OperationalContext, "branchId" | "typeId">): ContextSummary {
+export function contextSummary(
+  c: Company,
+  ctx: Pick<OperationalContext, "branchId" | "typeId">,
+): ContextSummary {
   const b = ctx.branchId ? c.branches.find((x) => x.id === ctx.branchId) : null;
-  const branch = b ? `${b.name} (${b.code})` : c.branches.length ? "Company level · no branch chosen" : "No branch set up yet";
+  const branch = b
+    ? `${b.name} (${b.code})`
+    : c.branches.length
+      ? "Company level · no branch chosen"
+      : "No branch set up yet";
   const t = ctx.typeId ? c.types.find((x) => x.typeId === ctx.typeId) : null;
-  if (t) return { company: c.name, branch, business: `${t.category} › ${t.subCategory} › ${t.type}`, typed: true };
+  if (t)
+    return {
+      company: c.name,
+      branch,
+      business: `${t.category} › ${t.subCategory} › ${t.type}`,
+      typed: true,
+    };
   const r = resolveType(c, ctx.branchId, null);
   const business =
-    r.state === "choose" ? "Line of business not chosen yet"
-      : r.state === "review" ? "Access review needed at this branch"
-        : r.state === "not-ready" ? "No line of business set up at this branch"
+    r.state === "choose"
+      ? "Line of business not chosen yet"
+      : r.state === "review"
+        ? "Access review needed at this branch"
+        : r.state === "not-ready"
+          ? "No line of business set up at this branch"
           : "Company-level work · no line of business";
   return { company: c.name, branch, business, typed: false };
 }
@@ -188,9 +351,13 @@ export function contextSummary(c: Company, ctx: Pick<OperationalContext, "branch
 // Kept in this browser per signed-in user and group of companies: not synchronised across devices
 // in this step. Only the word "business" or "modules" is stored.
 
-const styleKey = (userId: string, groupId: string) => `spj-menu-style:${userId}:${groupId}`;
+const styleKey = (userId: string, groupId: string) =>
+  `spj-menu-style:${userId}:${groupId}`;
 
-export function loadMenuStyle(userId: string, groupId: string): MenuStyle | null {
+export function loadMenuStyle(
+  userId: string,
+  groupId: string,
+): MenuStyle | null {
   try {
     const v = localStorage.getItem(styleKey(userId, groupId));
     return v === "business" || v === "modules" ? v : null;
@@ -199,7 +366,11 @@ export function loadMenuStyle(userId: string, groupId: string): MenuStyle | null
   }
 }
 
-export function saveMenuStyle(userId: string, groupId: string, style: MenuStyle) {
+export function saveMenuStyle(
+  userId: string,
+  groupId: string,
+  style: MenuStyle,
+) {
   try {
     localStorage.setItem(styleKey(userId, groupId), style);
   } catch {}

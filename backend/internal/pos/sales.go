@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
+	"spjerp/internal/listcols"
 	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -57,16 +58,19 @@ type saleRow struct {
 	CancelledBy   *string   `json:"cancelledBy"`
 	CancelledAt   *string   `json:"cancelledAt"`
 	CancelReason  *string   `json:"cancelReason"`
+	// DUET-FIX 11: quantity per unit. Counter documents are never edited, so they have no "updated by".
+	Quantity []listcols.UnitQty `json:"quantity"`
 }
 
-const saleCols = `
+var saleCols = `
 	d.id, d.sale_no, d.branch_id, b.name, d.session_id, s.session_no, s.status = 'open', d.sale_date::text,
 	d.customer_name, d.customer_phone, d.customer_gstin, d.place_of_supply, d.igst <> 0,
 	(SELECT count(*)::int FROM pos_sale_lines l WHERE l.sale_id = d.id),
 	d.subtotal::text, d.cgst::text, d.sgst::text, d.igst::text,
 	(SELECT COALESCE(sum(x.total), 0)::text FROM pos_returns x WHERE x.sale_id = d.id AND x.status = 'posted'), d.round_off::text, d.total::text, d.cash::text, d.upi::text, d.card::text,
 	d.tendered::text, d.change_due::text, d.payment_ref, d.status, d.print_count, cu.full_name, d.created_at,
-	xu.full_name, to_char(d.cancelled_at, 'YYYY-MM-DD"T"HH24:MI:SSOF'), d.cancel_reason`
+	xu.full_name, to_char(d.cancelled_at, 'YYYY-MM-DD"T"HH24:MI:SSOF'), d.cancel_reason,
+	` + listcols.QtyByUnit("pos_sale_lines l", "sale_id", "d", "l.quantity", "l.unit")
 
 const saleFrom = `
 	  FROM pos_sales d
@@ -80,7 +84,7 @@ func scanSale(row pgx.CollectableRow) (saleRow, error) {
 	err := row.Scan(&x.ID, &x.Number, &x.BranchID, &x.Branch, &x.SessionID, &x.SessionNo, &x.SessionOpen, &x.Date,
 		&x.CustomerName, &x.CustomerPhone, &x.CustomerGSTIN, &x.PlaceOfSupply, &x.Inter, &x.Items, &x.Subtotal, &x.CGST, &x.SGST, &x.IGST,
 		&x.Returned, &x.RoundOff, &x.Total, &x.Cash, &x.UPI, &x.Card,
-		&x.Tendered, &x.Change, &x.PaymentRef, &x.Status, &x.PrintCount, &x.CreatedBy, &x.CreatedAt, &x.CancelledBy, &x.CancelledAt, &x.CancelReason)
+		&x.Tendered, &x.Change, &x.PaymentRef, &x.Status, &x.PrintCount, &x.CreatedBy, &x.CreatedAt, &x.CancelledBy, &x.CancelledAt, &x.CancelReason, &x.Quantity)
 	return x, err
 }
 

@@ -7,12 +7,21 @@ import { useContext, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { CompanyContext } from "@/components/shell/context";
 
-export type CodeLevel = "group" | "category" | "subCategory" | "type" | "company" | "branch";
+export type CodeLevel =
+  | "group"
+  | "category"
+  | "subCategory"
+  | "type"
+  | "company"
+  | "branch";
 
 export const CODE_FOUR = "Enter exactly 4 letters or digits, e.g. AB12.";
-export const CODE_GROUP = "Enter exactly 4 characters starting with a letter. Use letters, digits or underscores, e.g. GRP1.";
-export const CODE_NODE = "Enter 5 to 30 characters starting with a letter. Use letters, digits or underscores.";
-export const CODE_DUPLICATE = "This code is already in use. Enter a different code.";
+export const CODE_GROUP =
+  "Enter exactly 4 characters starting with a letter. Use letters, digits or underscores, e.g. GRP1.";
+export const CODE_NODE =
+  "Enter 5 to 30 characters starting with a letter. Use letters, digits or underscores.";
+export const CODE_DUPLICATE =
+  "This code is already in use. Enter a different code.";
 export const CODE_LOCKED = "Code is locked after creation.";
 
 const alnum = /^[A-Za-z0-9]+$/;
@@ -29,16 +38,25 @@ export function codeHint(level: CodeLevel): string {
  * Checks a new code: trims it, checks the allowed characters, uppercases it and checks its length.
  * Nothing is cut, padded or replaced. Returns the code as it will be saved, or the field message.
  */
-export function checkCode(level: CodeLevel, raw: string): { code: string; message: string } {
+export function checkCode(
+  level: CodeLevel,
+  raw: string,
+): { code: string; message: string } {
   const v = raw.trim();
   switch (level) {
     case "company":
     case "branch":
-      return alnum.test(v) && v.length === 4 ? { code: v.toUpperCase(), message: "" } : { code: "", message: CODE_FOUR };
+      return alnum.test(v) && v.length === 4
+        ? { code: v.toUpperCase(), message: "" }
+        : { code: "", message: CODE_FOUR };
     case "group":
-      return wordFirst.test(v) && v.length === 4 ? { code: v.toUpperCase(), message: "" } : { code: "", message: CODE_GROUP };
+      return wordFirst.test(v) && v.length === 4
+        ? { code: v.toUpperCase(), message: "" }
+        : { code: "", message: CODE_GROUP };
     default:
-      return wordFirst.test(v) && v.length >= 5 && v.length <= 30 ? { code: v.toUpperCase(), message: "" } : { code: "", message: CODE_NODE };
+      return wordFirst.test(v) && v.length >= 5 && v.length <= 30
+        ? { code: v.toUpperCase(), message: "" }
+        : { code: "", message: CODE_NODE };
   }
 }
 
@@ -50,7 +68,12 @@ type Answer = { available: boolean; code?: string; message?: string };
  * for an earlier value never shows. path is the admin endpoint with its query, without the code;
  * null turns the check off (for example on Edit, where the code is locked).
  */
-export function useCodeCheck(level: CodeLevel, raw: string, path: string | null, delay = 400) {
+export function useCodeCheck(
+  level: CodeLevel,
+  raw: string,
+  path: string | null,
+  delay = 400,
+) {
   // Outside the app shell (a form shown alone) there is no company to ask, and the server decides on Add.
   const companyId = useContext(CompanyContext)?.companyId ?? null;
   const local = checkCode(level, raw);
@@ -66,16 +89,30 @@ export function useCodeCheck(level: CodeLevel, raw: string, path: string | null,
   const sep = path?.includes("?") ? "&" : "?";
   const q = useQuery({
     queryKey: ["admin", companyId, "code-available", path, settled],
-    queryFn: ({ signal }) => api<Answer>(`/c/${companyId}/admin/${path}${sep}code=${encodeURIComponent(settled)}`, { signal }),
-    enabled: companyId !== null && path !== null && settled !== "" && settled === local.code,
+    queryFn: ({ signal }) =>
+      api<Answer>(
+        `/c/${companyId}/admin/${path}${sep}code=${encodeURIComponent(settled)}`,
+        { signal },
+      ),
+    enabled:
+      companyId !== null &&
+      path !== null &&
+      settled !== "" &&
+      settled === local.code,
     staleTime: 5_000,
     retry: false,
   });
   // Ignore an answer that is not for the code now in the field.
-  const answer = q.data && settled === local.code && (q.data.code ?? local.code) === local.code ? q.data : undefined;
+  const answer =
+    q.data &&
+    settled === local.code &&
+    (q.data.code ?? local.code) === local.code
+      ? q.data
+      : undefined;
   let message = "";
   if (raw.trim() !== "" && local.message && touched) message = local.message;
-  else if (answer && !answer.available) message = answer.message ?? CODE_DUPLICATE;
+  else if (answer && !answer.available)
+    message = answer.message ?? CODE_DUPLICATE;
   return {
     /** The field message to show, or "" when there is none yet. */
     message,
@@ -90,7 +127,8 @@ export function useCodeCheck(level: CodeLevel, raw: string, path: string | null,
      * The message for the code field: the server's refusal of the last submit while the field still
      * holds what was sent, otherwise this check's own message. undefined when there is none.
      */
-    error: (server?: string) => (server && sent === raw ? server : message) || undefined,
+    error: (server?: string) =>
+      (server && sent === raw ? server : message) || undefined,
     /**
      * Call when the form is submitted, by button or Enter: records what was sent and shows a format
      * message at once. Returns false when the code cannot be a new code, so nothing is sent.

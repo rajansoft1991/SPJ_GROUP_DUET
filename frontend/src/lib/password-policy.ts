@@ -7,10 +7,22 @@ export function passwordRules(pw: string, email?: string): Rule[] {
   const local = (email ?? "").toLowerCase().split("@")[0] ?? "";
   const lower = pw.toLowerCase();
   const rules: Rule[] = [
-    { id: "length", label: `At least ${MIN_PASSWORD_LENGTH} characters`, ok: [...pw].length >= MIN_PASSWORD_LENGTH },
-    { id: "case", label: "Upper and lower case letters", ok: /\p{Lu}/u.test(pw) && /\p{Ll}/u.test(pw) },
+    {
+      id: "length",
+      label: `At least ${MIN_PASSWORD_LENGTH} characters`,
+      ok: [...pw].length >= MIN_PASSWORD_LENGTH,
+    },
+    {
+      id: "case",
+      label: "Upper and lower case letters",
+      ok: /\p{Lu}/u.test(pw) && /\p{Ll}/u.test(pw),
+    },
     { id: "digit", label: "A number", ok: /\p{Nd}/u.test(pw) },
-    { id: "symbol", label: "A symbol, such as ! @ # or $", ok: /[\p{P}\p{S} ]/u.test(pw) },
+    {
+      id: "symbol",
+      label: "A symbol, such as ! @ # or $",
+      ok: /[\p{P}\p{S} ]/u.test(pw),
+    },
   ];
   // Only checkable when the full email is known (the reset page sees a masked one).
   if (email && !email.includes("*")) {

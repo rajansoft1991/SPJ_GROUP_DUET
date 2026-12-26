@@ -12,7 +12,9 @@ function marker() {
 }
 
 export function announceSessionChange() {
-  const value = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  const value = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
   current = value;
   try {
     localStorage.setItem(key, value);

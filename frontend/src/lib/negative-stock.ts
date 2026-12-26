@@ -3,7 +3,10 @@ import { can } from "./permissions";
 import type { PermissionsResponse } from "./types";
 
 /** True when this shortage can be posted anyway with the override right at the branch. */
-export function canOverrideNegative(p: PermissionsResponse | undefined, branchId?: string | null) {
+export function canOverrideNegative(
+  p: PermissionsResponse | undefined,
+  branchId?: string | null,
+) {
   return can(p, "inventory.negative_stock", "APPROVE", branchId);
 }
 

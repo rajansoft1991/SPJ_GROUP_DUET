@@ -241,7 +241,7 @@ flowchart TD
 
 **Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
 
-- Go packages: `internal/codes`, `internal/csvimport`, `internal/pdfdoc`, `internal/tax`
+- Go packages: `internal/codes`, `internal/csvimport`, `internal/listcols`, `internal/pdfdoc`, `internal/tax`
 - Tables: none
 - Frontend: none
 

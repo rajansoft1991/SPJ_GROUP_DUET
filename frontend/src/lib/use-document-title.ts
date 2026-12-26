@@ -14,7 +14,11 @@ export function useDocumentTitle(title: string) {
     const observer = new MutationObserver(() => {
       if (document.title !== title) document.title = title;
     });
-    observer.observe(document.head, { subtree: true, childList: true, characterData: true });
+    observer.observe(document.head, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
     return () => observer.disconnect();
   }, [title]);
 }
