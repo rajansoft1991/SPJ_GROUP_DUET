@@ -285,4 +285,25 @@ func TestPartyLedgerExport(t *testing.T) {
 	if st, _, _ := w.raw("ptyDownloader", w.a1, "/masters/parties/"+s+"/ledger/export?from=2026-08-01&to=2026-07-01"); st != http.StatusUnprocessableEntity {
 		t.Fatalf("reversed period: %d", st)
 	}
+
+	// DUET-FIX 04: the shared download guard. A mandatory audit row that cannot be written
+	// refuses the download before any business data is sent.
+	w.sql(`CREATE OR REPLACE FUNCTION duet_fix04_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN IF NEW.action = 'master.party_ledger_exported' THEN RAISE EXCEPTION 'synthetic audit failure'; END IF; RETURN NEW; END $$`)
+	w.sql(`CREATE TRIGGER duet_fix04_refuse BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION duet_fix04_refuse()`)
+	st, body, _ = w.raw("ptyDownloader", w.a1, path)
+	w.sql(`DROP TRIGGER duet_fix04_refuse ON audit_log`)
+	w.sql(`DROP FUNCTION duet_fix04_refuse()`)
+	if st == http.StatusOK || strings.Contains(body, "Shiva Steel") || strings.Contains(body, "1000.00") {
+		t.Fatalf("export with the audit row refused: %d %s", st, body)
+	}
+	// Paused exports stop at the guard, with nothing recorded as exported.
+	w.sql(`INSERT INTO security_incidents (kind, user_id, restricted_until) VALUES ('export_burst', $1, now() + interval '1 hour')`, w.users["ptyDownloader"])
+	st, body, _ = w.raw("ptyDownloader", w.a1, path)
+	if st != http.StatusTooManyRequests || !strings.Contains(body, "exports_paused") || strings.Contains(body, "Shiva Steel") {
+		t.Fatalf("export while paused: %d %s", st, body)
+	}
+	if n := w.count(`SELECT count(*) FROM audit_log WHERE action = 'master.party_ledger_exported' AND entity_id = $1`, s); n != 1 {
+		t.Fatalf("export audit after the refused downloads: %d, want 1", n)
+	}
 }

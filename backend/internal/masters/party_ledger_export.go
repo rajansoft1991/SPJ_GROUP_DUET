@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"spjerp/internal/audit"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -58,9 +59,11 @@ func (h *Handler) exportPartyLedger(w http.ResponseWriter, r *http.Request) {
 		if p, err = getParty(q, tx, pid, false); err != nil {
 			return err
 		}
-		q.auditParty(tx, "ledger_exported", pid.String(), map[string]any{"code": p.Code, "from": from.Format(tax.DateLayout),
-			"to": to.Format(tax.DateLayout), "rows": len(lines), "companies": len(allowed), "hiddenCompanies": hidden})
-		return nil
+		// A download must not go ahead unrecorded: a failed audit row refuses it (DUET-FIX 04).
+		return audit.Record(q.ctx, tx, audit.Entry{UserID: &q.p.UserID, CompanyID: &q.company, Action: "master.party_ledger_exported",
+			Entity: "party", EntityID: pid.String(), IP: httpx.ClientIP(q.r), UserAgent: q.r.UserAgent(),
+			Details: map[string]any{"code": p.Code, "from": from.Format(tax.DateLayout), "to": to.Format(tax.DateLayout),
+				"rows": len(lines), "companies": len(allowed), "hiddenCompanies": hidden}})
 	})
 	if err != nil {
 		replyParty(w, r, err)

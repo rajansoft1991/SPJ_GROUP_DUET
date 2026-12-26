@@ -106,7 +106,9 @@ func (h *Handler) partyRoutes(r chi.Router) {
 		r.Get("/{partyID}/accounts", h.partyAccounts)
 		r.Get("/{partyID}/balances", h.partyBalances)
 		r.Get("/{partyID}/ledger", h.partyLedger)
-		r.Get("/{partyID}/ledger/export", h.exportPartyLedger)
+		// The shared download guard: paused exports stop here, and the session and its rights are
+		// checked again before the first byte (DUET-FIX 04).
+		r.With(authz.ProtectDownload).Get("/{partyID}/ledger/export", h.exportPartyLedger)
 		r.Post("/{partyID}/accounts", h.linkAccount)
 		r.Post("/{partyID}/accounts/new", h.newPartyAccount)
 		r.Post("/{partyID}/accounts/{role}/{accountID}/unlink", h.unlinkAccount)
