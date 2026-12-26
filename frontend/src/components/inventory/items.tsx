@@ -27,6 +27,7 @@ import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { fieldErrors, formError, InventoryPage, Loaded, Pager, Segmented, useDebounced, useSeesCost } from "./shared";
+import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { ItemImportButton } from "./item-import";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
@@ -255,6 +256,7 @@ function ItemDialog({
   onClose: () => void;
 }) {
   const { call, refresh } = useInventoryCall();
+  const identity = useRequestIdentity();
   const { perms } = useCompany();
   const cost = useSeesCost();
   const branches = perms.company.branches;
@@ -302,9 +304,10 @@ function ItemDialog({
         reorderLevel: goods ? reorderLevel : "0",
         branchLevels: goods ? Object.fromEntries(branches.map((b) => [b.id, levels[b.id]?.trim() ?? ""])) : {},
       };
+      if (!item) assertRequestIdentity(true, identity.key);
       return item
         ? call<void>(`items/${item.id}`, "PUT", { ...body, isActive }).then(() => ({ code: item.code }))
-        : call<{ id: string; code: string }>("items", "POST", { ...body, code, ...(fromProduct ? { productId: fromProduct.id } : {}) });
+        : call<{ id: string; code: string }>("items", "POST", { ...body, code, ...(fromProduct ? { productId: fromProduct.id } : {}) }, { "Idempotency-Key": identity.key });
     },
     onSuccess: ({ code: saved }) => {
       toast.success(item ? `${name} saved.` : `${name} added as ${saved}.`);

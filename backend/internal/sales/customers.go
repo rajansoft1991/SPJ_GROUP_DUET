@@ -16,6 +16,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/tax"
 )
 
@@ -200,6 +201,14 @@ func (h *Handler) createCustomer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
+	if err != nil {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+			"idempotencyKey": "This customer needs a safe request identity. Reload the page and try again.",
+		})
+		return
+	}
+	key := &k
 	q := begin(r)
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -207,7 +216,27 @@ func (h *Handler) createCustomer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	addr, _ := json.Marshal(in.Address)
+	status := http.StatusCreated
 	err = h.tx(q, resCustomer, authz.Create, func(tx pgx.Tx) error {
+		held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+		if err != nil {
+			return err
+		}
+		if held {
+			replay, err := idem.Load(q.ctx, tx, q.company, *key)
+			if err != nil {
+				return err
+			}
+			if replay == "" {
+				return errors.New("the earlier customer left no answer")
+			}
+			parsed, err := uuid.Parse(replay)
+			if err != nil {
+				return err
+			}
+			id, status = parsed, http.StatusOK
+			return nil
+		}
 		code := in.Code
 		if code == "" { // next free C0001-style code
 			var n int
@@ -223,7 +252,7 @@ func (h *Handler) createCustomer(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		q.audit(tx, "sales.customer_created", "customer", id.String(), map[string]any{"customer": in.Name, "code": code})
-		return nil
+		return idem.Save(q.ctx, tx, q.company, *key, id.String())
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -235,7 +264,7 @@ func (h *Handler) createCustomer(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+	httpx.JSON(w, status, map[string]any{"id": id})
 }
 
 func (h *Handler) updateCustomer(w http.ResponseWriter, r *http.Request) {

@@ -16,6 +16,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/tax"
 )
 
@@ -216,6 +217,14 @@ func (h *Handler) createSupplier(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
+	if err != nil {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+			"idempotencyKey": "This supplier needs a safe request identity. Reload the page and try again.",
+		})
+		return
+	}
+	key := &k
 	q := begin(r)
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -224,7 +233,27 @@ func (h *Handler) createSupplier(w http.ResponseWriter, r *http.Request) {
 	}
 	addr, _ := json.Marshal(in.Address)
 	var code string
+	status := http.StatusCreated
 	err = h.tx(q, resSupplier, authz.Create, func(tx pgx.Tx) error {
+		held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+		if err != nil {
+			return err
+		}
+		if held {
+			replay, err := idem.Load(q.ctx, tx, q.company, *key)
+			if err != nil {
+				return err
+			}
+			if replay == "" {
+				return errors.New("the earlier supplier left no answer")
+			}
+			parsed, err := uuid.Parse(replay)
+			if err != nil {
+				return err
+			}
+			id, status = parsed, http.StatusOK
+			return tx.QueryRow(q.ctx, `SELECT code FROM suppliers WHERE id = $1`, id).Scan(&code)
+		}
 		code = in.Code
 		if code == "" { // next free S0001-style code
 			var n int
@@ -240,7 +269,7 @@ func (h *Handler) createSupplier(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		q.audit(tx, "purchase.supplier_created", "supplier", id.String(), map[string]any{"supplier": in.Name, "code": code})
-		return nil
+		return idem.Save(q.ctx, tx, q.company, *key, id.String())
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -252,7 +281,7 @@ func (h *Handler) createSupplier(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "code": code})
+	httpx.JSON(w, status, map[string]any{"id": id, "code": code})
 }
 
 func (h *Handler) updateSupplier(w http.ResponseWriter, r *http.Request) {

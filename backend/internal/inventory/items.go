@@ -19,6 +19,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/exportcap"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/masters"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -389,6 +390,14 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	k, err := uuid.Parse(strings.TrimSpace(r.Header.Get("Idempotency-Key")))
+	if err != nil {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+			"idempotencyKey": "This item needs a safe request identity. Reload the page and try again.",
+		})
+		return
+	}
+	key := &k
 	q := begin(r)
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -396,7 +405,27 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var code string
+	status := http.StatusCreated
 	err = h.tx(q, resItem, authz.Create, func(tx pgx.Tx) error {
+		held, err := idem.Hold(q.ctx, tx, q.company, key, httpx.Raw(r))
+		if err != nil {
+			return err
+		}
+		if held {
+			replay, err := idem.Load(q.ctx, tx, q.company, *key)
+			if err != nil {
+				return err
+			}
+			if replay == "" {
+				return errors.New("the earlier item left no answer")
+			}
+			parsed, err := uuid.Parse(replay)
+			if err != nil {
+				return err
+			}
+			id, status = parsed, http.StatusOK
+			return tx.QueryRow(q.ctx, `SELECT code FROM items WHERE id = $1`, id).Scan(&code)
+		}
 		var product *groupProduct
 		if in.ProductID != nil {
 			gp, err := loadGroupProduct(q.ctx, tx, q.company, *in.ProductID)
@@ -448,7 +477,7 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 			details["branchLevels"] = levels["to"]
 		}
 		q.audit(tx, "inventory.item_created", "item", id.String(), details)
-		return nil
+		return idem.Save(q.ctx, tx, q.company, *key, id.String())
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -463,7 +492,7 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "code": code})
+	httpx.JSON(w, status, map[string]any{"id": id, "code": code})
 }
 
 func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
