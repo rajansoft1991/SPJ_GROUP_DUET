@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-577 routes are registered under /api/v1; 21 are in the contract. 11 frontend call sites name a path whose module could not be worked out and are not checked.
+578 routes are registered under /api/v1; 21 are in the contract. 11 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -31,7 +31,7 @@ is a hint, not proof.
 | c/pump | 15 | 0 | 10 |
 | c/purchase | 55 | 0 | 45 |
 | c/recycle-bin | 2 | 0 | 2 |
-| c/reports | 17 | 0 | 14 |
+| c/reports | 18 | 0 | 15 |
 | c/sales | 68 | 0 | 56 |
 | g | 67 | 0 | 7 |
 | health | 3 | 3 | 1 |
@@ -460,6 +460,7 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/reports/gst/opening-credit` | mfa-ready | company | yes | not yet | components/finance/gst.tsx |
 | GET | `/c/{companyID}/reports/inventory` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
 | GET | `/c/{companyID}/reports/inventory/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
+| GET | `/c/{companyID}/reports/mis` | mfa-ready | company | in handler or none | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
 | GET | `/c/{companyID}/reports/payable-ageing` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx, components/reports/consolidated.tsx |
 | GET | `/c/{companyID}/reports/payable-ageing/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
 | GET | `/c/{companyID}/reports/purchase` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx, components/reports/consolidated.tsx |

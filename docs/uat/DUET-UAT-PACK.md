@@ -50,6 +50,13 @@ Each line below names the automated test that proves it. A manual step is marked
 | C7 | Register by product, tank and tender for closed shifts in a date range | TestFixedPumpShift (register) |
 | C8 | (M) Shift Manager walks two shifts on one day with a rate change between them |  |
 
+## C2. Advanced Reporting (D3)
+
+| # | Check | Proof |
+|---|---|---|
+| R1 | MIS by month: sales 450 (600 less 150 credit note), purchase 1,000, spread -550 on the sample journey; top customer and item | TestCommonSampleJourney (MIS) |
+| R2 | A side outside the user's report rights shows "Not in your rights", never a figure | mis.test.tsx |
+
 ## D. Not in this pack (named handoff to Cursor)
 
 - Posting a pump shift's summary sale, dip adjustment and employee shortage: Cursor's posting and

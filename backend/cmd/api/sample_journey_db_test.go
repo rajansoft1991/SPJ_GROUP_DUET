@@ -92,6 +92,30 @@ func TestCommonSampleJourney(t *testing.T) {
 	if pl.Statement.GrossProfit != "150.00" {
 		t.Fatalf("gross profit: %s", pl.Statement.GrossProfit)
 	}
+	// MIS: sales 600 less the 150 credit note, purchase 1,000; the spread is the difference by month.
+	var mis struct {
+		Months []struct {
+			SalesTaxable, PurchaseTaxable, Spread *string
+		}
+		TopCustomers []struct{ Taxable string }
+		TopItems     []struct{ Taxable string }
+	}
+	get("/reports/mis?from=2026-04-01&to=2026-06-30", &mis)
+	var salesSum, purSum, spreadSum float64
+	for _, m := range mis.Months {
+		if m.SalesTaxable == nil || m.PurchaseTaxable == nil || m.Spread == nil {
+			t.Fatalf("mis side missing: %+v", m)
+		}
+		var a, b, c float64
+		fmt.Sscan(*m.SalesTaxable, &a)
+		fmt.Sscan(*m.PurchaseTaxable, &b)
+		fmt.Sscan(*m.Spread, &c)
+		salesSum, purSum, spreadSum = salesSum+a, purSum+b, spreadSum+c
+	}
+	if len(mis.Months) != 3 || salesSum != 450 || purSum != 1000 || spreadSum != -550 ||
+		len(mis.TopCustomers) != 1 || mis.TopCustomers[0].Taxable != "450.00" || len(mis.TopItems) != 1 {
+		t.Fatalf("mis: %+v", mis)
+	}
 	ageing := func(side string) (string, string) {
 		var a struct {
 			Report struct {

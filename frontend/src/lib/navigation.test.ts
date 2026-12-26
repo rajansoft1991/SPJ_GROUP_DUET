@@ -38,7 +38,7 @@ const LEGACY = [
   "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
   "HR:hr/employees,hr/attendance,hr/leave",
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
-  "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated",
+  "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/mis,reports/inventory,reports/finance,reports/gst,reports/consolidated",
   "Masters:masters,masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,masters/parties,masters/ledgers",
   "Group Business:admin/group,admin/business-categories,admin/sub-categories,admin/business-types,admin/group-companies,admin/group-branches",
   "Administration:admin/company,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups",
@@ -118,7 +118,7 @@ describe("rights decide; a menu style never adds access", () => {
 
   it("report-only: only the reports, in both menus", () => {
     const perm = p({ permissions: { "reports.sales": ["VIEW"], "reports.gst": ["VIEW"] } });
-    expect(same(perm)).toEqual(["reports.sales", "reports.receivable-ageing", "reports.gst", "reports.consolidated"]);
+    expect(same(perm)).toEqual(["reports.sales", "reports.receivable-ageing", "reports.mis", "reports.gst", "reports.consolidated"]);
     expect(businessMenu(perm, { branchId: null }).map((g) => g.title)).toEqual(["Reports"]);
   });
 
