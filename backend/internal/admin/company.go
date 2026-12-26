@@ -46,6 +46,9 @@ type branchRow struct {
 	SharedWith []string `json:"sharedWith"`
 	// Types are the company's types of business run at this branch.
 	Types []branchType `json:"types"`
+	// EDocumentNote warns, read-only, when the branch's numbers cannot be reported to the GST
+	// portal because its code starts with 0 (DUET-FIX 13). Empty otherwise.
+	EDocumentNote string `json:"eDocumentNote,omitempty"`
 }
 
 type branchType struct {
@@ -87,6 +90,7 @@ func (h *Handler) writeBranches(w http.ResponseWriter, r *http.Request, q *req, 
 		if err := row.Scan(&b.ID, &b.Code, &b.Name, &b.Kind, &addr, &b.GSTIN, &b.IsActive, &b.Users, &b.SharedWith, &types); err != nil {
 			return b, err
 		}
+		b.EDocumentNote = codes.EDocumentNote(b.Code)
 		_ = json.Unmarshal(addr, &b.Address)
 		_ = json.Unmarshal(types, &b.Types)
 		return b, nil

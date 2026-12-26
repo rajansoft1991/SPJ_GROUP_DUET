@@ -99,3 +99,17 @@ func TestUQC(t *testing.T) {
 		t.Error("UQC")
 	}
 }
+
+// DUET-FIX 13: a number from a branch whose code starts with 0 is refused before any call to the
+// portal, with the cause named.
+func TestNumberStartingWithZero(t *testing.T) {
+	if docNo("0ABCSI2627000001") {
+		t.Fatal("the portal's rule refuses a number starting with 0")
+	}
+	if msg := numberProblem("0ABCSI2627000001"); !strings.Contains(msg, "branch code 0ABC") || !strings.Contains(msg, "owner's written choice") {
+		t.Fatalf("message: %s", msg)
+	}
+	if msg := numberProblem("/BAD"); strings.Contains(msg, "branch code") {
+		t.Fatalf("another refusal blamed the branch code: %s", msg)
+	}
+}

@@ -257,7 +257,7 @@ func Build(d *Doc) (*Payload, []Problem) {
 
 	// Document
 	if !docNo(d.Number) {
-		add("number", "The number %s can't be reported: the portal takes up to 16 letters, digits, / and -, not starting with 0, / or -.", d.Number)
+		add("number", "%s", numberProblem(d.Number))
 	}
 	if len(d.Lines) == 0 {
 		add("lines", "The document has no lines.")
@@ -336,6 +336,17 @@ func pin(s string) int {
 		n = n*10 + int(c-'0')
 	}
 	return n
+}
+
+// numberProblem says why the portal refuses a document number. A 16-character number that starts
+// with 0 comes from a branch code that starts with 0 (DUET-FIX 13): that is said plainly, since
+// only a change of code or numbering, the owner's choice, makes such numbers reportable.
+func numberProblem(n string) string {
+	if len(n) == 16 && n[0] == '0' {
+		return fmt.Sprintf("The number %s can't be reported: it starts with 0 because its branch code %s does, and the GST portal does not take a number starting with 0. "+
+			"Changing the branch code or its numbering needs the owner's written choice; issued numbers stay as they are.", n, n[:4])
+	}
+	return fmt.Sprintf("The number %s can't be reported: the portal takes up to 16 letters, digits, / and -, not starting with 0, / or -.", n)
 }
 
 // docNo follows the portal's rule for document numbers.

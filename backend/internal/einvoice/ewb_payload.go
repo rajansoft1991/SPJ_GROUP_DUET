@@ -311,7 +311,7 @@ func BuildEWB(d *EWBDoc, t *Trans) (*EWBPayload, []Problem) {
 	}
 
 	if !docNo(d.Number) {
-		add("number", "The number %s can't be reported: the portal takes up to 16 letters, digits, / and -, not starting with 0, / or -.", d.Number)
+		add("number", "%s", numberProblem(d.Number))
 	}
 	goods := Goods(d.Lines)
 	if len(goods) == 0 {

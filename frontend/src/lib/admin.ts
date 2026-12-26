@@ -195,6 +195,8 @@ export type BranchRow = {
   sharedWith: string[];
   /** Types of business this company runs at the branch. */
   types: BranchType[];
+  /** DUET-FIX 13: set when the branch's numbers cannot be reported to the GST portal (its code starts with 0). */
+  eDocumentNote?: string;
 };
 export type BranchType = { id: string; name: string };
 export type BranchesResponse = {
