@@ -51,7 +51,7 @@ The 11 categories and 13 December baseline scores are in `docs/B12_F94_RESCORE.m
 
 ## F95 and operations
 
-UAT technical verdict: HOLD. #121 is on main `4acfc14`. Post-merge CI and Infrastructure on that SHA succeeded. Staging, device, mailbox, F56 and workload proof are still uncovered.
+UAT technical verdict: HOLD. #121 is on main `4acfc14`. Post-merge CI and Infrastructure on that SHA succeeded. The synthetic mixed workload on that SHA finished with 0 errors. Staging, device, mailbox and F56 are still uncovered.
 Operations verdict: HOLD.
 F95 production: HOLD until an authorised release.
 
@@ -64,11 +64,22 @@ F95 production: HOLD until an authorised release.
 | Authorised test mailbox and DNS | Password reset delivery and noreply/accounts/reports/support sender proof were not run. No secret is recorded. |
 | Off-server backup copy and recovery drill on the final SHA | F34 and F88–F90 RTO ≤2h and RPO ≤15min are not newly measured here. |
 | T01–T64 source list | F56 cannot be closed. |
-| Workload of 100 companies, 500 branches, 500 users, 100 concurrent | Not measured in this record. |
+
+## Workload
+
+`TestF83MixedLoad` ran on 27 December 2026 against synthetic PostgreSQL on this host, using main `4acfc1406a33a6147b0d11b3ae2f6e95bf08fd0e`. Fixture: 100 companies, 500 branches, 500 users, 100 concurrent users. Each of the 100 signed-in users made three rounds of journal write, journal list, trial balance, journal export and another company's trial balance. The mixed phase took 1.992 s. 1,500 requests, 0 errors, 300 journals. Database 17.5 MiB. Go system memory 216.1 MiB. Pool 20/20. Empty acquires 8,141. CPU 4. Loopback HTTP. No TLS, backup overlap or production latency budget. These numbers are not a production guarantee.
+
+| Request | n | p50 | p95 | p99 |
+|---|---:|---|---|---|
+| Journal write | 300 | 94 ms | 861 ms | 900 ms |
+| Journal list | 300 | 86 ms | 188 ms | 228 ms |
+| Trial balance | 300 | 51 ms | 60 ms | 76 ms |
+| Journal export | 300 | 77 ms | 134 ms | 141 ms |
+| Foreign company | 300 | 88 ms | 163 ms | 193 ms |
 
 ## Suggested UAT steps
 
-1. Do not merge #124. Main `4acfc14` CI and Infrastructure succeeded. Staging and the other uncovered prerequisites stay open.
+1. Do not merge #124. Main `4acfc14` CI and Infrastructure succeeded. The synthetic 100/500/500/100 workload finished with 0 errors. Staging, device, mailbox and F56 stay open.
 2. On a synthetic company, confirm a sale cannot go below zero unless product, company and branch flags are all Yes, and billing hold runs first.
 3. Confirm a new product starts with Allow Loose Sale No, and loose sale cannot be turned off while loose stock is open.
 4. Confirm a closed group ledger refuses journal create, edit and approve, and a posted journal stays readable.
