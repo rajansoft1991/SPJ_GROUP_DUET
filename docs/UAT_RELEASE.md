@@ -43,9 +43,17 @@ After those checks, the existing production deploy workflow deployed `4acfc14` a
 
 ## F56
 
-Searched again on 27 December 2026: this repository, main, `demo`, `duet-d3`, GitHub issues, pull requests and discussions. The assigned T01–T64 requirement text is still missing. `docs/uat/DUET-UAT-PACK.md` on `duet-d3` is the Duet acceptance checklist (A1–C8, R1–R2). It is not the T01–T64 register, and those rows were not invented from it. `docs/B09_F56_REGISTER.md` stays the record. F56 is HOLD.
+Rajan supplied the redacted T01–T64 extract on 27 December 2026. `docs/B09_F56_REGISTER.md` maps each row to current Common evidence on main `4acfc14`: verified 29, gap 31, blocked 4, not applicable 0. Old M/P/E/B/C marks were not reused as verdicts. F56 stays HOLD until the gaps and blocked rows are closed or accepted.
 
 #125 is not merged. The final Common build SHA after that merge is not recorded yet. Existing CI, Infrastructure and `TestF83MixedLoad` evidence on main `4acfc14` is reused.
+
+## Independent smoke on main `4acfc14`
+
+Disposable PostgreSQL 17, synthetic users. `TestF54SignInRevocation`, `TestF49G1Access`, `TestF23ScopeModes` and `TestF55ScopeRehearsal` passed. Also passed: `TestF47CompanyLocations`, `TestEDocumentSavedGSTIN`, `TestF67BankAccess`, `TestF68CommonExpense`, `TestF69AllocationMethods`, `TestD3TransferNumbers`, `TestF57`–`TestF62`, `TestPartyAttachmentLimit`, `TestF80ListDatesLoad`, `TestReceivableAndPayableAgeing`, `TestAgeingAsOfIgnoresLaterReceipt`, `TestPartyContactsAddressesFiles`, `TestPartyIdentity`, `TestF43POSNumbersLive`, `TestF43POSNumberLengths`, `TestPreflightRewrite`, `TestDeliveryChallanAndGodown`, `TestF45LedgerStockReconcile`. Frontend: `list-dates.test.ts`, `pager.test.tsx`, `parties.test.tsx`, `period.test.ts` (29 tests).
+
+Local API on this host, schema 102, synthetic demo: cashier sign-in succeeded; admin sign-in stopped at two-step setup; storekeeper `/me` showed only SPJT / BHWD; a foreign company returned 403 `no_access`. Forgot-password for a known and an unknown email both returned 202. A local SMTP catcher received the reset mail. The first reset succeeded; reuse failed. That catcher is not a real mailbox.
+
+Local browser on `http://127.0.0.1:3011`: desktop cashier sign-in, POS sales Current Quarter and Reset dates, admin two-step gate, forgot-password form, and a 390×844 cashier home. This is browser emulation, not a physical phone or tablet.
 
 ## F94
 
@@ -53,7 +61,7 @@ The 11 categories and 13 December baseline scores are in `docs/B12_F94_RESCORE.m
 
 ## F95 and operations
 
-UAT technical verdict: HOLD. #121 is on main `4acfc14`. Post-merge CI and Infrastructure on that SHA succeeded. The synthetic mixed workload on that SHA finished with 0 errors. Staging, device, mailbox and F56 are still uncovered. No approved staging URL, device lab or test mailbox is available on this host. Production was not used as a substitute.
+UAT technical verdict: HOLD. #121 is on main `4acfc14`. Post-merge CI and Infrastructure on that SHA succeeded. The synthetic mixed workload on that SHA finished with 0 errors. Independent login, MFA, scoped-access, local mail-catcher and local browser smokes ran. Staging, physical devices and a real mailbox are still missing. F56 has gaps and blocked rows. No approved staging URL, device lab or test mailbox is available on this host. Production was not used as a substitute.
 Operations verdict: HOLD.
 F95 production: HOLD until an authorised release.
 
@@ -62,11 +70,11 @@ F95 production: HOLD until an authorised release.
 | Dependency | Effect |
 |---|---|
 | Authorised isolated HTTPS staging | F28 entry, cookies, MFA, session revocation and protected exports were not exercised on staging. |
-| Real Chrome, Edge, phone or tablet | F33 and F91 device proof is not claimed. |
-| Authorised test mailbox and DNS | Password reset delivery and noreply/accounts/reports/support sender proof were not run. No secret is recorded. |
+| Real Chrome, Edge, phone or tablet | F33 and F91 device proof is not claimed. Local 390×844 emulation is not a physical device. |
+| Authorised test mailbox and DNS | Real mailbox delivery was not run. The local SMTP catcher is not mailbox UAT. No secret is recorded. |
 | Off-server backup copy and recovery drill on the final SHA | F34 and F88–F90 RTO ≤2h and RPO ≤15min are not newly measured here. |
-| T01–T64 source list | F56 cannot be closed. The Duet UAT pack is a different checklist and does not supply those rows. |
-| #125 merge and the Common build after it | Final Common SHA and evidence wait until Rajan merges #125. |
+| T01–T64 gaps and blocked rows | F56 stays HOLD. See `docs/B09_F56_REGISTER.md`. |
+| #125 merge and the Common build after it | Final Common SHA and targeted retest wait until Rajan merges #125. |
 
 ## Workload
 
@@ -82,7 +90,7 @@ F95 production: HOLD until an authorised release.
 
 ## Suggested UAT steps
 
-1. Do not merge #124. Main `4acfc14` CI and Infrastructure succeeded. The synthetic 100/500/500/100 workload finished with 0 errors. Staging, device, mailbox and F56 stay open.
+1. Do not merge #124. Main `4acfc14` CI and Infrastructure succeeded. The synthetic 100/500/500/100 workload finished with 0 errors. Independent local smokes ran. Staging, physical devices, mailbox and remaining F56 rows stay open.
 2. On a synthetic company, confirm a sale cannot go below zero unless product, company and branch flags are all Yes, and billing hold runs first.
 3. Confirm a new product starts with Allow Loose Sale No, and loose sale cannot be turned off while loose stock is open.
 4. Confirm a closed group ledger refuses journal create, edit and approve, and a posted journal stays readable.
