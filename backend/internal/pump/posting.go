@@ -371,6 +371,9 @@ func postShiftSales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day ti
 		SELECT id, item_id, customer_id, (litres * 1000)::bigint, (rate * 100)::bigint, (amount * 100)::bigint, (charge * 100)::bigint,
 		       'Slip ' || slip_no, 'Vehicle ' || vehicle || COALESCE('; delivered at ' || site, ''), 'slip'
 		  FROM pump_credit_slips WHERE shift_id = $1 AND invoice_id IS NULL
+		UNION ALL
+		SELECT id, item_id, NULL::uuid, (qty * 1000)::bigint, (rate * 100)::bigint, (amount * 100)::bigint, 0::bigint, '', 'Counter sale', 'counter'
+		  FROM pump_counter_sales WHERE shift_id = $1 AND invoice_id IS NULL
 		 ORDER BY 10, 1`, shift)
 	if err != nil {
 		return nil, err
@@ -404,10 +407,14 @@ func postShiftSales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day ti
 			}
 		}
 		mark := `UPDATE pump_credit_slips SET invoice_id = $2 WHERE id = $1`
-		if s.kind == "summary" {
+		switch s.kind {
+		case "summary":
 			ps.customer, ps.reference, ps.what, ps.key = party.customer, "Fuel station summary sale", "the summary sale", pumpKey("summary", s.id)
 			mark = `UPDATE pump_resolutions SET invoice_id = $2 WHERE id = $1`
-		} else {
+		case "counter":
+			ps.customer, ps.reference, ps.what, ps.key = party.customer, "Fuel station counter sale", "the counter sale", pumpKey("counter", s.id)
+			mark = `UPDATE pump_counter_sales SET invoice_id = $2 WHERE id = $1`
+		default:
 			ps.what, ps.key = "the credit slip", pumpKey("slip", s.id)
 		}
 		id, no, err := in.post(ps)
@@ -806,8 +813,9 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 	if needCash && party.cash == nil {
 		return nil, problem(http.StatusConflict, "tender_account_missing", "Choose the cash account in Fuel station setup first; the shift's cash is received and paid out there.")
 	}
-	rows, err = tx.Query(q.ctx, `SELECT i.id, ((i.total - i.amount_paid - i.amount_credited) * 100)::bigint FROM pump_resolutions r
-		JOIN sales_invoices i ON i.id = r.invoice_id WHERE r.shift_id = $1 AND i.status = 'posted' ORDER BY i.invoice_no FOR UPDATE OF i`, shift)
+	rows, err = tx.Query(q.ctx, `SELECT i.id, ((i.total - i.amount_paid - i.amount_credited) * 100)::bigint FROM sales_invoices i
+		WHERE i.status = 'posted' AND i.id IN (SELECT invoice_id FROM pump_resolutions WHERE shift_id = $1 UNION SELECT invoice_id FROM pump_counter_sales WHERE shift_id = $1)
+		ORDER BY i.invoice_no FOR UPDATE OF i`, shift)
 	if err != nil {
 		return nil, err
 	}

@@ -14,6 +14,7 @@ import { Field, Input } from "@/components/ui/form";
 import { PageHeader } from "@/components/shell/page-header";
 import { useCompany } from "@/components/shell/context";
 import { Loaded, fieldErrors } from "@/components/admin/shared";
+import { downloadFile } from "@/lib/documents";
 
 /*
  * Duet D3: the Petroleum Fixed Pump. Setup (tanks, nozzles, rates, the summary sale party), the Day
@@ -33,6 +34,8 @@ type Setup = {
     deliveryItemId?: string | null; deliveryItem?: string | null; deliveryRate?: string | null } | null;
   tenderAccounts: { id: string; name: string }[];
   lossLimits?: { itemId: string; item: string; pct: string }[];
+  expenseAccounts?: { id: string; name: string }[];
+  recoveryAccounts?: { id: string; name: string }[];
 };
 type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string }[] };
 type Shift = {
@@ -43,16 +46,18 @@ type Shift = {
   bills: { invoiceId: string; lineNo: number; itemId: string; docRef: string; litres: string }[];
   resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceNo?: string | null }[];
   allocations: { tankId: string; litres: string }[];
-  tenders: { mode: string; amount: string; reference: string | null; receiptNo?: string | null }[];
+  tenders: { mode: string; amount: string; reference: string | null; receiptNo?: string | null; salesman?: string | null }[];
+  counterSales?: { itemId: string; item: string; qty: string; rate: string; amount: string; invoiceNo: string | null }[];
+  settlement?: { salesman: string; litres: string; value: string; tendered: string; slips: string; difference: string }[];
   slips?: { slipNo: string; customerId: string; customer: string; vehicle: string; site?: string | null; charge?: string;
-    latitude?: string | null; longitude?: string | null; pinnedAt?: string | null; orderId?: string | null; orderNo?: number | null; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null }[];
+    latitude?: string | null; longitude?: string | null; pinnedAt?: string | null; orderId?: string | null; orderNo?: number | null; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null; salesman?: string | null }[];
   delivery?: boolean;
   trip?: { driver: string; helper: string | null; kmStart: string; kmEnd: string | null } | null;
   rateChanges?: { rateId: string; itemId: string; item: string; rate: string; from: string }[];
   rateReadings?: { nozzleId: string; rateId: string; reading: string }[];
   cashLines: { kind: string; amount: string; note: string; customerId?: string | null; employeeId?: string | null; accountId?: string | null; for?: string; receiptNo?: string | null }[];
   check: { products: { itemId: string; meter: string; testing: string; sold: string; billed: string; left: string; resolved: string; open: string; tanks: string }[];
-    summarySales: string; tendered: string; expectedCash: string; countedCash: string | null; problems: string[] };
+    summarySales: string; counterSales?: string | null; tendered: string; expectedCash: string; countedCash: string | null; problems: string[] };
 };
 
 function usePump<T>(path: string, enabled = true) {
@@ -110,6 +115,7 @@ export function PumpSetupView() {
           <div className="grid gap-4 lg:grid-cols-2">
             <LossLimits branch={branch} tanks={d.tanks} limits={d.lossLimits ?? []} />
             <CustomerVehicles />
+            <CustomerDiscounts tanks={d.tanks} />
           </div>
           <Compliance branch={branch} nozzles={d.nozzles} tanks={d.tanks} />
           <div className="grid gap-4 lg:grid-cols-3">
@@ -538,7 +544,59 @@ export function PumpDaysView() {
           </Card>
         )}
       </Loaded>
+      {branch && <Settlements branch={branch} />}
     </div>
+  );
+}
+
+type SettlementList = { rows: { id: string; day: string; from: string; to: string; gross: string; charges: string; net: string; reference: string | null; entryNo: string | null }[];
+  pending: { account: string; balance: string }[] };
+
+// Card, UPI and fleet card settlements: the bank or oil company paying out a clearing account, less
+// its charges.
+function Settlements({ branch }: { branch: string }) {
+  const { call, refresh } = usePumpCall();
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+  const setup = usePump<Setup>(`setup?branch=${branch}`, !!branch);
+  const q = usePump<SettlementList>(`settlements?branch=${branch}&from=${today.slice(0, 8)}01&to=${today}`, !!branch);
+  const blank = { day: today, fromAccountId: "", toAccountId: "", gross: "", charges: "", chargeAccountId: "", reference: "" };
+  const [f, setF] = useState(blank);
+  const save = useMutation({
+    mutationFn: () => call("settlements", "POST", { branchId: branch, ...f }),
+    onSuccess: () => { toast.success("Settlement posted."); setF(blank); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(save.error);
+  const cash = setup.data?.tenderAccounts ?? [];
+  return (
+    <Card className="p-3">
+      <h2 className="mb-1 font-medium">Card, UPI and fleet card settlements</h2>
+      <p className="mb-2 text-sm text-muted-foreground">When the bank or the oil company pays out, the gross leaves the clearing account, the net arrives in the bank, and the charges go to an expense.</p>
+      <Loaded query={q}>
+        {(d) => (
+          <div className="space-y-1 text-sm">
+            {d.pending.map((p) => <div key={p.account}>{p.account} still holds ₹{p.balance}</div>)}
+            {d.rows.map((r) => <div key={r.id} data-settlement-row={r.id}>{r.day.split("-").reverse().join("/")} · {r.from} → {r.to}: ₹{r.gross} less ₹{r.charges} = ₹{r.net}{r.reference ? ` · ${r.reference}` : ""}{r.entryNo ? ` · ${r.entryNo}` : ""}</div>)}
+          </div>
+        )}
+      </Loaded>
+      <div className="mt-2 flex flex-wrap items-end gap-2">
+        <Field label="Day received" htmlFor="st-day" error={fe.day}><Input id="st-day" type="date" value={f.day} onChange={(e) => setF({ ...f, day: e.target.value })} /></Field>
+        <Field label="From clearing account" htmlFor="st-from" error={fe.fromAccountId}>
+          <Select id="st-from" value={f.fromAccountId} onChange={(e) => setF({ ...f, fromAccountId: e.target.value })}><option value="">Choose</option>{cash.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select>
+        </Field>
+        <Field label="Into bank" htmlFor="st-to" error={fe.toAccountId}>
+          <Select id="st-to" value={f.toAccountId} onChange={(e) => setF({ ...f, toAccountId: e.target.value })}><option value="">Choose</option>{cash.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select>
+        </Field>
+        <Field label="Gross (₹)" htmlFor="st-gross" error={fe.gross}><Input id="st-gross" inputMode="decimal" value={f.gross} onChange={(e) => setF({ ...f, gross: e.target.value })} /></Field>
+        <Field label="Charges (₹)" htmlFor="st-charges" error={fe.charges}><Input id="st-charges" inputMode="decimal" value={f.charges} onChange={(e) => setF({ ...f, charges: e.target.value })} /></Field>
+        <Field label="Charges to" htmlFor="st-chacc" error={fe.chargeAccountId}>
+          <Select id="st-chacc" value={f.chargeAccountId} onChange={(e) => setF({ ...f, chargeAccountId: e.target.value })}><option value="">Choose</option>{(setup.data?.expenseAccounts ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select>
+        </Field>
+        <Field label="Settlement no." htmlFor="st-ref" error={fe.reference}><Input id="st-ref" value={f.reference} onChange={(e) => setF({ ...f, reference: e.target.value })} /></Field>
+        <Button size="sm" loading={save.isPending} disabled={!f.fromAccountId || !f.toAccountId || !f.gross} onClick={() => save.mutate()}>Post settlement</Button>
+      </div>
+    </Card>
   );
 }
 
@@ -568,7 +626,12 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const [bills, setBills] = useState(shift.bills.map((b) => ({ invoiceId: b.invoiceId, lineNo: b.lineNo })));
   const [resolutions, setResolutions] = useState(shift.resolutions.map((r) => ({ ...r, rate: r.rate ?? "" })));
   const [allocations, setAllocations] = useState(shift.allocations);
-  const [tenders, setTenders] = useState(shift.tenders.map((t) => ({ ...t, reference: t.reference ?? "" })));
+  const [tenders, setTenders] = useState(shift.tenders.map((t) => ({ ...t, reference: t.reference ?? "", salesman: t.salesman ?? "" })));
+  const [counter, setCounter] = useState((shift.counterSales ?? []).map((x) => ({ itemId: x.itemId, qty: x.qty, rate: x.rate, amount: x.amount, invoiceNo: x.invoiceNo })));
+  const companyIdForItems = useCompanyId();
+  const goods = useQuery({ queryKey: ["pump-items", companyIdForItems], queryFn: () => api<{ items: { id: string; code: string; name: string; kind: string }[] }>(`/c/${companyIdForItems}/inventory/items`) });
+  const otherGoods = (goods.data?.items ?? []).filter((i) => i.kind === "goods" && !shift.readings.some((r) => r.itemId === i.id));
+  const salesmen = [...new Set(shift.readings.map((r) => r.operator ?? "").filter(Boolean))];
   const [counted, setCounted] = useState(shift.countedCash ?? "");
   const [notes, setNotes] = useState<Record<string, string>>(Object.fromEntries(Object.entries(shift.cashCount ?? {}).map(([d, n]) => [d, String(n)])));
   const noteCount = Object.fromEntries(Object.entries(notes).filter(([, n]) => n.trim() !== "").map(([d, n]) => [d, Number(n)]));
@@ -591,7 +654,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const save = useMutation({
     // Only what the server takes: the amount, invoice and receipt numbers it shows back are its own.
     mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", { version: shift.version, readings, bills,
-      slips: slips.map((x) => ({ slipNo: x.slipNo, customerId: x.customerId, vehicle: x.vehicle, itemId: x.itemId, litres: x.litres, rate: x.rate, site: x.site ?? "",
+      slips: slips.map((x) => ({ slipNo: x.slipNo, customerId: x.customerId, vehicle: x.vehicle, itemId: x.itemId, litres: x.litres, rate: x.rate, site: x.site ?? "", salesman: x.salesman ?? "",
         ...(shift.delivery ? { charge: x.charge ?? "", orderId: x.orderId ?? "", ...(x.latitude ? { latitude: x.latitude, longitude: x.longitude, pinnedAt: x.pinnedAt } : {}) } : {}) })),
       ...(shift.delivery && (trip.driver || trip.kmStart) ? { trip } : {}),
       rateReadings: Object.entries(rateReadings).filter(([, r]) => r.trim() !== "").map(([k, reading]) => {
@@ -599,7 +662,8 @@ function ShiftEditor({ shift }: { shift: Shift }) {
         return { nozzleId, rateId, reading };
       }),
       resolutions: resolutions.map((r) => ({ itemId: r.itemId, kind: r.kind, litres: r.litres, rate: r.rate, reason: r.reason })),
-      allocations, tenders: tenders.map((t) => ({ mode: t.mode, amount: t.amount, reference: t.reference })),
+      allocations, tenders: tenders.map((t) => ({ mode: t.mode, amount: t.amount, reference: t.reference, salesman: t.salesman })),
+      counterSales: counter.map((x) => ({ itemId: x.itemId, qty: x.qty, rate: x.rate })),
       cashLines: cashLines.map((c) => ({ kind: c.kind, amount: c.amount, note: c.note,
         ...(c.kind === "collection" ? { customerId: c.ref } : c.kind === "shortage" || c.kind === "employee_payment" ? { employeeId: c.ref } : { accountId: c.ref }) })),
       countedCash: counted, ...(Object.keys(noteCount).length > 0 ? { cashCount: noteCount } : {}) }),
@@ -617,7 +681,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   return (
     <div className="space-y-4">
       <PageHeader title={`Shift ${shift.no}`} description={`Opening cash ₹${shift.openingCash}. ${open ? "Open" : "Closed"}.`}
-        actions={open && <><Button variant="ghost" loading={save.isPending} onClick={() => save.mutate()}>Save</Button><Button loading={close.isPending} disabled={c.problems.length > 0} onClick={() => close.mutate()}>Close shift</Button></>} />
+        actions={!open ? <Button variant="outline" className="print:hidden" onClick={() => window.print()}>Print</Button> : <><Button variant="ghost" loading={save.isPending} onClick={() => save.mutate()}>Save</Button><Button loading={close.isPending} disabled={c.problems.length > 0} onClick={() => close.mutate()}>Close shift</Button></>} />
       {c.problems.length > 0 && <Alert tone="error" title="Not ready to close">{c.problems.map((p) => <div key={p}>{p}</div>)}</Alert>}
       <Card className="overflow-x-auto p-3">
         <h2 className="mb-2 font-medium">Meter readings</h2>
@@ -699,14 +763,47 @@ function ShiftEditor({ shift }: { shift: Shift }) {
             <Select aria-label="Tank" value={a.tankId} onChange={(e) => set({ ...a, tankId: e.target.value })}>{tanks.map((t) => <option key={t} value={t}>{shift.readings.find((r) => r.tankId === t)?.nozzle} tank</option>)}</Select>
             <Input aria-label="Tank litres" inputMode="decimal" value={a.litres} onChange={(e) => set({ ...a, litres: e.target.value })} />
           </>)} />
-        <ListCard title="Tenders for summary sales" open={open} rows={tenders} onChange={setTenders} blank={{ mode: "cash", amount: "", reference: "" }}
+        <ListCard title="Counter sales (lubricants and other products)" open={open} rows={counter} onChange={setCounter} blank={{ itemId: otherGoods[0]?.id ?? "", qty: "", rate: "", amount: "", invoiceNo: null }}
+          render={(x, set) => (<>
+            <Select aria-label="Counter product" value={x.itemId} onChange={(e) => set({ ...x, itemId: e.target.value })}>
+              <option value="">Product</option>
+              {otherGoods.map((g) => <option key={g.id} value={g.id}>{g.code} · {g.name}</option>)}
+            </Select>
+            <Input aria-label="Counter quantity" inputMode="decimal" placeholder="Qty" value={x.qty} onChange={(e) => set({ ...x, qty: e.target.value })} />
+            <Input aria-label="Counter rate" inputMode="decimal" placeholder="Rate incl. tax" value={x.rate} onChange={(e) => set({ ...x, rate: e.target.value })} />
+            {x.invoiceNo && <Badge tone="success">Invoice {x.invoiceNo}</Badge>}
+          </>)} />
+        <ListCard title="Tenders for summary and counter sales" open={open} rows={tenders} onChange={setTenders} blank={{ mode: "cash", amount: "", reference: "", salesman: "" }}
           render={(x, set) => (<>
             <Select aria-label="Tender" value={x.mode} onChange={(e) => set({ ...x, mode: e.target.value })}><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="fleet">Fleet card</option><option value="credit">Credit</option></Select>
             <Input aria-label="Tender amount" inputMode="decimal" value={x.amount} onChange={(e) => set({ ...x, amount: e.target.value })} />
             <Input aria-label="Tender reference" value={x.reference} onChange={(e) => set({ ...x, reference: e.target.value })} />
+            <Select aria-label="Tender salesman" value={x.salesman ?? ""} onChange={(e) => set({ ...x, salesman: e.target.value })}>
+              <option value="">Salesman</option>
+              {salesmen.map((n) => <option key={n} value={n}>{n}</option>)}
+            </Select>
             {x.receiptNo && <Badge tone="success">Receipt {x.receiptNo}</Badge>}
           </>)} />
       </div>
+      {Object.entries(fe).filter(([k]) => k.startsWith("counterSales") || k.startsWith("tenders")).map(([k, v]) => <p key={k} className="text-sm text-destructive">{v}</p>)}
+      {(shift.settlement ?? []).length > 0 && (
+        <Card className="overflow-x-auto p-3">
+          <h2 className="mb-2 font-medium">Salesman settlement</h2>
+          <p className="mb-2 text-sm text-muted-foreground">What the meters say each salesman sold at the pump rate, against the tenders and credit slips they handed in.</p>
+          <Table>
+            <THead><tr><TH>Salesman</TH><TH>Litres</TH><TH>Value</TH><TH>Tendered</TH><TH>Credit slips</TH><TH>Short or excess</TH></tr></THead>
+            <tbody>
+              {(shift.settlement ?? []).map((x) => (
+                <TR key={x.salesman || "none"} data-settlement={x.salesman || "none"}>
+                  <TD>{x.salesman || "Not named"}</TD><TD className="tabular-nums">{x.litres}</TD><TD className="tabular-nums">₹{x.value}</TD>
+                  <TD className="tabular-nums">₹{x.tendered}</TD><TD className="tabular-nums">₹{x.slips}</TD>
+                  <TD><Badge tone={x.difference.startsWith("-") ? "danger" : x.difference === "0.00" ? "success" : "warning"}>₹{x.difference}</Badge></TD>
+                </TR>
+              ))}
+            </tbody>
+          </Table>
+        </Card>
+      )}
       <CashLines shift={shift} open={open} rows={cashLines} onChange={setCashLines} errors={Object.entries(fe).filter(([k]) => k.startsWith("cashLines")).map(([, v]) => v)} />
       <Card className="p-3">
         <h2 className="mb-2 font-medium">Stock and cash check</h2>
@@ -720,7 +817,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
           </tbody>
         </Table>
         <div className="mt-3 grid gap-3 sm:grid-cols-3 text-sm">
-          <div>Summary sales ₹{c.summarySales} · tendered ₹{c.tendered}</div>
+          <div>Summary{c.counterSales ? ` and counter (₹${c.counterSales})` : ""} sales ₹{c.summarySales} · tendered ₹{c.tendered}</div>
           <div>Expected cash ₹{c.expectedCash}</div>
           <Field label="Counted cash (₹)" htmlFor="sh-counted" error={fe.countedCash}><Input id="sh-counted" disabled={!open} inputMode="decimal" value={counted} onChange={(e) => setCounted(e.target.value)} /></Field>
         </div>
@@ -867,6 +964,7 @@ function CreditSlips({ shift, open, items, rates, rows, onChange, errors }: { sh
           ))}
           <Select aria-label="Slip product" value={x.itemId} onChange={(e) => set({ ...x, itemId: e.target.value })}>{items.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</Select>
           <Input aria-label="Slip litres" inputMode="decimal" value={x.litres} onChange={(e) => set({ ...x, litres: e.target.value })} />
+          <Input aria-label="Slip salesman" placeholder="Salesman" value={x.salesman ?? ""} onChange={(e) => set({ ...x, salesman: e.target.value })} />
           {rates && <Input aria-label="Slip rate" inputMode="decimal" placeholder="Rate" value={x.rate} onChange={(e) => set({ ...x, rate: e.target.value })} />}
           {x.amount && <span className="text-sm tabular-nums">₹{x.amount}</span>}
           {x.invoiceNo && <Badge tone="success">Invoice {x.invoiceNo}</Badge>}
@@ -982,7 +1080,7 @@ type Salesmen = {
 };
 
 export function PumpReportView() {
-  const { company, branchId } = useCompany();
+  const { company, branchId, companyId } = useCompany();
   const allowed = useAllowed("pump.shift");
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
   const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
@@ -1084,7 +1182,8 @@ export function PumpReportView() {
       <Loaded query={ds}>
         {(d) => (
           <Card className="overflow-x-auto p-3">
-            <h2 className="mb-2 font-medium">Daily Stock Register (DSR)</h2>
+            <div className="mb-2 flex items-center gap-2"><h2 className="font-medium">Daily Stock Register (DSR)</h2>
+              <Button size="sm" variant="outline" className="print:hidden" onClick={() => downloadFile(`/c/${companyId}/pump/report/dsr?branch=${branch}&from=${from}&to=${to}&format=xlsx`, branchId).catch((e) => toast.error(errorMessage(e)))}>Excel</Button></div>
             {d.rows.length === 0 ? <p className="text-sm text-muted-foreground">No pump day in these dates.</p> : (
               <Table>
                 <THead><tr><TH>Day</TH><TH>Tank</TH><TH>Opening dip</TH><TH>Receipts</TH><TH>Meter</TH><TH>Testing</TH><TH>Sales</TH><TH>Book</TH><TH>Closing dip</TH><TH>Variation</TH><TH>%</TH><TH>Allowed</TH></tr></THead>
@@ -1112,10 +1211,12 @@ export function PumpReportView() {
           </Card>
         )}
       </Loaded>
+      <CreditStatement from={from} to={to} />
       <Loaded query={mg}>
         {(d) => (
           <Card className="overflow-x-auto p-3">
-            <h2 className="mb-2 font-medium">Margin a litre</h2>
+            <div className="mb-2 flex items-center gap-2"><h2 className="font-medium">Margin a litre</h2>
+              <Button size="sm" variant="outline" className="print:hidden" onClick={() => downloadFile(`/c/${companyId}/pump/report/margin?branch=${branch}&from=${from}&to=${to}&format=xlsx`, branchId).catch((e) => toast.error(errorMessage(e)))}>Excel</Button></div>
             <p className="mb-2 text-sm text-muted-foreground">Billed value before tax against the cost a litre of fuel bought in these dates, or the last purchase before them.</p>
             {d.length === 0 ? <p className="text-sm text-muted-foreground">No closed shift in these dates.</p> : (
               <Table>
@@ -1152,7 +1253,7 @@ export function PumpReportView() {
 // ---------- Dips ----------
 
 type Dip = { id: string; tank: string; item: string; measuredAt: string; measured: string; book: string; difference: string; status: string;
-  reason: string | null; measuredBy: string | null; checkedBy: string | null; adjustmentNo: string | null };
+  reason: string | null; measuredBy: string | null; checkedBy: string | null; adjustmentNo: string | null; waterMm?: string | null };
 
 // Tank dips: a measured level against the book. A difference waits for someone other than who took
 // the dip; approving it posts a stock adjustment, and until then no shift or day closes.
@@ -1163,11 +1264,11 @@ export function PumpDipsView() {
   const setup = usePump<Setup>(`setup?branch=${branch}`, allowed && !!branch);
   const q = usePump<Dip[]>(`dips?branch=${branch}`, allowed && !!branch);
   const { call, refresh } = usePumpCall();
-  const [f, setF] = useState({ tankId: "", measured: "", dipMm: "", reference: "" });
+  const [f, setF] = useState({ tankId: "", measured: "", dipMm: "", waterMm: "", reference: "" });
   const [reason, setReason] = useState("");
   const record = useMutation({
     mutationFn: () => call("dips", "POST", { ...f, measuredAt: new Date().toISOString() }),
-    onSuccess: () => { setF({ tankId: "", measured: "", dipMm: "", reference: "" }); refresh(); },
+    onSuccess: () => { setF({ tankId: "", measured: "", dipMm: "", waterMm: "", reference: "" }); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const check = useMutation({
@@ -1190,6 +1291,7 @@ export function PumpDipsView() {
         </Field>
         <Field label="Measured (L)" htmlFor="dp-measured" error={fe.measured}><Input id="dp-measured" inputMode="decimal" value={f.measured} onChange={(e) => setF({ ...f, measured: e.target.value })} /></Field>
         <Field label="or dip (mm, by chart)" htmlFor="dp-mm" error={fe.dipMm}><Input id="dp-mm" inputMode="decimal" value={f.dipMm} onChange={(e) => setF({ ...f, dipMm: e.target.value })} /></Field>
+        <Field label="Water at bottom (mm)" htmlFor="dp-water" error={fe.waterMm}><Input id="dp-water" inputMode="decimal" value={f.waterMm} onChange={(e) => setF({ ...f, waterMm: e.target.value })} /></Field>
         <Field label="Note" htmlFor="dp-ref" error={fe.reference}><Input id="dp-ref" value={f.reference} onChange={(e) => setF({ ...f, reference: e.target.value })} /></Field>
         <Button size="sm" loading={record.isPending} disabled={!f.tankId || (!f.measured && !f.dipMm)} onClick={() => record.mutate()}>Record dip</Button>
       </Card>
@@ -1202,7 +1304,7 @@ export function PumpDipsView() {
                 {dips.map((d) => (
                   <TR key={d.id} data-dip={d.id}>
                     <TD>{new Date(d.measuredAt).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })}</TD>
-                    <TD><code>{d.tank}</code> · {d.item}</TD><TD className="tabular-nums">{d.measured}</TD><TD className="tabular-nums">{d.book}</TD>
+                    <TD><code>{d.tank}</code> · {d.item}</TD><TD className="tabular-nums">{d.measured}{d.waterMm && d.waterMm !== "0" && <> <Badge tone="danger">Water {d.waterMm} mm</Badge></>}</TD><TD className="tabular-nums">{d.book}</TD>
                     <TD className="tabular-nums">{d.difference}</TD>
                     <TD><Badge tone={d.status === "pending" ? "warning" : d.status === "rejected" ? "danger" : "success"}>{d.status}</Badge></TD>
                     <TD>{d.adjustmentNo ?? ""}</TD>
@@ -1223,6 +1325,7 @@ export function PumpDipsView() {
         )}
       </Loaded>
       <TankerReceipts branch={branch} tanks={(setup.data?.tanks ?? []).filter((t) => t.active)} />
+      <ShortageClaims branch={branch} setup={setup.data} />
       <DensityRegister branch={branch} tanks={(setup.data?.tanks ?? []).filter((t) => t.active)} />
       <MeasureChecks branch={branch} nozzles={(setup.data?.nozzles ?? []).filter((n) => n.active)} />
     </div>
@@ -1417,5 +1520,168 @@ function TankerReceipts({ branch, tanks }: { branch: string; tanks: { id: string
         )}
       </Loaded>
     </div>
+  );
+}
+
+type Claim = { id: string; receiptId: string; tank: string; vehicle: string; receivedAt: string; against: string; litres: string; amount: string; reference: string | null;
+  status: string; recovered: string | null; recoveredOn: string | null; entryNo: string | null; dropReason: string | null };
+
+// Tanker shortage claims: an approved short tanker is claimed from the oil company or the transporter;
+// money recovered posts to the bank, or the claim is given up with a reason.
+function ShortageClaims({ branch, setup }: { branch: string; setup?: Setup }) {
+  const { call, refresh } = usePumpCall();
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+  const claims = usePump<Claim[]>(`claims?branch=${branch}`, !!branch);
+  const receipts = usePump<Receipt[]>(`receipts?branch=${branch}`, !!branch);
+  const claimed = new Set((claims.data ?? []).map((c) => c.receiptId));
+  const short = (receipts.data ?? []).filter((r) => r.status === "approved" && r.difference.startsWith("-") && !claimed.has(r.id));
+  const [raise, setRaise] = useState({ receiptId: "", against: "", amount: "", reference: "" });
+  const [rec, setRec] = useState<{ id: string; amount: string; accountId: string; recoveryAccount: string; reason: string } | null>(null);
+  const done = () => { refresh(); setRec(null); };
+  const raiseM = useMutation({
+    mutationFn: () => call("claims", "POST", raise),
+    onSuccess: () => { toast.success("Claim raised."); setRaise({ receiptId: "", against: "", amount: "", reference: "" }); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const recover = useMutation({
+    mutationFn: () => call(`claims/${rec?.id}/recover`, "POST", { day: today, amount: rec?.amount, accountId: rec?.accountId, recoveryAccount: rec?.recoveryAccount }),
+    onSuccess: () => { toast.success("Recovery posted."); done(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const drop = useMutation({
+    mutationFn: () => call(`claims/${rec?.id}/drop`, "POST", { reason: rec?.reason }),
+    onSuccess: () => { toast.success("Claim given up."); done(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(raiseM.error);
+  return (
+    <Card className="p-3">
+      <h2 className="mb-1 font-medium">Tanker shortage claims</h2>
+      <Loaded query={claims}>
+        {(list) => list.length === 0 ? <p className="text-sm text-muted-foreground">No claim yet.</p> : (
+          <div className="space-y-1 text-sm">
+            {list.map((c) => (
+              <div key={c.id} className="flex flex-wrap items-center gap-2" data-claim={c.reference ?? c.id}>
+                <Badge tone={c.status === "raised" ? "warning" : c.status === "recovered" ? "success" : "outline"}>{c.status === "raised" ? "Raised" : c.status === "recovered" ? "Recovered" : "Given up"}</Badge>
+                {c.tank} · {c.vehicle} · {c.litres} L short · ₹{c.amount} from {c.against}{c.recovered ? ` · ₹${c.recovered} recovered` : ""}{c.dropReason ? ` · ${c.dropReason}` : ""}
+                {c.status === "raised" && <Button size="sm" variant="ghost" onClick={() => setRec({ id: c.id, amount: c.amount, accountId: "", recoveryAccount: "", reason: "" })}>Settle</Button>}
+              </div>
+            ))}
+          </div>
+        )}
+      </Loaded>
+      {rec && (
+        <div className="mt-2 flex flex-wrap items-end gap-2">
+          <Field label="Recovered (₹)" htmlFor="cl-amt"><Input id="cl-amt" inputMode="decimal" value={rec.amount} onChange={(e) => setRec({ ...rec, amount: e.target.value })} /></Field>
+          <Field label="Into" htmlFor="cl-acc"><Select id="cl-acc" value={rec.accountId} onChange={(e) => setRec({ ...rec, accountId: e.target.value })}><option value="">Choose</option>{(setup?.tenderAccounts ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
+          <Field label="Credit to" htmlFor="cl-rec"><Select id="cl-rec" value={rec.recoveryAccount} onChange={(e) => setRec({ ...rec, recoveryAccount: e.target.value })}><option value="">Choose</option>{(setup?.recoveryAccounts ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
+          <Button size="sm" loading={recover.isPending} disabled={!rec.accountId || !rec.recoveryAccount} onClick={() => recover.mutate()}>Post recovery</Button>
+          <Field label="or give up because" htmlFor="cl-why"><Input id="cl-why" value={rec.reason} onChange={(e) => setRec({ ...rec, reason: e.target.value })} /></Field>
+          <Button size="sm" variant="ghost" loading={drop.isPending} disabled={!rec.reason.trim()} onClick={() => drop.mutate()}>Give up</Button>
+        </div>
+      )}
+      {short.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-end gap-2">
+          <Field label="Short tanker" htmlFor="cl-receipt" error={fe.receiptId}>
+            <Select id="cl-receipt" value={raise.receiptId} onChange={(e) => setRaise({ ...raise, receiptId: e.target.value })}>
+              <option value="">Choose</option>
+              {short.map((r) => <option key={r.id} value={r.id}>{r.tank} · {r.vehicle} · {r.difference} L</option>)}
+            </Select>
+          </Field>
+          <Field label="Against" htmlFor="cl-against" error={fe.against}><Input id="cl-against" placeholder="Oil company or transporter" value={raise.against} onChange={(e) => setRaise({ ...raise, against: e.target.value })} /></Field>
+          <Field label="Amount (₹, empty = bill rate)" htmlFor="cl-amount" error={fe.amount}><Input id="cl-amount" inputMode="decimal" value={raise.amount} onChange={(e) => setRaise({ ...raise, amount: e.target.value })} /></Field>
+          <Field label="Claim no." htmlFor="cl-ref" error={fe.reference}><Input id="cl-ref" value={raise.reference} onChange={(e) => setRaise({ ...raise, reference: e.target.value })} /></Field>
+          <Button size="sm" loading={raiseM.isPending} disabled={!raise.receiptId || !raise.against.trim()} onClick={() => raiseM.mutate()}>Raise claim</Button>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+// A credit customer's discount a litre off the pump rate on a fuel.
+function CustomerDiscounts({ tanks }: { tanks: Setup["tanks"] }) {
+  const { call } = usePumpCall();
+  const companyId = useCompanyId();
+  const list = useQuery({ queryKey: ["pump-customers", companyId], queryFn: () => api<{ items: { id: string; code: string; name: string; gstin?: string | null }[] }>(`/c/${companyId}/sales/customers?pageSize=200`) });
+  const products = [...new Map(tanks.map((t) => [t.itemId, t.item])).entries()];
+  const [customerId, setCustomer] = useState("");
+  const current = usePump<{ itemId: string; item: string; discount: string }[]>(`customer-discounts?customer=${customerId}`, !!customerId);
+  const [itemId, setItem] = useState("");
+  const [discount, setDiscount] = useState("");
+  const save = useMutation({
+    mutationFn: () => call("customer-discounts", "PUT", { customerId, itemId, discount: discount || "0" }),
+    onSuccess: () => { toast.success("Discount saved."); setDiscount(""); current.refetch(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(save.error);
+  return (
+    <Card className="p-3">
+      <h2 className="mb-1 font-medium">Credit customer discount</h2>
+      <p className="mb-2 text-sm text-muted-foreground">An agreed discount a litre off the pump rate; the customer&apos;s credit slips bill at the rate less it. Zero removes it.</p>
+      <div className="flex flex-wrap items-end gap-2">
+        <Field label="Customer" htmlFor="cd-cust" error={fe.customerId}>
+          <Select id="cd-cust" value={customerId} onChange={(e) => setCustomer(e.target.value)}>
+            <option value="">Choose</option>
+            {(list.data?.items ?? []).map((c) => <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="Fuel" htmlFor="cd-item" error={fe.itemId}>
+          <Select id="cd-item" value={itemId} onChange={(e) => setItem(e.target.value)}><option value="">Choose</option>{products.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</Select>
+        </Field>
+        <Field label="Discount a litre (₹)" htmlFor="cd-disc" error={fe.discount}><Input id="cd-disc" className="w-24" inputMode="decimal" value={discount} onChange={(e) => setDiscount(e.target.value)} /></Field>
+        <Button size="sm" loading={save.isPending} disabled={!customerId || !itemId} onClick={() => save.mutate()}>Save</Button>
+      </div>
+      {(current.data ?? []).map((d) => <div key={d.itemId} className="mt-1 text-sm">{d.item}: ₹{d.discount} a litre off</div>)}
+    </Card>
+  );
+}
+
+type Statement = { customer: string; gstin: string | null; rows: { day: string; branch: string; slipNo: string; vehicle: string; product: string; litres: string; rate: string; charge: string; amount: string; invoiceNo: string | null; due: string }[];
+  products: { product: string; litres: string; amount: string }[]; total: string; due: string };
+
+// A credit customer's fuel statement for the period, to print or send as Excel with the periodic bill.
+function CreditStatement({ from, to }: { from: string; to: string }) {
+  const { companyId, branchId } = useCompany();
+  const list = useQuery({ queryKey: ["pump-customers", companyId], queryFn: () => api<{ items: { id: string; code: string; name: string; gstin?: string | null }[] }>(`/c/${companyId}/sales/customers?pageSize=200`) });
+  const [customerId, setCustomer] = useState("");
+  const q = usePump<Statement>(`report/statement?customer=${customerId}&from=${from}&to=${to}`, !!customerId);
+  const excel = useMutation({
+    mutationFn: () => downloadFile(`/c/${companyId}/pump/report/statement?customer=${customerId}&from=${from}&to=${to}&format=xlsx`, branchId),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  return (
+    <Card className="overflow-x-auto p-3">
+      <div className="mb-2 flex flex-wrap items-end gap-2">
+        <h2 className="font-medium">Credit customer statement</h2>
+        <Select aria-label="Statement customer" value={customerId} onChange={(e) => setCustomer(e.target.value)}>
+          <option value="">Choose a customer</option>
+          {(list.data?.items ?? []).map((c) => <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}
+        </Select>
+        {customerId && <Button size="sm" variant="outline" className="print:hidden" loading={excel.isPending} onClick={() => excel.mutate()}>Excel</Button>}
+        {customerId && <Button size="sm" variant="outline" className="print:hidden" onClick={() => window.print()}>Print</Button>}
+      </div>
+      {customerId && (
+        <Loaded query={q}>
+          {(d) => d.rows.length === 0 ? <p className="text-sm text-muted-foreground">No credit slip in these dates.</p> : (
+            <>
+              <p className="mb-2 text-sm">{d.customer}{d.gstin ? ` · GSTIN ${d.gstin}` : ""}</p>
+              <Table>
+                <THead><tr><TH>Day</TH><TH>Slip</TH><TH>Vehicle</TH><TH>Product</TH><TH>Litres</TH><TH>Rate</TH><TH>Amount</TH><TH>Invoice</TH><TH>Due</TH></tr></THead>
+                <tbody>
+                  {d.rows.map((r) => (
+                    <TR key={r.slipNo + r.day} data-statement={r.slipNo}>
+                      <TD>{r.day.split("-").reverse().join("/")}</TD><TD>{r.slipNo}</TD><TD>{r.vehicle}</TD><TD>{r.product}</TD><TD className="tabular-nums">{r.litres}</TD>
+                      <TD className="tabular-nums">{r.rate}</TD><TD className="tabular-nums">₹{r.amount}</TD><TD>{r.invoiceNo ?? ""}</TD><TD className="tabular-nums">₹{r.due}</TD>
+                    </TR>
+                  ))}
+                </tbody>
+              </Table>
+              {d.products.map((p) => <div key={p.product} className="mt-1 text-sm">{p.product}: {p.litres} L · ₹{p.amount}</div>)}
+              <div className="mt-1 text-sm font-medium">Total ₹{d.total} · still due ₹{d.due}</div>
+            </>
+          )}
+        </Loaded>
+      )}
+    </Card>
   );
 }

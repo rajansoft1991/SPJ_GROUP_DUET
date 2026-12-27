@@ -48,6 +48,7 @@ type Shift struct {
 	Resolutions []Resolution
 	Allocations []Allocation
 	Tenders     map[string]int64 // cash, upi, card, credit (paise)
+	Counter     int64            // other products sold over the counter (paise)
 	OpeningCash int64
 	CashIn      int64 // previous collections
 	CashOut     int64 // expenses, employee payments, returns, transfers out
@@ -71,7 +72,8 @@ type ProductLine struct {
 // Check is the result of the close check.
 type Check struct {
 	Products     []ProductLine `json:"products"`
-	SummarySales string        `json:"summarySales"`
+	SummarySales string        `json:"summarySales"` // summary sales and counter sales: what the tenders pay
+	CounterSales *string       `json:"counterSales"`
 	Tendered     string        `json:"tendered"`
 	ExpectedCash string        `json:"expectedCash"`
 	CountedCash  *string       `json:"countedCash"`
@@ -143,9 +145,17 @@ func Reconcile(s Shift, name func(uuid.UUID) string) Check {
 		tendered += v
 	}
 	m := tax.Money
-	out.SummarySales, out.Tendered = m(summary), m(tendered)
-	if tendered != summary {
-		out.Problems = append(out.Problems, fmt.Sprintf("Tenders total ₹%s but summary sales total ₹%s.", m(tendered), m(summary)))
+	out.SummarySales, out.Tendered = m(summary+s.Counter), m(tendered)
+	if s.Counter > 0 {
+		c := m(s.Counter)
+		out.CounterSales = &c
+	}
+	if tendered != summary+s.Counter {
+		what := "summary sales"
+		if s.Counter > 0 {
+			what = "summary and counter sales"
+		}
+		out.Problems = append(out.Problems, fmt.Sprintf("Tenders total ₹%s but %s total ₹%s.", m(tendered), what, m(summary+s.Counter)))
 	}
 	expected := s.OpeningCash + s.Tenders["cash"] + s.CashIn - s.CashOut
 	out.ExpectedCash = m(expected)

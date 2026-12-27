@@ -80,3 +80,73 @@ func PumpShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) error 
 	e.lines = append(e.lines, line{account: *cash, branch: b, credit: total})
 	return post(ctx, tx, e, userID)
 }
+
+// SourcePumpSettlement is a card, UPI or fleet card settlement of a Fuel station (Duet D3, demo branch only).
+const SourcePumpSettlement = "pump.settlement"
+
+// PumpSettlement posts a settlement: the bank account it arrived in takes the net, the charges
+// account the charges, and the clearing account gives up the gross. It posts once: a second call
+// finds the entry and adds nothing.
+func PumpSettlement(ctx context.Context, tx pgx.Tx, id, userID uuid.UUID) error {
+	var posted bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journal_entries WHERE source = $1 AND source_id = $2 AND reversal_of IS NULL)`,
+		SourcePumpSettlement, id).Scan(&posted); err != nil || posted {
+		return err
+	}
+	var e entry
+	var from, to uuid.UUID
+	var charge *uuid.UUID
+	var gross, charges int64
+	var ref *string
+	if err := tx.QueryRow(ctx, `
+		SELECT s.company_id, s.branch_id, s.day, b.code, s.from_account_id, s.to_account_id, (s.gross * 100)::bigint, (s.charges * 100)::bigint, s.charge_account_id, s.reference
+		  FROM pump_settlements s JOIN branches b ON b.id = s.branch_id WHERE s.id = $1`, id).
+		Scan(&e.company, &e.branch, &e.date, &e.number, &from, &to, &gross, &charges, &charge, &ref); err != nil {
+		return err
+	}
+	e.number = fmt.Sprintf("%s/PSET/%s/%s", e.number, e.date.Format("20060102"), id.String()[:8])
+	e.source, e.sourceID = SourcePumpSettlement, id
+	e.narration = "Fuel station card and UPI settlement"
+	if ref != nil {
+		e.narration += ": " + *ref
+	}
+	b := e.branch
+	e.lines = append(e.lines, line{account: to, branch: b, debit: gross - charges, narration: "Settlement received"})
+	if charges > 0 {
+		if charge == nil {
+			return errors.New("ledger: a settlement with charges names no charges account")
+		}
+		e.lines = append(e.lines, line{account: *charge, branch: b, debit: charges, narration: "Settlement charges"})
+	}
+	e.lines = append(e.lines, line{account: from, branch: b, credit: gross, narration: "Cleared"})
+	return post(ctx, tx, e, userID)
+}
+
+// SourcePumpClaim is money recovered on a Fuel station tanker shortage claim (Duet D3, demo branch only).
+const SourcePumpClaim = "pump.claim"
+
+// PumpClaim posts a recovered claim: the bank or cash account takes the money, the recovery account
+// gives it. It posts once.
+func PumpClaim(ctx context.Context, tx pgx.Tx, id, userID uuid.UUID) error {
+	var posted bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journal_entries WHERE source = $1 AND source_id = $2 AND reversal_of IS NULL)`,
+		SourcePumpClaim, id).Scan(&posted); err != nil || posted {
+		return err
+	}
+	var e entry
+	var acc, rec uuid.UUID
+	var amount int64
+	var against string
+	if err := tx.QueryRow(ctx, `
+		SELECT c.company_id, c.branch_id, c.recovered_on, b.code, c.account_id, c.recovery_account_id, (c.recovered * 100)::bigint, c.against
+		  FROM pump_claims c JOIN branches b ON b.id = c.branch_id WHERE c.id = $1 AND c.status = 'recovered'`, id).
+		Scan(&e.company, &e.branch, &e.date, &e.number, &acc, &rec, &amount, &against); err != nil {
+		return err
+	}
+	e.number = fmt.Sprintf("%s/PCLM/%s/%s", e.number, e.date.Format("20060102"), id.String()[:8])
+	e.source, e.sourceID = SourcePumpClaim, id
+	e.narration = "Fuel station tanker shortage claim recovered from " + against
+	e.lines = []line{{account: acc, branch: e.branch, debit: amount, narration: "Claim recovered"},
+		{account: rec, branch: e.branch, credit: amount, narration: "Tanker shortage recovered from " + against}}
+	return post(ctx, tx, e, userID)
+}

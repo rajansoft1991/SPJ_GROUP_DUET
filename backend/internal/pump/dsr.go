@@ -163,5 +163,21 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, err)
 		return
 	}
+	if wantsFile(r) {
+		rows := [][]string{{"Day", "Tank", "Product", "Opening dip", "Receipts", "Meter", "Testing", "Sales", "Book", "Closing dip", "Variation", "Variation %", "Allowed %", "Beyond"}}
+		for _, x := range out.Rows {
+			beyond := ""
+			if x.Beyond {
+				beyond = "Beyond"
+			}
+			rows = append(rows, []string{x.Day, x.Tank, x.Product, orDash(x.Opening), x.Receipts, x.Meter, x.Testing, x.Sales, orDash(x.Book), orDash(x.Closing),
+				orDash(x.Variation), orDash(x.VariationP), orDash(x.LimitPct), beyond})
+		}
+		for _, x := range out.Totals {
+			rows = append(rows, []string{"Total", x.Tank, x.Product, "", x.Receipts, "", x.Testing, x.Sales, "", "", x.Variation, orDash(x.VariationP), "", ""})
+		}
+		sendCSV(w, "dsr-"+r.URL.Query().Get("from")+"-to-"+r.URL.Query().Get("to")+".csv", rows)
+		return
+	}
 	httpx.JSON(w, http.StatusOK, out)
 }

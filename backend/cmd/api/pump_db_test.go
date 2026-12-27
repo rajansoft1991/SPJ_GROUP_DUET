@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -35,6 +36,8 @@ func TestFixedPumpShift(t *testing.T) {
 			"unit": "LTR", "salePrice": "90", "purchasePrice": "85", "gstRate": "0", "reorderLevel": "0"}), "id")
 	}
 	hsd, ms := item("HSD", "High speed diesel"), item("MS", "Motor spirit")
+	lube := w.field(w.must(201, "POST", w.base+"/inventory/items", map[string]any{"code": "LUBE1", "name": "Engine oil 1 L", "kind": "goods", "hsn": "2710",
+		"unit": "NOS", "salePrice": "250", "purchasePrice": "200", "gstRate": "18", "reorderLevel": "0"}), "id")
 	today := time.Now().In(time.FixedZone("IST", 5*3600+1800)).Format("2006-01-02")
 	approve := func(path string) string {
 		t.Helper()
@@ -50,7 +53,7 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	// Opening stock of the tanks, through an ordinary stock adjustment.
 	adj := w.field(w.must(201, "POST", w.base+"/inventory/adjustments", map[string]any{"branchId": br, "date": today, "reason": "opening",
-		"lines": []map[string]any{{"itemId": hsd, "quantity": "20000", "rate": "85"}, {"itemId": ms, "quantity": "10000", "rate": "95"}}}), "id")
+		"lines": []map[string]any{{"itemId": hsd, "quantity": "20000", "rate": "85"}, {"itemId": ms, "quantity": "10000", "rate": "95"}, {"itemId": lube, "quantity": "20", "rate": "200"}}}), "id")
 	approve(w.base + "/inventory/adjustments/" + adj)
 	onHand := func(id string) string {
 		t.Helper()
@@ -114,6 +117,7 @@ func TestFixedPumpShift(t *testing.T) {
 	type shiftView struct {
 		Version     int
 		CashCount   map[string]int
+		Settlement  []struct{ Salesman, Litres, Value, Tendered, Slips, Difference string }
 		RateChanges []struct{ RateID, Rate string }
 		Check       struct {
 			Products []struct{ Sold, Billed, Left, Open, Tanks string }
@@ -344,6 +348,10 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	// The next shift: 100 L HSD through N1, nothing through N2 and N3.
 	shift2 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{}), "id")
+	// With no opening cash given, the float of ₹1,000 carries over from shift 1.
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM pump_shifts WHERE id = '%s' AND opening_cash = 1000`, shift2)); n != 1 {
+		t.Fatalf("float carried to shift 2: %d", n)
+	}
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+shift2, nil), &v); err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +359,7 @@ func TestFixedPumpShift(t *testing.T) {
 		"readings":    []map[string]any{{"nozzleId": n1, "closing": "10700", "operator": "Synthetic salesman B"}, {"nozzleId": n2, "closing": "20400"}, {"nozzleId": n3, "closing": "5300"}},
 		"bills":       []map[string]any{{"invoiceId": invA, "lineNo": 1}},
 		"allocations": []map[string]any{{"tankId": t1, "litres": "100"}},
-		"countedCash": "5300",
+		"countedCash": "6800",
 	}
 	// The diesel rate changes to ₹92 while shift 2 is open; a rate never reaches back into shift 1.
 	if st, b := w.call("POST", base+"/rates", map[string]any{"branchId": br, "itemId": hsd, "rate": "95", "from": time.Now().Add(-6 * time.Hour).Format(time.RFC3339)}); st != 422 || !strings.Contains(string(b), "after the last closed shift") {
@@ -383,6 +391,15 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	body2["bills"] = []map[string]any{}
 	// 30 L went on a credit slip to the customer's vehicle; a slip number is used once.
+	// The customer has an agreed ₹1.50 a litre off diesel: its slip bills at ₹88.50.
+	if st, b := w.call("PUT", base+"/customer-discounts", map[string]any{"customerId": w.cust, "itemId": hsd, "discount": "25"}); st != 422 || !strings.Contains(string(b), "₹0 to ₹20") {
+		t.Fatalf("discount too large: %d %s", st, b)
+	}
+	w.must(204, "PUT", base+"/customer-discounts", map[string]any{"customerId": w.cust, "itemId": hsd, "discount": "1.50"})
+	var discs []struct{ Item, Discount string }
+	if err := json.Unmarshal(w.must(200, "GET", base+"/customer-discounts?customer="+w.cust, nil), &discs); err != nil || len(discs) != 1 || discs[0].Discount != "1.50" {
+		t.Fatalf("customer discounts: %v %+v", err, discs)
+	}
 	slip := map[string]any{"slipNo": "S-101", "customerId": w.cust, "vehicle": "jh01ab1234", "itemId": hsd, "litres": "30", "rate": "90"}
 	body2["slips"] = []map[string]any{slip, slip}
 	body2["version"] = v.Version
@@ -392,19 +409,50 @@ func TestFixedPumpShift(t *testing.T) {
 	body2["slips"] = []map[string]any{slip}
 	body2["resolutions"] = []map[string]any{{"itemId": hsd, "kind": "summary_sale", "litres": "70", "rate": "90", "reason": "Walk-in sales without bills"}}
 	// ₹1,000 of it came on an oil company's fleet card, settled to the pump later.
+	// Two bottles of engine oil sold over the counter; the fuel's nozzles cannot be sold that way.
+	body2["counterSales"] = []map[string]any{{"itemId": hsd, "qty": "1", "rate": "90"}}
+	body2["version"] = v.Version
+	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "sold through the meters") {
+		t.Fatalf("fuel over the counter: %d %s", st, b)
+	}
+	body2["counterSales"] = []map[string]any{{"itemId": lube, "qty": "2", "rate": "250"}}
 	body2["tenders"] = []map[string]any{{"mode": "cash", "amount": "5300"}, {"mode": "fleet", "amount": "1000", "reference": "FC-77"}}
+	save(shift2, body2)
+	if p := strings.Join(v.Check.Problems, " "); !strings.Contains(p, "summary and counter sales total ₹6800.00") {
+		t.Fatalf("counter sale in the tenders: %v", v.Check.Problems)
+	}
+	// Salesman B hands in the cash; a name not on the readings is refused.
+	body2["tenders"] = []map[string]any{{"mode": "cash", "amount": "5800", "salesman": "Nobody"}, {"mode": "fleet", "amount": "1000", "reference": "FC-77"}}
+	body2["version"] = v.Version
+	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "salesman given on this shift") {
+		t.Fatalf("tender by an unknown salesman: %d %s", st, b)
+	}
+	body2["tenders"] = []map[string]any{{"mode": "cash", "amount": "5800", "salesman": "synthetic salesman b"}, {"mode": "fleet", "amount": "1000", "reference": "FC-77"}}
 	// The cash is counted note by note; the notes must add up to the counted cash.
-	body2["cashCount"] = map[string]int{"500": 10, "100": 2}
-	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "add up to ₹5200.00") {
+	body2["cashCount"] = map[string]int{"500": 11, "100": 2}
+	body2["version"] = v.Version
+	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "add up to ₹5700.00") {
 		t.Fatalf("cash count off: %d %s", st, b)
 	}
 	body2["cashCount"] = map[string]int{"3": 1}
 	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "notes and coins of") {
 		t.Fatalf("odd denomination: %d %s", st, b)
 	}
-	body2["cashCount"] = map[string]int{"500": 10, "100": 2, "50": 2}
+	body2["cashCount"] = map[string]int{"500": 13, "100": 2, "50": 2}
+	slip["rate"] = "88.50" // the screen gives back the slip's own, discounted rate
+	body2["slips"] = []map[string]any{slip}
 	save(shift2, body2)
-	if v.CashCount["500"] != 10 || v.CashCount["50"] != 2 {
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM pump_credit_slips WHERE shift_id = '%s' AND rate = 88.50 AND amount = 2655`, shift2)); n != 1 {
+		t.Fatalf("discounted slip: %d", n)
+	}
+	if len(v.Settlement) != 2 || v.Settlement[0].Salesman != "Synthetic salesman B" || v.Settlement[0].Tendered != "5800.00" ||
+		v.Settlement[1].Salesman != "" || v.Settlement[1].Tendered != "1000.00" {
+		t.Fatalf("salesman settlement: %+v", v.Settlement)
+	}
+	if st := v.Settlement[0]; parseMoney(st.Difference) != parseMoney(st.Tendered)+parseMoney(st.Slips)-parseMoney(st.Value) {
+		t.Fatalf("settlement difference: %+v", st)
+	}
+	if v.CashCount["500"] != 13 || v.CashCount["50"] != 2 {
 		t.Fatalf("cash count kept: %v", v.CashCount)
 	}
 	if p := strings.Join(v.Check.Problems, " "); len(v.Check.Problems) != 1 || !strings.Contains(p, "1 tank dip(s)") {
@@ -440,6 +488,13 @@ func TestFixedPumpShift(t *testing.T) {
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM payments WHERE party_id = '%s' AND account_id = '%s' AND amount = 1000 AND mode = 'card' AND instrument_no = 'FC-77'`, cash, bankAcc)); n != 1 {
 		t.Fatalf("fleet card receipt: %d", n)
 	}
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM pump_counter_sales c JOIN sales_invoices i ON i.id = c.invoice_id
+		WHERE c.shift_id = '%s' AND i.status = 'posted' AND i.total = 500 AND i.cgst + i.sgst = 76.27 AND i.amount_paid = 500`, shift2)); n != 1 {
+		t.Fatalf("counter sale invoice: %d", n)
+	}
+	if h := onHand(lube); h != "18" {
+		t.Fatalf("engine oil on hand: %s", h)
+	}
 	if h := onHand(hsd); h != "18900" || summaryInvoices() != 3 || receipts() != 4 {
 		t.Fatalf("after shift 2: %s %d %d", h, summaryInvoices(), receipts())
 	}
@@ -452,7 +507,7 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	// The slip is an approved invoice to the customer: 30 L at ₹90, the vehicle on it.
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM sales_invoices i JOIN pump_credit_slips s ON s.invoice_id = i.id
-		WHERE i.customer_id = '%s' AND i.status = 'posted' AND i.total = 2700 AND i.reference = 'Slip S-101' AND i.notes = 'Vehicle JH01AB1234'`, w.cust)); n != 1 {
+		WHERE i.customer_id = '%s' AND i.status = 'posted' AND i.total = 2655 AND i.reference = 'Slip S-101' AND i.notes = 'Vehicle JH01AB1234'`, w.cust)); n != 1 {
 		t.Fatalf("credit slip invoice: %d", n)
 	}
 	// The next dip carries on from the checked level: 7,390 L less the 100 L shift 2 drew.
@@ -507,12 +562,39 @@ func TestFixedPumpShift(t *testing.T) {
 	if h := onHand(hsd); h != "22890" {
 		t.Fatalf("stock after the receipt: %s", h)
 	}
+	if st, b := w.call("POST", base+"/dips", map[string]any{"tankId": t1, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "1", "waterMm": "-3"}); st != 422 || !strings.Contains(string(b), "water at the bottom") {
+		t.Fatalf("negative water: %d %s", st, b)
+	}
+	// The 10 L short is claimed from the transporter: ₹850 at the bill's rate, recovered later.
+	claim := w.field(w.must(201, "POST", base+"/claims", map[string]any{"receiptId": rec.ID, "against": "Synthetic Transport Co", "reference": "CLM-1"}), "id")
+	if st, b := w.call("POST", base+"/claims", map[string]any{"receiptId": rec.ID, "against": "Again"}); st != 409 || !strings.Contains(string(b), "already raised") {
+		t.Fatalf("claim twice: %d %s", st, b)
+	}
+	var claims []struct{ Litres, Amount, Status string }
+	if err := json.Unmarshal(w.must(200, "GET", base+"/claims?branch="+br, nil), &claims); err != nil || len(claims) != 1 || claims[0].Litres != "10" || claims[0].Amount != "850.00" || claims[0].Status != "raised" {
+		t.Fatalf("claims: %v %+v", err, claims)
+	}
+	var incomeAcc string
+	if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM accounts WHERE company_id = $1 AND group_code = 'other_income' AND is_active ORDER BY code LIMIT 1`, w.co).Scan(&incomeAcc); err != nil {
+		t.Fatal(err)
+	}
+	w.must(204, "POST", base+"/claims/"+claim+"/recover", map[string]any{"day": today, "amount": "850", "accountId": cashAcc, "recoveryAccount": incomeAcc})
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM journal_entries WHERE source = 'pump.claim' AND source_id = '%s' AND status = 'posted' AND total = 850`, claim)); n != 1 {
+		t.Fatalf("claim recovery journal: %d", n)
+	}
+	if st, b := w.call("POST", base+"/claims/"+claim+"/drop", map[string]any{"reason": "late"}); st != 409 || !strings.Contains(string(b), "already recovered") {
+		t.Fatalf("drop a recovered claim: %d %s", st, b)
+	}
 	// The tank's book now counts the 3,990 L the tank took.
-	if err := json.Unmarshal(w.must(201, "POST", base+"/dips", map[string]any{"tankId": t1, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "11280"}), &dip); err != nil {
+	if err := json.Unmarshal(w.must(201, "POST", base+"/dips", map[string]any{"tankId": t1, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "11280", "waterMm": "12"}), &dip); err != nil {
 		t.Fatal(err)
 	}
 	if dip.Book != "11280.000" || dip.Status != "matched" {
 		t.Fatalf("dip after the tanker: %+v", dip)
+	}
+	var dl []struct{ WaterMM *string }
+	if err := json.Unmarshal(w.must(200, "GET", base+"/dips?branch="+br, nil), &dl); err != nil || len(dl) == 0 || dl[0].WaterMM == nil || *dl[0].WaterMM != "12" {
+		t.Fatalf("water in the dip list: %v %+v", err, dl)
 	}
 	var recs []struct{ Status, AdjustmentNo, Difference string }
 	if err := json.Unmarshal(w.must(200, "GET", base+"/receipts?branch="+br, nil), &recs); err != nil || len(recs) != 1 || recs[0].AdjustmentNo != checked.AdjustmentNo || recs[0].Difference != "-10.000" {
@@ -568,6 +650,53 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	if st, _ := w.call("GET", base+"/report/dsr?branch="+br+"&from="+today+"&to=2020-01-01", nil); st != 422 {
 		t.Fatalf("dsr dates: %d", st)
+	}
+
+	// The oil company settles the fleet card: ₹985 arrives, ₹15 kept as its fee.
+	var feeAcc string
+	if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM accounts WHERE company_id = $1 AND group_code = 'indirect_expenses' AND is_active ORDER BY code LIMIT 1`, w.co).Scan(&feeAcc); err != nil {
+		t.Fatal(err)
+	}
+	set := map[string]any{"branchId": br, "day": today, "fromAccountId": bankAcc, "toAccountId": cashAcc, "gross": "1000", "charges": "15", "chargeAccountId": cashAcc, "reference": "FLEET-SET-1"}
+	if st, b := w.call("POST", base+"/settlements", set); st != 422 || !strings.Contains(string(b), "expense account") {
+		t.Fatalf("settlement charges to a cash account: %d %s", st, b)
+	}
+	set["chargeAccountId"] = feeAcc
+	setID := w.field(w.must(201, "POST", base+"/settlements", set), "id")
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM journal_entries j WHERE j.source = 'pump.settlement' AND j.source_id = '%s' AND j.status = 'posted' AND j.total = 1000
+		AND (SELECT count(*) FROM journal_lines l WHERE l.entry_id = j.id) = 3`, setID)); n != 1 {
+		t.Fatalf("settlement journal: %d", n)
+	}
+	var sets struct {
+		Rows []struct{ Net, EntryNo string }
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/settlements?branch="+br+"&from="+today+"&to="+today, nil), &sets); err != nil || len(sets.Rows) != 1 || sets.Rows[0].Net != "985.00" || sets.Rows[0].EntryNo == "" {
+		t.Fatalf("settlements: %v %+v", err, sets)
+	}
+
+	// The customer's credit statement for the period lists its slip with the invoice and what is owed.
+	var stmt struct {
+		Rows []struct {
+			SlipNo, Vehicle, Amount, Due string
+			InvoiceNo                    *string
+		}
+		Products []struct{ Product, Litres, Amount string }
+		Total    string
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/report/statement?customer="+w.cust+"&from="+today+"&to="+today, nil), &stmt); err != nil || len(stmt.Rows) != 1 ||
+		stmt.Rows[0].SlipNo != "S-101" || stmt.Rows[0].Amount != "2655.00" || stmt.Rows[0].InvoiceNo == nil || stmt.Total != "2655.00" || len(stmt.Products) != 1 || stmt.Products[0].Litres != "30.000" {
+		t.Fatalf("credit statement: %v %+v", err, stmt)
+	}
+
+	// The DSR, the margin and the statement download as CSV or Excel.
+	if st, b := w.call("GET", base+"/report/dsr?branch="+br+"&from="+today+"&to="+today+"&format=csv", nil); st != 200 || !strings.HasPrefix(string(b), "Day,Tank,Product,Opening dip") {
+		t.Fatalf("dsr csv: %d %.80s", st, b)
+	}
+	if st, b := w.call("GET", base+"/report/statement?customer="+w.cust+"&from="+today+"&to="+today+"&format=xlsx", nil); st != 200 || !bytes.HasPrefix(b, []byte("PK")) {
+		t.Fatalf("statement xlsx: %d %.20q", st, b)
+	}
+	if st, b := w.call("GET", base+"/report/margin?branch="+br+"&from="+today+"&to="+today+"&format=csv", nil); st != 200 || !strings.Contains(string(b), "High speed diesel") {
+		t.Fatalf("margin csv: %d %.80s", st, b)
 	}
 
 	// Margin a litre: what the pump billed against what the branch paid for the fuel.
@@ -953,6 +1082,17 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+t3, nil), &v3); err != nil || strings.Contains(strings.Join(v3.Check.Problems, " "), "5-litre") {
 		t.Fatalf("passed check clears it: %v %+v", err, v3.Check.Problems)
 	}
+	// The bowser meter's stamping ran out yesterday: it sells again only once the stamping is renewed.
+	stamp := w.field(w.must(201, "POST", base+"/compliance", map[string]any{"branchId": fb, "kind": "stamping", "nozzleId": meter, "reference": "LM-B1",
+		"validUntil": time.Now().AddDate(0, 0, -1).Format("2006-01-02")}), "id")
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+t3, nil), &v3); err != nil || !strings.Contains(strings.Join(v3.Check.Problems, " "), "stamping ran out") {
+		t.Fatalf("overdue stamping in the close check: %v %+v", err, v3.Check.Problems)
+	}
+	w.must(200, "PUT", base+"/compliance/"+stamp, map[string]any{"branchId": fb, "kind": "stamping", "nozzleId": meter, "reference": "LM-B2",
+		"validUntil": time.Now().AddDate(1, 0, 0).Format("2006-01-02")})
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+t3, nil), &v3); err != nil || strings.Contains(strings.Join(v3.Check.Problems, " "), "stamping") {
+		t.Fatalf("renewed stamping clears it: %v %+v", err, v3.Check.Problems)
+	}
 	// A customer's vehicle list: an order or slip names one of its vehicles once the list is kept.
 	w.must(204, "PUT", base+"/customer-vehicles", map[string]any{"customerId": w.cust, "vehicles": []string{"truck 9", "TRUCK9", "jh 03 c 1111"}})
 	var vehicles []string
@@ -1011,4 +1151,15 @@ func TestPumpModuleSwitch(t *testing.T) {
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM audit_log WHERE company_id = '%s' AND action = 'settings.modules_saved'`, w.co)); n < 2 {
 		t.Fatalf("module switch audit: %d", n)
 	}
+}
+
+// parseMoney reads a rupee amount the API gives ("1234.50") as paise.
+func parseMoney(s string) int64 {
+	neg := strings.HasPrefix(s, "-")
+	var r, p int64
+	fmt.Sscanf(strings.TrimPrefix(s, "-"), "%d.%d", &r, &p)
+	if neg {
+		return -(r*100 + p)
+	}
+	return r*100 + p
 }

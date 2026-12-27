@@ -444,7 +444,7 @@ var sourceLabels = map[string]string{
 	ledger.SourceCreditNote: "Credit note", ledger.SourceDebitNote: "Debit note", ledger.SourceReceipt: "Goods receipt",
 	ledger.SourcePayroll: "Payroll run", ledger.SourceProduction: "Production order",
 	ledger.SourcePOSSale: "Counter sale", ledger.SourcePOSSession: "Cash session",
-	ledger.SourceAllocation: "Expense allocation", ledger.SourcePumpShift: "Fuel station shift",
+	ledger.SourceAllocation: "Expense allocation", ledger.SourcePumpShift: "Fuel station shift", ledger.SourcePumpSettlement: "Fuel station settlement", ledger.SourcePumpClaim: "Fuel station shortage claim",
 	sourceContra: "Contra",
 	sourceRefund: "Refund",
 }

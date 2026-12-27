@@ -56,6 +56,9 @@ func (h *Handler) margin(w http.ResponseWriter, r *http.Request) {
 			         JOIN sales_invoice_lines l ON l.invoice_id = x.invoice_id AND l.line_no = 1
 			       UNION ALL
 			       SELECT l.item_id, l.quantity, l.taxable FROM pump_credit_slips c JOIN sh ON sh.id = c.shift_id
+			         JOIN sales_invoice_lines l ON l.invoice_id = c.invoice_id AND l.line_no = 1
+			       UNION ALL
+			       SELECT l.item_id, l.quantity, l.taxable FROM pump_counter_sales c JOIN sh ON sh.id = c.shift_id
 			         JOIN sales_invoice_lines l ON l.invoice_id = c.invoice_id AND l.line_no = 1),
 			     sold AS (SELECT item_id, sum(quantity) AS q, sum(taxable) AS v FROM lines GROUP BY 1),
 			     bought AS (
@@ -104,6 +107,14 @@ func (h *Handler) margin(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		reply(w, r, err)
+		return
+	}
+	if wantsFile(r) {
+		rows := [][]string{{"Product", "Litres", "Sales before tax", "Sale rate", "Cost rate", "Cost from", "Margin a litre", "Margin"}}
+		for _, x := range out {
+			rows = append(rows, []string{x.Product, x.Litres, x.Sales, orDash(x.SaleRate), orDash(x.CostRate), x.CostFrom, orDash(x.MarginRate), orDash(x.Margin)})
+		}
+		sendCSV(w, "margin-"+v.Get("from")+"-to-"+v.Get("to")+".csv", rows)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, out)

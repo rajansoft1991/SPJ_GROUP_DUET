@@ -107,3 +107,15 @@ on main after #121 (D2) and #122; draft PR #126. Migration 00104 (00103 is Curso
 - VAT on fuel (Rajan, 27 Dec, "omc company jma kar deti hai"): in Jharkhand and Bihar the OMC
   deposits the VAT, not the dealer. Fuel is billed at the VAT-inclusive pump price at GST 0 with no
   tax line, and no dealer VAT ledger is kept. Built that way already; nothing more to build.
+- Second review (Rajan, 27 Dec, "Build all 10"): counter sales of lubricants and other products in
+  a shift, billed at close to the summary party with their GST and paid by the shift's tenders;
+  a tender or credit slip names the salesman who handed it in, and the shift shows each salesman's
+  meter value against what they handed in; card, UPI and fleet card settlements post the gross out
+  of the clearing account, the net into the bank and the charges to an expense (journal source
+  pump.settlement); a tanker that unloaded short can be claimed from the oil company or the
+  transporter, and money recovered posts to the bank (journal source pump.claim) or the claim is
+  given up with a reason; a dip records water at the bottom; a nozzle whose stamping ran out holds
+  the close until it is renewed; a credit customer may get a discount a litre off the pump rate;
+  a credit customer statement lists the period's slips with invoice and due, to print or download;
+  a shift opened without opening cash carries the last closed shift's float; the DSR, margin and
+  statement download as CSV or Excel, and a closed shift prints.

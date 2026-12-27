@@ -332,7 +332,11 @@
   "pump_measure_checks": "inventory",
   "pump_loss_limits": "inventory",
   "pump_customer_vehicles": "inventory",
-  "pump_compliance": "inventory"
+  "pump_compliance": "inventory",
+  "pump_counter_sales": "inventory",
+  "pump_settlements": "inventory",
+  "pump_claims": "inventory",
+  "pump_customer_discounts": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -1090,7 +1094,8 @@
    "via": "journal and account balances",
    "tables": [
     "accounts",
-    "journal_entries"
+    "journal_entries",
+    "journal_lines"
    ]
   },
   {
@@ -1144,7 +1149,9 @@
     "production_orders",
     "pump_branches",
     "pump_cash_lines",
+    "pump_claims",
     "pump_days",
+    "pump_settlements",
     "pump_shifts",
     "stock_doc_lines",
     "stock_docs"

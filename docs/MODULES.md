@@ -291,7 +291,7 @@ flowchart TD
 **Inventory and manufacturing** (`inventory`, layer 4). Items, stock levels, stock documents, bills of materials and production orders.
 
 - Go packages: `internal/intercompany`, `internal/inventory`, `internal/manufacturing`, `internal/pump`
-- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_branches`, `pump_cash_lines`, `pump_compliance`, `pump_credit_slips`, `pump_customer_vehicles`, `pump_days`, `pump_densities`, `pump_dips`, `pump_loss_limits`, `pump_measure_checks`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_orders`, `pump_rate_readings`, `pump_rates`, `pump_readings`, `pump_receipts`, `pump_resolutions`, `pump_shift_bills`, `pump_shifts`, `pump_tank_allocations`, `pump_tank_charts`, `pump_tanks`, `pump_tenders`, `pump_trips`, `stock_doc_lines`, `stock_docs`
+- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_branches`, `pump_cash_lines`, `pump_claims`, `pump_compliance`, `pump_counter_sales`, `pump_credit_slips`, `pump_customer_discounts`, `pump_customer_vehicles`, `pump_days`, `pump_densities`, `pump_dips`, `pump_loss_limits`, `pump_measure_checks`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_orders`, `pump_rate_readings`, `pump_rates`, `pump_readings`, `pump_receipts`, `pump_resolutions`, `pump_settlements`, `pump_shift_bills`, `pump_shifts`, `pump_tank_allocations`, `pump_tank_charts`, `pump_tanks`, `pump_tenders`, `pump_trips`, `stock_doc_lines`, `stock_docs`
 - Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `app/c/[companyId]/pump`, `components/inventory`, `components/manufacturing`, `components/pump`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/negative-stock.ts`
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
@@ -444,12 +444,12 @@ flowchart TD
 | hr | organisation | branches, companies | company, branch and business type context |
 | identity | organisation | branch_business_types, branches, business_categories, business_sub_categories, business_types, companies, company_business_types, company_groups, locations, modules | scope resolution: grants by group, category, sub-category, type, company and branch; branch locations for operational view 08 |
 | inventory | identity | users | user names on documents and audit views |
-| inventory | ledger-engine | accounts, journal_entries | journal and account balances |
+| inventory | ledger-engine | accounts, journal_entries, journal_lines | journal and account balances |
 | inventory | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
 | inventory | stock-engine | stock_costs, stock_layers, stock_moves | stock quantities and costs |
 | ledger-engine | accounting | company_financial_years, fiscal_closings, payment_allocations, payments | posting sources: reads the documents it turns into journals |
 | ledger-engine | hr | employees, payroll_runs, payslips | posting sources: reads the documents it turns into journals |
-| ledger-engine | inventory | items, production_orders, pump_branches, pump_cash_lines, pump_days, pump_shifts, stock_doc_lines, stock_docs | posting sources: reads the documents it turns into journals |
+| ledger-engine | inventory | items, production_orders, pump_branches, pump_cash_lines, pump_claims, pump_days, pump_settlements, pump_shifts, stock_doc_lines, stock_docs | posting sources: reads the documents it turns into journals |
 | ledger-engine | organisation | branches, companies | company, branch and business type context |
 | ledger-engine | purchase | goods_receipt_lines, goods_receipts, purchase_bill_lines, purchase_bills | posting sources: reads the documents it turns into journals |
 | ledger-engine | sales | pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, delivery_challans, sales_invoice_lines, sales_invoices | posting sources: reads the documents it turns into journals |

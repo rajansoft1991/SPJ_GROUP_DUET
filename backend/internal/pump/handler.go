@@ -58,6 +58,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/shortages", h.shortages)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/dsr", h.dsr)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/margin", h.margin)
+		r.With(authz.Require(ResShift, authz.View)).Get("/report/statement", h.statement)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/trips", h.trips)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/route", h.route)
 		r.With(authz.Require(ResDip, authz.View)).Get("/dips", h.listDips)
@@ -65,9 +66,17 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResDip, authz.Approve)).Post("/dips/{dipID}/check", h.checkDip)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}/delivery", h.setDelivery)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}/loss-limits", h.setLossLimit)
+		r.With(authz.Require(ResDip, authz.View)).Get("/claims", h.listClaims)
+		r.With(authz.Require(ResDip, authz.Approve)).Post("/claims", h.raiseClaim)
+		r.With(authz.Require(ResDip, authz.Approve)).Post("/claims/{claimID}/recover", h.settleClaim)
+		r.With(authz.Require(ResDip, authz.Approve)).Post("/claims/{claimID}/drop", h.settleClaim)
+		r.With(authz.Require(ResDay, authz.View)).Get("/settlements", h.listSettlements)
+		r.With(authz.Require(ResDay, authz.Approve)).Post("/settlements", h.createSettlement)
 		r.With(authz.Require(ResSetup, authz.View)).Get("/compliance", h.listCompliance)
 		r.With(authz.Require(ResSetup, authz.Edit)).Post("/compliance", h.saveCompliance)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/compliance/{complianceID}", h.saveCompliance)
+		r.With(authz.Require(ResSetup, authz.View)).Get("/customer-discounts", h.customerDiscounts)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/customer-discounts", h.setCustomerDiscount)
 		r.With(authz.Require(ResSetup, authz.View)).Get("/customer-vehicles", h.customerVehicles)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/customer-vehicles", h.setCustomerVehicles)
 		r.With(authz.Require(ResSetup, authz.View)).Get("/tanks/{tankID}/chart", h.getChart)
@@ -265,6 +274,21 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		out["tenderAccounts"] = accounts
+		// Where settlement charges go (expenses), and where a recovered claim is credited (income or expenses).
+		for key, groups := range map[string][]string{"expenseAccounts": {"direct_expenses", "indirect_expenses"}, "recoveryAccounts": {"other_income", "direct_expenses", "indirect_expenses"}} {
+			rows, err := tx.Query(q.ctx, `SELECT id, code || ' ' || name FROM accounts WHERE company_id = $1 AND group_code = ANY ($2) AND is_active ORDER BY code`, q.company, groups)
+			if err != nil {
+				return err
+			}
+			list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (account, error) {
+				var x account
+				return x, r.Scan(&x.ID, &x.Name)
+			})
+			if err != nil {
+				return err
+			}
+			out[key] = list
+		}
 		type limit struct {
 			ItemID uuid.UUID `json:"itemId"`
 			Item   string    `json:"item"`

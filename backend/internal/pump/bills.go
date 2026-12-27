@@ -157,13 +157,14 @@ func (h *Handler) listDips(w http.ResponseWriter, r *http.Request) {
 		MeasuredBy *string   `json:"measuredBy"`
 		CheckedBy  *string   `json:"checkedBy"`
 		Adjustment *string   `json:"adjustmentNo"`
+		WaterMM    *string   `json:"waterMm"` // water found at the bottom
 	}
 	q := begin(r)
 	out := []dip{}
 	err = h.tx(q, ResDip, authz.View, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
 			SELECT d.id, t.code, i.name, d.measured_at, trim_scale(d.measured)::text, trim_scale(d.book)::text, ((d.measured - d.book) * 1000)::bigint,
-			       d.status, d.reason, mu.full_name, cu.full_name, sd.doc_no
+			       d.status, d.reason, mu.full_name, cu.full_name, sd.doc_no, trim_scale(d.water_mm)::text
 			  FROM pump_dips d JOIN pump_tanks t ON t.id = d.tank_id JOIN items i ON i.id = t.item_id
 			  LEFT JOIN users mu ON mu.id = d.measured_by LEFT JOIN users cu ON cu.id = d.checked_by
 			  LEFT JOIN stock_docs sd ON sd.id = d.adjustment_id
@@ -174,7 +175,7 @@ func (h *Handler) listDips(w http.ResponseWriter, r *http.Request) {
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (dip, error) {
 			var x dip
 			var diff int64
-			err := r.Scan(&x.ID, &x.Tank, &x.Item, &x.MeasuredAt, &x.Measured, &x.Book, &diff, &x.Status, &x.Reason, &x.MeasuredBy, &x.CheckedBy, &x.Adjustment)
+			err := r.Scan(&x.ID, &x.Tank, &x.Item, &x.MeasuredAt, &x.Measured, &x.Book, &diff, &x.Status, &x.Reason, &x.MeasuredBy, &x.CheckedBy, &x.Adjustment, &x.WaterMM)
 			x.Difference = signed(diff)
 			return x, err
 		})

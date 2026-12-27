@@ -69,7 +69,8 @@ describe("Fixed Pump shift", () => {
     // Only the fields the server takes go back: amounts, invoice and receipt numbers are its own.
     const body = server.mutations()[0].body as { resolutions: object[]; tenders: object[] };
     expect(body.resolutions).toEqual([{ itemId: "hsd", kind: "summary_sale", litres: "290", rate: "90.00", reason: "Walk-in sales" }]);
-    expect(body.tenders).toEqual([{ mode: "cash", amount: "26100.00", reference: "" }]);
+    expect(body.tenders).toEqual([{ mode: "cash", amount: "26100.00", reference: "", salesman: "" }]);
+    expect((server.mutations()[0].body as { counterSales: object[] }).counterSales).toEqual([]);
     expect((server.mutations()[0].body as { slips: object[] }).slips).toEqual([]);
     expect((server.mutations()[0].body as { rateReadings: object[] }).rateReadings).toEqual([]);
     // A cash line goes back with only who it is for, by kind.
@@ -98,6 +99,39 @@ describe("Fixed Pump shift", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
     expect(server.mutations()[0].body).toMatchObject({ countedCash: "5300", cashCount: { "500": 10, "100": 3 } });
+  });
+
+  it("sells lubricants over the counter, names the salesman on a tender and shows the settlement", async () => {
+    const { sdfa } = world();
+    const withSettlement = { ...shift, readings: [{ ...shift.readings[0], operator: "Salesman A" }],
+      settlement: [{ salesman: "Salesman A", litres: "600", value: "54000.00", tendered: "53900.00", slips: "0.00", difference: "-100.00" }] };
+    server.on("GET", /\/pump\/shifts\/s1$/, withSettlement);
+    server.on("PUT", /\/pump\/shifts\/s1$/, withSettlement);
+    server.on("GET", /\/pump\/shifts\/s1\/cash-options$/, { employees: [], customers: [], accounts: [] });
+    server.on("GET", /\/pump\/shifts\/s1\/bill-lines$/, []);
+    server.on("GET", /\/inventory\/items/, { items: [{ id: "hsd", code: "HSD", name: "High speed diesel", kind: "goods" }, { id: "lube", code: "LUBE1", name: "Engine oil 1 L", kind: "goods" }] });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <Harness m={me([sdfa])} companyId={sdfa.id} initial={{ view: "company", companyId: sdfa.id, branchId: null, typeId: null }}
+          extra={{ perms: perms(sdfa, { modules: ["pump"], permissions: { "pump.shift": ["VIEW", "EDIT", "APPROVE"] } }) }}>
+          <PumpShiftView shiftId="s1" />
+        </Harness>
+      </QueryClientProvider>,
+    );
+    const row = (await screen.findByText("Salesman A", { selector: "td" })).closest("[data-settlement]") as HTMLElement;
+    expect(within(row).getByText("₹-100.00")).toBeTruthy();
+    const card = screen.getByText("Counter sales (lubricants and other products)").parentElement as HTMLElement;
+    await userEvent.click(within(card).getByRole("button", { name: "Add line" }));
+    await screen.findByRole("option", { name: "LUBE1 · Engine oil 1 L" });
+    await userEvent.selectOptions(screen.getByLabelText("Counter product"), "lube");
+    await userEvent.type(screen.getByLabelText("Counter quantity"), "2");
+    await userEvent.type(screen.getByLabelText("Counter rate"), "250");
+    await userEvent.selectOptions(screen.getByLabelText("Tender salesman"), "Salesman A");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toMatchObject({ counterSales: [{ itemId: "lube", qty: "2", rate: "250" }],
+      tenders: [{ mode: "cash", amount: "26100.00", reference: "", salesman: "Salesman A" }] });
   });
 
   it("records a tanker receipt against an approved bill line and offers its check", async () => {
