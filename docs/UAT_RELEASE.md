@@ -43,7 +43,9 @@ After those checks, the existing production deploy workflow deployed `4acfc14` a
 
 ## F56
 
-The assigned T01–T64 requirement text is still not in this repository, on main, or in GitHub issues. `docs/B09_F56_REGISTER.md` stays the record. Rows are not invented. F56 is HOLD.
+Searched again on 27 December 2026: this repository, main, `demo`, `duet-d3`, GitHub issues, pull requests and discussions. The assigned T01–T64 requirement text is still missing. `docs/uat/DUET-UAT-PACK.md` on `duet-d3` is the Duet acceptance checklist (A1–C8, R1–R2). It is not the T01–T64 register, and those rows were not invented from it. `docs/B09_F56_REGISTER.md` stays the record. F56 is HOLD.
+
+#125 is not merged. The final Common build SHA after that merge is not recorded yet. Existing CI, Infrastructure and `TestF83MixedLoad` evidence on main `4acfc14` is reused.
 
 ## F94
 
@@ -51,7 +53,7 @@ The 11 categories and 13 December baseline scores are in `docs/B12_F94_RESCORE.m
 
 ## F95 and operations
 
-UAT technical verdict: HOLD. #121 is on main `4acfc14`. Post-merge CI and Infrastructure on that SHA succeeded. The synthetic mixed workload on that SHA finished with 0 errors. Staging, device, mailbox and F56 are still uncovered.
+UAT technical verdict: HOLD. #121 is on main `4acfc14`. Post-merge CI and Infrastructure on that SHA succeeded. The synthetic mixed workload on that SHA finished with 0 errors. Staging, device, mailbox and F56 are still uncovered. No approved staging URL, device lab or test mailbox is available on this host. Production was not used as a substitute.
 Operations verdict: HOLD.
 F95 production: HOLD until an authorised release.
 
@@ -63,7 +65,8 @@ F95 production: HOLD until an authorised release.
 | Real Chrome, Edge, phone or tablet | F33 and F91 device proof is not claimed. |
 | Authorised test mailbox and DNS | Password reset delivery and noreply/accounts/reports/support sender proof were not run. No secret is recorded. |
 | Off-server backup copy and recovery drill on the final SHA | F34 and F88–F90 RTO ≤2h and RPO ≤15min are not newly measured here. |
-| T01–T64 source list | F56 cannot be closed. |
+| T01–T64 source list | F56 cannot be closed. The Duet UAT pack is a different checklist and does not supply those rows. |
+| #125 merge and the Common build after it | Final Common SHA and evidence wait until Rajan merges #125. |
 
 ## Workload
 
