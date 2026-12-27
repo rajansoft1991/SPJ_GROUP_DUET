@@ -6,7 +6,7 @@ Current developer: Cursor, 27 December 2026.
 |---|---|
 | Assignment | Rajan, 27 December 2026: C2 core accounting, inventory, security and shared contracts. |
 | Branch | `cursor-uat-core-9bfb`, from #119 after main `d1a7dc8`. |
-| Previous pushed full SHA | `3910ed1c073f26bcd392df1e2a8d9c41dd25d2f9`. Local head before this checkpoint: `5ecc99875e861b942edae1e3aef13fd2324c6919`. |
+| Previous pushed full SHA | `3910ed1c073f26bcd392df1e2a8d9c41dd25d2f9`. Local draft is ahead of that remote head. |
 | Migrations | Adds `00091` to `00097`. `00090` stays on main. Applied migrations unchanged. #121 must renumber its unapplied `00091`–`00095` to `00098`–`00102`. See `docs/DUET_UAT_CONTRACT.md`. |
 | Not changed | Six levels, Head Office, live ACCESS_SCOPE and OPERATIONAL_SCOPE settings. No merge, deploy, or live data. |
 
