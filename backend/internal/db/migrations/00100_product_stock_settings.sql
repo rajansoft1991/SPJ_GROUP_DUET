@@ -7,6 +7,11 @@
 --   * Manufacturer Required is an explicit switch, off by default, changed with a reason.
 --   * A product may name several manufacturers, each with the packs it is sold in. The issuing
 --     company is never a manufacturer by default.
+--   * Voucher lines (sales invoice, purchase bill, stock document) may name the approved
+--     manufacturer and pack they were picked with. Both are optional columns; a line that names
+--     them must match the product's approved manufacturers and packs. A product with Manufacturer
+--     Required needs a manufacturer on a line saved or approved from now on; posted lines stay as
+--     they are.
 -- +goose Up
 ALTER TABLE products ALTER COLUMN unit_code DROP NOT NULL;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS manufacturer_required boolean NOT NULL DEFAULT false;
@@ -69,7 +74,75 @@ END $f$;
 -- +goose StatementEnd
 CREATE TRIGGER d24_unit_kept BEFORE UPDATE OF unit_code ON products FOR EACH ROW EXECUTE FUNCTION d24_refuse_unit_unset();
 
+-- Lines name the manufacturer and pack they were picked with (Duet D2.4, Rajan 27 Dec 2026).
+ALTER TABLE sales_invoice_lines  ADD COLUMN manufacturer_id uuid REFERENCES manufacturers(id), ADD COLUMN packing_size_id uuid REFERENCES packing_sizes(id);
+ALTER TABLE purchase_bill_lines  ADD COLUMN manufacturer_id uuid REFERENCES manufacturers(id), ADD COLUMN packing_size_id uuid REFERENCES packing_sizes(id);
+ALTER TABLE stock_doc_lines      ADD COLUMN manufacturer_id uuid REFERENCES manufacturers(id), ADD COLUMN packing_size_id uuid REFERENCES packing_sizes(id);
+
+-- What is wrong with a line's item, manufacturer and pack, or NULL. Read by the save and approve
+-- checks (a clear 4xx) and by the guard trigger below (the last line of defence).
+-- +goose StatementBegin
+CREATE FUNCTION d24_line_maker_problem(p_item uuid, p_maker uuid, p_pack uuid) RETURNS text
+LANGUAGE plpgsql STABLE AS $f$
+DECLARE
+  v_product uuid;
+  v_required boolean;
+BEGIN
+  IF p_pack IS NOT NULL AND p_maker IS NULL THEN
+    RETURN 'Choose the manufacturer of this pack.';
+  END IF;
+  IF p_item IS NULL THEN
+    RETURN CASE WHEN p_maker IS NULL THEN NULL ELSE 'Only an item linked to a product can name a manufacturer.' END;
+  END IF;
+  SELECT i.product_id, COALESCE(p.manufacturer_required, false) INTO v_product, v_required
+    FROM items i LEFT JOIN products p ON p.id = i.product_id WHERE i.id = p_item;
+  IF p_maker IS NULL THEN
+    RETURN CASE WHEN v_required THEN 'This product needs its manufacturer. Choose one of its approved manufacturers.' END;
+  END IF;
+  IF v_product IS NULL THEN
+    RETURN 'Only an item linked to a product can name a manufacturer.';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM product_manufacturers pm JOIN manufacturers m ON m.id = pm.manufacturer_id
+                  WHERE pm.product_id = v_product AND pm.manufacturer_id = p_maker AND pm.is_active AND m.is_active) THEN
+    RETURN 'This manufacturer is not approved for the product.';
+  END IF;
+  IF p_pack IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM product_manufacturer_packs pp JOIN packing_sizes s ON s.id = pp.packing_size_id
+        WHERE pp.product_id = v_product AND pp.manufacturer_id = p_maker AND pp.packing_size_id = p_pack AND s.is_active) THEN
+    RETURN 'This pack is not approved for that manufacturer.';
+  END IF;
+  RETURN NULL;
+END $f$;
+-- +goose StatementEnd
+GRANT EXECUTE ON FUNCTION d24_line_maker_problem(uuid, uuid, uuid) TO erp_app;
+
+-- +goose StatementBegin
+CREATE FUNCTION d24_line_maker_guard() RETURNS trigger LANGUAGE plpgsql AS $f$
+DECLARE
+  v_problem text := d24_line_maker_problem(NEW.item_id, NEW.manufacturer_id, NEW.packing_size_id);
+BEGIN
+  IF v_problem IS NOT NULL THEN
+    RAISE EXCEPTION '%', v_problem USING ERRCODE = 'check_violation', CONSTRAINT = 'line_manufacturer_pack';
+  END IF;
+  RETURN NEW;
+END $f$;
+-- +goose StatementEnd
+CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_id, packing_size_id ON sales_invoice_lines
+  FOR EACH ROW WHEN (NEW.manufacturer_id IS NOT NULL OR NEW.packing_size_id IS NOT NULL) EXECUTE FUNCTION d24_line_maker_guard();
+CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_id, packing_size_id ON purchase_bill_lines
+  FOR EACH ROW WHEN (NEW.manufacturer_id IS NOT NULL OR NEW.packing_size_id IS NOT NULL) EXECUTE FUNCTION d24_line_maker_guard();
+CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_id, packing_size_id ON stock_doc_lines
+  FOR EACH ROW WHEN (NEW.manufacturer_id IS NOT NULL OR NEW.packing_size_id IS NOT NULL) EXECUTE FUNCTION d24_line_maker_guard();
+
 -- +goose Down
+DROP TRIGGER d24_line_maker ON stock_doc_lines;
+DROP TRIGGER d24_line_maker ON purchase_bill_lines;
+DROP TRIGGER d24_line_maker ON sales_invoice_lines;
+DROP FUNCTION d24_line_maker_guard();
+DROP FUNCTION d24_line_maker_problem(uuid, uuid, uuid);
+ALTER TABLE stock_doc_lines DROP COLUMN packing_size_id, DROP COLUMN manufacturer_id;
+ALTER TABLE purchase_bill_lines DROP COLUMN packing_size_id, DROP COLUMN manufacturer_id;
+ALTER TABLE sales_invoice_lines DROP COLUMN packing_size_id, DROP COLUMN manufacturer_id;
 DROP TRIGGER d24_unit_kept ON products;
 DROP FUNCTION d24_refuse_unit_unset();
 DROP TABLE product_manufacturer_packs;

@@ -207,6 +207,7 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 							backupH.Routes(r)
 							recycleH.Routes(r)
 							mastersH.Routes(r)
+							mastersH.PickRoutes(r) // Duet D2.4: picker options for any voucher user
 							placesH.Routes(r)
 						})
 						r.Route("/g/{groupID}", func(r chi.Router) {

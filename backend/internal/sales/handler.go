@@ -62,6 +62,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resInvoice, authz.View)).Get("/delivery-challans", h.listChallans)
 		r.With(authz.Require(resInvoice, authz.Create)).Post("/delivery-challans", h.createChallan)
 		r.With(authz.Require(resInvoice, authz.Read)).Get("/delivery-challans/{challanID}", h.getChallan)
+		r.With(authz.Require(resInvoice, authz.Read)).Get("/delivery-challans/{challanID}/billable", h.billableChallan) // Duet D2.5
 		r.With(authz.Require(resInvoice, authz.Approve)).Post("/delivery-challans/{challanID}/approve", h.approveChallan)
 		r.With(authz.Require(resInvoice, authz.Delete)).Post("/delivery-challans/{challanID}/cancel", h.cancelChallan)
 

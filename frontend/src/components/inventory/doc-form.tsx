@@ -111,6 +111,8 @@ type LineDraft = {
   quantity: string;
   rate: string;
   note: string;
+  manufacturerId?: string | null;
+  packId?: string | null;
 };
 
 let lineSeq = 0;
@@ -154,6 +156,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
       return {
         key: newKey(), itemId: l.itemId, code: l.code, name: l.name, unit: l.unit, onHand: l.onHand,
         direction: out ? "out" : "in", quantity: formatQty(out ? l.quantity.slice(1) : l.quantity).replaceAll(",", ""), rate: l.rate, note: l.note,
+        manufacturerId: l.manufacturerId ?? null, packId: l.packId ?? null,
       };
     }),
   );
@@ -215,6 +218,8 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
       quantity: removes(l) ? `-${l.quantity.trim()}` : l.quantity,
       rate: transfer ? "" : l.rate,
       note: l.note,
+      manufacturerId: l.manufacturerId ?? null,
+      packId: l.packId ?? null,
     })),
   };
 
@@ -396,7 +401,8 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
               // Duet D2.5: a transfer takes only stock that is there (Cursor's product-stock read).
               setLines((ls) => [
                 ...ls.filter((l) => l.itemId),
-                { key: newKey(), itemId: p.row.itemId, code: p.row.itemCode, name: p.row.itemName, unit: p.row.unit, onHand: p.row.quantity, direction: "out", quantity: p.quantity, rate: "", note: p.note },
+                { key: newKey(), itemId: p.row.itemId, code: p.row.itemCode, name: p.row.itemName, unit: p.row.unit, onHand: p.row.quantity, direction: "out", quantity: p.quantity, rate: "", note: p.note,
+                  manufacturerId: p.manufacturerId, packId: p.packId },
               ]);
               setPicking(false);
             }}

@@ -232,6 +232,7 @@ export function Lookup<T extends { id: string }>({
   className,
   ariaLabel,
   autoFocus,
+  disabled,
 }: {
   module: DocumentModule;
   /** Not tied to the working branch (an entry form that passes its own branch in the path). */
@@ -249,6 +250,8 @@ export function Lookup<T extends { id: string }>({
   className?: string;
   ariaLabel?: string;
   autoFocus?: boolean;
+  /** Read only, as on a line that bills a delivery challan line. */
+  disabled?: boolean;
 }) {
   const [own, setOwn] = useState("");
   const value = controlled ?? own;
@@ -269,6 +272,7 @@ export function Lookup<T extends { id: string }>({
   return (
     <div className="relative">
       <Input
+        disabled={disabled}
         id={id}
         role="combobox"
         aria-label={ariaLabel}

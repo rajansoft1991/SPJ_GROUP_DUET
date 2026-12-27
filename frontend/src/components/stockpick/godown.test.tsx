@@ -45,6 +45,7 @@ describe("godown screens", () => {
     server.on("GET", /\/inventory\/godown-transfers$/, { transfers: [] });
     server.on("GET", /\/inventory\/product-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", purpose: "transfer", rows: [stockRow] });
     server.on("POST", /\/inventory\/godown-transfers$/, { id: "t1", version: 1 }, 201);
+    server.on("GET", /\/pick-options\/i1$/, { itemId: "i1", unit: "BAG", productId: null, manufacturerRequired: false, manufacturers: [], units: [{ code: "BAG", name: "BAG", factor: "1", source: "item" }] });
     wrap(<GodownTransfersView />);
     await screen.findAllByRole("option", { name: "MAIN · Main godown" });
     await userEvent.selectOptions(screen.getByLabelText("From godown"), "g1");
@@ -52,7 +53,7 @@ describe("godown screens", () => {
     await userEvent.click(screen.getByRole("button", { name: "Pick from stock" }));
     const r = (await screen.findByText("Synthetic cement")).closest("[data-item]") as HTMLElement;
     await userEvent.click(within(r).getByRole("button", { name: "Choose" }));
-    await userEvent.type(screen.getByLabelText("Quantity (BAG)"), "10");
+    await userEvent.type(await screen.findByLabelText("Quantity"), "10");
     await userEvent.click(screen.getByRole("button", { name: "Add line" }));
     await userEvent.click(screen.getByRole("button", { name: "Save transfer" }));
     await waitFor(() => expect(server.mutations()).toHaveLength(1));

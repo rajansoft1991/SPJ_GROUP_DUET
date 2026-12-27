@@ -12,7 +12,7 @@ import { Harness, me, perms, world } from "@/test/world";
 import { installServer } from "@/test/server";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-const { PackOpeningView, StockPicker, packQuantity } = await import("./stock-picker");
+const { PackOpeningView, StockPicker, convertQuantity, packQuantity } = await import("./stock-picker");
 
 const row = { itemId: "i1", itemCode: "UREA", itemName: "Synthetic urea", unit: "KGS", productId: "p1", productCode: "P-UREA", manufacturerId: null, linked: true,
   quantity: "900", negativeOpen: false, packedPacks: "18", looseQty: "0", allowLooseSale: false };
@@ -43,10 +43,18 @@ describe("stock picker", () => {
     expect(packQuantity("45", "1.5")).toBeNull();
   });
 
-  it("lists the branch stock and fills quantity from a manufacturer's pack", async () => {
+  const options = {
+    itemId: "i1", unit: "KGS", productId: "p1", manufacturerRequired: true,
+    manufacturers: [{ id: "m1", code: "IFFCO", name: "IFFCO", packs: [
+      { id: "k50", code: "BAG50", name: "Bag 50 kg", quantity: "50", unit: "KGS", itemQuantity: "50" },
+      { id: "g500", code: "PKT500", name: "Packet 500 g", quantity: "500", unit: "GMS", itemQuantity: "0.5" },
+    ] }],
+    units: [{ code: "KGS", name: "KGS", factor: "1", source: "item" }, { code: "GMS", name: "Gram", factor: "0.001", source: "dimension" }],
+  };
+
+  it("needs the approved manufacturer and fills the exact quantity from its pack", async () => {
     server.on("GET", /\/inventory\/product-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", purpose: "sale", rows: [row] });
-    server.on("GET", /\/masters\/products\/p1\/manufacturers$/, { manufacturers: [{ manufacturer: { id: "m1", code: "IFFCO", name: "IFFCO" }, active: true,
-      packs: [{ id: "k50", code: "BAG50", name: "Bag 50 kg", quantity: "50", unit: "KGS", active: true }] }] });
+    server.on("GET", /\/pick-options\/i1$/, options);
     const onPick = vi.fn();
     wrap(<StockPicker branchId="b-rn" asOf="2026-06-15" purpose="sale" onPick={onPick} onClose={() => {}} />);
     const r = (await screen.findByText("Synthetic urea")).closest("[data-item]") as HTMLElement;
@@ -54,14 +62,48 @@ describe("stock picker", () => {
     expect(r.textContent).toContain("Whole packs only");
     expect(server.calls[0].path).toContain("branch=b-rn&purpose=sale&asOf=2026-06-15");
     await userEvent.click(within(r).getByRole("button", { name: "Choose" }));
-    await userEvent.selectOptions(await screen.findByLabelText("Manufacturer"), "m1");
+    // Manufacturer Required: no line until one is chosen.
+    await userEvent.type(await screen.findByLabelText("Quantity"), "10");
+    expect(screen.getByTestId("line-result").textContent).toContain("needs one");
+    expect((screen.getByRole("button", { name: "Add line" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.selectOptions(screen.getByLabelText("Manufacturer (required)"), "m1");
     await userEvent.selectOptions(screen.getByLabelText("Pack"), "k50");
     await userEvent.clear(screen.getByLabelText("Packs"));
     await userEvent.type(screen.getByLabelText("Packs"), "3");
-    await userEvent.click(screen.getByRole("button", { name: "Use 150" }));
-    expect((screen.getByLabelText("Quantity (KGS)") as HTMLInputElement).value).toBe("150");
+    expect(screen.getByTestId("line-result").textContent).toBe("Line quantity: 150 KGS");
     await userEvent.click(screen.getByRole("button", { name: "Add line" }));
-    expect(onPick).toHaveBeenCalledWith({ row, quantity: "150", note: "IFFCO, 3 × Bag 50 kg" });
+    expect(onPick).toHaveBeenCalledWith({ row, quantity: "150", note: "IFFCO, 3 × Bag 50 kg", manufacturerId: "m1", packId: "k50" });
+  });
+
+  it("converts 500 g to 0.5 kg exactly and refuses what does not fit 3 decimals", async () => {
+    server.on("GET", /\/inventory\/product-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", purpose: "inward", rows: [{ ...row, quantity: "0" }] });
+    server.on("GET", /\/pick-options\/i1$/, options);
+    const onPick = vi.fn();
+    wrap(<StockPicker branchId="b-rn" purpose="inward" onPick={onPick} onClose={() => {}} />);
+    const r = (await screen.findByText("Synthetic urea")).closest("[data-item]") as HTMLElement;
+    expect(r.textContent).toContain("0 KGS");
+    await userEvent.click(within(r).getByRole("button", { name: "Choose" }));
+    await userEvent.selectOptions(await screen.findByLabelText("Manufacturer (required)"), "m1");
+    await userEvent.selectOptions(screen.getByLabelText("In unit"), "GMS");
+    await userEvent.type(screen.getByLabelText("Quantity"), "0.5");
+    expect(screen.getByTestId("line-result").textContent).toContain("does not convert exactly");
+    expect((screen.getByRole("button", { name: "Add line" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.clear(screen.getByLabelText("Quantity"));
+    await userEvent.type(screen.getByLabelText("Quantity"), "500");
+    expect(screen.getByTestId("line-result").textContent).toBe("Line quantity: 0.5 KGS");
+    await userEvent.click(screen.getByRole("button", { name: "Add line" }));
+    expect(onPick).toHaveBeenCalledWith({ row: { ...row, quantity: "0" }, quantity: "0.5", note: "IFFCO, 500 GMS", manufacturerId: "m1", packId: null });
+  });
+});
+
+describe("exact quantities", () => {
+  it("multiplies exactly and never rounds", () => {
+    expect(convertQuantity("500", "0.001")).toBe("0.5");
+    expect(convertQuantity("1", "0.001")).toBe("0.001");
+    expect(convertQuantity("0.5", "0.001")).toBeNull();
+    expect(convertQuantity("3", "45")).toBe("135");
+    expect(packQuantity("0.5", "3")).toBe("1.5");
+    expect(packQuantity("0.5", "1.5")).toBeNull();
   });
 });
 

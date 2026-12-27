@@ -80,3 +80,13 @@ current quarter; dates of a list never pass today.
 |---|---|
 | Switches | Allow Negative Stock and Allow Loose Sale (stock contract endpoints), Manufacturer Required; each with a reason |
 | Manufacturers | Manufacturer, packs it is sold in (packs must measure the product's unit) |
+
+## Voucher line fields kept on save and reopen (Duet D2.4 and D2.5, 27 Dec 2026)
+
+| Voucher | Line fields beyond item, quantity and rate |
+|---|---|
+| Sales invoice | `challanLineNo` and `godownId` (a line that bills a delivery challan line), `manufacturerId`, `packId`; the invoice keeps `challanId` |
+| Purchase bill | `receiptLineNo` (from a goods receipt), `manufacturerId`, `packId` |
+| Stock document (transfer, adjustment) | `godownId`, `manufacturerId`, `packId` |
+| Delivery challan (`/sales/delivery-challans`) | Screen columns: Number, Date, Branch, Customer, Status; `/billable` per line: Quantity, Billed, In drafts, Remaining |
+| Godown stock (`/inventory/godown-stock`) | Item, Godown (or Not placed), Quantity, as on a date |

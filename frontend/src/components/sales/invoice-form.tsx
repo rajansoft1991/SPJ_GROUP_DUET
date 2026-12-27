@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Boxes, Building2, Plus, RotateCw, Trash2, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, api, errorMessage } from "@/lib/api";
@@ -45,9 +45,44 @@ import { RequestIdentityAlert } from "@/components/documents/request-identity-al
 import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { addDays, fieldErrors, formError, Loaded, Lookup, SalesPage } from "./shared";
 
-/** New invoice, or a draft to edit. */
-export function InvoiceFormView({ invoiceId }: { invoiceId?: string }) {
+/** Duet D2.5: what a posted delivery challan still has to bill (GET .../billable). */
+type BillableChallan = {
+  id: string; number: string | null; status: string; branchId: string; customerId: string; customerCode: string; customerName: string; challanDate: string; canBill: boolean;
+  lines: { lineNo: number; itemId: string | null; itemCode: string; itemName: string; unit: string; godownId: string | null; quantity: string; billed: string; inDrafts: string; remaining: string }[];
+};
+type ChallanSeed = { id: string; number: string | null; branchId: string; customer: PickedCustomer; lines: LineDraft[] };
+
+/** Loads a challan's remaining lines as invoice lines, with the customer and item details the form needs. */
+function useChallanSeed(challanId: string | undefined) {
+  const { companyId } = useCompany();
+  return useQuery({
+    queryKey: ["challan-seed", companyId, challanId],
+    enabled: !!challanId,
+    staleTime: Infinity,
+    queryFn: async ({ signal }): Promise<ChallanSeed> => {
+      const c = await api<BillableChallan>(`/c/${companyId}/sales/delivery-challans/${challanId}/billable`, { signal });
+      if (!c.canBill) throw new Error(c.status === "posted" ? "Every line of this delivery challan is already billed." : "Only an approved delivery challan can be billed.");
+      const found = await api<{ items: Customer[] }>(`/c/${companyId}/sales/invoices/customers?q=${encodeURIComponent(c.customerCode)}`, { signal });
+      const cu = found.items.find((x) => x.id === c.customerId);
+      if (!cu) throw new Error("The challan's customer cannot be billed here.");
+      const lines: LineDraft[] = [];
+      for (const l of c.lines) {
+        if (!l.itemId || l.remaining === "0") continue;
+        const items = await api<{ items: ItemOption[] }>(`/c/${companyId}/sales/invoices/items?q=${encodeURIComponent(l.itemCode)}`, { signal });
+        const it = items.items.find((x) => x.id === l.itemId);
+        if (!it) throw new Error(`${l.itemName} cannot be billed here.`);
+        lines.push({ ...blankLine(), itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate,
+          quantity: l.remaining, challanLineNo: l.lineNo, godownId: l.godownId });
+      }
+      return { id: c.id, number: c.number, branchId: c.branchId, customer: { ...cu, creditDays: cu.creditDays }, lines };
+    },
+  });
+}
+
+/** New invoice, or a draft to edit. A new invoice may start from a posted delivery challan. */
+export function InvoiceFormView({ invoiceId, challanId }: { invoiceId?: string; challanId?: string }) {
   const { perms, href } = useCompany();
+  const seed = useChallanSeed(invoiceId ? undefined : challanId);
   // The form keeps its own branch, so nothing here follows the working branch: changing it in the
   // top bar never reloads, unmounts or replaces an open entry (docs/OPERATIONAL_VIEWS.md).
   const invoice = useSales<Invoice>(`invoices/${invoiceId}`, { enabled: !!invoiceId, anyBranch: true });
@@ -89,6 +124,14 @@ export function InvoiceFormView({ invoiceId }: { invoiceId?: string }) {
             </KeepOpen>
           )}
         </Loaded>
+      ) : challanId ? (
+        seed.isError ? (
+          <Alert tone="error" title="This challan cannot be billed">{seed.error instanceof ApiError ? errorMessage(seed.error) : (seed.error as Error).message}</Alert>
+        ) : (
+          <Loaded query={options} rows={8}>
+            {(o) => (seed.data ? <InvoiceForm options={o} seed={seed.data} /> : <p className="text-sm text-muted-foreground">Loading the challan…</p>)}
+          </Loaded>
+        )
       ) : (
         <Loaded query={options} rows={8}>
           {(o) => <InvoiceForm options={o} />}
@@ -108,30 +151,43 @@ type LineDraft = {
   rate: string;
   discountPct: string;
   gstRate: string;
+  // Duet D2.5 and D2.4: kept as the server returns them, so a save after reopening keeps them.
+  challanLineNo: number | null;
+  godownId: string | null;
+  manufacturerId: string | null;
+  packId: string | null;
 };
 
 let lineSeq = 0;
 const newKey = () => `l${++lineSeq}`;
 const blankLine = (): LineDraft => ({
   key: newKey(), itemId: null, description: "", hsn: "", quantity: "1", unit: "NOS", rate: "", discountPct: "0", gstRate: "18.00",
+  challanLineNo: null, godownId: null, manufacturerId: null, packId: null,
 });
 
 const FORM_FIELDS = ["branchId", "businessTypeId", "customerId", "invoiceDate", "dueDate", "placeOfSupply", "reference", "notes", "lines"];
 
-function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; invoice?: Invoice; onReload?: () => void }) {
+function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOptions; invoice?: Invoice; onReload?: () => void; seed?: ChallanSeed }) {
   const { perms, href, company, companyId } = useCompany();
   const router = useRouter();
   const { call, refresh } = useSalesCall({ anyBranch: true });
   const entry = useEntryContext(options, invoice ? { ...invoice, linked: invoice.linked } : undefined, "sales.invoice");
   const { branches, branchId, setBranchId, typeId, setTypeId } = entry;
   const [customer, setCustomer] = useState<PickedCustomer | null>(
-    invoice ? { ...invoice.customer, id: invoice.customerId, creditDays: 0 } : null,
+    invoice ? { ...invoice.customer, id: invoice.customerId, creditDays: 0 } : seed ? seed.customer : null,
   );
+  const challanId = invoice ? invoice.challanId : seed?.id ?? null;
+  // A new invoice from a challan is issued by the challan's branch.
+  const [branchSeeded, setBranchSeeded] = useState(false);
+  if (seed && !branchSeeded) {
+    setBranchSeeded(true);
+    if (branchId !== seed.branchId) setBranchId(seed.branchId);
+  }
   const yearDates = formYearDates(companyId, options.today, company.fiscalYearStart);
   const [invoiceDate, setInvoiceDate] = useState(invoice?.invoiceDate ?? yearDates.max);
   const [dueDate, setDueDate] = useState(invoice?.dueDate ?? options.today);
   const [dueTouched, setDueTouched] = useState(!!invoice);
-  const [pos, setPos] = useState(invoice?.placeOfSupply ?? "");
+  const [pos, setPos] = useState(invoice?.placeOfSupply ?? seed?.customer.stateCode ?? "");
   const [reference, setReference] = useState(invoice?.reference ?? "");
   const [notes, setNotes] = useState(invoice?.notes ?? "");
   const [lines, setLines] = useState<LineDraft[]>(() =>
@@ -139,8 +195,11 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
       ? invoice.lines.map((l) => ({
           key: newKey(), itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: trimZeros(l.quantity), unit: l.unit,
           rate: l.rate, discountPct: trimZeros(l.discountPct), gstRate: l.gstRate,
+          challanLineNo: l.challanLineNo ?? null, godownId: l.godownId ?? null, manufacturerId: l.manufacturerId ?? null, packId: l.packId ?? null,
         }))
-      : [blankLine()],
+      : seed
+        ? seed.lines
+        : [blankLine()],
   );
   const identity = useRequestIdentity();
   const [newCustomer, setNewCustomer] = useState(false);
@@ -173,7 +232,8 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
       const found = await api<{ items: ItemOption[] }>(`/c/${companyId}/sales/invoices/items?q=${encodeURIComponent(p.row.itemCode)}`);
       const it = found.items.find((x) => x.id === p.row.itemId);
       if (!it) throw new Error("This item cannot be billed here.");
-      const line = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, quantity: p.quantity };
+      const line = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, quantity: p.quantity,
+        manufacturerId: p.manufacturerId, packId: p.packId };
       setLines((ls) => [...ls.filter((l) => l.itemId || l.description), line]);
       setPicking(false);
     } catch (e) {
@@ -192,7 +252,11 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
     reference,
     notes,
     version: invoice?.version ?? 0,
-    lines: lines.map((l) => ({ itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate, discountPct: l.discountPct, gstRate: l.gstRate })),
+    challanId,
+    lines: lines.map((l) => ({
+      itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate, discountPct: l.discountPct, gstRate: l.gstRate,
+      challanLineNo: l.challanLineNo, godownId: l.godownId, manufacturerId: l.manufacturerId, packId: l.packId,
+    })),
   };
 
   const save = useMutation({
@@ -344,7 +408,7 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
           <CardHeader title="Invoice" description={invoice?.number ?? "The number is given when the invoice is approved."} />
           <CardBody className="grid gap-4 sm:grid-cols-2">
             <Field label="Issued by branch" htmlFor="inv-branch" error={errors.branchId} hint={entry.branchLocked ? ENTRY_TEXT.locked : undefined}>
-              <Select id="inv-branch" value={branchId} disabled={entry.branchLocked} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
+              <Select id="inv-branch" value={branchId} disabled={entry.branchLocked || !!challanId} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
                 {branches.length === 0 && <option value="">No branch available</option>}
                 {branches.length > 0 && !branchId && <option value="">Choose a branch</option>}
                 {branches.map((b) => (
@@ -458,7 +522,7 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
         <CardHeader
           title="Lines"
           description="Pick an item or type a description. Amounts are before tax; the totals below add it."
-          action={
+          action={challanId ? undefined :
             <div className="flex gap-2">
               <Button type="button" variant="outline" size="sm" onClick={() => setPicking(true)} disabled={!branchId || lines.length >= 200}>
                 <Boxes />
@@ -471,6 +535,11 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
             </div>
           }
         />
+        {challanId && (
+          <p className="px-5 pt-2 text-[0.8125rem] text-muted-foreground" data-testid="from-challan">
+            From delivery challan {seed?.number ?? ""}. Each line bills its challan line; the goods left stock with the challan, so this invoice moves no stock again.
+          </p>
+        )}
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
         {picking && branchId && <StockPicker branchId={branchId} asOf={invoiceDate} purpose="sale" onPick={addPicked} onClose={() => setPicking(false)} />}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
@@ -507,11 +576,12 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
                         className={cell}
                         placeholder="Search items or type a description"
                         value={l.description}
+                        disabled={l.challanLineNo != null}
                         onValueChange={(v) => setLine(l.key, { description: v })}
                         path={(q) => `invoices/items?q=${encodeURIComponent(q)}`}
                         invalid={!!lineError(i, "description")}
                         onPick={(it) =>
-                          setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate })
+                          setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, manufacturerId: null, packId: null })
                         }
                         render={(it) => (
                           <>
@@ -523,6 +593,7 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
                         )}
                       />
                       <CellError text={lineError(i, "description")} />
+                      <CellError text={lineError(i, "manufacturerId")} />
                     </td>
                     <td className="px-2 py-1.5">
                       <Input

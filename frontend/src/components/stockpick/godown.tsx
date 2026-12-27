@@ -1,12 +1,14 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Boxes, Truck, Warehouse } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
 import type { Customer } from "@/lib/sales";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
+import { can } from "@/lib/permissions";
 import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
@@ -81,7 +83,7 @@ function LinesTable({ lines, godowns, onChange }: { lines: Line[]; godowns?: God
 type Challan = { id: string; status: string; number: string | null; version: number; branchId: string; customerId: string; challanDate: string };
 
 export function DeliveryChallansView() {
-  const { company, companyId, branchId: working } = useCompany();
+  const { company, companyId, branchId: working, href, perms } = useCompany();
   const qc = useQueryClient();
   const list = useQuery({ queryKey: ["challans", companyId], queryFn: ({ signal }) => api<{ challans: Challan[] }>(`/c/${companyId}/sales/delivery-challans`, { signal }) });
   const [branch, setBranch] = useState(working ?? company.branches[0]?.id ?? "");
@@ -141,6 +143,9 @@ export function DeliveryChallansView() {
                   <TD><Badge tone={c.status === "posted" ? "success" : c.status === "cancelled" ? "neutral" : "warning"}>{c.status === "posted" ? "Approved" : c.status === "cancelled" ? "Cancelled" : "Draft"}</Badge></TD>
                   <TD>
                     {c.status === "draft" && <Button variant="ghost" size="sm" onClick={() => act.mutate({ c, what: "approve" })}>Approve</Button>}
+                    {c.status === "posted" && can(perms, "sales.invoice", "CREATE", c.branchId) && (
+                      <Link className={buttonClass("outline", "sm")} href={href(`sales/invoices/new?challan=${c.id}`)}>Create invoice</Link>
+                    )}
                     {c.status === "posted" && <Button variant="ghost" size="sm" onClick={() => act.mutate({ c, what: "cancel" })}>Cancel</Button>}
                   </TD>
                 </TR>

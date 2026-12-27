@@ -99,6 +99,9 @@ export type BillLine = {
   total: string;
   /** Set on a line billed from a goods receipt: its line on the receipt. */
   receiptLineNo?: number;
+  /** Duet D2.4: the approved manufacturer and pack picked for the line. */
+  manufacturerId?: string | null;
+  packId?: string | null;
 };
 
 export type Bill = {

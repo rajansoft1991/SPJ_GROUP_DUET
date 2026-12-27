@@ -47,18 +47,31 @@
 | 3. Consolidated report | `GET /g/{group}/reports/consolidated` reads each company with the user's rights there; refused, out-of-right branch or not-split figures are "Not included", never 0; receivable and payable as on the end date through the historical ageing; CSV (and XLSX) on the server from the same snapshot and key, Download needed, audited in each company. | TestConsolidatedReport, consolidated.test.tsx |
 | 4. Remaining D2 | Rows All apart from 500 (one page, up to 10,000, with a note beyond); XLSX for every CSV export (`?format=xlsx`); CSV, XLSX and Print on order, journal and payment registers; `docs/FIELD_CATALOGUE.md`; outward picker on sales invoices and transfers, manufacturer and pack selection, and the Open or count packs screen, all on Cursor's product-stock and pack-conversion contracts. | pager.test.tsx, xlsx tests, stock-picker.test.tsx, TestConsolidatedReport (XLSX) |
 
-### Each workflow on the combined build (#121 with #122 head 1a0ddd6)
+### Rajan's two corrections of 27 December 2026 (08:53 IST)
+
+| Correction | What changed | Proof |
+|---|---|---|
+| 1. Create Invoice from a posted DC | Each posted challan has Create Invoice. `GET /sales/delivery-challans/{id}/billable` (read only) gives every line's quantity, billed (posted invoices), in drafts and remaining. The invoice form opens with the challan's branch, customer and remaining lines, each with `challanLineNo` and the line's godown; such lines keep their item, and no line can be added. The invoice read now returns `challanId` and each line's `challanLineNo` and `godownId`, so a reopened draft saves them again. Cursor's #122 posting check refuses a second bill of the same quantity (`challan_overbilled`). | TestChallanCreateInvoice (real API: link kept on save, reopen and save again; linked invoice moves no stock; overbilling and billing again refused), invoice-challan.test.tsx |
+| 2. Picker: manufacturer, item and pack | `GET /pick-options/{item}` gives the product's approved manufacturers and their packs (each in the item's unit, only when exact), whether a manufacturer is required, and the units a quantity may be typed in with their exact factor (UM-02 dimension, PM-03 product units). Outward pickers list stock and the negative-stock exemption (Cursor's product-stock read); inward lists every item, zero stock included. A line takes `manufacturerId` and `packId`, stored on sales invoice, purchase bill and stock document lines (migration 00100) and returned on reopen. A wrong or unapproved pair is refused on save (422 `lines.N.manufacturerId`) and by a database guard; Manufacturer Required is checked on save and again on approval (409 `line_manufacturer`), so a draft made from an order is not posted without one. 500 g typed in grams is 0.5 kg; a quantity that does not fit 3 decimals is refused, never rounded. | TestLineManufacturerPack (real API), stock-picker.test.tsx |
+
+### Line manufacturer and pack contract (for Cursor's confirmation)
+
+- Columns, nullable, in Duet's unapplied `00100`: `manufacturer_id` (manufacturers) and `packing_size_id` (packing sizes) on `sales_invoice_lines`, `purchase_bill_lines` and `stock_doc_lines`. Old lines stay as they are.
+- Rule: `d24_line_maker_problem(item, manufacturer, pack)`. A pack needs its manufacturer; a manufacturer needs an item linked to a product and an active approval of that manufacturer (and pack) for the product; Manufacturer Required needs a manufacturer.
+- Writes: the three save paths set the columns after the line insert, as Cursor's challan and godown columns are set. Approval of a sales invoice, purchase bill or stock document refuses a line the rule refuses. No stock quantity, cost or posting reads the columns.
+- Not yet: delivery challan lines (Cursor's 00097) do not carry the pair, and order conversion copies none (the draft then needs the manufacturer before approval).
+
+### Each workflow on the combined build (#121 with #122 head f61b6f1)
 
 | Workflow | Status |
 |---|---|
 | Group ledger closed for a company or branch | Real-database API test passes (TestGroupLedgerPosting, TestGroupLedgerHoldContract, TestGroupLedgersNarrowing). Screen: frontend mock test only. |
-| Consolidated report and protected CSV/XLSX | Real-database API test passes (TestConsolidatedReport: Not included, ageing as on the end date, 409 on changed filters, Download right, audit). Screen: frontend mock test only. |
-| Product manufacturer and pack selection | Real-database API test passes (TestProductStockSettings). Picker screen: frontend mock test only. |
+| Consolidated report and protected CSV/XLSX | Real-database API test passes (TestConsolidatedReport). Screen: frontend mock test only. |
+| Product manufacturer, item and pack selection | Real-database API test passes (TestLineManufacturerPack, TestProductStockSettings). Picker screen: frontend mock test only. |
 | Loose-pack opening | Cursor's real-database test (TestPackConversion). Duet screen: frontend mock test only. |
-| Delivery challan (DC) | Cursor's real-database test (TestDeliveryChallanAndGodown). Duet screen: frontend mock test only. A second invoice against the same challan is not covered by Cursor's test yet; #121 is not merge-ready until #122 fixes DC duplicate billing. |
-| Godown transfer (GT) and godown stock | Cursor's real-database test (TestDeliveryChallanAndGodown). Duet screens: frontend mock test only. |
+| Delivery challan and Create Invoice | Real-database API tests pass (Cursor's TestDeliveryChallanAndGodown, TestChallanBillOnce, TestChallanPartialCost, TestChallanCancelRestoresGodown; Duet's TestChallanCreateInvoice). Screens: frontend mock test only. |
+| Godown transfer (GT) and godown stock | Cursor's real-database tests (TestDeliveryChallanAndGodown, TestGodownTransferDemand). Duet screens: frontend mock test only. |
 
 ### Still waiting on Cursor (named handoff)
 
-- **DC duplicate billing.** A posted challan must not be billed twice; this is Cursor's fix on #122.
-- **Manufacturer on a stock line.** The picker writes the chosen manufacturer and pack into the line description and fills the base quantity; keeping the manufacturer as its own field on a sale or transfer line needs a column in Cursor's posting schema.
+- **Line manufacturer and pack contract** above: Cursor to confirm, or name a change, before #121 merges.

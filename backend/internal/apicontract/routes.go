@@ -54,7 +54,7 @@ func Classify(method, path string, middlewares []string) Route {
 }
 
 // permissionMW names the middlewares that check a permission on the route itself.
-var permissionMW = regexp.MustCompile(`^spjerp/internal/(authz\.Require|\w+\.requireAny|\w+\.need|masters\.needView|backup\.superAdminOnly|einvoice\.anyOf|einvoice\.ewbAnyOf)(\.|$)`)
+var permissionMW = regexp.MustCompile(`^spjerp/internal/(authz\.Require|\w+\.requireAny|\w+\.need|masters\.needView|masters\.needAnyView|backup\.superAdminOnly|einvoice\.anyOf|einvoice\.ewbAnyOf)(\.|$)`)
 
 // plainMW names the middlewares that grant or refuse nothing by permission.
 var plainMW = regexp.MustCompile(`^(github\.com/go-chi/chi/v5/middleware\.(RequestID|RealIP|Recoverer)|spjerp/internal/(httpx\.(Logger|SecurityHeaders|RequireXHR)|backup\.\(\*Handler\)\.Guard-fm|authz\.ProtectDownload|xlsx\.Middleware|readiness\.\(\*Monitor\)\.Gate-fm))$`)
