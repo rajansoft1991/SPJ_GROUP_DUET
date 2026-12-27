@@ -187,6 +187,7 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ce *clientError
 	var locked *ledger.LockedError
 	var yearErr *ledger.YearError
+	var closed *ledger.ClosedError
 	switch {
 	case opscope.Write(w, err):
 		return
@@ -196,6 +197,8 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		} else {
 			httpx.Fail(w, ce.status, ce.code, ce.message)
 		}
+	case errors.As(err, &closed):
+		httpx.Fail(w, http.StatusConflict, "ledger_closed", closed.Error())
 	case errors.As(err, &locked):
 		httpx.Fail(w, http.StatusConflict, "period_closed", locked.Error())
 	case errors.As(err, &yearErr):
@@ -235,6 +238,10 @@ func issueErr(err error) error {
 	var ov stock.OverrideError
 	if errors.As(err, &ov) {
 		return forbidden(ov.Error())
+	}
+	var why stock.ReasonError
+	if errors.As(err, &why) {
+		return invalid(map[string]string{"negativeStockReason": why.Error()})
 	}
 	return err
 }

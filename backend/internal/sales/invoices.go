@@ -32,14 +32,16 @@ import (
 // ---- Input ----
 
 type lineInput struct {
-	ItemID      *uuid.UUID `json:"itemId"`
-	Description string     `json:"description"`
-	HSN         string     `json:"hsn"`
-	Quantity    tax.Dec    `json:"quantity"`
-	Unit        string     `json:"unit"`
-	Rate        tax.Dec    `json:"rate"`
-	DiscountPct tax.Dec    `json:"discountPct"`
-	GSTRate     tax.Dec    `json:"gstRate"`
+	ItemID        *uuid.UUID `json:"itemId"`
+	Description   string     `json:"description"`
+	HSN           string     `json:"hsn"`
+	Quantity      tax.Dec    `json:"quantity"`
+	Unit          string     `json:"unit"`
+	Rate          tax.Dec    `json:"rate"`
+	DiscountPct   tax.Dec    `json:"discountPct"`
+	GSTRate       tax.Dec    `json:"gstRate"`
+	ChallanLineNo *int       `json:"challanLineNo"`
+	GodownID      *uuid.UUID `json:"godownId"`
 }
 
 type invoiceInput struct {
@@ -49,6 +51,7 @@ type invoiceInput struct {
 	InvoiceDate    string      `json:"invoiceDate"`
 	DueDate        string      `json:"dueDate"`
 	PlaceOfSupply  string      `json:"placeOfSupply"`
+	ChallanID      *uuid.UUID  `json:"challanId"`
 	Reference      string      `json:"reference"`
 	Notes          string      `json:"notes"`
 	Lines          []lineInput `json:"lines"`
@@ -59,6 +62,8 @@ type parsedLine struct {
 	itemID                  *uuid.UUID
 	desc, hsn, unit         string
 	qty, rate, disc, gstBps int64
+	challanLine             *int
+	godown                  *uuid.UUID
 }
 
 type parsedInvoice struct {
@@ -132,6 +137,7 @@ func (in *invoiceInput) parse() (*parsedInvoice, map[string]string) {
 		if pl.unit == "" || len(pl.unit) > 8 {
 			f[key+"unit"] = "Enter a unit, like NOS."
 		}
+		pl.challanLine, pl.godown = l.ChallanLineNo, l.GodownID
 		if pl.qty, err = tax.ParseFixed(string(l.Quantity), tax.ScaleQty); err != nil || pl.qty == 0 {
 			f[key+"quantity"] = "Enter a quantity above 0, up to 3 decimals."
 		}
@@ -275,6 +281,15 @@ func (h *Handler) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedInvoice) 
 			tax.Money(a.CGST), tax.Money(a.SGST), tax.Money(a.IGST), tax.Money(a.Total)); err != nil {
 			return err
 		}
+		if l.challanLine != nil || l.godown != nil {
+			if _, err := tx.Exec(q.ctx, `UPDATE sales_invoice_lines SET challan_line_no = $3, godown_id = $4 WHERE invoice_id = $1 AND line_no = $2`,
+				id, i+1, l.challanLine, l.godown); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET challan_id = $2 WHERE id = $1`, id, p.in.ChallanID); err != nil {
+		return err
 	}
 	return nil
 }
@@ -506,8 +521,9 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Version               int  `json:"version"`
-		OverrideNegativeStock bool `json:"overrideNegativeStock"`
+		Version               int    `json:"version"`
+		OverrideNegativeStock bool   `json:"overrideNegativeStock"`
+		NegativeStockReason   string `json:"negativeStockReason"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -556,6 +572,11 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		if err := billingHold(q, tx, s.branch, items); err != nil {
 			return err
 		}
+		if hold, err := stock.LooseSaleHold(q.ctx, tx, q.company, s.branch, id); err != nil {
+			return err
+		} else if hold != "" {
+			return conflict("loose_sale_off", hold)
+		}
 		// The mapping or the user's access may have changed since the draft was saved.
 		if err := opscope.Check(q.ctx, tx, q.perms, resInvoice, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {
 			return err
@@ -573,6 +594,7 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
 			Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID, On: s.date,
 			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+			Reason: in.NegativeStockReason,
 		}, need)
 		if err != nil {
 			return issueErr(err)
@@ -604,7 +626,16 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		// The goods leave the branch's stock in the same transaction as the approval.
+		if err := checkChallanBill(q, tx, id, s.branch); err != nil {
+			return err
+		}
+		if err := allocateChallanCost(q, tx, id); err != nil {
+			return err
+		}
 		if err := stock.SalesInvoice(q.ctx, tx, id, q.p.UserID, false); err != nil {
+			return err
+		}
+		if err := stock.PlaceInvoiceMoves(q.ctx, tx, id); err != nil {
 			return err
 		}
 		// And the books: receivable, sales, output GST and the cost of the goods.
@@ -614,6 +645,7 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		details := map[string]any{"number": number, "customer": s.customer, "total": s.total}
 		if overrode {
 			details["negativeStockOverride"] = true
+			details["negativeStockReason"] = strings.TrimSpace(in.NegativeStockReason)
 		}
 		q.audit(tx, "sales.invoice_approved", "sales_invoice", id.String(), details)
 		return nil

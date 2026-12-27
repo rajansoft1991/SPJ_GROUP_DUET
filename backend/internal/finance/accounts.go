@@ -116,12 +116,9 @@ func loadAccounts(q *req, tx pgx.Tx, from *time.Time, to time.Time, branch *uuid
 	})
 }
 
-// ensureChart gives a company that has never posted anything its standard chart.
+// ensureChart gives a company its standard chart. A group ledger may already have linked one
+// account, so the chart is filled even when the company is not empty.
 func ensureChart(q *req, tx pgx.Tx) error {
-	var n int
-	if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM accounts`).Scan(&n); err != nil || n > 0 {
-		return err
-	}
 	return ledger.EnsureChart(q.ctx, tx, q.company)
 }
 

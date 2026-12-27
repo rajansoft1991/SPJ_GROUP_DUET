@@ -26,7 +26,13 @@ type Issue struct {
 	CanOverride     bool
 	Hard            bool // refuse a shortage even when the branch and type are exempt
 	On              time.Time
+	Reason          string // required when an override is used
 }
+
+// ReasonError is an override asked without a reason.
+type ReasonError struct{}
+
+func (ReasonError) Error() string { return "Say why this shortage is overridden." }
 
 // ShortError is a refused stock-out. Handlers turn it into 409 short_stock.
 type ShortError struct{ Msg string }
@@ -66,6 +72,7 @@ func CheckIssue(ctx context.Context, tx pgx.Tx, in Issue, need map[uuid.UUID]int
 	}
 	defer rows.Close()
 	var short []string
+	var shortIDs []uuid.UUID
 	for rows.Next() {
 		var id uuid.UUID
 		var name, unit string
@@ -74,6 +81,7 @@ func CheckIssue(ctx context.Context, tx pgx.Tx, in Issue, need map[uuid.UUID]int
 		}
 		if have[id] < need[id] {
 			short = append(short, fmt.Sprintf("%s has %s %s, %s needed", name, qtyText(have[id]), unit, qtyText(need[id])))
+			shortIDs = append(shortIDs, id)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -82,7 +90,18 @@ func CheckIssue(ctx context.Context, tx pgx.Tx, in Issue, need map[uuid.UUID]int
 	if len(short) == 0 {
 		return false, nil
 	}
+	// Sales and counter sales may consider a D2 exemption or an override only when the product,
+	// the company and the branch all allow negative stock. Any No, a missing flag or an item
+	// with no product keeps the check on availability. Other outward moves stay hard.
+	open := false
 	if !in.Hard {
+		var err error
+		open, err = saleNegativeOpen(ctx, tx, in, shortIDs)
+		if err != nil {
+			return false, err
+		}
+	}
+	if open {
 		allowed, err := negativeAllowed(ctx, tx, in)
 		if err != nil {
 			return false, err
@@ -90,12 +109,15 @@ func CheckIssue(ctx context.Context, tx pgx.Tx, in Issue, need map[uuid.UUID]int
 		if allowed {
 			return false, nil
 		}
-	}
-	if in.Override {
-		if !in.CanOverride {
-			return false, OverrideError{}
+		if in.Override {
+			if !in.CanOverride {
+				return false, OverrideError{}
+			}
+			if strings.TrimSpace(in.Reason) == "" {
+				return false, ReasonError{}
+			}
+			return true, nil
 		}
-		return true, nil
 	}
 	return false, &ShortError{Msg: fmt.Sprintf("Not enough stock at %s: %s.", in.BranchName, strings.Join(short, "; "))}
 }
@@ -157,6 +179,31 @@ func availableOn(ctx context.Context, tx pgx.Tx, branch uuid.UUID, items []uuid.
 	return out, nil
 }
 
+// saleNegativeOpen is true only when the company and the branch allow negative stock and every
+// short item is linked to a group product that allows it.
+func saleNegativeOpen(ctx context.Context, tx pgx.Tx, in Issue, items []uuid.UUID) (bool, error) {
+	var company, branch bool
+	if err := tx.QueryRow(ctx, `
+		SELECT c.allow_negative_stock, b.allow_negative_stock
+		  FROM companies c JOIN branches b ON b.company_id = c.id
+		 WHERE c.id = $1 AND b.id = $2`, in.Company, in.Branch).Scan(&company, &branch); err != nil {
+		return false, err
+	}
+	if !company || !branch {
+		return false, nil
+	}
+	var blocked bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM items i
+			 LEFT JOIN products p ON p.id = i.product_id
+			 WHERE i.id = ANY($1)
+			   AND (i.product_id IS NULL OR NOT COALESCE(p.allow_negative_stock, false)))`, items).Scan(&blocked); err != nil {
+		return false, err
+	}
+	return !blocked, nil
+}
+
 func negativeAllowed(ctx context.Context, tx pgx.Tx, in Issue) (bool, error) {
 	if in.TypeID != nil {
 		var ok bool
@@ -187,12 +234,20 @@ func qtyText(v int64) string {
 	return strings.TrimRight(strings.TrimRight(s, "0"), ".")
 }
 
+// ChallanNeed is the goods quantity a delivery challan will take out, in thousandths.
+func ChallanNeed(ctx context.Context, tx pgx.Tx, challanID uuid.UUID) (map[uuid.UUID]int64, error) {
+	return loadNeed(ctx, tx, `
+		SELECT l.item_id, (sum(l.quantity) * 1000)::bigint
+		  FROM delivery_challan_lines l JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		 WHERE l.challan_id = $1 GROUP BY l.item_id`, challanID)
+}
+
 // InvoiceNeed is the goods quantity a sales invoice will take out, in thousandths.
 func InvoiceNeed(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (map[uuid.UUID]int64, error) {
 	return loadNeed(ctx, tx, `
 		SELECT l.item_id, (sum(l.quantity) * 1000)::bigint
 		  FROM sales_invoice_lines l JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
-		 WHERE l.invoice_id = $1 GROUP BY l.item_id`, invoiceID)
+		 WHERE l.invoice_id = $1 AND l.challan_line_no IS NULL GROUP BY l.item_id`, invoiceID)
 }
 
 // POSNeed is the goods quantity a counter sale will take out, in thousandths.

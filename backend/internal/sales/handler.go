@@ -59,6 +59,11 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resInvoice, authz.Print)).Post("/invoices/{invoiceID}/print", h.recordPrint)
 		r.With(authz.Require(resInvoice, authz.Print)).Get("/invoices/{invoiceID}/pdf", h.invoicePDF)
 		r.With(authz.Require(resInvoice, authz.Print)).Post("/invoices/{invoiceID}/email", h.emailInvoice)
+		r.With(authz.Require(resInvoice, authz.View)).Get("/delivery-challans", h.listChallans)
+		r.With(authz.Require(resInvoice, authz.Create)).Post("/delivery-challans", h.createChallan)
+		r.With(authz.Require(resInvoice, authz.Read)).Get("/delivery-challans/{challanID}", h.getChallan)
+		r.With(authz.Require(resInvoice, authz.Approve)).Post("/delivery-challans/{challanID}/approve", h.approveChallan)
+		r.With(authz.Require(resInvoice, authz.Delete)).Post("/delivery-challans/{challanID}/cancel", h.cancelChallan)
 
 		r.With(authz.Require(resCustomer, authz.View)).Get("/customers", h.listCustomers)
 		r.With(authz.Require(resCustomer, authz.Create)).Post("/customers", h.createCustomer)
@@ -142,6 +147,7 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ce *clientError
 	var locked *ledger.LockedError
 	var yearErr *ledger.YearError
+	var closed *ledger.ClosedError
 	if opscope.Write(w, err) {
 		return
 	}
@@ -152,6 +158,8 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		} else {
 			httpx.Fail(w, ce.status, ce.code, ce.message)
 		}
+	case errors.As(err, &closed):
+		httpx.Fail(w, http.StatusConflict, "ledger_closed", closed.Error())
 	case errors.As(err, &locked): // the date is in a closed financial year
 		httpx.Fail(w, http.StatusConflict, "period_closed", locked.Error())
 	case errors.As(err, &yearErr):
@@ -195,6 +203,10 @@ func issueErr(err error) error {
 	var ov stock.OverrideError
 	if errors.As(err, &ov) {
 		return forbidden(ov.Error())
+	}
+	var why stock.ReasonError
+	if errors.As(err, &why) {
+		return invalid(map[string]string{"negativeStockReason": why.Error()})
 	}
 	return err
 }

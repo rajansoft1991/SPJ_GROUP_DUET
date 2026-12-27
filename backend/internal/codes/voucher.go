@@ -38,6 +38,8 @@ var VoucherTypes = map[string]string{
 	"DN": "debit note",
 	"ST": "stock transfer",
 	"TI": "inter-state transfer tax invoice",
+	"DC": "delivery challan",
+	"GT": "godown transfer",
 	"PS": "POS sale",
 	"PR": "POS return",
 	"RC": "receipt",

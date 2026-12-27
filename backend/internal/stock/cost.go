@@ -100,8 +100,10 @@ func reverse(ctx context.Context, tx pgx.Tx, docType string, docID, userID uuid.
 	if err != nil {
 		return err
 	}
-	_, err = writeMoves(ctx, tx, docType, docID, userID, moves, true)
-	return err
+	if _, err = writeMoves(ctx, tx, docType, docID, userID, moves, true); err != nil {
+		return err
+	}
+	return copyReversalGodowns(ctx, tx, docType, docID)
 }
 
 func write(ctx context.Context, tx pgx.Tx, docType string, docID, userID uuid.UUID, moves []Move) ([]Move, error) {

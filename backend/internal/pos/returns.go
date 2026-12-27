@@ -683,7 +683,7 @@ func (h *Handler) cancelReturn(w http.ResponseWriter, r *http.Request) {
 		}
 		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
 			Company: q.company, Branch: branch, BranchName: branchName, On: on,
-			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, branch),
+			Hard: true, Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, branch),
 		}, need)
 		if err != nil {
 			return issueErr(err)

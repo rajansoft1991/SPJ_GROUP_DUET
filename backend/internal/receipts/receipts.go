@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/category"
 	"spjerp/internal/codes"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
@@ -346,6 +347,9 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		if err := h.check(q, tx, p, authz.Create, id); err != nil {
 			return err
 		}
+		if err := holdInventory(q, tx, p.order.branch); err != nil {
+			return err
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
@@ -439,6 +443,9 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		if err := h.check(q, tx, p, authz.Edit, id); err != nil {
 			return err
 		}
+		if err := holdInventory(q, tx, s.branch); err != nil {
+			return err
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
@@ -499,6 +506,9 @@ func (h *Handler) approve(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "draft" {
 			return conflict("not_draft", "This goods receipt is already approved.")
+		}
+		if err := holdInventory(q, tx, s.branch); err != nil {
+			return err
 		}
 		if s.date.After(tax.Today()) {
 			return conflict("future", "This goods receipt is dated in the future. Edit its date first.")
@@ -886,4 +896,15 @@ func (h *Handler) makeBill(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusOK
 	}
 	httpx.JSON(w, status, map[string]any{"id": billID, "type": "purchase_bill", "status": "draft"})
+}
+
+func holdInventory(q *req, tx pgx.Tx, branch uuid.UUID) error {
+	msg, err := category.Hold(q.ctx, tx, q.company, &branch, category.Inventory)
+	if err != nil {
+		return err
+	}
+	if msg != "" {
+		return conflict("category_held", msg)
+	}
+	return nil
 }

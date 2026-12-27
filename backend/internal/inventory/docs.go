@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
+	"spjerp/internal/category"
 	"spjerp/internal/codes"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
@@ -42,10 +43,11 @@ type docs struct {
 }
 
 type docLineInput struct {
-	ItemID   uuid.UUID `json:"itemId"`
-	Quantity tax.Dec   `json:"quantity"`
-	Rate     tax.Dec   `json:"rate"`
-	Note     string    `json:"note"`
+	ItemID   uuid.UUID  `json:"itemId"`
+	Quantity tax.Dec    `json:"quantity"`
+	Rate     tax.Dec    `json:"rate"`
+	Note     string     `json:"note"`
+	GodownID *uuid.UUID `json:"godownId"`
 }
 
 type docInput struct {
@@ -66,6 +68,7 @@ type docLine struct {
 	note       string
 	name, unit string
 	value      int64
+	godown     *uuid.UUID
 }
 
 type parsedDoc struct {
@@ -137,7 +140,7 @@ func (d *docs) parse(in *docInput, cost bool) (*parsedDoc, map[string]string) {
 	seen := map[uuid.UUID]int{}
 	for i, l := range in.Lines {
 		key := fmt.Sprintf("lines.%d.", i)
-		dl := docLine{itemID: l.ItemID, rate: -1, note: strings.TrimSpace(l.Note)}
+		dl := docLine{itemID: l.ItemID, rate: -1, note: strings.TrimSpace(l.Note), godown: l.GodownID}
 		if l.ItemID == uuid.Nil {
 			f[key+"itemId"] = "Choose an item."
 		} else if j, dup := seen[l.ItemID]; dup {
@@ -318,6 +321,14 @@ func (d *docs) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedDoc) error {
 			id, i+1, q.company, l.itemID, tax.FormatFixed(l.qty, tax.ScaleQty), tax.Money(l.rate), tax.Money(l.value), l.note); err != nil {
 			return err
 		}
+		if l.godown != nil {
+			if err := stock.CheckGodown(q.ctx, tx, q.company, p.branch.ID, *l.godown); err != nil {
+				return invalid(map[string]string{"godownId": err.Error()})
+			}
+			if _, err := tx.Exec(q.ctx, `UPDATE stock_doc_lines SET godown_id = $3 WHERE doc_id = $1 AND line_no = $2`, id, i+1, l.godown); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -399,6 +410,9 @@ func (d *docs) create(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err := d.resolve(q, tx, p, authz.Create); err != nil {
+			return err
+		}
+		if err := d.holdCategory(q, tx, p.branch.ID); err != nil {
 			return err
 		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
@@ -487,6 +501,9 @@ func (d *docs) update(w http.ResponseWriter, r *http.Request) {
 		if err := d.resolve(q, tx, p, authz.Edit); err != nil {
 			return err
 		}
+		if err := d.holdCategory(q, tx, p.branch.ID); err != nil {
+			return err
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
@@ -540,6 +557,9 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "draft" {
 			return conflict("not_draft", fmt.Sprintf("This %s is already approved.", d.k.noun))
+		}
+		if err := d.holdCategory(q, tx, s.branch); err != nil {
+			return err
 		}
 		var inactive []string
 		rows, err := tx.Query(q.ctx, `
@@ -623,6 +643,9 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 		if err := d.k.post(q.ctx, tx, id, q.p.UserID, false); err != nil {
 			return err
 		}
+		if err := stock.PlaceDocMoves(q.ctx, tx, d.k.resource, id); err != nil {
+			return err
+		}
 		if inter {
 			if err := chargeIGST(q, tx, id, from, to); err != nil {
 				return err
@@ -690,7 +713,7 @@ func (d *docs) checkStock(q *req, tx pgx.Tx, id uuid.UUID, at branchInfo, on tim
 	}
 	overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
 		Company: q.company, Branch: at.ID, BranchName: at.Name, On: on,
-		Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, at.ID),
+		Hard: true, Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, at.ID),
 	}, need)
 	if err != nil {
 		return false, issueErr(err)
@@ -724,7 +747,7 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 		}
 		overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
 			Company: q.company, Branch: s.branch, BranchName: s.branchNm, On: s.date,
-			Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+			Hard: true, Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
 		}, need)
 		if err != nil {
 			return false, issueErr(err)
@@ -765,7 +788,7 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 	}
 	overrode, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
 		Company: q.company, Branch: *s.to, BranchName: toName, On: on,
-		Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, *s.to),
+		Hard: true, Override: override, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, *s.to),
 	}, need)
 	if err != nil {
 		return false, issueErr(err)
@@ -1006,4 +1029,19 @@ func chargeIGST(q *req, tx pgx.Tx, id uuid.UUID, from, to branchInfo) error {
 		       igst = (SELECT COALESCE(sum(igst), 0) FROM stock_doc_lines WHERE doc_id = $1)
 		 WHERE id = $1`, id, from.GSTIN, to.GSTIN)
 	return err
+}
+
+func (d *docs) holdCategory(q *req, tx pgx.Tx, branch uuid.UUID) error {
+	cat := category.Adjustment
+	if d.k.name == "transfer" {
+		cat = category.Inventory
+	}
+	msg, err := category.Hold(q.ctx, tx, q.company, &branch, cat)
+	if err != nil {
+		return err
+	}
+	if msg != "" {
+		return conflict("category_held", msg)
+	}
+	return nil
 }

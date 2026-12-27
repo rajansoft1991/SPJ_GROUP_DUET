@@ -28,6 +28,8 @@ const (
 	DocProduction = "manufacturing.production_order"
 	DocPOSSale    = "pos.sale"
 	DocPOSReturn  = "pos.return"
+	DocChallan    = "sales.delivery_challan"
+	DocGodown     = "inventory.godown_transfer"
 )
 
 // Reasons of a stock adjustment, with the words shown to people.
@@ -55,11 +57,82 @@ func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID, c
 		  FROM sales_invoices d
 		  JOIN sales_invoice_lines l ON l.invoice_id = d.id
 		  JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
-		 WHERE d.id = $1 ORDER BY l.line_no`, invoiceID)
+		 WHERE d.id = $1 AND l.challan_line_no IS NULL ORDER BY l.line_no`, invoiceID)
 	if err != nil {
 		return err
 	}
 	_, err = write(ctx, tx, DocSales, invoiceID, userID, moves)
+	return err
+}
+
+// DeliveryChallan takes the goods of an approved challan out of its branch. A later invoice
+// linked to the challan does not move them again.
+func DeliveryChallan(ctx context.Context, tx pgx.Tx, challanID, userID uuid.UUID, cancelled bool) error {
+	if cancelled {
+		return reverse(ctx, tx, DocChallan, challanID, userID)
+	}
+	moves, err := collect(ctx, tx, `
+		SELECT d.company_id, d.branch_id, l.item_id, d.challan_date, d.challan_no, l.line_no,
+		       -(l.quantity * 1000)::bigint, 'Delivery challan', `+atCost+`, 0::bigint, 0::bigint, 0::bigint
+		  FROM delivery_challans d
+		  JOIN delivery_challan_lines l ON l.challan_id = d.id
+		  JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		 WHERE d.id = $1 ORDER BY l.line_no`, challanID)
+	if err != nil {
+		return err
+	}
+	_, err = write(ctx, tx, DocChallan, challanID, userID, moves)
+	return err
+}
+
+// GodownTransfer moves quantity from one godown to another at the same branch. The branch total
+// and its cost stay the same.
+func GodownTransfer(ctx context.Context, tx pgx.Tx, transferID, userID uuid.UUID, cancelled bool) error {
+	if cancelled {
+		return reverse(ctx, tx, DocGodown, transferID, userID)
+	}
+	moves, err := collect(ctx, tx, `
+		SELECT d.company_id, d.branch_id, l.item_id, d.transfer_date, d.transfer_no, l.line_no,
+		       -1 * (l.quantity * 1000)::bigint, 'Godown transfer out', `+atCost+`, 0::bigint, 0::bigint, 0::bigint
+		  FROM godown_transfers d
+		  JOIN godown_transfer_lines l ON l.transfer_id = d.id
+		 WHERE d.id = $1
+		UNION ALL
+		SELECT d.company_id, d.branch_id, l.item_id, d.transfer_date, d.transfer_no, 1000 + l.line_no,
+		       (l.quantity * 1000)::bigint, 'Godown transfer in', `+fixed+`,
+		       (SELECT (COALESCE(-sum(m.value), 0) * 100)::bigint FROM stock_moves m
+		         WHERE m.doc_type = 'inventory.godown_transfer' AND m.doc_id = d.id AND m.line_no = l.line_no AND NOT m.reversal),
+		       0::bigint, 0::bigint
+		  FROM godown_transfers d
+		  JOIN godown_transfer_lines l ON l.transfer_id = d.id
+		 WHERE d.id = $1
+		 ORDER BY 6`, transferID)
+	if err != nil {
+		return err
+	}
+	// The inward value is not known until the outward move is written. Write the outward half,
+	// then the inward half at that value.
+	var out, in []Move
+	for _, m := range moves {
+		if m.Qty < 0 {
+			out = append(out, m)
+		} else {
+			in = append(in, m)
+		}
+	}
+	written, err := write(ctx, tx, DocGodown, transferID, userID, out)
+	if err != nil {
+		return err
+	}
+	byLine := map[int]int64{}
+	for _, m := range written {
+		byLine[m.LineNo] = -m.Value
+	}
+	for i := range in {
+		in[i].Value = byLine[in[i].LineNo-1000]
+		in[i].how = howFixed
+	}
+	_, err = write(ctx, tx, DocGodown, transferID, userID, in)
 	return err
 }
 
