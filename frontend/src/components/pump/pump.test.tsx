@@ -19,7 +19,9 @@ const { PumpShiftView } = await import("./pump");
 const shift = {
   id: "s1", dayId: "d1", branchId: "b1", no: 1, status: "open", openingCash: "1000.00", countedCash: null, version: 2,
   readings: [{ nozzleId: "n1", nozzle: "N1", tankId: "t1", itemId: "hsd", item: "High speed diesel", opening: "10000", closing: null, testing: "0", operator: null }],
-  bills: [], resolutions: [], allocations: [], tenders: [], cashLines: [],
+  bills: [], allocations: [], cashLines: [],
+  resolutions: [{ itemId: "hsd", kind: "summary_sale", litres: "290", rate: "90.00", amount: "26100.00", reason: "Walk-in sales", invoiceId: null, invoiceNo: null }],
+  tenders: [{ mode: "cash", amount: "26100.00", reference: null, receiptNo: null }],
   check: { products: [{ itemId: "hsd", meter: "0.000", testing: "0.000", sold: "0.000", billed: "0.000", left: "0.000", resolved: "0.000", open: "0.000", tanks: "0.000" }],
     summarySales: "0.00", tendered: "0.00", expectedCash: "1000.00", countedCash: null, problems: ["Nozzle N1 has no closing reading.", "Count the cash in the drawer."] },
 };
@@ -62,5 +64,9 @@ describe("Fixed Pump shift", () => {
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
     expect(server.mutations()[0].body).toMatchObject({ version: 2, readings: [{ nozzleId: "n1", closing: "10600", testing: "5", operator: "Salesman A" }],
       bills: [{ invoiceId: "i1", lineNo: 1 }], countedCash: "21000" });
+    // Only the fields the server takes go back: amounts, invoice and receipt numbers are its own.
+    const body = server.mutations()[0].body as { resolutions: object[]; tenders: object[] };
+    expect(body.resolutions).toEqual([{ itemId: "hsd", kind: "summary_sale", litres: "290", rate: "90.00", reason: "Walk-in sales" }]);
+    expect(body.tenders).toEqual([{ mode: "cash", amount: "26100.00", reference: "" }]);
   });
 });

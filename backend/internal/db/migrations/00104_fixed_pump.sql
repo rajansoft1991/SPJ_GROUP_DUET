@@ -10,8 +10,8 @@
 --     the cash count. A shift closes only when stock, tenders and cash all agree; nothing is assumed.
 --   * Dips: a measured tank level against its book level; any difference waits for a second person.
 --   * Posting: a closed shift's summary sales become approved sales invoices to the branch's summary
---     party, and an approved dip difference a posted stock adjustment, through the shared stock and
---     ledger engines. Each keeps the voucher it made, so a retry never makes a second one. A bill
+--     party, its cash, UPI and card tenders approved receipts against those invoices, and an
+--     approved dip difference a posted stock adjustment, through the shared stock and ledger engines. Each keeps the voucher it made, so a retry never makes a second one. A bill
 --     line counts toward one shift only.
 -- +goose Up
 INSERT INTO modules (code, name, sort_order) VALUES ('pump', 'Fuel station', 20) ON CONFLICT (code) DO NOTHING;
@@ -93,6 +93,8 @@ CREATE TABLE pump_branches (
   company_id        uuid NOT NULL REFERENCES companies(id),
   customer_id       uuid NOT NULL REFERENCES customers(id),
   business_type_id  uuid NOT NULL REFERENCES business_types(id),
+  cash_account_id   uuid REFERENCES accounts(id),  -- where cash tenders are received
+  bank_account_id   uuid REFERENCES accounts(id),  -- where UPI and card tenders are received
   updated_by        uuid REFERENCES users(id),
   updated_at        timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
@@ -200,7 +202,9 @@ CREATE TABLE pump_tenders (
   mode        text NOT NULL CHECK (mode IN ('cash', 'upi', 'card', 'credit')),
   amount      numeric(14,2) NOT NULL CHECK (amount > 0),
   reference   text CHECK (reference IS NULL OR char_length(reference) <= 60),
-  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE
+  payment_id  uuid UNIQUE REFERENCES payments(id),  -- the receipt a cash, UPI or card tender posted as
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
+  CHECK (payment_id IS NULL OR mode <> 'credit')
 );
 
 -- Cash in and out of the drawer besides sales: previous collections in; expenses, employee

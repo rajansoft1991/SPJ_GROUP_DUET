@@ -181,6 +181,7 @@ type tenderView struct {
 	Mode      string  `json:"mode"`
 	Amount    string  `json:"amount"`
 	Reference *string `json:"reference"`
+	ReceiptNo *string `json:"receiptNo"` // the receipt a cash, UPI or card tender posted as, once the shift closed
 }
 type cashView struct {
 	Kind   string `json:"kind"`
@@ -247,9 +248,10 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		})
 	}
 	if err == nil {
-		err = collect(`SELECT mode, amount::text, reference FROM pump_tenders WHERE shift_id = $1 ORDER BY mode`, func(rows pgx.Rows) error {
+		err = collect(`SELECT t.mode, t.amount::text, t.reference, p.payment_no FROM pump_tenders t LEFT JOIN payments p ON p.id = t.payment_id
+			WHERE t.shift_id = $1 ORDER BY t.mode, t.id`, func(rows pgx.Rows) error {
 			var x tenderView
-			err := rows.Scan(&x.Mode, &x.Amount, &x.Reference)
+			err := rows.Scan(&x.Mode, &x.Amount, &x.Reference, &x.ReceiptNo)
 			v.Tenders = append(v.Tenders, x)
 			return err
 		})
@@ -646,10 +648,14 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return postErr(err)
 		}
+		receipts, err := postTenderReceipts(q, tx, id, v.BranchID, v.No, day)
+		if err != nil {
+			return postErr(err)
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET status = 'closed', closed_by = $2, closed_at = now(), version = version + 1 WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
-		q.audit(tx, "shift_closed", "pump_shift", id.String(), map[string]any{"summarySales": v.Check.SummarySales, "expectedCash": v.Check.ExpectedCash, "invoices": numbers})
+		q.audit(tx, "shift_closed", "pump_shift", id.String(), map[string]any{"summarySales": v.Check.SummarySales, "expectedCash": v.Check.ExpectedCash, "invoices": numbers, "receipts": receipts})
 		out, _, err = loadShift(q, tx, id, false)
 		return err
 	})

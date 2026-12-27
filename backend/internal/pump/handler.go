@@ -219,17 +219,41 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		out["tanks"], out["nozzles"], out["rates"] = tanks, nozzles, rates
+		// The cash and bank accounts this branch may receive tenders in.
+		type account struct {
+			ID   uuid.UUID `json:"id"`
+			Name string    `json:"name"`
+		}
+		rows, err = tx.Query(q.ctx, `SELECT id, code || ' ' || name FROM accounts WHERE company_id = $1 AND group_code = 'cash_bank' AND is_active
+			AND (owner_branch_id IS NULL OR owner_branch_id = $2) ORDER BY code`, q.company, branch)
+		if err != nil {
+			return err
+		}
+		accounts, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (account, error) {
+			var x account
+			return x, r.Scan(&x.ID, &x.Name)
+		})
+		if err != nil {
+			return err
+		}
+		out["tenderAccounts"] = accounts
 		// The party and line of business summary sales are billed to.
 		type summary struct {
-			CustomerID     uuid.UUID `json:"customerId"`
-			Customer       string    `json:"customer"`
-			BusinessTypeID uuid.UUID `json:"businessTypeId"`
-			BusinessType   string    `json:"businessType"`
+			CustomerID     uuid.UUID  `json:"customerId"`
+			Customer       string     `json:"customer"`
+			BusinessTypeID uuid.UUID  `json:"businessTypeId"`
+			BusinessType   string     `json:"businessType"`
+			CashAccountID  *uuid.UUID `json:"cashAccountId"`
+			CashAccount    *string    `json:"cashAccount"`
+			BankAccountID  *uuid.UUID `json:"bankAccountId"`
+			BankAccount    *string    `json:"bankAccount"`
 		}
 		var sp summary
-		err = tx.QueryRow(q.ctx, `SELECT p.customer_id, c.name, p.business_type_id, t.name FROM pump_branches p
-			JOIN customers c ON c.id = p.customer_id JOIN business_types t ON t.id = p.business_type_id WHERE p.branch_id = $1`, branch).
-			Scan(&sp.CustomerID, &sp.Customer, &sp.BusinessTypeID, &sp.BusinessType)
+		err = tx.QueryRow(q.ctx, `SELECT p.customer_id, c.name, p.business_type_id, t.name, p.cash_account_id, ca.code || ' ' || ca.name,
+			       p.bank_account_id, ba.code || ' ' || ba.name
+			  FROM pump_branches p JOIN customers c ON c.id = p.customer_id JOIN business_types t ON t.id = p.business_type_id
+			  LEFT JOIN accounts ca ON ca.id = p.cash_account_id LEFT JOIN accounts ba ON ba.id = p.bank_account_id WHERE p.branch_id = $1`, branch).
+			Scan(&sp.CustomerID, &sp.Customer, &sp.BusinessTypeID, &sp.BusinessType, &sp.CashAccountID, &sp.CashAccount, &sp.BankAccountID, &sp.BankAccount)
 		if errors.Is(err, pgx.ErrNoRows) {
 			out["summaryParty"] = nil
 			return nil

@@ -21,7 +21,8 @@ import (
 // count them again. The rest is an authorised summary sale at the pump rate (or a documented
 // variance); the shift refuses to close until stock, tanks, tenders and cash agree. Closing posts
 // each summary sale as an approved sales invoice to the branch's cash party through the shared
-// stock and ledger engines, and a retry makes no second voucher. A dip that differs from the book
+// stock and ledger engines, and its cash and UPI tenders as approved receipts into the cash and bank
+// accounts against those invoices; a retry makes no second voucher. A dip that differs from the book
 // waits for a second person and holds every close until checked; approving it posts a stock
 // adjustment once. The next shift and the next dip carry on from there, and the Salesman Wise
 // drill-down shows who sold what. The module is off unless enabled.
@@ -76,6 +77,20 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatalf("party: %d %s", st, b)
 	}
 	w.must(204, "PUT", base+"/branches/"+br, map[string]any{"customerId": cash})
+	accountID := func(key string) string {
+		t.Helper()
+		var id string
+		if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM accounts WHERE company_id = $1 AND system_key = $2`, w.co, key).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	cashAcc, bankAcc := accountID("cash"), accountID("bank")
+	if st, b := w.call("PUT", base+"/branches/"+br, map[string]any{"customerId": cash, "cashAccountId": accountID("receivables")}); st != 422 || !strings.Contains(string(b), "not a cash or bank account") {
+		t.Fatalf("tender account: %d %s", st, b)
+	}
+	// Cash first; the bank account for UPI and card comes later.
+	w.must(204, "PUT", base+"/branches/"+br, map[string]any{"customerId": cash, "cashAccountId": cashAcc})
 
 	// Two ordinary invoices made during the shift: 500 L HSD + 48 L MS, and 200 L HSD.
 	invoice := func(lines ...map[string]any) (string, string) {
@@ -180,6 +195,14 @@ func TestFixedPumpShift(t *testing.T) {
 	if len(v.Check.Problems) != 0 {
 		t.Fatalf("should reconcile: %v", v.Check.Problems)
 	}
+	// The UPI tender needs the bank account it is received in: nothing posts until it is set.
+	if st, b := w.call("POST", base+"/shifts/"+shift+"/close", nil); st != 409 || !strings.Contains(string(b), "bank account for UPI and card") {
+		t.Fatalf("no bank account: %d %s", st, b)
+	}
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM sales_invoices WHERE customer_id = '%s'`, cash)); n != 0 {
+		t.Fatalf("refused close left %d invoices", n)
+	}
+	w.must(204, "PUT", base+"/branches/"+br, map[string]any{"customerId": cash, "cashAccountId": cashAcc, "bankAccountId": bankAcc})
 	if err := json.Unmarshal(w.must(200, "POST", base+"/shifts/"+shift+"/close", nil), &v); err != nil {
 		t.Fatal(err)
 	}
@@ -209,6 +232,23 @@ func TestFixedPumpShift(t *testing.T) {
 	if h, m := onHand(hsd), onHand(ms); h != "19010" || m != "9702" {
 		t.Fatalf("stock after shift 1: HSD %s MS %s", h, m)
 	}
+	// The cash and UPI tenders are approved receipts into the cash and bank accounts, settling the
+	// two summary invoices in full (₹40,000 + ₹11,100 = ₹51,100).
+	receipts := func() int {
+		return w.count(fmt.Sprintf(`SELECT count(*) FROM payments p JOIN pump_tenders t ON t.payment_id = p.id WHERE p.company_id = '%s' AND p.status = 'posted'`, w.co))
+	}
+	if n := receipts(); n != 2 {
+		t.Fatalf("receipts: %d", n)
+	}
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM payments WHERE party_id = '%s' AND ((account_id = '%s' AND amount = 40000 AND mode = 'cash') OR (account_id = '%s' AND amount = 11100 AND mode = 'upi'))`, cash, cashAcc, bankAcc)); n != 2 {
+		t.Fatalf("receipt accounts: %d", n)
+	}
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM sales_invoices WHERE customer_id = '%s' AND amount_paid = total`, cash)); n != 2 {
+		t.Fatalf("summary invoices not settled: %d", n)
+	}
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM journal_entries j JOIN pump_tenders t ON t.payment_id = j.source_id WHERE j.source = 'finance.payment' AND j.company_id = '%s'`, w.co)); n != 2 {
+		t.Fatalf("receipt journals: %d", n)
+	}
 	// A retry makes no second voucher.
 	if st, _ := w.call("POST", base+"/shifts/"+shift+"/close", nil); st != 409 {
 		t.Fatalf("closed again: %d", st)
@@ -216,8 +256,8 @@ func TestFixedPumpShift(t *testing.T) {
 	if st, _ := w.call("PUT", base+"/shifts/"+shift, body); st != 409 {
 		t.Fatalf("closed shift changed: %d", st)
 	}
-	if summaryInvoices() != 2 {
-		t.Fatalf("retry made a voucher: %d", summaryInvoices())
+	if summaryInvoices() != 2 || receipts() != 2 {
+		t.Fatalf("retry made a voucher: %d %d", summaryInvoices(), receipts())
 	}
 
 	// The register shows the closed shift by product, tank and tender; the drill-down by salesman.
@@ -301,8 +341,8 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatalf("stock after dip: %s", h)
 	}
 	w.must(200, "POST", base+"/shifts/"+shift2+"/close", nil)
-	if h := onHand(hsd); h != "18900" || summaryInvoices() != 3 {
-		t.Fatalf("after shift 2: %s %d", h, summaryInvoices())
+	if h := onHand(hsd); h != "18900" || summaryInvoices() != 3 || receipts() != 3 {
+		t.Fatalf("after shift 2: %s %d %d", h, summaryInvoices(), receipts())
 	}
 	// The next dip carries on from the checked level: 7,390 L less the 100 L shift 2 drew.
 	if err := json.Unmarshal(w.must(201, "POST", base+"/dips", map[string]any{"tankId": t1, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "7290"}), &dip); err != nil {

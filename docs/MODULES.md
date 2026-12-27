@@ -444,7 +444,7 @@ flowchart TD
 | hr | organisation | branches, companies | company, branch and business type context |
 | identity | organisation | branch_business_types, branches, business_categories, business_sub_categories, business_types, companies, company_business_types, company_groups, locations, modules | scope resolution: grants by group, category, sub-category, type, company and branch; branch locations for operational view 08 |
 | inventory | identity | users | user names on documents and audit views |
-| inventory | ledger-engine | journal_entries | journal and account balances |
+| inventory | ledger-engine | accounts, journal_entries | journal and account balances |
 | inventory | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
 | inventory | stock-engine | stock_costs, stock_layers, stock_moves | stock quantities and costs |
 | ledger-engine | accounting | company_financial_years, fiscal_closings, payment_allocations, payments | posting sources: reads the documents it turns into journals |
@@ -515,6 +515,7 @@ flowchart TD
 | reports | accounting | payment_allocation_events | earlier ageing reads dated allocation events |
 | hr | masters | identity_attachments | employee papers use the shared identity attachment table |
 | inventory | sales | customers, sales_invoice_lines, sales_invoices | Duet D3: the Fixed Pump counts approved sales invoice lines toward a shift once, and bills its summary sales to the branch's cash party |
+| inventory | accounting | payments | Duet D3: a closed Fixed Pump shift shows the receipt each cash, UPI or card tender posted as |
 
 ### Existing cross-module writes (reviewed exceptions)
 
@@ -547,7 +548,7 @@ flowchart TD
 | internal/manufacturing | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
 | internal/notes | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
 | internal/orders | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
-| internal/pump | sales_invoices | sales | Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule. |
+| internal/pump | sales_invoices | sales | Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule. A tender receipt raises amount_paid on the invoices it settles. |
 | internal/pump | sales_invoice_lines | sales | Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule. |
 | internal/pos | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
 | internal/purchase | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
@@ -572,6 +573,9 @@ flowchart TD
 | internal/seed | locations | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/seed | number_series | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/pump | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Duet D3: the Fixed Pump numbers the summary sale invoices and dip stock adjustments it posts. |
+| internal/pump | payments | accounting | Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each cash, UPI and card tender as an approved receipt from the summary sale party, allocated to the shift's summary sale invoices, in the same transaction; the ledger engine keeps every posting rule (ledger.Payment). |
+| internal/pump | payment_allocations | accounting | Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each cash, UPI and card tender as an approved receipt from the summary sale party, allocated to the shift's summary sale invoices, in the same transaction; the ledger engine keeps every posting rule (ledger.Payment). |
+| internal/pump | payment_allocation_events | accounting | Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each cash, UPI and card tender as an approved receipt from the summary sale party, allocated to the shift's summary sale invoices, in the same transaction; the ledger engine keeps every posting rule (ledger.Payment). |
 | internal/seed | production_order_lines | inventory | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/seed | production_orders | inventory | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/seed | role_assignments | identity | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |

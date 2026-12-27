@@ -1077,6 +1077,7 @@
    "to": "ledger-engine",
    "via": "journal and account balances",
    "tables": [
+    "accounts",
     "journal_entries"
    ]
   },
@@ -1754,6 +1755,14 @@
     "sales_invoice_lines",
     "sales_invoices"
    ]
+  },
+  {
+   "from": "inventory",
+   "to": "accounting",
+   "via": "Duet D3: a closed Fixed Pump shift shows the receipt each cash, UPI or card tender posted as",
+   "tables": [
+    "payments"
+   ]
   }
  ],
  "write_exceptions": [
@@ -1895,7 +1904,7 @@
   {
    "package": "internal/pump",
    "table": "sales_invoices",
-   "reason": "Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule."
+   "reason": "Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule. A tender receipt raises amount_paid on the invoices it settles."
   },
   {
    "package": "internal/pump",
@@ -2016,6 +2025,21 @@
    "package": "internal/pump",
    "table": "number_series",
    "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Duet D3: the Fixed Pump numbers the summary sale invoices and dip stock adjustments it posts."
+  },
+  {
+   "package": "internal/pump",
+   "table": "payments",
+   "reason": "Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each cash, UPI and card tender as an approved receipt from the summary sale party, allocated to the shift's summary sale invoices, in the same transaction; the ledger engine keeps every posting rule (ledger.Payment)."
+  },
+  {
+   "package": "internal/pump",
+   "table": "payment_allocations",
+   "reason": "Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each cash, UPI and card tender as an approved receipt from the summary sale party, allocated to the shift's summary sale invoices, in the same transaction; the ledger engine keeps every posting rule (ledger.Payment)."
+  },
+  {
+   "package": "internal/pump",
+   "table": "payment_allocation_events",
+   "reason": "Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each cash, UPI and card tender as an approved receipt from the summary sale party, allocated to the shift's summary sale invoices, in the same transaction; the ledger engine keeps every posting rule (ledger.Payment)."
   },
   {
    "package": "internal/seed",

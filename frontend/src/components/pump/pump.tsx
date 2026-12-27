@@ -27,7 +27,9 @@ type Setup = {
   tanks: { id: string; code: string; name: string; itemId: string; item: string; capacity: string; active: boolean }[];
   nozzles: { id: string; code: string; name: string; tankId: string | null; tank: string | null; since: string | null; active: boolean }[];
   rates: { itemId: string; item: string; rate: string; from: string }[];
-  summaryParty: { customerId: string; customer: string; businessTypeId: string; businessType: string } | null;
+  summaryParty: { customerId: string; customer: string; businessTypeId: string; businessType: string;
+    cashAccountId: string | null; cashAccount: string | null; bankAccountId: string | null; bankAccount: string | null } | null;
+  tenderAccounts: { id: string; name: string }[];
 };
 type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string }[] };
 type Shift = {
@@ -36,7 +38,7 @@ type Shift = {
   bills: { invoiceId: string; lineNo: number; itemId: string; docRef: string; litres: string }[];
   resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceNo?: string | null }[];
   allocations: { tankId: string; litres: string }[];
-  tenders: { mode: string; amount: string; reference: string | null }[];
+  tenders: { mode: string; amount: string; reference: string | null; receiptNo?: string | null }[];
   cashLines: { kind: string; amount: string; note: string }[];
   check: { products: { itemId: string; meter: string; testing: string; sold: string; billed: string; left: string; resolved: string; open: string; tanks: string }[];
     summarySales: string; tendered: string; expectedCash: string; countedCash: string | null; problems: string[] };
@@ -92,7 +94,7 @@ export function PumpSetupView() {
       <Loaded query={q}>
         {(d) => (
           <div className="space-y-4">
-          <SummaryParty branch={branch} current={d.summaryParty} />
+          <SummaryParty branch={branch} current={d.summaryParty} accounts={d.tenderAccounts ?? []} />
           <div className="grid gap-4 lg:grid-cols-3">
             <Card className="p-3">
               <h2 className="mb-2 font-medium">Tanks</h2>
@@ -123,23 +125,26 @@ export function PumpSetupView() {
   );
 }
 
-// The party summary sales are billed to when a shift closes: an unregistered cash party.
-function SummaryParty({ branch, current }: { branch: string; current: Setup["summaryParty"] }) {
+// The party summary sales are billed to when a shift closes (an unregistered cash party), and the
+// cash and bank accounts its cash, UPI and card tenders are received in.
+function SummaryParty({ branch, current, accounts }: { branch: string; current: Setup["summaryParty"]; accounts: Setup["tenderAccounts"] }) {
   const { call, refresh } = usePumpCall();
   const companyId = useCompanyId();
   const list = useQuery({ queryKey: ["pump-customers", companyId], queryFn: () => api<{ items: { id: string; code: string; name: string; gstin?: string | null }[] }>(`/c/${companyId}/sales/customers?pageSize=200`) });
   const [customerId, setCustomerId] = useState(current?.customerId ?? "");
+  const [cashAccountId, setCash] = useState(current?.cashAccountId ?? "");
+  const [bankAccountId, setBank] = useState(current?.bankAccountId ?? "");
   const save = useMutation({
-    mutationFn: () => call(`branches/${branch}`, "PUT", { customerId }),
+    mutationFn: () => call(`branches/${branch}`, "PUT", { customerId, cashAccountId, bankAccountId }),
     onSuccess: () => { toast.success("Summary sale party saved."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const fe = fieldErrors(save.error);
   return (
     <Card className="p-3">
-      <h2 className="mb-1 font-medium">Summary sale party</h2>
+      <h2 className="mb-1 font-medium">Summary sale party and tender accounts</h2>
       <p className="mb-2 text-sm text-muted-foreground">
-        {current ? `Summary sales post as approved invoices to ${current.customer} (${current.businessType}).` : "Choose the party summary sales are billed to before the first shift closes."}
+        {current ? `Summary sales post as approved invoices to ${current.customer} (${current.businessType}); cash, UPI and card tenders post as receipts against them.` : "Choose the party summary sales are billed to, and where tenders are received, before the first shift closes."}
       </p>
       <div className="flex flex-wrap items-end gap-2">
         <Field label="Party" htmlFor="sp-cust" error={fe.customerId ?? fe.businessTypeId}>
@@ -148,7 +153,19 @@ function SummaryParty({ branch, current }: { branch: string; current: Setup["sum
             {(list.data?.items ?? []).filter((c) => !c.gstin).map((c) => <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}
           </Select>
         </Field>
-        <Button size="sm" loading={save.isPending} disabled={!customerId} onClick={() => save.mutate()}>Save party</Button>
+        <Field label="Cash tenders into" htmlFor="sp-cash" error={fe.cashAccountId}>
+          <Select id="sp-cash" value={cashAccountId} onChange={(e) => setCash(e.target.value)}>
+            <option value="">Choose</option>
+            {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="UPI and card tenders into" htmlFor="sp-bank" error={fe.bankAccountId}>
+          <Select id="sp-bank" value={bankAccountId} onChange={(e) => setBank(e.target.value)}>
+            <option value="">Choose</option>
+            {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </Select>
+        </Field>
+        <Button size="sm" loading={save.isPending} disabled={!customerId} onClick={() => save.mutate()}>Save</Button>
       </div>
     </Card>
   );
@@ -321,7 +338,11 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const items = [...new Map(shift.readings.map((r) => [r.itemId, r.item])).entries()];
   const tanks = [...new Set(shift.readings.map((r) => r.tankId))];
   const save = useMutation({
-    mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", { version: shift.version, readings, bills, resolutions, allocations, tenders, cashLines: shift.cashLines, countedCash: counted }),
+    // Only what the server takes: the amount, invoice and receipt numbers it shows back are its own.
+    mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", { version: shift.version, readings, bills,
+      resolutions: resolutions.map((r) => ({ itemId: r.itemId, kind: r.kind, litres: r.litres, rate: r.rate, reason: r.reason })),
+      allocations, tenders: tenders.map((t) => ({ mode: t.mode, amount: t.amount, reference: t.reference })),
+      cashLines: shift.cashLines, countedCash: counted }),
     onSuccess: () => { toast.success("Shift saved."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -375,6 +396,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
             <Select aria-label="Tender" value={x.mode} onChange={(e) => set({ ...x, mode: e.target.value })}><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="credit">Credit</option></Select>
             <Input aria-label="Tender amount" inputMode="decimal" value={x.amount} onChange={(e) => set({ ...x, amount: e.target.value })} />
             <Input aria-label="Tender reference" value={x.reference} onChange={(e) => set({ ...x, reference: e.target.value })} />
+            {x.receiptNo && <Badge tone="success">Receipt {x.receiptNo}</Badge>}
           </>)} />
       </div>
       <Card className="p-3">
