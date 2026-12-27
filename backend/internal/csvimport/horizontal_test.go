@@ -42,3 +42,63 @@ func TestT36HorizontalVerticalSamePreview(t *testing.T) {
 		}
 	}
 }
+
+func TestHorizontalRejectsPartialFile(t *testing.T) {
+	cases := []struct {
+		name, key string
+		header    []string
+		lines     []string
+		valid     string
+		malformed string
+		noKey     string
+		overLimit string
+	}{
+		{
+			name: "invoice", key: "Invoice key",
+			header: []string{"Branch code", "Customer code", "Invoice date"},
+			lines:  []string{"Item code", "Quantity", "Rate"},
+			valid:  "Invoice key,Branch code,Customer code,Invoice date,Item code 1,Quantity 1,Rate 1\nINV-1,HO,C1,2026-12-01,ITEM1,2,10\n",
+			malformed: "Invoice key,Branch code,Customer code,Invoice date,Item code 1,Quantity 1,Rate 1\n" +
+				"INV-1,HO,C1,2026-12-01,ITEM1,2,10\nINV-2,HO,C1,2026-12-01,\"ITEM2,1,5\n",
+			noKey: "Invoice key,Branch code,Customer code,Invoice date,Item code 1,Quantity 1,Rate 1\n" +
+				"INV-1,HO,C1,2026-12-01,ITEM1,2,10\n,,,,ITEM2,1,5\n",
+			overLimit: "Invoice key,Branch code,Customer code,Invoice date,Item code 1,Quantity 1,Rate 1,Item code 21,Quantity 21,Rate 21\n" +
+				"INV-1,HO,C1,2026-12-01,ITEM1,2,10,ITEMX,1,9\n",
+		},
+		{
+			name: "bill", key: "Bill key",
+			header: []string{"Branch code", "Supplier code", "Bill date"},
+			lines:  []string{"Item code", "Quantity", "Rate"},
+			valid:  "Bill key,Branch code,Supplier code,Bill date,Item code 1,Quantity 1,Rate 1\nB-1,HO,S1,2026-12-01,ITEM1,2,10\n",
+			malformed: "Bill key,Branch code,Supplier code,Bill date,Item code 1,Quantity 1,Rate 1\n" +
+				"B-1,HO,S1,2026-12-01,ITEM1,2,10\nB-2,HO,S1,2026-12-01,\"ITEM2,1,5\n",
+			noKey: "Bill key,Branch code,Supplier code,Bill date,Item code 1,Quantity 1,Rate 1\n" +
+				"B-1,HO,S1,2026-12-01,ITEM1,2,10\n,,,,ITEM2,1,5\n",
+			overLimit: "Bill key,Branch code,Supplier code,Bill date,Item code 1,Quantity 1,Rate 1,Item code 21,Quantity 21,Rate 21\n" +
+				"B-1,HO,S1,2026-12-01,ITEM1,2,10,ITEMX,1,9\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, errs := ExpandHorizontal(tc.valid, tc.key, tc.header, tc.lines)
+			if len(errs) != 0 || !strings.Contains(got, tc.lines[0]) {
+				t.Fatalf("valid file rejected: %q %v", got, errs)
+			}
+			for _, bad := range []struct {
+				label, csv, want string
+			}{
+				{"malformed", tc.malformed, "cannot be read"},
+				{"no key", tc.noKey, "key of its document"},
+				{"over limit", tc.overLimit, "up to 20 lines"},
+			} {
+				got, errs := ExpandHorizontal(bad.csv, tc.key, tc.header, tc.lines)
+				if got != "" || len(errs) == 0 {
+					t.Fatalf("%s accepted: %q %v", bad.label, got, errs)
+				}
+				if !strings.Contains(errs[0].Message, bad.want) {
+					t.Fatalf("%s message %q, want %q", bad.label, errs[0].Message, bad.want)
+				}
+			}
+		})
+	}
+}
