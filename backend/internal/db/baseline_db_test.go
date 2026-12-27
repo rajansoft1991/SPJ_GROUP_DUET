@@ -55,7 +55,7 @@ func TestF36Baseline(t *testing.T) {
 	if err := goose.SetDialect("postgres"); err != nil {
 		t.Fatal(err)
 	}
-	previous := latestMigration(t) - 1
+	previous := previousMigration(t)
 	if err := goose.UpTo(sqlDB, "migrations", previous); err != nil {
 		t.Fatal(err)
 	}
@@ -142,6 +142,18 @@ func latestMigration(t *testing.T) int64 {
 		t.Fatalf("migration versions: %v", err)
 	}
 	return versions[len(versions)-1]
+}
+
+// previousMigration is the migration before the latest one. Numbers can have a gap while another
+// developer's migration is still unmerged (Duet D3's 00104 waits for Cursor's 00103), so it is the
+// second highest version, not the latest minus one.
+func previousMigration(t *testing.T) int64 {
+	t.Helper()
+	versions, err := MigrationVersions()
+	if err != nil || len(versions) < 2 {
+		t.Fatalf("migration versions: %v", err)
+	}
+	return versions[len(versions)-2]
 }
 
 func openBaselineDB(t *testing.T, ctx context.Context, admin, label string) baselineDB {

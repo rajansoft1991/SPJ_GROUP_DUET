@@ -16,6 +16,11 @@ func TestF37MigrationGuard(t *testing.T) {
 	admin := testdb.URL(t, "TEST_DATABASE_URL")
 	ctx := context.Background()
 	latest := latestMigration(t)
+	all, err := MigrationVersions() // a gap in the numbers is allowed while another migration is unmerged
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := len(all)
 
 	edited := openBaselineDB(t, ctx, admin, "f37edit")
 	if err := Migrate(edited.url); err != nil {
@@ -61,7 +66,7 @@ func TestF37MigrationGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool.Close()
-	if schema != latest || versions != int(latest) || checksums != int(latest) {
+	if schema != latest || versions != count || checksums != count {
 		t.Fatalf("two runners: schema %d versions %d checksums %d, want %d", schema, versions, checksums, latest)
 	}
 
@@ -75,7 +80,7 @@ func TestF37MigrationGuard(t *testing.T) {
 	if err := goose.SetDialect("postgres"); err != nil {
 		t.Fatal(err)
 	}
-	if err := goose.UpTo(sqlDB, "migrations", latest-1); err != nil {
+	if err := goose.UpTo(sqlDB, "migrations", previousMigration(t)); err != nil {
 		sqlDB.Close()
 		t.Fatal(err)
 	}
