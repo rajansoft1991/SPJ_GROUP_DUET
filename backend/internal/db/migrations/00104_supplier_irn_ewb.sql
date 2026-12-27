@@ -19,6 +19,7 @@ CREATE UNIQUE INDEX purchase_bills_supplier_ewb
   WHERE supplier_ewb_no IS NOT NULL AND status <> 'cancelled' AND deleted_at IS NULL;
 
 -- +goose Down
+-- +goose StatementBegin
 DO $$
 BEGIN
   IF EXISTS (
@@ -28,6 +29,7 @@ BEGIN
     RAISE EXCEPTION 'preserve supplier IRN and e-way bill evidence and restore the backup taken before this migration';
   END IF;
 END $$;
+-- +goose StatementEnd
 
 DROP INDEX IF EXISTS purchase_bills_supplier_ewb;
 DROP INDEX IF EXISTS purchase_bills_supplier_irn;
