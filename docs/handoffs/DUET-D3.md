@@ -129,3 +129,12 @@ on main after #121 (D2) and #122; draft PR #126. Migration 00104 (00103 is Curso
   day's approver. An approval stays while the entry is saved again unchanged.
 - Left for Common (Cursor): credit limit and 60-day block on credit slips (Rajan's D4), and GSTR-1
   reporting petrol and diesel as non-GST supply (Table 8) instead of nil-rated.
+- Business and statutory check (Rajan, 27 Dec): pump days run in order (none before the branch's
+  latest day); a day does not open once the recorded explosives (PESO) licence has run out; a
+  complaint and suggestion register (OMC marketing discipline rules) records each complaint and is
+  closed with the action taken. Checked and already covered: Legal Metrology stamping per nozzle
+  and the 5-litre measure, density at receipt, DSR, PESO and fire safety dates, audit trail.
+  Not needed for fuel: e-way bill (petrol and diesel are outside GST). Left for Common (Cursor):
+  GSTR-1 non-GST for fuel, the credit limit block, TDS on purchases from the oil company
+  (section 194Q) on the purchase bill, and e-invoices for credit slip bills to registered
+  customers that carry a taxable delivery charge.

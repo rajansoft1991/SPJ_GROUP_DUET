@@ -67,6 +67,9 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResDip, authz.Approve)).Post("/dips/{dipID}/check", h.checkDip)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}/delivery", h.setDelivery)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}/loss-limits", h.setLossLimit)
+		r.With(authz.Require(ResDay, authz.View)).Get("/complaints", h.listComplaints)
+		r.With(authz.Require(ResDay, authz.Create)).Post("/complaints", h.recordComplaint)
+		r.With(authz.Require(ResDay, authz.Approve)).Post("/complaints/{complaintID}/close", h.closeComplaint)
 		r.With(authz.Require(ResDip, authz.View)).Get("/claims", h.listClaims)
 		r.With(authz.Require(ResDip, authz.Approve)).Post("/claims", h.raiseClaim)
 		r.With(authz.Require(ResDip, authz.Approve)).Post("/claims/{claimID}/recover", h.settleClaim)
@@ -674,6 +677,23 @@ func (h *Handler) openDay(w http.ResponseWriter, r *http.Request) {
 		}
 		if open > 0 {
 			return fieldErrors{"day": "Close the earlier open day first."}
+		}
+		// Days run in order: a day before the branch's latest one would sit behind shifts, dips and
+		// receipts already counted after it.
+		var latest *time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT max(day) FROM pump_days WHERE branch_id = $1`, branch).Scan(&latest); err != nil {
+			return err
+		}
+		if latest != nil && day.Before(*latest) {
+			return fieldErrors{"day": "Days run in order; this branch already has " + latest.Format("02/01/2006") + "."}
+		}
+		// The station sells fuel only under a valid explosives (PESO) licence, once one is recorded.
+		var until *time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT max(valid_until) FROM pump_compliance WHERE branch_id = $1 AND kind = 'explosives_licence'`, branch).Scan(&until); err != nil {
+			return err
+		}
+		if until != nil && until.Before(day) {
+			return problem(http.StatusConflict, "licence_expired", "The explosives (PESO) licence ran out on "+until.Format("02/01/2006")+"; renew it in the compliance register, then open the day.")
 		}
 		id = uuid.New()
 		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_days (id, company_id, branch_id, day, opened_by) VALUES ($1, $2, $3, $4, $5)`, id, q.company, branch, day, q.p.UserID); err != nil {

@@ -1189,8 +1189,28 @@ func TestPumpModuleSwitch(t *testing.T) {
 	modules := func(on bool) (int, []byte) {
 		return w.call("PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": on}})
 	}
-	w.must(201, "POST", base+"/compliance", map[string]any{"branchId": br, "kind": "explosives_licence", "reference": "PESO/P/9", "validUntil": today})
+	// The day opens only under a valid explosives (PESO) licence.
+	yesterday := time.Now().In(time.FixedZone("IST", 5*3600+1800)).AddDate(0, 0, -1).Format("2006-01-02")
+	lic := w.field(w.must(201, "POST", base+"/compliance", map[string]any{"branchId": br, "kind": "explosives_licence", "reference": "PESO/P/9", "validUntil": yesterday}), "id")
+	if st, b := w.call("POST", base+"/days", map[string]any{"branchId": br, "day": today}); st != 409 || !strings.Contains(string(b), "PESO) licence ran out") {
+		t.Fatalf("day under an expired licence: %d %s", st, b)
+	}
+	w.must(200, "PUT", base+"/compliance/"+lic, map[string]any{"branchId": br, "kind": "explosives_licence", "reference": "PESO/P/9", "validUntil": today})
 	day := w.field(w.must(201, "POST", base+"/days", map[string]any{"branchId": br, "day": today}), "id")
+	// The complaint register: a complaint is closed with the action taken.
+	comp := w.field(w.must(201, "POST", base+"/complaints", map[string]any{"branchId": br, "kind": "quantity", "customer": "Synthetic walk-in", "details": "Felt short by half a litre"}), "id")
+	if st, b := w.call("POST", base+"/complaints/"+comp+"/close", map[string]any{"action": " "}); st != 422 || !strings.Contains(string(b), "action taken") {
+		t.Fatalf("close without action: %d %s", st, b)
+	}
+	w.must(204, "POST", base+"/complaints/"+comp+"/close", map[string]any{"action": "5-litre measure check done in front of the customer; it passed"})
+	var comps []struct{ Status, Action string }
+	if err := json.Unmarshal(w.must(200, "GET", base+"/complaints?branch="+br, nil), &comps); err != nil || len(comps) != 1 || comps[0].Status != "closed" {
+		t.Fatalf("complaints: %v %+v", err, comps)
+	}
+	// Days run in order: yesterday cannot be opened behind today.
+	if st, b := w.call("POST", base+"/days", map[string]any{"branchId": br, "day": yesterday}); st != 422 || !strings.Contains(string(b), "Days run in order") {
+		t.Fatalf("day behind the latest: %d %s", st, b)
+	}
 	if st, b := modules(false); st != 409 || !strings.Contains(string(b), "1 open day(s)") {
 		t.Fatalf("off with an open day: %d %s", st, b)
 	}

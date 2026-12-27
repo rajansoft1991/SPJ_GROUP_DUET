@@ -197,6 +197,25 @@ CREATE TABLE pump_customer_discounts (
   PRIMARY KEY (customer_id, item_id)
 );
 
+-- The complaint and suggestion register the oil companies' marketing discipline rules ask for.
+CREATE TABLE pump_complaints (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id   uuid NOT NULL,
+  branch_id    uuid NOT NULL,
+  received_at  timestamptz NOT NULL,
+  kind         text NOT NULL CHECK (kind IN ('quality', 'quantity', 'behaviour', 'facility', 'billing', 'other')),
+  customer     text NOT NULL CHECK (char_length(btrim(customer)) BETWEEN 1 AND 80),
+  contact      text CHECK (contact IS NULL OR char_length(contact) <= 60),
+  details      text NOT NULL CHECK (char_length(btrim(details)) BETWEEN 1 AND 500),
+  status       text NOT NULL CHECK (status IN ('open', 'closed')),
+  action       text CHECK (action IS NULL OR char_length(action) <= 500),
+  recorded_by  uuid REFERENCES users(id),
+  closed_by    uuid REFERENCES users(id),
+  closed_at    timestamptz,
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id),
+  CHECK ((status = 'closed') = (action IS NOT NULL AND closed_at IS NOT NULL))
+);
+
 CREATE TABLE pump_days (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id  uuid NOT NULL REFERENCES companies(id),
@@ -545,7 +564,7 @@ ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (s
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_tank_charts', 'pump_branches', 'pump_loss_limits', 'pump_customer_vehicles', 'pump_compliance', 'pump_counter_sales', 'pump_settlements', 'pump_customer_discounts', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings', 'pump_rate_readings',
+  FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_tank_charts', 'pump_branches', 'pump_loss_limits', 'pump_customer_vehicles', 'pump_compliance', 'pump_counter_sales', 'pump_settlements', 'pump_customer_discounts', 'pump_complaints', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings', 'pump_rate_readings',
                            'pump_shift_bills', 'pump_orders', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips', 'pump_receipts', 'pump_densities', 'pump_trips', 'pump_measure_checks'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
@@ -564,6 +583,8 @@ CREATE POLICY branch_limit ON pump_tanks AS RESTRICTIVE
 CREATE POLICY branch_limit ON pump_branches AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_nozzles AS RESTRICTIVE
+  USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
+CREATE POLICY branch_limit ON pump_complaints AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_settlements AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
@@ -621,7 +642,7 @@ ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (s
   'payroll.run','manufacturing.production_order','pos.sale','pos.session','inventory.stock_transfer_receipt',
   'pos.return','finance.allocation','sales.delivery_challan'));
 DROP TABLE pump_claims, pump_measure_checks, pump_trips, pump_densities, pump_receipts, pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_orders, pump_shift_bills,
-  pump_rate_readings, pump_readings, pump_shifts, pump_counter_sales, pump_settlements, pump_customer_discounts, pump_days, pump_compliance, pump_customer_vehicles, pump_loss_limits, pump_branches, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tank_charts, pump_tanks;
+  pump_rate_readings, pump_readings, pump_shifts, pump_counter_sales, pump_settlements, pump_customer_discounts, pump_complaints, pump_days, pump_compliance, pump_customer_vehicles, pump_loss_limits, pump_branches, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tank_charts, pump_tanks;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM resource_actions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');

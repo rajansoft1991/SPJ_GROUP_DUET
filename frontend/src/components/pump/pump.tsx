@@ -549,6 +549,7 @@ export function PumpDaysView() {
         )}
       </Loaded>
       {branch && <Settlements branch={branch} />}
+      {branch && <Complaints branch={branch} />}
     </div>
   );
 }
@@ -1695,6 +1696,63 @@ function CreditStatement({ from, to }: { from: string; to: string }) {
           )}
         </Loaded>
       )}
+    </Card>
+  );
+}
+
+type Complaint = { id: string; receivedAt: string; kind: string; customer: string; contact: string | null; details: string; status: string; action: string | null; closedAt: string | null; closedBy: string | null };
+const COMPLAINT_KINDS: [string, string][] = [["quality", "Fuel quality"], ["quantity", "Short delivery"], ["behaviour", "Staff behaviour"], ["facility", "Facilities"], ["billing", "Billing"], ["other", "Other"]];
+
+// The complaint and suggestion register the oil companies' rules ask a retail outlet to keep.
+function Complaints({ branch }: { branch: string }) {
+  const { call, refresh } = usePumpCall();
+  const q = usePump<Complaint[]>(`complaints?branch=${branch}`, !!branch);
+  const blank = { kind: "quality", customer: "", contact: "", details: "" };
+  const [f, setF] = useState(blank);
+  const [closing, setClosing] = useState<{ id: string; action: string } | null>(null);
+  const add = useMutation({
+    mutationFn: () => call("complaints", "POST", { branchId: branch, ...f }),
+    onSuccess: () => { toast.success("Complaint recorded."); setF(blank); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const close = useMutation({
+    mutationFn: () => call(`complaints/${closing?.id}/close`, "POST", { action: closing?.action }),
+    onSuccess: () => { toast.success("Complaint closed."); setClosing(null); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(add.error);
+  return (
+    <Card className="p-3">
+      <h2 className="mb-1 font-medium">Complaint register</h2>
+      <Loaded query={q}>
+        {(rows) => rows.length === 0 ? <p className="text-sm text-muted-foreground">No complaint recorded.</p> : (
+          <div className="space-y-1 text-sm">
+            {rows.map((c) => (
+              <div key={c.id} className="flex flex-wrap items-center gap-2" data-complaint={c.id}>
+                <Badge tone={c.status === "open" ? "warning" : "success"}>{c.status === "open" ? "Open" : "Closed"}</Badge>
+                {new Date(c.receivedAt).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })} · {COMPLAINT_KINDS.find(([k]) => k === c.kind)?.[1]} · {c.customer}: {c.details}
+                {c.action && <span className="text-muted-foreground">Action: {c.action}{c.closedBy ? ` (${c.closedBy})` : ""}</span>}
+                {c.status === "open" && <Button size="sm" variant="ghost" onClick={() => setClosing({ id: c.id, action: "" })}>Close</Button>}
+              </div>
+            ))}
+          </div>
+        )}
+      </Loaded>
+      {closing && (
+        <div className="mt-2 flex flex-wrap items-end gap-2">
+          <Field label="Action taken" htmlFor="cm-action"><Input id="cm-action" value={closing.action} onChange={(e) => setClosing({ ...closing, action: e.target.value })} /></Field>
+          <Button size="sm" loading={close.isPending} disabled={!closing.action.trim()} onClick={() => close.mutate()}>Close complaint</Button>
+        </div>
+      )}
+      <div className="mt-2 flex flex-wrap items-end gap-2">
+        <Field label="About" htmlFor="cm-kind" error={fe.kind}>
+          <Select id="cm-kind" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>{COMPLAINT_KINDS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}</Select>
+        </Field>
+        <Field label="Customer" htmlFor="cm-cust" error={fe.customer}><Input id="cm-cust" value={f.customer} onChange={(e) => setF({ ...f, customer: e.target.value })} /></Field>
+        <Field label="Contact" htmlFor="cm-contact" error={fe.contact}><Input id="cm-contact" value={f.contact} onChange={(e) => setF({ ...f, contact: e.target.value })} /></Field>
+        <Field label="Complaint" htmlFor="cm-details" error={fe.details}><Input id="cm-details" value={f.details} onChange={(e) => setF({ ...f, details: e.target.value })} /></Field>
+        <Button size="sm" loading={add.isPending} disabled={!f.customer.trim() || !f.details.trim()} onClick={() => add.mutate()}>Record</Button>
+      </div>
     </Card>
   );
 }
