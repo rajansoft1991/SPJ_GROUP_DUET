@@ -550,3 +550,134 @@ func secondPumpUser(t *testing.T, w *billingWorld) func(method, path string, bod
 		return call(t, cl, w.baseURL, method, path, body, nil)
 	}
 }
+
+// TestFuelOnCallDelivery is the Duet D3 proof for Fuel On Call Delivery on synthetic data: a
+// separate branch runs a bowser (a mobile tank on a vehicle) filled from the pump by an ordinary
+// stock transfer, which the bowser records as its receipt once the branch confirms the transfer
+// arrived. Its trips run as shifts, and each delivery is a credit slip that names the customer, the
+// vehicle or machine filled and the site; closing posts each as an approved invoice to its customer.
+func TestFuelOnCallDelivery(t *testing.T) {
+	w := newBillingWorld(t, "pump")
+	base := w.base + "/pump"
+	br := w.br.String()
+	today := time.Now().In(time.FixedZone("IST", 5*3600+1800)).Format("2006-01-02")
+	approve := func(path string) {
+		t.Helper()
+		var doc map[string]any
+		if err := json.Unmarshal(w.must(200, "GET", path, nil), &doc); err != nil {
+			t.Fatal(err)
+		}
+		w.must(200, "POST", path+"/approve", map[string]any{"version": doc["version"]})
+	}
+	hsd := w.field(w.must(201, "POST", w.base+"/inventory/items", map[string]any{"code": "HSD", "name": "High speed diesel", "kind": "goods", "hsn": "2710",
+		"unit": "LTR", "salePrice": "90", "purchasePrice": "85", "gstRate": "0", "reorderLevel": "0"}), "id")
+	adj := w.field(w.must(201, "POST", w.base+"/inventory/adjustments", map[string]any{"branchId": br, "date": today, "reason": "opening",
+		"lines": []map[string]any{{"itemId": hsd, "quantity": "10000", "rate": "85"}}}), "id")
+	approve(w.base + "/inventory/adjustments/" + adj)
+
+	// The delivery branch: its own location and branch, the same line of business.
+	loc, focd := uuid.New(), uuid.New()
+	w.run(`INSERT INTO locations (id, group_id, company_id, code, name) VALUES ($1, $2, $3, 'DIFO', 'Fuel on call')`, loc, w.g, w.co)
+	w.run(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'DIFO', 'Fuel on call', 'branch', '{"state":"Maharashtra"}'::jsonb)`, focd, w.co, loc)
+	w.run(`INSERT INTO branch_business_types (branch_id, company_id, business_type_id) SELECT $1, company_id, business_type_id FROM branch_business_types WHERE branch_id = $2`, focd, w.br)
+	fb := focd.String()
+	onHand := func(branch uuid.UUID) string {
+		t.Helper()
+		var v string
+		if err := w.pool.QueryRow(context.Background(), `SELECT trim_scale(COALESCE(sum(qty), 0))::text FROM stock_moves WHERE item_id = $1 AND branch_id = $2`, hsd, branch).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	if st, b := w.call("POST", base+"/tanks", map[string]any{"branchId": fb, "code": "B1", "name": "Bowser", "itemId": hsd, "capacity": "4000", "kind": "bowser"}); st != 422 || !strings.Contains(string(b), "registration") {
+		t.Fatalf("bowser without vehicle: %d %s", st, b)
+	}
+	bowser := w.field(w.must(201, "POST", base+"/tanks", map[string]any{"branchId": fb, "code": "B1", "name": "Bowser", "itemId": hsd, "capacity": "4000",
+		"kind": "bowser", "vehicle": "jh03b4000"}), "id")
+	var setup struct {
+		Tanks []struct {
+			Kind    string
+			Vehicle *string
+		}
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/setup?branch="+fb, nil), &setup); err != nil || len(setup.Tanks) != 1 || setup.Tanks[0].Kind != "bowser" || *setup.Tanks[0].Vehicle != "JH03B4000" {
+		t.Fatalf("setup: %v %+v", err, setup)
+	}
+	meter := w.field(w.must(201, "POST", base+"/nozzles", map[string]any{"branchId": fb, "code": "BM1", "tankId": bowser}), "id")
+	w.must(201, "POST", base+"/rates", map[string]any{"branchId": fb, "itemId": hsd, "rate": "90", "from": time.Now().Add(-24 * time.Hour).Format(time.RFC3339)})
+	cash := w.field(w.must(201, "POST", w.base+"/sales/customers", map[string]any{"code": "CASHF", "name": "Synthetic delivery cash", "stateCode": "27",
+		"address": map[string]string{"line1": "Depot", "city": "Mumbai", "postalCode": "400001"}, "creditDays": 0}), "id")
+	w.must(204, "PUT", base+"/branches/"+fb, map[string]any{"customerId": cash})
+
+	// 2,000 L go from the pump to the delivery branch by an ordinary stock transfer.
+	tr := w.field(w.must(201, "POST", w.base+"/inventory/transfers", map[string]any{"branchId": br, "toBranchId": fb, "date": today,
+		"lines": []map[string]any{{"itemId": hsd, "quantity": "2000", "rate": "85"}}}), "id")
+	approve(w.base + "/inventory/transfers/" + tr)
+	fill := map[string]any{"tankId": bowser, "transferId": tr, "lineNo": 1, "vehicle": "jh03b4000", "receivedAt": time.Now().Format(time.RFC3339Nano),
+		"dipBefore": "0", "dipAfter": "2000", "densityChallan": "830", "densityMeasured": "830.5"}
+	if st, b := w.call("POST", base+"/receipts", fill); st != 422 || !strings.Contains(string(b), "Confirm receipt") {
+		t.Fatalf("fill before the transfer arrived: %d %s", st, b)
+	}
+	var tv map[string]any
+	if err := json.Unmarshal(w.must(200, "GET", w.base+"/inventory/transfers/"+tr, nil), &tv); err != nil {
+		t.Fatal(err)
+	}
+	w.must(200, "POST", w.base+"/inventory/transfers/"+tr+"/receive", map[string]any{"date": today, "version": tv["version"]})
+	var lines []struct {
+		TransferID *string
+		LineNo     int
+		Litres     string
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/receipt-lines?tank="+bowser, nil), &lines); err != nil || len(lines) != 1 || lines[0].TransferID == nil || *lines[0].TransferID != tr {
+		t.Fatalf("bowser fill lines: %v %+v", err, lines)
+	}
+	var rec struct{ Status, Received string }
+	if err := json.Unmarshal(w.must(201, "POST", base+"/receipts", fill), &rec); err != nil || rec.Status != "matched" || rec.Received != "2000.000" {
+		t.Fatalf("bowser fill: %v %+v", err, rec)
+	}
+	if st, b := w.call("POST", base+"/receipts", fill); st != 422 || !strings.Contains(string(b), "already unloaded") {
+		t.Fatalf("filled twice: %d %s", st, b)
+	}
+	if a, b := onHand(w.br), onHand(focd); a != "8000" || b != "2000" {
+		t.Fatalf("stock after the fill: pump %s, delivery %s", a, b)
+	}
+
+	// A trip: 300 L delivered on credit to a customer's machine at a site.
+	day := w.field(w.must(201, "POST", base+"/days", map[string]any{"branchId": fb, "day": today}), "id")
+	trip := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0", "openings": map[string]string{meter: "0"}}), "id")
+	var v struct {
+		Version  int
+		Delivery bool
+		Check    struct{ Problems []string }
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+trip, nil), &v); err != nil || !v.Delivery {
+		t.Fatalf("trip: %v %+v", err, v)
+	}
+	slip := map[string]any{"slipNo": "D-1", "customerId": w.cust, "vehicle": "dg set 1", "itemId": hsd, "litres": "300"}
+	body := map[string]any{"version": v.Version, "readings": []map[string]any{{"nozzleId": meter, "closing": "300", "operator": "Synthetic driver"}},
+		"slips": []map[string]any{slip}, "allocations": []map[string]any{{"tankId": bowser, "litres": "300"}}, "countedCash": "0"}
+	if st, b := w.call("PUT", base+"/shifts/"+trip, body); st != 422 || !strings.Contains(string(b), "site the bowser delivered to") {
+		t.Fatalf("delivery without site: %d %s", st, b)
+	}
+	slip["site"] = "Synthetic brick kiln, Hariharganj road"
+	if err := json.Unmarshal(w.must(200, "PUT", base+"/shifts/"+trip, body), &v); err != nil || len(v.Check.Problems) != 0 {
+		t.Fatalf("trip save: %v %+v", err, v.Check.Problems)
+	}
+	w.must(200, "POST", base+"/shifts/"+trip+"/close", nil)
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM sales_invoices i JOIN pump_credit_slips s ON s.invoice_id = i.id
+		WHERE i.branch_id = '%s' AND i.customer_id = '%s' AND i.status = 'posted' AND i.total = 27000 AND i.notes = 'Vehicle DG SET 1; delivered at Synthetic brick kiln, Hariharganj road'`, fb, w.cust)); n != 1 {
+		t.Fatalf("delivery invoice: %d", n)
+	}
+	if b := onHand(focd); b != "1700" {
+		t.Fatalf("delivery stock after the trip: %s", b)
+	}
+	// The bowser's next dip carries on from the fill less the trip.
+	var dip struct{ Book, Status string }
+	if err := json.Unmarshal(w.must(201, "POST", base+"/dips", map[string]any{"tankId": bowser, "measuredAt": time.Now().Add(-time.Hour).Format(time.RFC3339), "measured": "0"}), &dip); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(w.must(201, "POST", base+"/dips", map[string]any{"tankId": bowser, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "1700"}), &dip); err != nil || dip.Book != "1700.000" || dip.Status != "matched" {
+		t.Fatalf("bowser dip: %v %+v", err, dip)
+	}
+}

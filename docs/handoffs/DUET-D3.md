@@ -50,4 +50,12 @@ on main after #121 (D2) and #122; draft PR #126. Migration 00104 (00103 is Curso
   report values litres after each change at the new rate. A new rate may not take effect at or
   before the branch's last closed shift (no reaching back into closed shifts), and one product has
   one rate per moment.
-- Still open, not built: Fuel On Call Delivery.
+- Fuel On Call Delivery: a delivery branch (its own branch, per G5) keeps a bowser, a tank of kind
+  bowser with the registration of its vehicle. It is filled from the pump by an ordinary stock
+  transfer; once the branch confirms the transfer arrived, the bowser records the fill as a tanker
+  receipt against the transfer line (same dips, density and check as a tanker). Trips run as shifts
+  on the bowser's meter, and each delivery is a credit slip that names the customer, the vehicle or
+  machine filled and the site; at close each posts as an approved invoice to its customer with the
+  vehicle and site in its notes. TestFuelOnCallDelivery.
+- Fixed Pump list from the D3 assignment is built on demo. Not built: delivery charges, a bowser's
+  route or GPS, and order booking before a trip.

@@ -23,8 +23,9 @@ import (
 // before a receipt waits for a check: 3.0 kg/m3, the usual check at decantation.
 const densityTolerance = 30
 
-// receiptLines lists the approved purchase bill lines of a tank's product at its branch that have
-// not been unloaded yet, newest first: what a tanker receipt can be recorded against.
+// receiptLines lists what a tank's product can be unloaded against at its branch, newest first: the
+// approved purchase bill lines, and (for a bowser filled from a pump) the stock transfer lines the
+// branch has confirmed receiving, that have not been unloaded yet.
 func (h *Handler) receiptLines(w http.ResponseWriter, r *http.Request) {
 	tank, err := uuid.Parse(r.URL.Query().Get("tank"))
 	if err != nil {
@@ -32,30 +33,38 @@ func (h *Handler) receiptLines(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type line struct {
-		BillID      uuid.UUID `json:"billId"`
-		LineNo      int       `json:"lineNo"`
-		BillNo      string    `json:"billNo"`
-		BillDate    string    `json:"billDate"`
-		Supplier    string    `json:"supplier"`
-		SupplierRef string    `json:"supplierInvoiceNo"`
-		Litres      string    `json:"litres"`
+		BillID      *uuid.UUID `json:"billId"`
+		TransferID  *uuid.UUID `json:"transferId"`
+		LineNo      int        `json:"lineNo"`
+		BillNo      string     `json:"billNo"`
+		BillDate    string     `json:"billDate"`
+		Supplier    string     `json:"supplier"`
+		SupplierRef string     `json:"supplierInvoiceNo"`
+		Litres      string     `json:"litres"`
 	}
 	q := begin(r)
 	out := []line{}
 	err = h.tx(q, ResDip, authz.View, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
-			SELECT b.id, l.line_no, COALESCE(b.bill_no, ''), b.bill_date::text, b.supplier->>'name', b.supplier_invoice_no, trim_scale(l.quantity)::text
+			SELECT b.id, NULL::uuid, l.line_no, COALESCE(b.bill_no, ''), b.bill_date::text, b.supplier->>'name', b.supplier_invoice_no, trim_scale(l.quantity)::text
 			  FROM pump_tanks t
 			  JOIN purchase_bills b ON b.branch_id = t.branch_id AND b.status = 'posted'
 			  JOIN purchase_bill_lines l ON l.bill_id = b.id AND l.item_id = t.item_id
 			 WHERE t.id = $1 AND NOT EXISTS (SELECT 1 FROM pump_receipts r WHERE r.bill_id = l.bill_id AND r.line_no = l.line_no)
-			 ORDER BY b.bill_date DESC, b.bill_no DESC, l.line_no LIMIT 50`, tank)
+			UNION ALL
+			SELECT NULL::uuid, d.id, l.line_no, COALESCE(d.doc_no, ''), d.received_date::text, 'Transfer from ' || fb.name, '', trim_scale(l.qty)::text
+			  FROM pump_tanks t
+			  JOIN stock_docs d ON d.kind = 'transfer' AND d.status = 'posted' AND d.to_branch_id = t.branch_id AND d.received_at IS NOT NULL
+			  JOIN branches fb ON fb.id = d.branch_id
+			  JOIN stock_doc_lines l ON l.doc_id = d.id AND l.item_id = t.item_id
+			 WHERE t.id = $1 AND NOT EXISTS (SELECT 1 FROM pump_receipts r WHERE r.transfer_id = l.doc_id AND r.transfer_line = l.line_no)
+			 ORDER BY 5 DESC, 4 DESC, 3 LIMIT 50`, tank)
 		if err != nil {
 			return err
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (line, error) {
 			var x line
-			return x, r.Scan(&x.BillID, &x.LineNo, &x.BillNo, &x.BillDate, &x.Supplier, &x.SupplierRef, &x.Litres)
+			return x, r.Scan(&x.BillID, &x.TransferID, &x.LineNo, &x.BillNo, &x.BillDate, &x.Supplier, &x.SupplierRef, &x.Litres)
 		})
 		return err
 	})
@@ -67,13 +76,15 @@ func (h *Handler) receiptLines(w http.ResponseWriter, r *http.Request) {
 }
 
 // recordReceipt records a tanker unloaded into a tank against an approved purchase bill line of the
-// tank's product at its branch. The litres the tank took (the dip after less the dip before) and the
+// tank's product at its branch, or a bowser filled against a stock transfer line the branch confirmed
+// receiving. The litres the tank took (the dip after less the dip before) and the
 // measured density are compared with the bill and the challan; any difference in litres, or a
 // density more than 3 kg/m3 off, waits for a second person.
 func (h *Handler) recordReceipt(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		TankID          string    `json:"tankId"`
 		BillID          string    `json:"billId"`
+		TransferID      string    `json:"transferId"`
 		LineNo          int       `json:"lineNo"`
 		Vehicle         string    `json:"vehicle"`
 		ReceivedAt      time.Time `json:"receivedAt"`
@@ -91,10 +102,12 @@ func (h *Handler) recordReceipt(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		f["tankId"] = "Choose a tank."
 	}
-	bill, err := uuid.Parse(in.BillID)
-	if err != nil || in.LineNo < 1 {
-		f["billId"] = "Choose the purchase bill line the tanker came on."
+	bill, errB := uuid.Parse(in.BillID)
+	transfer, errT := uuid.Parse(in.TransferID)
+	if (errB == nil) == (errT == nil) || in.LineNo < 1 {
+		f["billId"] = "Choose the purchase bill line the tanker came on, or the stock transfer that filled the bowser."
 	}
+	fromTransfer := errT == nil
 	vehicle := strings.ToUpper(strings.TrimSpace(in.Vehicle))
 	if vehicle == "" || len(vehicle) > 20 {
 		f["vehicle"] = "Give the tanker's vehicle number."
@@ -152,26 +165,51 @@ func (h *Handler) recordReceipt(w http.ResponseWriter, r *http.Request) {
 			branch     uuid.UUID
 			item       *uuid.UUID
 			status, no string
-			date       time.Time
+			date       *time.Time
 			billed     int64
 		}
-		if err := tx.QueryRow(q.ctx, `SELECT pb.branch_id, l.item_id, pb.status, COALESCE(pb.bill_no, ''), pb.bill_date, (l.quantity * 1000)::bigint
-			FROM purchase_bills pb JOIN purchase_bill_lines l ON l.bill_id = pb.id WHERE pb.id = $1 AND l.line_no = $2`, bill, in.LineNo).
-			Scan(&b.branch, &b.item, &b.status, &b.no, &b.date, &b.billed); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return fieldErrors{"billId": "Choose the purchase bill line the tanker came on."}
+		var billArg, transferArg any
+		if fromTransfer {
+			transferArg = transfer
+			var kind string
+			if err := tx.QueryRow(q.ctx, `SELECT d.kind, d.to_branch_id, l.item_id, d.status, COALESCE(d.doc_no, ''), d.received_date, (l.qty * 1000)::bigint
+				FROM stock_docs d JOIN stock_doc_lines l ON l.doc_id = d.id WHERE d.id = $1 AND l.line_no = $2`, transfer, in.LineNo).
+				Scan(&kind, &b.branch, &b.item, &b.status, &b.no, &b.date, &b.billed); err != nil || kind != "transfer" {
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				return fieldErrors{"billId": "Choose the stock transfer line that filled the bowser."}
 			}
-			return err
+			switch {
+			case b.status != "posted":
+				return fieldErrors{"billId": "Only an approved stock transfer can fill a bowser."}
+			case b.branch != t.branch:
+				return fieldErrors{"billId": "Stock transfer " + b.no + " is to another branch."}
+			case b.date == nil:
+				return fieldErrors{"billId": "Confirm receipt of stock transfer " + b.no + " at this branch first."}
+			}
+		} else {
+			billArg = bill
+			if err := tx.QueryRow(q.ctx, `SELECT pb.branch_id, l.item_id, pb.status, COALESCE(pb.bill_no, ''), pb.bill_date, (l.quantity * 1000)::bigint
+				FROM purchase_bills pb JOIN purchase_bill_lines l ON l.bill_id = pb.id WHERE pb.id = $1 AND l.line_no = $2`, bill, in.LineNo).
+				Scan(&b.branch, &b.item, &b.status, &b.no, &b.date, &b.billed); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return fieldErrors{"billId": "Choose the purchase bill line the tanker came on."}
+				}
+				return err
+			}
+			switch {
+			case b.status != "posted":
+				return fieldErrors{"billId": "Only an approved purchase bill can be unloaded."}
+			case b.branch != t.branch:
+				return fieldErrors{"billId": "Purchase bill " + b.no + " is of another branch."}
+			}
 		}
 		switch {
-		case b.status != "posted":
-			return fieldErrors{"billId": "Only an approved purchase bill can be unloaded."}
-		case b.branch != t.branch:
-			return fieldErrors{"billId": "Purchase bill " + b.no + " is of another branch."}
 		case b.item == nil || *b.item != t.item:
-			return fieldErrors{"billId": "That bill line is not the product of tank " + t.code + "."}
-		case tax.TodayAt(in.ReceivedAt).Before(b.date):
-			return fieldErrors{"receivedAt": "The tanker is unloaded on or after the bill date."}
+			return fieldErrors{"billId": "That line is not the product of tank " + t.code + "."}
+		case tax.TodayAt(in.ReceivedAt).Before(*b.date):
+			return fieldErrors{"receivedAt": "The tank is filled on or after the date of its bill or transfer receipt."}
 		}
 		received := after - before
 		diff := received - b.billed
@@ -195,17 +233,24 @@ func (h *Handler) recordReceipt(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `SAVEPOINT pump_receipt`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(q.ctx, `INSERT INTO pump_receipts (id, company_id, branch_id, tank_id, bill_id, line_no, vehicle, received_at, billed,
+		lineArg := func(on bool) any {
+			if on {
+				return in.LineNo
+			}
+			return nil
+		}
+		_, err := tx.Exec(q.ctx, `INSERT INTO pump_receipts (id, company_id, branch_id, tank_id, bill_id, line_no, transfer_id, transfer_line, vehicle, received_at, billed,
 			dip_before, dip_after, density_challan, density_measured, temperature, status, reason, recorded_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric / 1000, $10::numeric / 1000, $11::numeric / 1000, $12::numeric / 10, $13::numeric / 10,
-			        $14::numeric / 10, $15, NULLIF($16, ''), $17)`,
-			out.ID, q.company, t.branch, tank, bill, in.LineNo, vehicle, in.ReceivedAt, b.billed, before, after, challan, measured, temp, status, reason, q.p.UserID)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::numeric / 1000, $12::numeric / 1000, $13::numeric / 1000, $14::numeric / 10, $15::numeric / 10,
+			        $16::numeric / 10, $17, NULLIF($18, ''), $19)`,
+			out.ID, q.company, t.branch, tank, billArg, lineArg(!fromTransfer), transferArg, lineArg(fromTransfer), vehicle, in.ReceivedAt, b.billed,
+			before, after, challan, measured, temp, status, reason, q.p.UserID)
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) && pg.Code == "23505" {
 			if _, err := tx.Exec(q.ctx, `ROLLBACK TO SAVEPOINT pump_receipt`); err != nil {
 				return err
 			}
-			return fieldErrors{"billId": "That bill line is already unloaded."}
+			return fieldErrors{"billId": "That line is already unloaded."}
 		}
 		if err != nil {
 			return err
@@ -251,10 +296,12 @@ func (h *Handler) listReceipts(w http.ResponseWriter, r *http.Request) {
 	out := []row{}
 	err = h.tx(q, ResDip, authz.View, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
-			SELECT r.id, t.code, i.name, COALESCE(b.bill_no, ''), b.supplier->>'name', r.vehicle, r.received_at, trim_scale(r.billed)::text,
+			SELECT r.id, t.code, i.name, COALESCE(pb.bill_no, st.doc_no, ''), COALESCE(pb.supplier->>'name', 'Transfer from ' || fb.name), r.vehicle, r.received_at, trim_scale(r.billed)::text,
 			       trim_scale(r.dip_after - r.dip_before)::text, ((r.dip_after - r.dip_before - r.billed) * 1000)::bigint,
 			       r.density_challan::text, r.density_measured::text, r.temperature::text, r.status, r.reason, sd.doc_no
-			  FROM pump_receipts r JOIN pump_tanks t ON t.id = r.tank_id JOIN items i ON i.id = t.item_id JOIN purchase_bills b ON b.id = r.bill_id
+			  FROM pump_receipts r JOIN pump_tanks t ON t.id = r.tank_id JOIN items i ON i.id = t.item_id
+			  LEFT JOIN purchase_bills pb ON pb.id = r.bill_id
+			  LEFT JOIN stock_docs st ON st.id = r.transfer_id LEFT JOIN branches fb ON fb.id = st.branch_id
 			  LEFT JOIN stock_docs sd ON sd.id = r.adjustment_id
 			 WHERE r.branch_id = $1 ORDER BY r.received_at DESC LIMIT 200`, branch)
 		if err != nil {

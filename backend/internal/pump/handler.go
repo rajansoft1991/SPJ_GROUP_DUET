@@ -171,16 +171,18 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			ItemID   uuid.UUID `json:"itemId"`
 			Item     string    `json:"item"`
 			Capacity string    `json:"capacity"`
+			Kind     string    `json:"kind"`
+			Vehicle  *string   `json:"vehicle"`
 			Active   bool      `json:"active"`
 		}
-		rows, err := tx.Query(q.ctx, `SELECT t.id, t.code, t.name, t.item_id, i.name, trim_scale(t.capacity)::text, t.is_active
+		rows, err := tx.Query(q.ctx, `SELECT t.id, t.code, t.name, t.item_id, i.name, trim_scale(t.capacity)::text, t.kind, t.vehicle, t.is_active
 			FROM pump_tanks t JOIN items i ON i.id = t.item_id WHERE t.branch_id = $1 ORDER BY t.code`, branch)
 		if err != nil {
 			return err
 		}
 		tanks, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (tank, error) {
 			var x tank
-			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.ItemID, &x.Item, &x.Capacity, &x.Active)
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.ItemID, &x.Item, &x.Capacity, &x.Kind, &x.Vehicle, &x.Active)
 		})
 		if err != nil {
 			return err
@@ -281,6 +283,9 @@ type tankInput struct {
 	Name     string  `json:"name"`
 	ItemID   string  `json:"itemId"`
 	Capacity tax.Dec `json:"capacity"`
+	// A bowser (the mobile tank of a Fuel On Call Delivery branch) names its vehicle.
+	Kind    string `json:"kind"`
+	Vehicle string `json:"vehicle"`
 }
 
 func (h *Handler) createTank(w http.ResponseWriter, r *http.Request) {
@@ -310,19 +315,31 @@ func (h *Handler) createTank(w http.ResponseWriter, r *http.Request) {
 	if capacity <= 0 {
 		f["capacity"] = "Give the tank's capacity in litres."
 	}
+	kind, vehicle := in.Kind, strings.ToUpper(strings.TrimSpace(in.Vehicle))
+	switch kind {
+	case "", "fixed":
+		kind, vehicle = "fixed", ""
+	case "bowser":
+		if vehicle == "" || len(vehicle) > 20 {
+			f["vehicle"] = "Give the registration of the vehicle the bowser is on."
+		}
+	default:
+		f["kind"] = "Choose a fixed tank or a bowser."
+	}
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
 	}
 	var id uuid.UUID
 	err := h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
-		var kind string
-		if err := tx.QueryRow(q.ctx, `SELECT kind FROM items WHERE id = $1 AND company_id = $2 AND is_active`, item, q.company).Scan(&kind); err != nil || kind != "goods" {
+		var itemKind string
+		if err := tx.QueryRow(q.ctx, `SELECT kind FROM items WHERE id = $1 AND company_id = $2 AND is_active`, item, q.company).Scan(&itemKind); err != nil || itemKind != "goods" {
 			return fieldErrors{"itemId": "Choose an active goods item of this company."}
 		}
 		id = uuid.New()
-		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_tanks (id, company_id, branch_id, code, name, item_id, capacity, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7::numeric / 1000, $8)`,
-			id, q.company, branch, code, name, item, capacity, q.p.UserID); err != nil {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_tanks (id, company_id, branch_id, code, name, item_id, capacity, kind, vehicle, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric / 1000, $8, NULLIF($9, ''), $10)`,
+			id, q.company, branch, code, name, item, capacity, kind, vehicle, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "tank_created", "pump_tank", id.String(), map[string]any{"code": code, "item": item, "capacity": tax.FormatFixed(capacity, tax.ScaleQty)})

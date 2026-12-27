@@ -32,6 +32,11 @@ CREATE TABLE pump_tanks (
   name        text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80),
   item_id     uuid NOT NULL REFERENCES items(id),
   capacity    numeric(14,3) NOT NULL CHECK (capacity > 0),
+  -- A fixed underground tank, or a bowser: the mobile tank of a Fuel On Call Delivery branch,
+  -- with the registration of the vehicle it is mounted on.
+  kind        text NOT NULL DEFAULT 'fixed' CHECK (kind IN ('fixed', 'bowser')),
+  vehicle     text CHECK (vehicle IS NULL OR char_length(vehicle) BETWEEN 1 AND 20),
+  CHECK ((kind = 'bowser') = (vehicle IS NOT NULL)),
   is_active   boolean NOT NULL DEFAULT true,
   version     int NOT NULL DEFAULT 1,
   created_by  uuid REFERENCES users(id),
@@ -207,6 +212,7 @@ CREATE TABLE pump_credit_slips (
   slip_no     text NOT NULL CHECK (char_length(btrim(slip_no)) BETWEEN 1 AND 30),
   customer_id uuid NOT NULL REFERENCES customers(id),
   vehicle     text NOT NULL CHECK (char_length(btrim(vehicle)) BETWEEN 1 AND 20),
+  site        text CHECK (site IS NULL OR char_length(btrim(site)) BETWEEN 1 AND 120),  -- where a bowser delivered
   item_id     uuid NOT NULL REFERENCES items(id),
   litres      numeric(14,3) NOT NULL CHECK (litres > 0),
   rate        numeric(12,2) NOT NULL CHECK (rate > 0),
@@ -289,8 +295,10 @@ CREATE TABLE pump_receipts (
   company_id        uuid NOT NULL,
   branch_id         uuid NOT NULL,
   tank_id           uuid NOT NULL,
-  bill_id           uuid NOT NULL,
-  line_no           int NOT NULL,
+  bill_id           uuid,               -- a tanker on a purchase bill line,
+  line_no           int,
+  transfer_id       uuid,               -- or a bowser filled by a received stock transfer line
+  transfer_line     int,
   vehicle           text NOT NULL CHECK (char_length(btrim(vehicle)) BETWEEN 1 AND 20),
   received_at       timestamptz NOT NULL,
   billed            numeric(14,3) NOT NULL CHECK (billed > 0),
@@ -307,7 +315,11 @@ CREATE TABLE pump_receipts (
   adjustment_id     uuid UNIQUE REFERENCES stock_docs(id),  -- the stock adjustment an approved difference posted as
   FOREIGN KEY (company_id, tank_id) REFERENCES pump_tanks (company_id, id),
   FOREIGN KEY (bill_id, line_no) REFERENCES purchase_bill_lines (bill_id, line_no),
+  FOREIGN KEY (transfer_id, transfer_line) REFERENCES stock_doc_lines (doc_id, line_no),
   UNIQUE (bill_id, line_no),
+  UNIQUE (transfer_id, transfer_line),
+  CHECK ((bill_id IS NOT NULL AND line_no IS NOT NULL AND transfer_id IS NULL AND transfer_line IS NULL)
+      OR (bill_id IS NULL AND line_no IS NULL AND transfer_id IS NOT NULL AND transfer_line IS NOT NULL)),
   CHECK (checked_by IS NULL OR checked_by <> recorded_by)
 );
 CREATE INDEX ON pump_receipts (tank_id, received_at);

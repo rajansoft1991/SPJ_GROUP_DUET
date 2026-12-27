@@ -144,6 +144,8 @@ type shiftView struct {
 	Allocations []allocateView `json:"allocations"`
 	Tenders     []tenderView   `json:"tenders"`
 	CashLines   []cashView     `json:"cashLines"`
+	// A Fuel On Call Delivery branch (one with a bowser): each credit slip names the site delivered to.
+	Delivery bool `json:"delivery"`
 	// Rates that took effect while the shift was open, and the meter readings given at each.
 	RateChanges  []rateChangeView  `json:"rateChanges"`
 	RateReadings []rateReadingView `json:"rateReadings"`
@@ -199,6 +201,7 @@ type slipView struct {
 	CustomerID uuid.UUID `json:"customerId"`
 	Customer   string    `json:"customer"`
 	Vehicle    string    `json:"vehicle"`
+	Site       *string   `json:"site"`
 	ItemID     uuid.UUID `json:"itemId"`
 	Litres     string    `json:"litres"`
 	Rate       string    `json:"rate"`
@@ -295,11 +298,11 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		})
 	}
 	if err == nil {
-		err = collect(`SELECT s.slip_no, s.customer_id, c.name, s.vehicle, s.item_id, trim_scale(s.litres)::text, s.rate::text, s.amount::text, i.invoice_no
+		err = collect(`SELECT s.slip_no, s.customer_id, c.name, s.vehicle, s.site, s.item_id, trim_scale(s.litres)::text, s.rate::text, s.amount::text, i.invoice_no
 			FROM pump_credit_slips s JOIN customers c ON c.id = s.customer_id LEFT JOIN sales_invoices i ON i.id = s.invoice_id
 			WHERE s.shift_id = $1 ORDER BY s.slip_no`, func(rows pgx.Rows) error {
 			var x slipView
-			err := rows.Scan(&x.SlipNo, &x.CustomerID, &x.Customer, &x.Vehicle, &x.ItemID, &x.Litres, &x.Rate, &x.Amount, &x.InvoiceNo)
+			err := rows.Scan(&x.SlipNo, &x.CustomerID, &x.Customer, &x.Vehicle, &x.Site, &x.ItemID, &x.Litres, &x.Rate, &x.Amount, &x.InvoiceNo)
 			v.Slips = append(v.Slips, x)
 			return err
 		})
@@ -414,6 +417,9 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		return v, Shift{}, err
 	}
 	v.Check = Reconcile(s, func(id uuid.UUID) string { return names[id] })
+	if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM pump_tanks WHERE branch_id = $1 AND kind = 'bowser' AND is_active)`, v.BranchID).Scan(&v.Delivery); err != nil {
+		return v, Shift{}, err
+	}
 	// A rate change inside the shift needs each nozzle of the product read at that moment.
 	given := map[[2]uuid.UUID]bool{}
 	for _, x := range v.RateReadings {
@@ -498,6 +504,7 @@ type shiftInput struct {
 		ItemID     string  `json:"itemId"`
 		Litres     tax.Dec `json:"litres"`
 		Rate       tax.Dec `json:"rate"` // needed only when the rate changed during the shift
+		Site       string  `json:"site"` // where a bowser delivered; needed at a Fuel On Call Delivery branch
 	} `json:"slips"`
 	// Meter readings at each rate change inside the shift.
 	RateReadings []struct {
@@ -675,7 +682,11 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 			item, err1 := uuid.Parse(sl.ItemID)
 			cust, err2 := uuid.Parse(sl.CustomerID)
 			l := qty(sl.Litres, f, key)
-			no, vehicle := strings.TrimSpace(sl.SlipNo), strings.ToUpper(strings.TrimSpace(sl.Vehicle))
+			no, vehicle, site := strings.TrimSpace(sl.SlipNo), strings.ToUpper(strings.TrimSpace(sl.Vehicle)), strings.TrimSpace(sl.Site)
+			if (v.Delivery && site == "") || len([]rune(site)) > 120 {
+				f[key] = "Give the site the bowser delivered to, up to 120 characters."
+				continue
+			}
 			if err1 != nil || err2 != nil || !items[item] || l <= 0 || no == "" || vehicle == "" || len(no) > 30 || len(vehicle) > 20 {
 				f[key] = "Give the slip number, the customer, the vehicle number, a product of this shift and its litres."
 				continue
@@ -697,9 +708,9 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 			if _, err := tx.Exec(q.ctx, `SAVEPOINT pump_slip`); err != nil {
 				return err
 			}
-			_, err := tx.Exec(q.ctx, `INSERT INTO pump_credit_slips (company_id, shift_id, branch_id, slip_no, customer_id, vehicle, item_id, litres, rate, amount)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric / 1000, $9::numeric / 100, $10::numeric / 100)`,
-				q.company, id, v.BranchID, no, cust, vehicle, item, l, r, amount)
+			_, err := tx.Exec(q.ctx, `INSERT INTO pump_credit_slips (company_id, shift_id, branch_id, slip_no, customer_id, vehicle, site, item_id, litres, rate, amount)
+				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9::numeric / 1000, $10::numeric / 100, $11::numeric / 100)`,
+				q.company, id, v.BranchID, no, cust, vehicle, site, item, l, r, amount)
 			var pg *pgconn.PgError
 			if errors.As(err, &pg) && pg.Code == "23505" {
 				if _, err := tx.Exec(q.ctx, `ROLLBACK TO SAVEPOINT pump_slip`); err != nil {

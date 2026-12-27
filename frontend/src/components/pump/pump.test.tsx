@@ -83,7 +83,7 @@ describe("Fixed Pump shift", () => {
     server.on("GET", /\/pump\/receipts\?/, [{ id: "r1", tank: "T1", item: "High speed diesel", billNo: "DIBRPB2627000001", supplier: "Synthetic OMC", vehicle: "JH02C5678",
       receivedAt: "2026-12-27T05:00:00Z", billed: "4000", received: "3990", difference: "-10.000", densityChallan: "830.0", densityMeasured: "829.0", temperature: "31.5",
       status: "pending", reason: "litres -10.000 against the bill", adjustmentNo: null }]);
-    server.on("GET", /\/pump\/receipt-lines\?tank=t1/, [{ billId: "pb1", lineNo: 1, billNo: "DIBRPB2627000002", billDate: "2026-12-27", supplier: "Synthetic OMC", supplierInvoiceNo: "OMC-4002", litres: "4000" }]);
+    server.on("GET", /\/pump\/receipt-lines\?tank=t1/, [{ billId: "pb1", transferId: null, lineNo: 1, billNo: "DIBRPB2627000002", billDate: "2026-12-27", supplier: "Synthetic OMC", supplierInvoiceNo: "OMC-4002", litres: "4000" }]);
     server.on("POST", /\/pump\/receipts$/, { status: "matched", difference: "0.000" });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     render(
@@ -99,7 +99,7 @@ describe("Fixed Pump shift", () => {
     expect(within(row).getByRole("button", { name: "Approve" })).toBeTruthy();
     await userEvent.selectOptions(screen.getByLabelText("Unload into tank"), "t1");
     await waitFor(() => expect(screen.getByRole("option", { name: /OMC-4002/ })).toBeTruthy());
-    await userEvent.selectOptions(screen.getByLabelText("Purchase bill"), "pb1:1");
+    await userEvent.selectOptions(screen.getByLabelText("Purchase bill or transfer"), "bill:pb1:1");
     await userEvent.type(screen.getByLabelText("Tanker no"), "JH02D1111");
     await userEvent.type(screen.getByLabelText("Dip before (L)"), "100");
     await userEvent.type(screen.getByLabelText("Dip after (L)"), "4100");

@@ -24,7 +24,7 @@ import { Loaded, fieldErrors } from "@/components/admin/shared";
  */
 
 type Setup = {
-  tanks: { id: string; code: string; name: string; itemId: string; item: string; capacity: string; active: boolean }[];
+  tanks: { id: string; code: string; name: string; itemId: string; item: string; capacity: string; kind?: string; vehicle?: string | null; active: boolean }[];
   nozzles: { id: string; code: string; name: string; tankId: string | null; tank: string | null; since: string | null; active: boolean }[];
   rates: { itemId: string; item: string; rate: string; from: string }[];
   summaryParty: { customerId: string; customer: string; businessTypeId: string; businessType: string;
@@ -39,7 +39,8 @@ type Shift = {
   resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceNo?: string | null }[];
   allocations: { tankId: string; litres: string }[];
   tenders: { mode: string; amount: string; reference: string | null; receiptNo?: string | null }[];
-  slips?: { slipNo: string; customerId: string; customer: string; vehicle: string; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null }[];
+  slips?: { slipNo: string; customerId: string; customer: string; vehicle: string; site?: string | null; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null }[];
+  delivery?: boolean;
   rateChanges?: { rateId: string; itemId: string; item: string; rate: string; from: string }[];
   rateReadings?: { nozzleId: string; rateId: string; reading: string }[];
   cashLines: { kind: string; amount: string; note: string; customerId?: string | null; employeeId?: string | null; accountId?: string | null; for?: string; receiptNo?: string | null }[];
@@ -102,7 +103,7 @@ export function PumpSetupView() {
             <Card className="p-3">
               <h2 className="mb-2 font-medium">Tanks</h2>
               {d.tanks.length === 0 ? <p className="text-sm text-muted-foreground">No tank yet.</p> : d.tanks.map((t) => (
-                <div key={t.id} className="text-sm"><code>{t.code}</code> · {t.item} · {t.capacity} L {!t.active && <Badge tone="outline">Inactive</Badge>}</div>
+                <div key={t.id} className="text-sm"><code>{t.code}</code> · {t.item} · {t.capacity} L {t.kind === "bowser" && <Badge tone="outline">Bowser {t.vehicle}</Badge>} {!t.active && <Badge tone="outline">Inactive</Badge>}</div>
               ))}
               <AddTank branch={branch} />
             </Card>
@@ -178,10 +179,10 @@ function AddTank({ branch }: { branch: string }) {
   const { call, refresh } = usePumpCall();
   const companyId = useCompanyId();
   const items = useQuery({ queryKey: ["pump-items", companyId], queryFn: () => api<{ items: { id: string; code: string; name: string; kind: string }[] }>(`/c/${companyId}/inventory/items`) });
-  const [f, setF] = useState({ code: "", name: "", itemId: "", capacity: "" });
+  const [f, setF] = useState({ code: "", name: "", itemId: "", capacity: "", kind: "fixed", vehicle: "" });
   const add = useMutation({
-    mutationFn: () => call("tanks", "POST", { ...f, branchId: branch }),
-    onSuccess: () => { setF({ code: "", name: "", itemId: "", capacity: "" }); refresh(); },
+    mutationFn: () => call("tanks", "POST", { ...f, vehicle: f.kind === "bowser" ? f.vehicle : "", branchId: branch }),
+    onSuccess: () => { setF({ code: "", name: "", itemId: "", capacity: "", kind: "fixed", vehicle: "" }); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const fe = fieldErrors(add.error);
@@ -196,6 +197,10 @@ function AddTank({ branch }: { branch: string }) {
         </Select>
       </Field>
       <Field label="Capacity (L)" htmlFor="tk-cap" error={fe.capacity}><Input id="tk-cap" inputMode="decimal" value={f.capacity} onChange={(e) => setF({ ...f, capacity: e.target.value })} /></Field>
+      <Field label="Kind" htmlFor="tk-kind" error={fe.kind}>
+        <Select id="tk-kind" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="fixed">Fixed tank</option><option value="bowser">Bowser (Fuel On Call)</option></Select>
+      </Field>
+      {f.kind === "bowser" && <Field label="Bowser vehicle no" htmlFor="tk-veh" error={fe.vehicle}><Input id="tk-veh" value={f.vehicle} onChange={(e) => setF({ ...f, vehicle: e.target.value })} /></Field>}
       <Button size="sm" loading={add.isPending} onClick={() => add.mutate()}>Add tank</Button>
     </div>
   );
@@ -349,7 +354,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const save = useMutation({
     // Only what the server takes: the amount, invoice and receipt numbers it shows back are its own.
     mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", { version: shift.version, readings, bills,
-      slips: slips.map((x) => ({ slipNo: x.slipNo, customerId: x.customerId, vehicle: x.vehicle, itemId: x.itemId, litres: x.litres, rate: x.rate })),
+      slips: slips.map((x) => ({ slipNo: x.slipNo, customerId: x.customerId, vehicle: x.vehicle, itemId: x.itemId, litres: x.litres, rate: x.rate, site: x.site ?? "" })),
       rateReadings: Object.entries(rateReadings).filter(([, r]) => r.trim() !== "").map(([k, reading]) => {
         const [nozzleId, rateId] = k.split(":");
         return { nozzleId, rateId, reading };
@@ -471,8 +476,8 @@ function CreditSlips({ shift, open, items, rates, rows, onChange, errors }: { sh
   const q = usePump<CashOptions>(`shifts/${shift.id}/cash-options`, open);
   return (
     <div className="space-y-1">
-      <ListCard title="Credit slips" open={open} rows={rows} onChange={onChange}
-        blank={{ slipNo: "", customerId: "", customer: "", vehicle: "", itemId: items[0]?.[0] ?? "", litres: "", rate: "", amount: "", invoiceNo: null }}
+      <ListCard title={shift.delivery ? "Deliveries" : "Credit slips"} open={open} rows={rows} onChange={onChange}
+        blank={{ slipNo: "", customerId: "", customer: "", vehicle: "", site: "", itemId: items[0]?.[0] ?? "", litres: "", rate: "", amount: "", invoiceNo: null }}
         render={(x, set) => (<>
           <Input aria-label="Slip number" value={x.slipNo} onChange={(e) => set({ ...x, slipNo: e.target.value })} />
           {open ? (
@@ -482,6 +487,7 @@ function CreditSlips({ shift, open, items, rates, rows, onChange, errors }: { sh
             </Select>
           ) : <span className="text-sm">{x.customer}</span>}
           <Input aria-label="Vehicle number" value={x.vehicle} onChange={(e) => set({ ...x, vehicle: e.target.value })} />
+          {shift.delivery && <Input aria-label="Delivery site" placeholder="Site" value={x.site ?? ""} onChange={(e) => set({ ...x, site: e.target.value })} />}
           <Select aria-label="Slip product" value={x.itemId} onChange={(e) => set({ ...x, itemId: e.target.value })}>{items.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</Select>
           <Input aria-label="Slip litres" inputMode="decimal" value={x.litres} onChange={(e) => set({ ...x, litres: e.target.value })} />
           {rates && <Input aria-label="Slip rate" inputMode="decimal" placeholder="Rate" value={x.rate} onChange={(e) => set({ ...x, rate: e.target.value })} />}
@@ -782,7 +788,7 @@ export function PumpDipsView() {
 
 type Receipt = { id: string; tank: string; item: string; billNo: string; supplier: string; vehicle: string; receivedAt: string; billed: string; received: string;
   difference: string; densityChallan: string; densityMeasured: string; temperature: string | null; status: string; reason: string | null; adjustmentNo: string | null };
-type ReceiptLine = { billId: string; lineNo: number; billNo: string; billDate: string; supplier: string; supplierInvoiceNo: string; litres: string };
+type ReceiptLine = { billId: string | null; transferId?: string | null; lineNo: number; billNo: string; billDate: string; supplier: string; supplierInvoiceNo: string; litres: string };
 
 // Tanker receipts: an approved purchase bill line unloaded into a tank, with the dips before and after
 // and the density. Litres short of the bill or a density off the challan wait for a second person.
@@ -795,10 +801,11 @@ function TankerReceipts({ branch, tanks }: { branch: string; tanks: { id: string
   const lines = usePump<ReceiptLine[]>(`receipt-lines?tank=${f.tankId}`, !!f.tankId);
   const record = useMutation({
     mutationFn: () => {
-      const [billId, lineNo] = f.line.split(":");
+      const [source, docId, lineNo] = f.line.split(":");
       const { line: _line, ...rest } = f;
       void _line;
-      return call<{ status: string; difference: string }>("receipts", "POST", { ...rest, billId, lineNo: Number(lineNo), receivedAt: new Date().toISOString() });
+      return call<{ status: string; difference: string }>("receipts", "POST", { ...rest, ...(source === "transfer" ? { transferId: docId } : { billId: docId }),
+        lineNo: Number(lineNo), receivedAt: new Date().toISOString() });
     },
     onSuccess: (r) => { toast.success(r.status === "pending" ? `Recorded. ${r.difference} L against the bill waits for a check.` : "Recorded. It matches the bill."); setF(blank); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
@@ -822,10 +829,13 @@ function TankerReceipts({ branch, tanks }: { branch: string; tanks: { id: string
             {tanks.map((t) => <option key={t.id} value={t.id}>{t.code} · {t.item}</option>)}
           </Select>
         </Field>
-        <Field label="Purchase bill" htmlFor="tr-line" error={fe.billId}>
+        <Field label="Purchase bill or transfer" htmlFor="tr-line" error={fe.billId}>
           <Select id="tr-line" value={f.line} onChange={(e) => setF({ ...f, line: e.target.value })}>
             <option value="">Choose</option>
-            {(lines.data ?? []).map((l) => <option key={`${l.billId}:${l.lineNo}`} value={`${l.billId}:${l.lineNo}`}>{l.billNo} · {l.supplier} · {l.supplierInvoiceNo} · {l.litres} L</option>)}
+            {(lines.data ?? []).map((l) => {
+              const v = l.transferId ? `transfer:${l.transferId}:${l.lineNo}` : `bill:${l.billId}:${l.lineNo}`;
+              return <option key={v} value={v}>{l.billNo} · {l.supplier}{l.supplierInvoiceNo ? ` · ${l.supplierInvoiceNo}` : ""} · {l.litres} L</option>;
+            })}
           </Select>
         </Field>
         <Field label="Tanker no" htmlFor="tr-vehicle" error={fe.vehicle}><Input id="tr-vehicle" value={f.vehicle} onChange={(e) => setF({ ...f, vehicle: e.target.value })} /></Field>

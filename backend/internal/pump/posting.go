@@ -329,7 +329,7 @@ func postShiftSales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day ti
 		  FROM pump_resolutions WHERE shift_id = $1 AND kind = 'summary_sale' AND invoice_id IS NULL
 		UNION ALL
 		SELECT id, item_id, customer_id, (litres * 1000)::bigint, (rate * 100)::bigint, (amount * 100)::bigint,
-		       'Slip ' || slip_no, 'Vehicle ' || vehicle, 'slip'
+		       'Slip ' || slip_no, 'Vehicle ' || vehicle || COALESCE('; delivered at ' || site, ''), 'slip'
 		  FROM pump_credit_slips WHERE shift_id = $1 AND invoice_id IS NULL
 		 ORDER BY 9, 1`, shift)
 	if err != nil {
@@ -498,8 +498,9 @@ func postReceiptAdjustment(q *req, tx pgx.Tx, receipt uuid.UUID) (string, error)
 	var adjustment *uuid.UUID
 	var billNo string
 	if err := tx.QueryRow(q.ctx, `SELECT t.branch_id, t.item_id, t.code, b.name, ((r.dip_after - r.dip_before - r.billed) * 1000)::bigint, r.received_at,
-		       r.adjustment_id, COALESCE(pb.bill_no, '')
-		FROM pump_receipts r JOIN pump_tanks t ON t.id = r.tank_id JOIN branches b ON b.id = t.branch_id JOIN purchase_bills pb ON pb.id = r.bill_id
+		       r.adjustment_id, COALESCE(pb.bill_no, st.doc_no, '')
+		FROM pump_receipts r JOIN pump_tanks t ON t.id = r.tank_id JOIN branches b ON b.id = t.branch_id
+		LEFT JOIN purchase_bills pb ON pb.id = r.bill_id LEFT JOIN stock_docs st ON st.id = r.transfer_id
 		WHERE r.id = $1`, receipt).
 		Scan(&a.branch, &a.item, &a.tankCode, &a.branchNm, &a.diff, &a.at, &adjustment, &billNo); err != nil {
 		return "", err
