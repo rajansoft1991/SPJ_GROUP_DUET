@@ -16,3 +16,7 @@ The outward picker reads that split for the chosen branch and, when the voucher 
 Proof: `TestMakerPackStock` (two manufacturers, different packs, transfer, cancel, two outward requests at once, linked challan invoice moves no stock again, unnamed stock, branch and godown reconcile, pack opening). `TestNegativeStockFlags` and `TestBillingHolds` keep the existing rules. `stock-picker.test.tsx` covers two manufacturers, different packs and godowns, manufacturer first, item first, auto-select, inward zero stock and unassigned stock. `docs/API_ROUTES.md` lists `components/stockpick/stock-picker.tsx` as a maker-stock caller. `TestRouteInventory` passed after that regenerate.
 
 Goods receipts, counter sales and production lines still have no manufacturer columns, so those moves stay unnamed.
+
+Stock moves are written with the line manufacturer and pack already set, so a dispatch or reversal changes packed and loose only for that balance. A backdated outward entry checks that same manufacturer and pack on the document date, and a later outward move of that stock must stay covered. A later receipt does not cover an earlier date.
+
+`00103` down refuses to run when any manufacturer or pack identity is stored, because two pack balances cannot collapse into the old one-row-per-item bucket. Rollback is the safety backup taken before this migration (`docs/RELEASE.md`, `deploy/rollback.sh`). `TestMakerPackKeepsOtherBuckets`, `TestMakerPackBackdated` and `TestMakerPackRollbackKeepsTwoPackBalances` cover those three rules.

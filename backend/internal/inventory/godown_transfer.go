@@ -365,7 +365,7 @@ func (h *Handler) approveGodownTransfer(w http.ResponseWriter, r *http.Request) 
 			grouped[k] = g
 		}
 		for _, n := range grouped {
-			short, err := stock.MakerShort(q.ctx, tx, branch, n.item, &from, n.maker, n.pack, n.qty)
+			short, err := stock.MakerShort(q.ctx, tx, branch, n.item, &from, n.maker, n.pack, n.qty, day)
 			if err != nil {
 				return err
 			}

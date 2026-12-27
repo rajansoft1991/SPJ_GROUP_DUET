@@ -740,14 +740,14 @@ func (d *docs) checkStock(q *req, tx pgx.Tx, id uuid.UUID, at branchInfo, on tim
 	if err != nil {
 		return false, issueErr(err)
 	}
-	if err := d.checkMakers(q, tx, id, at.ID); err != nil {
+	if err := d.checkMakers(q, tx, id, at.ID, on); err != nil {
 		return false, err
 	}
 	return overrode, nil
 }
 
 // checkMakers refuses an outward line whose manufacturer and pack do not hold the quantity.
-func (d *docs) checkMakers(q *req, tx pgx.Tx, id, branch uuid.UUID) error {
+func (d *docs) checkMakers(q *req, tx pgx.Tx, id, branch uuid.UUID, on time.Time) error {
 	rows, err := tx.Query(q.ctx, `
 		SELECT item_id, (qty * 1000)::bigint, godown_id, manufacturer_id, packing_size_id
 		  FROM stock_doc_lines WHERE doc_id = $1 ORDER BY line_no`, id)
@@ -801,7 +801,7 @@ func (d *docs) checkMakers(q *req, tx pgx.Tx, id, branch uuid.UUID) error {
 		need[k] = g.qty
 	}
 	for _, g := range grouped {
-		msg, err := stock.MakerShort(q.ctx, tx, branch, g.item, g.godown, g.maker, g.pack, g.qty)
+		msg, err := stock.MakerShort(q.ctx, tx, branch, g.item, g.godown, g.maker, g.pack, g.qty, on)
 		if err != nil {
 			return err
 		}
@@ -819,7 +819,7 @@ func uuidText(id *uuid.UUID) string {
 	return id.String()
 }
 
-func (d *docs) checkCancelMakers(q *req, tx pgx.Tx, id, branch uuid.UUID) error {
+func (d *docs) checkCancelMakers(q *req, tx pgx.Tx, id, branch uuid.UUID, on time.Time) error {
 	rows, err := tx.Query(q.ctx, `
 		SELECT item_id, (qty * 1000)::bigint, godown_id, manufacturer_id, packing_size_id
 		  FROM stock_doc_lines WHERE doc_id = $1 AND qty > 0`, id)
@@ -850,7 +850,7 @@ func (d *docs) checkCancelMakers(q *req, tx pgx.Tx, id, branch uuid.UUID) error 
 		return err
 	}
 	for _, g := range grouped {
-		msg, err := stock.MakerShort(q.ctx, tx, branch, g.item, g.godown, g.maker, g.pack, g.qty)
+		msg, err := stock.MakerShort(q.ctx, tx, branch, g.item, g.godown, g.maker, g.pack, g.qty, on)
 		if err != nil {
 			return err
 		}
@@ -892,7 +892,7 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 		if err != nil {
 			return false, issueErr(err)
 		}
-		if err := d.checkCancelMakers(q, tx, id, s.branch); err != nil {
+		if err := d.checkCancelMakers(q, tx, id, s.branch, s.date); err != nil {
 			return false, err
 		}
 		return overrode, nil

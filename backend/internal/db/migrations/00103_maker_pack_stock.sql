@@ -69,6 +69,19 @@ CREATE TRIGGER pack_buckets_follow_stock
   FOR EACH ROW EXECUTE FUNCTION pack_bucket_follow_stock();
 
 -- +goose Down
+-- Two manufacturer or pack balances cannot collapse into the old one-row-per-item bucket
+-- without losing data. Restore the safety backup taken before this migration instead.
+-- +goose StatementBegin
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM stock_moves WHERE manufacturer_id IS NOT NULL OR packing_size_id IS NOT NULL)
+     OR EXISTS (SELECT 1 FROM pack_buckets WHERE manufacturer_id IS NOT NULL OR packing_size_id IS NOT NULL)
+     OR EXISTS (SELECT 1 FROM pack_conversions WHERE manufacturer_id IS NOT NULL OR packing_size_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'preserve manufacturer and pack stock and restore the backup taken before this migration';
+  END IF;
+END $$;
+-- +goose StatementEnd
+
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION pack_bucket_follow_stock() RETURNS trigger
 LANGUAGE plpgsql AS $$

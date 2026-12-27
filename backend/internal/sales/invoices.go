@@ -694,7 +694,7 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if !open {
-			if err := checkInvoiceMakers(q, tx, id, s.branch); err != nil {
+			if err := checkInvoiceMakers(q, tx, id, s.branch, s.date); err != nil {
 				return err
 			}
 		}

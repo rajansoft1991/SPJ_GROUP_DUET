@@ -375,7 +375,7 @@ func (h *Handler) approveChallan(w http.ResponseWriter, r *http.Request) {
 		}
 		if !open {
 			for _, n := range grouped {
-				msg, err := stock.MakerShort(q.ctx, tx, branch, n.item, n.godown, n.maker, n.pack, n.qty)
+				msg, err := stock.MakerShort(q.ctx, tx, branch, n.item, n.godown, n.maker, n.pack, n.qty, day)
 				if err != nil {
 					return err
 				}
@@ -578,7 +578,7 @@ func checkChallanBill(q *req, tx pgx.Tx, invoice, branch uuid.UUID) error {
 	return nil
 }
 
-func checkInvoiceMakers(q *req, tx pgx.Tx, invoice, branch uuid.UUID) error {
+func checkInvoiceMakers(q *req, tx pgx.Tx, invoice, branch uuid.UUID, on time.Time) error {
 	rows, err := tx.Query(q.ctx, `
 		SELECT l.item_id, (l.quantity * 1000)::bigint, l.godown_id, l.manufacturer_id, l.packing_size_id
 		  FROM sales_invoice_lines l
@@ -611,7 +611,7 @@ func checkInvoiceMakers(q *req, tx pgx.Tx, invoice, branch uuid.UUID) error {
 		return err
 	}
 	for _, n := range grouped {
-		msg, err := stock.MakerShort(q.ctx, tx, branch, n.item, n.godown, n.maker, n.pack, n.qty)
+		msg, err := stock.MakerShort(q.ctx, tx, branch, n.item, n.godown, n.maker, n.pack, n.qty, on)
 		if err != nil {
 			return err
 		}

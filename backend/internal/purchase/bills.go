@@ -766,7 +766,7 @@ func (h *Handler) cancelBill(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
-		if err := checkBillMakers(q, tx, id, s.branch); err != nil {
+		if err := checkBillMakers(q, tx, id, s.branch, s.date); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE purchase_bills SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(),
@@ -790,7 +790,7 @@ func (h *Handler) cancelBill(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func checkBillMakers(q *req, tx pgx.Tx, bill, branch uuid.UUID) error {
+func checkBillMakers(q *req, tx pgx.Tx, bill, branch uuid.UUID, on time.Time) error {
 	rows, err := tx.Query(q.ctx, `
 		SELECT item_id, (quantity * 1000)::bigint, manufacturer_id, packing_size_id
 		  FROM purchase_bill_lines WHERE bill_id = $1`, bill)
@@ -826,7 +826,7 @@ func checkBillMakers(q *req, tx pgx.Tx, bill, branch uuid.UUID) error {
 		return err
 	}
 	for _, n := range grouped {
-		msg, err := stock.MakerShort(q.ctx, tx, branch, n.item, nil, n.maker, n.pack, n.qty)
+		msg, err := stock.MakerShort(q.ctx, tx, branch, n.item, nil, n.maker, n.pack, n.qty, on)
 		if err != nil {
 			return err
 		}

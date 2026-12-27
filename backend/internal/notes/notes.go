@@ -575,7 +575,7 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 				if err != nil {
 					return issueErr(err)
 				}
-				if err := stock.NoteMakersShort(q.ctx, tx, id, s.branch); err != nil {
+				if err := stock.NoteMakersShort(q.ctx, tx, id, s.branch, s.date); err != nil {
 					return issueErr(err)
 				}
 			}
@@ -666,7 +666,7 @@ func (h *Handler) cancel(k *kind) http.HandlerFunc {
 				if err != nil {
 					return issueErr(err)
 				}
-				if err := stock.NoteMakersShort(q.ctx, tx, id, s.branch); err != nil {
+				if err := stock.NoteMakersShort(q.ctx, tx, id, s.branch, s.date); err != nil {
 					return issueErr(err)
 				}
 			}

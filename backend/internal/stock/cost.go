@@ -64,6 +64,7 @@ type Move struct {
 	Value                 int64
 	how                   how
 	refQty, refValue      int64 // howReturnIn: the invoice's quantity and cost for the line
+	Maker, Pack           *uuid.UUID
 }
 
 // collect reads moves from a query returning: company, branch, item, date, document number, line,
@@ -449,8 +450,23 @@ func writeMovesOnly(ctx context.Context, tx pgx.Tx, docType string, docID, userI
 		return nil, err
 	}
 	moves = value(moves, pos)
+	if err := stampMakers(ctx, tx, docType, docID, moves, reversal); err != nil {
+		return nil, err
+	}
+	ready, err := makerReady(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	b := &pgx.Batch{}
 	for _, m := range moves {
+		if ready {
+			b.Queue(`
+			INSERT INTO stock_moves (company_id, branch_id, item_id, move_date, doc_type, doc_id, doc_no, line_no,
+			                         qty, rate, value, narration, reversal, created_by, manufacturer_id, packing_size_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::bigint / 1000.0, $10::bigint / 100.0, $11::bigint / 100.0, $12, $13, $14, $15, $16)`,
+				m.Company, m.Branch, m.Item, m.Date, docType, docID, m.DocNo, m.LineNo, m.Qty, rateOf(m), m.Value, m.Narration, reversal, userID, m.Maker, m.Pack)
+			continue
+		}
 		b.Queue(`
 			INSERT INTO stock_moves (company_id, branch_id, item_id, move_date, doc_type, doc_id, doc_no, line_no,
 			                         qty, rate, value, narration, reversal, created_by)
