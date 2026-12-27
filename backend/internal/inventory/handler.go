@@ -81,6 +81,14 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resLedger, authz.Download)).Get("/stock/export", h.exportStock)
 		r.With(authz.Require(resLedger, authz.View)).Get("/stock/items", h.lookupLedgerItems)
 		r.With(authz.Require(resLedger, authz.View)).Get("/stock/layers", h.stockLayers)
+		r.With(authz.Require(resLedger, authz.View)).Get("/product-stock", h.productStock)
+		r.With(authz.Require(resLedger, authz.View)).Get("/godown-stock", h.godownStock)
+		r.With(authz.Require("inventory.stock_transfer", authz.View)).Get("/godown-transfers", h.listGodownTransfers)
+		r.With(authz.Require("inventory.stock_transfer", authz.Create)).Post("/godown-transfers", h.createGodownTransfer)
+		r.With(authz.Require("inventory.stock_transfer", authz.Read)).Get("/godown-transfers/{transferID}", h.getGodownTransfer)
+		r.With(authz.Require("inventory.stock_transfer", authz.Approve)).Post("/godown-transfers/{transferID}/approve", h.approveGodownTransfer)
+		r.With(authz.Require("inventory.stock_adjustment", authz.Create)).Post("/pack-conversions", h.confirmPackConversion)
+		r.With(authz.Require(resLedger, authz.View)).Get("/pack-conversions", h.listPackConversions)
 		r.With(authz.Require(resLedger, authz.View)).Get("/ledger", h.ledger)
 		r.With(authz.Require(resLedger, authz.Download)).Get("/ledger/export", h.exportLedger)
 
@@ -275,6 +283,7 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ce *clientError
 	var locked *ledger.LockedError
 	var yearErr *ledger.YearError
+	var closed *ledger.ClosedError
 	switch {
 	case opscope.Write(w, err):
 		return
@@ -284,6 +293,8 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		} else {
 			httpx.Fail(w, ce.status, ce.code, ce.message)
 		}
+	case errors.As(err, &closed):
+		httpx.Fail(w, http.StatusConflict, "ledger_closed", closed.Error())
 	case errors.As(err, &locked): // the date is in a closed financial year
 		httpx.Fail(w, http.StatusConflict, "period_closed", locked.Error())
 	case errors.As(err, &yearErr):

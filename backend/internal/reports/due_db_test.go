@@ -259,8 +259,11 @@ func TestReceivableAndPayableAgeing(t *testing.T) {
 			t.Fatalf("buckets %q: %d %s", bad, st, b)
 		}
 	}
-	if st, _, b := w.get("sales", "/reports/receivable-ageing?asOf=2020-01-01"); st != 422 || !strings.Contains(b, "asOf") {
+	if st, out, b := w.get("sales", "/reports/receivable-ageing?asOf=2020-01-01"); st != 200 || out["asOf"] != "2020-01-01" {
 		t.Fatalf("earlier as-on date: %d %s", st, b)
+	}
+	if st, _, b := w.get("sales", "/reports/receivable-ageing?asOf="+ago(-1)); st != 422 || !strings.Contains(b, "asOf") {
+		t.Fatalf("future as-on date: %d %s", st, b)
 	}
 	t.Log("view-only buckets 10,20 regroup the same bills; the next request shows the default; buckets with a gap, overlap, zero, words, too many or past 3650 days are refused")
 
@@ -304,5 +307,36 @@ func TestReceivableAndPayableAgeing(t *testing.T) {
 	var audited int
 	if err := w.pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE company_id = $1 AND action = 'reports.exported'`, w.company).Scan(&audited); err != nil || audited != 1 {
 		t.Fatalf("export audit: %d %v", audited, err)
+	}
+}
+
+// TestAgeingAsOfIgnoresLaterReceipt: a receipt dated today does not change yesterday's open balance.
+func TestAgeingAsOfIgnoresLaterReceipt(t *testing.T) {
+	w := newDueWorld(t)
+	inv := w.invoice("sales_invoices", 10, 5, "300.00", "0")
+	w.payment("receipt", "customer", w.customer, "100.00", inv, "sales.invoice", "100.00")
+	w.sql(`UPDATE sales_invoices SET amount_paid = 100 WHERE id = $1`, inv)
+	var pay uuid.UUID
+	if err := w.pool.QueryRow(context.Background(), `SELECT id FROM payments WHERE company_id = $1`, w.company).Scan(&pay); err != nil {
+		t.Fatal(err)
+	}
+	w.sql(`INSERT INTO payment_allocation_events (company_id, payment_id, doc_type, doc_id, amount, direction, effective_on)
+		VALUES ($1, $2, 'sales.invoice', $3, 100, 1, $4::date)`, w.company, pay, inv, ago(0))
+
+	st, out, body := w.get("sales", "/reports/receivable-ageing?asOf="+ago(1)+"&party="+w.customer.String())
+	if st != 200 {
+		t.Fatalf("yesterday: %d %s", st, body)
+	}
+	bills := out["bills"].([]any)
+	if len(bills) != 1 || bills[0].(map[string]any)["balance"] != "300.00" {
+		t.Fatalf("yesterday balance: %s", body)
+	}
+	st, out, body = w.get("sales", "/reports/receivable-ageing?party="+w.customer.String())
+	if st != 200 {
+		t.Fatalf("today: %d %s", st, body)
+	}
+	bills = out["bills"].([]any)
+	if len(bills) != 1 || bills[0].(map[string]any)["balance"] != "200.00" {
+		t.Fatalf("today balance: %s", body)
 	}
 }

@@ -152,7 +152,7 @@ func TestVATBeforeGSTAndGSTFromJuly2017(t *testing.T) {
 			"branchId": br.String(), "customerId": cust, "invoiceDate": day, "dueDate": day,
 			"lines": []map[string]any{{"itemId": item, "description": "Synthetic item", "hsn": "8418", "unit": "NOS", "quantity": "1", "rate": "100", "gstRate": "18"}},
 		}), "id")
-		must(http.StatusOK, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{"version": 1, "overrideNegativeStock": true})
+		must(http.StatusOK, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{"version": 1})
 		var got map[string]any
 		if err := json.Unmarshal(must(http.StatusOK, "GET", base+"/sales/invoices/"+id, nil), &got); err != nil {
 			t.Fatal(err)
@@ -197,7 +197,7 @@ func TestVATBeforeGSTAndGSTFromJuly2017(t *testing.T) {
 		"branchId": br.String(), "toBranchId": br2.String(), "date": "2017-06-30",
 		"lines": []map[string]any{{"itemId": item, "quantity": "1", "rate": "60"}},
 	}), "id")
-	must(http.StatusOK, "POST", base+"/inventory/transfers/"+pre+"/approve", map[string]any{"version": 1, "overrideNegativeStock": true})
+	must(http.StatusOK, "POST", base+"/inventory/transfers/"+pre+"/approve", map[string]any{"version": 1})
 	var supply string
 	if err := pool.QueryRow(ctx, `SELECT COALESCE(supply_type, '') FROM stock_docs WHERE id = $1`, pre).Scan(&supply); err != nil {
 		t.Fatal(err)

@@ -22,6 +22,7 @@ import (
 	"spjerp/internal/finance"
 	"spjerp/internal/hr"
 	"spjerp/internal/httpx"
+	"spjerp/internal/intercompany"
 	"spjerp/internal/inventory"
 	"spjerp/internal/mail"
 	"spjerp/internal/manufacturing"
@@ -40,6 +41,7 @@ import (
 	"spjerp/internal/release"
 	"spjerp/internal/reports"
 	"spjerp/internal/sales"
+	"spjerp/internal/xlsx"
 )
 
 // server is the API's router and the readiness monitor that run starts. newServer registers every
@@ -65,11 +67,13 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 	salesH := sales.NewHandler(pool, mail.New(cfg))
 	purchaseH := purchase.NewHandler(pool)
 	inventoryH := inventory.NewHandler(pool)
+	intercompanyH := intercompany.NewHandler(pool)
 	hrH := hr.NewHandler(pool)
 	manufacturingH := manufacturing.NewHandler(pool)
 	posH := pos.NewHandler(pool)
 	financeH := finance.NewHandler(pool)
 	reportsH := reports.NewHandler(pool)
+	reportsH.UseEngine(engine)
 	ordersH := orders.NewHandler(pool)
 	notesH := notes.NewHandler(pool)
 	receiptsH := receipts.NewHandler(pool)
@@ -184,11 +188,14 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 
 						r.Route("/c/{companyID}", func(r chi.Router) {
 							r.Use(engine.CompanyScope)
+							// Every CSV export can also answer as XLSX (?format=xlsx), with the same check and audit.
+							r.Use(xlsx.Middleware)
 							r.Get("/me/permissions", authzH.Permissions)
 							adminH.Routes(r)
 							salesH.Routes(r)
 							purchaseH.Routes(r)
 							inventoryH.Routes(r)
+							intercompanyH.Routes(r)
 							hrH.Routes(r)
 							manufacturingH.Routes(r)
 							posH.Routes(r)
@@ -202,12 +209,15 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 							backupH.Routes(r)
 							recycleH.Routes(r)
 							mastersH.Routes(r)
+							mastersH.PickRoutes(r) // Duet D2.4: picker options for any voucher user
 							placesH.Routes(r)
 							pumpH.Routes(r)
 						})
 						r.Route("/g/{groupID}", func(r chi.Router) {
 							r.Use(engine.GroupScope)
+							r.Use(xlsx.Middleware)
 							mastersH.GroupRoutes(r)
+							reportsH.GroupRoutes(r)
 						})
 					})
 				})

@@ -12,10 +12,10 @@ import { Field, Input } from "@/components/ui/form";
 import { Loaded, fieldErrors } from "@/components/admin/shared";
 
 /*
- * Duet D2.4: a group product's stock settings and its manufacturers with their packs. The switches
- * are off by default and change only with a reason. Whether a bill may go below zero, open a pack
- * or leave the manufacturer blank is decided at posting by the stock check, which reads them; this
- * screen never decides stock by itself.
+ * Duet D2.4: a group product's stock settings and its manufacturers with their packs. Allow Negative
+ * Stock and Allow Loose Sale are saved through the stock contract's own endpoints, which check the
+ * company and branch gates and loose stock; Manufacturer Required is the Duet switch. A new product
+ * starts at No for all three, and each change takes a reason.
  */
 
 type Maker = {
@@ -39,7 +39,7 @@ export function ProductStockDialog({ product, canEdit, onClose }: { product: Pro
 
 const SWITCHES: { key: "allowNegativeStock" | "allowLooseSale" | "manufacturerRequired"; label: string; on: string; off: string }[] = [
   { key: "allowNegativeStock", label: "Allow Negative Stock", on: "Bills may go below zero only where the company and the branch allow it too.", off: "Bills sell only the stock that is there." },
-  { key: "allowLooseSale", label: "Allow Loose Sale", on: "Loose quantity can be sold by opening real packs.", off: "Only whole packs are sold." },
+  { key: "allowLooseSale", label: "Allow Loose Sale", on: "Loose quantity can be sold by opening real packs.", off: "Only whole packs are sold. Turning it off needs zero loose stock everywhere." },
   { key: "manufacturerRequired", label: "Manufacturer Required", on: "Every stock line names the actual manufacturer.", off: "The manufacturer is optional; lines without one share an unnamed stock." },
 ];
 
@@ -49,7 +49,12 @@ function Switches({ product, canEdit }: { product: Product; canEdit: boolean }) 
   const [reason, setReason] = useState("");
   const dirty = SWITCHES.some((s) => want[s.key] !== !!product[s.key]);
   const save = useMutation({
-    mutationFn: () => call<Product>(`products/${product.id}/stock-rules`, "PUT", { ...want, reason }),
+    // Each switch goes to its own endpoint, so the stock contract's checks always run.
+    mutationFn: async () => {
+      if (want.allowNegativeStock !== !!product.allowNegativeStock) await call(`products/${product.id}/negative-stock`, "PUT", { allowNegativeStock: want.allowNegativeStock, reason });
+      if (want.allowLooseSale !== !!product.allowLooseSale) await call(`products/${product.id}/loose-sale`, "PUT", { allowLooseSale: want.allowLooseSale, reason });
+      if (want.manufacturerRequired !== !!product.manufacturerRequired) await call(`products/${product.id}/manufacturer-required`, "PUT", { manufacturerRequired: want.manufacturerRequired, reason });
+    },
     onSuccess: () => { toast.success(`${product.code} stock settings saved.`); setReason(""); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });

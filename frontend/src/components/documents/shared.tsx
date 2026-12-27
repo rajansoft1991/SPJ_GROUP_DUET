@@ -125,8 +125,10 @@ export function useDebounced<T>(value: T, ms = 300) {
   return v;
 }
 
-/** Duet D2.6 (T-standards): the row sizes a View List offers. All pages at 500, so no row is dropped. */
+/** Duet D2.6 (T-standards): the row sizes a View List offers. All is apart from them. */
 export const ROW_SIZES = [5, 10, 15, 20, 25, 50, 100, 500] as const;
+/** What the server answers as the page size of All: every row, up to this many, on one page. */
+export const ALL_ROWS = 10000;
 
 export function Pager({
   page,
@@ -140,10 +142,11 @@ export function Pager({
   total: number;
   onPage: (p: number) => void;
   /** When set, the pager offers the row sizes, All and a custom size. */
-  onPageSize?: (size: number) => void;
+  onPageSize?: (size: number | "all") => void;
 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
-  const [custom, setCustom] = useState(!ROW_SIZES.includes(pageSize as (typeof ROW_SIZES)[number]));
+  const all = pageSize === ALL_ROWS;
+  const [custom, setCustom] = useState(!all && !ROW_SIZES.includes(pageSize as (typeof ROW_SIZES)[number]));
   if (total === 0) return null;
   const from = (page - 1) * pageSize + 1;
   const to = Math.min(total, page * pageSize);
@@ -151,6 +154,7 @@ export function Pager({
     <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-2.5 text-[0.8125rem] text-muted-foreground">
       <span className="tabular-nums">
         {from}–{to} of {total}
+        {all && total > ALL_ROWS && <span className="ml-2 text-warning">All shows the first {ALL_ROWS.toLocaleString("en-IN")} rows; narrow the filter to see the rest.</span>}
       </span>
       {onPageSize && (
         <span className="flex items-center gap-2">
@@ -158,12 +162,12 @@ export function Pager({
           <select
             id="pager-rows"
             className="h-8 rounded-md border bg-background px-2"
-            value={custom ? "custom" : pageSize === 500 && total > 0 ? "500" : String(pageSize)}
+            value={custom ? "custom" : all ? "all" : String(pageSize)}
             onChange={(e) => {
               const v = e.target.value;
               if (v === "custom") return setCustom(true);
               setCustom(false);
-              onPageSize(v === "all" ? 500 : Number(v));
+              onPageSize(v === "all" ? "all" : Number(v));
             }}
           >
             {ROW_SIZES.map((n) => (
@@ -171,7 +175,7 @@ export function Pager({
                 {n}
               </option>
             ))}
-            <option value="all">All (500 a page)</option>
+            <option value="all">All</option>
             <option value="custom">Custom</option>
           </select>
           {custom && (
@@ -228,6 +232,7 @@ export function Lookup<T extends { id: string }>({
   className,
   ariaLabel,
   autoFocus,
+  disabled,
 }: {
   module: DocumentModule;
   /** Not tied to the working branch (an entry form that passes its own branch in the path). */
@@ -245,6 +250,8 @@ export function Lookup<T extends { id: string }>({
   className?: string;
   ariaLabel?: string;
   autoFocus?: boolean;
+  /** Read only, as on a line that bills a delivery challan line. */
+  disabled?: boolean;
 }) {
   const [own, setOwn] = useState("");
   const value = controlled ?? own;
@@ -265,6 +272,7 @@ export function Lookup<T extends { id: string }>({
   return (
     <div className="relative">
       <Input
+        disabled={disabled}
         id={id}
         role="combobox"
         aria-label={ariaLabel}

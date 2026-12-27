@@ -240,7 +240,7 @@ describe("Parties", () => {
     server.on("GET", /\/masters\/parties\?/, list(EDIT, [party()]));
     server.on("GET", /\/parties\/p1\/details$/, {
       identity: { website: null, tan: null, panCheck: "not_checked", panCheckSource: null, panCheckDate: null },
-      addresses: [], attachments: [], can: { edit: true, download: true },
+      addresses: [], can: { edit: true, download: true },
       contacts: [{ id: "c1", purpose: "main", name: "Ramesh Kumar", designation: "Owner", mobile1: "9876543210", mobile2: "9123456780", mobile3: null, mobile4: null,
         whatsapp: "9988776655", landline: null, countryCode: "91", email: "ramesh@example.com", version: 1 }],
     });

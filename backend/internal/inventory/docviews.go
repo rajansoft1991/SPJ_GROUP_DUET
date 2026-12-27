@@ -32,6 +32,9 @@ type docLineView struct {
 	IGST     string    `json:"igst"`
 	Note     string    `json:"note"`
 	OnHand   *string   `json:"onHand"` // drafts: stock at the (sending) branch now
+	// Duet D2.4: kept on reopen.
+	ManufacturerID *uuid.UUID `json:"manufacturerId"`
+	PackID         *uuid.UUID `json:"packId"`
 }
 
 type docView struct {
@@ -118,14 +121,14 @@ func (d *docs) load(q *req, tx pgx.Tx, id uuid.UUID) (*docView, error) {
 	}
 	rows, err := tx.Query(q.ctx, `
 		SELECT l.item_id, i.code, i.name, COALESCE(l.hsn_code, i.hsn_code), i.unit, l.qty::text, l.rate::text, l.value::text,
-		       l.gst_rate::text, l.igst::text, COALESCE(l.note, '')
+		       l.gst_rate::text, l.igst::text, COALESCE(l.note, ''), l.manufacturer_id, l.packing_size_id
 		  FROM stock_doc_lines l JOIN items i ON i.id = l.item_id WHERE l.doc_id = $1 ORDER BY l.line_no`, id)
 	if err != nil {
 		return nil, err
 	}
 	v.Lines, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (docLineView, error) {
 		var l docLineView
-		err := row.Scan(&l.ItemID, &l.Code, &l.Name, &l.HSN, &l.Unit, &l.Quantity, &l.Rate, &l.Value, &l.GSTRate, &l.IGST, &l.Note)
+		err := row.Scan(&l.ItemID, &l.Code, &l.Name, &l.HSN, &l.Unit, &l.Quantity, &l.Rate, &l.Value, &l.GSTRate, &l.IGST, &l.Note, &l.ManufacturerID, &l.PackID)
 		return l, err
 	})
 	if err != nil {

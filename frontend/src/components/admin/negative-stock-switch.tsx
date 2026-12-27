@@ -13,7 +13,8 @@ import { Field, Input } from "@/components/ui/form";
 /*
  * Duet D2.4: the company's and each branch's Allow Negative Stock switch, off by default. Negative
  * stock can be eligible only where the product, the company and the branch all allow it; the stock
- * check at posting decides. Every change needs a reason and is audited.
+ * check at posting decides. The switches are the stock contract's own endpoints (#122); every change
+ * needs a reason and is audited.
  */
 
 function ReasonDialog({ title, effect, pending, onCancel, onConfirm }: { title: string; effect: string; pending: boolean; onCancel: () => void; onConfirm: (reason: string) => void }) {
@@ -36,7 +37,7 @@ export function CompanyNegativeStockCard({ s }: { s: CompanySettings }) {
   const [asking, setAsking] = useState(false);
   const { call, refresh } = useAdminCall();
   const save = useMutation({
-    mutationFn: (reason: string) => call("company/allow-negative-stock", "PUT", { allow: !on, reason }),
+    mutationFn: (reason: string) => call("company/negative-stock-allowed", "PUT", { enabled: !on, reason }),
     onSuccess: () => { toast.success(on ? "Negative stock is no longer allowed in this company." : "This company now allows negative stock where its branch and product also allow it."); setAsking(false); refresh(true); },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -61,7 +62,7 @@ export function BranchNegativeStockButton({ b }: { b: BranchRow }) {
   const [asking, setAsking] = useState(false);
   const { call, refresh } = useAdminCall();
   const save = useMutation({
-    mutationFn: (reason: string) => call(`branches/${b.id}/allow-negative-stock`, "PUT", { allow: !on, reason }),
+    mutationFn: (reason: string) => call(`branches/${b.id}/negative-stock-allowed`, "PUT", { enabled: !on, reason }),
     onSuccess: () => { toast.success(on ? `${b.name} no longer allows negative stock.` : `${b.name} now allows negative stock where the company and product allow it.`); setAsking(false); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });

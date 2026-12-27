@@ -7,7 +7,7 @@ database built from main once D2 and D3 are merged.
 
 ## How to run
 
-1. Fresh database from main: `goose up` to the newest migration (00096 after D3).
+1. Fresh database from main: `goose up` to the newest migration (00103 after D3).
 2. Backend: `go test ./...` with `TEST_DATABASE_URL` pointing at an empty synthetic database.
    Readiness, backup and dbroles suites need their own environment (see docs/OPERATIONS.md).
 3. Frontend: `npm ci && npx vitest run && npx tsc --noEmit && npx eslint .`

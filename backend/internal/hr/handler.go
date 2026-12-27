@@ -55,6 +55,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resEmployee, authz.Import)).Post("/employees/import", h.importEmployees)
 		r.With(authz.Require(resEmployee, authz.Read)).Get("/employees/{employeeID}", h.getEmployee)
 		r.With(authz.Require(resEmployee, authz.Edit)).Put("/employees/{employeeID}", h.updateEmployee)
+		r.With(authz.Require(resEmployee, authz.Edit)).Post("/employees/{employeeID}/attachments", h.uploadEmployeeAttachment)
+		r.With(authz.Require(resEmployee, authz.View), authz.ProtectDownload).Get("/employees/{employeeID}/attachments/{attachmentID}", h.downloadEmployeeAttachment)
 
 		r.With(authz.Require(resAttendance, authz.View)).Get("/attendance", h.dayAttendance)
 		r.With(requireAny(resAttendance, authz.Create, authz.Edit)).Put("/attendance", h.markAttendance)
@@ -233,6 +235,7 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ce *clientError
 	var locked *ledger.LockedError
 	var yearErr *ledger.YearError
+	var closed *ledger.ClosedError
 	switch {
 	case opscope.Write(w, err):
 		return
@@ -242,6 +245,8 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		} else {
 			httpx.Fail(w, ce.status, ce.code, ce.message)
 		}
+	case errors.As(err, &closed):
+		httpx.Fail(w, http.StatusConflict, "ledger_closed", closed.Error())
 	case errors.As(err, &locked):
 		httpx.Fail(w, http.StatusConflict, "period_closed", locked.Error())
 	case errors.As(err, &yearErr):

@@ -93,3 +93,56 @@ func TestGroupLedgersNarrowing(t *testing.T) {
 		t.Fatalf("scope audit: %d", n)
 	}
 }
+
+// TestGroupLedgerPosting is the Duet D2.6 posting proof: a common ledger has its own account in each
+// company by default; once the company closes it, a journal on it is refused on create and a draft
+// saved while it was open is refused on approve; a posted entry stays in the ledger and its cancel
+// still goes through; reopening lets entries in again.
+func TestGroupLedgerPosting(t *testing.T) {
+	w := newBillingWorld(t, "finance")
+	base := w.base + "/masters/ledgers"
+	rent := w.field(w.must(201, "POST", base, map[string]any{"code": "RENTX", "name": "Shop rent", "groupCode": "indirect_expenses", "kind": "common"}), "id")
+	var rentAcc uuid.UUID
+	if err := w.pool.QueryRow(t.Context(), `SELECT id FROM accounts WHERE company_id = $1 AND group_ledger_id = $2`, w.co, rent).Scan(&rentAcc); err != nil {
+		t.Fatalf("common ledger has no company account by default: %v", err)
+	}
+	cash := uuid.New()
+	w.run(`INSERT INTO accounts (id, company_id, code, name, group_code, nature) VALUES ($1, $2, '1198', 'Ledger test cash', 'cash_bank', 'asset')`, cash, w.co)
+	journal := func(amount string) map[string]any {
+		return map[string]any{"branchId": w.br.String(), "date": w.day, "narration": "Synthetic rent",
+			"lines": []map[string]any{{"accountId": rentAcc.String(), "debit": amount}, {"accountId": cash.String(), "credit": amount}}}
+	}
+	approve := func(id string) (int, []byte) {
+		return w.call("POST", w.base+"/finance/journals/"+id+"/approve", map[string]any{})
+	}
+	// Open by default: a journal posts.
+	posted := w.field(w.must(201, "POST", w.base+"/finance/journals", journal("500.00")), "id")
+	if st, b := approve(posted); st != 200 {
+		t.Fatalf("approve on open ledger: %d %s", st, b)
+	}
+	draft := w.field(w.must(201, "POST", w.base+"/finance/journals", journal("300.00")), "id")
+	// The company closes the ledger.
+	w.must(200, "PUT", base+"/"+rent+"/scope", map[string]any{"enabled": false, "reason": "Rent booked at head office only"})
+	if st, b := w.call("POST", w.base+"/finance/journals", journal("200.00")); st != 409 || !strings.Contains(string(b), "ledger_closed") {
+		t.Fatalf("create on closed ledger: %d %s", st, b)
+	}
+	if st, b := approve(draft); st != 409 || !strings.Contains(string(b), "ledger_closed") {
+		t.Fatalf("approve old draft on closed ledger: %d %s", st, b)
+	}
+	// The posted entry stays and its cancel goes through.
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id WHERE l.account_id = '%s' AND e.status = 'posted'`, rentAcc)); n != 1 {
+		t.Fatalf("posted rent lines: %d", n)
+	}
+	w.must(204, "POST", w.base+"/finance/journals/"+posted+"/cancel", map[string]any{"reason": "Booked twice"})
+	// Reopened: the old draft posts.
+	w.must(200, "PUT", base+"/"+rent+"/scope", map[string]any{"enabled": true, "reason": "Branch pays its own rent again"})
+	if st, b := approve(draft); st != 200 {
+		t.Fatalf("approve after reopening: %d %s", st, b)
+	}
+	// Each company keeps its own account: a second company of the group gets one too.
+	co2 := uuid.New()
+	insertCompany(t, w.pool, co2, w.g, "GLC2", "Second synthetic company", uuid.Nil)
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM accounts WHERE company_id = '%s' AND group_ledger_id = '%s'`, co2, rent)); n != 1 {
+		t.Fatalf("new company account: %d", n)
+	}
+}

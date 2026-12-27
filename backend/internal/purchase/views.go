@@ -36,6 +36,9 @@ type lineView struct {
 	Total       string     `json:"total"`
 	// The goods receipt line this line bills, on a bill made from a receipt.
 	ReceiptLineNo *int `json:"receiptLineNo,omitempty"`
+	// Duet D2.4: kept on reopen.
+	ManufacturerID *uuid.UUID `json:"manufacturerId"`
+	PackID         *uuid.UUID `json:"packId"`
 }
 
 // receiptRef is the goods receipt a bill was made from.
@@ -142,7 +145,7 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 	}
 	rows, err := tx.Query(q.ctx, `
 		SELECT item_id, description, hsn_code, quantity::text, unit, rate::text, discount_pct::text, taxable::text,
-		       gst_rate::text, cgst::text, sgst::text, igst::text, total::text, receipt_line_no
+		       gst_rate::text, cgst::text, sgst::text, igst::text, total::text, receipt_line_no, manufacturer_id, packing_size_id
 		  FROM purchase_bill_lines WHERE bill_id = $1 ORDER BY line_no`, id)
 	if err != nil {
 		return nil, err
@@ -150,7 +153,7 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 	v.Lines, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (lineView, error) {
 		var l lineView
 		err := row.Scan(&l.ItemID, &l.Description, &l.HSN, &l.Quantity, &l.Unit, &l.Rate, &l.DiscountPct, &l.Taxable,
-			&l.GSTRate, &l.CGST, &l.SGST, &l.IGST, &l.Total, &l.ReceiptLineNo)
+			&l.GSTRate, &l.CGST, &l.SGST, &l.IGST, &l.Total, &l.ReceiptLineNo, &l.ManufacturerID, &l.PackID)
 		return l, err
 	})
 	if err != nil {

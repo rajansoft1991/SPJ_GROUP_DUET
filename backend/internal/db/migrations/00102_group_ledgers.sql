@@ -7,8 +7,11 @@
 --     chosen list. A chosen list never takes in a branch added later. A closed company wins over
 --     any branch. Every change keeps a reason, who and when.
 --   * Open or closed never grants access, and never touches a past entry, report or settlement.
---     The company account that postings use is linked to the group ledger once, keeping its own
---     balances; required system accounts stay company accounts with their system key.
+--     Each company has its own account for a group ledger, keeping its own balances: made for every
+--     company when a common ledger is created, and for a new company when it is created. Required
+--     system accounts stay company accounts with their system key and are never linked.
+--   * The posting contract (#122) holds create, edit and approve of an entry on a closed ledger,
+--     reading group_ledger_open; a cancel still reverses what was posted.
 -- +goose Up
 CREATE TABLE group_ledgers (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -60,16 +63,93 @@ ALTER TABLE accounts ADD COLUMN group_ledger_id uuid REFERENCES group_ledgers(id
 CREATE UNIQUE INDEX accounts_group_ledger_key ON accounts (company_id, group_ledger_id) WHERE group_ledger_id IS NOT NULL;
 
 -- Whether a group ledger is open for new entries at a branch of a company. Reports and past
--- entries never ask. The posting check reads it through the ledger contract.
+-- entries never ask. An entry with no branch is open only where the company opened the ledger for
+-- all its branches (or never narrowed a common one).
 -- +goose StatementBegin
 CREATE FUNCTION group_ledger_open(p_company uuid, p_branch uuid, p_ledger uuid) RETURNS boolean LANGUAGE sql STABLE AS $f$
   SELECT l.is_active AND COALESCE(
-    (SELECT s.enabled AND (s.branch_mode = 'all' OR p_branch = ANY (s.branch_ids))
+    (SELECT s.enabled AND (s.branch_mode = 'all' OR (p_branch IS NOT NULL AND p_branch = ANY (s.branch_ids)))
        FROM company_ledger_scopes s WHERE s.company_id = p_company AND s.group_ledger_id = l.id),
     l.kind = 'common')
     FROM group_ledgers l WHERE l.id = p_ledger
 $f$;
 -- +goose StatementEnd
+
+-- Every company of the group gets its own account for a common ledger as soon as the ledger exists
+-- (and a company created later gets one for each common ledger), so a common ledger is usable by
+-- default and each company keeps its own balances. An unlinked account with the same code and
+-- group, and no system key, is taken; otherwise a new one is made. A clash (same code in another
+-- group, or a system account) is left for the company admin to settle in the ledger's scope.
+-- +goose StatementBegin
+CREATE FUNCTION d26_link_ledger(p_company uuid, p_ledger uuid) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $f$
+DECLARE session_companies text := current_setting('app.company_ids', true);
+DECLARE session_branches text := current_setting('app.branch_ids', true);
+DECLARE l group_ledgers;
+DECLARE acc accounts;
+BEGIN
+  SELECT * INTO l FROM group_ledgers WHERE id = p_ledger;
+  IF NOT FOUND OR NOT EXISTS (SELECT 1 FROM companies WHERE id = p_company AND group_id = l.group_id) THEN
+    RETURN;
+  END IF;
+  PERFORM set_config('app.company_ids', '{' || p_company::text || '}', true);
+  PERFORM set_config('app.branch_ids', '', true);
+  IF NOT EXISTS (SELECT 1 FROM accounts WHERE company_id = p_company AND group_ledger_id = p_ledger) THEN
+    SELECT * INTO acc FROM accounts WHERE company_id = p_company AND upper(code) = upper(l.code) FOR UPDATE;
+    IF NOT FOUND THEN
+      INSERT INTO accounts (id, company_id, code, name, group_code, nature, group_ledger_id)
+      VALUES (gen_random_uuid(), p_company, l.code, l.name, l.group_code,
+              CASE WHEN l.group_code IN ('sales', 'other_income') THEN 'income' ELSE 'expense' END, l.id);
+    ELSIF acc.group_ledger_id IS NULL AND acc.system_key IS NULL AND acc.group_code = l.group_code THEN
+      UPDATE accounts SET group_ledger_id = l.id WHERE id = acc.id;
+    END IF;
+  END IF;
+  PERFORM set_config('app.company_ids', COALESCE(session_companies, ''), true);
+  PERFORM set_config('app.branch_ids', COALESCE(session_branches, ''), true);
+END
+$f$;
+-- +goose StatementEnd
+REVOKE ALL ON FUNCTION d26_link_ledger(uuid, uuid) FROM PUBLIC;
+
+-- +goose StatementBegin
+CREATE FUNCTION d26_common_ledger_accounts() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $f$
+DECLARE c uuid;
+BEGIN
+  IF NEW.kind = 'common' AND NEW.is_active THEN
+    FOR c IN SELECT id FROM companies WHERE group_id = NEW.group_id LOOP
+      PERFORM d26_link_ledger(c, NEW.id);
+    END LOOP;
+  END IF;
+  RETURN NULL;
+END
+$f$;
+-- +goose StatementEnd
+CREATE TRIGGER d26_common_ledger_accounts AFTER INSERT OR UPDATE OF kind, is_active ON group_ledgers
+  FOR EACH ROW EXECUTE FUNCTION d26_common_ledger_accounts();
+
+-- +goose StatementBegin
+CREATE FUNCTION d26_new_company_ledgers() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $f$
+DECLARE session_companies text := current_setting('app.company_ids', true);
+DECLARE l uuid;
+DECLARE list uuid[];
+BEGIN
+  -- Read the group's common ledgers under the new company, then link each.
+  PERFORM set_config('app.company_ids', '{' || NEW.id::text || '}', true);
+  SELECT array_agg(id) INTO list FROM group_ledgers WHERE group_id = NEW.group_id AND kind = 'common' AND is_active;
+  PERFORM set_config('app.company_ids', COALESCE(session_companies, ''), true);
+  FOREACH l IN ARRAY COALESCE(list, '{}') LOOP
+    PERFORM d26_link_ledger(NEW.id, l);
+  END LOOP;
+  RETURN NULL;
+END
+$f$;
+-- +goose StatementEnd
+CREATE TRIGGER d26_new_company_ledgers AFTER INSERT ON companies
+  FOR EACH ROW EXECUTE FUNCTION d26_new_company_ledgers();
+
+-- The hold on new entries that use a closed group ledger is the posting contract's own
+-- (ledger.HoldClosedLedgers, #122): journals, payments and the posting engine call it with
+-- group_ledger_open above. No second hold is kept here.
 
 INSERT INTO resources (module_id, code, name, sort_order)
 SELECT m.id, 'master.ledger', 'Group ledgers (group master)', 28 FROM modules m WHERE m.code = 'admin';
@@ -81,6 +161,11 @@ DELETE FROM role_permissions WHERE resource_id = (SELECT id FROM resources WHERE
 DELETE FROM user_permission_overrides WHERE resource_id = (SELECT id FROM resources WHERE code = 'master.ledger');
 DELETE FROM resource_actions WHERE resource_id = (SELECT id FROM resources WHERE code = 'master.ledger');
 DELETE FROM resources WHERE code = 'master.ledger';
+DROP TRIGGER d26_new_company_ledgers ON companies;
+DROP FUNCTION d26_new_company_ledgers();
+DROP TRIGGER d26_common_ledger_accounts ON group_ledgers;
+DROP FUNCTION d26_common_ledger_accounts();
+DROP FUNCTION d26_link_ledger(uuid, uuid);
 DROP FUNCTION group_ledger_open(uuid, uuid, uuid);
 DROP INDEX accounts_group_ledger_key;
 ALTER TABLE accounts DROP COLUMN group_ledger_id;

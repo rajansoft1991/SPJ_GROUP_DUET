@@ -4,8 +4,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowRight, PackageSearch, Plus, RotateCw, Trash2 } from "lucide-react";
+import { ArrowRight, Boxes, PackageSearch, Plus, RotateCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { StockPicker } from "@/components/stockpick/stock-picker";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { can } from "@/lib/permissions";
 import {
@@ -110,6 +111,8 @@ type LineDraft = {
   quantity: string;
   rate: string;
   note: string;
+  manufacturerId?: string | null;
+  packId?: string | null;
 };
 
 let lineSeq = 0;
@@ -153,6 +156,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
       return {
         key: newKey(), itemId: l.itemId, code: l.code, name: l.name, unit: l.unit, onHand: l.onHand,
         direction: out ? "out" : "in", quantity: formatQty(out ? l.quantity.slice(1) : l.quantity).replaceAll(",", ""), rate: l.rate, note: l.note,
+        manufacturerId: l.manufacturerId ?? null, packId: l.packId ?? null,
       };
     }),
   );
@@ -170,6 +174,7 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
   const opening = reason === "opening";
 
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  const [picking, setPicking] = useState(false);
   /** Removes stock: an adjustment line marked Remove (opening stock only adds). */
   const removes = (l: LineDraft) => !transfer && !opening && l.direction === "out";
   const signed = (l: LineDraft) => {
@@ -213,6 +218,8 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
       quantity: removes(l) ? `-${l.quantity.trim()}` : l.quantity,
       rate: transfer ? "" : l.rate,
       note: l.note,
+      manufacturerId: l.manufacturerId ?? null,
+      packId: l.packId ?? null,
     })),
   };
 
@@ -374,8 +381,33 @@ function DocForm({ kind, options, doc, onReload }: { kind: StockDocKind; options
                 ? `Goods only. Stock shown is at ${from?.name ?? "the branch"}; the rate values the change, and defaults to the purchase price.`
                 : `Goods only. Stock shown is at ${from?.name ?? "the branch"}.`
           }
+          action={
+            transfer ? (
+              <Button type="button" variant="outline" size="sm" disabled={!branchId} onClick={() => setPicking(true)}>
+                <Boxes />
+                Pick from stock
+              </Button>
+            ) : undefined
+          }
         />
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
+        {picking && branchId && (
+          <StockPicker
+            branchId={branchId}
+            asOf={date}
+            purpose="transfer"
+            onClose={() => setPicking(false)}
+            onPick={(p) => {
+              // Duet D2.5: a transfer takes only stock that is there (Cursor's product-stock read).
+              setLines((ls) => [
+                ...ls.filter((l) => l.itemId),
+                { key: newKey(), itemId: p.row.itemId, code: p.row.itemCode, name: p.row.itemName, unit: p.row.unit, onHand: p.row.quantity, direction: "out", quantity: p.quantity, rate: "", note: p.note,
+                  manufacturerId: p.manufacturerId, packId: p.packId },
+              ]);
+              setPicking(false);
+            }}
+          />
+        )}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
           <table className="w-full min-w-[52rem] text-sm">
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">

@@ -238,6 +238,9 @@ export type StockDocLine = {
   note: string;
   /** Drafts: stock at the (sending) branch now. */
   onHand: string | null;
+  /** Duet D2.4: the approved manufacturer and pack picked for the line. */
+  manufacturerId?: string | null;
+  packId?: string | null;
 };
 
 export type StockDoc = {

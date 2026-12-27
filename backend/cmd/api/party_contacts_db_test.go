@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -120,36 +119,15 @@ func TestPartyContactsAddressesFiles(t *testing.T) {
 		t.Fatalf("identity: %+v", idn)
 	}
 
-	// Attachments: type from the bytes, 100 KB, Aadhaar refused, reference masked, download needs the right and is private.
-	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 200)...)
-	enc := base64.StdEncoding.EncodeToString
-	if st, b := w.call("POST", base+"/attachments", map[string]any{"kind": "photo", "title": "Shop front", "content": enc([]byte("<html>x</html>"))}); st != 422 || !strings.Contains(string(b), "content") {
-		t.Fatalf("html as photo: %d %s", st, b)
+	// Photos and papers are the shared identity attachments contract (#122): the details carry none,
+	// and the old JSON upload with a kind and title is not accepted there.
+	if det := string(w.must(200, "GET", base+"/details", nil)); strings.Contains(det, `"attachments"`) {
+		t.Fatalf("details still list attachments: %s", det)
 	}
-	big := append([]byte("%PDF-"), make([]byte, 102400)...)
-	if st, b := w.call("POST", base+"/attachments", map[string]any{"kind": "other", "title": "Too big", "content": enc(big)}); st != 422 || !strings.Contains(string(b), "100 KB") {
-		t.Fatalf("over 100 KB: %d %s", st, b)
+	if st, _ := w.call("DELETE", base+"/attachments/"+uuid.NewString(), nil); st != 404 && st != 405 {
+		t.Fatalf("remove route still served: %d", st)
 	}
-	if st, _ := w.call("POST", base+"/attachments", map[string]any{"kind": "aadhaar", "title": "ID", "content": enc(png)}); st != 422 {
-		t.Fatalf("Aadhaar kind: %d", st)
-	}
-	if st, b := w.call("POST", base+"/attachments", map[string]any{"kind": "other", "title": "ID", "reference": "2345 6789 0123", "content": enc(png)}); st != 422 || !strings.Contains(string(b), "Aadhaar") {
-		t.Fatalf("Aadhaar number: %d %s", st, b)
-	}
-	att := id(w.must(201, "POST", base+"/attachments", map[string]any{"kind": "pan_card", "title": "PAN card", "reference": "ABCPD1234E", "content": enc(png)}))
-	det := string(w.must(200, "GET", base+"/details", nil))
-	if !strings.Contains(det, "••••••234E") || strings.Contains(det, "ABCPD1234E\"") && strings.Contains(det, `"reference":"ABCPD1234E"`) {
-		t.Fatalf("reference not masked: %s", det)
-	}
-	st, body := w.call("GET", base+"/attachments/"+att, nil)
-	if st != 200 || !strings.HasPrefix(string(body), "\x89PNG") {
-		t.Fatalf("download: %d", st)
-	}
-	w.must(204, "DELETE", base+"/attachments/"+att, nil)
-	if st, _ := w.call("GET", base+"/attachments/"+att, nil); st != 404 {
-		t.Fatalf("removed file still opens: %d", st)
-	}
-	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM audit_log WHERE entity = 'party' AND entity_id = '%s' AND action LIKE 'master.party_%%'`, party)); n < 7 {
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM audit_log WHERE entity = 'party' AND entity_id = '%s' AND action LIKE 'master.party_%%'`, party)); n < 4 {
 		t.Fatalf("audit rows: %d", n)
 	}
 }
