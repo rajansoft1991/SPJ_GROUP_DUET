@@ -431,7 +431,7 @@ CREATE TABLE pump_cash_lines (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id  uuid NOT NULL,
   shift_id    uuid NOT NULL,
-  kind        text NOT NULL CHECK (kind IN ('collection', 'expense', 'employee_payment', 'return', 'transfer_out', 'shortage')),
+  kind        text NOT NULL CHECK (kind IN ('collection', 'expense', 'employee_payment', 'return', 'transfer_out', 'shortage', 'excess')),  -- excess: cash over what the shift expects, in
   amount      numeric(14,2) NOT NULL CHECK (amount > 0),
   note        text NOT NULL CHECK (char_length(btrim(note)) BETWEEN 1 AND 120),
   customer_id uuid REFERENCES customers(id),   -- collection
@@ -441,7 +441,7 @@ CREATE TABLE pump_cash_lines (
   FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
   CHECK ((kind = 'collection') = (customer_id IS NOT NULL)),
   CHECK ((kind IN ('employee_payment', 'shortage')) = (employee_id IS NOT NULL)),
-  CHECK ((kind IN ('expense', 'return', 'transfer_out')) = (account_id IS NOT NULL)),
+  CHECK ((kind IN ('expense', 'return', 'transfer_out', 'excess')) = (account_id IS NOT NULL)),
   CHECK (payment_id IS NULL OR kind = 'collection')
 );
 

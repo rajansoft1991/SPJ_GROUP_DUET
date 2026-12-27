@@ -319,7 +319,7 @@ func cashLineRef(q *req, tx pgx.Tx, branch uuid.UUID, day time.Time, kind, custo
 		if err != nil {
 			return r, "", err
 		}
-	case "expense", "return", "transfer_out":
+	case "expense", "return", "transfer_out", "excess":
 		if r.account = parse(account); r.account == nil {
 			return r, "Choose the account it goes to.", nil
 		}
@@ -348,13 +348,15 @@ func cashLineRef(q *req, tx pgx.Tx, branch uuid.UUID, day time.Time, kind, custo
 			return r, name + " needs a party; enter a collection or a payment instead.", nil
 		case kind == "transfer_out" && group != "cash_bank":
 			return r, "A transfer out goes to a cash or bank account.", nil
+		case kind == "excess" && group != "other_income":
+			return r, "Cash over goes to an income account, such as cash excess.", nil
 		case kind != "transfer_out" && group == "cash_bank":
 			return r, name + " is a cash or bank account; enter a transfer out instead.", nil
 		case owner != nil && *owner != branch:
 			return r, name + " belongs to another branch.", nil
 		}
 	default:
-		return r, "Choose collection, expense, employee payment, return, transfer out or shortage.", nil
+		return r, "Choose collection, expense, employee payment, return, transfer out, shortage or cash over.", nil
 	}
 	return r, "", nil
 }

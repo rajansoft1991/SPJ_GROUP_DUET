@@ -474,7 +474,16 @@ function AddRate({ branch, tanks }: { branch: string; tanks: Setup["tanks"] }) {
   const products = [...new Map(tanks.map((t) => [t.itemId, t.item])).entries()];
   const [f, setF] = useState({ itemId: "", rate: "", from: "" });
   const add = useMutation({
-    mutationFn: () => call("rates", "POST", { branchId: branch, itemId: f.itemId, rate: f.rate, from: new Date(f.from).toISOString() }),
+    // A rate more than 10% off the one in effect is asked again before it goes in.
+    mutationFn: async () => {
+      const body = { branchId: branch, itemId: f.itemId, rate: f.rate, from: new Date(f.from).toISOString() };
+      try {
+        return await call("rates", "POST", body);
+      } catch (e) {
+        if (errorMessage(e).includes("more than 10% off") && window.confirm(errorMessage(e) + " Save it anyway?")) return call("rates", "POST", { ...body, confirm: true });
+        throw e;
+      }
+    },
     onSuccess: () => { setF({ itemId: "", rate: "", from: "" }); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -789,7 +798,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
           </>)} />
         <ListCard title="Tenders for summary and counter sales" open={open} rows={tenders} onChange={setTenders} blank={{ mode: "cash", amount: "", reference: "", salesman: "" }}
           render={(x, set) => (<>
-            <Select aria-label="Tender" value={x.mode} onChange={(e) => set({ ...x, mode: e.target.value })}><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="fleet">Fleet card</option><option value="credit">Credit</option></Select>
+            <Select aria-label="Tender" value={x.mode} onChange={(e) => set({ ...x, mode: e.target.value })}><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="fleet">Fleet card</option></Select>
             <Input aria-label="Tender amount" inputMode="decimal" value={x.amount} onChange={(e) => set({ ...x, amount: e.target.value })} />
             <Input aria-label="Tender reference" value={x.reference} onChange={(e) => set({ ...x, reference: e.target.value })} />
             <Select aria-label="Tender salesman" value={x.salesman ?? ""} onChange={(e) => set({ ...x, salesman: e.target.value })}>
@@ -992,7 +1001,7 @@ type CashRow = { kind: string; amount: string; note: string; ref: string; label:
 type CashOptions = { employees: { id: string; name: string }[]; customers: { id: string; name: string }[]; accounts: { id: string; name: string; group?: string }[] };
 
 const cashKinds: [string, string][] = [["collection", "Collection"], ["expense", "Expense"], ["employee_payment", "Paid to employee"],
-  ["return", "Return"], ["transfer_out", "Transfer out"], ["shortage", "Salesman shortage"]];
+  ["return", "Return"], ["transfer_out", "Transfer out"], ["shortage", "Salesman shortage"], ["excess", "Cash over"]];
 
 // Cash in and out of the drawer besides sales. Each line names who or what it is for, and posts
 // when the shift closes: a collection as a receipt, a shortage or employee payment to the employee,
@@ -1001,7 +1010,8 @@ function CashLines({ shift, open, rows, onChange, errors }: { shift: Shift; open
   const q = usePump<CashOptions>(`shifts/${shift.id}/cash-options`, open);
   const opts = q.data;
   const choices = (kind: string) => !opts ? [] : kind === "collection" ? opts.customers : kind === "shortage" || kind === "employee_payment" ? opts.employees
-    : kind === "transfer_out" ? opts.accounts.filter((a) => a.group === "cash_bank") : opts.accounts.filter((a) => a.group !== "cash_bank");
+    : kind === "transfer_out" ? opts.accounts.filter((a) => a.group === "cash_bank")
+    : kind === "excess" ? opts.accounts.filter((a) => a.group === "other_income") : opts.accounts.filter((a) => a.group !== "cash_bank");
   return (
     <div className="space-y-1">
       <ListCard title="Cash in and out besides sales" open={open} rows={rows} onChange={onChange}

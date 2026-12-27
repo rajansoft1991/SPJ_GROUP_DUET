@@ -543,6 +543,7 @@ func (h *Handler) createRate(w http.ResponseWriter, r *http.Request) {
 		ItemID   string    `json:"itemId"`
 		Rate     tax.Dec   `json:"rate"`
 		From     time.Time `json:"from"`
+		Confirm  bool      `json:"confirm"` // a rate more than 10% off the current one, confirmed
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -576,6 +577,16 @@ func (h *Handler) createRate(w http.ResponseWriter, r *http.Request) {
 		}
 		if last != nil && !in.From.After(*last) {
 			return fieldErrors{"from": "A rate takes effect after the last closed shift of this branch, closed " + last.In(istZone).Format("02/01/2006 15:04") + "."}
+		}
+		// A rate far from the one in effect is most often a typing mistake (9.08 for 90.80): it goes in
+		// only once confirmed.
+		var current *int64
+		if err := tx.QueryRow(q.ctx, `SELECT (rate * 100)::bigint FROM pump_rates WHERE branch_id = $1 AND item_id = $2 AND effective_from <= $3
+			ORDER BY effective_from DESC LIMIT 1`, branch, item, in.From).Scan(&current); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if current != nil && !in.Confirm && (rate*10 > *current*11 || rate*10 < *current*9) {
+			return problem(http.StatusConflict, "rate_far", fmt.Sprintf("₹%s is more than 10%% off the rate in effect, ₹%s. Check it, then confirm it.", tax.Money(rate), tax.Money(*current)))
 		}
 		if _, err := tx.Exec(q.ctx, `SAVEPOINT pump_rate`); err != nil {
 			return err

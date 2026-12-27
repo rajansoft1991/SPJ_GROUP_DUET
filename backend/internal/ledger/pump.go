@@ -60,10 +60,17 @@ func PumpShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) error 
 	e.number = fmt.Sprintf("%s/PUMP/%s/S%d", e.number, e.date.Format("20060102"), shiftNo)
 	e.source, e.sourceID = SourcePumpShift, shiftID
 	e.narration = fmt.Sprintf("Fuel station shift %d of %s: cash paid out", shiftNo, e.date.Format("02 Jan 2006"))
-	var total int64
+	var total int64 // paid out less cash over: what leaves the cash account
 	for _, l := range lines {
 		d := line{branch: b, debit: l.amount}
 		switch l.kind {
+		case "excess": // cash over what the shift expects comes in, to the income account it names
+			if l.account == nil {
+				return errors.New("ledger: a cash over line of the shift names no account")
+			}
+			e.lines = append(e.lines, line{account: *l.account, branch: b, credit: l.amount, narration: "Cash over: " + l.note})
+			total -= l.amount
+			continue
 		case "shortage":
 			d.key, d.narration = KeySalaryAdvances, "Cash shortage: "+l.employee
 		case "employee_payment":
@@ -77,7 +84,12 @@ func PumpShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) error 
 		e.lines = append(e.lines, d)
 		total += l.amount
 	}
-	e.lines = append(e.lines, line{account: *cash, branch: b, credit: total})
+	switch {
+	case total > 0:
+		e.lines = append(e.lines, line{account: *cash, branch: b, credit: total})
+	case total < 0:
+		e.lines = append(e.lines, line{account: *cash, branch: b, debit: -total})
+	}
 	return post(ctx, tx, e, userID)
 }
 

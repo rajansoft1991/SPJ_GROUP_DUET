@@ -513,7 +513,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		s.Tenders[t.Mode] += p(t.Amount, 2)
 	}
 	for _, c := range v.CashLines {
-		if c.Kind == "collection" {
+		if c.Kind == "collection" || c.Kind == "excess" {
 			s.CashIn += p(c.Amount, 2)
 		} else {
 			s.CashOut += p(c.Amount, 2)
@@ -1313,8 +1313,13 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 		for i, t := range in.Tenders {
 			key := fmt.Sprintf("tenders.%d", i)
 			a := money(t.Amount, f, key)
-			if t.Mode != "cash" && t.Mode != "upi" && t.Mode != "card" && t.Mode != "fleet" && t.Mode != "credit" || a <= 0 {
-				f[key] = "Choose cash, UPI, card or credit and the amount."
+			// Credit goes on a credit slip to the customer who owes it, never as an unnamed tender.
+			if t.Mode == "credit" {
+				f[key] = "Credit goes on a credit slip to the customer who owes it, not as a tender."
+				continue
+			}
+			if t.Mode != "cash" && t.Mode != "upi" && t.Mode != "card" && t.Mode != "fleet" || a <= 0 {
+				f[key] = "Choose cash, UPI, card or fleet card and the amount."
 				continue
 			}
 			sm, ok := salesmen.pick(t.Salesman)
@@ -1513,6 +1518,10 @@ func (h *Handler) recordDip(w http.ResponseWriter, r *http.Request) {
 			if len(ff) > 0 {
 				return ff
 			}
+		}
+		// A tank holds no more than its capacity: a dip above it is a mistake in the reading.
+		if c, err := tax.ParseFixed(capacity, tax.ScaleQty); err == nil && measured > c {
+			return fieldErrors{"measured": "Tank holds " + tax.FormatFixed(c, tax.ScaleQty) + " L; the dip reads more than that."}
 		}
 		var lastAt *time.Time
 		var last *string

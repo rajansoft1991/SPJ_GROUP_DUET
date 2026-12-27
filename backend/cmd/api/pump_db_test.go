@@ -391,6 +391,10 @@ func TestFixedPumpShift(t *testing.T) {
 	if st, b := w.call("POST", base+"/rates", map[string]any{"branchId": br, "itemId": hsd, "rate": "95", "from": time.Now().Add(-6 * time.Hour).Format(time.RFC3339)}); st != 422 || !strings.Contains(string(b), "after the last closed shift") {
 		t.Fatalf("backdated rate: %d %s", st, b)
 	}
+	// ₹9.20 for ₹92 is a typing mistake: more than 10% off goes in only once confirmed.
+	if st, b := w.call("POST", base+"/rates", map[string]any{"branchId": br, "itemId": hsd, "rate": "9.20", "from": time.Now().Format(time.RFC3339Nano)}); st != 409 || !strings.Contains(string(b), "more than 10% off") {
+		t.Fatalf("rate far off: %d %s", st, b)
+	}
 	w.must(201, "POST", base+"/rates", map[string]any{"branchId": br, "itemId": hsd, "rate": "92", "from": time.Now().Format(time.RFC3339Nano)})
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+shift2, nil), &v); err != nil || len(v.RateChanges) != 1 || v.RateChanges[0].Rate != "92.00" {
 		t.Fatalf("rate change in shift 2: %v %+v", err, v.RateChanges)
@@ -454,6 +458,12 @@ func TestFixedPumpShift(t *testing.T) {
 	if st, b := other("POST", base+"/shifts/"+shift2+"/approve", nil); st != 200 {
 		t.Fatalf("counter sale approval: %d %s", st, b)
 	}
+	// Credit goes on a slip to its customer, never as an unnamed tender.
+	body2["tenders"] = []map[string]any{{"mode": "credit", "amount": "500"}}
+	body2["version"] = v.Version
+	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "credit slip to the customer") {
+		t.Fatalf("credit tender: %d %s", st, b)
+	}
 	// Salesman B hands in the cash; a name not on the readings is refused.
 	body2["tenders"] = []map[string]any{{"mode": "cash", "amount": "5800", "salesman": "Nobody"}, {"mode": "fleet", "amount": "1000", "reference": "FC-77"}}
 	body2["version"] = v.Version
@@ -471,7 +481,19 @@ func TestFixedPumpShift(t *testing.T) {
 	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "notes and coins of") {
 		t.Fatalf("odd denomination: %d %s", st, b)
 	}
-	body2["cashCount"] = map[string]int{"500": 13, "100": 2, "50": 2}
+	// ₹100 more than expected is in the drawer: it goes to an income account as cash over.
+	var overAcc string
+	if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM accounts WHERE company_id = $1 AND group_code = 'other_income' AND is_active ORDER BY code LIMIT 1`, w.co).Scan(&overAcc); err != nil {
+		t.Fatal(err)
+	}
+	body2["cashLines"] = []map[string]any{{"kind": "excess", "amount": "100", "note": "Drawer over at close", "accountId": cashAcc}}
+	body2["version"] = v.Version
+	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "cashLines.0") {
+		t.Fatalf("cash over to the cash account: %d %s", st, b)
+	}
+	body2["cashLines"] = []map[string]any{{"kind": "excess", "amount": "100", "note": "Drawer over at close", "accountId": overAcc}}
+	body2["countedCash"] = "6900"
+	body2["cashCount"] = map[string]int{"500": 13, "100": 3, "50": 2}
 	slip["rate"] = "88.50" // the screen gives back the slip's own, discounted rate
 	body2["slips"] = []map[string]any{slip}
 	save(shift2, body2)
@@ -523,6 +545,10 @@ func TestFixedPumpShift(t *testing.T) {
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM pump_counter_sales c JOIN sales_invoices i ON i.id = c.invoice_id
 		WHERE c.shift_id = '%s' AND i.status = 'posted' AND i.total = 500 AND i.cgst + i.sgst = 76.27 AND i.amount_paid = 500`, shift2)); n != 1 {
 		t.Fatalf("counter sale invoice: %d", n)
+	}
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id
+		WHERE j.source = 'pump.shift' AND j.source_id = '%s' AND l.account_id = '%s' AND l.credit = 100`, shift2, overAcc)); n != 1 {
+		t.Fatalf("cash over posted: %d", n)
 	}
 	if h := onHand(lube); h != "18" {
 		t.Fatalf("engine oil on hand: %s", h)
@@ -615,6 +641,9 @@ func TestFixedPumpShift(t *testing.T) {
 	if st, b := w.call("POST", w.base+"/inventory/adjustments/"+recAdj+"/cancel", map[string]any{"reason": "Wrong"}); st != 409 || !strings.Contains(string(b), "tanker receipt stands on") {
 		t.Fatalf("cancel a pump adjustment from Inventory: %d %s", st, b)
 	}
+	if st, b := w.call("POST", base+"/dips", map[string]any{"tankId": t1, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "15001"}); st != 422 || !strings.Contains(string(b), "Tank holds 15000.000 L") {
+		t.Fatalf("dip above capacity: %d %s", st, b)
+	}
 	if st, b := w.call("POST", base+"/dips", map[string]any{"tankId": t1, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "1", "waterMm": "-3"}); st != 422 || !strings.Contains(string(b), "water at the bottom") {
 		t.Fatalf("negative water: %d %s", st, b)
 	}
@@ -630,6 +659,9 @@ func TestFixedPumpShift(t *testing.T) {
 	var incomeAcc string
 	if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM accounts WHERE company_id = $1 AND group_code = 'other_income' AND is_active ORDER BY code LIMIT 1`, w.co).Scan(&incomeAcc); err != nil {
 		t.Fatal(err)
+	}
+	if st, b := w.call("POST", base+"/claims/"+claim+"/recover", map[string]any{"day": today, "amount": "900", "accountId": cashAcc, "recoveryAccount": incomeAcc}); st != 422 || !strings.Contains(string(b), "was claimed") {
+		t.Fatalf("recovered more than claimed: %d %s", st, b)
 	}
 	w.must(204, "POST", base+"/claims/"+claim+"/recover", map[string]any{"day": today, "amount": "850", "accountId": cashAcc, "recoveryAccount": incomeAcc})
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM journal_entries WHERE source = 'pump.claim' AND source_id = '%s' AND status = 'posted' AND total = 850`, claim)); n != 1 {
@@ -715,6 +747,11 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatalf("settlement charges to a cash account: %d %s", st, b)
 	}
 	set["chargeAccountId"] = feeAcc
+	set["gross"] = "999999"
+	if st, b := w.call("POST", base+"/settlements", set); st != 422 || !strings.Contains(string(b), "takes no more than that") {
+		t.Fatalf("settlement above the clearing balance: %d %s", st, b)
+	}
+	set["gross"] = "1000"
 	setID := w.field(w.must(201, "POST", base+"/settlements", set), "id")
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM journal_entries j WHERE j.source = 'pump.settlement' AND j.source_id = '%s' AND j.status = 'posted' AND j.total = 1000
 		AND (SELECT count(*) FROM journal_lines l WHERE l.entry_id = j.id) = 3`, setID)); n != 1 {

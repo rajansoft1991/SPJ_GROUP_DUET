@@ -241,6 +241,13 @@ func (h *Handler) settleClaim(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, day); err != nil {
 			return err
 		}
+		var claimed int64
+		if err := tx.QueryRow(q.ctx, `SELECT (amount * 100)::bigint FROM pump_claims WHERE id = $1`, id).Scan(&claimed); err != nil {
+			return err
+		}
+		if amount > claimed {
+			return fieldErrors{"amount": "₹" + tax.Money(claimed) + " was claimed; record no more than that as recovered."}
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_claims SET status = 'recovered', recovered = $2::numeric / 100, recovered_on = $3, account_id = $4, recovery_account_id = $5,
 			closed_by = $6, closed_at = now() WHERE id = $1`, id, amount, day, acc, rec, q.p.UserID); err != nil {
 			return err

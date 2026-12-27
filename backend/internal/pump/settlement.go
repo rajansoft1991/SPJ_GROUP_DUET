@@ -109,6 +109,15 @@ func (h *Handler) createSettlement(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, day); err != nil {
 			return err
 		}
+		// A settlement takes out of the clearing account no more than the branch's tenders left in it.
+		var held int64
+		if err := tx.QueryRow(q.ctx, `SELECT (COALESCE(sum(l.debit - l.credit), 0) * 100)::bigint FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id
+			WHERE l.account_id = $1 AND l.branch_id = $2 AND j.status = 'posted' AND j.entry_date <= $3`, from, branch, day).Scan(&held); err != nil {
+			return err
+		}
+		if gross > held {
+			return fieldErrors{"gross": "The clearing account holds ₹" + tax.Money(held) + " at this branch on that day; a settlement takes no more than that."}
+		}
 		out.ID = uuid.New()
 		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_settlements (id, company_id, branch_id, day, from_account_id, to_account_id, gross, charges, charge_account_id, reference, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric / 100, $8::numeric / 100, $9, NULLIF($10, ''), $11)`,
