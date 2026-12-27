@@ -25,8 +25,9 @@ export function SessionsView() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState("25");
   const dates = resolveListDates({ range, from, to });
-  const list = usePOS<SessionsResponse>(`sessions?${new URLSearchParams({ status, branch, from: dates.from, to: dates.to, page: String(page) })}`, { keepPrevious: true });
+  const list = usePOS<SessionsResponse>(`sessions?${new URLSearchParams({ status, branch, from: dates.from, to: dates.to, page: String(page), pageSize })}`, { keepPrevious: true });
   const [opening, setOpening] = useState(false);
   const counts = list.data?.counts ?? {};
 
@@ -127,7 +128,7 @@ export function SessionsView() {
                     ))}
                   </tbody>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} onPageSize={(n) => { setPageSize(String(n)); setPage(1); }} />
               </div>
             )
           }

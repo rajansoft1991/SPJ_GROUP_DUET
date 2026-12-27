@@ -38,11 +38,12 @@ export function ReturnsView({ saleId, sessionId }: { saleId?: string; sessionId?
   // current quarter (COMMON-05).
   const [periodParams, setPeriodParams] = useState<Record<string, string>>(saleId || sessionId ? { period: "all" } : {});
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState("25");
   const period = usePeriod((k) => periodParams[k] ?? "", company.fiscalYearStart);
   const { from, to } = period;
   const setParams = (next: Record<string, string>) => (setPeriodParams((p) => ({ ...p, ...next })), setPage(1));
   const q = useDebounced(search.trim(), 250);
-  const params = new URLSearchParams({ status, branch, q, from, to, page: String(page), sale: saleId ?? "", session: sessionId ?? "" });
+  const params = new URLSearchParams({ status, branch, q, from, to, page: String(page), pageSize, sale: saleId ?? "", session: sessionId ?? "" });
   const list = usePOS<ReturnsResponse>(`returns?${params}`, { keepPrevious: true });
   const counts = list.data?.counts ?? {};
   const reset = () => setPage(1);
@@ -136,7 +137,7 @@ export function ReturnsView({ saleId, sessionId }: { saleId?: string; sessionId?
                     </tr>
                   </tfoot>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} onPageSize={(n) => { setPageSize(String(n)); setPage(1); }} />
               </div>
             )
           }

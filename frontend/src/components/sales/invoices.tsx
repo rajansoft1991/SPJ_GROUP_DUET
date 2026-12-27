@@ -54,6 +54,7 @@ export function InvoicesView() {
 
   const period = usePeriod(get, company.fiscalYearStart);
   const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, sort, page: String(page) });
+  if (get("pageSize")) query.set("pageSize", get("pageSize"));
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useSales<InvoicesResponse>(`invoices?${query}`, { keepPrevious: true });
   const layout = useRegisterLayout();
@@ -251,7 +252,7 @@ export function InvoicesView() {
                   </tbody>
                 </Table>
                 )}
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} onPageSize={(n) => setParams({ pageSize: String(n) })} />
               </div>
             )
           }

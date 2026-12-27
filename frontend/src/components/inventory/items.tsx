@@ -44,12 +44,13 @@ export function ItemsView() {
   const [status, setStatus] = useState<StatusFilter>("active");
   const [low, setLow] = useState(false);
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState("50");
   const [range, setRange] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const q = useDebounced(search.trim());
   const dates = resolveListDates({ range, from, to });
-  const params = new URLSearchParams({ q, kind, status, page: String(page), from: dates.from, to: dates.to });
+  const params = new URLSearchParams({ q, kind, status, page: String(page), pageSize, from: dates.from, to: dates.to });
   if (low) params.set("low", "1");
   const list = useInventory<ItemsResponse>(`items?${params}`, { keepPrevious: true });
   const [editing, setEditing] = useState<Item | "new" | null>(null);
@@ -237,7 +238,7 @@ export function ItemsView() {
                     ))}
                   </tbody>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} onPageSize={(n) => { setPageSize(String(n)); setPage(1); }} />
               </div>
             )
           }
