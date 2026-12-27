@@ -1,9 +1,11 @@
 -- Packed and loose stock stay a split of the same item quantity. A confirmed conversion opens
--- packs into loose stock and does not change the total quantity or value. Allow Loose Sale starts
--- Yes so existing sales keep their current unit. Turning it off needs zero loose stock in every
--- company and branch of the group.
+-- packs into loose stock and does not change the total quantity or value. Products that already
+-- exist keep Allow Loose Sale Yes, so an upgrade does not stop a sale that was already allowed.
+-- A product created after this migration starts at No. Turning it off needs zero loose stock in
+-- every company and branch of the group, from every settings write.
 -- +goose Up
 ALTER TABLE products ADD COLUMN allow_loose_sale boolean NOT NULL DEFAULT true;
+ALTER TABLE products ALTER COLUMN allow_loose_sale SET DEFAULT false;
 
 CREATE TABLE pack_buckets (
   company_id    uuid NOT NULL REFERENCES companies(id),
@@ -125,7 +127,26 @@ CREATE TRIGGER pack_buckets_follow_stock
   AFTER INSERT ON stock_moves
   FOR EACH ROW EXECUTE FUNCTION pack_bucket_follow_stock();
 
+-- Any settings write that turns Allow Loose Sale off is refused while loose stock remains.
+-- +goose StatementBegin
+CREATE FUNCTION refuse_loose_sale_close() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.allow_loose_sale AND NOT NEW.allow_loose_sale AND loose_stock_open(NEW.group_id, NEW.id) THEN
+    RAISE EXCEPTION 'Allow Loose Sale can be turned off only when every company and branch has zero loose stock of this product.'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+-- +goose StatementEnd
+CREATE TRIGGER products_refuse_loose_sale_close
+  BEFORE UPDATE OF allow_loose_sale ON products
+  FOR EACH ROW EXECUTE FUNCTION refuse_loose_sale_close();
+
 -- +goose Down
+DROP TRIGGER products_refuse_loose_sale_close ON products;
+DROP FUNCTION refuse_loose_sale_close();
 DROP TRIGGER pack_buckets_follow_stock ON stock_moves;
 DROP FUNCTION pack_bucket_follow_stock();
 DROP FUNCTION loose_stock_open(uuid, uuid);

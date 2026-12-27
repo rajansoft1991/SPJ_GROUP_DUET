@@ -81,7 +81,7 @@ func (h *Handler) productStock(w http.ResponseWriter, r *http.Request) {
 			       COALESCE(c.allow_negative_stock AND b.allow_negative_stock AND p.allow_negative_stock, false),
 			       trim_scale(COALESCE(pb.packed_packs, 0))::text,
 			       trim_scale(COALESCE(pb.loose_qty, COALESCE(sum(m.qty), 0)))::text,
-			       COALESCE(p.allow_loose_sale, true)
+			       COALESCE(p.allow_loose_sale, false)
 			  FROM items i
 			  JOIN companies c ON c.id = i.company_id
 			  JOIN branches b ON b.id = $2 AND b.company_id = i.company_id

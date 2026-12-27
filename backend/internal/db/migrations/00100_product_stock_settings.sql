@@ -2,17 +2,14 @@
 --   * A product's base unit may be left unset until it is confirmed; a product without one cannot
 --     get a company item. Once items use it, it is locked as before.
 --   * Allow Negative Stock (product, company and branch) and Allow Loose Sale are the stock
---     contract's own columns (00091 and 00095, #122); they are set only through that contract's
---     endpoints and checks. Here a new product starts with Allow Loose Sale = No, the approved
---     default. Existing products keep their value: turning it off for them needs zero loose stock,
---     which the contract checks product by product.
+--     contract's own columns (00091 and 00095, #122, docs/DUET_UAT_CONTRACT.md); this migration
+--     adds neither and changes no saved value. They are set only through the contract's endpoints.
 --   * Manufacturer Required is an explicit switch, off by default, changed with a reason.
 --   * A product may name several manufacturers, each with the packs it is sold in. The issuing
 --     company is never a manufacturer by default.
 -- +goose Up
 ALTER TABLE products ALTER COLUMN unit_code DROP NOT NULL;
-ALTER TABLE products ALTER COLUMN allow_loose_sale SET DEFAULT false;
-ALTER TABLE products ADD COLUMN manufacturer_required boolean NOT NULL DEFAULT false;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS manufacturer_required boolean NOT NULL DEFAULT false;
 
 CREATE TABLE product_manufacturers (
   group_id        uuid NOT NULL REFERENCES company_groups(id),
@@ -78,5 +75,4 @@ DROP FUNCTION d24_refuse_unit_unset();
 DROP TABLE product_manufacturer_packs;
 DROP TABLE product_manufacturers;
 ALTER TABLE products DROP COLUMN manufacturer_required;
-ALTER TABLE products ALTER COLUMN allow_loose_sale SET DEFAULT true;
 ALTER TABLE products ALTER COLUMN unit_code SET NOT NULL;

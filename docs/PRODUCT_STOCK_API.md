@@ -26,8 +26,16 @@ A named manufacturer is the linked product's manufacturer. An unlinked item has 
 
 Errors: `validation` (422) for a bad filter, `not_found` (404) for a branch the caller cannot see, and the existing stock-ledger permission for the route.
 
-`quantity` is the stock on the as-of date. `packedPacks` and `looseQty` are the current confirmed split of that item at the branch. With no conversion yet, packed is 0 and loose equals the current quantity. Allow Loose Sale starts Yes.
+`quantity` is the stock on the as-of date. `packedPacks` and `looseQty` are the current confirmed split of that item at the branch. With no conversion yet, packed is 0 and loose equals the current quantity. A new product starts with Allow Loose Sale No. Products that already existed when the column was added keep Yes.
 
 `POST /inventory/pack-conversions` confirms `classify` or `break` for a whole pack quantity. It needs the adjustment create right, an open adjustment category, and one request identity. The same identity returns the saved conversion. Total quantity and value do not change. `GET /inventory/pack-conversions` lists the immutable history.
 
-`PUT /masters/products/{id}/loose-sale` turns Allow Loose Sale off only when every company and branch of the group has zero loose stock of that product. While it is off, a sales invoice or counter sale of that product is refused unless every line is a whole number of packs and the branch has those packs.
+`PUT /masters/products/{id}/loose-sale` turns Allow Loose Sale off only when every company and branch of the group has zero loose stock of that product. The same refusal applies to every other settings write of that column. While it is off, a sales invoice or counter sale of that product is refused unless every line is a whole number of packs and the branch has those packs.
+
+`GET /inventory/godown-stock?branch=&asOf=` returns each goods item at one branch, split by godown when a move names one. Unassigned quantity stays on its own row. The rows add up to the branch total.
+
+`GET /sales/delivery-challans` lists challans the caller may see. `POST /sales/delivery-challans` needs branch, customer, date and lines, and a request identity. Create and approve check billing hold first, then stock. `GET /sales/delivery-challans/{id}` returns the lines. Approval issues prefix `DC` and moves stock. A sales invoice with `challanId` and each line's `challanLineNo` bills that challan and does not move stock again.
+
+`GET /inventory/godown-transfers` lists transfers. `POST /inventory/godown-transfers` needs branch, date, `fromGodownId`, `toGodownId` and lines, and a request identity. It is refused until godown masters exist. `GET /inventory/godown-transfers/{id}` returns the lines. Approval issues prefix `GT` and leaves the branch quantity unchanged.
+
+An adjustment, transfer, challan or invoice line may send `godownId`. Once an item has stock in a godown, an outward line must name the godown.

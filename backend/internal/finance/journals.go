@@ -448,6 +448,9 @@ func (h *Handler) createJournal(w http.ResponseWriter, r *http.Request) {
 		if err := holdAccounting(q, tx, p.branch.ID); err != nil {
 			return err
 		}
+		if err := holdGroupLedgers(q, tx, p.branch.ID, journalAccounts(p)); err != nil {
+			return err
+		}
 		if err := checkRefund(q, tx, p.vtype, p.date, parsedRefundLines(p), p.in.RefundOf); err != nil {
 			return err
 		}
@@ -567,6 +570,9 @@ func (h *Handler) updateJournal(w http.ResponseWriter, r *http.Request) {
 		if err := holdAccounting(q, tx, p.branch.ID); err != nil {
 			return err
 		}
+		if err := holdGroupLedgers(q, tx, p.branch.ID, journalAccounts(p)); err != nil {
+			return err
+		}
 		if err := checkRefund(q, tx, p.vtype, p.date, parsedRefundLines(p), p.in.RefundOf); err != nil {
 			return err
 		}
@@ -618,6 +624,13 @@ func (h *Handler) approveJournal(w http.ResponseWriter, r *http.Request) {
 			return conflict("not_draft", "This journal is already approved.")
 		}
 		if err := holdAccounting(q, tx, s.branch); err != nil {
+			return err
+		}
+		var lineAccounts []uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(array_agg(account_id), '{}') FROM journal_lines WHERE entry_id = $1`, id).Scan(&lineAccounts); err != nil {
+			return err
+		}
+		if err := holdGroupLedgers(q, tx, s.branch, lineAccounts); err != nil {
 			return err
 		}
 		var debits int64
@@ -899,4 +912,27 @@ func holdAccounting(q *req, tx pgx.Tx, branch uuid.UUID) error {
 		return conflict("category_held", msg)
 	}
 	return nil
+}
+
+func holdGroupLedgers(q *req, tx pgx.Tx, branch uuid.UUID, accounts []uuid.UUID) error {
+	var at *uuid.UUID
+	if branch != uuid.Nil {
+		at = &branch
+	}
+	msg, err := ledger.HoldClosedLedgers(q.ctx, tx, q.company, at, accounts)
+	if err != nil {
+		return err
+	}
+	if msg != "" {
+		return conflict("ledger_closed", msg)
+	}
+	return nil
+}
+
+func journalAccounts(p *parsedJournal) []uuid.UUID {
+	ids := make([]uuid.UUID, len(p.lines))
+	for i, l := range p.lines {
+		ids[i] = l.accountID
+	}
+	return ids
 }

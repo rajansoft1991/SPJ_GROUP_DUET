@@ -260,6 +260,8 @@
   "role_permissions": "identity",
   "roles": "identity",
   "sales_invoice_lines": "sales",
+  "delivery_challans": "sales",
+  "delivery_challan_lines": "sales",
   "sales_invoices": "sales",
   "sessions": "identity",
   "stock_costs": "stock-engine",
@@ -278,6 +280,8 @@
   "manufacturers": "masters",
   "pack_buckets": "inventory",
   "pack_conversions": "inventory",
+  "godown_transfers": "inventory",
+  "godown_transfer_lines": "inventory",
   "packing_sizes": "masters",
   "demo_installations": "operations",
   "request_keys": "platform",
@@ -813,6 +817,22 @@
  ],
  "reads": [
   {
+   "from": "inventory",
+   "to": "masters",
+   "via": "Cursor #122: godown stock and godown transfer name the Duet godown masters",
+   "tables": [
+    "godowns"
+   ]
+  },
+  {
+   "from": "stock-engine",
+   "to": "masters",
+   "via": "Cursor #122: a stock move placed in a godown checks the godown master",
+   "tables": [
+    "godowns"
+   ]
+  },
+  {
    "from": "masters",
    "to": "ledger-engine",
    "via": "Duet D2.6: the company account linked to a group ledger",
@@ -1123,6 +1143,7 @@
     "pos_sale_lines",
     "pos_sales",
     "pos_sessions",
+    "delivery_challans",
     "sales_invoice_lines",
     "sales_invoices"
    ]
@@ -1513,6 +1534,8 @@
    "to": "inventory",
    "via": "stock sources: reads the documents it turns into stock moves",
    "tables": [
+    "godown_transfer_lines",
+    "godown_transfers",
     "item_branch_levels",
     "items",
     "production_order_lines",
@@ -1553,6 +1576,8 @@
     "pos_returns",
     "pos_sale_lines",
     "pos_sales",
+    "delivery_challan_lines",
+    "delivery_challans",
     "sales_invoice_lines",
     "sales_invoices"
    ]

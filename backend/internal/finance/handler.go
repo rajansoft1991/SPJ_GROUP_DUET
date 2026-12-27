@@ -19,7 +19,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"spjerp/internal/audit"
@@ -319,17 +318,16 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ce *clientError
 	var locked *ledger.LockedError
 	var yearErr *ledger.YearError
-	var pgErr *pgconn.PgError
+	var closed *ledger.ClosedError
 	switch {
-	case errors.As(err, &pgErr) && pgErr.ConstraintName == "group_ledger_closed":
-		// The posting contract (Duet D2.6): a group ledger closed for this company or branch.
-		httpx.Fail(w, http.StatusConflict, "ledger_closed", pgErr.Message)
 	case errors.As(err, &ce):
 		if len(ce.fields) > 0 {
 			httpx.FailFields(w, ce.status, ce.code, ce.message, ce.fields)
 		} else {
 			httpx.Fail(w, ce.status, ce.code, ce.message)
 		}
+	case errors.As(err, &closed):
+		httpx.Fail(w, http.StatusConflict, "ledger_closed", closed.Error())
 	case errors.As(err, &locked):
 		httpx.Fail(w, http.StatusConflict, "period_closed", locked.Error())
 	case errors.As(err, &yearErr):

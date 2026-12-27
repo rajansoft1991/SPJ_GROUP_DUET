@@ -10,8 +10,8 @@
 --     Each company has its own account for a group ledger, keeping its own balances: made for every
 --     company when a common ledger is created, and for a new company when it is created. Required
 --     system accounts stay company accounts with their system key and are never linked.
---   * The posting contract holds a line on a closed ledger, on create and again when a draft is
---     posted; a cancel's reversal is never held.
+--   * The posting contract (#122) holds create, edit and approve of an entry on a closed ledger,
+--     reading group_ledger_open; a cancel still reverses what was posted.
 -- +goose Up
 CREATE TABLE group_ledgers (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -147,59 +147,9 @@ $f$;
 CREATE TRIGGER d26_new_company_ledgers AFTER INSERT ON companies
   FOR EACH ROW EXECUTE FUNCTION d26_new_company_ledgers();
 
--- The posting contract: a line on a group ledger's account goes in only where that ledger is open
--- for the line's company and branch, and a draft is checked again when it is posted. A reversal of
--- an earlier entry (a cancel) is never held, so past entries stay correctable; nothing already
--- posted is touched and reports read every entry as before.
--- +goose StatementBegin
-CREATE FUNCTION d26_ledger_closed_line(p_entry uuid) RETURNS text LANGUAGE sql STABLE AS $f$
-  SELECT format('Ledger %s %s is closed for %s in this company, so this entry cannot use it.',
-                a.code, a.name, COALESCE(b.name, 'entries without a branch'))
-    FROM journal_lines jl JOIN accounts a ON a.id = jl.account_id
-    LEFT JOIN branches b ON b.id = jl.branch_id
-   WHERE jl.entry_id = p_entry AND a.group_ledger_id IS NOT NULL
-     AND NOT COALESCE(group_ledger_open(jl.company_id, jl.branch_id, a.group_ledger_id), false)
-   LIMIT 1
-$f$;
--- +goose StatementEnd
-
--- +goose StatementBegin
-CREATE FUNCTION d26_check_ledger_line() RETURNS trigger LANGUAGE plpgsql AS $f$
-DECLARE ledger uuid;
-DECLARE msg text;
-BEGIN
-  SELECT a.group_ledger_id INTO ledger FROM accounts a WHERE a.id = NEW.account_id;
-  IF ledger IS NULL OR COALESCE(group_ledger_open(NEW.company_id, NEW.branch_id, ledger), false) THEN
-    RETURN NEW;
-  END IF;
-  IF EXISTS (SELECT 1 FROM journal_entries e WHERE e.id = NEW.entry_id AND e.reversal_of IS NOT NULL) THEN
-    RETURN NEW;
-  END IF;
-  SELECT format('Ledger %s %s is closed for %s in this company, so this entry cannot use it.',
-                a.code, a.name, COALESCE((SELECT b.name FROM branches b WHERE b.id = NEW.branch_id), 'entries without a branch'))
-    INTO msg FROM accounts a WHERE a.id = NEW.account_id;
-  RAISE EXCEPTION '%', msg USING ERRCODE = 'check_violation', CONSTRAINT = 'group_ledger_closed';
-END
-$f$;
--- +goose StatementEnd
-CREATE TRIGGER d26_check_ledger_line BEFORE INSERT ON journal_lines
-  FOR EACH ROW EXECUTE FUNCTION d26_check_ledger_line();
-
--- +goose StatementBegin
-CREATE FUNCTION d26_check_ledger_post() RETURNS trigger LANGUAGE plpgsql AS $f$
-DECLARE msg text;
-BEGIN
-  msg := d26_ledger_closed_line(NEW.id);
-  IF msg IS NOT NULL THEN
-    RAISE EXCEPTION '%', msg USING ERRCODE = 'check_violation', CONSTRAINT = 'group_ledger_closed';
-  END IF;
-  RETURN NEW;
-END
-$f$;
--- +goose StatementEnd
-CREATE TRIGGER d26_check_ledger_post BEFORE UPDATE OF status ON journal_entries
-  FOR EACH ROW WHEN (NEW.status = 'posted' AND OLD.status IS DISTINCT FROM 'posted' AND NEW.reversal_of IS NULL)
-  EXECUTE FUNCTION d26_check_ledger_post();
+-- The hold on new entries that use a closed group ledger is the posting contract's own
+-- (ledger.HoldClosedLedgers, #122): journals, payments and the posting engine call it with
+-- group_ledger_open above. No second hold is kept here.
 
 INSERT INTO resources (module_id, code, name, sort_order)
 SELECT m.id, 'master.ledger', 'Group ledgers (group master)', 28 FROM modules m WHERE m.code = 'admin';
@@ -211,11 +161,6 @@ DELETE FROM role_permissions WHERE resource_id = (SELECT id FROM resources WHERE
 DELETE FROM user_permission_overrides WHERE resource_id = (SELECT id FROM resources WHERE code = 'master.ledger');
 DELETE FROM resource_actions WHERE resource_id = (SELECT id FROM resources WHERE code = 'master.ledger');
 DELETE FROM resources WHERE code = 'master.ledger';
-DROP TRIGGER d26_check_ledger_post ON journal_entries;
-DROP FUNCTION d26_check_ledger_post();
-DROP TRIGGER d26_check_ledger_line ON journal_lines;
-DROP FUNCTION d26_check_ledger_line();
-DROP FUNCTION d26_ledger_closed_line(uuid);
 DROP TRIGGER d26_new_company_ledgers ON companies;
 DROP FUNCTION d26_new_company_ledgers();
 DROP TRIGGER d26_common_ledger_accounts ON group_ledgers;

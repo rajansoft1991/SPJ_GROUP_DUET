@@ -1,0 +1,501 @@
+package sales
+
+import (
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/codes"
+	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
+	"spjerp/internal/ledger"
+	"spjerp/internal/stock"
+	"spjerp/internal/tax"
+)
+
+type challanLineInput struct {
+	ItemID   uuid.UUID  `json:"itemId"`
+	Quantity tax.Dec    `json:"quantity"`
+	GodownID *uuid.UUID `json:"godownId"`
+}
+
+type challanInput struct {
+	BranchID    uuid.UUID          `json:"branchId"`
+	CustomerID  uuid.UUID          `json:"customerId"`
+	ChallanDate string             `json:"challanDate"`
+	Lines       []challanLineInput `json:"lines"`
+}
+
+func (h *Handler) listChallans(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	var list []map[string]any
+	err := h.tx(q, resInvoice, authz.View, func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `
+			SELECT id, status, challan_no, version, branch_id, customer_id, challan_date
+			  FROM delivery_challans ORDER BY challan_date DESC, created_at DESC LIMIT 100`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, branch, customer uuid.UUID
+			var status string
+			var number *string
+			var version int
+			var day time.Time
+			if err := rows.Scan(&id, &status, &number, &version, &branch, &customer, &day); err != nil {
+				return err
+			}
+			if !q.perms.CanSeeSaved(resInvoice, branch, nil) {
+				continue
+			}
+			list = append(list, map[string]any{"id": id, "status": status, "number": number, "version": version, "branchId": branch, "customerId": customer, "challanDate": day.Format(tax.DateLayout)})
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	if list == nil {
+		list = []map[string]any{}
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"challans": list})
+}
+
+func (h *Handler) createChallan(w http.ResponseWriter, r *http.Request) {
+	var in challanInput
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	k, keyMsg := idem.CreateKey(r)
+	if keyMsg != "" {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{"idempotencyKey": keyMsg})
+		return
+	}
+	key := &k
+	q := begin(r)
+	id, err := uuid.NewV7()
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	status := http.StatusCreated
+	err = h.tx(q, resInvoice, authz.Create, func(tx pgx.Tx) error {
+		replay := func() (bool, error) {
+			err := tx.QueryRow(q.ctx, `SELECT id FROM delivery_challans WHERE idempotency_key = $1`, *key).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			var branch uuid.UUID
+			if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM delivery_challans WHERE id = $1`, id).Scan(&branch); err != nil {
+				return false, err
+			}
+			if !q.perms.CanSeeSaved(resInvoice, branch, nil) {
+				return false, forbidden("You cannot read this delivery challan.")
+			}
+			status = http.StatusOK
+			return true, idem.SameReq(q.ctx, tx, q.company, key, r, httpx.Raw(r))
+		}
+		if found, err := replay(); err != nil || found {
+			return err
+		}
+		if _, err := idem.HoldReq(q.ctx, tx, q.company, key, r, httpx.Raw(r)); err != nil {
+			return err
+		}
+		if found, err := replay(); err != nil || found {
+			return err
+		}
+		day, err := time.Parse(tax.DateLayout, in.ChallanDate)
+		if err != nil {
+			return invalid(map[string]string{"challanDate": "Use a date like 2026-03-31."})
+		}
+		if len(in.Lines) == 0 {
+			return invalid(map[string]string{"lines": "Add at least one line."})
+		}
+		var branchName string
+		var branchActive bool
+		if err := tx.QueryRow(q.ctx, `SELECT name, is_active FROM branches WHERE id = $1 AND company_id = $2`, in.BranchID, q.company).Scan(&branchName, &branchActive); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return invalid(map[string]string{"branchId": "Choose a branch of this company."})
+			}
+			return err
+		}
+		if !branchActive {
+			return invalid(map[string]string{"branchId": branchName + " is closed."})
+		}
+		if !q.perms.CanAt(resInvoice, authz.Create, in.BranchID) {
+			return forbidden("You cannot create delivery challans at " + branchName + ".")
+		}
+		var customerActive bool
+		var customerName string
+		if err := tx.QueryRow(q.ctx, `SELECT is_active, name FROM customers WHERE id = $1`, in.CustomerID).Scan(&customerActive, &customerName); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return invalid(map[string]string{"customerId": "Choose a customer of this company."})
+			}
+			return err
+		}
+		if !customerActive {
+			return invalid(map[string]string{"customerId": customerName + " is marked inactive."})
+		}
+		items := make([]uuid.UUID, 0, len(in.Lines))
+		for _, l := range in.Lines {
+			var active bool
+			var kind string
+			if err := tx.QueryRow(q.ctx, `SELECT is_active, kind FROM items WHERE id = $1`, l.ItemID).Scan(&active, &kind); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return invalid(map[string]string{"lines": "Choose an item of this company."})
+				}
+				return err
+			}
+			if !active || kind != "goods" {
+				return invalid(map[string]string{"lines": "Choose an active goods item."})
+			}
+			items = append(items, l.ItemID)
+		}
+		if err := billingHold(q, tx, in.BranchID, items); err != nil {
+			return err
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, day); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `
+			INSERT INTO delivery_challans (id, company_id, branch_id, customer_id, challan_date, idempotency_key, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)`, id, q.company, in.BranchID, in.CustomerID, day, k, q.p.UserID); err != nil {
+			return err
+		}
+		for i, l := range in.Lines {
+			qty, err := tax.ParseFixed(string(l.Quantity), tax.ScaleQty)
+			if err != nil || qty <= 0 {
+				return invalid(map[string]string{"lines": "Enter a quantity greater than zero."})
+			}
+			if l.GodownID != nil {
+				if err := stock.CheckGodown(q.ctx, tx, q.company, in.BranchID, *l.GodownID); err != nil {
+					var ge stock.GodownError
+					if errors.As(err, &ge) {
+						return invalid(map[string]string{"godownId": ge.Error()})
+					}
+					return err
+				}
+			}
+			if _, err := tx.Exec(q.ctx, `
+				INSERT INTO delivery_challan_lines (challan_id, line_no, company_id, item_id, quantity, godown_id)
+				VALUES ($1, $2, $3, $4, $5::numeric, $6)`, id, i+1, q.company, l.ItemID, tax.FormatFixed(qty, tax.ScaleQty), l.GodownID); err != nil {
+				return err
+			}
+		}
+		q.audit(tx, "sales.challan_created", "delivery_challan", id.String(), map[string]any{"customerId": in.CustomerID.String()})
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, status, map[string]any{"id": id, "version": 1})
+}
+
+func (h *Handler) getChallan(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "challanID")
+	if !ok {
+		return
+	}
+	q := begin(r)
+	var out map[string]any
+	err := h.tx(q, resInvoice, authz.View, func(tx pgx.Tx) error {
+		var status string
+		var number *string
+		var version int
+		var branch, customer uuid.UUID
+		var day time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT status, challan_no, version, branch_id, customer_id, challan_date
+			FROM delivery_challans WHERE id = $1`, id).Scan(&status, &number, &version, &branch, &customer, &day); err != nil {
+			return err
+		}
+		if !q.perms.CanSeeSaved(resInvoice, branch, nil) {
+			return forbidden("You cannot read this delivery challan.")
+		}
+		rows, err := tx.Query(q.ctx, `SELECT line_no, item_id, quantity::text, godown_id FROM delivery_challan_lines WHERE challan_id = $1 ORDER BY line_no`, id)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var lines []map[string]any
+		for rows.Next() {
+			var line int
+			var item uuid.UUID
+			var qty string
+			var godown *uuid.UUID
+			if err := rows.Scan(&line, &item, &qty, &godown); err != nil {
+				return err
+			}
+			lines = append(lines, map[string]any{"lineNo": line, "itemId": item, "quantity": qty, "godownId": godown})
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		out = map[string]any{"id": id, "status": status, "number": number, "version": version, "branchId": branch, "customerId": customer, "challanDate": day.Format(tax.DateLayout), "lines": lines}
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}
+
+func (h *Handler) approveChallan(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "challanID")
+	if !ok {
+		return
+	}
+	var in struct {
+		Version               int    `json:"version"`
+		OverrideNegativeStock bool   `json:"overrideNegativeStock"`
+		NegativeStockReason   string `json:"negativeStockReason"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q := begin(r)
+	var number string
+	err := h.tx(q, resInvoice, authz.Approve, func(tx pgx.Tx) error {
+		var status string
+		var version int
+		var branch uuid.UUID
+		var day time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT status, version, branch_id, challan_date FROM delivery_challans WHERE id = $1 FOR UPDATE`, id).
+			Scan(&status, &version, &branch, &day); err != nil {
+			return err
+		}
+		var branchName string
+		if err := tx.QueryRow(q.ctx, `SELECT name FROM branches WHERE id = $1`, branch).Scan(&branchName); err != nil {
+			return err
+		}
+		if !q.perms.CanAt(resInvoice, authz.Approve, branch) {
+			return forbidden("You cannot approve delivery challans at " + branchName + ".")
+		}
+		if status != "draft" || version != in.Version {
+			return conflict("not_draft", "This delivery challan cannot be approved.")
+		}
+		if day.After(tax.Today()) {
+			return conflict("future_date", "A delivery challan dated in the future cannot be approved yet.")
+		}
+		var items []uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(array_agg(item_id), '{}') FROM delivery_challan_lines WHERE challan_id = $1`, id).Scan(&items); err != nil {
+			return err
+		}
+		if err := billingHold(q, tx, branch, items); err != nil {
+			return err
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, day); err != nil {
+			return err
+		}
+		need, err := stock.ChallanNeed(q.ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := stock.CheckIssue(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: branch, BranchName: branchName, On: day,
+			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, branch),
+			Reason: in.NegativeStockReason,
+		}, need); err != nil {
+			return issueErr(err)
+		}
+		rows, err := tx.Query(q.ctx, `SELECT item_id, (quantity * 1000)::bigint, godown_id FROM delivery_challan_lines WHERE challan_id = $1`, id)
+		if err != nil {
+			return err
+		}
+		type needLine struct {
+			item   uuid.UUID
+			qty    int64
+			godown *uuid.UUID
+		}
+		var lines []needLine
+		for rows.Next() {
+			var n needLine
+			if err := rows.Scan(&n.item, &n.qty, &n.godown); err != nil {
+				rows.Close()
+				return err
+			}
+			lines = append(lines, n)
+		}
+		rows.Close()
+		for _, n := range lines {
+			msg, err := stock.GodownShort(q.ctx, tx, branch, n.item, n.godown, n.qty)
+			if err != nil {
+				return err
+			}
+			if msg != "" {
+				return conflict("godown_short", msg)
+			}
+		}
+		var startMonth int
+		var branchCode string
+		if err := tx.QueryRow(q.ctx, `SELECT c.fiscal_year_start, b.code FROM companies c JOIN branches b ON b.company_id = c.id
+			WHERE c.id = $1 AND b.id = $2`, q.company, branch).Scan(&startMonth, &branchCode); err != nil {
+			return err
+		}
+		fy := tax.FiscalYear(day, startMonth)
+		if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, 'sales.delivery_challan', $3)
+			ON CONFLICT DO NOTHING`, q.company, branch, fy); err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = next_no + 1
+			WHERE company_id = $1 AND branch_id = $2 AND doc_type = 'sales.delivery_challan' AND fiscal_year = $3 RETURNING next_no - 1`,
+			q.company, branch, fy).Scan(&n); err != nil {
+			return err
+		}
+		number, err = codes.IssueNumber(branchCode, "DC", fy, n, day, branchCode+"/DC/"+fy+"/"+itoa(n))
+		if err != nil {
+			return conflict("number_refused", err.Error())
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE delivery_challans SET status = 'posted', challan_no = $2, posted_by = $3, posted_at = now(), version = version + 1 WHERE id = $1`,
+			id, number, q.p.UserID); err != nil {
+			return err
+		}
+		if err := stock.DeliveryChallan(q.ctx, tx, id, q.p.UserID, false); err != nil {
+			return err
+		}
+		if err := stock.PlaceChallanMoves(q.ctx, tx, id); err != nil {
+			return err
+		}
+		if err := ledger.DeliveryChallan(q.ctx, tx, id, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "sales.challan_approved", "delivery_challan", id.String(), map[string]any{"number": number})
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"id": id, "number": number})
+}
+
+func (h *Handler) cancelChallan(w http.ResponseWriter, r *http.Request) {
+	id, ok := urlID(w, r, "challanID")
+	if !ok {
+		return
+	}
+	q := begin(r)
+	err := h.tx(q, resInvoice, authz.Delete, func(tx pgx.Tx) error {
+		var branch uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM delivery_challans WHERE id = $1`, id).Scan(&branch); err != nil {
+			return err
+		}
+		if !q.perms.CanAt(resInvoice, authz.Delete, branch) {
+			return forbidden("You cannot cancel this delivery challan.")
+		}
+		var billed bool
+		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (
+			SELECT 1 FROM sales_invoices WHERE challan_id = $1 AND status = 'posted' AND deleted_at IS NULL)`, id).Scan(&billed); err != nil {
+			return err
+		}
+		if billed {
+			return conflict("challan_billed", "Cancel the sales invoice before cancelling this delivery challan.")
+		}
+		tag, err := tx.Exec(q.ctx, `UPDATE delivery_challans SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(), version = version + 1
+			WHERE id = $1 AND status = 'posted'`, id, q.p.UserID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return conflict("not_posted", "Only an approved delivery challan can be cancelled.")
+		}
+		if err := stock.DeliveryChallan(q.ctx, tx, id, q.p.UserID, true); err != nil {
+			return err
+		}
+		if err := ledger.Reverse(q.ctx, tx, ledger.SourceChallan, id, q.p.UserID, "Delivery challan cancelled"); err != nil {
+			return err
+		}
+		q.audit(tx, "sales.challan_cancelled", "delivery_challan", id.String(), nil)
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"id": id})
+}
+
+func checkChallanBill(q *req, tx pgx.Tx, invoice, branch uuid.UUID) error {
+	var challan *uuid.UUID
+	if err := tx.QueryRow(q.ctx, `SELECT challan_id FROM sales_invoices WHERE id = $1`, invoice).Scan(&challan); err != nil {
+		return err
+	}
+	rows, err := tx.Query(q.ctx, `SELECT item_id, (quantity * 1000)::bigint, godown_id, challan_line_no FROM sales_invoice_lines WHERE invoice_id = $1`, invoice)
+	if err != nil {
+		return err
+	}
+	type billLine struct {
+		item   *uuid.UUID
+		qty    int64
+		godown *uuid.UUID
+		line   *int
+	}
+	var lines []billLine
+	for rows.Next() {
+		var n billLine
+		if err := rows.Scan(&n.item, &n.qty, &n.godown, &n.line); err != nil {
+			rows.Close()
+			return err
+		}
+		lines = append(lines, n)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, n := range lines {
+		if challan != nil {
+			if n.line == nil {
+				return conflict("challan_line", "Each invoice line from a delivery challan must name that challan line.")
+			}
+			var ok bool
+			if err := tx.QueryRow(q.ctx, `SELECT EXISTS (
+				SELECT 1 FROM delivery_challans c JOIN delivery_challan_lines l ON l.challan_id = c.id
+				 WHERE c.id = $1 AND c.status = 'posted' AND c.branch_id = $2 AND l.line_no = $3
+				   AND l.item_id IS NOT DISTINCT FROM $4 AND (l.quantity * 1000)::bigint = $5)`,
+				*challan, branch, *n.line, n.item, n.qty).Scan(&ok); err != nil {
+				return err
+			}
+			if !ok {
+				return conflict("challan_mismatch", "This invoice line does not match the posted delivery challan.")
+			}
+			continue
+		}
+		if n.item == nil {
+			continue
+		}
+		msg, err := stock.GodownShort(q.ctx, tx, branch, *n.item, n.godown, n.qty)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return conflict("godown_short", msg)
+		}
+	}
+	return nil
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [12]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}

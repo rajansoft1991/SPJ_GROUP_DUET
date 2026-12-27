@@ -41,6 +41,7 @@ const (
 	SourceCreditNote      = "sales.credit_note"
 	SourceDebitNote       = "purchase.debit_note"
 	SourceReceipt         = "purchase.goods_receipt"
+	SourceChallan         = "sales.delivery_challan"
 	SourcePayroll         = "payroll.run"
 	SourceProduction      = "manufacturing.production_order"
 	SourcePOSSale         = "pos.sale"
@@ -104,6 +105,7 @@ const (
 	KeyOpening           = "opening"
 	KeyPayables          = "payables"
 	KeyGoodsNotBilled    = "goods_not_billed"
+	KeyGoodsDelivered    = "goods_delivered"
 	KeyOutputCGST        = "output_cgst"
 	KeyOutputSGST        = "output_sgst"
 	KeyOutputIGST        = "output_igst"
@@ -153,6 +155,7 @@ var StandardChart = []chartAccount{
 	{"1200", "Trade receivables", "receivables", KeyReceivables},
 	{"1300", "Stock in hand", "stock", KeyInventory},
 	{"1310", "Goods in transit", "stock", KeyGoodsInTransit},
+	{"1320", "Goods delivered, not billed", "stock", KeyGoodsDelivered},
 	{"1400", "Input CGST", "tax_assets", KeyInputCGST},
 	{"1401", "Input SGST", "tax_assets", KeyInputSGST},
 	{"1402", "Input IGST", "tax_assets", KeyInputIGST},
@@ -309,6 +312,11 @@ func nilUUID(id uuid.UUID) any {
 // ErrUnbalanced means a posting's debits and credits differ: a bug, never a user's mistake.
 var ErrUnbalanced = errors.New("ledger: posting does not balance")
 
+// ClosedError refuses a new posting that uses a group ledger closed for this company or branch.
+type ClosedError struct{ Msg string }
+
+func (e *ClosedError) Error() string { return e.Msg }
+
 // LockedError refuses a posting or a cancellation dated in a closed financial year.
 type LockedError struct{ Through time.Time }
 
@@ -367,6 +375,27 @@ func post(ctx context.Context, tx pgx.Tx, e entry, userID uuid.UUID) error {
 	accounts, err := accountIDs(ctx, tx, e.company)
 	if err != nil {
 		return err
+	}
+	used := make([]uuid.UUID, 0, len(lines))
+	for _, l := range lines {
+		acc, ok := l.account, l.account != uuid.Nil
+		if !ok {
+			acc, ok = accounts[l.key]
+		}
+		if !ok {
+			return fmt.Errorf("ledger: the chart of accounts has no %q account", l.key)
+		}
+		used = append(used, acc)
+	}
+	var at *uuid.UUID
+	if e.branch != uuid.Nil {
+		branch := e.branch
+		at = &branch
+	}
+	if msg, err := HoldClosedLedgers(ctx, tx, e.company, at, used); err != nil {
+		return err
+	} else if msg != "" {
+		return &ClosedError{Msg: msg}
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -468,20 +497,23 @@ func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID) e
 	var e entry
 	var customerID uuid.UUID
 	var customer string
-	var cgst, sgst, igst, roundOff, total, goods, services, cost int64
+	var cgst, sgst, igst, roundOff, total, goods, services, cost, delivered int64
 	err := tx.QueryRow(ctx, `
 		SELECT d.company_id, d.branch_id, d.invoice_no, d.invoice_date, d.customer_id, COALESCE(d.customer->>'name', ''),
 		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint, (d.total * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'service'), 0) * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'service'), 0) * 100)::bigint,
 		       (SELECT (COALESCE(-sum(m.value), 0) * 100)::bigint FROM stock_moves m
-		         WHERE m.doc_type = 'sales.invoice' AND m.doc_id = d.id AND NOT m.reversal)
+		         WHERE m.doc_type = 'sales.invoice' AND m.doc_id = d.id AND NOT m.reversal),
+		       (SELECT (COALESCE(-sum(m.value), 0) * 100)::bigint FROM stock_moves m
+		         JOIN sales_invoice_lines cl ON cl.invoice_id = d.id AND cl.challan_line_no = m.line_no
+		         WHERE m.doc_type = 'sales.delivery_challan' AND m.doc_id = d.challan_id AND NOT m.reversal)
 		  FROM sales_invoices d
 		  JOIN sales_invoice_lines l ON l.invoice_id = d.id
 		  LEFT JOIN items i ON i.id = l.item_id
 		 WHERE d.id = $1
 		 GROUP BY d.id`, invoiceID).
-		Scan(&e.company, &e.branch, &e.number, &e.date, &customerID, &customer, &cgst, &sgst, &igst, &roundOff, &total, &goods, &services, &cost)
+		Scan(&e.company, &e.branch, &e.number, &e.date, &customerID, &customer, &cgst, &sgst, &igst, &roundOff, &total, &goods, &services, &cost, &delivered)
 	if err != nil {
 		return err
 	}
@@ -496,9 +528,30 @@ func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID) e
 		cr(KeyOutputSGST, b, sgst),
 		cr(outIGST(e.date), b, igst),
 		cr(KeyRoundOff, b, roundOff),
-		dr(KeyCOGS, b, cost),
+		dr(KeyCOGS, b, cost+delivered),
 		cr(KeyInventory, b, cost),
+		cr(KeyGoodsDelivered, b, delivered),
 	}
+	return post(ctx, tx, e, userID)
+}
+
+// DeliveryChallan posts an approved challan: stock leaves at cost and waits in Goods delivered,
+// not billed until the sales invoice. The invoice clears that account and does not move stock again.
+func DeliveryChallan(ctx context.Context, tx pgx.Tx, challanID, userID uuid.UUID) error {
+	var e entry
+	var cost int64
+	err := tx.QueryRow(ctx, `
+		SELECT d.company_id, d.branch_id, d.challan_no, d.challan_date,
+		       (SELECT (COALESCE(-sum(m.value), 0) * 100)::bigint FROM stock_moves m
+		         WHERE m.doc_type = 'sales.delivery_challan' AND m.doc_id = d.id AND NOT m.reversal)
+		  FROM delivery_challans d WHERE d.id = $1`, challanID).
+		Scan(&e.company, &e.branch, &e.number, &e.date, &cost)
+	if err != nil {
+		return err
+	}
+	e.source, e.sourceID = SourceChallan, challanID
+	e.narration = fmt.Sprintf("Delivery challan %s", e.number)
+	e.lines = []line{dr(KeyGoodsDelivered, e.branch, cost), cr(KeyInventory, e.branch, cost)}
 	return post(ctx, tx, e, userID)
 }
 
@@ -984,6 +1037,8 @@ func Post(ctx context.Context, tx pgx.Tx, source string, docID, userID uuid.UUID
 	switch source {
 	case SourceSales:
 		return SalesInvoice(ctx, tx, docID, userID)
+	case SourceChallan:
+		return DeliveryChallan(ctx, tx, docID, userID)
 	case SourcePurchase:
 		return PurchaseBill(ctx, tx, docID, userID)
 	case SourceAdjustment:

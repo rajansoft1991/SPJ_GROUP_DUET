@@ -64,7 +64,7 @@ func TestPurchaseBillingHold(t *testing.T) {
 	w.must(http.StatusNoContent, "PUT", base+"/admin/branches/"+w.br.String()+"/billing", map[string]any{"enabled": true})
 
 	prod := uuid.New()
-	w.run(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, approval_status) VALUES ($1, $2, 'PHPROD', 'Synthetic product', 'goods', '8418', 18, 'NOS', 'approved')`, prod, w.g)
+	w.run(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, approval_status, allow_loose_sale) VALUES ($1, $2, 'PHPROD', 'Synthetic product', 'goods', '8418', 18, 'NOS', 'approved', true)`, prod, w.g)
 	w.run(`UPDATE items SET product_id = $2 WHERE id = $1`, w.item, prod)
 	w.must(http.StatusOK, "PUT", base+"/masters/products/"+prod.String()+"/billing", map[string]any{"stopBilling": true, "reason": "Recall"})
 	w.must(http.StatusCreated, "POST", base+"/purchase/bills", bill("DISI5"))

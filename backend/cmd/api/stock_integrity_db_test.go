@@ -280,8 +280,8 @@ func TestStockIntegrityDates(t *testing.T) {
 	}
 
 	prod := uuid.New()
-	exec(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, approval_status, allow_negative_stock)
-		VALUES ($1, $2, 'STKPROD', 'Synthetic product', 'goods', '7306', 18, 'NOS', 'approved', true)`, prod, g)
+	exec(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, approval_status, allow_negative_stock, allow_loose_sale)
+		VALUES ($1, $2, 'STKPROD', 'Synthetic product', 'goods', '7306', 18, 'NOS', 'approved', true, true)`, prod, g)
 	exec(`UPDATE items SET product_id = $2 WHERE id = $1`, item, prod)
 	st, b = call(t, cl, ts.URL, "PUT", base+"/admin/company/negative-stock-allowed", map[string]any{"enabled": true}, nil)
 	if st != 204 {

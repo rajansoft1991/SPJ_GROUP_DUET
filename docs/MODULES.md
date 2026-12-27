@@ -291,7 +291,7 @@ flowchart TD
 **Inventory and manufacturing** (`inventory`, layer 4). Items, stock levels, stock documents, bills of materials and production orders.
 
 - Go packages: `internal/intercompany`, `internal/inventory`, `internal/manufacturing`
-- Tables: `bom_lines`, `boms`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `stock_doc_lines`, `stock_docs`
+- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `stock_doc_lines`, `stock_docs`
 - Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `components/inventory`, `components/manufacturing`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/negative-stock.ts`
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
@@ -315,7 +315,7 @@ flowchart TD
 **Sales and point of sale** (`sales`, layer 4). Customers, sales invoices, document mail and point-of-sale sessions, sales and returns.
 
 - Go packages: `internal/pos`, `internal/sales`
-- Tables: `customers`, `document_emails`, `pos_return_lines`, `pos_returns`, `pos_sale_lines`, `pos_sales`, `pos_sessions`, `sales_invoice_lines`, `sales_invoices`
+- Tables: `customers`, `delivery_challan_lines`, `delivery_challans`, `document_emails`, `pos_return_lines`, `pos_returns`, `pos_sale_lines`, `pos_sales`, `pos_sessions`, `sales_invoice_lines`, `sales_invoices`
 - Frontend: `app/c/[companyId]/pos`, `app/c/[companyId]/sales`, `components/pos`, `components/sales`, `lib/pos-money.test.ts`, `lib/pos-receipt-parity.test.tsx`, `lib/pos-refund.test.ts`, `lib/pos.ts`, `lib/sales.ts`
 
 **Orders and notes** (`trade-documents`, layer 4). Quotations, sales and purchase orders, and credit and debit notes against sales and purchase documents.
@@ -419,6 +419,8 @@ flowchart TD
 
 | From | To | Tables | For |
 |---|---|---|---|
+| inventory | masters | godowns | Cursor #122: godown stock and godown transfer name the Duet godown masters |
+| stock-engine | masters | godowns | Cursor #122: a stock move placed in a godown checks the godown master |
 | masters | ledger-engine | accounts | Duet D2.6: the company account linked to a group ledger |
 | platform | organisation | companies, number_series | F36 read-only baseline: company, branch and numbering counters |
 | platform | ledger-engine | journal_entries, journal_lines | F36 read-only baseline: posted balances and journal sources |
@@ -450,7 +452,7 @@ flowchart TD
 | ledger-engine | inventory | items, production_orders, stock_doc_lines, stock_docs | posting sources: reads the documents it turns into journals |
 | ledger-engine | organisation | branches, companies | company, branch and business type context |
 | ledger-engine | purchase | goods_receipt_lines, goods_receipts, purchase_bill_lines, purchase_bills | posting sources: reads the documents it turns into journals |
-| ledger-engine | sales | pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, sales_invoice_lines, sales_invoices | posting sources: reads the documents it turns into journals |
+| ledger-engine | sales | pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, delivery_challans, sales_invoice_lines, sales_invoices | posting sources: reads the documents it turns into journals |
 | ledger-engine | stock-engine | stock_moves | posting sources: reads the documents it turns into journals |
 | ledger-engine | trade-documents | note_lines, notes | posting sources: reads the documents it turns into journals |
 | platform | identity | users | B05 F27: a security alert names the user an incident is about |
@@ -492,10 +494,10 @@ flowchart TD
 | sales | inventory | items | item details and stock documents |
 | sales | ledger-engine | journal_entries | journal and account balances |
 | sales | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
-| stock-engine | inventory | item_branch_levels, items, production_order_lines, production_order_outputs, production_orders, stock_doc_lines, stock_docs | stock sources: reads the documents it turns into stock moves |
+| stock-engine | inventory | godown_transfer_lines, godown_transfers, item_branch_levels, items, production_order_lines, production_order_outputs, production_orders, stock_doc_lines, stock_docs | stock sources: reads the documents it turns into stock moves |
 | stock-engine | organisation | branch_business_types, branches, companies, negative_stock_exemptions | company, branch and business type context |
 | stock-engine | purchase | goods_receipt_lines, goods_receipts, purchase_bill_lines, purchase_bills | stock sources: reads the documents it turns into stock moves |
-| stock-engine | sales | pos_return_lines, pos_returns, pos_sale_lines, pos_sales, sales_invoice_lines, sales_invoices | stock sources: reads the documents it turns into stock moves |
+| stock-engine | sales | pos_return_lines, pos_returns, pos_sale_lines, pos_sales, delivery_challan_lines, delivery_challans, sales_invoice_lines, sales_invoices | stock sources: reads the documents it turns into stock moves |
 | stock-engine | trade-documents | note_lines, notes | stock sources: reads the documents it turns into stock moves |
 | tax-compliance | identity | users | user names on documents and audit views |
 | tax-compliance | inventory | items, stock_doc_lines, stock_docs | source documents for e-invoices and e-way bills |
