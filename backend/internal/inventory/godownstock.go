@@ -76,7 +76,12 @@ func (h *Handler) godownStock(w http.ResponseWriter, r *http.Request) {
 			 GROUP BY i.id
 			 ORDER BY i.name, i.id`
 		if placed {
-			query = `
+			var masters bool
+			if err := tx.QueryRow(q.ctx, `SELECT to_regclass('public.godowns') IS NOT NULL`).Scan(&masters); err != nil {
+				return err
+			}
+			if masters {
+				query = `
 			SELECT i.id, i.code, i.name, m.godown_id, g.code, trim_scale(COALESCE(sum(m.qty), 0))::text
 			  FROM items i
 			  LEFT JOIN stock_moves m ON m.item_id = i.id AND m.branch_id = $2 AND m.move_date <= $3::date
@@ -84,6 +89,15 @@ func (h *Handler) godownStock(w http.ResponseWriter, r *http.Request) {
 			 WHERE i.company_id = $1 AND i.kind = 'goods' AND i.is_active
 			 GROUP BY i.id, m.godown_id, g.code
 			 ORDER BY i.name, i.id, g.code`
+			} else {
+				query = `
+			SELECT i.id, i.code, i.name, m.godown_id, NULL::text, trim_scale(COALESCE(sum(m.qty), 0))::text
+			  FROM items i
+			  LEFT JOIN stock_moves m ON m.item_id = i.id AND m.branch_id = $2 AND m.move_date <= $3::date
+			 WHERE i.company_id = $1 AND i.kind = 'goods' AND i.is_active
+			 GROUP BY i.id, m.godown_id
+			 ORDER BY i.name, i.id`
+			}
 		}
 		found, err := tx.Query(q.ctx, query, q.company, branch, asOf)
 		if err != nil {

@@ -41,8 +41,12 @@ func TestUpgradeFromMerged118(t *testing.T) {
 	}
 	defer pool.Close()
 	var after int64
-	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&after); err != nil || after != 96 {
+	if err := pool.QueryRow(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&after); err != nil || after != 97 {
 		t.Fatalf("schema after upgrade %d %v", after, err)
+	}
+	var challans bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('delivery_challans') IS NOT NULL`).Scan(&challans); err != nil || !challans {
+		t.Fatalf("delivery challans missing after upgrade: %v %v", challans, err)
 	}
 	var pairs bool
 	if err := pool.QueryRow(ctx, `SELECT to_regclass('intercompany_pairs') IS NOT NULL`).Scan(&pairs); err != nil || !pairs {

@@ -148,6 +148,7 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ce *clientError
 	var locked *ledger.LockedError
 	var yearErr *ledger.YearError
+	var closed *ledger.ClosedError
 	if opscope.Write(w, err) {
 		return
 	}
@@ -158,6 +159,8 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 		} else {
 			httpx.Fail(w, ce.status, ce.code, ce.message)
 		}
+	case errors.As(err, &closed):
+		httpx.Fail(w, http.StatusConflict, "ledger_closed", closed.Error())
 	case errors.As(err, &locked): // the date is in a closed financial year
 		httpx.Fail(w, http.StatusConflict, "period_closed", locked.Error())
 	case errors.As(err, &yearErr):

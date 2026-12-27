@@ -6,8 +6,8 @@ Current developer: Cursor, 27 December 2026.
 |---|---|
 | Assignment | Rajan, 27 December 2026: C2 core accounting, inventory, security and shared contracts. |
 | Branch | `cursor-uat-core-9bfb`, from #119 after main `d1a7dc8`. |
-| Previous pushed full SHA | `3910ed1c073f26bcd392df1e2a8d9c41dd25d2f9` |
-| Migrations | Adds `00091` to `00096`. `00090` stays on main. Applied migrations unchanged. #121 must renumber its unapplied `00091`–`00095` to `00097`–`00101`. See `docs/DUET_UAT_CONTRACT.md`. |
+| Previous pushed full SHA | `3910ed1c073f26bcd392df1e2a8d9c41dd25d2f9`. Local head before this checkpoint: `5ecc99875e861b942edae1e3aef13fd2324c6919`. |
+| Migrations | Adds `00091` to `00097`. `00090` stays on main. Applied migrations unchanged. #121 must renumber its unapplied `00091`–`00095` to `00098`–`00102`. See `docs/DUET_UAT_CONTRACT.md`. |
 | Not changed | Six levels, Head Office, live ACCESS_SCOPE and OPERATIONAL_SCOPE settings. No merge, deploy, or live data. |
 
 ## Done in this checkpoint
@@ -23,14 +23,16 @@ Current developer: Cursor, 27 December 2026.
 
 ## Checks
 
-Synthetic PostgreSQL: `TestPurchaseBillingHold`, `TestBillingHolds`, `TestSalesOrderConvertBillingHold`, `TestNegativeStockD2`, `TestNegativeStockFlags`, `TestStockIntegrityDates`, `TestF24AccessSweep`, `TestVATBeforeGSTAndGSTFromJuly2017`, `TestVoucherCategories`, `TestProductStockContract`, `TestPackConversion`, `TestIntercompanyPair`, `TestReceivableAndPayableAgeing`, `TestAgeingAsOfIgnoresLaterReceipt`, `TestRefundDateNotBeforeSource`, `TestPartyAttachmentLimit`, `TestUpgradeFromMerged118` (ends at 96, negative flags stay No, voucher categories stay enabled), `TestF24AccessSweep` and `TestF24CR1Types` (ACCESS_SCOPE and OPERATIONAL_SCOPE off and enforce). Frontend `ageing.test.tsx` passed. `go test ./internal/attach` passed. Live ACCESS_SCOPE and OPERATIONAL_SCOPE settings were not changed. Backend on `353abe8` failed `TestRouteInventory` and `TestRepositoryBoundaries`; the route list and ownership file now include the new routes, packages and tables.
+Synthetic PostgreSQL: `TestPurchaseBillingHold`, `TestBillingHolds`, `TestSalesOrderConvertBillingHold`, `TestNegativeStockD2`, `TestNegativeStockFlags`, `TestStockIntegrityDates`, `TestF24AccessSweep`, `TestVATBeforeGSTAndGSTFromJuly2017`, `TestVoucherCategories`, `TestProductStockContract`, `TestPackConversion`, `TestIntercompanyPair`, `TestReceivableAndPayableAgeing`, `TestAgeingAsOfIgnoresLaterReceipt`, `TestRefundDateNotBeforeSource`, `TestPartyAttachmentLimit`, `TestUpgradeFromMerged118` (ends at 97, negative flags stay No, voucher categories stay enabled, existing products keep loose sale Yes), `TestDeliveryChallanAndGodown`, `TestGroupLedgerHoldContract`, `TestF24AccessSweep` and `TestF24CR1Types` (ACCESS_SCOPE and OPERATIONAL_SCOPE off and enforce). Frontend `ageing.test.tsx` passed. `go test ./internal/attach` passed. Live ACCESS_SCOPE and OPERATIONAL_SCOPE settings were not changed. Backend on `353abe8` failed `TestRouteInventory` and `TestRepositoryBoundaries`; the route list and ownership file now include the new routes, packages and tables.
 
-9. Journal and payment create, edit and approve refuse an account whose group ledger is closed for that company and branch, once `group_ledger_open` is installed. Posted entries and reports stay. `GET /inventory/godown-stock` returns the branch quantity, unassigned until a move names a godown. Party files stay on `identity_attachments`.
+9. Journal and payment create, edit and approve refuse an account whose group ledger is closed for that company and branch, once `group_ledger_open` is installed. Posted entries and reports stay. Party files stay on `identity_attachments`.
+10. A delivery challan (`DC`) moves stock on approval. Create and approve check billing hold first, then stock. A later invoice linked to it does not move stock again. A godown transfer (`GT`) moves quantity between two godowns of one branch and is refused until godown masters exist. List and get return the lines Duet screens need. Existing `ST` and `TI` prefixes stay.
+11. Opening a group ledger no longer skips the rest of the chart. `ensureChart` always calls `EnsureChart`.
 
 ## Checks added
 
-`TestPackConversion` (new product starts No), `TestProductStockContract` (godown stock), `TestUpgradeFromMerged118` (existing products keep loose sale Yes, new default No), `TestNegativeStockFlags`, `TestBillingHolds`, `TestRouteInventory`.
+`TestPackConversion` (new product starts No), `TestProductStockContract` (godown stock), `TestUpgradeFromMerged118` (schema 97, existing products keep loose sale Yes, new default No), `TestNegativeStockFlags`, `TestBillingHolds`, `TestDeliveryChallanAndGodown`, `TestGroupLedgerHoldContract` (create, edit and approve refused with `ledger_closed`; posted journal stays readable), `TestRouteInventory`, readiness upgrade from the preceding schema.
 
 ## Next
 
-#121 renumbers to `00097`–`00101` and uses this contract. Combined install waits for that head. Do not merge.
+#121 stays at `fad55358b305023f15ac60b65fc43b0957f85309` until Duet renumbers unapplied `00091`–`00095` to `00098`–`00102`, drops the second party-attachment table and route, and stops resetting saved product flags. Combined install of the real PR heads waits for that. Do not merge.

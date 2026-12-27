@@ -39,7 +39,9 @@ type lineInput struct {
 	Unit        string     `json:"unit"`
 	Rate        tax.Dec    `json:"rate"`
 	DiscountPct tax.Dec    `json:"discountPct"`
-	GSTRate     tax.Dec    `json:"gstRate"`
+	GSTRate       tax.Dec    `json:"gstRate"`
+	ChallanLineNo *int       `json:"challanLineNo"`
+	GodownID      *uuid.UUID `json:"godownId"`
 }
 
 type invoiceInput struct {
@@ -49,6 +51,7 @@ type invoiceInput struct {
 	InvoiceDate    string      `json:"invoiceDate"`
 	DueDate        string      `json:"dueDate"`
 	PlaceOfSupply  string      `json:"placeOfSupply"`
+	ChallanID      *uuid.UUID  `json:"challanId"`
 	Reference      string      `json:"reference"`
 	Notes          string      `json:"notes"`
 	Lines          []lineInput `json:"lines"`
@@ -59,6 +62,8 @@ type parsedLine struct {
 	itemID                  *uuid.UUID
 	desc, hsn, unit         string
 	qty, rate, disc, gstBps int64
+	challanLine             *int
+	godown                  *uuid.UUID
 }
 
 type parsedInvoice struct {
@@ -132,6 +137,7 @@ func (in *invoiceInput) parse() (*parsedInvoice, map[string]string) {
 		if pl.unit == "" || len(pl.unit) > 8 {
 			f[key+"unit"] = "Enter a unit, like NOS."
 		}
+		pl.challanLine, pl.godown = l.ChallanLineNo, l.GodownID
 		if pl.qty, err = tax.ParseFixed(string(l.Quantity), tax.ScaleQty); err != nil || pl.qty == 0 {
 			f[key+"quantity"] = "Enter a quantity above 0, up to 3 decimals."
 		}
@@ -275,6 +281,15 @@ func (h *Handler) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedInvoice) 
 			tax.Money(a.CGST), tax.Money(a.SGST), tax.Money(a.IGST), tax.Money(a.Total)); err != nil {
 			return err
 		}
+		if l.challanLine != nil || l.godown != nil {
+			if _, err := tx.Exec(q.ctx, `UPDATE sales_invoice_lines SET challan_line_no = $3, godown_id = $4 WHERE invoice_id = $1 AND line_no = $2`,
+				id, i+1, l.challanLine, l.godown); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET challan_id = $2 WHERE id = $1`, id, p.in.ChallanID); err != nil {
+		return err
 	}
 	return nil
 }
@@ -611,7 +626,13 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		// The goods leave the branch's stock in the same transaction as the approval.
+		if err := checkChallanBill(q, tx, id, s.branch); err != nil {
+			return err
+		}
 		if err := stock.SalesInvoice(q.ctx, tx, id, q.p.UserID, false); err != nil {
+			return err
+		}
+		if err := stock.PlaceInvoiceMoves(q.ctx, tx, id); err != nil {
 			return err
 		}
 		// And the books: receivable, sales, output GST and the cost of the goods.

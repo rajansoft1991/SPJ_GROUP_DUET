@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-525 routes are registered under /api/v1; 21 are in the contract. 0 frontend call sites name a path whose module could not be worked out and are not checked.
+534 routes are registered under /api/v1; 21 are in the contract. 0 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -22,7 +22,7 @@ is a hint, not proof.
 | c/finance | 55 | 0 | 54 |
 | c/hr | 23 | 0 | 18 |
 | c/intercompany | 3 | 0 | 2 |
-| c/inventory | 40 | 0 | 39 |
+| c/inventory | 44 | 0 | 43 |
 | c/manufacturing | 16 | 0 | 16 |
 | c/masters | 74 | 0 | 57 |
 | c/me | 1 | 1 | 1 |
@@ -31,7 +31,7 @@ is a hint, not proof.
 | c/purchase | 55 | 0 | 45 |
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 17 | 0 | 14 |
-| c/sales | 68 | 0 | 56 |
+| c/sales | 73 | 0 | 59 |
 | g | 51 | 0 | 1 |
 | health | 3 | 3 | 1 |
 | me | 9 | 9 | 9 |
@@ -209,6 +209,10 @@ is a hint, not proof.
 | GET | `/c/{companyID}/inventory/adjustments/{docID}/print` | mfa-ready | company | yes | not yet | components/inventory/doc-print.tsx |
 | POST | `/c/{companyID}/inventory/adjustments/{docID}/print` | mfa-ready | company | yes | not yet | components/inventory/doc-print.tsx |
 | GET | `/c/{companyID}/inventory/godown-stock` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx |
+| GET | `/c/{companyID}/inventory/godown-transfers` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx |
+| POST | `/c/{companyID}/inventory/godown-transfers` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx |
+| GET | `/c/{companyID}/inventory/godown-transfers/{transferID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx |
+| POST | `/c/{companyID}/inventory/godown-transfers/{transferID}/approve` | mfa-ready | company | yes | not yet | components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx |
 | GET | `/c/{companyID}/inventory/items` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/inventory/items.tsx |
 | POST | `/c/{companyID}/inventory/items` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/inventory/items.tsx |
 | GET | `/c/{companyID}/inventory/items/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx, components/inventory/items.tsx |
@@ -448,6 +452,11 @@ is a hint, not proof.
 | POST | `/c/{companyID}/sales/customers/import` | mfa-ready | company | yes | not yet | components/sales/customers.tsx |
 | GET | `/c/{companyID}/sales/customers/import/template` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/sales/customers/{customerID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/sales/customers.tsx |
+| GET | `/c/{companyID}/sales/delivery-challans` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
+| POST | `/c/{companyID}/sales/delivery-challans` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
+| GET | `/c/{companyID}/sales/delivery-challans/{challanID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
+| POST | `/c/{companyID}/sales/delivery-challans/{challanID}/approve` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/sales/delivery-challans/{challanID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/sales/einvoices` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/einvoice/list.tsx |
 | GET | `/c/{companyID}/sales/einvoices/{kind}/{docID}` | mfa-ready | company | yes | not yet | components/einvoice/panel.tsx |
 | POST | `/c/{companyID}/sales/einvoices/{kind}/{docID}/cancel` | mfa-ready | company | yes | not yet | components/einvoice/panel.tsx |

@@ -46,7 +46,8 @@ type docLineInput struct {
 	ItemID   uuid.UUID `json:"itemId"`
 	Quantity tax.Dec   `json:"quantity"`
 	Rate     tax.Dec   `json:"rate"`
-	Note     string    `json:"note"`
+	Note     string     `json:"note"`
+	GodownID *uuid.UUID `json:"godownId"`
 }
 
 type docInput struct {
@@ -67,6 +68,7 @@ type docLine struct {
 	note       string
 	name, unit string
 	value      int64
+	godown     *uuid.UUID
 }
 
 type parsedDoc struct {
@@ -138,7 +140,7 @@ func (d *docs) parse(in *docInput, cost bool) (*parsedDoc, map[string]string) {
 	seen := map[uuid.UUID]int{}
 	for i, l := range in.Lines {
 		key := fmt.Sprintf("lines.%d.", i)
-		dl := docLine{itemID: l.ItemID, rate: -1, note: strings.TrimSpace(l.Note)}
+		dl := docLine{itemID: l.ItemID, rate: -1, note: strings.TrimSpace(l.Note), godown: l.GodownID}
 		if l.ItemID == uuid.Nil {
 			f[key+"itemId"] = "Choose an item."
 		} else if j, dup := seen[l.ItemID]; dup {
@@ -318,6 +320,14 @@ func (d *docs) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedDoc) error {
 			VALUES ($1, $2, $3, $4, $5::numeric, $6::numeric, $7::numeric, NULLIF($8, ''))`,
 			id, i+1, q.company, l.itemID, tax.FormatFixed(l.qty, tax.ScaleQty), tax.Money(l.rate), tax.Money(l.value), l.note); err != nil {
 			return err
+		}
+		if l.godown != nil {
+			if err := stock.CheckGodown(q.ctx, tx, q.company, p.branch.ID, *l.godown); err != nil {
+				return invalid(map[string]string{"godownId": err.Error()})
+			}
+			if _, err := tx.Exec(q.ctx, `UPDATE stock_doc_lines SET godown_id = $3 WHERE doc_id = $1 AND line_no = $2`, id, i+1, l.godown); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -631,6 +641,9 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := d.k.post(q.ctx, tx, id, q.p.UserID, false); err != nil {
+			return err
+		}
+		if err := stock.PlaceDocMoves(q.ctx, tx, d.k.resource, id); err != nil {
 			return err
 		}
 		if inter {

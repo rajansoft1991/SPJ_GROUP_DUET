@@ -234,12 +234,20 @@ func qtyText(v int64) string {
 	return strings.TrimRight(strings.TrimRight(s, "0"), ".")
 }
 
+// ChallanNeed is the goods quantity a delivery challan will take out, in thousandths.
+func ChallanNeed(ctx context.Context, tx pgx.Tx, challanID uuid.UUID) (map[uuid.UUID]int64, error) {
+	return loadNeed(ctx, tx, `
+		SELECT l.item_id, (sum(l.quantity) * 1000)::bigint
+		  FROM delivery_challan_lines l JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		 WHERE l.challan_id = $1 GROUP BY l.item_id`, challanID)
+}
+
 // InvoiceNeed is the goods quantity a sales invoice will take out, in thousandths.
 func InvoiceNeed(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (map[uuid.UUID]int64, error) {
 	return loadNeed(ctx, tx, `
 		SELECT l.item_id, (sum(l.quantity) * 1000)::bigint
 		  FROM sales_invoice_lines l JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
-		 WHERE l.invoice_id = $1 GROUP BY l.item_id`, invoiceID)
+		 WHERE l.invoice_id = $1 AND l.challan_line_no IS NULL GROUP BY l.item_id`, invoiceID)
 }
 
 // POSNeed is the goods quantity a counter sale will take out, in thousandths.
