@@ -132,8 +132,33 @@ BEGIN
   RETURN NEW;
 END $f$;
 -- +goose StatementEnd
-CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_id, packing_size_id ON sales_invoice_lines
-  FOR EACH ROW WHEN (NEW.manufacturer_id IS NOT NULL OR NEW.packing_size_id IS NOT NULL) EXECUTE FUNCTION d24_line_maker_guard();
+-- A sales invoice line that bills a challan line dispatched with a manufacturer and pack keeps
+-- that pair even if the manufacturer or pack was made inactive or unapproved later: the dispatch
+-- is billed as it went out. Any other line follows d24_line_maker_problem.
+-- +goose StatementBegin
+CREATE FUNCTION d24_sales_line_problem(p_invoice uuid, p_challan_line int, p_item uuid, p_maker uuid, p_pack uuid) RETURNS text
+LANGUAGE sql STABLE AS $f$
+  SELECT CASE WHEN p_maker IS NOT NULL AND p_challan_line IS NOT NULL AND EXISTS (
+           SELECT 1 FROM sales_invoices i JOIN delivery_challan_lines c ON c.challan_id = i.challan_id
+            WHERE i.id = p_invoice AND c.line_no = p_challan_line AND c.item_id = p_item
+              AND c.manufacturer_id = p_maker AND c.packing_size_id IS NOT DISTINCT FROM p_pack)
+         THEN NULL ELSE d24_line_maker_problem(p_item, p_maker, p_pack) END
+$f$;
+-- +goose StatementEnd
+GRANT EXECUTE ON FUNCTION d24_sales_line_problem(uuid, int, uuid, uuid, uuid) TO erp_app;
+-- +goose StatementBegin
+CREATE FUNCTION d24_sales_line_maker_guard() RETURNS trigger LANGUAGE plpgsql AS $f$
+DECLARE
+  v_problem text := d24_sales_line_problem(NEW.invoice_id, NEW.challan_line_no, NEW.item_id, NEW.manufacturer_id, NEW.packing_size_id);
+BEGIN
+  IF v_problem IS NOT NULL THEN
+    RAISE EXCEPTION '%', v_problem USING ERRCODE = 'check_violation', CONSTRAINT = 'line_manufacturer_pack';
+  END IF;
+  RETURN NEW;
+END $f$;
+-- +goose StatementEnd
+CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_id, packing_size_id, challan_line_no ON sales_invoice_lines
+  FOR EACH ROW WHEN (NEW.manufacturer_id IS NOT NULL OR NEW.packing_size_id IS NOT NULL) EXECUTE FUNCTION d24_sales_line_maker_guard();
 CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_id, packing_size_id ON purchase_bill_lines
   FOR EACH ROW WHEN (NEW.manufacturer_id IS NOT NULL OR NEW.packing_size_id IS NOT NULL) EXECUTE FUNCTION d24_line_maker_guard();
 CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_id, packing_size_id ON stock_doc_lines
@@ -143,12 +168,49 @@ CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_i
 CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_id, packing_size_id ON godown_transfer_lines
   FOR EACH ROW WHEN (NEW.manufacturer_id IS NOT NULL OR NEW.packing_size_id IS NOT NULL) EXECUTE FUNCTION d24_line_maker_guard();
 
+-- Stock by manufacturer and pack (Rajan, 27 Dec 2026 10:49 IST): read from Cursor's stock moves,
+-- each joined to its own document line by doc_type, doc_id and line_no, the same join the stock
+-- engine uses for cost. A move whose line names no manufacturer (older stock, counter sales,
+-- goods receipts) is counted with NULLs: stock that exists but is not named. Reversals carry
+-- their document's line, so a cancel nets out. Read only; nothing posts through it.
+-- +goose StatementBegin
+CREATE FUNCTION d24_maker_stock(p_branch uuid, p_as_of date)
+RETURNS TABLE (item_id uuid, manufacturer_id uuid, packing_size_id uuid, quantity numeric)
+LANGUAGE sql STABLE AS $f$
+  SELECT m.item_id, l.mk, l.pk, sum(m.qty)
+    FROM stock_moves m
+    LEFT JOIN LATERAL (
+      SELECT x.manufacturer_id AS mk, x.packing_size_id AS pk FROM sales_invoice_lines x
+       WHERE m.doc_type = 'sales.invoice' AND x.invoice_id = m.doc_id AND x.line_no = m.line_no
+      UNION ALL
+      SELECT x.manufacturer_id, x.packing_size_id FROM purchase_bill_lines x
+       WHERE m.doc_type = 'purchase.bill' AND x.bill_id = m.doc_id AND x.line_no = m.line_no
+      UNION ALL
+      SELECT x.manufacturer_id, x.packing_size_id FROM stock_doc_lines x
+       WHERE m.doc_type IN ('inventory.stock_adjustment', 'inventory.stock_transfer') AND x.doc_id = m.doc_id AND x.line_no = m.line_no
+      UNION ALL
+      SELECT x.manufacturer_id, x.packing_size_id FROM delivery_challan_lines x
+       WHERE m.doc_type = 'sales.delivery_challan' AND x.challan_id = m.doc_id AND x.line_no = m.line_no
+      UNION ALL
+      SELECT x.manufacturer_id, x.packing_size_id FROM godown_transfer_lines x
+       WHERE m.doc_type = 'inventory.godown_transfer' AND x.transfer_id = m.doc_id AND x.line_no = m.line_no
+      LIMIT 1) l ON true
+   WHERE m.branch_id = p_branch AND m.move_date <= p_as_of
+   GROUP BY m.item_id, l.mk, l.pk
+  HAVING sum(m.qty) <> 0
+$f$;
+-- +goose StatementEnd
+GRANT EXECUTE ON FUNCTION d24_maker_stock(uuid, date) TO erp_app;
+
 -- +goose Down
+DROP FUNCTION d24_maker_stock(uuid, date);
 DROP TRIGGER d24_line_maker ON godown_transfer_lines;
 DROP TRIGGER d24_line_maker ON delivery_challan_lines;
 DROP TRIGGER d24_line_maker ON stock_doc_lines;
 DROP TRIGGER d24_line_maker ON purchase_bill_lines;
 DROP TRIGGER d24_line_maker ON sales_invoice_lines;
+DROP FUNCTION d24_sales_line_maker_guard();
+DROP FUNCTION d24_sales_line_problem(uuid, int, uuid, uuid, uuid);
 DROP FUNCTION d24_line_maker_guard();
 DROP FUNCTION d24_line_maker_problem(uuid, uuid, uuid);
 ALTER TABLE godown_transfer_lines DROP COLUMN packing_size_id, DROP COLUMN manufacturer_id;

@@ -28,7 +28,7 @@ import {
   type ItemOption,
   type LineAmounts,
 } from "@/lib/sales";
-import { StockPicker, type Picked } from "@/components/stockpick/stock-picker";
+import { MakerSelect, StockPicker, type Picked } from "@/components/stockpick/stock-picker";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Select, Textarea } from "@/components/ui/controls";
@@ -72,7 +72,8 @@ function useChallanSeed(challanId: string | undefined) {
         const it = items.items.find((x) => x.id === l.itemId);
         if (!it) throw new Error(`${l.itemName} cannot be billed here.`);
         lines.push({ ...blankLine(), itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate,
-          quantity: l.remaining, challanLineNo: l.lineNo, godownId: l.godownId, manufacturerId: l.manufacturerId, packId: l.packId });
+          quantity: l.remaining, challanLineNo: l.lineNo, godownId: l.godownId, manufacturerId: l.manufacturerId, packId: l.packId,
+          makerLocked: !!l.manufacturerId });
       }
       return { id: c.id, number: c.number, branchId: c.branchId, customer: { ...cu, creditDays: cu.creditDays }, lines };
     },
@@ -156,6 +157,8 @@ type LineDraft = {
   godownId: string | null;
   manufacturerId: string | null;
   packId: string | null;
+  /** The challan line named its manufacturer and pack: the invoice line must keep them. */
+  makerLocked?: boolean;
 };
 
 let lineSeq = 0;
@@ -593,6 +596,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         )}
                       />
                       <CellError text={lineError(i, "description")} />
+                      {l.itemId && (
+                        <MakerSelect itemId={l.itemId} maker={l.manufacturerId} pack={l.packId} locked={!!l.makerLocked} label={`Line ${i + 1}`}
+                          onChange={(maker, pack) => setLine(l.key, { manufacturerId: maker, packId: pack })} />
+                      )}
                       <CellError text={lineError(i, "manufacturerId")} />
                     </td>
                     <td className="px-2 py-1.5">

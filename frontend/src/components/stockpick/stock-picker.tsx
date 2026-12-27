@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Boxes, PackageOpen } from "lucide-react";
 import { toast } from "sonner";
@@ -86,10 +86,62 @@ export type PickOptions = {
 };
 export type LineChoice = { quantity: string; note: string; manufacturerId: string | null; packId: string | null };
 
-type ChooserState = { maker: string; pack: string; packs: string; qty: string; unit: string };
+/** The branch's stock by manufacturer and pack, apart from the catalogue's approvals (GET /pick-stock). */
+export type PickStock = {
+  branchId: string; asOf: string;
+  manufacturers: { id: string; code: string; name: string }[];
+  approvals: { itemId: string; manufacturerId: string; packIds: string[] }[];
+  balances: { itemId: string; manufacturerId: string | null; packId: string | null; quantity: string }[];
+};
+/** One item's stock: by manufacturer, by manufacturer and pack ("maker/pack", "maker/" for loose), and not named. */
+export type ItemStock = { byMaker: Record<string, number>; byPair: Record<string, number>; unnamed: number };
+export const NO_STOCK: ItemStock = { byMaker: {}, byPair: {}, unnamed: 0 };
+
+export function itemStock(s: PickStock | undefined, itemId: string): ItemStock {
+  const out: ItemStock = { byMaker: {}, byPair: {}, unnamed: 0 };
+  for (const b of s?.balances ?? []) {
+    if (b.itemId !== itemId) continue;
+    const q = Number(b.quantity);
+    if (!b.manufacturerId) { out.unnamed += q; continue; }
+    out.byMaker[b.manufacturerId] = (out.byMaker[b.manufacturerId] ?? 0) + q;
+    const k = `${b.manufacturerId}/${b.packId ?? ""}`;
+    out.byPair[k] = (out.byPair[k] ?? 0) + q;
+  }
+  return out;
+}
+
+type Purpose = "sale" | "transfer" | "inward";
+type MakerChoice = { id: string; name: string; available: number | null; fromUnnamed: boolean };
+
+/**
+ * The manufacturers a line may use. Inward: every approved one. Outward: the approved ones that
+ * have stock at the branch (catalogue approval is not stock); every approved one where the item
+ * may go below zero; and, where the only stock is older stock that names no manufacturer, every
+ * approved one, so the user names it.
+ */
+export function validMakers(o: PickOptions, stock: ItemStock, purpose: Purpose, negativeOpen: boolean): MakerChoice[] {
+  const approved = o.manufacturers.map((m) => ({ id: m.id, name: m.name, available: purpose === "inward" ? null : (stock.byMaker[m.id] ?? 0), fromUnnamed: false }));
+  if (purpose === "inward" || (purpose === "sale" && negativeOpen)) return approved;
+  const named = approved.filter((m) => (m.available ?? 0) > 0);
+  if (named.length > 0) return named;
+  if (stock.unnamed > 0) return approved.map((m) => ({ ...m, fromUnnamed: true }));
+  return [];
+}
+
+/** The packs of one manufacturer a line may use: outward, those with stock, unless the stock is not named or may go below zero. */
+export function validPacks(o: PickOptions, stock: ItemStock, purpose: Purpose, negativeOpen: boolean, maker: MakerChoice | undefined) {
+  const m = o.manufacturers.find((x) => x.id === maker?.id);
+  if (!m || !maker) return [];
+  const all = m.packs.filter((p) => p.itemQuantity).map((p) => ({ ...p, available: purpose === "inward" ? null : (stock.byPair[`${m.id}/${p.id}`] ?? 0) }));
+  if (purpose === "inward" || maker.fromUnnamed || (purpose === "sale" && negativeOpen)) return all;
+  return all.filter((p) => (p.available ?? 0) > 0);
+}
+
+// undefined: not chosen yet, so a single valid option is taken; "": chosen as none (loose, or not named).
+type ChooserState = { maker?: string; pack?: string; packs: string; qty: string; unit: string };
 
 /** The line a chooser state makes, or why it makes none. */
-export function chooseLine(o: PickOptions, st: ChooserState): [LineChoice | null, string | null] {
+export function chooseLine(o: PickOptions, st: { maker: string; pack: string; packs: string; qty: string; unit: string }): [LineChoice | null, string | null] {
   const chosen = o.manufacturers.find((m) => m.id === st.maker);
   const p = chosen?.packs.find((x) => x.id === st.pack);
   const u = o.units.find((x) => x.code === (st.unit || o.unit));
@@ -111,58 +163,75 @@ export function chooseLine(o: PickOptions, st: ChooserState): [LineChoice | null
 }
 
 /**
- * Duet D2.4: the approved manufacturer, pack and quantity of one item (GET /pick-options/{item}).
- * With Manufacturer Required a manufacturer must be chosen. A quantity is typed either as a
- * number of packs or in any unit that converts exactly to the item's unit.
+ * Duet D2.4: the manufacturer, pack and quantity of one item (GET /pick-options/{item}), offered
+ * from the branch's real stock by manufacturer and pack (outward) or from the approvals (inward).
+ * One valid manufacturer or pack is taken at once; several are offered to choose from. A quantity
+ * is typed as a number of packs or in any unit that converts exactly to the item's unit.
  */
-export function LineChooser({ itemId, onChange }: { itemId: string; onChange: (c: LineChoice | null, problem: string | null) => void }) {
+export function LineChooser({ itemId, purpose = "sale", negativeOpen = false, stock = NO_STOCK, presetMaker, onChange }: {
+  itemId: string; purpose?: Purpose; negativeOpen?: boolean; stock?: ItemStock; presetMaker?: string;
+  onChange: (c: LineChoice | null) => void;
+}) {
   const { companyId } = useCompany();
   const opts = useQuery({
     queryKey: ["pick-options", companyId, itemId],
     queryFn: ({ signal }) => api<PickOptions>(`/c/${companyId}/pick-options/${itemId}`, { signal }),
   });
-  const [st, setSt] = useState({ maker: "", pack: "", packs: "1", qty: "", unit: "" });
+  const [st, setSt] = useState<ChooserState>({ packs: "1", qty: "", unit: "" });
   const o = opts.data;
-  const { maker, pack, packs, qty, unit } = st;
-  const chosen = o?.manufacturers.find((m) => m.id === maker);
-  const p = chosen?.packs.find((x) => x.id === pack);
-  const [choice, problem] = o ? chooseLine(o, st) : [null, null];
-  // Each change answers the parent at once with the new choice (or why there is none).
-  const update = (patch: Partial<typeof st>) => {
-    const next = { ...st, ...patch };
-    setSt(next);
-    if (o) onChange(...chooseLine(o, next));
-  };
+  const makers = o ? validMakers(o, stock, purpose, negativeOpen) : [];
+  const single = makers.length === 1 && (o?.manufacturerRequired || purpose === "inward" || stock.unnamed <= 0) ? makers[0].id : "";
+  const preset = presetMaker && makers.some((m) => m.id === presetMaker) ? presetMaker : "";
+  const maker = st.maker ?? (preset || single);
+  const makerChoice = makers.find((m) => m.id === maker);
+  const packs = o ? validPacks(o, stock, purpose, negativeOpen, makerChoice) : [];
+  const looseStock = purpose === "inward" || !makerChoice || makerChoice.fromUnnamed || (stock.byPair[`${maker}/`] ?? 0) > 0 || (purpose === "sale" && negativeOpen);
+  const pack = st.pack ?? (packs.length === 1 && !looseStock ? packs[0].id : "");
+  const eff = { maker, pack, packs: st.packs, qty: st.qty, unit: st.unit };
+  let [choice, problem] = o ? chooseLine(o, eff) : [null, null];
+  if (o && purpose !== "inward" && o.manufacturers.length > 0 && makers.length === 0) {
+    [choice, problem] = [null, "No approved manufacturer of this item has stock at the branch."];
+  }
+  // Answer the parent whenever the line changes, also when a single option is taken by itself.
+  const key = JSON.stringify(choice);
+  useEffect(() => {
+    onChange(JSON.parse(key) as LineChoice | null);
+  }, [key, onChange]);
+  const update = (patch: Partial<ChooserState>) => setSt({ ...st, ...patch });
+  const kg = (n: number | null) => (n === null ? "" : ` (${n} ${o?.unit ?? ""}${purpose === "sale" && n <= 0 ? ", below zero" : ""})`);
   if (opts.isError) return <Alert tone="error">{errorMessage(opts.error)}</Alert>;
   if (!o) return null;
+  const chosen = o.manufacturers.find((m) => m.id === maker);
+  const p = chosen?.packs.find((x) => x.id === pack);
   return (
     <div className="grid gap-2 sm:grid-cols-3" data-testid="line-chooser">
       {o.manufacturers.length > 0 && (
         <Field label={o.manufacturerRequired ? "Manufacturer (required)" : "Manufacturer"} htmlFor="lc-maker">
-          <Select id="lc-maker" value={maker} onChange={(e) => update({ maker: e.target.value, pack: "" })}>
+          <Select id="lc-maker" value={maker} onChange={(e) => update({ maker: e.target.value, pack: undefined })}>
             <option value="">{o.manufacturerRequired ? "Choose" : "Not named"}</option>
-            {o.manufacturers.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+            {makers.map((m) => <option key={m.id} value={m.id}>{m.name}{m.fromUnnamed ? ` (stock not yet named: ${stock.unnamed} ${o.unit})` : kg(m.available)}</option>)}
           </Select>
         </Field>
       )}
       {o.manufacturerRequired && o.manufacturers.length === 0 && (
         <Alert tone="error" className="sm:col-span-3">This product needs a manufacturer, but none is approved for it yet.</Alert>
       )}
-      {chosen && chosen.packs.length > 0 && (
+      {chosen && packs.length > 0 && (
         <Field label="Pack" htmlFor="lc-pack">
           <Select id="lc-pack" value={pack} onChange={(e) => update({ pack: e.target.value })}>
-            <option value="">Loose, by quantity</option>
-            {chosen.packs.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.quantity} {x.unit}{x.itemQuantity && x.unit !== o.unit ? ` = ${x.itemQuantity} ${o.unit}` : ""})</option>)}
+            {looseStock && <option value="">Loose, by quantity</option>}
+            {!looseStock && !pack && <option value="">Choose</option>}
+            {packs.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.quantity} {x.unit}{x.itemQuantity && x.unit !== o.unit ? ` = ${x.itemQuantity} ${o.unit}` : ""}){x.available !== null ? `, ${x.available} ${o.unit} in stock` : ""}</option>)}
           </Select>
         </Field>
       )}
       {p ? (
-        <Field label="Packs" htmlFor="lc-packs"><Input id="lc-packs" inputMode="numeric" value={packs} onChange={(e) => update({ packs: e.target.value })} /></Field>
+        <Field label="Packs" htmlFor="lc-packs"><Input id="lc-packs" inputMode="numeric" value={st.packs} onChange={(e) => update({ packs: e.target.value })} /></Field>
       ) : (
         <>
-          <Field label="Quantity" htmlFor="lc-qty"><Input id="lc-qty" inputMode="decimal" value={qty} onChange={(e) => update({ qty: e.target.value })} /></Field>
+          <Field label="Quantity" htmlFor="lc-qty"><Input id="lc-qty" inputMode="decimal" value={st.qty} onChange={(e) => update({ qty: e.target.value })} /></Field>
           <Field label="In unit" htmlFor="lc-unit">
-            <Select id="lc-unit" value={unit || o.unit} onChange={(e) => update({ unit: e.target.value })}>
+            <Select id="lc-unit" value={st.unit || o.unit} onChange={(e) => update({ unit: e.target.value })}>
               {o.units.map((x) => <option key={x.code} value={x.code}>{x.code}{x.code !== o.unit ? ` (1 = ${x.factor} ${o.unit})` : ""}</option>)}
             </Select>
           </Field>
@@ -175,29 +244,100 @@ export function LineChooser({ itemId, onChange }: { itemId: string; onChange: (c
   );
 }
 
-/** A dialog that picks one item of a branch, with its manufacturer, pack and exact quantity. */
-export function StockPicker({ branchId, asOf, purpose, onPick, onClose }: { branchId: string; asOf?: string; purpose: "sale" | "transfer" | "inward"; onPick: (p: Picked) => void; onClose: () => void }) {
+/**
+ * Duet D2.5: the manufacturer and pack of one voucher line, for a line that bills an older
+ * delivery challan line saved without them. Only the product's approved manufacturers and packs
+ * are offered. A challan line that has them keeps them: the choice is then shown, not offered.
+ */
+export function MakerSelect({ itemId, maker, pack, locked, label, onChange }: {
+  itemId: string; maker: string | null; pack: string | null; locked: boolean; label: string;
+  onChange: (maker: string | null, pack: string | null) => void;
+}) {
+  const { companyId } = useCompany();
+  const opts = useQuery({
+    queryKey: ["pick-options", companyId, itemId],
+    queryFn: ({ signal }) => api<PickOptions>(`/c/${companyId}/pick-options/${itemId}`, { signal }),
+  });
+  const o = opts.data;
+  if (!o || !o.manufacturers || (o.manufacturers.length === 0 && !o.manufacturerRequired)) return null;
+  const chosen = o.manufacturers.find((m) => m.id === maker);
+  if (locked) {
+    const p = chosen?.packs.find((x) => x.id === pack);
+    return <p className="mt-1 text-[0.75rem] text-muted-foreground" data-testid="maker-locked">From the challan: {chosen?.name ?? "manufacturer"}{p ? `, ${p.name}` : ""}</p>;
+  }
+  return (
+    <div className="mt-1 grid grid-cols-2 gap-1" data-testid="maker-select">
+      <Select aria-label={`${label} manufacturer`} value={maker ?? ""} onChange={(e) => onChange(e.target.value || null, null)}>
+        <option value="">{o.manufacturerRequired ? "Choose manufacturer (required)" : "No manufacturer"}</option>
+        {o.manufacturers.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+      </Select>
+      <Select aria-label={`${label} pack`} value={pack ?? ""} disabled={!chosen || chosen.packs.length === 0} onChange={(e) => onChange(maker, e.target.value || null)}>
+        <option value="">No pack</option>
+        {(chosen?.packs ?? []).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+      </Select>
+    </div>
+  );
+}
+
+/**
+ * A dialog that picks one item of a branch, with its manufacturer, pack and exact quantity. It can
+ * start from the item (item first) or from a manufacturer (manufacturer first): outward, a
+ * manufacturer lists only the items it has stock of at the branch; inward, the items approved for it.
+ */
+export function StockPicker({ branchId, asOf, purpose, onPick, onClose }: { branchId: string; asOf?: string; purpose: Purpose; onPick: (p: Picked) => void; onClose: () => void }) {
+  const { companyId } = useCompany();
   const stock = useStock(branchId, purpose, asOf);
+  const makerStock = useQuery({
+    queryKey: ["pick-stock", companyId, branchId, asOf],
+    queryFn: ({ signal }) => api<PickStock>(`/c/${companyId}/pick-stock?${new URLSearchParams({ branch: branchId, ...(asOf ? { asOf } : {}) })}`, { signal }),
+    enabled: !!branchId,
+  });
   const [search, setSearch] = useState("");
+  const [makerFilter, setMakerFilter] = useState("");
   const [row, setRow] = useState<StockRow | null>(null);
   const [choice, setChoice] = useState<LineChoice | null>(null);
-  const rows = (stock.data?.rows ?? []).filter((r) => !search || `${r.itemCode} ${r.itemName}`.toLowerCase().includes(search.toLowerCase()));
+  const ms = makerStock.data;
+  const approved = (itemId: string, maker: string) => !!ms?.approvals.some((a) => a.itemId === itemId && a.manufacturerId === maker);
+  const offersMaker = (r: StockRow, maker: string) => {
+    if (!approved(r.itemId, maker)) return false;
+    if (purpose === "inward" || (purpose === "sale" && r.negativeOpen)) return true;
+    const st = itemStock(ms, r.itemId);
+    const named = Object.values(st.byMaker).some((q) => q > 0);
+    return (st.byMaker[maker] ?? 0) > 0 || (!named && st.unnamed > 0);
+  };
+  const rows = (stock.data?.rows ?? [])
+    .filter((r) => !search || `${r.itemCode} ${r.itemName}`.toLowerCase().includes(search.toLowerCase()))
+    .filter((r) => !makerFilter || offersMaker(r, makerFilter));
+  const makerName = (id: string) => ms?.manufacturers.find((m) => m.id === id)?.name ?? "Manufacturer";
+  const breakdown = (r: StockRow) => {
+    if (purpose === "inward") return "";
+    const st = itemStock(ms, r.itemId);
+    const parts = Object.entries(st.byMaker).filter(([, q]) => q !== 0).map(([id, q]) => `${makerName(id)} ${q}`);
+    if (st.unnamed) parts.push(`not named ${st.unnamed}`);
+    return parts.join(" · ");
+  };
   const title = purpose === "sale" ? "Pick from stock to sell" : purpose === "transfer" ? "Pick from stock to transfer" : "Pick an item to receive";
   return (
     <FormDialog open onOpenChange={(o) => !o && onClose()} title={title} className="max-w-3xl"
       description={purpose === "inward"
         ? "Every item of the branch, including those with no stock."
-        : `Stock of the branch${stock.data ? ` on ${stock.data.asOf.split("-").reverse().join("/")}` : ""}. The voucher still checks stock when it is approved.`}
+        : `Stock of the branch${stock.data ? ` on ${stock.data.asOf.split("-").reverse().join("/")}` : ""}, by manufacturer. The voucher still checks stock when it is approved.`}
       footer={<>
         <Button variant="ghost" onClick={onClose}>Cancel</Button>
         <Button disabled={!row || !choice} onClick={() => row && choice && onPick({ row, ...choice })}>Add line</Button>
       </>}>
       <div className="space-y-3">
         {stock.isError && <Alert tone="error">{errorMessage(stock.error)}</Alert>}
-        <Input aria-label="Search stock" placeholder="Search by code or name" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Input aria-label="Search stock" placeholder="Search by code or name" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <Select aria-label="Start from a manufacturer" value={makerFilter} onChange={(e) => { setMakerFilter(e.target.value); setRow(null); setChoice(null); }}>
+            <option value="">All manufacturers</option>
+            {(ms?.manufacturers ?? []).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+          </Select>
+        </div>
         {stock.isSuccess && rows.length === 0 ? (
           <EmptyState icon={<Boxes />} title={purpose === "inward" ? "No item yet" : "Nothing to send out"}>
-            {purpose === "inward" ? "This branch has no item to receive." : `No item of this branch has stock${purpose === "sale" ? " or may go below zero" : ""} on this date.`}
+            {purpose === "inward" ? "This branch has no item to receive." : `No item of this branch has stock${makerFilter ? " of this manufacturer" : ""}${purpose === "sale" ? " or may go below zero" : ""} on this date.`}
           </EmptyState>
         ) : (
           <div className="max-h-72 overflow-y-auto">
@@ -206,7 +346,11 @@ export function StockPicker({ branchId, asOf, purpose, onPick, onClose }: { bran
               <tbody>
                 {rows.map((r) => (
                   <TR key={r.itemId} data-item={r.itemCode} className={row?.itemId === r.itemId ? "bg-muted" : ""}>
-                    <TD><div className="font-medium">{r.itemName}</div><div className="text-[0.75rem] text-muted-foreground">{r.itemCode}{r.linked ? ` · ${r.productCode}` : " · not linked to a product"}</div></TD>
+                    <TD>
+                      <div className="font-medium">{r.itemName}</div>
+                      <div className="text-[0.75rem] text-muted-foreground">{r.itemCode}{r.linked ? ` · ${r.productCode}` : " · not linked to a product"}</div>
+                      {breakdown(r) && <div className="text-[0.75rem] text-muted-foreground" data-testid="maker-breakdown">{breakdown(r)}</div>}
+                    </TD>
                     <TD className="text-right tabular-nums">{r.quantity} {r.unit}{purpose === "sale" && r.negativeOpen && <Badge tone="warning" className="ml-1">May go below zero</Badge>}</TD>
                     <TD className="text-right tabular-nums">{r.packedPacks}</TD>
                     <TD className="text-right tabular-nums">{r.looseQty}{purpose !== "inward" && !r.allowLooseSale && <Badge tone="neutral" className="ml-1">Whole packs only</Badge>}</TD>
@@ -220,7 +364,8 @@ export function StockPicker({ branchId, asOf, purpose, onPick, onClose }: { bran
         {row && (
           <Card className="space-y-2 p-3">
             <div className="text-sm font-medium">{row.itemName}</div>
-            <LineChooser key={row.itemId} itemId={row.itemId} onChange={(c) => setChoice(c)} />
+            <LineChooser key={`${row.itemId}/${makerFilter}`} itemId={row.itemId} purpose={purpose} negativeOpen={row.negativeOpen}
+              stock={itemStock(ms, row.itemId)} presetMaker={makerFilter || undefined} onChange={setChoice} />
           </Card>
         )}
       </div>

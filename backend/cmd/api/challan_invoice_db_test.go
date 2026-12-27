@@ -462,3 +462,392 @@ func TestManufacturerPackChallanToInvoice(t *testing.T) {
 		t.Fatalf("lines of an item without maker filled: %d", n)
 	}
 }
+
+// TestOldChallanChooseManufacturer (Rajan, 27 Dec 2026 10:46 IST): a challan posted before the
+// product needed its manufacturer has none on its line. The challan stays as it is; the invoice
+// from it takes an approved manufacturer and pack chosen by the user, is saved and approved,
+// moves no stock again, and the same challan quantity cannot be billed twice.
+func TestOldChallanChooseManufacturer(t *testing.T) {
+	mw := newMakerWorld(t)
+	w, item := mw.billingWorld, mw.item
+	makerA, makerB, p500, p1k := mw.makerA.String(), mw.makerB.String(), mw.p500.String(), mw.p1k.String()
+	pid := ""
+	if err := w.pool.QueryRow(t.Context(), `SELECT product_id::text FROM items WHERE id = $1`, item).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	// Before the rule: the product did not need its manufacturer, and stock and a challan were saved without one.
+	w.run(`UPDATE products SET manufacturer_required = false WHERE id = $1`, pid)
+	adj := w.field(w.must(http.StatusCreated, "POST", w.base+"/inventory/adjustments", map[string]any{
+		"branchId": w.br.String(), "date": w.day, "reason": "opening", "lines": []map[string]any{{"itemId": item, "quantity": "5", "rate": "40"}},
+	}), "id")
+	var doc map[string]any
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/adjustments/"+adj, nil), &doc); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/inventory/adjustments/"+adj+"/approve", map[string]any{"version": doc["version"]})
+	ch := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/delivery-challans", map[string]any{
+		"branchId": w.br.String(), "customerId": w.cust, "challanDate": w.day, "lines": []map[string]any{{"itemId": item, "quantity": "2"}},
+	}), "id")
+	var dcDoc struct{ Version int }
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/delivery-challans/"+ch, nil), &dcDoc); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/sales/delivery-challans/"+ch+"/approve", map[string]any{"version": dcDoc.Version})
+	// Now the product needs its manufacturer.
+	w.run(`UPDATE products SET manufacturer_required = true WHERE id = $1`, pid)
+	stockMoves := `SELECT count(*) FROM stock_moves WHERE item_id = '` + item + `'`
+	movesAfterChallan := w.count(stockMoves)
+	oldLine := `SELECT count(*) FROM delivery_challan_lines WHERE challan_id = '` + ch + `' AND manufacturer_id IS NULL AND packing_size_id IS NULL`
+
+	var bill struct {
+		Lines []struct{ ManufacturerID, PackID *string }
+	}
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/delivery-challans/"+ch+"/billable", nil), &bill); err != nil {
+		t.Fatal(err)
+	}
+	if len(bill.Lines) != 1 || bill.Lines[0].ManufacturerID != nil || bill.Lines[0].PackID != nil {
+		t.Fatalf("old challan line shows ids: %+v", bill)
+	}
+	inv := func(extra map[string]any) map[string]any {
+		l := map[string]any{"itemId": item, "description": "Synthetic seed", "hsn": "1209", "unit": "KGX", "quantity": "2", "rate": "60", "gstRate": "0", "challanLineNo": 1}
+		for k, v := range extra {
+			l[k] = v
+		}
+		return map[string]any{"branchId": w.br.String(), "customerId": w.cust, "invoiceDate": w.day, "dueDate": w.day, "challanId": ch, "lines": []map[string]any{l}}
+	}
+	for name, extra := range map[string]map[string]any{
+		"no maker":         {},
+		"unapproved maker": {"manufacturerId": makerB},
+		"foreign pack":     {"manufacturerId": makerA, "packId": uuid.NewString()},
+	} {
+		if st, b := w.call("POST", w.base+"/sales/invoices", inv(extra)); st != http.StatusUnprocessableEntity || !strings.Contains(string(b), "lines.0.manufacturerId") {
+			t.Fatalf("%s: %d %s", name, st, b)
+		}
+	}
+	// The user chooses maker A and its 1 kg bag on the invoice.
+	id := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/invoices", inv(map[string]any{"manufacturerId": makerA, "packId": p1k})), "id")
+	var v struct {
+		Version int
+		Lines   []struct{ ManufacturerID, PackID *string }
+	}
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/invoices/"+id, nil), &v); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Lines) != 1 || v.Lines[0].ManufacturerID == nil || *v.Lines[0].ManufacturerID != makerA || v.Lines[0].PackID == nil || *v.Lines[0].PackID != p1k {
+		t.Fatalf("invoice ids: %+v", v)
+	}
+	// Reopen and change to another approved pack, then approve.
+	again := inv(map[string]any{"manufacturerId": makerA, "packId": p500})
+	again["version"] = v.Version
+	w.must(http.StatusOK, "PUT", w.base+"/sales/invoices/"+id, again)
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/invoices/"+id, nil), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Lines[0].PackID == nil || *v.Lines[0].PackID != p500 {
+		t.Fatalf("invoice save after reopen: %+v", v)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/sales/invoices/"+id+"/approve", map[string]any{"version": v.Version})
+	if n := w.count(stockMoves); n != movesAfterChallan {
+		t.Fatalf("invoice from the old challan moved stock: %d moves, %d before", n, movesAfterChallan)
+	}
+	if n := w.count(oldLine); n != 1 {
+		t.Fatalf("the old challan line was changed")
+	}
+	if n := w.count(`SELECT count(*) FROM audit_log WHERE action = 'sales.challan_line_manufacturer_chosen' AND entity_id = '` + id + `'`); n < 1 {
+		t.Fatalf("choice not audited: %d", n)
+	}
+	// The same quantity cannot be billed again.
+	dup := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/invoices", inv(map[string]any{"manufacturerId": makerA, "packId": p1k})), "id")
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/invoices/"+dup, nil), &v); err != nil {
+		t.Fatal(err)
+	}
+	if st, b := w.call("POST", w.base+"/sales/invoices/"+dup+"/approve", map[string]any{"version": v.Version}); st != http.StatusConflict || !strings.Contains(string(b), "challan_overbilled") {
+		t.Fatalf("billing the old challan again: %d %s", st, b)
+	}
+	if n := w.count(stockMoves); n != movesAfterChallan {
+		t.Fatalf("stock moved: %d moves, %d before", n, movesAfterChallan)
+	}
+}
+
+// TestDispatchedPairInactiveLater (Rajan, 27 Dec 2026 10:49 IST): a challan dispatched with a
+// manufacturer and pack is billed with that pair even after the pack and the approval are made
+// inactive; a new dispatch still needs an active approval. The linked invoice moves no stock and
+// the challan quantity cannot be billed twice.
+func TestDispatchedPairInactiveLater(t *testing.T) {
+	mw := newMakerWorld(t)
+	w, item := mw.billingWorld, mw.item
+	makerA, p500 := mw.makerA.String(), mw.p500.String()
+	adj := w.field(w.must(http.StatusCreated, "POST", w.base+"/inventory/adjustments", map[string]any{
+		"branchId": w.br.String(), "date": w.day, "reason": "opening",
+		"lines": []map[string]any{{"itemId": item, "quantity": "5", "rate": "40", "manufacturerId": makerA, "packId": p500}},
+	}), "id")
+	var doc struct{ Version int }
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/adjustments/"+adj, nil), &doc); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/inventory/adjustments/"+adj+"/approve", map[string]any{"version": doc.Version})
+	ch := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/delivery-challans", map[string]any{
+		"branchId": w.br.String(), "customerId": w.cust, "challanDate": w.day,
+		"lines": []map[string]any{{"itemId": item, "quantity": "1.5", "manufacturerId": makerA, "packId": p500}},
+	}), "id")
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/delivery-challans/"+ch, nil), &doc); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/sales/delivery-challans/"+ch+"/approve", map[string]any{"version": doc.Version})
+	moves := `SELECT count(*) FROM stock_moves WHERE item_id = '` + item + `'`
+	before := w.count(moves)
+
+	// Later the 500 g packet is made inactive and maker A's approval is withdrawn.
+	w.run(`UPDATE packing_sizes SET is_active = false WHERE id = $1`, mw.p500)
+	w.run(`UPDATE product_manufacturers SET is_active = false WHERE manufacturer_id = $1`, mw.makerA)
+
+	// A new dispatch needs an active approval.
+	if st, b := w.call("POST", w.base+"/sales/delivery-challans", map[string]any{
+		"branchId": w.br.String(), "customerId": w.cust, "challanDate": w.day,
+		"lines": []map[string]any{{"itemId": item, "quantity": "1", "manufacturerId": makerA, "packId": p500}},
+	}); st != http.StatusUnprocessableEntity || !strings.Contains(string(b), "lines.0.manufacturerId") {
+		t.Fatalf("new dispatch with an inactive pair: %d %s", st, b)
+	}
+	// The old dispatch still bills, with its own pair.
+	inv := map[string]any{"branchId": w.br.String(), "customerId": w.cust, "invoiceDate": w.day, "dueDate": w.day, "challanId": ch,
+		"lines": []map[string]any{{"itemId": item, "description": "Synthetic seed", "hsn": "1209", "unit": "KGX", "quantity": "1.5", "rate": "60", "gstRate": "0", "challanLineNo": 1}}}
+	id := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/invoices", inv), "id")
+	var v struct {
+		Version int
+		Lines   []struct{ ManufacturerID, PackID *string }
+	}
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/invoices/"+id, nil), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Lines[0].ManufacturerID == nil || *v.Lines[0].ManufacturerID != makerA || v.Lines[0].PackID == nil || *v.Lines[0].PackID != p500 {
+		t.Fatalf("dispatched pair: %+v", v)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/sales/invoices/"+id+"/approve", map[string]any{"version": v.Version})
+	if n := w.count(moves); n != before {
+		t.Fatalf("linked invoice moved stock: %d, %d before", n, before)
+	}
+	dup := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/invoices", inv), "id")
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/invoices/"+dup, nil), &v); err != nil {
+		t.Fatal(err)
+	}
+	if st, b := w.call("POST", w.base+"/sales/invoices/"+dup+"/approve", map[string]any{"version": v.Version}); st != http.StatusConflict || !strings.Contains(string(b), "challan_overbilled") {
+		t.Fatalf("billing again: %d %s", st, b)
+	}
+}
+
+// TestOrderDraftChooseManufacturer (Rajan, 27 Dec 2026 10:49 IST): a sales invoice and a purchase
+// bill made from an order carry no manufacturer; approval asks for it; the draft line takes the
+// manufacturer and pack in place, keeping the order link, item, quantity and rate, and approves.
+func TestOrderDraftChooseManufacturer(t *testing.T) {
+	mw := newMakerWorld(t)
+	w, item := mw.billingWorld, mw.item
+	makerA, p1k := mw.makerA.String(), mw.p1k.String()
+	line := func(rate string) map[string]any {
+		return map[string]any{"itemId": item, "description": "Synthetic seed", "hsn": "1209", "unit": "KGX", "quantity": "2", "rate": rate, "gstRate": "0"}
+	}
+	order := func(path string, party string, rate string) string {
+		id := w.field(w.must(http.StatusCreated, "POST", w.base+path, map[string]any{"branchId": w.br.String(), "partyId": party, "orderDate": w.day, "untilDate": "2026-06-30",
+			"lines": []map[string]any{line(rate)}}), "id")
+		var doc struct{ Version int }
+		if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+path+"/"+id, nil), &doc); err != nil {
+			t.Fatal(err)
+		}
+		w.must(http.StatusOK, "POST", w.base+path+"/"+id+"/approve", map[string]any{"version": doc.Version})
+		return id
+	}
+	type draft struct {
+		Version int
+		Linked  bool
+		Lines   []map[string]any
+	}
+	fix := func(kind, id string) {
+		var d draft
+		if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+kind+"/"+id, nil), &d); err != nil {
+			t.Fatal(err)
+		}
+		if st, b := w.call("POST", w.base+kind+"/"+id+"/approve", map[string]any{"version": d.Version}); st != http.StatusConflict || !strings.Contains(string(b), "line_manufacturer") {
+			t.Fatalf("%s approve without maker: %d %s", kind, st, b)
+		}
+		// Choose in place: the saved draft sent back with the pair added, nothing else changed.
+		var full map[string]any
+		if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+kind+"/"+id, nil), &full); err != nil {
+			t.Fatal(err)
+		}
+		body := map[string]any{"version": d.Version}
+		for _, k := range []string{"invoiceDate", "dueDate", "placeOfSupply", "reference", "notes", "supplierInvoiceNo", "supplierInvoiceDate", "billDate", "reverseCharge"} {
+			if val, ok := full[k]; ok {
+				body[k] = val
+			}
+		}
+		body["branchId"] = w.br.String()
+		if kind == "/sales/invoices" {
+			body["customerId"] = full["customerId"]
+		} else {
+			body["supplierId"] = full["supplierId"]
+			if body["supplierInvoiceNo"] == "" || body["supplierInvoiceNo"] == nil {
+				body["supplierInvoiceNo"] = "D24PO1"
+			}
+		}
+		var lines []map[string]any
+		for _, l := range d.Lines {
+			nl := map[string]any{}
+			for _, k := range []string{"itemId", "description", "hsn", "quantity", "unit", "rate", "discountPct", "gstRate", "receiptLineNo"} {
+				if val, ok := l[k]; ok && val != nil {
+					nl[k] = val
+				}
+			}
+			nl["manufacturerId"], nl["packId"] = makerA, p1k
+			lines = append(lines, nl)
+		}
+		body["lines"] = lines
+		w.must(http.StatusOK, "PUT", w.base+kind+"/"+id, body)
+		var after draft
+		if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+kind+"/"+id, nil), &after); err != nil {
+			t.Fatal(err)
+		}
+		l := after.Lines[0]
+		if !after.Linked && kind == "/sales/invoices" {
+			t.Fatalf("%s lost its order link", kind)
+		}
+		if l["itemId"] != item || !strings.HasPrefix(l["quantity"].(string), "2") || l["manufacturerId"] != makerA || l["packId"] != p1k {
+			t.Fatalf("%s line after choosing: %+v", kind, l)
+		}
+		w.must(http.StatusOK, "POST", w.base+kind+"/"+id+"/approve", map[string]any{"version": after.Version})
+	}
+
+	// Purchase first, so the branch has stock to sell.
+	po := order("/purchase/orders", w.sup, "40")
+	bill := w.field(w.must(http.StatusCreated, "POST", w.base+"/purchase/orders/"+po+"/convert", map[string]any{"documentDate": w.day, "supplierInvoiceNo": "D24PO1", "supplierInvoiceDate": w.day}), "id")
+	if n := w.count(`SELECT count(*) FROM purchase_bills WHERE id = '` + bill + `' AND order_id IS NOT NULL`); n != 1 {
+		t.Fatalf("bill not linked to its order")
+	}
+	fix("/purchase/bills", bill)
+	if n := w.count(`SELECT count(*) FROM purchase_bills WHERE id = '` + bill + `' AND order_id IS NOT NULL AND status = 'posted'`); n != 1 {
+		t.Fatalf("bill lost its order link or was not posted")
+	}
+
+	so := order("/sales/orders", w.cust, "60")
+	inv := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/orders/"+so+"/convert", map[string]any{"documentDate": w.day}), "id")
+	fix("/sales/invoices", inv)
+	if n := w.count(`SELECT count(*) FROM sales_invoices WHERE id = '` + inv + `' AND order_id IS NOT NULL AND status = 'posted'`); n != 1 {
+		t.Fatalf("invoice lost its order link or was not posted")
+	}
+}
+
+// TestPickerStockByManufacturer (Rajan, 27 Dec 2026 10:49 IST): the picker's stock by
+// manufacturer and pack comes from the stock moves, not from the catalogue: two manufacturers
+// with different pack stock, older stock that names none, and sales out of one of them.
+func TestPickerStockByManufacturer(t *testing.T) {
+	mw := newMakerWorld(t)
+	w, item := mw.billingWorld, mw.item
+	makerA, makerB, p500, p1k := mw.makerA.String(), mw.makerB.String(), mw.p500.String(), mw.p1k.String()
+	pid := ""
+	if err := w.pool.QueryRow(t.Context(), `SELECT product_id::text FROM items WHERE id = $1`, item).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	// Both makers approved; B only for the 1 kg bag.
+	w.must(http.StatusOK, "PUT", w.base+"/masters/products/"+pid+"/manufacturers", map[string]any{"manufacturers": []map[string]any{
+		{"manufacturerId": makerA, "packingSizeIds": []string{p500, p1k}},
+		{"manufacturerId": makerB, "packingSizeIds": []string{p1k}},
+	}})
+	// Older stock with no manufacturer (before the rule), then two named purchases.
+	w.run(`UPDATE products SET manufacturer_required = false WHERE id = $1`, pid)
+	adjust := func(lines []map[string]any) {
+		id := w.field(w.must(http.StatusCreated, "POST", w.base+"/inventory/adjustments", map[string]any{"branchId": w.br.String(), "date": w.day, "reason": "opening", "lines": lines}), "id")
+		var doc struct{ Version int }
+		if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/adjustments/"+id, nil), &doc); err != nil {
+			t.Fatal(err)
+		}
+		w.must(http.StatusOK, "POST", w.base+"/inventory/adjustments/"+id+"/approve", map[string]any{"version": doc.Version})
+	}
+	adjust([]map[string]any{{"itemId": item, "quantity": "2", "rate": "40"}})
+	w.run(`UPDATE products SET manufacturer_required = true WHERE id = $1`, pid)
+	bill := func(maker, pack any, qty, no string) {
+		id := w.field(w.must(http.StatusCreated, "POST", w.base+"/purchase/bills", map[string]any{"branchId": w.br.String(), "supplierId": w.sup, "supplierInvoiceNo": no,
+			"supplierInvoiceDate": w.day, "billDate": w.day, "dueDate": w.day, "lines": []map[string]any{{"itemId": item, "description": "Synthetic seed", "hsn": "1209",
+				"unit": "KGX", "quantity": qty, "rate": "40", "gstRate": "0", "manufacturerId": maker, "packId": pack}}}), "id")
+		var doc struct{ Version int }
+		if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/purchase/bills/"+id, nil), &doc); err != nil {
+			t.Fatal(err)
+		}
+		w.must(http.StatusOK, "POST", w.base+"/purchase/bills/"+id+"/approve", map[string]any{"version": doc.Version})
+	}
+	bill(makerA, p1k, "5", "D24S1")
+	bill(makerB, nil, "3", "D24S2")
+
+	type bal struct {
+		ItemID                 string
+		ManufacturerID, PackID *string
+		Quantity               string
+	}
+	read := func() map[string]string {
+		var r struct {
+			Manufacturers []struct{ ID string }
+			Approvals     []struct {
+				ItemID, ManufacturerID string
+				PackIDs                []string
+			}
+			Balances []bal
+		}
+		if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/pick-stock?branch="+w.br.String()+"&asOf="+w.day, nil), &r); err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Manufacturers) != 2 || len(r.Approvals) != 2 {
+			t.Fatalf("catalogue: %+v", r)
+		}
+		out := map[string]string{}
+		for _, b := range r.Balances {
+			if b.ItemID != item {
+				continue
+			}
+			k := "none"
+			if b.ManufacturerID != nil {
+				k = *b.ManufacturerID
+			}
+			if b.PackID != nil {
+				k += "/" + *b.PackID
+			}
+			out[k] = b.Quantity
+		}
+		return out
+	}
+	got := read()
+	if got[makerA+"/"+p1k] != "5" || got[makerB] != "3" || got["none"] != "2" || len(got) != 3 {
+		t.Fatalf("stock by manufacturer: %v", got)
+	}
+	// Maker A's 500 g packet is approved but has no stock: approval is not availability.
+	if _, ok := got[makerA+"/"+p500]; ok {
+		t.Fatalf("approved pack shown as stock: %v", got)
+	}
+	// Selling 2 kg of maker A's bags and dispatching 1 kg of maker B moves only those balances.
+	inv := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/invoices", map[string]any{"branchId": w.br.String(), "customerId": w.cust, "invoiceDate": w.day, "dueDate": w.day,
+		"lines": []map[string]any{{"itemId": item, "description": "Synthetic seed", "hsn": "1209", "unit": "KGX", "quantity": "2", "rate": "60", "gstRate": "0",
+			"manufacturerId": makerA, "packId": p1k}}}), "id")
+	var doc struct{ Version int }
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/invoices/"+inv, nil), &doc); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/sales/invoices/"+inv+"/approve", map[string]any{"version": doc.Version})
+	ch := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/delivery-challans", map[string]any{"branchId": w.br.String(), "customerId": w.cust, "challanDate": w.day,
+		"lines": []map[string]any{{"itemId": item, "quantity": "1", "manufacturerId": makerB}}}), "id")
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/delivery-challans/"+ch, nil), &doc); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/sales/delivery-challans/"+ch+"/approve", map[string]any{"version": doc.Version})
+	got = read()
+	if got[makerA+"/"+p1k] != "3" || got[makerB] != "2" || got["none"] != "2" {
+		t.Fatalf("after sales: %v", got)
+	}
+	// The named and unnamed balances add up to the branch stock of Cursor's read.
+	var ps struct {
+		Rows []struct{ ItemID, Quantity string }
+	}
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/product-stock?branch="+w.br.String()+"&purpose=inward&asOf="+w.day, nil), &ps); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range ps.Rows {
+		if r.ItemID == item && r.Quantity != "7" {
+			t.Fatalf("branch stock %s, want 7", r.Quantity)
+		}
+	}
+}

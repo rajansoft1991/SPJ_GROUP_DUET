@@ -67,6 +67,7 @@ type parsedLine struct {
 	challanLine             *int
 	godown                  *uuid.UUID
 	maker, pack             *uuid.UUID
+	makerChosen             bool // chosen on the invoice for a challan line saved without one
 }
 
 type parsedInvoice struct {
@@ -245,7 +246,11 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 				return invalid(map[string]string{fmt.Sprintf("lines.%d.hsn", i): p})
 			}
 		}
+		dispatched := false
 		// Duet D2.5: a line that bills a challan line carries that line's manufacturer and pack.
+		// A challan line saved without them (an older challan, or one saved before the product
+		// needed its manufacturer) is left as it is; the invoice line then takes the approved
+		// manufacturer and pack the user chooses, checked by the same rule below.
 		if p.in.ChallanID != nil && l.challanLine != nil {
 			var cm, cp *uuid.UUID
 			err := tx.QueryRow(q.ctx, `SELECT manufacturer_id, packing_size_id FROM delivery_challan_lines WHERE challan_id = $1 AND line_no = $2`,
@@ -254,17 +259,26 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 			case errors.Is(err, pgx.ErrNoRows):
 			case err != nil:
 				return err
+			case cm == nil && cp == nil:
+				p.lines[i].makerChosen = l.maker != nil
 			case l.maker == nil && l.pack == nil:
 				p.lines[i].maker, p.lines[i].pack = cm, cp
 				l = p.lines[i]
+				dispatched = true
 			case !sameItem(l.maker, cm) || !sameItem(l.pack, cp):
 				return invalid(map[string]string{fmt.Sprintf("lines.%d.manufacturerId", i): "Use the manufacturer and pack of the delivery challan line."})
+			default:
+				dispatched = true
 			}
 		}
-		if problem, err := lineMakerProblem(q.ctx, tx, l.itemID, l.maker, l.pack); err != nil {
-			return err
-		} else if problem != "" {
-			return invalid(map[string]string{fmt.Sprintf("lines.%d.manufacturerId", i): problem})
+		// The pair the goods were dispatched with is billed as it went out, even if that
+		// manufacturer or pack has since been made inactive; anything else needs an active approval.
+		if !dispatched {
+			if problem, err := lineMakerProblem(q.ctx, tx, l.itemID, l.maker, l.pack); err != nil {
+				return err
+			} else if problem != "" {
+				return invalid(map[string]string{fmt.Sprintf("lines.%d.manufacturerId", i): problem})
+			}
 		}
 		p.amounts[i] = tax.ComputeLineOn(p.date, l.qty, l.rate, l.disc, l.gstBps, p.intra)
 	}
@@ -294,6 +308,10 @@ func verb(a authz.Action) string {
 }
 
 func (h *Handler) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedInvoice) error {
+	// The challan first, so the line guard can see which dispatch a line's manufacturer came from.
+	if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET challan_id = $2 WHERE id = $1`, id, p.in.ChallanID); err != nil {
+		return err
+	}
 	for i, l := range p.lines {
 		a := p.amounts[i]
 		if _, err := tx.Exec(q.ctx, `
@@ -306,21 +324,23 @@ func (h *Handler) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedInvoice) 
 			tax.Money(a.CGST), tax.Money(a.SGST), tax.Money(a.IGST), tax.Money(a.Total)); err != nil {
 			return err
 		}
-		if l.maker != nil || l.pack != nil {
-			if _, err := tx.Exec(q.ctx, `UPDATE sales_invoice_lines SET manufacturer_id = $3, packing_size_id = $4 WHERE invoice_id = $1 AND line_no = $2`,
-				id, i+1, l.maker, l.pack); err != nil {
-				return err
-			}
-		}
 		if l.challanLine != nil || l.godown != nil {
 			if _, err := tx.Exec(q.ctx, `UPDATE sales_invoice_lines SET challan_line_no = $3, godown_id = $4 WHERE invoice_id = $1 AND line_no = $2`,
 				id, i+1, l.challanLine, l.godown); err != nil {
 				return err
 			}
 		}
-	}
-	if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET challan_id = $2 WHERE id = $1`, id, p.in.ChallanID); err != nil {
-		return err
+		// After the challan line is set, so the guard sees which dispatch the pair came from.
+		if l.maker != nil || l.pack != nil {
+			if _, err := tx.Exec(q.ctx, `UPDATE sales_invoice_lines SET manufacturer_id = $3, packing_size_id = $4 WHERE invoice_id = $1 AND line_no = $2`,
+				id, i+1, l.maker, l.pack); err != nil {
+				return err
+			}
+		}
+		if l.makerChosen && l.challanLine != nil {
+			q.audit(tx, "sales.challan_line_manufacturer_chosen", "sales_invoice", id.String(), map[string]any{
+				"challanId": p.in.ChallanID, "challanLineNo": *l.challanLine, "manufacturerId": l.maker, "packId": l.pack})
+		}
 	}
 	return nil
 }
@@ -660,7 +680,7 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		if err := checkChallanBill(q, tx, id, s.branch); err != nil {
 			return err
 		}
-		if line, problem, err := firstLineMakerProblem(q.ctx, tx, "sales_invoice_lines", "invoice_id", id); err != nil {
+		if line, problem, err := firstSalesLineProblem(q.ctx, tx, id); err != nil {
 			return err
 		} else if problem != "" {
 			return conflict("line_manufacturer", fmt.Sprintf("Line %d: %s", line, problem))

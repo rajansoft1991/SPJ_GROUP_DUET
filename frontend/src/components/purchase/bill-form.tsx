@@ -7,7 +7,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Boxes, Building2, Plus, RotateCw, Trash2, Truck } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, api, errorMessage } from "@/lib/api";
-import { StockPicker, type Picked } from "@/components/stockpick/stock-picker";
+import { MakerSelect, StockPicker, type Picked } from "@/components/stockpick/stock-picker";
 import { can } from "@/lib/permissions";
 import {
   amountInWords,
@@ -590,6 +590,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                         onPick={(it) =>
                           setLine(l.key, {
                             itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate === ZERO ? l.rate : it.rate, gstRate: it.gstRate,
+                            manufacturerId: null, packId: null,
                           })
                         }
                         render={(it) => (
@@ -606,6 +607,10 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                         <p className="mt-1 text-[0.75rem] text-muted-foreground">Line {l.receiptLineNo} of the goods receipt</p>
                       )}
                       <CellError text={lineError(i, "description")} />
+                      {l.itemId && (
+                        <MakerSelect itemId={l.itemId} maker={l.manufacturerId ?? null} pack={l.packId ?? null} locked={false} label={`Line ${i + 1}`}
+                          onChange={(maker, pack) => setLine(l.key, { manufacturerId: maker, packId: pack })} />
+                      )}
                       <CellError text={lineError(i, "manufacturerId")} />
                     </td>
                     <td className="px-2 py-1.5">

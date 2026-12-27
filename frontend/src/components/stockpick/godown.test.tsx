@@ -84,6 +84,8 @@ describe("godown screens", () => {
       manufacturers: [{ id: "m1", code: "MKA", name: "Maker A", packs: [{ id: "k1", code: "BAG1", name: "Bag", quantity: "1", unit: "BAG", itemQuantity: "1" }] }],
       units: [{ code: "BAG", name: "BAG", factor: "1", source: "item" }] });
     server.on("POST", /\/sales\/delivery-challans$/, { id: "dc1", version: 1 }, 201);
+    server.on("GET", /\/pick-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", manufacturers: [{ id: "m1", code: "MKA", name: "Maker A" }],
+      approvals: [{ itemId: "i1", manufacturerId: "m1", packIds: ["k1"] }], balances: [{ itemId: "i1", manufacturerId: "m1", packId: "k1", quantity: "40" }] });
     wrap(<DeliveryChallansView />);
     await userEvent.type(await screen.findByLabelText("Customer"), "CU");
     await userEvent.click(await screen.findByText("Synthetic customer"));

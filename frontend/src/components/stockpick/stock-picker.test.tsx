@@ -52,22 +52,43 @@ describe("stock picker", () => {
     units: [{ code: "KGS", name: "KGS", factor: "1", source: "item" }, { code: "GMS", name: "Gram", factor: "0.001", source: "dimension" }],
   };
 
-  it("needs the approved manufacturer and fills the exact quantity from its pack", async () => {
+  const two = {
+    ...options,
+    manufacturers: [
+      options.manufacturers[0],
+      { id: "m2", code: "KRIBH", name: "KRIBHCO", packs: [{ id: "k50", code: "BAG50", name: "Bag 50 kg", quantity: "50", unit: "KGS", itemQuantity: "50" }] },
+    ],
+  };
+  // Maker A has 150 kg in 50 kg bags and no 500 g packets; maker B has 30 kg loose; 20 kg is older stock naming no maker.
+  const pickStock = { branchId: "b-rn", asOf: "2026-06-15",
+    manufacturers: [{ id: "m1", code: "IFFCO", name: "IFFCO" }, { id: "m2", code: "KRIBH", name: "KRIBHCO" }],
+    approvals: [{ itemId: "i1", manufacturerId: "m1", packIds: ["k50", "g500"] }, { itemId: "i1", manufacturerId: "m2", packIds: ["k50"] }],
+    balances: [
+      { itemId: "i1", manufacturerId: "m1", packId: "k50", quantity: "150" },
+      { itemId: "i1", manufacturerId: "m2", packId: null, quantity: "30" },
+      { itemId: "i1", manufacturerId: null, packId: null, quantity: "20" },
+    ] };
+
+  it("offers manufacturers and packs from real stock, not the catalogue, and takes a single option", async () => {
     server.on("GET", /\/inventory\/product-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", purpose: "sale", rows: [row] });
-    server.on("GET", /\/pick-options\/i1$/, options);
+    server.on("GET", /\/pick-options\/i1$/, two);
+    server.on("GET", /\/pick-stock\?/, pickStock);
     const onPick = vi.fn();
     wrap(<StockPicker branchId="b-rn" asOf="2026-06-15" purpose="sale" onPick={onPick} onClose={() => {}} />);
     const r = (await screen.findByText("Synthetic urea")).closest("[data-item]") as HTMLElement;
     expect(r.textContent).toContain("900 KGS");
-    expect(r.textContent).toContain("Whole packs only");
+    expect((await within(r).findByTestId("maker-breakdown")).textContent).toBe("IFFCO 150 · KRIBHCO 30 · not named 20");
     expect(server.calls[0].path).toContain("branch=b-rn&purpose=sale&asOf=2026-06-15");
     await userEvent.click(within(r).getByRole("button", { name: "Choose" }));
-    // Manufacturer Required: no line until one is chosen.
-    await userEvent.type(await screen.findByLabelText("Quantity"), "10");
+    // Two manufacturers have stock: nothing is chosen for the user.
+    const maker = (await screen.findByLabelText("Manufacturer (required)")) as HTMLSelectElement;
+    expect(Array.from(maker.options).map((o) => o.text)).toEqual(["Choose", "IFFCO (150 KGS)", "KRIBHCO (30 KGS)"]);
     expect(screen.getByTestId("line-result").textContent).toContain("needs one");
     expect((screen.getByRole("button", { name: "Add line" }) as HTMLButtonElement).disabled).toBe(true);
-    await userEvent.selectOptions(screen.getByLabelText("Manufacturer (required)"), "m1");
-    await userEvent.selectOptions(screen.getByLabelText("Pack"), "k50");
+    await userEvent.selectOptions(maker, "m1");
+    // Only the 50 kg bag has stock (the 500 g packet is approved but has none), and no loose stock: taken at once.
+    const pack = screen.getByLabelText("Pack") as HTMLSelectElement;
+    expect(Array.from(pack.options).map((o) => o.value)).toEqual(["k50"]);
     await userEvent.clear(screen.getByLabelText("Packs"));
     await userEvent.type(screen.getByLabelText("Packs"), "3");
     expect(screen.getByTestId("line-result").textContent).toBe("Line quantity: 150 KGS");
@@ -75,8 +96,41 @@ describe("stock picker", () => {
     expect(onPick).toHaveBeenCalledWith({ row, quantity: "150", note: "IFFCO, 3 × Bag 50 kg", manufacturerId: "m1", packId: "k50" });
   });
 
+  it("starts from a manufacturer and lists only what it has in stock", async () => {
+    const other = { ...row, itemId: "i2", itemCode: "DAP", itemName: "Synthetic DAP" };
+    server.on("GET", /\/inventory\/product-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", purpose: "sale", rows: [row, other] });
+    server.on("GET", /\/pick-options\/i1$/, two);
+    server.on("GET", /\/pick-stock\?/, { ...pickStock, approvals: [...pickStock.approvals, { itemId: "i2", manufacturerId: "m2", packIds: [] }],
+      balances: [...pickStock.balances, { itemId: "i2", manufacturerId: "m1", packId: null, quantity: "5" }] });
+    const onPick = vi.fn();
+    wrap(<StockPicker branchId="b-rn" asOf="2026-06-15" purpose="sale" onPick={onPick} onClose={() => {}} />);
+    await screen.findByText("Synthetic DAP");
+    await screen.findByRole("option", { name: "KRIBHCO" });
+    await userEvent.selectOptions(screen.getByLabelText("Start from a manufacturer"), "m2");
+    // DAP is approved for KRIBHCO but has no KRIBHCO stock, so only urea stays.
+    expect(screen.queryByText("Synthetic DAP")).toBeNull();
+    const r = screen.getByText("Synthetic urea").closest("[data-item]") as HTMLElement;
+    await userEvent.click(within(r).getByRole("button", { name: "Choose" }));
+    expect(((await screen.findByLabelText("Manufacturer (required)")) as HTMLSelectElement).value).toBe("m2");
+    await userEvent.type(screen.getByLabelText("Quantity"), "10");
+    await userEvent.click(screen.getByRole("button", { name: "Add line" }));
+    expect(onPick).toHaveBeenCalledWith({ row, quantity: "10", note: "KRIBHCO", manufacturerId: "m2", packId: null });
+  });
+
+  it("takes the only manufacturer with stock at once", async () => {
+    server.on("GET", /\/inventory\/product-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", purpose: "sale", rows: [row] });
+    server.on("GET", /\/pick-options\/i1$/, two);
+    server.on("GET", /\/pick-stock\?/, { ...pickStock, balances: [{ itemId: "i1", manufacturerId: "m2", packId: null, quantity: "30" }] });
+    wrap(<StockPicker branchId="b-rn" asOf="2026-06-15" purpose="sale" onPick={vi.fn()} onClose={() => {}} />);
+    const r = (await screen.findByText("Synthetic urea")).closest("[data-item]") as HTMLElement;
+    await userEvent.click(within(r).getByRole("button", { name: "Choose" }));
+    await waitFor(() => expect((screen.getByLabelText("Manufacturer (required)") as HTMLSelectElement).value).toBe("m2"));
+  });
+
   it("converts 500 g to 0.5 kg exactly and refuses what does not fit 3 decimals", async () => {
     server.on("GET", /\/inventory\/product-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", purpose: "inward", rows: [{ ...row, quantity: "0" }] });
+    server.on("GET", /\/pick-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", manufacturers: [{ id: "m1", code: "IFFCO", name: "IFFCO" }],
+      approvals: [{ itemId: "i1", manufacturerId: "m1", packIds: ["k50", "g500"] }], balances: [] });
     server.on("GET", /\/pick-options\/i1$/, options);
     const onPick = vi.fn();
     wrap(<StockPicker branchId="b-rn" purpose="inward" onPick={onPick} onClose={() => {}} />);

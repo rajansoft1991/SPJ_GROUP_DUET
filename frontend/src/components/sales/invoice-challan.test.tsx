@@ -66,6 +66,9 @@ function setup() {
   server.on("GET", /\/sales\/invoices\/customers\?q=CU1$/, { items: [customer] });
   server.on("GET", /\/sales\/invoices\/items\?q=ITM$/, { items: [item] });
   server.on("POST", /\/sales\/invoices$/, { id: "new-1" });
+  server.on("GET", /\/pick-options\/i1$/, { itemId: "i1", unit: "BAG", productId: "p1", manufacturerRequired: true,
+    manufacturers: [{ id: "m1", code: "MKA", name: "Maker A", packs: [{ id: "k1", code: "BAG1", name: "Bag", quantity: "1", unit: "BAG", itemQuantity: "1" }] }],
+    units: [{ code: "BAG", name: "BAG", factor: "1", source: "item" }] });
   server.otherwise({ rows: [], items: [], total: 0 });
   saveContext("u1", { view: "company", companyId: "c-sdfa", branchId: "b-pl", typeId: T.mfms.typeId });
   return server;
@@ -92,11 +95,31 @@ describe("invoice from a delivery challan", () => {
     expect((screen.getByLabelText("Line 1 description") as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByLabelText("Line 1 quantity") as HTMLInputElement).value).toBe("3");
     expect(screen.queryByRole("button", { name: "Add line" })).toBeNull();
+    expect((await screen.findByTestId("maker-locked")).textContent).toContain("Maker A, Bag");
     await u.click(screen.getByRole("button", { name: /save draft/i }));
     await waitFor(() => expect(server.mutations().length).toBeGreaterThan(0));
     const post = server.mutations().find((c) => c.method === "POST" && c.path.endsWith("/sales/invoices"));
     expect(post?.body).toMatchObject({ branchId: "b-pl", customerId: "cu1", challanId: "dc1",
       lines: [{ itemId: "i1", quantity: "3", challanLineNo: 1, godownId: "g1", manufacturerId: "m1", packId: "k1" }] });
+  });
+
+  it("lets the user choose the approved manufacturer and pack for an older challan line saved without them", async () => {
+    const server = setup();
+    server.on("GET", /\/sales\/delivery-challans\/dc3\/billable$/, {
+      id: "dc3", number: "OVPLDC2627000003", status: "posted", branchId: "b-pl", customerId: "cu1", customerCode: "CU1", customerName: "Synthetic customer",
+      challanDate: "2026-06-15", canBill: true,
+      lines: [{ lineNo: 1, itemId: "i1", itemCode: "ITM", itemName: "Synthetic cement", unit: "BAG", godownId: null, manufacturerId: null, packId: null,
+        quantity: "2", billed: "0", inDrafts: "0", remaining: "2" }],
+    });
+    const u = userEvent.setup();
+    show(<InvoiceFormView challanId="dc3" />);
+    await screen.findByTestId("maker-select");
+    await u.selectOptions(screen.getByLabelText("Line 1 manufacturer"), "m1");
+    await u.selectOptions(screen.getByLabelText("Line 1 pack"), "k1");
+    await u.click(screen.getByRole("button", { name: /save draft/i }));
+    await waitFor(() => expect(server.mutations().length).toBeGreaterThan(0));
+    const post = server.mutations().find((c) => c.method === "POST" && c.path.endsWith("/sales/invoices"));
+    expect(post?.body).toMatchObject({ challanId: "dc3", lines: [{ challanLineNo: 1, manufacturerId: "m1", packId: "k1" }] });
   });
 
   it("refuses a challan that has nothing left to bill", async () => {
@@ -132,5 +155,31 @@ describe("invoice from a delivery challan", () => {
     const put = server.mutations().find((c) => c.method === "PUT");
     expect(put?.body).toMatchObject({ challanId: "dc1", version: 2,
       lines: [{ itemId: "i1", challanLineNo: 1, godownId: "g1", manufacturerId: "m1", packId: "k1" }] });
+  });
+
+  it("lets a draft made from an order take the manufacturer and pack on its existing line", async () => {
+    const server = setup();
+    server.on("GET", /\/sales\/invoices\/inv2$/, {
+      id: "inv2", number: null, status: "draft", branch: { id: "b-pl", code: "OVPL", name: "Palamu" }, businessType: { id: T.mfms.typeId, name: "MFMS" },
+      linked: true, customerId: "cu1", customer: { ...customer }, invoiceDate: "2026-06-15", dueDate: "2026-06-15", placeOfSupply: "20", placeOfSupplyName: "Jharkhand",
+      supplyType: "intra", reference: "SO 7", notes: "", challanId: null,
+      lines: [{ itemId: "i1", description: "Synthetic cement", hsn: "2523", quantity: "2.000", unit: "BAG", rate: "350.00", discountPct: "0.00", taxable: "700.00",
+        gstRate: "18.00", cgst: "63.00", sgst: "63.00", igst: "0.00", total: "826.00", challanLineNo: null, godownId: null, manufacturerId: null, packId: null }],
+      subtotal: "700.00", cgst: "63.00", sgst: "63.00", igst: "0.00", roundOff: "0.00", total: "826.00", amountPaid: "0.00", amountCredited: "0.00",
+      balance: "826.00", paymentStatus: "unpaid", payments: [], printCount: 0, version: 1, createdBy: "Synthetic", createdAt: "2026-06-15T00:00:00Z",
+      updatedBy: null, updatedAt: null, postedBy: null, postedAt: null, cancelledBy: null, cancelledAt: null, cancelReason: null, emails: [],
+      can: { edit: true, delete: true, approve: true, cancel: false, print: true, email: false, note: false, receive: false },
+    });
+    server.on("PUT", /\/sales\/invoices\/inv2$/, { id: "inv2" });
+    const u = userEvent.setup();
+    show(<InvoiceFormView invoiceId="inv2" />);
+    await screen.findByTestId("maker-select");
+    await u.selectOptions(screen.getByLabelText("Line 1 manufacturer"), "m1");
+    await u.selectOptions(screen.getByLabelText("Line 1 pack"), "k1");
+    await u.click(screen.getByRole("button", { name: /save draft/i }));
+    await waitFor(() => expect(server.mutations().some((c) => c.method === "PUT")).toBe(true));
+    const put = server.mutations().find((c) => c.method === "PUT");
+    expect(put?.body).toMatchObject({ version: 1, reference: "SO 7",
+      lines: [{ itemId: "i1", quantity: "2", rate: "350.00", manufacturerId: "m1", packId: "k1", challanLineNo: null }] });
   });
 });
