@@ -92,6 +92,37 @@ func TestMakerPackStock(t *testing.T) {
 		t.Fatalf("receipt A %s B %s unnamed %s", qty("manufacturer_id = $2", mw.makerA), qty("manufacturer_id = $2", mw.makerB), qty("manufacturer_id IS NULL"))
 	}
 	reconcile()
+	var read struct {
+		Rows []struct {
+			ItemID                 string
+			ManufacturerID, PackID *string
+			Quantity               string
+			Unassigned             bool
+		}
+	}
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/maker-stock?branch="+w.br.String()+"&asOf="+w.day, nil), &read); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, row := range read.Rows {
+		if row.ItemID != item {
+			continue
+		}
+		k := "none"
+		if row.ManufacturerID != nil {
+			k = *row.ManufacturerID
+		}
+		if row.PackID != nil {
+			k += "/" + *row.PackID
+		}
+		got[k] = row.Quantity
+		if row.Unassigned != (row.ManufacturerID == nil) {
+			t.Fatalf("unassigned flag: %+v", row)
+		}
+	}
+	if got[mw.makerA.String()+"/"+mw.p1k.String()] != "5" || got[mw.makerB.String()+"/"+mw.p1k.String()] != "3" || got["none"] != "2" {
+		t.Fatalf("maker stock read: %v", got)
+	}
 
 	challan := func(maker, pack, quantity string) string {
 		return w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/delivery-challans", map[string]any{
@@ -175,6 +206,28 @@ func TestMakerPackStock(t *testing.T) {
 	}
 	if qty("true") != "7" {
 		t.Fatalf("branch after transfer %s", qty("true"))
+	}
+	var godownRead struct {
+		Rows []struct {
+			ItemID   string
+			GodownID *string
+			Quantity string
+		}
+	}
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/maker-stock?branch="+w.br.String()+"&asOf="+w.day+"&godown="+other.String(), nil), &godownRead); err != nil {
+		t.Fatal(err)
+	}
+	dest := ""
+	for _, row := range godownRead.Rows {
+		if row.ItemID == item {
+			dest = row.Quantity
+			if row.GodownID == nil || *row.GodownID != other.String() {
+				t.Fatalf("godown maker stock: %+v", row)
+			}
+		}
+	}
+	if dest != "1" {
+		t.Fatalf("godown maker stock dest %s", dest)
 	}
 	reconcile()
 
