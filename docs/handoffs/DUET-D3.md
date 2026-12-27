@@ -65,4 +65,18 @@ on main after #121 (D2) and #122; draft PR #126. Migration 00104 (00103 is Curso
   branch. A delivery on the trip names its order and takes its customer, product, site and vehicle;
   the order reads delivered when the trip closes. A booked order can be cancelled with a reason,
   not while it sits on an open trip's delivery; a cancelled or delivered order cannot be delivered.
-- Not built: a bowser's route or GPS.
+- Billing hold: pump bills (summary sales, credit slips, deliveries) obey the ERP's billing switches
+  (company or branch billing off, product Stop Billing): the shift's close check names the hold and
+  the close is refused. The party block (credit limit, bill overdue 60 days) is not in Common yet;
+  pump bills follow it once Cursor builds it.
+- Tank calibration chart (Pump setup): readings of dip in millimetres and litres. A dip or a tanker
+  receipt's dips given in millimetres convert straight-line between readings; a reading outside the
+  chart, or a tank without one, is refused.
+- Meter replaced or reset: a nozzle's reading in a shift can carry the old meter's last reading,
+  the new meter's first and why; the litres are (old last - opening) + (closing - new first)
+  everywhere (close check, register, Salesman Wise, DSR), and the next shift opens on the new meter.
+- Daily density register (Tank dips page): per tank per day, observed density and temperature and
+  the density at 15 °C; one more than 3 kg/m3 off the density of the tank's last fill is flagged.
+- Bowser trip log: a Fuel On Call trip names its driver (and helper) and the bowser vehicle's km at
+  start and end; a trip closes only with them. Fuel On Call trips in the Pump register.
+- Not built: GPS tracking of the bowser.

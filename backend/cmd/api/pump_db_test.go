@@ -681,12 +681,13 @@ func TestFuelOnCallDelivery(t *testing.T) {
 		Delivery bool
 		Check    struct{ Problems []string }
 	}
-	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+trip, nil), &v); err != nil || !v.Delivery {
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+trip, nil), &v); err != nil || !v.Delivery || !strings.Contains(strings.Join(v.Check.Problems, " "), "trip's driver") {
 		t.Fatalf("trip: %v %+v", err, v)
 	}
 	slip := map[string]any{"slipNo": "D-1", "customerId": w.cust, "vehicle": "dg set 1", "itemId": hsd, "litres": "300"}
 	body := map[string]any{"version": v.Version, "readings": []map[string]any{{"nozzleId": meter, "closing": "300", "operator": "Synthetic driver"}},
-		"slips": []map[string]any{slip}, "allocations": []map[string]any{{"tankId": bowser, "litres": "300"}}, "countedCash": "0"}
+		"slips": []map[string]any{slip}, "allocations": []map[string]any{{"tankId": bowser, "litres": "300"}}, "countedCash": "0",
+		"trip": map[string]any{"driver": "Synthetic driver", "helper": "Synthetic helper", "kmStart": "12000", "kmEnd": "12046.5"}}
 	if st, b := w.call("PUT", base+"/shifts/"+trip, body); st != 422 || !strings.Contains(string(b), "site the bowser delivered to") {
 		t.Fatalf("delivery without site: %d %s", st, b)
 	}
@@ -700,6 +701,15 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	if err := json.Unmarshal(w.must(200, "PUT", base+"/shifts/"+trip, body), &v); err != nil || len(v.Check.Problems) != 0 {
 		t.Fatalf("trip save: %v %+v", err, v.Check.Problems)
 	}
+	// Branch billing turned off holds the trip's bills: the close check says so and the close is refused.
+	w.run(`UPDATE branches SET billing_enabled = false WHERE id = $1`, focd)
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+trip, nil), &v); err != nil || len(v.Check.Problems) != 1 || !strings.Contains(v.Check.Problems[0], "Billing is turned off at Fuel on call") {
+		t.Fatalf("billing hold in the close check: %v %+v", err, v.Check.Problems)
+	}
+	if st, b := w.call("POST", base+"/shifts/"+trip+"/close", nil); st != 409 || !strings.Contains(string(b), "Billing is turned off") {
+		t.Fatalf("close while billing is held: %d %s", st, b)
+	}
+	w.run(`UPDATE branches SET billing_enabled = true WHERE id = $1`, focd)
 	w.must(200, "POST", base+"/shifts/"+trip+"/close", nil)
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM sales_invoices i JOIN pump_credit_slips s ON s.invoice_id = i.id
 		WHERE i.branch_id = '%s' AND i.customer_id = '%s' AND i.status = 'posted' AND i.total = 27354 AND i.notes = 'Vehicle DG SET 1; delivered at Synthetic brick kiln, Hariharganj road'`, fb, w.cust)); n != 1 {
@@ -733,5 +743,96 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	}
 	if err := json.Unmarshal(w.must(201, "POST", base+"/dips", map[string]any{"tankId": bowser, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "1700"}), &dip); err != nil || dip.Book != "1700.000" || dip.Status != "matched" {
 		t.Fatalf("bowser dip: %v %+v", err, dip)
+	}
+	// The bowser's calibration chart: a dip in millimetres converts straight-line between readings.
+	if st, b := w.call("POST", base+"/dips", map[string]any{"tankId": bowser, "measuredAt": time.Now().Format(time.RFC3339Nano), "dipMm": "850"}); st != 422 || !strings.Contains(string(b), "no calibration chart") {
+		t.Fatalf("dip in mm without a chart: %d %s", st, b)
+	}
+	if st, b := w.call("PUT", base+"/tanks/"+bowser+"/chart", map[string]any{"rows": []map[string]any{{"dipMm": "0", "litres": "0"}, {"dipMm": "1000", "litres": "2000"}, {"dipMm": "1500", "litres": "1900"}}}); st != 422 || !strings.Contains(string(b), "never fall") {
+		t.Fatalf("falling chart: %d %s", st, b)
+	}
+	if st, b := w.call("PUT", base+"/tanks/"+bowser+"/chart", map[string]any{"rows": []map[string]any{{"dipMm": "0", "litres": "0"}, {"dipMm": "2100", "litres": "4200"}}}); st != 422 || !strings.Contains(string(b), "holds 4000") {
+		t.Fatalf("chart above capacity: %d %s", st, b)
+	}
+	w.must(204, "PUT", base+"/tanks/"+bowser+"/chart", map[string]any{"rows": []map[string]any{{"dipMm": "2000", "litres": "4000"}, {"dipMm": "0", "litres": "0"}, {"dipMm": "1000", "litres": "2000"}}})
+	var chart []struct{ DipMM, Litres string }
+	if err := json.Unmarshal(w.must(200, "GET", base+"/tanks/"+bowser+"/chart", nil), &chart); err != nil || len(chart) != 3 || chart[0].DipMM != "0.0" || chart[2].Litres != "4000" {
+		t.Fatalf("chart: %v %+v", err, chart)
+	}
+	var mmDip struct{ Measured, Book, Status string }
+	if err := json.Unmarshal(w.must(201, "POST", base+"/dips", map[string]any{"tankId": bowser, "measuredAt": time.Now().Format(time.RFC3339Nano), "dipMm": "850"}), &mmDip); err != nil ||
+		mmDip.Measured != "1700.000" || mmDip.Status != "matched" {
+		t.Fatalf("dip by chart: %v %+v", err, mmDip)
+	}
+	if st, b := w.call("POST", base+"/dips", map[string]any{"tankId": bowser, "measuredAt": time.Now().Format(time.RFC3339Nano), "dipMm": "2500"}); st != 422 || !strings.Contains(string(b), "outside this tank's calibration chart") {
+		t.Fatalf("dip beyond the chart: %d %s", st, b)
+	}
+
+	// A second trip in which the bowser's meter was replaced: 50 L on the old meter (300 to 350) and
+	// 100 L on the new one (0 to 100) make 150 L.
+	trip2 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0"}), "id")
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+trip2, nil), &v); err != nil {
+		t.Fatal(err)
+	}
+	change := map[string]any{"oldReading": "350", "newReading": "0", "reason": ""}
+	body2 := map[string]any{"version": v.Version,
+		"readings":    []map[string]any{{"nozzleId": meter, "closing": "100", "operator": "Synthetic driver", "meterChange": change}},
+		"slips":       []map[string]any{{"slipNo": "D-2", "customerId": w.cust, "vehicle": "truck 9", "site": "Synthetic site 2", "itemId": hsd, "litres": "150", "charge": "0"}},
+		"allocations": []map[string]any{{"tankId": bowser, "litres": "150"}}, "countedCash": "0",
+		"trip": map[string]any{"driver": "Synthetic driver", "kmStart": "12046.5", "kmEnd": "12000"}}
+	if st, b := w.call("PUT", base+"/shifts/"+trip2, body2); st != 422 || !strings.Contains(string(b), "km not below") {
+		t.Fatalf("trip km falling: %d %s", st, b)
+	}
+	body2["trip"] = map[string]any{"driver": "Synthetic driver", "kmStart": "12046.5", "kmEnd": "12080"}
+	if st, b := w.call("PUT", base+"/shifts/"+trip2, body2); st != 422 || !strings.Contains(string(b), "Say why the meter") {
+		t.Fatalf("meter change without reason: %d %s", st, b)
+	}
+	change["oldReading"], change["reason"] = "250", "Meter replaced by the oil company"
+	if st, b := w.call("PUT", base+"/shifts/"+trip2, body2); st != 422 || !strings.Contains(string(b), "old meter's last reading") {
+		t.Fatalf("old meter below the opening: %d %s", st, b)
+	}
+	change["oldReading"] = "350"
+	if err := json.Unmarshal(w.must(200, "PUT", base+"/shifts/"+trip2, body2), &v); err != nil || len(v.Check.Problems) != 0 {
+		t.Fatalf("trip across a meter change: %v %+v", err, v.Check.Problems)
+	}
+	w.must(200, "POST", base+"/shifts/"+trip2+"/close", nil)
+	if b := onHand(focd); b != "1550" {
+		t.Fatalf("delivery stock after the second trip: %s", b)
+	}
+	var trips []struct {
+		Shift      int
+		Km         *string
+		Deliveries int
+		Litres     string
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/report/trips?branch="+fb+"&from="+today+"&to="+today, nil), &trips); err != nil || len(trips) != 2 ||
+		*trips[0].Km != "46.5" || trips[0].Litres != "300" || trips[1].Deliveries != 1 {
+		t.Fatalf("trips: %v %+v", err, trips)
+	}
+	// The daily density register: 838.4 at 15 °C is more than 3 kg/m³ off the 830.0 of the last fill.
+	dens := map[string]any{"tankId": bowser, "day": today, "observed": "828.0", "temperature": "30.0", "at15": "838.4"}
+	var dv struct {
+		Challan *string
+		Off     bool
+	}
+	if err := json.Unmarshal(w.must(201, "POST", base+"/densities", dens), &dv); err != nil || dv.Challan == nil || *dv.Challan != "830.0" || !dv.Off {
+		t.Fatalf("density: %v %+v", err, dv)
+	}
+	if st, b := w.call("POST", base+"/densities", dens); st != 422 || !strings.Contains(string(b), "already recorded") {
+		t.Fatalf("density twice: %d %s", st, b)
+	}
+	var dl []struct {
+		At15 string
+		Off  bool
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/densities?branch="+fb+"&from="+today+"&to="+today, nil), &dl); err != nil || len(dl) != 1 || dl[0].At15 != "838.4" || !dl[0].Off {
+		t.Fatalf("density list: %v %+v", err, dl)
+	}
+	var trip3 struct {
+		Readings []struct{ Opening string }
+	}
+	t3 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0"}), "id")
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+t3, nil), &trip3); err != nil || len(trip3.Readings) != 1 || trip3.Readings[0].Opening != "100" {
+		t.Fatalf("next trip opens on the new meter: %v %+v", err, trip3)
 	}
 }

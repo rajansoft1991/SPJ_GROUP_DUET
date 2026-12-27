@@ -261,6 +261,19 @@ func (in *invoicer) post(s pumpSale) (uuid.UUID, string, error) {
 		x.rate = tax.MulDiv(x.l.Taxable, 1000, 1, qty) // the rate before tax, as a sales line keeps it
 		return x, nil
 	}
+	// The ERP's billing switches hold pump bills too: company or branch billing turned off, or a
+	// product whose billing is stopped.
+	held := []uuid.UUID{s.item}
+	if s.charge > 0 {
+		held = append(held, s.chargeItem)
+	}
+	var hold *string
+	if err := tx.QueryRow(q.ctx, `SELECT billing_hold($1, $2, $3)`, q.company, in.branch, held).Scan(&hold); err != nil {
+		return uuid.Nil, "", err
+	}
+	if hold != nil {
+		return uuid.Nil, "", problem(http.StatusConflict, "billing_held", *hold)
+	}
 	fuel, err := mk(s.item, s.litres, tax.MulDiv(s.litres, s.rate, 1, 1000))
 	if err != nil {
 		return uuid.Nil, "", err

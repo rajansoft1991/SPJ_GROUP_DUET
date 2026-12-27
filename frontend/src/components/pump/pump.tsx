@@ -35,13 +35,15 @@ type Setup = {
 type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string }[] };
 type Shift = {
   id: string; dayId: string; branchId: string; no: number; status: string; openingCash: string; countedCash: string | null; version: number;
-  readings: { nozzleId: string; nozzle: string; tankId: string; itemId: string; item: string; opening: string; closing: string | null; testing: string; operator: string | null }[];
+  readings: { nozzleId: string; nozzle: string; tankId: string; itemId: string; item: string; opening: string; closing: string | null; testing: string; operator: string | null;
+    meterChange?: { oldReading: string; newReading: string; reason: string } | null }[];
   bills: { invoiceId: string; lineNo: number; itemId: string; docRef: string; litres: string }[];
   resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceNo?: string | null }[];
   allocations: { tankId: string; litres: string }[];
   tenders: { mode: string; amount: string; reference: string | null; receiptNo?: string | null }[];
   slips?: { slipNo: string; customerId: string; customer: string; vehicle: string; site?: string | null; charge?: string; orderId?: string | null; orderNo?: number | null; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null }[];
   delivery?: boolean;
+  trip?: { driver: string; helper: string | null; kmStart: string; kmEnd: string | null } | null;
   rateChanges?: { rateId: string; itemId: string; item: string; rate: string; from: string }[];
   rateReadings?: { nozzleId: string; rateId: string; reading: string }[];
   cashLines: { kind: string; amount: string; note: string; customerId?: string | null; employeeId?: string | null; accountId?: string | null; for?: string; receiptNo?: string | null }[];
@@ -108,6 +110,7 @@ export function PumpSetupView() {
                 <div key={t.id} className="text-sm"><code>{t.code}</code> · {t.item} · {t.capacity} L {t.kind === "bowser" && <Badge tone="outline">Bowser {t.vehicle}</Badge>} {!t.active && <Badge tone="outline">Inactive</Badge>}</div>
               ))}
               <AddTank branch={branch} />
+              {d.tanks.length > 0 && <TankChart tanks={d.tanks} />}
             </Card>
             <Card className="p-3">
               <h2 className="mb-2 font-medium">Nozzles</h2>
@@ -127,6 +130,44 @@ export function PumpSetupView() {
           </div>
         )}
       </Loaded>
+    </div>
+  );
+}
+
+// A tank's calibration chart, pasted as one "millimetres, litres" reading a line. A dip given in
+// millimetres converts by it.
+function TankChart({ tanks }: { tanks: Setup["tanks"] }) {
+  const { call, refresh } = usePumpCall();
+  const [tankId, setTank] = useState("");
+  const [text, setText] = useState("");
+  const chart = usePump<{ dipMm: string; litres: string }[]>(`tanks/${tankId}/chart`, !!tankId);
+  const save = useMutation({
+    mutationFn: () => call(`tanks/${tankId}/chart`, "PUT", {
+      rows: text.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+        const [dipMm, litres] = l.split(/[\s,;\t]+/);
+        return { dipMm: dipMm ?? "", litres: litres ?? "" };
+      }),
+    }),
+    onSuccess: () => { toast.success("Calibration chart saved."); setText(""); refresh(); chart.refetch(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(save.error);
+  return (
+    <div className="mt-3 space-y-2 border-t pt-2">
+      <h3 className="text-sm font-medium">Calibration chart</h3>
+      <Field label="Chart tank" htmlFor="ch-tank">
+        <Select id="ch-tank" value={tankId} onChange={(e) => setTank(e.target.value)}>
+          <option value="">Choose</option>
+          {tanks.map((t) => <option key={t.id} value={t.id}>{t.code} · {t.item}</option>)}
+        </Select>
+      </Field>
+      {tankId && <p className="text-xs text-muted-foreground">{(chart.data ?? []).length > 0 ? `${chart.data?.length} readings, up to ${chart.data?.[chart.data.length - 1].dipMm} mm = ${chart.data?.[chart.data.length - 1].litres} L.` : "No chart yet."}</p>}
+      {tankId && (<>
+        <Field label="Readings (mm, litres; one a line)" htmlFor="ch-rows" error={fe.rows ?? Object.entries(fe).find(([k]) => k.startsWith("rows."))?.[1]}>
+          <textarea id="ch-rows" className="min-h-24 w-full rounded border bg-transparent p-2 font-mono text-sm" value={text} onChange={(e) => setText(e.target.value)} />
+        </Field>
+        <Button size="sm" loading={save.isPending} disabled={!text.trim()} onClick={() => save.mutate()}>Save chart</Button>
+      </>)}
     </div>
   );
 }
@@ -371,7 +412,8 @@ export function PumpShiftView({ shiftId }: { shiftId: string }) {
 function ShiftEditor({ shift }: { shift: Shift }) {
   const { call, refresh } = usePumpCall();
   const open = shift.status === "open";
-  const [readings, setReadings] = useState(shift.readings.map((r) => ({ nozzleId: r.nozzleId, closing: r.closing ?? "", testing: r.testing === "0" ? "" : r.testing, operator: r.operator ?? "" })));
+  const [readings, setReadings] = useState(shift.readings.map((r) => ({ nozzleId: r.nozzleId, closing: r.closing ?? "", testing: r.testing === "0" ? "" : r.testing, operator: r.operator ?? "",
+    meterChange: r.meterChange ?? null })));
   const [bills, setBills] = useState(shift.bills.map((b) => ({ invoiceId: b.invoiceId, lineNo: b.lineNo })));
   const [resolutions, setResolutions] = useState(shift.resolutions.map((r) => ({ ...r, rate: r.rate ?? "" })));
   const [allocations, setAllocations] = useState(shift.allocations);
@@ -381,6 +423,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
     ref: c.customerId ?? c.employeeId ?? c.accountId ?? "", label: c.for ?? "", receiptNo: c.receiptNo ?? null })));
   const [slips, setSlips] = useState((shift.slips ?? []).map((x) => ({ ...x })));
   const changes = shift.rateChanges ?? [];
+  const [trip, setTrip] = useState({ driver: shift.trip?.driver ?? "", helper: shift.trip?.helper ?? "", kmStart: shift.trip?.kmStart ?? "", kmEnd: shift.trip?.kmEnd ?? "" });
   const [rateReadings, setRateReadings] = useState<Record<string, string>>(
     Object.fromEntries((shift.rateReadings ?? []).map((x) => [`${x.nozzleId}:${x.rateId}`, x.reading])));
   const items = [...new Map(shift.readings.map((r) => [r.itemId, r.item])).entries()];
@@ -390,6 +433,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
     mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", { version: shift.version, readings, bills,
       slips: slips.map((x) => ({ slipNo: x.slipNo, customerId: x.customerId, vehicle: x.vehicle, itemId: x.itemId, litres: x.litres, rate: x.rate, site: x.site ?? "",
         ...(shift.delivery ? { charge: x.charge ?? "", orderId: x.orderId ?? "" } : {}) })),
+      ...(shift.delivery && (trip.driver || trip.kmStart) ? { trip } : {}),
       rateReadings: Object.entries(rateReadings).filter(([, r]) => r.trim() !== "").map(([k, reading]) => {
         const [nozzleId, rateId] = k.split(":");
         return { nozzleId, rateId, reading };
@@ -418,7 +462,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
       <Card className="overflow-x-auto p-3">
         <h2 className="mb-2 font-medium">Meter readings</h2>
         <Table>
-          <THead><tr><TH>Nozzle</TH><TH>Product</TH><TH>Opening</TH><TH>Closing</TH><TH>Testing returned</TH><TH>Salesman</TH></tr></THead>
+          <THead><tr><TH>Nozzle</TH><TH>Product</TH><TH>Opening</TH><TH>Closing</TH><TH>Testing returned</TH><TH>Salesman</TH><TH>Meter replaced or reset</TH></tr></THead>
           <tbody>
             {shift.readings.map((r, i) => (
               <TR key={r.nozzleId} data-nozzle={r.nozzle}>
@@ -426,12 +470,34 @@ function ShiftEditor({ shift }: { shift: Shift }) {
                 <TD><Input aria-label={`Closing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].closing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, closing: e.target.value } : x))} /></TD>
                 <TD><Input aria-label={`Testing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].testing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testing: e.target.value } : x))} /></TD>
                 <TD><Input aria-label={`Salesman ${r.nozzle}`} disabled={!open} value={readings[i].operator} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, operator: e.target.value } : x))} /></TD>
+                <TD>
+                  {readings[i].meterChange ? (
+                    <div className="flex flex-wrap gap-1">
+                      {(["oldReading", "newReading", "reason"] as const).map((k) => (
+                        <Input key={k} aria-label={`${k === "oldReading" ? "Old meter last" : k === "newReading" ? "New meter first" : "Meter change reason"} ${r.nozzle}`} disabled={!open}
+                          placeholder={k === "oldReading" ? "Old meter last" : k === "newReading" ? "New meter first" : "Why"} inputMode={k === "reason" ? undefined : "decimal"}
+                          value={readings[i].meterChange?.[k] ?? ""}
+                          onChange={(e) => setReadings(readings.map((x, j) => j === i && x.meterChange ? { ...x, meterChange: { ...x.meterChange, [k]: e.target.value } } : x))} />
+                      ))}
+                      {open && <Button size="sm" variant="ghost" onClick={() => setReadings(readings.map((x, j) => j === i ? { ...x, meterChange: null } : x))}>Remove</Button>}
+                    </div>
+                  ) : open && <Button size="sm" variant="ghost" onClick={() => setReadings(readings.map((x, j) => j === i ? { ...x, meterChange: { oldReading: "", newReading: "", reason: "" } } : x))}>Meter changed</Button>}
+                </TD>
               </TR>
             ))}
           </tbody>
         </Table>
         {Object.entries(fe).filter(([k]) => k.startsWith("readings")).map(([k, v]) => <p key={k} className="text-sm text-destructive">{v}</p>)}
       </Card>
+      {shift.delivery && (
+        <Card className="flex flex-wrap items-end gap-2 p-3">
+          <h2 className="w-full font-medium">Trip log</h2>
+          <Field label="Driver" htmlFor="tp-driver" error={fe.trip}><Input id="tp-driver" disabled={!open} value={trip.driver} onChange={(e) => setTrip({ ...trip, driver: e.target.value })} /></Field>
+          <Field label="Helper" htmlFor="tp-helper"><Input id="tp-helper" disabled={!open} value={trip.helper} onChange={(e) => setTrip({ ...trip, helper: e.target.value })} /></Field>
+          <Field label="Km at start" htmlFor="tp-start"><Input id="tp-start" disabled={!open} inputMode="decimal" value={trip.kmStart} onChange={(e) => setTrip({ ...trip, kmStart: e.target.value })} /></Field>
+          <Field label="Km at end" htmlFor="tp-end"><Input id="tp-end" disabled={!open} inputMode="decimal" value={trip.kmEnd} onChange={(e) => setTrip({ ...trip, kmEnd: e.target.value })} /></Field>
+        </Card>
+      )}
       {changes.length > 0 && (
         <Card className="overflow-x-auto p-3">
           <h2 className="mb-2 font-medium">Rate changed during the shift</h2>
@@ -725,6 +791,7 @@ type Report = {
   tanks: { tank: string; product: string; litres: string }[];
   tenders: { mode: string; amount: string }[];
 };
+type Trip = { day: string; shift: number; driver: string; helper: string | null; kmStart: string; kmEnd: string | null; km: string | null; deliveries: number; litres: string };
 type Dsr = {
   rows: { day: string; dayStatus: string; tank: string; product: string; opening: string | null; receipts: string; meter: string; testing: string; sales: string;
     book: string | null; closing: string | null; variation: string | null; variationPct: string | null }[];
@@ -747,6 +814,7 @@ export function PumpReportView() {
   const sm = usePump<Salesmen>(`report/salesmen?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
   const sh = usePump<Shortages>(`report/shortages?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
   const ds = usePump<Dsr>(`report/dsr?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
+  const tp = usePump<Trip[]>(`report/trips?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
   if (!allowed) return <NoAccess />;
   return (
     <div className="space-y-4">
@@ -796,6 +864,25 @@ export function PumpReportView() {
               </tbody>
             </Table>
             {d.totals.map((t) => <div key={t.salesman} className="mt-1 text-sm">{t.salesman || "Not named"}: {t.litres} L · ₹{t.value}</div>)}
+          </Card>
+        )}
+      </Loaded>
+      <Loaded query={tp}>
+        {(rows) => rows.length === 0 ? null : (
+          <Card className="overflow-x-auto p-3">
+            <h2 className="mb-2 font-medium">Fuel On Call trips</h2>
+            <Table>
+              <THead><tr><TH>Day</TH><TH>Trip</TH><TH>Driver</TH><TH>Km start</TH><TH>Km end</TH><TH>Km run</TH><TH>Deliveries</TH><TH>Litres</TH></tr></THead>
+              <tbody>
+                {rows.map((r) => (
+                  <TR key={`${r.day}-${r.shift}`}>
+                    <TD>{r.day.split("-").reverse().join("/")}</TD><TD>{r.shift}</TD><TD>{r.driver}{r.helper ? ` · ${r.helper}` : ""}</TD>
+                    <TD className="tabular-nums">{r.kmStart}</TD><TD className="tabular-nums">{r.kmEnd ?? ""}</TD><TD className="tabular-nums">{r.km ?? ""}</TD>
+                    <TD className="tabular-nums">{r.deliveries}</TD><TD className="tabular-nums">{r.litres}</TD>
+                  </TR>
+                ))}
+              </tbody>
+            </Table>
           </Card>
         )}
       </Loaded>
@@ -857,11 +944,11 @@ export function PumpDipsView() {
   const setup = usePump<Setup>(`setup?branch=${branch}`, allowed && !!branch);
   const q = usePump<Dip[]>(`dips?branch=${branch}`, allowed && !!branch);
   const { call, refresh } = usePumpCall();
-  const [f, setF] = useState({ tankId: "", measured: "", reference: "" });
+  const [f, setF] = useState({ tankId: "", measured: "", dipMm: "", reference: "" });
   const [reason, setReason] = useState("");
   const record = useMutation({
     mutationFn: () => call("dips", "POST", { ...f, measuredAt: new Date().toISOString() }),
-    onSuccess: () => { setF({ tankId: "", measured: "", reference: "" }); refresh(); },
+    onSuccess: () => { setF({ tankId: "", measured: "", dipMm: "", reference: "" }); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const check = useMutation({
@@ -883,8 +970,9 @@ export function PumpDipsView() {
           </Select>
         </Field>
         <Field label="Measured (L)" htmlFor="dp-measured" error={fe.measured}><Input id="dp-measured" inputMode="decimal" value={f.measured} onChange={(e) => setF({ ...f, measured: e.target.value })} /></Field>
+        <Field label="or dip (mm, by chart)" htmlFor="dp-mm" error={fe.dipMm}><Input id="dp-mm" inputMode="decimal" value={f.dipMm} onChange={(e) => setF({ ...f, dipMm: e.target.value })} /></Field>
         <Field label="Note" htmlFor="dp-ref" error={fe.reference}><Input id="dp-ref" value={f.reference} onChange={(e) => setF({ ...f, reference: e.target.value })} /></Field>
-        <Button size="sm" loading={record.isPending} disabled={!f.tankId || !f.measured} onClick={() => record.mutate()}>Record dip</Button>
+        <Button size="sm" loading={record.isPending} disabled={!f.tankId || (!f.measured && !f.dipMm)} onClick={() => record.mutate()}>Record dip</Button>
       </Card>
       <Loaded query={q}>
         {(dips) => dips.length === 0 ? <Card><EmptyState icon={<Fuel />} title="No dip yet">The first dip of a tank sets its book level.</EmptyState></Card> : (
@@ -916,6 +1004,66 @@ export function PumpDipsView() {
         )}
       </Loaded>
       <TankerReceipts branch={branch} tanks={(setup.data?.tanks ?? []).filter((t) => t.active)} />
+      <DensityRegister branch={branch} tanks={(setup.data?.tanks ?? []).filter((t) => t.active)} />
+    </div>
+  );
+}
+
+type Density = { day: string; tank: string; product: string; observed: string; temperature: string; at15: string; off: boolean; note: string | null; by: string | null };
+
+// The daily density register: each tank's density observed with its temperature, and at 15 °C from
+// the conversion table. One a tank a day; one more than 3 kg/m³ off the last fill is flagged.
+function DensityRegister({ branch, tanks }: { branch: string; tanks: { id: string; code: string; item: string }[] }) {
+  const { call, refresh } = usePumpCall();
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+  const [from] = useState(() => new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10));
+  const list = usePump<Density[]>(`densities?branch=${branch}&from=${from}&to=${today}`, !!branch);
+  const blank = { tankId: "", day: today, observed: "", temperature: "", at15: "", note: "" };
+  const [f, setF] = useState(blank);
+  const record = useMutation({
+    mutationFn: () => call<{ off: boolean; challan: string | null }>("densities", "POST", f),
+    onSuccess: (r) => { toast.success(r.off ? `Recorded. It is more than 3 kg/m³ off the last fill (${r.challan}).` : "Density recorded."); setF({ ...blank, day: f.day }); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(record.error);
+  const field = (k: "observed" | "temperature" | "at15" | "note", label: string) => (
+    <Field label={label} htmlFor={`dn-${k}`} error={fe[k]}><Input id={`dn-${k}`} inputMode={k === "note" ? undefined : "decimal"} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></Field>
+  );
+  return (
+    <div className="space-y-2">
+      <h2 className="font-medium">Density register</h2>
+      <Card className="flex flex-wrap items-end gap-2 p-3">
+        <Field label="Density tank" htmlFor="dn-tank" error={fe.tankId}>
+          <Select id="dn-tank" value={f.tankId} onChange={(e) => setF({ ...f, tankId: e.target.value })}>
+            <option value="">Choose</option>
+            {tanks.map((t) => <option key={t.id} value={t.id}>{t.code} · {t.item}</option>)}
+          </Select>
+        </Field>
+        <Field label="Day" htmlFor="dn-day" error={fe.day}><Input id="dn-day" type="date" max={today} value={f.day} onChange={(e) => setF({ ...f, day: e.target.value })} /></Field>
+        {field("observed", "Observed (kg/m³)")}
+        {field("temperature", "Temperature °C")}
+        {field("at15", "At 15 °C (kg/m³)")}
+        {field("note", "Note")}
+        <Button size="sm" loading={record.isPending} disabled={!f.tankId || !f.observed || !f.temperature || !f.at15} onClick={() => record.mutate()}>Record density</Button>
+      </Card>
+      <Loaded query={list}>
+        {(rows) => rows.length === 0 ? <p className="text-sm text-muted-foreground">No density recorded in the last 30 days.</p> : (
+          <Card className="overflow-x-auto">
+            <Table>
+              <THead><tr><TH>Day</TH><TH>Tank</TH><TH>Observed</TH><TH>°C</TH><TH>At 15 °C</TH><TH>Check</TH><TH>By</TH></tr></THead>
+              <tbody>
+                {rows.map((r) => (
+                  <TR key={`${r.day}-${r.tank}`} data-density={`${r.day}-${r.tank}`}>
+                    <TD>{r.day.split("-").reverse().join("/")}</TD><TD><code>{r.tank}</code> · {r.product}</TD>
+                    <TD className="tabular-nums">{r.observed}</TD><TD className="tabular-nums">{r.temperature}</TD><TD className="tabular-nums">{r.at15}</TD>
+                    <TD>{r.off ? <Badge tone="warning">Off the last fill</Badge> : <Badge tone="success">Within 3 kg/m³</Badge>}</TD><TD>{r.by ?? ""}</TD>
+                  </TR>
+                ))}
+              </tbody>
+            </Table>
+          </Card>
+        )}
+      </Loaded>
     </div>
   );
 }
@@ -928,7 +1076,7 @@ type ReceiptLine = { billId: string | null; transferId?: string | null; lineNo: 
 // and the density. Litres short of the bill or a density off the challan wait for a second person.
 function TankerReceipts({ branch, tanks }: { branch: string; tanks: { id: string; code: string; item: string }[] }) {
   const { call, refresh } = usePumpCall();
-  const blank = { tankId: "", line: "", vehicle: "", dipBefore: "", dipAfter: "", densityChallan: "", densityMeasured: "", temperature: "" };
+  const blank = { tankId: "", line: "", vehicle: "", dipBefore: "", dipAfter: "", dipBeforeMm: "", dipAfterMm: "", densityChallan: "", densityMeasured: "", temperature: "" };
   const [f, setF] = useState(blank);
   const [reason, setReason] = useState("");
   const list = usePump<Receipt[]>(`receipts?branch=${branch}`, !!branch);
@@ -975,10 +1123,12 @@ function TankerReceipts({ branch, tanks }: { branch: string; tanks: { id: string
         <Field label="Tanker no" htmlFor="tr-vehicle" error={fe.vehicle}><Input id="tr-vehicle" value={f.vehicle} onChange={(e) => setF({ ...f, vehicle: e.target.value })} /></Field>
         {num("dipBefore", "Dip before (L)")}
         {num("dipAfter", "Dip after (L)")}
+        {num("dipBeforeMm", "or before (mm)")}
+        {num("dipAfterMm", "or after (mm)")}
         {num("densityChallan", "Challan density")}
         {num("densityMeasured", "Measured density")}
         {num("temperature", "Temperature °C")}
-        <Button size="sm" loading={record.isPending} disabled={!f.tankId || !f.line || !f.dipBefore || !f.dipAfter} onClick={() => record.mutate()}>Record receipt</Button>
+        <Button size="sm" loading={record.isPending} disabled={!f.tankId || !f.line || !((f.dipBefore && f.dipAfter) || (f.dipBeforeMm && f.dipAfterMm))} onClick={() => record.mutate()}>Record receipt</Button>
       </Card>
       <Loaded query={list}>
         {(rows) => rows.length === 0 ? <p className="text-sm text-muted-foreground">No tanker receipt yet.</p> : (

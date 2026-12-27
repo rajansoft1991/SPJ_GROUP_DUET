@@ -61,7 +61,7 @@ func (h *Handler) report(w http.ResponseWriter, r *http.Request) {
 		rows, err := tx.Query(q.ctx, `
 			WITH sh AS (SELECT s.id, d.day, s.shift_no, u.full_name AS closer FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id LEFT JOIN users u ON u.id = s.closed_by
 			             WHERE s.branch_id = $1 AND s.status = 'closed' AND d.day BETWEEN $2 AND $3),
-			     sold AS (SELECT r.shift_id, r.item_id, sum(r.closing - r.opening - r.testing) AS l FROM pump_readings r JOIN sh ON sh.id = r.shift_id GROUP BY 1, 2),
+			     sold AS (SELECT r.shift_id, r.item_id, sum(r.closing - r.opening + r.jump - r.testing) AS l FROM pump_readings r JOIN sh ON sh.id = r.shift_id GROUP BY 1, 2),
 			     bill AS (SELECT b.shift_id, b.item_id, sum(b.litres) AS l FROM pump_shift_bills b JOIN sh ON sh.id = b.shift_id GROUP BY 1, 2),
 			     res  AS (SELECT x.shift_id, x.item_id, sum(x.litres) FILTER (WHERE x.kind = 'summary_sale') AS s, sum(x.litres) FILTER (WHERE x.kind = 'variance') AS v,
 			                     sum(x.amount) AS a FROM pump_resolutions x JOIN sh ON sh.id = x.shift_id GROUP BY 1, 2)

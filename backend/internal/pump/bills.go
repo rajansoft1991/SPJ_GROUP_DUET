@@ -229,7 +229,7 @@ func (h *Handler) salesmen(w http.ResponseWriter, r *http.Request) {
 		rows, err := tx.Query(q.ctx, `
 			WITH sold AS (
 			  SELECT d.day, s.shift_no, COALESCE(r.operator, '') AS salesman, i.name AS product, n.code AS nozzle,
-			         r.closing - r.opening - r.testing AS litres,
+			         r.closing - r.opening + r.jump - r.testing AS litres,
 			         (SELECT pr.rate FROM pump_rates pr WHERE pr.branch_id = s.branch_id AND pr.item_id = r.item_id AND pr.effective_from <= s.opened_at
 			           ORDER BY pr.effective_from DESC LIMIT 1) AS rate,
 			         -- a rate change inside the shift: the litres after its reading take the new rate

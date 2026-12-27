@@ -90,6 +90,8 @@ func (h *Handler) recordReceipt(w http.ResponseWriter, r *http.Request) {
 		ReceivedAt      time.Time `json:"receivedAt"`
 		DipBefore       tax.Dec   `json:"dipBefore"`
 		DipAfter        tax.Dec   `json:"dipAfter"`
+		BeforeMM        tax.Dec   `json:"dipBeforeMm"` // or the rod readings in millimetres, by the tank's chart
+		AfterMM         tax.Dec   `json:"dipAfterMm"`
 		DensityChallan  tax.Dec   `json:"densityChallan"`
 		DensityMeasured tax.Dec   `json:"densityMeasured"`
 		Temperature     tax.Dec   `json:"temperature"`
@@ -115,10 +117,14 @@ func (h *Handler) recordReceipt(w http.ResponseWriter, r *http.Request) {
 	if in.ReceivedAt.IsZero() || in.ReceivedAt.After(time.Now()) {
 		f["receivedAt"] = "Give when the tanker was unloaded, not later than now."
 	}
-	before := qty(in.DipBefore, f, "dipBefore")
-	after := qty(in.DipAfter, f, "dipAfter")
-	if _, ok := f["dipAfter"]; !ok && after <= before {
-		f["dipAfter"] = "The dip after unloading is above the dip before it."
+	byChart := strings.TrimSpace(string(in.BeforeMM)) != "" || strings.TrimSpace(string(in.AfterMM)) != ""
+	var before, after int64
+	if !byChart {
+		before = qty(in.DipBefore, f, "dipBefore")
+		after = qty(in.DipAfter, f, "dipAfter")
+		if _, ok := f["dipAfter"]; !ok && after <= before {
+			f["dipAfter"] = "The dip after unloading is above the dip before it."
+		}
 	}
 	density := func(d tax.Dec, key string) int64 {
 		v, err := tax.ParseFixed(string(d), 1)
@@ -157,6 +163,23 @@ func (h *Handler) recordReceipt(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(q.ctx, `SELECT branch_id, item_id, code, (capacity * 1000)::bigint FROM pump_tanks WHERE id = $1 AND is_active`, tank).
 			Scan(&t.branch, &t.item, &t.code, &t.capacity); err != nil {
 			return fieldErrors{"tankId": "Choose an active tank."}
+		}
+		var beforeMM, afterMM *int64
+		if byChart {
+			ff := fieldErrors{}
+			var err error
+			if before, beforeMM, err = dipInput(q, tx, tank, in.DipBefore, in.BeforeMM, ff, "dipBefore"); err != nil {
+				return err
+			}
+			if after, afterMM, err = dipInput(q, tx, tank, in.DipAfter, in.AfterMM, ff, "dipAfter"); err != nil {
+				return err
+			}
+			if len(ff) == 0 && after <= before {
+				ff["dipAfter"] = "The dip after unloading is above the dip before it."
+			}
+			if len(ff) > 0 {
+				return ff
+			}
 		}
 		if after > t.capacity {
 			return fieldErrors{"dipAfter": fmt.Sprintf("Tank %s holds %s L; the dip after unloading is above that.", t.code, tax.FormatFixed(t.capacity, tax.ScaleQty))}
@@ -240,11 +263,11 @@ func (h *Handler) recordReceipt(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		_, err := tx.Exec(q.ctx, `INSERT INTO pump_receipts (id, company_id, branch_id, tank_id, bill_id, line_no, transfer_id, transfer_line, vehicle, received_at, billed,
-			dip_before, dip_after, density_challan, density_measured, temperature, status, reason, recorded_by)
+			dip_before, dip_after, density_challan, density_measured, temperature, status, reason, recorded_by, before_mm, after_mm)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::numeric / 1000, $12::numeric / 1000, $13::numeric / 1000, $14::numeric / 10, $15::numeric / 10,
-			        $16::numeric / 10, $17, NULLIF($18, ''), $19)`,
+			        $16::numeric / 10, $17, NULLIF($18, ''), $19, $20::numeric / 10, $21::numeric / 10)`,
 			out.ID, q.company, t.branch, tank, billArg, lineArg(!fromTransfer), transferArg, lineArg(fromTransfer), vehicle, in.ReceivedAt, b.billed,
-			before, after, challan, measured, temp, status, reason, q.p.UserID)
+			before, after, challan, measured, temp, status, reason, q.p.UserID, beforeMM, afterMM)
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) && pg.Code == "23505" {
 			if _, err := tx.Exec(q.ctx, `ROLLBACK TO SAVEPOINT pump_receipt`); err != nil {

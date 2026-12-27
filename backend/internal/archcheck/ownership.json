@@ -324,7 +324,10 @@
   "pump_dips": "inventory",
   "pump_receipts": "inventory",
   "pump_rate_readings": "inventory",
-  "pump_orders": "inventory"
+  "pump_orders": "inventory",
+  "pump_tank_charts": "inventory",
+  "pump_densities": "inventory",
+  "pump_trips": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",

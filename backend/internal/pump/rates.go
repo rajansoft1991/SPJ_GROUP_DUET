@@ -86,3 +86,12 @@ func rateList(rates []shiftRate) string {
 
 // istZone is India time, for the times a person reads.
 var istZone = time.FixedZone("IST", 5*3600+1800)
+
+func hasSummary(rs []resolveView) bool {
+	for _, r := range rs {
+		if r.Kind == "summary_sale" {
+			return true
+		}
+	}
+	return false
+}

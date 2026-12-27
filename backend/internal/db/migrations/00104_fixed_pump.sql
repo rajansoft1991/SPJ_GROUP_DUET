@@ -48,6 +48,17 @@ CREATE TABLE pump_tanks (
 );
 CREATE UNIQUE INDEX pump_tanks_code_key ON pump_tanks (branch_id, upper(code));
 
+-- A tank's calibration chart: the litres it holds at each dip rod reading, in millimetres. A dip
+-- given in millimetres converts by it, straight-line between the two readings around it.
+CREATE TABLE pump_tank_charts (
+  company_id  uuid NOT NULL,
+  tank_id     uuid NOT NULL,
+  dip_mm      numeric(8,1) NOT NULL CHECK (dip_mm >= 0),
+  litres      numeric(14,3) NOT NULL CHECK (litres >= 0),
+  PRIMARY KEY (tank_id, dip_mm),
+  FOREIGN KEY (company_id, tank_id) REFERENCES pump_tanks (company_id, id) ON DELETE CASCADE
+);
+
 CREATE TABLE pump_nozzles (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id  uuid NOT NULL REFERENCES companies(id),
@@ -152,12 +163,22 @@ CREATE TABLE pump_readings (
   tank_id     uuid NOT NULL,
   item_id     uuid NOT NULL,
   opening     numeric(14,3) NOT NULL CHECK (opening >= 0),
-  closing     numeric(14,3) CHECK (closing IS NULL OR closing >= opening),
+  closing     numeric(14,3),
   testing     numeric(12,3) NOT NULL DEFAULT 0 CHECK (testing >= 0),
   operator    text CHECK (operator IS NULL OR char_length(operator) <= 80),  -- the salesman on the nozzle
+  -- A meter replaced or reset during the shift: the old meter's last reading, the new meter's first
+  -- and why. The litres are then (old last - opening) + (closing - new first); jump carries the
+  -- difference, so every sum reads closing - opening + jump.
+  change_old    numeric(14,3),
+  change_new    numeric(14,3) CHECK (change_new IS NULL OR change_new >= 0),
+  change_reason text CHECK (change_reason IS NULL OR char_length(btrim(change_reason)) BETWEEN 1 AND 200),
+  jump        numeric(14,3) GENERATED ALWAYS AS (COALESCE(change_old - change_new, 0)) STORED,
   FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
   UNIQUE (shift_id, nozzle_id),
-  CHECK (closing IS NULL OR testing <= closing - opening)
+  CHECK ((change_old IS NULL) = (change_new IS NULL) AND (change_old IS NULL) = (change_reason IS NULL)),
+  CHECK (change_old IS NULL OR change_old >= opening),
+  CHECK (closing IS NULL OR closing >= COALESCE(change_new, opening)),
+  CHECK (closing IS NULL OR testing <= closing - opening + COALESCE(change_old - change_new, 0))
 );
 
 -- A rate change inside a shift: each nozzle of the product gives its meter reading at the moment the
@@ -306,6 +327,7 @@ CREATE TABLE pump_dips (
   tank_id      uuid NOT NULL,
   measured_at  timestamptz NOT NULL,
   measured     numeric(14,3) NOT NULL CHECK (measured >= 0),
+  dip_mm       numeric(8,1) CHECK (dip_mm IS NULL OR dip_mm >= 0),  -- the rod reading, when given in millimetres
   book         numeric(14,3) NOT NULL,
   status       text NOT NULL CHECK (status IN ('matched', 'pending', 'approved', 'rejected')),
   reason       text CHECK (reason IS NULL OR char_length(reason) <= 200),
@@ -336,6 +358,8 @@ CREATE TABLE pump_receipts (
   billed            numeric(14,3) NOT NULL CHECK (billed > 0),
   dip_before        numeric(14,3) NOT NULL CHECK (dip_before >= 0),
   dip_after         numeric(14,3) NOT NULL CHECK (dip_after > dip_before),
+  before_mm         numeric(8,1) CHECK (before_mm IS NULL OR before_mm >= 0),  -- the rod readings, when given in millimetres
+  after_mm          numeric(8,1) CHECK (after_mm IS NULL OR after_mm >= 0),
   density_challan   numeric(7,1) NOT NULL CHECK (density_challan BETWEEN 600 AND 1000),
   density_measured  numeric(7,1) NOT NULL CHECK (density_measured BETWEEN 600 AND 1000),
   temperature       numeric(4,1) CHECK (temperature BETWEEN -10 AND 60),
@@ -356,6 +380,37 @@ CREATE TABLE pump_receipts (
 );
 CREATE INDEX ON pump_receipts (tank_id, received_at);
 
+-- The daily density register: a tank's density observed with its temperature, and at 15 °C from
+-- the conversion table, one record a tank a day. off_challan marks one more than 3 kg/m3 from the
+-- density on the tank's last tanker receipt.
+CREATE TABLE pump_densities (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id   uuid NOT NULL,
+  branch_id    uuid NOT NULL,
+  tank_id      uuid NOT NULL,
+  day          date NOT NULL,
+  observed     numeric(7,1) NOT NULL CHECK (observed BETWEEN 600 AND 1000),
+  temperature  numeric(4,1) NOT NULL CHECK (temperature BETWEEN -10 AND 60),
+  at15         numeric(7,1) NOT NULL CHECK (at15 BETWEEN 600 AND 1000),
+  off_challan  boolean NOT NULL DEFAULT false,
+  note         text CHECK (note IS NULL OR char_length(note) <= 200),
+  recorded_by  uuid REFERENCES users(id),
+  recorded_at  timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (company_id, tank_id) REFERENCES pump_tanks (company_id, id),
+  UNIQUE (tank_id, day)
+);
+
+-- A Fuel On Call trip: the bowser shift's driver and the vehicle's km at the start and end.
+CREATE TABLE pump_trips (
+  shift_id    uuid PRIMARY KEY,
+  company_id  uuid NOT NULL,
+  driver      text NOT NULL CHECK (char_length(btrim(driver)) BETWEEN 1 AND 80),
+  helper      text CHECK (helper IS NULL OR char_length(btrim(helper)) BETWEEN 1 AND 80),
+  km_start    numeric(10,1) NOT NULL CHECK (km_start >= 0),
+  km_end      numeric(10,1) CHECK (km_end IS NULL OR km_end >= km_start),
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE
+);
+
 -- A closed shift's cash movements post under their own source.
 ALTER TABLE journal_entries DROP CONSTRAINT journal_entries_source_check;
 ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (source IN (
@@ -368,8 +423,8 @@ ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (s
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_branches', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings', 'pump_rate_readings',
-                           'pump_shift_bills', 'pump_orders', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips', 'pump_receipts'] LOOP
+  FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_tank_charts', 'pump_branches', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings', 'pump_rate_readings',
+                           'pump_shift_bills', 'pump_orders', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips', 'pump_receipts', 'pump_densities', 'pump_trips'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format($p$CREATE POLICY company_isolation ON %I
@@ -388,6 +443,8 @@ CREATE POLICY branch_limit ON pump_branches AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_nozzles AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
+CREATE POLICY branch_limit ON pump_densities AS RESTRICTIVE
+  USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_orders AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_receipts AS RESTRICTIVE
@@ -400,8 +457,8 @@ ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (s
   'finance.payment','finance.closing','sales.credit_note','purchase.debit_note','purchase.goods_receipt',
   'payroll.run','manufacturing.production_order','pos.sale','pos.session','inventory.stock_transfer_receipt',
   'pos.return','finance.allocation','sales.delivery_challan'));
-DROP TABLE pump_receipts, pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_orders, pump_shift_bills,
-  pump_rate_readings, pump_readings, pump_shifts, pump_days, pump_branches, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tanks;
+DROP TABLE pump_trips, pump_densities, pump_receipts, pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_orders, pump_shift_bills,
+  pump_rate_readings, pump_readings, pump_shifts, pump_days, pump_branches, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tank_charts, pump_tanks;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM resource_actions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');

@@ -84,7 +84,7 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 			         AND (p.measured_at AT TIME ZONE 'Asia/Kolkata')::date < d.day ORDER BY p.measured_at DESC LIMIT 1),
 			       (SELECT COALESCE(sum(CASE WHEN r.status = 'rejected' THEN r.billed ELSE r.dip_after - r.dip_before END), 0) * 1000 FROM pump_receipts r
 			         WHERE r.tank_id = t.id AND (r.received_at AT TIME ZONE 'Asia/Kolkata')::date = d.day)::bigint,
-			       (SELECT COALESCE(sum(rd.closing - rd.opening), 0) * 1000 FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id
+			       (SELECT COALESCE(sum(rd.closing - rd.opening + rd.jump), 0) * 1000 FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id
 			         WHERE s.day_id = d.id AND s.status = 'closed' AND rd.tank_id = t.id)::bigint,
 			       (SELECT COALESCE(sum(rd.testing), 0) * 1000 FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id
 			         WHERE s.day_id = d.id AND s.status = 'closed' AND rd.tank_id = t.id)::bigint,
