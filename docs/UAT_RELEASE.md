@@ -6,7 +6,7 @@ Recorded 27 December 2026. Synthetic evidence only. No live config, credential, 
 
 | Item | SHA or link |
 |---|---|
-| Main | `4acfc1406a33a6147b0d11b3ae2f6e95bf08fd0e` (#121 merged). |
+| Main | `45da761bfdac5c8cf086f35b98d9f0f3ccf1f377` (#125 merged). |
 | C2 #122 | `f61b6f107a5ee3a9ef262bc95e0bd4a282eadb57`, merged to main. |
 | Duet #121 | `5e5806069f516d8cc5009b43bafa08f90cdd4199` on `duet-d2`, merged to main `4acfc14`. It contains main `66ea1b2`, including `sales_invoice_lines.challan_cost` and the godown reversal fix, and Duet `00098`–`00102`. |
 | This C3 branch | `cursor-uat-release-9bfb`, based on main `66ea1b2`. |
@@ -15,7 +15,7 @@ Rajan merges. This record does not merge, deploy or accept UAT.
 
 ## Migration contract
 
-Applied migrations `00001`–`00090` stay. Main has #122 `00091`–`00097` and #121 `00098`–`00102`. Final schema on main is `00102`. #122 and #121 are merged. Contract: `docs/DUET_UAT_CONTRACT.md`.
+Applied migrations `00001`–`00090` stay. Main has #122 `00091`–`00097`, #121 `00098`–`00102` and #125 `00103`. Final schema on main is `00103`. #122, #121 and #125 are merged. Contract: `docs/DUET_UAT_CONTRACT.md`.
 
 ## Combined build
 
@@ -41,15 +41,17 @@ Infrastructure on that same main SHA succeeded: Shell and compose checks, and De
 
 After those checks, the existing production deploy workflow deployed `4acfc14` and reported schema 97 to 102. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52075502529. This record did not start that deploy.
 
+Post-merge CI on main `45da761bfdac5c8cf086f35b98d9f0f3ccf1f377` succeeded. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640394. Infrastructure on that SHA: Shell and compose checks succeeded; Deploy, failure and rollback scenarios were still running when recorded. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640220.
+
 ## F56
 
 Rajan supplied the redacted T01–T64 extract on 27 December 2026. `docs/B09_F56_REGISTER.md` maps each row to current Common evidence on main `4acfc14`: verified 29, gap 31, blocked 4, not applicable 0. Old M/P/E/B/C marks were not reused as verdicts. F56 stays HOLD until the gaps and blocked rows are closed or accepted.
 
-#125 is not merged. Main is still `4acfc1406a33a6147b0d11b3ae2f6e95bf08fd0e`. Existing CI, Infrastructure and `TestF83MixedLoad` evidence on that SHA is reused.
+#125 is merged. Main is `45da761bfdac5c8cf086f35b98d9f0f3ccf1f377`. #125 head `4c4925f61a206280124ebcbf817b5bb67f31caf2`. Post-merge CI on that main SHA succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640394. Infrastructure Shell and compose checks succeeded; Deploy, failure and rollback scenarios were still running when this note was written: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640220.
 
-Common delivery candidate #127 (`cursor-common-delivery-gaps-9bfb`, head `9c6d7a1170fe814144adb3449b3a2a0a7eff2997`) is a draft from that main. It checks the approved 16-character POS and transfer series, reconciles opening, purchase-to-payment, sale-to-receipt and returns to stock, party ledger and trial balance, and closes the T36, T35, T11 and T34 code gaps. Those results are candidate evidence until Rajan merges #127. They are not yet on main.
+Common delivery candidate #127 (`cursor-common-delivery-gaps-9bfb`, head `f56e7a6a67009e88120453504b7099ca6cb51d30`) is a draft that now includes main `45da761`. It checks the approved 16-character POS and transfer series, reconciles opening, purchase-to-payment, sale-to-receipt and returns to stock, party ledger and trial balance, and closes the T36, T35, T11 and T34 code gaps. Those results are candidate evidence until Rajan merges #127. They are not yet on main.
 
-Remaining blockers: #125 unmerged; #127 not merged; staging, physical devices and a real mailbox HOLD; A39 and MASTER-07 Keep; live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off.
+Remaining blockers: #127 not merged; staging, physical devices and a real mailbox HOLD; A39 and MASTER-07 Keep; live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off.
 
 ## Independent smoke on main `4acfc14`
 
@@ -78,7 +80,7 @@ F95 production: HOLD until an authorised release.
 | Authorised test mailbox and DNS | Real mailbox delivery was not run. The local SMTP catcher is not mailbox UAT. No secret is recorded. |
 | Off-server backup copy and recovery drill on the final SHA | F34 and F88–F90 RTO ≤2h and RPO ≤15min are not newly measured here. |
 | T01–T64 gaps and blocked rows | F56 stays HOLD. See `docs/B09_F56_REGISTER.md`. |
-| #125 merge and the Common build after it | Final Common SHA and targeted retest wait until Rajan merges #125. Main is still `4acfc14`. |
+| #125 merge and the Common build after it | #125 is merged as main `45da761`. Post-merge CI succeeded. Remaining UAT on that SHA is still open. |
 | #127 Common delivery candidate | Numbering, reconcile, import, export and history fixes are on draft #127, not yet on main. |
 
 ## Workload

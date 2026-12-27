@@ -6,9 +6,9 @@ Current developer: Cursor, 27 December 2026.
 |---|---|
 | Assignment | Rajan, 27 December 2026: start independent Common UAT on draft #124. Map T01–T64. Leave #125 unchanged. |
 | Branch | `cursor-uat-release-9bfb`, from main `66ea1b212814135dd695d738adc4ee24bfe55222` after #122 merged. |
-| Previous pushed full SHA | `d2d453748c2636e2bbdaa0a2bbeaac23db4e192b` |
-| Migrations | None on this branch. Combined schema on main is `00102`. |
-| Not changed | Six levels, Head Office, live settings, secrets, deploy. No merge. #125 and #126 untouched. |
+| Previous pushed full SHA | `22a890091b65ad5207bfb41ca16030f03fa47814` |
+| Migrations | None on this branch. Combined schema on main is `00103`. |
+| Not changed | Six levels, Head Office, live settings, secrets, deploy. No merge. #126 untouched. |
 
 ## Done
 
@@ -22,4 +22,4 @@ Blocker, once: this host has no approved staging URL, no physical device lab, an
 
 ## Next
 
-Main is still `4acfc1406a33a6147b0d11b3ae2f6e95bf08fd0e`. #125 is not merged. Common delivery candidate is draft #127. Staging, device and mailbox stay HOLD. Rajan decides merge. Do not merge.
+Main is `45da761bfdac5c8cf086f35b98d9f0f3ccf1f377` after #125 merged. Common delivery candidate is draft #127. Staging, device and mailbox stay HOLD. #124 stays Draft/HOLD. Rajan decides merge. Do not merge.

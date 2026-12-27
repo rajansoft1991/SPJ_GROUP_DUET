@@ -79,7 +79,7 @@ verified 29 · gap 31 · blocked 4 · not applicable 0.
 
 ## Split after the Common delivery pass
 
-Recorded 27 December 2026 on main `4acfc1406a33a6147b0d11b3ae2f6e95bf08fd0e`. #125 is still unmerged.
+Recorded 27 December 2026 on main `45da761bfdac5c8cf086f35b98d9f0f3ccf1f377` after #125 merged.
 
 Code gaps closed on candidate #127, not yet on main: T15, T16, T60, T36, T35, T11, T34.
 
