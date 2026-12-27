@@ -10,15 +10,19 @@ export type MasterHistoryEntry = {
   userName: string | null;
 };
 
-function changeText(details: Record<string, unknown>) {
+export function changeText(details: Record<string, unknown>) {
   const parts: string[] = [];
+  let hasNameChange = false;
   for (const [key, value] of Object.entries(details)) {
     if (value && typeof value === "object" && "from" in (value as object) && "to" in (value as object)) {
       const c = value as { from: unknown; to: unknown };
       parts.push(`${key}: ${String(c.from ?? "")} → ${String(c.to ?? "")}`);
+      if (key === "name") hasNameChange = true;
     }
   }
-  if (typeof details.previousName === "string") parts.push(`name: ${details.previousName} → ${String(details.customer ?? details.supplier ?? details.item ?? "")}`);
+  if (!hasNameChange && typeof details.previousName === "string") {
+    parts.push(`name: ${details.previousName} → ${String(details.customer ?? details.supplier ?? details.item ?? "")}`);
+  }
   return parts.join(", ");
 }
 

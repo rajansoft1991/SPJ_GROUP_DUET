@@ -176,6 +176,7 @@ func TestT11CompanyMasterHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	found = false
+	named := false
 	for _, e := range custHist.History {
 		if e.Action != "sales.customer_updated" {
 			continue
@@ -185,8 +186,15 @@ func TestT11CompanyMasterHistory(t *testing.T) {
 		if strings.Contains(to, "*") && strings.HasSuffix(to, gstin[len(gstin)-3:]) {
 			found = true
 		}
+		name, _ := e.Details["name"].(map[string]any)
+		if name["from"] == "Synthetic customer" && name["to"] == "Renamed customer" {
+			named = true
+		}
 	}
 	if !found {
 		t.Fatalf("customer history missing masked GSTIN: %+v", custHist.History)
+	}
+	if !named {
+		t.Fatalf("customer history missing name from/to: %+v", custHist.History)
 	}
 }
