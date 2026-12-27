@@ -156,9 +156,11 @@ type readingView struct {
 	Operator *string   `json:"operator"`
 }
 type billView struct {
-	ItemID uuid.UUID `json:"itemId"`
-	DocRef string    `json:"docRef"`
-	Litres string    `json:"litres"`
+	InvoiceID uuid.UUID `json:"invoiceId"`
+	LineNo    int       `json:"lineNo"`
+	ItemID    uuid.UUID `json:"itemId"`
+	DocRef    string    `json:"docRef"`
+	Litres    string    `json:"litres"`
 }
 type resolveView struct {
 	ItemID uuid.UUID `json:"itemId"`
@@ -167,6 +169,9 @@ type resolveView struct {
 	Rate   *string   `json:"rate"`
 	Amount *string   `json:"amount"`
 	Reason string    `json:"reason"`
+	// The sales invoice the summary sale posted as, once the shift closed.
+	InvoiceID *uuid.UUID `json:"invoiceId"`
+	InvoiceNo *string    `json:"invoiceNo"`
 }
 type allocateView struct {
 	TankID uuid.UUID `json:"tankId"`
@@ -217,17 +222,18 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		return nil
 	})
 	if err == nil {
-		err = collect(`SELECT item_id, doc_ref, trim_scale(litres)::text FROM pump_shift_bills WHERE shift_id = $1 ORDER BY doc_ref`, func(rows pgx.Rows) error {
+		err = collect(`SELECT invoice_id, line_no, item_id, doc_ref, trim_scale(litres)::text FROM pump_shift_bills WHERE shift_id = $1 ORDER BY doc_ref, line_no`, func(rows pgx.Rows) error {
 			var x billView
-			err := rows.Scan(&x.ItemID, &x.DocRef, &x.Litres)
+			err := rows.Scan(&x.InvoiceID, &x.LineNo, &x.ItemID, &x.DocRef, &x.Litres)
 			v.Bills = append(v.Bills, x)
 			return err
 		})
 	}
 	if err == nil {
-		err = collect(`SELECT item_id, kind, trim_scale(litres)::text, rate::text, amount::text, reason FROM pump_resolutions WHERE shift_id = $1 ORDER BY kind DESC`, func(rows pgx.Rows) error {
+		err = collect(`SELECT r.item_id, r.kind, trim_scale(r.litres)::text, r.rate::text, r.amount::text, r.reason, r.invoice_id, i.invoice_no
+			FROM pump_resolutions r LEFT JOIN sales_invoices i ON i.id = r.invoice_id WHERE r.shift_id = $1 ORDER BY r.kind DESC, r.item_id`, func(rows pgx.Rows) error {
 			var x resolveView
-			err := rows.Scan(&x.ItemID, &x.Kind, &x.Litres, &x.Rate, &x.Amount, &x.Reason)
+			err := rows.Scan(&x.ItemID, &x.Kind, &x.Litres, &x.Rate, &x.Amount, &x.Reason, &x.InvoiceID, &x.InvoiceNo)
 			v.Resolutions = append(v.Resolutions, x)
 			return err
 		})
@@ -278,6 +284,9 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	s := Shift{Billed: map[uuid.UUID]int64{}, Tenders: map[string]int64{}, OpeningCash: p(v.OpeningCash, 2)}
 	for _, r := range v.Readings {
 		rd := Reading{Nozzle: r.Nozzle, Item: r.ItemID, Opening: p(r.Opening, 3), Testing: p(r.Testing, 3)}
+		if r.Operator != nil {
+			rd.Salesman = *r.Operator
+		}
 		if r.Closing != nil {
 			c := p(*r.Closing, 3)
 			rd.Closing = &c
@@ -314,6 +323,12 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	if v.CountedCash != nil {
 		c := p(*v.CountedCash, 2)
 		s.Counted = &c
+	}
+	// A tank dip of this branch that differs from the book and waits for its check is an open
+	// stock difference: no shift closes over it.
+	if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_dips d JOIN pump_tanks t ON t.id = d.tank_id
+		WHERE t.branch_id = $1 AND d.status = 'pending'`, v.BranchID).Scan(&s.PendingDips); err != nil {
+		return v, Shift{}, err
 	}
 	v.Check = Reconcile(s, func(id uuid.UUID) string { return names[id] })
 	for _, sl := range []*[]billView{&v.Bills} {
@@ -364,10 +379,11 @@ type shiftInput struct {
 		Testing  tax.Dec `json:"testing"`
 		Operator string  `json:"operator"`
 	} `json:"readings"`
+	// Bills are lines of approved sales invoices of the branch on the pump day; each line counts
+	// toward one shift only, at the litres it carries.
 	Bills []struct {
-		ItemID string  `json:"itemId"`
-		DocRef string  `json:"docRef"`
-		Litres tax.Dec `json:"litres"`
+		InvoiceID string `json:"invoiceId"`
+		LineNo    int    `json:"lineNo"`
 	} `json:"bills"`
 	Resolutions []struct {
 		ItemID string  `json:"itemId"`
@@ -459,18 +475,21 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		var day time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT day FROM pump_days WHERE id = $1`, v.DayID).Scan(&day); err != nil {
+			return err
+		}
 		for i, b := range in.Bills {
 			key := fmt.Sprintf("bills.%d", i)
-			item, err := uuid.Parse(b.ItemID)
-			l := qty(b.Litres, f, key)
-			ref := strings.TrimSpace(b.DocRef)
-			if err != nil || !items[item] || ref == "" || l <= 0 {
-				f[key] = "Give a product of this shift, the bill number and its litres."
+			inv, err := uuid.Parse(b.InvoiceID)
+			if err != nil {
+				f[key] = "Choose an approved sales invoice line."
 				continue
 			}
-			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_shift_bills (company_id, shift_id, item_id, doc_ref, litres) VALUES ($1, $2, $3, $4, $5::numeric / 1000)`,
-				q.company, id, item, ref, l); err != nil {
+			if msg, err := countBill(q, tx, id, v.BranchID, day, items, inv, b.LineNo); err != nil {
 				return err
+			} else if msg != "" {
+				f[key] = msg
 			}
 		}
 		for i, x := range in.Resolutions {
@@ -503,7 +522,8 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 					f[key] = fmt.Sprintf("A summary sale uses the pump rate in effect, ₹%s a litre.", *pumpRate)
 					continue
 				}
-				amount := tax.MulDiv(l, rate, 1, 1000) // litres (thousandths) × paise per litre
+				// litres (thousandths) × paise per litre, to the nearest rupee as every invoice total is
+				amount := tax.MulDiv(tax.MulDiv(l, rate, 1, 1000), 1, 1, 100) * 100
 				if _, err := tx.Exec(q.ctx, `INSERT INTO pump_resolutions (company_id, shift_id, item_id, kind, litres, rate, amount, reason, approved_by)
 					VALUES ($1, $2, $3, 'summary_sale', $4::numeric / 1000, $5::numeric / 100, $6::numeric / 100, $7, $8)`,
 					q.company, id, item, l, rate, amount, reason, q.p.UserID); err != nil {
@@ -605,10 +625,31 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 			return &httpx.Problem{Status: http.StatusConflict, Code: "shift_not_reconciled",
 				Message: "The shift cannot close yet: " + strings.Join(v.Check.Problems, " ")}
 		}
+		var day time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT day FROM pump_days WHERE id = $1`, v.DayID).Scan(&day); err != nil {
+			return err
+		}
+		// A bill counted while the shift was open may have been cancelled since.
+		var cancelled []string
+		rows, err := tx.Query(q.ctx, `SELECT DISTINCT b.doc_ref FROM pump_shift_bills b JOIN sales_invoices i ON i.id = b.invoice_id
+			WHERE b.shift_id = $1 AND i.status <> 'posted' ORDER BY 1`, id)
+		if err != nil {
+			return err
+		}
+		if cancelled, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		if len(cancelled) > 0 {
+			return problem(http.StatusConflict, "bill_cancelled", "Invoice "+strings.Join(cancelled, ", ")+" is no longer approved. Remove it from the shift's bills and resolve its litres.")
+		}
+		numbers, err := postSummarySales(q, tx, id, v.BranchID, day)
+		if err != nil {
+			return postErr(err)
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET status = 'closed', closed_by = $2, closed_at = now(), version = version + 1 WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
-		q.audit(tx, "shift_closed", "pump_shift", id.String(), map[string]any{"summarySales": v.Check.SummarySales, "expectedCash": v.Check.ExpectedCash})
+		q.audit(tx, "shift_closed", "pump_shift", id.String(), map[string]any{"summarySales": v.Check.SummarySales, "expectedCash": v.Check.ExpectedCash, "invoices": numbers})
 		out, _, err = loadShift(q, tx, id, false)
 		return err
 	})
@@ -716,7 +757,7 @@ func signed(v int64) string {
 }
 
 // checkDip approves or rejects a dip that differs from the book, by someone other than who took it.
-// The stock adjustment it leads to is posted through the stock contract.
+// An approved difference posts as a stock adjustment through the shared stock and ledger engines.
 func (h *Handler) checkDip(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "dipID"))
 	if err != nil {
@@ -736,6 +777,10 @@ func (h *Handler) checkDip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
+	var out struct {
+		Status     string `json:"status"`
+		Adjustment string `json:"adjustmentNo"`
+	}
 	err = h.tx(q, ResDip, authz.Approve, func(tx pgx.Tx) error {
 		var status string
 		var by *uuid.UUID
@@ -755,12 +800,18 @@ func (h *Handler) checkDip(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_dips SET status = $2, reason = $3, checked_by = $4, checked_at = now() WHERE id = $1`, id, next, in.Reason, q.p.UserID); err != nil {
 			return err
 		}
-		q.audit(tx, "dip_checked", "pump_dip", id.String(), map[string]any{"status": next, "reason": in.Reason})
+		if in.Approve { // the checked difference reaches the stock and the books
+			if out.Adjustment, err = postDipAdjustment(q, tx, id); err != nil {
+				return postErr(err)
+			}
+		}
+		out.Status = next
+		q.audit(tx, "dip_checked", "pump_dip", id.String(), map[string]any{"status": next, "reason": in.Reason, "adjustment": out.Adjustment})
 		return nil
 	})
 	if err != nil {
 		reply(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	httpx.JSON(w, http.StatusOK, out)
 }

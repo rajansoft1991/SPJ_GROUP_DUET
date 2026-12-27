@@ -22,6 +22,8 @@ type Reading struct {
 	Opening int64
 	Closing *int64
 	Testing int64
+	// Salesman is who sold through the nozzle this shift; the register drills down by it.
+	Salesman string
 }
 
 // Resolution settles litres a shift sold by meter beyond its bills.
@@ -50,6 +52,7 @@ type Shift struct {
 	CashIn      int64 // previous collections
 	CashOut     int64 // expenses, employee payments, returns, transfers out
 	Counted     *int64
+	PendingDips int // tank dips of the branch waiting for their check
 }
 
 // ProductLine is one product's stock picture for the shift.
@@ -94,6 +97,9 @@ func Reconcile(s Shift, name func(uuid.UUID) string) Check {
 		}
 		a.meter += *r.Closing - r.Opening
 		a.testing += r.Testing
+		if *r.Closing != r.Opening && r.Salesman == "" {
+			out.Problems = append(out.Problems, fmt.Sprintf("Nozzle %s: name the salesman who sold through it.", r.Nozzle))
+		}
 	}
 	for id, l := range s.Billed {
 		get(id).billed += l
@@ -151,6 +157,9 @@ func Reconcile(s Shift, name func(uuid.UUID) string) Check {
 		if *s.Counted != expected {
 			out.Problems = append(out.Problems, fmt.Sprintf("Counted cash ₹%s differs from the expected ₹%s.", c, m(expected)))
 		}
+	}
+	if s.PendingDips > 0 {
+		out.Problems = append(out.Problems, fmt.Sprintf("%d tank dip(s) of this branch differ from the book and wait for their check.", s.PendingDips))
 	}
 	if out.Problems == nil {
 		out.Problems = []string{}

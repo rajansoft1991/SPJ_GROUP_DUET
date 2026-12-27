@@ -43,14 +43,18 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/nozzles", h.createNozzle)
 		r.With(authz.Require(ResSetup, authz.Edit)).Post("/nozzles/{nozzleID}/tank", h.mapNozzle)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/rates", h.createRate)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}", h.setBranch)
 		r.With(authz.Require(ResDay, authz.View)).Get("/days", h.listDays)
 		r.With(authz.Require(ResDay, authz.Create)).Post("/days", h.openDay)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/days/{dayID}/close", h.closeDay)
 		r.With(authz.Require(ResShift, authz.Create)).Post("/days/{dayID}/shifts", h.openShift)
 		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}", h.getShift)
+		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/bill-lines", h.billLines)
 		r.With(authz.Require(ResShift, authz.Edit)).Put("/shifts/{shiftID}", h.saveShift)
 		r.With(authz.Require(ResShift, authz.Approve)).Post("/shifts/{shiftID}/close", h.closeShift)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report", h.report)
+		r.With(authz.Require(ResShift, authz.View)).Get("/report/salesmen", h.salesmen)
+		r.With(authz.Require(ResDip, authz.View)).Get("/dips", h.listDips)
 		r.With(authz.Require(ResDip, authz.Create)).Post("/dips", h.recordDip)
 		r.With(authz.Require(ResDip, authz.Approve)).Post("/dips/{dipID}/check", h.checkDip)
 	})
@@ -211,7 +215,26 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			var x rate
 			return x, r.Scan(&x.ItemID, &x.Item, &x.Rate, &x.From)
 		})
+		if err != nil {
+			return err
+		}
 		out["tanks"], out["nozzles"], out["rates"] = tanks, nozzles, rates
+		// The party and line of business summary sales are billed to.
+		type summary struct {
+			CustomerID     uuid.UUID `json:"customerId"`
+			Customer       string    `json:"customer"`
+			BusinessTypeID uuid.UUID `json:"businessTypeId"`
+			BusinessType   string    `json:"businessType"`
+		}
+		var sp summary
+		err = tx.QueryRow(q.ctx, `SELECT p.customer_id, c.name, p.business_type_id, t.name FROM pump_branches p
+			JOIN customers c ON c.id = p.customer_id JOIN business_types t ON t.id = p.business_type_id WHERE p.branch_id = $1`, branch).
+			Scan(&sp.CustomerID, &sp.Customer, &sp.BusinessTypeID, &sp.BusinessType)
+		if errors.Is(err, pgx.ErrNoRows) {
+			out["summaryParty"] = nil
+			return nil
+		}
+		out["summaryParty"] = sp
 		return err
 	})
 	if err != nil {
@@ -556,6 +579,14 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 		}
 		if open > 0 {
 			return problem(http.StatusConflict, "shift_open", fmt.Sprintf("%d shift(s) of this day are still open.", open))
+		}
+		var dips int
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_dips p JOIN pump_tanks t ON t.id = p.tank_id JOIN pump_days d ON d.branch_id = t.branch_id
+			WHERE d.id = $1 AND p.status = 'pending'`, id).Scan(&dips); err != nil {
+			return err
+		}
+		if dips > 0 {
+			return problem(http.StatusConflict, "dip_pending", fmt.Sprintf("%d tank dip(s) differ from the book and wait for their check.", dips))
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_days SET status = 'closed', closed_by = $2, closed_at = now() WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err

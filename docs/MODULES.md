@@ -291,7 +291,7 @@ flowchart TD
 **Inventory and manufacturing** (`inventory`, layer 4). Items, stock levels, stock documents, bills of materials and production orders.
 
 - Go packages: `internal/intercompany`, `internal/inventory`, `internal/manufacturing`, `internal/pump`
-- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_cash_lines`, `pump_days`, `pump_dips`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_rates`, `pump_readings`, `pump_resolutions`, `pump_shift_bills`, `pump_shifts`, `pump_tank_allocations`, `pump_tanks`, `pump_tenders`, `stock_doc_lines`, `stock_docs`
+- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_branches`, `pump_cash_lines`, `pump_days`, `pump_dips`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_rates`, `pump_readings`, `pump_resolutions`, `pump_shift_bills`, `pump_shifts`, `pump_tank_allocations`, `pump_tanks`, `pump_tenders`, `stock_doc_lines`, `stock_docs`
 - Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `app/c/[companyId]/pump`, `components/inventory`, `components/manufacturing`, `components/pump`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/negative-stock.ts`
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
@@ -445,7 +445,7 @@ flowchart TD
 | identity | organisation | branch_business_types, branches, business_categories, business_sub_categories, business_types, companies, company_business_types, company_groups, locations, modules | scope resolution: grants by group, category, sub-category, type, company and branch; branch locations for operational view 08 |
 | inventory | identity | users | user names on documents and audit views |
 | inventory | ledger-engine | journal_entries | journal and account balances |
-| inventory | organisation | branches, companies, voucher_number_rewrites | company, branch and business type context |
+| inventory | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
 | inventory | stock-engine | stock_costs, stock_layers, stock_moves | stock quantities and costs |
 | ledger-engine | accounting | company_financial_years, fiscal_closings, payment_allocations, payments | posting sources: reads the documents it turns into journals |
 | ledger-engine | hr | payroll_runs, payslips | posting sources: reads the documents it turns into journals |
@@ -514,6 +514,7 @@ flowchart TD
 | stock-engine | inventory | pack_buckets | loose-sale hold reads the confirmed packed quantity |
 | reports | accounting | payment_allocation_events | earlier ageing reads dated allocation events |
 | hr | masters | identity_attachments | employee papers use the shared identity attachment table |
+| inventory | sales | customers, sales_invoice_lines, sales_invoices | Duet D3: the Fixed Pump counts approved sales invoice lines toward a shift once, and bills its summary sales to the branch's cash party |
 
 ### Existing cross-module writes (reviewed exceptions)
 
@@ -546,6 +547,8 @@ flowchart TD
 | internal/manufacturing | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
 | internal/notes | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
 | internal/orders | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
+| internal/pump | sales_invoices | sales | Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule. |
+| internal/pump | sales_invoice_lines | sales | Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule. |
 | internal/pos | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
 | internal/purchase | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
 | internal/receipts | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12. |
@@ -568,6 +571,7 @@ flowchart TD
 | internal/seed | journal_lines | ledger-engine | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/seed | locations | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/seed | number_series | organisation | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
+| internal/pump | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Duet D3: the Fixed Pump numbers the summary sale invoices and dip stock adjustments it posts. |
 | internal/seed | production_order_lines | inventory | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/seed | production_orders | inventory | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |
 | internal/seed | role_assignments | identity | Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12. |

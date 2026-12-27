@@ -9,7 +9,10 @@
 --     with its price and settlement, or a documented variance), the split to tanks, the tenders and
 --     the cash count. A shift closes only when stock, tenders and cash all agree; nothing is assumed.
 --   * Dips: a measured tank level against its book level; any difference waits for a second person.
---     Postings (summary sale, stock adjustment, employee receivable) follow the posting contract.
+--   * Posting: a closed shift's summary sales become approved sales invoices to the branch's summary
+--     party, and an approved dip difference a posted stock adjustment, through the shared stock and
+--     ledger engines. Each keeps the voucher it made, so a retry never makes a second one. A bill
+--     line counts toward one shift only.
 -- +goose Up
 INSERT INTO modules (code, name, sort_order) VALUES ('pump', 'Fuel station', 20) ON CONFLICT (code) DO NOTHING;
 INSERT INTO resources (module_id, code, name, sort_order)
@@ -84,6 +87,17 @@ CREATE TABLE pump_rates (
   UNIQUE (branch_id, item_id, effective_from)
 );
 
+-- The party and line of business a branch's summary sales are billed to (a walk-in cash party).
+CREATE TABLE pump_branches (
+  branch_id         uuid PRIMARY KEY,
+  company_id        uuid NOT NULL REFERENCES companies(id),
+  customer_id       uuid NOT NULL REFERENCES customers(id),
+  business_type_id  uuid NOT NULL REFERENCES business_types(id),
+  updated_by        uuid REFERENCES users(id),
+  updated_at        timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
+);
+
 CREATE TABLE pump_days (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id  uuid NOT NULL REFERENCES companies(id),
@@ -128,21 +142,26 @@ CREATE TABLE pump_readings (
   opening     numeric(14,3) NOT NULL CHECK (opening >= 0),
   closing     numeric(14,3) CHECK (closing IS NULL OR closing >= opening),
   testing     numeric(12,3) NOT NULL DEFAULT 0 CHECK (testing >= 0),
-  operator    text CHECK (operator IS NULL OR char_length(operator) <= 80),
+  operator    text CHECK (operator IS NULL OR char_length(operator) <= 80),  -- the salesman on the nozzle
   FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
   UNIQUE (shift_id, nozzle_id),
   CHECK (closing IS NULL OR testing <= closing - opening)
 );
 
--- Litres of a shift already billed on ordinary bills, by product, with the bill they came from.
+-- Litres of a shift already billed on approved sales invoices: each invoice line is counted by
+-- one shift only, with its number and litres as they were when counted.
 CREATE TABLE pump_shift_bills (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id  uuid NOT NULL,
   shift_id    uuid NOT NULL,
+  invoice_id  uuid NOT NULL,
+  line_no     int NOT NULL,
   item_id     uuid NOT NULL,
   doc_ref     text NOT NULL CHECK (char_length(doc_ref) BETWEEN 1 AND 40),
   litres      numeric(14,3) NOT NULL CHECK (litres > 0),
-  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (invoice_id, line_no) REFERENCES sales_invoice_lines (invoice_id, line_no),
+  UNIQUE (invoice_id, line_no)
 );
 
 -- How the litres left after bills are resolved: a summary sale at a real price, or a documented variance.
@@ -157,8 +176,10 @@ CREATE TABLE pump_resolutions (
   amount      numeric(14,2),
   reason      text NOT NULL CHECK (char_length(btrim(reason)) BETWEEN 1 AND 200),
   approved_by uuid REFERENCES users(id),
+  invoice_id  uuid UNIQUE REFERENCES sales_invoices(id),  -- the sales invoice the summary sale posted as
   FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
-  CHECK ((kind = 'summary_sale') = (rate IS NOT NULL AND amount IS NOT NULL))
+  CHECK ((kind = 'summary_sale') = (rate IS NOT NULL AND amount IS NOT NULL)),
+  CHECK (invoice_id IS NULL OR kind = 'summary_sale')
 );
 
 -- The litres sold out of each tank; their sum per product equals the litres sold by meter.
@@ -206,6 +227,7 @@ CREATE TABLE pump_dips (
   measured_by  uuid REFERENCES users(id),
   checked_by   uuid REFERENCES users(id),
   checked_at   timestamptz,
+  adjustment_id uuid UNIQUE REFERENCES stock_docs(id),  -- the stock adjustment an approved difference posted as
   FOREIGN KEY (company_id, tank_id) REFERENCES pump_tanks (company_id, id),
   CHECK (checked_by IS NULL OR checked_by <> measured_by)
 );
@@ -214,7 +236,7 @@ CREATE TABLE pump_dips (
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings',
+  FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_branches', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings',
                            'pump_shift_bills', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
@@ -230,12 +252,14 @@ CREATE POLICY branch_limit ON pump_days AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_tanks AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
+CREATE POLICY branch_limit ON pump_branches AS RESTRICTIVE
+  USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_nozzles AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 
 -- +goose Down
 DROP TABLE pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_shift_bills,
-  pump_readings, pump_shifts, pump_days, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tanks;
+  pump_readings, pump_shifts, pump_days, pump_branches, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tanks;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM resource_actions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');

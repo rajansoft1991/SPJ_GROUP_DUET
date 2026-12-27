@@ -138,7 +138,8 @@
   "internal/intercompany": "inventory",
   "internal/inventory": "inventory",
   "internal/ledger": "ledger-engine",
-  "internal/listbranch": "identity", "internal/listcols": "shared-libraries",
+  "internal/listbranch": "identity",
+  "internal/listcols": "shared-libraries",
   "internal/mail": "platform",
   "internal/manufacturing": "inventory",
   "internal/masters": "masters",
@@ -307,6 +308,7 @@
   "group_ledgers": "masters",
   "company_ledger_scopes": "masters",
   "pump_tanks": "inventory",
+  "pump_branches": "inventory",
   "pump_nozzles": "inventory",
   "pump_nozzle_tanks": "inventory",
   "pump_rates": "inventory",
@@ -1084,6 +1086,7 @@
    "via": "company, branch and business type context",
    "tables": [
     "branches",
+    "business_types",
     "companies",
     "voucher_number_rewrites"
    ]
@@ -1741,6 +1744,16 @@
    "tables": [
     "identity_attachments"
    ]
+  },
+  {
+   "from": "inventory",
+   "to": "sales",
+   "via": "Duet D3: the Fixed Pump counts approved sales invoice lines toward a shift once, and bills its summary sales to the branch's cash party",
+   "tables": [
+    "customers",
+    "sales_invoice_lines",
+    "sales_invoices"
+   ]
   }
  ],
  "write_exceptions": [
@@ -1880,6 +1893,16 @@
    "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12."
   },
   {
+   "package": "internal/pump",
+   "table": "sales_invoices",
+   "reason": "Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule."
+  },
+  {
+   "package": "internal/pump",
+   "table": "sales_invoice_lines",
+   "reason": "Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule."
+  },
+  {
    "package": "internal/pos",
    "table": "number_series",
    "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12."
@@ -1988,6 +2011,11 @@
    "package": "internal/seed",
    "table": "number_series",
    "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
+  },
+  {
+   "package": "internal/pump",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Duet D3: the Fixed Pump numbers the summary sale invoices and dip stock adjustments it posts."
   },
   {
    "package": "internal/seed",

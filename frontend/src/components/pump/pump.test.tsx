@@ -1,6 +1,7 @@
 /**
  * Duet D3: the Fixed Pump shift screen shows the server's close check, keeps Close shift off while
- * anything is open, and saves the meter readings it was given. Synthetic data only.
+ * anything is open, saves the meter readings and salesman it was given, and counts an approved bill
+ * line once: a line another shift counted cannot be ticked. Synthetic data only.
  */
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -33,6 +34,10 @@ describe("Fixed Pump shift", () => {
     const { sdfa } = world();
     server.on("GET", /\/pump\/shifts\/s1$/, shift);
     server.on("PUT", /\/pump\/shifts\/s1$/, shift);
+    server.on("GET", /\/pump\/shifts\/s1\/bill-lines$/, [
+      { invoiceId: "i1", lineNo: 1, invoiceNo: "DIBRSI2627000001", customer: "Synthetic customer", itemId: "hsd", item: "High speed diesel", litres: "500", countedInShift: null, thisShift: false },
+      { invoiceId: "i2", lineNo: 1, invoiceNo: "DIBRSI2627000002", customer: "Synthetic customer", itemId: "hsd", item: "High speed diesel", litres: "200", countedInShift: 1, thisShift: false },
+    ]);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
@@ -47,9 +52,15 @@ describe("Fixed Pump shift", () => {
     const row = screen.getByText("N1").closest("[data-nozzle]") as HTMLElement;
     await userEvent.type(within(row).getByLabelText("Closing N1"), "10600");
     await userEvent.type(within(row).getByLabelText("Testing N1"), "5");
+    await userEvent.type(within(row).getByLabelText("Salesman N1"), "Salesman A");
+    // A bill line counted by another shift cannot be counted again.
+    expect((await screen.findByLabelText("Bill DIBRSI2627000002 line 1") as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByText("Counted in shift 1")).toBeTruthy();
+    await userEvent.click(screen.getByLabelText("Bill DIBRSI2627000001 line 1"));
     await userEvent.type(screen.getByLabelText("Counted cash (₹)"), "21000");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
-    expect(server.mutations()[0].body).toMatchObject({ version: 2, readings: [{ nozzleId: "n1", closing: "10600", testing: "5", operator: "" }], countedCash: "21000" });
+    expect(server.mutations()[0].body).toMatchObject({ version: 2, readings: [{ nozzleId: "n1", closing: "10600", testing: "5", operator: "Salesman A" }],
+      bills: [{ invoiceId: "i1", lineNo: 1 }], countedCash: "21000" });
   });
 });

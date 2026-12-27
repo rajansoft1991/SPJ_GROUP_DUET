@@ -43,11 +43,12 @@ Each line below names the automated test that proves it. A manual step is marked
 |---|---|---|
 | C1 | Tanks, nozzles, nozzle-to-tank history and rates by moment of effect | TestFixedPumpShift |
 | C2 | Shift opening reading = last closed reading | TestFixedPumpShift |
-| C3 | Sold = meter minus testing returned; unbilled litres must be a summary sale at the pump rate or a variance with reason | TestFixedPumpShift, reconcile_test.go |
-| C4 | Close refused (409) and the screen lists why while litres, tank split, tenders or cash disagree | TestFixedPumpShift, pump.test.tsx |
+| C3 | Sold = meter minus testing returned, HSD and MS over three tanks; billed litres are approved invoice lines, each counted once (a second shift is refused); the rest is a summary sale at the pump rate or a variance with reason | TestFixedPumpShift, reconcile_test.go |
+| C4 | Close refused (409) and the screen lists why while litres, tank split, tenders, cash, a salesman or a pending dip is open | TestFixedPumpShift, pump.test.tsx |
+| C4a | Closing posts each summary sale as an approved sales invoice to the cash party (stock and journal); closing again makes no second voucher | TestFixedPumpShift |
 | C5 | Day closes only after at least one shift and all shifts closed | TestFixedPumpShift |
-| C6 | Dip difference stays pending until a different user checks it | TestFixedPumpShift |
-| C7 | Register by product, tank and tender for closed shifts in a date range | TestFixedPumpShift (register) |
+| C6 | Dip difference stays pending until a different user checks it; approving posts one stock adjustment; the next dip carries on from the checked level | TestFixedPumpShift |
+| C7 | Register by product, tank and tender, and Salesman Wise drill-down, for closed shifts in a date range | TestFixedPumpShift (register, salesmen) |
 | C8 | (M) Shift Manager walks two shifts on one day with a rate change between them |  |
 
 ## C2. Advanced Reporting (D3)
@@ -59,8 +60,7 @@ Each line below names the automated test that proves it. A manual step is marked
 
 ## D. Not in this pack (named handoff to Cursor)
 
-- Posting a pump shift's summary sale, dip adjustment and employee shortage: Cursor's posting and
-  stock contract. The pump keeps the evidence; it posts nothing.
+- Posting a pump shift's tenders as receipts, and an employee shortage receivable: not built yet.
 - Transaction-time stock, numbering, tax and authorisation engines: Cursor (#119 and later).
 - Outward picker, loose-pack opening, DC and GT documents: wait for Cursor's stock and numbering
   contract.

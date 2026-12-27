@@ -16,7 +16,8 @@ func TestReconcileAssignmentSample(t *testing.T) {
 	closeA, closeB := l(10600), l(20400)
 	counted := int64(100000 + 2000000) // ₹1,000 opening + ₹20,000 cash sales
 	base := Shift{
-		Readings:    []Reading{{Nozzle: "N1", Item: hsd, Opening: l(10000), Closing: &closeA, Testing: l(5)}, {Nozzle: "N2", Item: hsd, Opening: l(20000), Closing: &closeB}},
+		Readings: []Reading{{Nozzle: "N1", Item: hsd, Opening: l(10000), Closing: &closeA, Testing: l(5), Salesman: "Salesman A"},
+			{Nozzle: "N2", Item: hsd, Opening: l(20000), Closing: &closeB, Salesman: "Salesman B"}},
 		Billed:      map[uuid.UUID]int64{hsd: l(700)},
 		Allocations: []Allocation{{Tank: "T1", Item: hsd, Litres: l(600)}, {Tank: "T2", Item: hsd, Litres: l(395)}},
 		OpeningCash: 100000,
@@ -47,5 +48,13 @@ func TestReconcileAssignmentSample(t *testing.T) {
 	base.Counted = &short
 	if c := Reconcile(base, name); !strings.Contains(strings.Join(c.Problems, " "), "Counted cash ₹20950.00 differs") {
 		t.Fatalf("cash: %v", c.Problems)
+	}
+	base.Counted = &counted
+	// A nozzle that sold with no salesman named, and a dip waiting for its check, hold the close.
+	base.Readings[1].Salesman = ""
+	base.PendingDips = 1
+	c = Reconcile(base, name)
+	if p := strings.Join(c.Problems, " "); !strings.Contains(p, "Nozzle N2: name the salesman") || !strings.Contains(p, "1 tank dip(s)") || len(c.Problems) != 2 {
+		t.Fatalf("salesman and dip: %v", c.Problems)
 	}
 }
