@@ -28,7 +28,8 @@ type Setup = {
   nozzles: { id: string; code: string; name: string; tankId: string | null; tank: string | null; since: string | null; active: boolean }[];
   rates: { itemId: string; item: string; rate: string; from: string }[];
   summaryParty: { customerId: string; customer: string; businessTypeId: string; businessType: string;
-    cashAccountId: string | null; cashAccount: string | null; bankAccountId: string | null; bankAccount: string | null } | null;
+    cashAccountId: string | null; cashAccount: string | null; bankAccountId: string | null; bankAccount: string | null;
+    deliveryItemId?: string | null; deliveryItem?: string | null; deliveryRate?: string | null } | null;
   tenderAccounts: { id: string; name: string }[];
 };
 type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string }[] };
@@ -39,7 +40,7 @@ type Shift = {
   resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceNo?: string | null }[];
   allocations: { tankId: string; litres: string }[];
   tenders: { mode: string; amount: string; reference: string | null; receiptNo?: string | null }[];
-  slips?: { slipNo: string; customerId: string; customer: string; vehicle: string; site?: string | null; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null }[];
+  slips?: { slipNo: string; customerId: string; customer: string; vehicle: string; site?: string | null; charge?: string; orderId?: string | null; orderNo?: number | null; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null }[];
   delivery?: boolean;
   rateChanges?: { rateId: string; itemId: string; item: string; rate: string; from: string }[];
   rateReadings?: { nozzleId: string; rateId: string; reading: string }[];
@@ -99,6 +100,7 @@ export function PumpSetupView() {
         {(d) => (
           <div className="space-y-4">
           <SummaryParty branch={branch} current={d.summaryParty} accounts={d.tenderAccounts ?? []} />
+          {d.summaryParty && d.tanks.some((t) => t.kind === "bowser") && <DeliveryCharge branch={branch} current={d.summaryParty} />}
           <div className="grid gap-4 lg:grid-cols-3">
             <Card className="p-3">
               <h2 className="mb-2 font-medium">Tanks</h2>
@@ -126,6 +128,38 @@ export function PumpSetupView() {
         )}
       </Loaded>
     </div>
+  );
+}
+
+// Fuel On Call Delivery: the service item a delivery charge is billed as, and its rate a litre
+// (tax included) used when a delivery gives no charge of its own.
+function DeliveryCharge({ branch, current }: { branch: string; current: NonNullable<Setup["summaryParty"]> }) {
+  const { call, refresh } = usePumpCall();
+  const companyId = useCompanyId();
+  const items = useQuery({ queryKey: ["pump-items", companyId], queryFn: () => api<{ items: { id: string; code: string; name: string; kind: string }[] }>(`/c/${companyId}/inventory/items`) });
+  const [itemId, setItem] = useState(current.deliveryItemId ?? "");
+  const [rate, setRate] = useState(current.deliveryRate ?? "");
+  const save = useMutation({
+    mutationFn: () => call(`branches/${branch}/delivery`, "PUT", { itemId, rate }),
+    onSuccess: () => { toast.success("Delivery charge saved."); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(save.error);
+  return (
+    <Card className="p-3">
+      <h2 className="mb-1 font-medium">Delivery charge</h2>
+      <p className="mb-2 text-sm text-muted-foreground">Each delivery&apos;s charge is billed on its invoice as this service item. Leave the rate empty to give each delivery its own charge.</p>
+      <div className="flex flex-wrap items-end gap-2">
+        <Field label="Service item" htmlFor="dc-item" error={fe.itemId}>
+          <Select id="dc-item" value={itemId} onChange={(e) => setItem(e.target.value)}>
+            <option value="">None</option>
+            {(items.data?.items ?? []).filter((i) => i.kind === "service").map((i) => <option key={i.id} value={i.id}>{i.code} · {i.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="Charge a litre (tax included)" htmlFor="dc-rate" error={fe.rate}><Input id="dc-rate" inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} /></Field>
+        <Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>Save</Button>
+      </div>
+    </Card>
   );
 }
 
@@ -354,7 +388,8 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const save = useMutation({
     // Only what the server takes: the amount, invoice and receipt numbers it shows back are its own.
     mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", { version: shift.version, readings, bills,
-      slips: slips.map((x) => ({ slipNo: x.slipNo, customerId: x.customerId, vehicle: x.vehicle, itemId: x.itemId, litres: x.litres, rate: x.rate, site: x.site ?? "" })),
+      slips: slips.map((x) => ({ slipNo: x.slipNo, customerId: x.customerId, vehicle: x.vehicle, itemId: x.itemId, litres: x.litres, rate: x.rate, site: x.site ?? "",
+        ...(shift.delivery ? { charge: x.charge ?? "", orderId: x.orderId ?? "" } : {}) })),
       rateReadings: Object.entries(rateReadings).filter(([, r]) => r.trim() !== "").map(([k, reading]) => {
         const [nozzleId, rateId] = k.split(":");
         return { nozzleId, rateId, reading };
@@ -469,16 +504,114 @@ function ShiftEditor({ shift }: { shift: Shift }) {
 }
 
 type SlipRow = NonNullable<Shift["slips"]>[number];
+type Order = { id: string; no: number; customerId: string; customer: string; site: string; vehicle: string; itemId: string; item: string; litres: string;
+  wantedAt: string; note: string | null; status: string; cancelReason: string | null; deliveredLitres: string | null; invoiceNo: string | null };
+
+// Fuel On Call orders: deliveries booked before a trip. A delivery that fulfils one names it, and
+// it reads delivered when that trip closes.
+export function PumpOrdersView() {
+  const { company, branchId } = useCompany();
+  const allowed = useAllowed("pump.shift");
+  const companyId = useCompanyId();
+  const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
+  const setup = usePump<Setup>(`setup?branch=${branch}`, allowed && !!branch);
+  const q = usePump<Order[]>(`orders?branch=${branch}`, allowed && !!branch);
+  const customers = useQuery({ queryKey: ["pump-customers", companyId], queryFn: () => api<{ items: { id: string; code: string; name: string }[] }>(`/c/${companyId}/sales/customers?pageSize=200`) });
+  const { call, refresh } = usePumpCall();
+  const bowsers = (setup.data?.tanks ?? []).filter((t) => t.kind === "bowser" && t.active);
+  const blank = { customerId: "", site: "", vehicle: "", itemId: "", litres: "", wantedAt: "", note: "" };
+  const [f, setF] = useState(blank);
+  const [reason, setReason] = useState("");
+  const book = useMutation({
+    mutationFn: () => call<{ no: number }>("orders", "POST", { ...f, branchId: branch, itemId: f.itemId || bowsers[0]?.itemId, wantedAt: f.wantedAt ? new Date(f.wantedAt).toISOString() : "" }),
+    onSuccess: (r) => { toast.success(`Order ${r.no} booked.`); setF(blank); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const cancel = useMutation({
+    mutationFn: (id: string) => call(`orders/${id}/cancel`, "POST", { reason }),
+    onSuccess: () => { toast.success("Order cancelled."); setReason(""); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(book.error);
+  if (!allowed) return <NoAccess />;
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Delivery orders" description="Fuel On Call deliveries booked before a trip. A delivery on the trip names its order, and the order reads delivered when the trip closes." />
+      <BranchPick value={branch} onChange={setBranch} />
+      {bowsers.length === 0 ? <Card className="p-3 text-sm text-muted-foreground">This branch has no bowser. Add one in Pump setup to take delivery orders.</Card> : (
+        <Card className="flex flex-wrap items-end gap-2 p-3">
+          <Field label="Customer" htmlFor="or-cust" error={fe.customerId}>
+            <Select id="or-cust" value={f.customerId} onChange={(e) => setF({ ...f, customerId: e.target.value })}>
+              <option value="">Choose</option>
+              {(customers.data?.items ?? []).map((c) => <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}
+            </Select>
+          </Field>
+          <Field label="Product" htmlFor="or-item" error={fe.itemId}>
+            <Select id="or-item" value={f.itemId || bowsers[0]?.itemId} onChange={(e) => setF({ ...f, itemId: e.target.value })}>
+              {[...new Map(bowsers.map((b) => [b.itemId, b.item])).entries()].map(([id, n]) => <option key={id} value={id}>{n}</option>)}
+            </Select>
+          </Field>
+          <Field label="Litres" htmlFor="or-litres" error={fe.litres}><Input id="or-litres" inputMode="decimal" value={f.litres} onChange={(e) => setF({ ...f, litres: e.target.value })} /></Field>
+          <Field label="Site" htmlFor="or-site" error={fe.site}><Input id="or-site" value={f.site} onChange={(e) => setF({ ...f, site: e.target.value })} /></Field>
+          <Field label="Vehicle or machine" htmlFor="or-vehicle" error={fe.vehicle}><Input id="or-vehicle" value={f.vehicle} onChange={(e) => setF({ ...f, vehicle: e.target.value })} /></Field>
+          <Field label="Wanted at" htmlFor="or-when" error={fe.wantedAt}><Input id="or-when" type="datetime-local" value={f.wantedAt} onChange={(e) => setF({ ...f, wantedAt: e.target.value })} /></Field>
+          <Field label="Note" htmlFor="or-note" error={fe.note}><Input id="or-note" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></Field>
+          <Button size="sm" loading={book.isPending} disabled={!f.customerId || !f.litres || !f.site || !f.vehicle || !f.wantedAt} onClick={() => book.mutate()}>Book order</Button>
+        </Card>
+      )}
+      <Loaded query={q}>
+        {(rows) => rows.length === 0 ? <p className="text-sm text-muted-foreground">No delivery order yet.</p> : (
+          <Card className="overflow-x-auto">
+            <Table>
+              <THead><tr><TH>No</TH><TH>Wanted</TH><TH>Customer</TH><TH>Site</TH><TH>Vehicle</TH><TH>Litres</TH><TH>Status</TH><TH>Invoice</TH><TH /></tr></THead>
+              <tbody>
+                {rows.map((o) => (
+                  <TR key={o.id} data-order={o.no}>
+                    <TD>{o.no}</TD><TD>{new Date(o.wantedAt).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })}</TD>
+                    <TD>{o.customer}</TD><TD>{o.site}</TD><TD>{o.vehicle}</TD>
+                    <TD className="tabular-nums">{o.litres}{o.deliveredLitres && o.deliveredLitres !== o.litres ? ` (delivered ${o.deliveredLitres})` : ""}</TD>
+                    <TD><Badge tone={o.status === "booked" ? "warning" : o.status === "cancelled" ? "danger" : "success"}>{o.status}</Badge>{o.cancelReason && <div className="text-xs text-muted-foreground">{o.cancelReason}</div>}</TD>
+                    <TD>{o.invoiceNo ?? ""}</TD>
+                    <TD>
+                      {o.status === "booked" && (
+                        <div className="flex flex-wrap gap-1">
+                          <Input aria-label={`Cancel reason ${o.no}`} value={reason} onChange={(e) => setReason(e.target.value)} />
+                          <Button size="sm" variant="ghost" disabled={!reason.trim()} loading={cancel.isPending} onClick={() => cancel.mutate(o.id)}>Cancel</Button>
+                        </div>
+                      )}
+                    </TD>
+                  </TR>
+                ))}
+              </tbody>
+            </Table>
+          </Card>
+        )}
+      </Loaded>
+    </div>
+  );
+}
 
 // Credit slips: litres a credit customer's vehicle took. Each counts like a bill and becomes an
 // approved invoice to that customer, with the slip and vehicle on it, when the shift closes.
 function CreditSlips({ shift, open, items, rates, rows, onChange, errors }: { shift: Shift; open: boolean; items: [string, string][]; rates: boolean; rows: SlipRow[]; onChange: (r: SlipRow[]) => void; errors: string[] }) {
   const q = usePump<CashOptions>(`shifts/${shift.id}/cash-options`, open);
+  const orders = usePump<Order[]>(`orders?branch=${shift.branchId}`, open && !!shift.delivery);
+  const booked = (orders.data ?? []).filter((o) => o.status === "booked");
   return (
     <div className="space-y-1">
       <ListCard title={shift.delivery ? "Deliveries" : "Credit slips"} open={open} rows={rows} onChange={onChange}
         blank={{ slipNo: "", customerId: "", customer: "", vehicle: "", site: "", itemId: items[0]?.[0] ?? "", litres: "", rate: "", amount: "", invoiceNo: null }}
         render={(x, set) => (<>
+          {shift.delivery && open && (
+            <Select aria-label="Order" value={x.orderId ?? ""} onChange={(e) => {
+              const o = booked.find((b) => b.id === e.target.value);
+              set(o ? { ...x, orderId: o.id, customerId: o.customerId, itemId: o.itemId, site: o.site, vehicle: o.vehicle, litres: x.litres || o.litres } : { ...x, orderId: "" });
+            }}>
+              <option value="">No order</option>
+              {booked.map((o) => <option key={o.id} value={o.id}>Order {o.no} · {o.customer} · {o.litres} L</option>)}
+            </Select>
+          )}
+          {!open && x.orderNo && <span className="text-sm">Order {x.orderNo}</span>}
           <Input aria-label="Slip number" value={x.slipNo} onChange={(e) => set({ ...x, slipNo: e.target.value })} />
           {open ? (
             <Select aria-label="Slip customer" value={x.customerId} onChange={(e) => set({ ...x, customerId: e.target.value })}>
@@ -488,6 +621,7 @@ function CreditSlips({ shift, open, items, rates, rows, onChange, errors }: { sh
           ) : <span className="text-sm">{x.customer}</span>}
           <Input aria-label="Vehicle number" value={x.vehicle} onChange={(e) => set({ ...x, vehicle: e.target.value })} />
           {shift.delivery && <Input aria-label="Delivery site" placeholder="Site" value={x.site ?? ""} onChange={(e) => set({ ...x, site: e.target.value })} />}
+          {shift.delivery && <Input aria-label="Delivery charge" inputMode="decimal" placeholder="Charge" value={x.charge ?? ""} onChange={(e) => set({ ...x, charge: e.target.value })} />}
           <Select aria-label="Slip product" value={x.itemId} onChange={(e) => set({ ...x, itemId: e.target.value })}>{items.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</Select>
           <Input aria-label="Slip litres" inputMode="decimal" value={x.litres} onChange={(e) => set({ ...x, litres: e.target.value })} />
           {rates && <Input aria-label="Slip rate" inputMode="decimal" placeholder="Rate" value={x.rate} onChange={(e) => set({ ...x, rate: e.target.value })} />}

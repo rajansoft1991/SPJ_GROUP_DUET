@@ -643,6 +643,36 @@ func TestFuelOnCallDelivery(t *testing.T) {
 		t.Fatalf("stock after the fill: pump %s, delivery %s", a, b)
 	}
 
+	// Delivery charges are billed as a service item at ₹1.18 a litre, tax included.
+	if st, b := w.call("PUT", base+"/branches/"+fb+"/delivery", map[string]any{"itemId": hsd, "rate": "1.18"}); st != 422 || !strings.Contains(string(b), "service item") {
+		t.Fatalf("goods as delivery charge: %d %s", st, b)
+	}
+	charge := w.field(w.must(201, "POST", w.base+"/inventory/items", map[string]any{"code": "DELCH", "name": "Fuel delivery charge", "kind": "service", "hsn": "996519",
+		"unit": "NOS", "salePrice": "0", "purchasePrice": "0", "gstRate": "18", "reorderLevel": "0"}), "id")
+	w.must(204, "PUT", base+"/branches/"+fb+"/delivery", map[string]any{"itemId": charge, "rate": "1.18"})
+
+	// Orders booked before the trip, numbered per branch; one is cancelled.
+	order := map[string]any{"branchId": fb, "customerId": w.cust, "site": "Synthetic brick kiln, Hariharganj road", "vehicle": "dg set 1", "itemId": hsd,
+		"litres": "300", "wantedAt": time.Now().Add(2 * time.Hour).Format(time.RFC3339)}
+	if st, b := w.call("POST", base+"/orders", map[string]any{"branchId": br, "customerId": w.cust, "site": "X", "vehicle": "Y", "itemId": hsd, "litres": "1",
+		"wantedAt": time.Now().Format(time.RFC3339)}); st != 422 || !strings.Contains(string(b), "no active bowser") {
+		t.Fatalf("order at a branch without a bowser: %d %s", st, b)
+	}
+	var o1, o2 struct {
+		ID string
+		No int
+	}
+	if err := json.Unmarshal(w.must(201, "POST", base+"/orders", order), &o1); err != nil || o1.No != 1 {
+		t.Fatalf("order: %v %+v", err, o1)
+	}
+	if err := json.Unmarshal(w.must(201, "POST", base+"/orders", order), &o2); err != nil || o2.No != 2 {
+		t.Fatalf("second order: %v %+v", err, o2)
+	}
+	w.must(204, "POST", base+"/orders/"+o2.ID+"/cancel", map[string]any{"reason": "Customer called off"})
+	if st, _ := w.call("POST", base+"/orders/"+o2.ID+"/cancel", map[string]any{"reason": "Again"}); st != 409 {
+		t.Fatalf("cancelled twice: %d", st)
+	}
+
 	// A trip: 300 L delivered on credit to a customer's machine at a site.
 	day := w.field(w.must(201, "POST", base+"/days", map[string]any{"branchId": fb, "day": today}), "id")
 	trip := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0", "openings": map[string]string{meter: "0"}}), "id")
@@ -660,14 +690,38 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	if st, b := w.call("PUT", base+"/shifts/"+trip, body); st != 422 || !strings.Contains(string(b), "site the bowser delivered to") {
 		t.Fatalf("delivery without site: %d %s", st, b)
 	}
-	slip["site"] = "Synthetic brick kiln, Hariharganj road"
+	// The delivery fulfils order 1: its customer, product, site and vehicle come from the order, and the
+	// charge from the branch's rate. A cancelled order cannot be delivered.
+	body["slips"] = []map[string]any{{"slipNo": "D-1", "orderId": o2.ID, "litres": "300"}}
+	if st, b := w.call("PUT", base+"/shifts/"+trip, body); st != 422 || !strings.Contains(string(b), "order is cancelled") {
+		t.Fatalf("delivery for a cancelled order: %d %s", st, b)
+	}
+	body["slips"] = []map[string]any{{"slipNo": "D-1", "orderId": o1.ID, "litres": "300"}}
 	if err := json.Unmarshal(w.must(200, "PUT", base+"/shifts/"+trip, body), &v); err != nil || len(v.Check.Problems) != 0 {
 		t.Fatalf("trip save: %v %+v", err, v.Check.Problems)
 	}
 	w.must(200, "POST", base+"/shifts/"+trip+"/close", nil)
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM sales_invoices i JOIN pump_credit_slips s ON s.invoice_id = i.id
-		WHERE i.branch_id = '%s' AND i.customer_id = '%s' AND i.status = 'posted' AND i.total = 27000 AND i.notes = 'Vehicle DG SET 1; delivered at Synthetic brick kiln, Hariharganj road'`, fb, w.cust)); n != 1 {
+		WHERE i.branch_id = '%s' AND i.customer_id = '%s' AND i.status = 'posted' AND i.total = 27354 AND i.notes = 'Vehicle DG SET 1; delivered at Synthetic brick kiln, Hariharganj road'`, fb, w.cust)); n != 1 {
 		t.Fatalf("delivery invoice: %d", n)
+	}
+	// The charge is the invoice's second line: ₹354 with 18% GST inside it (₹300 + ₹54).
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM sales_invoice_lines l JOIN pump_credit_slips s ON s.invoice_id = l.invoice_id
+		WHERE l.line_no = 2 AND l.item_id = '%s' AND l.taxable = 300 AND l.cgst + l.sgst + l.igst = 54 AND l.total = 354`, charge)); n != 1 {
+		t.Fatalf("delivery charge line: %d", n)
+	}
+	var orders []struct {
+		No        int
+		Status    string
+		InvoiceNo *string
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/orders?branch="+fb, nil), &orders); err != nil || len(orders) != 2 {
+		t.Fatalf("orders: %v %+v", err, orders)
+	}
+	for _, o := range orders {
+		if (o.No == 1 && (o.Status != "delivered" || o.InvoiceNo == nil)) || (o.No == 2 && o.Status != "cancelled") {
+			t.Fatalf("order states: %+v", orders)
+		}
 	}
 	if b := onHand(focd); b != "1700" {
 		t.Fatalf("delivery stock after the trip: %s", b)

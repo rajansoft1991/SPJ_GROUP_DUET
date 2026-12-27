@@ -202,6 +202,9 @@ type slipView struct {
 	Customer   string    `json:"customer"`
 	Vehicle    string    `json:"vehicle"`
 	Site       *string   `json:"site"`
+	Charge     string    `json:"charge"`
+	OrderID    *string   `json:"orderId"`
+	OrderNo    *int      `json:"orderNo"`
 	ItemID     uuid.UUID `json:"itemId"`
 	Litres     string    `json:"litres"`
 	Rate       string    `json:"rate"`
@@ -298,11 +301,12 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		})
 	}
 	if err == nil {
-		err = collect(`SELECT s.slip_no, s.customer_id, c.name, s.vehicle, s.site, s.item_id, trim_scale(s.litres)::text, s.rate::text, s.amount::text, i.invoice_no
+		err = collect(`SELECT s.slip_no, s.customer_id, c.name, s.vehicle, s.site, s.charge::text, s.order_id::text, o.order_no, s.item_id, trim_scale(s.litres)::text, s.rate::text, s.amount::text, i.invoice_no
 			FROM pump_credit_slips s JOIN customers c ON c.id = s.customer_id LEFT JOIN sales_invoices i ON i.id = s.invoice_id
+			LEFT JOIN pump_orders o ON o.id = s.order_id
 			WHERE s.shift_id = $1 ORDER BY s.slip_no`, func(rows pgx.Rows) error {
 			var x slipView
-			err := rows.Scan(&x.SlipNo, &x.CustomerID, &x.Customer, &x.Vehicle, &x.Site, &x.ItemID, &x.Litres, &x.Rate, &x.Amount, &x.InvoiceNo)
+			err := rows.Scan(&x.SlipNo, &x.CustomerID, &x.Customer, &x.Vehicle, &x.Site, &x.Charge, &x.OrderID, &x.OrderNo, &x.ItemID, &x.Litres, &x.Rate, &x.Amount, &x.InvoiceNo)
 			v.Slips = append(v.Slips, x)
 			return err
 		})
@@ -503,8 +507,10 @@ type shiftInput struct {
 		Vehicle    string  `json:"vehicle"`
 		ItemID     string  `json:"itemId"`
 		Litres     tax.Dec `json:"litres"`
-		Rate       tax.Dec `json:"rate"` // needed only when the rate changed during the shift
-		Site       string  `json:"site"` // where a bowser delivered; needed at a Fuel On Call Delivery branch
+		Rate       tax.Dec `json:"rate"`    // needed only when the rate changed during the shift
+		Site       string  `json:"site"`    // where a bowser delivered; needed at a Fuel On Call Delivery branch
+		Charge     tax.Dec `json:"charge"`  // a delivery charge, tax included; empty takes the branch's rate a litre
+		OrderID    string  `json:"orderId"` // the booked order the delivery fulfils
 	} `json:"slips"`
 	// Meter readings at each rate change inside the shift.
 	RateReadings []struct {
@@ -677,8 +683,60 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				f[key] = msg
 			}
 		}
+		var delivery struct {
+			item *uuid.UUID
+			rate *int64 // paise a litre
+		}
+		if len(in.Slips) > 0 {
+			if err := tx.QueryRow(q.ctx, `SELECT delivery_item_id, (delivery_rate * 100)::bigint FROM pump_branches WHERE branch_id = $1`, v.BranchID).
+				Scan(&delivery.item, &delivery.rate); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
 		for i, sl := range in.Slips {
 			key := fmt.Sprintf("slips.%d", i)
+			// A delivery that fulfils a booked order takes its customer, product, site and vehicle
+			// from the order unless it gives them.
+			var order *uuid.UUID
+			if strings.TrimSpace(sl.OrderID) != "" {
+				oid, err := uuid.Parse(sl.OrderID)
+				var o struct {
+					branch, cust, item uuid.UUID
+					status, site, vhcl string
+				}
+				if err == nil {
+					err = tx.QueryRow(q.ctx, `SELECT branch_id, customer_id, item_id, status, site, vehicle FROM pump_orders WHERE id = $1`, oid).
+						Scan(&o.branch, &o.cust, &o.item, &o.status, &o.site, &o.vhcl)
+				}
+				if err != nil || o.branch != v.BranchID {
+					if err != nil && !errors.Is(err, pgx.ErrNoRows) && !strings.Contains(err.Error(), "invalid UUID") {
+						return err
+					}
+					f[key] = "Choose a booked order of this branch."
+					continue
+				}
+				if o.status != "booked" {
+					f[key] = "That order is " + o.status + "."
+					continue
+				}
+				if sl.CustomerID == "" {
+					sl.CustomerID = o.cust.String()
+				}
+				if sl.ItemID == "" {
+					sl.ItemID = o.item.String()
+				}
+				if strings.TrimSpace(sl.Site) == "" {
+					sl.Site = o.site
+				}
+				if strings.TrimSpace(sl.Vehicle) == "" {
+					sl.Vehicle = o.vhcl
+				}
+				if sl.CustomerID != o.cust.String() || sl.ItemID != o.item.String() {
+					f[key] = "A delivery for an order goes to that order's customer, with its product."
+					continue
+				}
+				order = &oid
+			}
 			item, err1 := uuid.Parse(sl.ItemID)
 			cust, err2 := uuid.Parse(sl.CustomerID)
 			l := qty(sl.Litres, f, key)
@@ -704,19 +762,39 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				f[key] = msg
 				continue
 			}
-			amount := tax.MulDiv(tax.MulDiv(l, r, 1, 1000), 1, 1, 100) * 100
+			// A delivery charge (tax included): the one given, or the branch's rate a litre.
+			var charge int64
+			if strings.TrimSpace(string(sl.Charge)) != "" {
+				charge = money(sl.Charge, f, key)
+				if charge < 0 {
+					f[key] = "A delivery charge is not below zero."
+					continue
+				}
+			} else if delivery.rate != nil {
+				charge = tax.MulDiv(l, *delivery.rate, 1, 1000)
+			}
+			if charge > 0 && delivery.item == nil {
+				f[key] = "Choose the delivery charge item in Fuel station setup first."
+				continue
+			}
+			// litres × rate plus the charge, to the nearest rupee as every invoice total is
+			amount := tax.MulDiv(tax.MulDiv(l, r, 1, 1000)+charge, 1, 1, 100) * 100
 			if _, err := tx.Exec(q.ctx, `SAVEPOINT pump_slip`); err != nil {
 				return err
 			}
-			_, err := tx.Exec(q.ctx, `INSERT INTO pump_credit_slips (company_id, shift_id, branch_id, slip_no, customer_id, vehicle, site, item_id, litres, rate, amount)
-				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9::numeric / 1000, $10::numeric / 100, $11::numeric / 100)`,
-				q.company, id, v.BranchID, no, cust, vehicle, site, item, l, r, amount)
+			_, err := tx.Exec(q.ctx, `INSERT INTO pump_credit_slips (company_id, shift_id, branch_id, slip_no, customer_id, vehicle, site, item_id, litres, rate, amount, charge, order_id)
+				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9::numeric / 1000, $10::numeric / 100, $11::numeric / 100, $12::numeric / 100, $13)`,
+				q.company, id, v.BranchID, no, cust, vehicle, site, item, l, r, amount, charge, order)
 			var pg *pgconn.PgError
 			if errors.As(err, &pg) && pg.Code == "23505" {
 				if _, err := tx.Exec(q.ctx, `ROLLBACK TO SAVEPOINT pump_slip`); err != nil {
 					return err
 				}
-				f[key] = "Slip " + no + " is already used at this branch."
+				if strings.Contains(pg.ConstraintName, "order_id") {
+					f[key] = "That order is already on another delivery."
+				} else {
+					f[key] = "Slip " + no + " is already used at this branch."
+				}
 				continue
 			}
 			if err != nil {

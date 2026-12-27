@@ -57,5 +57,12 @@ on main after #121 (D2) and #122; draft PR #126. Migration 00104 (00103 is Curso
   on the bowser's meter, and each delivery is a credit slip that names the customer, the vehicle or
   machine filled and the site; at close each posts as an approved invoice to its customer with the
   vehicle and site in its notes. TestFuelOnCallDelivery.
-- Fixed Pump list from the D3 assignment is built on demo. Not built: delivery charges, a bowser's
-  route or GPS, and order booking before a trip.
+- Delivery charge: a delivery branch picks the service item (with its SAC and GST) a charge is
+  billed as, and optionally a rate a litre, tax included. Each delivery takes its own charge or that
+  rate; the charge is the invoice's second line, the fuel the first.
+- Delivery orders (Fuel station › Delivery orders): a customer's delivery booked before a trip
+  (customer, site, vehicle or machine, product the bowser holds, litres, when wanted), numbered per
+  branch. A delivery on the trip names its order and takes its customer, product, site and vehicle;
+  the order reads delivered when the trip closes. A booked order can be cancelled with a reason,
+  not while it sits on an open trip's delivery; a cancelled or delivered order cannot be delivered.
+- Not built: a bowser's route or GPS.

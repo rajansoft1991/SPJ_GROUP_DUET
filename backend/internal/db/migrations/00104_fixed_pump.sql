@@ -100,6 +100,11 @@ CREATE TABLE pump_branches (
   business_type_id  uuid NOT NULL REFERENCES business_types(id),
   cash_account_id   uuid REFERENCES accounts(id),  -- where cash tenders are received
   bank_account_id   uuid REFERENCES accounts(id),  -- where UPI and card tenders are received
+  -- Fuel On Call Delivery: the service item a delivery charge is billed as, and its rate a litre
+  -- (tax included) when a delivery gives no charge of its own.
+  delivery_item_id  uuid REFERENCES items(id),
+  delivery_rate     numeric(10,2) CHECK (delivery_rate IS NULL OR delivery_rate >= 0),
+  CHECK (delivery_rate IS NULL OR delivery_item_id IS NOT NULL),
   updated_by        uuid REFERENCES users(id),
   updated_at        timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
@@ -201,6 +206,31 @@ CREATE TABLE pump_resolutions (
   CHECK (invoice_id IS NULL OR kind = 'summary_sale')
 );
 
+-- Fuel On Call orders: a delivery a customer booked before the trip, numbered per branch. A
+-- delivery slip that fulfils it names it, and it reads delivered once that slip's shift closes.
+CREATE TABLE pump_orders (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id    uuid NOT NULL,
+  branch_id     uuid NOT NULL,
+  order_no      int NOT NULL CHECK (order_no > 0),
+  customer_id   uuid NOT NULL REFERENCES customers(id),
+  site          text NOT NULL CHECK (char_length(btrim(site)) BETWEEN 1 AND 120),
+  vehicle       text NOT NULL CHECK (char_length(btrim(vehicle)) BETWEEN 1 AND 20),
+  item_id       uuid NOT NULL REFERENCES items(id),
+  litres        numeric(14,3) NOT NULL CHECK (litres > 0),
+  wanted_at     timestamptz NOT NULL,
+  note          text CHECK (note IS NULL OR char_length(note) <= 200),
+  status        text NOT NULL DEFAULT 'booked' CHECK (status IN ('booked', 'delivered', 'cancelled')),
+  cancel_reason text CHECK (cancel_reason IS NULL OR char_length(cancel_reason) <= 200),
+  created_by    uuid REFERENCES users(id),
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  cancelled_by  uuid REFERENCES users(id),
+  cancelled_at  timestamptz,
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id),
+  UNIQUE (branch_id, order_no),
+  CHECK ((status = 'cancelled') = (cancel_reason IS NOT NULL))
+);
+
 -- Credit slips: litres a credit customer's vehicle took during the shift, at the pump rate. Each
 -- counts toward the shift like a bill and, when the shift closes, posts as an approved sales invoice
 -- to the customer. A slip number is used once at a branch.
@@ -213,6 +243,8 @@ CREATE TABLE pump_credit_slips (
   customer_id uuid NOT NULL REFERENCES customers(id),
   vehicle     text NOT NULL CHECK (char_length(btrim(vehicle)) BETWEEN 1 AND 20),
   site        text CHECK (site IS NULL OR char_length(btrim(site)) BETWEEN 1 AND 120),  -- where a bowser delivered
+  charge      numeric(14,2) NOT NULL DEFAULT 0 CHECK (charge >= 0),  -- a delivery charge, tax included
+  order_id    uuid UNIQUE REFERENCES pump_orders(id),                 -- the booked order it fulfils
   item_id     uuid NOT NULL REFERENCES items(id),
   litres      numeric(14,3) NOT NULL CHECK (litres > 0),
   rate        numeric(12,2) NOT NULL CHECK (rate > 0),
@@ -337,7 +369,7 @@ DO $$
 DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_branches', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings', 'pump_rate_readings',
-                           'pump_shift_bills', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips', 'pump_receipts'] LOOP
+                           'pump_shift_bills', 'pump_orders', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips', 'pump_receipts'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format($p$CREATE POLICY company_isolation ON %I
@@ -356,6 +388,8 @@ CREATE POLICY branch_limit ON pump_branches AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_nozzles AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
+CREATE POLICY branch_limit ON pump_orders AS RESTRICTIVE
+  USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_receipts AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 
@@ -366,7 +400,7 @@ ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (s
   'finance.payment','finance.closing','sales.credit_note','purchase.debit_note','purchase.goods_receipt',
   'payroll.run','manufacturing.production_order','pos.sale','pos.session','inventory.stock_transfer_receipt',
   'pos.return','finance.allocation','sales.delivery_challan'));
-DROP TABLE pump_receipts, pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_shift_bills,
+DROP TABLE pump_receipts, pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_orders, pump_shift_bills,
   pump_rate_readings, pump_readings, pump_shifts, pump_days, pump_branches, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tanks;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');

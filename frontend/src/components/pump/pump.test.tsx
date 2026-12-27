@@ -14,7 +14,7 @@ import { installServer } from "@/test/server";
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("next/link", () => ({ default: ({ href, children, ...p }: { href: string; children: ReactNode }) => <a href={href} {...p}>{children}</a> }));
 vi.mock("next/navigation", () => ({ useParams: () => ({ shiftId: "s1" }) }));
-const { PumpShiftView, PumpDipsView } = await import("./pump");
+const { PumpShiftView, PumpDipsView, PumpOrdersView } = await import("./pump");
 
 const shift = {
   id: "s1", dayId: "d1", branchId: "b1", no: 1, status: "open", openingCash: "1000.00", countedCash: null, version: 2,
@@ -132,5 +132,40 @@ describe("Fixed Pump shift", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(server.mutations().length).toBe(1));
     expect((server.mutations()[0].body as { rateReadings: object[] }).rateReadings).toEqual([{ nozzleId: "n1", rateId: "r2", reading: "10300" }]);
+  });
+
+  it("books a Fuel On Call order and cancels a booked one with a reason", async () => {
+    const { sdfa } = world();
+    server.on("GET", /\/pump\/setup/, { tanks: [{ id: "b1", code: "B1", item: "High speed diesel", itemId: "hsd", kind: "bowser", vehicle: "JH03B4000", active: true }],
+      nozzles: [], rates: [], days: [], summaryParty: null, tenderAccounts: [] });
+    server.on("GET", /\/pump\/orders\?/, [{ id: "o1", no: 1, customerId: "c1", customer: "Synthetic kiln", site: "Kiln road", vehicle: "DG SET 1", itemId: "hsd",
+      item: "High speed diesel", litres: "300", wantedAt: "2026-12-27T08:00:00Z", note: null, status: "booked", cancelReason: null, deliveredLitres: null, invoiceNo: null }]);
+    server.on("GET", /\/sales\/customers/, { items: [{ id: "c1", code: "C1", name: "Synthetic kiln" }] });
+    server.on("POST", /\/pump\/orders$/, { id: "o2", no: 2 });
+    server.on("POST", /\/pump\/orders\/o1\/cancel$/, null);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <Harness m={me([sdfa])} companyId={sdfa.id} initial={{ view: "company", companyId: sdfa.id, branchId: null, typeId: null }}
+          extra={{ perms: perms(sdfa, { modules: ["pump"], permissions: { "pump.shift": ["VIEW", "CREATE", "EDIT"] } }) }}>
+          <PumpOrdersView />
+        </Harness>
+      </QueryClientProvider>,
+    );
+    const row = (await screen.findByText("Kiln road")).closest("[data-order]") as HTMLElement;
+    expect((within(row).getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(screen.getByRole("option", { name: /Synthetic kiln/ })).toBeTruthy());
+    await userEvent.selectOptions(screen.getByLabelText("Customer"), "c1");
+    await userEvent.type(screen.getByLabelText("Litres"), "500");
+    await userEvent.type(screen.getByLabelText("Site"), "Mine gate");
+    await userEvent.type(screen.getByLabelText("Vehicle or machine"), "EXC 7");
+    await userEvent.type(screen.getByLabelText("Wanted at"), "2026-12-28T09:00");
+    await userEvent.click(screen.getByRole("button", { name: "Book order" }));
+    await waitFor(() => expect(server.mutations().length).toBe(1));
+    expect(server.mutations()[0].body).toMatchObject({ branchId: expect.any(String), customerId: "c1", itemId: "hsd", litres: "500", site: "Mine gate", vehicle: "EXC 7" });
+    await userEvent.type(within(row).getByLabelText("Cancel reason 1"), "Called off");
+    await userEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(server.mutations().length).toBe(2));
+    expect(server.mutations()[1].body).toEqual({ reason: "Called off" });
   });
 });

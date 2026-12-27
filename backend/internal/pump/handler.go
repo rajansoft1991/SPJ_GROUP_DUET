@@ -60,6 +60,10 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResDip, authz.View)).Get("/dips", h.listDips)
 		r.With(authz.Require(ResDip, authz.Create)).Post("/dips", h.recordDip)
 		r.With(authz.Require(ResDip, authz.Approve)).Post("/dips/{dipID}/check", h.checkDip)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}/delivery", h.setDelivery)
+		r.With(authz.Require(ResShift, authz.View)).Get("/orders", h.listOrders)
+		r.With(authz.Require(ResShift, authz.Create)).Post("/orders", h.createOrder)
+		r.With(authz.Require(ResShift, authz.Edit)).Post("/orders/{orderID}/cancel", h.cancelOrder)
 		r.With(authz.Require(ResDip, authz.View)).Get("/receipt-lines", h.receiptLines)
 		r.With(authz.Require(ResDip, authz.View)).Get("/receipts", h.listReceipts)
 		r.With(authz.Require(ResDip, authz.Create)).Post("/receipts", h.recordReceipt)
@@ -256,13 +260,18 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			CashAccount    *string    `json:"cashAccount"`
 			BankAccountID  *uuid.UUID `json:"bankAccountId"`
 			BankAccount    *string    `json:"bankAccount"`
+			DeliveryItemID *uuid.UUID `json:"deliveryItemId"` // Fuel On Call: what a delivery charge is billed as
+			DeliveryItem   *string    `json:"deliveryItem"`
+			DeliveryRate   *string    `json:"deliveryRate"` // a litre, tax included
 		}
 		var sp summary
 		err = tx.QueryRow(q.ctx, `SELECT p.customer_id, c.name, p.business_type_id, t.name, p.cash_account_id, ca.code || ' ' || ca.name,
-			       p.bank_account_id, ba.code || ' ' || ba.name
+			       p.bank_account_id, ba.code || ' ' || ba.name, p.delivery_item_id, di.name, p.delivery_rate::text
 			  FROM pump_branches p JOIN customers c ON c.id = p.customer_id JOIN business_types t ON t.id = p.business_type_id
-			  LEFT JOIN accounts ca ON ca.id = p.cash_account_id LEFT JOIN accounts ba ON ba.id = p.bank_account_id WHERE p.branch_id = $1`, branch).
-			Scan(&sp.CustomerID, &sp.Customer, &sp.BusinessTypeID, &sp.BusinessType, &sp.CashAccountID, &sp.CashAccount, &sp.BankAccountID, &sp.BankAccount)
+			  LEFT JOIN accounts ca ON ca.id = p.cash_account_id LEFT JOIN accounts ba ON ba.id = p.bank_account_id
+			  LEFT JOIN items di ON di.id = p.delivery_item_id WHERE p.branch_id = $1`, branch).
+			Scan(&sp.CustomerID, &sp.Customer, &sp.BusinessTypeID, &sp.BusinessType, &sp.CashAccountID, &sp.CashAccount, &sp.BankAccountID, &sp.BankAccount,
+				&sp.DeliveryItemID, &sp.DeliveryItem, &sp.DeliveryRate)
 		if errors.Is(err, pgx.ErrNoRows) {
 			out["summaryParty"] = nil
 			return nil

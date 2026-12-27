@@ -51,6 +51,7 @@ Each line below names the automated test that proves it. A manual step is marked
 | C4e | DSR per day and tank: opening dip, receipts, meter, testing, sales, book, closing dip, variation; book = opening + receipts − sales and variation = closing dip − book | TestFixedPumpShift |
 | C4f | A rate change inside a shift asks each nozzle's reading at that moment, blocks the close until given; a slip must pick one of the shift's rates; Salesman Wise values litres after the change at the new rate; a backdated rate is refused | TestFixedPumpShift |
 | C4g | Fuel On Call Delivery: a bowser at its own branch is filled by a stock transfer (only once the branch confirms receipt), a delivery needs the site, and closes as an approved invoice to the customer with vehicle and site; stock and the bowser's dip follow | TestFuelOnCallDelivery |
+| C4h | Delivery charge billed as a service item line at the branch's rate a litre; delivery orders numbered per branch, cancelled with a reason, fulfilled by a delivery that names them and marked delivered when the trip closes | TestFuelOnCallDelivery |
 | C4a | Closing posts each summary sale as an approved sales invoice to the cash party (stock and journal) and each cash, UPI or card tender as an approved receipt into the chosen cash or bank account, settling those invoices; closing again makes no second voucher | TestFixedPumpShift |
 | C5 | Day closes only after at least one shift and all shifts closed | TestFixedPumpShift |
 | C6 | Dip difference stays pending until a different user checks it; approving posts one stock adjustment; the next dip carries on from the checked level | TestFixedPumpShift |
@@ -66,7 +67,7 @@ Each line below names the automated test that proves it. A manual step is marked
 
 ## D. Not in this pack (named handoff to Cursor)
 
-- Fuel On Call Delivery charges, routes and order booking: not built yet.
+- Fuel On Call bowser routes or GPS: not built yet.
 - Transaction-time stock, numbering, tax and authorisation engines: Cursor (#119 and later).
 - Outward picker, loose-pack opening, DC and GT documents: wait for Cursor's stock and numbering
   contract.

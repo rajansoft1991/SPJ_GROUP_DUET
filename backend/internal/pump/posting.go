@@ -196,6 +196,9 @@ type pumpSale struct {
 	litres, rate, amount   int64 // amount: the invoice total, to the rupee
 	reference, notes, what string
 	key                    uuid.UUID
+	// A delivery charge billed with the fuel as a second line: paise, tax included, as chargeItem.
+	charge     int64
+	chargeItem uuid.UUID
 }
 
 // post bills one sale and answers its invoice and number. An invoice already made with the sale's
@@ -233,26 +236,48 @@ func (in *invoicer) post(s pumpSale) (uuid.UUID, string, error) {
 	if pos != in.state {
 		supply = "inter"
 	}
-	var it struct {
+	type line struct {
+		item            uuid.UUID
 		name, hsn, unit string
-		gst             int64
+		gst, qty, rate  int64 // qty in thousandths; rate before tax, paise
+		l               tax.Line
 	}
-	if err := tx.QueryRow(q.ctx, `SELECT name, hsn_code, unit, (gst_rate * 100)::bigint FROM items WHERE id = $1`, s.item).
-		Scan(&it.name, &it.hsn, &it.unit, &it.gst); err != nil {
+	// mk prices one line from its gross (tax included), splitting the tax for the supply.
+	mk := func(item uuid.UUID, qty, gross int64) (line, error) {
+		x := line{item: item, qty: qty}
+		if err := tx.QueryRow(q.ctx, `SELECT name, COALESCE(hsn_code, ''), unit, (gst_rate * 100)::bigint FROM items WHERE id = $1`, item).
+			Scan(&x.name, &x.hsn, &x.unit, &x.gst); err != nil {
+			return x, err
+		}
+		x.l.Taxable = tax.MulDiv(gross, 10000, 1, 10000+x.gst)
+		gst := gross - x.l.Taxable
+		if supply == "intra" {
+			x.l.CGST = gst / 2
+			x.l.SGST = gst - x.l.CGST
+		} else {
+			x.l.IGST = gst
+		}
+		x.l.Total = gross
+		x.rate = tax.MulDiv(x.l.Taxable, 1000, 1, qty) // the rate before tax, as a sales line keeps it
+		return x, nil
+	}
+	fuel, err := mk(s.item, s.litres, tax.MulDiv(s.litres, s.rate, 1, 1000))
+	if err != nil {
 		return uuid.Nil, "", err
 	}
-	gross := tax.MulDiv(s.litres, s.rate, 1, 1000)
-	var l tax.Line
-	l.Taxable = tax.MulDiv(gross, 10000, 1, 10000+it.gst)
-	gst := gross - l.Taxable
-	if supply == "intra" {
-		l.CGST = gst / 2
-		l.SGST = gst - l.CGST
-	} else {
-		l.IGST = gst
+	lines := []line{fuel}
+	if s.charge > 0 {
+		c, err := mk(s.chargeItem, 1000, s.charge)
+		if err != nil {
+			return uuid.Nil, "", err
+		}
+		lines = append(lines, c)
 	}
-	l.Total = gross
-	t := tax.ComputeTotals([]tax.Line{l})
+	var tl []tax.Line
+	for _, x := range lines {
+		tl = append(tl, x.l)
+	}
+	t := tax.ComputeTotals(tl)
 	if t.Total != s.amount {
 		return uuid.Nil, "", fmt.Errorf("pump: %s total %d differs from its amount %d", s.what, t.Total, s.amount)
 	}
@@ -266,14 +291,15 @@ func (in *invoicer) post(s pumpSale) (uuid.UUID, string, error) {
 		tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total), s.key, q.p.UserID); err != nil {
 		return uuid.Nil, "", err
 	}
-	rate := tax.MulDiv(s.rate, 10000, 1, 10000+it.gst) // the rate before tax, as a sales line keeps it
-	if _, err := tx.Exec(q.ctx, `
-		INSERT INTO sales_invoice_lines (invoice_id, line_no, company_id, item_id, description, hsn_code, quantity, unit, rate,
-		                                 discount_pct, taxable, gst_rate, cgst, sgst, igst, total)
-		VALUES ($1, 1, $2, $3, $4, NULLIF($5, ''), $6::numeric, $7, $8::numeric, 0, $9::numeric, $10::numeric, $11::numeric, $12::numeric, $13::numeric, $14::numeric)`,
-		id, q.company, s.item, it.name, it.hsn, tax.FormatFixed(s.litres, tax.ScaleQty), it.unit, tax.Money(rate),
-		tax.Money(l.Taxable), tax.FormatFixed(it.gst, tax.ScalePct), tax.Money(l.CGST), tax.Money(l.SGST), tax.Money(l.IGST), tax.Money(l.Total)); err != nil {
-		return uuid.Nil, "", err
+	for n, x := range lines {
+		if _, err := tx.Exec(q.ctx, `
+			INSERT INTO sales_invoice_lines (invoice_id, line_no, company_id, item_id, description, hsn_code, quantity, unit, rate,
+			                                 discount_pct, taxable, gst_rate, cgst, sgst, igst, total)
+			VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7::numeric, $8, $9::numeric, 0, $10::numeric, $11::numeric, $12::numeric, $13::numeric, $14::numeric, $15::numeric)`,
+			id, n+1, q.company, x.item, x.name, x.hsn, tax.FormatFixed(x.qty, tax.ScaleQty), x.unit, tax.Money(x.rate),
+			tax.Money(x.l.Taxable), tax.FormatFixed(x.gst, tax.ScalePct), tax.Money(x.l.CGST), tax.Money(x.l.SGST), tax.Money(x.l.IGST), tax.Money(x.l.Total)); err != nil {
+			return uuid.Nil, "", err
+		}
 	}
 	need, err := stock.InvoiceNeed(q.ctx, tx, id)
 	if err != nil {
@@ -320,25 +346,25 @@ func (in *invoicer) post(s pumpSale) (uuid.UUID, string, error) {
 // retry makes no second one.
 func postShiftSales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day time.Time) ([]string, error) {
 	type sale struct {
-		id, item, customer   uuid.UUID
-		litres, rate, amount int64
-		ref, notes, kind     string
+		id, item, customer           uuid.UUID
+		litres, rate, amount, charge int64
+		ref, notes, kind             string
 	}
 	rows, err := tx.Query(q.ctx, `
-		SELECT id, item_id, NULL::uuid, (litres * 1000)::bigint, (rate * 100)::bigint, (amount * 100)::bigint, '', 'Summary sale of ' || trim_scale(litres)::text || ' L', 'summary'
+		SELECT id, item_id, NULL::uuid, (litres * 1000)::bigint, (rate * 100)::bigint, (amount * 100)::bigint, 0::bigint, '', 'Summary sale of ' || trim_scale(litres)::text || ' L', 'summary'
 		  FROM pump_resolutions WHERE shift_id = $1 AND kind = 'summary_sale' AND invoice_id IS NULL
 		UNION ALL
-		SELECT id, item_id, customer_id, (litres * 1000)::bigint, (rate * 100)::bigint, (amount * 100)::bigint,
+		SELECT id, item_id, customer_id, (litres * 1000)::bigint, (rate * 100)::bigint, (amount * 100)::bigint, (charge * 100)::bigint,
 		       'Slip ' || slip_no, 'Vehicle ' || vehicle || COALESCE('; delivered at ' || site, ''), 'slip'
 		  FROM pump_credit_slips WHERE shift_id = $1 AND invoice_id IS NULL
-		 ORDER BY 9, 1`, shift)
+		 ORDER BY 10, 1`, shift)
 	if err != nil {
 		return nil, err
 	}
 	sales, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (sale, error) {
 		var x sale
 		var cust *uuid.UUID
-		err := r.Scan(&x.id, &x.item, &cust, &x.litres, &x.rate, &x.amount, &x.ref, &x.notes, &x.kind)
+		err := r.Scan(&x.id, &x.item, &cust, &x.litres, &x.rate, &x.amount, &x.charge, &x.ref, &x.notes, &x.kind)
 		if cust != nil {
 			x.customer = *cust
 		}
@@ -357,7 +383,12 @@ func postShiftSales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day ti
 	}
 	var numbers []string
 	for _, s := range sales {
-		ps := pumpSale{customer: s.customer, item: s.item, litres: s.litres, rate: s.rate, amount: s.amount, reference: s.ref, notes: s.notes}
+		ps := pumpSale{customer: s.customer, item: s.item, litres: s.litres, rate: s.rate, amount: s.amount, reference: s.ref, notes: s.notes, charge: s.charge}
+		if s.charge > 0 {
+			if err := tx.QueryRow(q.ctx, `SELECT delivery_item_id FROM pump_branches WHERE branch_id = $1 AND delivery_item_id IS NOT NULL`, branch).Scan(&ps.chargeItem); err != nil {
+				return nil, problem(http.StatusConflict, "delivery_item_missing", "Choose the delivery charge item in Fuel station setup first.")
+			}
+		}
 		mark := `UPDATE pump_credit_slips SET invoice_id = $2 WHERE id = $1`
 		if s.kind == "summary" {
 			ps.customer, ps.reference, ps.what, ps.key = party.customer, "Fuel station summary sale", "the summary sale", pumpKey("summary", s.id)
@@ -373,6 +404,10 @@ func postShiftSales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day ti
 			return nil, err
 		}
 		numbers = append(numbers, no)
+	}
+	// A delivery that fulfils a booked order marks it delivered.
+	if _, err := tx.Exec(q.ctx, `UPDATE pump_orders SET status = 'delivered' WHERE status = 'booked' AND id IN (SELECT order_id FROM pump_credit_slips WHERE shift_id = $1)`, shift); err != nil {
+		return nil, err
 	}
 	return numbers, nil
 }

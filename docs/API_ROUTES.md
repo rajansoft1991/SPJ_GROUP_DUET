@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-617 routes are registered under /api/v1; 21 are in the contract. 16 frontend call sites name a path whose module could not be worked out and are not checked.
+621 routes are registered under /api/v1; 21 are in the contract. 19 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -30,7 +30,7 @@ is a hint, not proof.
 | c/pick-options | 1 | 0 | 1 |
 | c/places | 9 | 0 | 7 |
 | c/pos | 15 | 0 | 15 |
-| c/pump | 26 | 0 | 15 |
+| c/pump | 30 | 0 | 17 |
 | c/purchase | 55 | 0 | 45 |
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 18 | 0 | 15 |
@@ -400,6 +400,7 @@ is a hint, not proof.
 | GET | `/c/{companyID}/pos/sessions/{sessionID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/pos/session-detail.tsx |
 | POST | `/c/{companyID}/pos/sessions/{sessionID}/close` | mfa-ready | company | yes | not yet | components/pos/session-detail.tsx |
 | PUT | `/c/{companyID}/pump/branches/{branchID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
+| PUT | `/c/{companyID}/pump/branches/{branchID}/delivery` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/days` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | POST | `/c/{companyID}/pump/days` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | POST | `/c/{companyID}/pump/days/{dayID}/close` | mfa-ready | company | yes | not yet | none found |
@@ -409,6 +410,9 @@ is a hint, not proof.
 | POST | `/c/{companyID}/pump/dips/{dipID}/check` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/pump/nozzles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | POST | `/c/{companyID}/pump/nozzles/{nozzleID}/tank` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/pump/orders` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
+| POST | `/c/{companyID}/pump/orders` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
+| POST | `/c/{companyID}/pump/orders/{orderID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/pump/rates` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | GET | `/c/{companyID}/pump/receipt-lines` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | GET | `/c/{companyID}/pump/receipts` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
