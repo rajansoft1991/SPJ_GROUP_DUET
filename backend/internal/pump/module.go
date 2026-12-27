@@ -23,6 +23,11 @@ func init() {
 // on. The shift stays closed on them, so cancelling one would take its sale, cash or stock out of the
 // books while the shift still shows them. A wrong bill is corrected with a credit note instead.
 func cancelGuard(ctx context.Context, tx pgx.Tx, kind string, id uuid.UUID) (string, error) {
+	// Compiled in but never installed: no pump record can stand on anything.
+	var installed bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('pump_shifts') IS NOT NULL`).Scan(&installed); err != nil || !installed {
+		return "", err
+	}
 	var sql string
 	switch kind {
 	case modguard.SalesInvoice:
@@ -68,6 +73,10 @@ func cancelGuard(ctx context.Context, tx pgx.Tx, kind string, id uuid.UUID) (str
 // nothing is deleted; posted invoices, receipts and stock stay in the books, and switching it on
 // again shows every pump record as before.
 func offGuard(ctx context.Context, tx pgx.Tx, company uuid.UUID) (string, error) {
+	var installed bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('pump_shifts') IS NOT NULL`).Scan(&installed); err != nil || !installed {
+		return "", err
+	}
 	var days, shifts, dips, receipts, orders int
 	if err := tx.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM pump_days WHERE company_id = $1 AND status = 'open'),

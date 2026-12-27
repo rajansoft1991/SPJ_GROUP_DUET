@@ -34,7 +34,7 @@ function Body() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["admin", companyId, "business-modules"], queryFn: () => api<ModuleRow[]>(`/c/${companyId}/business-modules/`) });
   const act = useMutation({
-    mutationFn: ({ path, method, body }: { path: string; method: "POST" | "PUT"; body?: unknown }) => api(`/c/${companyId}/business-modules/${path}`, { method, body }),
+    mutationFn: ({ path, method, body }: { path: string; method: "POST" | "PUT"; body?: unknown }) => api(path, { method, body }),
     onSuccess: () => { toast.success("Saved."); qc.invalidateQueries({ queryKey: ["admin", companyId] }); qc.invalidateQueries({ queryKey: ["permissions", companyId] }); },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -61,12 +61,12 @@ function Body() {
           {perms.superAdmin && (
             <div className="flex gap-2">
               {m.compiled && m.status !== "installed" && m.status !== "install_requested" && (
-                <Button size="sm" loading={act.isPending} onClick={() => act.mutate({ path: `${m.code}/install`, method: "POST" })}>Install</Button>
+                <Button size="sm" loading={act.isPending} onClick={() => act.mutate({ path: `/c/${companyId}/business-modules/${m.code}/install`, method: "POST" })}>Install</Button>
               )}
               {m.status === "installed" && (
                 <Button size="sm" variant="ghost" onClick={() => {
                   const backupRef = window.prompt("Take a database backup first. Give its name or reference:");
-                  if (backupRef) act.mutate({ path: `${m.code}/remove`, method: "POST", body: { backupRef } });
+                  if (backupRef) act.mutate({ path: `/c/${companyId}/business-modules/${m.code}/remove`, method: "POST", body: { backupRef } });
                 }}>Remove</Button>
               )}
             </div>
@@ -83,7 +83,7 @@ function Body() {
                     <TD>{b.enabled ? <Badge tone="success">On</Badge> : <Badge tone="neutral">Off</Badge>}{b.blocker && <div className="text-xs text-muted-foreground">{b.blocker}</div>}</TD>
                     <TD>
                       <Button size="sm" variant="ghost" disabled={!m.companyOn || (!b.enabled && !b.eligible)}
-                        onClick={() => act.mutate({ path: `${m.code}/branches/${b.id}`, method: "PUT", body: { enabled: !b.enabled } })}>
+                        onClick={() => act.mutate({ path: `/c/${companyId}/business-modules/${m.code}/branches/${b.id}`, method: "PUT", body: { enabled: !b.enabled } })}>
                         {b.enabled ? "Switch off" : "Switch on"}
                       </Button>
                     </TD>

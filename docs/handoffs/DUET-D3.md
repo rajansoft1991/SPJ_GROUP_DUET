@@ -147,3 +147,81 @@ on main after #121 (D2) and #122; draft PR #126. Migration 00104 (00103 is Curso
   drawer's own cash account). Round 3, statutory: a day closes only with that day's density of
   every tank that sold (density register) and a passed 5-litre measure check of every nozzle that
   sold. The 10% rate check is a Duet default, not Rajan's.
+
+## Next-work prompt (Rajan, 27 Dec): Petroleum demo and Module Administration, same PR #126
+
+Built on demo, synthetic data only. Acceptance rows C5a-C5r in docs/uat/DUET-UAT-PACK.md.
+
+- Settlement: a settlement names its mode (UPI, card, fleet) and clears that mode's own account;
+  UPI and card may each have a clearing account of their own (else the bank account). A request
+  key gives a retried submit the same settlement; a bank or oil company number posts once a mode
+  at a branch; an advisory lock keeps two submits from taking more than the account holds; a wrong
+  settlement is reversed by a linked journal on the reversal day (the row and journal stay). The
+  list shows each mode's tendered, settled and held amounts.
+- Fuel On Call: an order is delivered over one or more drops and trips (part delivered until the
+  litres booked are delivered); a drop takes no more than the order has left; the litres booked
+  change only by an amendment with a reason, never below what is delivered; what is left can be
+  closed short with a reason; a failed or returned drop is recorded on the trip and bills nothing;
+  a drop records the machine filled and who signed for it. A slip number posts once a branch, so a
+  retried save makes no second invoice.
+- Shift and day close: a salesman who takes a nozzle over mid-shift is recorded at a meter
+  reading, so each salesman's litres and value split there; each salesman's cash is taken and
+  counted by the shift manager (the shift closes only when those counts make the drawer's counted
+  cash); a closed shift's cash goes to a named day manager, who alone accepts it with a count and a
+  reason for any difference, and the day closes only once every shift's cash is accepted; a day
+  summary shows each shift and the totals; a salesman's shortage waits for approval by someone
+  other than who entered it. MS and HSD already reconcile separately on one screen (meter, testing,
+  bills, slips, summary sale, variance; the 1,000 - 5 - 700 = 295 L case is in TestFixedPumpShift).
+- Tank stock: a tank's first dip, when it is its product's only tank, is checked against the
+  shared stock at that moment; a dip is refused while a shift was running at its time, and shifts
+  count by when they opened, so a shift closed late no longer falls in the wrong period; testing
+  can go back into another tank of the same product and both books follow it; an approved dip
+  difference names its cause (evaporation, temperature, shortage, excess, measuring error) and
+  posts one linked stock adjustment; a stock check report sets each fuel's shared stock against
+  its tanks' books.
+- Module Administration (proposed adapter for Cursor, proven in demo):
+  - internal/plugin: a registry of plug-in business modules (code, name, version, needs, own
+    migrations, routes, company and branch guards). cmd/api/plugins.go compiles the Fuel station
+    and Sample yard in; `go build -tags commononly` leaves every module out.
+  - The Fuel station's schema moved out of Common: internal/pump/migrations, tracked in its own
+    version table plugin_pump_db_version. Common migration 00104 now only adds the registry
+    (plugin_installs, plugin_branches).
+  - The Fuel station's journals moved out of the shared ledger into internal/pump/journal.go; the
+    ledger gained a plug-in posting adapter (ledger.PostJournal, RegisterSource, SourceLabel), and
+    the finance journal lists name plug-in sources through it.
+  - Install: a super admin asks; the release step (release.Run calls plugin.ApplyRequested after
+    Common's migrations) applies the module's schema with the owner's rights. A compatible
+    reinstall (schema already there at the package's version) is installed at once.
+  - Company on/off: the existing switch, now refusing a plug-in module that is not installed or not
+    in the build. Branch on/off: PUT /c/{c}/business-modules/{code}/branches/{id}; on needs the
+    company on and a branch business type that serves the module; off is refused with work in
+    flight there. Inside the company, pump routes answer only at branches switched on (a list
+    asked for another branch is refused; RLS scope is cut to the switched-on branches).
+  - Remove: refused while any company has it on, while another installed module needs it, and
+    without a backup reference; marked removed, routes answer "not installed", and nothing is
+    deleted. TestBusinessModules runs Common alone, then the Fuel station, then Sample yard beside
+    it, one off, remove and compatible reinstall with the old day still there.
+  - TestCommonOnlyBuild (`go test -tags commononly ./cmd/api -run TestCommonOnlyBuild`) proves a
+    clean Common-only database: no module package, table, row, permission, menu, route or journal
+    source.
+  - Admin screen: Administration > Business modules.
+- Demo base against latest Common: demo is pinned at 4acfc14; main is now b1b4cd3 (15 commits on,
+  including #125 manufacturer and pack stock, migration 00103, and #127 Common delivery). A trial
+  merge of duet-d3 into main conflicts only in backend/internal/readiness/readiness_db_test.go and
+  the generated docs/API_ROUTES.md. #125 adds nullable manufacturer_id and packing_size_id to
+  stock_moves; fuel moves leave them empty and the pump's stock sums by item and branch still hold.
+- For Cursor (Common contracts this needs, shown here as demo adapters):
+  - The plug-in registry and its release hook (internal/plugin, plugin_installs, plugin_branches,
+    release.Run -> plugin.ApplyRequested), and archcheck reading internal/<module>/migrations.
+  - The ledger's plug-in posting adapter (ledger.PostJournal, RegisterSource), and a journal source
+    registry table in place of the journal_entries source CHECK (the pump migration widens it).
+  - The company module switch refusing modules not installed (internal/admin/company.go).
+  - A CI job running `go test -tags commononly ./cmd/api -run TestCommonOnlyBuild`.
+  - A linked reversal of a closed shift's documents (its invoices, receipts and journal) for a
+    controlled correction: the cancel guard keeps them from being cancelled one by one, and the
+    pump cannot cancel Sales or Finance documents itself. Not built.
+  - Payroll recovery of an approved salesman shortage from Salary advances (payroll side).
+  - The credit limit and 60-day hold on credit slips (Rajan's D4) through the party block contract,
+    with an allow and a deny proof once it exists.
+  - Frontend: one bundle still carries the pump screens; a Common-only frontend bundle is not built
+    (menus and routes are hidden when the module is off or not installed).

@@ -66,6 +66,31 @@ Each line below names the automated test that proves it. A manual step is marked
 | C4t | "Credit" is not a tender (credit goes on a slip to a named customer); a settlement takes no more than the clearing account holds; a claim recovery is not above the amount claimed | TestFixedPumpShift, TestFuelOnCallDelivery |
 | C4u | Cash over the expected amount goes to a named income account as cash over, never to the drawer's own cash account | TestFixedPumpShift |
 | C4v | A day closes only with that day's density of every tank that sold and a passed 5-litre check of every nozzle that sold | TestFixedPumpShift |
+
+### Petroleum demo and Module Administration acceptance (next-work prompt, 27 Dec)
+
+Synthetic data, demo branch. Results are from the local runs on the final head; CI on that head is in the PR.
+
+| ID | Check | Screen or route | Test evidence | Result |
+|---|---|---|---|---|
+| C5a | Settlement by mode clears the mode's own account; a retry with the same key returns the same settlement; the same number again is refused; two submits at once cannot both exceed the balance | Pump days > Settlements; POST /pump/settlements | TestFixedPumpShift | Pass |
+| C5b | A wrong settlement is reversed by a linked journal; the row stays; the list shows tendered, settled and held per mode | POST /pump/settlements/{id}/reverse | TestFixedPumpShift | Pass |
+| C5c | A drop takes no more than its order has left; a 300 L drop on a 500 L order leaves it part delivered with 200 L left | Delivery orders; PUT /pump/shifts/{id} | TestFuelOnCallDelivery | Pass |
+| C5d | A failed drop bills nothing and the order stays open; an amendment never goes below what is delivered; the rest closes short with a reason | POST /pump/orders/{id}/attempts, /amend, /close-short | TestFuelOnCallDelivery | Pass |
+| C5e | A salesman who takes a nozzle over at a reading gets the litres from there on | Shift > Meter readings | TestFixedPumpShift | Pass |
+| C5f | The shift closes only when the salesmen's counted handovers make the drawer's counted cash; a count that differs needs a reason | Shift > Cash handover; POST /pump/shifts/{id}/cash-handovers | TestFixedPumpShift | Pass |
+| C5g | A closed shift's cash is handed to a named day manager, accepted only by them with a count; the day closes once every shift's cash is accepted | POST /pump/shifts/{id}/cash-handovers/day, /pump/cash-handovers/{id}/accept | TestFixedPumpShift | Pass |
+| C5h | The day summary shows each shift and the day's totals, with the handover differences | Pump days > Summary; GET /pump/days/{id}/summary | TestFixedPumpShift | Pass |
+| C5i | A salesman's shortage waits for approval by someone other than who entered it | POST /pump/shifts/{id}/approve | TestFixedPumpShift | Pass |
+| C5j | A dip is refused while a shift was running at its time; the next dip counts shifts by when they ran | Tank dips; POST /pump/dips | TestFixedPumpShift | Pass |
+| C5k | An approved dip difference names a cause that fits its sign and posts one stock adjustment | POST /pump/dips/{id}/check | TestFixedPumpShift | Pass |
+| C5l | The stock check sets each fuel's shared stock against its tanks' books | Tank dips > Stock against tanks; GET /pump/report/stock-check | TestFixedPumpShift | Pass |
+| C5m | Common alone: no module table, route or row before install; install asked, applied by the release step | Administration > Business modules | TestBusinessModules | Pass |
+| C5n | The company switch refuses a module not installed; a branch opens the module only once switched on and only if its business type serves it; a permitted and a denied branch | PUT /business-modules/{code}/branches/{id}; GET /pump/setup | TestBusinessModules, TestFuelOnCallDelivery | Pass |
+| C5o | Sample yard runs beside the Fuel station in one deployment | POST /yard/notes | TestBusinessModules | Pass |
+| C5p | Work in flight holds company off, branch off and remove; the blocker shows on the screen | Administration > Business modules | TestBusinessModules | Pass |
+| C5q | Off and on keeps every record; remove needs a backup reference, keeps every table and row, and a compatible reinstall shows them again | POST /business-modules/{code}/remove, /install | TestBusinessModules | Pass |
+| C5r | A Common-only build carries no module package, table, row, permission, menu, route or journal source | go test -tags commononly ./cmd/api -run TestCommonOnlyBuild | TestCommonOnlyBuild | Pass |
 | C4a | Closing posts each summary sale as an approved sales invoice to the cash party (stock and journal) and each cash, UPI or card tender as an approved receipt into the chosen cash or bank account, settling those invoices; closing again makes no second voucher | TestFixedPumpShift |
 | C5 | Day closes only after at least one shift and all shifts closed | TestFixedPumpShift |
 | C6 | Dip difference stays pending until a different user checks it; approving posts one stock adjustment; the next dip carries on from the checked level | TestFixedPumpShift |

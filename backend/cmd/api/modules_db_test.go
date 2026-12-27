@@ -67,7 +67,7 @@ func TestBusinessModules(t *testing.T) {
 	if exists("pump_shifts") || exists("yard_notes") {
 		t.Fatal("a module's tables exist before it is installed")
 	}
-	if st, b := w.call("GET", w.base+"/pump/setup?branch="+br, nil); st != 404 || !strings.Contains(string(b), "module_not_installed") {
+	if st, b := w.call("GET", w.base+"/pump/setup?branch="+br, nil); st != 403 || !strings.Contains(string(b), "module_not_installed") {
 		t.Fatalf("pump route before install: %d %s", st, b)
 	}
 
@@ -175,7 +175,7 @@ func TestBusinessModules(t *testing.T) {
 		t.Fatalf("remove without a backup: %d %s", st, b)
 	}
 	w.must(204, "POST", w.base+"/business-modules/pump/remove", map[string]any{"backupRef": "synthetic-backup-before-remove.dump"})
-	if st, b := w.call("GET", w.base+"/pump/days?branch="+br, nil); st != 404 || !strings.Contains(string(b), "module_not_installed") {
+	if st, b := w.call("GET", w.base+"/pump/days?branch="+br, nil); st != 403 || !strings.Contains(string(b), "module_not_installed") {
 		t.Fatalf("pump route after remove: %d %s", st, b)
 	}
 	if n := w.count(`SELECT count(*) FROM pump_days`); n != 1 || !exists("pump_shifts") {

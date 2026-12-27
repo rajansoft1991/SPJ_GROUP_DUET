@@ -1,7 +1,10 @@
+//go:build !commononly
+
 package main
 
 import (
 	"context"
+	"spjerp/internal/plugin"
 	"strings"
 	"testing"
 
@@ -18,6 +21,10 @@ import (
 // is named.
 func TestUATGroupMap(t *testing.T) {
 	ctx := context.Background()
+	// The Fuel station module's own schema and module row, as an installed deployment has them.
+	if err := plugin.Apply(ctx, testdb.URL(t, "TEST_DATABASE_URL"), "pump"); err != nil {
+		t.Fatal(err)
+	}
 	conn, err := pgx.Connect(ctx, testdb.URL(t, "TEST_DATABASE_URL"))
 	if err != nil {
 		t.Fatal(err)

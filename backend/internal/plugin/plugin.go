@@ -209,25 +209,31 @@ func MountAll(pool *pgxpool.Pool, r chi.Router) {
 		if m.Mount == nil {
 			continue
 		}
-		code := m.Code
+		m := m
 		r.Group(func(r chi.Router) {
-			r.Use(func(next http.Handler) http.Handler {
-				return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					ok, err := Installed(req.Context(), pool, code)
-					if err != nil {
-						http.Error(w, `{"error":{"code":"internal","message":"The module state could not be read."}}`, http.StatusInternalServerError)
-						return
-					}
-					if !ok {
-						w.Header().Set("Content-Type", "application/json")
-						w.WriteHeader(http.StatusNotFound)
-						_, _ = w.Write([]byte(`{"error":{"code":"module_not_installed","message":"This business module is not installed."}}`))
-						return
-					}
-					next.ServeHTTP(w, req)
-				})
-			})
+			r.Use(Gate(pool, m.Code))
 			m.Mount(pool, r)
+		})
+	}
+}
+
+// Gate refuses a module's routes, as "not installed", while the module is not installed in this
+// deployment. It grants nothing: the routes' own permission checks follow it.
+func Gate(pool *pgxpool.Pool, code string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			ok, err := Installed(req.Context(), pool, code)
+			if err != nil {
+				http.Error(w, `{"error":{"code":"internal","message":"The module state could not be read."}}`, http.StatusInternalServerError)
+				return
+			}
+			if !ok {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":{"code":"module_not_installed","message":"This business module is not installed."}}`))
+				return
+			}
+			next.ServeHTTP(w, req)
 		})
 	}
 }
