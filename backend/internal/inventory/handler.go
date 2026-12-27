@@ -83,6 +83,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resLedger, authz.View)).Get("/stock/layers", h.stockLayers)
 		r.With(authz.Require(resLedger, authz.View)).Get("/product-stock", h.productStock)
 		r.With(authz.Require(resLedger, authz.View)).Get("/godown-stock", h.godownStock)
+		r.With(authz.Require(resLedger, authz.View)).Get("/maker-stock", h.makerStock)
 		r.With(authz.Require("inventory.stock_transfer", authz.View)).Get("/godown-transfers", h.listGodownTransfers)
 		r.With(authz.Require("inventory.stock_transfer", authz.Create)).Post("/godown-transfers", h.createGodownTransfer)
 		r.With(authz.Require("inventory.stock_transfer", authz.Read)).Get("/godown-transfers/{transferID}", h.getGodownTransfer)

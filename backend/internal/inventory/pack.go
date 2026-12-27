@@ -20,10 +20,12 @@ import (
 // Total quantity and value stay the same. A later bill cancellation does not undo a conversion.
 
 type packInput struct {
-	BranchID string `json:"branchId"`
-	ItemID   string `json:"itemId"`
-	Kind     string `json:"kind"`
-	Packs    string `json:"packs"`
+	BranchID       string `json:"branchId"`
+	ItemID         string `json:"itemId"`
+	Kind           string `json:"kind"`
+	Packs          string `json:"packs"`
+	ManufacturerID string `json:"manufacturerId"`
+	PackID         string `json:"packId"`
 }
 
 func packQtyText(v int64) string { return tax.FormatFixed(v, tax.ScaleQty) }
@@ -98,16 +100,43 @@ func (h *Handler) confirmPackConversion(w http.ResponseWriter, r *http.Request) 
 		} else if hold != "" {
 			return errPack{hold}
 		}
+		var maker, pack *uuid.UUID
+		if strings.TrimSpace(in.ManufacturerID) != "" {
+			id, err := uuid.Parse(in.ManufacturerID)
+			if err != nil {
+				return errPack{"Choose the manufacturer of these packs."}
+			}
+			maker = &id
+		}
+		if strings.TrimSpace(in.PackID) != "" {
+			id, err := uuid.Parse(in.PackID)
+			if err != nil {
+				return errPack{"Choose the pack to open or classify."}
+			}
+			pack = &id
+		}
 		var product uuid.UUID
 		var version int
 		var packSize, packUnit, baseUnit string
-		err = tx.QueryRow(q.ctx, `
-			SELECT p.id, p.version, trim_scale(s.quantity)::text, s.pack_kind, p.unit_code
-			  FROM items i
-			  JOIN products p ON p.id = i.product_id
-			  JOIN packing_sizes s ON s.id = p.packing_size_id
-			 WHERE i.id = $1 AND i.company_id = $2 AND p.approval_status = 'approved'`, item, q.company).
-			Scan(&product, &version, &packSize, &packUnit, &baseUnit)
+		if pack != nil {
+			err = tx.QueryRow(q.ctx, `
+				SELECT p.id, p.version, trim_scale(s.quantity * su.base_factor / iu.base_factor)::text, s.pack_kind, p.unit_code
+				  FROM items i
+				  JOIN products p ON p.id = i.product_id
+				  JOIN packing_sizes s ON s.id = $3
+				  JOIN units_of_measure su ON su.group_id = p.group_id AND su.code = s.unit_code
+				  JOIN units_of_measure iu ON iu.group_id = p.group_id AND iu.code = p.unit_code
+				 WHERE i.id = $1 AND i.company_id = $2 AND p.approval_status = 'approved'`, item, q.company, *pack).
+				Scan(&product, &version, &packSize, &packUnit, &baseUnit)
+		} else {
+			err = tx.QueryRow(q.ctx, `
+				SELECT p.id, p.version, trim_scale(s.quantity)::text, s.pack_kind, p.unit_code
+				  FROM items i
+				  JOIN products p ON p.id = i.product_id
+				  JOIN packing_sizes s ON s.id = p.packing_size_id
+				 WHERE i.id = $1 AND i.company_id = $2 AND p.approval_status = 'approved'`, item, q.company).
+				Scan(&product, &version, &packSize, &packUnit, &baseUnit)
+		}
 		if err == pgx.ErrNoRows {
 			return errPack{"Link an approved product with a packing size before converting packs."}
 		}
@@ -128,7 +157,9 @@ func (h *Handler) confirmPackConversion(w http.ResponseWriter, r *http.Request) 
 		}
 		var stockText string
 		if err := tx.QueryRow(q.ctx, `SELECT trim_scale(COALESCE(sum(qty), 0))::text FROM stock_moves
-			WHERE company_id = $1 AND branch_id = $2 AND item_id = $3`, q.company, branch, item).Scan(&stockText); err != nil {
+			WHERE company_id = $1 AND branch_id = $2 AND item_id = $3
+			  AND manufacturer_id IS NOT DISTINCT FROM $4
+			  AND packing_size_id IS NOT DISTINCT FROM $5`, q.company, branch, item, maker, pack).Scan(&stockText); err != nil {
 			return err
 		}
 		stock, err := tax.ParseFixed(stockText, tax.ScaleQty)
@@ -137,14 +168,15 @@ func (h *Handler) confirmPackConversion(w http.ResponseWriter, r *http.Request) 
 		}
 		var packed, looseQty int64
 		err = tx.QueryRow(q.ctx, `SELECT (packed_packs * 1000)::bigint, (loose_qty * 1000)::bigint
-			FROM pack_buckets WHERE company_id = $1 AND branch_id = $2 AND item_id = $3 FOR UPDATE`,
-			q.company, branch, item).Scan(&packed, &looseQty)
+			FROM pack_buckets WHERE company_id = $1 AND branch_id = $2 AND item_id = $3
+			  AND manufacturer_id IS NOT DISTINCT FROM $4 AND packing_size_id IS NOT DISTINCT FROM $5 FOR UPDATE`,
+			q.company, branch, item, maker, pack).Scan(&packed, &looseQty)
 		if err == pgx.ErrNoRows {
 			packed, looseQty = 0, stock
 			if _, err := tx.Exec(q.ctx, `INSERT INTO pack_buckets
-				(company_id, branch_id, item_id, packed_packs, loose_qty, pack_size, pack_unit, base_unit)
-				VALUES ($1, $2, $3, 0, $4::numeric, $5::numeric, $6, $7)`,
-				q.company, branch, item, stockText, packSize, packUnit, baseUnit); err != nil {
+				(company_id, branch_id, item_id, packed_packs, loose_qty, pack_size, pack_unit, base_unit, manufacturer_id, packing_size_id)
+				VALUES ($1, $2, $3, 0, $4::numeric, $5::numeric, $6, $7, $8, $9)`,
+				q.company, branch, item, stockText, packSize, packUnit, baseUnit, maker, pack); err != nil {
 				return err
 			}
 		} else if err != nil {
@@ -169,15 +201,16 @@ func (h *Handler) confirmPackConversion(w http.ResponseWriter, r *http.Request) 
 			return errPack{"Packed and loose stock must equal the stock on hand."}
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pack_buckets SET packed_packs = $4::numeric, loose_qty = $5::numeric
-			WHERE company_id = $1 AND branch_id = $2 AND item_id = $3`,
-			q.company, branch, item, packQtyText(packed), packQtyText(looseQty)); err != nil {
+			WHERE company_id = $1 AND branch_id = $2 AND item_id = $3
+			  AND manufacturer_id IS NOT DISTINCT FROM $6 AND packing_size_id IS NOT DISTINCT FROM $7`,
+			q.company, branch, item, packQtyText(packed), packQtyText(looseQty), maker, pack); err != nil {
 			return err
 		}
 		id := uuid.New()
 		if _, err := tx.Exec(q.ctx, `INSERT INTO pack_conversions
-			(id, company_id, branch_id, item_id, product_id, kind, packs, loose_qty, pack_size, pack_unit, base_unit, product_version, idempotency_key, created_by)
-			VALUES ($1,$2,$3,$4,$5,$6,$7::numeric,$8::numeric,$9::numeric,$10,$11,$12,$13,$14)`,
-			id, q.company, branch, item, product, in.Kind, packQtyText(packs), packQtyText(loose), packSize, packUnit, baseUnit, version, k, q.p.UserID); err != nil {
+			(id, company_id, branch_id, item_id, product_id, kind, packs, loose_qty, pack_size, pack_unit, base_unit, product_version, idempotency_key, created_by, manufacturer_id, packing_size_id)
+			VALUES ($1,$2,$3,$4,$5,$6,$7::numeric,$8::numeric,$9::numeric,$10,$11,$12,$13,$14,$15,$16)`,
+			id, q.company, branch, item, product, in.Kind, packQtyText(packs), packQtyText(loose), packSize, packUnit, baseUnit, version, k, q.p.UserID, maker, pack); err != nil {
 			return err
 		}
 		if err := idem.Save(q.ctx, tx, q.company, k, id.String()); err != nil {

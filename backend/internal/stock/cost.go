@@ -64,6 +64,7 @@ type Move struct {
 	Value                 int64
 	how                   how
 	refQty, refValue      int64 // howReturnIn: the invoice's quantity and cost for the line
+	Maker, Pack           *uuid.UUID
 }
 
 // collect reads moves from a query returning: company, branch, item, date, document number, line,
@@ -103,7 +104,10 @@ func reverse(ctx context.Context, tx pgx.Tx, docType string, docID, userID uuid.
 	if _, err = writeMoves(ctx, tx, docType, docID, userID, moves, true); err != nil {
 		return err
 	}
-	return copyReversalGodowns(ctx, tx, docType, docID)
+	if err := copyReversalGodowns(ctx, tx, docType, docID); err != nil {
+		return err
+	}
+	return copyReversalMakers(ctx, tx, docType, docID)
 }
 
 func write(ctx context.Context, tx pgx.Tx, docType string, docID, userID uuid.UUID, moves []Move) ([]Move, error) {
@@ -422,6 +426,20 @@ func abs(v int64) int64 {
 
 // writeMoves values the moves, adds them to the stock ledger and saves the positions.
 func writeMoves(ctx context.Context, tx pgx.Tx, docType string, docID, userID uuid.UUID, moves []Move, reversal bool) ([]Move, error) {
+	written, err := writeMovesOnly(ctx, tx, docType, docID, userID, moves, reversal)
+	if err != nil || !reversal {
+		return written, err
+	}
+	if err := copyReversalGodowns(ctx, tx, docType, docID); err != nil {
+		return written, err
+	}
+	if err := copyReversalMakers(ctx, tx, docType, docID); err != nil {
+		return written, err
+	}
+	return written, nil
+}
+
+func writeMovesOnly(ctx context.Context, tx pgx.Tx, docType string, docID, userID uuid.UUID, moves []Move, reversal bool) ([]Move, error) {
 	if len(moves) == 0 {
 		return nil, nil
 	}
@@ -432,8 +450,23 @@ func writeMoves(ctx context.Context, tx pgx.Tx, docType string, docID, userID uu
 		return nil, err
 	}
 	moves = value(moves, pos)
+	if err := stampMakers(ctx, tx, docType, docID, moves, reversal); err != nil {
+		return nil, err
+	}
+	ready, err := makerReady(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	b := &pgx.Batch{}
 	for _, m := range moves {
+		if ready {
+			b.Queue(`
+			INSERT INTO stock_moves (company_id, branch_id, item_id, move_date, doc_type, doc_id, doc_no, line_no,
+			                         qty, rate, value, narration, reversal, created_by, manufacturer_id, packing_size_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::bigint / 1000.0, $10::bigint / 100.0, $11::bigint / 100.0, $12, $13, $14, $15, $16)`,
+				m.Company, m.Branch, m.Item, m.Date, docType, docID, m.DocNo, m.LineNo, m.Qty, rateOf(m), m.Value, m.Narration, reversal, userID, m.Maker, m.Pack)
+			continue
+		}
 		b.Queue(`
 			INSERT INTO stock_moves (company_id, branch_id, item_id, move_date, doc_type, doc_id, doc_no, line_no,
 			                         qty, rate, value, narration, reversal, created_by)

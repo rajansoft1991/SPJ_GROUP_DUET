@@ -685,6 +685,19 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		} else if problem != "" {
 			return conflict("line_manufacturer", fmt.Sprintf("Line %d: %s", line, problem))
 		}
+		open, err := stock.BelowZeroOpen(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID, On: s.date,
+			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+			Reason: in.NegativeStockReason,
+		}, items)
+		if err != nil {
+			return err
+		}
+		if !open {
+			if err := checkInvoiceMakers(q, tx, id, s.branch, s.date); err != nil {
+				return err
+			}
+		}
 		if err := allocateChallanCost(q, tx, id); err != nil {
 			return err
 		}

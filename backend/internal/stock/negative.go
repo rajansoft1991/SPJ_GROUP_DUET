@@ -179,6 +179,23 @@ func availableOn(ctx context.Context, tx pgx.Tx, branch uuid.UUID, items []uuid.
 	return out, nil
 }
 
+// BelowZeroOpen reports whether this outward check may take the branch below zero: the same
+// exemption or override CheckIssue already accepted. A hard check never opens.
+func BelowZeroOpen(ctx context.Context, tx pgx.Tx, in Issue, items []uuid.UUID) (bool, error) {
+	if in.Hard || len(items) == 0 {
+		return false, nil
+	}
+	open, err := saleNegativeOpen(ctx, tx, in, items)
+	if err != nil || !open {
+		return false, err
+	}
+	allowed, err := negativeAllowed(ctx, tx, in)
+	if err != nil || allowed {
+		return allowed, err
+	}
+	return in.Override && in.CanOverride && strings.TrimSpace(in.Reason) != "", nil
+}
+
 // saleNegativeOpen is true only when the company and the branch allow negative stock and every
 // short item is linked to a group product that allows it.
 func saleNegativeOpen(ctx context.Context, tx pgx.Tx, in Issue, items []uuid.UUID) (bool, error) {

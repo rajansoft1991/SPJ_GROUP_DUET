@@ -695,6 +695,9 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 		if err := stock.PurchaseBill(q.ctx, tx, id, q.p.UserID, false); err != nil {
 			return err
 		}
+		if err := stock.PlacePurchaseMoves(q.ctx, tx, id); err != nil {
+			return err
+		}
 		// And the books: stock or expenses, input GST, and what the supplier is owed.
 		if err := ledger.PurchaseBill(q.ctx, tx, id, q.p.UserID); err != nil {
 			return err
@@ -763,6 +766,9 @@ func (h *Handler) cancelBill(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
+		if err := checkBillMakers(q, tx, id, s.branch, s.date); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE purchase_bills SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(),
 			cancel_reason = $3, version = version + 1 WHERE id = $1`, id, q.p.UserID, in.Reason); err != nil {
 			return err
@@ -782,6 +788,53 @@ func (h *Handler) cancelBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func checkBillMakers(q *req, tx pgx.Tx, bill, branch uuid.UUID, on time.Time) error {
+	rows, err := tx.Query(q.ctx, `
+		SELECT item_id, (quantity * 1000)::bigint, manufacturer_id, packing_size_id
+		  FROM purchase_bill_lines WHERE bill_id = $1`, bill)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type need struct {
+		item  uuid.UUID
+		qty   int64
+		maker *uuid.UUID
+		pack  *uuid.UUID
+	}
+	grouped := map[string]need{}
+	for rows.Next() {
+		var n need
+		if err := rows.Scan(&n.item, &n.qty, &n.maker, &n.pack); err != nil {
+			return err
+		}
+		k := n.item.String()
+		if n.maker != nil {
+			k += n.maker.String()
+		}
+		if n.pack != nil {
+			k += n.pack.String()
+		}
+		g := grouped[k]
+		g.item, g.maker, g.pack = n.item, n.maker, n.pack
+		g.qty += n.qty
+		grouped[k] = g
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, n := range grouped {
+		msg, err := stock.MakerShort(q.ctx, tx, branch, n.item, nil, n.maker, n.pack, n.qty, on)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return conflict("maker_short", msg)
+		}
+	}
+	return nil
 }
 
 func (h *Handler) deleteBill(w http.ResponseWriter, r *http.Request) {
