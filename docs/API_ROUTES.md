@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-591 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
+590 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -28,7 +28,6 @@ is a hint, not proof.
 | c/me | 1 | 1 | 1 |
 | c/payroll | 15 | 0 | 15 |
 | c/pick-options | 1 | 0 | 1 |
-| c/pick-stock | 1 | 0 | 1 |
 | c/places | 9 | 0 | 7 |
 | c/pos | 15 | 0 | 15 |
 | c/purchase | 55 | 0 | 45 |
@@ -375,7 +374,6 @@ is a hint, not proof.
 | GET | `/c/{companyID}/payroll/settings` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/payroll/settings.tsx |
 | PUT | `/c/{companyID}/payroll/settings` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/payroll/settings.tsx |
 | GET | `/c/{companyID}/pick-options/{itemID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, lib/documents.ts, lib/hr.ts, components/stockpick/stock-picker.tsx |
-| GET | `/c/{companyID}/pick-stock` | mfa-ready | company | yes | not yet | components/reports/shared.tsx, components/stockpick/stock-picker.tsx |
 | GET | `/c/{companyID}/places/cost-centres` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/places/places.tsx |
 | POST | `/c/{companyID}/places/cost-centres` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/places/places.tsx |
 | PUT | `/c/{companyID}/places/cost-centres/{centreID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |

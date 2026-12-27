@@ -60,7 +60,7 @@
 
 | 5a. Dispatched pair later inactive (10:49 IST) | A challan dispatched with a manufacturer and pack is billed with that pair even after the pack or the approval is made inactive (`d24_sales_line_problem`); a new dispatch still needs an active approval. | TestDispatchedPairInactiveLater |
 | 5b. Choice on an existing draft line | Sales invoice and purchase bill lines (existing or made from an order) show a manufacturer and pack choice in place; the order or challan link, item, quantity, rate and godown are sent back unchanged. | TestOrderDraftChooseManufacturer (SO to invoice and PO to bill: approval asks for the manufacturer, the draft takes it in place, order link kept, approved), invoice-challan.test.tsx |
-| 5c. Picker from real stock | `GET /pick-stock?branch=&asOf=` gives the catalogue's approvals and, apart from them, the branch's stock by item, manufacturer and pack from Cursor's stock moves (`d24_maker_stock`: each move joined to its own document line, as the stock engine joins for cost; reversals net out; stock whose lines name no manufacturer is shown as not named). Outward offers only manufacturers and packs with stock, all approved ones where the item may go below zero, and all approved ones where the only stock is not named (the user names it). Manufacturer first and item first both work; a single valid manufacturer or pack is taken at once. Inward lists every item and approved manufacturer. Posting still checks stock by item, as Cursor's engine does. | TestPickerStockByManufacturer (two manufacturers, different pack stock, not-named stock, an approved pack with no stock not shown, a sale and a challan moving only their own balance, totals equal to Cursor's branch stock), stock-picker.test.tsx |
+| 5c. Picker from real stock | Waits on Cursor (Rajan, 11:18 IST: the stock engine is Cursor's). The picker offers the catalogue's approved manufacturers and packs; once Cursor's stock contract gives balances by manufacturer and pack, this PR wires the picker to them (manufacturer first and item first, a single option taken at once, zero-stock items inward, the negative-stock rule outward). |
 
 ### Line manufacturer and pack contract (for Cursor's confirmation)
 
@@ -81,5 +81,7 @@
 | Godown transfer (GT) and godown stock | Cursor's real-database tests (TestDeliveryChallanAndGodown, TestGodownTransferDemand). Duet screens: frontend mock test only. |
 
 ### Still waiting on Cursor (named handoff)
+
+- **Stock by manufacturer and pack.** Duet's lines store `manufacturer_id` and `packing_size_id` on every voucher line that moves stock (sales invoice, purchase bill, stock document, delivery challan, godown transfer). The picker needs a stock read that gives the branch balance by item, manufacturer and pack on a date. Cursor's stock engine owns it.
 
 - **Line manufacturer and pack contract** above: Cursor to confirm, or name a change, before #121 merges.

@@ -2,7 +2,6 @@ package masters
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -10,7 +9,6 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
-	"spjerp/internal/tax"
 )
 
 // Duet D2.4 (Rajan, 27 Dec 2026): what the stock picker may offer for one company item on a
@@ -58,7 +56,6 @@ type pickOptions struct {
 // PickRoutes mounts GET /pick-options/{itemID} inside /c/{companyID}, for any voucher user.
 func (h *Handler) PickRoutes(r chi.Router) {
 	r.With(needAnyView(pickResources)).Get("/pick-options/{itemID}", h.pickOptions)
-	r.With(needAnyView(pickResources)).Get("/pick-stock", h.pickStock)
 }
 
 func needAnyView(resources []string) func(http.Handler) http.Handler {
@@ -174,121 +171,6 @@ func (h *Handler) pickOptions(w http.ResponseWriter, r *http.Request) {
 			httpx.Fail(w, http.StatusNotFound, "not_found", "Not found.")
 			return
 		}
-		httpx.Internal(w, r, err)
-		return
-	}
-	httpx.JSON(w, http.StatusOK, out)
-}
-
-// ---- Stock by manufacturer and pack (Rajan, 27 Dec 2026 10:49 IST) ----
-
-type pickApproval struct {
-	ItemID         uuid.UUID   `json:"itemId"`
-	ManufacturerID uuid.UUID   `json:"manufacturerId"`
-	PackIDs        []uuid.UUID `json:"packIds"`
-}
-
-type pickBalance struct {
-	ItemID         uuid.UUID  `json:"itemId"`
-	ManufacturerID *uuid.UUID `json:"manufacturerId"` // nil: stock whose lines named no manufacturer
-	PackID         *uuid.UUID `json:"packId"`
-	Quantity       string     `json:"quantity"`
-}
-
-type pickStock struct {
-	BranchID      uuid.UUID      `json:"branchId"`
-	AsOf          string         `json:"asOf"`
-	Manufacturers []pickMakerRef `json:"manufacturers"`
-	Approvals     []pickApproval `json:"approvals"`
-	Balances      []pickBalance  `json:"balances"`
-}
-
-type pickMakerRef struct {
-	ID   uuid.UUID `json:"id"`
-	Code string    `json:"code"`
-	Name string    `json:"name"`
-}
-
-// pickStock answers GET /pick-stock?branch=&asOf=: the approvals of the company's product-linked
-// items (catalogue) and, apart from them, the branch's stock on the date by item, manufacturer and
-// pack (d24_maker_stock over Cursor's stock moves). Approval is not availability: the picker
-// offers outward only what the balances hold, or what the item may sell below zero.
-func (h *Handler) pickStock(w http.ResponseWriter, r *http.Request) {
-	branch, err := uuid.Parse(r.URL.Query().Get("branch"))
-	if err != nil {
-		httpx.FailFields(w, http.StatusUnprocessableEntity, "invalid", "Check the highlighted fields.", map[string]string{"branch": "Choose a branch."})
-		return
-	}
-	asOf := r.URL.Query().Get("asOf")
-	if asOf == "" {
-		asOf = tax.Today().Format(tax.DateLayout)
-	} else if _, err := time.Parse(tax.DateLayout, asOf); err != nil {
-		httpx.FailFields(w, http.StatusUnprocessableEntity, "invalid", "Check the highlighted fields.", map[string]string{"asOf": "Use a date like 2026-03-31."})
-		return
-	}
-	q := begin(r)
-	seen := false
-	for _, res := range pickResources {
-		seen = seen || q.perms.CanAt(res, authz.View, branch)
-	}
-	if !seen {
-		httpx.Fail(w, http.StatusForbidden, "forbidden", "You do not have permission for this action.")
-		return
-	}
-	out := pickStock{BranchID: branch, AsOf: asOf, Manufacturers: []pickMakerRef{}, Approvals: []pickApproval{}, Balances: []pickBalance{}}
-	err = h.tx(q, func(tx pgx.Tx) error {
-		rows, err := tx.Query(q.ctx, `
-			SELECT i.id, m.id, m.code, m.name,
-			       COALESCE(array_agg(pp.packing_size_id) FILTER (WHERE pp.packing_size_id IS NOT NULL AND s.is_active), '{}')
-			  FROM items i
-			  JOIN product_manufacturers pm ON pm.product_id = i.product_id AND pm.is_active
-			  JOIN manufacturers m ON m.id = pm.manufacturer_id AND m.is_active
-			  LEFT JOIN product_manufacturer_packs pp ON pp.product_id = pm.product_id AND pp.manufacturer_id = pm.manufacturer_id
-			  LEFT JOIN packing_sizes s ON s.id = pp.packing_size_id
-			 WHERE i.company_id = $1 AND i.is_active
-			 GROUP BY i.id, m.id, m.code, m.name
-			 ORDER BY m.name`, q.company)
-		if err != nil {
-			return err
-		}
-		makers := map[uuid.UUID]bool{}
-		for rows.Next() {
-			var a pickApproval
-			var ref pickMakerRef
-			if err := rows.Scan(&a.ItemID, &ref.ID, &ref.Code, &ref.Name, &a.PackIDs); err != nil {
-				rows.Close()
-				return err
-			}
-			a.ManufacturerID = ref.ID
-			out.Approvals = append(out.Approvals, a)
-			if !makers[ref.ID] {
-				makers[ref.ID] = true
-				out.Manufacturers = append(out.Manufacturers, ref)
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		bal, err := tx.Query(q.ctx, `
-			SELECT s.item_id, s.manufacturer_id, s.packing_size_id, trim_scale(s.quantity)::text
-			  FROM d24_maker_stock($1, $2::date) s JOIN items i ON i.id = s.item_id
-			 WHERE i.company_id = $3
-			 ORDER BY s.item_id, s.manufacturer_id NULLS LAST, s.packing_size_id NULLS LAST`, branch, asOf, q.company)
-		if err != nil {
-			return err
-		}
-		out.Balances, err = pgx.CollectRows(bal, func(row pgx.CollectableRow) (pickBalance, error) {
-			var b pickBalance
-			err := row.Scan(&b.ItemID, &b.ManufacturerID, &b.PackID, &b.Quantity)
-			return b, err
-		})
-		if out.Balances == nil {
-			out.Balances = []pickBalance{}
-		}
-		return err
-	})
-	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}

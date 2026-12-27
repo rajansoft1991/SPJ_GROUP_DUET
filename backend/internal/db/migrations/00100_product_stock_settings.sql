@@ -168,42 +168,8 @@ CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_i
 CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_id, packing_size_id ON godown_transfer_lines
   FOR EACH ROW WHEN (NEW.manufacturer_id IS NOT NULL OR NEW.packing_size_id IS NOT NULL) EXECUTE FUNCTION d24_line_maker_guard();
 
--- Stock by manufacturer and pack (Rajan, 27 Dec 2026 10:49 IST): read from Cursor's stock moves,
--- each joined to its own document line by doc_type, doc_id and line_no, the same join the stock
--- engine uses for cost. A move whose line names no manufacturer (older stock, counter sales,
--- goods receipts) is counted with NULLs: stock that exists but is not named. Reversals carry
--- their document's line, so a cancel nets out. Read only; nothing posts through it.
--- +goose StatementBegin
-CREATE FUNCTION d24_maker_stock(p_branch uuid, p_as_of date)
-RETURNS TABLE (item_id uuid, manufacturer_id uuid, packing_size_id uuid, quantity numeric)
-LANGUAGE sql STABLE AS $f$
-  SELECT m.item_id, l.mk, l.pk, sum(m.qty)
-    FROM stock_moves m
-    LEFT JOIN LATERAL (
-      SELECT x.manufacturer_id AS mk, x.packing_size_id AS pk FROM sales_invoice_lines x
-       WHERE m.doc_type = 'sales.invoice' AND x.invoice_id = m.doc_id AND x.line_no = m.line_no
-      UNION ALL
-      SELECT x.manufacturer_id, x.packing_size_id FROM purchase_bill_lines x
-       WHERE m.doc_type = 'purchase.bill' AND x.bill_id = m.doc_id AND x.line_no = m.line_no
-      UNION ALL
-      SELECT x.manufacturer_id, x.packing_size_id FROM stock_doc_lines x
-       WHERE m.doc_type IN ('inventory.stock_adjustment', 'inventory.stock_transfer') AND x.doc_id = m.doc_id AND x.line_no = m.line_no
-      UNION ALL
-      SELECT x.manufacturer_id, x.packing_size_id FROM delivery_challan_lines x
-       WHERE m.doc_type = 'sales.delivery_challan' AND x.challan_id = m.doc_id AND x.line_no = m.line_no
-      UNION ALL
-      SELECT x.manufacturer_id, x.packing_size_id FROM godown_transfer_lines x
-       WHERE m.doc_type = 'inventory.godown_transfer' AND x.transfer_id = m.doc_id AND x.line_no = m.line_no
-      LIMIT 1) l ON true
-   WHERE m.branch_id = p_branch AND m.move_date <= p_as_of
-   GROUP BY m.item_id, l.mk, l.pk
-  HAVING sum(m.qty) <> 0
-$f$;
--- +goose StatementEnd
-GRANT EXECUTE ON FUNCTION d24_maker_stock(uuid, date) TO erp_app;
 
 -- +goose Down
-DROP FUNCTION d24_maker_stock(uuid, date);
 DROP TRIGGER d24_line_maker ON godown_transfer_lines;
 DROP TRIGGER d24_line_maker ON delivery_challan_lines;
 DROP TRIGGER d24_line_maker ON stock_doc_lines;
