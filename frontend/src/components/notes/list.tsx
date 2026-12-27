@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { formatDate, Loaded, NotePage, Pager, Segmented, StatusBadge } from "./shared";
 import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
+import { RegisterCards, RegisterLayoutSwitch, useRegisterLayout } from "@/components/documents/register-view";
 
 type Tab = "" | DocumentStatus;
 
@@ -52,6 +53,7 @@ export function NotesView({ kind: key }: { kind: NoteKindKey }) {
   const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, document: get("document"), sort, page: String(page) });
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useNotes<NotesResponse>(k, `?${query}`, { keepPrevious: true });
+  const layout = useRegisterLayout();
 
   const exportCsv = useMutation({
     mutationFn: () => {
@@ -130,6 +132,7 @@ export function NotesView({ kind: key }: { kind: NoteKindKey }) {
                 One {k.doc.noun} only
               </Badge>
             )}
+            <RegisterLayoutSwitch />
             <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
             {!branchId && company.branches.length > 1 && (
               <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
@@ -165,6 +168,19 @@ export function NotesView({ kind: key }: { kind: NoteKindKey }) {
               </EmptyState>
             ) : (
               <div className={cn(list.isPlaceholderData && "opacity-60 transition-opacity")}>
+                {layout === "card" ? (
+                  <RegisterCards
+                    items={data.items.map((n) => ({
+                      id: n.id,
+                      href: href(noteHref(k, n.id)),
+                      title: n.number ?? "Draft",
+                      subtitle: n.party,
+                      meta: formatDate(n.noteDate),
+                      amount: `₹${formatAmount(n.total)}`,
+                      status: <StatusBadge status={n.status} />,
+                    }))}
+                  />
+                ) : (
                 <Table>
                   <THead>
                     <tr>
@@ -218,6 +234,7 @@ export function NotesView({ kind: key }: { kind: NoteKindKey }) {
                     })}
                   </tbody>
                 </Table>
+                )}
                 <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
               </div>
             )

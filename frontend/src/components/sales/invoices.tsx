@@ -19,6 +19,7 @@ import { useCompany } from "@/components/shell/context";
 import { PaymentStatusBadge } from "@/components/documents/payments-card";
 import { ImportButton } from "./invoice-import";
 import { formatDate, Loaded, Pager, SalesPage, Segmented, StatusBadge } from "./shared";
+import { RegisterCards, RegisterLayoutSwitch, useRegisterLayout } from "@/components/documents/register-view";
 
 type Tab = "" | InvoiceStatus;
 const SORTABLE = { number: "Number", date: "Date", customer: "Customer", total: "Total" } as const;
@@ -55,6 +56,7 @@ export function InvoicesView() {
   const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, sort, page: String(page) });
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useSales<InvoicesResponse>(`invoices?${query}`, { keepPrevious: true });
+  const layout = useRegisterLayout();
 
   const exportCsv = useMutation({
     mutationFn: (format: "csv" | "xlsx") => {
@@ -138,6 +140,7 @@ export function InvoicesView() {
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <RegisterLayoutSwitch />
             <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
             {!branchId && company.branches.length > 1 && (
               <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
@@ -173,6 +176,19 @@ export function InvoicesView() {
               </EmptyState>
             ) : (
               <div className={cn(list.isPlaceholderData && "opacity-60 transition-opacity")}>
+                {layout === "card" ? (
+                  <RegisterCards
+                    items={data.items.map((i) => ({
+                      id: i.id,
+                      href: href(`sales/invoices/${i.id}`),
+                      title: i.number ?? "Draft",
+                      subtitle: i.customer,
+                      meta: formatDate(i.invoiceDate),
+                      amount: `₹${formatAmount(i.total)}`,
+                      status: <StatusBadge status={i.status} />,
+                    }))}
+                  />
+                ) : (
                 <Table>
                   <THead>
                     <tr>
@@ -234,6 +250,7 @@ export function InvoicesView() {
                     })}
                   </tbody>
                 </Table>
+                )}
                 <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
               </div>
             )
