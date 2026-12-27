@@ -171,6 +171,7 @@ export const DESTINATIONS: Destination[] = [
   d("inventory", "masters", "company-master", { key: "inventory.godowns", title: "Godowns", path: "inventory/godowns", resource: "inventory.godown", icon: Warehouse, description: "Storage places and bins inside a branch." }),
   d("inventory", "registers", "branch", { key: "inventory.transfers", title: "Stock transfers", path: "inventory/transfers", resource: "inventory.stock_transfer", icon: ArrowLeftRight, description: "Move stock between branches and warehouses." }),
   d("inventory", "registers", "branch", { key: "inventory.adjustments", title: "Stock adjustments", path: "inventory/adjustments", resource: "inventory.stock_adjustment", icon: SlidersHorizontal, description: "Correct stock after counts or damage." }),
+  d("inventory", "registers", "branch", { key: "inventory.packs", title: "Open or count packs", path: "inventory/packs", resource: "inventory.stock_adjustment", icon: PackageOpen, description: "Open whole packs into loose stock, or count loose stock into packs." }),
   d("inventory", "registers", "branch", { key: "inventory.ledger", title: "Stock ledger", path: "inventory/ledger", resource: "inventory.stock_ledger", icon: BookOpen, description: "Every stock movement by item and location." }),
   // Manufacturing
   d("manufacturing", "masters", "company-master", { key: "manufacturing.boms", title: "Bills of materials", path: "manufacturing/boms", resource: "manufacturing.bom", icon: ListChecks, description: "Components and quantities for each product." }),

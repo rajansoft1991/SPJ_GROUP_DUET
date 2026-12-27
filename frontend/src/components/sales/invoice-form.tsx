@@ -4,9 +4,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Building2, Plus, RotateCw, Trash2, UserRound } from "lucide-react";
+import { Boxes, Building2, Plus, RotateCw, Trash2, UserRound } from "lucide-react";
 import { toast } from "sonner";
-import { ApiError, errorMessage } from "@/lib/api";
+import { ApiError, api, errorMessage } from "@/lib/api";
 import { can } from "@/lib/permissions";
 import {
   amountInWords,
@@ -28,6 +28,7 @@ import {
   type ItemOption,
   type LineAmounts,
 } from "@/lib/sales";
+import { StockPicker, type Picked } from "@/components/stockpick/stock-picker";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Select, Textarea } from "@/components/ui/controls";
@@ -165,6 +166,20 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
     if (!dueTouched) setDueDate(addDays(invoiceDate, c.creditDays));
   };
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  // Duet D2.4: pick an item from the branch's stock on the invoice date (Cursor's product-stock read).
+  const [picking, setPicking] = useState(false);
+  const addPicked = async (p: Picked) => {
+    try {
+      const found = await api<{ items: ItemOption[] }>(`/c/${companyId}/sales/invoices/items?q=${encodeURIComponent(p.row.itemCode)}`);
+      const it = found.items.find((x) => x.id === p.row.itemId);
+      if (!it) throw new Error("This item cannot be billed here.");
+      const line = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, quantity: p.quantity };
+      setLines((ls) => [...ls.filter((l) => l.itemId || l.description), line]);
+      setPicking(false);
+    } catch (e) {
+      toast.error(e instanceof Error && !(e instanceof ApiError) ? e.message : errorMessage(e));
+    }
+  };
 
   // What would be saved: sent on save, and compared to find unsaved work.
   const body = {
@@ -444,13 +459,20 @@ function InvoiceForm({ options, invoice, onReload }: { options: InvoiceOptions; 
           title="Lines"
           description="Pick an item or type a description. Amounts are before tax; the totals below add it."
           action={
-            <Button type="button" variant="outline" size="sm" onClick={() => setLines((ls) => [...ls, blankLine()])} disabled={lines.length >= 200}>
-              <Plus />
-              Add line
-            </Button>
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setPicking(true)} disabled={!branchId || lines.length >= 200}>
+                <Boxes />
+                Pick from stock
+              </Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => setLines((ls) => [...ls, blankLine()])} disabled={lines.length >= 200}>
+                <Plus />
+                Add line
+              </Button>
+            </div>
           }
         />
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
+        {picking && branchId && <StockPicker branchId={branchId} asOf={invoiceDate} purpose="sale" onPick={addPicked} onClose={() => setPicking(false)} />}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
           <table className="w-full min-w-[60rem] text-sm">
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">

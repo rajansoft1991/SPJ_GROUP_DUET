@@ -366,6 +366,7 @@
   "components/manufacturing": "inventory",
   "components/masters": "masters",
   "components/places": "masters",
+  "components/stockpick": "inventory",
   "components/notes": "trade-documents",
   "components/orders": "trade-documents",
   "components/payroll": "hr",

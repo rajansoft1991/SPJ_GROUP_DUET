@@ -292,7 +292,7 @@ flowchart TD
 
 - Go packages: `internal/intercompany`, `internal/inventory`, `internal/manufacturing`
 - Tables: `bom_lines`, `boms`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `stock_doc_lines`, `stock_docs`
-- Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `components/inventory`, `components/manufacturing`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/negative-stock.ts`
+- Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `components/inventory`, `components/manufacturing`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/negative-stock.ts`
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
 

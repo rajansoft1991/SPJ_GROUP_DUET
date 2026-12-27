@@ -4,9 +4,9 @@
 |---|---|
 | Current developer | Claude Duet (COMMON-00 thread). |
 | Assignment | Rajan, 26 December 2026 23:40 IST, COMMON-00 thread: final UAT assignment, part D2. Its defaults are the design decisions. |
-| Base | `d1a7dc8` (main with #118 and #120), main `5763128` (with Cursor's #119) merged in. |
+| Base | `d1a7dc8` (main with #118 and #120), main `5763128` (with Cursor's #119) and Cursor's #122 (`3910ed1`) merged in. #121 therefore lands after #122, or carries it. |
 | Branch | `duet-d2` |
-| Migration reservation | `00091` to `00095`. Cursor's `00090` is on main. |
+| Migration reservation | `00097` to `00101`, after Cursor's `00090` (main) and `00091` to `00096` (#122). None was applied anywhere before the renumbering. |
 | Cursor ownership kept | Backend posting, transaction-time stock, authorisation, tax and numbering, shared migrations and engine contracts, CI and deploy. #119 is merged, so 00091 onward now follow it on main. One #119 test (`TestUpgradeFromMerged118`) now accepts a schema of at least 90, since later migrations follow. |
 | Shared files changed | `backend/cmd/api/router.go` (one route), `docs/API_ROUTES.md` (generated), `frontend/src/lib/menu.ts` (one report entry), `frontend/src/lib/navigation.test.ts` (that entry). |
 
@@ -15,10 +15,10 @@
 | Slice | Scope | Status |
 |---|---|---|
 | D2.1 | Operational views 01, 02, 03, 06, 08, 09 and 10 Consolidated | Built |
-| D2.2 | Catalogue completeness and common ledger narrowing | Catalogues (migration 00091) and group ledgers with company and branch narrowing (migration 00095); the posting check reads group_ledger_open through the ledger contract |
-| D2.3 | Party addresses, geography, contacts, identity validation, attachments | Built (migration 00092) |
-| D2.4 | Product settings, manufacturers and packs, negative stock, Stop Billing and loose sale screens | Settings built (migration 00093); outward picker and loose-pack opening wait for Cursor's stock contract |
-| D2.5 | Godown and bin, cost centre, DC and GT, bank reconciliation, registers and reports, common sample journey | Sample journey test and godown/bin and cost centre masters built (migration 00094); DC/GT documents and stock by godown wait for Cursor's stock and numbering contract |
+| D2.2 | Catalogue completeness and common ledger narrowing | Catalogues (migration 00097) and group ledgers with company and branch narrowing (migration 00101); the posting check reads group_ledger_open through the ledger contract |
+| D2.3 | Party addresses, geography, contacts, identity validation, attachments | Built (migration 00098) |
+| D2.4 | Product settings, manufacturers and packs, negative stock, Stop Billing and loose sale screens | Settings built (migration 00099); outward picker and loose-pack opening wait for Cursor's stock contract |
+| D2.5 | Godown and bin, cost centre, DC and GT, bank reconciliation, registers and reports, common sample journey | Sample journey test and godown/bin and cost centre masters built (migration 00100); DC/GT documents and stock by godown wait for Cursor's stock and numbering contract |
 | D2.6 | Form and View List standards (T09–T11, T24–T38) | Master lists: Date Reset (financial year, then quarter), no future custom end date; shared pager row sizes 5-500, All (pages of 500), Custom on orders, journals and payments; masters lists take up to 500. Other registers, XLSX/print and the field catalogue remain |
 | D2.7 | Evidence, CI, handoff | On a fresh synthetic database after merging main 5763128: full API suite (308 s), internal/db, readiness, archcheck, go vet pass; frontend 55 files, 636 tests, tsc and eslint clean. CI on the PR |
 
@@ -37,3 +37,18 @@
 | `frontend/src/components/reports/consolidated.test.tsx` (3) | Pass: own-company APIs only; refusal left out of the total; a chosen branch is asked through that branch; inert CSV cells. |
 | Existing selector and navigation tests | Pass (621 frontend tests). |
 | `TestNavigationFacts` | Pass: admin sees both companies and both branch locations; disabled module not offered; branch-limited user sees one company and one branch; signed out 401. |
+
+## Rajan's review of 27 December 2026 (four gaps on fad5535), corrected on this PR
+
+| Gap | What changed | Proof |
+|---|---|---|
+| 1. Cursor #122 integration | #122 merged in; Duet migrations renumbered 00097–00101. One contract each: negative stock (Cursor's product, company and branch switches; Duet columns and admin routes removed), loose sale (Cursor's `/loose-sale` and loose-stock check; the Duet `/stock-rules` route replaced by `/manufacturer-required`, which accepts only that field and so cannot bypass it), party attachments (Cursor's identity attachments; Duet table and routes removed). New products start with Allow Loose Sale = No; existing products keep theirs. A product with no pack size is not held by the loose-sale rule, since it has no packs to keep whole (one line in `internal/stock/loose.go`). | TestProductStockSettings, TestProductStockContract, TestPackConversion, TestNegativeStockFlags, TestPartyContactsAddressesFiles, TestPartyAttachmentLimit |
+| 2. Group ledger posting | Database posting check on `journal_lines` insert and on posting a draft: a group ledger closed for the line's company or branch is refused (409 `ledger_closed` in finance); a cancel's reversal is never held; nothing posted earlier changes. A common ledger gets its own account in every company of the group when created, and in a company created later. | TestGroupLedgerPosting, TestGroupLedgersNarrowing |
+| 3. Consolidated report | `GET /g/{group}/reports/consolidated` reads each company with the user's rights there; refused, out-of-right branch or not-split figures are "Not included", never 0; receivable and payable as on the end date through the historical ageing; CSV (and XLSX) on the server from the same snapshot and key, Download needed, audited in each company. | TestConsolidatedReport, consolidated.test.tsx |
+| 4. Remaining D2 | Rows All apart from 500 (one page, up to 10,000, with a note beyond); XLSX for every CSV export (`?format=xlsx`); CSV, XLSX and Print on order, journal and payment registers; `docs/FIELD_CATALOGUE.md`; outward picker on sales invoices and transfers, manufacturer and pack selection, and the Open or count packs screen, all on Cursor's product-stock and pack-conversion contracts. | pager.test.tsx, xlsx tests, stock-picker.test.tsx, TestConsolidatedReport (XLSX) |
+
+### Still waiting on Cursor (named handoff)
+
+- **DC and GT documents.** Cursor's #122 states that DC and GT stay unused because no delivery-challan or goods-transfer document issues those codes. Issuing them needs Cursor's numbering and posting contract (series, stock move and the "Goods dispatched not invoiced" account from COMMON-04). Duet will build the screens on that contract.
+- **Stock by godown.** Stock moves carry the branch, not the godown or bin; `GET /inventory/product-stock` answers per branch. A godown column on stock moves and a godown filter on the read contract are Cursor's. The godown and bin masters (00100) are ready for it.
+- **Manufacturer on a stock line.** The picker writes the chosen manufacturer and pack into the line description and fills the base quantity; keeping the manufacturer as its own field on a sale or transfer line needs a column in Cursor's posting schema.
