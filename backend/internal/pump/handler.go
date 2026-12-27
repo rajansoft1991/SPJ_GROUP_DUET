@@ -58,6 +58,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/salesmen", h.salesmen)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/shortages", h.shortages)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/dsr", h.dsr)
+		r.With(authz.Require(ResDip, authz.View)).Get("/report/stock-check", h.stockCheck)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/margin", h.margin)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/statement", h.statement)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/trips", h.trips)

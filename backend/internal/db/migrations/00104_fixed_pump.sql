@@ -273,6 +273,7 @@ CREATE TABLE pump_readings (
   closing     numeric(14,3),
   testing     numeric(12,3) NOT NULL DEFAULT 0 CHECK (testing >= 0),
   operator    text CHECK (operator IS NULL OR char_length(operator) <= 80),  -- the salesman on the nozzle
+  testing_tank_id uuid,  -- the tank the testing litres went back into; none: the nozzle's own tank
   -- A meter replaced or reset during the shift: the old meter's last reading, the new meter's first
   -- and why. The litres are then (old last - opening) + (closing - new first); jump carries the
   -- difference, so every sum reads closing - opening + jump.
@@ -545,8 +546,12 @@ CREATE TABLE pump_dips (
   checked_by   uuid REFERENCES users(id),
   checked_at   timestamptz,
   adjustment_id uuid UNIQUE REFERENCES stock_docs(id),  -- the stock adjustment an approved difference posted as
+  -- Why an approved difference arose: fuel lost to the air or heat (evaporation, temperature), fuel
+  -- gone short (a leak, a theft), more than the book (excess), or a wrong reading (measuring error).
+  cause        text CHECK (cause IS NULL OR cause IN ('evaporation', 'temperature', 'shortage', 'excess', 'measuring_error')),
   FOREIGN KEY (company_id, tank_id) REFERENCES pump_tanks (company_id, id),
-  CHECK (checked_by IS NULL OR checked_by <> measured_by)
+  CHECK (checked_by IS NULL OR checked_by <> measured_by),
+  CHECK (status <> 'approved' OR cause IS NOT NULL)
 );
 
 -- Tanker receipts: an approved purchase bill line unloaded into a tank. The dips before and after

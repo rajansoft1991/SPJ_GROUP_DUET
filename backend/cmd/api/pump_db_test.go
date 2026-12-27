@@ -388,11 +388,15 @@ func TestFixedPumpShift(t *testing.T) {
 	if dip.Book != "7400.000" || dip.Status != "pending" || dip.Difference != "-10.000" {
 		t.Fatalf("dip: %+v", dip)
 	}
-	if st, b := w.call("POST", base+"/dips/"+dip.ID+"/check", map[string]any{"approve": true, "reason": "Suspected evaporation"}); st != 403 || !strings.Contains(string(b), "other than") {
+	if st, b := w.call("POST", base+"/dips/"+dip.ID+"/check", map[string]any{"approve": true, "reason": "Suspected evaporation", "cause": "evaporation"}); st != 403 || !strings.Contains(string(b), "other than") {
 		t.Fatalf("self check: %d %s", st, b)
 	}
 	// The next shift: 100 L HSD through N1, nothing through N2 and N3.
 	shift2 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{}), "id")
+	// A dip is not taken while a shift is running: it counts each shift wholly before or after it.
+	if st, b := w.call("POST", base+"/dips", map[string]any{"tankId": t1, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "7390"}); st != 422 || !strings.Contains(string(b), "was running at that time") {
+		t.Fatalf("dip during a shift: %d %s", st, b)
+	}
 	// With no opening cash given, the float of ₹1,000 carries over from shift 1.
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM pump_shifts WHERE id = '%s' AND opening_cash = 1000`, shift2)); n != 1 {
 		t.Fatalf("float carried to shift 2: %d", n)
@@ -560,12 +564,19 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatalf("close over a pending dip: %d %s", st, b)
 	}
 	// A second person approves the dip: the 10 L shortage posts once as a stock adjustment.
-	st, b := other("POST", base+"/dips/"+dip.ID+"/check", map[string]any{"approve": true, "reason": "Suspected evaporation"})
+	// The dip reads 10 L less than the book: an approval names a cause that fits it.
+	if st, b := other("POST", base+"/dips/"+dip.ID+"/check", map[string]any{"approve": true, "reason": "Suspected evaporation"}); st != 422 || !strings.Contains(string(b), "Choose the cause") {
+		t.Fatalf("dip approved without a cause: %d %s", st, b)
+	}
+	if st, b := other("POST", base+"/dips/"+dip.ID+"/check", map[string]any{"approve": true, "reason": "More fuel", "cause": "excess"}); st != 422 || !strings.Contains(string(b), "reads less") {
+		t.Fatalf("excess on a short dip: %d %s", st, b)
+	}
+	st, b := other("POST", base+"/dips/"+dip.ID+"/check", map[string]any{"approve": true, "reason": "Suspected evaporation", "cause": "evaporation"})
 	var checked struct{ Status, AdjustmentNo string }
 	if st != 200 || json.Unmarshal(b, &checked) != nil || checked.Status != "approved" || checked.AdjustmentNo == "" {
 		t.Fatalf("check: %d %s", st, b)
 	}
-	if st, _ := other("POST", base+"/dips/"+dip.ID+"/check", map[string]any{"approve": true, "reason": "Again"}); st != 409 {
+	if st, _ := other("POST", base+"/dips/"+dip.ID+"/check", map[string]any{"approve": true, "reason": "Again", "cause": "evaporation"}); st != 409 {
 		t.Fatalf("checked twice: %d", st)
 	}
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM stock_docs s JOIN pump_dips d ON d.adjustment_id = s.id WHERE s.status = 'posted' AND s.company_id = '%s'`, w.co)); n != 1 {
@@ -802,6 +813,18 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatalf("day handovers: %+v", sum.Handovers)
 	}
 	w.must(204, "POST", base+"/days/"+day+"/close", nil)
+	// The stock check sets the shared stock of each fuel against its tanks' books.
+	var sc []struct {
+		Item, Stock, Tanks string
+		Difference         *string
+		Lines              []struct {
+			Tank string
+			Book *string
+		}
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/report/stock-check?branch="+br, nil), &sc); err != nil || len(sc) != 2 || sc[0].Item != "High speed diesel" || len(sc[0].Lines) != 2 || sc[0].Difference == nil {
+		t.Fatalf("stock check: %v %+v", err, sc)
+	}
 	var dips []struct {
 		Status       string
 		AdjustmentNo *string

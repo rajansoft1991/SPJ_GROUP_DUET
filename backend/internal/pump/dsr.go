@@ -181,3 +181,112 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, out)
 }
+
+// stockCheck sets, for each fuel at a branch, the shared stock (what the books hold) against the
+// tanks: each tank's last accepted dip carried forward by what came in and went out since. The two
+// agree when every movement reached both; a difference points to a dip, receipt or shift that did
+// not. Shifts still open count in neither yet.
+func (h *Handler) stockCheck(w http.ResponseWriter, r *http.Request) {
+	branch, err := uuid.Parse(r.URL.Query().Get("branch"))
+	if err != nil {
+		reply(w, r, fieldErrors{"branch": "Choose a branch."})
+		return
+	}
+	type tankLine struct {
+		Tank    string     `json:"tank"`
+		LastDip *string    `json:"lastDip"` // its last accepted dip
+		DipAt   *time.Time `json:"dipAt"`
+		Since   string     `json:"since"` // came in less went out since that dip
+		Book    *string    `json:"book"`  // where the tank stands now; none before its first dip
+	}
+	type itemLine struct {
+		ItemID     uuid.UUID  `json:"itemId"`
+		Item       string     `json:"item"`
+		Stock      string     `json:"stock"`      // the shared stock at the branch
+		Tanks      string     `json:"tanks"`      // the tanks' books together
+		Difference *string    `json:"difference"` // stock less tanks; none while a tank has no dip
+		OpenShifts int        `json:"openShifts"`
+		Lines      []tankLine `json:"lines"`
+	}
+	out := []itemLine{}
+	q := begin(r)
+	if !q.branchAllowed(ResDip, authz.View, branch) {
+		reply(w, r, errNoAccess)
+		return
+	}
+	err = h.tx(q, ResDip, authz.View, func(tx pgx.Tx) error {
+		var open int
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE d.branch_id = $1 AND s.status = 'open'`, branch).Scan(&open); err != nil {
+			return err
+		}
+		rows, err := tx.Query(q.ctx, `
+			SELECT t.id, t.code, t.item_id, i.name,
+			       (SELECT (sum(m.qty) * 1000)::bigint FROM stock_moves m WHERE m.item_id = t.item_id AND m.branch_id = t.branch_id),
+			       d.measured_at, (d.measured * 1000)::bigint
+			  FROM pump_tanks t JOIN items i ON i.id = t.item_id
+			  LEFT JOIN LATERAL (SELECT measured_at, measured FROM pump_dips WHERE tank_id = t.id AND status IN ('matched', 'approved') ORDER BY measured_at DESC LIMIT 1) d ON true
+			 WHERE t.branch_id = $1 AND t.is_active ORDER BY i.name, t.code`, branch)
+		if err != nil {
+			return err
+		}
+		type raw struct {
+			tank, item  uuid.UUID
+			code, name  string
+			stock, last *int64
+			at          *time.Time
+		}
+		list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (raw, error) {
+			var x raw
+			return x, r.Scan(&x.tank, &x.code, &x.item, &x.name, &x.stock, &x.at, &x.last)
+		})
+		if err != nil {
+			return err
+		}
+		idx := map[uuid.UUID]int{}
+		tanks := map[uuid.UUID]int64{}
+		complete := map[uuid.UUID]bool{}
+		now := time.Now()
+		for _, x := range list {
+			i, ok := idx[x.item]
+			if !ok {
+				var st int64
+				if x.stock != nil {
+					st = *x.stock
+				}
+				out = append(out, itemLine{ItemID: x.item, Item: x.name, Stock: tax.FormatFixed(st, tax.ScaleQty), OpenShifts: open, Lines: []tankLine{}})
+				i = len(out) - 1
+				idx[x.item] = i
+				complete[x.item] = true
+			}
+			line := tankLine{Tank: x.code, DipAt: x.at}
+			if x.last == nil {
+				complete[x.item] = false
+				line.Since = "0"
+			} else {
+				moved, err := tankMoved(q, tx, x.tank, x.at, now)
+				if err != nil {
+					return err
+				}
+				book := *x.last + moved
+				tanks[x.item] += book
+				l, b := tax.FormatFixed(*x.last, tax.ScaleQty), tax.FormatFixed(book, tax.ScaleQty)
+				line.LastDip, line.Since, line.Book = &l, tax.FormatFixed(moved, tax.ScaleQty), &b
+			}
+			out[i].Lines = append(out[i].Lines, line)
+		}
+		for id, i := range idx {
+			out[i].Tanks = tax.FormatFixed(tanks[id], tax.ScaleQty)
+			if complete[id] {
+				st, _ := tax.ParseFixed(out[i].Stock, tax.ScaleQty)
+				d := tax.FormatFixed(st-tanks[id], tax.ScaleQty)
+				out[i].Difference = &d
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}

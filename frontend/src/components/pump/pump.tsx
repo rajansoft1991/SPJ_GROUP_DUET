@@ -46,7 +46,7 @@ type Shift = {
   id: string; dayId: string; branchId: string; no: number; status: string; openingCash: string; countedCash: string | null; version: number;
   cashCount?: Record<string, number> | null;
   readings: { nozzleId: string; nozzle: string; tankId: string; itemId: string; item: string; opening: string; closing: string | null; testing: string; operator: string | null;
-    meterChange?: { oldReading: string; newReading: string; reason: string } | null; handovers?: { atReading: string; salesman: string }[] }[];
+    meterChange?: { oldReading: string; newReading: string; reason: string } | null; handovers?: { atReading: string; salesman: string }[]; testingTankId?: string | null }[];
   handovers?: Handover[];
   bills: { invoiceId: string; lineNo: number; itemId: string; docRef: string; litres: string }[];
   resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceNo?: string | null; proposedBy?: string | null; approvedBy?: string | null }[];
@@ -737,6 +737,34 @@ function DaySummaryCard({ dayId }: { dayId: string }) {
   );
 }
 
+type StockCheckRow = { itemId: string; item: string; stock: string; tanks: string; difference: string | null; openShifts: number;
+  lines: { tank: string; lastDip: string | null; dipAt: string | null; since: string; book: string | null }[] };
+
+// The shared stock of each fuel against its tanks' books: each tank's last accepted dip carried
+// forward by what came in and went out since.
+function StockCheck({ branch }: { branch: string }) {
+  const q = usePump<StockCheckRow[]>(`report/stock-check?branch=${branch}`, true);
+  return (
+    <Card className="p-3">
+      <h2 className="mb-1 font-medium">Stock against tanks</h2>
+      <Loaded query={q}>
+        {(rows) => (
+          <div className="space-y-1 text-sm">
+            {rows.map((r) => (
+              <div key={r.itemId} data-stock-check={r.item}>
+                <span className="font-medium">{r.item}</span>: stock {r.stock} L, tanks {r.tanks} L{" · "}
+                {r.difference === null ? "a tank has no dip yet" : <Badge tone={r.difference === "0.000" ? "success" : "warning"}>difference {r.difference} L</Badge>}
+                {r.openShifts > 0 && ` · ${r.openShifts} shift(s) still open count in neither`}
+                <div className="text-xs text-muted-foreground">{r.lines.map((l) => `${l.tank}: ${l.book ?? "no dip"}${l.lastDip ? ` (dip ${l.lastDip}, since ${l.since})` : ""}`).join(" · ")}</div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Loaded>
+    </Card>
+  );
+}
+
 // ---------- Shift ----------
 
 export function PumpShiftRoute() {
@@ -759,7 +787,10 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const { call, refresh } = usePumpCall();
   const open = shift.status === "open";
   const [readings, setReadings] = useState(shift.readings.map((r) => ({ nozzleId: r.nozzleId, closing: r.closing ?? "", testing: r.testing === "0" ? "" : r.testing, operator: r.operator ?? "",
-    meterChange: r.meterChange ?? null, handovers: r.handovers ?? [] })));
+    meterChange: r.meterChange ?? null, handovers: r.handovers ?? [], testingTankId: r.testingTankId ?? "" })));
+  // Testing goes back into the nozzle's tank, or another active tank of the same product.
+  const branchSetup = usePump<Setup>(`setup?branch=${shift.branchId}`, open);
+  const sameProductTanks = (r: Shift["readings"][number]) => (branchSetup.data?.tanks ?? []).filter((t) => t.active && t.itemId === r.itemId);
   const [bills, setBills] = useState(shift.bills.map((b) => ({ invoiceId: b.invoiceId, lineNo: b.lineNo })));
   const [resolutions, setResolutions] = useState(shift.resolutions.map((r) => ({ ...r, rate: r.rate ?? "" })));
   const [allocations, setAllocations] = useState(shift.allocations);
@@ -836,7 +867,14 @@ function ShiftEditor({ shift }: { shift: Shift }) {
               <TR key={r.nozzleId} data-nozzle={r.nozzle}>
                 <TD className="font-mono">{r.nozzle}</TD><TD>{r.item}</TD><TD className="tabular-nums">{r.opening}</TD>
                 <TD><Input aria-label={`Closing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].closing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, closing: e.target.value } : x))} /></TD>
-                <TD><Input aria-label={`Testing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].testing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testing: e.target.value } : x))} /></TD>
+                <TD>
+                  <Input aria-label={`Testing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].testing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testing: e.target.value } : x))} />
+                  {sameProductTanks(r).length > 1 && (
+                    <Select aria-label={`Testing back into ${r.nozzle}`} disabled={!open} value={readings[i].testingTankId || r.tankId} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testingTankId: e.target.value } : x))}>
+                      {sameProductTanks(r).map((t) => <option key={t.id} value={t.id}>Back into {t.code}</option>)}
+                    </Select>
+                  )}
+                </TD>
                 <TD>
                   <Input aria-label={`Salesman ${r.nozzle}`} disabled={!open} value={readings[i].operator} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, operator: e.target.value } : x))} />
                   {/* A salesman who took the nozzle over: from this meter reading on, the litres are theirs. */}
@@ -1462,14 +1500,15 @@ export function PumpDipsView() {
   const { call, refresh } = usePumpCall();
   const [f, setF] = useState({ tankId: "", measured: "", dipMm: "", waterMm: "", reference: "" });
   const [reason, setReason] = useState("");
+  const [cause, setCause] = useState("");
   const record = useMutation({
     mutationFn: () => call("dips", "POST", { ...f, measuredAt: new Date().toISOString() }),
     onSuccess: () => { setF({ tankId: "", measured: "", dipMm: "", waterMm: "", reference: "" }); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const check = useMutation({
-    mutationFn: ({ id, approve }: { id: string; approve: boolean }) => call<{ status: string; adjustmentNo: string }>(`dips/${id}/check`, "POST", { approve, reason }),
-    onSuccess: (r) => { toast.success(r.adjustmentNo ? `Approved. Stock adjustment ${r.adjustmentNo} posted.` : `Dip ${r.status}.`); setReason(""); refresh(); },
+    mutationFn: ({ id, approve }: { id: string; approve: boolean }) => call<{ status: string; adjustmentNo: string }>(`dips/${id}/check`, "POST", { approve, reason, ...(approve ? { cause } : {}) }),
+    onSuccess: (r) => { toast.success(r.adjustmentNo ? `Approved. Stock adjustment ${r.adjustmentNo} posted.` : `Dip ${r.status}.`); setReason(""); setCause(""); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const fe = fieldErrors(record.error);
@@ -1508,7 +1547,12 @@ export function PumpDipsView() {
                       {d.status === "pending" && (
                         <div className="flex flex-wrap gap-1">
                           <Input aria-label={`Reason ${d.tank}`} value={reason} onChange={(e) => setReason(e.target.value)} />
-                          <Button size="sm" loading={check.isPending} disabled={!reason.trim()} onClick={() => check.mutate({ id: d.id, approve: true })}>Approve</Button>
+                          <Select aria-label={`Cause ${d.tank}`} value={cause} onChange={(e) => setCause(e.target.value)}>
+                            <option value="">Cause</option>
+                            {(d.difference.startsWith("-") ? [["evaporation", "Evaporation"], ["temperature", "Temperature"], ["shortage", "Shortage (leak or theft)"], ["measuring_error", "Measuring error"]]
+                              : [["excess", "Excess"], ["temperature", "Temperature"], ["measuring_error", "Measuring error"]]).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                          </Select>
+                          <Button size="sm" loading={check.isPending} disabled={!reason.trim() || !cause} onClick={() => check.mutate({ id: d.id, approve: true })}>Approve</Button>
                           <Button size="sm" variant="ghost" disabled={!reason.trim()} onClick={() => check.mutate({ id: d.id, approve: false })}>Reject</Button>
                         </div>
                       )}
@@ -1520,6 +1564,7 @@ export function PumpDipsView() {
           </Card>
         )}
       </Loaded>
+      {branch && <StockCheck branch={branch} />}
       <TankerReceipts branch={branch} tanks={(setup.data?.tanks ?? []).filter((t) => t.active)} />
       <ShortageClaims branch={branch} setup={setup.data} />
       <DensityRegister branch={branch} tanks={(setup.data?.tanks ?? []).filter((t) => t.active)} />

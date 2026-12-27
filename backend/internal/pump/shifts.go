@@ -229,6 +229,8 @@ type readingView struct {
 	Closing  *string   `json:"closing"`
 	Testing  string    `json:"testing"`
 	Operator *string   `json:"operator"`
+	// The tank testing went back into, when not the nozzle's own.
+	TestingTankID *uuid.UUID `json:"testingTankId"`
 	// A meter replaced or reset during the shift.
 	MeterChange *meterChange `json:"meterChange"`
 	// Salesmen who took the nozzle over during the shift, from a meter reading on.
@@ -326,11 +328,11 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	}
 	names := map[uuid.UUID]string{}
 	err := collect(`SELECT r.nozzle_id, n.code, r.tank_id, r.item_id, i.name, trim_scale(r.opening)::text, trim_scale(r.closing)::text, trim_scale(r.testing)::text, r.operator,
-		       trim_scale(r.change_old)::text, trim_scale(r.change_new)::text, r.change_reason
+		       trim_scale(r.change_old)::text, trim_scale(r.change_new)::text, r.change_reason, r.testing_tank_id
 		FROM pump_readings r JOIN pump_nozzles n ON n.id = r.nozzle_id JOIN items i ON i.id = r.item_id WHERE r.shift_id = $1 ORDER BY n.code`, func(rows pgx.Rows) error {
 		var x readingView
 		var co, cn, cr *string
-		if err := rows.Scan(&x.NozzleID, &x.Nozzle, &x.TankID, &x.ItemID, &x.Item, &x.Opening, &x.Closing, &x.Testing, &x.Operator, &co, &cn, &cr); err != nil {
+		if err := rows.Scan(&x.NozzleID, &x.Nozzle, &x.TankID, &x.ItemID, &x.Item, &x.Opening, &x.Closing, &x.Testing, &x.Operator, &co, &cn, &cr, &x.TestingTankID); err != nil {
 			return err
 		}
 		if co != nil && cn != nil && cr != nil {
@@ -798,6 +800,8 @@ type shiftInput struct {
 		Closing  tax.Dec `json:"closing"`
 		Testing  tax.Dec `json:"testing"`
 		Operator string  `json:"operator"`
+		// The tank the testing litres went back into, when not the nozzle's own.
+		TestingTankID string `json:"testingTankId"`
 		// Salesmen who took the nozzle over during the shift: from this meter reading on, it is theirs.
 		Handovers []struct {
 			AtReading tax.Dec `json:"atReading"`
@@ -972,6 +976,27 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 			if tag.RowsAffected() == 0 {
 				f[key] = "Choose a nozzle of this shift."
 				continue
+			}
+			// Testing litres go back into the nozzle's tank unless another tank of the same product at the
+			// branch is named.
+			var testTank *uuid.UUID
+			if t := strings.TrimSpace(rd.TestingTankID); t != "" {
+				tt, err := uuid.Parse(t)
+				var ok bool
+				if err == nil {
+					if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM pump_tanks t JOIN pump_readings r ON r.item_id = t.item_id AND r.shift_id = $1 AND r.nozzle_id = $2
+						JOIN pump_shifts s ON s.id = r.shift_id WHERE t.id = $3 AND t.branch_id = s.branch_id AND t.is_active)`, id, nz, tt).Scan(&ok); err != nil {
+						return err
+					}
+				}
+				if !ok {
+					f[key] = "Testing goes back into an active tank of the same product at this branch."
+					continue
+				}
+				testTank = &tt
+			}
+			if _, err := tx.Exec(q.ctx, `UPDATE pump_readings SET testing_tank_id = CASE WHEN $3::uuid = tank_id THEN NULL ELSE $3 END WHERE shift_id = $1 AND nozzle_id = $2`, id, nz, testTank); err != nil {
+				return err
 			}
 			// Handovers run upward from the opening, each to another salesman, before the closing.
 			last, prev := openings[nz], strings.TrimSpace(rd.Operator)
@@ -1679,32 +1704,49 @@ func (h *Handler) recordDip(w http.ResponseWriter, r *http.Request) {
 		if c, err := tax.ParseFixed(capacity, tax.ScaleQty); err == nil && measured > c {
 			return fieldErrors{"measured": "Tank holds " + tax.FormatFixed(c, tax.ScaleQty) + " L; the dip reads more than that."}
 		}
+		// A dip counts each shift wholly before or after it: none is taken while a shift of the branch
+		// that opened before it is still open, or closed after it.
+		var spanning *int
+		if err := tx.QueryRow(q.ctx, `SELECT s.shift_no FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE d.branch_id = $1 AND s.opened_at < $2
+			AND (s.closed_at IS NULL OR s.closed_at > $2) ORDER BY s.opened_at LIMIT 1`, branch, in.MeasuredAt).Scan(&spanning); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if spanning != nil {
+			return fieldErrors{"measuredAt": fmt.Sprintf("Shift %d was running at that time; take the dip before it opened or after it closed.", *spanning)}
+		}
 		var lastAt *time.Time
 		var last *string
 		if err := tx.QueryRow(q.ctx, `SELECT measured_at, measured::text FROM pump_dips WHERE tank_id = $1 AND status IN ('matched', 'approved') AND measured_at <= $2
 			ORDER BY measured_at DESC LIMIT 1`, tank, in.MeasuredAt).Scan(&lastAt, &last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		var taken string
-		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(sum(a.litres), 0)::text FROM pump_tank_allocations a JOIN pump_shifts s ON s.id = a.shift_id
-			WHERE a.tank_id = $1 AND s.status = 'closed' AND s.closed_at <= $2 AND ($3::timestamptz IS NULL OR s.closed_at > $3)`, tank, in.MeasuredAt, lastAt).Scan(&taken); err != nil {
-			return err
-		}
-		var received string
-		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(sum(CASE WHEN status = 'rejected' THEN billed ELSE dip_after - dip_before END), 0)::text
-			FROM pump_receipts WHERE tank_id = $1 AND received_at <= $2 AND ($3::timestamptz IS NULL OR received_at > $3)`, tank, in.MeasuredAt, lastAt).Scan(&received); err != nil {
+		moved, err := tankMoved(q, tx, tank, lastAt, in.MeasuredAt)
+		if err != nil {
 			return err
 		}
 		p := func(s string) int64 { n, _ := tax.ParseFixed(s, tax.ScaleQty); return n }
-		book := p(received) - p(taken)
+		book := moved
 		if last != nil {
 			book += p(*last)
 		}
 		status := "matched"
 		if last == nil {
-			status = "matched" // the first dip sets the book level
+			// The first dip of a tank: when it is its product's only tank at the branch, the book is the
+			// product's stock there; otherwise the first dip sets the tank's level, and the stock check
+			// report compares the tanks' total with the stock.
+			var alone bool
+			var stock int64
+			if err := tx.QueryRow(q.ctx, `SELECT NOT EXISTS (SELECT 1 FROM pump_tanks o WHERE o.branch_id = t.branch_id AND o.item_id = t.item_id AND o.id <> t.id AND o.is_active),
+				COALESCE((SELECT (sum(m.qty) * 1000)::bigint FROM stock_moves m WHERE m.item_id = t.item_id AND m.branch_id = t.branch_id AND (m.move_date < ($2 AT TIME ZONE 'Asia/Kolkata')::date OR m.move_date = ($2 AT TIME ZONE 'Asia/Kolkata')::date AND m.created_at <= $2)), 0)
+				FROM pump_tanks t WHERE t.id = $1`, tank, in.MeasuredAt).Scan(&alone, &stock); err != nil {
+				return err
+			}
 			book = measured
-		} else if measured != book {
+			if alone {
+				book = stock
+			}
+		}
+		if measured != book {
 			status = "pending"
 		}
 		out.ID = uuid.New()
@@ -1742,6 +1784,7 @@ func (h *Handler) checkDip(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Approve bool   `json:"approve"`
 		Reason  string `json:"reason"`
+		Cause   string `json:"cause"` // on approval: evaporation, temperature, shortage, excess or measuring_error
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -1749,6 +1792,11 @@ func (h *Handler) checkDip(w http.ResponseWriter, r *http.Request) {
 	in.Reason = strings.TrimSpace(in.Reason)
 	if in.Reason == "" {
 		reply(w, r, fieldErrors{"reason": "Say why, for example suspected evaporation or a measuring error."})
+		return
+	}
+	causes := map[string]bool{"evaporation": true, "temperature": true, "shortage": true, "excess": true, "measuring_error": true}
+	if in.Approve && !causes[in.Cause] {
+		reply(w, r, fieldErrors{"cause": "Choose the cause: evaporation, temperature, shortage, excess or measuring error."})
 		return
 	}
 	q := begin(r)
@@ -1759,8 +1807,13 @@ func (h *Handler) checkDip(w http.ResponseWriter, r *http.Request) {
 	err = h.tx(q, ResDip, authz.Approve, func(tx pgx.Tx) error {
 		var status string
 		var by *uuid.UUID
-		if err := tx.QueryRow(q.ctx, `SELECT status, measured_by FROM pump_dips WHERE id = $1 FOR UPDATE`, id).Scan(&status, &by); err != nil {
+		var diff int64
+		if err := tx.QueryRow(q.ctx, `SELECT status, measured_by, ((measured - book) * 1000)::bigint FROM pump_dips WHERE id = $1 FOR UPDATE`, id).Scan(&status, &by, &diff); err != nil {
 			return err
+		}
+		// More fuel than the book is an excess; less is never an excess.
+		if in.Approve && (diff > 0 && (in.Cause == "evaporation" || in.Cause == "shortage") || diff < 0 && in.Cause == "excess") {
+			return fieldErrors{"cause": "The dip reads " + map[bool]string{true: "more", false: "less"}[diff > 0] + " than the book; choose a cause that fits."}
 		}
 		if status != "pending" {
 			return problem(http.StatusConflict, "not_pending", "Only a dip that differs from the book waits for a check.")
@@ -1772,7 +1825,11 @@ func (h *Handler) checkDip(w http.ResponseWriter, r *http.Request) {
 		if in.Approve {
 			next = "approved"
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE pump_dips SET status = $2, reason = $3, checked_by = $4, checked_at = now() WHERE id = $1`, id, next, in.Reason, q.p.UserID); err != nil {
+		var cause any
+		if in.Approve {
+			cause = in.Cause
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_dips SET status = $2, reason = $3, checked_by = $4, checked_at = now(), cause = $5 WHERE id = $1`, id, next, in.Reason, q.p.UserID, cause); err != nil {
 			return err
 		}
 		if in.Approve { // the checked difference reaches the stock and the books
@@ -1806,4 +1863,26 @@ func (s salesmanSet) pick(name string) (*string, bool) {
 		return nil, false
 	}
 	return &v, true
+}
+
+// tankMoved is what came into a tank less what it gave between two moments (after from, up to to),
+// in thousandths of a litre: tanker receipts in; the litres its shifts drew, and testing pumped
+// from it that went back into another tank, out; testing from another tank's nozzle returned into
+// it, in. A shift counts by when it opened, so one closed late still falls before a dip it preceded.
+func tankMoved(q *req, tx pgx.Tx, tank uuid.UUID, from *time.Time, to time.Time) (int64, error) {
+	var taken string
+	if err := tx.QueryRow(q.ctx, `SELECT (COALESCE((SELECT sum(a.litres) FROM pump_tank_allocations a JOIN pump_shifts s ON s.id = a.shift_id
+			  WHERE a.tank_id = $1 AND s.status = 'closed' AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)
+			+ COALESCE((SELECT COALESCE(sum(r.testing) FILTER (WHERE r.tank_id = $1), 0) - COALESCE(sum(r.testing) FILTER (WHERE r.testing_tank_id = $1), 0) FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id
+			  WHERE r.testing_tank_id IS NOT NULL AND r.testing_tank_id <> r.tank_id AND (r.tank_id = $1 OR r.testing_tank_id = $1)
+			    AND s.status = 'closed' AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0))::text`, tank, to, from).Scan(&taken); err != nil {
+		return 0, err
+	}
+	var received string
+	if err := tx.QueryRow(q.ctx, `SELECT COALESCE(sum(CASE WHEN status = 'rejected' THEN billed ELSE dip_after - dip_before END), 0)::text
+			FROM pump_receipts WHERE tank_id = $1 AND received_at <= $2 AND ($3::timestamptz IS NULL OR received_at > $3)`, tank, to, from).Scan(&received); err != nil {
+		return 0, err
+	}
+	p := func(s string) int64 { n, _ := tax.ParseFixed(s, tax.ScaleQty); return n }
+	return p(received) - p(taken), nil
 }
