@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -53,11 +54,145 @@ func TestDeliveryChallanAndGodown(t *testing.T) {
 		t.Fatalf("cancel billed challan: %d %s", st, b)
 	}
 
+	assertChallanBooks(t, w, "1", "118.00", "60.00", "0.00")
+
 	if st, b := w.call("POST", w.base+"/inventory/godown-transfers", map[string]any{
 		"branchId": w.br.String(), "date": w.day, "fromGodownId": uuid.NewString(), "toGodownId": uuid.NewString(),
 		"lines": []map[string]any{{"itemId": w.item, "quantity": "1"}},
 	}); st != http.StatusUnprocessableEntity || !strings.Contains(string(b), "godown") {
 		t.Fatalf("godown transfer before masters: %d %s", st, b)
+	}
+}
+
+// TestChallanBillOnce: one challan unit can be approved on only one invoice. Duplicate lines and
+// concurrent approvals cannot bill more than the challan line. The approved invoice and its
+// cancellation keep stock, receivable and cost in step. Synthetic data only.
+func TestChallanBillOnce(t *testing.T) {
+	w := newBillingWorld(t)
+	adj := w.field(w.must(http.StatusCreated, "POST", w.base+"/inventory/adjustments", w.adjust), "id")
+	var doc map[string]any
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/adjustments/"+adj, nil), &doc); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/inventory/adjustments/"+adj+"/approve", map[string]any{"version": doc["version"]})
+
+	ch := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/delivery-challans", map[string]any{
+		"branchId": w.br.String(), "customerId": w.cust, "challanDate": w.day,
+		"lines": []map[string]any{{"itemId": w.item, "quantity": "1"}},
+	}), "id")
+	var saved map[string]any
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/delivery-challans/"+ch, nil), &saved); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/sales/delivery-challans/"+ch+"/approve", map[string]any{"version": saved["version"]})
+	assertChallanBooks(t, w, "1", "0.00", "0.00", "60.00")
+
+	line := map[string]any{"itemId": w.item, "description": "Synthetic goods", "hsn": "8418", "unit": "NOS", "quantity": "1", "rate": "100", "gstRate": "18", "challanLineNo": 1}
+	dup := map[string]any{
+		"branchId": w.br.String(), "customerId": w.cust, "invoiceDate": w.day, "dueDate": w.day, "challanId": ch,
+		"lines": []map[string]any{line, line},
+	}
+	dupID := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/invoices", dup), "id")
+	var dupDoc map[string]any
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/invoices/"+dupID, nil), &dupDoc); err != nil {
+		t.Fatal(err)
+	}
+	if st, b := w.call("POST", w.base+"/sales/invoices/"+dupID+"/approve", map[string]any{"version": dupDoc["version"]}); st != http.StatusConflict || !strings.Contains(string(b), "challan_overbilled") {
+		t.Fatalf("duplicate lines: %d %s", st, b)
+	}
+
+	inv := map[string]any{
+		"branchId": w.br.String(), "customerId": w.cust, "invoiceDate": w.day, "dueDate": w.day, "challanId": ch,
+		"lines": []map[string]any{line},
+	}
+	first := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/invoices", inv), "id")
+	second := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/invoices", inv), "id")
+	approve := func(id string) (int, []byte) {
+		var body map[string]any
+		if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/invoices/"+id, nil), &body); err != nil {
+			t.Fatal(err)
+		}
+		return w.call("POST", w.base+"/sales/invoices/"+id+"/approve", map[string]any{"version": body["version"]})
+	}
+	var wg sync.WaitGroup
+	results := make([]int, 2)
+	bodies := make([][]byte, 2)
+	ids := []string{first, second}
+	for i, id := range ids {
+		wg.Add(1)
+		go func(i int, id string) {
+			defer wg.Done()
+			results[i], bodies[i] = approve(id)
+		}(i, id)
+	}
+	wg.Wait()
+	ok, refused := 0, 0
+	winner := ""
+	for i, st := range results {
+		switch st {
+		case http.StatusOK:
+			ok++
+			winner = ids[i]
+		case http.StatusConflict:
+			if !strings.Contains(string(bodies[i]), "challan_overbilled") {
+				t.Fatalf("concurrent refuse: %d %s", st, bodies[i])
+			}
+			refused++
+		default:
+			t.Fatalf("concurrent approve: %d %s", st, bodies[i])
+		}
+	}
+	if ok != 1 || refused != 1 || winner == "" {
+		t.Fatalf("concurrent approvals ok=%d refused=%d", ok, refused)
+	}
+	if n := w.count(`SELECT count(*) FROM sales_invoices WHERE challan_id = '` + ch + `' AND status = 'posted'`); n != 1 {
+		t.Fatalf("posted invoices %d", n)
+	}
+	if n := w.count(`SELECT count(*) FROM stock_moves WHERE doc_type = 'sales.invoice' AND doc_id = '` + winner + `'`); n != 0 {
+		t.Fatalf("invoice moved stock again: %d", n)
+	}
+	assertChallanBooks(t, w, "1", "118.00", "60.00", "0.00")
+
+	third := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/invoices", inv), "id")
+	if st, b := approve(third); st != http.StatusConflict || !strings.Contains(string(b), "challan_overbilled") {
+		t.Fatalf("second invoice: %d %s", st, b)
+	}
+
+	w.must(http.StatusNoContent, "POST", w.base+"/sales/invoices/"+winner+"/cancel", map[string]any{"reason": "Wrong customer"})
+	assertChallanBooks(t, w, "1", "0.00", "0.00", "60.00")
+	if n := w.count(`SELECT count(*) FROM stock_moves WHERE doc_type = 'sales.delivery_challan' AND NOT reversal`); n != 1 {
+		t.Fatalf("challan moves after invoice cancel %d", n)
+	}
+
+	again := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/invoices", inv), "id")
+	if st, b := approve(again); st != http.StatusOK {
+		t.Fatalf("invoice after cancel: %d %s", st, b)
+	}
+	assertChallanBooks(t, w, "1", "118.00", "60.00", "0.00")
+}
+
+func assertChallanBooks(t *testing.T, w *billingWorld, stock, receivable, cogs, delivered string) {
+	t.Helper()
+	var gotStock, gotRecv, gotCOGS, gotDel string
+	if err := w.pool.QueryRow(t.Context(), `SELECT trim_scale(COALESCE(sum(qty), 0))::text FROM stock_moves WHERE item_id = $1`, w.item).Scan(&gotStock); err != nil {
+		t.Fatal(err)
+	}
+	bal := func(key string) string {
+		t.Helper()
+		var n string
+		if err := w.pool.QueryRow(t.Context(), `
+			SELECT to_char(COALESCE(sum(l.debit - l.credit), 0), 'FM999999990.00')
+			  FROM journal_lines l
+			  JOIN journal_entries e ON e.id = l.entry_id
+			  JOIN accounts a ON a.id = l.account_id
+			 WHERE e.company_id = $1 AND e.status IN ('posted', 'cancelled') AND a.system_key = $2`, w.co, key).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	gotRecv, gotCOGS, gotDel = bal("receivables"), bal("cogs"), bal("goods_delivered")
+	if gotStock != stock || gotRecv != receivable || gotCOGS != cogs || gotDel != delivered {
+		t.Fatalf("stock %s receivable %s cogs %s delivered %s, want %s %s %s %s", gotStock, gotRecv, gotCOGS, gotDel, stock, receivable, cogs, delivered)
 	}
 }
 

@@ -6,7 +6,7 @@ Current developer: Cursor, 27 December 2026.
 |---|---|
 | Assignment | Rajan, 27 December 2026: C2 core accounting, inventory, security and shared contracts. |
 | Branch | `cursor-uat-core-9bfb`, from #119 after main `d1a7dc8`. |
-| Previous pushed full SHA | `3910ed1c073f26bcd392df1e2a8d9c41dd25d2f9`. Local draft is ahead of that remote head. |
+| Previous pushed full SHA | `1a0ddd6e0d71a891a35eae57c8732d2405a6bbd8`. |
 | Migrations | Adds `00091` to `00097`. `00090` stays on main. Applied migrations unchanged. #121 must renumber its unapplied `00091`–`00095` to `00098`–`00102`. See `docs/DUET_UAT_CONTRACT.md`. |
 | Not changed | Six levels, Head Office, live ACCESS_SCOPE and OPERATIONAL_SCOPE settings. No merge, deploy, or live data. |
 
@@ -26,12 +26,12 @@ Current developer: Cursor, 27 December 2026.
 Synthetic PostgreSQL: `TestPurchaseBillingHold`, `TestBillingHolds`, `TestSalesOrderConvertBillingHold`, `TestNegativeStockD2`, `TestNegativeStockFlags`, `TestStockIntegrityDates`, `TestF24AccessSweep`, `TestVATBeforeGSTAndGSTFromJuly2017`, `TestVoucherCategories`, `TestProductStockContract`, `TestPackConversion`, `TestIntercompanyPair`, `TestReceivableAndPayableAgeing`, `TestAgeingAsOfIgnoresLaterReceipt`, `TestRefundDateNotBeforeSource`, `TestPartyAttachmentLimit`, `TestUpgradeFromMerged118` (ends at 97, negative flags stay No, voucher categories stay enabled, existing products keep loose sale Yes), `TestDeliveryChallanAndGodown`, `TestGroupLedgerHoldContract`, `TestF24AccessSweep` and `TestF24CR1Types` (ACCESS_SCOPE and OPERATIONAL_SCOPE off and enforce). Frontend `ageing.test.tsx` passed. `go test ./internal/attach` passed. Live ACCESS_SCOPE and OPERATIONAL_SCOPE settings were not changed. Backend on `353abe8` failed `TestRouteInventory` and `TestRepositoryBoundaries`; the route list and ownership file now include the new routes, packages and tables.
 
 9. Journal and payment create, edit and approve refuse an account whose group ledger is closed for that company and branch, once `group_ledger_open` is installed. Posted entries and reports stay. Party files stay on `identity_attachments`.
-10. A delivery challan (`DC`) moves stock on approval. Create and approve check billing hold first, then stock. A later invoice linked to it does not move stock again. A godown transfer (`GT`) moves quantity between two godowns of one branch and is refused until godown masters exist. List and get return the lines Duet screens need. Existing `ST` and `TI` prefixes stay.
+10. A delivery challan (`DC`) moves stock on approval. Create and approve check billing hold first, then stock. A later invoice linked to it does not move stock again. Invoice approval locks the challan and adds quantity already billed to the quantity on this invoice. Duplicate lines and concurrent approvals cannot bill more than the challan line (`challan_overbilled`). A godown transfer (`GT`) moves quantity between two godowns of one branch and is refused until godown masters exist. List and get return the lines Duet screens need. Existing `ST` and `TI` prefixes stay.
 11. Opening a group ledger no longer skips the rest of the chart. `ensureChart` always calls `EnsureChart`.
 
 ## Checks added
 
-`TestPackConversion` (new product starts No), `TestProductStockContract` (godown stock), `TestUpgradeFromMerged118` (schema 97, existing products keep loose sale Yes, new default No), `TestNegativeStockFlags`, `TestBillingHolds`, `TestDeliveryChallanAndGodown`, `TestGroupLedgerHoldContract` (create, edit and approve refused with `ledger_closed`; posted journal stays readable), `TestRouteInventory`, readiness upgrade from the preceding schema.
+`TestPackConversion` (new product starts No), `TestProductStockContract` (godown stock), `TestUpgradeFromMerged118` (schema 97, existing products keep loose sale Yes, new default No), `TestNegativeStockFlags`, `TestBillingHolds`, `TestDeliveryChallanAndGodown`, `TestChallanBillOnce` (duplicate lines and concurrent approvals refused; approved invoice and cancel match stock, receivable and cost), `TestGroupLedgerHoldContract` (create, edit and approve refused with `ledger_closed`; posted journal stays readable), `TestRouteInventory`, readiness upgrade from the preceding schema.
 
 ## Next
 
