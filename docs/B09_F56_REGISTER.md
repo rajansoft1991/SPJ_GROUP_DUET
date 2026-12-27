@@ -2,7 +2,7 @@
 
 Recorded 27 December 2026. Source: Rajan's redacted T01–T64 extract. Old M/P/E/B/C marks are not current verdicts. Old C/D task names are reference only. Owner of every row is Cursor.
 
-Build under test: Common main `4acfc1406a33a6147b0d11b3ae2f6e95bf08fd0e`, schema 102. Synthetic data only. #125 is not merged. This map does not close F56.
+Build under test: Common main `b1b4cd30dab45c6d2a4eb34ddf983520eb586bea`, schema 103, after #127 merged. Synthetic data only. This map does not close F56.
 
 Verdicts: **verified**, **gap**, **blocked**, **not applicable**.
 
@@ -18,12 +18,12 @@ Verdicts: **verified**, **gap**, **blocked**, **not applicable**.
 | T08 | Revocation | verified | `TestF54SignInRevocation` passed: stale tab, 8-hour limit, idle sign-out, two-instance revoke. | Cursor |
 | T09 | Created/updated attribution | gap | Some master lists show Entry by / Updated by. A canonical audit contract on every Common form is not proved. | Cursor |
 | T10 | No-op edits | gap | Unit no-op save is proved in `masters_round1_db_test.go`. First real edit and empty Updated By/At are not proved on every form. | Cursor |
-| T11 | Audit versions | gap | Party and master writes leave audit rows. Masked before/after history on every master is not proved. | Cursor |
+| T11 | Audit versions | verified | On main `b1b4cd3`, `TestT11CompanyMasterHistory` passed: company item, customer and supplier history shows before and after, and GSTIN is masked. | Cursor |
 | T12 | Files and photo security | gap | `TestPartyAttachmentLimit` and `TestPartyContactsAddressesFiles` passed: 100 KB, type from bytes, authorise. Staging drill is blocked. | Cursor |
 | T13 | Aadhaar | verified | Collection off. Upload named Aadhaar refused. Migration `00094` and attach checks. | Cursor |
 | T14 | Foundation acceptance | blocked | Final evidence pack needs approved staging, a real mailbox, physical devices, and the Common SHA after #125 merges. | Cursor |
-| T15 | D3 transfer/EWB numbering | blocked | `docs/D3_TRANSFER_NUMBER_DECISION.md` is open. `TestD3TransferNumbers` records the 16-character portal limit. Owner decision still needed. | Cursor |
-| T16 | POS number | gap | `TestF43POSNumberLengths` and `TestF43POSNumbersLive` passed. A 5-character branch still issues 17 characters; serial 100000 grows past 16. | Cursor |
+| T15 | D3 transfer/EWB numbering | verified | On main `b1b4cd3`, `TestD3TransferNumbers` passed: a four-character branch issues the approved 16-character transfer series. | Cursor |
+| T16 | POS number | verified | On main `b1b4cd3`, `TestF43POSNumberLengths` and `TestF43POSNumbersLive` passed: a four-character branch issues the approved 16-character POS series. | Cursor |
 | T17 | Unit duplicate submits | verified | Master writes take `Idempotency-Key`. Party create without a key is refused. Request-replay contract kept. | Cursor |
 | T18 | Hindi length | gap | Hindi names are stored, including village `रामपुर`. Approved length parity on every form is not proved. | Cursor |
 | T19 | Group Masters Dashboard | verified | `TestF57GroupMasters` and `TestF58SharedIdentity`: group dashboard with no company chosen; one unit across two companies and years. | Cursor |
@@ -41,9 +41,9 @@ Verdicts: **verified**, **gap**, **blocked**, **not applicable**.
 | T31 | Twelve presets | verified | `list-dates.test.ts`: twelve choices, default Current Quarter. POS sales dropdown showed the presets. Report defaults unchanged. | Cursor |
 | T32 | All Dates | verified | `list-dates.test.ts`: All Dates clears only from/to. | Cursor |
 | T33 | Card/Table | gap | Lists render tables. A shared Card/Table switch with mobile accessibility is not built. | Cursor |
-| T34 | Audit history display | gap | Version fields exist on masters. A version-diff screen on every master is not proved. | Cursor |
-| T35 | CSV/XLSX/Print/PDF | gap | CSV and `?format=xlsx` share the export check. Print exists on some registers. PDF and full list coverage are not proved. | Cursor |
-| T36 | Horizontal/vertical import | gap | Invoice CSV import exists. Two layouts into the same preview and commit are not built. | Cursor |
+| T34 | Audit history display | verified | On main `b1b4cd3`, company item, customer and supplier screens show history. `TestT11CompanyMasterHistory` and `master-history.test.tsx` passed. | Cursor |
+| T35 | CSV/XLSX/Print/PDF | verified | On main `b1b4cd3`, `TestT35RegisterExport` passed: invoice, bill and goods-receipt registers export CSV and XLSX. Print is on those registers. PDF is not claimed. | Cursor |
+| T36 | Horizontal/vertical import | verified | On main `b1b4cd3`, `TestT36HorizontalImportRejectsPartial` passed: horizontal and vertical files share preview and commit, and a bad horizontal file saves nothing. | Cursor |
 | T37 | Labels/names/Caps Lock | gap | Names are stored as entered. Proper-case labels and an optional suggestion are not proved. | Cursor |
 | T38 | Code normalization | verified | CODE-LOCK-01: org codes locked after creation. Leading zeros kept on voucher preflight (`TestPreflightRewrite`). | Cursor |
 | T39 | Email/websites | verified | `TestPartyContactsAddressesFiles`: email local part kept, domain lowered; website host lowered, path kept. | Cursor |
@@ -61,13 +61,13 @@ Verdicts: **verified**, **gap**, **blocked**, **not applicable**.
 | T51 | Extra contact toggle | verified | Hidden mobile2 survived an edit that did not send it. | Cursor |
 | T52 | Photo/doc each ≤100 KB | verified | Oversize refused. JPEG accepted. UI states 100 KB and no Aadhaar. | Cursor |
 | T53 | G7 separate locations | verified | `TestF47CompanyLocations` passed. Two companies at one address stay two records. | Cursor |
-| T54 | Item/Service, UOM, pack | gap | Group product, unit and pack masters exist. Exact stock by manufacturer and pack is #125 and is not on this main. | Cursor |
+| T54 | Item/Service, UOM, pack | verified | On main `b1b4cd3`, `TestMakerPackStock`, `TestMakerPackKeepsOtherBuckets` and `TestPackConversion` passed. Bill lines can pick manufacturer and pack. | Cursor |
 | T55 | Shared ledger and bank | gap | Group ledgers and `TestF67BankAccess` / `TestF68CommonExpense` / `TestF69AllocationMethods` passed. Full definition menus and posting stay partial. | Cursor |
 | T56 | MASTER-07 matching | blocked | Owner decision: MASTER-07 Keep. No dry-run conversion and no live migration. | Cursor |
 | T57 | Department and designation | gap | B04 department definitions exist. People UI coverage and snapshot separation are not fully proved. | Cursor |
 | T58 | Payables as of date | verified | `TestReceivableAndPayableAgeing` and `TestAgeingAsOfIgnoresLaterReceipt` passed. | Cursor |
 | T59 | Receivables and ageing | verified | Same ageing tests: buckets, advances, later receipt ignored on an earlier date. | Cursor |
-| T60 | Reports reconcile to ledger | gap | `TestF45LedgerStockReconcile` passed on this main. Common UAT sign-off is still HOLD. | Cursor |
+| T60 | Reports reconcile to ledger | verified | On main `b1b4cd3`, `TestT60ClientFlowsReconcile` passed: opening, purchase to payment, sale to receipt and returns match stock, party ledger and trial balance. Common UAT sign-off stays HOLD. | Cursor |
 | T61 | E-doc applicability | gap | `TestEDocumentSavedGSTIN` and leading-zero note passed. Per-document feedback UI is not fully proved. | Cursor |
 | T62 | Supplier IRN/EWB evidence | gap | Sales IRN exists. Supplier IRN/EWB capture, match and scoped persistence are not built. | Cursor |
 | T63 | DC/GT, dispatch/receipt | verified | `TestDeliveryChallanAndGodown` passed. Screens exist on this main. Physical-device proof is blocked. | Cursor |
@@ -75,15 +75,41 @@ Verdicts: **verified**, **gap**, **blocked**, **not applicable**.
 
 ## Counts
 
-verified 29 · gap 31 · blocked 4 · not applicable 0.
+verified 37 · gap 23 · blocked 4 · not applicable 0.
 
-## Split after the Common delivery pass
+## After #127 merged
 
-Recorded 27 December 2026 on main `45da761bfdac5c8cf086f35b98d9f0f3ccf1f377` after #125 merged.
+Recorded 27 December 2026 on main `b1b4cd30dab45c6d2a4eb34ddf983520eb586bea`. Post-merge CI succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52127829535. Infrastructure succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52127829588.
 
-Code gaps closed on candidate #127, not yet on main: T15, T16, T60, T36, T35, T11, T34.
+#127 closed T15, T16, T60, T36, T35, T11 and T34. Those tests were re-run on this main and passed.
 
-Evidence gaps still open: T03, T04, T09, T10, T18, T20, T21, T22, T23, T26, T27, T28, T29, T33, T37, T40, T49, T50, T54, T55, T57, T61, T62, T64.
+Evidence checked on this main, still gap because the original check is wider than the proof:
+
+| ID | What passed | What is still open |
+|---|---|---|
+| T03 | `TestF49G1Access`, `TestF23ScopeModes`, `TestF55ScopeRehearsal` | Live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off. |
+| T04 | Group master rights exist | Propose, export and private-field split are not fully proved. MASTER-07 stays Keep. |
+| T09 | Common registers show Updated by | A canonical audit contract on every form is not proved. |
+| T10 | `TestUnitNoOpSaves` | First real edit and empty Updated By/At on every form are not proved. |
+| T18 | Field limits use `CharCount` | Parity on every approved form limit is not proved. |
+| T20 | `TestF58SharedIdentity` | Company facts stay local. MASTER-07 conversion is not built. |
+| T21 | `TestF59DuplicateAndLockedCode`, `TestPartyIdentity` | Alias review UI is incomplete. |
+| T22 | `TestAvailabilityFollowsDependencies` | A group-wide dependency check for every master is not proved. |
+| T23 | Unused reference entries can be recycled | Unused-master restore plus voucher reversal and period lock is not one proved path. |
+| T26 | `formatDateTime` uses Asia/Kolkata | Printable IST date/time on every view is not proved. |
+| T27 | Some screens show a dash | Null/zero/false export fidelity is not proved. |
+| T28 | Shared pager and `TestF80ListDatesLoad` | Not every register offers the row-size choice. |
+| T29 | Purchase bills have search, status, period and branch | Four independent filters on every list are not proved. |
+| T33 | Lists still render tables on this main | Card/Table is not on this main. |
+| T37 | Names are stored as entered | Proper-case labels and an optional suggestion are not proved. |
+| T40 | Group reference lists exist | Dated tax lists and historic posting snapshots are not fully proved. |
+| T49 | `TestPartyAccounts` | Full steward operations across every role are not proved. |
+| T50 | `TestPartyContactsAddressesFiles` | Immutable invoice snapshots of those contacts are not proved. |
+| T55 | `TestF67BankAccess`, `TestF68CommonExpense`, `TestF69AllocationMethods` | Full definition menus and posting stay partial. |
+| T57 | B04 department definitions exist | People UI coverage and snapshot separation are not fully proved. |
+| T61 | `TestEDocumentSavedGSTIN` | Per-document feedback UI is not fully proved. |
+| T62 | Sales IRN exists | Supplier IRN/EWB capture is not on this main. |
+| T64 | Return notes move stock; a price reason exists | Value-only versus movement, original reference and eligibility are not one proved path. |
 
 External blockers: T12 and T14 staging, device and mailbox HOLD; T24 A39; T56 MASTER-07 Keep; T63 physical-device proof.
 

@@ -6,7 +6,7 @@ Recorded 27 December 2026. Synthetic evidence only. No live config, credential, 
 
 | Item | SHA or link |
 |---|---|
-| Main | `45da761bfdac5c8cf086f35b98d9f0f3ccf1f377` (#125 merged). |
+| Main | `b1b4cd30dab45c6d2a4eb34ddf983520eb586bea` (#127 merged). |
 | C2 #122 | `f61b6f107a5ee3a9ef262bc95e0bd4a282eadb57`, merged to main. |
 | Duet #121 | `5e5806069f516d8cc5009b43bafa08f90cdd4199` on `duet-d2`, merged to main `4acfc14`. It contains main `66ea1b2`, including `sales_invoice_lines.challan_cost` and the godown reversal fix, and Duet `00098`–`00102`. |
 | This C3 branch | `cursor-uat-release-9bfb`, based on main `66ea1b2`. |
@@ -15,7 +15,7 @@ Rajan merges. This record does not merge, deploy or accept UAT.
 
 ## Migration contract
 
-Applied migrations `00001`–`00090` stay. Main has #122 `00091`–`00097`, #121 `00098`–`00102` and #125 `00103`. Final schema on main is `00103`. #122, #121 and #125 are merged. Contract: `docs/DUET_UAT_CONTRACT.md`.
+Applied migrations `00001`–`00090` stay. Main has #122 `00091`–`00097`, #121 `00098`–`00102` and #125 `00103`. Final schema on main is `00103`. #122, #121, #125 and #127 are merged. Contract: `docs/DUET_UAT_CONTRACT.md`.
 
 ## Combined build
 
@@ -43,17 +43,21 @@ After those checks, the existing production deploy workflow deployed `4acfc14` a
 
 Post-merge CI on main `45da761bfdac5c8cf086f35b98d9f0f3ccf1f377` succeeded. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640394. Infrastructure on that SHA succeeded: Shell and compose checks, and Deploy, failure and rollback scenarios. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640220.
 
+Post-merge CI on main `b1b4cd30dab45c6d2a4eb34ddf983520eb586bea` succeeded: Backend, Regression (F07), Frontend, Readiness, Release, Recovery, Database roles and Compose. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52127829535. Infrastructure on that SHA succeeded: Shell and compose checks, and Deploy, failure and rollback scenarios. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52127829588.
+
 After those checks, the existing production deploy workflow deployed `45da761` and reported success. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52121768860. This record did not start that deploy.
 
 ## F56
 
-Rajan supplied the redacted T01–T64 extract on 27 December 2026. `docs/B09_F56_REGISTER.md` maps each row to current Common evidence: verified 29, gap 31, blocked 4, not applicable 0. Old M/P/E/B/C marks were not reused as verdicts. F56 stays HOLD until the gaps and blocked rows are closed or accepted.
+Rajan supplied the redacted T01–T64 extract on 27 December 2026. `docs/B09_F56_REGISTER.md` maps each row to current Common evidence: verified 37, gap 23, blocked 4, not applicable 0. Old M/P/E/B/C marks were not reused as verdicts. F56 stays HOLD until the gaps and blocked rows are closed or accepted.
 
-#125 is merged. Main is `45da761bfdac5c8cf086f35b98d9f0f3ccf1f377`. #125 head `4c4925f61a206280124ebcbf817b5bb67f31caf2`. Post-merge CI on that main SHA succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640394. Infrastructure on that SHA succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640220.
+#127 is merged. Main is `b1b4cd30dab45c6d2a4eb34ddf983520eb586bea`. Post-merge CI on that main SHA succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52127829535. Infrastructure on that SHA succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52127829588.
 
-Common delivery candidate #127 (`cursor-common-delivery-gaps-9bfb`, head `f56e7a6a67009e88120453504b7099ca6cb51d30`) is a draft that now includes main `45da761`. CI on that head succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52119075584. It checks the approved 16-character POS and transfer series, reconciles opening, purchase-to-payment, sale-to-receipt and returns to stock, party ledger and trial balance, and closes the T36, T35, T11 and T34 code gaps. Those results are candidate evidence until Rajan merges #127. They are not yet on main.
+On that main, `TestD3TransferNumbers`, `TestF43POSNumberLengths`, `TestF43POSNumbersLive`, `TestT60ClientFlowsReconcile`, `TestT36HorizontalImportRejectsPartial`, `TestT35RegisterExport` and `TestT11CompanyMasterHistory` passed. That is the #127 evidence for T15, T16, T60, T36, T35, T11 and T34. `TestMakerPackStock` passed for T54.
 
-Remaining blockers: #127 not merged; staging, physical devices and a real mailbox HOLD; A39 and MASTER-07 Keep; live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off.
+Remaining evidence rows were checked against existing code and tests on this main. They stay gap where the original check is wider than the proof. T33 Card/Table and T62 supplier IRN/EWB are still code gaps on this main.
+
+Remaining blockers: staging, physical devices and a real mailbox HOLD; A39 and MASTER-07 Keep; live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off.
 
 ## Independent smoke on main `4acfc14`
 
@@ -69,7 +73,7 @@ The 11 categories and 13 December baseline scores are in `docs/B12_F94_RESCORE.m
 
 ## F95 and operations
 
-UAT technical verdict: HOLD. #125 is on main `45da761`. Post-merge CI and Infrastructure on that SHA succeeded. The synthetic mixed workload recorded earlier finished with 0 errors. Independent login, MFA, scoped-access, local mail-catcher and local browser smokes ran. Staging, physical devices and a real mailbox are still missing. F56 has gaps and blocked rows. No approved staging URL, device lab or test mailbox is available on this host. Production was not used as a substitute.
+UAT technical verdict: HOLD. #127 is on main `b1b4cd3`. Post-merge CI and Infrastructure on that SHA succeeded. The synthetic mixed workload recorded earlier finished with 0 errors. Independent login, MFA, scoped-access, local mail-catcher and local browser smokes ran. Staging, physical devices and a real mailbox are still missing. F56 has gaps and blocked rows. No approved staging URL, device lab or test mailbox is available on this host. Production was not used as a substitute.
 Operations verdict: HOLD.
 F95 production: HOLD until an authorised release.
 
@@ -82,8 +86,8 @@ F95 production: HOLD until an authorised release.
 | Authorised test mailbox and DNS | Real mailbox delivery was not run. The local SMTP catcher is not mailbox UAT. No secret is recorded. |
 | Off-server backup copy and recovery drill on the final SHA | F34 and F88–F90 RTO ≤2h and RPO ≤15min are not newly measured here. |
 | T01–T64 gaps and blocked rows | F56 stays HOLD. See `docs/B09_F56_REGISTER.md`. |
-| #125 merge and the Common build after it | #125 is merged as main `45da761`. Post-merge CI and Infrastructure succeeded. Remaining UAT on that SHA is still open. |
-| #127 Common delivery candidate | Numbering, reconcile, import, export and history fixes are on draft #127, not yet on main. |
+| #127 merge and the Common build after it | #127 is merged as main `b1b4cd3`. Post-merge CI and Infrastructure succeeded. Remaining UAT on that SHA is still open. |
+| T33 and T62 | Card/Table and supplier IRN/EWB are not on this main. |
 
 ## Workload
 
@@ -99,7 +103,7 @@ F95 production: HOLD until an authorised release.
 
 ## Suggested UAT steps
 
-1. Do not merge #124. Main `45da761` CI and Infrastructure succeeded. The synthetic 100/500/500/100 workload finished with 0 errors. Independent local smokes ran. Staging, physical devices, mailbox and remaining F56 rows stay open.
+1. Do not merge #124. Main `b1b4cd3` CI and Infrastructure succeeded. The synthetic 100/500/500/100 workload finished with 0 errors. Independent local smokes ran. Staging, physical devices, mailbox and remaining F56 rows stay open.
 2. On a synthetic company, confirm a sale cannot go below zero unless product, company and branch flags are all Yes, and billing hold runs first.
 3. Confirm a new product starts with Allow Loose Sale No, and loose sale cannot be turned off while loose stock is open.
 4. Confirm a closed group ledger refuses journal create, edit and approve, and a posted journal stays readable.
