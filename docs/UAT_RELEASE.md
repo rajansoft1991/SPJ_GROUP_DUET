@@ -7,9 +7,9 @@ Recorded 27 December 2026. Synthetic evidence only. No live config, credential, 
 | Item | SHA or link |
 |---|---|
 | Main | `57631284e881496208025fa0a9c3ca3b9d37a637` (#119 merged). |
-| C2 #122 | `1b7b6382169e2143ada0adabe9adb209b2ceb6d3` on `cursor-uat-core-9bfb`. |
-| Duet #121 | `fad55358b305023f15ac60b65fc43b0957f85309` on `duet-d2`. Still uses unapplied `00091`–`00095`. |
-| This C3 branch | `cursor-uat-release-9bfb`, stacked on #122 `1b7b638`. |
+| C2 #122 | `7a363401162d6a79f01de1412b0d0498d2b23ee9` on `cursor-uat-core-9bfb`. |
+| Duet #121 | `4bff6bc4a301ee3cb5ec1b0016dae443899d2544` on `duet-d2`. It merged #122 `3910ed1` and now has `00097`–`00101`, which collide with #122 `00097`. |
+| This C3 branch | `cursor-uat-release-9bfb`, stacked on #122 `7a36340`. |
 
 Rajan merges. This record does not merge, deploy or accept UAT.
 
@@ -17,7 +17,7 @@ Rajan merges. This record does not merge, deploy or accept UAT.
 
 Applied migrations `00001`–`00090` stay. #122 keeps unapplied `00091`–`00097`. #121 must renumber its unapplied `00091`–`00095` to `00098`–`00102`. Final combined schema is `00102`. Merge #122 before #121. Contract: `docs/DUET_UAT_CONTRACT.md`.
 
-The real heads of #122 and #121 cannot be installed together while #121 still contains `00091`–`00095`. There is no exact combined SHA of those two PR heads.
+The real heads of #122 and #121 cannot be installed together while both contain a different `00097`. There is no exact combined SHA of those two PR heads.
 
 ## Combined rehearsal
 
@@ -25,13 +25,13 @@ A local rehearsal tree merged the local #122 draft with #121 `fad5535`, then app
 
 On synthetic PostgreSQL the rehearsal installed schema 102 on a fresh database and upgraded schema 90 to 102. `delivery_challans`, `godowns` and `group_ledgers` were present. `TestCombinedCleanInstallAndUpgrade`, `TestCombinedGroupLedgerHold`, `TestDeliveryChallanAndGodown`, `TestProductStockContract`, `TestProductStockSettings`, `TestGroupLedgersNarrowing`, `TestPartyContactsAddressesFiles`, `TestGodownsBinsCostCentres`, `TestBillingHolds`, `TestPackConversion`, `TestUpgradeFromMerged118` and `TestNegativeStockFlags` passed. Combined `internal/db` and `internal/archcheck` passed after the reviewed `godowns` reads were listed.
 
-## C2 checks on #122 `1b7b638`
+## C2 checks on #122 `7a36340`
 
 `TestPackConversion` passed: a new product starts with Allow Loose Sale No, and turning it off while loose stock is open returns 409 `loose_stock`. `TestGroupLedgerHoldContract` passed: create, edit and approve on a closed ledger return 409 `ledger_closed`, and the posted journal stays readable. `TestDeliveryChallanAndGodown` passed: challan approval writes one stock move, the linked invoice writes none, cancel of the billed challan returns 409, and a godown transfer before godown masters returns 422. `TestChallanBillOnce` passed: duplicate lines and concurrent approvals of one challan unit return 409 `challan_overbilled`; the approved invoice leaves stock at 1, receivable 118.00, cost 60.00 and goods delivered 0; authorized cancel restores receivable 0, cost 0 and goods delivered 60.00, and stock stays 1. `internal/inventory/docs.go` and `internal/sales/invoices.go` are gofmt-clean. Earlier C2 checks on this draft also passed. Live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` were not changed.
 
 ## CI
 
-#121 `fad5535` is unchanged. CI on an exact combined SHA of the real PR heads is not recorded, because that SHA does not exist. On #122 `b7aa051`, F07 passed and Backend failed Formatting on `internal/inventory/docs.go` and `internal/sales/invoices.go`. Those files are formatted on `1a0ddd6` and stay formatted on `1b7b638`. CI on `1b7b638` is recorded on the pull request after this push.
+#121 is now `4bff6bc4a301ee3cb5ec1b0016dae443899d2544`. CI on an exact combined SHA of the real PR heads is not recorded, because that SHA does not exist. On #122 `1b7b638`, Backend failed because the ledger read of `delivery_challan_lines` was not listed. That read is listed on `7a36340`. CI on `7a36340` is recorded on the pull request after this push.
 
 ## F56
 
@@ -43,7 +43,7 @@ The 11 categories and 13 December baseline scores are in `docs/B12_F94_RESCORE.m
 
 ## F95 and operations
 
-UAT technical verdict: HOLD. #121 is still `fad5535` and still uses `00091`–`00095`. The real combined SHA of #122 and #121 is not available, so combined CI is not recorded. The local rehearsal is not that SHA.
+UAT technical verdict: HOLD. #121 is now `4bff6bc4a301ee3cb5ec1b0016dae443899d2544` and its `00097` collides with #122 `00097`. The real combined SHA of #122 and #121 is not available, so combined CI is not recorded. The local rehearsal is not that SHA.
 Operations verdict: HOLD.
 F95 production: HOLD until an authorised release.
 
