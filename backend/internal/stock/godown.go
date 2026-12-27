@@ -79,6 +79,28 @@ func PlaceGodownTransfer(ctx context.Context, tx pgx.Tx, transferID uuid.UUID) e
 	return err
 }
 
+// copyReversalGodowns puts each reversal move back in the godown of the original move.
+// An original with no godown stays unassigned. Older rows are not rewritten.
+func copyReversalGodowns(ctx context.Context, tx pgx.Tx, docType string, docID uuid.UUID) error {
+	var placed bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			 WHERE table_schema = 'public' AND table_name = 'stock_moves' AND column_name = 'godown_id')`).Scan(&placed); err != nil {
+		return err
+	}
+	if !placed {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE stock_moves r SET godown_id = o.godown_id
+		  FROM stock_moves o
+		 WHERE r.doc_type = $1 AND r.doc_id = $2 AND r.reversal AND r.godown_id IS NULL
+		   AND o.doc_type = r.doc_type AND o.doc_id = r.doc_id AND NOT o.reversal
+		   AND o.line_no = r.line_no AND o.item_id = r.item_id`, docType, docID)
+	return err
+}
+
 // ChallanLineCost is the cost, in paise, that a posted challan line took out of stock.
 func ChallanLineCost(ctx context.Context, tx pgx.Tx, challanID uuid.UUID, lineNo int) (int64, error) {
 	var cost int64

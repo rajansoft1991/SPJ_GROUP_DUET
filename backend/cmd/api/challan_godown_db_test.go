@@ -316,6 +316,124 @@ func TestGodownTransferDemand(t *testing.T) {
 	}
 }
 
+// TestChallanCancelRestoresGodown puts 2 units in one godown, dispatches 1 and cancels the challan.
+// Quantity and cost return to that godown. An unassigned movement stays unassigned, and cancelling
+// a godown-tagged adjustment uses the same reversal. Synthetic data only.
+func TestChallanCancelRestoresGodown(t *testing.T) {
+	w := newBillingWorld(t)
+	var godowns bool
+	if err := w.pool.QueryRow(t.Context(), `SELECT to_regclass('public.godowns') IS NOT NULL`).Scan(&godowns); err != nil {
+		t.Fatal(err)
+	}
+	if !godowns {
+		w.run(`CREATE TABLE godowns (
+			id uuid PRIMARY KEY, company_id uuid NOT NULL, branch_id uuid NOT NULL,
+			code text NOT NULL, name text NOT NULL, is_active boolean NOT NULL DEFAULT true)`)
+	}
+	godown := uuid.New()
+	w.run(`INSERT INTO godowns (id, company_id, branch_id, code, name) VALUES ($1, $2, $3, 'GA', 'Source')`, godown, w.co, w.br)
+
+	place := func(qty, rate string, godownID *uuid.UUID) string {
+		t.Helper()
+		line := map[string]any{"itemId": w.item, "quantity": qty, "rate": rate}
+		if godownID != nil {
+			line["godownId"] = godownID.String()
+		}
+		id := w.field(w.must(http.StatusCreated, "POST", w.base+"/inventory/adjustments", map[string]any{
+			"branchId": w.br.String(), "date": w.day, "reason": "opening",
+			"lines": []map[string]any{line},
+		}), "id")
+		var doc map[string]any
+		if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/adjustments/"+id, nil), &doc); err != nil {
+			t.Fatal(err)
+		}
+		w.must(http.StatusOK, "POST", w.base+"/inventory/adjustments/"+id+"/approve", map[string]any{"version": doc["version"]})
+		return id
+	}
+	qty := func(where string, args ...any) string {
+		t.Helper()
+		var n string
+		if err := w.pool.QueryRow(t.Context(), `SELECT trim_scale(COALESCE(sum(qty), 0))::text FROM stock_moves WHERE item_id = $1 AND `+where, append([]any{w.item}, args...)...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	value := func(godownID uuid.UUID) string {
+		t.Helper()
+		var n string
+		if err := w.pool.QueryRow(t.Context(), `SELECT to_char(COALESCE(sum(value), 0), 'FM999999990.00') FROM stock_moves WHERE item_id = $1 AND godown_id = $2`, w.item, godownID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	adj := place("2", "30", &godown)
+	if qty("godown_id = $2", godown) != "2" || qty("godown_id IS NULL") != "0" || value(godown) != "60.00" {
+		t.Fatalf("opening godown %s unassigned %s value %s", qty("godown_id = $2", godown), qty("godown_id IS NULL"), value(godown))
+	}
+
+	ch := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/delivery-challans", map[string]any{
+		"branchId": w.br.String(), "customerId": w.cust, "challanDate": w.day,
+		"lines": []map[string]any{{"itemId": w.item, "quantity": "1", "godownId": godown.String()}},
+	}), "id")
+	var saved map[string]any
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/delivery-challans/"+ch, nil), &saved); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/sales/delivery-challans/"+ch+"/approve", map[string]any{"version": saved["version"]})
+	if qty("godown_id = $2", godown) != "1" || qty("true") != "1" {
+		t.Fatalf("after dispatch godown %s branch %s", qty("godown_id = $2", godown), qty("true"))
+	}
+	w.must(http.StatusOK, "POST", w.base+"/sales/delivery-challans/"+ch+"/cancel", map[string]any{})
+	if qty("godown_id = $2", godown) != "2" || qty("true") != "2" || qty("godown_id IS NULL") != "0" || value(godown) != "60.00" {
+		t.Fatalf("after cancel godown %s branch %s unassigned %s value %s", qty("godown_id = $2", godown), qty("true"), qty("godown_id IS NULL"), value(godown))
+	}
+	var reversalGodown *uuid.UUID
+	if err := w.pool.QueryRow(t.Context(), `SELECT godown_id FROM stock_moves WHERE doc_type = 'sales.delivery_challan' AND doc_id = $1 AND reversal`, ch).Scan(&reversalGodown); err != nil {
+		t.Fatal(err)
+	}
+	if reversalGodown == nil || *reversalGodown != godown {
+		t.Fatalf("challan reversal godown %v", reversalGodown)
+	}
+
+	inv := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/invoices", map[string]any{
+		"branchId": w.br.String(), "customerId": w.cust, "invoiceDate": w.day, "dueDate": w.day,
+		"lines": []map[string]any{{"itemId": w.item, "description": "Synthetic goods", "hsn": "8418", "unit": "NOS", "quantity": "1", "rate": "100", "gstRate": "18", "godownId": godown.String()}},
+	}), "id")
+	var invoice map[string]any
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/invoices/"+inv, nil), &invoice); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/sales/invoices/"+inv+"/approve", map[string]any{"version": invoice["version"]})
+	w.must(http.StatusNoContent, "POST", w.base+"/sales/invoices/"+inv+"/cancel", map[string]any{"reason": "Wrong godown sale"})
+	if qty("godown_id = $2", godown) != "2" || qty("true") != "2" || qty("godown_id IS NULL") != "0" || value(godown) != "60.00" {
+		t.Fatalf("invoice cancel godown %s branch %s unassigned %s value %s", qty("godown_id = $2", godown), qty("true"), qty("godown_id IS NULL"), value(godown))
+	}
+
+	w.must(http.StatusNoContent, "POST", w.base+"/inventory/adjustments/"+adj+"/cancel", map[string]any{"reason": "Undo opening"})
+	if qty("godown_id = $2", godown) != "0" || qty("true") != "0" || qty("godown_id IS NULL") != "0" {
+		t.Fatalf("adjustment cancel godown %s branch %s unassigned %s", qty("godown_id = $2", godown), qty("true"), qty("godown_id IS NULL"))
+	}
+
+	place("1", "40", nil)
+	plain := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/delivery-challans", map[string]any{
+		"branchId": w.br.String(), "customerId": w.cust, "challanDate": w.day,
+		"lines": []map[string]any{{"itemId": w.item, "quantity": "1"}},
+	}), "id")
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/delivery-challans/"+plain, nil), &saved); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/sales/delivery-challans/"+plain+"/approve", map[string]any{"version": saved["version"]})
+	w.must(http.StatusOK, "POST", w.base+"/sales/delivery-challans/"+plain+"/cancel", map[string]any{})
+	var plainGodown *uuid.UUID
+	if err := w.pool.QueryRow(t.Context(), `SELECT godown_id FROM stock_moves WHERE doc_type = 'sales.delivery_challan' AND doc_id = $1 AND reversal`, plain).Scan(&plainGodown); err != nil {
+		t.Fatal(err)
+	}
+	if plainGodown != nil || qty("godown_id IS NULL") != "1" || qty("true") != "1" {
+		t.Fatalf("unassigned reversal godown %v unassigned %s branch %s", plainGodown, qty("godown_id IS NULL"), qty("true"))
+	}
+}
+
 func assertChallanBooks(t *testing.T, w *billingWorld, stock, receivable, cogs, delivered string) {
 	t.Helper()
 	var gotStock, gotRecv, gotCOGS, gotDel string

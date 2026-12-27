@@ -6,8 +6,8 @@ Current developer: Cursor, 27 December 2026.
 |---|---|
 | Assignment | Rajan, 27 December 2026: C2 core accounting, inventory, security and shared contracts. |
 | Branch | `cursor-uat-core-9bfb`, from #119 after main `d1a7dc8`. |
-| Previous pushed full SHA | `67fb380c990cce604e9a7bce8bf18d15be998820`. |
-| Migrations | Adds `00091` to `00097`. `00090` stays on main. Applied migrations unchanged. #121 `6a6d6bb` now has Cursor `00097` and Duet `00098`–`00102`. Its `00097` is the earlier file without `challan_cost`. See `docs/DUET_UAT_CONTRACT.md`. |
+| Previous pushed full SHA | `4c6f154eb3af8922ae1c9b12a6dd98fce6fe2e2e`. |
+| Migrations | Adds `00091` to `00097`. `00090` stays on main. Applied migrations unchanged. #121 `c236042` now has Cursor `00097` and Duet `00098`–`00102`. Its `00097` is the earlier file without `challan_cost`. See `docs/DUET_UAT_CONTRACT.md`. |
 | Not changed | Six levels, Head Office, live ACCESS_SCOPE and OPERATIONAL_SCOPE settings. No merge, deploy, or live data. |
 
 ## Done in this checkpoint
@@ -31,8 +31,10 @@ Synthetic PostgreSQL: `TestPurchaseBillingHold`, `TestBillingHolds`, `TestSalesO
 
 ## Checks added
 
-`TestPackConversion` (new product starts No), `TestProductStockContract` (godown stock), `TestUpgradeFromMerged118` (schema 97, existing products keep loose sale Yes, new default No), `TestNegativeStockFlags`, `TestBillingHolds`, `TestDeliveryChallanAndGodown`, `TestChallanBillOnce` (duplicate lines and concurrent approvals refused; approved invoice and cancel match stock, receivable and cost), `TestChallanPartialCost` (two half bills of a 60.01 unit total COGS 60.01 and Goods Delivered 0; cancel and rebill keep that cost), `TestGodownTransferDemand` (two lines of one item refused; concurrent transfers allow only one), `TestGroupLedgerHoldContract` (create, edit and approve refused with `ledger_closed`; posted journal stays readable), `TestRouteInventory`, readiness upgrade from the preceding schema.
+`TestPackConversion` (new product starts No), `TestProductStockContract` (godown stock), `TestUpgradeFromMerged118` (schema 97, existing products keep loose sale Yes, new default No), `TestNegativeStockFlags`, `TestBillingHolds`, `TestDeliveryChallanAndGodown`, `TestChallanBillOnce` (duplicate lines and concurrent approvals refused; approved invoice and cancel match stock, receivable and cost), `TestChallanPartialCost` (two half bills of a 60.01 unit total COGS 60.01 and Goods Delivered 0; cancel and rebill keep that cost), `TestGodownTransferDemand` (two lines of one item refused; concurrent transfers allow only one), `TestChallanCancelRestoresGodown` (cancel returns quantity and cost to the source godown; unassigned stays unassigned; invoice and adjustment cancel use the same reversal), `TestGroupLedgerHoldContract` (create, edit and approve refused with `ledger_closed`; posted journal stays readable), `TestRouteInventory`, readiness upgrade from the preceding schema.
 
 ## Next
 
-#121 is `6a6d6bb3a7ddd1089ec58ff35efaf696fba629c2`. It keeps Cursor `00097_delivery_godown.sql` and Duet `00098`–`00102`. That `00097` is the earlier file without `challan_cost`. Merging the current #122 and #121 heads has no Git conflict; the combined tree keeps this branch's `00097`. Combined clean install and upgrade are recorded on #124. Do not merge.
+A cancellation copies the original move's `godown_id` onto the reversal, so quantity and cost return to the godown the goods left. An original with no godown stays unassigned.
+
+#121 is `c236042821bcaf6f5614bdc717784c1883c12ac1`. It keeps Cursor `00097_delivery_godown.sql` and Duet `00098`–`00102`. That `00097` is the earlier file without `challan_cost`. Combined clean install and upgrade belong on #124 after this head is pushed. Do not merge.
