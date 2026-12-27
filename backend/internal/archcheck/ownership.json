@@ -339,7 +339,9 @@
   "pump_customer_discounts": "inventory",
   "pump_complaints": "inventory",
   "pump_delivery_attempts": "inventory",
-  "pump_order_amendments": "inventory"
+  "pump_order_amendments": "inventory",
+  "pump_reading_handovers": "inventory",
+  "pump_cash_handovers": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -1086,8 +1088,9 @@
   {
    "from": "inventory",
    "to": "identity",
-   "via": "user names on documents and audit views",
+   "via": "user names on documents and audit views, and who may take a pump shift's cash",
    "tables": [
+    "role_assignments",
     "users"
    ]
   },

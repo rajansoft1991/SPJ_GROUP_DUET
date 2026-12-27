@@ -291,6 +291,19 @@ CREATE TABLE pump_readings (
   CHECK (closing IS NULL OR testing <= closing - opening + COALESCE(change_old - change_new, 0))
 );
 
+-- A salesman handing a nozzle over during the shift: from this meter reading on, the nozzle is the
+-- named salesman's, so each one's litres and value come out right. The reading's operator has it
+-- from the opening. Not on a nozzle whose meter was replaced or reset in the shift.
+CREATE TABLE pump_reading_handovers (
+  company_id  uuid NOT NULL,
+  shift_id    uuid NOT NULL,
+  nozzle_id   uuid NOT NULL,
+  at_reading  numeric(14,3) NOT NULL CHECK (at_reading >= 0),
+  salesman    text NOT NULL CHECK (char_length(btrim(salesman)) BETWEEN 1 AND 80),
+  PRIMARY KEY (shift_id, nozzle_id, at_reading),
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE
+);
+
 -- A rate change inside a shift: each nozzle of the product gives its meter reading at the moment the
 -- new rate took effect, so the litres before it sell at the old rate and those after at the new one.
 CREATE TABLE pump_rate_readings (
@@ -484,12 +497,38 @@ CREATE TABLE pump_cash_lines (
   employee_id uuid REFERENCES employees(id),   -- employee payment, shortage
   account_id  uuid REFERENCES accounts(id),    -- expense, return, transfer out
   payment_id  uuid UNIQUE REFERENCES payments(id),  -- the receipt a collection posted as
+  proposed_by uuid REFERENCES users(id),  -- who entered it
+  approved_by uuid REFERENCES users(id),  -- a salesman's shortage: approved by someone other than who entered it
   FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
   CHECK ((kind = 'collection') = (customer_id IS NOT NULL)),
   CHECK ((kind IN ('employee_payment', 'shortage')) = (employee_id IS NOT NULL)),
   CHECK ((kind IN ('expense', 'return', 'transfer_out', 'excess')) = (account_id IS NOT NULL)),
   CHECK (payment_id IS NULL OR kind = 'collection')
 );
+
+-- Cash handed over, and taken: a salesman's cash to the shift manager while the shift is open, and
+-- the closed shift's cash from the shift manager to the day manager. The receiver counts it; what
+-- they counted against what was handed over is the difference, explained when it is not nil.
+CREATE TABLE pump_cash_handovers (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id   uuid NOT NULL,
+  shift_id     uuid NOT NULL,
+  stage        text NOT NULL CHECK (stage IN ('salesman', 'day')),
+  from_name    text NOT NULL CHECK (char_length(btrim(from_name)) BETWEEN 1 AND 80),  -- the salesman, or the shift manager's name
+  from_user    uuid REFERENCES users(id),           -- the shift manager handing over to the day
+  to_user      uuid NOT NULL REFERENCES users(id),  -- who takes the cash
+  amount       numeric(14,2) NOT NULL CHECK (amount >= 0),  -- handed over
+  handed_at    timestamptz NOT NULL DEFAULT now(),
+  counted      numeric(14,2) CHECK (counted >= 0),  -- what the receiver counted, once accepted
+  accepted_at  timestamptz,
+  difference   numeric(14,2) GENERATED ALWAYS AS (counted - amount) STORED,
+  note         text CHECK (note IS NULL OR char_length(btrim(note)) BETWEEN 1 AND 200),
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
+  CHECK ((counted IS NULL) = (accepted_at IS NULL)),
+  CHECK (stage = 'salesman' OR (from_user IS NOT NULL AND from_user <> to_user)),
+  CHECK (counted IS NULL OR counted = amount OR note IS NOT NULL)
+);
+CREATE UNIQUE INDEX pump_cash_handovers_one ON pump_cash_handovers (shift_id, stage, lower(from_name));
 
 CREATE TABLE pump_dips (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -611,7 +650,7 @@ DO $$
 DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_tank_charts', 'pump_branches', 'pump_loss_limits', 'pump_customer_vehicles', 'pump_compliance', 'pump_counter_sales', 'pump_settlements', 'pump_customer_discounts', 'pump_complaints', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings', 'pump_rate_readings',
-                           'pump_shift_bills', 'pump_orders', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips', 'pump_receipts', 'pump_densities', 'pump_trips', 'pump_measure_checks', 'pump_delivery_attempts', 'pump_order_amendments'] LOOP
+                           'pump_shift_bills', 'pump_orders', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips', 'pump_receipts', 'pump_densities', 'pump_trips', 'pump_measure_checks', 'pump_delivery_attempts', 'pump_order_amendments', 'pump_reading_handovers', 'pump_cash_handovers'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format($p$CREATE POLICY company_isolation ON %I
@@ -687,7 +726,7 @@ ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (s
   'finance.payment','finance.closing','sales.credit_note','purchase.debit_note','purchase.goods_receipt',
   'payroll.run','manufacturing.production_order','pos.sale','pos.session','inventory.stock_transfer_receipt',
   'pos.return','finance.allocation','sales.delivery_challan'));
-DROP TABLE pump_claims, pump_delivery_attempts, pump_order_amendments, pump_measure_checks, pump_trips, pump_densities, pump_receipts, pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_orders, pump_shift_bills,
+DROP TABLE pump_claims, pump_cash_handovers, pump_reading_handovers, pump_delivery_attempts, pump_order_amendments, pump_measure_checks, pump_trips, pump_densities, pump_receipts, pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_orders, pump_shift_bills,
   pump_rate_readings, pump_readings, pump_shifts, pump_counter_sales, pump_settlements, pump_customer_discounts, pump_complaints, pump_days, pump_compliance, pump_customer_vehicles, pump_loss_limits, pump_branches, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tank_charts, pump_tanks;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');

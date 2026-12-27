@@ -77,6 +77,10 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResDay, authz.View)).Get("/settlements", h.listSettlements)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/settlements", h.createSettlement)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/settlements/{settlementID}/reverse", h.reverseSettlement)
+		r.With(authz.Require(ResShift, authz.Edit)).Post("/shifts/{shiftID}/cash-handovers", h.salesmanHandover)
+		r.With(authz.Require(ResShift, authz.Edit)).Post("/shifts/{shiftID}/cash-handovers/day", h.dayHandover)
+		r.With(authz.Require(ResDay, authz.Approve)).Post("/cash-handovers/{handoverID}/accept", h.acceptHandover)
+		r.With(authz.Require(ResShift, authz.View)).Get("/days/{dayID}/summary", h.daySummary)
 		r.With(authz.Require(ResSetup, authz.View)).Get("/compliance", h.listCompliance)
 		r.With(authz.Require(ResSetup, authz.Edit)).Post("/compliance", h.saveCompliance)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/compliance/{complianceID}", h.saveCompliance)
@@ -314,6 +318,26 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		out["lossLimits"] = limits
+		// Who may take a closed shift's cash as the day manager: active users given a role at this
+		// branch or company, and super admins.
+		rows, err = tx.Query(q.ctx, `SELECT u.id, u.full_name FROM users u WHERE u.status = 'active' AND (u.is_super_admin OR EXISTS (
+			SELECT 1 FROM role_assignments a WHERE a.user_id = u.id AND (a.branch_id = $1 OR a.company_id = $2) AND (a.valid_to IS NULL OR a.valid_to >= current_date)))
+			ORDER BY u.full_name LIMIT 200`, branch, q.company)
+		if err != nil {
+			return err
+		}
+		type person struct {
+			ID   uuid.UUID `json:"id"`
+			Name string    `json:"name"`
+		}
+		people, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (person, error) {
+			var x person
+			return x, r.Scan(&x.ID, &x.Name)
+		})
+		if err != nil {
+			return err
+		}
+		out["dayManagers"] = people
 		// The party and line of business summary sales are billed to.
 		type summary struct {
 			CustomerID     uuid.UUID  `json:"customerId"`
@@ -818,6 +842,19 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(missing) > 0 {
 			return problem(http.StatusConflict, "measure_check_missing", "Record the day's passed 5-litre measure check of nozzle "+strings.Join(missing, ", ")+", then close the day.")
+		}
+		// Every closed shift's cash is with the day manager: handed over and accepted with their count.
+		var unaccepted []string
+		rows, err = tx.Query(q.ctx, `SELECT s.shift_no::text FROM pump_shifts s WHERE s.day_id = $1 AND COALESCE(s.counted_cash, 0) > 0
+			AND NOT EXISTS (SELECT 1 FROM pump_cash_handovers h WHERE h.shift_id = s.id AND h.stage = 'day' AND h.accepted_at IS NOT NULL) ORDER BY s.shift_no`, id)
+		if err != nil {
+			return err
+		}
+		if unaccepted, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		if len(unaccepted) > 0 {
+			return problem(http.StatusConflict, "cash_not_accepted", "The day manager has not accepted the cash of shift "+strings.Join(unaccepted, ", ")+"; hand it over and have it accepted, then close the day.")
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_days SET status = 'closed', closed_by = $2, closed_at = now() WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err

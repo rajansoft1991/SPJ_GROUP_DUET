@@ -118,6 +118,7 @@ func TestFixedPumpShift(t *testing.T) {
 		Version     int
 		CashCount   map[string]int
 		Settlement  []struct{ Salesman, Litres, Value, Tendered, Slips, Difference string }
+		Handovers   []struct{ Stage, From string }
 		RateChanges []struct{ RateID, Rate string }
 		Check       struct {
 			Products []struct{ Sold, Billed, Left, Open, Tanks string }
@@ -229,8 +230,26 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	body["readings"].([]map[string]any)[0]["testing"] = "5"
 	save(shift, body)
-	// The 5 L variance is a write-off: it waits for someone other than who entered it.
-	if p := strings.Join(v.Check.Problems, " "); len(v.Check.Problems) != 1 || !strings.Contains(p, "variance of 5 L of High speed diesel waits for approval") {
+	// The drawer's ₹11,450 is what the shift manager took from the salesmen: A handed over ₹6,000 but
+	// it counted ₹5,950 (the ₹50 shortage), B handed over ₹5,500. A count that differs needs a reason;
+	// a name not on the readings is refused.
+	if !strings.Contains(strings.Join(v.Check.Problems, " "), "adds up to ₹0.00; the counted cash is ₹11450.00") {
+		t.Fatalf("handovers missing: %v", v.Check.Problems)
+	}
+	if st, b := w.call("POST", base+"/shifts/"+shift+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "6000", "counted": "5950"}); st != 422 || !strings.Contains(string(b), "say why") {
+		t.Fatalf("handover difference without a reason: %d %s", st, b)
+	}
+	if st, b := w.call("POST", base+"/shifts/"+shift+"/cash-handovers", map[string]any{"salesman": "Someone else", "amount": "1", "counted": "1"}); st != 422 || !strings.Contains(string(b), "salesman given") {
+		t.Fatalf("handover from an unknown salesman: %d %s", st, b)
+	}
+	w.must(204, "POST", base+"/shifts/"+shift+"/cash-handovers", map[string]any{"salesman": "synthetic salesman a", "amount": "6000", "counted": "5950", "note": "₹50 short, charged to the salesman"})
+	w.must(204, "POST", base+"/shifts/"+shift+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman B", "amount": "5500", "counted": "5500"})
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+shift, nil), &v); err != nil {
+		t.Fatal(err)
+	}
+	// The 5 L variance and the salesman's ₹50 shortage wait for someone other than who entered them.
+	if p := strings.Join(v.Check.Problems, " "); len(v.Check.Problems) != 2 || !strings.Contains(p, "variance of 5 L of High speed diesel waits for approval") ||
+		!strings.Contains(p, "shortage of ₹50.00 of Synthetic salesman A waits for approval") {
 		t.Fatalf("variance waits: %v", v.Check.Problems)
 	}
 	if st, b := w.call("POST", base+"/shifts/"+shift+"/approve", nil); st != 403 || !strings.Contains(string(b), "someone else approves it") {
@@ -507,6 +526,30 @@ func TestFixedPumpShift(t *testing.T) {
 	if st := v.Settlement[0]; parseMoney(st.Difference) != parseMoney(st.Tendered)+parseMoney(st.Slips)-parseMoney(st.Value) {
 		t.Fatalf("settlement difference: %+v", st)
 	}
+	// Salesman C took nozzle N1 over at 10650: each has 50 L of its 100 L; a handover above the
+	// closing is refused.
+	rd0 := body2["readings"].([]map[string]any)[0]
+	rd0["handovers"] = []map[string]any{{"atReading": "10750", "salesman": "Synthetic salesman C"}}
+	body2["version"] = v.Version
+	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "below the closing") {
+		t.Fatalf("handover above the closing: %d %s", st, b)
+	}
+	rd0["handovers"] = []map[string]any{{"atReading": "10650", "salesman": "Synthetic salesman C"}}
+	save(shift2, body2)
+	litres := map[string]string{}
+	for _, st := range v.Settlement {
+		litres[st.Salesman] = st.Litres
+	}
+	if litres["Synthetic salesman B"] != "50" || litres["Synthetic salesman C"] != "50" {
+		t.Fatalf("settlement split at the handover: %+v", v.Settlement)
+	}
+	delete(rd0, "handovers")
+	body2["version"] = v.Version
+	save(shift2, body2)
+	w.must(204, "POST", base+"/shifts/"+shift2+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman B", "amount": "6900", "counted": "6900"})
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+shift2, nil), &v); err != nil || len(v.Handovers) != 1 {
+		t.Fatalf("shift handovers: %v %+v", err, v.Handovers)
+	}
 	if v.CashCount["500"] != 13 || v.CashCount["50"] != 2 {
 		t.Fatalf("cash count kept: %v", v.CashCount)
 	}
@@ -703,6 +746,60 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	for _, nz := range []string{n1, n2, n3} {
 		w.must(201, "POST", base+"/measure-checks", map[string]any{"nozzleId": nz, "measuredMl": 5005})
+	}
+	// Each closed shift's cash goes from the shift manager to the day manager, who accepts it with a count.
+	if st, b := w.call("POST", base+"/days/"+day+"/close", nil); st != 409 || !strings.Contains(string(b), "not accepted the cash of shift 1, 2") {
+		t.Fatalf("day close before cash is accepted: %d %s", st, b)
+	}
+	var dayMgr string
+	if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM users WHERE email = 'checker.pump@example.invalid'`).Scan(&dayMgr); err != nil {
+		t.Fatal(err)
+	}
+	var meID string
+	if err := w.pool.QueryRow(context.Background(), `SELECT h.to_user::text FROM pump_cash_handovers h WHERE h.stage = 'salesman' LIMIT 1`).Scan(&meID); err != nil {
+		t.Fatal(err)
+	}
+	if st, b := w.call("POST", base+"/shifts/"+shift+"/cash-handovers/day", map[string]any{"amount": "11450", "toUserId": meID}); st != 422 || !strings.Contains(string(b), "someone else") {
+		t.Fatalf("handover to oneself: %d %s", st, b)
+	}
+	h1 := w.field(w.must(201, "POST", base+"/shifts/"+shift+"/cash-handovers/day", map[string]any{"amount": "11450", "toUserId": dayMgr}), "id")
+	h2 := w.field(w.must(201, "POST", base+"/shifts/"+shift2+"/cash-handovers/day", map[string]any{"amount": "6900", "toUserId": dayMgr}), "id")
+	if st, b := w.call("POST", base+"/cash-handovers/"+h1+"/accept", map[string]any{"counted": "11450"}); st != 403 || !strings.Contains(string(b), "Only the day manager") {
+		t.Fatalf("accepted by the sender: %d %s", st, b)
+	}
+	if st, b := other("POST", base+"/cash-handovers/"+h2+"/accept", map[string]any{"counted": "6800"}); st != 422 || !strings.Contains(string(b), "say why") {
+		t.Fatalf("short count without a reason: %d %s", st, b)
+	}
+	if st, b := other("POST", base+"/cash-handovers/"+h1+"/accept", map[string]any{"counted": "11450"}); st != 204 {
+		t.Fatalf("accept shift 1 cash: %d %s", st, b)
+	}
+	if st, b := other("POST", base+"/cash-handovers/"+h2+"/accept", map[string]any{"counted": "6800", "note": "₹100 note found torn, kept aside"}); st != 204 {
+		t.Fatalf("accept shift 2 cash: %d %s", st, b)
+	}
+	// The day manager's view: both shifts, their cash, and the handovers with the ₹100 difference.
+	var sum struct {
+		Shifts []struct {
+			No           int
+			Cash         string
+			AcceptedCash *string
+		}
+		Handovers []struct {
+			Stage      string
+			Difference *string
+		}
+		Totals struct{ Counted, Accepted string }
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/days/"+day+"/summary", nil), &sum); err != nil || len(sum.Shifts) != 2 || sum.Totals.Counted != "18350.00" || sum.Totals.Accepted != "18250.00" {
+		t.Fatalf("day summary: %v %+v", err, sum)
+	}
+	diff := false
+	for _, h := range sum.Handovers {
+		if h.Stage == "day" && h.Difference != nil && *h.Difference == "-100.00" {
+			diff = true
+		}
+	}
+	if !diff || len(sum.Handovers) != 5 {
+		t.Fatalf("day handovers: %+v", sum.Handovers)
 	}
 	w.must(204, "POST", base+"/days/"+day+"/close", nil)
 	var dips []struct {

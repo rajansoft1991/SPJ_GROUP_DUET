@@ -73,7 +73,15 @@ func (h *Handler) approveVariances(w http.ResponseWriter, r *http.Request) {
 		if counterOwn > 0 {
 			return problem(http.StatusForbidden, "own_counter_sale", "You entered the counter sale below its price; someone else approves it.")
 		}
-		readingsOpen += counterOpen
+		var shortOwn, shortOpen int
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FILTER (WHERE proposed_by IS NOT DISTINCT FROM $2), count(*) FROM pump_cash_lines
+			WHERE shift_id = $1 AND kind = 'shortage' AND approved_by IS NULL`, id, q.p.UserID).Scan(&shortOwn, &shortOpen); err != nil {
+			return err
+		}
+		if shortOwn > 0 {
+			return problem(http.StatusForbidden, "own_shortage", "You entered the salesman's shortage; someone else approves it.")
+		}
+		readingsOpen += counterOpen + shortOpen
 		if len(list) == 0 && readingsOpen == 0 {
 			return problem(http.StatusConflict, "nothing_to_approve", "Nothing in this shift waits for approval.")
 		}
@@ -92,6 +100,9 @@ func (h *Handler) approveVariances(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_counter_sales SET approved_by = $2 WHERE shift_id = $1 AND list_rate IS NOT NULL AND approved_by IS NULL`, id, q.p.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_cash_lines SET approved_by = $2 WHERE shift_id = $1 AND kind = 'shortage' AND approved_by IS NULL`, id, q.p.UserID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_readings r SET

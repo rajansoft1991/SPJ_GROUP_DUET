@@ -156,7 +156,9 @@ type shiftView struct {
 	Resolutions []resolveView  `json:"resolutions"`
 	Counter     []counterView  `json:"counterSales"` // other products sold over the counter
 	// Each salesman's settlement: what the meters say they sold against what they handed in.
-	Settlement  []settleView   `json:"settlement"`
+	Settlement []settleView `json:"settlement"`
+	// Cash handed over: each salesman's to the shift manager, and the shift's to the day manager.
+	Handovers   []handoverRow  `json:"handovers"`
 	Slips       []slipView     `json:"slips"`
 	Allocations []allocateView `json:"allocations"`
 	Tenders     []tenderView   `json:"tenders"`
@@ -229,6 +231,12 @@ type readingView struct {
 	Operator *string   `json:"operator"`
 	// A meter replaced or reset during the shift.
 	MeterChange *meterChange `json:"meterChange"`
+	// Salesmen who took the nozzle over during the shift, from a meter reading on.
+	Handovers []handoverView `json:"handovers"`
+}
+type handoverView struct {
+	AtReading string `json:"atReading"`
+	Salesman  string `json:"salesman"`
 }
 type billView struct {
 	InvoiceID uuid.UUID `json:"invoiceId"`
@@ -333,6 +341,24 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		return nil
 	})
 	if err == nil {
+		at := map[uuid.UUID]int{}
+		for i, rv := range v.Readings {
+			at[rv.NozzleID] = i
+			v.Readings[i].Handovers = []handoverView{}
+		}
+		err = collect(`SELECT nozzle_id, trim_scale(at_reading)::text, salesman FROM pump_reading_handovers WHERE shift_id = $1 ORDER BY nozzle_id, at_reading`, func(rows pgx.Rows) error {
+			var nz uuid.UUID
+			var h handoverView
+			if err := rows.Scan(&nz, &h.AtReading, &h.Salesman); err != nil {
+				return err
+			}
+			if i, ok := at[nz]; ok {
+				v.Readings[i].Handovers = append(v.Readings[i].Handovers, h)
+			}
+			return nil
+		})
+	}
+	if err == nil {
 		var items []uuid.UUID
 		for id := range names {
 			items = append(items, id)
@@ -392,14 +418,24 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	}
 	if err == nil {
 		err = collect(`
-			WITH sold AS (
-			  SELECT COALESCE(r.operator, '') AS salesman, COALESCE(r.closing - r.opening + r.jump - r.testing, 0) AS litres,
+			WITH rd AS (
+			  SELECT r.nozzle_id, r.opening, COALESCE(r.closing, r.opening) AS closing, r.jump, r.testing, r.closing IS NULL AS unread,
 			         (SELECT pr.rate FROM pump_rates pr WHERE pr.branch_id = s.branch_id AND pr.item_id = r.item_id AND pr.effective_from <= s.opened_at
-			           ORDER BY pr.effective_from DESC LIMIT 1) AS rate,
-			         (SELECT COALESCE(sum((r.closing - rr.reading) * (pr.rate - (SELECT p0.rate FROM pump_rates p0 WHERE p0.branch_id = pr.branch_id AND p0.item_id = pr.item_id
-			                   AND p0.effective_from < pr.effective_from ORDER BY p0.effective_from DESC LIMIT 1))), 0)
-			            FROM pump_rate_readings rr JOIN pump_rates pr ON pr.id = rr.rate_id WHERE rr.shift_id = r.shift_id AND rr.nozzle_id = r.nozzle_id) AS extra
+			           ORDER BY pr.effective_from DESC LIMIT 1) AS rate
 			    FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id WHERE r.shift_id = $1),
+			  -- Each salesman's stretch of the meter: from the opening (the reading's operator) or a handover
+			  -- reading, to the next handover or the closing. Testing and a meter change sit on the first.
+			  pts AS (SELECT r.nozzle_id, r.opening AS a, COALESCE(r.operator, '') AS salesman, true AS is_first FROM pump_readings r WHERE r.shift_id = $1
+			          UNION ALL SELECT h.nozzle_id, h.at_reading, h.salesman, false FROM pump_reading_handovers h WHERE h.shift_id = $1),
+			  segs AS (SELECT p.nozzle_id, p.salesman, p.is_first, p.a, rd.jump, rd.testing, rd.rate, rd.unread,
+			                  COALESCE(LEAD(p.a) OVER (PARTITION BY p.nozzle_id ORDER BY p.a), rd.closing) AS b
+			             FROM pts p JOIN rd ON rd.nozzle_id = p.nozzle_id),
+			  sold AS (
+			  SELECT salesman, CASE WHEN unread THEN 0 ELSE b - a + CASE WHEN is_first THEN jump - testing ELSE 0 END END AS litres, rate,
+			         CASE WHEN unread THEN 0 ELSE (SELECT COALESCE(sum(GREATEST(segs.b - GREATEST(segs.a, rr.reading), 0) * (pr.rate - (SELECT p0.rate FROM pump_rates p0 WHERE p0.branch_id = pr.branch_id AND p0.item_id = pr.item_id
+			                   AND p0.effective_from < pr.effective_from ORDER BY p0.effective_from DESC LIMIT 1))), 0)
+			            FROM pump_rate_readings rr JOIN pump_rates pr ON pr.id = rr.rate_id WHERE rr.shift_id = $1 AND rr.nozzle_id = segs.nozzle_id) END AS extra
+			    FROM segs),
 			  v AS (SELECT salesman, sum(litres) AS litres, round(sum(litres * COALESCE(rate, 0) + COALESCE(extra, 0)), 2) AS value FROM sold GROUP BY 1),
 			  t AS (SELECT COALESCE(salesman, '') AS salesman, sum(amount) AS tendered FROM pump_tenders WHERE shift_id = $1 GROUP BY 1),
 			  sl AS (SELECT COALESCE(salesman, '') AS salesman, sum(amount - charge) AS slips FROM pump_credit_slips WHERE shift_id = $1 GROUP BY 1)
@@ -595,6 +631,42 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		}
 		rows.Close()
 	}
+	if rows, err := tx.Query(q.ctx, handoverSelect+` WHERE h.shift_id = $1 ORDER BY h.stage DESC, h.from_name`, id); err != nil {
+		return v, Shift{}, err
+	} else if v.Handovers, err = scanHandovers(rows); err != nil {
+		return v, Shift{}, err
+	}
+	// The drawer's counted cash is what the shift manager took from the salesmen, counted on each
+	// handover.
+	if v.Status == "open" && v.CountedCash != nil {
+		if c, err := tax.ParseFixed(*v.CountedCash, 2); err == nil && c > 0 {
+			var taken int64
+			if err := tx.QueryRow(q.ctx, `SELECT (COALESCE(sum(counted), 0) * 100)::bigint FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'salesman'`, id).Scan(&taken); err != nil {
+				return v, Shift{}, err
+			}
+			if taken != c {
+				v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("The salesmen's cash handed to the shift manager adds up to ₹%s; the counted cash is ₹%s. Record each salesman's handover.", tax.Money(taken), tax.Money(c)))
+			}
+		}
+	}
+	// A salesman's shortage goes to their account to recover: it stands once someone other than who
+	// entered it approves it.
+	if v.Status == "open" {
+		rows, err := tx.Query(q.ctx, `SELECT e.name, l.amount::text FROM pump_cash_lines l JOIN employees e ON e.id = l.employee_id
+			WHERE l.shift_id = $1 AND l.kind = 'shortage' AND l.approved_by IS NULL ORDER BY 1`, id)
+		if err != nil {
+			return v, Shift{}, err
+		}
+		for rows.Next() {
+			var name, amount string
+			if err := rows.Scan(&name, &amount); err != nil {
+				rows.Close()
+				return v, Shift{}, err
+			}
+			v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("The shortage of ₹%s of %s waits for approval by someone other than who entered it.", amount, name))
+		}
+		rows.Close()
+	}
 	// A variance is a write-off of litres: it stands only once someone other than who entered it
 	// approves it, and the check names one beyond the product's allowed loss.
 	if v.Status == "open" {
@@ -726,6 +798,11 @@ type shiftInput struct {
 		Closing  tax.Dec `json:"closing"`
 		Testing  tax.Dec `json:"testing"`
 		Operator string  `json:"operator"`
+		// Salesmen who took the nozzle over during the shift: from this meter reading on, it is theirs.
+		Handovers []struct {
+			AtReading tax.Dec `json:"atReading"`
+			Salesman  string  `json:"salesman"`
+		} `json:"handovers"`
 		// A meter replaced or reset during the shift: the old meter's last reading, the new one's
 		// first, and why.
 		MeterChange *struct {
@@ -841,6 +918,13 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 		for _, rd := range v.Readings {
 			items[rd.ItemID] = true
 		}
+		if _, err := tx.Exec(q.ctx, `DELETE FROM pump_reading_handovers WHERE shift_id = $1`, id); err != nil {
+			return err
+		}
+		openings := map[uuid.UUID]int64{}
+		for _, rv := range v.Readings {
+			openings[rv.NozzleID], _ = tax.ParseFixed(rv.Opening, 3)
+		}
 		for i, rd := range in.Readings {
 			key := fmt.Sprintf("readings.%d", i)
 			nz, err := uuid.Parse(rd.NozzleID)
@@ -887,6 +971,31 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 			}
 			if tag.RowsAffected() == 0 {
 				f[key] = "Choose a nozzle of this shift."
+				continue
+			}
+			// Handovers run upward from the opening, each to another salesman, before the closing.
+			last, prev := openings[nz], strings.TrimSpace(rd.Operator)
+			for _, hd := range rd.Handovers {
+				at := qty(hd.AtReading, f, key)
+				name := strings.TrimSpace(hd.Salesman)
+				switch {
+				case rd.MeterChange != nil:
+					f[key] = "A nozzle whose meter changed in the shift is not handed over; split it into another shift."
+				case prev == "":
+					f[key] = "Name the salesman who had the nozzle from the opening before a handover."
+				case name == "" || len([]rune(name)) > 80 || strings.EqualFold(name, prev):
+					f[key] = "A handover names another salesman, in up to 80 characters."
+				case at <= last || closing != nil && at >= closing.(int64):
+					f[key] = "Each handover reading is above the opening and the one before, and below the closing."
+				}
+				if _, bad := f[key]; bad {
+					break
+				}
+				if _, err := tx.Exec(q.ctx, `INSERT INTO pump_reading_handovers (company_id, shift_id, nozzle_id, at_reading, salesman) VALUES ($1, $2, $3, $4::numeric / 1000, $5)`,
+					q.company, id, nz, at, name); err != nil {
+					return err
+				}
+				last, prev = at, name
 			}
 		}
 		if _, err := tx.Exec(q.ctx, `DELETE FROM pump_rate_readings WHERE shift_id = $1`, id); err != nil {
@@ -1011,6 +1120,23 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 			}
 			rows.Close()
 		}
+		// A salesman's shortage saved again unchanged keeps who entered and approved it.
+		keptShort := map[string]varMark{}
+		if rows, err := tx.Query(q.ctx, `SELECT employee_id::text || '|' || (amount * 100)::bigint::text, proposed_by, approved_by
+			FROM pump_cash_lines WHERE shift_id = $1 AND kind = 'shortage'`, id); err != nil {
+			return err
+		} else {
+			for rows.Next() {
+				var k string
+				var m varMark
+				if err := rows.Scan(&k, &m.proposed, &m.approved); err != nil {
+					rows.Close()
+					return err
+				}
+				keptShort[k] = m
+			}
+			rows.Close()
+		}
 		for _, del := range []string{
 			`DELETE FROM pump_shift_bills WHERE shift_id = $1`, `DELETE FROM pump_credit_slips WHERE shift_id = $1`, `DELETE FROM pump_resolutions WHERE shift_id = $1`,
 			`DELETE FROM pump_tank_allocations WHERE shift_id = $1`, `DELETE FROM pump_tenders WHERE shift_id = $1`, `DELETE FROM pump_counter_sales WHERE shift_id = $1`,
@@ -1039,7 +1165,8 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 		}
 		// The salesmen named on the readings: a tender or slip may name one of them as who handed it in.
 		salesmen := salesmanSet{}
-		if rows, err := tx.Query(q.ctx, `SELECT DISTINCT operator FROM pump_readings WHERE shift_id = $1 AND operator IS NOT NULL`, id); err != nil {
+		if rows, err := tx.Query(q.ctx, `SELECT operator FROM pump_readings WHERE shift_id = $1 AND operator IS NOT NULL
+			UNION SELECT salesman FROM pump_reading_handovers WHERE shift_id = $1`, id); err != nil {
 			return err
 		} else {
 			names, err := pgx.CollectRows(rows, pgx.RowTo[string])
@@ -1371,8 +1498,14 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				f[key] = msg
 				continue
 			}
-			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_cash_lines (company_id, shift_id, kind, amount, note, customer_id, employee_id, account_id)
-				VALUES ($1, $2, $3, $4::numeric / 100, $5, $6, $7, $8)`, q.company, id, c.Kind, a, note, ref.customer, ref.employee, ref.account); err != nil {
+			prop, appr := &q.p.UserID, (*uuid.UUID)(nil)
+			if c.Kind == "shortage" && ref.employee != nil {
+				if m, ok := keptShort[ref.employee.String()+"|"+strconv.FormatInt(a, 10)]; ok {
+					prop, appr = m.proposed, m.approved
+				}
+			}
+			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_cash_lines (company_id, shift_id, kind, amount, note, customer_id, employee_id, account_id, proposed_by, approved_by)
+				VALUES ($1, $2, $3, $4::numeric / 100, $5, $6, $7, $8, $9, $10)`, q.company, id, c.Kind, a, note, ref.customer, ref.employee, ref.account, prop, appr); err != nil {
 				return err
 			}
 		}

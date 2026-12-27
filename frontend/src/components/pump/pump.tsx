@@ -37,13 +37,17 @@ type Setup = {
   lossLimits?: { itemId: string; item: string; pct: string }[];
   expenseAccounts?: { id: string; name: string }[];
   recoveryAccounts?: { id: string; name: string }[];
+  dayManagers?: { id: string; name: string }[];
 };
+type Handover = { id: string; shiftId: string; shiftNo: number; stage: string; from: string; to: string; toUserId: string; amount: string; handedAt: string;
+  counted: string | null; acceptedAt: string | null; difference: string | null; note: string | null };
 type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string }[] };
 type Shift = {
   id: string; dayId: string; branchId: string; no: number; status: string; openingCash: string; countedCash: string | null; version: number;
   cashCount?: Record<string, number> | null;
   readings: { nozzleId: string; nozzle: string; tankId: string; itemId: string; item: string; opening: string; closing: string | null; testing: string; operator: string | null;
-    meterChange?: { oldReading: string; newReading: string; reason: string } | null }[];
+    meterChange?: { oldReading: string; newReading: string; reason: string } | null; handovers?: { atReading: string; salesman: string }[] }[];
+  handovers?: Handover[];
   bills: { invoiceId: string; lineNo: number; itemId: string; docRef: string; litres: string }[];
   resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceNo?: string | null; proposedBy?: string | null; approvedBy?: string | null }[];
   allocations: { tankId: string; litres: string }[];
@@ -526,6 +530,7 @@ export function PumpDaysView() {
   const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
   const q = usePump<{ days: Day[] }>(`days?branch=${branch}`, allowed && !!branch);
   const { call, refresh } = usePumpCall();
+  const [summary, setSummary] = useState("");
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
   const act = useMutation({
     mutationFn: ({ path, body }: { path: string; body?: unknown }) => call(path, "POST", body ?? {}),
@@ -558,6 +563,7 @@ export function PumpDaysView() {
                     <TD>{day.openedBy}</TD>
                     <TD>{day.closedBy}</TD>
                     <TD>
+                      <Button variant="ghost" size="sm" onClick={() => setSummary(summary === day.id ? "" : day.id)}>{summary === day.id ? "Hide summary" : "Summary"}</Button>
                       {day.status === "open" && (
                         <div className="flex gap-1">
                           <Button variant="ghost" size="sm" onClick={() => act.mutate({ path: `days/${day.id}/shifts` })}>Open shift</Button>
@@ -572,6 +578,7 @@ export function PumpDaysView() {
           </Card>
         )}
       </Loaded>
+      {summary && <Card className="overflow-x-auto p-3"><h2 className="mb-1 font-medium">Day summary</h2><DaySummaryCard dayId={summary} /></Card>}
       {branch && <Settlements branch={branch} />}
       {branch && <Complaints branch={branch} />}
     </div>
@@ -646,6 +653,90 @@ function Settlements({ branch }: { branch: string }) {
   );
 }
 
+// Cash handed over and taken: each salesman's cash to the shift manager while the shift is open,
+// counted on the spot; then the closed shift's cash to the day manager, who accepts it with a count.
+function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }) {
+  const { call, refresh } = usePumpCall();
+  const setup = usePump<Setup>(`setup?branch=${shift.branchId}`, shift.status === "closed");
+  const open = shift.status === "open";
+  const [f, setF] = useState({ salesman: "", amount: "", counted: "", note: "", toUserId: "" });
+  const run = useMutation({
+    mutationFn: ({ path, body }: { path: string; body: Record<string, string> }) => call(path, "POST", body),
+    onSuccess: () => { toast.success("Handover recorded."); setF({ salesman: "", amount: "", counted: "", note: "", toUserId: "" }); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(run.error);
+  const rows = shift.handovers ?? [];
+  const toDay = rows.find((h) => h.stage === "day");
+  return (
+    <Card className="p-3">
+      <h2 className="mb-1 font-medium">Cash handover</h2>
+      <div className="space-y-1 text-sm">
+        {rows.map((h) => (
+          <div key={h.id} data-handover={h.stage}>
+            {h.stage === "salesman" ? "Salesman" : "To the day manager"}: {h.from} → {h.to}, ₹{h.amount} at {new Date(h.handedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })}
+            {h.counted !== null ? ` · counted ₹${h.counted}${h.difference && h.difference !== "0.00" ? ` (difference ₹${h.difference})` : ""}` : " · waits for acceptance"}
+            {h.note ? ` · ${h.note}` : ""}
+          </div>
+        ))}
+      </div>
+      {open && (
+        <div className="mt-2 flex flex-wrap items-end gap-2">
+          <Field label="Salesman" htmlFor="ho-sm" error={fe.salesman}>
+            <Select id="ho-sm" value={f.salesman} onChange={(e) => setF({ ...f, salesman: e.target.value })}><option value="">Choose</option>{salesmen.map((n) => <option key={n} value={n}>{n}</option>)}</Select>
+          </Field>
+          <Field label="Handed over (₹)" htmlFor="ho-amt" error={fe.amount}><Input id="ho-amt" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Field>
+          <Field label="You counted (₹)" htmlFor="ho-cnt" error={fe.counted}><Input id="ho-cnt" inputMode="decimal" value={f.counted} onChange={(e) => setF({ ...f, counted: e.target.value })} /></Field>
+          <Field label="Why they differ" htmlFor="ho-note" error={fe.note}><Input id="ho-note" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></Field>
+          <Button size="sm" loading={run.isPending} disabled={!f.salesman || !f.amount || !f.counted}
+            onClick={() => run.mutate({ path: `shifts/${shift.id}/cash-handovers`, body: { salesman: f.salesman, amount: f.amount, counted: f.counted, note: f.note } })}>Take cash</Button>
+        </div>
+      )}
+      {!open && !toDay?.acceptedAt && (
+        <div className="mt-2 flex flex-wrap items-end gap-2">
+          <Field label="Hand to day manager" htmlFor="ho-to" error={fe.toUserId}>
+            <Select id="ho-to" value={f.toUserId} onChange={(e) => setF({ ...f, toUserId: e.target.value })}><option value="">Choose</option>{(setup.data?.dayManagers ?? []).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</Select>
+          </Field>
+          <Field label="Amount (₹)" htmlFor="ho-damt" error={fe.amount}><Input id="ho-damt" inputMode="decimal" value={f.amount} placeholder={shift.countedCash ?? ""} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Field>
+          <Button size="sm" loading={run.isPending} disabled={!f.toUserId}
+            onClick={() => run.mutate({ path: `shifts/${shift.id}/cash-handovers/day`, body: { toUserId: f.toUserId, amount: f.amount || (shift.countedCash ?? "0") } })}>Hand over</Button>
+          {toDay && (
+            <Button size="sm" variant="ghost" onClick={() => {
+              const counted = window.prompt("The amount you counted"); if (!counted) return;
+              const note = counted === toDay.amount ? "" : window.prompt("Why your count differs") ?? "";
+              run.mutate({ path: `cash-handovers/${toDay.id}/accept`, body: { counted, note } });
+            }}>Accept as day manager</Button>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+type DaySummary = { day: string; status: string; shifts: { id: string; no: number; status: string; litres: string; tendered: string; cash: string; countedCash: string | null; handedToDay: string | null; acceptedCash: string | null }[];
+  handovers: Handover[]; totals: { litres: string; tendered: string; cash: string; counted: string; accepted: string } };
+
+// The day manager's view of a day: every shift's sale, tenders and cash, and the day's totals.
+function DaySummaryCard({ dayId }: { dayId: string }) {
+  const q = usePump<DaySummary>(`days/${dayId}/summary`, true);
+  return (
+    <Loaded query={q}>
+      {(d) => (
+        <Table>
+          <THead><tr><TH>Shift</TH><TH>Litres</TH><TH>Tendered</TH><TH>Cash tenders</TH><TH>Counted</TH><TH>To day manager</TH><TH>Accepted</TH></tr></THead>
+          <tbody>
+            {d.shifts.map((s) => (
+              <TR key={s.id} data-summary-shift={s.no}><TD>Shift {s.no} ({s.status})</TD><TD>{s.litres}</TD><TD>₹{s.tendered}</TD><TD>₹{s.cash}</TD><TD>{s.countedCash ? `₹${s.countedCash}` : ""}</TD>
+                <TD>{s.handedToDay ? `₹${s.handedToDay}` : ""}</TD><TD>{s.acceptedCash ? `₹${s.acceptedCash}` : ""}</TD></TR>
+            ))}
+            <TR className="font-medium"><TD>Day</TD><TD>{d.totals.litres}</TD><TD>₹{d.totals.tendered}</TD><TD>₹{d.totals.cash}</TD><TD>₹{d.totals.counted}</TD><TD /><TD>₹{d.totals.accepted}</TD></TR>
+          </tbody>
+        </Table>
+      )}
+    </Loaded>
+  );
+}
+
 // ---------- Shift ----------
 
 export function PumpShiftRoute() {
@@ -668,7 +759,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const { call, refresh } = usePumpCall();
   const open = shift.status === "open";
   const [readings, setReadings] = useState(shift.readings.map((r) => ({ nozzleId: r.nozzleId, closing: r.closing ?? "", testing: r.testing === "0" ? "" : r.testing, operator: r.operator ?? "",
-    meterChange: r.meterChange ?? null })));
+    meterChange: r.meterChange ?? null, handovers: r.handovers ?? [] })));
   const [bills, setBills] = useState(shift.bills.map((b) => ({ invoiceId: b.invoiceId, lineNo: b.lineNo })));
   const [resolutions, setResolutions] = useState(shift.resolutions.map((r) => ({ ...r, rate: r.rate ?? "" })));
   const [allocations, setAllocations] = useState(shift.allocations);
@@ -677,7 +768,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const companyIdForItems = useCompanyId();
   const goods = useQuery({ queryKey: ["pump-items", companyIdForItems], queryFn: () => api<{ items: { id: string; code: string; name: string; kind: string }[] }>(`/c/${companyIdForItems}/inventory/items`) });
   const otherGoods = (goods.data?.items ?? []).filter((i) => i.kind === "goods" && !shift.readings.some((r) => r.itemId === i.id));
-  const salesmen = [...new Set(shift.readings.map((r) => r.operator ?? "").filter(Boolean))];
+  const salesmen = [...new Set(shift.readings.flatMap((r) => [r.operator ?? "", ...(r.handovers ?? []).map((h) => h.salesman)]).filter(Boolean))];
   const [counted, setCounted] = useState(shift.countedCash ?? "");
   const [notes, setNotes] = useState<Record<string, string>>(Object.fromEntries(Object.entries(shift.cashCount ?? {}).map(([d, n]) => [d, String(n)])));
   const noteCount = Object.fromEntries(Object.entries(notes).filter(([, n]) => n.trim() !== "").map(([d, n]) => [d, Number(n)]));
@@ -746,7 +837,16 @@ function ShiftEditor({ shift }: { shift: Shift }) {
                 <TD className="font-mono">{r.nozzle}</TD><TD>{r.item}</TD><TD className="tabular-nums">{r.opening}</TD>
                 <TD><Input aria-label={`Closing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].closing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, closing: e.target.value } : x))} /></TD>
                 <TD><Input aria-label={`Testing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].testing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testing: e.target.value } : x))} /></TD>
-                <TD><Input aria-label={`Salesman ${r.nozzle}`} disabled={!open} value={readings[i].operator} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, operator: e.target.value } : x))} /></TD>
+                <TD>
+                  <Input aria-label={`Salesman ${r.nozzle}`} disabled={!open} value={readings[i].operator} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, operator: e.target.value } : x))} />
+                  {/* A salesman who took the nozzle over: from this meter reading on, the litres are theirs. */}
+                  <div className="mt-1 flex gap-1">
+                    <Input aria-label={`Handed over at ${r.nozzle}`} placeholder="Handed over at reading" disabled={!open} inputMode="decimal" value={readings[i].handovers[0]?.atReading ?? ""}
+                      onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, handovers: e.target.value || x.handovers[0]?.salesman ? [{ atReading: e.target.value, salesman: x.handovers[0]?.salesman ?? "" }] : [] } : x))} />
+                    <Input aria-label={`Handed over to ${r.nozzle}`} placeholder="To salesman" disabled={!open} value={readings[i].handovers[0]?.salesman ?? ""}
+                      onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, handovers: e.target.value || x.handovers[0]?.atReading ? [{ atReading: x.handovers[0]?.atReading ?? "", salesman: e.target.value }] : [] } : x))} />
+                  </div>
+                </TD>
                 <TD>
                   {readings[i].meterChange ? (
                     <div className="flex flex-wrap gap-1">
@@ -860,6 +960,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
         </Card>
       )}
       <CashLines shift={shift} open={open} rows={cashLines} onChange={setCashLines} errors={Object.entries(fe).filter(([k]) => k.startsWith("cashLines")).map(([, v]) => v)} />
+      <CashHandovers shift={shift} salesmen={salesmen} />
       <Card className="p-3">
         <h2 className="mb-2 font-medium">Stock and cash check</h2>
         <Table>
