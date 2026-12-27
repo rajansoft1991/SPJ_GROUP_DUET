@@ -29,9 +29,9 @@ const keys = (groups: { items: { key: string; create?: boolean }[] }[], creates 
  * MASTER-02 adds one group, Masters (the group masters), and changes no existing route.
  */
 const LEGACY = [
-  "Sales:sales/quotations,sales/orders,sales/invoices,sales/credit-notes,sales/einvoices,sales/ewaybills,sales/customers",
+  "Sales:sales/quotations,sales/orders,sales/invoices,sales/delivery-challans,sales/credit-notes,sales/einvoices,sales/ewaybills,sales/customers",
   "Purchase:purchase/orders,purchase/receipts,purchase/bills,purchase/debit-notes,purchase/suppliers",
-  "Inventory:inventory/items,inventory/godowns,inventory/transfers,inventory/adjustments,inventory/packs,inventory/ledger",
+  "Inventory:inventory/items,inventory/godowns,inventory/transfers,inventory/adjustments,inventory/packs,inventory/godown-transfers,inventory/godown-stock,inventory/ledger",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
   "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
