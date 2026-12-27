@@ -7,31 +7,35 @@ Recorded 27 December 2026. Synthetic evidence only. No live config, credential, 
 | Item | SHA or link |
 |---|---|
 | Main | `57631284e881496208025fa0a9c3ca3b9d37a637` (#119 merged). |
-| C2 #122 | `67fb380c990cce604e9a7bce8bf18d15be998820` on `cursor-uat-core-9bfb`. |
-| Duet #121 | `4bff6bc4a301ee3cb5ec1b0016dae443899d2544` on `duet-d2`. It already has Cursor `00091`–`00096` and its own `00097`–`00101`, which collide with #122 `00097`. |
-| This C3 branch | `cursor-uat-release-9bfb`, stacked on #122 `67fb380`. |
+| C2 #122 | `4c6f154eb3af8922ae1c9b12a6dd98fce6fe2e2e` on `cursor-uat-core-9bfb`. |
+| Duet #121 | `6a6d6bb3a7ddd1089ec58ff35efaf696fba629c2` on `duet-d2`. It keeps Cursor `00097_delivery_godown.sql` and Duet `00098`–`00102`. That `00097` is the earlier file without `challan_cost`, because #121 merged #122 `1a0ddd6`. |
+| This C3 branch | `cursor-uat-release-9bfb`, stacked on #122 `4c6f154`. |
 
 Rajan merges. This record does not merge, deploy or accept UAT.
 
 ## Migration contract
 
-Applied migrations `00001`–`00090` stay. #122 keeps unapplied `00091`–`00097`. #121 must renumber its unapplied `00097`–`00101` to `00098`–`00102`. Final combined schema is `00102`. Merge #122 before #121. Contract: `docs/DUET_UAT_CONTRACT.md`.
+Applied migrations `00001`–`00090` stay. #122 keeps unapplied `00091`–`00097`. #121 now has `00098`–`00102`. Final combined schema is `00102`. Merge #122 before #121. Contract: `docs/DUET_UAT_CONTRACT.md`.
 
-The real heads of #122 and #121 cannot be installed together while both contain a different `00097`. There is no exact combined SHA of those two PR heads.
+## Combined build
 
-## Combined rehearsal
+A local merge of #122 `4c6f154eb3af8922ae1c9b12a6dd98fce6fe2e2e` and #121 `6a6d6bb3a7ddd1089ec58ff35efaf696fba629c2` completed with no Git conflict. The only file changed on both heads, `backend/cmd/api/challan_godown_db_test.go`, merged automatically. Local combined SHA `ee5bd9e4b2b948dd278846324d95c69a068d2ee1`. That tree is not a PR head. It keeps #122 `00097_delivery_godown.sql`, including `sales_invoice_lines.challan_cost`, and Duet `00098`–`00102`.
 
-A local tree merged #122 `67fb380c990cce604e9a7bce8bf18d15be998820` with #121 `4bff6bc4a301ee3cb5ec1b0016dae443899d2544`. Git reported six content conflicts: `billing_holds_db_test.go`, `party_legacy_upgrade_db_test.go`, `finance/handler.go`, `readiness_db_test.go`, `docs/API_ROUTES.md` and `docs/MODULES.md`. The tree keeps Cursor `00097_delivery_godown.sql` and renumbers Duet `00097`–`00101` to `00098`–`00102`. That tree is not a PR head. #121 itself still has the colliding `00097`.
+The same code and migrations were already installed from local merge `1a1fff11bc9336fce9cb66a3f29dcf030d087393` of #122 `67fb380` and the same #121 head. `ee5bd9e` differs from that tree only in `docs/DUET_UAT_CONTRACT.md` and `docs/handoffs/UAT-CORE.md`.
 
-On synthetic PostgreSQL the resolved tree installed schema 102 on a fresh database and upgraded schema 90 to 102. `delivery_challans`, `godown_transfers`, `reference_entries`, `party_addresses`, `product_manufacturers`, `godowns` and `group_ledgers` were present, and `sales_invoice_lines.challan_cost` existed. `TestCombinedCleanInstallAndUpgrade` and `TestUpgradeFromMerged118` passed. Combined `internal/archcheck` passed after the reviewed `godowns` reads were listed. `TestChallanPartialCost`, `TestGodownTransferDemand` and `TestChallanBillOnce` passed on that tree.
+On synthetic PostgreSQL that combined tree installed schema 102 on a fresh database and upgraded schema 90 to 102. `delivery_challans`, `godowns` and `group_ledgers` were present, and `sales_invoice_lines.challan_cost` existed after the upgrade. Combined `internal/archcheck` passed. `TestUpgradeFromMerged118`, `TestChallanPartialCost`, `TestGodownTransferDemand`, `TestChallanBillOnce` and `TestDeliveryChallanAndGodown` passed on that tree.
+
+#121 head alone is not this combined build. Its `00097` has no `challan_cost`.
 
 ## C2 checks on #122 `67fb380`
+
+The later #122 head `4c6f154` changes only the contract and handoff text. The checks below are the code on both heads.
 
 `TestChallanPartialCost` billed one unit costing 60.01 as two half invoices. After both, COGS was 60.01 and Goods Delivered was 0.00. Cancel of the second half restored COGS 30.01 and Goods Delivered 30.00; rebill returned COGS 60.01 and Goods Delivered 0.00. Cancel of the first half while the second stayed posted left COGS 30.00 and Goods Delivered 30.01; rebill again cleared Goods Delivered. `TestGodownTransferDemand` refused two lines of 0.6 against one unit in the source godown, and concurrent transfers of that unit allowed only one approval. `TestChallanBillOnce` still refused duplicate lines and concurrent approvals with `challan_overbilled`. Live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` were not changed.
 
 ## CI
 
-#121 is `4bff6bc4a301ee3cb5ec1b0016dae443899d2544`. CI on an exact combined SHA of the real PR heads is not recorded, because #121 still contains `00097_reference_catalogues.sql`. CI on #122 `67fb380` is recorded on the pull request after this push.
+#121 is `6a6d6bb3a7ddd1089ec58ff35efaf696fba629c2`. The local combined SHA is not a PR head, so CI on that combined SHA is not recorded. CI on #122 `4c6f154` is recorded on the pull request after this push.
 
 ## F56
 
@@ -43,7 +47,7 @@ The 11 categories and 13 December baseline scores are in `docs/B12_F94_RESCORE.m
 
 ## F95 and operations
 
-UAT technical verdict: HOLD. #121 is `4bff6bc4a301ee3cb5ec1b0016dae443899d2544` and its `00097` collides with #122 `00097`. The local resolved tree is not a PR head, and combined CI on the real PR heads is not recorded.
+UAT technical verdict: HOLD. The current heads merge and the combined tree installs and upgrades to schema 102. That combined SHA is not a PR head, and CI on it is not recorded.
 Operations verdict: HOLD.
 F95 production: HOLD until an authorised release.
 
@@ -51,7 +55,7 @@ F95 production: HOLD until an authorised release.
 
 | Dependency | Effect |
 |---|---|
-| Duet renumber of #121 to `00098`–`00102` | Real combined install, upgrade and CI cannot run. |
+| Combined SHA as a PR head, with CI | Local combined install and upgrade passed. Combined CI is not recorded. |
 | Authorised isolated HTTPS staging | F28 entry, cookies, MFA, session revocation and protected exports were not exercised on staging. |
 | Real Chrome, Edge, phone or tablet | F33 and F91 device proof is not claimed. |
 | Authorised test mailbox and DNS | Password reset delivery and noreply/accounts/reports/support sender proof were not run. No secret is recorded. |
@@ -61,7 +65,7 @@ F95 production: HOLD until an authorised release.
 
 ## Suggested UAT steps
 
-1. Do not merge. Wait until #121 is renumbered and the real combined SHA has green CI.
+1. Do not merge. Wait until the combined SHA is a reviewed head and its CI is green.
 2. On a synthetic company, confirm a sale cannot go below zero unless product, company and branch flags are all Yes, and billing hold runs first.
 3. Confirm a new product starts with Allow Loose Sale No, and loose sale cannot be turned off while loose stock is open.
 4. Confirm a closed group ledger refuses journal create, edit and approve, and a posted journal stays readable.
